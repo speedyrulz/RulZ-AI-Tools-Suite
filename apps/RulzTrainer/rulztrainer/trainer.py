@@ -13,6 +13,7 @@ import os
 import pickle
 import random
 import re
+import shutil
 import sys
 import threading
 import time
@@ -85,6 +86,8 @@ _START_LOCK = threading.Lock()  # (the GPUs of a round share them)
 TEXT_TIMING_PROMPTS = 3 * TEXT_BATCH  # prompts (three batches) timed on the first copy before deciding on a second
 NEAR_DUPLICATES_SHOWN = 20  # pairs of near-identical training photos named in the log and on the Monitor
 BAD_STEP_LIMIT = 25  # non-finite gradient steps in a row that end a run (a race's bad configuration just scores low)
+STATE_MOVE_TRIES = 8  # rounds of atomic._replace (0.75 s each) for a state folder: a scanner reads its new files that long
+SAVE_FAIL_LIMIT = 3  # step checkpoints in a row that could not be written before a run ends
 
 
 @dataclass
@@ -1491,6 +1494,7 @@ class Trainer(RaceParallelMixin):
         self.resumed_alignment = None
         self.resumed_id_loss = None
         self.resumed_controller = None  # the likeness controller's, from a resumed training state
+        self.save_fails = 0  # step checkpoints in a row that could not be written (_periodic_save)
         self.resumed_loss_watch = None  # the per-image loss watch's (None: a state without one, or an older one)
         self.crash_save = None  # while training: saves the LoRA as it stands (run() calls it after an error)
         self._wn_logged: set[int] = set()  # configurations weight_noise has said its piece about
@@ -2937,6 +2941,9 @@ class Trainer(RaceParallelMixin):
         snapshot_at = profiling.requested_step("RULZ_MEMORY_SNAPSHOT_STEP")
         peak_ram = profiling.PeakRam().start()
 
+        # what the loss and region watches see of a step's batches: handed over once the whole step has worked, since a
+        # step redone after an error trains the same batches again
+
         def work(job, k=0):
             """Forward + backward for one model copy on its device (a mixed run's batch of stills inside _still_mask,
             module dropout's draw around the forward and the backward both: k is the batch's place among its copy's
@@ -3631,7 +3638,7 @@ class Trainer(RaceParallelMixin):
                 if self.ft is not None and not self._finetune_cycle_done(step):
                     self.ft_pending_save = True  # saved at the end of the cycle: every window trained alike
                 else:
-                    self.save(injected, step)
+                    self._periodic_save(injected, step)
             elif "save" in asked or self.ft_pending_save == "asked":
                 if self.ft is not None and not self._finetune_cycle_done(step):
                     if not self.ft_pending_save:
@@ -3641,7 +3648,7 @@ class Trainer(RaceParallelMixin):
                     self.ft_pending_save = False  # (first: a save that fails is not tried again at the next cycle)
                     self._asked_job(f"The save at step {step}", lambda: self.save(injected, step))
             elif self.ft is not None and self.ft_pending_save and self._finetune_cycle_done(step) and step < cfg.steps:
-                self.save(injected, step)
+                self._periodic_save(injected, step)
             if self._samples_on() and cfg.sample_every > 0 and step % cfg.sample_every == 0 and step < cfg.steps:
                 self._side_job(f"Sampling at step {step}", lambda: self._sample_round(model, step))
                 model.train()
@@ -3713,7 +3720,8 @@ class Trainer(RaceParallelMixin):
             state_every = cfg.save_state_every or cfg.save_every  # (after the probe: the state holds its result)
             if (cfg.save_state and state_every > 0 and step % state_every == 0 and step < cfg.steps
                     and self.race is None and self.ft is None):
-                self.save_state(step, injected, optimizer, scheduler, gen, rng)  # (a race keeps no states)
+                self._side_job(f"Saving the training state at step {step}",  # (a race keeps no states)
+                               lambda: self.save_state(step, injected, optimizer, scheduler, gen, rng))
             elif ("save" in asked and cfg.save_state and not cfg.save_state_every  # Save now: with each LoRA save
                   and self.race is None and self.ft is None):  # is with this one too, so a resume finds that step
                 self._asked_job(f"The training state at step {step}",
@@ -3762,7 +3770,14 @@ class Trainer(RaceParallelMixin):
             log.info("LR resets at Max lr: %d", self._lr_resets_total)
             self.status.update(lr_resets=self._lr_resets_total)
         if cfg.save_state and self.race is None and self.ft is None:
-            self.save_state(step, injected, optimizer, scheduler, gen, rng)
+            try:
+                self.save_state(step, injected, optimizer, scheduler, gen, rng)
+            except Exception:  # noqa: BLE001  (stopped at a step whose state is saved already: that one stands)
+                state_dir = self.job_dir / f"state_{step:06d}"
+                if str(state_dir) not in self.status.data["states"] or not (state_dir / "train_state.pt").is_file():
+                    raise
+                log.warning("The training state of step %d could not be written again; %s from the same step stays",
+                            step, state_dir, exc_info=True)
         if self._samples_on():
             self._side_job("The final samples", lambda: self._final_samples(model, step))
         if self.race is not None:
@@ -4123,87 +4138,113 @@ class Trainer(RaceParallelMixin):
             meta["rulztrainer_race"] = f"{v.name}: {race_mod.format_overrides(public_overrides(v.overrides))}"
         return meta
 
-    def save_state(self, step, injected, optimizer, scheduler, gen, rng) -> Path | None:
-        """Write the training state of `step` (None when an earlier run's state folder of that step stays locked)."""
-        state_dir = self.job_dir / f"state_{step:06d}"
-        if state_dir.is_dir():  # an earlier run's state of this step (a job name used again): never half its files
-            import shutil
+    @contextlib.contextmanager
+    def _whole_folder(self, folder: Path):
+        """`folder`, empty, for a training state to be written into; it goes again when the writing fails."""
+        for left in self.job_dir.glob(".state_*"):  # (a killed save's)
+            shutil.rmtree(left, ignore_errors=True)
+        folder.mkdir(exist_ok=True)
+        try:
+            yield
+        except BaseException:
+            shutil.rmtree(folder, ignore_errors=True)
+            raise
 
-            # its train_state.pt (what makes a folder complete) first, and not past a lock: else new weights could sit
-            # beside the old optimizer and step. A scanner's brief lock is waited out; a lasting one skips this save
-            for attempt in range(atomic.REPLACE_TRIES):
-                try:
-                    (state_dir / "train_state.pt").unlink(missing_ok=True)
-                    break
-                except PermissionError as e:
-                    if attempt == atomic.REPLACE_TRIES - 1:
-                        log.warning("Training state of step %d not saved: %s holds a locked train_state.pt (%s)",
-                                    step, state_dir, e)
-                        return None
-                    time.sleep(0.05 * (attempt + 1))
-            shutil.rmtree(state_dir, ignore_errors=True)
-        state_dir.mkdir(exist_ok=True)
-        lora_mod.save_lora(self.arch.lora_file_view(injected), state_dir / "lora.safetensors", dtype=torch.float32,
-                           fmt=self.arch.lora_format)
-        # a converted kind's own tensors, since its LoRA file cannot resume it (each writes nothing for other kinds;
-        # before train_state.pt)
-        delora_mod.save_native(injected, state_dir / delora_mod.NATIVE_FILE)
-        psoft_mod.save_native(injected, state_dir / psoft_mod.NATIVE_FILE)
-        hra_mod.save_native(injected, state_dir / hra_mod.NATIVE_FILE)
-        controller = getattr(self, "controller", None)
-        align_state = align_opt_state = align_layer = id_loss_state = None
+    @staticmethod
+    def _swap_state(new: Path, state_dir: Path) -> bool:
+        """Puts the finished state folder `new` in the place of `state_dir`: whole folders move, so new weights never
+        sit beside an old optimizer. False when a lock stops it (Windows moves no folder with an open file in it; a
+        scanner's brief lock is waited out): the old state then stays as it was."""
+        def move(src: Path, dst: Path) -> None:
+            for _ in range(STATE_MOVE_TRIES - 1):
+                with contextlib.suppress(PermissionError):
+                    return atomic._replace(src, dst)
+            atomic._replace(src, dst)
+
+        old = new.with_suffix(".old")
         try:
-            if getattr(self, "id_aligner", None) is not None:
-                align_state = self.id_aligner.state_dict()
-                align_opt_state = self.id_align_opt.state_dict() if self.id_align_opt is not None else None
-                align_layer = self.align_layer
-        except Exception:  # noqa: BLE001
-            log.exception("Could not save alignment state; it will start fresh on resume")
-            align_state = align_opt_state = align_layer = None
+            move(state_dir, old)
+        except OSError:
+            shutil.rmtree(new, ignore_errors=True)
+            return False
         try:
-            if getattr(self, "id_loss", None) is not None:
-                id_loss_state = {"rng": self.id_loss.rng.getstate(), "n_eligible": self.id_loss.n_eligible}
-        except Exception:  # noqa: BLE001
-            log.exception("Could not save identity loss state; it will start fresh on resume")
-        with atomic.writing(state_dir / "train_state.pt") as tmp:  # written last: a folder that has it is complete
-            torch.save({
-                "step": step, "res_stage": self.res_stage, "optimizer": optimizer.state_dict(),
-                "scheduler": scheduler.state_dict(),
-                "torch_gen": gen.get_state(), "py_rng": rng.getstate(), "torch_rng": torch.get_rng_state(),
-                "ts_strata": getattr(self, "ts_strata", None) and self.ts_strata.state_dict(),
-                "cuda_rng": torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None,
-                "config": self.cfg.to_dict(), "effective_optimizer": effective_optimizer(self.cfg)[0],
-                "merge_loras": self._merged_ident(),  # what the base had merged in (a resume needs the same)
-                "ema": self.ema.state_dict() if self.ema is not None else None,  # lora.safetensors: the raw weights
-                "dp_counts": self.balancer.counts if self.balancer is not None else None,
-                "controller": controller.resume_state() if controller is not None else None,
-                "loss_watch": (self.loss_watch.state_dict()
-                               if getattr(self, "loss_watch", None) is not None else None),
-                # the photos kept out of training, so a resumed run keeps out the same ones (_split_holdout); [] for none
-                "holdout": [list(regionsweep.photo_name(it)) for it in getattr(self, "holdout_items", None) or []],
-                # LoRA Isolation: what each subject trains as (isolation.resumed_subject); [] without it
-                "isolation_subjects": saved_subjects(getattr(self, "isolation", None)),
-                # per-person likeness: "controller" is the aggregate's, the people's are here (a resumed run keeps
-                # the mode it was saved with; states without the key are single-check runs)
-                # MiniMax H3: the audio_loss_weight this run trained with; a state without the key was saved before
-                # sound training existed and resumes without sound (_h3_sound_resume)
-                "sound_training": float(getattr(self.cfg, "audio_loss_weight", 0.0) or 0.0),
-                "likeness_mode": ("per_person" if getattr(self, "person_likeness", None) is not None
-                                  else "single" if controller is not None else "none"),
-                "people_likeness": (self.person_likeness.resume_state()
-                                    if getattr(self, "person_likeness", None) is not None else None),
-                "id_aligner": align_state, "id_align_opt": align_opt_state, "align_layer": align_layer,
-                "id_loss": id_loss_state,
-                "clock": self.clock.to_dict() if getattr(self, "clock", None) is not None else None,
-                "experts": self._experts_state(step),
-                "lookahead_stage": self._la_state(optimizer),  # Keel's timestep stage, source and progress mark
-            }, tmp)
+            move(new, state_dir)
+        except OSError:
+            move(old, state_dir)
+            shutil.rmtree(new, ignore_errors=True)
+            return False
+        shutil.rmtree(old, ignore_errors=True)
+        return True
+
+    def save_state(self, step, injected, optimizer, scheduler, gen, rng) -> Path | None:
+        """Write the training state of `step` (None when a state folder of that step is there and stays locked)."""
+        state_dir = self.job_dir / f"state_{step:06d}"
+        # a state of this step that is there already (a stop right after a save, a job name used again) stands until the
+        # new one is whole
+        folder = self.job_dir / f".{state_dir.name}.new" if state_dir.is_dir() else state_dir
+        with self._whole_folder(folder):
+            lora_mod.save_lora(self.arch.lora_file_view(injected), folder / "lora.safetensors", dtype=torch.float32,
+                               fmt=self.arch.lora_format)
+            # a converted kind's own tensors, since its LoRA file cannot resume it (each writes nothing for other kinds;
+            # before train_state.pt)
+            delora_mod.save_native(injected, folder / delora_mod.NATIVE_FILE)
+            psoft_mod.save_native(injected, folder / psoft_mod.NATIVE_FILE)
+            hra_mod.save_native(injected, folder / hra_mod.NATIVE_FILE)
+            controller = getattr(self, "controller", None)
+            align_state = align_opt_state = align_layer = id_loss_state = None
+            try:
+                if getattr(self, "id_aligner", None) is not None:
+                    align_state = self.id_aligner.state_dict()
+                    align_opt_state = self.id_align_opt.state_dict() if self.id_align_opt is not None else None
+                    align_layer = self.align_layer
+            except Exception:  # noqa: BLE001
+                log.exception("Could not save alignment state; it will start fresh on resume")
+                align_state = align_opt_state = align_layer = None
+            try:
+                if getattr(self, "id_loss", None) is not None:
+                    id_loss_state = {"rng": self.id_loss.rng.getstate(), "n_eligible": self.id_loss.n_eligible}
+            except Exception:  # noqa: BLE001
+                log.exception("Could not save identity loss state; it will start fresh on resume")
+            with atomic.writing(folder / "train_state.pt") as tmp:  # written last: a folder that has it is complete
+                torch.save({
+                    "step": step, "res_stage": self.res_stage, "optimizer": optimizer.state_dict(),
+                    "scheduler": scheduler.state_dict(),
+                    "torch_gen": gen.get_state(), "py_rng": rng.getstate(), "torch_rng": torch.get_rng_state(),
+                    "ts_strata": getattr(self, "ts_strata", None) and self.ts_strata.state_dict(),
+                    "cuda_rng": torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None,
+                    "config": self.cfg.to_dict(), "effective_optimizer": effective_optimizer(self.cfg)[0],
+                    "merge_loras": self._merged_ident(),  # what the base had merged in (a resume needs the same)
+                    "ema": self.ema.state_dict() if self.ema is not None else None,  # lora.safetensors: the raw weights
+                    "dp_counts": self.balancer.counts if self.balancer is not None else None,
+                    "controller": controller.resume_state() if controller is not None else None,
+                    "loss_watch": (self.loss_watch.state_dict()
+                                   if getattr(self, "loss_watch", None) is not None else None),
+                    # the photos kept out of training, so a resumed run keeps out the same ones (_split_holdout); [] for none
+                    "holdout": [list(regionsweep.photo_name(it)) for it in getattr(self, "holdout_items", None) or []],
+                    # LoRA Isolation: what each subject trains as (isolation.resumed_subject); [] without it
+                    "isolation_subjects": saved_subjects(getattr(self, "isolation", None)),
+                    # per-person likeness: "controller" is the aggregate's, the people's are here (a resumed run keeps
+                    # the mode it was saved with; states without the key are single-check runs)
+                    # MiniMax H3: the audio_loss_weight this run trained with; a state without the key was saved before
+                    # sound training existed and resumes without sound (_h3_sound_resume)
+                    "sound_training": float(getattr(self.cfg, "audio_loss_weight", 0.0) or 0.0),
+                    "likeness_mode": ("per_person" if getattr(self, "person_likeness", None) is not None
+                                      else "single" if controller is not None else "none"),
+                    "people_likeness": (self.person_likeness.resume_state()
+                                        if getattr(self, "person_likeness", None) is not None else None),
+                    "id_aligner": align_state, "id_align_opt": align_opt_state, "align_layer": align_layer,
+                    "id_loss": id_loss_state,
+                    "clock": self.clock.to_dict() if getattr(self, "clock", None) is not None else None,
+                    "experts": self._experts_state(step),
+                    "lookahead_stage": self._la_state(optimizer),  # Keel's timestep stage, source and progress mark
+                }, tmp)
+        if folder != state_dir and not self._swap_state(folder, state_dir):
+            log.warning("Training state of step %d not saved: %s could not be replaced (a file in it is locked?)", step, state_dir)
+            return None
         log.info("Saved training state %s", state_dir)
         if str(state_dir) not in self.status.data["states"]:  # (a run stopped at a step whose state was just saved)
             self.status.data["states"].append(str(state_dir))
         if self.cfg.keep_states > 0:
-            import shutil
-
             # this run's states and those of the run it resumed (numbered up to its first step); an earlier run's in
             # the same job folder are left alone (see prune_checkpoints)
             own = set(self.status.data["states"]) | {str(state_dir)}
@@ -4439,6 +4480,22 @@ class Trainer(RaceParallelMixin):
             random.setstate(py)
             np.random.set_state(np_state)
 
+    def _periodic_save(self, injected, step: int) -> None:
+        """A step checkpoint while training goes on. A failed one (a full disk, a drive that was away for a moment)
+        costs that file, not the run: the next one is due soon and the final save still raises. SAVE_FAIL_LIMIT in a
+        row end the run after all, since the output folder is not coming back and more steps would only be lost too."""
+        def job():
+            self.save_fails += 1
+            self.save(injected, step)
+            self.save_fails = 0
+
+        if self.save_fails >= SAVE_FAIL_LIMIT - 1:
+            job()  # (raises when it fails again)
+            return
+        self._side_job(f"Saving at step {step}", job)
+        if self.save_fails and getattr(self, "ft", None) is not None:
+            self.ft_pending_save = True  # tried again at the end of the next cycle
+
     def _save_compile_cache(self) -> None:
         t0 = time.time()
         f = compiling.save_cache(self.compile_dirs, self.replicas[0][2])
@@ -4663,9 +4720,9 @@ class Trainer(RaceParallelMixin):
                                  f"5 and Keel states convert into each other)")
         if lrtaper.due(self.cfg, int(st["step"])):  # resumed within the late taper: Min lr as it stood there, or the
             lrtaper.set_floor(self.cfg, optimizer, int(st["step"]))  # load would lift the rate back to it
-        # the config's weight decay and Adam betas, which the load replaces with the saved ones (not Prodigy's betas: its
-        # averaged weights are worked out from the saved weights with the beta they were trained at)
-        keys = ("weight_decay", "betas") if now_opt in ("adamw", "adamw8bit") else ("weight_decay",)
+        # the config's weight decay, Adam betas and epsilon, which the load replaces with the saved ones (not Prodigy's
+        # betas: its averaged weights are worked out from the saved weights with the beta they were trained at)
+        keys = ("weight_decay", "betas", "eps") if now_opt in ("adamw", "adamw8bit") else ("weight_decay",)
         fresh = [{k: g[k] for k in keys if k in g} for g in optimizer.param_groups]
         optimizer.load_state_dict(st["optimizer"])
         scheduler.load_state_dict(st["scheduler"])
@@ -4786,8 +4843,8 @@ class Trainer(RaceParallelMixin):
         log.info("Training state was saved with %s %g, the config says %g: the run goes on at %g", key, saved, now, now)
 
     def _restore_config_decay(self, optimizer, fresh: list[dict]) -> None:
-        """Puts the config's weight decay and Adam betas (`fresh`: each group's, as built) back after a load, which
-        brought back the saved ones. Runs after _rescale_resumed_alpha_lr: the built weight decay already holds
+        """Puts the config's weight decay, Adam betas and epsilon (`fresh`: each group's, as built) back after a load,
+        which brought back the saved ones. Runs after _rescale_resumed_alpha_lr: the built weight decay already holds
         lr_alpha_scale's factor."""
         changed = {}
         for g, new in zip(optimizer.param_groups, fresh):
@@ -4800,7 +4857,7 @@ class Trainer(RaceParallelMixin):
                 g[k] = v
         for k, (old, v) in changed.items():
             log.info("The config's %s changed since this training state was saved: %s, now %s",
-                     "Adam betas" if k == "betas" else k, old, v)
+                     {"betas": "Adam betas", "eps": "adam_eps"}.get(k, k), old, v)
 
     def _resume_controller(self) -> None:
         """A resumed run carries on with the likeness controller it had: its scale, best scores, patience, smoothing
@@ -8537,7 +8594,7 @@ class Trainer(RaceParallelMixin):
                 self.status.update(step=step0 + s, total=total, rewards=history[-2000:],
                                    stage=f"reward fine-tuning {s}/{cfg.reward_steps}")
                 if cfg.save_every > 0 and s % cfg.save_every == 0 and s < cfg.reward_steps:
-                    self.save(injected, step0 + s)
+                    self._periodic_save(injected, step0 + s)
                 if self.controller is not None and every > 0 and s % every == 0:
                     lora_mod.set_extras_enabled(model, False)
                     stop = self.run_probe(model, step0 + s, opt, sched, injected)

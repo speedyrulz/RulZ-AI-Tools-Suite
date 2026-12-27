@@ -150,8 +150,10 @@ export function MaskEditor({ id, name, drafts, onSaved, onClose }: {
   }
   const takeBack = () => {
     end()
+    // (asked before the step is taken off the list: a Ctrl+Z while a save runs must not lose it)
+    if (!meta || saving) return
     const before = undo.current.pop()
-    if (!before || !meta || saving) return
+    if (!before) return
     bits.current = unpack(before, meta.w * meta.h)
     setUndos(undo.current.length)
     setPainted(paintedCount(bits.current))

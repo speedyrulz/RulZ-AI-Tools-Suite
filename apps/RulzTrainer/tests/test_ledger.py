@@ -77,6 +77,32 @@ def test_sample_under_the_lock_from_many_threads(tmp_path):
     assert (tmp_path / "ledger.jsonl.lock").exists()
 
 
+def test_reading_from_a_time_on_gives_the_same_rows_without_reading_the_whole_file(tmp_path, monkeypatch):
+    p = tmp_path / "ledger.jsonl"
+    text = "".join(json.dumps(row(T0 + k * 600, 100.0, inst(label="é%d" % k), inst(2))) + "\n" for k in range(3000))
+    p.write_text(text, encoding="utf-8")
+    whole = L.read_rows(p)
+    assert len(whole) == 3000
+    loads, parsed = json.loads, []
+    monkeypatch.setattr(L.json, "loads", lambda s, **kw: parsed.append(1) or loads(s, **kw))
+    for since in (T0 - 1, T0, T0 + 600 * 1234, T0 + 600 * 1234 + 0.5, T0 + 600 * 2900, T0 + 600 * 2999, T0 + 1e9):
+        parsed.clear()
+        assert L.read_rows(p, since) == [r for r in whole if r["t"] >= since]
+        if since >= T0 + 600 * 2900:
+            assert len(parsed) < 600
+
+
+def test_reading_from_a_time_on_survives_junk_and_rows_out_of_order(tmp_path):
+    lines = [json.dumps(row(T0 + k * 600, 100.0, inst())) for k in range(3000)]
+    since = T0 + 600 * 2990
+    p = tmp_path / "ledger.jsonl"
+    for bad in (["not json"], ["[1]"], ["{}"], ['{"v":1,"t":12'], [json.dumps(row(T0 - 1e9, 1.0, inst()))]):
+        p.write_text("\n".join(lines[:1000] + bad * 1000 + lines[1000:]) + "\n", encoding="utf-8")
+        assert L.read_rows(p, since) == [r for r in L.read_rows(p) if r["t"] >= since]
+    p.write_bytes(b"")
+    assert L.read_rows(p, since) == []
+
+
 # ---------------------------------------------------------------- integration
 
 def test_last_sample_only_integrates_a_recent_open_interval():

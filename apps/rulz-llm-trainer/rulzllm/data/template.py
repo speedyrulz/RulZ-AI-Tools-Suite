@@ -118,12 +118,39 @@ class Pieces:
         self.cuts = cut_tokens(tokenizer)
         self._ids: dict[str, array] = {}
         self._kept = self._longest = 0  # tokens
+        self._ahead: dict[str, array] = {}
+        self._texts: dict[int, tuple[list[dict], list | None, str]] = {}  # by id(messages)
+
+    def look_ahead(self, conversations: list[tuple[list[dict], list | None]]) -> None:
+        """Tokenize the text of the (messages, tools) that come next in one call, which takes much less time than a
+        call for each, and keep that text (whole_text). forget() keeps both until the next look_ahead. One that
+        the template refuses is left out: its own render says why. Does nothing where the text cannot be cut."""
+        self._ahead, self._texts = {}, {}
+        if not self.cuts:
+            return
+        new: dict[str, None] = {}
+        for messages, tools in conversations:
+            try:
+                text = self.tokenizer.apply_chat_template(messages, tools=tools, tokenize=False,
+                                                          add_generation_prompt=False)
+            except Exception:  # noqa: BLE001  (as in render_ids)
+                continue
+            self._texts[id(messages)] = (messages, tools, text)
+            new.update(dict.fromkeys(self._split(text)))
+        if new:
+            self._ahead = {p: array("i", ids) for p, ids in
+                           zip(new, self.tokenizer(list(new), add_special_tokens=False)["input_ids"])}
+
+    def whole_text(self, messages: list[dict], tools: list | None) -> str | None:
+        """The render of these very messages when look_ahead has just made it (handed out once), else None."""
+        kept = self._texts.pop(id(messages), None)
+        return kept[2] if kept is not None and kept[0] is messages and kept[1] is tools else None
 
     def forget(self) -> None:
         self._ids.clear()
         self._kept = self._longest = 0
 
-    def ids(self, text: str) -> array:
+    def _split(self, text: str) -> list[str]:
         parts = [text]
         for cut in self.cuts:
             split = []
@@ -133,11 +160,25 @@ class Pieces:
                     split.append(head)
                 split += [cut + r for r in rest]
             parts = split
-        new = [p for p in dict.fromkeys(parts) if p not in self._ids]
+        return parts
+
+    def ids(self, text: str) -> array:
+        parts = self._split(text)
+        new = []
+        for p in dict.fromkeys(parts):
+            if p in self._ids:
+                continue
+            if p in self._ahead:
+                self._ids[p] = self._ahead[p]
+                self._kept += len(self._ids[p])
+            else:
+                new.append(p)
         if new:
             for p, ids in zip(new, self.tokenizer(new, add_special_tokens=False)["input_ids"]):
                 self._ids[p] = array("i", ids)
                 self._kept += len(ids)
+                if self._ahead and len(p) < 64:  # the generation prompt: the next conversations have it too
+                    self._ahead[p] = self._ids[p]
         out = array("i")
         for p in parts:
             out += self._ids[p]
@@ -197,8 +238,11 @@ class Renderer:
         key = (n, generation_prompt, *sorted(template_kw.items()))
         ids = self._cache.get(key)
         if ids is None:
-            ids = as_ids(render_ids(self.tokenizer, self.messages[:n], self.tools,
-                                    add_generation_prompt=generation_prompt, pieces=self.pieces, **template_kw))
+            text = (self.pieces.whole_text(self.messages, self.tools)
+                    if n == len(self.messages) and not generation_prompt and not template_kw else None)
+            ids = self.pieces.ids(text) if text is not None else as_ids(render_ids(
+                self.tokenizer, self.messages[:n], self.tools, add_generation_prompt=generation_prompt,
+                pieces=self.pieces, **template_kw))
             if self.cache_limit is None or len(ids) <= self.cache_limit:
                 self._cache[key] = ids
         return ids

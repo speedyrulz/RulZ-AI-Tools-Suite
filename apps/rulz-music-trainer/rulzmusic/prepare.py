@@ -803,12 +803,15 @@ class PrepJob:
         return model
 
     def _stem_todo(self, songs: list[Path], stems: Any) -> list[Path]:
-        """Songs to separate: with `--stems` those whose stems are not current (all of them with `redo`), and with
-        `--lyrics-from vocals` the songs that need lyrics and have no current stems."""
+        """Songs to separate: with `--stems` those whose stems are not current or were made too quiet from a mono file
+        (all of them with `redo`), and with `--lyrics-from vocals` the songs that need lyrics and have no current
+        stems."""
+        from .prep.stems import quiet_mono_stems
+
         out = []
         for song in songs:
             current = stems.stems_current(self.dataset, song)
-            if self.options.stems and (self.options.redo or not current):
+            if self.options.stems and (self.options.redo or not current or quiet_mono_stems(self.dataset, song)):
                 out.append(song)
             elif self.options.lyrics_from == "vocals" and not current and self.need[song] & set(LYRICS_FIELDS):
                 out.append(song)

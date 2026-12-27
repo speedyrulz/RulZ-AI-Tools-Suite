@@ -21,6 +21,7 @@ a prepared base is ever replaced (not_replaceable): model.prepared_dir may name 
 """
 from __future__ import annotations
 
+import contextlib
 import datetime as _dt
 import hashlib
 import json
@@ -37,6 +38,7 @@ from safetensors import safe_open
 from safetensors.torch import save_file
 from torch import nn
 
+from rulzllm import keep
 from rulzllm.common import quant
 from rulzllm.source import Source
 
@@ -295,13 +297,20 @@ def save(model: nn.Module, folder: Path, header: dict, *, log=None, shard_bytes:
 
 def _swap_into_place(tmp: Path, folder: Path) -> None:
     """Rename the finished temporary folder to `folder`; an older prepared base there is moved aside first and
-    deleted after (Windows cannot rename a folder onto an existing one)."""
+    deleted after (Windows cannot rename a folder onto an existing one). Both renames wait for a program that still
+    has a file open (a virus scanner reading the new shards): giving up means quantizing the whole model again."""
     check_replaceable(folder)  # again: quantizing took minutes, and nothing else may be deleted
     old = None
     if folder.exists():
         old = folder.parent / f".{folder.name}.old-{os.getpid()}-{uuid.uuid4().hex[:8]}"
-        os.replace(folder, old)
-    os.replace(tmp, folder)
+        keep.replace(folder, old, tries=keep.LARGE_TRIES)
+    try:
+        keep.replace(tmp, folder, tries=keep.LARGE_TRIES)
+    except BaseException:  # also Ctrl+C during the wait
+        if old is not None:
+            with contextlib.suppress(OSError):
+                os.replace(old, folder)
+        raise
     if old is not None:
         _delete_base(old)
 

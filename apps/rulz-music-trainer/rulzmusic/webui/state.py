@@ -82,6 +82,7 @@ class AppState:
     encoder: EncodeJob = field(default_factory=EncodeJob)
     tryit: TryJob = field(default_factory=TryJob)
     queue: RunQueue = field(default_factory=RunQueue)  # the runs that wait for this PC's GPU (watchers.py advances it)
+    health: Any = None  # the Dataset page's Check songs (dataset_page.HealthCheck): it outlives the page that started it
     prep_form: dict[str, Any] = field(default_factory=dict)  # the Dataset page's Prepare card
     form: dict[str, Any] = field(default_factory=dict)
     dataset_dir: str = ""

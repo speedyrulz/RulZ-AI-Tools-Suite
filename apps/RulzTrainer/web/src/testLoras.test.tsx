@@ -231,6 +231,38 @@ describe('the Test LoRAs panel', () => {
     await until(() => document.querySelector('select[aria-label="File of Run A"]') != null, 'This PC again')
   })
 
+  it('keeps what was typed when Run on changes and changes back; what was not typed is the new target\'s own', async () => {
+    const s = new Server()
+    await mount(s)
+    const value = (sel: string) => q<HTMLInputElement | HTMLTextAreaElement>(sel).value
+    const toInstance = async () => {
+      await select(q<HTMLSelectElement>('select[aria-label="Run on"]'), '4242')
+      await until(() => document.body.textContent?.includes('Not on instance 4242.') ?? false, 'the instance options')
+    }
+    const toPc = async () => {
+      await select(q<HTMLSelectElement>('select[aria-label="Run on"]'), 'pc')
+      await until(() => document.querySelector('select[aria-label="File of Run A"]') != null, 'This PC again')
+    }
+    // nothing typed: the instance offers no prompt, so there is none, and This PC has its own again
+    await toInstance()
+    expect(document.querySelector('textarea[aria-label="Text of prompt 1"]')).toBeNull()
+    await toPc()
+    expect(value('textarea[aria-label="Text of prompt 1"]')).toBe('a face of ohwx')
+    await typeIn(q<HTMLInputElement>('input[aria-label="Seeds"]'), '11, 22, 33')
+    await act(async () => {
+      const box = q<HTMLTextAreaElement>('textarea[aria-label="Text of prompt 1"]')
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(box, 'my own prompt')
+      box.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    for (const go of [toInstance, toPc]) {
+      await go()
+      expect(value('input[aria-label="Seeds"]')).toBe('11, 22, 33')
+      expect(value('input[aria-label="Strengths"]')).toBe('0.8, 1, 1.2')
+      expect(value('textarea[aria-label="Text of prompt 1"]')).toBe('my own prompt')
+      expect(value('textarea[aria-label="Text of prompt 2"]')).toBe('a body of ohwx')
+    }
+  })
+
   it('reuses the start key when the reply of a Start was lost, and a fresh one after an answer', async () => {
     const s = new Server()
     s.start = (n) => (n === 1 ? new TypeError('Failed to fetch') : { status: 409, body: { error: 'not_started', message: 'Not started: cuda:0 is busy (training).' } })

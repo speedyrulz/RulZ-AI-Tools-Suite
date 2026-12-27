@@ -86,4 +86,6 @@ if quant:
         assert torch.isfinite(deq).all(), base
     print(f"quantized layers turned back into weights ({len(sample)} checked): "
           f"mean relative error {sum(errs) / len(errs):.4f}, max {max(errs):.4f}")
-print("OK" if bad == 0 and plain == set(where) else "PROBLEMS FOUND")
+ok = bad == 0 and plain == set(where)
+print("OK" if ok else "PROBLEMS FOUND")
+sys.exit(0 if ok else 1)  # so a command chained after this one does not run on a damaged file

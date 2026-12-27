@@ -32,6 +32,7 @@ PINS_FILE = "pins.json"
 PINS_FORMAT = 1
 TRIES = 5  # on Windows another program can briefly lock a file
 WAIT_SECONDS = 0.05
+LARGE_TRIES = 16  # `replace` for files of several GB just written: a virus scan of one can take seconds (6 s in all)
 # the files of a complete checkpoint: rulzllm.checkpoint.FILES, which cannot be imported here (it needs torch)
 CHECKPOINT_FILES = ("lora.safetensors", "lora_config.json", "optimizer.pt", "rng.pt", "trainer_state.json")
 
@@ -144,14 +145,14 @@ def read_pins(job) -> set[int]:
     raise AssertionError("not reached")
 
 
-def replace(src, dst) -> None:
+def replace(src, dst, *, tries: int = TRIES) -> None:
     """os.replace, trying again for a moment while another program has one of the files open (Windows)."""
-    for attempt in range(TRIES):
+    for attempt in range(tries):
         try:
             os.replace(src, dst)
             return
         except PermissionError:
-            if attempt == TRIES - 1:
+            if attempt == tries - 1:
                 raise
             time.sleep(WAIT_SECONDS * (attempt + 1))
 

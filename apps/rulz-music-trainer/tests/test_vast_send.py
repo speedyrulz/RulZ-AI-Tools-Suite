@@ -2867,3 +2867,324 @@ def test_a_refused_label_is_a_warning_and_the_send_goes_on(world):  # review F2c
     m.installing, m.provisioned = False, True
     done = world.run_to_end(send["id"])
     assert done["state"] == "done" and world.market.rows[2]["label"] == "someone-was-quicker"
+
+
+# ---------------------------------------------------------------- lost connections and slow answers
+
+
+@pytest.mark.parametrize("where", ["jobs", "tests folder", "tree"])
+def test_one_dropped_connection_in_the_check_before_a_destroy_is_asked_again(tmp_path, where):
+    """It ended the lane's thread: the machine was only stopped, and every later send to it waited for ever."""
+    w = World(tmp_path, ids=())
+    w.mgr.executor = lambda iid, mark, func: w.fleet.submit(str(iid), "send", mark, func)  # the manager's own lanes
+    m = w.machines["500"] = Machine(500)
+    m.tree = {"t1": [("a.bin", 4)]}
+    send = w.create(instance=None, rent={"offer": offer()}, after="destroy")
+    w.market.rows[500].update(status="running", actual_status="running")
+    real_answer, real_remote, dropped = m.answer, w.fleet.remote_for, []
+
+    def drop():
+        dropped.append(where)
+        return len(dropped) == 1
+
+    def answer(args, config):
+        if args[:2] == {"jobs": ("jobs", "--all"), "tree": ("files", "t1")}.get(where) \
+                and (where != "tree" or args[-1] == "tree") and drop():
+            return 255, b"", b"Connection reset by peer"
+        return real_answer(args, config)
+
+    def remote_for(inst):
+        target = real_remote(inst)
+        run = target.run
+        target.run = lambda *a, **k: SimpleNamespace(returncode=255, stdout=b"", stderr=b"") \
+            if where == "tests folder" and "ls -A output/_tests" in a[0] and w.view(send["id"])["countdown"] == 0 \
+            and drop() else run(*a, **k)  # (0: the check after the countdown)
+        return target
+
+    m.answer, w.fleet.remote_for = answer, remote_for
+    done = w.run_to_end(send["id"])
+    assert dropped and done["state"] == "done"
+    assert w.market.of("destroy") == [("destroy", 500, True)] and not w.market.of("stop")
+    assert w.fleet.lanes[("500", "send")].thread.is_alive()
+
+
+def test_a_check_before_a_destroy_that_is_dropped_every_time_ends_in_a_stop(tmp_path):
+    w, send = rented_world(tmp_path)
+    m = w.machines["500"]
+    real = m.answer
+    m.answer = lambda args, config: (255, b"", b"reset") if args[:2] == ("jobs", "--all") else real(args, config)
+    began = w.clock.t
+    done = w.run_to_end(send["id"])
+    assert done["state"] == "done" and w.market.of("stop") == [("stop", 500)] and not w.market.of("destroy")
+    assert w.clock.t - began < 2 * 3600
+
+
+def test_a_lane_outlives_a_job_that_ends_with_system_exit():
+    lane = fleet_module.Lane("t")
+    ran = []
+
+    def exits():
+        raise SystemExit("ssh: connection reset")
+
+    lane.jobs.put(exits)
+    lane.jobs.join()
+    lane.jobs.put(lambda: ran.append(1))
+    lane.thread.join(0.2)  # (a dead thread is seen here, not in a join of the queue that never ends)
+    assert lane.thread.is_alive()
+    lane.jobs.join()
+    assert ran == [1]
+
+
+@pytest.mark.parametrize("there", ["run", "entry", "entry sent on"])
+def test_a_stop_that_does_not_come_through_is_followed_whatever_was_there_when_it_was_pressed(world, there):
+    """A run (or a queue entry) from before the stop was taken for a sign that the instance was started again: one look,
+    then no repeat and no alert, while it went on billing."""
+    later = {"family": "acestep15", "dataset": "datasets/anna", "output_dir": "output/later"}
+    world.fleet.add_instance(1)
+    world.machines["1"].run("old")
+    world.tick()
+    if there == "entry":
+        world.fleet.enqueue("later", later, instance=1)
+        world.fleet.update_run(world.fleet.runs()[0]["key"], lambda r: r.update(state="lost"))
+        world.fleet.tick = lambda *a, **k: None  # (only the entry is there to be seen)
+        world.machines["1"].running = None
+        assert [e["job"] for e in world.fleet.read()["queue"]["waiting"]] == ["later"]
+    if there == "entry sent on":  # the queue starts its run on the machine that did not stop
+        world.fleet.enqueue("later", later, instance=1)
+        world.machines["1"].finish()
+    world.market.stop_works = False
+    world.clock.t += 5
+    world.market.stop(1)
+    world.mgr.follow_stop(1)
+    for _ in range(40):
+        world.tick(30)
+    assert len(world.market.of("stop")) >= 2 and len(events(world, "send_alert")) == 1
+    assert len(world.mgr._read_stops()) == 1
+    assert there != "entry sent on" or "later" in [r["job"] for r in world.fleet.runs()]
+
+
+def test_a_rent_whose_checks_take_long_is_not_given_up_while_it_is_being_made(tmp_path):
+    w = World(tmp_path, ids=())
+    w.machines["500"] = Machine(500)
+    real, seen = w.market.rent, []
+
+    def slow(*a, **k):
+        for _ in range(5):  # vast.ai answers slowly before the request goes out, while the sends' own beat goes on
+            w.clock.t += 60
+            w.mgr.tick()
+        seen.extend(s["state"] for s in w.mgr.sends())
+        return real(*a, **k)
+
+    w.market.rent = slow
+    send = w.create(instance=None, rent={"offer": offer()}, after="stop")
+    assert seen == ["going"] and send["state"] == "going" and send["instance"] == 500 and not events(w, "send_failed")
+    w.market.rows[500].update(status="running", actual_status="running")
+    assert w.run_to_end(send["id"])["state"] == "done" and w.market.of("stop") == [("stop", 500)]
+
+
+def test_a_machine_that_arrives_for_a_send_already_given_up_is_used(tmp_path):
+    """Another program does the sends' beat: it cannot see that the rent is still being made here."""
+    w = World(tmp_path, ids=())
+    w.machines["500"] = Machine(500)
+    real, other = w.market.rent, w.new_manager()
+
+    def slow(*a, **k):
+        w.clock.t += 300
+        other.tick()
+        assert [s["state"] for s in other.sends()] == ["failed"]
+        return real(*a, **k)
+
+    w.market.rent = slow
+    send = w.create(instance=None, rent={"offer": offer()}, after="stop")
+    assert send["state"] == "going" and send["error"] is None and send["instance"] == 500
+    w.market.rows[500].update(status="running", actual_status="running")
+    assert w.run_to_end(send["id"])["state"] == "done" and w.market.of("stop") == [("stop", 500)]
+
+
+def test_a_rent_whose_program_ended_is_still_given_up(tmp_path):
+    w = World(tmp_path, ids=())
+    w.market.rent = lambda *a, **k: (_ for _ in ()).throw(KeyboardInterrupt())
+    with pytest.raises(KeyboardInterrupt):
+        w.create(instance=None, rent={"offer": offer()}, after="stop")
+    w.restart()
+    w.tick(300)
+    assert [s["state"] for s in w.mgr.sends()] == ["failed"]
+
+
+def test_a_rent_settled_between_the_two_looks_at_the_records_is_not_given_up(tmp_path):
+    w = World(tmp_path, ids=())
+    w.machines["500"] = Machine(500)
+    w.market.rent_error = MarketError("no clear answer", "pending", False, label="rulz-music-abc12345")
+    with pytest.raises(MarketError):
+        w.create(instance=None, rent={"offer": offer()}, after="stop")
+    sid = w.mgr.sends()[0]["id"]
+    w.tick(600)
+    real = {"rentals": w.market.rentals, "intents": w.market.intents}
+
+    def settling(name):  # the check of another window finds the machine right after this program's first look
+        def look():
+            got = real[name]()
+            if w.market.intent_rows:
+                w.market.intent_rows.clear()
+                w.market.rows[500] = mrow(500, label="rulz-music-abc12345", ours=True)
+                w.market.rented.append({"id": 500, "label": "rulz-music-abc12345", "send": sid, "price": 0.5})
+            return got
+        return look
+
+    w.market.rentals, w.market.intents = settling("rentals"), settling("intents")
+    w.tick()
+    w.tick()
+    assert w.view(sid)["instance"] == 500 and w.view(sid)["state"] in ("going", "waiting")
+
+
+def test_a_machine_started_just_before_this_pc_went_offline_is_still_stopped(world):
+    """The list from before the start says it is at rest: that counted as stopped, and nothing stopped it later."""
+    world.market.rows[1].update(status="exited", actual_status="exited", billing=False)
+    send = world.create(start=True, after="stop")
+    down = MarketError("Could not reach vast.ai.", "network", False)
+    real_list, real_stop = world.market.instances, world.market.stop
+    world.market.instances = world.market.stop = lambda *a, **k: (_ for _ in ()).throw(down)
+    world.tick(26 * 60)
+    world.tick()
+    assert world.view(send["id"])["state"] == "failed" and "could not be stopped" in world.view(send["id"])["error"]
+    world.market.instances, world.market.stop = real_list, real_stop
+    world.market.rows[1].update(status="running", actual_status="running")
+    for _ in range(3):
+        world.tick(130)
+    assert world.market.of("stop") == [("stop", 1)] and not world.market.rows[1]["billing"]
+
+
+@pytest.mark.parametrize("how", ["not made", "made", "never answered"])
+def test_a_destroy_without_a_clear_answer_is_asked_again(tmp_path, how):
+    w, send = rented_world(tmp_path)
+    w.machines["500"].tree = {"t1": [("a.bin", 4)]}
+    real, asked = w.market.destroy, []
+
+    def destroy(*a, **k):
+        asked.append(1)
+        if len(asked) == 1 or how == "never answered":
+            if how == "made":
+                w.market.rows.pop(500)
+            raise MarketError("vast.ai did not answer in time.", "network", False)
+        if 500 not in w.market.rows:
+            raise MarketError("not on your account", "gone", True)
+        return real(*a, **k)
+
+    w.market.destroy = destroy
+    done = w.run_to_end(send["id"])
+    assert done["state"] == "done"
+    if how == "never answered":
+        assert len(asked) == 3 and w.market.of("stop") == [("stop", 500)] and "destroy was refused" in done["result"]
+    else:
+        assert 500 not in w.market.rows and not w.market.of("stop") and "not destroyed" not in done["result"]
+
+
+def test_a_stop_is_followed_when_a_send_from_before_it_queues_its_run_afterwards(tmp_path):
+    """The send was still under way when Stop was pressed: the entry it queues later is no new use of the machine."""
+    w = World(tmp_path, executor="deferred")
+    send = w.create(after="leave")
+    w.until(lambda: w.jobs_deferred)
+    assert not w.view(send["id"])["entry"]
+    w.market.stop_works = False
+    w.market.stop(1)
+    w.mgr.follow_stop(1)
+    w.clock.t += 5
+    w.executor_kind = "inline"
+    w.jobs_deferred.pop(0)()
+    for _ in range(40):
+        w.tick(30)
+    assert "t1" in [r["job"] for r in w.fleet.runs()]
+    assert len(w.market.of("stop")) >= 2 and len(events(w, "send_alert")) == 1
+
+
+def test_a_retry_after_a_stop_that_did_not_come_through_is_a_new_use(world):
+    """Its run is queued under the same id as the one that was meant with the stop."""
+    send = world.create(after="leave")
+    assert not world.view(send["id"])["entry"]
+    world.market.stop_works = False
+    world.market.stop(1)
+    world.mgr.follow_stop(1)
+    world.mgr._fail(send["id"], "something failed", stop=False)
+    world.clock.t += 5
+    world.mgr.retry(send["id"])
+    for _ in range(40):
+        world.tick(30)
+    assert "t1" in [r["job"] for r in world.fleet.runs()]
+    assert len(world.market.of("stop")) == 1 and not world.mgr._read_stops()
+
+
+def test_a_retry_of_a_run_that_was_queued_after_the_stop_is_a_new_use(tmp_path):
+    """The run is there already, so nothing is queued again: the old stop must not end it after the click on Retry."""
+    w = World(tmp_path, executor="deferred")
+    send = w.create(after="leave")
+    w.until(lambda: w.jobs_deferred)
+    w.market.stop_works = False
+    w.market.stop(1)
+    w.mgr.follow_stop(1)
+    w.clock.t += 5
+    w.executor_kind = "inline"
+    w.jobs_deferred.pop(0)()
+    w.until(lambda: w.view(send["id"])["run"])
+    w.mgr._fail(send["id"], "something failed", stop=False)
+    w.mgr.retry(send["id"])
+    for _ in range(40):
+        w.tick(30)
+    assert len(w.market.of("stop")) == 1 and not w.mgr._read_stops()
+
+
+def test_a_second_click_on_stop_counts_from_the_second_click(world):
+    """The machine did not stop and was used again: the new run ends the first stop, not the one pressed after it."""
+    world.fleet.add_instance(1)
+    world.market.stop_works = False
+    world.market.stop(1)
+    world.mgr.follow_stop(1)
+    world.clock.t += 10
+    world.machines["1"].run("new")
+    world.fleet.tick()
+    world.clock.t += 40
+    world.market.stop(1)
+    world.mgr.follow_stop(1)
+    for _ in range(25):
+        world.tick(30)
+    assert len(world.market.of("stop")) >= 3 and len(events(world, "send_alert")) == 1
+    assert len(world.mgr._read_stops()) == 1
+
+
+@pytest.mark.parametrize("kind", ["stops", "pending_stops"])
+def test_an_old_list_from_before_the_start_does_not_end_a_stop(world, kind):
+    """The machine was started, then vast.ai's list could not be read: the list on record still shows it at rest."""
+    world.market.rows[1].update(status="exited", actual_status="exited", billing=False)
+    world.mgr._rows(fresh=True)
+    world.market.rows[1].update(status="running", actual_status="running", billing=True)
+    real = world.market.instances
+    world.market.instances = lambda: (_ for _ in ()).throw(MarketError("too many requests", "rate", True))
+    if kind == "stops":
+        world.mgr.follow_stop(1)  # accepted, not carried out
+    else:
+        world.machines["1"].down = True
+        with world.mgr._edit() as data:
+            data["pending_stops"].append({"instance": 1, "send": "x", "since": world.clock.t, "next": 0,
+                                          "alerted": False, "created": 0, "asked": world.clock.t})
+    world.tick(130)
+    assert len(world.mgr._read()[kind]) == 1 and not events(world, "send_alert")
+    world.market.instances = real
+    for _ in range(20):
+        world.tick(130)
+    assert world.market.of("stop") and not world.market.rows[1]["billing"] and not world.mgr._read()[kind]
+
+
+def test_a_given_up_send_whose_rent_gets_no_clear_answer_no_longer_says_nothing_was_rented(tmp_path):
+    w = World(tmp_path, ids=())
+    real, other = w.market.rent, w.new_manager()
+    w.market.rent_error = MarketError("no clear answer", "pending", False, label="rulz-music-abc12345")
+
+    def slow(*a, **k):
+        w.clock.t += 300
+        other.tick()
+        assert [s["state"] for s in other.sends()] == ["failed"]
+        return real(*a, **k)
+
+    w.market.rent = slow
+    with pytest.raises(MarketError):
+        w.create(instance=None, rent={"offer": offer()}, after="stop")
+    assert [(s["state"], s["error"]) for s in w.mgr.sends()] == [("waiting", None)]

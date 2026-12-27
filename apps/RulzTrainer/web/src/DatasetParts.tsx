@@ -1,6 +1,6 @@
 // Parts of the dataset page (phase 5): a job's progress, the two-call confirm, a picture with its caption box, the bulk
 // caption panel and the upload list. Styles are in datasets.css.
-import { useEffect, useState, useSyncExternalStore } from 'react'
+import { memo, useEffect, useState, useSyncExternalStore } from 'react'
 import * as I from './icons'
 import { ApiError, getJson, sendJson } from './api'
 import { toast } from './toast'
@@ -376,6 +376,28 @@ export function BulkPanel({ id, savers, onChanged }: { id: string; savers: Saver
 
 // ---------------------------------------------------------------- uploads
 
+/** One file of the queue. Only the rows that changed are drawn again: the list may hold thousands. */
+const UploadRow = memo(function UploadRow({ i, onResume, onCancel }: { i: UploadItem; onResume: (key: number) => void; onCancel: (key: number) => void }) {
+  const pct = i.size > 0 ? Math.round((i.sent / i.size) * 100) : i.state === 'done' ? 100 : 0
+  return (
+    <li className="ds-up__item">
+      <div className="ds-up__line">
+        <b className="ds-up__name" title={i.name}>{i.name}</b>
+        {i.state === 'waiting' && <span className="rz-muted"><I.Clock className="rz-icon" aria-hidden />Waiting</span>}
+        {i.state === 'sending' && <span className="rz-muted rz-tnum"><I.Upload className="rz-icon" aria-hidden />{pct}%</span>}
+        {i.state === 'done' && <span className="ds-up__ok"><I.Check className="rz-icon" aria-hidden />Uploaded{i.replaced ? ', replaced a file with the same name' : ''}</span>}
+        {i.state === 'failed' && <span className="ds-up__bad"><I.Error className="rz-icon" aria-hidden />Failed: {i.error}</span>}
+        {i.state === 'cancelled' && <span className="rz-muted"><I.Stop className="rz-icon" aria-hidden />Cancelled</span>}
+        {i.state === 'failed' && <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" onClick={() => onResume(i.key)}>Resume</button>}
+        {(i.state === 'waiting' || i.state === 'sending' || i.state === 'failed') && <button type="button" className="rz-btn rz-btn--ghost rz-btn--sm" aria-label={`Cancel the upload of ${i.name}`} onClick={() => onCancel(i.key)}>Cancel</button>}
+      </div>
+      {(i.state === 'sending' || i.state === 'failed') && (
+        <div className="rz-progress" role="progressbar" aria-label={`Upload of ${i.name}`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}><div className="rz-progress__fill" style={{ width: `${pct}%` }} /></div>
+      )}
+    </li>
+  )
+})
+
 export function UploadList({ items, onResume, onCancel, onCancelAll, onClear }: { items: UploadItem[]; onResume: (key: number) => void; onCancel: (key: number) => void; onCancelAll: () => void; onClear: () => void }) {
   if (items.length === 0) return null
   const finished = items.some((i) => i.state === 'done' || i.state === 'failed' || i.state === 'cancelled')
@@ -383,26 +405,7 @@ export function UploadList({ items, onResume, onCancel, onCancelAll, onClear }: 
   return (
     <section className="ds-up" aria-label="Uploads">
       <ul className="ds-up__list">
-        {items.map((i) => {
-          const pct = i.size > 0 ? Math.round((i.sent / i.size) * 100) : i.state === 'done' ? 100 : 0
-          return (
-            <li key={i.key} className="ds-up__item">
-              <div className="ds-up__line">
-                <b className="ds-up__name" title={i.name}>{i.name}</b>
-                {i.state === 'waiting' && <span className="rz-muted"><I.Clock className="rz-icon" aria-hidden />Waiting</span>}
-                {i.state === 'sending' && <span className="rz-muted rz-tnum"><I.Upload className="rz-icon" aria-hidden />{pct}%</span>}
-                {i.state === 'done' && <span className="ds-up__ok"><I.Check className="rz-icon" aria-hidden />Uploaded{i.replaced ? ', replaced a file with the same name' : ''}</span>}
-                {i.state === 'failed' && <span className="ds-up__bad"><I.Error className="rz-icon" aria-hidden />Failed: {i.error}</span>}
-                {i.state === 'cancelled' && <span className="rz-muted"><I.Stop className="rz-icon" aria-hidden />Cancelled</span>}
-                {i.state === 'failed' && <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" onClick={() => onResume(i.key)}>Resume</button>}
-                {(i.state === 'waiting' || i.state === 'sending' || i.state === 'failed') && <button type="button" className="rz-btn rz-btn--ghost rz-btn--sm" aria-label={`Cancel the upload of ${i.name}`} onClick={() => onCancel(i.key)}>Cancel</button>}
-              </div>
-              {(i.state === 'sending' || i.state === 'failed') && (
-                <div className="rz-progress" role="progressbar" aria-label={`Upload of ${i.name}`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}><div className="rz-progress__fill" style={{ width: `${pct}%` }} /></div>
-              )}
-            </li>
-          )
-        })}
+        {items.map((i) => <UploadRow key={i.key} i={i} onResume={onResume} onCancel={onCancel} />)}
       </ul>
       <div className="ds-bar">
         {live > 1 && <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" onClick={onCancelAll}>Cancel all</button>}

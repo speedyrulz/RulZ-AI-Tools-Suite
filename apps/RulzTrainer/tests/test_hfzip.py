@@ -588,6 +588,30 @@ def test_a_real_system_unzip_takes_the_password_without_a_command_line(tmp_path,
     assert e.value.kind == "password" and not (tmp_path / "out2").exists() and not (tmp_path / "out2.raw").exists()
 
 
+@pytest.mark.skipif(not HAS_UNZIP, reason="needs Linux and unzip")
+def test_unzip_gets_the_password_only_once_it_reads_it(tmp_path, monkeypatch):
+    """unzip prints its prompt, then turns echo off, which throws away what was typed before (here with a pause between
+    the two, as on a busy machine)."""
+    slow = tmp_path / "unzip"
+    slow.write_text(f"""#!{sys.executable}
+import os, sys, termios, time
+sys.stderr.write("password: "); sys.stderr.flush()
+time.sleep(0.5)
+new = termios.tcgetattr(0)
+new[3] &= ~termios.ECHO
+termios.tcsetattr(0, termios.TCSAFLUSH, new)
+word = sys.stdin.readline().strip()
+os.execvp("unzip", ["unzip", "-P", word] + sys.argv[1:])
+""", encoding="utf-8")
+    slow.chmod(0o755)
+    for i, child in enumerate(unzip_copies()):
+        monkeypatch.setattr(child, "STALL", 5.0)
+        z = zipcrypto_zip(tmp_path / f"z{i}.zip", IMAGES, "secret")
+        out = tmp_path / f"out{i}"
+        child.system_unzip(str(z), str(out), "secret", None, str(slow))
+        assert (out / "1.png").read_bytes() == IMAGES[0][1]
+
+
 @pytest.mark.skipif(not (HAS_UNZIP or HAS_7Z), reason="needs Linux and unzip, or Windows and 7-Zip")
 def test_a_cancel_stops_the_system_unzip_and_leaves_nothing(tmp_path):
     for i, child in enumerate(unzip_copies()):

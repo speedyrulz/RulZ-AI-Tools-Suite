@@ -10,7 +10,7 @@ PNGs and an animated WebP, and, given ComfyUI's frames of the same render, print
 
 MODEL is MiniMax H3's Ref2VA diffusion model (a ComfyUI single file named *ref2va*, or `--model-path
 MiniMaxAI/MiniMax-H3#ref2va`); TE is one of Comfy-Org/MiniMax-H3's text encoder files (all three carry the vision
-tower). `--config run.json` starts from a saved run's config (the flags override it). Needs a GPU: it loads the whole
+tower). `--config config.yaml` starts from a saved run's config (the flags override it). Needs a GPU: it loads the whole
 model (the text encoder and its vision tower first, freed before the transformer).
 
 The comparable ComfyUI workflow: "MiniMax H3 Reference to Video" (ref_image_size "match", the reference images in
@@ -22,7 +22,6 @@ Nothing runs at import."""
 from __future__ import annotations
 
 import argparse
-import json
 import sys
 import time
 from pathlib import Path
@@ -68,7 +67,7 @@ def parse_args(argv=None):
     p.add_argument("--text-encoder-file", default="", help="text_encoders/*.safetensors (with the vision tower)")
     p.add_argument("--vae-file", default="", help="vae/*.safetensors (MiniMax H3's video VAE)")
     p.add_argument("--tokenizer-path", default="", help="folder with the tokenizer (empty: downloaded)")
-    p.add_argument("--config", default="", help="a TrainConfig JSON (a run's config.json) to start from")
+    p.add_argument("--config", default="", help="a saved run's config.yaml to start from")
     p.add_argument("--lora", action="append", default=[], type=lora_arg, help="path[:strength]; may repeat")
     p.add_argument("--ref", action="append", default=[], required=True, help="a reference picture; up to 2")
     p.add_argument("--prompt", required=True, help="name the pictures as <Picture 1> / <Picture 2>")
@@ -95,7 +94,7 @@ def build_config(args):
     if args.model_path and (args.text_encoder_file or args.vae_file):
         raise SystemExit("--text-encoder-file / --vae-file go with a diffusion model file; with --model-path the "
                          "folder / repo's own text encoder and VAE are used")
-    base = json.loads(Path(args.config).read_text("utf-8")) if args.config else {}
+    base = TrainConfig.load(args.config).to_dict() if args.config else {}
     base.update(model_arch="minimax_h3", device=args.device, text_encoder_device=args.device,
                 sample_frames=snap_frames(args.frames), sample_width=int(args.width),
                 sample_height=int(args.height), sample_prompts=[args.prompt],

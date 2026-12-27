@@ -253,6 +253,11 @@ class Arch:
             return caption
         return f"{trigger}, {caption}" if caption else trigger
 
+    def rewrite_caption(self, caption: str, change) -> str:
+        """The caption with change(text) in the place of its description: all of a plain caption, one field of a
+        structured one. Default: the whole caption (Ideogram merges the text around a JSON caption itself)."""
+        return change(caption)
+
     def caption_file(self, image: Path, cfg: TrainConfig) -> Path:
         return image.with_suffix(cfg.caption_ext)
 
@@ -609,6 +614,9 @@ class FiboArch(Arch):
 
     def add_trigger(self, caption, trigger):
         return self._prompts.add_trigger(caption, trigger)
+
+    def rewrite_caption(self, caption, change):
+        return self._prompts.rewrite_caption(caption, change)
 
     @staticmethod
     def extra_lora_converter(state: dict) -> dict:
@@ -1918,6 +1926,25 @@ class Pan2Arch(Arch):
             if isinstance(data, dict) and self._trigger_into(data, trigger):
                 return json.dumps(data, ensure_ascii=False, separators=(",", ":"))
         return super().add_trigger(caption, trigger)
+
+    def rewrite_caption(self, caption, change):
+        """A structured caption's first-frame description, else its first event's; with neither, a first-frame
+        description of its own."""
+        try:
+            data = json.loads(caption or "")
+        except ValueError:
+            data = None
+        if not isinstance(data, dict):
+            return change(caption)
+        events = data.get("events")
+        first = events[0] if isinstance(events, list) and events else None
+        where, key = data, "init_frame_visual_description"
+        if not isinstance(data.get(key), str) and isinstance(first, dict) \
+                and isinstance(first.get("event_description"), str):
+            where, key = first, "event_description"
+        text = where.get(key)
+        where[key] = change(text if isinstance(text, str) else "")
+        return json.dumps(data, ensure_ascii=False, separators=(",", ":"))
 
     @staticmethod
     def _trigger_into(data: dict, trigger: str) -> bool:

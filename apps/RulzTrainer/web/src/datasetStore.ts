@@ -213,6 +213,11 @@ export const uploadHttp: UploadHttp = {
   there: thereAlready
 }
 
+/** While files go, the page hears of it at most this often: with thousands in the list every redraw is slow. */
+export const UPLOAD_DRAW_MS = 200
+/** While files go, the page reads its lists again at most this often (and once more when the queue is through). */
+export const UPLOAD_READ_MS = 2000
+
 /** The files of one dataset go one after another, in pieces of 8 MiB, whether or not its page is open. */
 export class UploadStore {
   items: UploadItem[] = []
@@ -223,6 +228,11 @@ export class UploadStore {
   private stopped = new Set<number>()
   private onDone: () => void = () => undefined
   private snap: { items: UploadItem[]; busy: boolean } | null = null
+  /** Runs while a change waits to be shown (`unshown`), or an arrival to be told (`untold`). */
+  private showTimer: ReturnType<typeof setTimeout> | null = null
+  private unshown = false
+  private tellTimer: ReturnType<typeof setTimeout> | null = null
+  private untold = false
   sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
 
   constructor(private id: string, private http: UploadHttp = uploadHttp) {}
@@ -237,7 +247,7 @@ export class UploadStore {
     return this.snap
   }
 
-  /** Called after each file arrives (the page that is open reads its list again). */
+  /** Called when files arrived (the page that is open reads its list again): at once, then at most every UPLOAD_READ_MS, and at the end. */
   setOnDone(fn: () => void): void {
     this.onDone = fn
   }
@@ -246,14 +256,45 @@ export class UploadStore {
     return this.items.some((i) => i.state === 'sending' || i.state === 'waiting')
   }
 
+  /** Tell the listeners now (what the person did, and the end of the queue). */
   private emit(): void {
+    if (this.showTimer != null) clearTimeout(this.showTimer)
+    this.showTimer = null
+    this.unshown = false
     this.snap = null
     this.listeners.forEach((l) => l())
   }
 
+  /** Tell the listeners of the queue's own progress: at once, then at most every UPLOAD_DRAW_MS. */
+  private progress(): void {
+    this.snap = null
+    if (this.showTimer != null) {
+      this.unshown = true
+      return
+    }
+    this.emit()
+    this.showTimer = setTimeout(() => {
+      this.showTimer = null
+      if (this.unshown) this.progress()
+    }, UPLOAD_DRAW_MS)
+  }
+
+  private arrived(): void {
+    if (this.tellTimer != null) {
+      this.untold = true
+      return
+    }
+    this.untold = false
+    this.onDone()
+    this.tellTimer = setTimeout(() => {
+      this.tellTimer = null
+      if (this.untold) this.arrived()
+    }, UPLOAD_READ_MS)
+  }
+
   private patch(k: number, p: Partial<UploadItem>): void {
     this.items = this.items.map((i) => (i.key === k ? { ...i, ...p } : i))
-    this.emit()
+    this.progress()
   }
 
   add(files: UploadSource[]): void {
@@ -266,6 +307,7 @@ export class UploadStore {
   resume(k: number): void {
     this.stopped.delete(k)
     this.patch(k, { state: 'waiting', error: null })
+    this.emit()
     void this.pump()
   }
 
@@ -275,11 +317,21 @@ export class UploadStore {
     if (!it || (it.state !== 'waiting' && it.state !== 'sending' && it.state !== 'failed')) return
     this.stopped.add(k)
     this.abort.get(k)?.abort()
-    if (it.state !== 'sending') this.patch(k, { state: 'cancelled', error: null })
+    if (it.state !== 'sending') {
+      this.patch(k, { state: 'cancelled', error: null })
+      this.emit()
+    }
   }
 
+  /** As cancel() for every file, in one pass: thousands may wait. */
   cancelAll(): void {
-    for (const i of this.items) this.cancel(i.key)
+    this.items = this.items.map((i) => {
+      if (i.state !== 'waiting' && i.state !== 'sending' && i.state !== 'failed') return i
+      this.stopped.add(i.key)
+      return i.state === 'sending' ? i : { ...i, state: 'cancelled', error: null }
+    })
+    this.abort.forEach((a) => a.abort())
+    this.emit()
   }
 
   clear(): void {
@@ -308,7 +360,7 @@ export class UploadStore {
             alreadyThere: (name, size) => this.http.there(this.id, name, size)
           }, next.resumeAt, this.items.find((i) => i.key === next.key)?.uid)
           this.patch(next.key, { state: 'done', sent: next.size, replaced: r.replaced })
-          this.onDone()
+          this.arrived()
         } catch (e) {
           if (e instanceof UploadCancelled || this.stopped.has(next.key)) this.patch(next.key, { state: 'cancelled', error: null })
           else {
@@ -321,6 +373,13 @@ export class UploadStore {
       }
     } finally {
       this.running = false
+      this.emit()
+      if (this.tellTimer != null) clearTimeout(this.tellTimer)
+      this.tellTimer = null
+      if (this.untold) {
+        this.untold = false
+        this.onDone()
+      }
     }
   }
 }

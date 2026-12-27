@@ -101,6 +101,26 @@ def test_find_pairs_centres_each_song_once(monkeypatch):
     assert len(calls) == len(songs)  # it was twice per pair before
 
 
+def test_find_pairs_uses_one_blas_thread_and_puts_the_count_back(monkeypatch):
+    # a thread per visible CPU for a tiny matrix stalled the comparison where fewer CPUs may be used
+    threadpoolctl = pytest.importorskip("threadpoolctl")
+
+    def blas_threads():
+        return [p["num_threads"] for p in threadpoolctl.threadpool_info() if p["user_api"] == "blas"]
+
+    songs, ref = random_songs(4)
+    seen = []
+    real = duplicates._score_centred
+    monkeypatch.setattr(duplicates, "_score_centred", lambda *a: seen.append(max(blas_threads())) or real(*a))
+    with threadpoolctl.threadpool_limits(2, "blas"):
+        before = blas_threads()
+        if max(before, default=1) < 2:
+            pytest.skip("numpy's BLAS has one thread here")
+        duplicates.find_pairs(songs, 0.5, ref)
+        assert seen and set(seen) == {1}
+        assert blas_threads() == before
+
+
 def test_a_bad_song_only_fails_when_a_pair_needs_it():
     songs = {"a": np.ones((2, 4), dtype=np.float32)}
     assert duplicates.find_pairs(songs, 0.5, np.array([1.0, 0, 0, 0])) == []  # one song: no pair, no centring

@@ -820,7 +820,7 @@ The everyday settings with their config names and defaults, for anyone who edits
 | `resolution_step_up` | off | Trains the lowest resolution first and moves up when the likeness probes stop improving: `step_up_patience` (1) probes without improvement before moving up, `step_up_stop_patience` (1) at the top before stopping. Needs likeness probes; not with region sweeps, unless `step_up_holdout` is on. |
 | `step_up_holdout` | off | Since 4.141.0 (*Step up on the held-out photos*): the step-up and the stop at the top follow the held-out photos' score instead of the likeness probes. See the list under this table. |
 | `flip_augment` | off | Flips pictures left to right. Hull's body regions refuse it. |
-| `caption_ext` | `.txt` | The caption file's extension. |
+| `caption_ext` | `.txt` | The caption file's extension, with or without its dot. |
 | `trigger_word` | empty | The trigger word. A dataset entry can set its own. |
 | `caption_dropout` | 0.05 | Share of steps that drop the caption (0 to 1). `caption_dropout_keep_trigger` (on) keeps the trigger word in a dropped caption: the dataset's own, else the run's, and with LoRA Isolation the joined word. |
 | `cep_gamma` | 0 | Caption embedding noise (Conditional Embedding Perturbation), since 5.20.0: random noise on the encoded captions while training, in percent of each token's size (0 = off, up to 15). OneTrainer suggests 2; not yet measured here. |

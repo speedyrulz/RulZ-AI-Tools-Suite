@@ -77,6 +77,7 @@ DEADLINES = {"boot": 25 * 60.0, "reach": 10 * 60.0, "setup": 45 * 60.0, "queue":
 RACY_NS = 200_000_000  # a sends.json newer than this (ns) is read again next time (see _shared)
 ERRORS_KEPT = 100  # of SendManager.errors, the newest
 DCHECK_LIMIT = 600.0  # a check before a destroy that has not answered in this long counts as failed
+DESTROY_TRIES = 3  # requests to destroy without a clear answer, before the instance is stopped instead
 COUNTDOWN = 180.0  # seconds from "every condition holds" to the after-run action
 LOOK_EVERY = 15.0  # seconds between this manager's own looks at an instance (the Fleet's last look is used when newer)
 LIST_EVERY = 20.0  # seconds between looks at vast.ai's list
@@ -265,6 +266,7 @@ class SendManager:
         self._guard = threading.Lock()
         self._cancel: dict[str, threading.Event] = {}
         self._running: set[str] = set()
+        self._asking: set[str] = set()  # the sends whose rent this program is inside of now (see _do_rent)
         self._plans: dict[str, rulz_plan.SendPlan] = {}
         self._looks: dict[str, tuple[float, dict]] = {}
         self._rows_map: dict[int, dict] = {}
@@ -704,8 +706,8 @@ class SendManager:
                 self._hold_pending(p, "A send is using the instance")
                 continue
             row = self._rows().get(iid)
-            if (row is None and self._confirmed_gone(iid)) or (
-                    row is not None and not row["billing"] and row["status"] != "running"):
+            if (row is None and self._confirmed_gone(iid)) or (  # (_rows_ok: an old list may be from before its start)
+                    self._rows_ok and row is not None and not row["billing"] and row["status"] != "running"):
                 self._drop_pending(iid)
                 self._warn(p["send"], "stop", None)
                 continue
@@ -1078,6 +1080,7 @@ class SendManager:
                 return self.get(sid)
             self._mut(sid, lambda s: s["steps"]["boot"].update(text="vast.ai is starting it"))
         if rent:
+            self._asking.add(sid)
             try:
                 rental = self.market.rent(rent.get("offer"), rent.get("filters"), rent.get("template"),
                                           rent.get("disk"), f"send {job}", rent.get("bid"), sid,
@@ -1088,7 +1091,8 @@ class SendManager:
                     raise
                 label = ((getattr(e, "data", None) or {}).get("label") or "") if isinstance(e, MarketError) else ""
                 now = self.now()
-                self._mut(sid, lambda s: s.update(label=label or s["label"], state="waiting",
+                self._mut(sid, lambda s: s.update(label=label or s["label"], state="waiting", error=None,
+                                                  failed_step=None,  # (given up meanwhile: see _adopt_rental)
                                                   renting_since=None if label else now))
                 self._note(sid, "vast.ai gave no clear answer: the app is checking your account for the rent",
                            waiting=True)
@@ -1096,6 +1100,8 @@ class SendManager:
                     raise
                 raise MarketError("The rent request got no clear answer, so it may have been made. The app is "
                                   "checking your vast.ai instances for it.", "pending", False) from None
+            finally:  # (by now the rental, an intent or a new renting_since says how it went)
+                self._asking.discard(sid)
             self._adopt_rental(sid, rental)
         return self.get(sid)
 
@@ -1184,6 +1190,11 @@ class SendManager:
 
     def _adopt_rental(self, sid: str, rental: dict) -> None:
         def change(s):
+            if s["state"] == "failed" and s["step"] == "rent" and s["instance"] is None:
+                # given up while another program was still renting (or this PC slept): the machine is there and bills,
+                # so the send goes on with it
+                s["state"], s["error"], s["failed_step"] = "going", None, None
+                s["steps"]["rent"].update(state="going", ended=None)
             s["instance"], s["label"], s["renting_since"] = int(rental["id"]), rental.get("label") or "", None
             s["per_hour"] = rental.get("real_price") or rental.get("price")
             if rental.get("price_over") and rental.get("note"):
@@ -1428,24 +1439,34 @@ class SendManager:
                    for x in sends)
 
     def _stale_stop(self, stop: dict) -> bool:
-        """A stop asked for before the instance was used again: for a newer send, or with a run or a queue entry active
-        there."""
+        """A stop asked for before the instance was used again: for a newer send, or with a run or a queue entry there
+        that is newer than the stop. What was there already when Stop was pressed is what the stop is for, so it says
+        nothing."""
         iid = stop["instance"]
         if self._newer_send(self._peek(), stop):
             return True
-        if entries_on(self.fleet.read(), iid):
+        queued = stop.get("queued") or ()  # (the queue sends on to a machine that did not stop: no sign of a new start)
+        if any((e.get("added") or 0) > stop["requested"] and e["id"] not in queued
+               for e in entries_on(self.fleet.read(), iid)):
             return True
-        return any(r.get("state") == "running" for r in self.fleet.runs(instance=iid))
+        return any(r.get("state") == "running" and (r.get("started") or r.get("first_seen") or 0) > stop["requested"]
+                   and r.get("entry") not in queued for r in self.fleet.runs(instance=iid))
 
     def follow_stop(self, instance_id: int) -> None:
         """Follow a stop somebody else sent (a click on Stop) until vast.ai no longer reports the instance running; a
         still-running instance after ten minutes is a loud alert (amendment 6)."""
-        now = self.now()
+        now, queue = self.now(), self.fleet.read()["queue"]
+        queued = [e["id"] for e in queue["waiting"] + queue["active"]]
         with self._edit() as data:
             self._mark_stop(data, int(instance_id))
-            if not any(x["instance"] == int(instance_id) for x in data["stops"]):
-                data["stops"].append({"instance": int(instance_id), "requested": now, "next": now + STOP_EVERY,
-                                      "alerted": False, "after_run": False, "sends": []})
+            # (a send on its way there queues its run under its own id, maybe only after this)
+            queued += [x["id"] for x in data["sends"] if x["instance"] == int(instance_id) and x["state"] in LIVE]
+            new = {"requested": now, "next": now + STOP_EVERY, "alerted": False, "queued": queued}
+            known = next((x for x in data["stops"] if x["instance"] == int(instance_id)), None)
+            if known is None:
+                data["stops"].append({"instance": int(instance_id), "after_run": False, "sends": [], **new})
+            else:  # clicked again: what came between the two clicks is meant too
+                known.update(new, failed=False, sent_at=now)
 
     # ---------------------------------------------------------------- tick
 
@@ -1866,18 +1887,22 @@ class SendManager:
         if s["instance"] is not None:
             self._advance(sid, "rent", "rented")
             return
+        # its reads before the request can take longer than the grace (a slow vast.ai). Looked at before the two reads
+        # here, and the intent before the rentals: a rent that is settled in between would be in neither
+        renting = sid in self._asking or bool(s.get("renting_since")
+                                              and self.now() - s["renting_since"] < RENT_GRACE)
+        intent = next((i for i in self.market.intents() if i.get("send") == sid), None)
         rental = next((r for r in self.market.rentals() if r.get("send") == sid), None)
         if rental is not None:
             self._adopt_rental(sid, rental)
             self._advance(sid, "rent", "rented")
             return
-        intent = next((i for i in self.market.intents() if i.get("send") == sid), None)
         if intent is not None:
             self._mut(sid, lambda x: x.update(label=intent["label"]))
             text = intent.get("message") or "checking your vast.ai account for the rent"
             self._note(sid, text, waiting=True)
             return
-        if s.get("renting_since") and self.now() - s["renting_since"] < RENT_GRACE:
+        if renting:
             return
         self._fail(sid, "The rent request was not settled: no instance of it was found. Nothing was rented that this "
                         "app knows of.", stop=False, step="rent")
@@ -2642,16 +2667,18 @@ class SendManager:
             check = {"state": "done", "no_foreign": False, "tests_empty": False, "tree_ok": False, "at": self.now()}
             for gid in gids:  # a check that never answered counts as failed: the destroy falls back to a stop
                 self._mut(gid, lambda x: x.update(dcheck=check))
-        if check.get("state") == "going":
+        again = check.get("state") == "going" and bool(check.get("again"))  # (a dropped connection: asked once more)
+        if check.get("state") == "going" and not again:
             facts["check_pending"] = True
             return facts
         if check.get("state") != "done" or (check.get("at") or 0) < need:
+            started = check["started"] if again else self.now()  # (DCHECK_LIMIT counts over every try)
             for gid in gids:
-                self._mut(gid, lambda x: x.update(dcheck={"state": "going", "at": None, "started": self.now()}))
+                self._mut(gid, lambda x: x.update(dcheck={"state": "going", "at": None, "started": started}))
             keys = [r["key"] for r in ours]
             if self.executor(iid, ("dcheck", iid), lambda: self._dcheck(iid, gids, keys)) is False:
                 for gid in gids:
-                    self._mut(gid, lambda x: x.update(dcheck=None))
+                    self._mut(gid, lambda x: x.update(dcheck=check if again else None))
             check = (self._raw(gids[0]) or {}).get("dcheck") or {}
             if check.get("state") != "done" or (check.get("at") or 0) < need:
                 facts["check_pending"] = True
@@ -2678,7 +2705,10 @@ class SendManager:
             # the race folders of these very sends, so a foreign job still keeps the instance from being destroyed
             own_races = {x["job"] for x in (self._raw(sid) for sid in ids) if x and x.get("race")}
             result["no_foreign"] = names <= ({r["job"] for r in recs} | own_races)
-            result["tests_empty"] = target.run('[ -z "$(ls -A output/_tests 2>/dev/null)" ]', timeout=60).returncode == 0
+            code = target.run('[ -z "$(ls -A output/_tests 2>/dev/null)" ]', timeout=60).returncode
+            if code in (remote.SSH_FAILED, remote.TIMED_OUT):  # no answer is not "not empty"
+                raise SystemExit("the instance did not answer")
+            result["tests_empty"] = code == 0
             missing = self._missing(target, recs)
             if missing:
                 for key in keys:
@@ -2690,6 +2720,11 @@ class SendManager:
             result["tree_ok"] = not missing
         except Exception:  # noqa: BLE001  (whatever went wrong, the answer is "not proven": a stop, not a destroy)
             pass
+        except SystemExit:  # the instance refused or dropped a command (Remote.agent_json): asked again at the next
+            for sid in ids:  # look, until DCHECK_LIMIT
+                self._mut(sid, lambda x: x["dcheck"].update(again=True)
+                          if (x.get("dcheck") or {}).get("state") == "going" else None)
+            return
         result["at"] = self.now()
         for sid in ids:
             self._mut(sid, lambda x: x.update(dcheck=result))
@@ -2714,7 +2749,16 @@ class SendManager:
             try:
                 self.market.destroy(iid, require_rental=True)
             except MarketError as e:
-                action, reason = "stop", f"destroy was refused: {e.message}"
+                tries = 1 + max(s.get("destroy_tries") or 0 for s in group)
+                if e.kind == "gone" and iid not in self._rows(fresh=True) and self._rows_ok:
+                    pass  # an earlier request did get through
+                elif not e.definite and tries < DESTROY_TRIES:  # it may bill on: asked again after a fresh check
+                    for sid in ids:
+                        self._mut(sid, lambda x: x.update(destroy_tries=tries, countdown_at=self.now() + LOOK_EVERY))
+                        self._note(sid, "vast.ai gave no clear answer to the destroy: asking again")
+                    return
+                else:
+                    action, reason = "stop", f"destroy was refused: {e.message}"
         if action == "destroy":
             self._event("instance_destroyed_after_run", instance=iid, sends=ids)
             result = "The instance was destroyed after the run."
@@ -2740,8 +2784,8 @@ class SendManager:
         "already" (vast.ai says it is not billing) or "failed" (kept: tick() asks again every 2 minutes)."""
         iid = int(iid)
         row = self._rows(fresh=True).get(iid)
-        if row is not None and not row["billing"] and row["status"] != "running":
-            return "already"
+        if self._rows_ok and row is not None and not row["billing"] and row["status"] != "running":
+            return "already"  # (a list that could not be read now may still show it at rest from before its start)
         now = self.now()
 
         def keep(failed: bool, alerted: bool) -> None:
@@ -2812,7 +2856,11 @@ class SendManager:
             if row is None and not self._confirmed_gone(iid):
                 update(next=now + STOP_EVERY)  # not listed: unclear, not proof
                 continue
-            if row is None or (row["status"] != "running" and not row["billing"]):
+            resting = row is None or (row["status"] != "running" and not row["billing"])
+            if resting and not self._rows_ok:
+                update(next=now + STOP_EVERY)  # the list could not be read: the old one may be from before its start
+                continue
+            if resting:
                 with self._edit() as data:
                     data["stops"] = [x for x in data["stops"] if x["instance"] != iid]
                 for sid in stop["sends"]:
