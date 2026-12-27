@@ -89,6 +89,9 @@ const DELTA_EVERY_MS = 250
 const SAVE_MIN_MS = 1000
 const SAVE_MAX_MS = 30_000
 const SAVE_WAIT_FACTOR = 100
+/** Every save copies and writes the whole run, so the verdicts on a run with this much text are saved together, this long after the first. */
+const BIG_RUN_CHARS = 1_000_000
+const VERDICT_SAVE_MS = 2500
 /** After this many failed outputs in a row the judge stops: the model or its server is the problem, not the output. */
 const JUDGE_FAILS_IN_A_ROW = 5
 /** How long the judge leaves the model alone after an output when someone else asked for it: longer than others wait between tries. */
@@ -102,8 +105,8 @@ export class DatasetService {
   private active = new Map<string, Active>()
   /** The last save of each run, until it ended. */
   private saving = new Map<string, Promise<void>>()
-  /** Runs with finished items that are not saved yet. */
-  private saveTimers = new Map<string, NodeJS.Timeout>()
+  /** Runs with finished items or verdicts that are not saved yet, and when they will be. */
+  private saveTimers = new Map<string, { timer: NodeJS.Timeout; due: number }>()
   /** How long the last save of a run took. */
   private saveMs = new Map<string, number>()
   /** Runs whose last save failed, with the sentence for the user. */
@@ -190,17 +193,24 @@ export class DatasetService {
   }
 
   private dropTimer(id: string): void {
-    clearTimeout(this.saveTimers.get(id))
+    clearTimeout(this.saveTimers.get(id)?.timer)
     this.saveTimers.delete(id)
   }
 
-  private saveSoon(run: DatasetRun): void {
+  private saveSoon(run: DatasetRun, wait = Math.min(SAVE_MAX_MS, Math.max(SAVE_MIN_MS, (this.saveMs.get(run.id) ?? 0) * SAVE_WAIT_FACTOR))): void {
     if (this.closing) return void this.save(run)
-    if (this.saveTimers.has(run.id)) return
-    const wait = Math.min(SAVE_MAX_MS, Math.max(SAVE_MIN_MS, (this.saveMs.get(run.id) ?? 0) * SAVE_WAIT_FACTOR))
-    const t = setTimeout(() => void this.save(run), wait)
-    t.unref()
-    this.saveTimers.set(run.id, t)
+    const due = performance.now() + wait
+    // One save for all that waits, at the earliest time asked for.
+    if ((this.saveTimers.get(run.id)?.due ?? Infinity) <= due) return
+    this.dropTimer(run.id)
+    const timer = setTimeout(() => void this.save(run), wait)
+    timer.unref()
+    this.saveTimers.set(run.id, { timer, due })
+  }
+
+  private isBig(run: DatasetRun): boolean {
+    let chars = 0
+    return run.items.some((i) => (chars += i.output.length + (i.edited?.length ?? 0)) > BIG_RUN_CHARS)
   }
 
   private changed(run: DatasetRun): void {
@@ -317,7 +327,9 @@ export class DatasetService {
       if (itemText(item) !== before) delete item.judged
     }
     this.itemChanged(run, item)
-    void this.save(run)
+    // A text the user typed is never left waiting.
+    if (patch.edited === undefined && this.isBig(run)) this.saveSoon(run, VERDICT_SAVE_MS)
+    else void this.save(run)
     return structuredClone(item)
   }
 

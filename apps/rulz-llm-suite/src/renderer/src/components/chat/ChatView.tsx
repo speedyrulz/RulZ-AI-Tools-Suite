@@ -50,14 +50,22 @@ export function ChatView() {
     composer.current?.focus()
   }, [current?.id])
 
+  const dropHint = drag.active && (
+    <div className="pointer-events-none absolute inset-3 flex flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-accent bg-bg/85 text-accent">
+      <Upload size={28} />
+      <div className="text-sm font-medium">Drop images, PDFs, Office or text files to attach</div>
+    </div>
+  )
+
   if (!current) {
     // Typing here starts a new chat, so the composer is always available.
     return (
-      <div className="flex h-full flex-col">
+      <div className="relative flex h-full flex-col" {...drag.handlers}>
         <div className="min-h-0 flex-1">
           <EmptyState />
         </div>
         <Composer ref={composer} />
+        {dropHint}
       </div>
     )
   }
@@ -164,12 +172,7 @@ export function ChatView() {
       <Composer ref={composer} />
       <HandoffDialogs />
 
-      {drag.active && (
-        <div className="pointer-events-none absolute inset-3 flex flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-accent bg-bg/85 text-accent">
-          <Upload size={28} />
-          <div className="text-sm font-medium">Drop images, PDFs, Office or text files to attach</div>
-        </div>
-      )}
+      {dropHint}
     </div>
   )
 }

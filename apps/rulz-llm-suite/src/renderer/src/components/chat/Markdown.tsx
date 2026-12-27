@@ -3,10 +3,11 @@ import { Check, Code, Copy, LoaderCircle, TriangleAlert, Workflow } from 'lucide
 import { Children, createContext, isValidElement, memo, useContext, useMemo, useState, type ReactElement, type ReactNode } from 'react'
 import ReactMarkdown, { type Components, type Options } from 'react-markdown'
 import rehypeKatex from 'rehype-katex'
-import remarkGfm from 'remark-gfm'
 import remarkMath from 'remark-math'
 import { type PlaceRef, type SearchField, searchPattern } from '@shared/chatSearch'
 import { cn } from '../../lib/format'
+import { gfm } from '../../lib/gfm'
+import { remarkMathRule } from '../../lib/mathRule'
 import { liveBlocks, liveCodeHead } from '../../lib/mdBlocks'
 import { useFind } from '../../stores/find'
 import { PageBoundary } from '../PageBoundary'
@@ -22,21 +23,34 @@ const TOO_DEEP = /^([ \t]*)(>|[-+*](?=[ \t])|\d{1,9}(?=[.)][ \t]))(?=[.)]?[ \t]*
 /** Escapes the first mark of such a line, so it shows as the plain text it is. */
 const flattenDeep = (src: string): string => src.replace(TOO_DEEP, (_m, indent: string, mark: string) => (/\d/.test(mark) ? `${indent}${mark}\\` : `${indent}\\${mark}`))
 
+/** Code: a ``` or ~~~ fence (also right after a list mark; one still being written runs to the end), and code between double or single backticks. */
+const CODE = /(`{3,})[\s\S]*?(?:\1|$)|(?<![^\n])[ \t>]*(?:(?:[-+*]|\d{1,9}[.)])[ \t>]+)*(~{3,})[\s\S]*?(?:\n[ \t>]*\2|$)|``(?:[^`\n]|`(?!`))*``|`[^`\n]*`/g
+
+/** Changes the text between the pieces of code. */
+function outsideCode(src: string, change: (text: string) => string): string {
+  let out = ''
+  let at = 0
+  for (const m of src.matchAll(CODE)) {
+    out += change(src.slice(at, m.index)) + m[0]
+    at = m.index + m[0].length
+  }
+  return out + change(src.slice(at))
+}
+
 /**
  * Models often write LaTeX as \( … \) and \[ … \]; remark-math only knows $ and $$.
  * Fenced and inline code are left untouched. Lines nested far too deep are made plain text (flattenDeep).
  */
 export function normalizeMath(src: string): string {
-  return src
-    .split(/(```[\s\S]*?(?:```|$)|`[^`\n]*`)/g)
-    .map((part, i) =>
-      i % 2 === 1
-        ? part
-        : flattenDeep(part)
-            .replace(/\\\[([\s\S]+?)\\\]/g, (_m, body: string) => `\n$$\n${body.trim()}\n$$\n`)
-            .replace(/\\\(([\s\S]+?)\\\)/g, (_m, body: string) => `$${body.trim()}$`)
-    )
-    .join('')
+  return outsideCode(src, (part) =>
+    flattenDeep(part)
+      .replace(/\\\[([\s\S]+?)\\\]/g, (_m, body: string) => `\n$$\n${body.trim()}\n$$\n`)
+      .replace(/\\\(([\s\S]+?)\\\)(?=(\w?))/g, (_m, body: string, next: string) => {
+        const math = body.trim()
+        // Two dollars where one would not count as a formula (lib/mathRule.ts), as in \(n\)2. Not over several lines: that would be a block.
+        return next && !math.includes('\n') ? `$$${math}$$` : `$${math}$`
+      })
+  )
 }
 
 /** `live`: the text is still streaming, so skip language detection (it tries every grammar). */
@@ -168,7 +182,7 @@ const components: Components = {
 
 const liveComponents: Components = { ...components, pre: makePre(true) }
 
-const remarkPlugins: Options['remarkPlugins'] = [remarkGfm, [remarkMath, { singleDollarTextMath: true }]]
+const remarkPlugins: Options['remarkPlugins'] = [gfm, [remarkMath, { singleDollarTextMath: true }], remarkMathRule]
 const rehypePlugins: Options['rehypePlugins'] = [rehypeKatex]
 
 /** Text whose Markdown cannot be drawn (nested too deep, say) shows as it was written, not as an empty window. */

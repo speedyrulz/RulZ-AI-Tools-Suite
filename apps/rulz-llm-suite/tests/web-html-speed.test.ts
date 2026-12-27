@@ -4,7 +4,7 @@ import { htmlTitle, htmlToText } from '../src/main/web/html'
 
 describe('a malformed page', () => {
   // The old expressions took minutes to hours on these: they looked to the end of the page again at each opening.
-  it.each(['<!--', '<', '<p ', '<script ', '<nav>', '<head><nav>', '<h1 ', '<li ', '<title>', '<title', '</p ', '&', '<script></nav>'])('with many "%s" is read in a moment', (piece) => {
+  it.each(['<!--', '<', '<p ', '<script ', '<nav>', '<head><nav>', '<h1 ', '<li ', '<title>', '<title', '</p ', '&', '<script></nav>', '<nav-x>', '</nav-', '<nav-'])('with many "%s" is read in a moment', (piece) => {
     const html = piece.repeat(Math.floor((1024 * 1024) / piece.length))
     const t = performance.now()
     htmlToText(html)
@@ -23,6 +23,14 @@ describe('page text', () => {
     ['CDATA and a < in text', '<p>1 < 2</p><![CDATA[x > y]]><p>z', '1 y]]>\nz'],
     ['text after the last tag', '<b>x</b> tail < end', 'x tail < end']
   ])('keeps its form: %s', (_what, html, text) => {
+    expect(htmlToText(html)).toBe(text)
+  })
+
+  it.each([
+    ['nav-bar', '<nav-bar><a>Home</a></nav-bar><main><h1>Title</h1><p>The whole article.</p></main><nav>links</nav><p>end</p>', 'Home\n\n# Title\n\nThe whole article.\n\nend'],
+    ['svg-icon', '<Svg-Icon name="x"></svg-icon><h1>Title</h1><p>Intro.</p><p><button><svg><path/></svg></button> tail</p>', '# Title\n\nIntro.\n\ntail'],
+    ['button-group', '<button-group>a</button-group><p>One.</p><button>Go</button><p>two</p>', 'a\nOne.\n\ntwo']
+  ])("keeps the article after a page's own element <%s>", (_name, html, text) => {
     expect(htmlToText(html)).toBe(text)
   })
 

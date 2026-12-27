@@ -18,6 +18,8 @@ let queue: Uint8Array[] = []
 let audio: HTMLAudioElement | null = null
 let url: string | null = null
 let allMade = false
+/** Whether this read already told the user that its audio cannot be played: once is enough for all its parts. */
+let failed = false
 /** Counts reads and stops, so an answer to an earlier read of the same message is told apart from the current one. */
 let turn = 0
 
@@ -39,14 +41,21 @@ function playNext(): void {
     audio = null
     playNext()
   }
+  const fail = (): void => {
+    if (audio !== el) return
+    if (!failed) toast.error('The audio could not be played.')
+    failed = true
+    done()
+  }
   el.onended = done
-  el.onerror = done
-  void el.play().catch(done)
+  el.onerror = fail
+  void el.play().catch(fail)
 }
 
 function reset(): void {
   queue = []
   allMade = false
+  failed = false
   if (audio) {
     audio.onended = null
     audio.onerror = null

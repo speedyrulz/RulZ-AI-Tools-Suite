@@ -376,6 +376,37 @@ function shortLine(line: string, at: number): string {
   return `${start > 0 ? '…' : ''}${line.slice(cutAt(line, start), cutAt(line, end))}${end < line.length ? '…' : ''}`
 }
 
+/** The byte order mark of UTF-16 text at the start of a file, or null. Windows writes .reg, .inf and .rc files this way. */
+function utf16Mark(b: Buffer): 'le' | 'be' | null {
+  if (b.length < 2) return null
+  return b[0] === 0xff && b[1] === 0xfe ? 'le' : b[0] === 0xfe && b[1] === 0xff ? 'be' : null
+}
+
+/** From the start of a file: a zero byte means it is not text, except in UTF-16. */
+const looksBinary = (head: Buffer): boolean => !utf16Mark(head) && head.includes(0)
+
+/** A text file's bytes as text, without its byte order mark. */
+function decodeText(b: Buffer): string {
+  const mark = utf16Mark(b)
+  if (mark === 'le') return b.toString('utf16le', 2)
+  if (mark === 'be') return Buffer.from(b.subarray(2, 2 + ((b.length - 2) & ~1))).swap16().toString('utf16le')
+  return b.toString('utf8').replace(/^\uFEFF/, '')
+}
+
+/** Adds text to a file the way the file is written: UTF-8 bytes would turn the end of a UTF-16 file into nonsense. */
+async function appendText(path: string, text: string): Promise<void> {
+  const head = Buffer.alloc(2)
+  const fh = await fs.open(path, 'a+')
+  try {
+    const { bytesRead } = await fh.read(head, 0, 2, 0)
+    const mark = utf16Mark(head.subarray(0, bytesRead))
+    const bytes = Buffer.from(text, mark ? 'utf16le' : 'utf8')
+    await fh.appendFile(mark === 'be' ? bytes.swap16() : bytes)
+  } finally {
+    await fh.close()
+  }
+}
+
 export async function grepFiles(
   args: {
     pattern?: unknown
@@ -476,8 +507,7 @@ export async function grepFiles(
         const { bytesRead } = await fh.read(first, 0, first.length, null)
         const got = first.subarray(0, bytesRead)
         const h = got.subarray(0, 8192)
-        const utf16 = h.length >= 2 && ((h[0] === 0xff && h[1] === 0xfe) || (h[0] === 0xfe && h[1] === 0xff))
-        if (!utf16 && h.includes(0)) {
+        if (looksBinary(h)) {
           binary++
           return
         }
@@ -491,10 +521,7 @@ export async function grepFiles(
     }
     totalBytes += buf.length
     filesSearched++
-    let text: string
-    if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) text = buf.toString('utf16le', 2)
-    else if (buf.length >= 2 && buf[0] === 0xfe && buf[1] === 0xff) text = Buffer.from(buf.subarray(2, 2 + ((buf.length - 2) & ~1))).swap16().toString('utf16le')
-    else text = buf.toString('utf8').replace(/^\uFEFF/, '')
+    const text = decodeText(buf)
     // Plain text that is nowhere in the file is on none of its lines. (Not for an expression: ^ and $ differ there.)
     if (args.regex !== true) {
       re.lastIndex = 0
@@ -654,7 +681,7 @@ export async function writeFile(args: { path?: unknown; content?: unknown; appen
     await fs.mkdir(dirname(full), { recursive: true })
     const st = await fs.stat(full).catch(() => null)
     if (st?.isDirectory()) return { text: `"${full}" is a folder.`, isError: true }
-    if (args.append === true) await fs.appendFile(full, args.content, 'utf8')
+    if (args.append === true) await appendText(full, args.content)
     else await fs.writeFile(full, args.content, 'utf8')
     const size = (await fs.stat(full)).size
     const lines = args.content.split('\n').length
@@ -680,8 +707,8 @@ export async function readFile(args: { path?: unknown; offset?: unknown; limit?:
     if (st.isDirectory()) return { text: `"${full}" is a folder; use list_directory.`, isError: true }
     if (st.size > MAX_READ_BYTES) return { text: `"${full}" is ${formatSize(st.size)}, too big to read as text; use the REA tools.`, isError: true }
     const buf = await fs.readFile(full)
-    if (buf.subarray(0, 8000).includes(0)) return { text: `"${full}" is a binary file; use the REA tools for it.`, isError: true }
-    const lines = buf.toString('utf8').split(/\r?\n/)
+    if (looksBinary(buf.subarray(0, 8000))) return { text: `"${full}" is a binary file; use the REA tools for it.`, isError: true }
+    const lines = decodeText(buf).split(/\r?\n/)
     const offset = clampInt(args.offset, 1, 1, Math.max(1, lines.length))
     const limit = clampInt(args.limit, 400, 1, 2000)
     const part = lines.slice(offset - 1, offset - 1 + limit)

@@ -51,6 +51,33 @@ const TYPES: [string, string][] = [
 ]
 const fakeFile = (name: string, type: string): File => ({ name, type, size: 3, text: async () => 'a,b' }) as unknown as File
 
+describe('a main part with another name', () => {
+  const main = (target: string): string =>
+    `<Relationships><Relationship Id="rId9" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="${target}"/></Relationships>`
+
+  it.each(['word/document2.xml', '/word/document2.xml'])('is found through the archive (%s), as Word for the web writes it', (target) => {
+    const data = zip({ '_rels/.rels': main(target), 'word/document2.xml': '<w:document><w:body><w:p><w:r><w:t>Hello</w:t></w:r></w:p></w:body></w:document>' })
+    expect(readOffice(data)).toEqual({ kind: 'docx', text: 'Hello' })
+  })
+
+  it('is found for slides and sheets too, with their own lists', () => {
+    const slides = zip({ '_rels/.rels': main('ppt/show.xml'), 'ppt/show.xml': '<p:presentation><p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst></p:presentation>', 'ppt/_rels/show.xml.rels': rels('slides', 1), 'ppt/slides/p1.xml': '<p:sld><a:p><a:r><a:t>Hi</a:t></a:r></a:p></p:sld>' })
+    expect(readOffice(slides)).toMatchObject({ kind: 'pptx', text: '[slide 1]\nHi', count: 1 })
+    const sheets = zip({
+      '_rels/.rels': main('xl/book.xml'),
+      'xl/book.xml': '<workbook><sheets><sheet name="A" r:id="rId1"/></sheets></workbook>',
+      'xl/_rels/book.xml.rels': '<Relationships><Relationship Id="rId1" Type="x/worksheet" Target="worksheets/s.xml"/><Relationship Id="rId2" Type="x/sharedStrings" Target="strings7.xml"/></Relationships>',
+      'xl/strings7.xml': '<sst><si><t>shared</t></si></sst>',
+      'xl/worksheets/s.xml': '<worksheet><sheetData><row><c t="s"><v>0</v></c></row></sheetData></worksheet>'
+    })
+    expect(readOffice(sheets)).toMatchObject({ kind: 'xlsx', text: '[sheet A]\nshared', count: 1 })
+  })
+
+  it('is no Office file when the named part is not there or something else', () => {
+    for (const target of ['word/gone.xml', '../word/a.xml', 'other/a.xml']) expect(() => readOffice(zip({ '_rels/.rels': main(target), 'other/a.xml': '<a/>' }))).toThrow(/not a Word/)
+  })
+})
+
 describe('which files are Office files', () => {
   it.each(TYPES)('%s is one, by name, by type alone, and is never read as text', async (name, type) => {
     expect(isOfficeFile({ name, type })).toBe(true)

@@ -254,6 +254,21 @@ describe('PhoneServer', () => {
     expect(t.released.sort()).toEqual([aOwner, bOwner].sort())
   })
 
+  it('compresses a big reply for a phone that offers it, and sends it plain to one that does not', async () => {
+    const { pair } = await start()
+    const story = Array.from({ length: 20_000 }, (_, i) => `Passage ${i} of the long story.`).join(' ')
+    const received = (p: Phone): number => (p.ws as unknown as { _socket: { bytesRead: number } })._socket.bytesRead
+    const phone = await pair()
+    expect((await phone.invoke('novel:listProjects', story)).value).toEqual({ echo: [story] })
+    expect(received(phone)).toBeLessThan(story.length / 3)
+    const plain = new Phone(new WebSocket(`ws://127.0.0.1:${server!.port}${PHONE_PATH}`, { perMessageDeflate: false }))
+    phones.push(plain)
+    await new Promise((r, j) => plain.ws.once('open', r).once('error', j))
+    plain.send({ t: 'hello', token: 'right-code', device: 'Other', protocol: PHONE_PROTOCOL })
+    expect((await plain.invoke('novel:listProjects', story)).value).toEqual({ echo: [story] })
+    expect(received(plain)).toBeGreaterThan(story.length)
+  })
+
   it('sends only the events a phone may have, and only to paired phones', async () => {
     const t = await start()
     const paired = await t.pair()
