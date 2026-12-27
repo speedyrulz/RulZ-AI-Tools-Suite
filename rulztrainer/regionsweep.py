@@ -33,6 +33,7 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import re
 import time
 import zlib
 from pathlib import Path
@@ -65,12 +66,98 @@ def whole_photo(item) -> bool:
     return getattr(item, "category", "image") == "image" and tracked(item)
 
 
-def pick_holdout(items, n: int) -> set[str]:
-    """The source images to keep out of training: n of the set's photos spread evenly through them by name (the
-    middles of n equal stretches, so the same set always gives the same ones)."""
-    sources = sorted({str(it.image) for it in items if whole_photo(it)})
+def _spread(sources: list[str], n: int) -> set[str]:
+    """n of `sources`, spread evenly through them: the middles of n equal stretches."""
     n = max(0, min(int(n), len(sources)))
     return {sources[int((i + 0.5) * len(sources) / n)] for i in range(n)}
+
+
+def pick_holdout(items, n: int) -> set[str]:
+    """The source images to keep out of training: n of the set's photos spread evenly through them by name, so the same
+    set always gives the same ones."""
+    return _spread(sorted({str(it.image) for it in items if whole_photo(it)}), n)
+
+
+def photo_name(item) -> tuple[str, str]:
+    """A photo as a training state names it: (its dataset folder, its path in there with /)."""
+    folder, path = str(getattr(item, "dataset", "") or ""), Path(str(item.image))
+    try:
+        return folder, path.relative_to(folder).as_posix()
+    except ValueError:
+        return folder, path.as_posix()
+
+
+def _last(path) -> str:
+    """The last part of a path of any system (a training state may come from another machine)."""
+    return re.split(r"[\\/]", str(path).rstrip("\\/"))[-1]
+
+
+def _found(items, saved) -> dict[tuple[str, str], str]:
+    """{name: file} for the held-out photos of a training state (`saved`: their photo_names) that are among `items`. A
+    dataset folder this run does not have means the one of the same name somewhere else: a dataset that was moved, or
+    trained on another machine."""
+    photos = {photo_name(it): str(it.image) for it in items if whole_photo(it)}
+    saved = [(str(folder), str(name)) for folder, name in saved]
+    here, there = {folder for folder, _ in photos}, {folder for folder, _ in saved}
+    now, new = {folder: folder for folder in here & there}, here - there
+    for folder in there - here:
+        same = [f for f in new if _last(f) == _last(folder)]
+        if len(same) == 1:
+            now[folder] = same[0]
+    files = {(folder, name): photos.get((now.get(folder), name)) for folder, name in saved}
+    return {name: file for name, file in files.items() if file}
+
+
+def keep_holdout(items, saved, n: int, changed: bool = False) -> set[str]:
+    """The source images a resumed run keeps out of training: the ones its training state held out (`saved`: their
+    photo_names) that are still in the set. pick_holdout goes by a photo's place in the list, so one photo more or fewer
+    would hold out photos the LoRA has trained on and train some it has not seen.
+
+    None takes the place of one that is gone, since every other photo has trained. n counts only when the setting is not
+    the one the state was saved with (`changed`): fewer of the saved ones then, or more beside them. When none of them is
+    there: n picked afresh."""
+    sources = sorted({str(it.image) for it in items if whole_photo(it)})
+    kept = sorted(set(_found(items, saved).values()))
+    if not kept:
+        return _spread(sources, n)
+    if not changed:
+        n = min(len(kept), max(1, int(len(sources) * MAX_SHARE)))  # (the set may have shrunk)
+    return _spread(kept, n) | _spread([s for s in sources if s not in kept], n - len(kept))
+
+
+def _names(files) -> str:
+    """The files' names for a log line, at most 10 of them."""
+    names = sorted({_last(f) for f in files})
+    return ", ".join(names[:10]) + (f" and {len(names) - 10} more" if len(names) > 10 else "")
+
+
+def holdout_changes(items, held: set[str], saved) -> str:
+    """How the photos a resumed run holds out (`held`) differ from its training state's (`saved`), for the log; "" when
+    they are the same."""
+    found = _found(items, saved)
+    before = set(found.values())
+    gone = {(str(folder), str(name)) for folder, name in saved} - set(found)
+    # a dataset folder that was renamed: picked afresh, and a photo with the name of a saved one is taken for that one
+    renamed = {_last(name) for _, name in gone} & {_last(file) for file in held - before}
+    out = []
+    if added := {file for file in held - before if _last(file) not in renamed}:
+        out.append(f"{_names(added)} not held out then, so the LoRA has trained on them, unless they are new in the "
+                   "dataset: the held-out score reads better than it should")
+    if gone := {name for _, name in gone if _last(name) not in renamed}:
+        out.append(f"{_names(gone)} not among this run's photos any more")
+    if freed := before - held:
+        out.append(f"{_names(freed)} held out until now, in training from here on")
+    return "; ".join(out)
+
+
+def swept_changes(held: set[str], swept) -> str:
+    """holdout_changes() for a training state that does not name its held-out photos: against the ones its run's last
+    sweep read (`swept`: their keys), by file name alone, since the dataset may have moved. A photo without a parts map
+    is in no sweep, so only one that was swept and is not held out any more tells."""
+    if {_last(key) for key in swept} <= {_last(file) for file in held}:
+        return ""
+    return (f"its last sweep held out {_names(swept)}, this run {_names(held)}: what the LoRA has trained on of these "
+            "makes the held-out score read better than it should")
 
 
 def check_holdout(n_photos: int, n: int, setting: str = "holdout_images") -> None:
@@ -82,10 +169,11 @@ def check_holdout(n_photos: int, n: int, setting: str = "holdout_images") -> Non
                          f"{max(1, int(n_photos * MAX_SHARE))}")
 
 
-def split_holdout(items, n: int) -> tuple[list, list]:
+def split_holdout(items, n: int, held: set[str] | None = None) -> tuple[list, list]:
     """(training items, held-out items): everything made from a held-out photo (its crops, its other resolutions)
-    leaves training; the held-out items are those photos themselves."""
-    held = pick_holdout(items, n)
+    leaves training; the held-out items are those photos themselves. held: the source images to hold out
+    (keep_holdout's); None: n of them, picked afresh."""
+    held = pick_holdout(items, n) if held is None else held
     if not held:
         return list(items), []
     return ([it for it in items if str(it.image) not in held],

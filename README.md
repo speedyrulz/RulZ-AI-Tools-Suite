@@ -1785,18 +1785,22 @@ An interrupted copy or upload leaves a picture cut off halfway. Its header is wh
 
 - Before a run loads the model, it decodes every picture whose latents are not cached yet, on the CPU. Control pictures
   and the regularisation set are checked too. A picture that is already cached is not read again (with **Force
-  re-cache** all of them are).
+  re-cache** all of them are). A picture whose EXIF block alone is damaged counts as unreadable too, since training
+  turns pictures by it.
 - By default the run then stops and names all of the pictures that cannot be read, not one per start.
 - With **Skip unreadable pictures** (`skip_unreadable_images`, off by default; after OneTrainer's Skip Corrupt Images)
   it leaves them out and lists them in the log. This happens before the face analysis, the held-out photos, the buckets
   and the loss watch are made, so all of those only count what trains.
   - A pair goes when either of its two pictures cannot be read.
-  - Likeness references that cannot be read are left out as well. One of them would else turn the score off.
+  - Likeness references that cannot be read are left out as well. One of them would else turn the score off. References
+    that are pictures of the dataset are not decoded again for this; others are decoded once at each start.
   - A dataset (or regularisation folder) with no readable picture left still stops the run.
 - The check reads each new picture once more. Measured on a 4-core CPU, one picture at a time: 94 ms for a 12-megapixel
   JPEG, 46 ms for a 1024 px PNG, shared over up to eight threads.
 - Damage that still decodes is not found: a JPEG or WebP with wrong bytes in the middle opens with wrong colours.
-- A picture whose header cannot be read is left out with a warning by the scan, as before, whatever the setting.
+- A picture whose header cannot be read is left out with a warning by the scan, as before, whatever the setting. A
+  control picture without a readable header counts as unreadable instead: it stops the run, or its pair is left out with
+  the switch on.
 
 </details>
 
@@ -3055,6 +3059,8 @@ is named in the log with how many (since 4.47.0).
   - A state saved by an older version holds no records, so there the loss watch starts fresh, and the log says so.
 - The identity- and body-alignment projectors and their optimizer go on when the alignment layer, `face_model`,
   `id_align` and `body_align` are the same as before. If one differs they start fresh, and the log says so.
+- The held-out photos stay the same ones, whatever was added to the dataset or removed from it since (see
+  [held-out photos](#region-sweeps-and-held-out-photos-experimental)).
 - The image order starts fresh.
 
 </details>
@@ -3992,9 +3998,15 @@ two sweeps only the weights change and a picture's learned share is measured aga
 - Readings at another batch size can differ very slightly with bf16 kernels; a batch size reduced after a GPU memory
   error stays reduced for the rest of the run.
 
-**Held-out photos** are picked by file name, evenly through the set, so the same set always holds out the same ones and
-a resumed run keeps them.
+**Held-out photos** are picked by file name, evenly through the set, so the same set always holds out the same ones.
 
+- **A resumed run keeps them** when photos were added, removed or repaired in between: the training state names them.
+  Before, one photo more or fewer moved the pick, and some of the photos held out from then on had been trained on.
+  - One that is no longer in the dataset is not replaced, since every other photo has been trained on. The log says so.
+  - Another number in `holdout_images` or `holdout_percent` still counts. Lower, some of them train from then on.
+    Higher, photos that were trained on join them, and the log warns that the score then reads better than it should.
+  - A training state from an older version does not name them, so they are picked again from the set as it is now. The
+    log warns when the run's last sweep had held out others.
 - A set needs at least 10 photos and at most a fifth may be held out. What the model learns on photos it never trained
   on, it has learned of the subject and not of those photos.
 - The log line gives the learned share per region for the training pictures and the held-out ones, and the subject's gap
