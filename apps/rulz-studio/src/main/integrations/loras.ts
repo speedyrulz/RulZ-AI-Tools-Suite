@@ -7,7 +7,7 @@ import type { LoraEntry } from '@shared/loraFiles'
 import type { AdapterType, Family, LoraInfo } from '@shared/types'
 import type { LoraCatalog, ServerHandle } from '../contracts'
 import { fileInfo, modelFilePath, readSafetensorsHeader, type FileInfo, type SafetensorsHeader } from './wslFiles'
-import { readModelLibraryTriggers, splitTriggerWords, type ModelLibraryQuery } from './modelLibrary'
+import { readModelLibraryTriggersOf, splitTriggerWords, type ModelLibraryQuery } from './modelLibrary'
 
 // ---- family ------------------------------------------------------------------------------------------------------
 // Rules measured on 75 LoRAs (_research/studio-m0, G4): training notes first (63 of 75 name their architecture or base
@@ -70,12 +70,15 @@ export function adapterFromKeys(keys: string[]): AdapterType {
   return 'unknown'
 }
 
+/** The training notes that name the base model, best first. */
+const FAMILY_NOTES = ['modelspec.architecture', 'ss_base_model_version', 'ss_base_model']
+
 function resolveFamily(
   notes: Record<string, string> | null,
   file: string,
-  keys: string[]
+  fromKeys: Family | undefined
 ): { family?: Family; source: LoraInfo['familySource'] } {
-  for (const k of ['modelspec.architecture', 'ss_base_model_version', 'ss_base_model']) {
+  for (const k of FAMILY_NOTES) {
     const v = notes?.[k]?.trim()
     if (!v) continue
     const f = familyFromText(v) ?? slugFamily(v)
@@ -84,7 +87,6 @@ function resolveFamily(
   const folder = file.includes('/') ? file.split('/')[0] : ''
   const fromFolder = folder ? familyFromText(folder) : undefined
   if (fromFolder) return { family: fromFolder, source: 'folder' }
-  const fromKeys = familyFromKeys(keys)
   if (fromKeys) return { family: fromKeys, source: 'layers' }
   return { source: 'unknown' }
 }
@@ -207,30 +209,61 @@ interface Entry {
   other: { triggers: string[]; source: LoraInfo['triggerSource'] }
 }
 
+/** What the catalog takes from a file's header. Kept instead of the header, whose layer names and notes can be large. */
+interface HeaderFacts {
+  hash: string
+  adapter: AdapterType
+  familyOfKeys?: Family
+  /** The file's own training notes: those that name its family, and the trigger words in them. */
+  notes: Record<string, string>
+  triggers: string[]
+}
+
+function factsOf(h: SafetensorsHeader): HeaderFacts {
+  const notes: Record<string, string> = {}
+  for (const k of FAMILY_NOTES) if (h.metadata[k] !== undefined) notes[k] = h.metadata[k]
+  return { hash: h.headerHash, adapter: adapterFromKeys(h.keys), familyOfKeys: familyFromKeys(h.keys), notes, triggers: triggersFromNotes(h.metadata) }
+}
+
 export function createLoraCatalog(deps: LoraCatalogDeps): LoraCatalog {
   const triggersPath = join(deps.appDataDir, 'triggers.json')
   const readHeader = deps.readHeader ?? readSafetensorsHeader
-  const library =
-    deps.readModelLibrary ?? ((q: ModelLibraryQuery) => (deps.modelLibraryIndexPath ? readModelLibraryTriggers(deps.modelLibraryIndexPath, q) : []))
+  /** Asked for the whole list at once: opening Model Library's index for every file costs more than reading it. */
+  const library = (qs: ModelLibraryQuery[]): string[][] => {
+    const { readModelLibrary, modelLibraryIndexPath } = deps
+    if (readModelLibrary) return qs.map((q) => readModelLibrary(q))
+    return modelLibraryIndexPath ? readModelLibraryTriggersOf(modelLibraryIndexPath, qs) : qs.map(() => [])
+  }
   const concurrency = deps.concurrency ?? 8
   const infoOf = deps.fileInfoOf ?? fileInfo
   const entries = new Map<string, Entry>()
+  /** By path: what was read from a header, for as long as the file keeps its size and date. */
+  const headers = new Map<string, { size: number; at: number; facts: HeaderFacts }>()
 
-  function studioWords(file: string, hash: string | undefined): string[] {
-    const t = readTriggerFile(triggersPath)
+  async function headerFacts(path: string, disk: FileInfo | undefined): Promise<HeaderFacts> {
+    const had = headers.get(path)
+    if (had && disk && had.size === disk.size && had.at === disk.addedAt) return had.facts
+    const facts = factsOf(await readHeader(path))
+    if (disk?.addedAt !== undefined) headers.set(path, { size: disk.size, at: disk.addedAt, facts })
+    else headers.delete(path)
+    return facts
+  }
+
+  function studioWords(t: TriggerFile, file: string, hash: string | undefined): string[] {
     const byHash = hash ? t.byHash[hash] : undefined
     if (byHash && byHash.length > 0) return byHash
     const byFile = t.byFile[file]
     return byFile && byFile.length > 0 ? byFile : []
   }
 
-  function applyTriggers(e: Entry): LoraEntry {
-    const own = studioWords(e.info.file, e.info.headerHash)
+  function applyTriggers(e: Entry, words = readTriggerFile(triggersPath)): LoraEntry {
+    const own = studioWords(words, e.info.file, e.info.headerHash)
     if (own.length > 0) return { ...e.info, triggers: own, triggerSource: 'studio' }
     return { ...e.info, triggers: e.other.triggers, triggerSource: e.other.triggers.length > 0 ? e.other.source : 'none' }
   }
 
-  async function describe(server: ServerHandle, file: string): Promise<Entry> {
+  /** The entry without Model Library's words, and what to ask Model Library for it. */
+  async function describe(server: ServerHandle, file: string): Promise<{ entry: Entry; ask?: ModelLibraryQuery }> {
     const { wslComfyRoot, comfyRoot } = server.config
     const linuxPath = !comfyRoot && wslComfyRoot ? `${wslComfyRoot.replace(/\/+$/, '')}/models/loras/${file}` : undefined
     // where the file is on this PC's disk: a Windows folder, or the WSL one over \\wsl.localhost
@@ -242,49 +275,52 @@ export function createLoraCatalog(deps: LoraCatalogDeps): LoraCatalog {
     } catch {
       /* the server may not answer for this file */
     }
-    let header: SafetensorsHeader | undefined
+    let header: HeaderFacts | undefined
     let onDisk: FileInfo | undefined
     if (unc) {
+      // its date first: a file that changes while it is read is read again the next time
+      onDisk = await infoOf(unc)
       try {
-        header = await readHeader(unc)
+        header = await headerFacts(unc, onDisk)
       } catch {
         /* unreadable (a WSL or drive that does not answer): family and adapter come from the other rules */
       }
-      onDisk = await infoOf(unc)
     }
-    if (!notes && header && Object.keys(header.metadata).length > 0) notes = header.metadata
-    const keys = header?.keys ?? []
-    const { family, source } = resolveFamily(notes, file, keys)
-    const info: LoraEntry = { file, familySource: source, adapter: adapterFromKeys(keys), triggers: [], triggerSource: 'none' }
+    const { family, source } = resolveFamily(notes ?? header?.notes ?? null, file, header?.familyOfKeys)
+    const info: LoraEntry = { file, familySource: source, adapter: header?.adapter ?? 'unknown', triggers: [], triggerSource: 'none' }
     if (family) info.family = family
-    if (header) info.headerHash = header.headerHash
+    if (header) info.headerHash = header.hash
     if (onDisk) info.sizeBytes = onDisk.size
     if (onDisk?.addedAt !== undefined) info.addedAt = onDisk.addedAt
 
-    let other: Entry['other'] = { triggers: [], source: 'none' }
-    const fromLibrary = linuxPath ? library({ linuxPath }) : comfyRoot && unc ? library({ winPath: unc }) : []
-    if (fromLibrary.length > 0) other = { triggers: fromLibrary, source: 'model-library' }
-    else {
-      const fromNotes = triggersFromNotes(notes)
-      if (fromNotes.length > 0) other = { triggers: fromNotes, source: 'notes' }
-    }
-    return { info, other }
+    const fromNotes = notes ? triggersFromNotes(notes) : (header?.triggers ?? [])
+    const other: Entry['other'] = fromNotes.length > 0 ? { triggers: fromNotes, source: 'notes' } : { triggers: [], source: 'none' }
+    const ask = linuxPath ? { linuxPath } : comfyRoot && unc ? { winPath: unc } : undefined
+    return { entry: { info, other }, ...(ask ? { ask } : {}) }
   }
 
   async function list(server: ServerHandle): Promise<LoraEntry[]> {
     const files = await server.client.listModels('loras')
-    const results: Entry[] = new Array(files.length)
+    const found: Awaited<ReturnType<typeof describe>>[] = new Array(files.length)
     let next = 0
     const worker = async (): Promise<void> => {
       while (next < files.length) {
         const i = next++
-        results[i] = await describe(server, files[i])
+        found[i] = await describe(server, files[i])
       }
     }
     await Promise.all(Array.from({ length: Math.min(concurrency, files.length) }, worker))
+    // Model Library's words come before those of the training notes
+    const asked = found.flatMap((f) => (f.ask ? [{ entry: f.entry, ask: f.ask }] : []))
+    const answers = asked.length > 0 ? library(asked.map((a) => a.ask)) : []
+    answers.forEach((triggers, i) => {
+      if (triggers.length > 0) asked[i].entry.other = { triggers, source: 'model-library' }
+    })
+    const results = found.map((f) => f.entry)
     // merged, not replaced: a LoRA that only another server has keeps its adapter and family
     for (const e of results) entries.set(e.info.file, e)
-    return results.map(applyTriggers)
+    const words = readTriggerFile(triggersPath)
+    return results.map((e) => applyTriggers(e, words))
   }
 
   return {

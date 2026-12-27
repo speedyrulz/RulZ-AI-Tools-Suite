@@ -36,6 +36,25 @@ export interface LibraryOptions {
 type Skipped = { file: string; reason: string }
 
 const THUMB_PX = 384
+/** How long a scan or a clean-up may hold the main process at a time: the window stays usable while it goes on. */
+const SLICE_MS = 15
+/** Items written to the index in one go by a rebuild. */
+const REBUILD_STEP = 100
+
+/** Resolves at once while the slice lasts, and lets everything else run when it is used up. */
+function slices(): () => Promise<void> | undefined {
+  let since = performance.now()
+  return () => {
+    if (performance.now() - since < SLICE_MS) return undefined
+    return new Promise((resolve) =>
+      setImmediate(() => {
+        since = performance.now()
+        resolve()
+      })
+    )
+  }
+}
+
 /** The form of an item id (same as ITEM_ID in files.ts, without the job-id match). */
 const ITEM_ID_FORM = /^\d{8}-\d{6}-[0-9a-z]{4}-[1-9]\d{0,5}$/
 
@@ -43,9 +62,10 @@ function msg(e: unknown): string {
   return e instanceof Error ? e.message : String(e)
 }
 
-/** Every .json file under dir. A folder that cannot be read throws (with its name): a scan that silently skipped it
- *  would drop its pictures from the index. Only a missing library folder itself counts as empty. */
-function listJson(dir: string, out: string[], root = true): void {
+/** Every .json file under dir; stops after each folder (see scan). A folder that cannot be read throws (with its name):
+ *  a scan that silently skipped it would drop its pictures from the index. Only a missing library folder itself counts
+ *  as empty. */
+function* listJson(dir: string, out: string[], root = true): Generator<undefined, void> {
   let entries
   try {
     entries = readdirSync(dir, { withFileTypes: true })
@@ -55,9 +75,10 @@ function listJson(dir: string, out: string[], root = true): void {
   }
   for (const e of entries) {
     const p = join(dir, e.name)
-    if (e.isDirectory()) listJson(p, out, false)
+    if (e.isDirectory()) yield* listJson(p, out, false)
     else if (e.isFile() && /\.json$/i.test(e.name)) out.push(p)
   }
+  yield
 }
 
 /** Thrown by add() when the picture and its settings file are written but the index would not take them. */
@@ -230,15 +251,18 @@ export function createLibrary(opts: LibraryOptions): Library {
   const libDir = (): string => join(opts.getSettings().libraryDir, 'Library')
   const thumbsDir = join(opts.appDataDir, 'thumbs')
 
-  function scan(): { items: LibraryItem[]; skipped: Skipped[] } {
+  /** Reads every settings file. A generator: it stops after each folder and file, so a rebuild can let the app go on in
+   *  between, while the scan at start runs through. */
+  function* scan(): Generator<undefined, { items: LibraryItem[]; skipped: Skipped[] }> {
     const files: string[] = []
-    listJson(libDir(), files)
+    yield* listJson(libDir(), files)
     files.sort()
     const items: LibraryItem[] = []
     const skipped: Skipped[] = []
     const ids = new Set<string>()
     let indexed: Map<string, LibraryItem> | undefined
     for (const f of files) {
+      yield
       const r = readSidecar(f)
       if ('reason' in r) {
         skipped.push({ file: f, reason: r.reason })
@@ -282,7 +306,9 @@ export function createLibrary(opts: LibraryOptions): Library {
         if ((e as { code?: string }).code !== 'ENOENT') console.warn(`RulZ Render: could not list the thumbnails: ${msg(e)}`)
         return
       }
+      const pause = slices()
       for (const name of names) {
+        await pause()
         if (closed) return
         const m = /^(.+)\.jpg$/.exec(name)
         if (!m || !ITEM_ID_FORM.test(m[1])) continue
@@ -290,7 +316,7 @@ export function createLibrary(opts: LibraryOptions): Library {
         if (!file) continue
         try {
           // checked again here: a thumbnail made meanwhile for an item added since the listing is kept
-          if (!index.get(m[1])) await rm(file, { force: true })
+          if (!index.has(m[1])) await rm(file, { force: true })
         } catch (e) {
           console.warn(`RulZ Render: could not remove the thumbnail ${name}: ${msg(e)}`)
         }
@@ -304,7 +330,10 @@ export function createLibrary(opts: LibraryOptions): Library {
     // pending, so the next start tries again instead of keeping an empty index.
     try {
       if (folderReadable()) {
-        const found = scan().items
+        const steps = scan()
+        let step = steps.next()
+        while (!step.done) step = steps.next()
+        const found = step.value.items
         // the folder may have gone while it was being read (a drive pulled out): an empty result is then not a scan
         if (folderReadable()) {
           index.replaceAll(found)
@@ -392,9 +421,12 @@ export function createLibrary(opts: LibraryOptions): Library {
 
   /** Pending settings-file updates per item: rating, tags and trash of one item run one after another. */
   const itemChains = new Map<string, Promise<unknown>>()
+  /** The rebuild that runs or waits to run: changes to items wait for it, so it never writes an older state over them. */
+  let rebuilding: Promise<unknown> = Promise.resolve()
 
   function withItem<T>(id: string, fn: () => Promise<T>): Promise<T> {
-    const run = (itemChains.get(id) ?? Promise.resolve()).then(fn)
+    const after = rebuilding
+    const run = (itemChains.get(id) ?? Promise.resolve()).then(() => after).then(fn)
     const tail = run.catch(() => undefined)
     itemChains.set(id, tail)
     void tail.then(() => {
@@ -558,6 +590,56 @@ export function createLibrary(opts: LibraryOptions): Library {
     throw new Error(`No free file name for ${base} in ${dir}`)
   }
 
+  async function rebuildNow(): Promise<{ items: number; skipped: Skipped[] }> {
+    // a missing or unreadable library folder (unplugged drive, network share down) must not empty the index
+    const dir = libDir()
+    const readable = folderReadable()
+    if (!readable && index.count() > 0) {
+      throw new Error(`The library folder ${dir} cannot be read; the index was kept as it was`)
+    }
+    // Noted before the scan: when the app is closed during a rebuild for a new library folder, the next start must not
+    // take the list of the old folder for that of the new one.
+    const wasPending = index.isPending()
+    if (readable) index.markPending()
+    const pause = slices()
+    const goOn = async (): Promise<void> => {
+      await pause()
+      if (closed) throw new Error('The library is closed')
+    }
+    let r: { items: LibraryItem[]; skipped: Skipped[] }
+    let stillReadable: boolean
+    try {
+      const steps = scan()
+      let step = steps.next()
+      while (!step.done) {
+        await goOn()
+        step = steps.next()
+      }
+      r = step.value
+      // the folder may have gone while it was being read: the empty result must neither empty the index nor count as a scan
+      stillReadable = folderReadable()
+      if (!stillReadable && index.count() > 0) {
+        throw new Error(`The library folder ${dir} cannot be read; the index was kept as it was`)
+      }
+    } catch (e) {
+      if (!closed && !wasPending) index.markScanned() // nothing was changed: the index is as good as it was
+      throw e
+    }
+    // Written in steps: what the window reads meanwhile is the old or the new state of an item, never an empty list.
+    const keep = new Set(r.items.map((it) => it.id))
+    for (let i = 0; i < r.items.length; i += REBUILD_STEP) {
+      await goOn()
+      index.upsertAll(r.items.slice(i, i + REBUILD_STEP))
+    }
+    await goOn()
+    index.removeOthers(keep)
+    if (readable && stillReadable) {
+      index.markScanned()
+      pruneThumbs()
+    }
+    return { items: r.items.length, skipped: r.skipped }
+  }
+
   async function readTruth(id: string): Promise<LibraryItem> {
     const cur = index.get(id)
     if (!cur) throw new Error(`No picture with id ${id}`)
@@ -661,29 +743,30 @@ export function createLibrary(opts: LibraryOptions): Library {
       }
       return p
     },
-    async rebuild() {
-      // let pending adds and settings-file updates land first, so the scan sees them
-      await addChain
-      await Promise.all([...itemChains.values()])
-      await new Promise<void>((resolve) => setImmediate(resolve))
-      // a missing or unreadable library folder (unplugged drive, network share down) must not empty the index
-      const dir = libDir()
-      const readable = folderReadable()
-      if (!readable && index.count() > 0) {
-        throw new Error(`The library folder ${dir} cannot be read; the index was kept as it was`)
+    indexFiled(jobs) {
+      for (const job of jobs) {
+        if (job.finishedAt === undefined) continue // nothing is filed before that time is noted
+        const dir = join(libDir(), dateFolder(job.finishedAt))
+        const prefix = `${timePrefix(job.finishedAt)}_`
+        let names: string[]
+        try {
+          names = readdirSync(dir)
+        } catch {
+          continue // no folder of that day: nothing was filed
+        }
+        for (const name of names) {
+          if (!name.startsWith(prefix) || !/\.json$/i.test(name)) continue
+          const r = readSidecar(join(dir, name))
+          if ('item' in r && r.item.jobId === job.id && !index.has(r.item.id)) index.upsert(r.item)
+        }
       }
-      const r = scan()
-      // the folder may have gone while it was being read: the empty result must neither empty the index nor count as a scan
-      const stillReadable = folderReadable()
-      if (!stillReadable && index.count() > 0) {
-        throw new Error(`The library folder ${dir} cannot be read; the index was kept as it was`)
-      }
-      index.replaceAll(r.items)
-      if (readable && stillReadable) {
-        index.markScanned()
-        pruneThumbs()
-      }
-      return { items: r.items.length, skipped: r.skipped }
+    },
+    rebuild() {
+      // Pending adds and settings-file updates land first, so the scan sees them. Those that come later wait for its end.
+      const before = Promise.all([rebuilding, ...itemChains.values()])
+      const run = addChain.then(() => before).then(rebuildNow)
+      addChain = rebuilding = run.catch(() => undefined)
+      return run
     },
     close: () => {
       closed = true

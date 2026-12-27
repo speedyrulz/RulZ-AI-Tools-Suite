@@ -1301,3 +1301,19 @@ describe('phone: extending a clip is for the computer', () => {
     for (const c of ['inputs.clipFromItem', 'inputs.clipInfo']) expect(PHONE_INVOKE.has(c)).toBe(false)
   })
 })
+
+describe('phone: data use', () => {
+  it('sends a long job list compressed, and it arrives whole', async () => {
+    const t = await setup()
+    const p = await t.paired()
+    const socket = (p.ws as unknown as { _socket: { bytesRead: number } })._socket
+    const before = socket.bytesRead
+    t.host.jobsChanged(Array.from({ length: 100 }, (_, i) => makeJob(i)))
+    const ev = await p.next((m) => m.t === 'event' && m.channel === 'jobs')
+    expect(ev.payload).toHaveLength(100)
+    const text = p.all.find((r) => r.includes('"jobs"'))!.length
+    const sent = socket.bytesRead - before
+    expect(text).toBeGreaterThan(20_000)
+    expect(sent).toBeLessThan(text / 5)
+  })
+})

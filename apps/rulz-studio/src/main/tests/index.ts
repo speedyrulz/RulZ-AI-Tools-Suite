@@ -213,7 +213,7 @@ export function createTestService(deps: TestServiceOptions): TestServiceImpl {
   }
 
   async function cancelJobs(ids: string[]): Promise<void> {
-    for (const id of ids) await deps.scheduler.cancel(id)
+    if (ids.length > 0) await deps.scheduler.cancel(ids)
   }
 
   // ------------------------------------------------------------------ prompt sets

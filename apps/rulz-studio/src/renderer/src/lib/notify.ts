@@ -13,9 +13,11 @@ export function setNotifier(next: Notifier): void {
   handler = next
 }
 
-export function errorMessage(e: unknown): string {
-  if (e instanceof Error) return e.message
-  return typeof e === 'string' ? e : 'Something went wrong'
+/** The sentence of an error. Electron wraps a main-process error as "Error invoking remote method '...': Error: <sentence>":
+ *  only the sentence is kept. */
+export function errorMessage(e: unknown, fallback = 'Something went wrong'): string {
+  const raw = e instanceof Error ? e.message : typeof e === 'string' ? e : fallback
+  return raw.replace(/^Error invoking remote method '[^']*':\s*(?:Error:\s*)?/, '').trim() || fallback
 }
 
 export function notifyError(e: unknown): void {

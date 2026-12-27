@@ -10,24 +10,14 @@ import { PromptFields } from '../components/create/PromptFields'
 import { SeedBatchGpu } from '../components/create/SeedBatchGpu'
 import { SizeFields } from '../components/create/SizeFields'
 import { WildcardListsDialog } from '../components/create/WildcardListsDialog'
+import { onCtrlEnter } from '../lib/pageKeys'
 import { useCreate } from '../stores/create'
 
 export function CreatePage() {
   const ready = useCreate((s) => s.ready)
   const generate = useCreate((s) => s.generate)
 
-  // Ctrl+Enter anywhere on the page, also inside the prompt box.
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.ctrlKey && e.key === 'Enter') {
-        if (e.repeat) return
-        e.preventDefault()
-        void generate()
-      }
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [generate])
+  useEffect(() => onCtrlEnter(() => void generate()), [generate])
 
   return (
     <div className="flex h-full min-h-0">

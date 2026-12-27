@@ -2,6 +2,7 @@ import type { LikenessRecord } from '@shared/likeness'
 import { verdict } from '@shared/likeness'
 import type { JobSettings, LibraryItem, TestAxis, TestRun, TestStatus } from '@shared/types'
 import { scoresFit } from './likeness'
+import { errorMessage } from './notify'
 import { testProgress } from './test-spec'
 
 // Pure logic of "Use a column": which column, which pictures, which LoRA.
@@ -74,7 +75,7 @@ export async function readColumnSettings(ids: string[], get: (id: string) => Pro
       const item = await get(id)
       if (item) return { settings: structuredClone(item.settings) }
     } catch (e) {
-      failure = e instanceof Error ? e.message : String(e)
+      failure = errorMessage(e)
     }
   }
   if (failure) return { error: `The pictures of this column could not be read: ${failure}` }

@@ -213,6 +213,9 @@ export interface Library {
   tags(): string[]
   filePath(id: string): string | null
   thumbnailPath(id: string): Promise<string | null> // cached small JPEG/PNG under <appDataDir>/thumbs
+  /** Indexes the outputs of these jobs that are on disk but not in the index (the app ended between the two). */
+  indexFiled(jobs: Pick<Job, 'id' | 'finishedAt'>[]): void
+  /** Reads every settings file again. The app stays usable meanwhile: reads give the old index, changes wait. */
   rebuild(): Promise<{ items: number; skipped: { file: string; reason: string }[] }>
   close(): void
 }
@@ -259,6 +262,7 @@ export interface InputStore {
   info(ref: InputRef): InputInfo | null
   /** Absolute path of the stored PNG (or, for a clip ref, the .mp4), or null when missing or the ref is neither. */
   path(ref: InputRef | ClipRef): string | null
+  /** The stored bytes; null when missing. Throws when the file is there but cannot be read now (locked). */
   read(ref: InputRef | ClipRef): Promise<Uint8Array | null>
 }
 
@@ -310,7 +314,8 @@ export interface Scheduler {
   others(): OtherJob[]
   status(): ServerStatus[]
   refresh(): Promise<ServerStatus[]>
-  cancel(jobId: string): Promise<void>
+  /** One job, or several as one step (jobs.json is written once, and none of them is sent meanwhile). */
+  cancel(jobId: string | string[]): Promise<void>
   cancelBatch(batchId: string): Promise<void>
   cancelAll(): Promise<void>
   /** The user asks ComfyUI to unload the models it keeps, for a waiting job whose canFreeMemory is set. Asks only

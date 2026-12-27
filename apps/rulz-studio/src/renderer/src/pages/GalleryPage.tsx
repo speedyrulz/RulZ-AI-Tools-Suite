@@ -31,7 +31,8 @@ export function BulkEdit({
 }) {
   const [text, setText] = useState('')
   // The tags the selected pictures carry; every tag when some of them are not on the loaded list, or the list would lie.
-  const loaded = items.filter((i) => selected.includes(i.id))
+  const picked = new Set(selected)
+  const loaded = items.filter((i) => picked.has(i.id))
   const removable = loaded.length === selected.length ? [...new Set(loaded.flatMap((i) => i.tags))].sort() : tags
   const add = (): void => {
     const t = text.trim()
@@ -107,7 +108,8 @@ function SelectionBar() {
   // Every hook is called above: the bar comes and goes with the selection, the hook count must not.
   const n = selected.length
   const noun = n === 1 ? 'picture' : 'pictures'
-  const hasVideo = items.some((i) => i.kind === 'video' && selected.includes(i.id))
+  const picked = new Set(selected)
+  const hasVideo = items.some((i) => i.kind === 'video' && picked.has(i.id))
   const disabledTip = (label: string): string => (hasVideo ? `${label} takes pictures only: deselect the videos` : `${label} is not installed`)
   const open = (dialog: 'upscale' | 'export'): void => setOpened({ dialog, ids: inListOrder(selected, items) })
   const close = (next: boolean): void => {
