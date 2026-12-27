@@ -1457,6 +1457,7 @@ class Trainer(RaceParallelMixin):
     ts_draw_cfg = None
 
     def __init__(self, cfg: TrainConfig):
+        cfg.name_device()
         self.cfg = cfg
         self.job_dir = cfg.job_dir()
         setup_logging(self.job_dir)
