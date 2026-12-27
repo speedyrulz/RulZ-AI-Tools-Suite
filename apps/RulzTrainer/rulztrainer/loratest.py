@@ -1368,6 +1368,9 @@ def prepare_prompts(cfg: dict, prompts: list[str], device: str) -> None:
     rc = arch.sampling_text_cfg(tc)  # the renders read the cache of the model that renders them (Anima Turbo's own)
     if not any(not text_cache_path(rc, p).exists() for p in wanted):
         return
+    folder = rc.resolved_cache_dir()
+    if rc.cache_dir or folder.parent.is_dir():  # (a dataset folder that is gone is not made again)
+        (folder / "text").mkdir(parents=True, exist_ok=True)
     model_dir = arch.resolve_for_config(tc)
     te, tok = arch.get_text_encoder(rc, model_dir)
     cache_text([], rc, te, tok, extra_prompts=wanted, encode_batch_fn=arch.encode_prompts)

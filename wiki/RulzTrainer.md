@@ -82,7 +82,8 @@ The newest versions in short. The boxes under the table hold the details and eve
 
 | Version | What changed |
 | --- | --- |
-| 5.29.1 | Fixes from an audit: rented machines that kept billing after a Stop, one failed save that ended a whole run or race, and faster uploads. |
+| 5.29.2 | Fixes from an audit: rented machines that kept billing after a Stop, one failed save that ended a whole run or race, and faster uploads. |
+| 5.29.1 | Two fixes: test images with a LoRA from Google Drive work, and a run whose Training GPU was left empty starts instead of ending at once. |
 | 5.29.0 | **Repeat races that ran side by side** on several GPUs with an older version: their results are not reliable. Also new: *Save now* and *Sample now*, your own noise levels for sample pictures, and leaving out pictures that cannot be read. Many fixes. |
 | 5.28.0 | A rented machine can download datasets, LoRAs and saved caches from your Google Drive. |
 | 5.27.1 | The app starts faster on Windows: its tray icon no longer waits about 2.5 seconds before starting the server. |
@@ -127,7 +128,13 @@ The newest versions in short. The boxes under the table hold the details and eve
 
 <details><summary>Details of 5.x and 4.170</summary>
 
-- **5.29.1: Fixes from an audit.** *Rented machines:* a Stop that vast.ai accepts but does not carry out is sent again, with an alert. One dropped connection in the last check no longer keeps a machine from being destroyed, and a machine that arrives late is used instead of billing unnoticed. *Saves:* one checkpoint that can't be written (for example a full disk) no longer ends the run or a race with one configuration per GPU; it ends when three in a row fail. *Speed:* datasets with many small pictures go up in one stream: 1,000 pictures took about 5 seconds instead of about 110 in our test. *Zips with a password* no longer sometimes wait 5 minutes on Linux before they unpack. *Caches:* a different text encoder file is noticed, so the captions are encoded again (once for each encoder file with a name of its own). *Reports* read the whole of a resumed run.
+- **5.29.2: Fixes from an audit.** *Rented machines:* a Stop that vast.ai accepts but does not carry out is sent again, with an alert. One dropped connection in the last check no longer keeps a machine from being destroyed, and a machine that arrives late is used instead of billing unnoticed. *Saves:* one checkpoint that can't be written (for example a full disk) no longer ends the run or a race with one configuration per GPU; it ends when three in a row fail. *Speed:* datasets with many small pictures go up in one stream: 1,000 pictures took about 5 seconds instead of about 110 in our test. *Zips with a password* no longer sometimes wait 5 minutes on Linux before they unpack. *Caches:* a different text encoder file is noticed, so the captions are encoded again (once for each encoder file with a name of its own). *Reports* read the whole of a resumed run.
+- **5.29.1: Two fixes found by a trial on a rented machine.**
+  - **Test images with a LoRA from Google Drive failed** on a rented machine at its first such test, with
+    `No such file or directory` and `_test_text` in the message. The folder for the prepared prompts was never made.
+  - **A run whose Training GPU was empty ended at once** with `device() received an invalid combination of arguments`.
+    This happened when a PC without an NVIDIA GPU loaded settings that name one. Now the run trains on the first GPU:
+    on this PC, on a machine you send it to, and in the Fleet queue.
 - **5.29.0: A race fix, Save now and Sample now, and fixes found by comparing with six other trainers.**
   - **Races with one configuration per GPU (`race_parallel`) before 5.29.0 are not reliable. Please repeat them.** Each round of probes or samples overwrote the weights of every configuration except the one on the first GPU, when their LoRAs had the same kind and rank. That changed the scores of later rounds and the saved files. Relay races and races that train one configuration at a time were not affected.
   - **New:** *Save now* and *Sample now* on a running job, here and on vast.ai. `sample_sigmas` sets the noise levels of the sample pictures. `skip_unreadable_images` leaves broken pictures out of a run; without it, all of them are named before the model loads.
