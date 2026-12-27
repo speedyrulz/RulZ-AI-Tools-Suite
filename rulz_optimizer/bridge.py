@@ -18,6 +18,7 @@ import threading
 import time
 import urllib.request
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 
 from . import _proc, runs, settings
@@ -64,6 +65,24 @@ def read_version(root: Path) -> str | None:
         return None
     m = re.search(r'__version__\s*=\s*["\']([^"\']+)["\']', text)
     return m.group(1) if m else None
+
+
+def preview_recipe_for(inst: TrainerInstall | None) -> str:
+    """The preview recipe to write for this trainer: "fizgig", or "" for one without the setting, which would refuse a
+    config naming it. Read from its config.py, so the trainer's version number does not matter. No trainer: "fizgig"."""
+    if inst is None:
+        return "fizgig"
+    path = inst.root / "rulztrainer" / "config.py"
+    try:
+        return _preview_recipe_in(path, path.stat().st_mtime_ns)
+    except OSError:
+        return "fizgig"
+
+
+@lru_cache(maxsize=4)  # the page asks again with every changed input, and config.py is large
+def _preview_recipe_in(path: Path, mtime_ns: int) -> str:
+    text = path.read_text(encoding="utf-8", errors="replace")
+    return "fizgig" if re.search(r"^\s+preview_recipe\s*:", text, re.M) else ""
 
 
 def install_from(root: Path) -> TrainerInstall | None:

@@ -7,7 +7,8 @@ import re
 import yaml
 from .dataset_scan import DatasetScan, trigger_warning
 from .knowledge import Knowledge, Setting, load_yaml
-from .trainer_keys import KEYS, DEFAULTS, MODEL_KEYS, ARCH_FULL_SAMPLE, ARCH_TURBO, family_named_in
+from .trainer_keys import (KEYS, DEFAULTS, MODEL_KEYS, ARCH_FULL_SAMPLE, ARCH_TURBO, ARCH_SAMPLE_MODEL, FIZGIG_PREVIEWS,
+                           family_named_in)
 
 # Models that read an image's .json caption before its text caption (caption_file in the trainer's archs.py).
 JSON_CAPTION_MODELS = ('ideogram4', 'ideogram46', 'fibo2')
@@ -26,6 +27,7 @@ class Goals:
     trigger: str | None = None
     variant: str | None = None
     base_config: Path | None = None
+    preview_recipe: str = 'fizgig'  # '' for a trainer without the setting (bridge.preview_recipe_for)
 
 
 @dataclass
@@ -125,6 +127,46 @@ def base_family(base: dict) -> str | None:
     return family_named_in(' '.join(str(base.get(k) or '') for k in ('model_path', 'transformer_file')).strip())
 
 
+def fizgig_previews(model_id: str, variant: str | None, variant_settings: dict) -> dict:
+    """The sample and probe settings a new setup of this family starts with under Fizgig's preview recipe ({} for a
+    family the recipe does not change): the trainer's FIZGIG_PREVIEWS entry over its own tables. variant_settings: the
+    chosen variant's. The sampler, the negative prompt and the LoRA files "auto" stands for are the trainer's."""
+    entry = FIZGIG_PREVIEWS.get(model_id)
+    if entry is None:
+        return {}
+    values = {'probe_size': entry['probe_size']} if 'probe_size' in entry else {}
+    model = entry.get('model')
+    # A variant that previews on the model it trains (Anima on Base, Anima 2.9B, Z-Image Turbo) keeps its own steps.
+    named = variant_settings.get('sample_model_path')
+    if (named is not None and not named.value) or (model and variant not in (None, model.get('variant', variant))):
+        return values
+    model = model or ARCH_SAMPLE_MODEL.get(model_id)
+    if model:
+        values.update(sample_model_path=model['path'], turbo_lora='')
+        steps, cfg = model['steps'], model['cfg']
+    elif model_id in ARCH_TURBO and not entry.get('turbo_off'):
+        turbo = {**ARCH_TURBO[model_id], **entry.get('turbo', {})}
+        values.update(turbo_lora='auto', turbo_lora_strength=turbo['strength'])
+        steps, cfg = turbo['steps'], turbo['cfg']
+    else:
+        steps, cfg = entry.get('full') or ARCH_FULL_SAMPLE[model_id]
+        if entry.get('turbo_off'):
+            values['turbo_lora'] = ''
+    if 'sample_lora' in entry:
+        values.update(sample_lora='auto', sample_lora_strength=entry['sample_lora']['strength'])
+    values.update(sample_steps=steps, sample_cfg=cfg, probe_steps=steps, probe_cfg=cfg)
+    return values
+
+
+def _wrong_preview_model(model_id: str, path: str) -> bool:
+    """A base config's preview model that the recipe's few steps cannot render: a Base checkpoint. The file's name
+    counts, not its folder's; Z-Image's Base is named without "base", so there the trainer's turbo rule decides."""
+    name = re.split(r'[\\/]', path.strip().rstrip('\\/'))[-1].lower()
+    if model_id == 'zimage':
+        return 'turbo' not in name or bool(re.search(r'de[-_ ]?turbo', name))
+    return model_id in ('flux2_klein', 'flux3_klein') and 'base' in name
+
+
 def kept_settings(base: dict, model_id: str, recipe: dict) -> tuple[dict, list[str]]:
     """(the model and hardware settings of a base config that are kept for model_id, warnings about the others). recipe:
     the recommended values. Nothing is kept from another family's config; empty values count as not set."""
@@ -135,13 +177,12 @@ def kept_settings(base: dict, model_id: str, recipe: dict) -> tuple[dict, list[s
         if key == 'model_arch' or base.get(key) is None:
             continue
         # Previews on the training model and previews on a turbo model need other steps and CFG, which are the recipe's.
-        # (Z-Image's recipes sample on the trained model and do not name one.)
+        # (Z-Image Turbo, and Base for a trainer without the preview recipe, sample on the trained model and name none.)
         if (key == 'sample_model_path' and (key in recipe or model_id == 'zimage')
                 and bool(recipe.get(key)) != bool(base[key])):
             continue
-        # The same for a Klein 9B Base file named as the preview model: the recipe's steps are the distilled one's.
-        if key == 'sample_model_path' and model_id == 'flux2_klein' and recipe.get(key) \
-                and 'base' in re.split(r'[\\/]', str(base[key]).strip().rstrip('\\/'))[-1].lower():
+        # The same for a Base file named as the preview model: the recipe's steps are the distilled or Turbo one's.
+        if key == 'sample_model_path' and recipe.get(key) and _wrong_preview_model(model_id, str(base[key])):
             continue
         try:
             kept[key] = coerce(key, base[key])
@@ -289,6 +330,17 @@ def recommend(k: Knowledge, model_id: str, scan: DatasetScan | None, goals: Goal
             deferred.append((rule, {k: v for k, v in rule.set.items() if k in cadence_keys}))
             if rule.note:
                 notes.append(rule.note)
+    if goals.preview_recipe == 'fizgig':  # over the knowledge file's values, which are for a trainer without it
+        chosen = variant.get('base', {}) if variant else {}
+        recipe = fizgig_previews(model_id, variant['id'] if variant else None, chosen)
+        for key, value in {'preview_recipe': 'fizgig', **recipe}.items():
+            if key not in choices or choices[key].value != value:
+                why = 'Samples and probes render as Fizgig renders its previews.'
+                if key == 'sample_model_path':
+                    why += (' This model renders them, with your LoRA copied onto it: a further download'
+                            + (', gated (accept its licence on Hugging Face first).'
+                               if str(value).startswith('black-forest-labs/') else '.'))
+                wizard(key, value, why)
     pinned = {}
     if pins:
         apply(pins, 'race_side')

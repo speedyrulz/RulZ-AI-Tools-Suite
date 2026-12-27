@@ -160,7 +160,7 @@ adjust:
     note: "Write descriptive captions of the scene and what changes."
 evaluate:
   strength: "Start at 1.0; compare the same strength across checkpoints."
-  sampler: "Compare on the checkpoint you trained: Base previews at 30 steps and CFG 4, Turbo at 8 and CFG 1. Samples render without the training adapter."
+  sampler: "Trainer previews follow Fizgig: Base and Turbo runs both render on Z-Image Turbo at 8 steps and CFG 1, without the training adapter. In ComfyUI compare on the checkpoint you trained: Base at 30 steps and CFG 4, Turbo at 8 and CFG 1."
   steps: "Base: 30 (AI Toolkit's Base template; users run 30 to 40 with a LoRA loaded; Tongyi's pipeline runs 28 to 50), a community starting point not measured here. Turbo: 8."
   cfg: "Base: 4 with a negative prompt as an unmeasured starting point. Turbo: 1."
   notes:
