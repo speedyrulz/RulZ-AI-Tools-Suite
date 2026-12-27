@@ -168,7 +168,7 @@ def state_of(env):
     r = no_secret(env, get(env, "/fleet/drive"))
     assert r.status_code == 200, r.text
     assert r.headers["cache-control"] == "no-store"
-    assert set(r.json()) == {"connected", "state", "client", "folder_url", "local", "line", "error"}
+    assert set(r.json()) == {"connected", "state", "client", "folder_url", "local", "line", "error", "note"}
     return r.json()
 
 

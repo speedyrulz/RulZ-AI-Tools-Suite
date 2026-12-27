@@ -158,7 +158,8 @@ def test_the_copy_is_checked_before_it_is_shared_and_looked_at_after(google, dri
     copy = url.split("id=")[1].split("&")[0]
     api = "/drive/v3/files"
     asked = [(m, p) for m, p, *_ in google.requests]
-    assert asked == [("GET", "/drive/v3/about"), ("GET", f"{api}/generateIds"), ("POST", f"{api}/{kept['id']}/copy"),
+    # (about: the account, which a lend must know once, then the room)
+    assert asked == [("GET", "/drive/v3/about"), ("GET", "/drive/v3/about"), ("GET", f"{api}/generateIds"), ("POST", f"{api}/{kept['id']}/copy"),
                      ("GET", f"{api}/{copy}"), ("POST", f"{api}/{copy}/permissions"), ("GET", "/download"),
                      ("GET", f"{api}/{copy}"), ("DELETE", f"{api}/{copy}")]
     look = calls(google, "GET", "/download")[0]
@@ -370,7 +371,7 @@ def test_no_id_of_a_copy_and_no_address_is_kept_or_said(google, drive, kept, cap
     assert not any(copy in t or "usercontent" in t or leaks(t) for t in texts if "refresh_token" not in t)
     saved = json.loads(drive.path.read_text())
     assert copy not in json.dumps(saved)
-    assert set(saved) == {"client_id", "client_secret", "refresh_token", "folders", "pc"}
+    assert set(saved) == {"client_id", "client_secret", "refresh_token", "folders", "pc", "account"}
 
 
 # ---------------------------------------------------------------- the sweep
@@ -944,3 +945,87 @@ def test_get_clears_what_an_ended_program_left_and_asks_for_space(google, drive,
     with pytest.raises(rd.DriveError, match="free space") as e:
         drive.get(big, tmp_path / "b.bin")
     assert e.value.kind == "local" and not list(tmp_path.glob("b.bin*"))
+
+
+# ---------------------------------------------------------------- a new sign-in while a copy is shared
+
+
+def sign_in(google, drive, user):
+    """The user signs in again, as this account, without a press on Disconnect."""
+    google.user = user
+    with drive.sign_in() as sign:
+        browse(google, sign)
+        sign.wait(10)
+    return sign
+
+
+def test_the_same_account_again_leaves_a_download_alone(google, drive, kept, monkeypatch):
+    with drive.lend(kept) as address:
+        first = address()
+        monkeypatch.setattr("test_drive_google.REFRESH", "1//NEWREFRESH")  # Google gives another refresh token
+        assert sign_in(google, drive, "1001").note == ""
+        assert fetch(google, first)[2] == DATA and address() == first
+    assert not google.shared() and not lent_ids(google)
+
+
+def test_another_account_deletes_every_copy_of_the_one_before_first(google, drive, kept):
+    leave_copy(google, "crashed.zip", until=str(int(time.time()) + 900), pc="f" * 16)
+    with drive.lend(kept) as address:
+        address()
+        assert len(google.shared()) == 2
+        assert sign_in(google, drive, "2002").note == ""
+        assert not google.shared() and not lent_ids(google)
+        with pytest.raises(rd.DriveError) as e:
+            address()
+        assert e.value.kind == "signed_out" and "another account" in e.value.message
+    assert drive._account() == "2002" and not drive.lending() and kept["id"] in google.files
+
+
+def test_an_earlier_account_that_cannot_be_cleaned_is_not_given_up(google, drive, kept):
+    with drive.lend(kept) as address:
+        first = address()
+        before = drive.path.read_bytes()
+        google.fault("DELETE", "/drive/v3/files/", 99, 500)
+        google.user = "2002"
+        with drive.sign_in() as sign:
+            browse(google, sign)
+            with pytest.raises(rd.DriveError) as e:
+                sign.wait(20)
+        assert "Still connected as before" in e.value.message and "face.safetensors" in e.value.message
+        assert drive.path.read_bytes() == before and address() == first
+        google.faults.clear()
+    assert not google.shared()
+
+
+def test_an_earlier_account_google_ended_is_said_and_never_taken_for_clean(google, drive, kept):
+    with drive.lend(kept) as address:
+        address()
+        copy = google.shared()
+        google.over.add(json.loads(drive.path.read_text())["refresh_token"])
+        google.access.clear()
+        assert "may still be open" in sign_in(google, drive, "2002").note
+        assert drive.status()["state"] == "ready"
+    assert google.shared() == copy and [loan.copies for loan in rd._LOANS] == [set(copy)]
+    assert not drive.lending()  # (it is not looked for every minute in the wrong account)
+    drive.sweep_lent()
+    assert [loan.copies for loan in rd._LOANS] == [set(copy)]
+    google.over.clear()
+    assert sign_in(google, drive, "1001").note == "" and not google.shared()  # back in its account: swept at once
+    assert not rd._LOANS
+
+
+def test_the_same_account_after_google_ended_it_cleans_up_without_a_note(google, drive, kept, monkeypatch):
+    with drive.lend(kept) as address:
+        address()
+        google.over.add(json.loads(drive.path.read_text())["refresh_token"])
+        google.access.clear()
+    assert google.shared() and drive.status()["state"] == "again"
+    monkeypatch.setattr("test_drive_google.REFRESH", "1//NEWREFRESH")
+    assert sign_in(google, drive, "1001").note == "" and not google.shared() and not rd._LOANS
+
+
+def test_no_lend_without_the_account_known(google, drive, kept):
+    google.fault("GET", "/drive/v3/about", 99, 400)
+    with drive.lend(kept) as address, pytest.raises(rd.DriveError):
+        address()
+    assert not google.shared() and not lent_ids(google)

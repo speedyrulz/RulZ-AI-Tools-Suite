@@ -246,7 +246,9 @@ by their uid (16 hex). Times are seconds since the epoch.
 
 ### The connection (`driveroutes.py`; PC only, not on an instance)
 
-- `GET /fleet/drive`: as before.
+- `GET /fleet/drive`: as before, and `"note"`: what the user has to know about the last sign-in that worked, or "". A new
+  sign-in for another account first deletes what is lent in the one before; when Google no longer accepts that one, the
+  note says that a copy may still be open there. In the same account the downloads go on.
 - `DELETE /fleet/drive`, body empty or `{"reset"?: bool, "leave"?: bool}`:
   - 409 `in_use` (without `reset`): `{"error", "message", "uses": [{"run": key | null, "job", "kinds": [..]}],
     "datasets": [name], "caches": [name]}`. `uses` are the download rules (as before), `datasets` the datasets with their

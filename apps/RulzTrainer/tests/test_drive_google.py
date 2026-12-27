@@ -62,6 +62,10 @@ class FakeGoogle:
     def __init__(self):
         self.files, self.sessions, self.requests = {}, {}, []
         self.refresh, self.access, self.tokens = REFRESH, set(), 0
+        self.user = "1001"  # the account that signs in next, and the one of every file that is added
+        self.signed = {REFRESH: "1001"}  # refresh token -> its account
+        self.over = set()  # refresh tokens that Google ended
+        self.owner = {}  # access token -> its account
         self.codes = {}  # code -> (challenge, redirect address)
         self.token_error = None  # (status, error word) for every token request
         self.scope = rd.SCOPE
@@ -153,6 +157,7 @@ class FakeGoogle:
                 if f[0] == h.command and parts.path.endswith(f[1]) and f[2] > 0:
                     f[2] -= 1
                     h.lose = True
+            h.account = self.owner.get(h.headers["Authorization"][7:], "1001")
             self.api(h, parts.path, query, json.loads(body) if body else {})
 
     def fault(self, method, path, count, status, reason=""):
@@ -169,12 +174,16 @@ class FakeGoogle:
             digest = base64.urlsafe_b64encode(hashlib.sha256(form["code_verifier"].encode()).digest()).decode().rstrip("=")
             if challenge != digest or redirect != form["redirect_uri"]:
                 return self.answer(h, 400, {"error": "invalid_grant"})
-            self.refresh = out["refresh_token"] = REFRESH
-        elif not self.refresh or form["refresh_token"] != self.refresh:
+            self.refresh = out["refresh_token"] = REFRESH if self.user == "1001" else f"{REFRESH}_{self.user}"
+            self.signed[self.refresh] = account = self.user
+        elif self.refresh not in self.signed or form["refresh_token"] not in self.signed or form["refresh_token"] in self.over:
             return self.answer(h, 400, {"error": "invalid_grant"})
+        else:
+            account = self.signed[form["refresh_token"]]
         self.tokens += 1
         out["access_token"] = f"ya29.ACCESSTOKENVALUE{self.tokens}"
         self.access.add(out["access_token"])
+        self.owner[out["access_token"]] = account
         self.answer(h, 200, out)
 
     # ---------------------------------------- Drive
@@ -201,13 +210,15 @@ class FakeGoogle:
 
     def add(self, fid, name, parent, kind, data=b"", props=None):
         self.files[fid] = {"name": name, "parent": parent, "type": kind, "data": data, "trashed": False, "looks": 0,
-                           "props": props or {}, "shared": False, "created": time.time()}
+                           "props": props or {}, "shared": False, "created": time.time(), "owner": self.user}
 
     def api(self, h, path, query, body):
         if path == "/drive/v3/files/generateIds":
             self.next += 1
             return self.answer(h, 200, {"ids": [f"file_id_{self.next:06d}"], "space": "drive"})
         if path == "/drive/v3/about":
+            if query["fields"] == "user(permissionId)":
+                return self.answer(h, 200, {"user": {"permissionId": h.account}})
             return self.answer(h, 200, {"storageQuota": self.quota})
         if path == "/upload/drive/v3/files" and h.command == "POST":
             return self.session(h, query, body)
@@ -220,10 +231,10 @@ class FakeGoogle:
             self.add(body["id"], body["name"], parent, body["mimeType"], props=body.get("appProperties"))
             return self.answer(h, 200, {"id": body["id"]})
         if path == "/drive/v3/files":
-            return self.answer(h, 200, self.listing(query))
+            return self.answer(h, 200, self.listing(query, h.account))
         action = re.fullmatch(r"/drive/v3/files/([^/]+)/(copy|permissions)", path)
         fid = action.group(1) if action else path.rsplit("/", 1)[1]
-        if fid not in self.files:
+        if fid not in self.files or self.files[fid]["owner"] != h.account:
             return self.error(h, 404, "notFound")
         if action:
             assert h.command == "POST"
@@ -302,12 +313,12 @@ class FakeGoogle:
             self.delete(child)
         self.files.pop(fid, None)
 
-    def listing(self, query):
+    def listing(self, query, account="1001"):
         q, fields = query["q"], query.get("fields", "")
         marks = re.findall(r"key='(\w+)' and value='([\w-]+)'", q)
         some = any if " or " in q else all
         found = [f for f, row in self.files.items() if not marks or some(row["props"].get(k) == v for k, v in marks)]
-        rows = [self.view(f, look=True, fields=fields) for f in found]
+        rows = [self.view(f, look=True, fields=fields) for f in found if self.files[f]["owner"] == account]
         parent = re.search(r"'([^']+)' in parents", q)
         if parent:
             rows = [r for r in rows if r["parents"] == [parent.group(1)]]

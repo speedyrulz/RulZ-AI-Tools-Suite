@@ -3,7 +3,8 @@ GPUs > Automatic downloads. The Google side is rulz_drive's, reached only throug
 .drive): no route here builds one. api.mount calls register() before its catch-all.
 
 - GET /fleet/drive, from any device: {"connected", "state": "off" | "waiting" | "ready" | "again", "client" (whether a
-  client ID and secret are kept on this PC), "folder_url", "local", "line", "error" (why the last sign-in failed)}.
+  client ID and secret are kept on this PC), "folder_url", "local", "line", "error" (why the last sign-in failed),
+  "note" (what the user has to know about the last one that worked)}.
   Never the client ID, the secret or a token.
 - PUT /fleet/drive/client, POST /fleet/drive/connect and DELETE /fleet/drive: only from a browser on this PC and never
   on a vast.ai instance (the key routes' rule: 403 `local_only` elsewhere, 403 `instance` there). A copy that is lent to
@@ -147,7 +148,8 @@ def register(api, ui, *, json_body, no_store: dict) -> None:
                 "folder_url": str(found.get("folder_url") or ""),
                 "local": is_local_viewer(request),
                 "line": LINES["kept" if now == "off" and client else now],
-                "error": str(sign.error or "") if sign is not None and sign.state == "failed" else ""}
+                "error": str(sign.error or "") if sign is not None and sign.state == "failed" else "",
+                "note": str(getattr(sign, "note", "") or "") if sign is not None and now == "ready" else ""}
 
     async def client_body(request: Request):
         """json_body, its errors without anything of the body (a 400 with a fixed text; a 413 as it is)."""
@@ -170,7 +172,7 @@ def register(api, ui, *, json_body, no_store: dict) -> None:
         """The connection, as the module's docstring has it."""
         if on_instance():  # (no Fleet there, and its portal may connect from 127.0.0.1: nothing is read)
             return reply({"connected": False, "state": "off", "client": False, "folder_url": "", "local": False,
-                          "line": REFUSED, "error": ""})
+                          "line": REFUSED, "error": "", "note": ""})
         return reply(view(fleet_().drive, request))
 
     for method, path in (("PUT", "/client"), ("POST", "/connect"), ("DELETE", "")):
