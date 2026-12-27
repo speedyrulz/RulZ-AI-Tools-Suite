@@ -365,6 +365,9 @@ every picture the way the probes are scored.
 1. **LoRAs.** Tick files (final, best and step saves) from the runs listed.
    - vast.ai runs count when their files are in the Fleet downloads folder. Runs whose files are gone are listed apart.
    - All LoRAs in one test must come from the same base model and LoRA layout; the tab says why when they do not.
+   - Every layer in a file is rendered, also the ones a fine-tune kept from the run it continued. Layers the model does
+     not have are left out, and a note on the test says how many. With two or more GPUs such a file stops the test
+     instead.
 2. **Prompts, seeds, strengths.** Probe presets or typed prompts, each marked face, body or both; a seed list; strengths
    from 0 to 2 (0.8, 1.0, 1.2 by default).
    - Size, steps, guidance and negative are the first run's sample settings, the same for every LoRA.

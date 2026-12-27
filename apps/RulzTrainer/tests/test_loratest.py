@@ -718,7 +718,7 @@ def test_local_runner_reads_a_dora_file_after_a_rotation_run_built_the_slots(tmp
 def test_local_runner_refuses_a_file_that_fits_no_layer(tmp_path):
     slots = tiny_slots()
     r = T.LocalRunner.__new__(T.LocalRunner)
-    r.renderer, r.gpus, r.payload = SimpleNamespace(injected=slots), ["x"], b""
+    r.renderer, r.gpus, r.payload = SimpleNamespace(injected=slots, add_layers=lambda names: ({}, list(names))), ["x"], b""
     lora_file(tmp_path / "wrong.safetensors", names=("other.layer",))
     with pytest.raises(ValueError, match="none of its layers"):
         r.use(tmp_path / "wrong.safetensors", {})
