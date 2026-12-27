@@ -37,9 +37,9 @@
   {
     "file": "rulzmusic/common/lora.py",
     "source": "apps/RulzTrainer/rulztrainer/lora.py",
-    "source_version": "5.30.0",
+    "source_version": "5.32.0",
     "status": "adapted",
-    "source_sha256": "a6fb80670f370c8e368a372d1e199978147a82293156ef82c6146652e37cde0a"
+    "source_sha256": "bc199768add5b5e9c176103f612be454c7ab117791eb8cd8d9bbe58a6b3ad873"
   },
   {
     "file": "rulzmusic/common/optimizers/__init__.py",
