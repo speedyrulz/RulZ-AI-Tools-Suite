@@ -557,9 +557,10 @@ def plan_send(config: dict, root: Path, gpus: int = 1, datasets_root: Path | Non
             plan.changes.append({"key": "cache_dir", "path": list(prefix + ("cache_dir",)), "old": row["cache_dir"], "new": "", "reason": "local cache"})
         if gpus <= 1 and row.get("multi_gpu") not in (None, "off", False):
             plan.changes.append({"key": "multi_gpu", "path": list(prefix + ("multi_gpu",)), "old": row["multi_gpu"], "new": "off", "reason": "one GPU"})
-        # The training device set to the CPU (a PC with no GPU, or one hidden from the app) trains on the instance's
-        # GPU: a rented GPU is never meant to sit idle. The helper devices (text encoder, probes) may stay on the CPU.
-        if isinstance(row.get("device"), str) and row["device"].strip().lower() == "cpu":
+        # The training device set to the CPU (a PC with no GPU, or one hidden from the app), or left empty (settings that
+        # name a GPU, loaded on such a PC), trains on the instance's GPU: a rented GPU is never meant to sit idle, and
+        # training without a device ends at once. The helper devices (text encoder, probes) may stay on the CPU.
+        if "device" in row and str("" if row["device"] is None else row["device"]).strip().lower() in ("", "cpu"):
             plan.changes.append({"key": "device", "path": list(prefix + ("device",)), "old": row["device"], "new": "cuda:0",
                                  "reason": "the instance trains on its GPU"})
         # a run on several GPUs keeps one GPU per device: one that is not there takes a GPU the run does not name yet
