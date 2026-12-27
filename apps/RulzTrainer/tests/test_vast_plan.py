@@ -414,7 +414,19 @@ def test_a_cpu_training_device_trains_on_the_instances_gpu(tmp_path):
     assert config["device"] == " CPU "  # (the person's own settings are not changed)
 
 
-@pytest.mark.parametrize("device", ["cuda:0", "cuda", "auto", "", "cpu_offload", 0, None])
+@pytest.mark.parametrize("device", [None, "", "  "])
+def test_an_empty_training_device_trains_on_the_instances_gpu(tmp_path, device):
+    """Settings that name a GPU, loaded on a PC without one, leave the Training GPU empty: the run ended on the
+    instance as it started (torch.device(None))."""
+    plan = plan_send({"job_name": "no_gpu_here", "device": device, "race": True,
+                      "race_configs": [{"name": "a", "device": device}, {"name": "b"}]}, tmp_path)
+    out = apply(plan, {})
+    assert out["device"] == "cuda:0" and out["race_configs"][0]["device"] == "cuda:0"
+    assert "device" not in out["race_configs"][1]
+    assert not [c for c in plan_send({"job_name": "x"}, tmp_path).changes if c["key"] == "device"]
+
+
+@pytest.mark.parametrize("device", ["cuda:0", "cuda", "auto", "cpu_offload", 0])
 def test_a_gpu_or_other_training_device_is_not_moved_to_the_gpu(tmp_path, device):
     plan = plan_send({"job_name": "gpu_send", "device": device}, tmp_path)
     assert not [c for c in plan.changes if c["key"] == "device" and c["reason"] == "the instance trains on its GPU"]

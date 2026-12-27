@@ -1164,7 +1164,8 @@ prompt, which previews with a CFG above 1 take besides the pass with it.
 - It is an approximation: ostris says the full unconditional model likely gives better results.
 - It changes previews and likeness scores. Do not compare the scores of a run with it and one without.
 - The likeness reward stage renders its own pictures without it.
-- It has not been compared on a GPU yet.
+- On a GPU (27 Dec 2026, base model, 6 prompts, 2 seeds, 20 steps, CFG 7) the pictures came closer to those with Ideogram's real second model in 8 of 10 pairs. Not tried with a trained LoRA.
+- Write Ideogram 4 sample prompts as full JSON captions. A plain sentence can give a grey *Image blocked by safety filter* card on the base model, whatever it says: every plain prompt tried on 27 Dec 2026 did, a mountain lake too. Full JSON captions (style, background and elements filled in) gave pictures for most of the same prompts, not all.
 
 </details>
 

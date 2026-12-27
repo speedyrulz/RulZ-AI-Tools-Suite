@@ -103,6 +103,33 @@ def test_a_file_s_settings_with_the_base_model_put_back_render(tmp_path):
     assert text.as_posix().startswith(T.MOVED_TEXT_CACHE)  # (not in a dataset folder, which would be made there)
 
 
+@pytest.mark.parametrize("cache_dir, dataset, made", [("output/_test_text", False, True), ("", True, True),
+                                                      ("", False, False)])
+def test_the_prompts_of_a_test_are_cached_where_nothing_was_cached_before(tmp_path, monkeypatch, cache_dir, dataset,
+                                                                          made):
+    """The first test of a LoRA of Google Drive on a fresh machine: the folder of its text cache is not there yet, and
+    the encoded prompts could not be saved. A run's own dataset folder that is gone is not made again for them."""
+    from rulztrainer import dataset as D
+
+    monkeypatch.chdir(tmp_path)
+    if dataset:
+        (tmp_path / "datasets" / "anna").mkdir(parents=True)
+    arch = type(get_arch(train_config()))
+    monkeypatch.setattr(arch, "resolve_for_config", lambda self, cfg: "models/x")
+    monkeypatch.setattr(arch, "get_text_encoder", lambda self, cfg, folder: (torch.nn.Identity(), None))
+    monkeypatch.setattr(arch, "encode_prompts", lambda self, te, tok, texts, n, images=None: [torch.ones(2, 3)
+                                                                                              for _ in texts])
+    cfg = {**train_config().to_dict(), "cache_dir": cache_dir, "dataset_dir": "datasets/anna", "datasets": []}
+    if not made:
+        with pytest.raises(Exception):  # noqa: B017  (as before: the writer's own error)
+            T.prepare_prompts(cfg, ["a face"], "cpu")
+        assert not (tmp_path / "datasets").exists()
+        return
+    T.prepare_prompts(cfg, ["a face"], "cpu")
+    tc = TrainConfig.from_dict({**T.trainer_cfg_dict(cfg), "device": "cpu"})
+    assert D.text_cache_path(get_arch(tc).sampling_text_cfg(tc), "a face").is_file()
+
+
 def test_a_file_that_names_its_downloaded_model_file_gets_that_model(tmp_path, monkeypatch):
     """The usual run (model_source files): the trainer had put the downloaded file's path in, the file has its name."""
     cfg = train_config(model_source="files", transformer_file="models/dm/krea2_raw_int8_convrot.safetensors",

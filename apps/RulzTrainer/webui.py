@@ -26218,9 +26218,9 @@ def build_page(local: bool = True):
                              "not loaded here), so samples only approximate the official pipeline's, and can look "
                              "distorted while the LoRA is fine. Judge final checkpoints in ComfyUI with the LoRA on "
                              "both the conditional and the unconditional model (main 1.0, unconditional about "
-                             "0.2-0.5). None of this is compared in RulZ AI Trainer yet. Prompts can be plain "
-                             "sentences (wrapped into its JSON caption) or JSON captions, which it was trained on; "
-                             "use the caption style you trained on. An empty negative prompt is the text-free "
+                             "0.2-0.5). Write prompts as full JSON captions, which it was trained on: on the base "
+                             "model a plain sentence can give a grey 'Image blocked by safety filter' card, whatever "
+                             "it says. An empty negative prompt is the text-free "
                              "pass.").bind_visibility_from(model_view, "state", lambda m: m.family == "ideogram4")
                         hint("Ideogram 4.6: previews render 12 steps at CFG 1, how Ideogram samples it (its V4_6_TURBO_12 "
                              "preset); there is no turbo LoRA and no unconditional model, and at CFG 1 the negative "
@@ -30508,7 +30508,8 @@ dequantized on load, then quantized for your GPU. Buckets are on the 16 px grid.
 same-name `.json` caption is used as it is; a plain `.txt` caption is wrapped into the smallest valid JSON caption. The
 trigger word goes in front of the first object element's description, or into a new object element when there is none;
 a caption that already holds the trigger is left alone. Set *Max caption tokens* to 2048 for long JSON captions.
-Sample prompts can be plain sentences (wrapped the same way) or JSON captions. What trainers report (community
+Write sample prompts as full JSON captions: on the base model a plain sentence can give a grey *Image blocked by
+safety filter* card, whatever it says. What trainers report (community
 reports, disputed, not tested in RulZ AI Trainer): for one character several got equal or better results with plain
 natural-language captions; JSON with correct boxes is what a multi-character LoRA needs, and a bad JSON caption hurts
 more than plain text. Boxes are `[y_min, x_min, y_max, x_max]` integers 0-1000 whatever the training resolution, and

@@ -83,6 +83,7 @@ The newest versions in short. The boxes under the table hold the details and eve
 | Version | What changed |
 | --- | --- |
 | 5.30.0 | **Guidance LoRA** for Ideogram 4 previews (off by default): it brings the pass without the prompt closer to Ideogram's second model. |
+| 5.29.1 | Two fixes: test images with a LoRA from Google Drive work, and a run whose Training GPU was left empty starts instead of ending at once. |
 | 5.29.0 | **Repeat races that ran side by side** on several GPUs with an older version: their results are not reliable. Also new: *Save now* and *Sample now*, your own noise levels for sample pictures, and leaving out pictures that cannot be read. Many fixes. |
 | 5.28.0 | A rented machine can download datasets, LoRAs and saved caches from your Google Drive. |
 | 5.27.1 | The app starts faster on Windows: its tray icon no longer waits about 2.5 seconds before starting the server. |
@@ -130,7 +131,15 @@ The newest versions in short. The boxes under the table hold the details and eve
 - **5.30.0: Guidance LoRA for Ideogram 4 previews.**
   - Ideogram guides its samples with a second model that sees no prompt. The Trainer has one model, so the model you train did that pass, and previews could look distorted while the LoRA was fine.
   - The new **Guidance LoRA** setting (`guidance_lora`, advanced) can switch ostris' unconditional LoRA (109 MB, downloaded) or a file of your own on in that pass alone. It is never on in training.
-  - It is off by default, because it changes previews and likeness scores. Not compared on a GPU yet.
+  - It is off by default, because it changes previews and likeness scores.
+  - On a GPU (27 Dec 2026, base model, 6 prompts, 2 seeds, 20 steps, CFG 7) the pictures came closer to those with Ideogram's real second model in 8 of 10 pairs.
+  - **Write Ideogram 4 sample prompts as full JSON captions.** A plain sentence can give a grey *Image blocked by safety filter* card on the base model, whatever it says: every plain prompt tried on 27 Dec 2026 did, a mountain lake too. Full JSON captions (style, background and elements filled in) gave pictures for most of the same prompts, not all.
+- **5.29.1: Two fixes found by a trial on a rented machine.**
+  - **Test images with a LoRA from Google Drive failed** on a rented machine at its first such test, with
+    `No such file or directory` and `_test_text` in the message. The folder for the prepared prompts was never made.
+  - **A run whose Training GPU was empty ended at once** with `device() received an invalid combination of arguments`.
+    This happened when a PC without an NVIDIA GPU loaded settings that name one. Now the run trains on the first GPU:
+    on this PC, on a machine you send it to, and in the Fleet queue.
 - **5.29.0: A race fix, Save now and Sample now, and fixes found by comparing with six other trainers.**
   - **Races with one configuration per GPU (`race_parallel`) before 5.29.0 are not reliable. Please repeat them.** Each round of probes or samples overwrote the weights of every configuration except the one on the first GPU, when their LoRAs had the same kind and rank. That changed the scores of later rounds and the saved files. Relay races and races that train one configuration at a time were not affected.
   - **New:** *Save now* and *Sample now* on a running job, here and on vast.ai. `sample_sigmas` sets the noise levels of the sample pictures. `skip_unreadable_images` leaves broken pictures out of a run; without it, all of them are named before the model loads.
