@@ -6,7 +6,9 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
+using System.Windows.Automation.Peers;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
@@ -26,7 +28,7 @@ namespace RulZImageGrid
         GridLayout layout;
 
         // view
-        readonly Canvas canvas = new Canvas { Focusable = true, ClipToBounds = true };
+        readonly Canvas canvas = new GridCanvas { Focusable = true, ClipToBounds = true, FocusVisualStyle = null }; // ShowSelection draws the focus
         readonly ScaleTransform zoomT = new ScaleTransform(1, 1);
         readonly Border canvasHolder;
         internal readonly ScrollViewer scroller;
@@ -157,6 +159,22 @@ namespace RulZImageGrid
             canvas.MouseMove += Canvas_MouseMove;
             canvas.MouseLeftButtonUp += Canvas_MouseLeftButtonUp;
             canvas.MouseRightButtonUp += Canvas_MouseRightButtonUp;
+            canvas.KeyDown += Canvas_KeyDown;
+            canvas.KeyUp += (s, e) =>
+            {
+                // As it is let go: a menu that is open by then closes on that.
+                if (e.Key == Key.Apps) e.Handled = OpenTileMenu();
+            };
+            canvas.GotKeyboardFocus += (s, e) =>
+            {
+                focusedByKeys = InputManager.Current.MostRecentInputDevice is KeyboardDevice; // no outline after a click
+                ShowSelection();
+            };
+            canvas.LostKeyboardFocus += (s, e) =>
+            {
+                focusedByKeys = false;
+                ShowSelection();
+            };
             canvas.LostMouseCapture += (s, e) => { if (dragIndex >= 0) EndDrag(); };
 
             DragOver += Window_DragOver;
@@ -933,7 +951,7 @@ namespace RulZImageGrid
             if (selRect != null)
             {
                 selRect.StrokeThickness = t;
-                PositionOutline(selRect, selected, t);
+                PositionSelection();
             }
             if (dropMarker != null) dropMarker.StrokeThickness = t;
             if (gapLayer != null) gapLayer.Zoom = Zoom;
@@ -1231,7 +1249,26 @@ namespace RulZImageGrid
         void UpdateSelection()
         {
             ui?.OnSelectionChanged(selected >= 0);
-            if (selected < 0)
+            ShowSelection();
+            if (selected < 0) return;
+            var image = cells[selected].Image;
+            if (image == null)
+            {
+                statusText.Text = $"Selected: the empty slot in row {selected / layout.Cols + 1}, column {selected % layout.Cols + 1}. Drop an image on it to fill it.";
+                return;
+            }
+            statusText.Text = $"Selected: {image.Name}  ({image.PixelW} × {image.PixelH} px)  —  {image.Path}";
+        }
+
+        bool focusedByKeys; // the grid has the focus, and it came from the keyboard
+
+        /// <summary>
+        /// The red outline around the selected tile. It is the sign of the keyboard focus too, so it goes around the whole
+        /// grid when the focus is there with no tile selected.
+        /// </summary>
+        void ShowSelection()
+        {
+            if (cells.Count == 0 || dragging || (selected < 0 && !focusedByKeys))
             {
                 if (selRect != null) selRect.Visibility = Visibility.Collapsed;
                 return;
@@ -1244,14 +1281,65 @@ namespace RulZImageGrid
             }
             selRect.Visibility = Visibility.Visible;
             selRect.StrokeThickness = 3 / Zoom;
-            PositionOutline(selRect, selected, selRect.StrokeThickness);
-            var image = cells[selected].Image;
-            if (image == null)
+            PositionSelection();
+        }
+
+        void PositionSelection()
+        {
+            if (selected >= 0)
             {
-                statusText.Text = $"Selected: the empty slot in row {selected / layout.Cols + 1}, column {selected % layout.Cols + 1}. Drop an image on it to fill it.";
+                PositionOutline(selRect, selected, selRect.StrokeThickness);
                 return;
             }
-            statusText.Text = $"Selected: {image.Name}  ({image.PixelW} × {image.PixelH} px)  —  {image.Path}";
+            selRect.Width = layout.Width;
+            selRect.Height = layout.Height;
+            Canvas.SetLeft(selRect, 0);
+            Canvas.SetTop(selRect, 0);
+        }
+
+        /// <summary>Opens the right-click menu of the selected tile, on that tile.</summary>
+        bool OpenTileMenu()
+        {
+            if (dragIndex >= 0 || selected < 0 || cells.Count == 0) return false;
+            canvas.BringIntoView(layout.SlotRect(selected));
+            canvas.UpdateLayout(); // scrolled before the menu is placed on the tile
+            var menu = TileMenu(cells[selected]);
+            menu.PlacementTarget = canvas;
+            menu.Placement = PlacementMode.Relative;
+            menu.PlacementRectangle = layout.SlotRect(selected);
+            menu.IsOpen = true;
+            return true;
+        }
+
+        /// <summary>The arrow keys, Home and End select a tile; Shift+F10 opens its right-click menu, as the Menu key does.</summary>
+        void Canvas_KeyDown(object sender, KeyEventArgs e)
+        {
+            if (dragIndex >= 0 || cells.Count == 0) return;
+            if (e.Key == Key.System && e.SystemKey == Key.F10 && Keyboard.Modifiers == ModifierKeys.Shift)
+            {
+                e.Handled = OpenTileMenu();
+                return;
+            }
+            if (Keyboard.Modifiers != ModifierKeys.None) return;
+            int last = cells.Count - 1, cols = layout.Cols, to;
+            switch (e.Key)
+            {
+                case Key.Left: to = Math.Max(0, selected - 1); break;
+                case Key.Right: to = Math.Min(last, selected + 1); break;
+                case Key.Up: to = selected >= cols ? selected - cols : Math.Max(0, selected); break;
+                // Above the end of a shorter last row, down goes to its last tile.
+                case Key.Down: to = selected < 0 ? 0 : selected / cols < last / cols ? Math.Min(last, selected + cols) : selected; break;
+                case Key.Home: to = 0; break;
+                case Key.End: to = last; break;
+                default: return;
+            }
+            var slot = layout.SlotRect(to);
+            // No tile that way, and this one is larger than the view: the arrow keys scroll it.
+            if (to == selected && e.Key != Key.Home && e.Key != Key.End
+                && (slot.Width * Zoom > scroller.ViewportWidth || slot.Height * Zoom > scroller.ViewportHeight)) return;
+            if (to != selected) Select(to);
+            canvas.BringIntoView(slot);
+            e.Handled = true;
         }
 
         void PositionOutline(Rectangle rect, int idx, double thickness)
@@ -1270,6 +1358,7 @@ namespace RulZImageGrid
         void Canvas_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
         {
             canvas.Focus();
+            focusedByKeys = false; // it may have had the focus already
             var at = e.GetPosition(canvas);
             int idx = layout.HitTest(at);
             Select(idx);
@@ -2054,6 +2143,14 @@ namespace RulZImageGrid
                 e.Handled = true;
             }
         }
+    }
+
+    /// <summary>The grid's canvas. A plain Canvas is not there for screen readers, whatever its name is.</summary>
+    sealed class GridCanvas : Canvas
+    {
+        public GridCanvas() { AutomationProperties.SetName(this, "Image grid"); }
+
+        protected override AutomationPeer OnCreateAutomationPeer() => new FrameworkElementAutomationPeer(this);
     }
 
     /// <summary>Every text under the tiles, drawn by the same code as the export so the two match.</summary>

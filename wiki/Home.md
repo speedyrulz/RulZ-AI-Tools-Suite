@@ -5,13 +5,14 @@ click, keep it up to date and start it, all from one window.
 
 ![The launcher's home page](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/docs/screenshots/home-dark.png)
 
-**Latest version: 1.62.3**, with fixes from an audit of its screens. Since 1.62.1 the health check also reads the CUDA version of newer NVIDIA drivers. Since 1.62.0 Workflows (preview) can train and test on a rented vast.ai machine, within a spending limit you type. It needs RulZ AI Trainer 5.26.0. 1.61.0 can update an app that is open, install the apps of a settings backup, warn about vast.ai credit and keep the PC awake during jobs.
+**Latest version: 1.62.4**. Since 1.62.3 it has fixes from an audit of its screens. Since 1.62.1 the health check also reads the CUDA version of newer NVIDIA drivers. Since 1.62.0 Workflows (preview) can train and test on a rented vast.ai machine, within a spending limit you type. It needs RulZ AI Trainer 5.26.0. 1.61.0 can update an app that is open, install the apps of a settings backup, warn about vast.ai credit and keep the PC awake during jobs.
 
 What changed in every version is in the [release history](Settings-and-Launcher-Updates#release-history).
 
 <details>
 <summary>What changed in recent launcher versions</summary>
 
+- **1.62.4**: updated descriptions of RulZ Image Grid and RulZ Image Crawler.
 - **1.62.3**: fixes from an audit of the screens: **Close** in Workflows (preview) asks first, and the install dialog names what is missing.
 - **1.62.2**: fixes from an audit: installs and updates no longer hang on a full drive, and a settings backup no longer freezes the window.
 - **1.62.1**: the health check also reads the CUDA version of newer NVIDIA drivers, so it can compare the installed PyTorch with it.

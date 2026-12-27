@@ -16,7 +16,7 @@ If you change it, use only lowercase letters, digits and underscores (up to 64),
 
 ## Test on 20 pictures
 
-Since 1.21.0. Click **Test on 20 pictures**, beside **Crawl & Download**, to try your descriptions before a long search.
+Since 1.21.0. Click **Test on 20 pictures**, beside **Crawl and download**, to try your descriptions before a long search.
 It runs the search as filled in, stops after 20 pictures and shows every one with the answer for each description: yes
 or no, the confidence and the reason. **Nothing is saved.**
 

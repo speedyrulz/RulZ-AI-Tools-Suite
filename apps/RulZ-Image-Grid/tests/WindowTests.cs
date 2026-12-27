@@ -64,6 +64,7 @@ static partial class WindowTests
         SettingsTextTests(dir);
         FileTests(dir, files);
         ClipboardWindowTests(dir);
+        UiuxAuditTests(files);
     }
 
     // Zooming in on an image that was cropped since it was added keeps its small copy instead of a stretched picture.

@@ -32,7 +32,7 @@ namespace RulZ.ImageTournament
             MaximizeBox = MinimizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
             ShowInTaskbar = true;
-            ClientSize = new Size(520, 380);
+            ClientSize = new Size(520, 402);
             KeyPreview = true;
             try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); }
             catch (ArgumentException) { }
@@ -55,7 +55,7 @@ namespace RulZ.ImageTournament
             _hint = new Label
             {
                 // Broken by hand: at 10.5pt the sentence no longer fits one line, and the label did not wrap it by itself.
-                Text = "You can change this later with the \"Light mode\" checkbox\r\nat the right end of the toolbar.",
+                Text = "Click a look, or choose with the left and right arrow keys.\r\nYou can change this later with the \"Light mode\" checkbox\r\nat the right end of the toolbar.",
                 AutoSize = true,
                 Location = new Point(28, 278),
                 UseMnemonic = false,
@@ -66,7 +66,7 @@ namespace RulZ.ImageTournament
                 FlatStyle = FlatStyle.Flat,
                 UseVisualStyleBackColor = false,
                 Font = Theme.Font(10.5f, FontStyle.Bold),
-                Bounds = new Rectangle(372, 326, 120, 36),
+                Bounds = new Rectangle(372, 348, 120, 36),
             };
             _continue.FlatAppearance.BorderSize = 0;
             _continue.Click += delegate { Finish(); };
@@ -142,6 +142,11 @@ namespace RulZ.ImageTournament
                 Cursor = Cursors.Hand;
                 SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer
                          | ControlStyles.ResizeRedraw, true);
+                // Only Continue takes the focus: the arrow keys choose, wherever it is.
+                SetStyle(ControlStyles.Selectable, false);
+                TabStop = false;
+                AccessibleName = name;
+                AccessibleRole = AccessibleRole.RadioButton;
             }
 
             // The palette of the dialog around the card (for its frame and caption).
@@ -150,7 +155,23 @@ namespace RulZ.ImageTournament
             public bool Selected
             {
                 get { return _selected; }
-                set { _selected = value; Invalidate(); }
+                set
+                {
+                    bool changed = _selected != value;
+                    _selected = value;
+                    if (changed && IsHandleCreated) AccessibilityNotifyClients(AccessibleEvents.StateChange, -1);
+                    Invalidate();
+                }
+            }
+
+            protected override AccessibleObject CreateAccessibilityInstance() { return new CardAccess(this); }
+
+            // Says which card is chosen, which is otherwise only drawn.
+            sealed class CardAccess : ControlAccessibleObject
+            {
+                readonly LookCard _card;
+                public CardAccess(LookCard card) : base(card) { _card = card; }
+                public override AccessibleStates State { get { return base.State | (_card._selected ? AccessibleStates.Checked : AccessibleStates.None); } }
             }
 
             protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); _hover = true; Invalidate(); }

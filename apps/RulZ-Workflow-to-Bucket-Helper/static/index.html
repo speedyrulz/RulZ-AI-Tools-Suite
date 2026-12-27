@@ -39,17 +39,17 @@ pre { background:#0f1115; border:1px solid var(--line); border-radius:6px; paddi
   <section>
     <h2>1. Hugging Face account and ComfyUI</h2>
     <div class="row">
-      <label>HF token (optional)</label>
+      <label for="token">HF token (optional)</label>
       <input type="password" id="token" class="w" placeholder="empty = use the token from hf auth login" autocomplete="off">
       <label><input type="checkbox" id="remember"> remember token (stored in this browser's local storage, unencrypted)</label>
       <button class="sec" id="btnWho">Check login</button>
       <span id="who" class="dim"></span>
     </div>
     <div class="row">
-      <label>ComfyUI folder</label>
+      <label for="comfy">ComfyUI folder</label>
       <input type="text" id="comfy" class="w" style="width:460px" spellcheck="false">
       <button class="sec" id="btnFind" title="Looks in C:\ai\ComfyUI, your home folder and the ComfyUI folders of the RulZ ComfyUI Launcher, which are inside WSL (this can start WSL)">Find</button>
-      <select id="comfyFound" class="hidden"></select>
+      <select id="comfyFound" class="hidden" aria-label="ComfyUI folders found"></select>
       <span id="comfyMsg" class="dim">models and custom nodes are read from here (read only)</span>
     </div>
   </section>
@@ -57,8 +57,8 @@ pre { background:#0f1115; border:1px solid var(--line); border-radius:6px; paddi
   <section>
     <h2>2. Workflow and bucket</h2>
     <div class="row">
-      <input type="file" id="file" accept=".json,application/json">
-      <label>Bucket name</label>
+      <input type="file" id="file" aria-label="Workflow file" accept=".json,application/json">
+      <label for="bucket">Bucket name</label>
       <input type="text" id="bucket" placeholder="my-workflow-bucket">
       <label><input type="checkbox" id="pin" checked> pin custom node versions</label>
       <button id="btnAnalyze">Analyze workflow</button>
@@ -81,34 +81,40 @@ pre { background:#0f1115; border:1px solid var(--line); border-radius:6px; paddi
       <div class="row">
         <button class="sec" id="btnPlan">Show plan (dry run)</button>
         <button id="btnBuild" disabled>Build bucket</button>
-        <span id="planStatus" class="dim"></span>
+        <span id="planStatus" class="dim">Press Show plan first: Build writes exactly what the plan lists.</span>
       </div>
       <div id="plan"></div>
     </section>
-    <section id="jobBox" class="hidden">
-      <h2>Build progress</h2>
-      <div id="jobSummary"></div>
-      <table id="jobItems"><thead><tr><th>Destination</th><th>Size</th><th>Status</th></tr></thead><tbody></tbody></table>
-      <pre id="jobLog"></pre>
-    </section>
   </div>
+  <section id="jobBox" class="hidden">
+    <h2>Build progress</h2>
+    <div id="jobSummary"></div>
+    <table id="jobItems"><thead><tr><th>Destination</th><th>Size</th><th>Status</th></tr></thead><tbody></tbody></table>
+    <pre id="jobLog"></pre>
+  </section>
 </main>
 
 <script>
 const $ = id => document.getElementById(id);
-const state = { aid: null, an: null, sel: null, text: null, filename: null, plan: null };
+const state = { aid: null, an: null, sel: null, text: null, filename: null, plan: null, changed: false };
 // Raised by every change. Analyze and Show plan take a while: an answer to an older question is dropped.
-let analysisTurn = 0, planTurn = 0;
+let analysisTurn = 0, planTurn = 0, whoTurn = 0;
 
 // Build is only possible from a freshly generated plan: any change clears the plan.
 function invalidatePlan() {
+  // One change can fire both input and change: the second call finds no plan, but still something changed.
+  state.changed = state.changed || !!state.plan;
   planTurn++; state.plan = null; $('btnBuild').disabled = true; $('plan').innerHTML = '';
-  $('planStatus').className = 'dim'; $('planStatus').textContent = '';
+  $('planStatus').className = 'dim';
+  $('planStatus').textContent = state.changed ? 'Something changed: press Show plan again.'
+    : 'Press Show plan first: Build writes exactly what the plan lists.';
 }
+// The build's progress stays: the build goes on.
 function resetAll() {
+  state.plan = null; state.changed = false;
   invalidatePlan(); analysisTurn++; state.aid = state.an = state.sel = null; $('btnAnalyze').disabled = false;
   $('result').classList.add('hidden'); $('models').tBodies[0].innerHTML = ''; $('packs').tBodies[0].innerHTML = '';
-  $('jobBox').classList.add('hidden'); $('status').textContent = '';
+  $('status').textContent = '';
 }
 
 function el(tag, props = {}, ...kids) {
@@ -149,15 +155,19 @@ function saveToken() {
     else localStorage.removeItem('wf2bucket_token');
   } catch (e) {}
 }
-$('token').onchange = $('remember').onchange = saveToken;
+$('remember').onchange = saveToken;
+$('token').oninput = () => { whoTurn++; $('who').className = 'dim'; $('who').textContent = 'Token changed: press Check login.'; };
+$('token').onchange = () => { saveToken(); who(); };
 
 async function who() {
+  const turn = ++whoTurn;
   $('who').className = 'dim'; $('who').textContent = 'checking...';
   try {
     const w = await api('/api/whoami');
+    if (turn !== whoTurn) return;
     $('who').className = 'ok'; $('who').textContent = 'logged in as ' + w.name;
     return w;
-  } catch (e) { $('who').className = 'err'; $('who').textContent = e.message; }
+  } catch (e) { if (turn !== whoTurn) return; $('who').className = 'err'; $('who').textContent = e.message; }
 }
 $('btnWho').onclick = who;
 api('/api/config').then(c => { $('comfy').value = c.comfy_dir; }).catch(() => {});
@@ -211,12 +221,12 @@ function render() {
   const tb = $('models').tBodies[0]; tb.innerHTML = '';
   for (const m of state.an.models) {
     const s = state.sel.models[m.id];
-    const folder = el('select', { onchange: () => { s.folder = folder.value; } });
+    const folder = el('select', { ariaLabel: `Folder for ${m.name}`, onchange: () => { s.folder = folder.value; } });
     const folders = state.an.folders.slice();
     if (m.folder && !folders.includes(m.folder)) folders.push(m.folder);
     folder.append(el('option', { value: '', textContent: '(choose)' }));
     for (const f of folders) folder.append(el('option', { value: f, textContent: f, selected: f === (s.folder || m.folder) }));
-    const choice = el('select', { style: 'max-width:520px' });
+    const choice = el('select', { ariaLabel: `Source for ${m.name}`, style: 'max-width:520px' });
     m.candidates.forEach((c, i) => choice.append(el('option', { value: 'hf:' + i, textContent: 'HF: ' + candLabel(c) })));
     if (m.local_path) choice.append(el('option', { value: 'local', textContent: `Upload from local (${fmt(m.local_size)})` }));
     choice.append(el('option', { value: 'skip', textContent: 'Skip (not in bucket)' }));
@@ -224,7 +234,7 @@ function render() {
     const ackKey = c => `${c.repo}:${c.path}@${c.revision || ''}`;
     const ack = el('input', { type: 'checkbox', checked: false, onchange: () => { s.ack = ack.checked ? ackKey(m.candidates[s.candidate]) : null; } });
     const ackBox = el('label', { class: 'warn' }, ack, ' gated (or gated status unknown): I checked the licence for THIS source, allow copy into a public bucket');
-    const verify = el('button', { class: 'sec', textContent: 'Verify SHA256' });
+    const verify = el('button', { class: 'sec', textContent: 'Verify SHA256', ariaLabel: `Verify SHA256 of ${m.name}` });
     const vres = el('span', { class: 'dim' });
     verify.onclick = async () => {
       vres.className = 'dim'; vres.textContent = 'hashing local file...'; verify.disabled = true;
@@ -258,7 +268,7 @@ function render() {
   const pb = $('packs').tBodies[0]; pb.innerHTML = '';
   for (const p of state.an.packs) {
     const s = state.sel.packs[p.id];
-    const cb = el('input', { type: 'checkbox', checked: s.include, onchange: () => { s.include = cb.checked; } });
+    const cb = el('input', { type: 'checkbox', ariaLabel: `Use ${p.name}`, checked: s.include, onchange: () => { s.include = cb.checked; } });
     let repo;
     if (p.repo) repo = el('span', { class: 'mono' }, p.repo, el('div', { class: 'dim' }, 'resolved by ' + p.resolved_by));
     else if (p.local_only) repo = el('span', { class: 'warn' }, 'no git remote: local folder will be uploaded to the bucket');
@@ -280,7 +290,7 @@ $('btnPlan').onclick = async () => {
   try {
     const p = await api('/api/plan', body());
     if (turn !== planTurn) return;
-    state.plan = p; $('btnBuild').disabled = !!p.errors.length;
+    state.plan = p; state.changed = false; $('btnBuild').disabled = !!p.errors.length;
     $('planStatus').textContent = '';
     const box = $('plan'); box.innerHTML = '';
     box.append(el('div', {}, 'Bucket ', el('span', { class: 'mono' }, p.bucket_uri), ' (public). Total ', fmt(p.total_bytes),
@@ -342,8 +352,10 @@ async function pollJob(id) {
       el('a', { href: j.summary.bucket_url, target: '_blank', style: 'color:var(--acc)', textContent: j.summary.bucket_url })));
   }
 }
-document.querySelector('main').addEventListener('input', e => { if (e.target.id !== 'file') invalidatePlan(); });
-document.querySelector('main').addEventListener('change', e => { if (e.target.id !== 'file') invalidatePlan(); });
+const NOT_IN_PLAN = ['file', 'remember', 'comfyFound'];   // a new file or found folder resets the whole page itself
+for (const type of ['input', 'change']) {
+  document.querySelector('main').addEventListener(type, e => { if (!NOT_IN_PLAN.includes(e.target.id)) invalidatePlan(); });
+}
 </script>
 </body>
 </html>

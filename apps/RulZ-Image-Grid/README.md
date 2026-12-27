@@ -19,6 +19,8 @@ A Windows app for arranging images into a labelled grid and exporting it as one 
 - **Grids from folders**: drop two or more folders to line them up in rows or columns, by file name or position.
 - **Rearrange**: drag a tile to a new slot, or use the **Arrange** menu (*Swap rows and columns*, *By numbers in the
   names…*, *Text from generation settings…*, *Sort A–Z*). Delete removes the selected tile.
+- **Without a mouse**: Tab to the grid, then select a tile with the arrow keys, Home or End. The Menu key or Shift+F10
+  opens its right-click menu.
 - **Grids by file name**: line images up by what changes in their names, such as the steps across and the sample number
   down.
 - **Text from generation settings**: write the seed, steps, model and more under the images, as RulZ Studio, ComfyUI or
@@ -328,6 +330,7 @@ labels, every layout option, the selection and the zoom stay as they are. **Back
 | `tests/GenerationTests.cs`, `tests/GenerationGraphs.cs`, `tests/WindowTests.SettingsText.cs` | Tests for text from generation settings |
 | `tests/FitTests.cs`, `tests/FitTests.Pixels.cs`, `tests/WindowTests.Fit.cs` | Tests for *Row height* and *Crop to shape* |
 | `tests/DetailTests.cs`, `tests/DetailTests.Pixels.cs`, `tests/WindowTests.Detail.cs` | Tests for details |
+| `tests/WindowTests.audit-2026-12-27-uiux.cs` | Window tests for selecting tiles with the keyboard, names for screen readers and the old toolbar in a narrow window |
 | `tests/PinTests.cs` | Tests that pin the layout and pixels of a grid, so they don't change by accident |
 | `tools/make_logo.py` | Makes the wordmarks from the original artwork |
 | `docs/new-ui-plan.md` | The plan for the new look and its releases |

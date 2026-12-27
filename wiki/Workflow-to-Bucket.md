@@ -13,6 +13,10 @@ It runs on Windows and you use it in your browser. A ComfyUI inside WSL works to
 
 ## Recent versions
 
+- **0.2.2**: fixes from an audit of the screens. The progress and result of a build stay visible when you choose another
+  workflow. After you change the token, the page no longer shows the account of the old one, and it checks the new one
+  when you leave the box. Without a login it says what to do. A line beside **Build bucket** says why it is off, and the
+  fields have names for screen readers.
 - **0.2.1**: fixes from an audit. A different model with the same file name (such as `model.safetensors`) in another folder is
   no longer uploaded in place of the one the workflow names. The install script finishes its work when it is run again
   after a failure (build the bucket again to get the new script). An answer that comes late no longer replaces what you
