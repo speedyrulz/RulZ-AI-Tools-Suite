@@ -40,7 +40,7 @@ from rulztrainer.archs import get_arch
 from rulztrainer.config import (AUTOMAGIC, EVERY_KEYS, KEEL, ON_A5, KEEL_SWITCH_SAMPLINGS, SCHEDULE_FREE, alpha_differs, alpha_lr_note, effective_optimizer, lr_at_alpha_rank, trained_optimizer, LR_SCHEDULERS, KEEL_FB, KEEL_ON_A5, OPTIMIZERS, ARCH_DEFAULT_TARGETS, ARCH_TURBO, MEGAPIXEL_CHOICES, SAMPLE_MP_CHOICES,
                                 MODEL_PRESETS, ARCH_SAMPLE_LORA, VIDEO_ARCHS, VIDEO_EXTS, AUDIO_EXTS, VIDEO_DATA_PRESETS,
                                 STILL_FFN_TARGETS,
-                                PRESET_PROBE_PROMPTS, TrainConfig, mp_to_side, quick_yaml, read_config_text, side_to_mp)
+                                TrainConfig, mp_to_side, quick_yaml, read_config_text, side_to_mp)
 from rulztrainer import (__version__, blockaudit, bodysim, capabilities, ckptnames, datacheck, facesim, history, lookfilter, loratest, machine,
                          oom_recovery, promptcheck, safenames, storage, trainclock, votes)
 from rulztrainer.train_queue import StartDeferred, TrainQueue
@@ -13951,6 +13951,7 @@ class Wizard(Guide):
         # a roll-back (Form.load_with_undo: a failed load, an Undo) puts back the record of the family values from
         # before it
         f.__dict__.setdefault("undo_keepers", []).append((self.take_model_auto, self.put_back_model_auto))
+        self.named: str | None = form_trigger(f.w)  # the run's trigger word as of the last change (trigger_changed)
         self.gpus = gpus  # torch device names for the device select
         self.start = start  # start_job(): starts training from the form, True when it started
         self.enqueue = enqueue  # queue_job(): adds the form's run to the training queue
@@ -14324,6 +14325,8 @@ class Wizard(Guide):
         self.w["model_preset"].on_value_change(lambda _: (self.mark_model(), self.refresh(), self.follow_model_auto()))
         self.w["race"].on_value_change(lambda _: (self.mark_race(), self.refresh()))
         self.w["datasets"].tick_listeners.append(self.apply_kind)  # a dataset picked anywhere gets the goal's Kind
+        self.w["datasets"].tick_listeners.append(self.trigger_changed)  # (a row's own trigger word is the run's too)
+        self.w["datasets"].user_listeners.append(self.new_training)
         self.w["region_weights"].on_value_change(lambda _: self.update_visibility())  # hides Region class weights
         self.mark_model()
         self.mark_race()
@@ -14424,14 +14427,12 @@ class Wizard(Guide):
         self.job_note.visible = bool(why)
 
     def trigger_changed(self):
-        """The probe prompts name the subject: follow a new trigger word while they are the recipe's own."""
-        if not self.set_up or not self.w["preset_toggle"].value:
-            return
-        face_p, body_p = PRESET_PROBE_PROMPTS["identity"]
-        for key, template in (("probe_face_prompt", face_p), ("probe_body_prompt", body_p)):
-            cur = (self.w[key].value or "").strip()
-            if cur and cur.startswith(template.split("{trigger}")[0]):
-                self.w[key].value = template.format(trigger=form_trigger(self.w) or "the character")
+        """The trigger word or a dataset row changed: the prompts the app wrote follow the run's word
+        (Guide.follow_trigger). While a saved page is put back (named None, restore_page) they stay as saved."""
+        was = self.named
+        if was is not None:
+            self.named = form_trigger(self.w)
+            self.follow_trigger(was)
 
     def mark_focus(self):
         for key, c in self.focus_cards.items():
@@ -29195,13 +29196,14 @@ def build_page(local: bool = True):
                 **{k: engine[k] for k in ("hf_source_by_family", "turbo_none_by_family", "explicit_arch")}}
 
     def restore_page(state: dict) -> None:
-        wizard.set_up = False  # its follow-the-form reactions stay out of the restoring
+        wizard.set_up, wizard.named = False, None  # its follow-the-form reactions stay out of the restoring
         wizard.racers_loaded = False  # it reads the race rows in again
         if "base" in state:  # the loaded config first, as it was while the form's values were set (Reset: nothing
             f.restore_base(state["base"])  # loaded); a state saved before 4.74.1 has none and leaves it as it is
         f.restore(state.get("form") or {}, explicit_arch=state.get("explicit_arch"))
         train_adv_switch.value = bool(state.get("advanced"))  # (its handler sets the engine's Advanced state)
         wizard.set_up = bool(state.get("wizard_set_up"))  # false would put the recipe over the form on its first page
+        wizard.named = form_trigger(wizard.w)
         # its family values' bookkeeping, decided before any refresh can apply them over the restored values (the
         # form's model fields and loaded type are back, so the family is final here)
         wizard.restore_model_auto(state.get("wizard_model_auto"))

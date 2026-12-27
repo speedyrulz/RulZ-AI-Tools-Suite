@@ -215,21 +215,6 @@ class DraftGuide(G.Guide):
             d._checkpoint(d._judging, {}, set())
         super().put(key, value)
 
-    def trigger_changed(self) -> None:
-        """The probe prompts name the subject: they follow a new trigger word while they are the recipe's own
-        (webui.Wizard.trigger_changed: set up, the Identity preset on), as the Guide's writes (the app's keys only)."""
-        from rulztrainer.config import PRESET_PROBE_PROMPTS
-
-        if not self.set_up or not self.w["preset_toggle"].value:
-            return
-        face_p, body_p = PRESET_PROBE_PROMPTS["identity"]
-        for key, template in (("probe_face_prompt", face_p), ("probe_body_prompt", body_p)):
-            cur = (self.w[key].value or "").strip()
-            if cur and cur.startswith(template.split("{trigger}")[0]):
-                want = template.format(trigger=form_trigger(self.w) or "the character")
-                if cur != want:
-                    self.put(key, want)
-
     def fill_refs(self) -> None:
         """New datasets and no references yet: the datasets become the references (webui.Wizard.fill_refs)."""
         if not self.set_up:
@@ -661,6 +646,8 @@ class Draft:
         guide.smi, guide.data = list(self._smi), self._data
         form.draft_guide = guide
         form.load_end_listeners.append(guide.after_load)
+        if isinstance(picker, rules.DatasetsControl):
+            picker.user_listeners.append(guide.new_training)
         model = form.w.get("model_preset")
         if model is not None:  # (the classic Wizard's own model handler, at the same point: inside the switch, before
             # the engine's deferred jobs; only during a PATCH of this draft's form)
@@ -1668,15 +1655,16 @@ class Draft:
 
     def _guide_after(self, asked: dict, resets: set, prescan: tuple | None) -> None:
         """After a PATCH applied its keys (inside its roll-back, before rule 3 judges): what the classic Wizard does on
-        the same change, by itself, so only over the app's values (_guide_may): a dataset change gives the goal's
-        Kinds, forgets or takes the scan, and fills empty references; then the recommendations (and a model switch's
-        family values and their give-back: Guide.refresh); a scan that arrived after the set-up applies its values."""
+        the same change, by itself, so only over the app's values (_guide_may): the prompts the app wrote follow the
+        run's trigger word (typed, or a dataset's own); a dataset change gives the goal's Kinds, forgets or takes the
+        scan, and fills empty references; then the recommendations (and a model switch's family values and their
+        give-back: Guide.refresh); a scan that arrived after the set-up applies its values."""
         g = self.guide
         touched = set(asked) | set(resets)
         with self._guiding(False):
             try:
-                if "trigger_word" in touched:
-                    g.trigger_changed()
+                if touched & {"trigger_word", "datasets"}:
+                    g.follow_trigger(None)  # (a key that is the app's holds the app's text: _guide_may)
                 if "datasets" in touched:
                     g.apply_kind()
                 got = self._take_inputs(scan=prescan if "datasets" in touched else None)
