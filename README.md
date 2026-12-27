@@ -1759,18 +1759,22 @@ An interrupted copy or upload leaves a picture cut off halfway. Its header is wh
 
 - Before a run loads the model, it decodes every picture whose latents are not cached yet, on the CPU. Control pictures
   and the regularisation set are checked too. A picture that is already cached is not read again (with **Force
-  re-cache** all of them are).
+  re-cache** all of them are). A picture whose EXIF block alone is damaged counts as unreadable too, since training
+  turns pictures by it.
 - By default the run then stops and names all of the pictures that cannot be read, not one per start.
 - With **Skip unreadable pictures** (`skip_unreadable_images`, off by default; after OneTrainer's Skip Corrupt Images)
   it leaves them out and lists them in the log. This happens before the face analysis, the held-out photos, the buckets
   and the loss watch are made, so all of those only count what trains.
   - A pair goes when either of its two pictures cannot be read.
-  - Likeness references that cannot be read are left out as well. One of them would else turn the score off.
+  - Likeness references that cannot be read are left out as well. One of them would else turn the score off. References
+    that are pictures of the dataset are not decoded again for this; others are decoded once at each start.
   - A dataset (or regularisation folder) with no readable picture left still stops the run.
 - The check reads each new picture once more. Measured on a 4-core CPU, one picture at a time: 94 ms for a 12-megapixel
   JPEG, 46 ms for a 1024 px PNG, shared over up to eight threads.
 - Damage that still decodes is not found: a JPEG or WebP with wrong bytes in the middle opens with wrong colours.
-- A picture whose header cannot be read is left out with a warning by the scan, as before, whatever the setting.
+- A picture whose header cannot be read is left out with a warning by the scan, as before, whatever the setting. A
+  control picture without a readable header counts as unreadable instead: it stops the run, or its pair is left out with
+  the switch on.
 
 </details>
 
