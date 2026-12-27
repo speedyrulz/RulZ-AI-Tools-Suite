@@ -64,7 +64,7 @@ import rulz_plan  # noqa: E402
 import rulz_remote as remote  # noqa: E402
 from rulz_ids import VAST  # noqa: E402
 
-from rulztrainer import ignoremask, storage  # noqa: E402  (standard library only)
+from rulztrainer import ignoremask, livereq, storage  # noqa: E402  (standard library only)
 from rulztrainer.train_queue import QueueLock  # noqa: E402  (standard library only)
 
 
@@ -3947,7 +3947,8 @@ class Fleet:
 
     def ask_run(self, name: str, what: str, job: str = "") -> dict:
         """Save now or Sample now ("save", "sample") on the instance that runs this job; name may be an instance id
-        instead (job: only when that is the one running there)."""
+        instead (job: only when that is the one running there). The answer's note says when it is done. Refused when
+        the instance said no, remote.Unreachable when its answer was lost."""
         st = self.read()
         if name in st["instances"]:
             inst = st["instances"][name]
@@ -3957,6 +3958,9 @@ class Fleet:
                 raise Refused(f"No running job {name!r} in the fleet.")
             inst, job = self.instance(rec["instance"]), rec["job"]
         done = self.remote_for(inst).agent("ask", what, *(["--job", job] if job else []), retry=False)  # (as stop_run)
+        if done.returncode in (remote.SSH_FAILED, remote.TIMED_OUT):  # (it may be there: no word of a refusal)
+            why = (done.stderr or b"").decode("utf-8", "replace").strip()
+            raise remote.Unreachable(livereq.NO_ANSWER + (f" ({why})" if why else ""))
         if done.returncode != 0:
             raise Refused((done.stderr or b"").decode("utf-8", "replace").strip() or f"{what} now failed")
         return dict(json.loads(done.stdout), instance=inst["id"])

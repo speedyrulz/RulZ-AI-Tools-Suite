@@ -841,3 +841,97 @@ def test_the_hf_zip_refresh_reads_each_path_of_an_item_of_several():
         "datasets/one/l.safetensors;x", "a.png", "datasets/one/b.png", "datasets/two/c.png", "x.png",
         "datasets/three/d.png"]
     assert vastui._JOINED_SETTINGS == ("sample_reference_images",)
+
+
+# ---------------------------------------------------------------- Save now and Sample now on an instance's card
+
+ASK_SCRIPT = '''
+import asyncio, json, sys, threading
+from pathlib import Path
+
+root, home, out = sys.argv[1:]
+sys.path[:0] = [root, str(Path(root) / "scripts" / "vast"), str(Path(root) / "tests")]
+import test_vast_fleet as F
+from nicegui import ui
+from nicegui.testing.user_simulation import user_simulation
+
+import webui
+from rulztrainer import livereq
+from rulztrainer.app import fleet as app_fleet
+
+world = F.World(Path(home), 1, 2)
+world.machines["2"].run("b")
+world.tick()
+app_fleet.HOLDER.fleet = world.fleet
+go_on, there, asked, answers = threading.Event(), threading.Event(), [], [livereq.ASKED_FINETUNE, None]
+
+
+def ask_run(name, what, job=""):
+    """An ssh call that takes its time."""
+    asked.append([name, what, job])
+    there.set()
+    assert go_on.wait(60)
+    note = answers.pop(0)
+    if note is None:
+        raise F.remote.Unreachable(livereq.NO_ANSWER)
+    return {"job": job, "asked": what, "note": note, "instance": 2}
+
+
+world.fleet.ask_run = ask_run
+
+
+async def main():
+    got = {}
+    async with user_simulation(root=lambda: webui.build_fleet_tab()) as user:
+        await user.open("/")
+
+        def buttons():
+            """Save now and Sample now of the instance that trains (an idle one's are hidden)."""
+            return [e for e in user.client.elements.values() if isinstance(e, ui.button) and e.visible
+                    and e.text in ("Save now", "Sample now")]
+
+        async def until(ready):
+            for _ in range(400):
+                if ready():
+                    return True
+                await asyncio.sleep(0.05)
+            return False
+
+        assert await until(lambda: len(buttons()) == 2)
+        user.find("Sample now").click()
+        assert await until(there.is_set)
+        await asyncio.sleep(0.2)
+        got["said"], got["on"] = list(user.notify.messages), [b.enabled for b in buttons()]
+        for text in ("Sample now", "Save now"):
+            user.find(text).click()
+        world.fleet.set_instance(1, label="renamed")  # (every card is built anew)
+        old = {b.id for b in buttons()}
+        got["rebuilt"] = await until(lambda: buttons() and not old & {b.id for b in buttons()})
+        got["on_rebuilt"] = [b.enabled for b in buttons()]
+        user.find("Sample now").click()
+        await asyncio.sleep(0.3)
+        got["asked"] = list(asked)
+        go_on.set()
+        got["after"] = await until(lambda: [b.enabled for b in buttons()] == [True, True])
+        got["answer"] = list(user.notify.messages)
+        user.find("Save now").click()
+        got["after_lost"] = await until(lambda: len(asked) == 2 and not answers
+                                        and [b.enabled for b in buttons()] == [True, True])
+        got["all"] = list(user.notify.messages)
+    Path(out).write_text(json.dumps(got), encoding="utf-8")
+
+
+asyncio.run(main())
+'''
+
+
+def test_a_card_asks_its_instance_once_at_a_time(tmp_path):
+    """An ssh call takes seconds: a second click meanwhile was a second save or round of samples on a paid GPU."""
+    from rulztrainer import livereq
+    from test_audit_2026_12_23_ui import _run_page
+
+    got, errors = _run_page(tmp_path, ASK_SCRIPT, str(tmp_path / "home"))
+    assert got["said"] == ["Sample now: asking the instance."] and got["on"] == [False, False], errors
+    assert got["rebuilt"] and got["on_rebuilt"] == [False, False] and got["asked"] == [["2", "sample", "b"]]
+    assert got["after"] and got["answer"][-1] == livereq.ASKED_FINETUNE  # (the instance's own words)
+    assert got["after_lost"] and got["all"][-2:] == ["Save now: asking the instance.", livereq.NO_ANSWER]

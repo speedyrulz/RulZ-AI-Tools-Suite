@@ -36,6 +36,8 @@ It holds these shared pieces (used by both sides, so their names and behaviour a
   "probe": text, ...}, embeds: {prompt_text: "embeds/<sha1>.safetensors"}}`.
   - `prepare/embeds/*.safetensors`: copies of the text-embed cache file of every sample prompt, probe prompt and
     negative (`text_cache_path(cfg, prompt)`), so the PC needs no text encoder. Sent once per run, not per round.
+  - A kind without a key in `negatives` has no texts there and is never handed out (samples when `sample_every` is 0:
+    the rounds that *Sample now* asks for then render on the instance).
 - `prepare/ready.json` (written by the PC via the bridge): `{run_token, recipe_hash, render_hash, host, gpu, vram_gb,
   load_seconds, kinds: ["sample","probe"] or ["sample"], time}`; or `prepare/not_ready.json`:
   `{run_token, reason, time}`.

@@ -5863,10 +5863,13 @@ body:has(.q-menu[role="listbox"], .q-menu [role="listbox"]) .q-tooltip { visibil
   .rz-footer .q-btn .q-btn__content { flex-wrap: nowrap; white-space: nowrap; }
   .rz-footer .q-btn.rz-icon-only .q-btn__content > .block { font-size: 0; max-width: 0; overflow: hidden; }
   .rz-footer .q-btn.rz-icon-only .q-icon { margin-right: 0; }
-  /* a running job has Save now and Sample now too: a second row, so that Stop and Kill stay in view */
+}
+/* a running job has Save now and Sample now too: they are icons before the row gets narrow, and it wraps before Stop
+   and Kill leave the window (measured: below about 700 px, with a queue's note in the row below about 815 px) */
+@media (max-width: 1000px) {
   .rz-footer-btns:has(> .rz-now:not(.hidden)) { flex-wrap: wrap !important; }
 }
-@media (max-width: 1300px) {  /* ... and they are icons before the row overflows */
+@media (max-width: 1300px) {
   .rz-footer .rz-now .q-btn__content { flex-wrap: nowrap; white-space: nowrap; }
   .rz-footer .rz-now .q-btn__content > .block { font-size: 0; max-width: 0; overflow: hidden; }
   .rz-footer .rz-now .q-icon { margin-right: 0; }
@@ -21890,7 +21893,7 @@ def build_fleet_tab(form_config=None, charts: list | None = None, sends_card=Non
 
     charts = charts if charts is not None else ChartList({})  # the page's charts: fitted to the window and recoloured
     state: dict = {"shape": None, "cards": {}, "seen": {}, "dl": {}, "accept": {}, "render_wait": set(),
-                   "roots": None, "missing": None, "disk_busy": False, "marks_at": 0.0}
+                   "roots": None, "missing": None, "disk_busy": False, "marks_at": 0.0, "asking": set()}
 
     def cached_roots() -> list:
         """The downloads roots as the last background look found them (marker files are read off the page's thread,
@@ -21950,6 +21953,29 @@ def build_fleet_tab(form_config=None, charts: list | None = None, sends_card=Non
             ui.notify(ok, type="positive")
         refresh(force=True)
         return True if result is None else result
+
+    async def ask_now(iid, what: str, job: str) -> None:
+        """A card's Save now or Sample now: one at a time per instance, since the call takes seconds and a second one
+        would save or render again. What the instance answers says when it is done."""
+        if iid in state["asking"]:
+            return
+        state["asking"].add(iid)
+        fill_ask(iid)
+        with ui.context.client:  # (a notice from the button would be lost when its card is a new one by then)
+            ui.notify(f"{what.capitalize()} now: asking the instance.", type="info")
+            try:
+                done = await act(fl.ask_run, str(iid), what, job)
+            finally:
+                state["asking"].discard(iid)
+                fill_ask(iid)
+            if done:
+                ui.notify(done.get("note") or livereq.ASKED[what], type="positive")
+
+    def fill_ask(iid) -> None:
+        """Both buttons of a card are off while one of them is under way."""
+        for what in livereq.FILES:
+            if iid in state["cards"]:
+                state["cards"][iid][what].set_enabled(iid not in state["asking"])
 
     async def find():
         note = await run.io_bound(fl.discover)
@@ -22418,6 +22444,7 @@ def build_fleet_tab(form_config=None, charts: list | None = None, sends_card=Non
         w["theirs"].visible = bool(w["theirs"].text)
         for button in ("stop", "save", "sample"):
             w[button].visible = running
+        fill_ask(iid)
         w["stop_target"] = (iid, job.get("job") or "")
         mine = fleet_card_run(state.get("runs") or [], iid)
         w["download_key"] = mine["key"] if mine else None
@@ -22452,9 +22479,8 @@ def build_fleet_tab(form_config=None, charts: list | None = None, sends_card=Non
                     w = state["cards"][inst["id"]] = make_card(inst)
                     w["stop"].on_click(lambda _, w=w: stop_run(*w["stop_target"]))
                     for what in ("save", "sample"):
-                        w[what].on_click(lambda _, w=w, what=what: act(
-                            fl.ask_run, str(w["stop_target"][0]), what, w["stop_target"][1],
-                            ok=livereq.ASKED[what]))
+                        w[what].on_click(lambda _, w=w, what=what: ask_now(w["stop_target"][0], what,
+                                                                           w["stop_target"][1]))
                     w["download"].on_click(lambda _, w=w: ask_download(w.get("download_key")))
                     w["report"].on_click(lambda _, w=w: report_runs([w["download_key"]] if w.get("download_key")
                                                                     else []))

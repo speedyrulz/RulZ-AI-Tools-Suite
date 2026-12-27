@@ -19,6 +19,8 @@ PICK_FIRST = "The race waits for your pick."  # (a relay with race_pick: no step
 ASKED = {"save": "The LoRA will be saved after the current step.",
          "sample": "The samples will be rendered after the current step."}
 ASKED_FINETUNE = "The fine-tune will be saved at the end of its cycle, when every window has trained alike."
+# an instance on vast.ai: the connection was lost after the request went out, so it is neither done nor refused
+NO_ANSWER = "No answer came back: it may have arrived. Look for the new file before asking again."
 
 
 def refusal(status, what: str, stopping: bool = False) -> str:

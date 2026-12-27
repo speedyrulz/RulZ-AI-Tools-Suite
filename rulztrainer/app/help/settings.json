@@ -2508,7 +2508,7 @@
   ]
  },
  "save_state_every": {
-  "long": "Steps or epochs (the choice beside the box, [State every: counted in](setting:save_state_every_unit)) between state saves. Default 0, which saves a state with each LoRA save (the same as **Save every N**, in its own unit). Set a value to save states less often than LoRAs.",
+  "long": "Steps or epochs (the choice beside the box, [State every: counted in](setting:save_state_every_unit)) between state saves. Default 0, which saves a state with each LoRA save (the same as **Save every N**, in its own unit, and with **Save now**). Set a value to save states less often than LoRAs.",
   "topics": [
    "training-states"
   ]
