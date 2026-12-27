@@ -12,6 +12,24 @@ from mqo import formats as F
 from mqo import inspect_model as I
 
 
+class TestReadJson(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name) / "job.json"
+
+    def test_a_byte_order_mark_is_fine(self):  # Windows Notepad and PowerShell write one
+        self.path.write_bytes(b"\xef\xbb\xbf" + '{"name": "\u00e9"}'.encode("utf-8"))
+        self.assertEqual(I.read_json(self.path), {"name": "\u00e9"})
+
+    def test_a_file_that_is_not_json_is_named(self):
+        for data in (b'{"a": 1,}', b"", '{"a": "\u00e9"}'.encode("latin-1")):
+            self.path.write_bytes(data)
+            with self.subTest(data=data), self.assertRaises(ValueError) as caught:
+                I.read_json(self.path)
+            self.assertTrue(str(caught.exception).startswith(f"{self.path} is not valid JSON: "), caught.exception)
+
+
 class TestHeader(unittest.TestCase):
     def write(self, header, data=b"\0" * 8, raw=None):
         tmp = tempfile.TemporaryDirectory()

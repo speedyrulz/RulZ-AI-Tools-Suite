@@ -3054,6 +3054,11 @@ intricate clockwork owl perched on brass gears</textarea>
     }
   }
 
+  // The layers table keeps one row per layer. A big model has hundreds, each with a drop-down, and making all of them
+  // again for every letter typed in the search box took half a second.
+  const tableRows = [];  // by layer index: the row and the HTML it was made from
+  let tableOrder = '';   // the layer indexes in the order the rows stand in
+
   function renderTable() {
     const layers = state.report.layers;
     const q = state.filterSearch.toLowerCase().trim();
@@ -3061,20 +3066,23 @@ intricate clockwork owl perched on brass gears</textarea>
     const ff = state.filterFormat;
 
     const rows = [];
+    let shownCount = 0;
     for (let i = 0; i < layers.length; i++) {
       const l = layers[i];
       const fmt = state.assignments[l.name];
       const isPinned = Boolean(state.overrides[l.name]);
 
-      if (q && l.name.toLowerCase().indexOf(q) === -1 && (l.block || '').toLowerCase().indexOf(q) === -1) continue;
-      if (fk !== 'all' && l.kind !== fk) continue;
-      if (ff === 'pinned' && !isPinned) continue;
-      if (ff !== 'all' && ff !== 'pinned' && fmt !== ff) continue;
+      const shown = !(q && l.name.toLowerCase().indexOf(q) === -1 && (l.block || '').toLowerCase().indexOf(q) === -1) &&
+        !(fk !== 'all' && l.kind !== fk) &&
+        !(ff === 'pinned' && !isPinned) &&
+        !(ff !== 'all' && ff !== 'pinned' && fmt !== ff);
+      if (shown) shownCount++;
 
       const bf16B = getLayerBytes(l, 'bf16');
       const curB = getLayerBytes(l, fmt);
       rows.push({
         index: i,
+        shown: shown,
         layer: l,
         fmt: fmt,
         isPinned: isPinned,
@@ -3108,19 +3116,23 @@ intricate clockwork owl perched on brass gears</textarea>
       return (a.index - b.index);
     });
 
-    $('table-count-label').textContent = rows.length + ' / ' + layers.length;
+    $('table-count-label').textContent = shownCount + ' / ' + layers.length;
     const showModel = state.hasModelScore;
     const showInputs = state.hasErrorSource;
     $('th-nvfp4-model').hidden = !showModel;
     $('th-int8-model').hidden = !showModel;
     $('th-inputs').hidden = !showInputs;
     const tbody = $('layers-tbody');
-    const frag = document.createDocumentFragment();
+    const ae = document.activeElement;
+    const aeId = (ae && ae.id && tbody.contains(ae)) ? ae.id : null;
+    tableRows.length = layers.length;
 
     for (let i = 0; i < rows.length; i++) {
       const r = rows[i];
       const l = r.layer;
-      const tr = document.createElement('tr');
+      const row = tableRows[r.index] || (tableRows[r.index] = { tr: document.createElement('tr'), html: null });
+      row.tr.hidden = !r.shown;
+      if (!r.shown) continue;  // brought up to date when it is shown again
 
       const selId = 'layer-fmt-select-' + r.index;
       let optionsHtml = '<option value="__auto__">' + esc(r.fmt) + (r.isPinned ? '' : ' (auto)') + '</option>';
@@ -3134,7 +3146,7 @@ intricate clockwork owl perched on brass gears</textarea>
       const int8Str = r.int8_mse >= 0 ? r.int8_mse.toFixed(5) : 'N/A';
       const savedMb = (r.bytes_saved / 1e6).toFixed(2) + ' MB';
 
-      tr.innerHTML =
+      const html =
         '<td class="mono">' + esc(l.name) + '</td>' +
         '<td class="mono">' + esc(l.block) + '</td>' +
         '<td class="mono">' + esc(l.kind) + '</td>' +
@@ -3152,13 +3164,20 @@ intricate clockwork owl perched on brass gears</textarea>
         (showInputs ? '<td>' + (r.inputs === 'made-up' ? 'made-up' : 'captured') + '</td>' : '') +
         '<td class="num">' + savedMb + '</td>';
 
-      frag.appendChild(tr);
+      if (html !== row.html) {
+        row.tr.innerHTML = html;
+        row.html = html;
+      }
     }
 
-    const ae = document.activeElement;
-    const aeId = (ae && ae.id && tbody.contains(ae)) ? ae.id : null;
-    tbody.innerHTML = '';
-    tbody.appendChild(frag);
+    const order = rows.map(function (r) { return r.index; }).join();
+    if (order !== tableOrder) {
+      const frag = document.createDocumentFragment();
+      for (let i = 0; i < rows.length; i++) frag.appendChild(tableRows[rows[i].index].tr);
+      tbody.innerHTML = '';
+      tbody.appendChild(frag);
+      tableOrder = order;
+    }
     if (aeId) {
       const again = $(aeId);
       if (again) again.focus();
