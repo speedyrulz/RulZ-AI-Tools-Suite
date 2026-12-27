@@ -4,7 +4,7 @@ contestant only. The runner and scorer are test_loratest.py's fakes: no model, n
 import json
 
 from rulztrainer import loratest as T
-from test_loratest import FakeRunner, FakeScorer, hooks, lora_file, make_spec, make_test, results_of, status_of
+from test_loratest import FakeRunner, FakeScorer, hooks, lora_file, make_spec, make_test, results_of, status_of, write_run
 
 TABLE = {(c, s): v for c in ("c1", "c2") for s, v in (("0.00", 30.0), ("0.80", 50.0), ("1.00", 60.0), ("1.20", 55.0))}
 
@@ -119,3 +119,71 @@ def test_the_spec_a_workflow_writes_is_valid_and_runs(tmp_path):
     assert T.run(d, tmp_path, hooks(runner, FakeScorer(table)), keep=True) == 0
     res = results_of(d)
     assert res["complete"] and len(res["cells"]) == 10 and res["winner"]["strength"] == 1.0
+
+
+def _default_files(monkeypatch):
+    """Downloads answered with a name; returns the list of (repo, file) asked for."""
+    from rulztrainer import downloads
+
+    asked = []
+    monkeypatch.setattr(downloads, "ensure_hf_file", lambda repo, file, *a, **k: asked.append((repo, file)) or f"cache/{file}")
+    return asked
+
+
+def _real_fetch(runner):
+    h = hooks(runner, FakeScorer(TABLE))
+    h.fetch_models = None  # the real one
+    return h
+
+
+def test_a_run_s_own_auto_turbo_lora_is_on_in_its_test(tmp_path, monkeypatch):
+    """config.yaml is saved before the trainer's downloads: it says "auto" and names no model file."""
+    asked = _default_files(monkeypatch)
+    d = make_test(tmp_path, make_spec(tmp_path))
+    write_run(tmp_path, "elena", model_path="krea/Krea-2-Raw", model_arch="krea2", turbo_lora="auto", sample_cfg=1.0)
+    h = _real_fetch(FakeRunner())
+    assert T.run(d, tmp_path, h) == 0
+    cfg = h.made["cfg"]
+    assert cfg["turbo_lora"] == "cache/loras/krea2_turbo_lora_rank_64_bf16.safetensors"
+    assert cfg["transformer_file"] == "cache/diffusion_models/krea2_raw_int8_convrot.safetensors"
+    assert cfg["text_encoder_file"] and cfg["vae_file"] and len(asked) == 4
+
+
+def test_no_turbo_lora_and_files_of_your_own_stay_as_they_are(tmp_path, monkeypatch):
+    asked = _default_files(monkeypatch)
+    cfg = {"model_path": "krea/Krea-2-Raw", "model_arch": "krea2", "turbo_lora": "", "transformer_file": "a.safetensors",
+           "text_encoder_file": "b.safetensors", "vae_file": "c.safetensors"}
+    got = T.with_downloads(cfg, lambda *a: None)
+    assert {k: got[k] for k in cfg} == cfg and asked == [] and not T.leaves_files(cfg)
+
+
+def test_a_model_folder_of_your_own_still_renders_with_the_turbo_lora(tmp_path, monkeypatch):
+    """No single-file download exists for it: the renderer reads the folder, as before."""
+    asked = _default_files(monkeypatch)
+    cfg = {"model_path": str(tmp_path), "model_arch": "krea2", "model_source": "files", "turbo_lora": "auto"}
+    got = T.with_downloads(cfg, lambda *a: None)
+    assert got["turbo_lora"].startswith("cache/") and len(asked) == 1 and T.leaves_files(cfg)
+    assert got["model_source"] == "files" and got["model_path"] == str(tmp_path) and not got.get("transformer_file")
+
+
+def test_a_training_adapter_is_not_fetched_for_a_test(monkeypatch):
+    asked = _default_files(monkeypatch)
+    got = T.with_downloads({"model_path": "Qwen/Qwen-Image-2.1", "model_arch": "qwen_image21", "model_source": "hf",
+                            "training_adapter": "auto"}, lambda *a: None)
+    assert got["training_adapter"] == "auto" and [f for _, f in asked] == [
+        "loras/qwen_image_2.1_turbo_lora_avg_rank_178_bf16.safetensors"]
+
+
+def test_keep_renders_again_what_an_older_version_made_without_the_turbo_lora(tmp_path, monkeypatch):
+    _default_files(monkeypatch)
+    d = make_test(tmp_path, make_spec(tmp_path))
+    write_run(tmp_path, "elena", model_path="krea/Krea-2-Raw", model_arch="krea2", turbo_lora="auto")
+    assert T.run(d, tmp_path, _real_fetch(FakeRunner()), keep=True) == 0
+    for name in ("results.json", T.DONE_CELLS):  # as 5.30.0 and before wrote them
+        data = json.loads((d / name).read_text(encoding="utf-8"))
+        assert data.pop(T.FETCHED_KEY) is True
+        (d / name).write_text(json.dumps(data), encoding="utf-8")
+    again = FakeRunner()
+    assert T.run(d, tmp_path, _real_fetch(again), keep=True) == 0 and len(again.rendered) == 24
+    kept = FakeRunner()
+    assert T.run(d, tmp_path, _real_fetch(kept), keep=True) == 0 and kept.rendered == []
