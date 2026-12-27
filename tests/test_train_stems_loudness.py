@@ -65,6 +65,7 @@ def fake_stems(monkeypatch):
     mod.STEMS_DIR = ".rulz_stems"
     mod.stem_path = stem_path
     mod.stems_current = stems_current
+    mod.quiet_mono_stems = lambda dataset, audio: False
     mod.current = current
     mod.make_stem = make_stem
     monkeypatch.setitem(sys.modules, "rulzmusic.prep.stems", mod)

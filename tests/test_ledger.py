@@ -351,3 +351,21 @@ def test_ledger_events_go_out_through_the_watchers(monkeypatch):
     monkeypatch.setattr(watchers, "post", got.append)
     v.notify_ledger_event({"kind": "budget", "scope": "account"})
     assert got == [{"kind": "budget", "scope": "account"}]
+
+
+def test_reading_from_a_time_on_gives_the_same_rows_without_decoding_the_older_ones(tmp_path, monkeypatch):
+    p = tmp_path / "ledger.jsonl"
+    times = [T0 + k * 600 for k in range(600)]
+    times[200:210] = [t + 5 * 86400 for t in times[200:210]]  # the PC clock was ahead for a while
+    lines = [json.dumps(L.row_from_snapshot(acct(100.0, inst(label="\u00e9%d" % k)), t), separators=(",", ":"))
+             for k, t in enumerate(times)]
+    lines[100:100] = ["not json", "{}", "[1]", '{"v":1,"t":12', ""]
+    p.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    whole = L.read_rows(p)
+    assert len(whole) == 600
+    loads, parsed = json.loads, []
+    monkeypatch.setattr(L.json, "loads", lambda s, **kw: parsed.append(1) or loads(s, **kw))
+    for since in (T0 - 1, T0, times[590], times[590] + 0.5, T0 + 1e9):
+        parsed.clear()
+        assert L.read_rows(p, since) == [r for r in whole if r["t"] >= since]
+        assert since < times[590] or len(parsed) < 40

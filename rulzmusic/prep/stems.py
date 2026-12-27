@@ -33,6 +33,7 @@ STEMS_DIR = ".rulz_stems"
 SEPARATOR_MODEL = "htdemucs_ft"
 STEM_NAMES = ("vocals", "instrumental")
 STEM_SAMPLE_RATE = 44100  # Demucs' own rate; stems are stereo FLAC at this rate
+AUDIO_RULE = 1  # how decode_stereo makes stereo, kept in the info file: see quiet_mono_stems
 OVERLAP = 0.25  # between neighbouring segments, as Demucs' apply_model
 
 _BASE_URL = "https://dl.fbaipublicfiles.com/demucs/hybrid_transformer/"
@@ -116,6 +117,22 @@ def stems_current(dataset: str | Path, audio: str | Path) -> bool:
     return all(p.is_file() for p in files)
 
 
+def quiet_mono_stems(dataset: str | Path, audio: str | Path) -> bool:
+    """True when the song is mono and its stems are from before decode_stereo kept mono at full level (the info file
+    holds "audio_rule" since then): they are 3 dB too quiet. They still count as current, so a run that uses them goes
+    on; Prepare with Stems makes them again."""
+    import av
+
+    try:
+        info = json.loads(stems_info_path(dataset, audio).read_text(encoding="utf-8"))
+        if not isinstance(info, dict) or "audio_rule" in info:
+            return False
+        with av.open(str(audio)) as container:
+            return container.streams.audio[0].codec_context.layout.nb_channels == 1
+    except (OSError, ValueError, IndexError, av.error.FFmpegError):
+        return False
+
+
 def write_stems(dataset: str | Path, audio: str | Path, stems: dict[str, np.ndarray],
                 model: str = SEPARATOR_MODEL, source_stat: tuple[int, int] | None = None) -> dict[str, Path]:
     """Write both stems ([2, S] float32 at `STEM_SAMPLE_RATE`) as FLAC, then the info file. Each FLAC goes to a temp
@@ -151,7 +168,8 @@ def write_stems(dataset: str | Path, audio: str | Path, stems: dict[str, np.ndar
             for name, target in targets.items():
                 os.replace(temps[name], target)
             info = {"model": model, "size": stat.st_size, "mtime_ns": stat.st_mtime_ns,
-                    "sample_rate": STEM_SAMPLE_RATE, "written": datetime.now(timezone.utc).isoformat()}
+                    "sample_rate": STEM_SAMPLE_RATE, "audio_rule": AUDIO_RULE,
+                    "written": datetime.now(timezone.utc).isoformat()}
             store.atomic_write(info_path, json.dumps(info, indent=2).encode("utf-8"))
     finally:
         for tmp in temps.values():
@@ -303,7 +321,8 @@ def _resample(wave: np.ndarray, sr: int, target: int) -> np.ndarray:
 
 
 def decode_stereo(path: str | Path, sample_rate: int = STEM_SAMPLE_RATE) -> np.ndarray:
-    """Decode any audio file with PyAV to float32 stereo [2, S] at `sample_rate`."""
+    """Decode any audio file with PyAV to float32 stereo [2, S] at `sample_rate`. A mono file is copied to both
+    channels at full level, as the trainer's load_audio_stereo does (FFmpeg's own mono to stereo mix is 3 dB quieter)."""
     import av
 
     chunks: list[np.ndarray] = []
@@ -311,7 +330,7 @@ def decode_stereo(path: str | Path, sample_rate: int = STEM_SAMPLE_RATE) -> np.n
         stream = next((s for s in container.streams if s.type == "audio"), None)
         if stream is None:
             raise ValueError(f"{path} has no audio stream")
-        resampler = av.AudioResampler(format="fltp", layout="stereo", rate=sample_rate)
+        resampler = None
 
         def take(frames):
             for frame in frames:
@@ -319,11 +338,15 @@ def decode_stereo(path: str | Path, sample_rate: int = STEM_SAMPLE_RATE) -> np.n
 
         for packet in container.demux(stream):
             for decoded in packet.decode():
+                if resampler is None:
+                    layout = "mono" if decoded.layout.nb_channels == 1 else "stereo"
+                    resampler = av.AudioResampler(format="fltp", layout=layout, rate=sample_rate)
                 take(resampler.resample(decoded))
-        take(resampler.resample(None))
+        if resampler is not None:
+            take(resampler.resample(None))
     if not chunks:
         return np.zeros((2, 0), dtype=np.float32)
-    return np.ascontiguousarray(np.concatenate(chunks, axis=1).astype(np.float32, copy=False))
+    return _to_stereo(np.concatenate(chunks, axis=1))
 
 
 class Separator:
