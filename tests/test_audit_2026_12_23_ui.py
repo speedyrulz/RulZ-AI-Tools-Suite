@@ -411,7 +411,8 @@ def test_a_dataset_opened_while_the_last_one_is_drawn_does_not_break_the_drawing
     g = _dataset_tab(reports, dataset_check_is_stale=stale, list_dataset_images=lambda *args: [], AUDIO_EXTS=(),
                      images_text=str, recordings_text=str, info=_Any(), dataset_edit_pairs=lambda *args: None,
                      edit_pairs_text=lambda pairs: ("", ""), unset_control_hint=lambda p: "", edit_pairs_label=_Any(),
-                     edit_pairs_tip=_Any(), render=nothing, look_render=nothing, chk_render=nothing)
+                     edit_pairs_tip=_Any(), dataset_left_out=lambda *args: "", left_out_label=_Any(), render=nothing,
+                     look_render=nothing, chk_render=nothing)
     g["state"]["open"] = str(a)
     g["chk"]["report"] = reports[str(a)]
     asyncio.run(g["draw_open"]())

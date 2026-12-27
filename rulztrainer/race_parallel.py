@@ -8,8 +8,9 @@ faster, else on the first GPU. The winner then trains on alone the same way.
 
 Every configuration owns its parameters (race.Variant.build_master); the copies' wrappers carry (race.attach) the
 weights of the configuration that trains there, the same storage on the GPU it lives on. Rendering (probes, samples,
-saves) goes through the shared code: the configuration's weight average is loaded into the first copy's wrappers and
-mirrored to the others (_rp_load_render), and the trainer's per-run attributes are bound to it (_rp_bound).
+sweeps) goes through the shared code: every copy's wrappers are pointed at the configuration's weight average
+(_rp_load_render), and the trainer's per-run attributes are bound to it (_rp_bound). Nothing here may copy into the
+wrappers in place (DataParallelLoRA.sync_weights, lora.mirror_lora): what they carry are the lanes' own parameters.
 
 Region sweeps and held-out photos work here as in a one-at-a-time race (report only): every configuration has its own
 sweep (_race_make_sweep), run on its own step count after a step of its lane, and once before it trains (its step 0);
@@ -20,6 +21,7 @@ saved training states."""
 from __future__ import annotations
 
 import contextlib
+import functools
 import logging
 import math
 import time
@@ -32,6 +34,7 @@ from . import race as race_mod
 from .config import AUTOMAGIC, effective_optimizer
 from .h3.model import placeholder_seed, same_placeholder_noise
 from .multigpu import SpeedMeter, job_order, split_batches, step_seconds
+from .steptry import StepTry
 
 log = logging.getLogger("rulztrainer")
 SPLIT_MIN_GAIN = 0.05  # a split must be this much faster than the first GPU alone to be used
@@ -134,13 +137,15 @@ def _forward_backward(job):
         weights = weights * torch.tensor(look, device=weights.device, dtype=weights.dtype)
     mults: list[float] = []
     if ctx.loss_watch is not None:
+        notes = getattr(ctx, "watch_notes", None)  # the step's list: told once the step's last batch is through
         per_cpu, sig_cpu = (per if watched is None else watched).detach().cpu().tolist(), sigma.detach().cpu().tolist()
         for it, lv, sv in zip(batch, per_cpu, sig_cpu):
             # a regularisation picture or a sound recording: never recorded, judged or throttled
             if getattr(it, "reg", False) or getattr(it, "audio_only", False):
                 mults.append(1.0)
                 continue
-            ctx.loss_watch.observe(cur_step, it.key, float(lv), float(sv))
+            note = functools.partial(ctx.loss_watch.observe, cur_step, it.key, float(lv), float(sv))
+            note() if notes is None else notes.append(note)
             mults.append(ctx.loss_watch.multiplier(it.key))
         if cfg.per_image_lr:
             weights = weights * torch.tensor(mults, device=weights.device, dtype=weights.dtype)
@@ -209,13 +214,16 @@ class RaceParallelMixin:
 
     @torch.no_grad()
     def _rp_load_render(self, v) -> None:
-        """Put the configuration's (averaged) weights in the first copy's wrappers and mirror them to the others,
-        for a probe, a sample or a save."""
+        """Make every copy's wrappers carry the configuration's (averaged) weights, for a probe, samples or a sweep.
+        Each copy is given tensors to hold, as _rp_place does, and nothing is copied into the ones it holds: those are
+        the parameters of the configuration that trains there. (dp.sync_weights did that: the other lanes went on from
+        this one's weights, and without a weight average their own probes and saves were of them too.) The caller
+        places the lanes again before they train."""
         src = {name: dict(ns.adapter_params()) for name, ns in self._rp_view(v).items()}
         tmp = SimpleNamespace(weights=src, names=v.names, kind=v.kind, rank=v.rank, alpha=v.alpha, factor=v.factor,
                               scale=v.scale, dropout=v.dropout, block=v.block, stages=v.stages, constraint=v.constraint, dora=v.dora)
-        race_mod.swap_in(tmp, self.race.wrappers)
-        self.dp.sync_weights()
+        for _, wrappers, _ in self.replicas:
+            race_mod.swap_in(tmp, wrappers)
 
     def _rp_place(self, lanes) -> None:
         """Bring each lane's configuration to its GPU (its parameters, optimizer state and weight average), start it on
@@ -307,58 +315,61 @@ class RaceParallelMixin:
         threads, then each configuration's own optimizer step."""
         from .dataset import load_batch, train_batch
         from .archs import refuse_without_velocity
-        from .trainer import (audio_trains, bad_gradients, current_lr, draw_sigmas, free_cuda, sigma_tokens,
-                              step_grad_norm)
+        from .trainer import (audio_trains, bad_gradients, bad_step_pictures, current_lr, draw_sigmas, free_cuda,
+                              sigma_tokens, step_grad_norm)
 
         refuse_without_velocity(getattr(self, "arch", None), "race_parallel")  # (_forward_backward's own formulas)
         parking = getattr(self, "body_parking", None)
         if parking is not None:  # (the last probe's or samples' body scoring brought its models to the GPU)
             parking.park()
         t_step = time.perf_counter()
-        while True:
-            entries, owners, step_images = [], [], {}
-            sigmas: dict[int, list] = {}  # lane -> its micro-batches' sigmas (Keel's observe)
-            sounding: set[int] = set()  # the lanes whose step has a batch with sound (its audio layers train)
-            for v, reps in lanes:
-                st, cfg = v.state, v.cfg
-                counts = self._rp_counts(reps)
-                n_total = sum(counts)
-                look = None
-                if getattr(self, "look_outliers", None):  # look_warmup: this lane's weights for the outliers
-                    look = (lambda batch, step, _cfg=cfg, _b=st.get("batcher"): self._look_factors(
-                        batch, step, _cfg, _b, _cfg.batch_size * _cfg.gradient_accumulation))
-                ctx = SimpleNamespace(cfg=cfg, loss_watch=st.get("loss_watch"), look=look, arch=self.arch,
-                                      module_drop=getattr(self, "_module_drop", None),  # module_dropout: a lane's copies are 0, 1, ...
-                                      copy_of={r: i for i, r in enumerate(reps)})
-                per_rep: list[list] = [[] for _ in reps]
-                step_sigma = None  # keel_pair_sigma: the lane's one sigma this step
-                for k in job_order(counts):
-                    batch = next(st["batch_iter"])
-                    step_images[v.idx] = step_images.get(v.idx, 0) + len(batch)
-                    loaded = load_batch(batch, cfg, st["rng"])
-                    batch = train_batch(batch, loaded)  # (with the loss mask of its ignored areas, when it has any)
-                    latents, embeds, mask, regions = loaded
-                    tok = latents.shape[-2] * latents.shape[-1]
-                    shift = st["ts_logit_shift"] + (self._clean_offset(  # clean_share: the epoch's share
-                        cfg, st["step"], tok, st.get("batcher"), cfg.batch_size * cfg.gradient_accumulation)
-                        if cfg.clean_share else 0.0)
-                    sigma, step_sigma = draw_sigmas(cfg, latents.shape[0], st["gen"], shift,
-                                                    sigma_tokens(self.arch, latents), self.arch, step_sigma,
-                                                    st.get("ts_strata"))
-                    sigmas.setdefault(v.idx, []).append(sigma)
-                    noise = torch.randn(latents.shape, generator=st["gen"])
-                    audio = getattr(loaded, "audio", None)
-                    job = (self.replicas[reps[k]], batch, latents, embeds, mask, sigma, noise, regions,
-                           st["step"] + 1, n_total, ctx)
-                    if audio is not None:  # (its noise drawn at any weight: the lane's later noise stays the same)
-                        sound = (audio, torch.randn(audio.shape, generator=st["gen"]))
-                        if audio_trains(cfg):  # audio_loss_weight 0: trained as a silent batch
-                            job += (sound,)
-                            sounding.add(v.idx)
-                    per_rep[k].append(job)
-                for k, r in enumerate(reps):
-                    entries.append((r, per_rep[k]))
-                    owners.append(v.idx)
+        entries, owners, step_images = [], [], {}
+        watch_notes: list = []  # what the step's batches tell the lanes' loss watches (Trainer._watch_notes)
+        sigmas: dict[int, list] = {}  # lane -> its micro-batches' sigmas (Keel's observe)
+        sounding: set[int] = set()  # the lanes whose step has a batch with sound (its audio layers train)
+        for v, reps in lanes:
+            st, cfg = v.state, v.cfg
+            counts = self._rp_counts(reps)
+            n_total = sum(counts)
+            look = None
+            if getattr(self, "look_outliers", None):  # look_warmup: this lane's weights for the outliers
+                look = (lambda batch, step, _cfg=cfg, _b=st.get("batcher"): self._look_factors(
+                    batch, step, _cfg, _b, _cfg.batch_size * _cfg.gradient_accumulation))
+            ctx = SimpleNamespace(cfg=cfg, loss_watch=st.get("loss_watch"), watch_notes=watch_notes, look=look,
+                                  arch=self.arch,
+                                  module_drop=getattr(self, "_module_drop", None),  # module_dropout: a lane's copies are 0, 1, ...
+                                  copy_of={r: i for i, r in enumerate(reps)})
+            per_rep: list[list] = [[] for _ in reps]
+            step_sigma = None  # keel_pair_sigma: the lane's one sigma this step
+            for k in job_order(counts):
+                batch = next(st["batch_iter"])
+                step_images[v.idx] = step_images.get(v.idx, 0) + len(batch)
+                loaded = load_batch(batch, cfg, st["rng"])
+                batch = train_batch(batch, loaded)  # (with the loss mask of its ignored areas, when it has any)
+                latents, embeds, mask, regions = loaded
+                tok = latents.shape[-2] * latents.shape[-1]
+                shift = st["ts_logit_shift"] + (self._clean_offset(  # clean_share: the epoch's share
+                    cfg, st["step"], tok, st.get("batcher"), cfg.batch_size * cfg.gradient_accumulation)
+                    if cfg.clean_share else 0.0)
+                sigma, step_sigma = draw_sigmas(cfg, latents.shape[0], st["gen"], shift,
+                                                sigma_tokens(self.arch, latents), self.arch, step_sigma,
+                                                st.get("ts_strata"))
+                sigmas.setdefault(v.idx, []).append(sigma)
+                noise = torch.randn(latents.shape, generator=st["gen"])
+                audio = getattr(loaded, "audio", None)
+                job = (self.replicas[reps[k]], batch, latents, embeds, mask, sigma, noise, regions,
+                       st["step"] + 1, n_total, ctx)
+                if audio is not None:  # (its noise drawn at any weight: the lane's later noise stays the same)
+                    sound = (audio, torch.randn(audio.shape, generator=st["gen"]))
+                    if audio_trains(cfg):  # audio_loss_weight 0: trained as a silent batch
+                        job += (sound,)
+                        sounding.add(v.idx)
+                per_rep[k].append(job)
+            for k, r in enumerate(reps):
+                entries.append((r, per_rep[k]))
+                owners.append(v.idx)
+        tried = StepTry(self)
+        while True:  # an out-of-memory error trains the same batches again, with the same noise levels and noise
             try:
                 lists = self.dp.run(work_list, entries) if len(entries) > 1 else [work_list(entries[0])]
                 break
@@ -371,7 +382,12 @@ class RaceParallelMixin:
                 drop = getattr(self, "_drop_nvfp4_backward_caches", None)  # the kept W^T copies first
                 if not ((drop is not None and drop("in a parallel race step")) or self._shrink_kept_blocks()):
                     raise
-                free_cuda()
+            # after the except block, whose traceback held the failed step's tensors
+            watch_notes.clear()  # (the jobs hold this list: the next try tells the watches about its batches)
+            tried.undo()
+            free_cuda()
+        for note in watch_notes:  # (a step trained again would have counted the failed attempt's pictures too)
+            note()
         wall = time.perf_counter() - t_step
         for (r, _), lst in zip(entries, lists):
             if self.rp_done > 2:  # the first steps carry start-up costs, not the GPUs' speed
@@ -387,7 +403,9 @@ class RaceParallelMixin:
             taper = lrtaper.before_step(cfg, st["optimizer"], st["step"], who=f"[{v.name}] ")
             if bad_gradients(st["params"], grad_norm):  # the step counts, but nothing of it reaches the LoRA
                 st["bad_steps"] = st.get("bad_steps", 0) + 1  # each configuration's own streak
-                self._skip_bad_step(st["step"] + 1, st["bad_steps"])
+                mine = [i for i, owner in enumerate(owners) if owner == v.idx]
+                self._skip_bad_step(st["step"] + 1, st["bad_steps"], pictures=bad_step_pictures(
+                    [entries[i][1] for i in mine], [lists[i] for i in mine]))
                 if not math.isfinite(by_lane[v.idx]):
                     by_lane[v.idx] = st["losses"][-1] if st["losses"] else 0.0
             else:
@@ -464,9 +482,10 @@ class RaceParallelMixin:
                                    **clock_status(getattr(self, "race_clocks", {}), v))
 
     # ------------------------------------------------------------ events of a lane after a step
-    def _rp_events(self, v) -> bool:
-        """Loss-watch epoch end, checkpoint and sample of a lane after its step. True when something loaded other
-        weights into the wrappers (the lanes then carry theirs again)."""
+    def _rp_events(self, v, asked=()) -> bool:
+        """Loss-watch epoch end, checkpoint and sample of a lane after its step (asked: Save now and Sample now, which
+        go to every lane training now). True when something loaded other weights into the wrappers (the lanes then
+        carry theirs again)."""
         st, cfg = v.state, v.cfg
         step, hit = st["step"], False
         watch = st.get("loss_watch")
@@ -488,10 +507,18 @@ class RaceParallelMixin:
                     st["save_fails"] = self.save_fails
             if st["save_fails"]:
                 log.warning("Race: the checkpoint of %s at step %d was not saved", v.name, step)
+        elif "save" in asked and step < cfg.steps:
+            with self._rp_bound(v):
+                self._asked_job(f"The save of {v.name} at step {step}", lambda: self.save(self._rp_view(v), step))
         if cfg.sample_prompts and cfg.sample_every > 0 and step % cfg.sample_every == 0 and step < cfg.steps:
             with self._rp_bound(v):
                 self._rp_load_render(v)
                 self._side_job(f"Sampling at step {step}", lambda: self.sample_images(self.replicas[0][0], step))
+            hit = True
+        elif "sample" in asked and step < cfg.steps:
+            with self._rp_bound(v):
+                self._rp_load_render(v)
+                self._asked_job(f"Sampling at step {step}", lambda: self.sample_images(self.replicas[0][0], step))
             hit = True
         sweep = st.get("sweep")  # its own region sweep, on its own step count (report only)
         if sweep is not None and sweep.due(step, last=step >= cfg.steps):
@@ -551,9 +578,10 @@ class RaceParallelMixin:
         Returns "done", "stop" (a stop was requested) or "changed" (a lane was dropped by hand)."""
         while lanes and any(v.state["step"] < (target if target is not None else v.cfg.steps) for v, _ in lanes):
             self._rp_step(lanes)
+            asked = self._take_requests(any(v.state["step"] < v.cfg.steps for v, _ in lanes))
             moved = False
             for v, _ in list(lanes):
-                moved = self._rp_events(v) or moved
+                moved = self._rp_events(v, asked) or moved
             if moved:
                 self._rp_place(lanes)  # events loaded other weights: every lane carries its own again
             if self._rp_manual_drops(lanes):
@@ -586,6 +614,7 @@ class RaceParallelMixin:
         self.dp.train(True)
         self._setup_checkpointing(items, backprop)
         self.status.update(stage="training", step=0)
+        self._offer_requests()
         self.rp_t0 = time.time()
         pe = base.probe_every
         stopped = False
@@ -618,6 +647,7 @@ class RaceParallelMixin:
             free_cuda()
             self._rp_report()
         if stopped:
+            self._offer_requests(False, final_samples=False)
             self._rp_stop_save(lanes)
             self.crash_save = None
             self._race_report()
@@ -676,13 +706,14 @@ class RaceParallelMixin:
                 if stop:
                     log.info("Likeness controller: stopping at step %d", win.state["step"])
                 self._rp_place(lanes)
+        self._offer_requests(False)
         step = win.state["step"]
         with self._rp_bound(win):
             self._rp_load_render(win)
             path = self.save(self._rp_view(win), step, final=True)
             self.crash_save = None
             if win.cfg.sample_prompts:
-                self._side_job("The final samples", lambda: self.sample_images(model, step))
+                self._side_job("The final samples", lambda: self._final_samples(model, step))
         free_cuda()
         self._race_decide()
         self._race_report()

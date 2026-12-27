@@ -6,10 +6,12 @@ settings without anything bound to one run, to start the next run from.
 - The owner's own: one YAML file each, <app-data>/recipes/<slug>.yaml, where app-data is storage.home_dir() (it follows
   RULZ_TRAINER_HOME; default ~/.rulz_trainer), read at every call. A file holds {"version": 1, "name", "created" (UTC,
   ISO 8601), "settings": {draft key: value}}: the draft's values that differ from a fresh draft's on this machine, less
-  the run-bound keys (run_bound: the job, its folders and files, the datasets, the trigger word, the references, the
-  held-out photos, resume and link, the race rows, any path to the owner's files) and the two one-off switches (the
-  soup and the noise check). Never a token: no draft key holds one, and a value that looks like a Civitai or Hugging
-  Face token is left out all the same (looks_like_token).
+  the run-bound keys (run_bound: the job, its folders and files, the datasets, the trigger word and what the subject is,
+  the references, the held-out photos, resume and link, the race rows, any path to the owner's files) and the two
+  one-off switches (the soup and the noise check). Never a token: no draft key holds one, and a value that looks like a
+  Civitai or Hugging Face token is left out all the same (looks_like_token). The prompts are settings, the trigger word
+  in them is the run's: it is saved as {trigger} (PROMPTS), and "trigger_slots": true says that was done. A file
+  without it (an older one, or a run without a trigger word) goes through for_next_run.
 
 A slug is the name in lower case, every run of other characters than a-z and 0-9 one "-", at most 64 characters; a
 built-in id, a Windows device name (con, nul, com1 ...) or an empty slug is refused (as the config Save refuses a name
@@ -25,6 +27,7 @@ from pathlib import Path
 import yaml
 
 from rulztrainer import storage
+from rulztrainer.sampleprompts import SLOT, map_text
 
 from . import guide as G
 
@@ -36,7 +39,8 @@ SLUG_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$")
 DEVICE_NAMES = frozenset({"con", "prn", "aux", "nul", *(f"com{i}" for i in range(10)), *(f"lpt{i}" for i in range(10))})
 # keys bound to one run (plan A8), whatever their control: kept from the draft when a recipe is applied, never saved
 RUN_KEYS = frozenset({
-    "job_name", "output_dir", "datasets", "trigger_word", "face_refs", "body_refs", "holdout_images", "resume_from",
+    "job_name", "output_dir", "datasets", "trigger_word", "isolation_class", "isolation_kind", "probe_subject",
+    "face_refs", "body_refs", "holdout_images", "resume_from",
     "resume_state", "resume_force", "finetune_resume", "transformer_link", "race_configs", "merge_loras",
     "transformer_file", "transformer_file_2", "text_encoder_file", "vae_file", "tokenizer_path", "training_adapter",
     "turbo_lora", "turbo_lora_2", "sample_lora", "reg_dir", "cfg_path", "wizard_cfg_path", "sample_start_images",
@@ -44,6 +48,10 @@ RUN_KEYS = frozenset({
     "experiment_arm"})
 # one-off actions, never part of a recipe (the soup pick and the noise check: Start trains nothing with either on)
 ONE_OFF = frozenset({"soup_run", "noise_run"})
+# the texts that may name the run's subject. A run fills {trigger} in by itself in its sample prompts and its crop
+# captions; the others are used as they are written, so applying a recipe fills it in there (Draft.apply_recipe_checked)
+FILLED_PROMPTS = ("probe_face_prompt", "probe_body_prompt", "selftrain_prompts", "reward_prompts")
+PROMPTS = ("sample_prompts", *FILLED_PROMPTS, "crop_face_caption", "crop_bust_caption")
 # a model by repo id is a setting; a model by path is the owner's file
 REPO_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$")
 PATH_OR_REPO = ("model_path", "sample_model_path")
@@ -125,14 +133,54 @@ def settings_of(values: dict, fresh: dict, bound: frozenset[str]) -> dict:
     return out
 
 
+def _slotted(key: str, text: str, word: str) -> str:
+    """A prompt box's text with {trigger} for the trigger word `word`: a text the app wrote for it, or for a run without
+    one, as the app writes it; in any other text each whole word `word` (not in a sample prompt's flags)."""
+    for goal in G.WIZARD_GOALS if key in G.APP_PROMPTS else ():
+        own = G.reworded(key, text, word, SLOT, goal)
+        if own is not None:
+            return own
+    if not word:
+        return text
+    whole = re.compile(rf"(?<![\w{{]){re.escape(word)}(?![\w}}])")
+    return "\n".join(map_text(line, lambda t: whole.sub(lambda _m: SLOT, t)) if whole.search(line) else line
+                     for line in text.split("\n"))
+
+
+def _with_slots(settings: dict, word: str) -> dict:
+    return {k: _slotted(k, v, word) if k in PROMPTS and isinstance(v, str) else v for k, v in settings.items()}
+
+
+def _told_word(settings: dict) -> str:
+    """The trigger word a recipe without "trigger_slots" was saved with, where its prompts tell for sure: two or more of
+    the prompts the app itself writes hold the same one in the trigger word's place, and none of them another. One
+    alone, or a description there ("a blonde woman"), may be the owner's own wording. "" when they do not tell."""
+    found = {(key, *G.word_in(key, settings.get(key), goal)) for key in G.APP_PROMPTS for goal in G.WIZARD_GOALS}
+    words = {word for _key, word, _n in found if word}
+    word = words.pop() if len(words) == 1 and sum(n for *_, n in found) > 1 else ""
+    return "" if word.lower().startswith(("a ", "an ", "the ")) else word
+
+
+def for_next_run(recipe: dict) -> tuple[dict, list[str]]:
+    """(the settings of a recipe read() gave, with {trigger} where its prompts named the subject it was saved with; the
+    prompts of an older one that may still name it: it does not say the word and they do not tell it)."""
+    settings = recipe["settings"]
+    if recipe["trigger_slots"]:
+        return settings, []
+    word = _told_word(settings)
+    settings = _with_slots(settings, word)
+    return settings, [] if word else [k for k in PROMPTS if str(settings.get(k) or "").strip()
+                                      and SLOT not in str(settings[k])]
+
+
 def builtin_list() -> list[dict]:
     return [{"id": goal, "name": title, "text": text, "icon": icon, "builtin": True, "goal": goal}
             for goal, (icon, title, text) in G.WIZARD_GOALS.items()]
 
 
 def read(slug: str) -> dict:
-    """A recipe file: {"id", "name", "created", "settings"}; RecipeError not_found / bad_request (a file that is not a
-    recipe)."""
+    """A recipe file: {"id", "name", "created", "trigger_slots", "settings"}; RecipeError not_found / bad_request (a file
+    that is not a recipe)."""
     p = path_of(slug)
     try:
         data = yaml.safe_load(p.read_text(encoding="utf-8"))
@@ -144,6 +192,7 @@ def read(slug: str) -> dict:
             or not isinstance(data.get("name"), str) or looks_like_token(data.get("name")):
         raise RecipeError("bad_request", f"{p.name} is not a recipe of this version.")
     return {"id": slug, "name": data["name"], "created": str(data.get("created") or ""),
+            "trigger_slots": data.get("trigger_slots") is True,
             "settings": {str(k): v for k, v in data["settings"].items()}}
 
 
@@ -170,16 +219,20 @@ def listing() -> dict:
     return {"recipes": builtin_list() + own, "unreadable": bad}
 
 
-def save(name: str, settings: dict, replace: bool = False) -> dict:
-    """Write a recipe: RecipeError exists (409) when its file is there and not `replace`. The file is written to a
-    temporary name and moved over (no half-written recipe). {"id", "name", "created", "builtin": false, "count"}."""
+def save(name: str, settings: dict, replace: bool = False, word: str = "") -> dict:
+    """Write a recipe: RecipeError exists (409) when its file is there and not `replace`. `word`: the run's trigger word,
+    saved as {trigger} in the prompts. The file is written to a temporary name and moved over (no half-written recipe).
+    {"id", "name", "created", "builtin": false, "count"}."""
     slug = slug_of(name)
     p = path_of(slug)
     if p.exists() and not replace:
         raise RecipeError("exists", f"A recipe named {slug} is there already. Replace it?")
     created = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0).isoformat()
     clean = {k: v for k, v in settings.items() if not looks_like_token(v)}
-    text = yaml.safe_dump({"version": VERSION, "name": name.strip(), "created": created, "settings": clean},
+    if word:
+        clean = _with_slots(clean, word)
+    text = yaml.safe_dump({"version": VERSION, "name": name.strip(), "created": created,
+                           **({"trigger_slots": True} if word else {}), "settings": clean},
                           sort_keys=False, allow_unicode=True)
     p.parent.mkdir(parents=True, exist_ok=True)
     tmp = p.with_name(f".{p.name}.tmp")

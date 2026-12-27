@@ -39,7 +39,7 @@ from torch import nn
 from .. import lora_merge
 from .. import quant as Q
 from ..config import TrainConfig
-from ..downloads import component_ready
+from ..downloads import component_ready, hf_snapshot
 from ..familycommon import auto_quant, flux3_gpu_gb
 from ..moss import loading as moss_loading
 from ..moss import single_file as sf
@@ -201,11 +201,10 @@ def resolve_model_dir(model_path: str, models_dir: str = "models", patterns: lis
         patterns is not None or (component_ready(local / "text_encoder") and component_ready(local / "vae"))
     ):
         return local.resolve()
-    from huggingface_hub import snapshot_download
 
     log.info("Downloading %s to %s (%s)...", model_path, local,
              "transformer" if patterns else "transformer, text encoder and VAE")
-    snapshot_download(model_path, local_dir=str(local), allow_patterns=patterns or HF_PATTERNS)
+    hf_snapshot(model_path, local_dir=str(local), allow_patterns=patterns or HF_PATTERNS)
     return local.resolve()
 
 
@@ -422,10 +421,9 @@ def resolve_model_dir_14b(model_path: str, models_dir: str = "models", family: s
     local = Path(models_dir) / model_path.replace("/", "__")
     if all(component_ready(local / c) for c in ("transformer", "transformer_2", "text_encoder", "vae")):
         return local.resolve()
-    from huggingface_hub import snapshot_download
 
     log.info("Downloading %s to %s (both experts, text encoder and VAE)...", model_path, local)
-    snapshot_download(model_path, local_dir=str(local), allow_patterns=HF_PATTERNS_14B)
+    hf_snapshot(model_path, local_dir=str(local), allow_patterns=HF_PATTERNS_14B)
     return local.resolve()
 
 
@@ -811,10 +809,8 @@ def resolve_tokenizer(tokenizer_path: str, models_dir: str = "models") -> Path:
     # none here yet: download the tokenizer alone (a few MB) once, as the other families' single-file modes do
     local = Path(models_dir) / "tokenizer__Wan2.2-TI2V-5B"
     try:
-        from huggingface_hub import snapshot_download
-
         log.info("Downloading the UMT5-XXL tokenizer of %s to %s", REPO, local)
-        snapshot_download(REPO, local_dir=str(local), allow_patterns=["tokenizer/*"])
+        hf_snapshot(REPO, local_dir=str(local), allow_patterns=["tokenizer/*"])
     except Exception as e:  # noqa: BLE001
         raise FileNotFoundError(
             f"No UMT5-XXL tokenizer here and it could not be downloaded ({e}). Set tokenizer_path to a local "

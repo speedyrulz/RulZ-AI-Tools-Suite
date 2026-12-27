@@ -731,6 +731,65 @@ def test_stop_without_a_job_is_refused(install, capsys):
     assert run(capsys, "stop")[0] == 1
 
 
+def test_save_now_and_sample_now_are_the_trainers_files(install, capsys, running_job):
+    status = json.loads((running_job / "status.json").read_text(encoding="utf-8"))
+
+    def says(requests):
+        (running_job / "status.json").write_text(json.dumps({**status, "requests": requests}), encoding="utf-8")
+
+    assert "that knows" in run(capsys, "ask", "save")[2]  # an older trainer there, which would never look
+    says({"save": "", "sample": "This run has no sample prompts."})
+    assert run_json(capsys, "ask", "save", "--job", running_job.name)[1]["asked"] == "save"
+    assert (running_job / "SAVE_NOW").is_file()
+    code, _, err = run(capsys, "ask", "sample")
+    assert code == 1 and "no sample prompts" in err
+    (running_job / "SAVE_NOW").unlink()
+    assert run(capsys, "ask", "save", "--job", "another")[0] == 1
+    (running_job / "STOP").touch()
+    assert "stopping" in run(capsys, "ask", "save")[2]
+    assert not list(running_job.glob("*_NOW"))
+
+
+def test_the_answer_says_when_the_save_really_comes(install, capsys, running_job):
+    """A full fine-tune saves at the end of its cycle, maybe hundreds of steps on; the page of that instance says so."""
+    from rulztrainer import livereq
+
+    status = json.loads((running_job / "status.json").read_text(encoding="utf-8"))
+    status["requests"] = {"save": "", "sample": ""}
+    for finetune in (None, {"window": 1, "windows": 6, "cycle": 1}):
+        (running_job / "status.json").write_text(json.dumps({**status, "finetune": finetune}), encoding="utf-8")
+        for what in livereq.FILES:
+            note = run_json(capsys, "ask", what)[1]["note"]
+            assert note == livereq.answer({"finetune": finetune}, what)
+    assert run_json(capsys, "ask", "save")[1]["note"] == livereq.ASKED_FINETUNE
+
+
+def test_an_ask_whose_answer_was_lost_says_it_may_have_arrived(monkeypatch, capfdbinary):
+    from rulztrainer import livereq
+
+    calls, answer = [], [remote.SSH_FAILED, b"client_loop: send disconnect: Connection reset by peer\n"]
+
+    class Lost:
+        def __init__(self, *a, **k):
+            pass
+
+        def agent(self, *words, **k):
+            calls.append((words, k["retry"]))
+            return remote.subprocess.CompletedProcess([], answer[0], b"", answer[1])
+
+    monkeypatch.setattr(remote, "Remote", Lost)
+    assert remote.main(["ask", "sample"]) == remote.SSH_FAILED and calls == [(("ask", "sample"), False)]
+    err = capfdbinary.readouterr().err.decode()
+    assert "send disconnect" in err and livereq.NO_ANSWER in err
+    answer[:] = [1, b"[refused] This run has no sample prompts.\n"]  # (an answer: nothing to wonder about)
+    assert remote.main(["ask", "sample"]) == 1
+    assert livereq.NO_ANSWER not in capfdbinary.readouterr().err.decode()
+
+
+def test_save_now_without_a_job_is_refused(install, capsys):
+    assert run(capsys, "ask", "save")[0] == 1
+
+
 def test_the_queue_can_be_shown_paused_and_edited(install, capsys):
     entry = TrainQueue(agent.QUEUE_FILE).add({"job_name": "next"})
     assert run_json(capsys, "queue")[1]["waiting"] == [{"id": entry["id"], "job": "next"}]

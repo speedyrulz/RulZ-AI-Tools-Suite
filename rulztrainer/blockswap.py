@@ -102,6 +102,15 @@ def plan_slabs(sizes, slab_bytes: int | None = None) -> tuple[list[int], list[tu
     return [size for size, _ in slabs], where
 
 
+def free_ram() -> int | None:
+    """Bytes of system RAM free now; None when it cannot be told."""
+    try:
+        import psutil
+        return psutil.virtual_memory().available
+    except Exception:
+        return None
+
+
 def _pinned_empty(nbytes: int) -> torch.Tensor:
     """One pinned slab (bytes). Raises RuntimeError when no page-locked memory is left."""
     return torch.empty(int(nbytes), dtype=torch.uint8, pin_memory=True)
@@ -269,12 +278,8 @@ class BlockSwap:
             peak = max(peak, held)
             held -= freed
         need = peak + int(PIN_HEADROOM_GB * 2 ** 30)
-        try:
-            import psutil
-            free = psutil.virtual_memory().available
-        except Exception:  # cannot tell: keep the old behaviour (pin, with the RuntimeError fallback)
-            return True
-        if free >= need:
+        free = free_ram()
+        if free is None or free >= need:  # (None, cannot tell: pin, with the RuntimeError fallback)
             return True
         log.warning("Block swap: not pinning the %.1f GB of swapped weights (%.1f GB of RAM needed incl. %.0f GB "
                     "headroom, %.1f GB free); they stay in ordinary memory (copies to the GPU are slower)",

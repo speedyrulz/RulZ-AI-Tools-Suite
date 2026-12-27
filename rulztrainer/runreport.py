@@ -33,12 +33,12 @@ from . import combined as CB
 from .caption_text import read_caption_text
 from .history import kept_probes
 from .history import probe_racer as _probe_racer
+from .pictures import IMAGE_EXTS, to_rgb, without_originals
 from . import regionsweep, regionwatch
 
 INK, MUTED, FAINT, GRID, SURFACE, CARD = "#1a1a19", "#6b6a63", "#9b9a92", "#e4e3dd", "#f4f3ef", "#ffffff"
 BAND, BAND_INK, BAND_MUTED = "#1f2937", "#ffffff", "#b6c0cf"
 BLUE, ORANGE, AQUA, YELLOW, GOLD, RED = "#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#c98500", "#c9413f"
-IMAGE_TYPES = (".jpg", ".jpeg", ".png", ".webp", ".bmp")
 SWEEP_COLORS = {"face": "#FF3B30", "hair": "#b87400", "skin": "#d64570", "clothes": "#357ac2",
                 "background": "#16865d", "subject": INK}
 PROBE_RE = re.compile(r"^(?:(?P<racer>.+)_)?step(?P<step>\d{6})_(?:(?P<person>[A-Za-z0-9]+)_)?(?P<kind>face|body|check-[^_]+)_(?P<seed>\d+)\.(?:png|jpg|jpeg|webp)$")
@@ -145,7 +145,7 @@ def dataset_images(root: Path, cfg: dict, limit: int = 4000) -> list[Path]:
     for spec in cfg.get("datasets") or []:
         folder = _resolve(root, spec.get("path") if isinstance(spec, dict) else spec)
         try:
-            out += sorted(p for p in folder.iterdir() if p.suffix.lower() in IMAGE_TYPES)[:limit]
+            out += without_originals(sorted(p for p in folder.iterdir() if p.suffix.lower() in IMAGE_EXTS))[:limit]
         except OSError:
             pass
     return out
@@ -735,15 +735,16 @@ class Page:
         return ax
 
     def picture(self, x, y, w, h, path, edge=None, lw=2.2, max_px=420):
-        """An image file fitted into the box (centred, its shape kept). Returns the box it drew in (x, y, w, h), None
-        when the file cannot be read."""
-        from PIL import Image
+        """An image file fitted into the box (centred, its shape kept), upright and in the colours training sees: the
+        dataset's own photos are drawn as well. Returns the box it drew in (x, y, w, h), None when the file cannot be
+        read."""
+        from PIL import Image, ImageOps
 
         try:
             key = (str(path), max_px)
             if key not in self._thumbs:
                 with Image.open(path) as im:
-                    im = im.convert("RGB")
+                    im = to_rgb(ImageOps.exif_transpose(im))
                     im.thumbnail((max_px, max_px))
                     self._thumbs[key] = im.copy()
             im = self._thumbs[key]

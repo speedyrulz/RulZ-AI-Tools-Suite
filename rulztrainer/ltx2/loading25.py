@@ -33,7 +33,7 @@ import torch
 from safetensors import safe_open
 
 from ..config import TrainConfig
-from ..downloads import component_ready
+from ..downloads import component_ready, hf_snapshot
 from ..moss import loading as moss_loading
 from ..moss import single_file as sf
 from . import loading as L
@@ -129,12 +129,11 @@ def resolve_model_dir(model_path: str, models_dir: str = "models", patterns: lis
                                                   for f in ("tokenizer.json", "tokenizer_config.json"))
     if all(component_ready(local / d) for d in parts) and tokenizer_ready:
         return local.resolve()  # (an interrupted download is fetched again below: the hub skips what is complete)
-    from huggingface_hub import snapshot_download
 
     log.info("Downloading %s to %s (%s)...", model_path, local, "the transformer, about 38 GB" if patterns else
              "transformer_full, connectors, VAEs, vocoder, Gemma 4 and its tokenizer, about 62 GB")
     try:
-        snapshot_download(model_path, local_dir=str(local), allow_patterns=patterns or HF_PATTERNS)
+        hf_snapshot(model_path, local_dir=str(local), allow_patterns=patterns or HF_PATTERNS)
     except Exception as e:  # noqa: BLE001
         gated = _gated(model_path, e)
         if gated is not None:

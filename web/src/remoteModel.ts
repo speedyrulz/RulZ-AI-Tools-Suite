@@ -126,6 +126,19 @@ export function stopLine(s: RemoteBlock['stop'], now: number): { text: string; t
   return { text: `Stop run: the instance refused${s.error ? `: ${s.error}` : ''}${when ? ` (${when})` : ''}. Nothing was stopped.`, tone: 'err' }
 }
 
+/** The last Save now or Sample now, in words that stay true while the line is there: what the instance answered then
+    (a full fine-tune saves much later than a LoRA), and a lost answer is not a refusal. */
+export function askLine(s: RemoteBlock['ask'], now: number): { text: string; tone: 'info' | 'err' } | null {
+  if (!s) return null
+  const name = s.what === 'save' ? 'Save now' : 'Sample now'
+  const when = agoText(s.at, now)
+  if (s.state === 'sending') return { text: `${name}: asking the instance.`, tone: 'info' }
+  const asked = `${name} was asked for${when ? ` ${when}` : ''}.`
+  if (s.state === 'sent') return { text: `${asked} The instance answered: ${s.note ?? ''}`, tone: 'info' }
+  if (s.state === 'unknown') return { text: `${asked} ${s.note ?? ''}${s.error ? ` (${s.error})` : ''}`, tone: 'info' }
+  return { text: `${name}: the instance refused${s.error ? `: ${s.error}` : ''}${when ? ` (${when})` : ''}`, tone: 'err' }
+}
+
 export function queuedLine(r: Pick<RemoteBlock, 'queued' | 'waiting_for_download'>): string {
   if (r.waiting_for_download) return 'Waiting for a download on this instance to finish before the next look.'
   if (r.queued) return 'The next look at the instance is queued.'

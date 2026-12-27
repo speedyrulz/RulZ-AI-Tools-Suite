@@ -4,6 +4,7 @@ from __future__ import annotations
 import contextlib
 import copy
 import dataclasses
+import functools
 import gc
 import json
 import logging
@@ -19,7 +20,6 @@ import time
 import weakref
 import zlib
 from dataclasses import dataclass
-from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -38,10 +38,12 @@ from . import eva
 from . import hra as hra_mod
 from . import history
 from . import int8_attention
+from . import livereq
 from . import lora as lora_mod
 from . import lora_merge
 from . import lrtaper
 from .lrtaper import automagic_floor
+from .isolation import saved_subjects
 from . import profiling
 from . import psoft as psoft_mod
 from . import race as race_mod
@@ -59,17 +61,19 @@ from . import schedulefree
 from .config import EVERY_KEYS, side_to_mp, training_adapter_in_finetune
 from . import high_noise
 from .dataset import (BucketBatcher, augment_items, cache_latents, cache_text, describe_sides, drop_other_latents,
-                      dropout_text_path, ideogram4_caption_warning, items_for_side, load_batch,
-                      batch_loss_mask, ignore_cells, train_batch, trained_parts,
-                      scan_dataset, scan_reg, text_cache_path, TEXT_BATCH)
-from .archs import detect_arch, get_arch, refuse_without_velocity
+                      drop_unreadable, dropout_text_path, dropout_texts, ideogram4_caption_warning, items_for_side,
+                      load_batch, batch_loss_mask, ignore_cells, train_batch, trained_parts,
+                      readable_refs, scan_dataset, scan_reg, text_cache_path, TEXT_BATCH)
+from .archs import contains_word, detect_arch, get_arch, refuse_without_velocity
 from .h3.model import placeholder_seed, same_placeholder_noise
 from .idloss import effective_weight as idloss_weight
 from .readings import reader_of
 from .losses import apply_loss_mask, elementwise_loss, signal_correction
 from . import blockaudit, elementboost, regionsweep, regionwatch
 from .race_parallel import RaceParallelMixin
+from .steptry import StepTry
 from .slowwatch import SlowWatch, counts_step, message as slow_message
+from .triggers import dataset_triggers, run_trigger
 from .multigpu import (Balancer, choose_counts, clone_to, compile_count, job_order, no_recompile_stance, norm_device,
                        run_queue, stance_available, step_seconds)
 log = logging.getLogger("rulztrainer")
@@ -147,6 +151,9 @@ class RenderJob:
     # MiniMax-H3-Image training samples only (sample_speed_boost): the first steps render at half size (h3/speed_boost.py).
     # Probes, self-training pictures and LoRA tests never set it
     boost: bool = False
+    # a training sample's own noise levels, the final 0 included (sample_sigmas): the sampler steps through these instead
+    # of the family's schedule, and `steps` is their count. Only training samples set it, as `boost`
+    sigmas: tuple = ()
 
     @property
     def shape_key(self):
@@ -302,6 +309,12 @@ def prune_checkpoints(job_dir: Path, stem: str, keep: int, up_to: int | None = N
     return gone
 
 
+def readable_loss(value: float, series: list) -> float:
+    """A step's value for a chart with one value per step: the series' last one again when it is not finite (the step
+    itself is left out), 0 before there is any."""
+    return value if math.isfinite(value) else (series[-1] if series else 0.0)
+
+
 def free_cuda():
     """Collect garbage and give every GPU's cached blocks back. One empty_cache covers every GPU the allocator has
     used; switching to each device first (as this did) made a CUDA context, about 0.3-0.5 GB, on cards the run never
@@ -309,6 +322,17 @@ def free_cuda():
     gc.collect()
     if torch.cuda.is_available() and torch.cuda.is_initialized():
         torch.cuda.empty_cache()
+
+
+def without_frames(exc: BaseException) -> BaseException:
+    """An error that is kept past its except block, without the frames that raised it (its causes' too): their local
+    variables are the failed render's tensors. Log its traceback first."""
+    e, seen = exc, set()
+    while e is not None and id(e) not in seen:
+        seen.add(id(e))
+        e.__traceback__ = None
+        e = e.__cause__ or e.__context__
+    return exc
 
 
 def optimizer_carry(opt):
@@ -809,6 +833,20 @@ def bad_gradients(params, norm: float | None) -> bool:
     at all). A clip spreads one such value to every parameter, and the optimizer's moments keep it for good, so the
     trainer leaves that step out."""
     return norm is None and any(p.grad is not None for p in params)
+
+
+BAD_STEP_NAMED = 4  # pictures the line about a step left out names before "and N more"
+
+
+def bad_step_pictures(per_copy: list, lists: list) -> str:
+    """The pictures to name in the line about a step left out: those of the batches whose own loss was not finite, or,
+    when every loss was (the backward pass broke), all of the step's. per_copy: each model copy's jobs (job[1] is the
+    batch); lists: their work_list results."""
+    pairs = [(job[1], res[0]) for jobs, done in zip(per_copy, lists) for job, (res, _, _) in zip(jobs, done)]
+    broken = [batch for batch, loss in pairs if not math.isfinite(loss)] or [batch for batch, _ in pairs]
+    names = list(dict.fromkeys(Path(str(it.key)).name for batch in broken for it in batch))
+    more = len(names) - BAD_STEP_NAMED
+    return ", ".join(names[:BAD_STEP_NAMED]) + (f" and {more} more" if more > 0 else "")
 
 
 def format_grad_norm(norm: float | None, max_norm: float) -> str:
@@ -1437,6 +1475,7 @@ class Trainer(RaceParallelMixin):
         # a drop asked of an earlier run of this job name (Drop, then Kill or a crash) must not drop this run's row
         (self.job_dir / "RACE_DROP").unlink(missing_ok=True)
         (self.job_dir / "RACE_PICK").unlink(missing_ok=True)
+        livereq.clear(self.job_dir)  # (Save now / Sample now likewise)
         self.device = torch.device(cfg.device)
         self.arch = get_arch(cfg)  # confirmed against the model's transformer config once the model dir is resolved
         self.vae = None
@@ -1455,6 +1494,7 @@ class Trainer(RaceParallelMixin):
         self.resumed_id_loss = None
         self.resumed_controller = None  # the likeness controller's, from a resumed training state
         self.save_fails = 0  # step checkpoints in a row that could not be written (_periodic_save)
+        self.resumed_loss_watch = None  # the per-image loss watch's (None: a state without one, or an older one)
         self.crash_save = None  # while training: saves the LoRA as it stands (run() calls it after an error)
         self._wn_logged: set[int] = set()  # configurations weight_noise has said its piece about
         self._md_logged: set[int] = set()  # the same for module_dropout
@@ -1466,6 +1506,9 @@ class Trainer(RaceParallelMixin):
         self.audio_losses_on = False  # a run that trains sound (clips with sound, recordings) reports it
         self.loss_tools: dict[str, object] = {}  # Arch.loss_tools per training device (Ostris MGIT's feature loss)
         self._feature_seen: list[float] = []  # that loss' part of each batch this step, apart from the step's loss
+        # what this step's batches tell the loss watch and the region watch, passed on once the step's last batch is
+        # through: a step that is trained again (out of memory, a cuDNN failure) then counts its pictures once
+        self._watch_notes: list = []
         self.feature_losses: list[float] = []  # ... per step (0 where no picture had enough known codes)
         self._silent_rec_warned = False
         self.sample_graphs: set = set()  # (device, shape) pairs a compiled model has already traced for sampling
@@ -1526,17 +1569,13 @@ class Trainer(RaceParallelMixin):
         # each photo's face embedding, the alignment's projector and its optimizer, and their values since the log
         self.stage_tag = ""  # "_reward" while the reward stage saves its files
         if cfg.reward_steps > 0 and not cfg.reward_prompts:
-            from .reward import default_prompts
-
-            cfg.reward_prompts = default_prompts(cfg.trigger_word, cfg.face_weight, cfg.body_weight)
+            cfg.reward_prompts = self._default_prompts(cfg, "reward_prompts")
         try:
             racing_selftrain = cfg.race and any(c.selftrain for _, c, _ in race_mod.variant_configs(cfg))
         except ValueError:  # bad race rows: validate() says so
             racing_selftrain = False
         if (cfg.selftrain or racing_selftrain) and not cfg.selftrain_prompts:
-            from .reward import default_prompts
-
-            cfg.selftrain_prompts = default_prompts(cfg.trigger_word, cfg.face_weight, cfg.body_weight)
+            cfg.selftrain_prompts = self._default_prompts(cfg, "selftrain_prompts")
         self.selftrain_steps: list[int] = []  # the steps a self-training round runs at (selftrain.py)
         self.trigger_pos: dict[str, list[int]] = {}
         self.face_embs: dict[str, torch.Tensor] = {}
@@ -1577,8 +1616,10 @@ class Trainer(RaceParallelMixin):
         self.dop_values: list[float] = []  # DOP losses since the last log line
         self.audio_keep_values: list[float] = []  # audio preservation losses since the last log line (MiniMax H3)
         self.ft = None  # finetune.FineTuner while a full fine-tune runs
+        self.ft_layout: dict = {}  # finetune.layout_of when it continues one with layers it does not train itself
         self.block_swap = None  # blockswap.BlockSwap when block_swap is on
         self.act_offload: list = []  # actoffload.ActivationOffload per model copy when activation_offload is on
+        self.act_ram = (0, 0)  # the RAM they held when it was last logged: (page-locked, ordinary) bytes
         self.ft_rotate_steps = 1
         self.ft_pending_save = False
         self.ft_window = 0
@@ -1598,6 +1639,18 @@ class Trainer(RaceParallelMixin):
             cfg.device = self.devices[0]
             self.device = torch.device(cfg.device)
         self.model_dir: Path | None = None
+
+    @staticmethod
+    def _default_prompts(cfg, key: str) -> list[str]:
+        """The reward stage's or self-training's prompts (key: their setting) when none are set: they name the run's
+        trigger word, else the first dataset's."""
+        from .reward import default_prompts
+
+        words = [] if str(cfg.trigger_word or "").strip() else dataset_triggers(cfg)
+        if len(words) > 1:
+            log.info("%s is empty: its prompts name '%s', the first dataset's trigger word. Write your own to name %s "
+                     "too", key, words[0], ", ".join(words[1:]))
+        return default_prompts(run_trigger(cfg), cfg.face_weight, cfg.body_weight)
 
     def render_frames(self, what: str = "still") -> int:
         return render_frames(self, what)
@@ -1906,6 +1959,20 @@ class Trainer(RaceParallelMixin):
             self.race_region_dirs[name] = folders[key]
         return jobs
 
+    def _check_pictures(self, cfg, items: list, broken: dict) -> list:
+        """Every picture of the run that is not cached yet is decoded once, before anything is made from the items or
+        loaded: drop_unreadable stops the run naming all that are cut off, or leaves them out (skip_unreadable_images),
+        the regularisation pictures (self.reg_items) too. broken: scan_dataset's."""
+        every = items + self.reg_items
+        stamp = getattr(self.arch, "latent_fingerprint", None)  # (a stand-in arch has none)
+        stamp = stamp(cfg, self.model_dir) if stamp is not None else None
+        if stamp is not None:  # latents another encoder made go now: their pictures are encoded again, so read again
+            drop_other_latents(every, self.arch.latent_tag, stamp)
+        every = drop_unreadable(every, cfg, broken,
+                                progress=lambda i, n: self._stage_progress("checking the pictures", i / n))
+        self.reg_items = [it for it in every if it.reg]
+        return [it for it in every if not it.reg]
+
     def prepare_cache(self, items):
         cfg = self.cfg
         prompts = [render_prompt(self, p, "sample") for p in SP.texts(cfg.sample_prompts)] \
@@ -1938,7 +2005,8 @@ class Trainer(RaceParallelMixin):
             not it.text_path.exists() or (it.dop_text_path is not None and not it.dop_text_path.exists())
             or any(not p.exists() for p in it.alt_text_paths)  # caption_lines: its other lines
             for it in items) or any(
-            not text_cache_path(cfg, p).exists() for p in prompts)
+            not text_cache_path(cfg, p).exists() for p in prompts) or any(
+            not p.exists() for p in dropout_texts(items, cfg))  # (a dataset's own trigger word alone)
         # a sampling model that reads text another way than the model that trains (Anima Turbo: its LLM adapter is not
         # Base's) renders from a cache of its own: the same prompts again, encoded by its text encoder
         sampling_cfg = getattr(self.arch, "sampling_text_cfg", None)  # (every Arch has it; a stand-in may not)
@@ -2339,6 +2407,14 @@ class Trainer(RaceParallelMixin):
         Q.set_nvfp4_stabilizer(cfg.nvfp4_stabilizer_rank if cfg.nvfp4_matmul else 0)
         self.model_dir = self.arch.resolve_for_config(cfg)
         self.arch = detect_arch(cfg, self.model_dir)
+        if self.model_dir is not None and not (cfg.model_source == "files" and cfg.transformer_file):
+            # the first checks saw a repo id, now it is a folder: FastH3 is refused here and not by its loader, which
+            # comes after the face analysis and the caching
+            from .h3 import fasth3
+
+            ref = str(cfg.model_path or "").strip().lower().endswith(fasth3.REF_SUFFIX)
+            if problem := fasth3.problem(self.model_dir, ref):
+                raise ValueError(f"model_path: {problem}")
         cfg.model_arch = self.arch.name
         for note in runplan.expert_pair_settings(cfg, self.arch):  # (again: a single file names its family only now)
             log.info("%s", note)
@@ -2377,13 +2453,15 @@ class Trainer(RaceParallelMixin):
             self.race_base = cfg
             cfg = self.cfg = self._race_prep_config(cfg)
         self._h3_sound_resume(cfg)  # (MiniMax H3: a state saved before sound training resumes without sound)
-        items = scan_dataset(cfg)
+        broken: dict = {}  # (control pictures without a readable header: named below with the files that are cut off)
+        items = scan_dataset(cfg, broken)
         id4_note = ideogram4_caption_warning(items, cfg)
         if id4_note:
             log.warning(id4_note)
         # the regularisation dataset (reg_dir): read now, so a folder without captions stops the run before the
         # analysis and the caching. Kept out of `items`: nothing below that reads the subject sees its pictures
         self.reg_items = scan_reg(cfg)
+        items = self._check_pictures(cfg, items, broken)
         if self.reg_items:
             log.info("Regularisation dataset: %d pictures in %s at a loss weight of x%g; they train whole and plain "
                      "(their own captions, no trigger word, no caption dropout, crops, region weights, loss watch or "
@@ -2460,13 +2538,17 @@ class Trainer(RaceParallelMixin):
         if unknown:
             log.warning("LoRA targets %s do not exist for %s and are ignored", unknown, self.arch.label)
         if cfg.finetune:  # the targets' own weights train, by rotation (finetune.py); no adapter
-            from .finetune import FineTuner
+            from .finetune import FineTuner, layout_of
 
             injected = {}
             names = self._lora_names(model, blocks)
             if not names:
                 raise ValueError("No layers selected to fine-tune: check lora_targets / lora_blocks")
             self.ft = FineTuner(model, names, self.devices[0], log)
+            kept = self.ft.kept_names(cfg.finetune_resume) if cfg.finetune_resume else []
+            if kept:  # (now, before a training adapter wraps layers: the family's lookup skips wrapped ones)
+                self.ft_layout = layout_of(self.arch, model, [*names, *kept], cfg.lora_targets, cfg.train_text_embedder,
+                                           self._n_blocks(model))
             backprop = None  # a window spans every block: the backward runs through all of them
         else:
             still_keep = self._still_keep(model, cfg, all_clips)
@@ -2505,23 +2587,9 @@ class Trainer(RaceParallelMixin):
         else:
             for level, text in resolution_shift_note(cfg, self.arch):
                 (log.warning if level == "warning" else log.info)("%s", text)
-        if self.arch.reference_sigmas_exact and self.arch.reference_exact_curriculum:
-            for level, text in self.arch.reference_exact_note(cfg):  # SDXL: its own wording (Arch.reference_exact_note)
+        if self.arch.reference_sigmas_exact:  # (each family's own wording: Arch.reference_exact_note)
+            for level, text in self.arch.reference_exact_note(cfg):
                 (log.warning if level == "warning" else log.info)("%s", text)
-        elif self.arch.reference_sigmas_exact:
-            if cfg.timestep_sampling != "reference":
-                log.warning("%s has one output head per sampling step, each distilled at its one noise level. "
-                            "timestep_sampling: %s trains at noise levels between them, which sampling never uses; "
-                            "timestep_sampling: reference trains on the sampling steps themselves (ai-toolkit's "
-                            "rule)", self.arch.label, cfg.timestep_sampling)
-            else:
-                if cfg.timestep_shift != 1.0 or cfg.sigma_min > 0.0 or cfg.sigma_max < 1.0:
-                    log.warning("timestep_sampling: reference trains %s on its own sampling noise levels only: "
-                                "timestep_shift and sigma_min / sigma_max do not move them", self.arch.label)
-                if cfg.clean_share:
-                    log.info("clean_share on %s: the share is the steps at its last noise level (0.232, where skin, "
-                             "eyes and fine detail are made), the rest split evenly over the other five; "
-                             "even is 16.7%%", self.arch.label)
         self.replicas = [(model, injected, self.devices[0])]
         if cfg.multi_gpu == "data_parallel":
             from .multigpu import DataParallelLoRA
@@ -2580,7 +2648,7 @@ class Trainer(RaceParallelMixin):
             from .actoffload import ActivationOffload
 
             for m, _, _ in self.replicas:
-                m.activation_offload = ActivationOffload()
+                m.activation_offload = ActivationOffload(model=m)
                 self.act_offload.append(m.activation_offload)
             log.warning("activation_offload is experimental (measured on an RTX 5090 only): checkpointed blocks' "
                         "inputs wait in pinned RAM until the backward. Check the step time and peak VRAM against a run "
@@ -2591,6 +2659,9 @@ class Trainer(RaceParallelMixin):
             log.warning("checkpoint_save_attention is experimental: checkpointed blocks keep their "
                         "attention outputs, so the backward's recompute skips attention. Check the step time and peak "
                         "VRAM against a run without it")
+            if self.block_swap is not None:
+                log.info("checkpoint_save_attention: the %d block-swapped blocks use the plain checkpoint",
+                         len(self.block_swap.indices))
         if cfg.ffn_chunk_rows and self.arch.name in capabilities.FFN_CHUNK_FAMILIES:
             self._setup_ffn_chunks(cfg)
         self._eva_start(cfg, items, injected, model)  # lora_init: eva (eva.py): before the optimizer and any compile
@@ -2787,6 +2858,8 @@ class Trainer(RaceParallelMixin):
         if self.race_rows is None:
             self._enter_stage(self.res_stage, step, initial=True)
             self.loss_watch = self._make_loss_watch(items, optimizer)
+            if cfg.resume_state and self.loss_watch is not None:
+                self._resume_loss_watch(step)
             self.region_watch = self._make_region_watch(items, step)
             # (a fine-tune stepping in the backward pass has stepped before the multiplier is known: per_image_lr
             # then weights the loss, as it does at a batch size above 1)
@@ -2869,7 +2942,6 @@ class Trainer(RaceParallelMixin):
 
         # what the loss and region watches see of a step's batches: handed over once the whole step has worked, since a
         # step redone after an error trains the same batches again
-        observed: list = []
 
         def work(job, k=0):
             """Forward + backward for one model copy on its device (a mixed run's batch of stills inside _still_mask,
@@ -3047,8 +3119,9 @@ class Trainer(RaceParallelMixin):
                     if it.reg or getattr(it, "audio_only", False):
                         mults.append(1.0)
                         continue
-                    observed.append(partial(self.loss_watch.observe, cur_step, it.key, float(lv), float(sv)))
-                    mults.append(self.loss_watch.multiplier(it.key))
+                    self._watch_notes.append(functools.partial(self.loss_watch.observe, cur_step, it.key, float(lv),
+                                                               float(sv)))
+                    mults.append(self.loss_watch.multiplier(it.key))  # (changes at an epoch's end only)
                 if cfg.per_image_lr and not true_per_image_lr:
                     weights = weights * torch.tensor(mults, device=weights.device, dtype=weights.dtype)
             if region_obs is not None:  # a dropped caption's loss is another quantity: counted, not read
@@ -3056,9 +3129,8 @@ class Trainer(RaceParallelMixin):
                 own = [i for i, it in enumerate(batch) if not it.reg]
                 sig_cpu = sigma.detach().cpu().tolist()
                 if own:
-                    observed.append(partial(
-                        self.region_watch.observe,
-                        [batch[i].key for i in own], [sig_cpu[i] for i in own],
+                    self._watch_notes.append(functools.partial(
+                        self.region_watch.observe, [batch[i].key for i in own], [sig_cpu[i] for i in own],
                         *([row[i] for i in own] for row in region_obs),
                         skip=[regions.text_paths[i] not in batch[i].all_text_paths() for i in own]))
             if any(it.loss_scale != 1.0 for it in batch):  # LoRA Isolation's side-by-side pairs, self-training's
@@ -3165,6 +3237,7 @@ class Trainer(RaceParallelMixin):
 
         self.crash_save = crash_save
         retry_jobs = None  # (per_rep, step_images) of a step that ran out of memory, trained again as they were
+        self._offer_requests()
         while step < cfg.steps or self._race_running():
             if (self.ft is not None and step > start_step and step % self.ft_rotate_steps == 0
                     and step != self.ft_rotated_at):  # (an out-of-memory retry of a step must not rotate twice)
@@ -3189,6 +3262,7 @@ class Trainer(RaceParallelMixin):
             accum_loss = 0.0
             self._audio_seen.clear()
             self._feature_seen.clear()
+            self._watch_notes.clear()
             step_images = 0
             step_lr_mult = 1.0
             step_id: list[tuple] = []
@@ -3270,7 +3344,8 @@ class Trainer(RaceParallelMixin):
                            dop, refs)
                     per_rep[r].append(job if sound is None else job + (sound,))
             step_elements = sum(job_elements(j) for jobs in per_rep for j in jobs)  # latents trained (the kept ones)
-            observed.clear()
+            tried = StepTry(self)
+            redo = False
             try:
                 entries = list(enumerate(per_rep))
                 if self.dp is not None:
@@ -3322,12 +3397,7 @@ class Trainer(RaceParallelMixin):
                 # the fp4 backward's kept W^T copies go first, then the blocks keeping their activations
                 if not (self._drop_nvfp4_backward_caches(f"at step {step + 1}") or self._shrink_kept_blocks()):
                     raise
-                retry_jobs = (per_rep, step_images)  # the same images, not the next ones from the iterator
-                if id_loss_snapshot is not None:
-                    self.id_loss.rng.setstate(id_loss_snapshot[0])
-                    self.id_loss.n_eligible = id_loss_snapshot[1]
-                free_cuda()
-                continue
+                redo = True
             except RuntimeError as e:
                 # cuDNN's fused attention failed while it ran (PyTorch only falls back when cuDNN declines a call up
                 # front): cuDNN attention off for the rest of the run, the step redone on PyTorch's pick
@@ -3347,14 +3417,21 @@ class Trainer(RaceParallelMixin):
                 if self.compiled:  # every graph was dropped: replicas compile one after another again, samples retrace
                     self.dp_quiet_steps = 0
                     self.sample_graphs = set()
-                retry_jobs = (per_rep, step_images)
+                redo = True
+            if redo:
+                # after the except blocks: inside them the error's traceback still held the failed step's graph and
+                # activations, so emptying the cache gave little back and the retry started with less memory
+                retry_jobs = (per_rep, step_images)  # the same images, not the next ones from the iterator
+                tried.undo()  # the failed batch's taps (they hold its graph), region gains and counts
                 if id_loss_snapshot is not None:
                     self.id_loss.rng.setstate(id_loss_snapshot[0])
                     self.id_loss.n_eligible = id_loss_snapshot[1]
+                if self.block_swap is not None:
+                    self.block_swap.reset()  # prefetched copies of the aborted step are stale
                 free_cuda()
                 continue
-            for seen in observed:
-                seen()
+            for note in self._watch_notes:
+                note()
             if self.dp is not None:  # (Keel scales each replica's sum by the step's band and counts its vote)
                 self.dp.reduce_grads(take=getattr(optimizer, "take_replica", None))
             # (called through the optimizer, never kept in a local: a bound method left in this loop's scope held a
@@ -3376,7 +3453,8 @@ class Trainer(RaceParallelMixin):
                 if getattr(optimizer, "disarm", None) is not None:  # Keel: no step() to end its accumulation
                     optimizer.disarm()                              # (zero_grad arms it again)
                 self.bad_steps += 1
-                self._skip_bad_step(step + 1, self.bad_steps, (left_out, stepped) if in_backward else None)
+                self._skip_bad_step(step + 1, self.bad_steps, (left_out, stepped) if in_backward else None,
+                                    pictures=bad_step_pictures(per_rep, lists))
                 if not math.isfinite(accum_loss):  # (the chart and the running average stay readable)
                     accum_loss = losses[-1] if losses else 0.0
                 phase = "stepped"
@@ -3422,12 +3500,8 @@ class Trainer(RaceParallelMixin):
             self.la_now = step
             phase = None
             compute_done += 1
-            if self.act_offload and compute_done in (1, 3):  # step 1 may include the checkpoint calibration
-                log.info("Activation offload: %.2f GB of block inputs sent to RAM in step %d",
-                         sum(o.take_bytes() for o in self.act_offload) / 1e9, step)
-            elif self.act_offload:
-                for o in self.act_offload:
-                    o.take_bytes()
+            if self.act_offload:
+                self._log_act_offload(step, compute_done in (1, 3))  # (step 1 may include the checkpoint calibration)
             if prof is not None:
                 prof.stop(time.perf_counter() - t_step)
             if snap is not None:
@@ -3445,11 +3519,13 @@ class Trainer(RaceParallelMixin):
                 compiling.report("after 5 steps")
                 self._save_compile_cache()
             losses.append(accum_loss)
-            step_audio = sum(self._audio_seen) if self._audio_seen else None  # (the sound's part of accum_loss)
+            # (the sound's part of accum_loss)
+            step_audio = readable_loss(sum(self._audio_seen), self.audio_losses) if self._audio_seen else None
             self.audio_losses.append(0.0 if step_audio is None else step_audio)
             if len(self.audio_losses) > 4000:
                 del self.audio_losses[:-2000]
-            step_feature = sum(self._feature_seen) if self._feature_seen else None  # (not part of accum_loss)
+            # (not part of accum_loss)
+            step_feature = readable_loss(sum(self._feature_seen), self.feature_losses) if self._feature_seen else None
             self.feature_losses.append(0.0 if step_feature is None else step_feature)
             if len(self.feature_losses) > 4000:
                 del self.feature_losses[:-2000]
@@ -3480,10 +3556,11 @@ class Trainer(RaceParallelMixin):
             if step_id:
                 n_id = sum(r[1] for r in step_id)
                 id_now = sum(r[0] * r[1] for r in step_id) / n_id
-                id_losses.append([step, id_now])
                 self.id_time += sum(r[2] for r in step_id)
                 self.id_count += n_id
-                id_extra = {"id_losses": id_losses[-2000:], "id_loss": id_now}
+                if math.isfinite(id_now):  # (one broken step made the log's average, and the chart's from there on, nan)
+                    id_losses.append([step, id_now])
+                    id_extra = {"id_losses": id_losses[-2000:], "id_loss": id_now}
             if step % 5 == 0 or compute_done == 1:
                 id_s = ""
                 if self.id_loss is not None and id_losses:
@@ -3555,15 +3632,27 @@ class Trainer(RaceParallelMixin):
                 watched = self.region_watch.end_epoch(step)
                 log.info("Region watch epoch %d: %s", watched["epoch"], regionwatch.describe(watched))
                 self.status.update(region_watch=watched)
-            if cfg.save_every > 0 and step % cfg.save_every == 0 and step < cfg.steps:  # 0: the final save only
+            asked = self._take_requests(step < cfg.steps)  # Save now / Sample now; one that falls on a scheduled save
+            if cfg.save_every > 0 and step % cfg.save_every == 0 and step < cfg.steps:  # or round is that one
                 if self.ft is not None and not self._finetune_cycle_done(step):
                     self.ft_pending_save = True  # saved at the end of the cycle: every window trained alike
                 else:
                     self._periodic_save(injected, step)
+            elif "save" in asked or self.ft_pending_save == "asked":
+                if self.ft is not None and not self._finetune_cycle_done(step):
+                    if not self.ft_pending_save:
+                        self.ft_pending_save = "asked"  # (at the end of the cycle too)
+                        log.info("Save now: a full fine-tune saves at the end of its cycle")
+                elif step < cfg.steps:
+                    self.ft_pending_save = False  # (first: a save that fails is not tried again at the next cycle)
+                    self._asked_job(f"The save at step {step}", lambda: self.save(injected, step))
             elif self.ft is not None and self.ft_pending_save and self._finetune_cycle_done(step) and step < cfg.steps:
                 self._periodic_save(injected, step)
             if self._samples_on() and cfg.sample_every > 0 and step % cfg.sample_every == 0 and step < cfg.steps:
                 self._side_job(f"Sampling at step {step}", lambda: self._sample_round(model, step))
+                model.train()
+            elif "sample" in asked:
+                self._asked_job(f"Sampling at step {step}", lambda: self._sample_round(model, step))
                 model.train()
             if self.sample_worker is not None:  # sample_async: finish a sample round the second GPU has rendered
                 self._side_job(f"The samples at step {step}", lambda: self._sample_take(step))
@@ -3632,6 +3721,10 @@ class Trainer(RaceParallelMixin):
                     and self.race is None and self.ft is None):
                 self._side_job(f"Saving the training state at step {step}",  # (a race keeps no states)
                                lambda: self.save_state(step, injected, optimizer, scheduler, gen, rng))
+            elif ("save" in asked and cfg.save_state and not cfg.save_state_every  # Save now: with each LoRA save
+                  and self.race is None and self.ft is None):  # is with this one too, so a resume finds that step
+                self._asked_job(f"The training state at step {step}",
+                                lambda: self.save_state(step, injected, optimizer, scheduler, gen, rng))
             if self.holdout_stop and step < cfg.steps:
                 best = self.sweep.best if self.sweep is not None and self.sweep.best else (0.0, 0)
                 if getattr(self, "su_stop", False):
@@ -3645,6 +3738,7 @@ class Trainer(RaceParallelMixin):
             if self.stop_file.exists():
                 log.info("Stop requested at step %d", step)
                 break
+        self._offer_requests(False)
         self.la_closed = True  # (the loop is over: a result still out is recorded, but no switch is made)
         if self.probe_worker is not None:  # a probe still rendering when training stopped: its score still counts
             probe_safely(lambda: self._probe_async_take(step, optimizer, scheduler, wait=True))
@@ -3684,7 +3778,7 @@ class Trainer(RaceParallelMixin):
                 log.warning("The training state of step %d could not be written again; %s from the same step stays",
                             step, state_dir, exc_info=True)
         if self._samples_on():
-            self._side_job("The final samples", lambda: self.sample_images(model, step))
+            self._side_job("The final samples", lambda: self._final_samples(model, step))
         if self.race is not None:
             self._race_decide()
             self._race_report()
@@ -3760,6 +3854,14 @@ class Trainer(RaceParallelMixin):
         if cfg.finetune_resume:
             n = ft.load_delta(cfg.finetune_resume)
             log.info("Fine-tune continues from %s: %d layers' deltas", cfg.finetune_resume, n)
+            if ft.held:
+                log.info("Fine-tune: %d more layers of that file are layers this run does not train (%s): their changes "
+                         "stay in the model as they are and go into every save", len(ft.held),
+                         ft_mod.describe_window(list(ft.held)))
+            if ft.unmatched:
+                log.warning("finetune_resume: %d deltas of the file are left out, and the next saves will not hold "
+                            "them: this model has no layer of that name and size (%s)", len(ft.unmatched),
+                            ft_mod.describe_window(ft.unmatched))
         dev = self.devices[0]
         free = torch.cuda.mem_get_info(torch.device(dev))[0] if str(dev).startswith("cuda") else 64 * 2**30
         # what the run holds before any window is up: the lower bound of _ft_replan's baseline (allocated <= reserved)
@@ -3927,10 +4029,15 @@ class Trainer(RaceParallelMixin):
         cfg = self.cfg
         ft = self.ft
         ranks = [int(r) for r in cfg.finetune_extract_ranks]
+        settings, kept = public_config(cfg), ""
+        if ft.held:  # the files hold layers this run did not train: they name the layout they hold, not the run's own, or
+            settings.update(self.ft_layout)  # a LoRA run that continues from one leaves those layers out
+            kept = f", {len(ft.held)} layers kept from the fine-tune it continued"
         meta = {"ss_base_model": base_model_name(cfg),
                 "ss_steps": str(step), **arch_metadata(self.arch), **kohya_training_keys(cfg),
-                "rulztrainer_config": json.dumps(public_config(cfg)),
-                "rulztrainer_finetune": f"extracted at step {step}, cycle {ft.cycles}", "ss_blocks": cfg.lora_blocks or "all",
+                "rulztrainer_config": json.dumps(settings),
+                "rulztrainer_finetune": f"extracted at step {step}, cycle {ft.cycles}{kept}",
+                "ss_blocks": settings.get("lora_blocks") or "all",
                 **self._merge_meta()}  # (the merged LoRAs: the LoRAs and the deltas file name them)
         first = None
         t0 = time.time()
@@ -4007,22 +4114,26 @@ class Trainer(RaceParallelMixin):
         self.status.write()
         return files[0]
 
-    def _save_meta(self, step) -> dict:
-        """The metadata of a step checkpoint, the final save and the files saved at a timestep switch: the base model,
-        the adapter's size, the step, the architecture, the training keys and the run's public settings."""
-        cfg = self.cfg
+    def _save_meta(self, step, variant=None) -> dict:
+        """The metadata of every LoRA file of a run (a step checkpoint, the final save, the files saved at a timestep
+        switch, the best files, a dropped race configuration's): the base model, the adapter's size, the step, the
+        architecture, the training keys and the run's public settings. rulztrainer_ema says the weights are the
+        average: whoever saves with an average running saves inside _averaged (or from a snapshot taken in it).
+        variant: the race configuration the file is of, when that is not the one training: its settings, average and
+        name."""
+        cfg = self.cfg if variant is None else variant.cfg
         meta = {"ss_base_model": base_model_name(cfg),
                 **network_metadata(cfg.network_type, cfg.lora_rank, cfg.lora_alpha, cfg.lokr_factor, cfg.oft_block_size,
                                    cfg.oft_constraint),
                 "ss_steps": str(step), **arch_metadata(self.arch),
                 **kohya_training_keys(cfg), "rulztrainer_config": json.dumps(public_config(cfg)),
                 "ss_blocks": cfg.lora_blocks or "all"}
-        if self.ema is not None:
+        if (self.ema if variant is None else variant.state.get("ema")) is not None:
             meta["rulztrainer_ema"] = f"{cfg.lora_ema:g}"
         if thinning.share(getattr(cfg, "background_kept", "all")) is not None:
             meta["rulztrainer_background_kept"] = str(cfg.background_kept)
         if self.race is not None:
-            v = self.race.active
+            v = variant or self.race.active
             meta["rulztrainer_race"] = f"{v.name}: {race_mod.format_overrides(public_overrides(v.overrides))}"
         return meta
 
@@ -4105,6 +4216,12 @@ class Trainer(RaceParallelMixin):
                     "ema": self.ema.state_dict() if self.ema is not None else None,  # lora.safetensors: the raw weights
                     "dp_counts": self.balancer.counts if self.balancer is not None else None,
                     "controller": controller.resume_state() if controller is not None else None,
+                    "loss_watch": (self.loss_watch.state_dict()
+                                   if getattr(self, "loss_watch", None) is not None else None),
+                    # the photos kept out of training, so a resumed run keeps out the same ones (_split_holdout); [] for none
+                    "holdout": [list(regionsweep.photo_name(it)) for it in getattr(self, "holdout_items", None) or []],
+                    # LoRA Isolation: what each subject trains as (isolation.resumed_subject); [] without it
+                    "isolation_subjects": saved_subjects(getattr(self, "isolation", None)),
                     # per-person likeness: "controller" is the aggregate's, the people's are here (a resumed run keeps
                     # the mode it was saved with; states without the key are single-check runs)
                     # MiniMax H3: the audio_loss_weight this run trained with; a state without the key was saved before
@@ -4251,18 +4368,21 @@ class Trainer(RaceParallelMixin):
                 self._lr_resets_total += cur - entry[2]
                 entry[2] = cur
 
-    def _skip_bad_step(self, step: int, streak: int, partial: tuple[int, int] | None = None) -> None:
+    def _skip_bad_step(self, step: int, streak: int, partial: tuple[int, int] | None = None,
+                       pictures: str = "") -> None:
         """A step with non-finite gradients is left out (streak: how many in a row, this one included). Many in a row
         end the run (its LoRA still healthy, which run() saves), as they do a race's winner training on alone; while
         a race is undecided it goes on, since the configuration's probes then drop it. `partial`: (layers left out,
-        layers stepped) of a fine-tune stepping in the backward pass, whose finite layers have already stepped."""
+        layers stepped) of a fine-tune stepping in the backward pass, whose finite layers have already stepped.
+        `pictures`: what the step trained on (bad_step_pictures): one picture in every such line is the cause."""
         self.skipped_steps += 1
+        named = f"; trained on: {pictures}" if pictures else ""
         if partial is not None and partial[1]:
             log.warning("Step %d: %d layer(s) left out, their gradients are not finite; the other %d stepped in the "
-                        "backward pass (%d in a row)", step, partial[0], partial[1], streak)
+                        "backward pass (%d in a row)%s", step, partial[0], partial[1], streak, named)
         else:
-            log.warning("Step %d left out: its gradients are not finite; the LoRA is unchanged (%d in a row)", step,
-                        streak)
+            log.warning("Step %d left out: its gradients are not finite; the LoRA is unchanged (%d in a row)%s", step,
+                        streak, named)
         self.status.update(skipped_steps=self.skipped_steps)
         if streak >= BAD_STEP_LIMIT and not self._race_running():
             raise RuntimeError(f"The gradients were not finite for {streak} steps in a row: the run is diverging. "
@@ -4301,8 +4421,63 @@ class Trainer(RaceParallelMixin):
         except Exception as e:  # noqa: BLE001
             log.exception("%s failed; training goes on without it", what)
             self.status.update(stage="training", side_job_error=f"{what}: {type(e).__name__}: {e}")
-            free_cuda()
-            return fallback
+        free_cuda()  # (after the except block: inside it the error's traceback still held the failed render's tensors)
+        return fallback
+
+    # ------------------------------------------------------------ Save now and Sample now (livereq.py)
+    def _offer_requests(self, on: bool = True, final_samples: bool = True) -> None:
+        """Tell the web pages which of Save now and Sample now this run takes, for as long as it trains its steps. Off
+        again after the last one: the final save and the final samples follow, so what was asked too late goes.
+        final_samples False: only the save does (a race side by side that is stopped before it is decided)."""
+        if on:
+            offered = {"save": "", "sample": "" if self._samples_on() else livereq.NO_PROMPTS}
+            self.status.update(requests=offered)
+            return
+        self.status.update(requests=None)
+        for what in livereq.clear(self.job_dir):
+            if what == "sample" and not final_samples:
+                log.info("Sample now came too late: a race side by side stopped before it is decided renders no final "
+                         "samples")
+                continue
+            log.info("%s now came after the last step: the final %s", what.capitalize(),
+                     "samples come next" if what == "sample" and self._samples_on() else "save is next")
+
+    def _take_requests(self, more_steps: bool) -> set:
+        """What Save now and Sample now asked for since the last optimizer step, each once: its file is removed as it is
+        taken, before the work, so a failure does not repeat it at every step. Nothing at the last step or once a Stop
+        is there: the final save and the final samples come right after."""
+        if not more_steps or self.stop_file.exists():
+            return set()
+        asked = set()
+        for what, name in livereq.FILES.items():
+            try:
+                (self.job_dir / name).unlink()
+            except FileNotFoundError:
+                continue
+            except OSError as e:  # Windows: held open by a scanner; taken at the next step
+                log.debug("%s could not be taken yet: %s", name, e)
+                continue
+            asked.add(what)
+            log.info("%s now: asked for", what.capitalize())
+        if "sample" in asked and not self._samples_on():
+            asked.discard("sample")
+            log.warning("Sample now: %s Nothing is rendered.", livereq.NO_PROMPTS)
+        return asked
+
+    def _asked_job(self, what: str, job) -> None:
+        """A save or a sample round somebody asked for: a failure never ends the run (_side_job), and the global random
+        streams (dropout draws from them) go on where they were, so the run trains the same with and without it."""
+        import numpy as np
+
+        cards = sorted({torch.device(d).index or 0 for d in (*self.devices, self.device)
+                        if torch.device(d).type == "cuda"})
+        py, np_state = random.getstate(), np.random.get_state()
+        try:
+            with torch.random.fork_rng(devices=cards):
+                self._side_job(what, job)
+        finally:
+            random.setstate(py)
+            np.random.set_state(np_state)
 
     def _periodic_save(self, injected, step: int) -> None:
         """A step checkpoint while training goes on. A failed one (a full disk, a drive that was away for a moment)
@@ -4349,9 +4524,6 @@ class Trainer(RaceParallelMixin):
                     block.compile(backend="inductor", dynamic=True)
                     if sac:  # checkpointed training calls: the selective checkpoint inside its own compiled region
                         ckpt.compile_save_attention(block)
-            if sac and swapped:
-                log.info("checkpoint_save_attention: %d block-swapped blocks use the plain checkpoint (their hooks "
-                         "run eagerly)", swapped)
             log.info("Compiled %d DiT blocks with torch.compile (first steps will be slow)%s", len(blocks),
                      f"; {swapped} swapped blocks: their forward only" if swapped else "")
             return True
@@ -4426,6 +4598,14 @@ class Trainer(RaceParallelMixin):
             st = {k: v for k, v in st.items() if k not in ("optimizer", "ema", "id_aligner", "id_align_opt")}
         self._resume_state_cache = (state_cache_key(path), st)
         return st
+
+    def _saved_state(self, cfg) -> dict | None:
+        """The training state this run resumes, without its big entries; None for a fresh run."""
+        if not getattr(cfg, "resume_state", ""):
+            return None
+        cached = getattr(self, "_resume_state_cache", None)
+        st = cached[1] if isinstance(cached, tuple) and len(cached) == 2 else self._read_resume_state(cfg.resume_state)
+        return st if isinstance(st, dict) else None
 
     def _preflight_resume(self, cfg) -> None:
         """Before the model is loaded: read the training state safely and refuse one that is a different model,
@@ -4570,6 +4750,7 @@ class Trainer(RaceParallelMixin):
         self.resumed_id_loss = st.get("id_loss")
         self.resumed_dp_counts = st.get("dp_counts")
         self.resumed_controller = st.get("controller")
+        self.resumed_loss_watch = st.get("loss_watch")
         self.resumed_people = st.get("people_likeness")  # None in a single-check run's state (and older ones)
         self.resumed_clock = st.get("clock")  # None in states saved before clocks existed
         self._check_experts_state(st.get("experts"), int(st["step"]))
@@ -5105,11 +5286,7 @@ class Trainer(RaceParallelMixin):
             keys = json.loads((h.metadata() or {}).get("file_keys", "[]"))
         warned = self.__dict__.setdefault("_reference_changed", set())
         for path, key in zip(job.ref_images, keys):
-            try:
-                now = reference.file_key(path)
-            except OSError:
-                now = None
-            if now != key and path not in warned:
+            if path not in warned and reference.file_changed(path, key):
                 warned.add(path)
                 log.info("Reference picture %s changed (or went) since the run started: the samples keep the picture "
                          "as it was then (restart the run to use the new one)", path)
@@ -5574,6 +5751,18 @@ class Trainer(RaceParallelMixin):
         except Exception as e:  # noqa: BLE001
             log.debug("Calibration figures not kept: %s", e)
 
+    def _log_act_offload(self, step: int, due: bool) -> None:
+        """What activation_offload sent to RAM in this step and the RAM it holds for it: when due, and whenever a step
+        needed more RAM than those before it."""
+        sent = sum(o.take_bytes() for o in self.act_offload)
+        held = tuple(sum(n) for n in zip(*(o.ram_bytes() for o in self.act_offload)))
+        if not due and held == self.act_ram:
+            return
+        self.act_ram = held
+        log.info("Activation offload: %.2f GB of block inputs sent to RAM in step %d"
+                 " (%.2f GB of RAM page-locked for them%s)", sent / 1e9, step, held[0] / 1e9,
+                 f", {held[1] / 1e9:.2f} GB of ordinary RAM" if held[1] else "")
+
     def _alloc_retries(self) -> dict[str, int]:
         """cudaMalloc retries per training GPU so far: the allocator ran out, freed its cache and tried again (slow)."""
         return {d: torch.cuda.memory_stats(d).get("num_alloc_retries", 0) for d in self.devices
@@ -5838,7 +6027,8 @@ class Trainer(RaceParallelMixin):
                  "highest; %s)", sched.history[-1]["round"], suggested,
                  f"it leads if you do not pick within {minutes:g} minutes" if deadline else "waiting until you pick")
         self._race_report()
-        self.status.update(stage="waiting for your relay pick")
+        self.status.update(stage="waiting for your relay pick",  # (no steps now: what is asked would come after one)
+                           requests=dict.fromkeys(livereq.FILES, livereq.PICK_FIRST))
         idx, how = None, "waited"
         while True:
             if request.exists():
@@ -5859,9 +6049,11 @@ class Trainer(RaceParallelMixin):
             time.sleep(poll)
         sched.choose(idx, how)
         self.status.update(stage="training")
+        self._offer_requests()
 
     def _race_follow(self, win) -> None:
         """A relay race's round is over (everyone parked): every other configuration continues from the winner."""
+        self.sampled_moment = None  # other weights at the same step: the final samples render again (_final_samples)
         for v in self.race.variants:
             if v is not win and v.alive and v.started:
                 for note in race_mod.follow_leader(win, v):
@@ -5966,9 +6158,7 @@ class Trainer(RaceParallelMixin):
         sched = self.race.schedule
         finished = v.idx in sched.finished
         path = self.job_dir / f"{cfg.job_name}_{v.name}_{'final' if finished else 'dropped'}.safetensors"
-        meta = {**network_metadata(v.kind, v.rank, v.alpha, v.factor, v.block, v.constraint),
-                **arch_metadata(self.arch), "rulztrainer_race": f"{v.name}: {race_mod.format_overrides(public_overrides(v.overrides))}",
-                "ss_steps": str(v.state.get("step", 0)), **self._lora_init_meta(v.cfg), **self._merge_meta()}
+        meta = {**self._save_meta(v.state.get("step", 0), v), **self._lora_init_meta(v.cfg), **self._merge_meta()}
         if v is self.race.active and not self.race_parallel:
             with self._averaged():
                 lora_mod.save_lora(self.arch.lora_file_view(v.state["injected"]), path, metadata=meta,
@@ -6322,8 +6512,12 @@ class Trainer(RaceParallelMixin):
         distilled = bool(cfg.turbo_lora) or cfg.samples_on_distilled_model()
         steps0, cfg0 = self.arch.default_sample_steps, self.arch.default_sample_cfg
         grid = getattr(self.arch, "distilled_sample_steps", None)
-        for what, steps, guidance, on in (("Samples", cfg.sample_steps, cfg.sample_cfg,
-                                           bool(cfg.sample_prompts) or bool(getattr(self, "edit_pairs", None))),
+        sampling = bool(cfg.sample_prompts) or bool(getattr(self, "edit_pairs", None))
+        levels = cfg.sample_levels()
+        if sampling and levels:
+            self._log_sample_levels(levels)
+        for what, steps, guidance, on in (("Samples", len(levels) - 1 if levels else cfg.sample_steps, cfg.sample_cfg,
+                                           sampling),
                                           ("Probes", cfg.probe_steps, cfg.probe_cfg, cfg.probe_every > 0)):
             if not on:
                 continue
@@ -6336,6 +6530,22 @@ class Trainer(RaceParallelMixin):
                 log.warning("%s render %d steps at CFG %g without a turbo LoRA or turbo sampling model, so they come "
                             "out unfinished; %s samples at %d steps, CFG %g", what, steps, guidance, self.arch.label,
                             steps0, cfg0)
+
+    def _log_sample_levels(self, levels) -> None:
+        """One line at the start: the noise levels sample_sigmas gives the samples, what they replace and what keeps
+        the model's own schedule; a warning when they do not start at the noise the picture starts from."""
+        from . import samplesigmas
+
+        experts = ""
+        if getattr(self.arch, "expert_pair", False):  # Wan 2.2 A14B: each step runs the expert its level belongs to
+            from .wan22.pair import lightning_steps_note
+
+            experts = f"; experts by step: {lightning_steps_note(levels, self.arch.boundary)}"
+        log.info("sample_sigmas: samples render %d steps at the noise levels %s, with no shift on top; sample_steps (%d) "
+                 "is not used%s. Likeness probes, self-training pictures and LoRA tests keep the model's own schedule",
+                 len(levels) - 1, samplesigmas.shown(levels), self.cfg.sample_steps, experts)
+        if samplesigmas.low_start(levels):  # (said on the pages before the run too)
+            log.warning("%s", samplesigmas.low_start(levels))
 
     def _get_sample_model(self):
         """Lazily load the separate sampling model (kept on CPU between samplings) with matching LoRA slots."""
@@ -6425,8 +6635,9 @@ class Trainer(RaceParallelMixin):
                 else:
                     m.to(d)
 
-    def _render_round(self, slots, jobs, neg_e, neg_m, board, on_done=None) -> list[str]:
-        """Render every job, each GPU pulling the next one; returns the image paths in job order."""
+    def _render_round(self, slots, jobs, neg_e, neg_m, board, on_done=None, guard=None) -> list[str]:
+        """Render every job, each GPU pulling the next one; returns the image paths in job order. The first failure ends
+        the round (guard: _render_samples' wrapper around each render, which makes a failed picture None instead)."""
         cfg = self.cfg
 
         def render(slot, job):
@@ -6443,6 +6654,8 @@ class Trainer(RaceParallelMixin):
                 edit = {**edit, **self._pair_render_kwargs(slot, job)}
                 if "sigmas" in edit:  # the Lightning pair: its 4 steps at CFG 1, whatever sample_steps / sample_cfg
                     steps, guidance = len(edit["sigmas"]) - 1, 1.0
+            if job.sigmas:  # (sample_sigmas; the Lightning pair keeps its CFG 1, only its 4 levels make way)
+                steps, edit = len(job.sigmas) - 1, {**edit, "sigmas": torch.tensor(job.sigmas, dtype=torch.float32)}
             edit = {**edit, **self._keyframe_render_kwargs(slot, job)}  # (MiniMax H3: a clip on its first frame)
             edit = {**edit, **self._reference_render_kwargs(slot, job)}  # (MiniMax H3 Ref2VA: on its pictures)
             options = getattr(self.arch, "sample_options", None)  # (Ostris MGIT's temperatures; a stand-in has none)
@@ -6488,6 +6701,8 @@ class Trainer(RaceParallelMixin):
             board.set(slot.device, f"{job.label} done")
             return str(job.out_path)
 
+        if guard is not None:
+            render = guard(render)
         if len(slots) > 1 and any(sl.compiled for sl in slots):
             # A compiled model traces new graphs for sampling shapes, and two threads tracing at once crash dynamo.
             # The first round of each shape runs serially (job i on GPU i % n); later rounds run in parallel under
@@ -6495,11 +6710,82 @@ class Trainer(RaceParallelMixin):
             needed = {(sl.device, j.shape_key) for sl in slots for j in jobs}
             if not needed <= self.sample_graphs or not stance_available():
                 res = run_queue(slots, jobs, render, serial=True, on_done=on_done)
-                self.sample_graphs |= {(slots[i % len(slots)].device, j.shape_key) for i, j in enumerate(jobs)}
+                self.sample_graphs |= {(slots[i % len(slots)].device, j.shape_key) for i, j in enumerate(jobs)
+                                       if res[i] is not None}  # (a failed picture traced nothing to count on)
                 return res
             with (no_recompile_stance() or contextlib.nullcontext()):
                 return run_queue(slots, jobs, render, on_done=on_done)
         return run_queue(slots, jobs, render, on_done=on_done)
+
+    def _render_samples(self, slots, jobs, neg_e, neg_m, board, on_done=None, oom_ends=False) -> list[str]:
+        """_render_round for a sample round: a picture that fails is logged with its prompt and left out, and the others
+        still render (after OneTrainer, #1688). Returns the paths of the ones that did, in job order; when none did,
+        the first error is raised and the round fails. Samples only: a probe's score compares a fixed set of pictures.
+
+        A GPU that ran out of memory gets no other picture of that size or larger in this round: it would fail the same
+        way, maybe only at the end of a whole render. A GPU that still has the room renders them. oom_ends: running out
+        of memory is raised at once (the second GPU's process: the trainer answers that by rendering everything on the
+        training GPU from there on)."""
+        done: dict[str, str] = {}  # out_path -> the picture
+        errors: dict[str, Exception] = {}  # out_path -> why it is not there (yet)
+        lost: set[str] = set()  # failed for another reason than memory: not tried again
+        full: dict[str, int] = {}  # GPU -> the smallest size it ran out of memory on
+
+        def size(job) -> int:
+            return job.width * job.height * job.frames
+
+        def fits(slot, job) -> bool:
+            return size(job) < full.get(slot.device, math.inf)
+
+        def guarded(render):
+            def one(slot, job):
+                if not fits(slot, job):
+                    return None
+                key = str(job.out_path)
+                try:
+                    return render(slot, job)
+                except Exception as e:  # noqa: BLE001
+                    oom = isinstance(e, torch.OutOfMemoryError)
+                    if oom and oom_ends:
+                        raise
+                    log.exception("%s failed on %s, the round goes on without it: %s", job.label[:1].upper()
+                                  + job.label[1:], slot.device, (job.shown or job.prompt)[:80])
+                    if oom:
+                        full[slot.device] = min(size(job), full.get(slot.device, size(job)))
+                    else:
+                        lost.add(key)
+                    errors.setdefault(key, without_frames(e))
+                free_cuda()  # (after the handler, as in _side_job: the next picture finds the memory)
+                return None
+
+            return one
+
+        said = None if on_done is None else lambda i, job, path: on_done(i, job, path) if path is not None else None
+        left = list(jobs)
+        while left:  # once; again only for pictures one GPU had no room for and another has
+            able = [sl for sl in slots if any(fits(sl, j) for j in left)]
+            got = self._render_round(able, left, neg_e, neg_m, board, on_done=said, guard=guarded)
+            done.update({str(j.out_path): path for j, path in zip(left, got) if path is not None})
+            left = [j for j in left if str(j.out_path) not in done and str(j.out_path) not in lost
+                    and any(fits(sl, j) for sl in slots)]
+        paths = [done[str(j.out_path)] for j in jobs if str(j.out_path) in done]
+        if len(paths) < len(jobs):
+            first = next((e for j in jobs if (e := errors.get(str(j.out_path))) is not None
+                          and str(j.out_path) not in done), next(iter(errors.values())))
+            if not paths:
+                raise first
+            self._samples_missing(jobs, paths, f"{type(first).__name__}: {first}")
+        return paths
+
+    def _samples_missing(self, jobs, paths, why: str) -> None:
+        """Say that a sample round came in without some of its pictures (nothing when they are all there)."""
+        if len(paths) >= len(jobs):
+            return
+        there = set(paths)
+        gone = [(j.shown or j.prompt)[:80] for j in jobs if str(j.out_path) not in there]
+        log.warning("%d of %d samples did not render (%s); the others are kept. Missing: %s", len(gone), len(jobs), why,
+                    " | ".join(gone))
+        self.status.update(side_job_error=f"{len(gone)} of {len(jobs)} samples did not render: {why}")
 
     def _save_sound_clip(self, slot, job, frames, sound) -> None:
         """The clip with its sound as an MP4 beside the animated WebP (the same name, .mp4). A sound or encoder
@@ -6555,7 +6841,25 @@ class Trainer(RaceParallelMixin):
                                f"(run install.sh or install.bat again), or clear face_refs to train without face "
                                f"scores")
 
+    def _sample_moment(self, step: int) -> tuple:
+        """The weights a sample round at `step` shows, by name: the configuration training now (in a race), the step,
+        and the lookahead's pulls so far (a pull moves the weights at a probe, after that step's samples)."""
+        racer = self._image_prefix() if getattr(self, "race", None) is not None else ""
+        return racer, step, getattr(self, "la_pulls", 0)
+
+    def _final_samples(self, model, step: int) -> None:
+        """The samples at the end of a run. Not a second time when the run stopped at a step that sampled (a stop
+        while its samples rendered, mostly) and every picture of that round is in: the weights are the same ones. A
+        full fine-tune renders them always: its last window has gone back into the frozen model since."""
+        if getattr(self, "ft", None) is None and getattr(self, "sampled_moment", None) == self._sample_moment(step):
+            there = {Path(p) for p in self.status.data["samples"]}
+            if all(Path(j.out_path) in there for j in self._sample_jobs(step)):
+                log.info("The samples of step %d are already there, from the same weights: not rendered again", step)
+                return
+        self.sample_images(model, step)
+
     def sample_images(self, model, step):
+        self.sampled_moment = self._sample_moment(step)
         self._free_for_rendering()
         with self._averaged(replicas=True), lora_mod.frozen_adapters(), self._sampling_slots(model, step) as slots:
             return self._sample_with(slots, step)
@@ -6575,19 +6879,37 @@ class Trainer(RaceParallelMixin):
                         "the loss watch will only observe", cfg.optimizer)
             cfg.per_image_lr = False
         watch = LossWatch(cfg, items, self.job_dir, cfg.resolved_cache_dir() / "excluded.json")
+        Trainer._loss_watch_epoch(self, watch)
         mode = ("true per-image lr" if cfg.per_image_lr and cfg.batch_size == 1 and cfg.gradient_accumulation == 1
                 else "per-sample loss weights" if cfg.per_image_lr else "observe only")
         log.info("Loss watch on: %d images, %d sigma buckets, %s; exclusion after %s", len(items),
                  cfg.loss_watch_buckets, mode, cfg.loss_watch_exclude_after or "never")
         if watch.active_count() < len(items):
-            self._refresh_batcher_weights(watch)  # (self.loss_watch is set from what this returns)
+            self.loss_watch = watch  # (the weights are read from it: images excluded earlier sit out from the start)
+            self._refresh_batcher_weights()
         return watch
+
+    def _resume_loss_watch(self, step: int) -> None:
+        """The loss watch goes on where the resumed training state left it, so a throttled image is not trained at the
+        full rate again for the epochs its verdict takes to come back."""
+        state, self.resumed_loss_watch = self.resumed_loss_watch, None
+        if not state:
+            log.info("Loss watch: the training state holds no record of it (saved without it, or by an earlier "
+                     "version), so every image starts as new")
+            return
+        kept = self.loss_watch.load_state_dict(state)
+        log.info("Loss watch: %d of %d images go on with their record from the training state (epoch %d)%s", kept,
+                 len(self.loss_watch.stats), self.loss_watch.epoch,
+                 "" if kept == len(self.loss_watch.stats) else "; the others start as new (new here, or their caption "
+                                                               "changed)")
+        self._refresh_batcher_weights()  # (images excluded since then sit out)
+        self.status.update(loss_watch=self.loss_watch.summary(step))
 
     def _split_holdout(self, cfg, items) -> list:
         """holdout_images: the photos kept out of training leave `items` (with everything made from them) and wait in
         self.holdout_items for the sweeps. Raises ValueError when the set is too small for it. In a race this runs
         once over the shared items, before each configuration's items are made from them: the same photos are held out
-        of every configuration."""
+        of every configuration. A resumed run holds out the photos its training state names (regionsweep.keep_holdout)."""
         self.holdout_items = []
         if not cfg.holds_out():
             return items
@@ -6598,14 +6920,34 @@ class Trainer(RaceParallelMixin):
         n = cfg.holdout_count(photos)
         regionsweep.check_holdout(
             photos, n, "holdout_percent" if cfg.holdout_percent > 0 else "holdout_images")
-        if cfg.holdout_percent > 0:
+        state = self._saved_state(cfg)
+        saved = state.get("holdout") if state else None  # (None: a fresh run, or a state from before they were kept)
+        same = None
+        if saved:
+            was = state.get("config") or {}
+            same = regionsweep.keep_holdout(items, saved, n, changed=any(
+                float(was.get(k) or 0) != float(getattr(cfg, k)) for k in ("holdout_images", "holdout_percent")))
+        elif cfg.holdout_percent > 0:
             log.info("Held out %g%% of %d photos = %d", cfg.holdout_percent, photos, n)
-        train, held = regionsweep.split_holdout(items, n)
+        train, held = regionsweep.split_holdout(items, n, same)
         self.holdout_items = held
+        if state is not None:
+            self._holdout_resume_note(cfg, items, {str(it.image) for it in held}, saved)
         names = sorted({Path(str(it.image)).name for it in held})
         log.info("Held out of training: %d photos (%s), with %d items made from them; %d items train", len(names),
                  ", ".join(names), len(items) - len(train) - len(held), len(train))
         return train
+
+    def _holdout_resume_note(self, cfg, items, held: set[str], saved) -> None:
+        """A warning when a resumed run holds out other photos than the run its training state comes from. saved: the
+        state's own list; None in a state from before it was kept: that run's last sweep says which it held out."""
+        if saved is not None:
+            what = regionsweep.holdout_changes(items, held, saved)
+        else:
+            swept = (regionsweep.read(state_folder(cfg.resume_state).parent) or {}).get("held") or []
+            what = regionsweep.swept_changes(held, swept)
+        if what:
+            log.warning("Held-out photos: not the same as in the run this training state comes from (%s)", what)
 
     def _setup_sweep(self, cfg, step: int) -> None:
         """The region sweep over the training pictures and the held-out ones, or nothing when it is off or cannot
@@ -6985,8 +7327,8 @@ class Trainer(RaceParallelMixin):
         else:
             path = self.job_dir / f"{cfg.job_name}_holdout_best.safetensors"
             with self._averaged() if averaged else contextlib.nullcontext():
-                path = self._save_adapter(injected, path, {"ss_steps": str(step), "holdout_best": f"{score:.4f}",
-                                                           **arch_metadata(self.arch)}, cfg.lora_save_dtype)
+                path = self._save_adapter(injected, path, {**self._save_meta(step), "holdout_best": f"{score:.4f}"},
+                                          cfg.lora_save_dtype)
         log.info("New best held-out subject score %.1f%% at step %d -> %s", 100 * score, step,
                  self._shown_files(path))
         self._note_saved(path)
@@ -7209,7 +7551,9 @@ class Trainer(RaceParallelMixin):
             self.status.update(reg_images=len({it.image for it in reg}), reg_per_epoch=n_reg)
         self.batch_iter = iter(self.batcher)
         self._refresh_batcher_weights()
-        Trainer._every_to_steps(self, cfg)  # (as a function: tests call _enter_stage on a stand-in)
+        # (as functions: tests call _enter_stage on a stand-in)
+        Trainer._loss_watch_epoch(self, getattr(self, "loss_watch", None))
+        Trainer._every_to_steps(self, cfg)
         if self.balancer is not None and not initial:  # a new resolution changes the GPUs' speeds: measure again
             self.balancer.reset()
             self.status.update(dp_counts=self.balancer.counts)
@@ -7217,6 +7561,13 @@ class Trainer(RaceParallelMixin):
             log.info("Resolution step-up: now training at %s from step %d (%d items)", self._stage_label(), step,
                      len(items))
         self.status.update(resolution=self._stage_label(), res_stage=self.res_stage, res_stages=len(self.sides))
+
+    def _loss_watch_epoch(self, watch) -> None:
+        """The loss watch's epoch is one epoch of the image queue that trains now: every resolution and repeat of a
+        picture, the present stage's resolution alone in a resolution step-up, at most its cap of a dataset that has
+        one."""
+        if watch is not None and getattr(self, "batcher", None) is not None:
+            watch.set_queue(self.batcher.samples_per_epoch())
 
     # ------------------------------------------------------------ block swap (see blockswap.py)
     def _setup_block_swap(self, cfg, model) -> None:
@@ -7259,16 +7610,13 @@ class Trainer(RaceParallelMixin):
 
     def _fill_sample_trigger(self, cfg, items) -> None:
         """{trigger} in the sample prompts (sampleprompts.fill_trigger): the run's trigger word, else the first
-        dataset's, else the first word of the first caption (Fizgig's fallback); none of them takes it out. A race's
-        configurations get the same prompts. The config saved in the run folder keeps the placeholder."""
+        dataset's (triggers.run_trigger), else the first word of the first caption (Fizgig's fallback); none of them
+        takes it out. A race's configurations get the same prompts. The config saved in the run folder keeps the
+        placeholder."""
         if not any(SP.SLOT in SP.prompt_text(p) for p in cfg.sample_prompts):
             return
-        word = " ".join(str(cfg.trigger_word or "").split())
-        source = "the trigger word"
-        if not word:
-            word = next((" ".join(str(sp.trigger or "").split()) for sp in cfg.dataset_specs()
-                         if str(sp.trigger or "").strip()), "")
-            source = "the dataset's trigger word"
+        word = run_trigger(cfg)
+        source = "the trigger word" if str(cfg.trigger_word or "").strip() else "the dataset's trigger word"
         if not word:
             word = SP.caption_trigger(it.caption for it in items if it.category == "image")
             source = "the first word of the first caption"
@@ -7296,9 +7644,17 @@ class Trainer(RaceParallelMixin):
                 log.info("LoRA Isolation: %s has no trigger word: it trains as it is, not as a subject", spec.path)
                 continue
             caps = [it.caption for it in items if it.dataset == root and it.category == "image"]
-            cls = spec.subject_class if cfg.datasets else cfg.isolation_class
-            kind = spec.subject_kind if cfg.datasets else cfg.isolation_kind
-            s = iso.resolve_subject(spec.path, trigger, caps, cls, kind)
+            was = iso.resumed_subject(self._saved_state(cfg), spec, trigger, caps)
+            try:
+                s = iso.settings_subject(cfg, spec, trigger, caps)
+            except ValueError:
+                if was is None:
+                    raise
+                s = was
+            if was is not None and s.fused != was.fused:
+                log.info("LoRA Isolation: the resumed run trained %s as '%s', so it carries on with that word (from its "
+                         "settings now it would be '%s', which a new run trains on)", s.trigger, was.fused, s.fused)
+                s = was
             subjects.append(s)
             by_ds[root] = (s, spec)
         if not subjects:
@@ -7307,6 +7663,8 @@ class Trainer(RaceParallelMixin):
         rules = [r for s in subjects for r in s.rules]
         dop_pairs = [s.dop_pair for s in subjects] + [(s.trigger, s.phrase) for s in subjects if s.rules]
         for it in items:
+            if it.dataset in by_ds:
+                it.trigger = by_ds[it.dataset][0].fused  # (what its dropped caption trains on)
             it.caption = iso.fuse(it.caption, rules)
             it.text_path = text_cache_path(cfg, it.caption)
             if it.alt_captions:  # caption_lines: every line is fused (its DOP caption comes from the first line)
@@ -7355,7 +7713,8 @@ class Trainer(RaceParallelMixin):
                                       text_path=text_cache_path(cfg, caption), category="pair", side=side,
                                       repeats=reps, dataset=d,
                                       loss_scale=cfg.isolation_pair_weight * float(spec.weight),  # x its dataset's
-                                      pair_side=iso.pair_side(caption, s.fused), loss_mask=loss_mask))
+                                      pair_side=iso.pair_side(caption, s.fused), loss_mask=loss_mask,
+                                      trigger=s.fused))
                     n_pairs += 1
         n_dop = 0
         for it in items:
@@ -7370,7 +7729,7 @@ class Trainer(RaceParallelMixin):
             from . import promptcheck
 
             cfg.probe_checks = [{**row, "prompt": iso.fuse(row["prompt"], rules)} for row in
-                                promptcheck.normalize_checks(cfg.probe_checks, cfg.trigger_word,
+                                promptcheck.normalize_checks(cfg.probe_checks, run_trigger(cfg),
                                                              promptcheck.subject_of(cfg))]
         cfg.reward_prompts = [iso.fuse(p, rules) for p in cfg.reward_prompts]
         cfg.selftrain_prompts = [iso.fuse(p, rules) for p in cfg.selftrain_prompts]
@@ -7624,9 +7983,8 @@ class Trainer(RaceParallelMixin):
             return None
         return [f if str(it.image) in self.look_outliers else 1.0 for it in batch]
 
-    def _refresh_batcher_weights(self, watch=None) -> None:
-        """Combine curriculum weights with loss-watch exclusions (watch: a new one's, else the run's) into the
-        batcher."""
+    def _refresh_batcher_weights(self) -> None:
+        """Combine curriculum weights with loss-watch exclusions into the batcher."""
         if self.batcher is None:
             return
         weights: dict[str, float] | None = dict(self.curriculum_w) if self.curriculum_w else None
@@ -7635,9 +7993,8 @@ class Trainer(RaceParallelMixin):
             # the crops alone (not a clip, a recording or a self-training picture); an item per training resolution shares one key
             for key in {it.key for it in self.batcher.items if it.category in ("face_crop", "bust_crop")}:
                 weights[key] = weights.get(key, 1.0) * self.cfg.crop_augment_weight
-        watch = watch if watch is not None else self.loss_watch
-        if watch is not None:
-            mask = watch.sampling_mask()
+        if self.loss_watch is not None:
+            mask = self.loss_watch.sampling_mask()
             if any(v == 0.0 for v in mask.values()):
                 weights = {k: (weights.get(k, 1.0) if weights else 1.0) * m for k, m in mask.items()}
                 if not any(weights.values()):
@@ -8027,7 +8384,7 @@ class Trainer(RaceParallelMixin):
         """{cached text path: the trigger's token positions in it} for every caption training reads (each dataset's
         trigger, LoRA Isolation's fused words, caption dropout's prompt)."""
         from . import alignment as A
-        from .dataset import dropout_prompt, text_cache_path
+        from .dataset import dropout_prompt, dropout_texts, text_cache_path
 
         cfg = self.cfg
         triggers = self._trigger_words(rows)
@@ -8036,6 +8393,7 @@ class Trainer(RaceParallelMixin):
             captions.update({str(p): c for c, p in zip(it.alt_captions, it.alt_text_paths)})
         for c in rows:
             captions[str(text_cache_path(c, dropout_prompt(c)))] = dropout_prompt(c)
+            captions.update({str(p): text for p, text in dropout_texts(items, c).items()})
         tok = self.arch.get_tokenizer(cfg, self.model_dir)
         out, mismatched = {}, 0
         for path, caption in captions.items():
@@ -8512,6 +8870,15 @@ class Trainer(RaceParallelMixin):
             c.copy, c.copy_of = self.copy_checker.score(path)
         return c
 
+    def _selftrain_trigger(self, prompt: str) -> str | None:
+        """The word a self-training picture's dropped caption trains on: the one its prompt names, of LoRA Isolation's
+        joined words, else of the run's and the datasets'. None (its prompt names none of them, or the word alone is
+        not cached): the run's."""
+        cfg = self.cfg
+        words = [s.fused for s in getattr(self, "isolation", None) or []] or [cfg.trigger_word, *dataset_triggers(cfg)]
+        word = next((w for w in words if contains_word(prompt, w)), None)
+        return word if word is not None and dropout_text_path(cfg, word).exists() else None
+
     def _selftrain_add(self, kept: list[tuple[str, str]], step: int) -> int:
         """Train on these (image, prompt) pairs in place of the last round's: one item per training resolution the
         picture is not upscaled to, at selftrain_weight; latents and region maps in <job>/selftrain/cache. Returns
@@ -8540,7 +8907,7 @@ class Trainer(RaceParallelMixin):
                                 text_path=text_cache_path(cfg, prompt),
                                 region_path=(cache / f"{stem}_regions.safetensors") if cfg.wants_regions() else None,
                                 category="selftrain", side=side, repeats=1, dataset="selftrain",
-                                loss_scale=cfg.selftrain_weight))
+                                loss_scale=cfg.selftrain_weight, trigger=self._selftrain_trigger(prompt)))
         if new:
             try:
                 stamp = getattr(self.arch, "latent_fingerprint", None)
@@ -9670,8 +10037,8 @@ class Trainer(RaceParallelMixin):
             path = self._finetune_save(step, True, label="_best")
         elif actions.get("save_best"):
             path = self.job_dir / f"{cfg.job_name}{self._best_tag()}_best.safetensors"
-            path = self._save_adapter(injected, path, {"ss_steps": str(step), "likeness_best": f"{rec.best:.2f}",
-                                                       **arch_metadata(self.arch)}, cfg.lora_save_dtype)
+            path = self._save_adapter(injected, path, {**self._save_meta(step), "likeness_best": f"{rec.best:.2f}"},
+                                      cfg.lora_save_dtype)
         if actions.get("save_best"):
             log.info("New best likeness %.1f%% at step %d -> %s", rec.best, step, self._shown_files(path))
             self._note_saved(path)
@@ -9682,9 +10049,9 @@ class Trainer(RaceParallelMixin):
                     path = self._finetune_save(step, True, label=f"_best_{kind}")
                 else:
                     path = self.job_dir / f"{cfg.job_name}{self._best_tag()}_best_{kind}.safetensors"
-                    path = self._save_adapter(injected, path, {"ss_steps": str(step),
-                                                               f"likeness_best_{kind}": f"{score:.2f}",
-                                                               **arch_metadata(self.arch)}, cfg.lora_save_dtype)
+                    path = self._save_adapter(injected, path, {**self._save_meta(step),
+                                                               f"likeness_best_{kind}": f"{score:.2f}"},
+                                              cfg.lora_save_dtype)
                 log.info("New best %s likeness %.1f%% at step %d -> %s", kind, score, step, self._shown_files(path))
                 self._note_saved(path)
         if actions.get("id_loss_veto") and self.id_loss is not None:
@@ -9714,8 +10081,8 @@ class Trainer(RaceParallelMixin):
     def _save_likeness_best(self, injected, step: int, name: str, meta: dict) -> str:
         """A best checkpoint of the per-person likeness (the run's, or a person's) into the job folder, through
         _save_adapter (an expert pair writes one file per trained expert). Returns the files written, for the log."""
-        files = self._save_adapter(injected, self.job_dir / name,
-                                   {"ss_steps": str(step), **meta, **arch_metadata(self.arch)}, self.cfg.lora_save_dtype)
+        files = self._save_adapter(injected, self.job_dir / name, {**self._save_meta(step), **meta},
+                                   self.cfg.lora_save_dtype)
         self._note_saved(files)
         return self._shown_files(files)
 
@@ -10266,6 +10633,8 @@ class Trainer(RaceParallelMixin):
         if p.kind == "sample":  # the pictures, if they came; else rendered here from the state it was queued with
             paths = p.reply[1] if p.reply is not None and p.reply[0] == "done" else self._render_from_state(
                 self.replicas[0][0], p.step, p.state, p.jobs, "sample")
+            if p.reply is not None and p.reply[0] == "done":
+                self._samples_missing(p.jobs, paths, "the second GPU's log has the error")
             self._sample_finish(paths, p.step)
             return
         if p.extra.get("abandoned"):  # a split sweep whose local part failed: the sweeps are off
@@ -10407,7 +10776,8 @@ class Trainer(RaceParallelMixin):
                     self.status.update(stage=f"rendering the {negative_kind}s of step {step} here")
                     neg_e, neg_m = self.arch.pad_embeds([load_text_embeds(self.cfg,
                                                                           render_negative(self, negative_kind))])
-                    return self._render_round(slots, jobs, neg_e, neg_m, _Board(self.status, ""))
+                    render = self._render_samples if negative_kind == "sample" else self._render_round
+                    return render(slots, jobs, neg_e, neg_m, _Board(self.status, ""))
                 finally:
                     for sl in slots:
                         lora_mod.set_extras_enabled(sl.model, False)
@@ -10586,6 +10956,7 @@ class Trainer(RaceParallelMixin):
         on; they are finished when they come in), else here as before."""
         from . import remoterender as RR
 
+        self.sampled_moment = self._sample_moment(step)  # (also of a round that renders elsewhere and comes in later)
         started = self._sample_start(step)
         if started:  # sample_async: on the second GPU (it takes precedence over a remote helper)
             return
@@ -10665,6 +11036,7 @@ class Trainer(RaceParallelMixin):
             log.info("Sample saved %s", path)
         log.info("The samples of step %d rendered on %s%s", p.step, w.device,
                  f" (in at step {now})" if now != p.step else "")
+        self._samples_missing(p.jobs, paths, f"see {getattr(w, 'log_path', None) or 'the log'} of the process")
         self._sample_finish(paths, p.step)
 
     def _remote_sample_take(self, model, r, wait: bool) -> None:
@@ -10850,9 +11222,9 @@ class Trainer(RaceParallelMixin):
             title = f"sampling at step {step} on {len(slots)} GPUs" if len(slots) > 1 and n_prompts > 1 else ""
             board = _Board(self.status, title)
             t0 = time.time()
-            paths = self._render_round(slots, jobs, neg_e, neg_m, board,
-                                       on_done=lambda i, job, p: log.info("Sample saved %s", p))
-            self._remote_note("sample", time.time() - t0, len(jobs))
+            paths = self._render_samples(slots, jobs, neg_e, neg_m, board,
+                                         on_done=lambda i, job, p: log.info("Sample saved %s", p))
+            self._remote_note("sample", time.time() - t0, len(paths))
         finally:
             for sl in slots:
                 lora_mod.set_extras_enabled(sl.model, False)
@@ -10875,27 +11247,30 @@ class Trainer(RaceParallelMixin):
         out_dir.mkdir(exist_ok=True)
         frames = render_frames(self, "sample")
         boost = self._speed_boost_samples()
+        sigmas = cfg.sample_levels()  # (sample_sigmas; () = the family's own schedule at sample_steps)
+        steps = len(sigmas) - 1 if sigmas else cfg.sample_steps
         starts = list(getattr(self, "start_images", None) or [])  # an I2V family: each prompt's start picture
         ends = []
         if frames > 1 and getattr(self, "keyframe_starts", None):  # MiniMax H3: each clip's first / last frame
             starts, ends = list(self.keyframe_starts), list(self.keyframe_ends)
         jobs = [RenderJob(render_prompt(self, prompt, "sample"), cfg.sample_width, cfg.sample_height,
-                          cfg.sample_steps, cfg.sample_cfg, seed,
+                          steps, cfg.sample_cfg, seed,
                           out_dir / f"{self._image_prefix()}step{step:06d}_{i}.png",
                           f"sampling {i + 1}/{n_prompts} at step {step}" if n_slots == 1
                           else f"sample {i + 1}/{n_prompts}", frames=frames, shown=prompt,
                           audio=frames > 1 and getattr(self.arch, "trains_audio", False),
                           start_image=starts[i % len(starts)] if starts else "",
-                          end_image=ends[i % len(ends)] if ends else "", boost=boost,
+                          end_image=ends[i % len(ends)] if ends else "", boost=boost, sigmas=sigmas,
                           **self._reference_job_fields(cfg, i, prompt, frames))
                 for i, (prompt, seed) in enumerate(self._sample_prompts_seeds())]
         pairs = getattr(self, "edit_pairs", None) or []
         for k, it in enumerate(pairs):  # an edit run: its first pairs, each edited from its own control picture
             i = n_prompts + k  # (numbered after the prompts: the Monitor reads step<NNNNNN>_<i>.png)
-            jobs.append(RenderJob(it.caption, it.width, it.height, cfg.sample_steps, cfg.sample_cfg, cfg.sample_seed,
+            jobs.append(RenderJob(it.caption, it.width, it.height, steps, cfg.sample_cfg, cfg.sample_seed,
                                   out_dir / edit_sample_name(self._image_prefix(), step, i, it.image),
                                   f"edit sample {k + 1}/{len(pairs)} at step {step}", shown=f"edit: {it.caption}",
-                                  text_path=it.text_path, context_path=it.ref_latent_path, boost=boost))
+                                  text_path=it.text_path, context_path=it.ref_latent_path, boost=boost,
+                                  sigmas=sigmas))
         return jobs
 
     def _speed_boost_samples(self) -> bool:
@@ -10916,7 +11291,8 @@ class Trainer(RaceParallelMixin):
         """What follows a sample round's pictures, wherever they were rendered (on the trainer thread: the scorers are
         not shared across threads): the status list, the similarity scores, the run history."""
         cfg = self.cfg
-        self.status.data["samples"] = paths + self.status.data["samples"]
+        # (a picture rendered again, at the end of a run that stopped at a step that sampled, is listed and scored once)
+        self.status.data["samples"] = paths + [p for p in self.status.data["samples"] if p not in paths]
         if (self.face_scorer is not None or self.body_scorer is not None) and paths:
             self.status.update(stage=f"similarity scoring (step {step})")
             try:
@@ -10924,20 +11300,25 @@ class Trainer(RaceParallelMixin):
                 from dataclasses import asdict
 
                 if getattr(self, "person_likeness", None) is not None:
-                    rows = self._score_samples_people(paths, step)
-                    self.status.data["face_scores"] = self.status.data.get("face_scores", []) + rows
+                    self._add_face_scores(self._score_samples_people(paths, step))
                     self._save_history()
                     self.status.update(stage="training")
                     free_cuda()
                     return
                 scores = score_samples(self.face_scorer, paths, step, self.job_dir, self.body_scorer,
                                        cfg.face_weight, cfg.body_weight, scale=self._likeness_scale())
-                self.status.data["face_scores"] = self.status.data.get("face_scores", []) + [asdict(s) for s in scores]
+                self._add_face_scores([asdict(s) for s in scores])
                 self._save_history()
             except Exception as e:  # noqa: BLE001
                 log.warning("Similarity scoring failed: %s", e)
         self.status.update(stage="training")
         free_cuda()
+
+    def _add_face_scores(self, rows: list[dict]) -> None:
+        """A sample round's scores into the status, in place of earlier ones of the same pictures."""
+        new = {r.get("image") for r in rows}
+        self.status.data["face_scores"] = [r for r in self.status.data.get("face_scores", [])
+                                           if r.get("image") not in new] + rows
 
     def _score_samples_people(self, paths: list, step: int) -> list[dict]:
         """Per-person likeness: each sample scored against the person its prompt names (else unscored)."""
@@ -10966,7 +11347,7 @@ class Trainer(RaceParallelMixin):
             else:  # its own pack: the analysis cache and identity alignment keep buffalo_l's embeddings
                 scorer = facesim.FaceScorer(cfg.face_provider, cfg.face_det_size, model_name=cfg.face_model,
                                             progress=self._stage_progress)
-            scorer.set_references(cfg.face_refs)
+            scorer.set_references(readable_refs(cfg.face_refs, cfg))
         except Exception as e:  # noqa: BLE001
             log.warning("Could not initialise face scoring (%s); disabled", e)
             why, download = self._notice_why(e)
@@ -11117,9 +11498,9 @@ class Trainer(RaceParallelMixin):
                                             progress=self._stage_progress)
             if hasattr(scorer, "hold"):  # SMPL-X: keep NLF on the GPU for the whole reference batch
                 with scorer.hold():
-                    scorer.set_references(cfg.body_refs)
+                    scorer.set_references(readable_refs(cfg.body_refs, cfg))
             else:
-                scorer.set_references(cfg.body_refs)
+                scorer.set_references(readable_refs(cfg.body_refs, cfg))
         except Exception as e:  # noqa: BLE001
             log.warning("Could not initialise body scoring (%s); disabled", e)
             why, download = self._notice_why(e)

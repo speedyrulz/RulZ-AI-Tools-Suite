@@ -278,6 +278,108 @@ def ensure_insightface_pack(name: str = "buffalo_l", root: str = "~/.insightface
     return pack_dir
 
 
+class LoginRefused(PermissionError):
+    """The Hub refused the saved login and the download cannot be made without one."""
+
+
+_login_noted = False  # the refused login is said once per process
+
+
+def _status(err: BaseException) -> int | None:
+    return getattr(getattr(err, "response", None), "status_code", None)
+
+
+def _is_gate(err: BaseException) -> bool:
+    try:
+        from huggingface_hub.errors import GatedRepoError
+    except ImportError:  # older huggingface_hub
+        from huggingface_hub.utils import GatedRepoError
+    return isinstance(err, GatedRepoError)
+
+
+def login_error(err: BaseException) -> bool:
+    """The Hub answered 401 and it is not a repo's own gate. Looks through the errors it was raised from: the library
+    and transformers put errors of their own around the Hub's answer."""
+    seen: set[int] = set()
+    e: BaseException | None = err
+    while e is not None and id(e) not in seen:
+        if _is_gate(e):
+            return False
+        if _status(e) == 401:
+            return True
+        seen.add(id(e))
+        e = e.__cause__ or e.__context__
+    return False
+
+
+def _sends_login(token=None) -> bool:
+    """Whether huggingface_hub sends a login with a request made with this `token` argument (None: the saved one)."""
+    try:
+        from huggingface_hub.utils import build_hf_headers
+
+        return any(name.lower() == "authorization" for name in build_hf_headers(token=token))
+    except Exception:  # noqa: BLE001 - cannot be told: one more try without a login does no harm
+        return token is not False
+
+
+def with_login_retry(repo: str, fn, *args, **kwargs):
+    """fn(*args, **kwargs), a huggingface_hub or from_pretrained download of `repo`, tried once more without the login
+    when the Hub refuses the login itself. The library sends the saved login with every request, and the Hub answers an
+    expired or revoked one with 401 for a public repo as well, which reads as "Repository Not Found" (after Fizgig).
+    Never for a real gate (GatedRepoError), an error of the network, or a request that carried no login. When the repo
+    cannot be read without a login either: LoginRefused, which says what to do."""
+    global _login_noted
+    try:
+        return fn(*args, **kwargs)
+    except Exception as e:  # noqa: BLE001
+        if not login_error(e) or not _sends_login(kwargs.get("token")):
+            raise
+        refused = e
+    if not _login_noted:
+        _login_noted = True
+        log.warning("Hugging Face refused the saved login (expired or revoked) for %s: trying without it, which is "
+                    "enough for a public repo. Log in again with hf auth login, or forget the old login with hf auth "
+                    "logout (a token in the HF_TOKEN environment variable has to be changed there).", repo)
+    try:
+        return fn(*args, **{**kwargs, "token": False})
+    except Exception as e:  # noqa: BLE001
+        gate = _is_gate(e)
+        if not gate and not login_error(e) and _status(e) != 403:
+            raise
+        why = "is gated" if gate else "cannot be read without one (it is private, or there is no such repo)"
+        text = (f"Hugging Face refused the saved login (expired or revoked), and {repo} {why}. Log in again with hf "
+                "auth login, or put a new token into the HF_TOKEN environment variable if it comes from there")
+        if gate:
+            text += f"; accept its licence on https://huggingface.co/{repo} with that account if you have not yet"
+        raise LoginRefused(text) from refused
+
+
+def hf_snapshot(repo_id: str, **kwargs) -> str:
+    """huggingface_hub.snapshot_download through with_login_retry. The login is asked for first: with some of the repo
+    on disk already (an interrupted download, another file of it), snapshot_download answers a refused login with that
+    folder as it is and no error, and the run would go on with half a model."""
+    from huggingface_hub import HfApi, snapshot_download
+
+    def fetch(**kw):
+        if _sends_login(kw.get("token")):
+            try:
+                HfApi().repo_info(repo_id, repo_type=kw.get("repo_type"), revision=kw.get("revision"),
+                                  token=kw.get("token"), timeout=10.0)
+            except Exception as e:  # noqa: BLE001 - offline and the rest: snapshot_download deals with it
+                if login_error(e):
+                    raise
+        return snapshot_download(repo_id, **kw)
+
+    return with_login_retry(f"datasets/{repo_id}" if kwargs.get("repo_type") == "dataset" else repo_id, fetch, **kwargs)
+
+
+def hf_file(repo_id: str, filename: str, **kwargs) -> str:
+    """huggingface_hub.hf_hub_download through with_login_retry."""
+    from huggingface_hub import hf_hub_download
+
+    return with_login_retry(repo_id, hf_hub_download, repo_id, filename, **kwargs)
+
+
 def ensure_hf_file(repo_id: str, filename: str, label: str, progress: ProgressFn | None = None) -> Path:
     """One file of a Hugging Face repo, from the local cache or downloaded with progress (a cached snapshot of the
     repo does not mean this file is in it)."""
@@ -356,11 +458,8 @@ def _reporting_tqdm(label: str, progress: ProgressFn | None):
 def _snapshot_download(repo_id: str, label: str, progress: ProgressFn | None = None,
                        allow_patterns: list[str] | None = None, **kwargs) -> str:
     """Download (the allowed files of) a repo with progress through the callback."""
-    from huggingface_hub import snapshot_download
-
     _report(progress, f"Downloading {label} from Hugging Face ({repo_id})...", 0.0)
-    path = snapshot_download(repo_id, allow_patterns=allow_patterns, tqdm_class=_reporting_tqdm(label, progress),
-                             **kwargs)
+    path = hf_snapshot(repo_id, allow_patterns=allow_patterns, tqdm_class=_reporting_tqdm(label, progress), **kwargs)
     _report(progress, f"Downloaded {label}", 1.0)
     return path
 

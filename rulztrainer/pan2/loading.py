@@ -27,7 +27,7 @@ from pathlib import Path
 import torch
 
 from ..config import TrainConfig
-from ..downloads import component_ready
+from ..downloads import component_ready, hf_snapshot
 from ..familycommon import still_vae_cache_disabled
 from ..moss import loading as moss_loading
 from ..moss import single_file as msf
@@ -71,11 +71,10 @@ def resolve_model_dir(model_path: str, models_dir: str = "models") -> Path:
     local = Path(models_dir) / model_path.replace("/", "__")
     if all(component_ready(local / c) for c in ("transformer", "text_encoder", "vae")):
         return local.resolve()  # (an interrupted download is resumed below)
-    from huggingface_hub import snapshot_download
 
     log.info("Downloading %s to %s (about 81 GB: transformer 63, text encoder 15, VAE 2.7)...", model_path, local)
-    snapshot_download(model_path, local_dir=str(local),
-                      allow_patterns=["transformer/*", "text_encoder/*", "tokenizer/*", "vae/*", "model_index.json"])
+    hf_snapshot(model_path, local_dir=str(local),
+                allow_patterns=["transformer/*", "text_encoder/*", "tokenizer/*", "vae/*", "model_index.json"])
     return local.resolve()
 
 
@@ -251,10 +250,8 @@ def resolve_tokenizer(tokenizer_path: str, models_dir: str = "models") -> Path:
             return cand.parent
     local = Path(models_dir) / "tokenizer__PAN2"
     try:
-        from huggingface_hub import snapshot_download
-
         log.info("Downloading PAN 2's tokenizer to %s", local)
-        snapshot_download(REPO, local_dir=str(local), allow_patterns=["tokenizer/*"])
+        hf_snapshot(REPO, local_dir=str(local), allow_patterns=["tokenizer/*"])
         if (local / "tokenizer" / "tokenizer_config.json").is_file():
             return local / "tokenizer"
     except Exception as e:  # noqa: BLE001  (offline, or the repository is not reachable)

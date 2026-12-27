@@ -27,6 +27,23 @@ from PIL import Image, ImageCms, ImageOps
 # out, as before, rather than failing on them halfway through a run.
 AVIF_EXTS = frozenset({".avif"}) if ".avif" in Image.registered_extensions() else frozenset()
 
+# The one list of the pictures the Trainer reads: every other module takes it from here, so a type added to it trains,
+# shows, is copied, scored and sent everywhere at once. .jfif (how some Windows browsers save a JPEG) and .jpe are
+# plain JPEG files under another name; beside a picture of the same name they are its original (originals).
+ORIGINAL_EXTS = frozenset({".jfif", ".jpe"})
+JPEG_EXTS = frozenset({".jpg", ".jpeg"}) | ORIGINAL_EXTS
+IMAGE_EXTS = frozenset({".png", ".webp", ".bmp"}) | JPEG_EXTS | AVIF_EXTS
+# What a page is told a picture is. Named here because Python's own table does not know every one of them, and a
+# browser does not show a picture that is sent as something else.
+MEDIA_TYPES = {".png": "image/png", ".webp": "image/webp", ".bmp": "image/bmp", ".avif": "image/avif",
+               **{ext: "image/jpeg" for ext in JPEG_EXTS}}
+# Pictures that are not read: they are left out of a dataset, and the log, the start warnings and the dataset page
+# say so (left_out_note), as nothing else tells that a folder of phone photos trains only in part.
+UNREAD_EXTS = frozenset({".heic", ".heif", ".jxl", ".tif", ".tiff", ".gif", ".avif"}) - IMAGE_EXTS
+PREPARER_EXTS = frozenset({".heic", ".heif", ".tif", ".tiff", ".avif"})  # those RulZ Image Preparer converts
+LEFT_OUT_NAMED = 5  # file names left_out_note and originals_note list before "and N more"
+SHARED_NAMED = 3  # caption files shared_caption_note lists before "and N more"
+
 log = logging.getLogger("rulztrainer")
 
 ALPHA_MODES = ("RGBA", "LA", "PA", "RGBa", "La")
@@ -50,6 +67,98 @@ def skipped(path: Path, root: Path | None = None) -> bool:
         except ValueError:
             return any(p in SKIP_DIRS for p in parts)
     return any(p in SKIP_DIRS or p.startswith(".") for p in parts)
+
+
+def originals(files) -> set[Path]:
+    """Of a folder's files (any types), the .jfif and .jpe ones beside a picture of the same name and another type that
+    is read: x.jfif beside x.jpg or x.png is what that picture was saved from, not a second picture. The Trainer did not
+    read the two types before 5.29.0, so people saved such a file as JPG and left it where it was: read as a picture, the
+    photo trains twice, an edit pair has two control pictures and a regularisation picture has no caption. One without
+    such a picture beside it is a picture."""
+    files = [Path(p) for p in files]
+    found = [p for p in files if p.suffix.lower() in ORIGINAL_EXTS]
+    if not found:
+        return set()
+    beside: dict[tuple[Path, str], list[Path]] = {}
+    others = IMAGE_EXTS - ORIGINAL_EXTS
+    for p in files:
+        if p.suffix.lower() in others:
+            beside.setdefault((p.parent, p.stem.lower()), []).append(p)
+    # (is_file: a walk also yields folders and dead links; only the few files with an original are looked at)
+    return {p for p in found if any(q.is_file() for q in beside.get((p.parent, p.stem.lower()), ()))}
+
+
+def without_originals(files: list[Path]) -> list[Path]:
+    """A list of pictures without the originals(files) among them: what trains, is shown and is counted."""
+    aside = originals(files)
+    return [p for p in files if p not in aside] if aside else files
+
+
+def originals_note(files) -> str:
+    """The log's sentence about `files`, the originals() a folder holds: how many, a few names, what to do. "" for
+    none."""
+    files = list(files)
+    if not files:
+        return ""
+    named = ", ".join(p.name for p in files[:LEFT_OUT_NAMED])
+    more = f" and {len(files) - LEFT_OUT_NAMED} more" if len(files) > LEFT_OUT_NAMED else ""
+    return (f"{len(files)} .jfif or .jpe file{' is' if len(files) == 1 else 's are'} left out, as the original of a "
+            f"picture with the same name beside it: {named}{more}. Give one its own name to train on it too")
+
+
+def left_out(files) -> list[Path]:
+    """Of a folder's files (any types), the pictures that are not read (UNREAD_EXTS). One that lies beside a picture of
+    the same name that is read is not counted: an original kept next to its converted copy is not missing."""
+    files = [Path(p) for p in files]
+    unread = [p for p in files if p.suffix.lower() in UNREAD_EXTS]
+    if not unread:
+        return []
+    read = {(p.parent, p.stem.lower()) for p in files if p.suffix.lower() in IMAGE_EXTS}
+    return [p for p in unread if (p.parent, p.stem.lower()) not in read]
+
+
+def left_out_note(files) -> str:
+    """The sentence about left_out(files): how many of each type, a few names, what to do. "" when there are none."""
+    files = left_out(files)
+    if not files:
+        return ""
+    kinds: dict[str, int] = {}
+    for p in files:
+        kinds[p.suffix.lower()] = kinds.get(p.suffix.lower(), 0) + 1
+    counts = ", ".join(f"{n} {ext}" for ext, n in sorted(kinds.items(), key=lambda x: (-x[1], x[0])))
+    named = ", ".join(p.name for p in files[:LEFT_OUT_NAMED])
+    more = f" and {len(files) - LEFT_OUT_NAMED} more" if len(files) > LEFT_OUT_NAMED else ""
+    one = len(files) == 1
+    return (f"{len(files)} picture{' is' if one else 's are'} left out, because the Trainer does not read "
+            f"{'its type' if one else 'their types'}: {counts} ({named}{more}). Save {'it' if one else 'them'} as JPG "
+            f"or PNG to train on {'it' if one else 'them'}"
+            + ("; RulZ Image Preparer can do that." if PREPARER_EXTS.issuperset(kinds) else "."))
+
+
+def shared_captions(files, caption_of) -> list[tuple[Path, list[Path]]]:
+    """[(caption file, the pictures that read it), ...] of the pictures in one folder with one name and different
+    endings: a.jpg and a.png both read a.txt (after Fizgig, where one of the two also took the other's cache; here the
+    caches are named after the whole file name). caption_of(picture): its caption file, there or not. The names alone
+    find such pictures, so only their caption file is looked for on the disk; one that is not there is not listed."""
+    same: dict[str, list[Path]] = {}
+    for p in dict.fromkeys(Path(f) for f in files):
+        if p.suffix.lower() in IMAGE_EXTS:  # (normcase: on Windows a.png and A.jpg read one a.txt as well)
+            same.setdefault(os.path.normcase(os.path.splitext(p)[0]), []).append(p)
+    found = [(Path(caption_of(pics[0])), pics) for pics in same.values() if len(pics) > 1]
+    return [(cap, pics) for cap, pics in found if cap.is_file()]
+
+
+def shared_caption_note(files, caption_of) -> str:
+    """The sentences about shared_captions(files, caption_of): how many, a few names, what to do. "" when there are
+    none."""
+    found = shared_captions(files, caption_of)
+    if not found:
+        return ""
+    named = ", ".join(f"{cap.name} ({', '.join(p.name for p in pics)})" for cap, pics in found[:SHARED_NAMED])
+    more = f" and {len(found) - SHARED_NAMED} more" if len(found) > SHARED_NAMED else ""
+    return (f"{len(found)} caption file{' is' if len(found) == 1 else 's are'} shared by pictures with the same name: "
+            f"{named}{more}. If they are different pictures, give each its own name and caption file. If they are the "
+            "same picture, keep one, or it trains twice.")
 
 
 def has_alpha(im: Image.Image) -> bool:
@@ -103,6 +212,14 @@ def file_colour_tag(path: str | Path) -> str:
     """colour_tag() of a picture file, from its header (nothing is decoded)."""
     with Image.open(path) as im:
         return colour_tag(im)
+
+
+def pixel_tag(path: str | Path) -> str:
+    """What to_rgb() does to a picture file beyond convert("RGB"), for the name of something cached from its pixels:
+    "|on-white" for one with transparency, then its colour_tag; "" for every other picture (dataset.latent_key names a
+    training picture's latents the same way). Reads the header only."""
+    with Image.open(path) as im:
+        return ("|on-white" if has_alpha(im) else "") + colour_tag(im)
 
 
 def _grey_to_8bit(im: Image.Image) -> Image.Image:

@@ -33,7 +33,7 @@ import torch
 
 from .. import quant as Q
 from ..config import TrainConfig
-from ..downloads import component_ready
+from ..downloads import component_ready, hf_snapshot
 from ..familycommon import auto_quant, select_hidden_states
 from ..fibo.loading import place_text_encoder
 from ..flux3.loading import _gpu_gb, gated_error, is_gated_error, pad_embeds  # noqa: F401 (pad_embeds: the same batch)
@@ -105,12 +105,11 @@ def resolve_model_dir(model_path: str, models_dir: str = "models", patterns: lis
     if root_file(local) is not None and (not want_rest or all(component_ready(local / c)
                                                              for c in ("text_encoder", "vae"))):
         return local.resolve()
-    from huggingface_hub import snapshot_download
 
     log.info("Downloading %s to %s (%s)...", model_path, local, "the diffusion model, about 17 GB" if patterns else
              "diffusion model, text encoder and VAE, about 32 GB")
     try:
-        snapshot_download(model_path, local_dir=str(local), allow_patterns=patterns or HF_PATTERNS)
+        hf_snapshot(model_path, local_dir=str(local), allow_patterns=patterns or HF_PATTERNS)
     except Exception as e:  # noqa: BLE001
         if is_gated_error(e):
             raise gated_error(model_path, e) from e

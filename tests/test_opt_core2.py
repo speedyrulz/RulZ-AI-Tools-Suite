@@ -402,4 +402,4 @@ def test_a_dropped_race_file_names_the_rank_and_alpha_of_a_run(tmp_path, monkeyp
     run.cfg, run.arch, run.race, run.ema = cfg, None, None, None
     saved = run._save_meta(3)
     assert {k: saved[k] for k in want} == want
-    assert list(meta)[:2] == ["ss_network_dim", "ss_network_alpha"] and meta["ss_steps"] == "3"
+    assert meta == {**saved, "rulztrainer_race": "B: "}  # the same record as a step checkpoint's, and its name

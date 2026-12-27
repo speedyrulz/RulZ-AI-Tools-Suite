@@ -338,7 +338,14 @@ def main():
         from huggingface_hub import snapshot_download
         folders = sorted({TARGETS[n]["folder"] for n in names})
         print(f"downloading {', '.join(folders)} from {REPO} (transformer 63 GiB, text_encoder 15 GiB, vae 2.7 GiB)")
-        src = snapshot_download(REPO, allow_patterns=[f"{f}/*" for f in folders])
+        patterns = [f"{f}/*" for f in folders]
+        try:
+            src = snapshot_download(REPO, allow_patterns=patterns)
+        except Exception as e:  # noqa: BLE001
+            if getattr(getattr(e, "response", None), "status_code", None) != 401:
+                raise
+            # an expired Hugging Face login is refused for a public repo like this one too: without it
+            src = snapshot_download(REPO, allow_patterns=patterns, token=False)
     for n in names:
         t = TARGETS[n]
         dst = outs[n]

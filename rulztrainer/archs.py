@@ -26,7 +26,7 @@ from typing import Iterable
 import torch
 from torch import nn
 
-from .config import ARCH_DEFAULT_TARGETS, ARCH_FULL_SAMPLE, TrainConfig
+from .config import ARCH_DEFAULT_TARGETS, ARCH_FULL_SAMPLE, TrainConfig, is_undistill_adapter
 
 log = logging.getLogger("rulztrainer")
 
@@ -93,6 +93,9 @@ class Arch:
     block_token_px = 16  # pixels per latent cell (an 8x VAE, 2x2 patches)
     latent_tag = ""  # latent cache file suffix: families with another VAE must not reuse each other's latents
     size_multiple = 16  # training buckets are multiples of this many pixels
+    # the longest side in pixels the model has positions for (dataset.bucket_size keeps buckets within it); None: the
+    # positions are computed for any size
+    max_side: int | None = None
     # sound (LTX-2.3, LTX-2.5, MiniMax H3): clips carry their own sound (dataset: has_audio, LoadedBatch.audio), the
     # model's audio stream trains on it, and sample clips are saved with sound
     trains_audio = False
@@ -552,6 +555,7 @@ class FiboArch(Arch):
                      "embed": "patch/timestep embedders and final layer"}
     default_targets = ARCH_DEFAULT_TARGETS["fibo2"]
     text_prefixes = ("perceiver.",)
+    max_side = 8192  # its rope tables hold 512 rows and columns (axes_lens)
     supports_single_files = True  # ComfyUI's FIBO 2.0 diffusion model, Qwen3-VL-4B text encoder and Flux2 VAE files
     default_sample_steps, default_sample_cfg = ARCH_FULL_SAMPLE["fibo2"]
 
@@ -681,6 +685,7 @@ class Krea2Arch(Arch):
     target_groups = {"q": "attention query", "k": "attention key", "v": "attention value", "o": "attention out",
                      "ffn_up_gate": "feed-forward gate/up", "ffn_down": "feed-forward down",
                      "attn_gate": "attention output gate", "text_fusion": "text fusion blocks",
+                     "text_in": "text projection (the fused text features into the model)",
                      "embed": "image/text/timestep projections and final layer"}
     default_targets = ARCH_DEFAULT_TARGETS["krea2"]  # + attention gate and text fusion (see config.py)
     text_prefixes = ("text_fusion.", "txt_in.")  # the text projection is text-side too
@@ -762,6 +767,8 @@ class Krea2Arch(Arch):
             elif name.startswith("text_fusion."):
                 if "text_fusion" in targets:
                     names.append(name)
+            elif "text_in" in targets and name.startswith("txt_in."):  # the text projection without the rest of "embed"
+                names.append(name)
             elif "embed" in targets and name.split(".")[0] in self.EMBED:
                 names.append(name)
         return names
@@ -1759,6 +1766,21 @@ class MiniMaxH3ImageArch(MiniMaxH3Arch):
         return True  # the released model is the 6-step distilled one: no turbo LoRA on top
 
     reference_sigmas_exact = True
+
+    def reference_exact_note(self, cfg):
+        """The undistill adapter (config.MINIMAX_H3_IMAGE_UNDISTILL_ADAPTER) turns the advice round: it was made so the
+        heads take the noise levels between the sampling steps too."""
+        if not is_undistill_adapter(cfg.training_adapter):
+            return super().reference_exact_note(cfg)
+        if cfg.timestep_sampling != "reference":
+            return [("info", f"{self.label} with the undistill adapter trains at any noise level, each through the "
+                             "output head whose interval holds it (diffusion-pipe's recipe: timestep_sampling: "
+                             "logit_normal, mean 0, std 1, timestep_shift 1, 1 MP or more)")]
+        return [("warning", "the undistill training adapter is made for training at every noise level, but "
+                            f"timestep_sampling: reference trains only the 6 levels {self.label} samples at; "
+                            "diffusion-pipe trains with timestep_sampling: logit_normal (mean 0, std 1) and "
+                            "timestep_shift 1"),
+                *super().reference_exact_note(cfg)]
 
     def reference_sigmas(self, n, gen, tokens, logit_shift: float = 0.0):
         # ai-toolkit's rule for the model (its scheduler's fixed_train_sigmas, commit 5b1670a), which its training
@@ -2786,6 +2808,7 @@ class ZImageArch(Arch):
                         "colors")  # Base samples with it (CFG 4); Turbo, at CFG 1, ignores it
     latent_tag = "_flux1vae"  # the FLUX.1 VAE's latents (not the FLUX.2 VAE's: those are the untagged ones)
     size_multiple = 16
+    max_side = 8192  # its rope tables hold 512 rows and columns (axes_lens)
 
     def __init__(self):
         from .zimage import loading
@@ -2921,6 +2944,7 @@ class AnimaArch(Arch):
                         "chromatic aberration")  # the model card's recommended negative (Base samples with it; Turbo ignores it)
     latent_tag = "_qwenvae"  # the Qwen-Image VAE exactly as Krea 2 reads it: the latent caches are shared
     size_multiple = 16
+    max_side = 4096  # its rope refuses more than 256 x 256 patches (anima/model.py VideoRopePosition3DEmb)
     max_text_tokens = 512  # the DiT's text length
 
     def __init__(self):

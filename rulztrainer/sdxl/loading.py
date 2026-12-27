@@ -115,13 +115,15 @@ def resolve_model_dir(model_path: str, models_dir: str = "models", download: boo
         return local.resolve()
     if not download:
         raise FileNotFoundError(f"Model not found locally: {model_path} (looked in {local})")
-    from huggingface_hub import HfApi, snapshot_download
+    from huggingface_hub import HfApi
 
-    files = plan_download(HfApi().list_repo_files(model_path))
+    from ..downloads import hf_snapshot, with_login_retry
+
+    files = plan_download(with_login_retry(model_path, HfApi().list_repo_files, model_path))
     if not any(f.startswith("unet/") and f.endswith((".safetensors", ".safetensors.index.json")) for f in files):
         raise FileNotFoundError(f"{model_path} is not an SDXL repo in the diffusers layout (no unet/*.safetensors)")
     log.info("Downloading %s to %s (%d files)...", model_path, local, len(files))
-    snapshot_download(model_path, local_dir=str(local), allow_patterns=files)
+    hf_snapshot(model_path, local_dir=str(local), allow_patterns=files)
     return local.resolve()
 
 
@@ -146,10 +148,10 @@ def resolve_tokenizers_dir(cfg: TrainConfig, model_dir: Path | None = None) -> P
             return cand
     local = models / "tokenizer__sdxl"
     if not has(local):
-        from huggingface_hub import snapshot_download
+        from ..downloads import hf_snapshot
 
         log.info("Downloading the SDXL tokenizers to %s", local)
-        snapshot_download(REPO, local_dir=str(local), allow_patterns=[f"{t}/*" for t in TOKENIZER_DIRS])
+        hf_snapshot(REPO, local_dir=str(local), allow_patterns=[f"{t}/*" for t in TOKENIZER_DIRS])
     return local
 
 

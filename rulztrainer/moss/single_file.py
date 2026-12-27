@@ -490,9 +490,9 @@ def resolve_tokenizer(tokenizer_path: str, models_dir: str = "models") -> Path:
                     "tokenizer__MOSS-Image/tokenizer/tokenizer_config.json"):
         for cand in sorted(Path(models_dir).glob(pattern)):
             return cand.parent
-    from huggingface_hub import snapshot_download
+    from ..downloads import hf_snapshot
 
     local = Path(models_dir) / "tokenizer__MOSS-Image"
     log.info("Downloading MOSS-Image tokenizer to %s", local)
-    snapshot_download("OpenMOSS-Team/MOSS-Image-Base", local_dir=str(local), allow_patterns=["tokenizer/*"])
+    hf_snapshot("OpenMOSS-Team/MOSS-Image-Base", local_dir=str(local), allow_patterns=["tokenizer/*"])
     return local / "tokenizer"

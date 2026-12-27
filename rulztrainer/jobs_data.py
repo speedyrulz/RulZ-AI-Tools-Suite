@@ -14,9 +14,6 @@ from pathlib import Path
 from . import jobs_common as jc
 from . import rulz_job as rj
 
-TYPES = (".png", ".jpg", ".jpeg", ".webp", ".bmp")  # datacheck.IMAGE_EXTS: what the Trainer reads
-
-
 def trigger_missing(caption: str, trigger: str) -> bool:
     return re.search(r"(?<!\w)" + re.escape(trigger.strip()) + r"(?!\w)", caption, re.IGNORECASE) is None
 
@@ -55,7 +52,7 @@ def run(job: rj.Job) -> dict:
         job.check_stop()
         job.progress("Writing the final dataset", done=n, total=len(items))
         ext = Path(item.file).suffix.lower()
-        if ext not in TYPES:
+        if ext not in datacheck.IMAGE_EXTS:
             job.leave_out(item.id, "The Trainer cannot train on pictures of this type.", item)
             continue
         old = job.finished.get(item.id)

@@ -80,6 +80,13 @@ export function summaryBody(rows: number, get: (key: string) => unknown): Summar
 
 // ---------------------------------------------------------------- Suggest prompts
 
+/** The run's trigger word as the server reads it (triggers.run_trigger): the run's own, else the first one set on a dataset. */
+export function runTrigger(own: unknown, datasets: unknown): string {
+  const rows = Array.isArray(datasets) ? (datasets as { trigger?: unknown }[]) : []
+  const words = [own, ...rows.map((r) => r?.trigger)].map((v) => (typeof v === 'string' ? v.trim().split(/\s+/).join(' ') : ''))
+  return words.find((w) => w !== '') ?? ''
+}
+
 /** The body of POST /suggested-prompts: the Guide's goal and focus (null when not chosen) and the trigger word. */
 export function suggestBody(goal: unknown, focus: unknown, trigger: unknown): { goal: string | null; focus?: string; trigger: string } {
   const out: { goal: string | null; focus?: string; trigger: string } = { goal: typeof goal === 'string' && goal ? goal : null, trigger: typeof trigger === 'string' ? trigger.trim() : '' }
@@ -87,8 +94,12 @@ export function suggestBody(goal: unknown, focus: unknown, trigger: unknown): { 
   return out
 }
 
+const promptText = (current: unknown): string => (typeof current === 'string' ? current.trim() : Array.isArray(current) ? current.join('\n').trim() : '')
+
+/** The sample prompts box is not empty. */
+export const holdsPrompts = (current: unknown): boolean => promptText(current) !== ''
+
 /** The classic replaces the box without a word; the new page asks first when the person has prompts that differ. */
 export function needsAsk(current: unknown, suggested: string): boolean {
-  const have = typeof current === 'string' ? current.trim() : Array.isArray(current) ? current.join('\n').trim() : ''
-  return have !== '' && have !== suggested.trim()
+  return holdsPrompts(current) && promptText(current) !== suggested.trim()
 }

@@ -106,7 +106,7 @@ MESSAGES = {
                         '"Relay race: round %d is over; pick the racer everyone continues from on the Monitor (%s scored',
                         '"Relay race: everyone continues from %s\'s LoRA (step %s)"',
                         '"Relay race over: %s won the last round (%s); its LoRA is the run\'s'],
-    "h3_image_likeness": ['"clean_share on %s: the share is the steps at its last noise level (0.232'],
+    "h3_image_likeness": [": the share is the steps at its last noise level (0.232"],
     "wan22_5b_clips": ['f" and {len(clips)} video clips of {clips[0].frames} frames" if clips'],
     "wan22_14b_stills": ['log.info("Wan 2.2 A14B: %s; both experts in RAM', 'f"both experts train, a LoRA each, {int(getattr(cfg, \'expert_switch_every\', 10))} optimizer steps "',
                          '"Expert pair: step %d trains the %s-noise expert%s (%.1fs)"',
@@ -135,7 +135,7 @@ def test_the_log_lines_the_cases_wait_for_are_the_trainer_s_own():
     """Every message a case passes on (or is explained by) is still in the source as MESSAGES has it."""
     source = "\n".join((checkrun.ROOT / rel).read_text(encoding="utf-8") for rel in (
         "rulztrainer/trainer.py", "rulztrainer/runplan.py", "rulztrainer/bodyshape.py", "rulztrainer/compiling.py", "webui.py",
-        "rulztrainer/dataset.py"))
+        "rulztrainer/dataset.py", "rulztrainer/archs.py"))
     for name, fragments in MESSAGES.items():
         checkrun.case_named(name)
         for fragment in fragments:

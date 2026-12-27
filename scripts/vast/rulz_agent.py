@@ -948,6 +948,38 @@ def cmd_stop(args) -> int:
     return 0
 
 
+# rulztrainer/livereq.py's files and answers (this script also runs beside an older trainer, which has no such module)
+ASK_FILES = {"save": "SAVE_NOW", "sample": "SAMPLE_NOW"}
+ASKED = {"save": "The LoRA will be saved after the current step.",
+         "sample": "The samples will be rendered after the current step."}
+ASKED_FINETUNE = "The fine-tune will be saved at the end of its cycle, when every window has trained alike."
+
+
+def cmd_ask(args) -> int:
+    """Save now / Sample now of the run going here. The trainer says in its status which of them it takes; one that says
+    nothing (still loading, past its last step, or an older version that would never look) is refused."""
+    data = read_json(JOB_FILE) or {}  # one read, as cmd_stop
+    proc = live_process(data.get("pid"), data.get("create_time")) if data.get("pid") is not None else None
+    current = Path(data["job_dir"]) if data.get("job_dir") and Path(data["job_dir"]).is_dir() else None
+    if proc is None or current is None:
+        raise Refused("No job running.")
+    if args.job and current.name != args.job:
+        raise Refused(f"{args.job!r} is not the running job ({current.name!r} is): nothing was asked.")
+    if (current / "STOP").exists():
+        raise Refused("The run is stopping: it saves the LoRA by itself.")
+    status = read_json(current / "status.json") or {}
+    offered = status.get("requests")
+    if not isinstance(offered, dict) or args.what not in offered:
+        raise Refused("Only while the run is training its steps, and with a RulZ AI Trainer on the instance that knows "
+                      "Save now and Sample now.")
+    if offered[args.what]:
+        raise Refused(str(offered[args.what]))
+    (current / ASK_FILES[args.what]).touch()
+    show({"job": current.name, "asked": args.what,
+          "note": ASKED_FINETUNE if args.what == "save" and status.get("finetune") else ASKED[args.what]})
+    return 0
+
+
 def cmd_queue(args) -> int:
     q = queue()
     if args.action in ("pause", "resume"):
@@ -4990,6 +5022,9 @@ def parser() -> argparse.ArgumentParser:
     p = command("stop", cmd_stop)
     p.add_argument("--job", default="", help="only when this is the running job (nothing is touched otherwise)")
     p.add_argument("--kill", action="store_true", help="kill the process: no final save, a waiting queue pauses")
+    p = command("ask", cmd_ask)
+    p.add_argument("what", choices=tuple(ASK_FILES), help="save the LoRA, or render the samples, after this step")
+    p.add_argument("--job", default="", help="only when this is the running job (nothing is touched otherwise)")
     p = command("queue", cmd_queue)
     p.add_argument("action", nargs="?", choices=("show", "pause", "resume", "remove"), default="show")
     p.add_argument("id", nargs="?", help="remove: the waiting run's id")

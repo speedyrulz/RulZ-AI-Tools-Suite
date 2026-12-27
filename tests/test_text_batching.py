@@ -1,5 +1,8 @@
 """Batched text-embedding caching: every family's encode_prompts gives each prompt the features of its own
 one-prompt forward, and cache_text batches, counts and recovers from running out of memory."""
+import gc
+import weakref
+
 import pytest
 import torch
 
@@ -156,6 +159,44 @@ def test_cache_text_halves_a_batch_that_runs_out_of_memory(tmp_path):
     D.cache_text(items, cfg, "te", "tok", encode_batch_fn=fake_batch, batch_size=8)
     assert sizes == [8, 4, 2, 2, 4, 2, 2]
     assert D.text_jobs(items, cfg)[0] == {}
+
+
+@pytest.mark.parametrize("workers", [1, 2])
+def test_the_halves_start_without_the_failed_batchs_memory(tmp_path, workers):
+    """A failed forward's hidden states live as long as its error is being handled. The halves ran inside the except
+    block, each level with the levels above it still on the GPU, and could run out down to one prompt."""
+    cfg = TrainConfig(cache_dir=str(tmp_path))
+    (tmp_path / "text").mkdir()
+    items = _items(tmp_path, 7)  # + the empty prompt = 8
+    held, sizes = {}, {}
+
+    def fake_batch(te, tok, texts, max_len):
+        gc.collect()
+        mine = held.setdefault(te, [])
+        assert not [r for r in mine if r() is not None], "the failed batch's tensors are still there"
+        sizes.setdefault(te, []).append(len(texts))
+        hidden = [torch.zeros(64) for _ in texts]
+        if len(texts) > 1:
+            mine.extend(weakref.ref(h) for h in hidden)
+            raise torch.OutOfMemoryError("CUDA out of memory")
+        return [torch.zeros(1, 4, dtype=torch.bfloat16)]
+
+    D.cache_text(items, cfg, None, None, encode_batch_fn=fake_batch, batch_size=8 // workers,
+                 encoders=[(f"te{i}", "tok", "cpu") for i in range(workers)])
+    if workers == 1:
+        assert sizes["te0"] == [8, 4, 2, 1, 1, 2, 1, 1, 4, 2, 1, 1, 2, 1, 1]
+    assert D.text_jobs(items, cfg)[0] == {}
+
+
+def test_a_single_prompt_that_runs_out_of_memory_ends_the_caching_with_its_own_error(tmp_path):
+    cfg = TrainConfig(cache_dir=str(tmp_path))
+    (tmp_path / "text").mkdir()
+
+    def fake_batch(te, tok, texts, max_len):
+        raise torch.OutOfMemoryError(f"CUDA out of memory. Tried to allocate {len(texts)}.00 GiB")
+
+    with pytest.raises(torch.OutOfMemoryError, match="Tried to allocate 1.00 GiB"):  # (what oom_recovery reads)
+        D.cache_text(_items(tmp_path, 3), cfg, "te", "tok", encode_batch_fn=fake_batch, batch_size=4)
 
 
 def test_cache_text_one_prompt_fn_still_works(tmp_path):

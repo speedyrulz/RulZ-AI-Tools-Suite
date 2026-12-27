@@ -46,6 +46,8 @@ No Hugging Face repo is needed when all three are given. Pick Krea-2-Raw as the 
 
 Krea 2 LoRAs train the attention gate and the **text fusion** blocks by default, on top of the usual attention and feed-forward layers. The usual recipe leaves text fusion under-trained: boosting it on finished LoRAs lifted likeness 2-7 points in Fizgig's tests. Untick *text_fusion* / *attn_gate* under LoRA, Target layers, for the old set. ComfyUI loads both.
 
+Tick *text_in* there to train the text projection too: the two layers that bring the text features into the main blocks. It is off by default. Before, it trained only as part of *embed*, together with the image and timestep layers and the final layer. diffusion-pipe trains it on Krea 2 and reports better results, without numbers. Not measured here, so race it against the default first. ComfyUI loads it.
+
 ## Using the LoRA
 
 Krea 2 LoRAs are saved in the diffusers / PEFT format, with the same module names as Krea's published LoRAs:

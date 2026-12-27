@@ -19,9 +19,11 @@ def test_a_picture_of_another_subject_is_not_dropped_to_the_runs_trigger(tmp_pat
     save_file({"latent": torch.zeros(128, 4, 4)}, str(lat))
     save_file({"embeds": torch.full((3, 4096), 1.0).to(torch.bfloat16)}, str(own))
     save_file({"embeds": torch.full((3, 4096), 2.0).to(torch.bfloat16)}, str(drop))
+    if keep:
+        save_file({"embeds": torch.full((3, 4096), 3.0).to(torch.bfloat16)}, str(D.dropout_text_path(cfg, "bob")))
     items = [D.Item(image=d / "1.png", caption="c", width=64, height=64, latent_path=lat, latent_flip_path=None,
                     text_path=own, dataset=str(d)) for d in (anna, bob)]
     _, embeds, _, _ = D.load_batch(items, cfg, random.Random(0))
     got = [float(e.float().mean()) for e in embeds]
-    # "anna" alone must never be trained on bob's picture; the empty prompt names nobody
-    assert got == ([2.0, 1.0] if keep else [2.0, 2.0])
+    # "anna" alone must never be trained on bob's picture: his own word is; the empty prompt names nobody
+    assert got == ([2.0, 3.0] if keep else [2.0, 2.0])

@@ -273,11 +273,9 @@ def resolve_model_dir(model_path: str, models_dir: str = "models") -> Path:
             return local.resolve()
     except FileNotFoundError:
         pass
-    from huggingface_hub import snapshot_download
+    from ..downloads import _snapshot_download, hf_snapshot
 
-    from ..downloads import _snapshot_download
-
-    snapshot_download(model_path, local_dir=str(local), allow_patterns=["config.json", "tokenizer/*"])
+    hf_snapshot(model_path, local_dir=str(local), allow_patterns=["config.json", "tokenizer/*"])
     name = _named_weights(local) or WEIGHTS_FILE
     _snapshot_download(model_path, f"Ostris MGIT ({name}, about 17 GB)", allow_patterns=[name], local_dir=str(local))
     find_weights(local)  # (a repo without it: say so here)

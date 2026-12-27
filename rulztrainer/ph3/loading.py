@@ -31,7 +31,7 @@ from torch import nn
 
 from .. import quant as Q
 from ..config import TrainConfig
-from ..downloads import component_ready
+from ..downloads import component_ready, hf_file, hf_snapshot
 from ..familycommon import select_hidden_states
 from ..h3 import loading as HL
 from ..h3 import single_file as hsf
@@ -86,11 +86,10 @@ def resolve_model_dir(model_path: str, models_dir: str = "models") -> Path:
     local = Path(models_dir) / path.replace("/", "__")
     if all(component_ready(local / d) for d in ("transformer", "text_connector", "text_encoder", "vae")):  # (else: resumed)
         return local.resolve()
-    from huggingface_hub import snapshot_download
 
     log.info("Downloading %s (about 66 GB of transformer, 9 GB of text encoder, 5.6 GB of VAE; not the prompt "
              "upsampler) to %s", path, local)
-    snapshot_download(path, local_dir=str(local), allow_patterns=ALLOW_PATTERNS)
+    hf_snapshot(path, local_dir=str(local), allow_patterns=ALLOW_PATTERNS)
     return local.resolve()
 
 
@@ -266,12 +265,10 @@ def resolve_tokenizer(tokenizer_path: str, models_dir: str = "models") -> Path:
         return cand.parent
     local = Path(models_dir) / "tokenizer__P-H3-Image"
     if not all((local / f).is_file() for f in TOKENIZER_FILES):
-        from huggingface_hub import hf_hub_download
-
         log.info("Downloading the P-H3-Image tokenizer to %s", local)
         local.mkdir(parents=True, exist_ok=True)
         for f in TOKENIZER_FILES:
-            src = Path(hf_hub_download(REPO, f"tokenizer/{f}"))
+            src = Path(hf_file(REPO, f"tokenizer/{f}"))
             (local / f).write_bytes(src.read_bytes())
     return local
 

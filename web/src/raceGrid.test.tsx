@@ -5,7 +5,7 @@ import { act, createElement, StrictMode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { RaceGrid, RaceLength, SuggestPrompts, type GridMode } from './RaceGrid'
-import { buildGrid, clampCount, gridNames, needsAsk, suggestBody, summaryBody } from './raceGridModel'
+import { buildGrid, clampCount, gridNames, needsAsk, runTrigger, suggestBody, summaryBody } from './raceGridModel'
 import { dismissNote } from './trainActions'
 import type { PairSpec } from './trainModel'
 
@@ -50,6 +50,13 @@ describe('the grid model', () => {
     expect(needsAsk('mine', 'a')).toBe(true)
     expect(needsAsk(['x', 'y'], 'a')).toBe(true)
     expect(needsAsk(undefined, 'a')).toBe(false)
+  })
+  it('reads the trigger word as the server does: the run\'s own, else the first set on a dataset', () => {
+    const rows = [{ path: 'a' }, { path: 'b', trigger: ' ' }, { path: 'c', trigger: ' zxq  woman ' }, { path: 'd', trigger: 'bob7' }]
+    expect(runTrigger(' ohwx ', rows)).toBe('ohwx')
+    expect(runTrigger('  ', rows)).toBe('zxq woman')
+    expect(runTrigger('', [])).toBe('')
+    expect(runTrigger(undefined, undefined)).toBe('')
   })
   it('builds the suggest body', () => {
     expect(suggestBody('character', 'face_only', ' ohwx ')).toEqual({ goal: 'character', focus: 'face_only', trigger: 'ohwx' })
@@ -223,11 +230,11 @@ describe('SuggestPrompts', () => {
     expect(w).toHaveBeenCalledWith('a\nb')
   })
 
-  it('does not ask when the box already holds the suggestions', async () => {
+  it('neither asks nor writes when the box already holds the suggestions (a write would make the app\'s text the owner\'s, and it would stop following the trigger word)', async () => {
     const w = vi.fn()
     await draw('a\nb', w)
     await click(q('[data-act="suggest-prompts"]'))
-    expect(w).toHaveBeenCalledWith('a\nb')
+    expect(w).not.toHaveBeenCalled()
     expect(document.querySelector('[role="dialog"]')).toBeNull()
   })
 

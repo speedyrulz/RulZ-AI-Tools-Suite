@@ -21,11 +21,13 @@ def moss_sigmas(steps: int, shift: float = 5.0, training_shift: float = 1.0, tot
 
 @torch.no_grad()
 def sample(model, pos_embeds, pos_mask, neg_embeds, neg_mask, *, width, height, steps=20, cfg=3.0,
-           shift=5.0, seed=0, skip_layer=22, device="cuda", progress=None) -> torch.Tensor:
-    """Returns normalized latents [1,128,H/16,W/16] (fp32)."""
+           shift=5.0, seed=0, skip_layer=22, device="cuda", progress=None, sigmas=None) -> torch.Tensor:
+    """Returns normalized latents [1,128,H/16,W/16] (fp32). sigmas: a whole schedule (ending in 0) instead of
+    moss_sigmas(steps, shift)."""
     gen = torch.Generator("cpu").manual_seed(seed)
     latents = torch.randn((1, model.latent_channels, height // 16, width // 16), generator=gen).to(device)
-    sigmas = moss_sigmas(steps, shift).to(device)
+    sigmas = (moss_sigmas(steps, shift) if sigmas is None
+              else torch.as_tensor(sigmas, dtype=torch.float32)).to(device)
     pos_embeds, pos_mask = pos_embeds.to(device), pos_mask.to(device)
     if neg_embeds is not None:
         neg_embeds, neg_mask = neg_embeds.to(device), neg_mask.to(device)

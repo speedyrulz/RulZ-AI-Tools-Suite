@@ -73,17 +73,16 @@ def reference_size(width: int, height: int, gen_width: int, gen_height: int) -> 
 
 
 def open_picture(path):
-    """A reference file as an upright RGB PIL picture (a video: its first frame)."""
-    from PIL import Image, ImageOps
-
+    """A reference file as training reads a picture (pictures.upright: turned upright, transparency on white, sRGB; a
+    video: its first frame)."""
     from ..config import VIDEO_EXTS
+    from ..pictures import upright
 
     if Path(path).suffix.lower() in VIDEO_EXTS:
         from .. import clips
 
         return clips.first_frame(path).convert("RGB")
-    with Image.open(path) as img:
-        return ImageOps.exif_transpose(img).convert("RGB")
+    return upright(path)
 
 
 def load_reference(path, gen_width: int, gen_height: int):
@@ -413,11 +412,11 @@ def ensure_vision_weights(cfg, model_dir: Path | None) -> None:
         if Path(repo).expanduser().is_dir() or repo.count("/") != 1:
             raise FileNotFoundError(f"sample_reference_images: the vision tower's shard {', '.join(missing)} is "
                                     f"missing from {te_dir}")
-        from huggingface_hub import snapshot_download
+        from ..downloads import hf_snapshot
 
         log.info("Reference pictures: downloading the text encoder's vision tower shard (%s, about 3.3 GB for "
                  "MiniMaxAI/MiniMax-H3) from %s to %s", ", ".join(missing), repo, te_dir)
-        snapshot_download(repo, local_dir=str(model_dir), allow_patterns=[f"text_encoder/{f}" for f in missing])
+        hf_snapshot(repo, local_dir=str(model_dir), allow_patterns=[f"text_encoder/{f}" for f in missing])
     for f in shards:  # (header only: a quantized tower is refused now, not after the language model loaded)
         why = vision_problem(f, _file_dtypes(te_dir / f))
         if why:
@@ -510,20 +509,40 @@ def file_key(path) -> str:
     return f"{p.resolve()}:{st.st_size}:{st.st_mtime_ns}"
 
 
+def picture_key(path) -> str:
+    """What a reference picture's cached features are named after: file_key, and for a picture that open_picture changes
+    the colours of what it does (pictures.pixel_tag), so features cached from its black background, its white 16-bit
+    scan or its unconverted colours are encoded again once. Every other picture keeps its old name, and its cache."""
+    from ..config import VIDEO_EXTS
+    from ..pictures import pixel_tag
+
+    key = file_key(path)
+    return key if Path(path).suffix.lower() in VIDEO_EXTS else key + pixel_tag(path)
+
+
+def file_changed(path, key: str) -> bool:
+    """True when the file is no longer the one `key` (picture_key) was made from, or is gone."""
+    try:
+        now = file_key(path)
+    except OSError:
+        return True
+    return key != now and not key.startswith(now + "|")
+
+
 def snapshot(paths, gen_width: int, gen_height: int) -> dict:
-    """{path: (file_key, RGB PIL at reference_size)} read once at start-up: the text encoder's vision tower and the
+    """{path: (picture_key, RGB PIL at reference_size)} read once at start-up: the text encoder's vision tower and the
     VAE see these same pixels (they are kept in the cache), whatever happens to the files during the run."""
     out = {}
     for p in paths:
         if p not in out:
-            key = file_key(p)
+            key = picture_key(p)
             out[p] = (key, load_reference(p, gen_width, gen_height))
     return out
 
 
 def reference_cache_path(cfg, prompt: str, keys, width: int, height: int) -> Path:
     """Where a Ref2VA sample prompt's conditioning is cached: beside the plain text caches, named after the prompt,
-    each picture's file_key (path, size, time, taken at start-up), the clip size (the pictures' size follows it) and
+    each picture's picture_key (path, size, time, taken at start-up), the clip size (the pictures' size follows it) and
     the token length."""
     from ..dataset import text_cache_path
 
@@ -587,7 +606,7 @@ def cache_reference_prompts(cfg, model_dir, text_encoder, tokenizer, jobs, progr
     (the start-up snapshot). The vision tower is loaded only when something is missing, runs over every missing
     prompt's pictures, and is freed before the language model's forwards. Each cache file holds the features, the
     row tags and the pictures' pixels (uint8, what the VAE encodes at render time). Returns how many were encoded."""
-    from ..atomic import save_safetensors
+    from ..dataset import save_cache
 
     todo = [(p, refs, path) for p, refs, path in jobs if cfg.recache or not Path(path).exists()]
     if not todo:
@@ -606,7 +625,7 @@ def cache_reference_prompts(cfg, model_dir, text_encoder, tokenizer, jobs, progr
         for j, (_, _, pic) in enumerate(refs):
             tensors[f"pixels_{j}"] = picture_tensor(pic)
         Path(path).parent.mkdir(parents=True, exist_ok=True)
-        save_safetensors(tensors, path, metadata={
+        save_cache(tensors, path, f"the prompt {prompt[:200]!r}", metadata={
             "prompt": prompt[:2000], "references": json.dumps([str(r) for r, _, _ in refs]),
             "file_keys": json.dumps([k for _, k, _ in refs]), "sizes": json.dumps([list(p.size) for _, _, p in refs])})
         log.info("Reference pictures: encoded sample prompt %d of %d with %s (%d rows, %d of them vision)",

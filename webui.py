@@ -41,7 +41,7 @@ from rulztrainer.archs import get_arch
 from rulztrainer.config import (AUTOMAGIC, EVERY_KEYS, KEEL, ON_A5, KEEL_SWITCH_SAMPLINGS, SCHEDULE_FREE, alpha_differs, alpha_lr_note, effective_optimizer, lr_at_alpha_rank, trained_optimizer, LR_SCHEDULERS, KEEL_FB, KEEL_ON_A5, OPTIMIZERS, ARCH_DEFAULT_TARGETS, ARCH_TURBO, MEGAPIXEL_CHOICES, SAMPLE_MP_CHOICES,
                                 MODEL_PRESETS, ARCH_SAMPLE_LORA, VIDEO_ARCHS, VIDEO_EXTS, AUDIO_EXTS, VIDEO_DATA_PRESETS,
                                 STILL_FFN_TARGETS,
-                                PRESET_PROBE_PROMPTS, TrainConfig, mp_to_side, quick_yaml, read_config_text, side_to_mp)
+                                TrainConfig, mp_to_side, quick_yaml, read_config_text, side_to_mp)
 from rulztrainer import (__version__, blockaudit, bodysim, capabilities, ckptnames, datacheck, facesim, history, lookfilter, loratest, machine,
                          oom_recovery, promptcheck, safenames, storage, trainclock, votes)
 from rulztrainer.train_queue import StartDeferred, TrainQueue, replace_file
@@ -54,14 +54,17 @@ from rulztrainer import gpubusy as rulz_gpubusy  # "a GPU of this run is already
 from rulztrainer import jobnotes as rulz_jobnotes  # a note for the launcher when a run ends (rulz_events.py)
 from rulztrainer import renderhelper_ctl as rulz_renderctl
 from rulztrainer import combined as CB
-from rulztrainer import ignoremask, modellink
+from rulztrainer import ignoremask, modellink, samplesigmas
 from rulztrainer import atomic
 from rulztrainer import modelstore  # deleting downloaded models on a rental: every start holds its lock briefly
 from rulztrainer import scoreruns  # Score sample folders runs: the GPU they hold (4d)
+from rulztrainer import livereq  # Save now and Sample now of a run that trains
 from rulztrainer import clarity as rz_clarity  # the Clarity score (4.106.0): logged only, no decision reads it
-from rulztrainer.dataset import SKIP_DIRS, skipped as dataset_skipped
+from rulztrainer.dataset import SKIP_DIRS, reg_new_types_warning, skipped as dataset_skipped
 from rulztrainer.caption_text import read_caption_text
-from rulztrainer.pictures import AVIF_EXTS, to_rgb
+from rulztrainer.pictures import (IMAGE_EXTS, MEDIA_TYPES, ORIGINAL_EXTS, UNREAD_EXTS, left_out_note,
+                                  shared_caption_note, to_rgb, without_originals)
+from rulztrainer.triggers import dataset_triggers, form_trigger, run_trigger
 from rulztrainer.losswatch import read_verdicts
 from rulztrainer.regionwatch import describe as region_watch_line
 from rulztrainer.elementboost import TOO_SMALL as ELEMENT_BOOST_TOO_SMALL, too_small_mp as element_boost_too_small_mp
@@ -1155,7 +1158,8 @@ def _start_run_checked(cfg: TrainConfig, recovery_note: str | None = None, queue
         kept = keep_earlier_logs(job_dir)  # the first segment's log, console and status stay next to the new ones
         if kept is not None:
             return {"ok": False, "message": f"Not started: {kept}", "job_dir": None}
-    for stale in ("status.json", "STOP", "RACE_DROP", "RACE_PICK"):  # (a drop or pick asked of an earlier run)
+    # (a drop, a pick, a save or samples asked of an earlier run)
+    for stale in ("status.json", "STOP", "RACE_DROP", "RACE_PICK", "SAVE_NOW", "SAMPLE_NOW"):
         p = job_dir / stale
         if p.exists():
             p.unlink()
@@ -1205,6 +1209,21 @@ def stop_training() -> str:
             return "No job running."
         (JOB.job_dir / "STOP").touch()
     return "Stop requested; the trainer will save the LoRA after the current step."
+
+
+def ask_training(what: str) -> str:
+    """Save now ("save") and Sample now ("sample"): once, after the trainer's current step (livereq.py). Returns what
+    the page says, which is why not when the run cannot do it now."""
+    with JOB.start_lock:  # (as stop_training: the run that is checked is the one that gets the file)
+        reattach_job()
+        if not _running():
+            return "No job running."
+        status = read_status() or {}
+        why = livereq.refusal(status, what, stopping=(JOB.job_dir / "STOP").exists())
+        if why:
+            return f"{what.capitalize()} now: {why}"
+        livereq.ask(JOB.job_dir, what)
+    return livereq.answer(status, what)
 
 
 def _kill_tree(proc) -> None:
@@ -4799,6 +4818,7 @@ class Form:
             caption_dropout_keep_trigger=bool(v("caption_dropout_keep_trigger")),
             cep_gamma=float(v("cep_gamma") or 0),
             max_token_length=int(v("max_token_length")), recache=bool(v("recache")),
+            skip_unreadable_images=bool(v("skip_unreadable_images")),
             lora_rank=int(v("lora_rank")), lora_alpha=float(v("lora_alpha")),
             network_type=v("network_type"), lokr_factor=int(v("lokr_factor") or 8),
             psoft_svd=str(v("psoft_svd") or "lowrank"),
@@ -4923,7 +4943,8 @@ class Form:
             sample_height=aspect_size(v("sample_aspect"), v("sample_mp"))[1],
             sample_downscale=int(v("sample_downscale") or 1),
             sample_steps=int(v("sample_steps")), sample_cfg=float(v("sample_cfg")),
-            sample_shift=float(v("sample_shift")), sample_negative=v("sample_negative") or "",
+            sample_shift=float(v("sample_shift")), sample_sigmas=s("sample_sigmas"),
+            sample_negative=v("sample_negative") or "",
             turbo_lora={"auto": "auto", "none": ""}.get(v("turbo_mode"), s("turbo_lora")),
             turbo_lora_2={"auto": "auto", "none": ""}.get(v("turbo_mode"), s("turbo_lora_2")),
             turbo_lora_strength=float(v("turbo_lora_strength")),
@@ -5844,6 +5865,16 @@ body:has(.q-menu[role="listbox"], .q-menu [role="listbox"]) .q-tooltip { visibil
   .rz-footer .q-btn .q-btn__content { flex-wrap: nowrap; white-space: nowrap; }
   .rz-footer .q-btn.rz-icon-only .q-btn__content > .block { font-size: 0; max-width: 0; overflow: hidden; }
   .rz-footer .q-btn.rz-icon-only .q-icon { margin-right: 0; }
+}
+/* a running job has Save now and Sample now too: they are icons before the row gets narrow, and it wraps before Stop
+   and Kill leave the window (measured: below about 700 px, with a queue's note in the row below about 815 px) */
+@media (max-width: 1000px) {
+  .rz-footer-btns:has(> .rz-now:not(.hidden)) { flex-wrap: wrap !important; }
+}
+@media (max-width: 1300px) {
+  .rz-footer .rz-now .q-btn__content { flex-wrap: nowrap; white-space: nowrap; }
+  .rz-footer .rz-now .q-btn__content > .block { font-size: 0; max-width: 0; overflow: hidden; }
+  .rz-footer .rz-now .q-icon { margin-right: 0; }
 }
 @media (max-width: 1560px) { .rz-wordmark { display: none; } }
 @media (max-width: 1400px) { .rz-tabs { order: 3; flex-basis: 100%; margin: 0 -8px; } .rz-wordmark { display: block; } }
@@ -6900,6 +6931,18 @@ def chart_points(points: list) -> tuple:
     return tuple(points)
 
 
+def smoothed(points: list, a: float) -> list:
+    """The running average of [x, y] points (a: how much of it stays at each point). A point that is not finite is left
+    out, as in the new UI: a status written before the trainer left broken steps out of its losses can hold one, and
+    taken in it made every later point of the line nan."""
+    out, ema = [], None
+    for x, v in points:
+        if isinstance(v, (int, float)) and math.isfinite(v):
+            ema = v if ema is None else a * ema + (1 - a) * v
+            out.append([x, ema])
+    return out
+
+
 def _line(name: str, color: str, **kw) -> dict:
     return {"name": name, "type": "line", "showSymbol": False, "data": [], "itemStyle": {"color": color},
             "lineStyle": {"color": color, **kw.pop("lineStyle", {})}, **kw}
@@ -6942,7 +6985,6 @@ def path_input(f: Form, key: str, label: str, kind: str, value: str = "", width:
     return f.w[key]
 
 
-IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"} | AVIF_EXTS  # .avif where Pillow reads it
 PAGE_SIZE = 24
 THUMB_SIZE = 512
 LOOK_SHOWN = 48  # look filter results shown before Show all
@@ -6959,7 +7001,7 @@ def _serve_image(path: str):
     p = Path(path)
     if p.suffix.lower() not in IMAGE_EXTS or not p.is_file():
         raise HTTPException(status_code=404, detail="Not Found")
-    return FileResponse(p, headers={"Cache-Control": "max-age=86400"})
+    return FileResponse(p, media_type=MEDIA_TYPES[p.suffix.lower()], headers={"Cache-Control": "max-age=86400"})
 
 
 VIDEO_SAMPLE_EXTS = {".mp4"}
@@ -7025,7 +7067,7 @@ def _serve_blind(token: str):
     p = BLIND_TOKENS.lookup(token)
     if p is None or p.suffix.lower() not in IMAGE_EXTS or not p.is_file():
         raise HTTPException(status_code=404, detail="Not Found")
-    return FileResponse(p, headers={"Cache-Control": "private, max-age=7200"})
+    return FileResponse(p, media_type=MEDIA_TYPES[p.suffix.lower()], headers={"Cache-Control": "private, max-age=7200"})
 
 
 @app.get("/rz-lora")
@@ -9112,8 +9154,9 @@ def edit_training_note(datasets: list[dict], family: str) -> tuple[str, bool]:
 
 
 def list_dataset_images(folder: str, control_dir: str = "", exts=None) -> list[Path]:
-    """The dataset's pictures (the gallery's list); `exts` another set of endings under the same rules (the new UI
-    counts a dataset's video clips with VIDEO_EXTS)."""
+    """The dataset's pictures (the gallery's list), without the .jfif and .jpe originals beside them
+    (pictures.originals); `exts` another set of endings under the same rules (the new UI counts a dataset's video clips
+    with VIDEO_EXTS)."""
     root = Path(folder)
     if not root.is_dir():
         return []
@@ -9136,7 +9179,7 @@ def list_dataset_images(folder: str, control_dir: str = "", exts=None) -> list[P
             continue
     # (the order sorted() gives paths: part by part, whatever the case on Windows)
     found.sort(key=lambda s: (s.lower() if os.name == "nt" else s).split(os.sep))
-    out = [Path(s) for s in found]
+    out = without_originals([Path(s) for s in found])
     if control is not None:
         out = [p for p in out if not p.resolve().is_relative_to(control)]
     return out
@@ -9147,6 +9190,25 @@ def list_dataset_images_audio(folder: str, control_dir: str = "") -> tuple[list[
     both = list_dataset_images(folder, control_dir, exts=set(IMAGE_EXTS) | set(AUDIO_EXTS))
     sounds = set(AUDIO_EXTS)
     return [p for p in both if p.suffix.lower() not in sounds], [p for p in both if p.suffix.lower() in sounds]
+
+
+def dataset_left_out(folder, control_dir: str = "") -> str:
+    """The sentence about the dataset's pictures of a type that is not read (.heic, .tif ...), "" when it has none."""
+    return left_out_note(list_dataset_images(str(folder), control_dir, exts=IMAGE_EXTS | UNREAD_EXTS))
+
+
+def left_out_warnings(cfg: TrainConfig) -> list[str]:
+    """dataset_left_out of every dataset folder of the run and of its regularisation folder, each folder once."""
+    folders = [(sp.path, sp.control_dir) for sp in cfg.dataset_specs()] + [(cfg.reg_dir, "")]
+    out, seen = [], set()
+    for path, control_dir in folders:
+        if not path or not Path(path).is_dir() or _real_key(path) in seen:
+            continue
+        seen.add(_real_key(path))
+        text = dataset_left_out(path, control_dir)
+        if text:
+            out.append(f"{Path(path).name}: {text}")
+    return out
 
 
 def dataset_edit_pairs(folder, control_dir: str = "", images=None) -> dict | None:
@@ -9161,10 +9223,10 @@ def dataset_edit_pairs(folder, control_dir: str = "", images=None) -> dict | Non
         return None
     controls: dict[tuple[Path, str], list[Path]] = {}
     if control is not None and control.is_dir():
-        for ref in sorted(control.rglob("*")):
-            if ref.is_file() and ref.suffix.lower() in IMAGE_EXTS and not dataset_skipped(ref, control):
-                rel = ref.relative_to(control)
-                controls.setdefault((rel.parent, rel.stem), []).append(ref)
+        for ref in without_originals([p for p in sorted(control.rglob("*")) if p.is_file()
+                                      and p.suffix.lower() in IMAGE_EXTS and not dataset_skipped(p, control)]):
+            rel = ref.relative_to(control)
+            controls.setdefault((rel.parent, rel.stem), []).append(ref)
     images = list_dataset_images(str(root), label) if images is None else images
     paired = 0
     missing: list[str] = []
@@ -9179,6 +9241,24 @@ def dataset_edit_pairs(folder, control_dir: str = "", images=None) -> dict | Non
         else:
             missing.append(rel.as_posix())
     return {"control_dir": label, "pairs": paired, "missing": missing, "duplicates": duplicates, "total": len(images)}
+
+
+def edit_new_types_warning(folder, control_dir: str, images: list[Path]) -> str:
+    """The start warning about an edit dataset's .jfif and .jpe pictures without a control picture, "" for none: the run
+    stops at a picture without one (scan_dataset), and versions before 5.29.0 did not read these types, so a dataset
+    that trained before may hold some. `images`: its list_dataset_images(folder, control_dir)."""
+    if not any(p.suffix.lower() in ORIGINAL_EXTS for p in images):  # (the control folder is not walked for nothing)
+        return ""
+    missing = (dataset_edit_pairs(folder, control_dir, images) or {}).get("missing") or []
+    bare = [n for n in missing if Path(n).suffix.lower() in ORIGINAL_EXTS]
+    if not bare:
+        return ""
+    one = len(bare) == 1
+    named = ", ".join(bare[:5]) + (f" and {len(bare) - 5} more" if len(bare) > 5 else "")
+    return (f"{len(bare)} .jfif or .jpe picture{' has' if one else 's have'} no control picture, and the run stops at "
+            f"a picture without one: {named}. "
+            f"Versions before 5.29.0 did not read these types. Add the control picture{'' if one else 's'}, or move "
+            f"{'it' if one else 'them'} out of the folder.")
 
 
 def edit_pairs_text(info: dict | None) -> tuple[str, str]:
@@ -11240,6 +11320,8 @@ def build_dataset_tab(f: Form):
                 spinner = ui.spinner(size="sm")
                 spinner.visible = False
                 info = ui.label("").classes("text-sm")
+            left_out_label = ui.label("").classes("rz-hint rz-warn")
+            left_out_label.visible = False
             edit_pairs_label = ui.label("").classes("rz-hint")
             with edit_pairs_label:
                 edit_pairs_tip = ui.tooltip("")
@@ -11870,6 +11952,8 @@ def build_dataset_tab(f: Form):
         else:
             info.text = f"No images yet, {recordings_text(sounds)}." if sounds \
                 else "No images yet: upload some, or copy a folder."
+        left_out_label.text = await run.io_bound(dataset_left_out, state["open"], cdir)
+        left_out_label.visible = bool(left_out_label.text)
         pairs = await run.io_bound(dataset_edit_pairs, state["open"], cdir)
         pline, ptip = edit_pairs_text(pairs)
         pline = pline or unset_control_hint(state["open"])
@@ -13003,7 +13087,13 @@ def extra_review_rows(cfg: TrainConfig) -> list[tuple[str, str]]:
         turbo += " + the SFT LoRA (Base previews with SFT's look)"
     elif cfg.sample_lora and cfg.sample_lora != "auto":
         turbo += f" + {Path(cfg.sample_lora).name}"
-    rows.append(("Previews", f"{cfg.sample_steps} steps, CFG {cfg.sample_cfg:g}{turbo}"))
+    try:
+        levels = cfg.sample_levels()
+    except ValueError:  # (sample_sigmas is no list of noise levels: the issues above the rows say so)
+        levels = ()
+    steps = f"{len(levels) - 1} steps at your own noise levels" if levels else f"{cfg.sample_steps} steps"
+    read = f" (read as {samplesigmas.shown(levels)})" if levels else ""
+    rows.append(("Previews", f"{steps}, CFG {cfg.sample_cfg:g}{turbo}{read}"))
     options = []
     if cfg.timestep_sampling != "logit_normal":
         options.append(f"{cfg.timestep_sampling} timesteps")
@@ -13126,8 +13216,10 @@ def sound_start_notes(cfg: TrainConfig, family: str | None = None) -> list[str]:
 
 
 def start_warnings(cfg: TrainConfig) -> list[str]:
-    """The usual mistakes, said before a run starts (never a block): images with no caption, captions that already
-    hold the trigger word (RulZ AI Trainer puts it at the start of every caption, so it would be there twice) and a
+    """The usual mistakes, said before a run starts (never a block): images with no caption, pictures of a type that is
+    not read, .jfif and .jpe pictures the run would stop at (no caption in the regularisation folder, no control
+    picture), pictures that share one caption file, captions that already hold the trigger word (RulZ AI Trainer puts it
+    at the start of every caption, so it would be there twice), sample noise levels that do not start at pure noise and a
     learning rate well outside the model's usual range."""
     import re
 
@@ -13153,8 +13245,13 @@ def start_warnings(cfg: TrainConfig) -> list[str]:
         arch = get_arch(cfg)
     except (ValueError, NotImplementedError):
         arch = None
-    missing = doubled = images = 0
+    missing = wordless = doubled = images = 0  # (wordless: the missing ones of a dataset without a trigger word)
     doubled_words = set()
+
+    def caption_of(img: Path) -> Path:
+        return arch.caption_file(img, cfg) if arch is not None else img.with_suffix(cfg.caption_ext)
+
+    shared: dict[str, str] = {}  # folder -> what is said about its pictures that share a caption file, each folder once
     for sp in cfg.dataset_specs():
         if not sp.path or not Path(sp.path).is_dir():
             continue
@@ -13164,11 +13261,20 @@ def start_warnings(cfg: TrainConfig) -> list[str]:
                 out.append(f"{Path(sp.path).name}: its control folder is not set, so its {n} pictures train as ordinary pictures")
         trigger = (sp.trigger or cfg.trigger_word or "").strip()
         pattern = re.compile(rf"(?<!\w){re.escape(trigger)}(?!\w)", re.IGNORECASE) if trigger else None
-        for img in list_dataset_images(sp.path, sp.control_dir):
+        found = list_dataset_images(sp.path, sp.control_dir)
+        unpaired = edit_new_types_warning(sp.path, sp.control_dir, found) if sp.control_dir else ""
+        if unpaired:
+            out.append(f"{Path(sp.path).name}: {unpaired}")
+        if _real_key(sp.path) not in shared:
+            note = shared_caption_note(found, caption_of)
+            shared[_real_key(sp.path)] = f"{Path(sp.path).name}: {note}" if note else ""
+        for img in found:
             images += 1
-            cap = arch.caption_file(img, cfg) if arch is not None else img.with_suffix(cfg.caption_ext)
+            cap = caption_of(img)
             if not cap.is_file():
-                missing += not _captioned(img)
+                bare = not _captioned(img)
+                missing += bare
+                wordless += bare and not trigger
                 continue
             if pattern is not None:
                 try:
@@ -13178,9 +13284,23 @@ def start_warnings(cfg: TrainConfig) -> list[str]:
                 if pattern.search(text):
                     doubled += 1
                     doubled_words.add(trigger)
+    out += left_out_warnings(cfg)
+    if cfg.reg_dir:
+        others = list_dataset_images(cfg.reg_dir)
+        try:
+            bare = reg_new_types_warning(cfg, others) if arch is not None else ""
+        except OSError:  # (a caption file that cannot be read: the run says so itself)
+            bare = ""
+        if bare:
+            out.append(f"{Path(cfg.reg_dir).name}: {bare}")
+        if _real_key(cfg.reg_dir) not in shared:
+            note = shared_caption_note(others, caption_of)
+            shared[_real_key(cfg.reg_dir)] = f"{Path(cfg.reg_dir).name}: {note}" if note else ""
+    out += [text for text in shared.values() if text]
     if missing:
         out.append(f"{missing} of {images} images have no caption: they train on "
-                   + ("the trigger word alone." if cfg.trigger_word else "an empty prompt."))
+                   + ("the trigger word alone." if not wordless else "an empty prompt." if wordless == missing else
+                      f"the trigger word alone, {wordless} of them (no trigger word is set) on an empty prompt."))
     if doubled:
         out.append(f"{doubled} of {images} captions already hold the trigger word ({', '.join(sorted(doubled_words))}). "
                    "RulZ AI Trainer puts it at the start of every caption, so those captions have it twice: take it "
@@ -13194,8 +13314,10 @@ def start_warnings(cfg: TrainConfig) -> list[str]:
         except Exception:  # noqa: BLE001  (a report that cannot be read is no reason to refuse a run)
             checked = None
         if checked and not checked.get("stale") and checked.get("warnings"):
+            first = next((w for w in checked["warnings"] if w != checked.get("shared_captions")), "")  # (said above)
             of = f" of {Path(sp.path).name}" if len(specs) > 1 else ""
-            out.append(f"Dataset check{of}: {checked['warnings'][0]} (see the Dataset page)")
+            if first:
+                out.append(f"Dataset check{of}: {first} (see the Dataset page)")
     for row_name, row_cfg, _ in rows:  # Element boost (a warning only: the boost still runs, as the person asked)
         low = element_boost_too_small_mp(row_cfg) if row_cfg.element_boost else None
         if low:
@@ -13211,6 +13333,12 @@ def start_warnings(cfg: TrainConfig) -> list[str]:
     if silent:
         out.append(silent)
     out += sound_start_notes(cfg, arch.name if arch is not None else None)  # H3 samples that cannot be heard; recordings left out
+    try:
+        low = samplesigmas.low_start(cfg.sample_levels())  # the samples' own noise levels, misread or typed wrong
+    except ValueError:  # (no list of noise levels: validate() says so)
+        low = ""
+    if low:
+        out.append(low)
     kind = "finetune" if cfg.finetune else "lora" if cfg.network_type == "lora" else None
     if kind and cfg.optimizer not in AUTOMAGIC + SCHEDULE_FREE and cfg.learning_rate > 0:
         lo, hi = LR_USUAL[kind]
@@ -13281,6 +13409,7 @@ def review_issues(cfg: TrainConfig, goal: str | None, data: dict | None, n_gpus:
                 empty = not data.get("recordings")
         if empty:
             out.append(("error", "The datasets have no images (png, jpg, webp or bmp)."))
+            out += [("warning", w) for w in left_out_warnings(cfg)]  # (a folder of .heic photos: why it reads as empty)
         else:
             out += [("warning", w) for w in (start_warnings(cfg) if warnings is None else warnings)]
     if cfg.reg_dir and not Path(cfg.reg_dir).is_dir() and cfg.reg_dir not in hf_all:
@@ -13517,7 +13646,7 @@ def review_rows(cfg: TrainConfig, data: dict | None, experiment_on=None) -> list
     rows = [
         ("Job", f"{cfg.job_name}  ->  {_relative(str(cfg.job_dir()))}/"),
         ("Datasets" if len(ds_paths) > 1 else "Dataset", datasets_line(cfg, data)),  # photos and steps first
-        ("Trigger word", cfg.trigger_word or "(none)"),
+        ("Trigger word", cfg.trigger_word or ", ".join(dataset_triggers(cfg)) or "(none)"),
         ("Resolution", ", ".join(f"{mp:g} MP" for mp in cfg.resolutions)
          + (" (datasets with their own: those)" if any(sp.resolutions for sp in cfg.dataset_specs()) else "")),
         ("Training", f"{cfg.steps} steps, batch {cfg.batch_size}, lr {cfg.learning_rate:g}, {cfg.optimizer}"
@@ -13959,6 +14088,7 @@ class Wizard(Guide):
         # a roll-back (Form.load_with_undo: a failed load, an Undo) puts back the record of the family values from
         # before it
         f.__dict__.setdefault("undo_keepers", []).append((self.take_model_auto, self.put_back_model_auto))
+        self.named: str | None = form_trigger(f.w)  # the run's trigger word as of the last change (trigger_changed)
         self.gpus = gpus  # torch device names for the device select
         self.start = start  # start_job(): starts training from the form, True when it started
         self.enqueue = enqueue  # queue_job(): adds the form's run to the training queue
@@ -14332,6 +14462,8 @@ class Wizard(Guide):
         self.w["model_preset"].on_value_change(lambda _: (self.mark_model(), self.refresh(), self.follow_model_auto()))
         self.w["race"].on_value_change(lambda _: (self.mark_race(), self.refresh()))
         self.w["datasets"].tick_listeners.append(self.apply_kind)  # a dataset picked anywhere gets the goal's Kind
+        self.w["datasets"].tick_listeners.append(self.trigger_changed)  # (a row's own trigger word is the run's too)
+        self.w["datasets"].user_listeners.append(self.new_training)
         self.w["region_weights"].on_value_change(lambda _: self.update_visibility())  # hides Region class weights
         self.mark_model()
         self.mark_race()
@@ -14432,15 +14564,12 @@ class Wizard(Guide):
         self.job_note.visible = bool(why)
 
     def trigger_changed(self):
-        """The probe prompts name the subject: follow a new trigger word while they are the recipe's own."""
-        if not self.set_up or not self.w["preset_toggle"].value:
-            return
-        face_p, body_p = PRESET_PROBE_PROMPTS["identity"]
-        for key, template in (("probe_face_prompt", face_p), ("probe_body_prompt", body_p)):
-            cur = (self.w[key].value or "").strip()
-            if cur and cur.startswith(template.split("{trigger}")[0]):
-                self.w[key].value = template.format(trigger=(self.w["trigger_word"].value or "").strip()
-                                                    or "the character")
+        """The trigger word or a dataset row changed: the prompts the app wrote follow the run's word
+        (Guide.follow_trigger). While a saved page is put back (named None, restore_page) they stay as saved."""
+        was = self.named
+        if was is not None:
+            self.named = form_trigger(self.w)
+            self.follow_trigger(was)
 
     def mark_focus(self):
         for key, c in self.focus_cards.items():
@@ -14839,7 +14968,7 @@ class Wizard(Guide):
                     ui.label(f"Only {n} photos: a small set is easy to overtrain, so watch the samples.") \
                         .classes("rz-banner warning")
                 elif cap < n:
-                    ui.label(uncaptioned_text(n - cap, (self.w["trigger_word"].value or "").strip())) \
+                    ui.label(uncaptioned_text(n - cap, form_trigger(self.w))) \
                         .classes("rz-banner info")
                 if thumbs:
                     with ui.row().classes("w-full gap-2"):
@@ -14925,9 +15054,10 @@ class Wizard(Guide):
         with self.setting("adapter_mode", "Training adapter",
                           "A small LoRA that stays on while your LoRA trains and off for samples and probes, and is "
                           "never saved into it. Fizgig measured on Qwen-Image 2.1: without one, LoRAs collapse into "
-                          "texture or wobble part-way; with it likeness reached 77 against 56. MiniMax H3's, "
-                          "P-H3-Image's and MiniMax-H3-Image's are ostris' (the ones ai-toolkit uses; H3 has one for "
-                          "each of its two bases). Z-Image Turbo's is Fizgig's (Apache 2.0): Turbo only, Base gets none.",
+                          "texture or wobble part-way; with it likeness reached 77 against 56. MiniMax H3's and "
+                          "P-H3-Image's are ostris' (the ones ai-toolkit uses; H3 has one for each of its two bases). "
+                          "MiniMax-H3-Image's is Fizgig's. Z-Image Turbo's is Fizgig's (Apache 2.0): Turbo only, Base "
+                          "gets none.",
                           show_if=is_qwen, adv=True):
             self.bind(ui.select(ADAPTER_MODES, label="Training adapter"), "adapter_mode").classes("w-full")
         hw = ui.column().classes("w-full gap-3 pt-2")
@@ -15107,8 +15237,7 @@ class Wizard(Guide):
 
     def suggest(self):
         replaced = bool((self.w["sample_prompts"].value or "").strip())
-        self.w["sample_prompts"].value = "\n".join(suggested_prompts(self.goal, (self.w["trigger_word"].value or "")
-                                                                     .strip(), self.focus))
+        self.w["sample_prompts"].value = "\n".join(suggested_prompts(self.goal, form_trigger(self.w), self.focus))
         if replaced:
             ui.notify("Replaced the sample prompts with suggestions")
 
@@ -18574,7 +18703,7 @@ def it_prefill(option: dict, source: dict, outs: list, config_reader=None) -> di
     trigger = subject = ""
     try:
         cfg = (config_reader or loratest.read_config)(option["config"])
-        trigger, subject = str(cfg.get("trigger_word") or ""), str(cfg.get("probe_subject") or "")
+        trigger, subject = run_trigger(cfg), str(cfg.get("probe_subject") or "")
     except Exception:  # noqa: BLE001  (a config that cannot be read: the presets keep their placeholders)
         pass
     prompts = []
@@ -18910,7 +19039,7 @@ def build_loratest_tab(is_visible=lambda: True) -> None:
                 cfg = loratest.read_config(p["config"])
             except loratest.SpecError:
                 continue
-            return (str(cfg.get("trigger_word") or ""), str(cfg.get("probe_subject") or ""))
+            return run_trigger(cfg), str(cfg.get("probe_subject") or "")
         return "", ""
 
     def get_fleet():
@@ -22019,7 +22148,7 @@ def build_fleet_tab(form_config=None, charts: list | None = None, sends_card=Non
 
     charts = charts if charts is not None else ChartList({})  # the page's charts: fitted to the window and recoloured
     state: dict = {"shape": None, "cards": {}, "seen": {}, "dl": {}, "accept": {}, "render_wait": set(),
-                   "roots": None, "missing": None, "disk_busy": False, "marks_at": 0.0}
+                   "roots": None, "missing": None, "disk_busy": False, "marks_at": 0.0, "asking": set()}
 
     def cached_roots() -> list:
         """The downloads roots as the last background look found them (marker files are read off the page's thread,
@@ -22079,6 +22208,29 @@ def build_fleet_tab(form_config=None, charts: list | None = None, sends_card=Non
             ui.notify(ok, type="positive")
         refresh(force=True)
         return True if result is None else result
+
+    async def ask_now(iid, what: str, job: str) -> None:
+        """A card's Save now or Sample now: one at a time per instance, since the call takes seconds and a second one
+        would save or render again. What the instance answers says when it is done."""
+        if iid in state["asking"]:
+            return
+        state["asking"].add(iid)
+        fill_ask(iid)
+        with ui.context.client:  # (a notice from the button would be lost when its card is a new one by then)
+            ui.notify(f"{what.capitalize()} now: asking the instance.", type="info")
+            try:
+                done = await act(fl.ask_run, str(iid), what, job)
+            finally:
+                state["asking"].discard(iid)
+                fill_ask(iid)
+            if done:
+                ui.notify(done.get("note") or livereq.ASKED[what], type="positive")
+
+    def fill_ask(iid) -> None:
+        """Both buttons of a card are off while one of them is under way."""
+        for what in livereq.FILES:
+            if iid in state["cards"]:
+                state["cards"][iid][what].set_enabled(iid not in state["asking"])
 
     async def find():
         note = await run.io_bound(fl.discover)
@@ -22350,6 +22502,10 @@ def build_fleet_tab(form_config=None, charts: list | None = None, sends_card=Non
             w["theirs"] = hint("")
             with ui.row().classes("w-full items-center gap-2"):
                 w["stop"] = ui.button("Stop run", icon="stop", color=None).props("outline dense no-caps")
+                w["save"] = ui.button("Save now", icon="save", color=None).props("outline dense no-caps") \
+                    .tooltip("Save the LoRA after the current step; the run goes on")
+                w["sample"] = ui.button("Sample now", icon="photo_camera", color=None).props("outline dense no-caps") \
+                    .tooltip("Render the sample prompts after the current step; the run goes on")
                 w["open"] = ui.button("Open WebUI", icon="open_in_new", color=None).props("outline dense no-caps") \
                     .tooltip("This instance's own RulZ AI Trainer page in a new tab, signed in through vast.ai's Instance "
                              "Portal")
@@ -22541,7 +22697,9 @@ def build_fleet_tab(form_config=None, charts: list | None = None, sends_card=Non
         w["theirs"].text = ("Its own queue: " + ", ".join(e.get("job") or "?" for e in theirs)) if theirs else \
             ("Its WebUI is not running, so it cannot start a run." if inst.get("webui_running") is False else "")
         w["theirs"].visible = bool(w["theirs"].text)
-        w["stop"].visible = running
+        for button in ("stop", "save", "sample"):
+            w[button].visible = running
+        fill_ask(iid)
         w["stop_target"] = (iid, job.get("job") or "")
         mine = fleet_card_run(state.get("runs") or [], iid)
         w["download_key"] = mine["key"] if mine else None
@@ -22575,6 +22733,9 @@ def build_fleet_tab(form_config=None, charts: list | None = None, sends_card=Non
                 for inst in instances:
                     w = state["cards"][inst["id"]] = make_card(inst)
                     w["stop"].on_click(lambda _, w=w: stop_run(*w["stop_target"]))
+                    for what in ("save", "sample"):
+                        w[what].on_click(lambda _, w=w, what=what: ask_now(w["stop_target"][0], what,
+                                                                           w["stop_target"][1]))
                     w["download"].on_click(lambda _, w=w: ask_download(w.get("download_key")))
                     w["report"].on_click(lambda _, w=w: report_runs([w["download_key"]] if w.get("download_key")
                                                                     else []))
@@ -24363,7 +24524,7 @@ def build_page(local: bool = True):
                                 .bind_visibility_from(w["gradient_checkpointing"], "value") \
                                 .tooltip("Checkpointed blocks keep their attention outputs so recomputation skips "
                                          "attention, using extra GPU memory. Auto kept-block measurement includes "
-                                         "this memory. Compiling takes longer; compiled block-swapped blocks use "
+                                         "this memory. Compiling takes longer; block-swapped blocks use "
                                          "plain checkpointing. Needs gradient checkpointing. Measured 6% faster "
                                          "per step at 2 MP with every block checkpointed (Krea 2, RTX 5090); no gain "
                                          "when most blocks are kept. Experimental.")
@@ -24767,9 +24928,10 @@ def build_page(local: bool = True):
                                              "dropped caption becomes is set by the switch below.")
                                 w["caption_dropout_keep_trigger"] = ui.switch("Dropped captions keep the trigger word",
                                                                               value=d.caption_dropout_keep_trigger) \
-                                    .tooltip("A dropped caption becomes the trigger word alone instead of the empty "
-                                             "prompt, so the trigger by itself summons the subject, the way the LoRA "
-                                             "is prompted. Off: the empty prompt (FIBO: its null caption).")
+                                    .tooltip("A dropped caption becomes the picture's trigger word alone (its "
+                                             "dataset's, else the run's) instead of the empty prompt, so the trigger "
+                                             "by itself summons the subject, the way the LoRA is prompted. Off: the "
+                                             "empty prompt (FIBO: its null caption).")
                                 w["cep_gamma"] = ui.number("Caption embedding noise, CEP gamma (0 = off)",
                                                            value=d.cep_gamma, min=0, max=15, step=0.5) \
                                     .classes("w-72") \
@@ -24788,6 +24950,12 @@ def build_page(local: bool = True):
                                     .tooltip("Rebuilds every cache (latents, text embeddings, face and body analysis, "
                                              "region maps) instead of reusing what is on disk. Slow: use it only when "
                                              "a cache looks wrong.")
+                                w["skip_unreadable_images"] = ui.switch("Skip unreadable pictures",
+                                                                        value=d.skip_unreadable_images) \
+                                    .tooltip("Pictures that are cut off or damaged, for example after an interrupted "
+                                             "copy. Off: the run stops before it loads the model and names all of "
+                                             "them. On: it leaves them out with a warning in the log and trains on "
+                                             "the rest.")
                         subhead("Automatic crops (character LoRAs)")
                         with fields():
                             w["crop_augment"] = ui.select(["none", "face", "face+bust"], value=d.crop_augment,
@@ -25101,7 +25269,10 @@ def build_page(local: bool = True):
                                          "Z-Image Base and the other models use none. A file works on any model (for "
                                          "Ideogram 4.6, ostris' ideogram46_training_adapter_v1.safetensors from "
                                          "ostris/ideogram_4_training_adapter instead: download it and pick it here, not "
-                                         "tested in RulZ AI Trainer yet).")
+                                         "tested in RulZ AI Trainer yet; for MiniMax-H3-Image, "
+                                         "minimax_h3_image_undistill_lora.safetensors from "
+                                         "circlestone-labs/MiniMax-H3-Image-Undistill-Lora, with logit_normal "
+                                         "timesteps, not tested here either).")
                             path_input(f, "training_adapter", "Training adapter file", "file", "", "w-[30rem]")
                             f.w["training_adapter"].parent_slot.parent.bind_visibility_from(w["adapter_mode"], "value",
                                                                                             lambda x: x == "file")
@@ -26022,6 +26193,16 @@ def build_page(local: bool = True):
                             w["sample_shift"] = ui.number("Shift", value=d.sample_shift).classes("w-28") \
                                 .tooltip("Read by MOSS-Image only (default 5). Other models set their own: FLUX 3 "
                                          "Klein 6.93 and Z-Image 3, fixed; Krea 2 and FIBO 2.0 follow the image size.")
+                            w["sample_sigmas"] = ui.input("Sample noise levels (empty = the model's own)",
+                                                          value=d.sample_sigmas, placeholder="1.0, 0.75, 0.5, 0.25") \
+                                .classes("w-80") \
+                                .tooltip("The exact noise levels your training samples step through, from 1 (pure noise) "
+                                         "down, separated by commas; the final 0 is added. The four numbers in the "
+                                         "example make a 4-step sample. A list with a number above 1 is read as "
+                                         "timesteps from 0 to 1000. While it is filled in, Sample steps and the shift are "
+                                         "not used. Likeness probes, held-out photos and LoRA tests keep the model's own "
+                                         "schedule, so their scores stay comparable. Not for SDXL, Ostris MGIT and "
+                                         "MiniMax-H3-Image.")
                             w["sample_skip_layer"] = ui.number("Skip layer", value=d.sample_skip_layer, precision=0) \
                                 .classes("w-28") \
                                 .tooltip("MOSS-Image only: the layer skipped in the negative branch of the guided "
@@ -26736,8 +26917,8 @@ def build_page(local: bool = True):
                         with fields() as iso_fields:
                             w["isolation_class"] = ui.input("Subject is a (one dataset)", value=d.isolation_class,
                                                             placeholder="from captions").classes("w-48") \
-                                .tooltip("With a single dataset folder: what the subject is (man, woman, dog). "
-                                         "With datasets: each row's 'Is a'.")
+                                .tooltip("With one dataset: what the subject is (man, woman, dog). Its row's own "
+                                         "'Is a' comes first. With several datasets only the rows count.")
                             w["isolation_kind"] = ui.select({"auto": "auto", "person": "person",
                                                              "thing": "animal / thing", "style": "style"},
                                                             value=d.isolation_kind, label="Kind (one dataset)") \
@@ -26929,7 +27110,7 @@ def build_page(local: bool = True):
                             preset_deletes[key].visible = str(e.value or "").startswith(MY_PRESET)
                             if not e.value:
                                 return
-                            trigger, subject = w["trigger_word"].value or "", w["probe_subject"].value or ""
+                            trigger, subject = form_trigger(w), w["probe_subject"].value or ""
                             if str(e.value).startswith(MY_PRESET):
                                 mine = next((p for p in load_probe_presets()
                                              if f"{MY_PRESET}{p['kind']}:{p['name']}" == e.value), None)
@@ -26951,7 +27132,7 @@ def build_page(local: bool = True):
                             if not prompt:
                                 ui.notify(f"Write a {key} probe prompt first, then save it", type="warning")
                                 return
-                            trigger, subject = w["trigger_word"].value or "", w["probe_subject"].value or ""
+                            trigger, subject = form_trigger(w), w["probe_subject"].value or ""
                             template = promptcheck.templatize(prompt, trigger, subject)
                             with ui.dialog() as dlg, ui.card().classes("w-[34rem] max-w-full gap-3"):
                                 ui.label(f"Save the {key} probe prompt as a preset").classes("text-base font-medium")
@@ -28777,10 +28958,7 @@ def build_page(local: bool = True):
                     start = max(0, lstep - len(losses))
                     raw = [[start + i + 1, v] for i, v in enumerate(losses)]
                     a = float(smoothing.value)
-                    sm, ema = [], None
-                    for x, v in raw:
-                        ema = v if ema is None else a * ema + (1 - a) * v
-                        sm.append([x, ema])
+                    sm = smoothed(raw, a)
                     loss_left: dict = {}
                     no_clock_left(True, loss_left)
                     if unnumbered:
@@ -28795,11 +28973,7 @@ def build_page(local: bool = True):
                     loss_chart.options["series"][0]["data"] = chart_points(tm(raw))
                     loss_chart.options["series"][1]["data"] = chart_points(tm(sm))
                     if id_pts:  # [step, id loss] (identity loss, steps with a face only)
-                        ism, ema = [], None
-                        for x, v in id_pts:
-                            ema = v if ema is None else a * ema + (1 - a) * v
-                            ism.append([x, ema])
-                        loss_chart.options["series"][2]["data"] = chart_points(tm(ism))
+                        loss_chart.options["series"][2]["data"] = chart_points(tm(smoothed(id_pts, a)))
                         loss_chart.options["yAxis"][1]["show"] = True
                         loss_chart.options["legend"]["data"] = ["raw", "smoothed", "id loss (smoothed)"]
                     elif mode == "time" and (st.get("clock_racers") or unnumbered):
@@ -29123,6 +29297,14 @@ def build_page(local: bool = True):
                     .props("outline").classes("rz-icon-only") \
                     .tooltip("Start this run after the current one (and any queued before it) is done")
                 start_btn = ui.button("Start training", icon="play_arrow", on_click=start_or_send).props("unelevated")
+                with ui.row().classes("items-center gap-2 no-wrap rz-now") as now_btns:  # (only while a run goes)
+                    for what, icon, tip in (("save", "save", "Save the LoRA after the current step and go on training"),
+                                            ("sample", "photo_camera", "Render the sample prompts after the current "
+                                                                       "step and go on training")):
+                        ui.button(f"{what.capitalize()} now", icon=icon, color=None,
+                                  on_click=lambda what=what: setattr(status_msg, "text", ask_training(what))) \
+                            .props("outline").classes("rz-icon-only").tooltip(tip)
+                now_btns.visible = False
                 stop_btn = ui.button("Stop", icon="stop",
                                      on_click=lambda: setattr(status_msg, "text", stop_training()), color=None) \
                     .props("outline").tooltip("Stop after the current step and save the LoRA")
@@ -29222,6 +29404,7 @@ def build_page(local: bool = True):
             start_btn.set_enabled(remote or not running)
             stop_btn.set_enabled(running)
             kill_btn.set_enabled(running)
+            now_btns.visible = running
 
     def machine_tick():
         """The header's machine chip: the least free space of the drives the runs and the models are on."""
@@ -29375,13 +29558,14 @@ def build_page(local: bool = True):
                 **{k: engine[k] for k in ("hf_source_by_family", "turbo_none_by_family", "explicit_arch")}}
 
     def restore_page(state: dict) -> None:
-        wizard.set_up = False  # its follow-the-form reactions stay out of the restoring
+        wizard.set_up, wizard.named = False, None  # its follow-the-form reactions stay out of the restoring
         wizard.racers_loaded = False  # it reads the race rows in again
         if "base" in state:  # the loaded config first, as it was while the form's values were set (Reset: nothing
             f.restore_base(state["base"])  # loaded); a state saved before 4.74.1 has none and leaves it as it is
         f.restore(state.get("form") or {}, explicit_arch=state.get("explicit_arch"))
         train_adv_switch.value = bool(state.get("advanced"))  # (its handler sets the engine's Advanced state)
         wizard.set_up = bool(state.get("wizard_set_up"))  # false would put the recipe over the form on its first page
+        wizard.named = form_trigger(wizard.w)
         # its family values' bookkeeping, decided before any refresh can apply them over the restored values (the
         # form's model fields and loaded type are back, so the family is final here)
         wizard.restore_model_auto(state.get("wizard_model_auto"))
@@ -30061,8 +30245,8 @@ while it waits. The GPUs sit idle while it waits, which a rented GPU bills for.
 names a subject also trains without its trigger, held to the model without the LoRA (DOP); the trigger is joined to its
 class word (`gwelt, a man` trains as `gweltman`: prompt with that word, the sample and probe prompts are rewritten);
 each person gets side-by-side pictures of one of their photos next to a generated stranger, captioned stranger first;
-and several subjects, one per dataset with its own *Trigger* on the Dataset rows, balance. *Is a* sets what a subject
-is when its captions don't say; *Kind* makes it a person (fused trigger + pairs), an animal or thing (fused trigger) or
+and several subjects, one per dataset with its own *Trigger* on the Dataset rows, balance. *Is a* on a dataset row sets what a
+subject is when its captions don't say (with one dataset, *Subject is a* beside the switch does too); *Kind* makes it a person (fused trigger + pairs), an animal or thing (fused trigger) or
 a style (trigger kept, no pairs). Fizgig measured on Krea 2: strangers reading as the subject 48 of 50 -> 0 of 50,
 likeness unchanged. Training takes about 1.5-2x as long.
 
@@ -30143,7 +30327,9 @@ show; a file name containing "turbo" marks the distilled model. The sampling mod
 Krea 2 LoRAs train the attention gate and the **text fusion** blocks by default, on top of the usual attention and
 feed-forward layers: the usual recipe leaves text fusion under-trained (boosting it on finished LoRAs lifted
 likeness 2-7 points in Fizgig's tests). Untick *text_fusion* / *attn_gate* under LoRA, Target layers, for the old
-set; ComfyUI loads both.
+set; ComfyUI loads both. Tick *text_in* there to train the text projection too (the two layers that bring the text
+features into the main blocks; off by default, and until now only trained as part of *embed*): diffusion-pipe trains it
+on Krea 2 and reports better results, without numbers. Not measured here; race it against the default first.
 
 *Sample CFG* uses the same convention for every model (1 = off). Krea's own guidance scale g is CFG g + 1 here:
 Krea's 3.5 for Raw is 4.5.
@@ -30376,6 +30562,12 @@ placeholder. Nothing fits one 16 GB card whole. Estimates, not measured: two 16 
 10.5 GB of weights each), or one card with **block swap** (about 25 of the 50 blocks in pinned system RAM; 64 GB of
 RAM advised). The text encoder spreads over the GPUs and system RAM (*Text encoder device* auto).
 
+FastVideo's few-step **FastH3** models with video sparse attention (8-Step V2, Trim, Omni, the VSA 4-step preview) are
+refused, as the model and as the sampling model: every block has an extra layer, which this trainer does not run. Train
+on MiniMax H3 itself and load the LoRA on FastH3 in ComfyUI (FastH3 8-Step V2 has H3's layer names and sizes; how well a
+LoRA carries over is not measured). The dense 4-step preview has H3's own layers and is not recognized; training on it
+was not tried.
+
 H3 is CFG-distilled, so the **training adapter** is on by default: ostris' v3 adapter for the base you train (FL2VA or
 Ref2VA; circlestone-labs' image adapter before 3.15.0), on while
 your LoRA trains, off for samples and probes, never saved into the file (musubi-tuner saw one-frame LoRAs break up
@@ -30453,6 +30645,11 @@ guidance-distilled, so the **training adapter** is on by default: since 4.93.0 F
 (0.15 GB, downloaded; without it Fizgig's LoRAs drew people as caricatures). ostris' adapter, the one ai-toolkit trains
 it with, still works as a file. It is on while the LoRA trains and off for samples and probes, and stays on in a full
 fine-tune.
+
+circlestone-labs' **undistill adapter** (`minimax_h3_image_undistill_lora.safetensors`, 0.62 GB, from
+circlestone-labs/MiniMax-H3-Image-Undistill-Lora) works as a file too. It was made so that the 6 heads take any noise
+level, and diffusion-pipe trains the model with it: use *logit_normal* timesteps (mean 0, std 1), timestep shift 1 and
+1 MP or more. Not tested on a GPU here and not compared with Fizgig's adapter.
 
 Samples render its own 6 steps at CFG 1. MiniMax's pipeline renders anything under 4 MP on a 4 MP canvas and scales
 it down; here a preview renders at the size you set, so set the sample resolution to 4 MP to judge the LoRA at the
@@ -30618,14 +30815,15 @@ def tailscale_serve(port: int) -> str:
     if exe is None:
         raise RuntimeError("tailscale is not installed or not on PATH (https://tailscale.com/download)")
     try:
-        state = json.loads(subprocess.run([exe, "status", "--json"], capture_output=True, text=True, timeout=15,
-                                          check=True).stdout)
+        # (UTF-8 by name: Windows' own code page does not define every byte the tailnet's names can hold)
+        state = json.loads(subprocess.run([exe, "status", "--json"], capture_output=True, encoding="utf-8",
+                                          errors="replace", timeout=15, check=True).stdout)
     except (subprocess.SubprocessError, json.JSONDecodeError) as e:
         raise RuntimeError(f"tailscale status failed ({e}); is Tailscale running and logged in?") from e
     if state.get("BackendState") != "Running":
         raise RuntimeError(f"Tailscale is {state.get('BackendState')}, not connected; run `tailscale up` first")
     res = subprocess.run([exe, "serve", "--bg", "--yes", f"--https={port}", f"http://127.0.0.1:{port}"],
-                         capture_output=True, text=True, timeout=60)
+                         capture_output=True, encoding="utf-8", errors="replace", timeout=60)
     if res.returncode != 0:
         raise RuntimeError("tailscale serve failed (the tailnet needs HTTPS certificates: admin console > DNS > "
                            f"HTTPS Certificates):\n{(res.stderr or res.stdout).strip()}")
@@ -30783,14 +30981,12 @@ def ds_api(root: Path | None = None, dispose=None, fetch=None, hf_check: bool = 
         look_body_drop=lambda device: lookfilter.drop_body("models", device))
 
 
-def _ds_media(folder, cdir: str = "") -> tuple[list[Path], list[Path], list[Path]]:
-    """(list_dataset_images(folder, cdir), the same for VIDEO_EXTS, the same for AUDIO_EXTS) from one walk of the
-    folder (the new UI's list and pictures page)."""
-    both = list_dataset_images(str(folder), cdir, exts=set(IMAGE_EXTS) | set(VIDEO_EXTS) | set(AUDIO_EXTS))
-    images, sounds = {e.lower() for e in IMAGE_EXTS}, {e.lower() for e in AUDIO_EXTS}
-    return ([p for p in both if p.suffix.lower() in images],
-            [p for p in both if p.suffix.lower() not in images and p.suffix.lower() not in sounds],
-            [p for p in both if p.suffix.lower() in sounds])
+def _ds_media(folder, cdir: str = "") -> tuple[list[Path], list[Path], list[Path], list[Path]]:
+    """(list_dataset_images(folder, cdir), the same for VIDEO_EXTS, for AUDIO_EXTS and for UNREAD_EXTS) from one walk
+    of the folder (the new UI's list and pictures page)."""
+    kinds = (IMAGE_EXTS, set(VIDEO_EXTS), set(AUDIO_EXTS), UNREAD_EXTS)
+    found = list_dataset_images(str(folder), cdir, exts=set().union(*kinds))
+    return tuple([p for p in found if p.suffix.lower() in exts] for exts in kinds)
 
 
 def look_gpu_claim(device: str) -> tuple[str | None, str | None]:
@@ -30882,6 +31078,7 @@ def new_ui_hooks():
                  stop_training=lambda: stop_training(), kill_training=lambda: kill_training(),
                  request_race_drop=lambda d, n: request_race_drop(d, n),
                  request_race_pick=lambda d, n: request_race_pick(d, n),
+                 request_now=lambda d, what: livereq.ask(d, what),
                  busy_job_names=lambda: busy_job_names(), dispose_folder=lambda folder: dispose_run_folder(folder),
                  queue=lambda: QUEUE, after_queue=lambda: AFTER_QUEUE, auto_test=lambda: auto_test_view(),
                  settings_file=SETTINGS_FILE, notifier=lambda: notifier(), history_blocked=history_blocked,

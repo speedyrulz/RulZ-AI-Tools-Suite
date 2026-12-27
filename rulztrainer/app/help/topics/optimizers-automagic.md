@@ -25,6 +25,8 @@ summary: Automagic 3 and Automagic 5 tune the learning rate themselves. This pag
 ---
 `automagic3` and `automagic5` tune the learning rate themselves. The rate you set is only the start. Use them when you do not want to hunt for a learning rate. Neither has been measured on likeness here, so race them against `adamw8bit`.
 
+A layer that gets its first gradient late, such as a sound layer when the first clips are silent, starts at the rate the others have reached, not at the rate you set.
+
 ## What does not apply
 
 The learning-rate schedule, warm-up, LoRA+ and the per-image rate do not apply to the Automagic family. To lower the rate at the end of the run, use **Late taper** below.

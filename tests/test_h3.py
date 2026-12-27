@@ -624,6 +624,69 @@ def test_single_files_load_pruned_and_full(tmp_path, monkeypatch):
                                                           atol=1e-5)
 
 
+def _with_gates(state: dict, prefix: str) -> dict:
+    """The state with FastH3's extra Linear in every main block, <block>.attn.to_gate_compress [inner, hidden] (read
+    from the headers of FastVideo/FastVideo-FastH3-Comfy and FastVideo/FastVideo-FastH3-8-Step-V2, 26 December 2026)."""
+    out = dict(state)
+    for i in range(TINY["num_layers"]):
+        out[f"{prefix}.{i}.attn.to_gate_compress.weight"] = torch.randn(64, 48)
+    return out
+
+
+def test_fasth3_files_and_folders_are_refused_by_name(tmp_path, monkeypatch):
+    """FastH3 (FastVideo's few-step H3) looks like an ordinary pruned H3 file but carries a sparse-attention layer in
+    every block. The refusal used to be the loader's raw key list ("State mismatch. missing=[] unexpected=[...]")."""
+    from safetensors.torch import load_file, save_file
+
+    from rulztrainer.h3 import fasth3
+    from rulztrainer.h3 import loading as HL
+    from rulztrainer.h3 import single_file as HSF
+
+    _, pruned, _ = pruned_pair(6)
+    path = comfy_file(tmp_path, pruned, "minimax_h3_fl2va_pruned_bf16.safetensors")
+    fast = tmp_path / "fastvideo_fasth3_8step_v2_pruned_bf16.safetensors"
+    save_file(_with_gates(load_file(str(path)), "diffusion_model.blocks"), str(fast))
+    assert archs.arch_from_transformer_file(str(fast)) == "minimax_h3"  # nothing else tells it from H3
+    assert HSF.load_transformer_file(path, "cpu", quant="none", dtype=torch.float32).pruned  # H3 itself still loads
+    read = []
+    monkeypatch.setattr(HL, "build_transformer", lambda *a, **kw: read.append(a))  # refused before a weight is read
+    for load in (lambda: HSF.load_transformer_file(fast, "cpu"), lambda: HL.load_any_transformer(str(fast), "cpu"),
+                 lambda: archs.arch_by_name("p_h3_image")._loading.load_transformer_file(fast, "cpu")):
+        with pytest.raises(ValueError, match="FastH3") as e:
+            load()
+        text = str(e.value)
+        assert fast.name in text and "sparse attention" in text and "Train on MiniMax H3" in text, text
+    # the diffusers layout (FastVideo/FastVideo-FastH3-8-Step-V2): one file, and shards behind an index
+    _, ref = pair(6)
+    tdir = tmp_path / "fast" / "transformer"
+    tdir.mkdir(parents=True)
+    (tdir / "config.json").write_text(json.dumps({"_class_name": "MiniMaxH3Transformer3DModel", **TINY_DIFFUSERS}))
+    state = _with_gates({k: v.contiguous() for k, v in ref.state_dict().items()}, "transformer_blocks")
+    save_file(state, str(tdir / "diffusion_pytorch_model.safetensors"))
+    with pytest.raises(ValueError, match="FastH3"):
+        HL.load_transformer(tdir.parent, "cpu")
+    (tdir / "diffusion_pytorch_model.safetensors").unlink()
+    (tdir / "diffusion_pytorch_model.safetensors.index.json").write_text(json.dumps(
+        {"weight_map": {k: "diffusion_pytorch_model-00001-of-00001.safetensors" for k in state}}))
+    with pytest.raises(ValueError, match="FastH3"):  # from the index alone: the shard is not even there
+        HL.load_transformer(tdir.parent, "cpu")
+    assert not read
+    # the same folder's transformer_ref/ is another checkpoint, read only with "#ref2va"
+    (tdir.parent / "transformer_ref").mkdir()
+    folder = str(tdir.parent)
+    assert fasth3.REF_SUFFIX == HL.REF_SUFFIX and "FastH3" in fasth3.problem(folder)
+    assert fasth3.problem(folder + HL.REF_SUFFIX) is None and fasth3.problem(folder, ref=True) is None
+    for other in ("", None, "MiniMaxAI/MiniMax-H3", tmp_path / "missing.safetensors", tmp_path, tdir / "config.json"):
+        assert fasth3.problem(other) is None, other
+    # FastH3 Omni has transformer_ref/ alone: told without "#ref2va" too (it ended in a missing transformer/config.json)
+    omni = tmp_path / "omni"
+    omni.mkdir()
+    tdir.rename(omni / "transformer_ref")
+    with pytest.raises(ValueError, match="FastH3") as e:
+        HL.load_any_transformer(str(omni), "cpu")
+    assert "FL2VA or Ref2VA files" in str(e.value) and "FastH3" in fasth3.problem(str(omni) + HL.REF_SUFFIX)
+
+
 # ---------------------------------------------------------------- LoRA: names, export, adapters, turbo
 
 

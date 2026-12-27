@@ -284,7 +284,7 @@
   ]
  },
  "caption_dropout_keep_trigger": {
-  "long": "**Dropped captions keep the trigger word** (`caption_dropout_keep_trigger`) makes a dropped caption the run's **Trigger word** (`trigger_word`) alone instead of the empty prompt; with no run trigger word set, the empty prompt is used. Default on.\n\nWith it on, the trigger by itself summons the subject, the way the LoRA is prompted. Off gives the empty prompt (for FIBO, its null caption). It matters only when **Caption dropout** is above 0.",
+  "long": "**Dropped captions keep the trigger word** (`caption_dropout_keep_trigger`) makes a dropped caption the picture's trigger word alone instead of the empty prompt: its dataset's own trigger, else the run's **Trigger word** (`trigger_word`). With neither set, the empty prompt is used. With LoRA Isolation it is the joined word, and the side-by-side pictures keep their caption. Default on.\n\nWith it on, the trigger by itself summons the subject, the way the LoRA is prompted. Off gives the empty prompt (for FIBO, its null caption). It matters only when **Caption dropout** is above 0.",
   "topics": [
    "datasets",
    "identity-training"
@@ -315,7 +315,7 @@
   ]
  },
  "checkpoint_save_attention": {
-  "long": "Experimental. Checkpointed blocks keep their attention outputs, so recomputing skips attention, at the cost of extra GPU memory. The automatic kept-block measurement includes that memory. Compiling takes longer, and compiled block-swapped blocks use plain checkpointing. Measured 6% faster per step at 2 MP with every block checkpointed (Krea 2, RTX 5090); no gain when most blocks are kept. Needs gradient checkpointing. Off by default; not for SDXL.",
+  "long": "Experimental. Checkpointed blocks keep their attention outputs, so recomputing skips attention, at the cost of extra GPU memory. The automatic kept-block measurement includes that memory. Compiling takes longer, and block-swapped blocks use plain checkpointing. Measured 6% faster per step at 2 MP with every block checkpointed (Krea 2, RTX 5090); no gain when most blocks are kept. Needs gradient checkpointing. Off by default; not for SDXL.",
   "topics": [
    "memory-and-speed"
   ]
@@ -387,7 +387,7 @@
   ]
  },
  "crop_bust_caption": {
-  "long": "**Bust crop caption** (`crop_bust_caption`) is the caption given to bust crops. Default `head and shoulders photo of {caption}`.\n\nIt uses the same placeholders as **Face crop caption**: `{caption}` is the picture's caption, `{raw}` the same without the run's trigger word (removed only when the caption starts with it), and `{trigger}` the run's trigger word. It applies only with **Auto crops** set to `face+bust`.",
+  "long": "**Bust crop caption** (`crop_bust_caption`) is the caption given to bust crops. Default `head and shoulders photo of {caption}`.\n\nIt uses the same placeholders as **Face crop caption**: `{caption}` is the picture's caption, `{raw}` the same without its trigger word (removed only when the caption starts with it), and `{trigger}` its trigger word: the dataset's own, else the run's. It applies only with **Auto crops** set to `face+bust`.",
   "topics": [
    "datasets"
   ]
@@ -399,7 +399,7 @@
   ]
  },
  "crop_face_caption": {
-  "long": "**Face crop caption** (`crop_face_caption`) is the caption given to face crops. Default `close-up portrait photo of {caption}`.\n\nPlaceholders: `{caption}` is the picture's caption, `{raw}` the same without the run's trigger word (removed only when the caption starts with it), and `{trigger}` the run's trigger word. It applies only with **Auto crops** on.",
+  "long": "**Face crop caption** (`crop_face_caption`) is the caption given to face crops. Default `close-up portrait photo of {caption}`.\n\nPlaceholders: `{caption}` is the picture's caption, `{raw}` the same without its trigger word (removed only when the caption starts with it), and `{trigger}` its trigger word: the dataset's own, else the run's. It applies only with **Auto crops** on.",
   "topics": [
    "datasets"
   ]
@@ -686,7 +686,7 @@
   ]
  },
  "finetune_resume": {
-  "long": "Only with fine-tune. Optional path to a `<job>_finetune.safetensors` delta file saved earlier by **Also save the deltas**. The fine-tune continues from those deltas. Leave empty to start from the model as loaded.",
+  "long": "Only with fine-tune. Optional path to a `<job>_finetune.safetensors` delta file saved earlier by **Also save the deltas**. The fine-tune continues from those deltas. Layers of the file that this run does not train (fewer targets or blocks) keep their changes: they stay in the model, do not train, and go into every later save. The saved files' settings name the targets and blocks of all of these layers. Leave empty to start from the model as loaded.",
   "topics": [
    "full-fine-tune",
    "adapters"
@@ -752,13 +752,13 @@
   ]
  },
  "holdout_images": {
-  "long": "Experimental. Keeps N photos, and every crop made from them, out of training. They are spread evenly through the set by file name. In a sweep the model is run on them at three fixed noise levels and compared with the training pictures: what the model learns on photos it never trained on, it has learned of the subject and not of the photos. The gap to the training pictures is memorising. Default: 0 (none). Needs at least 10 photos, and at most a fifth held out; 2 or 3 of a set of 20 or more is typical. To hold out a share of the photos instead of a fixed number, use [Or hold out N% of photos](setting:holdout_percent); the two cannot both be set. A held-out photo that nearly matches a training photo is not unseen. Sweeps run every epoch unless set otherwise. Needs MediaPipe, and runs with resolution step-up only when [Step up on the held-out photos](setting:step_up_holdout) is on. In a race the sweeps only report. Not available for LTX-2.3, LTX-2.5 or Wan 2.2 A14B. Related: [Keep the held-out best](setting:holdout_track_best) and [Stop after N sweeps](setting:holdout_patience).",
+  "long": "Experimental. Keeps N photos, and every crop made from them, out of training. They are spread evenly through the set by file name. In a sweep the model is run on them at three fixed noise levels and compared with the training pictures: what the model learns on photos it never trained on, it has learned of the subject and not of the photos. The gap to the training pictures is memorising. Default: 0 (none). Needs at least 10 photos, and at most a fifth held out; 2 or 3 of a set of 20 or more is typical. To hold out a share of the photos instead of a fixed number, use [Or hold out N% of photos](setting:holdout_percent); the two cannot both be set. A held-out photo that nearly matches a training photo is not unseen. A resumed run keeps the photos its training state held out, also when photos were added or removed in between. Sweeps run every epoch unless set otherwise. Needs MediaPipe, and runs with resolution step-up only when [Step up on the held-out photos](setting:step_up_holdout) is on. In a race the sweeps only report. Not available for LTX-2.3, LTX-2.5 or Wan 2.2 A14B. Related: [Keep the held-out best](setting:holdout_track_best) and [Stop after N sweeps](setting:holdout_patience).",
   "topics": [
    "likeness-probes"
   ]
  },
  "holdout_percent": {
-  "long": "Experimental. Holds out a share of the photos instead of a fixed number: the same photos, spread evenly through the set by file name, kept out of training with every crop made from them and swept like [Hold out N photos](setting:holdout_images). The count is the percentage of the set's photos, but at least 10 photos and never more than a fifth of the set, so a set under 50 photos holds out a fifth (fewer than 10), and 12% of 140 photos is 17. Default: 0 (off). From 0 to 20. Needs at least 10 photos. Cannot be set together with Hold out N photos; the run log says how many photos were held out. Sweeps run every epoch unless set otherwise. Needs MediaPipe, and runs with resolution step-up only when [Step up on the held-out photos](setting:step_up_holdout) is on. Not available for LTX-2.3, LTX-2.5 or Wan 2.2 A14B. Related: [Keep the held-out best](setting:holdout_track_best) and [Stop after N sweeps](setting:holdout_patience).",
+  "long": "Experimental. Holds out a share of the photos instead of a fixed number: the same photos, spread evenly through the set by file name, kept out of training with every crop made from them and swept like [Hold out N photos](setting:holdout_images). The count is the percentage of the set's photos, but at least 10 photos and never more than a fifth of the set, so a set under 50 photos holds out a fifth (fewer than 10), and 12% of 140 photos is 17. Default: 0 (off). From 0 to 20. Needs at least 10 photos. Cannot be set together with Hold out N photos; the run log says how many photos were held out. A resumed run keeps the photos its training state held out. Sweeps run every epoch unless set otherwise. Needs MediaPipe, and runs with resolution step-up only when [Step up on the held-out photos](setting:step_up_holdout) is on. Not available for LTX-2.3, LTX-2.5 or Wan 2.2 A14B. Related: [Keep the held-out best](setting:holdout_track_best) and [Stop after N sweeps](setting:holdout_patience).",
   "topics": [
    "likeness-probes"
   ]
@@ -972,7 +972,7 @@
   ]
  },
  "isolation_class": {
-  "long": "What the subject is (man, woman, dog), for a single dataset folder. With several datasets, each row's 'Is a' field is used instead. Default: empty, so the subject comes from the captions (the box shows 'from captions'). Used by LoRA Isolation ([isolation](setting:isolation)) to pick the stranger pictures.",
+  "long": "What the subject is (man, woman, dog), when the run has one dataset. LoRA Isolation ([isolation](setting:isolation)) joins it to the trigger word. The 'Is a' of the dataset's own row comes first, and with several datasets only the rows count. Default: empty, so it comes from the captions (the box shows 'from captions'). A resumed run keeps the word it was trained on.",
   "topics": [
    "lora-isolation",
    "datasets"
@@ -986,7 +986,7 @@
   ]
  },
  "isolation_kind": {
-  "long": "Whether the subject is a person, a thing or a style, for a single dataset. Choices: `auto` (the default), `person`, `thing` (shown as animal / thing) or `style`. A person gets the fused trigger and the side-by-side pairs with strangers; an animal or thing gets the fused trigger only; a style keeps its trigger as written, with no pairs. `auto` picks a person when the class is one. With several datasets, each entry's own kind is used. Used by LoRA Isolation ([isolation](setting:isolation)).",
+  "long": "Whether the subject is a person, a thing or a style, when the run has one dataset. Choices: `auto` (the default), `person`, `thing` (shown as animal / thing) or `style`. A person gets the fused trigger and the side-by-side pairs with strangers; an animal or thing gets the fused trigger only; a style keeps its trigger as written, with no pairs. `auto` picks a person when the class is one. The kind of the dataset's own row comes first, and with several datasets only the rows count. Used by LoRA Isolation ([isolation](setting:isolation)).",
   "topics": [
    "lora-isolation",
    "datasets"
@@ -1564,7 +1564,7 @@
   ]
  },
  "max_bucket_side": {
-  "long": "**Largest bucket side (px)** (`max_bucket_side`) is the largest side a bucket may have. Default 2048.\n\nThe classic UI has no control for it; it is a config-file setting. It works with **Aspect-ratio buckets**. Buckets are sizes with sides that are multiples of 16, at about the pixel count of the chosen resolution. The smallest and largest bucket sides are the limits, adjusted to the resolution: the effective smallest never exceeds half the training side and the effective largest is never below twice it.",
+  "long": "**Largest bucket side (px)** (`max_bucket_side`) is the largest side a bucket may have. Default 2048.\n\nThe classic UI has no control for it; it is a config-file setting. It works with **Aspect-ratio buckets**. Buckets are sizes with sides that are multiples of 16, at about the pixel count of the chosen resolution. The smallest and largest bucket sides are the limits, adjusted to the resolution: the effective smallest never exceeds half the training side and the effective largest is never below twice it. A bucket is never longer than the model has positions for: 4096 px on Anima, 8192 px on Z-Image and FIBO 2.0.",
   "topics": [
    "datasets",
    "training-resolutions"
@@ -1713,7 +1713,7 @@
   ]
  },
  "oom_retries": {
-  "long": "When a run ends because GPU or system memory ran out, the WebUI starts it again by itself, before the next queued run, from its newest training state when there is one: first on the same settings, then one step lighter (the FP4 backward cache off, then checkpointing on, then no kept blocks, then more block swap) if it runs out again at about the same point. With no state yet, it makes one lighter fresh restart, and only before the first state was due; a run out of system memory gets one retry on the same settings and then stops. This many tries at most. Default 3; 0 is off. Batch size, resolution and precision are never changed. The failed try's logs are kept as `train_oom1.log` and `console_oom1.log`.",
+  "long": "When a run ends because GPU or system memory ran out, the WebUI starts it again by itself, before the next queued run, from its newest training state when there is one: first on the same settings, then one step lighter (activation offloading off when locking system RAM failed, else the FP4 backward cache off, then checkpointing on, then no kept blocks, then more block swap) if it runs out again at about the same point. With no state yet, it makes one lighter fresh restart, and only before the first state was due; a run out of system memory gets one retry on the same settings and then stops. This many tries at most. Default 3; 0 is off. Batch size, resolution and precision are never changed. The failed try's logs are kept as `train_oom1.log` and `console_oom1.log`.",
   "topics": [
    "memory-and-speed",
    "training-states"
@@ -2266,7 +2266,7 @@
   ]
  },
  "reward_prompts": {
-  "long": "The prompts the reward stage renders, one per line. Empty (the default) builds varied close-up, upper-body and full-body prompts from the trigger word. Each picture's face and body scores are kept within a range (a score far below a stranger's is raised to a floor), so a body that differs from your body references only in clothing swamps the face less; prompts like your body references, or a body weight of 0, let the body count. Only used when [Reward steps](setting:reward_steps) is above 0. Experimental.",
+  "long": "The prompts the reward stage renders, one per line. Empty (the default) builds varied close-up, upper-body and full-body prompts from the run's trigger word, else the first dataset's. Each picture's face and body scores are kept within a range (a score far below a stranger's is raised to a floor), so a body that differs from your body references only in clothing swamps the face less; prompts like your body references, or a body weight of 0, let the body count. Only used when [Reward steps](setting:reward_steps) is above 0. Experimental.",
   "topics": [
    "reward-fine-tuning"
   ]
@@ -2445,6 +2445,13 @@
    "getting-started"
   ]
  },
+ "sample_sigmas": {
+  "long": "The exact noise levels your training samples step through, from 1 (pure noise) down, separated by commas. `1.0, 0.75, 0.5, 0.25` makes a 4-step sample: one step at each level, and the last one ends at 0, which is added for you. Default empty: the model's own schedule.\n\nThe numbers are used as they are. **Sample steps** (`sample_steps`) and the shift do nothing while this is filled in. A list with a number above 1 is read as timesteps from 0 to 1000 (`1000, 750, 500, 250` is the same list). Order does not matter, and duplicates are dropped. Start at 1: a sample starts from pure noise. Write the numbers with points: a list with decimal commas (`1,0, 0,75`) is refused. The review shows the levels as they were read. The idea and the rules are AI-Toolkit's; ComfyUI's ManualSigmas node takes the same numbers.\n\nIt changes training samples only. Likeness probes, held-out photos, self-training pictures and LoRA tests keep the model's own schedule, so their scores stay comparable between runs.\n\nWan 2.2 A14B switches from the high-noise to the low-noise expert where your list crosses its usual switch point, and the list replaces the Lightning LoRAs' 4 levels too. With a distilled model or a turbo LoRA, levels far from the ones it was made for can look worse.\n\nNot for SDXL (its noise levels are not on a 0 to 1 scale), Ostris MGIT (it has none) and MiniMax-H3-Image (one output head per fixed level). Checked with small test models only, not on a GPU.",
+  "topics": [
+   "sampling-model",
+   "turbo-lora"
+  ]
+ },
  "sample_skip_layer": {
   "long": "MOSS-Image only: the layer skipped in the negative branch (skip-layer guidance). Default 22; -1 turns it off. Other models ignore it. It does nothing at CFG 1, and the MOSS wizard sets -1 because skipping block 22, which the trainer trains, strips that likeness.",
   "topics": [
@@ -2464,7 +2471,7 @@
   ]
  },
  "sample_steps": {
-  "long": "Denoising steps per preview picture. Default 12, which is the MOSS-Image turbo LoRA's count; each model family has its own. With a turbo LoRA keep the model's step count (see the turbo LoRA topic).",
+  "long": "Denoising steps per preview picture. Default 12, which is the MOSS-Image turbo LoRA's count; each model family has its own. With a turbo LoRA keep the model's step count (see the turbo LoRA topic). Not used while **Sample noise levels** (`sample_sigmas`) is filled in.",
   "topics": [
    "turbo-lora",
    "sampling-model"
@@ -2501,7 +2508,7 @@
   ]
  },
  "save_state_every": {
-  "long": "Steps or epochs (the choice beside the box, [State every: counted in](setting:save_state_every_unit)) between state saves. Default 0, which saves a state with each LoRA save (the same as **Save every N**, in its own unit). Set a value to save states less often than LoRAs.",
+  "long": "Steps or epochs (the choice beside the box, [State every: counted in](setting:save_state_every_unit)) between state saves. Default 0, which saves a state with each LoRA save (the same as **Save every N**, in its own unit, and with **Save now**). Set a value to save states less often than LoRAs.",
   "topics": [
    "training-states"
   ]
@@ -2587,7 +2594,7 @@
   ]
  },
  "selftrain_prompts": {
-  "long": "The prompts self-training renders, one per line. Empty (the default) uses the reward stage's varied close-up, upper-body and full-body prompts. Only used when [Self-train on its best pictures](setting:selftrain) is on. Experimental.",
+  "long": "The prompts self-training renders, one per line. Empty (the default) uses the reward stage's varied close-up, upper-body and full-body prompts, with the run's trigger word, else the first dataset's. Only used when [Self-train on its best pictures](setting:selftrain) is on. Experimental.",
   "topics": [
    "likeness-probes"
   ]
@@ -2626,6 +2633,12 @@
   "long": "Mixes a little of the inverted picture into the training noise, so the model learns to push harder toward the picture. It fades to none at pure noise. Default 0 (off), range 0 to 1; AI-Toolkit, where it comes from, uses 0.1. Too high can oversaturate or make training unstable. Experimental and not yet measured here: race it against 0, and compare by samples and probes, not by the loss. Not for Ostris MGIT, which trains without noise. See also [Loss type](setting:loss_type).",
   "topics": [
    "noise-levels"
+  ]
+ },
+ "skip_unreadable_images": {
+  "long": "**Skip unreadable pictures** (`skip_unreadable_images`) says what happens to pictures that are cut off or damaged, for example after an interrupted copy or upload. Default off: the run stops before it loads the model and names all of them at once, so you can replace them.\n\nOn, the run leaves them out, lists them in the log as a warning and trains on the rest. This covers the datasets, the regularisation folder, control pictures (the whole pair is left out) and the likeness references. A dataset with no readable picture left still stops the run.\n\nEvery picture that is not in the cache yet is decoded once for this check, on the CPU. With the switch on, so is each likeness reference from outside the datasets, at every start. A picture whose data is damaged but still decodes is not found.",
+  "topics": [
+   "datasets"
   ]
  },
  "soup_files": {
@@ -2770,7 +2783,7 @@
   ]
  },
  "training_adapter": {
-  "long": "**Training adapter file** (`training_adapter`) is a LoRA that stays on while your LoRA trains. It is off for samples and probes and is never saved into your file, so your LoRA works on the plain model.\n\nDefault `auto`: download the model family's own. Qwen-Image 2.1, MiniMax H3, P-H3-Image, MiniMax-H3-Image, Z-Image Turbo and Ideogram 4.6 (Fizgig's) have one. Z-Image Base and the other models use none. An empty value means none. A compatible file path works on the families that support a training adapter (not SDXL). For Ideogram 4.6 you can instead download ostris' `ideogram46_training_adapter_v1.safetensors` from `ostris/ideogram_4_training_adapter` and pick it here; that is not tested in RulZ AI Trainer yet.\n\nNot available for SDXL.",
+  "long": "**Training adapter file** (`training_adapter`) is a LoRA that stays on while your LoRA trains. It is off for samples and probes and is never saved into your file, so your LoRA works on the plain model.\n\nDefault `auto`: download the model family's own. Qwen-Image 2.1, MiniMax H3, P-H3-Image, MiniMax-H3-Image, Z-Image Turbo and Ideogram 4.6 (Fizgig's) have one. Z-Image Base and the other models use none. An empty value means none. A compatible file path works on the families that support a training adapter (not SDXL). For Ideogram 4.6 you can instead download ostris' `ideogram46_training_adapter_v1.safetensors` from `ostris/ideogram_4_training_adapter` and pick it here; that is not tested in RulZ AI Trainer yet. For MiniMax-H3-Image you can pick circlestone-labs' `minimax_h3_image_undistill_lora.safetensors` from `circlestone-labs/MiniMax-H3-Image-Undistill-Lora`, with `logit_normal` timesteps, timestep shift 1 and 1 MP or more; not tested on a GPU here either.\n\nNot available for SDXL.",
   "topics": [
    "turbo-lora"
   ]
