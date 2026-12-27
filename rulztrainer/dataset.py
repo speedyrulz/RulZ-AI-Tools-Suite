@@ -1957,6 +1957,17 @@ class BucketBatcher:
         """Pictures in one epoch: the subject's (repeats counted) and the epoch's share of regularisation pictures."""
         return sum(self.bucket_sizes.values()) + self.reg_images()
 
+    def samples_per_epoch(self) -> dict[str, float]:
+        """{picture (Item.key): how often an epoch brings it}, for the loss watch: once per resolution and repeat, a
+        capped dataset's pictures as often as its cap allows on average. The subject's pictures alone; sound
+        recordings are left out (the watch never hears of them)."""
+        share = {ds: sum(q for (_, d), q in self.cap_quota.items() if d == ds)
+                 / sum(1 for v in self.buckets.values() for it in v if it.dataset == ds) for ds in self.capped}
+        out: dict[str, float] = {}
+        for it in (it for entries in self.buckets.values() for it in entries if not getattr(it, "audio_only", False)):
+            out[it.key] = out.get(it.key, 0.0) + share.get(it.dataset, 1.0)
+        return out
+
     def _cap_todo(self, key) -> dict[str, int]:
         """{dataset: entries it gives this bucket per epoch} for the capped datasets with entries in the bucket."""
         return {ds: q for ds in sorted(self.capped) if (q := self.cap_quota.get((key, ds))) is not None}
