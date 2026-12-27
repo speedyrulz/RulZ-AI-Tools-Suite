@@ -3097,6 +3097,41 @@ def test_a_stop_is_followed_when_a_send_from_before_it_queues_its_run_afterwards
     assert len(w.market.of("stop")) >= 2 and len(events(w, "send_alert")) == 1
 
 
+def test_a_retry_after_a_stop_that_did_not_come_through_is_a_new_use(world):
+    """Its run is queued under the same id as the one that was meant with the stop."""
+    send = world.create(after="leave")
+    assert not world.view(send["id"])["entry"]
+    world.market.stop_works = False
+    world.market.stop(1)
+    world.mgr.follow_stop(1)
+    world.mgr._fail(send["id"], "something failed", stop=False)
+    world.clock.t += 5
+    world.mgr.retry(send["id"])
+    for _ in range(40):
+        world.tick(30)
+    assert "t1" in [r["job"] for r in world.fleet.runs()]
+    assert len(world.market.of("stop")) == 1 and not world.mgr._read_stops()
+
+
+def test_a_retry_of_a_run_that_was_queued_after_the_stop_is_a_new_use(tmp_path):
+    """The run is there already, so nothing is queued again: the old stop must not end it after the click on Retry."""
+    w = World(tmp_path, executor="deferred")
+    send = w.create(after="leave")
+    w.until(lambda: w.jobs_deferred)
+    w.market.stop_works = False
+    w.market.stop(1)
+    w.mgr.follow_stop(1)
+    w.clock.t += 5
+    w.executor_kind = "inline"
+    w.jobs_deferred.pop(0)()
+    w.until(lambda: w.view(send["id"])["run"])
+    w.mgr._fail(send["id"], "something failed", stop=False)
+    w.mgr.retry(send["id"])
+    for _ in range(40):
+        w.tick(30)
+    assert len(w.market.of("stop")) == 1 and not w.mgr._read_stops()
+
+
 def test_a_second_click_on_stop_counts_from_the_second_click(world):
     """The machine did not stop and was used again: the new run ends the first stop, not the one pressed after it."""
     world.fleet.add_instance(1)
