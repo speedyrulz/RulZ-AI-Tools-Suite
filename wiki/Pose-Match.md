@@ -16,6 +16,13 @@ dragged straight onto ComfyUI's page.
 
 ## Recent versions
 
+**0.9.1**: fixes from an audit.
+
+- The **Batch** window stays fast with long lists, and matching against a big library does less work for the same matches.
+- With a library on a network drive or slow disk, **Stop**, a new search, switching libraries and closing are answered within
+  about half a second.
+- An input picture that was replaced under the same name shows the new picture.
+
 **0.9.0**: the **Batch** window matches many images at once.
 
 - Click **Batch** on the input, or drop several images. Before, only the first of several dropped images was used.

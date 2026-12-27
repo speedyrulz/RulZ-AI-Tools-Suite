@@ -13,6 +13,10 @@ It runs on Windows and you use it in your browser. A ComfyUI inside WSL works to
 
 ## Recent versions
 
+- **0.2.1**: fixes from an audit. A different model with the same file name (such as `model.safetensors`) in another folder is
+  no longer uploaded in place of the one the workflow names. The install script finishes its work when it is run again
+  after a failure (build the bucket again to get the new script). An answer that comes late no longer replaces what you
+  chose since, a dead model link no longer stops the analysis, and the analysis is faster.
 - **0.2.0** (launcher 1.50.0): runs on Windows instead of inside WSL. Setup makes a Python environment in the app
   folder, the ComfyUI folder is `C:\ai\ComfyUI` by default, and **Find** lists the ComfyUI folders on this PC,
   including the RulZ ComfyUI Launcher's folders inside WSL. When a coding agent starts the app to test it, it sets

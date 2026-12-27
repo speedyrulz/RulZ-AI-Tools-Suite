@@ -199,7 +199,8 @@ black-and-white, and HEIC, HEIF and AVIF. Photos the camera marked as turned sid
   and so is the hidden color under fully transparent areas.
 - **Keep each picture's type:** every picture keeps its own type.
 
-With either choice, HEIC and AVIF pictures are saved as JPG, or as PNG when they have transparency.
+With either choice, HEIC and AVIF pictures are saved as JPG, or as PNG when they have transparency. A PNG, WebP or TIFF with
+transparency that is named `.jpg` is saved as `.png`, and a CMYK picture is converted to sRGB with its own color profile.
 
 **How each type is saved:**
 

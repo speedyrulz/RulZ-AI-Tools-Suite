@@ -46,6 +46,13 @@ log). The common ones:
 
 </details>
 
+## Chromium could not be started, or stopped
+
+- *Chromium, the browser that searches websites, could not be started*: try again. If it still doesn't start, use **⋯ ▸
+  Repair (run setup again)** in the launcher. Folder scans and past searches work without it.
+- *Chromium, the browser that searches websites, stopped in the middle of the search*: what was saved is kept. **Run again,
+  new images only** under Past searches looks for the rest.
+
 ## The install stopped while downloading the model
 
 The model is 9.7 GB. Use **⋯ ▸ Repair (run setup again)**: it carries on from where it stopped.
