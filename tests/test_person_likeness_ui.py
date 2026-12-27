@@ -147,7 +147,7 @@ def test_the_prompts_and_the_setting_survive_the_form_round_trip():
                       datasets=[{"path": "a", "trigger": "gweltman", "probe_face_prompt": "x gweltman face"},
                                 {"path": "b", "trigger": "fyxowoman", "probe_body_prompt": "y fyxowoman body"}])
     keys = set(cfg.to_dict()) | {"model_preset", "soup_run", "noise_run", "race_paired", "sample_aspect", "sample_mp",
-                                 "turbo_mode", "sample_lora_mode", "adapter_mode"}
+                                 "turbo_mode", "sample_lora_mode", "guidance_lora_mode", "adapter_mode"}
     keys |= {f"target_{t}" for t in webui.TARGETS + list(webui.EXTRA_TARGETS)}
     f = webui.Form()
     f.w = {k: Box() for k in keys}

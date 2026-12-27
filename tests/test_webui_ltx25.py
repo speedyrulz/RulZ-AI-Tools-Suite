@@ -201,7 +201,7 @@ def test_audio_loss_weight_and_hf_source_round_trip_through_form():
 
     loaded = TrainConfig(model_path=LTX25_REPO, model_source="hf", audio_loss_weight=0.5, datasets=[{"path": "a"}])
     keys = set(loaded.to_dict()) | {"model_preset", "soup_run", "noise_run", "race_paired", "sample_aspect",
-                                    "sample_mp", "turbo_mode", "sample_lora_mode", "adapter_mode"}
+                                    "sample_mp", "turbo_mode", "sample_lora_mode", "guidance_lora_mode", "adapter_mode"}
     keys |= {f"target_{t}" for t in webui.TARGETS + list(webui.EXTRA_TARGETS)}
     f = webui.Form()
     f.w = {k: Box() for k in keys}
@@ -245,7 +245,7 @@ def test_loading_a_files_config_of_ltx25_shows_the_hf_source(monkeypatch):
     monkeypatch.setattr(webui.ui, "notify", lambda msg, **kw: notes.append(msg))
     loaded = TrainConfig(model_path=LTX25_REPO, model_source="files", datasets=[{"path": "a"}])
     keys = set(loaded.to_dict()) | {"model_preset", "soup_run", "noise_run", "race_paired", "sample_aspect",
-                                    "sample_mp", "turbo_mode", "sample_lora_mode", "adapter_mode"}
+                                    "sample_mp", "turbo_mode", "sample_lora_mode", "guidance_lora_mode", "adapter_mode"}
     keys |= {f"target_{t}" for t in webui.TARGETS + list(webui.EXTRA_TARGETS)}
     f = webui.Form()
     f.w = {k: Box() for k in keys}
@@ -331,7 +331,7 @@ def _form_with(loaded, monkeypatch):
 
     monkeypatch.setattr(webui.ui, "notify", lambda *a, **kw: None)
     keys = set(loaded.to_dict()) | {"model_preset", "soup_run", "noise_run", "race_paired", "sample_aspect",
-                                    "sample_mp", "turbo_mode", "sample_lora_mode", "adapter_mode"}
+                                    "sample_mp", "turbo_mode", "sample_lora_mode", "guidance_lora_mode", "adapter_mode"}
     keys |= {f"target_{t}" for t in webui.TARGETS + list(webui.EXTRA_TARGETS)}
     f = webui.Form()
     f.w = {k: Box() for k in keys}

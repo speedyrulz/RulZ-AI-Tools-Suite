@@ -99,6 +99,9 @@ class Flow:
     audio_channels, shift, shift_video, shift_audio = 8, 5.0, 12.0, 3.0
     turbo_lora_attached, is_distilled, variant = False, False, "base"
 
+    def modules(self):  # (Ideogram 4's guidance LoRA looks for its layers: none here)
+        return []
+
     def __init__(self, channels, speed=1.0):
         self.latent_channels, self.speed, self.calls, self.targets = channels, speed, [], []
 

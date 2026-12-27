@@ -174,7 +174,7 @@ class _DatasetBox(Box):
 def _filled_form(cfg: TrainConfig) -> webui.Form:
     """A form with a widget for every value from_config fills, filled from `cfg`."""
     keys = set(cfg.to_dict()) | {"model_preset", "soup_run", "noise_run", "race_paired", "sample_aspect", "sample_mp",
-                                 "turbo_mode", "sample_lora_mode", "adapter_mode"}
+                                 "turbo_mode", "sample_lora_mode", "guidance_lora_mode", "adapter_mode"}
     keys |= {f"target_{t}" for t in webui.TARGETS + list(webui.EXTRA_TARGETS)}
     f = webui.Form()
     f.w = {k: Box() for k in keys}
