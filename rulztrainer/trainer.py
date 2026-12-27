@@ -1612,6 +1612,7 @@ class Trainer(RaceParallelMixin):
         self.dop_values: list[float] = []  # DOP losses since the last log line
         self.audio_keep_values: list[float] = []  # audio preservation losses since the last log line (MiniMax H3)
         self.ft = None  # finetune.FineTuner while a full fine-tune runs
+        self.ft_layout: dict = {}  # finetune.layout_of when it continues one with layers it does not train itself
         self.block_swap = None  # blockswap.BlockSwap when block_swap is on
         self.act_offload: list = []  # actoffload.ActivationOffload per model copy when activation_offload is on
         self.act_ram = (0, 0)  # the RAM they held when it was last logged: (page-locked, ordinary) bytes
@@ -2533,13 +2534,17 @@ class Trainer(RaceParallelMixin):
         if unknown:
             log.warning("LoRA targets %s do not exist for %s and are ignored", unknown, self.arch.label)
         if cfg.finetune:  # the targets' own weights train, by rotation (finetune.py); no adapter
-            from .finetune import FineTuner
+            from .finetune import FineTuner, layout_of
 
             injected = {}
             names = self._lora_names(model, blocks)
             if not names:
                 raise ValueError("No layers selected to fine-tune: check lora_targets / lora_blocks")
             self.ft = FineTuner(model, names, self.devices[0], log)
+            kept = self.ft.kept_names(cfg.finetune_resume) if cfg.finetune_resume else []
+            if kept:  # (now, before a training adapter wraps layers: the family's lookup skips wrapped ones)
+                self.ft_layout = layout_of(self.arch, model, [*names, *kept], cfg.lora_targets, cfg.train_text_embedder,
+                                           self._n_blocks(model))
             backprop = None  # a window spans every block: the backward runs through all of them
         else:
             still_keep = self._still_keep(model, cfg, all_clips)
@@ -4002,10 +4007,15 @@ class Trainer(RaceParallelMixin):
         cfg = self.cfg
         ft = self.ft
         ranks = [int(r) for r in cfg.finetune_extract_ranks]
+        settings, kept = public_config(cfg), ""
+        if ft.held:  # the files hold layers this run did not train: they name the layout they hold, not the run's own, or
+            settings.update(self.ft_layout)  # a LoRA run that continues from one leaves those layers out
+            kept = f", {len(ft.held)} layers kept from the fine-tune it continued"
         meta = {"ss_base_model": base_model_name(cfg),
                 "ss_steps": str(step), **arch_metadata(self.arch), **kohya_training_keys(cfg),
-                "rulztrainer_config": json.dumps(public_config(cfg)),
-                "rulztrainer_finetune": f"extracted at step {step}, cycle {ft.cycles}", "ss_blocks": cfg.lora_blocks or "all",
+                "rulztrainer_config": json.dumps(settings),
+                "rulztrainer_finetune": f"extracted at step {step}, cycle {ft.cycles}{kept}",
+                "ss_blocks": settings.get("lora_blocks") or "all",
                 **self._merge_meta()}  # (the merged LoRAs: the LoRAs and the deltas file name them)
         first = None
         t0 = time.time()
@@ -6465,9 +6475,8 @@ class Trainer(RaceParallelMixin):
         log.info("sample_sigmas: samples render %d steps at the noise levels %s, with no shift on top; sample_steps (%d) "
                  "is not used%s. Likeness probes, self-training pictures and LoRA tests keep the model's own schedule",
                  len(levels) - 1, samplesigmas.shown(levels), self.cfg.sample_steps, experts)
-        if levels[0] < samplesigmas.START:
-            log.warning("sample_sigmas starts at %g, but a sample starts from pure noise (level 1), so the model is told "
-                        "less noise than there is and samples come out wrong: start the list at 1 (or 1000)", levels[0])
+        if samplesigmas.low_start(levels):  # (said on the pages before the run too)
+            log.warning("%s", samplesigmas.low_start(levels))
 
     def _get_sample_model(self):
         """Lazily load the separate sampling model (kept on CPU between samplings) with matching LoRA slots."""
