@@ -38,7 +38,8 @@ These rules come before speed and before convenience.
   the drive's Recycle Bin. RulZ File Manager checks the drive's limit first, and says so instead of deleting. To delete such
   a file, use File Explorer, or raise the limit in the Recycle Bin's properties.
 - **Nothing is replaced without a question.** If a file with the same name is already there, you choose: keep both (the new
-  one gets a name like "Name (2)"), replace it, or skip it. Renaming a file only to change its capitals is allowed.
+  one gets a name like "Name (2)"), replace it, or skip it. The app also asks when several of the files you paste have the
+  same name. Renaming a file only to change its capitals is allowed.
 - **A replaced file can be brought back.** The new file is copied completely first, then the old one goes to the Recycle
   Bin, and only then does the new one take its name. If the old one cannot be recycled, it stays and the new copy is
   removed.

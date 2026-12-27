@@ -31,6 +31,7 @@
 
 | Version | What changed |
 | --- | --- |
+| 1.14.2 | **Fixes from an audit.** If the app or PC stops right after an **Undo**, no image is missing from the resumed tournament any more. Undo also works when you deleted the folder the image came from: it makes the folder again. In very large tournaments **Decide later** and **Keep both** use less memory. `uninstall.bat` also removes the saved results when you ask it to delete your data. |
 | 1.14.1 | The license notices of the Lucide icons in the new look are complete and have the right years, in the README and the source code. The app itself is unchanged. |
 | 1.14.0 | **Wins by group:** a second tab in the standings shows how often images of each folder, LoRA, model or sampler won, with a CSV file to save ([how](Image-Tournament-How-the-Tournament-Works#wins-by-group)). |
 | 1.13.0 | **Quick cull:** before the first pick, see all images at once and click the ones that are clearly out. They only leave the tournament: no file is touched, and one Undo brings them all back ([how](Image-Tournament-How-the-Tournament-Works#quick-cull)). |

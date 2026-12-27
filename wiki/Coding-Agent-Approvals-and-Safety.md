@@ -19,7 +19,7 @@ Choose a level in the first-run wizard or in **Settings → When should I ask yo
 - deleting anything (deleted files go to the Recycle Bin)
 - installing software for the whole computer (since 0.35.0 also `gem install`, `go install` of a package with a version, `uv tool install`, and global Bun or .NET tools)
 - using admin rights
-- touching anything outside the project folder
+- touching anything outside the project folder, also when the path is written as Linux tools do (`/mnt/c/…`, `/c/…`)
 - changing Windows settings
 - closing other programs
 - sending anything to the internet (`git push`, publishing; since 0.35.0 also a value put in a web address, such as `https://example.com/?q=$name`, but not in this computer's own addresses)
@@ -96,7 +96,7 @@ No text check can catch every way to work out a path, so still read a delete que
 
 The agent refuses these and explains why:
 - formatting or repartitioning disks
-- deleting outside the project
+- deleting outside the project, including in the folders of Linux itself when a command runs in WSL
 - emptying the Recycle Bin, where deleted files wait, with `Clear-RecycleBin` or by deleting its folder (since 0.35.0)
 - editing the registry
 - turning off security software

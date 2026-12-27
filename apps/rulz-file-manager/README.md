@@ -71,7 +71,8 @@ on your PC: Windows still opens folders with File Explorer unless you change tha
   the drive's Recycle Bin. RulZ File Manager checks the drive's limit first, and says so instead of deleting. To delete such
   a file, use File Explorer, or raise the limit in the Recycle Bin's properties.
 - **Nothing is replaced without a question.** If a file with the same name is already there, you choose: keep both (the new
-  one gets a name like "Name (2)"), replace it, or skip it.
+  one gets a name like "Name (2)"), replace it, or skip it. The app also asks when several of the files you paste have
+  the same name.
 - **A replaced file can be brought back.** The new file is copied completely first, then the old one goes to the Recycle
   Bin, and only then does the new one take its name. If the old one cannot be recycled, the old one stays and the new
   copy is removed.
