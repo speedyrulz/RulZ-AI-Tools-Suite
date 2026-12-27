@@ -8,6 +8,7 @@ const path = require('node:path');
 
 const root = path.resolve(__dirname, '..');
 const source = fs.readFileSync(path.join(root, 'mqo/app/static/tools-bridge.js'), 'utf8');
+const app = fs.readFileSync(path.join(root, 'mqo/app/static/app.js'), 'utf8');
 
 function load(search) {
   const attrs = {};
@@ -64,4 +65,22 @@ test('reads a verify.json\'s images from its folder, Windows or POSIX, and nothi
     assert.equal(join('C:\\runs\\a', bad), null, bad);
   }
   assert.equal(baseOf('C:/runs/a/verify\\11_mix.png'), '11_mix.png');
+});
+
+test('the app page asks for the state again only when the last answer is in', async () => {
+  const waiting = [];
+  let tick = null;
+  const context = { S: { page: 'none' }, railCard() {}, Date, api: () => new Promise((resolve) => waiting.push(resolve)),
+    setInterval: (f) => { tick = f; } };
+  vm.createContext(context);
+  vm.runInContext(app.slice(app.indexOf('// ---- polling ----')), context);
+  assert.equal(waiting.length, 1);  // the first question, when the page opens
+  tick(); tick();
+  assert.equal(waiting.length, 1);  // a slow answer is waited for
+  vm.runInContext('refresh()', context);
+  assert.equal(waiting.length, 2);  // a button asks at once
+  waiting.forEach((resolve) => resolve({ jobs: [] }));
+  await new Promise((resolve) => setImmediate(resolve));
+  tick();
+  assert.equal(waiting.length, 3);
 });

@@ -1,4 +1,5 @@
 import hashlib
+import os
 import shutil
 import tempfile
 import unittest
@@ -207,7 +208,7 @@ class BucketSourceTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
 
-    def fake_hub(self, data=b"weights", fail=None):
+    def fake_hub(self, data=b"weights", fail=None, xet_hash=None):
         import sys
         calls = []
 
@@ -222,7 +223,7 @@ class BucketSourceTests(unittest.TestCase):
                 Path(files[0][1]).write_bytes(data)
 
             def get_bucket_paths_info(self, bucket_id, paths):
-                return [SimpleNamespace(path=p, size=len(data)) for p in paths]
+                return [SimpleNamespace(path=p, size=len(data), **({"xet_hash": xet_hash} if xet_hash else {})) for p in paths]
         return calls, patch.dict(sys.modules, {"huggingface_hub": MagicMock(HfApi=Api)})
 
     def test_parse(self):
@@ -256,6 +257,32 @@ class BucketSourceTests(unittest.TestCase):
                     with self.assertRaises(FileExistsError):
                         sources.resolve_source("hf-bucket:o/b/m.safetensors", self.root)
             self.assertEqual((self.root / "m.safetensors").read_bytes(), b"weights" if ok else old)
+
+    def fetch(self, *, name="", **hub):
+        """Resolve the bucket file; returns how many downloads that took."""
+        calls, hub = self.fake_hub(**hub)
+        with hub, patch.object(sources, "load_secrets", return_value={"HF_TOKEN": ""}):
+            path = sources.resolve_source("hf-bucket:o/b/m.safetensors", self.root / "d", *([name] if name else []))
+        self.assertTrue(path.is_file())
+        return len([c for c in calls if c[0] == "o/b"])
+
+    def test_a_file_that_is_already_here_is_not_downloaded_again(self):
+        file = self.root / "d" / "m.safetensors"
+        self.assertEqual(self.fetch(xet_hash="aa"), 1)
+        self.assertEqual([p.name for p in file.parent.iterdir() if not p.name.startswith(".")], [file.name])
+        self.assertEqual(self.fetch(xet_hash="aa"), 0)
+        self.assertEqual(self.fetch(xet_hash="aa", name="other.safetensors"), 1)  # each file has its own note
+        self.assertEqual(self.fetch(xet_hash="aa"), 0)
+        self.assertEqual(self.fetch(data=b"WEIGHTS", xet_hash="bb"), 1)  # another file of the same size in the bucket
+        self.assertEqual(file.read_bytes(), b"WEIGHTS")
+        file.write_bytes(b"changed")  # same size, changed on this PC
+        os.utime(file, (1, 1))
+        self.assertEqual(self.fetch(data=b"WEIGHTS", xet_hash="bb"), 1)
+        self.assertEqual(self.fetch(data=b"WEIGHTS"), 1)  # a hub without content hashes: as before
+        for bad in ("nope", "[]", "{}"):
+            (file.parent / ".cache" / "mqo" / "m.safetensors.json").write_text(bad, encoding="utf-8")
+            self.assertEqual(self.fetch(data=b"WEIGHTS", xet_hash="bb"), 1, bad)
+        self.assertEqual(self.fetch(data=b"WEIGHTS", xet_hash="bb"), 0)
 
     def test_name_override_and_bad_name(self):
         _, hub = self.fake_hub()

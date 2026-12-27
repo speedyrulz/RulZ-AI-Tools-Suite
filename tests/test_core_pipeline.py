@@ -219,6 +219,26 @@ class TestReferenceRecipes(unittest.TestCase):
                 f({"verify": {"references": bad}})
 
 
+class TestLoadJob(unittest.TestCase):
+    def test_a_file_that_is_no_job(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "job.json"
+            for text in ("[]", "null", '{"kind": "recipe"}'):
+                path.write_text(text, encoding="utf-8")
+                with self.subTest(text=text), self.assertRaisesRegex(ValueError, "is not a job.json"):
+                    pipeline.load_job(path)
+
+    def test_a_job_without_a_model_says_so(self):
+        with tempfile.TemporaryDirectory() as d:
+            for model in (None, "m.safetensors", {}, {"source": ""}):
+                job, job_dir = pipeline.load_job(write_job(Path(d), model=model))
+                with self.subTest(model=model):
+                    with self.assertRaisesRegex(ValueError, "job.model is required"):
+                        pipeline.plan(job, job_dir)
+                    with self.assertRaisesRegex(ValueError, "job.model is required"):
+                        pipeline.run_local(job, job_dir)
+
+
 class TestRunLocalEndToEnd(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -261,6 +281,42 @@ class TestRunLocalEndToEnd(unittest.TestCase):
         self.assertIn("blocks.0.attn.qkv.weight_scale_2", h)       # nvfp4 layer
         self.assertIn("blocks.1.attn.proj.comfy_quant", h)         # int8 default
         self.assertNotIn("final_layer.linear.comfy_quant", h)      # protected stays bf16
+
+    def test_a_recipe_that_cannot_be_built_stops_the_run_before_the_calibration(self):
+        from mqo import calibrate
+
+        good = {"schema": "mqo/1", "kind": "recipe", "model": {"name": "m.safetensors", "sha256": I.file_sha256(self.model)},
+                "default_format": "int8_convrot", "layers": {}, "output_name": "early.safetensors"}
+        before = I.file_sha256(self.model)
+        output = {"dir": "runs/early", "model_dir": "."}
+        for change, over, error, text in (
+                (None, {}, FileNotFoundError, "Recipe file not found: .*early.json"),
+                ({"kind": "report"}, {}, ValueError, "not a recipe.json"),
+                ({"model": {"sha256": "0" * 64}}, {}, ValueError, "recipe was made for model sha256 0"),
+                ({"model": {}}, {}, ValueError, "no model.sha256"),
+                ({"layers": {"no.such.layer": "nvfp4"}}, {}, ValueError, "no.such.layer"),
+                ({"output_name": "m.safetensors"}, {}, ValueError, "is the source model itself"),
+                ({"output_name": "m_mqo_all_nvfp4.safetensors"}, {"verify": {"enabled": True, "references": ["nvfp4"]}},
+                 ValueError, "mixed model's path")):
+            path = self.dir / "early.json"
+            path.unlink(missing_ok=True)
+            if change is not None:
+                path.write_text(json.dumps({**good, **change}), encoding="utf-8")
+            job, job_dir = pipeline.load_job(write_job(self.dir, recipe="early.json", output=output, **over))
+            with self.subTest(text=text), mock.patch.object(calibrate, "run_calibration") as cal:
+                with self.assertRaisesRegex(error, text):
+                    pipeline.run_local(job, job_dir)
+                cal.assert_not_called()
+        self.assertEqual(I.file_sha256(self.model), before)
+        with mock.patch.object(pipeline, "prepare") as prepare, self.assertRaises(FileNotFoundError):
+            pipeline.run_local(dict(job, recipe="missing.json"), job_dir)
+        prepare.assert_not_called()  # so a missing one costs no download either
+
+    def test_the_plan_says_what_is_wrong_with_the_recipe(self):
+        job, job_dir = pipeline.load_job(write_job(self.dir, recipe="plan_recipe.json"))
+        self.assertIn("Recipe file not found", pipeline.plan(job, job_dir)["recipe"]["error"])
+        (self.dir / "plan_recipe.json").write_text('{"kind": "recipe"}', encoding="utf-8")
+        self.assertEqual(pipeline.plan(job, job_dir)["recipe"], {"path": str(job_dir / "plan_recipe.json")})
 
     def test_build_is_skipped_only_when_recipe_and_model_match(self):
         from mqo import pipeline as P

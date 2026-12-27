@@ -42,7 +42,7 @@ _STR_DTYPE = {"BF16": torch.bfloat16, "F16": torch.float16, "F32": torch.float32
 
 def load_recipe(path_or_dict) -> dict:
     r = path_or_dict if isinstance(path_or_dict, dict) else read_json(path_or_dict)
-    if r.get("kind") != "recipe":
+    if not isinstance(r, dict) or r.get("kind") != "recipe":
         raise ValueError("not a recipe.json (kind != 'recipe')")
     _refuse_unrecognisable(r.get("layers") or {})
     return r
@@ -60,6 +60,22 @@ def _refuse_unrecognisable(assign: dict) -> None:
             f"{'this layer' if len(bad) == 1 else 'these layers'} to recognise the model and nvfp4 stores it halved, "
             "so the file would not load properly. Make the recipe again from its report.json, or set "
             f"{'the layer' if len(bad) == 1 else 'the layers'} to int8_convrot or bf16 in the recipe")
+
+
+def refuse_source(model_path, out_path) -> None:
+    """``ValueError`` when the output would replace the model it is made from."""
+    if Path(out_path).resolve() == Path(model_path).resolve():
+        raise ValueError(f"{out_path} is the source model itself and would be overwritten; choose another output name")
+
+
+def check_model(recipe: dict, model_sha: str, model_name: str, *, allow_unverified: bool = False) -> None:
+    """``ValueError`` unless the recipe was made for the model with this sha256."""
+    want_sha = (recipe.get("model") or {}).get("sha256")
+    if not want_sha and not allow_unverified:
+        raise ValueError("the recipe has no model.sha256, so it cannot be checked against this model "
+                         "(pass allow_unverified / --allow-unverified to build anyway)")
+    if want_sha and want_sha != model_sha:
+        raise ValueError(f"recipe was made for model sha256 {want_sha}, but {model_name} is {model_sha}")
 
 
 def recipe_sha256(recipe: dict) -> str:
@@ -160,17 +176,13 @@ def build_model(recipe, model_path, out_path, *, device=None, progress=print, sh
 
     recipe = load_recipe(recipe)
     model_path, out_path = Path(model_path), Path(out_path)
-    want_sha = (recipe.get("model") or {}).get("sha256")
+    refuse_source(model_path, out_path)
     model_sha = file_sha256(model_path, sha_cache)
-    if not want_sha and not allow_unverified:
-        raise ValueError("the recipe has no model.sha256, so it cannot be checked against this model "
-                         "(pass allow_unverified / --allow-unverified to build anyway)")
+    check_model(recipe, model_sha, model_path.name, allow_unverified=allow_unverified)
     if report_path is not None and recipe.get("report_sha256"):
         got = file_sha256(report_path)
         if got != recipe["report_sha256"]:
             raise ValueError(f"recipe report_sha256 {recipe['report_sha256']} does not match {report_path} ({got})")
-    if want_sha and want_sha != model_sha:
-        raise ValueError(f"recipe was made for model sha256 {want_sha}, but {model_path.name} is {model_sha}")
 
     header, data_start = read_header(model_path)
     infos = tensor_infos(header)

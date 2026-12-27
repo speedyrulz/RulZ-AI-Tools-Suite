@@ -179,11 +179,12 @@ themeButton();
 
 $('#quit-btn').addEventListener('click', () => {
   const running = (S.state?.jobs || []).filter(isActive).length;
+  const checking = (S.state?.jobs || []).some((j) => j.cleanup?.state === 'checking');
   confirmDialog({
     title: 'Quit the app?',
-    body: running
+    body: (checking ? '<p>The app is still looking for the vast.ai instance of a job you ended at once. If you quit now, it goes on when you open the app again; until then the instance may cost money.</p>' : '') + (running
       ? `<p>${running} job${running > 1 ? 's are' : ' is'} still running or queued. Running jobs carry on without the app and show here again when you open it. Queued jobs wait until you open it again.</p>`
-      : '<p>Closes the window and stops the app in the background. Nothing is running.</p>',
+      : `<p>Closes the window and stops the app in the background.${checking ? '' : ' Nothing is running.'}</p>`),
     ok: 'Quit', danger: false,
     action: async () => { await api('/api/quit', {}); document.body.innerHTML = '<div class="empty" style="padding-top:20vh">RulZ Model Quantization Optimizer has quit. You can close this window.</div>'; window.close(); },
   });
@@ -606,7 +607,9 @@ function renderSettings(v) {
 
 // ---- polling ----
 let lostSince = 0;
+let asking = 0;
 async function refresh() {
+  asking++;
   try {
     S.state = await api('/api/state');
     lostSince = 0;
@@ -618,7 +621,7 @@ async function refresh() {
   } catch (e) {
     if (!lostSince) lostSince = Date.now();
     if (Date.now() - lostSince > 4000) $('#running-card').innerHTML = '<strong>App not reachable</strong>It may have quit. Start it again from the RulZ launcher.';
-  }
+  } finally { asking--; }
 }
-setInterval(refresh, 1500);
+setInterval(() => { if (!asking) refresh(); }, 1500);  // never a second question while the app still works on the first
 refresh();
