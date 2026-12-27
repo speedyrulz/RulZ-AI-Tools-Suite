@@ -317,3 +317,35 @@ def test_without_the_switch_nothing_is_kept_about_the_pictures(tmp_path, reads):
     D._judged.clear()
     D.drop_unreadable(D.scan_dataset(cfg), cfg)
     assert D.readable_refs(cfg.face_refs, cfg) is cfg.face_refs and reads == ["a.png"] and not D._judged
+
+
+# ---------------------------------------------------------------- held-out photos over a resume
+
+
+def test_a_resumed_run_keeps_its_held_out_photos_when_a_picture_comes_back(rig, monkeypatch, caplog):  # noqa: F811
+    """They are picked by their place in the sorted list, so one more picture moved the pick, and the run then scored a
+    photo it had trained on."""
+    cfg, _, _ = rig
+    root = Path(cfg.dataset_dir)
+    for path in list(root.iterdir()):
+        if path.is_file():
+            path.unlink()
+    for i in range(12):
+        _noise(root / f"p{i:02d}.png", seed=i)
+    cfg.holdout_images, cfg.skip_unreadable_images = 2, True
+    cfg.save_state, cfg.save_state_every, cfg.keep_states = True, 3, 0
+    monkeypatch.setattr(T.Trainer, "analyze_dataset", lambda self, items: items)  # (no picture parser here)
+    monkeypatch.setattr(T.Trainer, "_setup_sweep", lambda self, c, step: setattr(self, "sweep", None))
+    _prepare(cfg)
+    _cut(root / "p05.png")
+    first = T.Trainer(cfg)
+    first.run()
+    assert _names(first.holdout_items) == ["p02.png", "p09.png"]
+    _noise(root / "p05.png", seed=5)  # replaced with a good copy, as the log says
+    _prepare(cfg)
+    again = T.Trainer(dataclasses.replace(cfg, resume_state=str(first.job_dir / "state_000003")))
+    with caplog.at_level(logging.INFO, logger="rulztrainer"):
+        again.run()
+    assert _names(again.holdout_items) == ["p02.png", "p09.png"]
+    assert "p05.png" in _names(again.batcher.items) and len(_names(again.batcher.items)) == 10
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING and "held out" in r.getMessage().lower()]

@@ -4131,6 +4131,8 @@ class Trainer(RaceParallelMixin):
                 "controller": controller.resume_state() if controller is not None else None,
                 "loss_watch": (self.loss_watch.state_dict()
                                if getattr(self, "loss_watch", None) is not None else None),
+                # the photos kept out of training, so a resumed run keeps out the same ones (_split_holdout); [] for none
+                "holdout": [list(regionsweep.photo_name(it)) for it in getattr(self, "holdout_items", None) or []],
                 # LoRA Isolation: what each subject trains as (isolation.resumed_subject); [] without it
                 "isolation_subjects": saved_subjects(getattr(self, "isolation", None)),
                 # per-person likeness: "controller" is the aggregate's, the people's are here (a resumed run keeps
@@ -6656,7 +6658,7 @@ class Trainer(RaceParallelMixin):
         """holdout_images: the photos kept out of training leave `items` (with everything made from them) and wait in
         self.holdout_items for the sweeps. Raises ValueError when the set is too small for it. In a race this runs
         once over the shared items, before each configuration's items are made from them: the same photos are held out
-        of every configuration."""
+        of every configuration. A resumed run holds out the photos its training state names (regionsweep.keep_holdout)."""
         self.holdout_items = []
         if not cfg.holds_out():
             return items
@@ -6667,14 +6669,34 @@ class Trainer(RaceParallelMixin):
         n = cfg.holdout_count(photos)
         regionsweep.check_holdout(
             photos, n, "holdout_percent" if cfg.holdout_percent > 0 else "holdout_images")
-        if cfg.holdout_percent > 0:
+        state = self._saved_state(cfg)
+        saved = state.get("holdout") if state else None  # (None: a fresh run, or a state from before they were kept)
+        same = None
+        if saved:
+            was = state.get("config") or {}
+            same = regionsweep.keep_holdout(items, saved, n, changed=any(
+                float(was.get(k) or 0) != float(getattr(cfg, k)) for k in ("holdout_images", "holdout_percent")))
+        elif cfg.holdout_percent > 0:
             log.info("Held out %g%% of %d photos = %d", cfg.holdout_percent, photos, n)
-        train, held = regionsweep.split_holdout(items, n)
+        train, held = regionsweep.split_holdout(items, n, same)
         self.holdout_items = held
+        if state is not None:
+            self._holdout_resume_note(cfg, items, {str(it.image) for it in held}, saved)
         names = sorted({Path(str(it.image)).name for it in held})
         log.info("Held out of training: %d photos (%s), with %d items made from them; %d items train", len(names),
                  ", ".join(names), len(items) - len(train) - len(held), len(train))
         return train
+
+    def _holdout_resume_note(self, cfg, items, held: set[str], saved) -> None:
+        """A warning when a resumed run holds out other photos than the run its training state comes from. saved: the
+        state's own list; None in a state from before it was kept: that run's last sweep says which it held out."""
+        if saved is not None:
+            what = regionsweep.holdout_changes(items, held, saved)
+        else:
+            swept = (regionsweep.read(state_folder(cfg.resume_state).parent) or {}).get("held") or []
+            what = regionsweep.swept_changes(held, swept)
+        if what:
+            log.warning("Held-out photos: not the same as in the run this training state comes from (%s)", what)
 
     def _setup_sweep(self, cfg, step: int) -> None:
         """The region sweep over the training pictures and the held-out ones, or nothing when it is off or cannot
