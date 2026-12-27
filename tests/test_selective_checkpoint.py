@@ -1,16 +1,20 @@
 """checkpoint_save_attention (rulztrainer.checkpointing): attention outputs are kept, gradients are unchanged."""
+import functools
+import importlib.util
 import sys
 from pathlib import Path
 
 import pytest
 import torch
 import torch.nn.functional as F
+import torch.utils.checkpoint
 from torch import nn
 from torch.utils._python_dispatch import TorchDispatchMode
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from rulztrainer import checkpointing as C  # noqa: E402
+from rulztrainer.actoffload import ActivationOffload  # noqa: E402
 from rulztrainer.config import TrainConfig  # noqa: E402
 
 SDPA = ("scaled_dot_product",)
@@ -128,6 +132,32 @@ def test_compiled_block_without_sac_call_uses_plain_checkpoint(x, monkeypatch):
     for a, b in zip(ref, grads(m, x)):
         assert torch.equal(a, b)
     assert backward_sdpa_count(m, x.clone()) >= 3  # plain checkpoint: attention is recomputed
+
+
+def test_with_activation_offloads_hooks_around_it(x):
+    """activation_offload puts saved-tensor hooks around the block's checkpoint. PyTorch 2.16 refuses those around a
+    selective one until it is told what the hooks see: the run ended in its first block, unless that was compiled."""
+    m = make("plain", True)
+    m.activation_offload = ActivationOffload(min_bytes=1)
+    m.activation_offload.enabled = True  # (tensors on the CPU pass its hooks as they are)
+    for a, b in zip(grads(make("none"), x), grads(m, x)):
+        assert torch.equal(a, b)
+    assert backward_sdpa_count(m, x.clone()) == 0
+
+
+def test_a_pytorch_that_does_not_know_the_keyword(x, monkeypatch):
+    """Before 2.14 checkpoint() hands a keyword it does not know to the block, which knows it even less."""
+    real = torch.utils.checkpoint.checkpoint
+
+    def older(function, *args, use_reentrant=None, context_fn=None, **kwargs):
+        return real(functools.partial(function, **kwargs), *args, use_reentrant=use_reentrant, context_fn=context_fn)
+
+    monkeypatch.setattr(torch.utils.checkpoint, "checkpoint", older)
+    spec = importlib.util.spec_from_file_location("checkpointing_on_an_older_pytorch", C.__file__)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    block = make("none").layers[0]
+    assert module.checkpoint is older and torch.equal(module.sac_checkpoint(block, x), block(x))
 
 
 def test_config_needs_gradient_checkpointing():

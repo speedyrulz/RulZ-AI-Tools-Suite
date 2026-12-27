@@ -15,6 +15,10 @@ inputs (checkpointing.checkpointed). Only tensors that need a gradient and hold 
 states, not the rotary tables, masks and timestep vectors every block shares. Unlike torch's save_on_cpu the copy out
 does not stop the CPU (up to the limit below), and nothing waits in the backward that could have streamed in ahead.
 (OneTrainer offloads activations the same way since #1476.)
+With checkpoint_save_attention the kept attention outputs stay on the GPU: a compiled block hands them to the hooks, but
+they need no gradient there, and the others keep them where no hook sees them (checkpointing._SAC_HOOKS). A compiled
+block hands its trained weights to the hooks as well. Those stay too: the model holds them on the GPU anyway, so a copy
+would free nothing, cost two transfers a step, and take the place of a block's input among the next `ahead` ones.
 
 How much GPU memory waits for the GPU. The CPU queues work and runs ahead of the GPU, and an input's memory is free only
 once its copy out has run: with nothing to stop the CPU, as many inputs stayed on the GPU as it was blocks ahead.
@@ -251,7 +255,8 @@ class ActivationOffload:
 
     def _pack(self, t: torch.Tensor):
         if (not t.is_cuda or not t.requires_grad or t.layout != torch.strided
-                or t.numel() * t.element_size() < self.min_bytes):
+                or t.numel() * t.element_size() < self.min_bytes
+                or isinstance(t, torch.nn.Parameter)):  # a trained weight: on the GPU anyway
             return t
         device = t.device
         src = t if t.is_contiguous() else t.contiguous()

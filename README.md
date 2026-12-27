@@ -11058,6 +11058,11 @@ so saved-tensor hooks around the `checkpoint()` call (`checkpointing.checkpointe
 exactly those inputs; unlike torch's `save_on_cpu` the copy out does not stop the CPU until it is two blocks ahead of
 the copies. After OneTrainer's activation offloading. Needs gradient checkpointing.
 
+With `checkpoint_save_attention` on as well, the kept attention outputs stay on the GPU and only the blocks' inputs go
+to RAM. A compiled block then also shows the hooks its trained LoRA matrices. Those stay on the GPU anyway, so they are
+left out. Before, each matrix of 1 MB or more was copied to RAM and back every step, for nothing. Tested on the CPU; the
+transfers this saves are not measured on a GPU.
+
 </details>
 
 <details><summary>How much GPU memory waits for the copies</summary>
@@ -11120,8 +11125,18 @@ is recomputed and gradients are exactly the same. It costs about tokens x hidden
 plus a small logsumexp.
 
 Auto kept-block measurement (`checkpoint_keep_blocks: -1`) includes this memory. With `torch.compile`, each block gets
-a second compiled graph, so the first steps compile longer. Block-swapped blocks with `block_swap_compile` use plain
-checkpointing. This setting needs gradient checkpointing and does not support SDXL. It is opt-in and experimental.
+a second compiled graph, so the first steps compile longer. Block-swapped blocks use plain checkpointing, compiled or
+not. This setting needs gradient checkpointing and does not support SDXL. It is opt-in and experimental.
+
+With `activation_offload` on too, the attention outputs stay on the GPU, the blocks' inputs go to RAM, and the
+gradients are still the same.
+
+Two combinations ended a run at its first step when the blocks were not compiled. Both are fixed, tested on the CPU
+and not run on a GPU:
+
+- With `activation_offload`, on PyTorch 2.16.
+- With two or more blocks in `block_swap`, on PyTorch 2.13 and newer. On older versions the swapped blocks kept their
+  attention outputs; now they recompute attention there too, with the same gradients and less GPU memory.
 
 <details><summary>Measured, and when to turn it on</summary>
 
