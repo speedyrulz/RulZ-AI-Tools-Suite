@@ -14,9 +14,8 @@ import weakref
 from array import array
 from collections import Counter
 from dataclasses import dataclass, field
-from operator import attrgetter
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 import numpy as np
 
@@ -24,7 +23,7 @@ from posematch.contract import CONF_THRESHOLD, JOINT_INDEX, NUM_JOINTS, Box, Per
 from posematch.scoring import BatchComparison, compare_batch, facing_batch, weigh_batch
 from posematch.scoring.facing import facing_label
 
-from .files import map_files
+from .files import map_files, with_tick
 from .store import (
     LibraryNotFound,
     MEMBERS_SQL,
@@ -34,6 +33,7 @@ from .store import (
 from .thumbs import thumb_name, thumbs_dir
 
 _STACK_ROWS = 4096  # saved people turned into arrays at a time
+_TOP_ROWS = 512  # entries made before a caller that wants the top only is asked whether it has enough
 # Another person of a picture is left out when the longer side of their box is less than this part of
 # the main person's: somebody far in the background. The longer side, so that someone who lies or
 # crouches beside a standing person counts. A starting value.
@@ -312,12 +312,14 @@ def _stamp_or_none(path: str) -> tuple[int, int] | None:
 
 
 def load_reference_set(
-    data_dir: str | Path, library_name: str, engine_id: str, has_joint_conf: bool
+    data_dir: str | Path, library_name: str, engine_id: str, has_joint_conf: bool,
+    tick: Callable[[], None] | None = None,
 ) -> ReferenceSet:
     """Read a library's membership and saved analyses of `engine_id`, `os.stat` each member, sort
     the files into groups, stack the saved people of every scorable file (the main ones first, the
     others without the much smaller ones) and work out their facing. Nothing depends on the query.
-    Writes nothing.
+    Writes nothing. `tick` is called now and then on this thread while the files are looked at, which
+    takes long on a slow drive; an exception of it ends the load.
     Raises LibraryError if there is no database and LibraryNotFound for an unknown name.
     """
     library_name = library_name.strip()
@@ -365,7 +367,8 @@ def load_reference_set(
             boxes.extend((x0, y0, x1, y1))
         others = conn.execute(saved_people + "> 0", (engine_id, lid)).fetchall()
         conn.execute("COMMIT")  # ends the read transaction; nothing was written
-        stamps = map_files(_stamp_or_none, [path for _, _, path in members])
+        ask = _stamp_or_none if tick is None else with_tick(_stamp_or_none, tick)
+        stamps = map_files(ask, [path for _, _, path in members])
     finally:
         if conn.in_transaction:
             conn.execute("ROLLBACK")
@@ -514,6 +517,7 @@ def rank_references(
     allow_mirror: bool = True,
     last: LastComparison | None = None,
     everyone: bool = False,
+    enough: Callable[[list[RankedEntry]], bool] | None = None,
 ) -> RankResult:
     """Score a loaded ReferenceSet against `query`, best match first. Touches no database and no
     file, never changes `refset`, and may be called again with other weights from any thread.
@@ -521,7 +525,11 @@ def rank_references(
     call before; the result is the same.
 
     With `everyone` the other people of each file are scored too, each on their own, and a file is
-    ranked by its best person."""
+    ranked by its best person.
+
+    `enough` is for a caller that shows only the top: with a big set much of the time goes into making
+    an entry per person. It is called with the best people so far, more of them each time, and `people`
+    and `ranked` end there once it says True. It is not called when nobody could be compared."""
     everyone = everyone and len(refset.rows) > refset.main_people  # else it is the same search
     t0 = time.perf_counter()
     compared = (_compare(refset, query, allow_mirror, everyone) if last is None
@@ -539,32 +547,34 @@ def rank_references(
         row = refset.rows[i]
         groups["not_enough_body"].append(GroupEntry(row.path, row.key))
 
-    rows: Iterable[ReferenceRow] = refset.rows
-    numbers: Iterable[int] = range(len(scores.ok))
+    order = np.flatnonzero(scores.ok)
+    if everyone:  # file by file, the more prominent person first
+        order = order[np.argsort(file_of[order], kind="stable")]
+    # Best first. Equal totals stay as they are: by key, and within a file by idx.
+    order = order[np.argsort(-scores.total[order], kind="stable")]
     columns = [
-        scores.ok, scores.total, scores.pose, scores.facing, scores.facing_angle_deg,
+        scores.total, scores.pose, scores.facing, scores.facing_angle_deg,
         scores.mirrored, scores.limbs_compared, scores.facing_uncertain,
     ]
-    if everyone:  # file by file, the more prominent person first
-        order = np.argsort(file_of, kind="stable")
-        numbers = order.tolist()
-        rows, columns = [refset.rows[i] for i in numbers], [c[order] for c in columns]
     people: list[RankedEntry] = []
     places = refset.places
-    # tolist() gives plain Python types (float, bool, int): the entries go to json.dumps.
-    values = zip(numbers, rows, *(c.tolist() for c in columns))
-    for number, row, ok, total, pose, facing, angle, mirrored, limbs, uncertain in values:
-        if not ok:
-            continue
-        people.append(RankedEntry(  # by position: with names it takes 1.7 times as long
-            row.path, row.key, total, pose, facing, angle, mirrored, limbs, uncertain,
-            row.reference_facing, row.reference_yaw_deg, row.people_in_reference, row.thumbnail,
-            row.file_id, row.arms_in_frame, row.legs_in_frame, row.person,
-            places, places,  # type: ignore[arg-type]  # box and image_size, see _Looked
-            number,
-        ))
-    # Equal totals stay as they are: by key, and within a file by idx.
-    people.sort(key=attrgetter("total"), reverse=True)
+    size = len(order) if enough is None else _TOP_ROWS
+    while len(people) < len(order):
+        part = order[len(people):len(people) + size]
+        size = 4 * size  # so that `enough` is asked only a few times, however many it needs
+        # tolist() gives plain Python types (float, bool, int): the entries go to json.dumps.
+        values = zip(part.tolist(), *(c[part].tolist() for c in columns))
+        for number, total, pose, facing, angle, mirrored, limbs, uncertain in values:
+            row = refset.rows[number]
+            people.append(RankedEntry(  # by position: with names it takes 1.7 times as long
+                row.path, row.key, total, pose, facing, angle, mirrored, limbs, uncertain,
+                row.reference_facing, row.reference_yaw_deg, row.people_in_reference, row.thumbnail,
+                row.file_id, row.arms_in_frame, row.legs_in_frame, row.person,
+                places, places,  # type: ignore[arg-type]  # box and image_size, see _Looked
+                number,
+            ))
+        if enough is not None and enough(people):
+            break
     for entries in groups.values():
         entries.sort(key=lambda e: e.key)
 
