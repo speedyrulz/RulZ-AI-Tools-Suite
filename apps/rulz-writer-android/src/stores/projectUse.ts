@@ -1,6 +1,7 @@
 import type { NovelProjectState } from '@shared/novel'
 import { isNotSent } from '../lib/autosave'
-import { BIG_CHANNELS, link, NotSentError } from '../lib/remote'
+import { BIG_CHANNELS } from '../lib/bigChannels'
+import { link, NotSentError } from '../lib/remote'
 import { currentComputer } from './link'
 
 // Which projects this phone holds open on the computer: the one on screen, and those that work in the background needs
