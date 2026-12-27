@@ -82,6 +82,7 @@ The newest versions in short. The boxes under the table hold the details and eve
 
 | Version | What changed |
 | --- | --- |
+| 5.28.0 | **Repeat races that ran side by side** on several GPUs with an older version: their results are not reliable. Also new: *Save now* and *Sample now*, your own noise levels for sample pictures, and leaving out pictures that cannot be read. Many fixes. |
 | 5.27.0 | Fleet downloads can go straight from a rented machine to Google Drive, to this PC, or to both. |
 | 5.26.3 | An unexpected error can no longer keep the Trainer from following the stops of rented machines, and groundwork for a second cloud. |
 | 5.26.2 | No change in the app: a trial showed that SaladCloud can end a run by itself at a set time. |
@@ -123,6 +124,14 @@ The newest versions in short. The boxes under the table hold the details and eve
 
 <details><summary>Details of 5.x and 4.170</summary>
 
+- **5.28.0: A race fix, Save now and Sample now, and fixes found by comparing with six other trainers.**
+  - **Races with one configuration per GPU (`race_parallel`) up to 5.27.0 are not reliable. Please repeat them.** Each round of probes or samples overwrote the weights of every configuration except the one on the first GPU, when their LoRAs had the same kind and rank. That changed the scores of later rounds and the saved files. Relay races and races that train one configuration at a time were not affected.
+  - **New:** *Save now* and *Sample now* on a running job, here and on vast.ai. `sample_sigmas` sets the noise levels of the sample pictures. `skip_unreadable_images` leaves broken pictures out of a run; without it, all of them are named before the model loads.
+  - **Memory:** a step that ran out of memory is tried again from a clean state. Activation offloading needs less page-locked RAM and no longer lets the GPU run far ahead. *Keep attention outputs* works again with activation offloading or block swap on new PyTorch versions when the blocks are not compiled.
+  - **Resuming:** loss watch, the held-out photos and the joined trigger word continue as they were. A fine-tune continued with fewer layers keeps what the first run trained, and Test LoRAs renders those layers too.
+  - **Trigger words:** prompts the app wrote follow the trigger word, also one set on a dataset. Recipes name the next run's subject. LoRA Isolation names the class once where the caption clearly describes the subject.
+  - **What behaves differently:** `.jfif` and `.jpe` pictures train, unless a picture of the same name lies beside them. When the run and a dataset both have a trigger word, a dropped caption becomes the dataset's word. With several resolutions or repeats, one loss watch round is a full pass through the dataset. The first start decodes each picture that has no cache once more.
+  - Tested on the CPU only. The memory changes and the race fix have not yet been tried on a graphics card.
 - **5.27.0: Fleet downloads can go to Google Drive.** Under *GPUs > Automation > Automatic downloads* you connect your Google Drive once, then choose per kind of file: this PC, Google Drive or both. Files go from the rented machine to Drive without passing through your PC, and the machine never gets your sign-in. A rental is destroyed by itself only after each file is proven to be on this PC or in Drive ([Downloads to Google Drive](RulzTrainer-Cloud-and-remote#downloads-to-google-drive-5270)).
 - **5.26.3: An unexpected error no longer stops the Trainer from following stops.** The Trainer checks open rentals before it follows up on machines that have to stop. An error it did not expect in that check skipped the follow-up for every machine, for as long as the error lasted. Now it is recorded and the follow-up goes on. The render helper also refuses an instance id that is not a number, where it could take another machine before. The rest is groundwork for SaladCloud as a second cloud, which cannot be chosen yet: vast.ai works as before.
 - **5.26.2: SaladCloud can end a run at a set time.** Nothing changes in the app, and SaladCloud cannot be chosen as a cloud yet. The developers' trial script has a new test: a schedule on SaladCloud's side ended a machine 3 seconds after the planned time, without a command from the PC, and the time could be moved while the machine ran.
