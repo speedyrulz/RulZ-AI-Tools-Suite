@@ -19,12 +19,12 @@ export function Card({ title, actions, children, className }: { title?: ReactNod
   )
 }
 
-export function Chip({ active, onClick, children, title, disabled }: { active?: boolean; onClick?: () => void; children: ReactNode; title?: string; disabled?: boolean }) {
+/** One of a single choice, or with `toggle` a switch of its own. */
+export function Chip({ active, onClick, children, title, disabled, toggle }: { active?: boolean; onClick?: () => void; children: ReactNode; title?: string; disabled?: boolean; toggle?: boolean }) {
   return (
     <button
       type="button"
-      role="radio"
-      aria-checked={!!active}
+      {...(toggle ? { 'aria-pressed': !!active } : { role: 'radio', 'aria-checked': !!active })}
       title={title}
       disabled={disabled}
       onClick={onClick}

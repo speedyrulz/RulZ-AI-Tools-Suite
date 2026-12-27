@@ -6,6 +6,10 @@ live sampling preview and progress, then the results.
 
 ## Recent versions
 
+- **0.1.2**: fixes from an audit of the screens. A number that cannot be used shows why, and which value runs use until
+  then. The queue says when there is no connection instead of "Nothing running or waiting". The Server screen says when
+  Android blocks the app's notifications. A tap on a value's name opens its options, and more buttons and fields have
+  names for screen readers.
 - **0.1.0**: first release in the suite (`RulZ-ComfyUI-Remote-0.1.0.apk`). The QR code is on RulZ ComfyUI Launcher's
   page and behind the **ComfyUI Remote for Android** button on the launcher's home page (launcher 1.38.0).
 

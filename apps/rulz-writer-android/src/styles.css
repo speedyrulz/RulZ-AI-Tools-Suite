@@ -22,6 +22,7 @@
   --body: #2a2a30;
   --link: #d0000b;
   --accent-text: #c8000b;
+  --warn-text: #8a5300;
   --danger-text: #b4000a;
   --danger-bg: #fdecec;
   --danger-border: #f5b8bb;
@@ -55,6 +56,7 @@
   --body: #d4d4d8;
   --link: #ff5961;
   --accent-text: #ff6b72;
+  --warn-text: #fcd679;
   --danger-text: #ff8a8e;
   --danger-bg: #3a0c0f;
   --danger-border: #6b1418;
@@ -93,6 +95,7 @@
   --color-danger-bg: var(--danger-bg);
   --color-danger-border: var(--danger-border);
   --color-danger-hover: var(--danger-hover);
+  --color-warn-text: var(--warn-text);
   --color-subtle: var(--subtle);
   --color-subtle-border: var(--subtle-border);
   --color-scrim: var(--scrim);

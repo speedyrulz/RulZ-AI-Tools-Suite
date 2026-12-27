@@ -29,7 +29,7 @@ export function Warnings({ list }: { list: string[] }) {
   return (
     <>
       {[...new Set(list)].map((w) => (
-        <p key={w} className="text-[12.5px] text-warn">
+        <p key={w} className="text-[12.5px] text-warn-text">
           {w}
         </p>
       ))}
@@ -220,10 +220,10 @@ export const ScenesProposalCard = memo(function ScenesProposalCard({ proposal, i
   return (
     <CardShell title={`Planned scenes (${list.length})`} note={notes.replaces ?? undefined}>
       <Warnings list={proposal.warnings} />
-      {notes.changed && <p className="text-[12.5px] text-warn">The chapter changed after this list was made.</p>}
+      {notes.changed && <p className="text-[12.5px] text-warn-text">The chapter changed after this list was made.</p>}
       {notes.stale && (
         <div className="space-y-2">
-          <p className="text-[12.5px] text-warn">{notes.stale}</p>
+          <p className="text-[12.5px] text-warn-text">{notes.stale}</p>
           <Button
             disabled={busy || !folder}
             onClick={() => folder && void start(scenesRetryRequest(folder, proposal, sceneRanges, list.length))}
@@ -232,7 +232,7 @@ export const ScenesProposalCard = memo(function ScenesProposalCard({ proposal, i
           </Button>
         </div>
       )}
-      {written && <p className="text-[13px] text-danger">{writtenNote(info)}</p>}
+      {written && <p className="text-[13px] text-danger-text">{writtenNote(info)}</p>}
       {/* No typing while Accept is on its way: what is typed then would be dropped with the card. */}
       <fieldset disabled={applying} className="m-0 min-w-0 space-y-3 border-0 p-0">
         {list.map((s, i) => (

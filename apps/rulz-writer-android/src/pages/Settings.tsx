@@ -100,7 +100,7 @@ function Notifications() {
         </Field>
       )}
       {prefs.finished && (permission === 'denied' || problem) && (
-        <div className="space-y-2 rounded-lg border border-warn/40 bg-warn/10 p-3 text-[14px] text-warn">
+        <div className="space-y-2 rounded-lg border border-warn/40 bg-warn/10 p-3 text-[14px] text-warn-text">
           <p>{problem || "Notifications are turned off for RulZ Writer in Android's settings."}</p>
           {isNative && (
             <Button size="sm" onClick={openNotificationSettings}>
@@ -273,7 +273,7 @@ export function Settings() {
               </div>
             </Field>
             <Field label="This phone's name" hint="Shown on the computer when this phone connects">
-              <Input defaultValue={device} onBlur={(e) => e.target.value.trim() !== device && void setDevice(e.target.value)} />
+              <Input aria-label="This phone's name" defaultValue={device} onBlur={(e) => e.target.value.trim() !== device && void setDevice(e.target.value)} />
             </Field>
             <Field label="Computer" hint={computer ? `${computer.host}:${computer.port}` : undefined}>
               <div className="flex flex-wrap gap-2">

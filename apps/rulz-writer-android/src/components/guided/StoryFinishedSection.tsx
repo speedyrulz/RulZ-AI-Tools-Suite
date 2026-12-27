@@ -151,7 +151,7 @@ function BookSheet() {
 
             {askLine && (
               <div className="space-y-2 rounded-xl border border-warn/30 bg-warn/10 p-2.5">
-                <p className="text-[13.5px] text-warn">{askLine}</p>
+                <p className="text-[13.5px] text-warn-text">{askLine}</p>
                 <Select value={changed} onChange={(e) => setChanged(e.target.value as 'approved' | 'file')} aria-label="Changed since approval">
                   <option value="approved">Use the approved text</option>
                   <option value="file">Use the text in the scene file now</option>

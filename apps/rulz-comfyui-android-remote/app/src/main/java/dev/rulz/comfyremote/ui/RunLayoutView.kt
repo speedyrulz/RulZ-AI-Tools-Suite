@@ -28,13 +28,17 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.SnapshotStateList
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -154,7 +158,7 @@ private fun GroupHeader(title: String, detail: String?, folded: Boolean?, onTogg
     ) {
         Text(title, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.secondary, modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
         detail?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-        if (folded != null) Icon(if (folded) Icons.Filled.KeyboardArrowDown else Icons.Filled.KeyboardArrowUp, null)
+        if (folded != null) Icon(if (folded) Icons.Filled.KeyboardArrowDown else Icons.Filled.KeyboardArrowUp, if (folded) "Show" else "Hide")
     }
 }
 
@@ -180,11 +184,14 @@ private fun ItemView(item: LayoutItem, section: SectionKind, state: RunUiState, 
             var menu by remember { mutableStateOf(false) }
             Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
                 Box {
-                    ToggleRow(
-                        item.label, item.summary, item.enabled,
-                        onToggle = { controller.setEnabled(item.node, it, item.offMode) },
-                        modifier = Modifier.combinedClickable(onClick = {}, onLongClick = { menu = true }),
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        ToggleRow(
+                            item.label, item.summary, item.enabled,
+                            onToggle = { controller.setEnabled(item.node, it, item.offMode) },
+                            modifier = Modifier.weight(1f).opensOptions { menu = true },
+                        )
+                        OptionsButton(item) { menu = true }
+                    }
                     ItemMenu(item, section, controller, menu) { menu = false }
                 }
                 if (item.node.key in state.values) {
@@ -219,20 +226,28 @@ private fun FieldView(item: FieldItem, section: SectionKind, state: RunUiState, 
         },
         inset = inset,
         trailing = {
-            if (item.control == Control.BOOLEAN) Switch(checked = (value as? JsonPrimitive)?.content == "true", onCheckedChange = { set(JsonPrimitive(it)) })
+            if (item.control == Control.BOOLEAN) {
+                Switch(
+                    checked = (value as? JsonPrimitive)?.content == "true",
+                    onCheckedChange = { set(JsonPrimitive(it)) },
+                    modifier = Modifier.semantics { contentDescription = item.label },
+                )
+            }
         },
     ) {
         when (item.control) {
-            Control.TEXT -> TextValue(field, value, set)
+            Control.TEXT -> TextValue(field, item.label, value, set)
             Control.PROMPT -> PromptField(field, item.label, value, set)
-            Control.NUMBER -> NumberControl(field, value, set)
+            Control.NUMBER -> NumberFrame(item) { NumberControl(field, value, set) }
             Control.SEED ->
-                SeedControl(
-                    field, value, state.controlOf(field), state.lastUsed[field.key], set,
-                    onControl = { mode -> field.control?.let { controller.setValue(it, JsonPrimitive(mode)) } },
-                )
+                NumberFrame(item) {
+                    SeedControl(
+                        field, value, state.controlOf(field), state.lastUsed[field.key], set,
+                        onControl = { mode -> field.control?.let { controller.setValue(it, JsonPrimitive(mode)) } },
+                    )
+                }
             Control.BOOLEAN -> {}
-            Control.COMBO -> ComboField(field, value, set)
+            Control.COMBO -> ComboField(field, item.label, value, set)
             Control.MODEL -> ModelField(field, value, set)
             Control.MEDIA -> MediaField(controller, field, value, images, state.uploading != null, set)
             Control.IMAGE_BATCH -> {
@@ -254,7 +269,31 @@ private fun FieldView(item: FieldItem, section: SectionKind, state: RunUiState, 
     }
 }
 
-/** Label row (long-press or ⋮ for pin, hide, rename, move), a reset once changed, then the control. */
+/** What a [NumberField] and the row around it tell each other: the item's name, and why the text in a narrow box cannot be used. */
+internal class NumberBox(val label: String) {
+    var problem by mutableStateOf<String?>(null)
+}
+
+internal val LocalNumberBox = staticCompositionLocalOf<NumberBox?> { null }
+
+/** A number's control, with the box's message under the whole row when the box is too narrow for it (beside a slider). */
+@Composable
+private fun NumberFrame(item: FieldItem, content: @Composable () -> Unit) {
+    val box = remember(item.field.key, item.label) { NumberBox(item.label) }
+    CompositionLocalProvider(LocalNumberBox provides box, content = content)
+    box.problem?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+}
+
+/** A tap or a long press on a label row opens the same menu as its ⋮ button. */
+private fun Modifier.opensOptions(onOpen: () -> Unit): Modifier =
+    combinedClickable(onClickLabel = "Show options", onLongClickLabel = "Show options", onLongClick = onOpen, onClick = onOpen)
+
+@Composable
+private fun OptionsButton(item: LayoutItem, onOpen: () -> Unit) {
+    IconButton(onClick = onOpen) { Icon(Icons.Filled.MoreVert, "Options for ${item.label}", tint = MaterialTheme.colorScheme.outline) }
+}
+
+/** Label row (tap, long-press or ⋮ for pin, hide, rename, move), a reset once changed, then the control. */
 @Composable
 private fun ItemFrame(
     item: LayoutItem,
@@ -272,7 +311,7 @@ private fun ItemFrame(
     Column(Modifier.fillMaxWidth().padding(horizontal = if (inset) 0.dp else 16.dp, vertical = 4.dp)) {
         Box {
             Row(
-                Modifier.fillMaxWidth().combinedClickable(onClick = {}, onLongClick = { menu = true }),
+                Modifier.fillMaxWidth().opensOptions { menu = true },
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
@@ -284,7 +323,7 @@ private fun ItemFrame(
                 )
                 trailing()
                 if (changed) TextButton(onClick = onReset) { Text("Reset") }
-                IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "Options for ${item.label}", tint = MaterialTheme.colorScheme.outline) }
+                OptionsButton(item) { menu = true }
             }
             ItemMenu(item, section, controller, menu) { menu = false }
         }

@@ -85,7 +85,7 @@ export function PlanSection() {
           <Facts label="Ending" value={plan.ending} />
           {missing.length > 0 && (
             <div className="space-y-1.5">
-              <p className="text-[13px] text-warn">Not in the story bible: {missing.join(', ')}</p>
+              <p className="text-[13px] text-warn-text">Not in the story bible: {missing.join(', ')}</p>
               <div className="flex flex-wrap gap-2">
                 {missing.map((m) => (
                   <Button key={m} size="sm" onClick={() => addMissing(m)}>

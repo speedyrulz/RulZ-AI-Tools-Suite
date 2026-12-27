@@ -69,7 +69,7 @@ With a model marked **Rental** or **OpenRouter**, your text is sent to that rent
 <details><summary>Story bible and checks: the details</summary>
 
 - **Story bible**: list, edit, create and delete entries.
-- **Tracked state**: the facts recorded in a scene, ended in it, and true after it; **Update state** proposals you tick and apply; add, end and remove facts.
+- **Tracked state**: the facts recorded in a scene, ended in it, and true after it; **Update state** proposals you tick and apply; add, end and remove facts (removing asks first since 0.24.2).
 - **Consistency check**: findings for a scene. **Show in the text** selects the quote; **Dismiss** hides a finding and **Bring back** shows it again.
 - **Chapter check** (0.18.0): on the Check page, **Check this chapter** runs the scene check for every scene in order and keeps the findings on the phone. Scenes already checked with the same text are skipped. It goes on by itself after a restart or a lost connection, once the project is open again. It pauses when the computer is busy (**Resume** goes on), and gives one summary at the end.
 - **Interview**: talk with a character, and add answers to their voice notes.
@@ -78,7 +78,7 @@ With a model marked **Rental** or **OpenRouter**, your text is sent to that rent
 
 <details><summary>Adventures: the details</summary>
 
-- **Adventures** (0.2.0): the **Adventures** button on the Projects page. Start a new adventure (your own idea or from a Writing project), tap a choice or type what you do, go back to any passage and take another path, **Try again**, **New choices**, **Edit** (text, choices, inventory, stats, facts), change the adventure's settings, and share or copy the story as Markdown. Passages are written on the computer, so one is kept while the phone sleeps. The phone keeps its own place in the story. Deleting an adventure or a branch is done on the computer. Since 0.24.0 each passage has a speaker button and shows what it changed, the map shows previews and where you are, and **Read new passages aloud** in the adventure's Settings reads the passages you start on this phone.
+- **Adventures** (0.2.0): the **Adventures** button on the Projects page. Start a new adventure (your own idea or from a Writing project), tap a choice or type what you do, go back to any passage and take another path, **Try again**, **New choices**, **Edit** (text, choices, inventory, stats, facts), change the adventure's settings, and share or copy the story as Markdown. Passages are written on the computer, so one is kept while the phone sleeps. The phone keeps its own place in the story. Deleting an adventure or a branch is done on the computer. Since 0.24.2 a new adventure you have not started yet keeps what you typed when you leave the page, until the app closes or you use another computer, and a starter idea asks before it replaces text you typed. Since 0.24.0 each passage has a speaker button and shows what it changed, the map shows previews and where you are, and **Read new passages aloud** in the adventure's Settings reads the passages you start on this phone.
 
 </details>
 
@@ -134,6 +134,7 @@ Since 0.19.0 the phone keeps a copy of every project you open while the computer
 
 | Version | Highlights |
 | --- | --- |
+| **0.24.2** (2026-12-27) | Fixes from an audit of the screens: the two changes above, easier to read warnings in the light theme, and names on fields and the open tab for screen readers. |
 | **0.24.0** (2026-12-24) | **Listen, and play better.** Hear a **whole chapter**, with pause, skip and speed; leaving the app pauses the reading instead of ending it, and the screen stays on. **Adventures**: a speaker on each passage, new passages read aloud if you turn it on, what changed in each passage (such as "Health 10 → 8"), and a map with previews, **You are here** and **The end**. An adventure opens at the start of its latest passage. Not yet tried on a phone. |
 | **0.23.0** (2026-12-24) | **Find it, and know when it is done.** Search works without the computer and looks through the **story bible** too. Notifications also cover **adventure passages** you start on the phone and **Guided** chapter plans and scenes, and a dropped connection no longer keeps the phone awake for more than 10 minutes. **Chapters and scenes** opens at your scene, finds scenes by text or status, and can move a scene to another chapter. **Replace all** and **Undo** wait until the computer has opened the project. Not yet tried on a phone. |
 | **0.22.0** (2026-12-24) | **Take only what you like.** Tick the parts of an AI result you want, or edit it before you accept it. **Retry** with a changed note, and keep the notes you use often as **Saved instructions**. Fix: when you stopped a job, the alternatives it had finished were hidden; now you can still use them. Not yet tried on a phone. |

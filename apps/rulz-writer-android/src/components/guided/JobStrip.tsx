@@ -37,7 +37,7 @@ export function JobStrip() {
       )}
       {job.status === 'error' && (
         <div className="space-y-2">
-          <p className="text-[14px] text-danger">{job.error ?? 'The planning did not work.'}</p>
+          <p className="text-[14px] text-danger-text">{job.error ?? 'The planning did not work.'}</p>
           <div className="flex gap-2">
             <Button disabled={busy} onClick={() => void retry()}>
               Retry
@@ -50,7 +50,7 @@ export function JobStrip() {
       )}
       {failedChapters > 0 && !running && (
         <div className="space-y-1">
-          <p className="text-[13.5px] text-warn">
+          <p className="text-[13.5px] text-warn-text">
             {failedChapters === 1 ? '1 chapter could not be planned' : `${failedChapters} chapters could not be planned`}. Plan all remaining again to try them.
           </p>
           {job.status === 'done' && (

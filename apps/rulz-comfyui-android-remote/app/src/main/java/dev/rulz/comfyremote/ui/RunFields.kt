@@ -28,6 +28,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -35,6 +36,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.error
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -103,8 +107,14 @@ internal fun NumberField(field: FormField, value: JsonElement, onValue: (JsonEle
         }
     }
 
-    val invalid = parse(text) == null
-    val error = if (invalid && showRange) rangeText(isInt, min, max) else null
+    val problem = if (parse(text) == null) numberProblem(isInt, min, max, external.takeIf { parse(it) != null }.orEmpty()) else null
+    val box = LocalNumberBox.current
+    if (box != null && !showRange) {
+        DisposableEffect(box, problem) {
+            box.problem = problem
+            onDispose { box.problem = null }
+        }
+    }
     OutlinedTextField(
         value = text,
         onValueChange = { input ->
@@ -112,8 +122,8 @@ internal fun NumberField(field: FormField, value: JsonElement, onValue: (JsonEle
             parse(input)?.let(onValue)
         },
         singleLine = true,
-        isError = invalid,
-        supportingText = error?.let { { Text(it) } },
+        isError = problem != null,
+        supportingText = problem?.takeIf { showRange }?.let { { Text(it) } },
         keyboardOptions = KeyboardOptions(
             keyboardType = when {
                 min != null && min.signum() >= 0 -> if (isInt) KeyboardType.Number else KeyboardType.Decimal
@@ -121,9 +131,22 @@ internal fun NumberField(field: FormField, value: JsonElement, onValue: (JsonEle
                 else -> KeyboardType.Text
             },
         ),
-        modifier = modifier,
+        modifier = modifier.semantics {
+            contentDescription = spokenField(box?.label ?: field.name, text)
+            if (problem != null) error(problem)
+        },
     )
 }
+
+/**
+ * What a screen reader says for a value whose label is drawn outside its control. The value is part
+ * of it, because a description can be read instead of the text in the box.
+ */
+internal fun spokenField(name: String, value: String): String = if (value.isEmpty()) name else "$name, $value"
+
+/** Text that cannot be used is never sent, so say what is expected and which value a run takes meanwhile. */
+internal fun numberProblem(isInt: Boolean, min: BigDecimal?, max: BigDecimal?, used: String): String =
+    rangeText(isInt, min, max) + "." + if (used.isEmpty()) "" else " Until then runs use $used."
 
 private fun rangeText(isInt: Boolean, min: BigDecimal?, max: BigDecimal?): String {
     val kind = if (isInt) "A whole number" else "A number"
@@ -163,7 +186,7 @@ internal fun ControlMenu(mode: String, onControl: (String) -> Unit, modifier: Mo
 }
 
 @Composable
-internal fun TextValue(field: FormField, value: JsonElement, onValue: (JsonElement) -> Unit) {
+internal fun TextValue(field: FormField, label: String, value: JsonElement, onValue: (JsonElement) -> Unit) {
     val external = (value as? JsonPrimitive)?.takeUnless { it is JsonNull }?.content.orEmpty()
     val (text, setText) = rememberSyncedText(field.key, external)
     val multiline = field.kind == FieldKind.MULTILINE_TEXT
@@ -176,14 +199,17 @@ internal fun TextValue(field: FormField, value: JsonElement, onValue: (JsonEleme
         singleLine = !multiline,
         minLines = if (multiline) 2 else 1,
         maxLines = if (multiline) 10 else 1,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().semantics { contentDescription = spokenField(label, text) },
     )
 }
 
 @Composable
-internal fun ComboField(field: FormField, value: JsonElement, onValue: (JsonElement) -> Unit) {
+internal fun ComboField(field: FormField, label: String, value: JsonElement, onValue: (JsonElement) -> Unit) {
     var open by remember { mutableStateOf(false) }
-    OutlinedCard(onClick = { open = true }, modifier = Modifier.fillMaxWidth()) {
+    OutlinedCard(
+        onClick = { open = true },
+        modifier = Modifier.fillMaxWidth().semantics { contentDescription = spokenField(label, display(value)) },
+    ) {
         Row(Modifier.padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(display(value), style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             Icon(Icons.Filled.ArrowDropDown, null)

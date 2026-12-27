@@ -1,5 +1,7 @@
 package dev.rulz.comfyremote.ui
 
+import android.content.Intent
+import android.provider.Settings
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -19,6 +21,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -40,17 +43,27 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.app.NotificationManagerCompat
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.rulz.comfy.core.ServerAddress
 import dev.rulz.comfyremote.AppViewModel
 import dev.rulz.comfyremote.ServerState
 import dev.rulz.comfyremote.SocketState
@@ -136,6 +149,10 @@ private fun AddressCard(state: ServerState, onChange: (String) -> Unit, onConnec
     }
 }
 
+/** Whether [saved], as it was typed, is the server at [connectedTo], whatever stands in the address box now. */
+internal fun isConnectedTo(saved: String, connectedTo: String?): Boolean =
+    connectedTo != null && ServerAddress.parse(saved).getOrNull()?.toString() == connectedTo
+
 /** The addresses used before: tap one to switch to it. */
 @Composable
 private fun SavedServersCard(state: ServerState, openRuns: Int, onConnect: (String) -> Unit, onForget: (String) -> Unit) {
@@ -150,13 +167,13 @@ private fun SavedServersCard(state: ServerState, openRuns: Int, onConnect: (Stri
                 )
             }
             for (address in state.saved) {
-                val current = state.connectedTo != null && address.trim() == state.addressInput.trim()
+                val current = isConnectedTo(address, state.connectedTo)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f).clickable(enabled = !state.connecting) { onConnect(address) }.padding(vertical = 10.dp)) {
                         Text(address, style = MaterialTheme.typography.bodyMedium, fontWeight = if (current) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         if (current) Text("Connected", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                     }
-                    TextButton(onClick = { onForget(address) }) { Text("Remove") }
+                    TextButton(onClick = { onForget(address) }, modifier = Modifier.semantics { contentDescription = "Remove $address" }) { Text("Remove") }
                 }
             }
         }
@@ -165,8 +182,18 @@ private fun SavedServersCard(state: ServerState, openRuns: Int, onConnect: (Stri
 
 @Composable
 private fun BackgroundCard(enabled: Boolean, onChange: (Boolean) -> Unit) {
+    val context = LocalContext.current
+    var allowed by remember { mutableStateOf(NotificationManagerCompat.from(context).areNotificationsEnabled()) }
+    // Looked up again on every return to the app, which may be from Android's settings.
+    LifecycleResumeEffect(Unit) {
+        allowed = NotificationManagerCompat.from(context).areNotificationsEnabled()
+        onPauseOrDispose { }
+    }
     Card(Modifier.fillMaxWidth()) {
-        Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier.toggleable(value = enabled, role = Role.Switch, onValueChange = onChange).padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Column(Modifier.weight(1f)) {
                 Text("Follow runs in the background", style = MaterialTheme.typography.titleMedium)
                 Text(
@@ -177,7 +204,19 @@ private fun BackgroundCard(enabled: Boolean, onChange: (Boolean) -> Unit) {
                 )
             }
             Spacer(Modifier.width(12.dp))
-            Switch(checked = enabled, onCheckedChange = onChange)
+            Switch(checked = enabled, onCheckedChange = null)
+        }
+        if (enabled && !allowed) {
+            Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp)) {
+                Text(
+                    "Notifications are not allowed for this app yet, or are turned off, so none are shown.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.tertiary,
+                )
+                TextButton(onClick = {
+                    context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
+                }) { Text("Notification settings") }
+            }
         }
     }
 }
