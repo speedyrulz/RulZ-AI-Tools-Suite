@@ -12302,8 +12302,8 @@
      "turbo_mode": ["none", "community reports: Ideogram 4's turbo LoRA at CFG 1 wrecks character LoRAs, so previews and probes render the full 20 steps at guidance 7. The guidance pass runs on the model you train, not Ideogram's separate unconditional model, so samples only approximate: judge final checkpoints in ComfyUI with the LoRA on both models (main 1.0, unconditional about 0.2-0.5)"]
     },
     "review": {
-     "issues": [["info", "Downloads on start (cached after the first run): ideogram4_int8_convrot.safetensors, qwen3vl_8b_int8_convrot.safetensors, flux2-vae.safetensors"], ["warning", "Probes render in 8 steps without a turbo LoRA, so they come out unfinished and their likeness scores mean little. Set a turbo LoRA or raise the probe steps (Samples & probes page, Advanced)."]],
-     "rows": [["Job", "my_lora  ->  output/my_lora/"], ["Dataset", "alice: 40 images, 40 captioned"], ["Trigger word", "(none)"], ["Resolution", "1 MP"], ["Training", "4000 steps, batch 1, lr 1e-05, automagic3"], ["Model", "Ideogram-4 (single files, downloaded on start)"], ["GPUs", "single GPU (cuda:0); model quant auto, text encoder quant auto"], ["Adapter", "LoKr, factor 4"], ["Memory", "gradient checkpointing on; no block swap"], ["Previews", "20 steps, CFG 7, plain model"], ["Options", "weight average 0.98"], ["Experimental", "none"], ["Saving", "every 500 steps; samples every 500 steps (3 prompts)"], ["Likeness", "face focus: references from your photos (face and body), likeness check every 25 steps"]]
+     "issues": [["info", "Downloads on start (cached after the first run): ideogram4_int8_convrot.safetensors, qwen3vl_8b_int8_convrot.safetensors, flux2-vae.safetensors, ideogram_4_unconditional_lora_r16.safetensors"], ["warning", "Probes render in 8 steps without a turbo LoRA, so they come out unfinished and their likeness scores mean little. Set a turbo LoRA or raise the probe steps (Samples & probes page, Advanced)."]],
+     "rows": [["Job", "my_lora  ->  output/my_lora/"], ["Dataset", "alice: 40 images, 40 captioned"], ["Trigger word", "(none)"], ["Resolution", "1 MP"], ["Training", "4000 steps, batch 1, lr 1e-05, automagic3"], ["Model", "Ideogram-4 (single files, downloaded on start)"], ["GPUs", "single GPU (cuda:0); model quant auto, text encoder quant auto"], ["Adapter", "LoKr, factor 4"], ["Memory", "gradient checkpointing on; no block swap"], ["Previews", "20 steps, CFG 7, plain model + the Guidance LoRA (the pass without the prompt only)"], ["Options", "weight average 0.98"], ["Experimental", "none"], ["Saving", "every 500 steps; samples every 500 steps (3 prompts)"], ["Likeness", "face focus: references from your photos (face and body), likeness check every 25 steps"]]
     },
     "rows": {
      "batch_size": "Small batches with more steps beat large batches for LoRAs; on Ideogram 4 batches above 1 spiked memory and trained oddly (community reports).",
@@ -12326,6 +12326,7 @@
     },
     "step": "model Ideogram-4",
     "values": {
+     "guidance_lora_mode": "auto",
      "learning_rate": 1e-05,
      "lokr_factor": 4,
      "model_preset": "Ideogram-4",
@@ -12422,6 +12423,7 @@
     },
     "step": "model Krea-2-Raw",
     "values": {
+     "guidance_lora_mode": "none",
      "learning_rate": 0.0001,
      "lokr_factor": 8,
      "model_preset": "Krea-2-Raw",
@@ -13516,8 +13518,8 @@
      "turbo_mode": ["none", "community reports: Ideogram 4's turbo LoRA at CFG 1 wrecks character LoRAs, so previews and probes render the full 20 steps at guidance 7. The guidance pass runs on the model you train, not Ideogram's separate unconditional model, so samples only approximate: judge final checkpoints in ComfyUI with the LoRA on both models (main 1.0, unconditional about 0.2-0.5)"]
     },
     "review": {
-     "issues": [["info", "Downloads on start (cached after the first run): ideogram4_int8_convrot.safetensors, qwen3vl_8b_int8_convrot.safetensors, flux2-vae.safetensors"], ["warning", "Probes render in 8 steps without a turbo LoRA, so they come out unfinished and their likeness scores mean little. Set a turbo LoRA or raise the probe steps (Samples & probes page, Advanced)."]],
-     "rows": [["Job", "my_lora  ->  output/my_lora/"], ["Dataset", "alice: 40 images, 40 captioned"], ["Trigger word", "(none)"], ["Resolution", "1 MP"], ["Training", "4000 steps, batch 1, lr 1e-05, automagic3"], ["Model", "Ideogram-4 (single files, downloaded on start)"], ["GPUs", "single GPU (cuda:0); model quant auto, text encoder quant auto"], ["Adapter", "LoKr, factor 4"], ["Memory", "gradient checkpointing on; no block swap"], ["Previews", "20 steps, CFG 7, plain model"], ["Options", "weight average 0.98"], ["Experimental", "none"], ["Saving", "every 500 steps; samples every 500 steps (3 prompts)"], ["Likeness", "face focus: references from your photos (face and body), likeness check every 25 steps"]]
+     "issues": [["info", "Downloads on start (cached after the first run): ideogram4_int8_convrot.safetensors, qwen3vl_8b_int8_convrot.safetensors, flux2-vae.safetensors, ideogram_4_unconditional_lora_r16.safetensors"], ["warning", "Probes render in 8 steps without a turbo LoRA, so they come out unfinished and their likeness scores mean little. Set a turbo LoRA or raise the probe steps (Samples & probes page, Advanced)."]],
+     "rows": [["Job", "my_lora  ->  output/my_lora/"], ["Dataset", "alice: 40 images, 40 captioned"], ["Trigger word", "(none)"], ["Resolution", "1 MP"], ["Training", "4000 steps, batch 1, lr 1e-05, automagic3"], ["Model", "Ideogram-4 (single files, downloaded on start)"], ["GPUs", "single GPU (cuda:0); model quant auto, text encoder quant auto"], ["Adapter", "LoKr, factor 4"], ["Memory", "gradient checkpointing on; no block swap"], ["Previews", "20 steps, CFG 7, plain model + the Guidance LoRA (the pass without the prompt only)"], ["Options", "weight average 0.98"], ["Experimental", "none"], ["Saving", "every 500 steps; samples every 500 steps (3 prompts)"], ["Likeness", "face focus: references from your photos (face and body), likeness check every 25 steps"]]
     },
     "rows": {
      "batch_size": "Small batches with more steps beat large batches for LoRAs; on Ideogram 4 batches above 1 spiked memory and trained oddly (community reports).",
@@ -13540,6 +13542,7 @@
     },
     "step": "model Ideogram-4",
     "values": {
+     "guidance_lora_mode": "auto",
      "learning_rate": 1e-05,
      "lokr_factor": 4,
      "model_preset": "Ideogram-4",
@@ -13592,8 +13595,8 @@
      "block_swap": [0, "the model fits 24 GB as it is (counting 7.8 GB more for the LoKr (factor 4), its gradients and adamw state and weight average than a default rank-16 LoRA's); swapping only slows the steps"]
     },
     "review": {
-     "issues": [["info", "Downloads on start (cached after the first run): ideogram4_int8_convrot.safetensors, qwen3vl_8b_int8_convrot.safetensors, flux2-vae.safetensors"], ["warning", "Probes render in 8 steps without a turbo LoRA, so they come out unfinished and their likeness scores mean little. Set a turbo LoRA or raise the probe steps (Samples & probes page, Advanced)."]],
-     "rows": [["Job", "my_lora  ->  output/my_lora/"], ["Dataset", "alice: 40 images, 40 captioned"], ["Trigger word", "(none)"], ["Resolution", "1 MP"], ["Training", "4000 steps, batch 1, lr 1e-05, adamw"], ["Model", "Ideogram-4 (single files, downloaded on start)"], ["GPUs", "single GPU (cuda:0); model quant auto, text encoder quant auto"], ["Adapter", "LoKr, factor 4"], ["Memory", "gradient checkpointing on; no block swap"], ["Previews", "20 steps, CFG 7, plain model"], ["Options", "weight average 0.98"], ["Experimental", "Optimizer"], ["Saving", "every 500 steps; samples every 500 steps (3 prompts)"], ["Likeness", "face focus: references from your photos (face and body), likeness check every 25 steps"]]
+     "issues": [["info", "Downloads on start (cached after the first run): ideogram4_int8_convrot.safetensors, qwen3vl_8b_int8_convrot.safetensors, flux2-vae.safetensors, ideogram_4_unconditional_lora_r16.safetensors"], ["warning", "Probes render in 8 steps without a turbo LoRA, so they come out unfinished and their likeness scores mean little. Set a turbo LoRA or raise the probe steps (Samples & probes page, Advanced)."]],
+     "rows": [["Job", "my_lora  ->  output/my_lora/"], ["Dataset", "alice: 40 images, 40 captioned"], ["Trigger word", "(none)"], ["Resolution", "1 MP"], ["Training", "4000 steps, batch 1, lr 1e-05, adamw"], ["Model", "Ideogram-4 (single files, downloaded on start)"], ["GPUs", "single GPU (cuda:0); model quant auto, text encoder quant auto"], ["Adapter", "LoKr, factor 4"], ["Memory", "gradient checkpointing on; no block swap"], ["Previews", "20 steps, CFG 7, plain model + the Guidance LoRA (the pass without the prompt only)"], ["Options", "weight average 0.98"], ["Experimental", "Optimizer"], ["Saving", "every 500 steps; samples every 500 steps (3 prompts)"], ["Likeness", "face focus: references from your photos (face and body), likeness check every 25 steps"]]
     },
     "rows": {
      "block_swap": "The model fits 24 GB as it is (counting 7.8 GB more for the LoKr (factor 4), its gradients and adamw state and weight average than a default rank-16 LoRA's); swapping only slows the steps."
@@ -13643,8 +13646,8 @@
      "block_swap": [0, "the model fits 24 GB as it is (counting 4.0 GB more for the LoKr (factor 4), its gradients and automagic3 state and weight average than a default rank-16 LoRA's); swapping only slows the steps"]
     },
     "review": {
-     "issues": [["info", "Downloads on start (cached after the first run): ideogram4_int8_convrot.safetensors, qwen3vl_8b_int8_convrot.safetensors, flux2-vae.safetensors"], ["warning", "Probes render in 8 steps without a turbo LoRA, so they come out unfinished and their likeness scores mean little. Set a turbo LoRA or raise the probe steps (Samples & probes page, Advanced)."]],
-     "rows": [["Job", "my_lora  ->  output/my_lora/"], ["Dataset", "alice: 40 images, 40 captioned"], ["Trigger word", "(none)"], ["Resolution", "1 MP"], ["Training", "4000 steps, batch 1, lr 1e-05, automagic3"], ["Model", "Ideogram-4 (single files, downloaded on start)"], ["GPUs", "single GPU (cuda:0); model quant auto, text encoder quant auto"], ["Adapter", "LoKr, factor 4"], ["Memory", "gradient checkpointing on; no block swap"], ["Previews", "20 steps, CFG 7, plain model"], ["Options", "weight average 0.98"], ["Experimental", "none"], ["Saving", "every 500 steps; samples every 500 steps (3 prompts)"], ["Likeness", "face focus: references from your photos (face and body), likeness check every 25 steps"]]
+     "issues": [["info", "Downloads on start (cached after the first run): ideogram4_int8_convrot.safetensors, qwen3vl_8b_int8_convrot.safetensors, flux2-vae.safetensors, ideogram_4_unconditional_lora_r16.safetensors"], ["warning", "Probes render in 8 steps without a turbo LoRA, so they come out unfinished and their likeness scores mean little. Set a turbo LoRA or raise the probe steps (Samples & probes page, Advanced)."]],
+     "rows": [["Job", "my_lora  ->  output/my_lora/"], ["Dataset", "alice: 40 images, 40 captioned"], ["Trigger word", "(none)"], ["Resolution", "1 MP"], ["Training", "4000 steps, batch 1, lr 1e-05, automagic3"], ["Model", "Ideogram-4 (single files, downloaded on start)"], ["GPUs", "single GPU (cuda:0); model quant auto, text encoder quant auto"], ["Adapter", "LoKr, factor 4"], ["Memory", "gradient checkpointing on; no block swap"], ["Previews", "20 steps, CFG 7, plain model + the Guidance LoRA (the pass without the prompt only)"], ["Options", "weight average 0.98"], ["Experimental", "none"], ["Saving", "every 500 steps; samples every 500 steps (3 prompts)"], ["Likeness", "face focus: references from your photos (face and body), likeness check every 25 steps"]]
     },
     "rows": {
      "block_swap": "The model fits 24 GB as it is (counting 4.0 GB more for the LoKr (factor 4), its gradients and automagic3 state and weight average than a default rank-16 LoRA's); swapping only slows the steps."
@@ -13738,6 +13741,7 @@
     },
     "step": "model Krea-2-Raw",
     "values": {
+     "guidance_lora_mode": "none",
      "learning_rate": 0.0001,
      "lokr_factor": 8,
      "model_preset": "Krea-2-Raw",
@@ -14017,8 +14021,8 @@
      "turbo_mode": ["none", "community reports: Ideogram 4's turbo LoRA at CFG 1 wrecks character LoRAs, so previews and probes render the full 20 steps at guidance 7. The guidance pass runs on the model you train, not Ideogram's separate unconditional model, so samples only approximate: judge final checkpoints in ComfyUI with the LoRA on both models (main 1.0, unconditional about 0.2-0.5)"]
     },
     "review": {
-     "issues": [["info", "Downloads on start (cached after the first run): ideogram4_int8_convrot.safetensors, qwen3vl_8b_int8_convrot.safetensors, flux2-vae.safetensors"], ["warning", "Probes render in 8 steps without a turbo LoRA, so they come out unfinished and their likeness scores mean little. Set a turbo LoRA or raise the probe steps (Samples & probes page, Advanced)."]],
-     "rows": [["Job", "my_lora  ->  output/my_lora/"], ["Dataset", "alice: 40 images, 40 captioned"], ["Trigger word", "(none)"], ["Resolution", "1 MP"], ["Training", "4000 steps, batch 1, lr 1e-05, automagic3"], ["Model", "Ideogram-4 (single files, downloaded on start)"], ["GPUs", "single GPU (cuda:0); model quant auto, text encoder quant auto"], ["Adapter", "LoKr, factor 4"], ["Memory", "gradient checkpointing on; no block swap"], ["Previews", "20 steps, CFG 7, plain model"], ["Options", "weight average 0.98"], ["Experimental", "none"], ["Saving", "every 500 steps; samples every 500 steps (3 prompts)"], ["Likeness", "face focus: references from your photos (face and body), likeness check every 25 steps"]]
+     "issues": [["info", "Downloads on start (cached after the first run): ideogram4_int8_convrot.safetensors, qwen3vl_8b_int8_convrot.safetensors, flux2-vae.safetensors, ideogram_4_unconditional_lora_r16.safetensors"], ["warning", "Probes render in 8 steps without a turbo LoRA, so they come out unfinished and their likeness scores mean little. Set a turbo LoRA or raise the probe steps (Samples & probes page, Advanced)."]],
+     "rows": [["Job", "my_lora  ->  output/my_lora/"], ["Dataset", "alice: 40 images, 40 captioned"], ["Trigger word", "(none)"], ["Resolution", "1 MP"], ["Training", "4000 steps, batch 1, lr 1e-05, automagic3"], ["Model", "Ideogram-4 (single files, downloaded on start)"], ["GPUs", "single GPU (cuda:0); model quant auto, text encoder quant auto"], ["Adapter", "LoKr, factor 4"], ["Memory", "gradient checkpointing on; no block swap"], ["Previews", "20 steps, CFG 7, plain model + the Guidance LoRA (the pass without the prompt only)"], ["Options", "weight average 0.98"], ["Experimental", "none"], ["Saving", "every 500 steps; samples every 500 steps (3 prompts)"], ["Likeness", "face focus: references from your photos (face and body), likeness check every 25 steps"]]
     },
     "rows": {
      "batch_size": "Small batches with more steps beat large batches for LoRAs; on Ideogram 4 batches above 1 spiked memory and trained oddly (community reports).",
@@ -14041,6 +14045,7 @@
     },
     "step": "model Ideogram-4",
     "values": {
+     "guidance_lora_mode": "auto",
      "learning_rate": 1e-05,
      "lokr_factor": 4,
      "model_preset": "Ideogram-4",
@@ -14090,8 +14095,8 @@
    },
    {
     "review": {
-     "issues": [["info", "Downloads on start (cached after the first run): ideogram4_int8_convrot.safetensors, qwen3vl_8b_int8_convrot.safetensors, flux2-vae.safetensors"], ["warning", "Probes render in 8 steps without a turbo LoRA, so they come out unfinished and their likeness scores mean little. Set a turbo LoRA or raise the probe steps (Samples & probes page, Advanced)."]],
-     "rows": [["Job", "my_lora  ->  output/my_lora/"], ["Dataset", "alice: 40 images, 40 captioned"], ["Trigger word", "(none)"], ["Resolution", "1 MP"], ["Training", "4000 steps, batch 1, lr 3e-05, automagic3"], ["Model", "Ideogram-4 (single files, downloaded on start)"], ["GPUs", "single GPU (cuda:0); model quant auto, text encoder quant auto"], ["Adapter", "LoKr, factor 4"], ["Memory", "gradient checkpointing on; no block swap"], ["Previews", "20 steps, CFG 7, plain model"], ["Options", "weight average 0.98"], ["Experimental", "none"], ["Saving", "every 500 steps; samples every 500 steps (3 prompts)"], ["Likeness", "face focus: references from your photos (face and body), likeness check every 25 steps"]]
+     "issues": [["info", "Downloads on start (cached after the first run): ideogram4_int8_convrot.safetensors, qwen3vl_8b_int8_convrot.safetensors, flux2-vae.safetensors, ideogram_4_unconditional_lora_r16.safetensors"], ["warning", "Probes render in 8 steps without a turbo LoRA, so they come out unfinished and their likeness scores mean little. Set a turbo LoRA or raise the probe steps (Samples & probes page, Advanced)."]],
+     "rows": [["Job", "my_lora  ->  output/my_lora/"], ["Dataset", "alice: 40 images, 40 captioned"], ["Trigger word", "(none)"], ["Resolution", "1 MP"], ["Training", "4000 steps, batch 1, lr 3e-05, automagic3"], ["Model", "Ideogram-4 (single files, downloaded on start)"], ["GPUs", "single GPU (cuda:0); model quant auto, text encoder quant auto"], ["Adapter", "LoKr, factor 4"], ["Memory", "gradient checkpointing on; no block swap"], ["Previews", "20 steps, CFG 7, plain model + the Guidance LoRA (the pass without the prompt only)"], ["Options", "weight average 0.98"], ["Experimental", "none"], ["Saving", "every 500 steps; samples every 500 steps (3 prompts)"], ["Likeness", "face focus: references from your photos (face and body), likeness check every 25 steps"]]
     },
     "rows": {
      "learning_rate": "Recommended: 1e-05. The start rate (Automagic raises it itself): community reports say a higher start bakes in artifacts. Min lr stays at 2e-5, which is not below the start, so the trainer lowers the floor to a fifth of it: 2e-6 (the rate can sink to there)."
@@ -14185,6 +14190,7 @@
     },
     "step": "model Krea-2-Raw",
     "values": {
+     "guidance_lora_mode": "none",
      "lokr_factor": 8,
      "model_preset": "Krea-2-Raw",
      "network_type": "lora",
@@ -15296,8 +15302,8 @@
      "weight_decay": "<gone>"
     },
     "review": {
-     "issues": [["info", "Downloads on start (cached after the first run): ideogram4_int8_convrot.safetensors, qwen3vl_8b_int8_convrot.safetensors, flux2-vae.safetensors"], ["warning", "Probes render in 8 steps without a turbo LoRA, so they come out unfinished and their likeness scores mean little. Set a turbo LoRA or raise the probe steps (Samples & probes page, Advanced)."]],
-     "rows": [["Job", "my_lora  ->  output/my_lora/"], ["Dataset", "alice: 40 images, 40 captioned"], ["Trigger word", "(none)"], ["Resolution", "1 MP"], ["Training", "4000 steps, batch 1, lr 1e-05, automagic3"], ["Model", "Ideogram-4 (single files, downloaded on start)"], ["GPUs", "single GPU (cuda:0); model quant auto, text encoder quant auto"], ["Adapter", "LoKr, factor 4"], ["Memory", "gradient checkpointing on; no block swap"], ["Previews", "20 steps, CFG 7, plain model"], ["Options", "weight average 0.98"], ["Experimental", "none"], ["Saving", "every 500 steps; samples every 500 steps (3 prompts)"], ["Likeness", "face focus: references from your photos (face and body), likeness check every 25 steps"]]
+     "issues": [["info", "Downloads on start (cached after the first run): ideogram4_int8_convrot.safetensors, qwen3vl_8b_int8_convrot.safetensors, flux2-vae.safetensors, ideogram_4_unconditional_lora_r16.safetensors"], ["warning", "Probes render in 8 steps without a turbo LoRA, so they come out unfinished and their likeness scores mean little. Set a turbo LoRA or raise the probe steps (Samples & probes page, Advanced)."]],
+     "rows": [["Job", "my_lora  ->  output/my_lora/"], ["Dataset", "alice: 40 images, 40 captioned"], ["Trigger word", "(none)"], ["Resolution", "1 MP"], ["Training", "4000 steps, batch 1, lr 1e-05, automagic3"], ["Model", "Ideogram-4 (single files, downloaded on start)"], ["GPUs", "single GPU (cuda:0); model quant auto, text encoder quant auto"], ["Adapter", "LoKr, factor 4"], ["Memory", "gradient checkpointing on; no block swap"], ["Previews", "20 steps, CFG 7, plain model + the Guidance LoRA (the pass without the prompt only)"], ["Options", "weight average 0.98"], ["Experimental", "none"], ["Saving", "every 500 steps; samples every 500 steps (3 prompts)"], ["Likeness", "face focus: references from your photos (face and body), likeness check every 25 steps"]]
     },
     "rows": {
      "batch_size": "Small batches with more steps beat large batches for LoRAs; on Ideogram 4 batches above 1 spiked memory and trained oddly (community reports).",
@@ -15318,6 +15324,7 @@
     },
     "step": "model Ideogram-4",
     "values": {
+     "guidance_lora_mode": "auto",
      "learning_rate": 1e-05,
      "lokr_factor": 4,
      "model_preset": "Ideogram-4",
@@ -15415,6 +15422,7 @@
     },
     "step": "model Krea-2-Raw",
     "values": {
+     "guidance_lora_mode": "none",
      "learning_rate": 0.0001,
      "lokr_factor": 8,
      "model_preset": "Krea-2-Raw",

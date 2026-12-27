@@ -351,6 +351,7 @@
    },
    {
     "cfg": {
+     "guidance_lora": "auto",
      "model_path": "ideogram-ai/ideogram-4-fp8",
      "sample_cfg": 7.0,
      "sample_steps": 20,
@@ -365,6 +366,7 @@
      "text_encoder_file_quant": ["int8_convrot", "bf16", "fp8_scaled", "nvfp4"]
     },
     "snapshot": {
+     "guidance_lora_mode": "auto",
      "model_preset": "Ideogram-4",
      "turbo_mode": "none"
     },
@@ -1809,6 +1811,7 @@
    },
    {
     "cfg": {
+     "guidance_lora": "auto",
      "model_path": "ideogram-ai/ideogram-4-fp8",
      "sample_cfg": 7.0,
      "sample_steps": 20,
@@ -1822,6 +1825,7 @@
      "text_encoder_file_quant": ["int8_convrot", "bf16", "fp8_scaled", "nvfp4"]
     },
     "snapshot": {
+     "guidance_lora_mode": "auto",
      "model_preset": "Ideogram-4",
      "turbo_mode": "none"
     },
@@ -1877,6 +1881,7 @@
    },
    {
     "cfg": {
+     "guidance_lora": "auto",
      "model_path": "ideogram-ai/ideogram-4-fp8",
      "sample_cfg": 7.0,
      "sample_steps": 20,
@@ -1890,6 +1895,7 @@
      "text_encoder_file_quant": ["int8_convrot", "bf16", "fp8_scaled", "nvfp4"]
     },
     "snapshot": {
+     "guidance_lora_mode": "auto",
      "model_preset": "Ideogram-4",
      "turbo_mode": "none"
     },
@@ -1899,6 +1905,7 @@
   "ideogram_krea_turbo": [
    {
     "cfg": {
+     "guidance_lora": "auto",
      "model_path": "ideogram-ai/ideogram-4-fp8",
      "sample_cfg": 7.0,
      "sample_steps": 20,
@@ -1912,6 +1919,7 @@
      "text_encoder_file_quant": ["int8_convrot", "bf16", "fp8_scaled", "nvfp4"]
     },
     "snapshot": {
+     "guidance_lora_mode": "auto",
      "model_preset": "Ideogram-4",
      "turbo_mode": "none"
     },
@@ -1937,6 +1945,7 @@
    },
    {
     "cfg": {
+     "guidance_lora": "auto",
      "model_path": "ideogram-ai/ideogram-4-fp8",
      "sample_cfg": 7.0,
      "sample_steps": 20,
@@ -1950,6 +1959,7 @@
      "text_encoder_file_quant": ["int8_convrot", "bf16", "fp8_scaled", "nvfp4"]
     },
     "snapshot": {
+     "guidance_lora_mode": "auto",
      "model_preset": "Ideogram-4",
      "turbo_mode": "none"
     },
@@ -1957,6 +1967,7 @@
    },
    {
     "cfg": {
+     "guidance_lora": "auto",
      "model_path": "ideogram-ai/ideogram-4-fp8",
      "sample_steps": 8
     },
@@ -1967,6 +1978,7 @@
      "text_encoder_file_quant": ["int8_convrot", "bf16", "fp8_scaled", "nvfp4"]
     },
     "snapshot": {
+     "guidance_lora_mode": "auto",
      "model_preset": "Ideogram-4"
     },
     "step": "turbo_mode=auto"
@@ -1991,6 +2003,7 @@
    },
    {
     "cfg": {
+     "guidance_lora": "auto",
      "model_path": "ideogram-ai/ideogram-4-fp8",
      "sample_cfg": 7.0,
      "sample_steps": 20,
@@ -2004,6 +2017,7 @@
      "text_encoder_file_quant": ["int8_convrot", "bf16", "fp8_scaled", "nvfp4"]
     },
     "snapshot": {
+     "guidance_lora_mode": "auto",
      "model_preset": "Ideogram-4",
      "turbo_mode": "none"
     },
@@ -2011,6 +2025,7 @@
    },
    {
     "cfg": {
+     "guidance_lora": "auto",
      "model_path": "ideogram-ai/ideogram-4-fp8",
      "sample_cfg": 7.0,
      "sample_steps": 20,
@@ -2024,6 +2039,7 @@
      "text_encoder_file_quant": ["int8_convrot", "bf16", "fp8_scaled", "nvfp4"]
     },
     "snapshot": {
+     "guidance_lora_mode": "auto",
      "model_preset": "Ideogram-4",
      "turbo_mode": "none"
     },
@@ -2049,6 +2065,7 @@
    },
    {
     "cfg": {
+     "guidance_lora": "auto",
      "model_path": "ideogram-ai/ideogram-4-fp8",
      "sample_cfg": 7.0,
      "sample_steps": 20,
@@ -2062,6 +2079,7 @@
      "text_encoder_file_quant": ["int8_convrot", "bf16", "fp8_scaled", "nvfp4"]
     },
     "snapshot": {
+     "guidance_lora_mode": "auto",
      "model_preset": "Ideogram-4",
      "turbo_mode": "none"
     },
@@ -3902,6 +3920,7 @@
    },
    {
     "cfg": {
+     "guidance_lora": "auto",
      "model_path": "ideogram-ai/ideogram-4-fp8",
      "sample_cfg": 7.0,
      "sample_steps": 20,
@@ -3915,6 +3934,7 @@
      "text_encoder_file_quant": ["int8_convrot", "bf16", "fp8_scaled", "nvfp4"]
     },
     "snapshot": {
+     "guidance_lora_mode": "auto",
      "model_preset": "Ideogram-4",
      "turbo_mode": "none"
     },
@@ -3922,6 +3942,7 @@
    },
    {
     "cfg": {
+     "guidance_lora": "auto",
      "model_path": "ideogram-ai/ideogram-4-fp8",
      "sample_cfg": 7.0,
      "sample_steps": 20,
@@ -3935,6 +3956,7 @@
      "text_encoder_file_quant": ["int8_convrot", "bf16", "fp8_scaled", "nvfp4"]
     },
     "snapshot": {
+     "guidance_lora_mode": "auto",
      "model_preset": "Ideogram-4",
      "turbo_mode": "none"
     },
@@ -5132,6 +5154,7 @@
    },
    {
     "cfg": {
+     "guidance_lora": "auto",
      "model_file_quant": "fp8_scaled",
      "model_path": "ideogram-ai/ideogram-4-fp8",
      "sample_cfg": 7.0,
@@ -5147,6 +5170,7 @@
      "text_encoder_file_quant": ["int8_convrot", "bf16", "fp8_scaled", "nvfp4"]
     },
     "snapshot": {
+     "guidance_lora_mode": "auto",
      "model_preset": "Ideogram-4",
      "turbo_mode": "none"
     },
@@ -5154,6 +5178,7 @@
    },
    {
     "cfg": {
+     "guidance_lora": "auto",
      "model_file_quant": "fp8_scaled",
      "model_path": "ideogram-ai/ideogram-4-fp8",
      "sample_steps": 8,
@@ -5166,12 +5191,14 @@
      "text_encoder_file_quant": ["int8_convrot", "bf16", "fp8_scaled", "nvfp4"]
     },
     "snapshot": {
+     "guidance_lora_mode": "auto",
      "model_preset": "Ideogram-4"
     },
     "step": "turbo_mode=auto"
    },
    {
     "cfg": {
+     "guidance_lora": "auto",
      "model_file_quant": "fp8_scaled",
      "model_path": "ideogram-ai/ideogram-4-fp8",
      "sample_steps": 8,
@@ -5186,6 +5213,7 @@
      "text_encoder_file_quant": ["int8_convrot", "bf16", "fp8_scaled", "nvfp4"]
     },
     "snapshot": {
+     "guidance_lora_mode": "auto",
      "model_preset": "Ideogram-4",
      "turbo_mode": "file"
     },

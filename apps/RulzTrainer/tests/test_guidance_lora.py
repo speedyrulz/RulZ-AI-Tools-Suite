@@ -233,6 +233,38 @@ def test_the_form_keeps_the_setting():
         assert form.to_config().guidance_lora == value
 
 
+def test_picking_ideogram_4_switches_it_on_and_leaving_switches_it_off():
+    import webui
+
+    form = webui.headless_form()
+    mode = form.w["guidance_lora_mode"]
+    assert mode.value == "none"
+    form.w["model_preset"].value = "Ideogram-4"
+    assert mode.value == "auto" and form.to_config().guidance_lora == "auto"
+    form.w["model_preset"].value = "Krea-2-Raw"
+    assert mode.value == "none" and form.to_config().guidance_lora == ""
+    form.w["model_preset"].value = "Ideogram-4.6"  # (samples without a guidance pass)
+    assert mode.value == "none"
+    form.w["model_preset"].value = "Ideogram-4"
+    mode.value, form.w["guidance_lora"].value = "file", "C:/loras/mine.safetensors"
+    form.rules.follow_family_guidance("ideogram4", "krea2")
+    assert mode.value == "file"
+
+
+def test_a_saved_configuration_keeps_its_own_choice():
+    """Also one saved before the setting existed: its samples stay as they were."""
+    import webui
+
+    assert TrainConfig.from_dict({"model_path": MODEL}).guidance_lora == ""
+    form = webui.headless_form()
+    form.from_config(TrainConfig.from_dict({"model_path": MODEL}))
+    assert form.to_config().guidance_lora == ""
+    fresh = webui.headless_form()
+    fresh.w["model_preset"].value = "Ideogram-4"
+    fresh.from_config(TrainConfig(model_path=MODEL))  # over a new setup that had it on
+    assert fresh.to_config().guidance_lora == ""
+
+
 def test_a_render_elsewhere_is_told_of_it():
     """The render helper on the PC: the file travels by name, and the recipe differs only when it is set."""
     assert "guidance_lora" in RR.FILE_FIELDS
