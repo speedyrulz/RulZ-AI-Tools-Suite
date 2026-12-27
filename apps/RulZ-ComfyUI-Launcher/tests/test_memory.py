@@ -1,10 +1,12 @@
 """Memory: reading the log out in pieces gives exactly what reading it whole gave, and a command to the launcher
-leaves nothing behind."""
+or a look at a server leaves nothing behind."""
 from __future__ import annotations
 
 import gc
 import random
+import threading
 import tracemalloc
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
@@ -13,8 +15,8 @@ from PySide6.QtWidgets import QApplication
 
 import test_httpcontrol as http
 import test_ipc as pipe
-from rulz_comfy_launcher import httpcontrol, ipc
-from rulz_comfy_launcher.ui import widgets
+from rulz_comfy_launcher import comfyapi, httpcontrol, ipc
+from rulz_comfy_launcher.ui import page_opener, widgets
 from rulz_comfy_launcher.ui.widgets import LogView
 from test_httpcontrol import service  # noqa: F401 - a fixture
 from test_ipc import cleanup, server  # noqa: F401 - fixtures
@@ -71,12 +73,12 @@ def test_search_and_save_never_hold_the_whole_log(qapp, tmp_path):
 
 
 # -- commands -----------------------------------------------------------------------
-def _left_behind(module, run, rounds: int = 100) -> int:
+def _left_behind(module, run, rounds: int = 100, connect: str = "self.timer.timeout.connect(") -> int:
     """How many more blocks made by ``module``'s connect of the linger timer are still there after ``rounds``
     more commands (it was about one for each): the least of four stretches. A leak grows in every one; the
     blocks Python keeps for reuse, a varying number, do not."""
     lines = Path(module.__file__).read_text(encoding="utf-8").splitlines()
-    line = max(n for n, text in enumerate(lines, 1) if text.strip().startswith("self.timer.timeout.connect("))
+    line = max(n for n, text in enumerate(lines, 1) if text.strip().startswith(connect))
     only = [tracemalloc.Filter(True, module.__file__, line)]
 
     def blocks() -> int:
@@ -116,6 +118,61 @@ def test_an_rcl_command_leaves_nothing_behind(server):   # noqa: F811
         pipe._OPEN.remove(client)
         client.socket.deleteLater()
     assert _left_behind(ipc, run) < 50
+
+
+# -- requests to a ComfyUI ------------------------------------------------------------
+@pytest.fixture
+def comfy():
+    """A server that answers every request with the size of its queue."""
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_GET(self):
+            body = b'{"exec_info": {"queue_remaining": 1}, "devices": []}'
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = True
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    yield f"http://127.0.0.1:{server.server_port}"
+    server.shutdown()
+    server.server_close()
+    thread.join()
+
+
+def test_a_status_round_leaves_nothing_behind(qapp, comfy):
+    poller, rounds = comfyapi.StatusPoller(10 ** 8), []
+    poller.status.connect(lambda _id, status: rounds.append(status))
+    poller.watch("a", comfy)
+    try:
+        assert http.pump(lambda: rounds)
+
+        def run():
+            rounds.clear()
+            poller.poll_now()
+            assert http.pump(lambda: rounds)
+        assert _left_behind(comfyapi, run, connect="deadline.timeout.connect(") < 50
+    finally:
+        poller.unwatched_all()
+
+
+def test_an_opened_page_leaves_nothing_behind(qapp, comfy):
+    opened = []
+    opener = page_opener.PageOpener(opened.append, lambda _text: None, qapp)
+
+    def run():
+        opened.clear()
+        opener.open("a", "A", comfy, True, lambda: True)
+        assert http.pump(lambda: opened)
+    assert _left_behind(page_opener, run, connect="timer.timeout.connect(") < 50
+    opener.deleteLater()
 
 
 # -- the linger cut -----------------------------------------------------------------

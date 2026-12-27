@@ -69,6 +69,7 @@ from typing import Callable, Iterable
 from urllib.parse import urlsplit, urlunsplit
 
 from . import APP_NAME, __version__
+from .model import try_again
 from .privatefile import restrict_to_user, write_private_file
 from .winjob import ServerJob, bundle_dlls_cleared, resume_process
 from .winlaunch import scrubbed_environment
@@ -652,13 +653,16 @@ class Alerts:
             if not self.path.is_file():
                 return ()
             try:
-                restrict_to_user(self.path)      # it may have been copied, or its folder's rights changed
+                # It may have been copied, or its folder's rights changed.
+                try_again(lambda: restrict_to_user(self.path))
             except OSError:
                 self.load_problem = "The phone alert settings could not be made private, so they are not used."
                 return ()
-            with open(self.path, "rb") as handle:
-                data = json.loads(handle.read(_FILE_LIMIT).decode("utf-8"))
-            raws = data["channels"][:MAX_CHANNELS]
+            raws = json.loads(try_again(self._read).decode("utf-8"))["channels"][:MAX_CHANNELS]
+        except OSError:
+            self.load_problem = ("The phone alert settings could not be read, so phone alerts are off. Start the "
+                                 "launcher again once no other program uses the file.")
+            return ()
         except Exception:  # noqa: BLE001
             self.load_problem = "The phone alert settings could not be read, so phone alerts are off."
             return ()
@@ -677,6 +681,10 @@ class Alerts:
         if skipped:
             self.load_problem = "Some saved phone alert settings could not be read and are not used."
         return tuple(found)
+
+    def _read(self) -> bytes:
+        with open(self.path, "rb") as handle:
+            return handle.read(_FILE_LIMIT)
 
     def configure(self, channels: Iterable[Channel]) -> None:
         """Check and save the channels (none removes the file). Raises AlertError for a value that is not

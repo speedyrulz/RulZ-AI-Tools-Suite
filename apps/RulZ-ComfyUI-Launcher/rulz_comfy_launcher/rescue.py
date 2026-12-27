@@ -47,6 +47,7 @@ from pathlib import Path
 from typing import Any, Callable, Generator, Iterable
 from urllib.parse import quote
 
+from .model import READ_TRIES, try_again
 from .privatefile import restrict_to_user, write_private_file
 
 # -- limits ------------------------------------------------------------------
@@ -876,6 +877,7 @@ class RescueStore:
             names = sorted(p.name for p in self._folder.iterdir() if p.name.startswith(self._start))
         except OSError:
             return
+        tries = READ_TRIES
         for name in names:
             path = self._folder / name
             if name.endswith(FILE_SUFFIX + ".tmp"):
@@ -883,8 +885,8 @@ class RescueStore:
             if not name.endswith(FILE_SUFFIX):
                 continue
             try:
-                restrict_to_user(path)
-                book = Book.load(path)
+                try_again(lambda: restrict_to_user(path), tries)
+                book = try_again(lambda: Book.load(path), tries)
             except ValueError:
                 aside = path.with_name(f"{name}.broken-{secrets.token_hex(3)}")
                 try:
@@ -897,6 +899,7 @@ class RescueStore:
             except (OSError, StoreError) as exc:
                 text = _os_text(exc) if isinstance(exc, OSError) else str(exc)
                 self.problems.append(f"The file of saved jobs {name} cannot be used: {text}")
+                tries = 1                  # the launcher is starting: not a wait for each of many files
                 continue
             if book is None:
                 _quiet_unlink(path)
