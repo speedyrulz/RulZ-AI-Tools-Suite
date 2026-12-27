@@ -58,7 +58,7 @@ from .config import AUTOMAGIC, KEEL, KEEL_FB, ON_A5, REMOVED_OPTIMIZERS, MUON_ED
     alpha_lr_factor, SELF_SETTING_RATE, _saved_alpha_cfg, parse_prodigyplus_args, PRODIGYPLUS_DEFAULT_ARGS, \
     keel_band_weights, keel_consensus_mode, weight_noise_reason, module_dropout_reason
 from . import schedulefree
-from .config import EVERY_KEYS, side_to_mp, training_adapter_in_finetune
+from .config import ARCH_GUIDANCE_LORA, EVERY_KEYS, side_to_mp, training_adapter_in_finetune
 from . import high_noise
 from .dataset import (BucketBatcher, augment_items, cache_latents, cache_text, describe_sides, drop_other_latents,
                       drop_unreadable, dropout_text_path, dropout_texts, ideogram4_caption_warning, items_for_side,
@@ -6505,6 +6505,17 @@ class Trainer(RaceParallelMixin):
                         log.warning("Turbo LoRA %s is applied to a model that is already distilled (Turbo): it distils "
                                     "it twice, so samples and probes do not match how the LoRA is used; set "
                                     "turbo_lora to \"\" (auto picks none for a Turbo model)", path)
+
+        path = cfg.guidance_lora if getattr(self.arch, "name", "") in ARCH_GUIDANCE_LORA else ""
+        if path and path != "auto":
+            self.arch.check_lora_file(path, model=model)
+            n = lora_mod.attach_guidance_lora(model, path, rename=getattr(self.arch, "lora_module_name", None),
+                                              convert=getattr(self.arch, "extra_lora_converter", None))
+            log.info("Guidance LoRA %s: matched %d modules (on in the text-free guidance pass of samples and probes "
+                     "only)", path, n)
+            if not n:
+                raise ValueError(f"The Guidance LoRA {path} matches no layer of this {self.arch.label} model: pick one "
+                                 "made for it, or set guidance_lora to auto / none")
 
     def _check_sample_settings(self) -> None:
         """Warn about sample / probe settings that give unusable images: guidance on a distilled (turbo) sampler burns

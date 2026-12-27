@@ -78,6 +78,8 @@ the card says 1.0, not tested.
 - **Ideogram 4**: use *LoraLoaderModelOnly* on the conditional model (`ideogram4_*`).
   - Community trainers also apply it to the unconditional model (`ideogram4_unconditional_*`) at a lower strength
     (main 1.0, unconditional about 0.2-0.5), and judge checkpoints this way rather than by training previews.
+  - The Trainer's previews have no unconditional model. Since 5.30.0 a
+    [Guidance LoRA](RulzTrainer-Training-options) can bring them closer to one (off by default).
   - The file keeps the checkpoint's names (fused `attention.qkv`), as ai-toolkit's Ideogram LoRAs do.
 - **Ideogram 4.6**: the same file layout as Ideogram 4, on the 4.6 model (`ideogram_4.6_*`); it has no unconditional
   model. ComfyUI needs Ideogram 4.6 support.

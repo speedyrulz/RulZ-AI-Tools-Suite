@@ -89,7 +89,7 @@ export const CARD_BLOCKS: Record<string, BlockDef[]> = {
     b('sampling-details', 'Sampling details', ['sample_shift', 'sample_sigmas', 'sample_seed', 'sample_frames', 'sample_walk_seed', 'sample_before_training', 'sample_skip_layer', 'sample_downscale']),
     b('sample-pictures', 'Start, end and reference pictures', ['sample_start_images', 'sample_end_images', 'sample_reference_images']),
     b('turbo-lora', 'Turbo LoRA', ['turbo_lora', 'turbo_lora_2', 'turbo_lora_strength']),
-    b('sampling-lora-and-model', 'Sampling LoRA and model', ['sample_lora', 'sample_lora_strength', 'sample_model_path', 'sample_model_quant'])
+    b('sampling-lora-and-model', 'Sampling LoRA and model', ['sample_lora', 'sample_lora_strength', 'guidance_lora', 'sample_model_path', 'sample_model_quant'])
   ],
   'memory-and-speed': [
     main(['gradient_checkpointing', 'block_swap', 'transformer_quant', 'text_encoder_quant', 'attention_backend', 'compile_model']),

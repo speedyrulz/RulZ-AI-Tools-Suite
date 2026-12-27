@@ -97,7 +97,9 @@ def advantages(rewards: list[float], eps: float = 1e-4) -> torch.Tensor | None:
 
 
 def velocity(model, x: torch.Tensor, sigma: float, pos_e, pos_m, neg_e, neg_m, cfg_scale: float, skip=None):
-    """The guided velocity the samplers step with: v_cond, or v_uncond + cfg (v_cond - v_uncond)."""
+    """The guided velocity the samplers step with: v_cond, or v_uncond + cfg (v_cond - v_uncond). Ideogram 4's guidance
+    LoRA (lora.guidance_pass) stays off here, in the renders and the updates alike: a checkpointed block recomputes in
+    the backward pass, when the switch of that pass is off again, and would give the gradient of another model."""
     t = torch.full((x.shape[0],), sigma * 1000.0, device=x.device)
     v = model(x.to(torch.bfloat16), t, pos_e, pos_m).float()
     if cfg_scale != 1.0 and neg_e is not None:

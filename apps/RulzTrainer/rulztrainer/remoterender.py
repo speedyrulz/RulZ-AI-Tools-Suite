@@ -38,7 +38,7 @@ POLL_SECONDS = 0.5  # while training waits for a round
 SUBDIRS = ("rounds", "claimed", "done", "failed", "abandoned")
 # the config fields that name files a render loads (the text encoder is not one: the embeds come with the run)
 FILE_FIELDS = ("transformer_file", "transformer_file_2", "vae_file", "turbo_lora", "turbo_lora_2", "sample_lora",
-               "sample_model_path")  # (the _2: Wan 2.2 A14B's low-noise expert and its Lightning LoRA)
+               "guidance_lora", "sample_model_path")  # (the _2: Wan 2.2 A14B's low-noise expert and its Lightning LoRA)
 
 # package-relative files whose bytes decide what a render looks like; the family's own folder is added by
 # render_sources. trainer.py holds _render_round / SampleSlot, dataset.py text_cache_path (where the embeds are read)
@@ -129,6 +129,8 @@ def recipe_hash(cfg_dict: dict, files: dict) -> str:
         cfg.update({k: cfg_dict.get(k) for k in MGIT_RECIPE_FIELDS})
     if cfg_dict.get("sample_sigmas"):  # the samples' own noise levels (counted only when set, for the same reason)
         cfg["sample_sigmas"] = cfg_dict.get("sample_sigmas")
+    if cfg_dict.get("guidance_lora"):  # Ideogram 4's guidance pass (counted only when set, for the same reason)
+        cfg["guidance_lora"] = cfg_dict.get("guidance_lora")
     if cfg_dict.get("nvfp4_stabilizer_rank"):  # it changes the nvfp4 base; counted only when set, so that every
         cfg["nvfp4_stabilizer_rank"] = cfg_dict.get("nvfp4_stabilizer_rank")  # other recipe keeps the hash it had
     blob = {"cfg": cfg, "files": {k: pair(v) for k, v in sorted((files or {}).items())}}
