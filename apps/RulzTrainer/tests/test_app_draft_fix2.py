@@ -235,6 +235,16 @@ def test_6b_the_trigger_word_reaches_the_presets_probe_prompts():
     assert out["values"]["probe_face_prompt"] == on["values"]["probe_face_prompt"]
 
 
+def test_6b_the_datasets_trigger_reaches_the_presets_probe_prompts():
+    """The same word on the dataset's row (no set-up: the preset switched on by hand)."""
+    d = make()
+    ch(d, {"datasets": [{"path": "data/anna", "resolutions": [], "repeats": 1, "trigger": "ohwx"}]})
+    on = ch(d, {"preset_toggle": True})
+    assert "ohwx" in on["values"]["probe_face_prompt"]
+    out = ch(d, reset=["probe_face_prompt"])
+    assert out["values"]["probe_face_prompt"] == on["values"]["probe_face_prompt"]
+
+
 # (the inputs found by tests/golden/sweep_keys.py --inputs: a key no rule is wired to whose value changes what a
 # driver's change does to another key; each with one such driver change and the key it moves)
 INPUT_CASES = [
@@ -243,6 +253,9 @@ INPUT_CASES = [
     ("sample_cfg", None, ("model_preset", "Krea-2-Raw"), "sample_steps", {}),
     ("sample_steps", None, ("model_preset", "Z-Image"), "sample_cfg", {}),
     ("train_frames", 17, ("model_preset", "Wan 2.2 TI2V-5B"), "video_data_preset", {"model_preset": "LTX-2.5"}),
+    # (a driver, so the sweep leaves it out; its rows' trigger words are read as the run's: draft.GUIDE_INPUTS)
+    ("datasets", [{"path": "data/anna", "resolutions": [], "repeats": 1, "trigger": "ohwx"}], ("preset_toggle", True),
+     "probe_body_prompt", {}),
 ]  # (None: the sweep's other value, sweep_keys.another_value, as the discovery set it; the last member: set first on
 # both forms, so the input can be set at all: a still model greys the frame count out)
 # The discovery also found noise_run and soup_run (the Identity preset's steps): the preset reads the whole form and
@@ -252,7 +265,7 @@ NOT_INPUTS = ("noise_run", "soup_run")
 
 
 def test_6b_the_pinned_inputs_are_the_drafts():
-    assert sorted(draft.INPUT_KEYS) == sorted({case[0] for case in INPUT_CASES})
+    assert sorted(draft.INPUT_KEYS + draft.GUIDE_INPUTS) == sorted({case[0] for case in INPUT_CASES})
     assert not set(NOT_INPUTS) & set(draft.INPUT_KEYS)
 
 
