@@ -10,7 +10,10 @@ import shutil
 import subprocess
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
+
+from . import filelock
 
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif", ".tif", ".tiff"}
 # video clips (2.0.0): the six types RulZ Trainer reads; frames are cut with ffmpeg (video.py)
@@ -141,11 +144,19 @@ SECOND_MODES = ("refine", "join_first", "join_second")
 # A job's own second prompt (backend.check_second). The window hands it to the engine for one run; in the file it
 # would make every run ask twice, so it is neither read nor written.
 NEVER_SAVED = ("second",)
+# Settings that only fit each other: what the window itself shows, and how the model is run. When two open windows
+# changed some of them, all of a group come from the one that saved last, never one's trigger word with the other's
+# prefix.
+TOGETHER = (("prefix", "suffix", "trigger", "last_prompt", "second_prompt", "second_mode", "revise_existing",
+             "skip_existing"),
+            ("backend", "llama_server", "model", "mmproj", "gpu_mode", "gpus", "tensor_split", "ctx_size", "ngl",
+             "slots_per_server", "extra_args", "base_port", "external_urls", "external_model", "api_key"))
 
 MISSING = object()  # _load(): there is no file
 BAD = object()      # _load(): the file can't be used (set aside, or protected)
 _protected = set()  # files not to save over during this run: unreadable (locked?) or not set aside
 _copied = set()     # files already copied aside during this run (settings are loaded twice at start)
+_held = {}          # file -> what this window last read from it or saved: what differs from that is its own change
 
 
 def _set_aside(path, copy=False):
@@ -223,6 +234,68 @@ def _save(path, data):
             pass
 
 
+SHARE_WAIT = 1.0      # seconds a save waits for another window's, which takes milliseconds (UI thread: short)
+
+
+@contextmanager
+def _one_at_a_time(path):
+    """Two windows that save `path` at the same moment (both are closed) don't drop each other's change. Where no lock
+    can be made, or the other window holds it too long, the save goes on without it."""
+    fd, end = None, time.monotonic() + SHARE_WAIT
+    while True:
+        try:
+            fd = filelock.take(path.with_suffix(".lock"))
+            break
+        except filelock.Held:
+            if time.monotonic() > end:
+                break
+            time.sleep(0.02)
+    try:
+        yield
+    finally:
+        filelock.release(fd)
+
+
+def _read_now(path):
+    """The file's JSON as it is at this moment, MISSING when it is gone or broken: nothing in it to keep. An OSError is
+    raised when it can't be read: what it holds is unknown."""
+    for attempt in range(REPLACE_TRIES):
+        try:
+            with open(path, "r", encoding="utf-8-sig") as f:
+                return json.load(f)
+        except (FileNotFoundError, ValueError):
+            return MISSING
+        except OSError:  # another window is replacing it
+            if attempt + 1 == REPLACE_TRIES:
+                raise
+            time.sleep(REPLACE_WAIT)
+
+
+def _save_changes(path, own, combine):
+    """Save `own`, but keep what another open window of the app saved in the file since it was read here: writing all
+    of `own` took the prompts and folder settings saved there away again. combine(held, now) gives what to write: held
+    is what this window last read or saved, now the file's JSON (MISSING: there is nothing to keep)."""
+    if path in _protected:
+        return False
+    with _one_at_a_time(path):
+        held = _held.get(path, MISSING)
+        try:
+            now = MISSING if held is MISSING else _read_now(path)
+        except OSError:
+            return False  # not written over
+        if not _save(path, combine(held, now)):
+            return False
+        _held[path] = copy.deepcopy(own)  # not what was written: this window still shows its own values
+        return True
+
+
+def _merge(held, own, now):
+    """The table `now` with the changes that were made from `held` to `own`: added, changed and deleted keys."""
+    out = {k: v for k, v in now.items() if k in own or k not in held}
+    out.update((k, v) for k, v in own.items() if held.get(k, MISSING) != v)
+    return out
+
+
 MAX_INT = 2**31 - 1  # what a number box in Settings can hold: a larger one kept Settings from opening
 
 
@@ -242,19 +315,24 @@ def _fits(value, default):
 def load_settings():
     """Defaults, overlaid with the saved settings that have the right type. A value of the wrong type
     (a hand edit, a file from another program) stopped the app from starting at all."""
-    s = dict(DEFAULT_SETTINGS)
     saved = _load(SETTINGS_FILE)
-    if isinstance(saved, dict):
-        rejected = False
-        for k, v in saved.items():
-            if k not in DEFAULT_SETTINGS or _fits(v, DEFAULT_SETTINGS[k]):
-                s[k] = v
-            else:
-                rejected = True
-        if rejected:  # the next save drops those values: keep a copy of the file as it was
-            _set_aside(SETTINGS_FILE, copy=True)
-    elif saved is not MISSING and saved is not BAD:
+    s, rejected = _settings_in(saved)
+    if rejected:  # the next save drops those values: keep a copy of the file as it was
+        _set_aside(SETTINGS_FILE, copy=True)
+    elif not isinstance(saved, dict) and saved is not MISSING and saved is not BAD:
         _set_aside(SETTINGS_FILE)  # valid JSON, but not settings (a list, null…)
+    _held[SETTINGS_FILE] = copy.deepcopy(s)
+    return s
+
+
+def _settings_in(saved):
+    """(all settings, as the JSON `saved` of a settings file gives them; whether a value of it was left out)."""
+    s, rejected = dict(DEFAULT_SETTINGS), False
+    for k, v in saved.items() if isinstance(saved, dict) else ():
+        if k not in DEFAULT_SETTINGS or _fits(v, DEFAULT_SETTINGS[k]):
+            s[k] = v
+        else:
+            rejected = True
     for k in NEVER_SAVED:
         s.pop(k, None)
     if s["second_mode"] not in SECOND_MODES:
@@ -262,7 +340,7 @@ def load_settings():
     if s["ui"] not in UI_LOOKS:
         s["ui"] = "old"
     s["page_size"] = clean_page_size(s["page_size"])
-    return s
+    return s, rejected
 
 
 UI_LOOKS = ("old", "new")
@@ -281,14 +359,26 @@ def clean_page_size(value):
 
 
 def save_settings(s):
-    data = {k: v for k, v in s.items() if k not in NEVER_SAVED}
-    if data.get("ui") == "old":  # the defaults of the look switch are not written
-        data.pop("ui")
-    if data.get("page_size") == PAGE_DEFAULT:
-        data.pop("page_size")
-    if data.get("prompt_folded") is False:
-        data.pop("prompt_folded")
-    return _save(SETTINGS_FILE, data)
+    own = {k: v for k, v in s.items() if k not in NEVER_SAVED}
+
+    def combine(held, now):
+        data = dict(own)
+        if isinstance(now, dict):
+            now = _settings_in(now)[0]
+            data = _merge(held, own, now)
+            for keys in TOGETHER:
+                if any(k in own and own[k] != held.get(k, MISSING) for k in keys):
+                    data.update((k, own[k]) for k in keys if k in own)
+            k = "folder_settings"  # each folder by itself
+            data[k] = _merge(held.get(k) or {}, own.get(k) or {}, now[k])
+        if data.get("ui") == "old":  # the defaults of the look switch are not written
+            data.pop("ui")
+        if data.get("page_size") == PAGE_DEFAULT:
+            data.pop("page_size")
+        if data.get("prompt_folded") is False:
+            data.pop("prompt_folded")
+        return data
+    return _save_changes(SETTINGS_FILE, own, combine)
 
 
 def _prompt(x):
@@ -331,6 +421,12 @@ def missing_builtins(prompts):
 def load_prompts():
     """Saved prompts, or the built-in ones. A prompts file that can't be used is set aside instead of
     being replaced by the defaults, which lost every prompt the user had saved."""
+    p = _load_prompts()
+    _held[PROMPTS_FILE] = copy.deepcopy(p)
+    return p
+
+
+def _load_prompts():
     saved = _load(PROMPTS_FILE)
     if isinstance(saved, list):
         p = [q for q in map(_prompt, saved) if q]
@@ -353,7 +449,31 @@ def load_prompts():
 
 
 def save_prompts(p):
-    return _save(PROMPTS_FILE, p)
+    def combine(held, now):
+        now = [q for q in map(_prompt, now) if q] if isinstance(now, list) else []
+        if not now or now == held:  # nothing in it, or nothing new: the list as it is
+            return p
+        held, own, now = _by_name(held), _by_name(p), _by_name(now)
+        data = _merge(held, own, now)
+        for key, q in now.items():  # saved as a new prompt of one name in both windows: nobody was asked, so keep both
+            if key in own and key not in held and q != own[key]:
+                n = 2
+                while (f"{q['name']} ({n})", 0) in data:
+                    n += 1
+                data[f"{q['name']} ({n})", 0] = dict(q, name=f"{q['name']} ({n})")
+        return list(data.values())
+    return _save_changes(PROMPTS_FILE, p, combine)
+
+
+def _by_name(prompts):
+    """{(name, number): prompt}. The number is 0, unless the list has a name more than once (a hand edit)."""
+    out = {}
+    for p in prompts:
+        n = 0
+        while (p["name"], n) in out:
+            n += 1
+        out[p["name"], n] = p
+    return out
 
 
 def find_llama_server(base=None):
