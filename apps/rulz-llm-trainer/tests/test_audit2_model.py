@@ -117,6 +117,66 @@ def test_save_itself_never_replaces_a_foreign_folder(tmp_path, tiny_tokenizer):
     assert [p.name for p in tmp_path.iterdir()] == ["int8"] and [p.name for p in where.iterdir()] == ["a.txt"]
 
 
+def test_ctrl_c_while_waiting_for_a_locked_file_keeps_the_older_base(tmp_path, tiny_tokenizer, monkeypatch):
+    import os
+
+    from rulzllm import keep
+    from rulzllm.model import prepared
+
+    from test_model_common import tiny_model
+
+    where, model = tmp_path / "int8", tiny_model(len(tiny_tokenizer))
+    prepared.save(model, where, {"format": prepared.FORMAT, "which": "old"})
+    real = os.replace
+
+    def locked(src, dst):
+        if ".tmp-" in os.path.basename(src):
+            raise PermissionError(13, "Access is denied", str(src))
+        return real(src, dst)
+
+    def ctrl_c(_seconds):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(os, "replace", locked)
+    monkeypatch.setattr(keep.time, "sleep", ctrl_c)
+    with pytest.raises(KeyboardInterrupt):
+        prepared.save(model, where, {"format": prepared.FORMAT, "which": "new"})
+    assert json.loads((where / prepared.MANIFEST).read_text(encoding="utf-8"))["which"] == "old"
+    assert [p.name for p in tmp_path.iterdir()] == ["int8"]
+
+
+@pytest.mark.parametrize("fails,kept", [(3, "new"), (10**6, "old")])
+def test_a_locked_file_does_not_cost_the_prepared_base(tmp_path, tiny_tokenizer, monkeypatch, fails, kept):
+    """A virus scanner that still reads a new shard makes Windows refuse the folder's rename for a moment. When it never
+    lets go, the older base is put back."""
+    import os
+
+    from rulzllm import keep
+    from rulzllm.model import prepared
+
+    from test_model_common import tiny_model
+
+    where, model = tmp_path / "int8", tiny_model(len(tiny_tokenizer))
+    prepared.save(model, where, {"format": prepared.FORMAT, "which": "old"})
+    real, left = os.replace, [fails]
+
+    def locked(src, dst):
+        if ".tmp-" in os.path.basename(src) and left[0] > 0:
+            left[0] -= 1
+            raise PermissionError(13, "Access is denied", str(src))
+        return real(src, dst)
+
+    monkeypatch.setattr(os, "replace", locked)
+    monkeypatch.setattr(keep.time, "sleep", lambda s: None)
+    if kept == "new":
+        prepared.save(model, where, {"format": prepared.FORMAT, "which": "new"})
+    else:
+        with pytest.raises(PermissionError):
+            prepared.save(model, where, {"format": prepared.FORMAT, "which": "new"})
+    assert json.loads((where / prepared.MANIFEST).read_text(encoding="utf-8"))["which"] == kept
+    assert [p.name for p in tmp_path.iterdir()] == ["int8"]
+
+
 @pytest.mark.parametrize("manifest,ours", [
     ('{"format": "rulz-llm-prepared-base/0"}', True),  # another version's
     ('{"format": "rulz-llm-pre', True),  # damaged
