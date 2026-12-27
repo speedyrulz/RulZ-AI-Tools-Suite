@@ -70,9 +70,10 @@ def test_load_of_the_repos_example_appends_nothing(run):
     # audio_preservation_weight and audio_preservation_every; 412 before 4.168.0's keel_history and
     # automagic_depth_rates; 414 before 4.169.0's automagic_taper and automagic_taper_to;
     # 416 before 4.170.0's automagic_momentum; 417 before 5.20.0's cep_gamma; 418 before 5.21.0's signal_correction_noise;
-    # 419 before 5.29.0's skip_unreadable_images and sample_sigmas; 421 before 5.30.0's guidance_lora
-    assert ". 422 newer options use their defaults: preset, experiment," in s["status"]
-    assert s["status"].endswith(" and 410 more")
+    # 419 before 5.29.0's skip_unreadable_images and sample_sigmas; 421 before 5.30.0's guidance_lora;
+    # 422 before 5.32.0's preview_recipe
+    assert ". 423 newer options use their defaults: preset, experiment," in s["status"]
+    assert s["status"].endswith(" and 411 more")
 
 
 def test_load_of_a_file_that_cannot_be_written_says_so(run):
@@ -356,5 +357,8 @@ def test_from_classic_of_a_page_with_a_loaded_config(run, drafts):
     assert {"job_name", "lora_rank", "optimizer"} <= loaded
     for preset in SWITCH_TO:
         d, fresh = from_classic(rec), new(rec["gpus"])
+        # (the loaded file is older than the preview recipe: the fresh draft takes its recipe, not its values)
+        status, _ = fresh.patch({"id": fresh.id, "rev": fresh.rev, "set": {"preview_recipe": ""}})
+        assert status == 200
         a, b = switched(fresh, preset), switched(d, preset)
         assert {k for k in a if a[k] != b[k]} <= loaded, preset

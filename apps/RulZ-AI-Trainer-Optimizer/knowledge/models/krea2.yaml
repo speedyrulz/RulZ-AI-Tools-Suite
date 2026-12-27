@@ -298,7 +298,7 @@ flaws:
       - "a LoRA trained on Turbo"
       - "a dataset smoothed or denoised before training"
     fixes:
-      - set: {turbo_lora_strength: {value: 0.6}, sample_steps: {value: 12}, sample_cfg: {value: 1.0}}
+      - set: {turbo_lora_strength: {value: 0.6}, sample_steps: {value: 12}, sample_cfg: {value: 1.0}, probe_steps: {value: 12}, probe_cfg: {value: 1.0}}
         why: "Generate on Raw with the turbo LoRA at 0.45-0.7 (CFG 1-2.5, 10-16 steps); four users fixed plastic and low-variety turbo output this way."
         confidence: CONF
         sources: [atk_plastic_turbo_2026_10, bano_krea_raw_2026_09]

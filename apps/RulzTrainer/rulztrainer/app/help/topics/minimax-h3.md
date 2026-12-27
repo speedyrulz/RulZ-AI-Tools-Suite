@@ -63,7 +63,7 @@ The setup wizard suggests the recipe musubi-tuner and DiffSynth-Studio use:
 - 1 MP buckets on a 32 px grid
 - EMA
 
-Samples render on the plain model with lightx2v's 8-step turbo LoRA (CFG 1), or 30 steps without it.
+A new setup (the Fizgig [preview recipe](setting:preview_recipe)) renders samples and probes with larryvrh's MiniMax-H3 Turbo LoRA at strength 0.75, 6 steps at CFG 1 (probes at 768 px), or 20 steps without it. A setup saved before 5.32 keeps lightx2v's 8-step turbo LoRA (30 steps without it). Probe scores of the two are not comparable.
 
 ## Clip samples with start and end pictures
 

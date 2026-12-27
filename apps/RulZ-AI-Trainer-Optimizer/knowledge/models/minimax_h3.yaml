@@ -308,7 +308,7 @@ adjust:
 evaluate:
   strength: "1.0 (0.7-1.2). A LoRA trained with a guidance loss looks over-applied at 1.0, so try 0.7-0.85; at weight 1.0 one ref2va character leaned toward the camera."
   sampler: "ComfyUI H3 pipeline; Euler with the beta scheduler gave better skin than res_multistep (a 20-step Euler beta57 was used for a sound-trained style LoRA). Turn EasyCache off: it chops the schedule tail and looks like a failed LoRA. Render at 0.5 MP and upscale (SeedVR2) for more coherent motion and likeness, or at the 1 MP canvas."
-  steps: "RulZ AI Trainer's own samples use 30 steps (or the 8-step turbo LoRA); H3's pipeline takes about 49 model evaluations."
+  steps: "Trainer previews follow Fizgig: its turbo LoRA at 0.75, 6 steps (20 without it); H3's pipeline takes about 49 model evaluations."
   cfg: "1.0: H3 is guidance-distilled, so no CFG."
   notes:
     - "Save every 100-250 steps (150 and validate every 300 in the one mixed run). Checkpoints are not monotonic."

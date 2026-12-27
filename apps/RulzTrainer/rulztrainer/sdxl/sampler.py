@@ -13,7 +13,10 @@ from __future__ import annotations
 
 import torch
 
-from .model import NUM_TRAIN_TIMESTEPS, init_noise_scale, sigma_of_timestep
+from .model import (BETA_END, BETA_START, NUM_TRAIN_TIMESTEPS, alphas_cumprod, init_noise_scale, patchify,
+                    sigma_of_timestep, unpatchify)
+
+DPMPP = "dpmpp_2m_sde_karras"
 
 
 def trailing_timesteps(steps: int) -> torch.Tensor:
@@ -36,18 +39,62 @@ def _no_skip(skip_layer) -> bool:
         or (isinstance(skip_layer, (list, tuple, set)) and not skip_layer)
 
 
+def _dpmpp(model, pos_embeds, pos_mask, neg_embeds, neg_mask, *, width, height, steps, cfg, seed, device, progress):
+    """DPM++ 2M SDE Karras as Fizgig renders SDXL: diffusers' own scheduler on the VP latents [1, 4, H/8, W/8], its
+    noise from seed + 1. The facade takes flow latents, so each step converts: with a, b of the integer timestep t the
+    scheduler names, x_flow = x / (a + b) at s = b / (a + b) is the VP input x, and the UNet's eps = (x + a v) / (a + b)
+    for the flow velocity v (a v model's own output: a eps - b x0, with x0 = eps - v)."""
+    from diffusers import DPMSolverMultistepScheduler
+
+    vpred = getattr(model, "prediction_type", "epsilon") == "v_prediction"
+    sch = DPMSolverMultistepScheduler(beta_start=BETA_START, beta_end=BETA_END, beta_schedule="scaled_linear",
+                                      num_train_timesteps=NUM_TRAIN_TIMESTEPS, algorithm_type="sde-dpmsolver++",
+                                      solver_order=2, use_karras_sigmas=True,
+                                      prediction_type="v_prediction" if vpred else "epsilon")
+    sch.set_timesteps(int(steps), device=device)
+    zsnr = getattr(model, "zero_terminal_snr", False)
+    table = alphas_cumprod(zsnr)
+    gen = torch.Generator("cpu").manual_seed(int(seed) + 1)  # the SDE sampler's noise
+    start = torch.Generator("cpu").manual_seed(seed)
+    x = torch.randn((1, model.latent_channels // 4, height // 16 * 2, width // 16 * 2), generator=start).to(device)
+    x = x * sch.init_noise_sigma
+    for i, step in enumerate(sch.timesteps):
+        alpha = float(table[int(step)])
+        a, b = alpha**0.5, (1.0 - alpha) ** 0.5
+        t1000 = sigma_of_timestep(int(step), zsnr).to(device) * 1000.0
+        x_flow = patchify(x / (a + b))
+        v = model(x_flow, t1000, pos_embeds, pos_mask).float()
+        if cfg != 1.0 and neg_embeds is not None:
+            uncond = model(x_flow, t1000, neg_embeds, neg_mask).float()
+            v = uncond + cfg * (v - uncond)
+        v = unpatchify(v)
+        eps = (x + a * v) / (a + b)
+        out = a * eps - b * (eps - v) if vpred else eps
+        x = sch.step(out, step, x, generator=gen, return_dict=False)[0]
+        if progress:
+            progress(i + 1, len(sch.timesteps))
+    return patchify(x)
+
+
 @torch.no_grad()
 def sample(model, pos_embeds, pos_mask, neg_embeds, neg_mask, *, width, height, steps=30, cfg=6.0, shift=None,
            seed=0, skip_layer=-1, device="cuda", progress=None, sampler=None) -> torch.Tensor:
     """Returns normalized, patchified latents [1, 16, H/16, W/16] (fp32), the trainer's layout. `shift` is accepted
     for the shared sampler signature and ignored; a skip_layer request raises (SDXL has no skip-layer guidance).
-    sampler: "euler", "lcm", or None (lcm with a turbo LoRA attached, euler without)."""
+    sampler: "euler", "lcm", "dpmpp_2m_sde_karras", or None (lcm with a turbo LoRA attached; without one, euler, or
+    DPM++ 2M SDE Karras under the preview recipe: model.preview_recipe)."""
     if not _no_skip(skip_layer):
         raise ValueError("SDXL does not support skip-layer guidance: set the skip layer to -1")
     if sampler is None or sampler == "":
-        sampler = "lcm" if getattr(model, "turbo_lora_attached", False) else "euler"
-    if sampler not in ("euler", "lcm"):
-        raise ValueError(f"SDXL sampler must be euler or lcm, got {sampler!r}")
+        sampler = ("lcm" if getattr(model, "turbo_lora_attached", False)
+                   else DPMPP if getattr(model, "preview_recipe", "") == "fizgig" else "euler")
+    if sampler not in ("euler", "lcm", DPMPP):
+        raise ValueError(f"SDXL sampler must be euler or lcm (or {DPMPP}), got {sampler!r}")
+    if sampler == DPMPP:
+        return _dpmpp(model, pos_embeds.to(device), None if pos_mask is None else pos_mask.to(device),
+                      None if neg_embeds is None else neg_embeds.to(device),
+                      None if neg_mask is None else neg_mask.to(device), width=width, height=height, steps=steps,
+                      cfg=cfg, seed=seed, device=device, progress=progress)
     gen = torch.Generator("cpu").manual_seed(seed)
     h, w = height // 16, width // 16
     noise = torch.randn((1, model.latent_channels, h, w), generator=gen).to(device)

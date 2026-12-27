@@ -67,7 +67,9 @@ the step-size-weighted mean of the heads it spans (ComfyUI's _pdd_head)."""
 from __future__ import annotations
 
 import contextlib
+import functools
 import math
+from pathlib import Path
 
 import numpy as np
 import torch
@@ -449,6 +451,13 @@ class AdalnProj(nn.Module):
     The full model applies SiLU to the fp32 embedding and casts to the projection's dtype after (diffusers); a pruned
     file's curve table has the SiLU baked in."""
 
+    # a sampling-only LoRA's full-model AdaLN rows on a pruned file, which has no 2688-wide Linear to take them
+    # (add_sampling_rows; lora.set_extras_enabled switches them). Class defaults: an instance attribute set on a
+    # compiled model would invalidate its graph
+    sampling_rows: tuple = ()
+    sampling_table: torch.Tensor | None = None
+    sampling_on: bool = False
+
     def __init__(self, t_dim: int, hidden: int, expand: int, modalities: int, apply_silu: bool = True):
         super().__init__()
         self.expand, self.modalities, self.hidden, self.apply_silu = expand, modalities, hidden, apply_silu
@@ -458,7 +467,35 @@ class AdalnProj(nn.Module):
         """[M, t_dim] -> [M, modalities, expand, hidden]."""
         x = F.silu(temb) if self.apply_silu else temb
         out = self.linear(x.to(_wdtype(self.linear)))
+        if self.sampling_on:
+            out = self._add_sampling_rows(temb, out)
         return out.unflatten(-1, (self.modalities, self.expand, self.hidden))
+
+    def add_sampling_rows(self, table: torch.Tensor, down: torch.Tensor, up: torch.Tensor, scale: float) -> None:
+        """A LoRA's (down [r, 2688], up [out, r]) on the pruned curve table's model: the grid stands in for
+        silu(time embedding), so what each of the 1025 table rows gets is worked out once, down @ grid.T [r, 1025]."""
+        grid = silu_temb_grid().float()
+        if grid.shape[0] != table.shape[0]:
+            raise ValueError(f"the pruned AdaLN table has {table.shape[0]} rows, the SiLU grid {grid.shape[0]}")
+        self.sampling_table = table.detach().float().cpu()
+        self.sampling_rows = (*self.sampling_rows, (down.float() @ grid.T, up.float() * scale))
+
+    def _add_sampling_rows(self, temb: torch.Tensor, out: torch.Tensor) -> torch.Tensor:
+        """out [M, ...] plus each LoRA's rows at the table row nearest each embedding (the model blends two rows: half
+        a grid step off at worst, as larryvrh's node and Fizgig take it)."""
+        table = self.sampling_table.to(temb.device)
+        row = torch.cdist(temb.detach().float(), table).argmin(dim=1)
+        for down, up in self.sampling_rows:
+            add = down.to(out.device)[:, row.to(out.device)].T @ up.to(out.device).T
+            out = out + add.to(out.dtype)
+        return out
+
+
+@functools.lru_cache(maxsize=1)
+def silu_temb_grid() -> torch.Tensor:
+    """silu(time embedding) of the full model at the 1025 times of a pruned file's table, [1025, 2688]
+    (silu_temb_grid.pt; where it comes from: silu_temb_grid.LICENSE.txt)."""
+    return torch.load(Path(__file__).with_name("silu_temb_grid.pt"), map_location="cpu", weights_only=True)
 
 
 def _modulate(h: torch.Tensor, bounds, mods, k_scale: int, k_shift: int) -> torch.Tensor:

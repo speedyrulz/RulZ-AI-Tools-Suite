@@ -252,6 +252,8 @@ INPUT_CASES = [
     ("job_name", "elena", ("optimizer", "adamw"), "wizard_cfg_path", {}),
     ("sample_cfg", None, ("model_preset", "Krea-2-Raw"), "sample_steps", {}),
     ("sample_steps", None, ("model_preset", "Z-Image"), "sample_cfg", {}),
+    ("probe_cfg", None, ("model_preset", "Krea-2-Raw"), "probe_steps", {}),  # (a pair under the preview recipe)
+    ("probe_steps", None, ("model_preset", "Krea-2-Raw"), "probe_cfg", {}),
     ("train_frames", 17, ("model_preset", "Wan 2.2 TI2V-5B"), "video_data_preset", {"model_preset": "LTX-2.5"}),
     # (a driver, so the sweep leaves it out; its rows' trigger words are read as the run's: draft.GUIDE_INPUTS)
     ("datasets", [{"path": "data/anna", "resolutions": [], "repeats": 1, "trigger": "ohwx"}], ("preset_toggle", True),

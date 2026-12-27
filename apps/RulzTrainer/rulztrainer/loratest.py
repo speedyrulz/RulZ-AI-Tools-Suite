@@ -406,7 +406,7 @@ def official_model(file: str, family: str) -> str | None:
 def _file_settings(cfg: dict, about: dict) -> dict:
     """The settings a file records, which hold no path at all, with the base model put back by its name."""
     from .config import (ARCH_FULL_SAMPLE, ARCH_SAMPLE_MODEL, ARCH_TURBO, WAN22_14B_FAMILIES, TrainConfig,
-                         family_named_in)
+                         family_named_in, preview_recipe_for)
 
     if about.get("merged") or cfg.get("merge_loras"):
         raise SpecError("Other LoRAs were merged into its base model, and the file does not say where they are.")
@@ -429,6 +429,8 @@ def _file_settings(cfg: dict, about: dict) -> dict:
     if (float(tc.sample_cfg) <= 1 < ARCH_FULL_SAMPLE.get(family, (0, 1.0))[1] and family not in ARCH_TURBO
             and not tc.samples_on_distilled_model()):
         usual = {**{k: v["path"] for k, v in ARCH_SAMPLE_MODEL.items()}, "anima": "circlestone-labs/Anima-Turbo"}
+        if model := preview_recipe_for(family, tc.preview_recipe).get("model"):
+            usual[family] = model["path"]
         if family not in usual:
             raise SpecError("The file does not say which distilled model its samples were made with.")
         cfg["sample_model_path"] = usual[family]
@@ -1383,7 +1385,7 @@ def prepare_prompts(cfg: dict, prompts: list[str], device: str) -> None:
     tc = TrainConfig.from_dict({**trainer_cfg_dict(cfg), "device": device})
     arch = get_arch(tc)
     # the negative Renderer.render asks for (Trainer.negative_prompt('probe') for stills): the config's, else the arch's
-    wanted = list(prompts) + [tc.sample_negative or arch.default_negative]
+    wanted = list(prompts) + [arch.preview_negative(tc)]
     rc = arch.sampling_text_cfg(tc)  # the renders read the cache of the model that renders them (Anima Turbo's own)
     if not any(not text_cache_path(rc, p).exists() for p in wanted):
         return

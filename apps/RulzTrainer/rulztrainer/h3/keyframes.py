@@ -37,7 +37,7 @@ import torch
 from .model import (AUDIO_CHANNELS, AUDIO_TAG, PATCH, ROPE_FRAME_RESCALE, TEXT_TAG, VIDEO_TAG, _gated, _modulate,
                     _module_device, _wdtype, audio_sigma, frame_grid, inv_freq, patchify, pixel_frames, rope_tables,
                     unpatchify)
-from .sampler import h3_sigmas, snap_frames, video_latent_frames
+from .sampler import Stepper, snap_frames, video_latent_frames
 
 COND_TIME = 0.999  # the keyframe rows' noise blend and their floor on the model time (1 = clean)
 
@@ -309,28 +309,28 @@ def sample_keyframes(model, pos_embeds, pos_mask, neg_embeds, neg_mask, *, width
     latents = torch.randn(shape, generator=gen).to(device)
     n_audio = model.audio_frames_for(t) * AUDIO_CHANNELS
     audio = torch.randn((1, n_audio, model.audio_channels), generator=gen).to(device)
-    sigmas = (h3_sigmas(steps, model.shift_video) if sigmas is None else torch.as_tensor(sigmas, dtype=torch.float32))
+    stepper = Stepper(model)
+    sigmas = stepper.sigmas(steps) if sigmas is None else torch.as_tensor(sigmas, dtype=torch.float32)
     sigmas = sigmas.to(device)
     pos_embeds, pos_mask = pos_embeds.to(device), pos_mask.to(device)
     if neg_embeds is not None:
         neg_embeds, neg_mask = neg_embeds.to(device), neg_mask.to(device)
     n = len(sigmas) - 1
     for i in range(n):
-        sigma, sigma_next = sigmas[i], sigmas[i + 1]
+        sigma = sigmas[i]
         ts = sigma * 1000.0
         x = latents.to(torch.bfloat16)
-        pred, pred_audio = forward_keyframes(model, x, ts, pos_embeds, pos_mask, cond, audio_states=audio,
+        a_in = stepper.audio_input(audio, sigma)
+        pred, pred_audio = forward_keyframes(model, x, ts, pos_embeds, pos_mask, cond, audio_states=a_in,
                                              return_audio=True, refs=ref_rows, text_tags=pos_tags)
         if cfg != 1.0 and neg_embeds is not None:
-            un, un_audio = forward_keyframes(model, x, ts, neg_embeds, neg_mask, cond, audio_states=audio,
+            un, un_audio = forward_keyframes(model, x, ts, neg_embeds, neg_mask, cond, audio_states=a_in,
                                              return_audio=True)
             pred, pred_audio = un + cfg * (pred - un), un_audio + cfg * (pred_audio - un_audio)
-        latents = latents + (sigma_next - sigma) * pred.float()
-        a, a_next = (audio_sigma(s, model.shift_video, model.shift_audio) for s in (sigma, sigma_next))
-        audio = audio + (a_next - a) * pred_audio.float()
+        latents, audio = stepper.step(latents, audio, pred.float(), pred_audio.float(), sigmas, i)
         if progress:
             progress(i + 1, n)
-    return (latents, audio.float()) if with_audio else latents
+    return (latents, stepper.audio_out(audio).float()) if with_audio else latents
 
 
 def encode_keyframe(arch, vae, path, width: int, height: int) -> torch.Tensor:

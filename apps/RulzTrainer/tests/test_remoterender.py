@@ -432,7 +432,7 @@ def _trainer(tmp_path, **cfg):
     tr.job_dir = tmp_path / "job"
     tr.job_dir.mkdir(exist_ok=True)
     tr.controller, tr.race_rows, tr.ft, tr.ema, tr.device = object(), None, None, None, "cpu"
-    tr.arch = SimpleNamespace(name="moss_image", default_negative="neg", pad_embeds=lambda xs: (xs[0], None))
+    tr.arch = SimpleNamespace(name="moss_image", default_negative="neg", preview_negative=lambda cfg, frames=1: "neg", pad_embeds=lambda xs: (xs[0], None))
     tr.probe_worker, tr.race = None, None
     status = {}
     tr.status = SimpleNamespace(update=lambda **k: status.update(k), data={"samples": []})

@@ -34,7 +34,8 @@ def test_zimage_base_and_turbo():
     assert base['lora_rank'] == 16 and base['lora_alpha'] == 16.0
     assert base['learning_rate'] == 2e-4  # Base trains at 2e-4 (RulZ AI Trainer 4.147.0); Turbo keeps 1e-4
     assert base['timestep_sampling'] == 'reference'
-    assert (base['sample_steps'], base['sample_cfg']) == (30, 4.0)
+    assert (base['sample_steps'], base['sample_cfg']) == (8, 1.0)  # previews on Turbo, as Fizgig's
+    assert base['sample_model_path'] == 'Tongyi-MAI/Z-Image-Turbo'
     assert base['training_adapter'] == ''
     turbo = recommend(knowledge, model.id, None, Goals(variant='turbo')).config()
     assert turbo['model_path'] == 'Tongyi-MAI/Z-Image-Turbo'
