@@ -130,7 +130,8 @@ namespace RulZ.ImageTournament
         {
             if (!CanDecideLater) return false;
             int end = _round.Count - _round.Count % 2; // _pos is always even, so what is after it is an image with a bye
-            var round = _round.GetRange(0, _pos);
+            var round = new List<string>(_round.Count); // its exact size: a growing list ends up twice as big, and undo keeps it
+            round.AddRange(_round.GetRange(0, _pos));
             round.AddRange(_round.GetRange(_pos + 2, end - _pos - 2));
             round.Add(Left);
             round.Add(Right);
@@ -287,6 +288,17 @@ namespace RulZ.ImageTournament
                 Culled = Culled,
                 Id = Id,
             };
+        }
+
+        // A copy to make one change on that builds new lists (all but Choose and Add do) and that then takes this one's place, or
+        // is dropped. It shares the round and winner lists, as the undo snapshots do: with a round of its own, every kept pair left
+        // another copy of the whole round behind in the undo history.
+        internal Tournament CloneForChange()
+        {
+            Tournament t = Clone();
+            t._round = _round;
+            t._winners = _winners;
+            return t;
         }
 
         // Puts the images still to come in this round in a random order. Only before the first pick, when no match depends on it.
