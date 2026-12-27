@@ -168,7 +168,8 @@ export function ModelSelect({
   )
 }
 
-/** Slider with a number box next to it. */
+/** Slider with a number box next to it. The box shows four decimals, the precision of a sweep: it ignores a typed value that
+ *  equals the shown one, so a shown value that is rounded further could not be typed in. */
 export function SliderField({
   value,
   onChange,
@@ -198,7 +199,7 @@ export function SliderField({
         onChange={(e) => onChange(Number(e.target.value))}
         className="h-5 min-w-0 flex-1 cursor-pointer accent-accent"
       />
-      <NumberInput value={Number(value.toFixed(2))} onCommit={onChange} min={min} max={max} step={step} className={compact ? 'h-8 w-[72px]' : 'w-[88px]'} />
+      <NumberInput value={Number(value.toFixed(4))} onCommit={onChange} min={min} max={max} step={step} className={compact ? 'h-8 w-[88px]' : 'w-[88px]'} />
     </div>
   )
 }

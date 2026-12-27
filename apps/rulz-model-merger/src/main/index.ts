@@ -18,6 +18,7 @@ import combineWorkerPath from './combine/worker?modulePath'
 import { backgroundLockData, isBackgroundMode, sentInBackground } from './backgroundMode'
 import { ObjectInfoCache } from './comfy/objectInfoCache'
 import { normalizeServerUrl, parseCapabilities } from './comfy/parse'
+import { clearDeadJobs } from './deadJobs'
 import { DiffService } from './diffmap/service'
 import { DiffStore } from './diffmap/store'
 import { ExtractService } from './extract/service'
@@ -49,8 +50,8 @@ import { heavyBusyWhat } from './queue/busy-what'
 import { freeOwnServerIfIdle } from './queue/free'
 import { QueueService, type QueueHost } from './queue/service'
 import { QueueStore } from './queue/store'
-import { pythonOf } from './server/launch'
-import { runPreflight } from './server/preflight'
+import { baseDirOf, pythonOf } from './server/launch'
+import { isUsableFolderPath, runPreflight } from './server/preflight'
 import { SettingsStore } from './settings'
 import { TestSetService } from './testSets/service'
 import { pythonEnv } from './win/env'
@@ -815,6 +816,28 @@ async function main(): Promise<void> {
   }
   checkOpenRentals()
   powerMonitor.on('resume', checkOpenRentals)
+  // Unfinished files of jobs that were killed with the app. Looked at again later: files that were touched a moment ago are
+  // left alone the first time, because a process that did not end may still use them.
+  const sessionStart = Date.now()
+  const clearOldJobs = (): void => {
+    const own = settings.get().ownServer
+    // A copy an agent started leaves the user's folders alone: nobody would see the message about a finished model.
+    if (isBackgroundMode() || !isUsableFolderPath(own.baseDir)) return
+    void clearDeadJobs(baseDirOf(own), { before: sessionStart })
+      .then(({ kept }) => {
+        if (!kept.length) return
+        return dialog.showMessageBox({
+          type: 'info',
+          title: 'RulZ Model Merger',
+          message: 'The app closed before a finished model was moved into the models folder.',
+          detail: `It is still here:\n${kept.join('\n')}\n\nMove it by hand to use it, or delete it.`,
+          noLink: true
+        })
+      })
+      .catch((e) => console.error('Could not clear old job folders:', (e as Error).message))
+  }
+  clearOldJobs()
+  setTimeout(clearOldJobs, 65 * 60_000).unref()
 
   app.on('second-instance', (_e, _argv, _cwd, data) => {
     // A second copy started with RULZ_BACKGROUND (an agent testing the app) must not bring the window to the front.

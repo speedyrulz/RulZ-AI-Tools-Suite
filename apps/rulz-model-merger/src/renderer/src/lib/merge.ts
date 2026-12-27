@@ -23,15 +23,16 @@ export function formatBytesGiB(bytes: number | null): string {
   return bytes === null ? 'unknown' : `${(bytes / GIB).toFixed(1)} GiB`
 }
 
-const n2 = (v: number): string => v.toFixed(2)
+/** 0.7 -> "0.70", 0.125 -> "0.125": at least two decimals, and up to four, so a zoomed-in sweep's share is not rounded. */
+const shareText = (v: number): string => v.toFixed(4).replace(/0{1,2}$/, '')
 
 /** Live formula text for the chosen mode. */
 export function formulaText(r: Pick<MergeRecipe, 'mode' | 'ratio' | 'multiplier' | 'blocks'>): string {
   if (r.mode === 'bake') return 'A + LoRAs'
-  if (r.mode === 'weighted') return `A × ${n2(r.ratio)} + B × ${n2(1 - r.ratio)}`
-  if (r.mode === 'addDifference') return `A + (B − C) × ${n2(r.multiplier)}`
+  if (r.mode === 'weighted') return `A × ${shareText(r.ratio)} + B × ${shareText(1 - r.ratio)}`
+  if (r.mode === 'addDifference') return `A + (B − C) × ${shareText(r.multiplier)}`
   const count = Object.keys(r.blocks).length
-  return `Per block (${count} changed, the rest A × ${n2(r.ratio)} + B × ${n2(1 - r.ratio)})`
+  return `Per block (${count} changed, the rest A × ${shareText(r.ratio)} + B × ${shareText(1 - r.ratio)})`
 }
 
 /** The model files a merge uses, by file name. C only counts for Add difference (the recipe keeps it in the other modes). */
