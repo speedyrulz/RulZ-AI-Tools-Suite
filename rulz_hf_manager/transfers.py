@@ -18,7 +18,6 @@ import math
 import os
 import queue
 import re
-import shutil
 import signal
 import subprocess
 import sys
@@ -140,7 +139,7 @@ def run(spec: dict, job: Job | None) -> Any:
         return result
     finally:
         if tmp and not keep:
-            shutil.rmtree(tmp, ignore_errors=True)
+            hub.remove_folder(tmp)
 
 
 def in_child(spec: dict, job: Job, tmp: Path | None = None) -> Any:

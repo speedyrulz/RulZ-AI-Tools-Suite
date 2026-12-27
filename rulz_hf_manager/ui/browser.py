@@ -18,7 +18,7 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import unquote
 
-from nicegui import Client, app, background_tasks, events, run, ui
+from nicegui import Client, app, events, run, ui
 from nicegui.elements import markdown as nicegui_markdown
 
 from .. import alerts, config, hub, safetensors_info, search, space, storage, transfers, unfinished, vast
@@ -87,6 +87,10 @@ def _sweep_downloads(now: float) -> None:
     for entry in _temp_downloads[:]:
         if now - entry[1] >= 6 * 60 * 60:
             hub.cleanup_temp(entry[0])
+            for job in list(manager.jobs):  # a file that no tab has got: its card has nothing to save now
+                if isinstance(job.result, tuple) and job.result[0] == entry[0]:
+                    job.result = None
+                    manager.bump()
             try:
                 _temp_downloads.remove(entry)
             except ValueError:  # another sweep (a second download started meanwhile) removed it first
@@ -1612,12 +1616,8 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
                 _temp_downloads.append((result[0], time.time()))
                 return result
 
-            def deliver(job: Job) -> None:
-                path, filename = job.result
-                ui.download.file(path, filename)
-                job.result = None
             run_download(page_client, (need_bytes, volume), title, work, icon='download', stoppable=True,
-                         success=f'{label} is downloading in your browser', after=deliver, no_retry='zip')
+                         for_browser=True, no_retry='zip')
             return
         target = download_folder(kind, repo_id)
         measure = space.bucket_need if is_bucket else space.repo_need

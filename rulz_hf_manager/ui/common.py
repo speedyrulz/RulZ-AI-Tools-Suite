@@ -160,6 +160,19 @@ def in_client(client: Client, fn: Callable[[], Any]) -> bool:
     return True
 
 
+def when_connected(client: Client, fn: Callable[[], Any]) -> None:
+    """``in_client``, but a tab that is away for a moment gets it when it is back."""
+    waiting = [fn]
+
+    def back() -> None:
+        if waiting:
+            in_client(client, waiting.pop())
+    if not client.is_deleted and not client.has_socket_connection:
+        client.on_connect(back)
+    else:
+        in_client(client, fn)
+
+
 _repo_pages: dict[str, tuple[str, str, Callable[[], Any]]] = {}  # client id -> the repo it shows, and its refresh
 _missed_change: set[str] = set()  # ids of clients that were away when their repo changed
 
@@ -205,15 +218,22 @@ def run_job(title: str, fn: Callable[[Job], Any], *, icon: str = 'sync',
             after_failed: Callable[[Job], Any] | None = None,
             limited: bool = True, stoppable: bool = False, dropped: Callable[[], Any] | None = None,
             redo: dict | None = None, no_retry: str = '', instead_of: Job | None = None,
-            pinned: tuple[str | None, str] | None = None, changes: tuple[str, str] | None = None) -> Job:
+            pinned: tuple[str | None, str] | None = None, changes: tuple[str, str] | None = None,
+            for_browser: bool = False) -> Job:
     """Submit a background job and notify the current tab when it finishes (not when it is cancelled: its card says
     so). ``after_cancel`` and ``after_failed`` are called in the tab when a cancelled or failed job may have changed
     something. ``changes``: the (kind, id) of the repo it writes to: every tab that shows it is refreshed, except this
-    one when ``after`` (or the like) is given, which does that itself. The others: see ``JobManager.submit``."""
+    one when ``after`` (or the like) is given, which does that itself. ``for_browser``: ``fn`` returns (path, name) of a
+    file for this tab to save, instead of ``success`` and ``after`` (see ``hand_over``). The others: see
+    ``JobManager.submit``."""
     client = ui.context.client
     ui.notify(f'Started: {title}', type='ongoing', timeout=2500)
 
     def ok(job: Job) -> None:
+        if for_browser:  # a tab that is gone by now leaves it to the Save button in Activity
+            when_connected(client, lambda: hand_over(job))
+            return
+
         def show() -> None:
             text = success(job) if callable(success) else (success or f'Done: {title}')
             ui.notify(text, type='positive', multi_line=True)
@@ -245,6 +265,25 @@ def run_job(title: str, fn: Callable[[Job], Any], *, icon: str = 'sync',
                          pinned=pinned)
     job.repo = changes or (_repo_pages[client.id][:2] if client.id in _repo_pages else None)
     return job
+
+
+def _waiting_file(job: Job) -> tuple[Path, str] | None:
+    """(path, name) of the file a job made for the browser, while no tab has got it. (No other job returns a pair.)"""
+    return job.result if job.status == 'done' and isinstance(job.result, tuple) else None
+
+
+def hand_over(job: Job) -> None:
+    """Let the current tab save the file that a job made for the browser. Once: the first tab that asks gets it."""
+    if (found := _waiting_file(job)) is None:
+        return
+    path, name = found
+    try:
+        ui.download.file(path, name)
+        ui.notify(f'{name} is downloading in your browser', type='positive', multi_line=True)
+    except FileNotFoundError:
+        ui.notify(f'{name} is not kept any more. Download it again.', type='warning', multi_line=True)
+    job.result = None
+    manager.bump()  # its card has no Save button now
 
 
 async def show_folder(path: Path) -> None:
@@ -535,8 +574,8 @@ JOBS_SHOWN = 60  # the drawer lists so many (see _shown_jobs); the others stay i
 
 def _shown_jobs() -> tuple[list[Job], int]:
     """The jobs the drawer lists, newest first, and how many exist in all. When there are too many: the ones that run
-    first, then results to read and what can be tried again, then what waits (the next to start first), then what ended
-    last."""
+    first, then results to read or to save and what can be tried again, then what waits (the next to start first), then
+    what ended last."""
     jobs = list(manager.jobs)
     if len(jobs) <= JOBS_SHOWN:
         return sorted(jobs, key=lambda j: -j.id), len(jobs)
@@ -544,7 +583,7 @@ def _shown_jobs() -> tuple[list[Job], int]:
     def place(j: Job) -> tuple[int, int]:
         if j.status == 'queued':
             return 2, j.id
-        return (0 if j.active else 1 if j.report is not None or j.can_retry else 3), -j.id
+        return (0 if j.active else 1 if j.report is not None or j.can_retry or _waiting_file(j) else 3), -j.id
     return sorted(jobs, key=place)[:JOBS_SHOWN], len(jobs)
 
 
@@ -562,7 +601,7 @@ def _job_shape(job: Job) -> tuple:
     result_dir = _result_folder(job) is not None
     return (job.id, job.status, job.title, bool(job.started), job.progress is None,
             bool(job.message or job.detail), job.error, job.can_cancel, job.cancelling,
-            job.can_retry, str(job.result) if result_dir else '')
+            job.can_retry, _waiting_file(job) is not None, str(job.result) if result_dir else '')
 
 
 def _jobs_shape() -> tuple:
@@ -660,6 +699,10 @@ def _job_list(refs: dict | None = None) -> None:
                     button = ui.button('Retry', on_click=lambda j=job: _retry(j)) \
                         .props('outline dense no-caps size=sm').classes('px-2')
                     button.props['aria-label'] = f'Retry {job.title}'
+                if (waiting := _waiting_file(job)) is not None:
+                    button = ui.button('Save', on_click=lambda j=job: hand_over(j)) \
+                        .props('outline dense no-caps size=sm').classes('px-2')
+                    button.props['aria-label'] = f'Save {waiting[1]}'
                 if job.status in ('error', 'cancelled', 'interrupted'):
                     button = ui.button(icon='close', on_click=lambda j=job: manager.dismiss(j), color=None) \
                         .props('flat round dense size=sm').classes('rz-icon-btn')
