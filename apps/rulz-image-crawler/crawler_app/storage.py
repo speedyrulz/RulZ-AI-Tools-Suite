@@ -689,7 +689,8 @@ class RunStorage:
         # the folder of each description (all passed).
         whole = several and tag is None and doc.get("mode") == "all"
         out = _ZipStream()
-        with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_STORED) as zf:
+        # strict_timestamps: a restored or copied output folder can have files dated 1970; a zip holds none before 1980
+        with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_STORED, strict_timestamps=False) as zf:
             for e in doc["matches"]:
                 if not is_visible(e) or e["file"] in removed:
                     continue

@@ -13,6 +13,7 @@ import errno
 import logging
 import math
 import os
+import re
 import time
 import uuid
 from collections import deque
@@ -24,6 +25,7 @@ from image_detection import DetectionService, ImageInput, ModelServerDown, Tag
 from image_detection.decode_gate import decode_pixels
 from image_detection.preprocess import BROWSER_UA
 from playwright.async_api import Browser, BrowserContext
+from playwright.async_api import Error as PlaywrightError
 
 from .config import AppSettings
 from .crawler import ImageCandidate, LoadMore, PageError, Robots, load_page
@@ -50,6 +52,11 @@ USER_PAUSE_MESSAGE = "Paused."  # Pause was pressed; every other message of a pa
 ENGINE_DOWN_MESSAGE = "The model server is not responding. Start the model, then press Resume."
 DISK_FULL_MESSAGE = "The disk the matches are saved to is full. Free some space, then press Resume."
 SIGNED_OUT_MESSAGE = "The site seems to have signed you out; sign in again."
+BROWSER_DOWN_MESSAGE = (
+    "Chromium, the browser that searches websites, could not be started. Try again. If it still does not start, use "
+    "Repair (run setup again) for the Image Crawler in the launcher."
+)
+BROWSER_STOPPED_MESSAGE = "Chromium, the browser that searches websites, stopped in the middle of the search."
 SIGNED_OUT_PAGES = 3  # pages in a row sent to a sign-in page before a signed-in crawl stops
 RISKY_START_MESSAGE = (
     "The start address looks like it could sign you out or change your account (log out, delete, remove, "
@@ -168,6 +175,15 @@ def _unwatched(e: BaseException) -> str:
 
 def _duration(s: float) -> str:
     return f"{s:.0f} s" if s < 90 else f"{s / 60:.0f} min"
+
+
+# In Playwright's error for what is asked of a browser context once Chromium, or Playwright's own driver, has stopped,
+# and for a download that was under way.
+_CONTEXT_GONE = re.compile("context or browser has been closed|Request context disposed")
+
+
+class BrowserStopped(Exception):
+    """Chromium has stopped in the middle of a website search. What is left of it would fail one by one."""
 
 
 BROWSER_PROBE_S = 5.0  # how long a new search waits to hear whether the browser still works
@@ -705,6 +721,11 @@ class Run:
                 leaf = leaf.exceptions[0]
             log.exception("run %s failed", self.id, exc_info=e)
             status, message = "failed", f"{type(leaf).__name__}: {leaf}"
+            if isinstance(leaf, BrowserStopped) or isinstance(leaf, PlaywrightError) and _CONTEXT_GONE.search(message):
+                message = BROWSER_STOPPED_MESSAGE + (
+                    " Start the test again." if self.opts.sample else
+                    ' What was saved so far is kept. "Run again, new images only" under Past searches looks for the rest.'
+                )
         # Cleanup can't be cancelled any more (see cancel()), so it always reaches a final status.
         self._cancelling = True
         try:
@@ -968,8 +989,6 @@ class Run:
             pass
 
     async def _guard_net(self, route: Any) -> None:
-        from playwright.async_api import Error as PlaywrightError
-
         url = route.request.url
         try:
             # Fail closed: only requests of the crawler's own (guarded) pages go out, a dedicated worker's included
@@ -1460,6 +1479,8 @@ class Run:
                         keep=worth_reading, on_page=self._guard_page, load_more=load_more,
                     )
                 except PageError as e:
+                    if await self._context_closed():  # after the last page the search would be "done"
+                        raise BrowserStopped from e
                     next_load_at = time.monotonic() + delay
                     if site is None and o.scheme_guessed and url.startswith("https://") and not http_tried:
                         # Start page failed over https, which we only guessed (no scheme was typed): try http once.
@@ -1619,6 +1640,17 @@ class Run:
             return cand
         return replace(cand, url=kept[0], fallbacks=tuple(kept[1:]), guesses=guesses)
 
+    async def _context_closed(self) -> bool:
+        """Whether Chromium has stopped, asked when a page failed: its error can be the same as for a page alone."""
+        try:
+            async with asyncio.timeout(BROWSER_PROBE_S):
+                await self._context.cookies()
+        except PlaywrightError:
+            return True
+        except Exception:  # noqa: BLE001 - no answer in time, say: the next page will tell
+            pass
+        return False
+
     async def _fetch_stage(self, fetch_q: FetchLine, classify_q: asyncio.Queue) -> None:
         async with asyncio.TaskGroup() as tg:
             for _ in range(self.s.fetch_concurrency):
@@ -1639,6 +1671,8 @@ class Run:
                 self._done_with()
                 continue
             except FetchError as e:
+                if _CONTEXT_GONE.search(str(e)):  # all the others would fail too, and the search be "done"
+                    raise BrowserStopped from e
                 self._bump("fetch_errors")
                 self._done_with()
                 self._error(f"image {cand.url[:200]}: {e}")
@@ -2062,7 +2096,7 @@ class RunManager:
         self,
         settings: AppSettings,
         service: DetectionService,
-        browser: Browser,
+        browser: Browser | None,  # None: Chromium did not start; ensure_browser tries again
         relaunch: Callable[[], Awaitable[Browser]] | None = None,
     ):
         self.s = settings
@@ -2074,7 +2108,7 @@ class RunManager:
         self._relaunch_lock = asyncio.Lock()
 
     async def ensure_browser(self) -> None:
-        """Starts Chromium again if it has stopped (crashed, or closed by hand), so the next run
+        """Starts Chromium again if it has stopped (crashed, or closed by hand) or never started, so the next run
         works instead of every run failing until the app is restarted. Runs already going keep the
         browser they have. is_connected() stays True when Playwright's own driver process has died, so the browser is
         also asked to do something."""
@@ -2082,9 +2116,9 @@ class RunManager:
             return
         async with self._relaunch_lock:
             connected = getattr(self.browser, "is_connected", None)
-            if connected is None or (connected() and await self._browser_answers()):
+            if self.browser is not None and (connected is None or (connected() and await self._browser_answers())):
                 return
-            log.warning("Chromium has stopped; starting it again")
+            log.warning("Chromium is not running; starting it")
             self.browser = await self._relaunch()
 
     async def _browser_answers(self) -> bool:
