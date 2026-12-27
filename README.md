@@ -3140,7 +3140,8 @@ Not tried in the WebUI on a real run yet.
 </details>
 
 **What a saved file's metadata says (since 4.7.0).** Every LoRA, LoKr and extracted fine-tune file carries the standard
-kohya `ss_*` training keys and the run's settings as `rulztrainer_config`.
+kohya `ss_*` training keys and the run's settings as `rulztrainer_config`. In a fine-tune continued with fewer layers,
+the targets and blocks there are those of all the layers in the file.
 
 The private parts are left out: folders and file paths, prompts, captions, trigger and class words, and anything named
 like a token, key or URL.
@@ -7645,6 +7646,9 @@ card holds.
     pass): the file's other layers keep their changes. They stay in the model, do not train, are not pulled back by
     `finetune_anchor`, and go into every later save and extracted LoRA. They cost 2 bytes per weight of RAM. The log
     says how many and which. Older versions left them out without a word, and the next save lost them.
+    - The saved files' `rulztrainer_config` and `ss_blocks` then name the targets and blocks of every layer in the file.
+      A LoRA run that continues from it (`resume_from`) with `lora_blocks` empty therefore trains all of those blocks.
+      **Test LoRAs** renders every layer too.
   - A layer of the file that this model does not have, or has in another size, is left out and named in the log.
 - **Learning rate.** The weights themselves move, not an adapter: Fizgig measured 1e-5 on Krea 2 (1e-4 trains but
   overcooks) and 3e-5 for larger-weight models. The WebUI's switch sets 1e-5 with adafactor and warns above 5e-5. Runs

@@ -41,7 +41,7 @@ Not available for Anima, SDXL, or Wan 2.2 A14B (T2V and I2V).
 
 *Also save the deltas* ([`finetune_save_delta`](setting:finetune_save_delta)) writes `<job>_finetune.safetensors` (2 bytes per weight). Use it to continue from later (*Continue from deltas*, [`finetune_resume`](setting:finetune_resume)), or to extract at other ranks with `python -m rulztrainer.extract_finetune`.
 
-You can continue with fewer targets or blocks. The file's other layers then keep their changes: they stay in the model, do not train, and go into every later save. The log says which.
+You can continue with fewer targets or blocks. The file's other layers then keep their changes: they stay in the model, do not train, and go into every later save. The log says which. Test LoRAs renders them too. A LoRA run that continues from the saved LoRA with **Blocks** left empty trains all of its blocks.
 
 ## Learning rate
 
