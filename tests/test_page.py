@@ -125,7 +125,8 @@ def test_an_answer_to_an_older_question_is_dropped():
     # Analyze and Show plan take a while. A late answer showed (and offered to build) what was chosen before.
     assert run_page(LATE) == {
         "canAnalyzeAgain": True, "afterOldAnswer": None, "stillAnalyzing": True, "afterNewAnswer": "of b",
-        "readyAgain": True, "planToBuild": "second", "oldProblem": "", "builtAnOldPlan": False}
+        "readyAgain": True, "planToBuild": "second",
+        "oldProblem": "Something changed: press Show plan again.", "builtAnOldPlan": False}
 
 
 def test_a_build_whose_app_stops_answering_says_so_and_asks_again():

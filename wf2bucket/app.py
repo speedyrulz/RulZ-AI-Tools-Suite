@@ -11,10 +11,11 @@ from urllib.parse import urlparse
 
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
+from huggingface_hub.errors import LocalTokenNotFoundError
 from pydantic import BaseModel
 
 from . import __version__, bucket
-from .config import comfy_dir, detect_folders
+from .config import IS_WINDOWS, comfy_dir, detect_folders
 from .models import sha256_file
 from .plan import analyze, build_plan, default_selection
 
@@ -90,11 +91,19 @@ def _analysis(aid: str) -> dict:
     return ANALYSES[aid]
 
 
+def _login_error(lead: str, e: Exception, token: str | None) -> HTTPException:
+    if isinstance(e, LocalTokenNotFoundError):  # its own text is long and names a command that is not on PATH here
+        command = r".venv\Scripts\hf.exe auth login in the app folder" if IS_WINDOWS else "hf auth login"
+        return HTTPException(401, "You are not logged in to Hugging Face. Paste a token in the HF token box, or run "
+                                  f"{command}, then press Check login.")
+    return HTTPException(401, f"{lead}: {bucket.redact(str(e)[:200], token)}")
+
+
 def _user(token: str | None) -> str:
     try:
         return bucket.whoami(token)["name"]
     except Exception as e:
-        raise HTTPException(401, f"Hugging Face login failed: {bucket.redact(str(e)[:200], token)}")
+        raise _login_error("Hugging Face login failed", e, token)
 
 
 def _name(name: str) -> str:
@@ -130,7 +139,7 @@ def whoami(x_hf_token: str | None = Header(None)):
     try:
         return bucket.whoami(x_hf_token)
     except Exception as e:
-        raise HTTPException(401, f"not logged in: {bucket.redact(str(e)[:200], x_hf_token)}")
+        raise _login_error("not logged in", e, x_hf_token)
 
 
 @app.post("/api/analyze")
