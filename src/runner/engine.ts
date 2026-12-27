@@ -111,6 +111,8 @@ export class Engine {
   /** The status the PC is kept awake for, or not: told to `awake` at each change. */
   private awakeFor: Status | null = null
   private readonly rent: RentedMachines
+  /** The ends that `idle` waits for: whether each has come, and what ends the nap of now. */
+  private readonly ends = new WeakMap<Promise<unknown>, { settled: boolean; wake: () => void }>()
   /** This engine did something, so the rentals were looked after with it. */
   private tended = false
 
@@ -325,13 +327,33 @@ export class Engine {
   /** Waits, looking for requests, until the time is over, `until` is settled, or `early` says so. */
   private async idle(ms: number, early: () => boolean = () => false, until?: Promise<unknown>): Promise<void> {
     const end = this.d.now() + ms
-    let settled = false
-    const other = until?.then(() => void (settled = true))
-    while (!settled && !early() && this.d.now() < end) {
+    const other = until && this.endOf(until)
+    while (!other?.settled && !early() && this.d.now() < end) {
       const nap = this.d.sleep(Math.min(TICK_MS, end - this.d.now()))
-      await (other ? Promise.race([other, nap]) : nap)
-      if (!settled) await this.poll()
+      if (other) {
+        await new Promise<void>((resolve, reject) => {
+          other.wake = resolve
+          nap.then(resolve, reject)
+        })
+      } else await nap
+      if (!other?.settled) await this.poll()
     }
+  }
+
+  /**
+   * Listens to a promise once, however often it is waited for. A command that runs for days is waited for twice a second, and
+   * each `then` or `Promise.race` on its end would stay in memory until it ends.
+   */
+  private endOf(until: Promise<unknown>): { settled: boolean; wake: () => void } {
+    const known = this.ends.get(until)
+    if (known) return known
+    const made = { settled: false, wake: (): void => undefined }
+    this.ends.set(until, made)
+    void until.then(() => {
+      made.settled = true
+      made.wake()
+    })
+    return made
   }
 
   // ---------- The workflow ----------

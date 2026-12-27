@@ -1,5 +1,6 @@
 import { cp, lstat, mkdir, readdir, readFile, realpath, rename, rm, rmdir, stat } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import type { ZipFile } from 'yauzl'
 
 /**
  * The folder to install into, tidied up ("D:/Apps/X\" and Explorer's quoted "Copy as path" both give D:\Apps\X). It
@@ -86,6 +87,32 @@ export function isLinkEntry(entry: { externalFileAttributes: number }): boolean 
 }
 
 /**
+ * Makes a file that can't be written (a full drive, a file an antivirus refuses) end the extraction with its error.
+ * extract-zip then destroys the stream it reads the entry from and waits for that stream's 'close', but the one yauzl
+ * hands out for a compressed entry has a destroy() of its own that never sends it: the extraction would wait for ever.
+ */
+function closeDestroyedStreams(zipfile: ZipFile): void {
+  const open = zipfile.openReadStream.bind(zipfile) as ZipFile['openReadStream']
+  // (extract-zip only uses the form without options)
+  zipfile.openReadStream = ((entry: Parameters<typeof open>[0], done: Parameters<typeof open>[1]) =>
+    open(entry, (err, stream) => {
+      if (stream && entry.compressionMethod !== 0) {
+        const destroy = stream.destroy
+        let closed = false
+        stream.once('close', () => (closed = true))
+        stream.destroy = function (error) {
+          destroy.call(stream, error)
+          setImmediate(() => {
+            if (!closed) stream.emit('close')
+          })
+          return stream
+        }
+      }
+      done(err, stream)
+    })) as ZipFile['openReadStream']
+}
+
+/**
  * Extracts a zip, reporting progress as a 0..1 fraction of entries. A zip with a symbolic link is refused before the
  * link is made: extract-zip does not check where one leads, and later entries would be written through it, outside
  * `dest` (GHSA-jmr9-qjv8-65gv, GHSA-7pqw-9j4j-h8q3; there is no fixed extract-zip).
@@ -93,11 +120,14 @@ export function isLinkEntry(entry: { externalFileAttributes: number }): boolean 
 export async function extractZip(zip: string, dest: string, onProgress?: (fraction: number) => void): Promise<void> {
   await mkdir(dest, { recursive: true })
   let done = 0
+  let first = true
   // Loaded here: only an install unpacks something, and every start of the launcher would pay for it.
   const { default: extract } = await import('extract-zip')
   await extract(zip, {
     dir: dest,
     onEntry: (entry, zipfile) => {
+      if (first) closeDestroyedStreams(zipfile)
+      first = false
       if (isLinkEntry(entry)) throw new Error(`The download holds a link (${entry.fileName}), which the launcher does not unpack.`)
       done++
       if (done % 25 === 0) onProgress?.(done / zipfile.entryCount)
