@@ -17,7 +17,7 @@ sys.path.insert(0, str(ROOT / "scripts" / "vast"))
 sys.path.insert(0, str(ROOT / "tests"))
 
 from test_app_datasets import PROXIED, SENTINEL, World, anna, img  # noqa: E402
-from test_drive_google import SECRETS, drive, google, only_this_pc  # noqa: E402,F401
+from test_drive_google import SECRETS, drive, google, only_this_pc, sha, upload  # noqa: E402,F401
 from test_hfzip import aes_zip, needs_pyzipper  # noqa: E402
 
 import webui  # noqa: E402
@@ -337,6 +337,37 @@ def test_a_file_that_google_keeps_is_said_and_stays_in_the_list(w):
     _, done = remove(w, ident, True)
     assert done["deleted_file"] is False and "could not be deleted" in done["message"]
     assert item(w) is None and len(w.lib.items()) == 1
+
+
+@pytest.mark.parametrize("why, word", [("another account", "nothing was deleted"), ("renamed", "stays there"),
+                                       ("not in the list", "library")])
+def test_a_file_that_was_not_deleted_is_not_called_deleted(w, why, word):
+    ident = far(w)
+    uid = item(w)["drive"]["uid"]
+    fid = w.lib.get(uid)["id"]
+    if why == "another account":
+        w.google.files.pop(fid)
+    elif why == "renamed":
+        w.google.files[fid]["name"] = "mine now.zip"
+    else:
+        w.lib.drop(uid)
+    _, done = remove(w, ident, True)
+    assert done["deleted_file"] is False and word in done["message"] and "deleted from Google" not in done["message"]
+    assert item(w) is None and w.lib.items() == {}
+
+
+def test_only_the_file_that_was_deleted_is_called_deleted(w):
+    ident = far(w)
+    pack = b"a pack"
+    up = w.drive.begin("Datasets/anna/anna.rulzcache.zip", len(pack), sha(pack),
+                       marks={"rulz": "cache", "uid": sha(pack)[:16]})
+    upload(w.google, up, pack)
+    uid = w.lib.add("cache", up.entry(), "ready")
+    drivezip.set_cache("anna", {"uid": uid, "sha256": sha(pack), "size": len(pack)}, w.root)
+    w.google.files.pop(w.lib.get(uid)["id"])
+    _, done = remove(w, ident, True)
+    assert done["deleted_file"] is False and "The zip of anna is deleted from Google Drive." in done["message"]
+    assert "anna.rulzcache.zip" in done["message"] and marked(w) == [] and w.lib.items() == {}
 
 
 def test_delete_of_a_folder_says_what_stays_in_drive(w):

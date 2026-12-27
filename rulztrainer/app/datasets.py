@@ -1839,21 +1839,26 @@ class Datasets:
                 raise ApiError(409, "changed", "The dataset changed since the plan: look at it again.")
             fleet = self._fleet_drive() if drop else None  # (before anything is forgotten)
             self._drive_change(e, self.api.drive_remove)
-            left = []
+            deleted, told = [], []
             if drop:  # (the record first: the library removes no file that a dataset uses)
                 for uid in [row["uid"], *([row["cache"]["uid"]] if row.get("cache") else [])]:
                     try:
-                        self.ui.drive_remove(fleet, uid)
+                        text, gone = self.ui.drive_remove(fleet, uid)
                     except ApiError as err:
+                        text, gone = err.message, False
                         if err.code != "not_found":
-                            left.append(err.message)
+                            text = f"The file in Google Drive could not be deleted: {text} It is still in the Google " \
+                                   "Drive list."
+                    if gone and uid == row["uid"]:
+                        text = f"The zip of {row['name']} is deleted from Google Drive."
+                    deleted.append(gone)
+                    told.append(text)
         gone = not Path(e["abs"]).is_dir()
         rev = untick(self.ui, {e["key"]}, self.base) if gone else None
         said = f"{row['name']} no longer uses its zip. The file stays in Google Drive."
         if drop:
-            said = (f"The file in Google Drive could not be deleted: {left[0]} It is still in the Google Drive list."
-                    if left else f"The zip of {row['name']} is deleted from Google Drive.")
-        return {"id": e["id"], "name": row["name"], "deleted_file": drop and not left, "message": said,
+            said = told[0] if all(deleted) else " ".join(told)
+        return {"id": e["id"], "name": row["name"], "deleted_file": drop and all(deleted), "message": said,
                 "draft_rev": rev}
 
 

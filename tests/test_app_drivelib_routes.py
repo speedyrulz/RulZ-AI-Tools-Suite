@@ -313,6 +313,17 @@ def test_remove_after_a_crash_between_the_two_steps_and_of_a_moved_file(world, m
     assert fid in env.google.files and env.lib.get(moved) is None
 
 
+def test_a_file_that_this_account_does_not_have_is_not_called_deleted(world, monkeypatch):
+    env = world
+    uid = there(env)
+    row = env.google.files.pop(env.lib.get(uid)["id"])  # (as after a sign-in with another Google account)
+    r = clean(env, remove(env, uid))
+    said = r.json()["message"]
+    assert r.status_code == 200 and env.lib.get(uid) is None and row["data"] == b"face"
+    assert "face.safetensors" in said and "deleted from" not in said
+    assert "nothing was deleted" in said and "off this list" in said
+
+
 def test_a_file_stays_listed_while_google_refuses(world):
     env = world
     uid = there(env)

@@ -903,10 +903,14 @@ def _drive_failure(message: str) -> str:
 
 
 def _fetched(retry: _Retry, remote, dest: str, size: int) -> bool:
-    """The instance says the file is there whole already."""
+    """The instance says the file is there whole already. A fetch-state of "done" alone may be that of an old download
+    whose file was deleted there since: file-state looks at the file, its size and its sent record."""
     _, state = retry.ask(remote, "fetch-state", dest)
     state = _answer(state, "fetch-state")
-    return state.get("state") == "done" and state.get("size") == size
+    if state.get("state") != "done" or state.get("size") != size:
+        return False
+    _, state = retry.ask(remote, "file-state", dest, "--size", str(size))
+    return _answer(state, "file-state").get("done") is True
 
 
 def fetch_from_drive(remote, drive, entry: dict, dest: str, *, progress=None, cancel=None, sleep=time.sleep,

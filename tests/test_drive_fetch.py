@@ -369,12 +369,44 @@ def test_an_expired_address_still_gets_a_fresh_one_at_once(clock):
 
 def test_a_file_that_is_there_is_not_lent(clock):
     drive, seen = Lender(), []
-    remote = ScriptedRemote([{"state": "done", "done": 100, "size": 100}])
+    remote = ScriptedRemote([{"state": "done", "done": 100, "size": 100}, {"done": True, "have": 100, "size": 100}])
     assert files.fetch_from_drive(remote, drive, ENTRY, DEST, progress=lambda d, t: seen.append(d)) == OUT
-    assert drive.lent == 0 and seen == [100] and remote.calls == [("fetch-state", DEST)]
+    assert drive.lent == 0 and seen == [100]
+    assert remote.calls == [("fetch-state", DEST), ("file-state", DEST, "--size", "100")]
     remote = ScriptedRemote([{"state": "done", "done": 9, "size": 9}, {"state": "done"}])  # another file of that name
     files.fetch_from_drive(remote, drive, ENTRY, DEST)
     assert drive.lent == 1
+
+
+class Deleted(FakeRemote):
+    """An instance with the real agent, whose download from Google is played (as the program there leaves it)."""
+
+    def agent(self, *args, config=None, **kw):
+        if args[0] != "file-fetch":
+            return super().agent(*args, config=config, **kw)
+        self.agent_calls.append(args)
+        (self.root / DEST).parent.mkdir(parents=True, exist_ok=True)
+        (self.root / DEST).write_bytes(b"n" * 100)
+        agent.write_sent_record(DEST, 100, ENTRY["sha256"])
+        return subprocess_result(0, b'{"state": "done", "done": 100, "size": 100}', b"")
+
+
+@pytest.mark.parametrize("gone", ["both", "the file", "the record", "another size", ""])
+def test_a_file_that_was_deleted_there_since_is_fetched_again(inst, clock, gone):  # noqa: F811
+    """"Delete downloaded models" removes the file and its record; the old download's own state still says done."""
+    remote, drive = Deleted(inst), Lender()
+    files.fetch_from_drive(remote, drive, ENTRY, DEST, sleep=clock.sleep)
+    agent.write_json(agent.fetch_paths(DEST)[0], {"dest": DEST, "state": "done", "done": 100, "size": 100})
+    if gone in ("both", "the file"):
+        (inst / DEST).unlink()
+    if gone in ("both", "the record"):
+        agent.sent_record_path(DEST).unlink()
+    if gone == "another size":
+        (inst / DEST).write_bytes(b"cut")
+    assert agent.fetch_status(DEST)["state"] == "done"  # (what a rental with any version of the agent answers)
+    assert files.fetch_from_drive(remote, drive, ENTRY, DEST, sleep=clock.sleep) == OUT
+    assert drive.lent == (2 if gone else 1) and (inst / DEST).read_bytes() == b"n" * 100
+    assert [c[0] for c in remote.agent_calls].count("file-fetch") == drive.lent
 
 
 class Always:

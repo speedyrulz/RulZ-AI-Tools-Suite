@@ -32,6 +32,7 @@ from test_cache_reuse_send import kinds, steps_of  # noqa: E402
 from test_drive_agent import PROGRAM, at_once  # noqa: E402,F401
 from test_vast_flow import limits as flow_limits  # noqa: E402
 from test_drive_google import SECRETS, connected, google, only_this_pc, sha, upload  # noqa: E402,F401
+from test_hfzip import needs_pyzipper  # noqa: E402
 
 from rulztrainer import colab, drivelib, drivezip, hfzip, runplan, vastui  # noqa: E402
 from rulztrainer.config import TrainConfig  # noqa: E402
@@ -336,6 +337,41 @@ def test_a_dataset_saved_to_google_drive_again_during_a_send_is_the_new_zip(dw):
     assert dw.run_to_end(send["id"])["state"] == "done" and list(dw.files.arrived.values()) == [ZIP[::-1]]
 
 
+@needs_pyzipper
+@pytest.mark.parametrize("other", ["pass-SENTINEL two", ""])
+def test_a_dataset_saved_again_with_another_password_during_a_send_keeps_that_of_its_zip(dw, other):
+    """The zip that the send's plan names, the cache that was packed with its password, and after the run a new cache:
+    each with the password of its own zip."""
+    folder = dw.ds / "anna"
+    folder.mkdir()
+    (folder / "1.png").write_bytes(b"png")
+
+    def save(password, **more):
+        return drivezip.save_dataset("anna", password, drive=dw.drive, library=dw.lib, root=dw.ds, **more)["uid"]
+
+    old = save(PW)
+    drivezip.set_save_cache("anna", True, dw.ds)
+    drivezip.set_cache("anna", {"uid": dw.keep("cache", SAVED, "anna.rulzcache.zip", "Datasets/anna"),
+                                "sha256": sha(SAVED), "size": len(SAVED)}, dw.ds)
+    mark, new = "hfzip:" + dw.lib.get(old)["sha256"], []
+
+    def again():
+        if not new:
+            (folder / "2.png").write_bytes(b"new")
+            new.append(save(other, in_use=dw.mgr.drive_in_use))
+    dw.files.on_fetch = again
+    done = dw.run_to_end(dw.create(config=cfg())["id"])
+    assert done["state"] == "done" and new[0] != old, done["error"]
+    assert dw.machines["1"].marks["anna"] == mark and dw.files.passwords == [PW, PW]
+    if other:
+        assert done["warnings"] == [] and dw.files.pack_passwords == [other]
+        assert dw.cache()["uid"] == sha(PACK)[:16] and dw.lib.get(sha(PACK)[:16])["zip"] == new[0]
+    else:  # (a cache of protected pictures never goes up open)
+        assert "never uploaded unencrypted" in warned(done) and dw.files.pack_passwords == []
+    drivezip.sweep(drive=dw.drive, library=dw.lib, in_use=dw.mgr.drive_in_use)
+    assert dw.lib.get(old) is None and hfzip._passwords() == ({"drive:anna:": other} if other else {})
+
+
 # ---------------------------------------------------------------- a LoRA to continue from
 
 
@@ -402,6 +438,57 @@ def test_a_lora_that_google_keeps_back_goes_up_from_this_pc_when_it_is_here(dw, 
         assert ups == [("upload_file", str(path), f"models/sent/{sha(LORA)[:12]}/face.safetensors")]
     else:
         assert done["state"] == "failed" and "hand it out" in done["error"] and not ups
+
+
+def of_a_run(dw, data=LORA, path="job1/face.safetensors"):
+    """A LoRA that only a run's record names: (the setting's value, its entry, the run's key)."""
+    dw.run_to_end(dw.create(job="job1", after="leave")["id"])
+    key = dw.fleet.find_run("job1")["key"]
+    return (*in_drive_files(dw, key, data, path), key)
+
+
+def in_drive_files(dw, key, data, path="job1/face.safetensors"):
+    """The run saves a file in Google Drive, over the one it saved there before; (its value, its entry)."""
+    up = dw.drive.begin(f"1/{path}", len(data), sha(data), marks={"rulz": "lora", "uid": sha(data)[:16]})
+    upload(dw.google, up, data)
+    dw.fleet._drive_keep(key, path, {**up.entry(), "at": 5, "mtime": 5}, ["best"])
+    return drivelib.lora_value(sha(data)[:16], up.name), up.entry()
+
+
+def test_a_lora_that_its_run_replaces_waits_for_the_send_that_was_checked_with_it(dw):
+    value, first, key = of_a_run(dw)
+    send = dw.create(config=lora_config(dw, value))
+    in_drive_files(dw, key, LORA[::-1])
+    dw.fleet._drive_drop_old(key)
+    assert first["id"] in dw.google.files
+    dw.restart()
+    done = dw.run_to_end(send["id"])
+    assert done["state"] == "done" and done["warnings"] == [], done["error"]
+    assert dw.files.arrived == {f"models/sent/{sha(LORA)[:12]}/face.safetensors": LORA}
+    dw.fleet._drive_drop_old(key)
+    assert first["id"] not in dw.google.files and "drive_old" not in dw.fleet.load_run(key)
+
+
+@pytest.mark.parametrize("gone", ["the record", "the file"])
+@pytest.mark.parametrize("here", [True, False])
+def test_a_replaced_lora_that_is_gone_goes_up_from_this_pc_when_it_is_here(dw, here, gone):
+    value, first, key = of_a_run(dw)
+    if here:
+        path = dw.fleet.pull_folder(dw.fleet.load_run(key)) / "face.safetensors"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(LORA)
+    send = dw.create(config=lora_config(dw, value))
+    if gone == "the record":
+        in_drive_files(dw, key, LORA[::-1])
+        dw.fleet.update_run(key, lambda r: r.pop("drive_old"))
+    dw.google.files.pop(first["id"])
+    done = dw.run_to_end(send["id"])
+    ups = [c for c in dw.files.calls if c[0] == "upload_file"]
+    if here:
+        assert done["state"] == "done" and "sent from this PC" in warned(done), done["error"]
+        assert ups == [("upload_file", str(path), f"models/sent/{sha(LORA)[:12]}/face.safetensors")]
+    else:
+        assert done["state"] == "failed" and "Google Drive" in done["error"] and not ups
 
 
 def test_a_workflow_does_not_take_files_of_google_drive(dw):
@@ -671,6 +758,33 @@ def test_a_pack_whose_dataset_was_removed_meanwhile_is_removed_too(dw):
     assert dw.lib.get(sha(PACK)[:16]) is None and PACK not in dw.there("cache")
 
 
+@pytest.mark.parametrize("how", ["damaged", "held by another program"])
+def test_a_record_that_cannot_be_read_is_not_a_dataset_that_is_gone(dw, monkeypatch, how):
+    sid = late(dw)
+    dw.run_to_end(sid)
+    dw.arrive()
+    path, uid = dw.ds / drivezip.SOURCES_FILE, sha(PACK)[:16]
+    text, real = path.read_bytes(), Path.read_text
+
+    def held(self, *a, **k):
+        if self.name == path.name:
+            raise PermissionError(13, "Permission denied")
+        return real(self, *a, **k)
+
+    with monkeypatch.context() as m:
+        if how == "damaged":
+            path.write_bytes(b"{broken")
+        else:
+            m.setattr(Path, "read_text", held)
+        for _ in range(2):
+            dw.tick(sm.PACKS_EVERY + 1)
+    item = dw.lib.get(uid)
+    assert item["unrecorded"] and not item.get("unused") and dw.there("cache") == sorted([PACK, SAVED])
+    path.write_bytes(text)
+    dw.tick(sm.PACKS_EVERY + 1)
+    assert dw.cache()["uid"] == uid and dw.there("cache") == [PACK] and not dw.lib.get(uid)["unrecorded"]
+
+
 def test_a_pack_does_not_become_the_cache_of_another_zip_with_a_password(dw):
     dw.anna(encrypted=True)
     send = dw.create(config=cfg())
@@ -896,6 +1010,41 @@ def test_the_loras_of_a_run_are_marked_and_its_other_files_are_not():
 def fleet_world(tmp_path, monkeypatch, google, at_once):
     monkeypatch.setattr(rd, "CONFIG", tmp_path / "home" / "google_drive.json")
     return tf.World(tmp_path, monkeypatch, google)
+
+
+def test_the_fleet_and_the_sends_mean_the_same_by_a_send_that_is_over():
+    assert rulz_fleet.SENDS_OVER == sm.FINAL and not set(sm.LIVE) & set(sm.FINAL)
+
+
+@pytest.mark.parametrize("send, stays", [
+    ({"state": "going"}, True), ({"state": "waiting"}, True), ({"state": "interrupted"}, True),
+    ({"state": "running", "queued": 5.0}, False), ({"state": "failed"}, False), ({"state": "cancelled"}, False),
+    ({"state": "going", "drive_uids": ["0" * 16]}, False), ({"state": "going", "drive_uids": None}, False),
+    ("no file", False), ("{broken", True), ('{"sends": [5]}', True)])
+def test_a_replaced_lora_stays_while_a_send_names_it(fleet_world, send, stays):
+    """The Fleet reads sends.json itself: it may run in a program without a SendManager."""
+    w = fleet_world
+    tf.to(w, loras="drive")
+    w.fleet.set_download({"loras": "during", "states": "off"})
+    key = w.start()
+    w.m.put("job1/a.safetensors", LORA)
+    w.look(400)
+    first = w.rec(key)["drive_files"]["job1/a.safetensors"]
+    path = w.fleet.home.parent / "sends.json"
+    assert path == w.mgr.path
+    path.unlink(missing_ok=True)
+    if send != "no file":
+        path.write_text(send if isinstance(send, str) else json.dumps(
+            {"sends": [{"id": "s1", "drive_uids": [sha(LORA)[:16]], **send}]}), encoding="utf-8")
+    w.m.put("job1/a.safetensors", LORA * 2, tf.OLD + 5)
+    w.look(400)
+    assert w.rec(key)["drive_files"]["job1/a.safetensors"]["id"] != first["id"]
+    assert (first["id"] in w.google.files) is stays
+    w.finish()  # (the run's last upload)
+    assert (first["id"] in w.google.files) is stays
+    path.unlink(missing_ok=True)
+    w.fleet._sweep_lent()  # nothing is uploaded any more: the sweep of the loop removes it
+    assert first["id"] not in w.google.files and "drive_old" not in w.rec(key)
 
 
 def test_a_replaced_lora_of_a_run_is_removed_when_its_loan_is_over(fleet_world):

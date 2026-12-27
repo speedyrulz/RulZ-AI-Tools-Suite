@@ -17,6 +17,7 @@ from safetensors.torch import save_file
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts" / "vast"))
 
+import rulz_agent  # noqa: E402
 import rulz_drive  # noqa: E402
 import rulz_files  # noqa: E402
 import webui  # noqa: E402
@@ -307,6 +308,8 @@ class Rental(FakeRemote):
             path = self.root / args[1]
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(self.files[asked["sha256"]])
+            with contextlib.chdir(self.root):  # (as the real download does: file-state reads it)
+                rulz_agent.write_sent_record(args[1], asked["size"], asked["sha256"])
             return said({"state": "done", "size": asked["size"]})
         if args[0] == "test-start":
             spec = json.loads(config)

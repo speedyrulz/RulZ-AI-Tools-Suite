@@ -378,7 +378,7 @@ def test_a_zip_without_a_password_takes_none(root, save):
 
 
 @needs_pyzipper
-def test_save_again_keeps_the_password_unless_another_is_given(google, lib, root, save, tmp_path):
+def test_save_again_keeps_the_password_unless_another_is_given(google, drive, lib, root, save, tmp_path):
     save(password=PW)
     edit(root)
     row = save(password=None)
@@ -388,8 +388,10 @@ def test_save_again_keeps_the_password_unless_another_is_given(google, lib, root
         save(password=None)
     assert e.value.kind == "password"
     row = save(password=OTHER)
+    drivezip.sweep(drive=drive, library=lib, in_use=lambda uid: False)  # (an old zip keeps its password till then)
     assert passwords() == {"drive:anna:": OTHER} and unpacked(google, lib, row["uid"], tmp_path, OTHER)
     row = save(password="")
+    drivezip.sweep(drive=drive, library=lib, in_use=lambda uid: False)
     assert not row["encrypted"] and passwords() == {} and unpacked(google, lib, row["uid"], tmp_path)
 
 
@@ -403,6 +405,94 @@ def test_a_save_that_fails_leaves_the_old_zip_with_its_password(google, drive, l
     assert drivezip.password_for("anna", root) == PW and passwords() == {"drive:anna:": PW}
     row = drivezip.list_sources(root)[0]
     assert row["uid"] == old["uid"] and row["changed_here"] and unpacked(google, lib, row["uid"], tmp_path, PW)
+
+
+HF_KEY = "dataset:me/set:anna.zip"
+
+
+def with_hugging_face():
+    with hfzip.edit_passwords() as saved:
+        saved[HF_KEY] = "hf-SENTINEL"
+
+
+@needs_pyzipper
+def test_a_replaced_zip_keeps_its_password_until_it_is_gone(google, drive, lib, root, save, tmp_path):
+    with_hugging_face()
+    needed = set()
+    first = save(password=PW)["uid"]
+    needed.add(first)
+    edit(root)
+    second = save(password=OTHER, in_use=needed.__contains__)["uid"]
+    assert drivezip.password_for("anna", root) == drivezip.password_for("anna", root, second) == OTHER
+    assert drivezip.password_for("anna", root, first) == PW
+    assert unpacked(google, lib, first, tmp_path, drivezip.password_for("anna", root, first))
+    drivezip.set_password("anna", "typed again", root)  # (that of the zip of now)
+    third = save(password="", in_use=needed.__contains__)["uid"]
+    assert drivezip.password_for("anna", root, third) is drivezip.password_for("anna", root) is None
+    assert drivezip.password_for("anna", root, first) == PW
+    assert passwords() == {HF_KEY: "hf-SENTINEL", f"drive:anna:{first}": PW}  # (the second zip is gone already)
+    drivezip.sweep(drive=drive, library=lib, in_use=needed.__contains__)
+    assert drivezip.password_for("anna", root, first) == PW
+    needed.clear()
+    drivezip.sweep(drive=drive, library=lib, in_use=needed.__contains__)
+    assert lib.get(first) is None and passwords() == {HF_KEY: "hf-SENTINEL"}
+
+
+@needs_pyzipper
+def test_a_dataset_that_is_removed_leaves_the_replaced_zip_its_password(google, drive, lib, root, save):
+    first = save(password=PW)["uid"]
+    edit(root)
+    save(password=None)
+    drivezip.remove_source("anna", root)
+    assert passwords() == {f"drive:anna:{first}": PW} and drivezip.password_for("anna", root, first) == PW
+    save(password=OTHER)  # (a new dataset of that name)
+    assert drivezip.password_for("anna", root, first) == PW and drivezip.password_for("anna", root) == OTHER
+    lib.drop(first)  # (as the list's own Remove, and the program ended there)
+    assert drivezip.left_passwords(lib) == [f"drive:anna:{first}"]
+    drivezip.sweep(drive=drive, library=lib)
+    assert passwords() == {"drive:anna:": OTHER} and drivezip.left_passwords(lib) == []
+
+
+@needs_pyzipper
+@pytest.mark.parametrize("at", [("drivezip", "_stage_password", True), ("drive", "_send", True),
+                                ("drivezip", "_keep_password", False), ("drivezip", "_keep_password", True),
+                                ("hfzip", "_write", 1), ("hfzip", "_write", 2), ("hfzip", "_write", 3),
+                                ("hfzip", "_write", 4)])
+def test_a_crash_at_any_step_of_save_again_loses_no_password(google, drive, lib, root, save, tmp_path, at):
+    """_write: the password file (staged, kept), the record and the password file once more; it ends after the nth."""
+    with_hugging_face()
+    first = save(password=PW)["uid"]
+    edit(root)
+    crash(google, drive, lib, root, at, OTHER)
+
+    def readable():
+        """Every zip that is there opens with the password that this PC has for it."""
+        for uid, item in lib.items().items():
+            if item["state"] == "ready":
+                assert unpacked(google, lib, uid, tmp_path, drivezip.password_for("anna", root, uid)), uid
+        row = drivezip.list_sources(root)[0]
+        assert drivezip.password_for("anna", root) == (PW if row["uid"] == first else OTHER)
+
+    readable()
+    drivezip.sweep(drive=drive, library=lib)
+    readable()
+    assert drivezip.password_for("anna", root, first) == PW and passwords()[HF_KEY] == "hf-SENTINEL"
+    row = save(password=OTHER)
+    drivezip.sweep(drive=drive, library=lib, in_use=lambda uid: False)
+    readable()
+    assert list(lib.items()) == [row["uid"]] and passwords() == {HF_KEY: "hf-SENTINEL", "drive:anna:": OTHER}
+
+
+def test_a_library_that_cannot_be_read_forgets_no_password(lib, root, save):
+    save()
+    with hfzip.edit_passwords() as saved:
+        saved["drive:anna:" + "a" * 16] = PW
+    lib.path.write_text("{broken", encoding="utf-8")
+    assert drivezip.left_passwords(lib) == []
+    with pytest.raises(ValueError):
+        with drivezip._alone(lib):
+            pass
+    assert passwords() == {"drive:anna:" + "a" * 16: PW}
 
 
 # ---------------------------------------------------------------- save again and the old file
@@ -517,15 +607,18 @@ drive = rd.Drive(a["drive"], google=rd.Google(**a["google"]), sleep=lambda s: No
 library = drivelib.Library(a["library"])
 
 def die(owner, name, after):
-    real = getattr(owner, name)
+    real, calls = getattr(owner, name), []
     def run(*args, **more):
         if after:
             real(*args, **more)
+        calls.append(1)
+        if type(after) is int and len(calls) < after:
+            return
         os._exit(7)
     setattr(owner, name, run)
 
 owner, name, after = a["at"]
-die({"drivezip": drivezip, "drive": rd.Drive, "library": drivelib.Library}[owner], name, after)
+die({"drivezip": drivezip, "drive": rd.Drive, "library": drivelib.Library, "hfzip": hfzip}[owner], name, after)
 drivezip.save_dataset("anna", a["password"], drive=drive, library=library, root=Path(a["root"]))
 """
 
@@ -771,6 +864,18 @@ def test_entries_that_cannot_be_used_are_not_listed_and_not_lost(root, save):
     data = json.loads((root / drivezip.SOURCES_FILE).read_text(encoding="utf-8"))
     assert data["sources"]["odd"] == odd and [r["name"] for r in drivezip.list_sources(root)] == ["anna"]
     assert drivezip.uses("e" * 16) == ["odd"]
+
+
+def test_a_strict_look_does_not_take_an_unreadable_file_for_no_datasets(root, save):
+    save()
+    path = root / drivezip.SOURCES_FILE
+    assert [r["name"] for r in drivezip.list_sources(root, strict=True)] == ["anna"]
+    path.write_text("{broken", encoding="utf-8")
+    assert drivezip.list_sources(root) == []
+    with pytest.raises(ValueError, match="cannot be read"):
+        drivezip.list_sources(root, strict=True)
+    path.unlink()
+    assert drivezip.list_sources(root, strict=True) == []
 
 
 def test_programs_that_change_the_records_and_passwords_at_once_lose_nothing(root):
