@@ -743,6 +743,21 @@ def test_pick_downloads_from_google_drive_into_a_folder_of_its_own(page, tmp_pat
     assert kept == {"remembered": True, "strength": 1.0}
 
 
+def test_pick_does_not_write_over_another_file_of_that_name(page, tmp_path, google, drive):  # noqa: F811
+    key = page.own_lora(tmp_path, "cleo.safetensors", 4, train_config())
+    tid, _ = ended_test(page, key)
+    kept = put_file(google, drive, "library/loras/cleo.safetensors", next(iter(page.bytes.values()))).entry()
+    page.library.update(key[6:], **{k: kept[k] for k in ("id", "parent")})
+    page.drive.get = drive.get
+    mine = page.w.root / "fleet" / IID / f"drive-{key[6:]}" / "cleo.safetensors"
+    mine.parent.mkdir(parents=True)
+    mine.write_bytes(b"changed by hand")
+    page.w.ui.test_state["downloads"] = testroutes.Downloads(page.w.hooks.tester, spawn=lambda fn: fn())
+    got = page.seen(post(page.w, f"/tests/{IID}/{tid}/pick/c1/download", {"confirm": True}))
+    assert got["state"] == "failed" and "already in" in got["error"]
+    assert mine.read_bytes() == b"changed by hand"
+
+
 def test_pick_of_a_lora_that_left_the_library_says_so(page, tmp_path):
     key = page.own_lora(tmp_path, "cleo.safetensors", 4, train_config())
     tid, _ = ended_test(page, key)

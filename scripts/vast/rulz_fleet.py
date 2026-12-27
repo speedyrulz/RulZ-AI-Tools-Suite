@@ -3281,7 +3281,10 @@ class Fleet:
         try:
             if self.drive.status()["state"] == "ready":
                 self.drive.sweep_lent()
-                for key in [r["key"] for r in self.runs() if r.get("drive_old")]:
+                needed = self._sends_need()
+                # (a run whose files all wait for a send is left alone: its lock would make it look busy)
+                for key in [r["key"] for r in self.runs() if needed is not None and any(
+                        (old.get("sha256") or "")[:16] not in needed for old in r.get("drive_old") or [])]:
                     lock = try_lock(self._drive_lock(key))
                     if lock is not None:  # (else an upload of that run goes, and removes them itself)
                         try:
