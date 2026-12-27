@@ -24,6 +24,7 @@ from starlette.requests import Request
 from starlette.responses import Response
 
 from rulztrainer.config import TrainConfig
+from rulztrainer.triggers import run_trigger
 
 from .answers import JSONResponse
 from . import configfiles, estimates, recipes, schema
@@ -717,7 +718,8 @@ def register(api, ui, *, json_body, read_json, no_store: dict) -> None:
             return reply(out, status)
         values, fresh = out
         try:
-            saved = recipes.save(name, recipes.settings_of(values, fresh, bound()), replace=replace)
+            saved = recipes.save(name, recipes.settings_of(values, fresh, bound()), replace=replace,
+                                 word=run_trigger(values))
         except recipes.RecipeError as e:
             raise recipe_refused(e) from e
         except OSError as e:
@@ -742,8 +744,9 @@ def register(api, ui, *, json_body, read_json, no_store: dict) -> None:
         except recipes.RecipeError as e:
             raise recipe_refused(e) from e
         try:
-            status, out = ui.draft().apply_recipe_checked(i, rev, r["settings"], set(bound()), r["name"],
-                                                          f"Recipe: {r['name']}")
+            settings, unsure = recipes.for_next_run(r)
+            status, out = ui.draft().apply_recipe_checked(i, rev, settings, set(bound()), r["name"],
+                                                          f"Recipe: {r['name']}", unsure)
         except ValueError as e:
             raise ApiError(400, "recipe", f"The recipe could not be applied: {e}") from e
         if status != 200:

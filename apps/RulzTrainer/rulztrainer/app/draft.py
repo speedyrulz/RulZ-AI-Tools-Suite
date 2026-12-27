@@ -42,10 +42,11 @@ from pathlib import Path
 from typing import Any, Callable
 
 from rulztrainer import capabilities
-from rulztrainer.triggers import form_trigger
+from rulztrainer.sampleprompts import SLOT
+from rulztrainer.triggers import form_trigger, run_trigger
 
 from . import guide as G
-from . import rules
+from . import recipes, rules
 from . import seeds as S
 
 VERSION = 2
@@ -2055,13 +2056,19 @@ class Draft:
                 return 200, inner()
         return self._checked(ident, rev, inner, answer=False)
 
-    def apply_recipe_checked(self, ident, rev, settings: dict, keep: set, name: str, what: str) -> tuple[int, dict]:
+    def apply_recipe_checked(self, ident, rev, settings: dict, keep: set, name: str, what: str,
+                             unsure: list[str] = ()) -> tuple[int, dict]:
         """A recipe's values in place of the draft's, as Run again replaces it (one Undo): a fresh draft on this
         machine gets the draft's run-bound values (`keep`: the job, folders, files, references, trigger ...) and then
         the recipe's, set as a PATCH sets them (its order, its refusals: a value refused is left out and said); every
         key the recipe does not hold is the app's value. Whose each value is: the recipe's values the owner's, the
         run-bound keys as they were. The Guide's record stays (goal, focus, set-up, Kinds), its family values' record
-        decided again for the new form (restore_model_auto)."""
+        decided again for the new form (restore_model_auto).
+
+        {trigger} in the recipe's prompts is this draft's trigger word. A prompt that is then what the app itself writes
+        here is the app's value, so it follows the next trigger word too. In the owner's own sample prompts and crop
+        captions {trigger} stays (a run fills it in when it starts); in the others it is filled in now. `unsure`: the
+        prompts of an older recipe that may name the subject it was saved with (recipes.for_next_run), said."""
         settings = upgrade_controls(settings)  # (a recipe saved before 4.149.0: its one every_unit, per interval)
 
         def inner():
@@ -2069,6 +2076,10 @@ class Draft:
             known = set(self.keys())
             kept = {k: current[k] for k in keep if k in current}
             mine = {k: v for k, v in settings.items() if k in known and k not in keep}
+            word = run_trigger(current)
+            filled = {k: mine[k].replace(SLOT, word or "the character") for k in recipes.PROMPTS
+                      if isinstance(mine.get(k), str) and SLOT in mine[k]}
+            mine.update({k: v for k, v in filled.items() if k in recipes.FILLED_PROMPTS})
             scratch = Draft(self.factory, None, log=lambda _line: None, gpus=self.gpus)
             scratch._smi, scratch._smi_read, scratch._data = list(self._smi), True, copy.deepcopy(self._data)
             g = self.guide
@@ -2098,7 +2109,10 @@ class Draft:
             # greyed-out box keeps what it held: the noise files on Wan 2.2 A14B, as a restart keeps them)
             for k, v in kept.items():
                 state["form"][k] = copy.deepcopy(v)
-            origins = ({k for k in mine if k not in skipped} | {k for k in kept if k in self._origins})
+            app = scratch.app_values(filled) if filled else {}
+            own = {k for k, v in filled.items() if app[k] == v}
+            state["form"].update({k: filled[k] for k in own})
+            origins = ({k for k in mine if k not in skipped and k not in own} | {k for k in kept if k in self._origins})
             # the family values' record, decided for the new values as after a Load: kept only for the values the
             # set-up put in that the new draft still holds and that are the app's (a recipe value is the owner's:
             # nothing to give back over it); restore_model_auto then checks it fits the new form's family
@@ -2116,7 +2130,14 @@ class Draft:
                                  + [f"{k} (not a setting of this version)" for k in unknown])
                 if text:
                     self._notify(f"Not applied from the recipe: {text}", type="warning")
-                    body["notices"] = list(self._notices)
+            nameless = [k for k in filled if k in recipes.FILLED_PROMPTS and k not in own] if not word else []
+            if nameless:
+                self._notify("No trigger word is set, so these prompts of the recipe say 'the character' in its place. "
+                             f"Change them once you have set one: {short_labels(nameless)}.", type="warning")
+            if unsure:
+                self._notify("This recipe does not say which trigger word it was saved with. These prompts are as they "
+                             f"were saved and may still name the last subject: {short_labels(unsure)}.", type="warning")
+            body["notices"] = list(self._notices)
             return body, pending
 
         return self._checked(ident, rev, inner)
@@ -2517,6 +2538,11 @@ def spec_labels() -> dict[str, str]:
     if _SPEC_LABELS is None:
         _SPEC_LABELS = {c["key"]: c.get("label", "") for c in rules.load_spec()["controls"]}
     return _SPEC_LABELS
+
+
+def short_labels(keys) -> str:
+    """The controls' names for a sentence: each label without its remark in brackets."""
+    return ", ".join(spec_labels().get(k, k).split(" (")[0] for k in keys)
 
 
 def taken_keys(form) -> list[str]:
