@@ -3929,6 +3929,17 @@ class TrainConfig:
     def job_dir(self) -> Path:
         return Path(self.output_dir) / self.job_name
 
+    def name_device(self) -> None:
+        """A Training GPU left empty is the first GPU, as a run starts. The pages save it empty when the settings name
+        a GPU this computer does not list (made on another computer, or on one without a GPU), and torch.device(None)
+        ended the run with an error that named no setting. A race row's empty one is not given: the shared one stays."""
+        if not str(self.device or "").strip():
+            self.device = type(self).device
+        if any(isinstance(r, dict) and "device" in r and not str(r["device"] or "").strip()
+               for r in self.race_configs or []):
+            self.race_configs = [{k: v for k, v in r.items() if k != "device" or str(v or "").strip()}
+                                 if isinstance(r, dict) else r for r in self.race_configs]
+
     def to_dict(self) -> dict:
         return dataclasses.asdict(self)
 
@@ -3947,7 +3958,7 @@ class TrainConfig:
         out = dict(data)
         for key, value in data.items():
             kind = kinds.get(key, "")
-            if value is None and key == "device":  # (no GPU named: the pages write it so, and a run picks one)
+            if value is None and key == "device":  # (no GPU named: the pages write it so; name_device as a run starts)
                 continue
             if value is None and kind.startswith(("int", "float", "list", "str")):
                 out[key] = "" if kind == "str" and key not in QUANT_FIELDS else getattr(plain, key)
