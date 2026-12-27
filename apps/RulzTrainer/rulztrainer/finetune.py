@@ -48,6 +48,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import torch
+from safetensors import safe_open
 from safetensors.torch import load_file
 from torch import nn
 
@@ -132,6 +133,34 @@ def _inner(model: nn.Module, name: str) -> nn.Module:
 
     m = model.get_submodule(name)
     return m.base if isinstance(m, LoRALinear) else m
+
+
+def layout_of(arch, model: nn.Module, names, targets, text: bool, n_blocks: int) -> dict:
+    """The lora_targets, lora_blocks and train_text_embedder that name every layer in `names`: a run's own layers and those
+    it keeps from the fine-tune it continued. targets, text: the run's own settings; target groups are added until they
+    name the rest. Whoever reads the saved file's settings (a LoRA run that continues from it) then finds all of it. They
+    can name a few layers more, when the two runs trained other groups on other blocks. Asked while the model's layers are
+    still plain (the family's lookup skips wrapped ones)."""
+    from .lora import format_blocks
+
+    def named(groups, where, with_text) -> set[str]:
+        return set(arch.lora_module_names(model, groups, where, with_text))
+
+    names, targets = set(names), list(targets)
+    types = {component_key(n)[0] for n in names}
+    got = named(targets, None, text)
+    for only_these in (True, False):  # first the groups that add no layer type `names` does not have
+        for group in arch.target_groups:
+            more = named([*targets, group], None, text) - got
+            if more & names and not (only_these and {component_key(n)[0] for n in more} - types):
+                targets.append(group)
+                got |= more
+    text = bool(text or named(targets, None, True) & (names - got))
+    outside = named(targets, [], text)
+    per_block = [named(targets, [b], text) - outside for b in range(n_blocks)]
+    hit = [b for b, layers in enumerate(per_block) if layers & names]
+    every = all(b in hit for b, layers in enumerate(per_block) if layers)
+    return {"lora_targets": targets, "lora_blocks": "all" if every else format_blocks(hit), "train_text_embedder": text}
 
 
 def plan_windows(slots: list[Slot], budget: int, bytes_per_param: int) -> list[list[str]]:
@@ -422,6 +451,21 @@ class FineTuner:
             torch.cuda.empty_cache()
         return n
 
+    def kept_names(self, path) -> list[str]:
+        """The layers of a delta file load_delta will keep as `held`, read from the file's header."""
+        out = []
+        with safe_open(str(path), "pt") as f:
+            for key in f.keys():
+                name = key.removesuffix(".delta")
+                try:
+                    inner = _inner(self.model, name)
+                except AttributeError:  # (no such module)
+                    continue
+                size = (getattr(inner, "out_features", None), getattr(inner, "in_features", None))
+                if name not in self.slots and tuple(f.get_slice(key).get_shape()) == size:
+                    out.append(name)
+        return out
+
     def _held_slot(self, name: str) -> Slot | None:
         """A slot for a delta file's layer this run does not train; None when the model has no Linear of that name."""
         try:
@@ -479,8 +523,6 @@ def default_reserve_gb(max_mp: float) -> float:
 
 
 def read_delta_meta(path) -> dict:
-    from safetensors import safe_open
-
     with safe_open(str(path), "pt") as f:
         return dict(f.metadata() or {})
 

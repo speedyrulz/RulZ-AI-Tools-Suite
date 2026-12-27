@@ -255,3 +255,65 @@ def test_a_run_continued_with_fewer_targets_keeps_the_first_runs_layers(rig):  #
     assert any(not torch.equal(two[k], one[k]) for k in one if k not in kept)
     lora = L.file_module_names(_job(cfg) / "job.safetensors")
     assert lora == {k[: -len(".delta")].replace(".", "_") for k in one}
+
+
+# ---------------------------------------------------------------- the record of what a file holds
+
+
+def test_the_files_name_the_layers_they_hold_and_a_lora_run_keeps_them(rig):  # noqa: F811
+    """The LoRA extracted from a fine-tune continued on block 1 holds both blocks. Its record named block 1 alone, so a
+    LoRA run that continued from it with lora_blocks empty trained block 1 and lost the rest."""
+    cfg, _, _ = rig
+    _go(_finetune(cfg, lora_targets=["q", "k"], lora_blocks=""))
+    path = _job(cfg) / "job_finetune.safetensors"
+    first = L.read_metadata(path)
+    assert (first["ss_blocks"], L.recorded_config(path)["lora_blocks"]) == ("all", "")  # nothing kept: as before
+    assert L.recorded_config(path)["lora_targets"] == ["q", "k"]
+    _go(_finetune(cfg, lora_targets=["q"], lora_blocks="1", finetune_resume=str(path)))
+    extracted = _job(cfg) / "job.safetensors"
+    for file in (path, extracted):  # (extract_finetune copies the delta file's record into the LoRAs it makes)
+        record = L.recorded_config(file)
+        assert (record["lora_targets"], record["lora_blocks"]) == (["q", "k"], "all")
+        assert L.read_metadata(file)["ss_blocks"] == "all"
+        assert "layers kept" in L.read_metadata(file)["rulztrainer_finetune"]
+    kept = _job(cfg).parent / "continued.safetensors"
+    kept.write_bytes(extracted.read_bytes())
+    _go(dataclasses.replace(cfg, job_name="job", lora_targets=["q", "k"], lora_blocks="", lora_rank=2, lora_alpha=2.0,
+                            resume_from=str(kept)))
+    assert L.file_module_names(_job(cfg) / "job.safetensors") == L.file_module_names(kept)
+
+
+FAMILIES = [  # (family, the run the file is from, the run that continues it), as (targets, blocks, text)
+    ("moss_image", (["q", "k", "v", "o", "ffn_gate"], "", True), (["q"], "3-4", False)),
+    ("minimax_h3", (["q", "ff"], "20-49", False), (["o"], "10-12", False)),
+    ("flux2_klein", (["q", "ff", "modulation"], "0-9", False), (["o"], "7-12", False)),
+    ("flux3_klein", (["q", "ff", "mode_blocks"], "", False), (["q"], "0", False)),
+    ("sdxl", (["q", "k"], "", False), (["q"], "2", False)),
+    ("krea2", (["text_in"], "", False), (["ff"], "1-3", False)),
+]
+
+
+@pytest.mark.parametrize("family,first,second", FAMILIES, ids=[f[0] for f in FAMILIES])
+def test_the_layout_names_every_layer_of_both_runs(family, first, second):
+    """layout_of on each kind of family lookup: fused layers, layers outside the blocks, groups that act only together,
+    blocks counted over two lists, SDXL's three parts."""
+    from rulztrainer import latechecks
+    from rulztrainer.archs import arch_by_name
+
+    arch, model = arch_by_name(family), latechecks._model(family)  # (on the meta device: no weights)
+    n = len(model.layers)
+
+    def names(layout):
+        targets, blocks, text = layout
+        return arch.lora_module_names(model, targets, L.parse_blocks(blocks, n), text)
+
+    held = set(names(first)) | set(names(second))
+    assert held > set(names(second))
+    out = FT.layout_of(arch, model, held, second[0], second[2], n)
+    got = set(names((out["lora_targets"], out["lora_blocks"], out["train_text_embedder"])))
+    assert held <= got
+    kinds = {FT.component_key(x)[0] for x in held}
+    assert {FT.component_key(x)[0] for x in got} == kinds  # no layer type neither run trained
+    assert out["lora_targets"][: len(second[0])] == second[0]
+    same = FT.layout_of(arch, model, names(second), second[0], second[2], n)
+    assert set(names((same["lora_targets"], same["lora_blocks"], same["train_text_embedder"]))) == set(names(second))

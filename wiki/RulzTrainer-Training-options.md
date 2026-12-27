@@ -457,7 +457,9 @@ from them. Other models' fine-tunes train without an adapter.
     - `finetune_extract_ranks` (`[64]`: the rank or ranks each save extracts).
     - `finetune_save_delta` (off: also saves the weight changes as `<job>_finetune.safetensors`, 2 bytes per weight).
     - `finetune_resume` (a delta file to continue from). Layers of the file that this run does not train (fewer
-      targets or blocks) keep their changes: they stay in the model, do not train, and go into every later save.
+      targets or blocks) keep their changes: they stay in the model, do not train, and go into every later save. The
+      saved files' settings name the targets and blocks of all of these layers. A LoRA run that continues from such a
+      file with `lora_blocks` empty trains all of its blocks.
     - `finetune_step_in_backward` (off, Adafactor only, untested on a GPU: each layer steps inside the backward pass
       and frees its gradient, about 7 bytes per weight instead of 10, so larger windows; it takes no gradient clipping
       and needs `gradient_accumulation` 1).
