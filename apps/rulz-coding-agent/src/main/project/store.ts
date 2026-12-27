@@ -93,6 +93,11 @@ const isItem = (x: unknown): boolean =>
  */
 function mendProject(data: Record<string, unknown>): boolean {
   let mended = false
+  // Every version of the app writes the number, so a file without it was changed by something else.
+  if (data.version !== 1) {
+    data.version = 1
+    mended = true
+  }
   const list = (o: Record<string, unknown>, key: string, ok: (x: unknown) => boolean): void => {
     const old = o[key]
     const next = Array.isArray(old) ? old.filter(ok) : []
@@ -165,14 +170,17 @@ export class ProjectStore {
 
   async load(path: string): Promise<ProjectData> {
     const data = await readJson<ProjectData | null>(this.file(path), null)
-    if (!data || data.version !== 1) return emptyProject(path)
-    if (mendProject(data as unknown as Record<string, unknown>)) {
+    if (data === null) return emptyProject(path)
+    // Nothing of a file that holds no project can be used, nor of one a later version of the app wrote.
+    const usable = isObject(data) && !(typeof data.version === 'number' && data.version > 1)
+    if (!usable || mendProject(data as unknown as Record<string, unknown>)) {
       // The file as it was is kept, as readJson does with one that can't be parsed: the next save writes over it.
       const file = this.file(path)
       await fs.copyFile(file, `${file}.corrupt-${Date.now()}`).catch((err: Error) => {
-        throw new JsonReadError(`Part of ${file} is damaged, and I couldn't keep a copy of it: ${err.message}`)
+        throw new JsonReadError(`I can't use ${usable ? 'part of ' : ''}${file}, and I couldn't keep a copy of it: ${err.message}`)
       })
     }
+    if (!usable) return emptyProject(path)
     // A task can't still be running after a restart.
     for (const t of data.tasks) {
       if (t.outcome === 'running') {

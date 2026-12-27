@@ -1,8 +1,8 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
-import { expandPath, findFiles, formatSize, grepFiles, listDirectory, nameMatcher, readFile } from '../src/main/files/fileTools'
+import { expandPath, findFiles, formatSize, grepFiles, listDirectory, nameMatcher, readFile, writeFile } from '../src/main/files/fileTools'
 import { McpManager } from '../src/main/mcp/manager'
 import { runGrepInWorker } from '../src/main/files/grepRunner'
 
@@ -234,6 +234,36 @@ describe('grep', () => {
     expect(r.text).toContain('le.txt:2: secret value')
     expect(r.text).toContain('be.txt:2: secret be')
     expect(r.text).not.toMatch(/binary file/)
+  })
+  it('read_file reads the UTF-16 files that grep finds, and still refuses a binary one', async () => {
+    const scope = { writeRoot: g, target: '' }
+    const text = 'IDS_HELLO "Hello"\r\nsecond line\r\n'
+    writeFileSync(join(g, 'le.rc'), Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(text, 'utf16le')]))
+    writeFileSync(join(g, 'be.rc'), Buffer.concat([Buffer.from([0xfe, 0xff]), Buffer.from(text, 'utf16le').swap16()]))
+    writeFileSync(join(g, 'utf8.rc'), `\uFEFF${text}`)
+    for (const name of ['le.rc', 'be.rc', 'utf8.rc']) {
+      const path = join(g, name)
+      expect(await readFile({ path }, scope)).toEqual({ text: `${path}\n    1  IDS_HELLO "Hello"\n    2  second line\n    3  `, isError: false })
+    }
+    writeFileSync(join(g, 'bin.rc'), Buffer.from([0x4d, 0x5a, 0, 0, 1]))
+    expect((await readFile({ path: join(g, 'bin.rc') }, scope)).text).toMatch(/is a binary file/)
+  })
+  it('write_file adds to a file in the encoding it has', async () => {
+    const scope = { writeRoot: g, target: '' }
+    for (const [name, start] of [
+      ['add-le.rc', Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('eins\n', 'utf16le')])],
+      ['add-be.rc', Buffer.concat([Buffer.from([0xfe, 0xff]), Buffer.from('eins\n', 'utf16le').swap16()])],
+      ['add.txt', Buffer.from('eins\n')]
+    ] as const) {
+      const path = join(g, name)
+      writeFileSync(path, start)
+      expect((await writeFile({ path, content: 'zwölf\n', append: true }, scope)).isError).toBe(false)
+      expect(readFileSync(path).subarray(0, start.length)).toEqual(start)
+      expect((await readFile({ path }, scope)).text).toContain('    1  eins\n    2  zwölf\n')
+    }
+    // A file that is not there yet is made, as before.
+    expect((await writeFile({ path: join(g, 'new.txt'), content: 'a', append: true }, scope)).isError).toBe(false)
+    expect(readFileSync(join(g, 'new.txt'), 'utf8')).toBe('a')
   })
   it('says it stopped early when a single-file search is stopped', async () => {
     const stop = new AbortController()

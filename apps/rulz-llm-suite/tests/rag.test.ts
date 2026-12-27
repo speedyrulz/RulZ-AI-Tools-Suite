@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { DEFAULT_RAG_SETTINGS, embedPrefixes, isRagFile, ragBlock, sourceLabel, withinBudget, type RagFolder, type RagHit } from '../src/shared/rag'
 import { CHUNK_MAX, chunkPages, chunkText } from '../src/main/rag/chunk'
 import { embedServerArgs, normalize, type Embedder } from '../src/main/rag/embedder'
+import { parseIndex, writeIndex } from '../src/main/rag/indexFile'
 import { listRagFiles, RAG_INDEX_VERSION, RagService } from '../src/main/rag/service'
 import { lastUserText, withRagBlock } from '../src/main/chat/service'
 import { settingsSchema } from '../src/main/settings/schema'
@@ -236,6 +237,56 @@ describe('the index', () => {
     again.reindex(id)
     await again.idle()
     expect(embedder.calls).toHaveLength(3)
+  })
+
+  it('reads UTF-16 and Windows-1252 text files, and keeps a UTF-8 file with a damaged letter as it is', async () => {
+    const utf16 = Buffer.from('\uFEFFDer Schlüssel liegt im Büro.', 'utf16le')
+    writeFileSync(join(docs, 'le.txt'), utf16)
+    writeFileSync(join(docs, 'be.txt'), Buffer.from(utf16).swap16())
+    writeFileSync(join(docs, 'ansi.txt'), Buffer.from('Öl für 5 \x80 in der Küche.', 'latin1'))
+    writeFileSync(join(docs, 'damaged.txt'), Buffer.concat([Buffer.from('Größe über '), Buffer.from([0xfc]), Buffer.from(' Öl')]))
+    const rag = service()
+    await rag.init()
+    await rag.add(docs)
+    await rag.idle()
+    // Only binary.txt is no text.
+    expect(rag.list()[0]).toMatchObject({ files: 7, skipped: 1 })
+    expect(embedder.calls).toEqual(expect.arrayContaining(['Öl für 5 € in der Küche.', 'Größe über \uFFFD Öl']))
+    expect(embedder.calls.filter((c) => c === 'Der Schlüssel liegt im Büro.')).toHaveLength(2)
+  })
+
+  it('reads again only the files an older index got wrong', async () => {
+    writeFileSync(join(docs, 'ansi.txt'), Buffer.from('Öl für die Küche.', 'latin1'))
+    writeFileSync(join(docs, 'utf16.txt'), Buffer.from('\uFEFFIm Büro.', 'utf16le'))
+    const rag = service()
+    await rag.init()
+    const r = await rag.add(docs)
+    const id = r.ok ? r.folder.id : ''
+    await rag.idle()
+    // The index as 0.107.1 wrote it: one file with lost letters, one taken for no text.
+    const idx = join(data, id, 'index.json')
+    const { index } = await parseIndex(readFileSync(idx))
+    const at = Object.keys(index.files).indexOf('utf16.txt')
+    expect(at).toBe(Object.keys(index.files).length - 1)
+    const { mtimeMs, size } = index.files['utf16.txt']
+    delete index.files['utf16.txt']
+    delete index.reading
+    index.files['ansi.txt'].chunks[0].text = '\uFFFDl f\uFFFDr die K\uFFFDche.'
+    index.empty!['utf16.txt'] = { mtimeMs, size, skipped: true }
+    await writeIndex(idx, index)
+    const vectors = readFileSync(join(data, id, 'vectors.bin'))
+    writeFileSync(join(data, id, 'vectors.bin'), vectors.subarray(0, vectors.length - 64 * 4))
+    const again = service()
+    await again.init()
+    embedder.calls = []
+    again.reindex(id)
+    await again.idle()
+    expect(embedder.calls.sort()).toEqual(['Im Büro.', 'Öl für die Küche.'])
+    expect(again.list()[0]).toMatchObject({ files: 5, skipped: 1 })
+    embedder.calls = []
+    again.reindex(id)
+    await again.idle()
+    expect(embedder.calls).toEqual([])
   })
 
   it('refuses bad folders, keeps the list across restarts and deletes only the index', async () => {

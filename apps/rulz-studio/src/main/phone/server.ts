@@ -79,7 +79,15 @@ export function tokenMatches(given: unknown, expected: string): boolean {
 
 export class PhoneServer {
   private servers: Server[] = []
-  private readonly wss = new WebSocketServer({ noServer: true, maxPayload: 4 * 1024 * 1024 })
+  /**
+   * Big messages (the job list goes out many times a minute while rendering) are compressed for a phone that offers it:
+   * mobile data is often paid by the gigabyte. `maxPayload` counts the size after unpacking.
+   */
+  private readonly wss = new WebSocketServer({
+    noServer: true,
+    maxPayload: 4 * 1024 * 1024,
+    perMessageDeflate: { threshold: 1024, zlibDeflateOptions: { level: 3 }, serverNoContextTakeover: true, clientNoContextTakeover: true }
+  })
   private readonly conns = new Map<string, Conn>()
   /** Connections waiting for their pairing code, and where each comes from. */
   private readonly pending = new Map<WebSocket, string>()

@@ -56,6 +56,21 @@ export function forward(h: History): History {
   return canForward(h) ? { entries: h.entries, index: h.index + 1 } : h
 }
 
+/** Straight to an entry, past those that could not be opened. */
+export function goTo(h: History, index: number): History {
+  return { entries: h.entries, index: Math.min(Math.max(index, 0), h.entries.length - 1) }
+}
+
+/** A folder has another path now: it and what is inside it can still be reached with Back and Forward. */
+export function moved(h: History, from: string, to: string): History {
+  const old = from.toLowerCase()
+  const now = (path: string): string => (path.toLowerCase() === old || path.toLowerCase().startsWith(`${old}\\`) ? to + path.slice(from.length) : path)
+  return {
+    entries: h.entries.map((e) => ({ ...e, path: now(e.path), selected: e.selected.map(now), focus: e.focus === null ? null : now(e.focus) })),
+    index: h.index
+  }
+}
+
 /** Replaces the path of the current entry (the folder answered with its canonical name). */
 export function rename(h: History, path: string): History {
   if (currentEntry(h).path === path) return h

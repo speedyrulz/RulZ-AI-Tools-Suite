@@ -38,6 +38,7 @@ All pages are listed in the sidebar. [Keyboard Shortcuts](LLM-Suite-Keyboard-Sho
 
 | Version | Highlights |
 | --- | --- |
+| **0.107.2** | Fixes from an audit: **Read aloud** can be heard again, long cloud replies in Russian, Greek or Arabic arrive whole, a half-written message stays when you change pages, and prices no longer turn into maths. |
 | **0.107.1** | **[Reverse Engineering](LLM-Suite-Reverse-Engineering#recording-and-exporting-training-data)**: exports say which program each practice sample is from. |
 | **0.107.0** | **[Reverse Engineering](LLM-Suite-Reverse-Engineering#what-counts-as-a-right-answer)**: practice answers in bold or quotes count, and the calculator can do more. |
 | **0.106.0** | **[Page previews](LLM-Suite-Chat#page-previews)**: open HTML and SVG code blocks in a shut-in window. |
@@ -47,6 +48,15 @@ All pages are listed in the sidebar. [Keyboard Shortcuts](LLM-Suite-Keyboard-Sho
 <details>
 <summary>Versions 0.90 to 0.107 in full</summary>
 
+- **0.107.2** — **Fixes from an audit.** Chat: the installed app is allowed to play **Read aloud**, and says so when it can't.
+  A half-written message and its files stay in the box when you change pages. Two prices or `$VARIABLES` in a paragraph
+  are no longer drawn as maths. Long tables, and replies that loop on dots, no longer freeze the window. A message that
+  waits more than 5 minutes for a busy model no longer fails. Cloud models: long replies in Russian, Greek, Arabic and
+  similar are no longer cut off while still within the limit. Files: more Word files and older text files can be read,
+  also in document folders, and the AI can read and extend Windows files such as `.reg`. Local server: web pages built
+  with the official OpenAI or Anthropic package can use it. Writing: Chinese, Japanese and Korean names are found in the
+  story bible, and **Stop** works while the model still loads. Tables you import keep every column. The phone gets big
+  stories about 4 times smaller.
 - **0.107.1** — **Practice exports name the program.** Training data from [Reverse Engineering](LLM-Suite-Reverse-Engineering#recording-and-exporting-training-data) has each practice task's set and fingerprint, so the training kit keeps sessions of the same program together.
   - The message about a missing practice program gives the kit's `--rebuild` command, which [builds it again](LLM-Suite-Troubleshooting#practice-task--cannot-start-the-kits-copy-of-its-binary-is-missing) from the set's own sources.
 - **0.107.0** — **Fairer grading in [Reverse Engineering](LLM-Suite-Reverse-Engineering#what-counts-as-a-right-answer).** Right practice answers written in bold, or with quotes or backticks around each part, no longer fail. Tasks can also list other names for an algorithm.

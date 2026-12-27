@@ -11,6 +11,7 @@ const PROD_CSP = [
   "script-src 'self'",
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob:",
+  "media-src 'self' blob:", // Read aloud plays its sound from a blob
   "font-src 'self' data:",
   "connect-src 'self'"
 ].join('; ')

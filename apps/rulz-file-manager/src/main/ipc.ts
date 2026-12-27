@@ -1,13 +1,13 @@
 // Everything behind window.files. The arguments come from the window, so each is checked here before it reaches a module.
-import { PIN_LIMIT, type ConflictChoice, type Drive, type PasteCheck, type Place, type Result, type Settings } from '@shared/types'
+import { PIN_LIMIT, type ConflictChoice, type Drive, type OperationProgress, type OperationResult, type PasteCheck, type Place, type Problem, type Result, type Settings } from '@shared/types'
 import { win32 } from 'node:path'
 import type { ClipboardFiles, FileClipboard } from './clipboard'
-import { Refused, toResult } from './errors'
+import { reasonFor, Refused, toResult } from './errors'
 import type { FileSystem } from './fileSystem'
 import type { Git } from './git'
 import type { FolderReader } from './listing'
 import type { OperationQueue } from './operationQueue'
-import type { Engine } from './operations'
+import type { Engine, Reporter } from './operations'
 import { fullPath, isShellSafe, sameText } from './paths'
 import type { Searches } from './search'
 import { movePins, moveViews, withView, type SettingsStore } from './settings'
@@ -30,6 +30,8 @@ export interface IpcDeps {
   /** Tells every window. */
   pinsChanged: (pinned: readonly string[]) => void
   viewsChanged: (views: Settings['folderViews']) => void
+  /** What did not work in an operation whose window is closed: another window shows it. */
+  problemsLeft: (problems: Problem[]) => void
   places: () => Place[]
   drives: () => Promise<Drive[]>
   /** The folder a window was opened with. */
@@ -89,6 +91,22 @@ export function createHandlers(d: IpcDeps): Handlers {
   /** What pasteCheck or dropCheck last answered to each window: a paste works from this, never from what the window sends. */
   const checked = new Map<number, Checked[]>()
   let lastCheck = 0
+  /** Windows that are closed. An operation goes on without its window while another one is open. */
+  const closed = new Set<number>()
+
+  async function run(windowId: number, kind: OperationProgress['kind'], target: string | null, work: (report: Reporter) => Promise<OperationResult>): Promise<OperationResult> {
+    const tell = (problems: Problem[]): void => {
+      if (closed.has(windowId) && problems.length > 0) d.problemsLeft(problems)
+    }
+    try {
+      const result = await d.queue.run(windowId, kind, target, work)
+      tell(result.problems)
+      return result
+    } catch (e) {
+      tell([{ path: target ?? '', reason: reasonFor(e) }])
+      throw e
+    }
+  }
 
   /** A paste and a drop can be asked about at the same time: neither takes the other's place. */
   function remember(windowId: number, one: Checked): PasteCheck {
@@ -119,7 +137,7 @@ export function createHandlers(d: IpcDeps): Handlers {
     return remember(windowId, { check, clipboard: null })
   }
 
-  async function paste(windowId: number, given: unknown, choice: unknown): ReturnType<OperationQueue['run']> {
+  async function paste(windowId: number, given: unknown, choice: unknown): Promise<OperationResult> {
     if (!CHOICES.includes(choice)) throw new Refused('This call is not valid.')
     const g = given as Partial<PasteCheck> | null
     const all = checked.get(windowId) ?? []
@@ -137,7 +155,7 @@ export function createHandlers(d: IpcDeps): Handlers {
 
     const { mode, sources, target, conflicts } = known.check
     const plan = { mode, sources, target, conflicts: conflicts.map((c) => c.name), choice: choice as ConflictChoice }
-    const result = await d.queue.run(windowId, mode, target, (report) => d.engine.transfer(plan, report))
+    const result = await run(windowId, mode, target, (report) => d.engine.transfer(plan, report))
     const everything = !result.cancelled && result.problems.length === 0 && !(choice === 'skip' && conflicts.length > 0)
     if (mode === 'move' && everything && known.clipboard) {
       void d.clipboard.clearIfSame(known.clipboard).catch((e) => console.error('RulZ File Manager: the clipboard could not be emptied:', e))
@@ -162,6 +180,17 @@ export function createHandlers(d: IpcDeps): Handlers {
     const failure = await d.openPath(path)
     if (failure) throw new Refused('Windows could not open this file. There may be no program for this kind of file.')
     return { folder: null }
+  }
+
+  async function watch(windowId: number, given: unknown, modified: unknown): Promise<void> {
+    const folder = given === null ? null : onePath(given)
+    d.watchers.set(windowId, folder)
+    if (folder === null || typeof modified !== 'number') return
+    try {
+      if (Number((await d.fs.stat(folder)).mtimeMs) !== modified) d.watchers.missed(windowId, folder)
+    } catch {
+      /* the watcher itself notices that it is gone */
+    }
   }
 
   function setPins(pinned: readonly string[]): void {
@@ -245,7 +274,7 @@ export function createHandlers(d: IpcDeps): Handlers {
     places: () => d.places(),
     drives: () => d.drives(),
     list: result((_w, path) => d.reader.list(oneText(path))),
-    watch: (windowId, path) => d.watchers.set(windowId, path === null ? null : onePath(path)),
+    watch,
     open: result((_w, path) => open(path)),
     showInExplorer: (_w, path) => d.showInExplorer(shellPath(path)),
     newWindow: async (_w, path) => d.newWindow(await d.reader.folder(onePath(path))),
@@ -272,7 +301,7 @@ export function createHandlers(d: IpcDeps): Handlers {
     paste: result(paste),
     recycle: result((windowId, paths) => {
       const list = manyPaths(paths)
-      return d.queue.run(windowId, 'recycle', null, (report) => d.engine.recycle(list, report))
+      return run(windowId, 'recycle', null, (report) => d.engine.recycle(list, report))
     }),
     cancelOperation: (windowId, id) => d.queue.cancel(windowId, oneText(id, 100)),
     searchStart: (windowId, id, folder, query) => d.searches.start(windowId, oneText(id, 100), onePath(folder), oneText(query, 1000)),
@@ -284,6 +313,7 @@ export function createHandlers(d: IpcDeps): Handlers {
   return {
     calls,
     forget: (windowId) => {
+      closed.add(windowId)
       checked.delete(windowId)
       d.watchers.set(windowId, null)
       d.searches.stop(windowId)

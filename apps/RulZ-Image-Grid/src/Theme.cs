@@ -320,16 +320,38 @@ namespace RulZImageGrid
         static string FilePath => Path.Combine(Folder, "settings.ini");
 
         readonly Dictionary<string, string> values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        readonly HashSet<string> changed = new HashSet<string>(StringComparer.OrdinalIgnoreCase); // set or removed since the last save
 
         public static Settings Load()
         {
             var s = new Settings();
-            foreach (var line in ReadLines(FilePath))
+            ReadInto(s.values, FilePath);
+            return s;
+        }
+
+        static void ReadInto(Dictionary<string, string> into, string file)
+        {
+            foreach (var line in ReadLines(file))
             {
                 int eq = line.IndexOf('=');
-                if (eq > 0) s.values[line.Substring(0, eq).Trim()] = line.Substring(eq + 1);
+                if (eq > 0) into[line.Substring(0, eq).Trim()] = line.Substring(eq + 1);
             }
-            return s;
+        }
+
+        /// <summary>
+        /// What to write: the file as it is now with this window's changes put in, so what another window of the app saved
+        /// meanwhile stays. This window's own values are left as they were: with the other window's in their place, its
+        /// options would all seem changed at its next save, and overwrite them after all.
+        /// </summary>
+        Dictionary<string, string> Merged(string file)
+        {
+            var all = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            ReadInto(all, file);
+            if (all.Count == 0) return values; // no file, or none that can be read
+            foreach (var key in changed)
+                if (values.TryGetValue(key, out var v)) all[key] = v;
+                else all.Remove(key);
+            return all;
         }
 
         // A backup or sync program can hold the file for a moment. Taking that for a first run would ask for the look
@@ -365,7 +387,7 @@ namespace RulZImageGrid
             string tmp = file + "." + Path.GetRandomFileName() + ".tmp";
             try
             {
-                var lines = values.Select(kv => kv.Key + "=" + kv.Value).ToList();
+                var lines = Merged(file).Select(kv => kv.Key + "=" + kv.Value).ToList();
                 File.WriteAllLines(tmp, lines, new UTF8Encoding(false));
                 if (!File.Exists(file)) File.Move(tmp, file);
                 else
@@ -375,6 +397,7 @@ namespace RulZImageGrid
                     // saving the setting again.
                     catch (IOException) when (File.Exists(tmp)) { File.WriteAllLines(file, lines, new UTF8Encoding(false)); }
                 }
+                changed.Clear();
             }
             finally
             {
@@ -389,8 +412,16 @@ namespace RulZImageGrid
 
         public string Get(string key, string fallback) => values.TryGetValue(key, out var v) ? v : fallback;
 
-        public void Set(string key, object value) => values[key] = Convert.ToString(value, CultureInfo.InvariantCulture);
+        public void Set(string key, object value)
+        {
+            values[key] = Convert.ToString(value, CultureInfo.InvariantCulture);
+            changed.Add(key);
+        }
 
-        public void Remove(string key) => values.Remove(key);
+        public void Remove(string key)
+        {
+            values.Remove(key);
+            changed.Add(key);
+        }
     }
 }

@@ -35,6 +35,25 @@ describe('matchEntries keywords', () => {
     expect(ids(matchEntries([mara], 'Mara2', null))).toEqual([])
   })
 
+  it('finds names in scripts that put no space around a word', () => {
+    const found = (name: string, text: string): boolean => matchEntries([entry('e', name)], text, null).length > 0
+    for (const [name, text] of [
+      ['田中', '彼女は灯台へ歩いた。田中さんは待っていた。'],
+      ['李明', '然后李明走进了房间。'],
+      ['さくら', 'そしてさくらは笑った。'],
+      ['ミナ', '灯台のミナは待っていた。'],
+      ['민수', '그때 민수는 문을 열었다.'],
+      ['Mara', '彼女はMaraを見た。'],
+      ['Анна', 'Анна открыла дверь.']
+    ]) expect([name, found(name, text)]).toEqual([name, true])
+    // A part of a longer katakana, Korean or Latin word is still another word.
+    expect(found('アン', 'アンドロイドが来た。')).toBe(false)
+    expect(found('ミナ', 'ミナーは待っていた。')).toBe(false)
+    expect(found('민수', '국민수는 많다.')).toBe(false)
+    expect(found('Mara', '彼女はMaraudを見た。')).toBe(false)
+    expect(voiceTargets('rewrite', null, '田中さんは待っていた。', [entry('t', '田中')])).toEqual(['t'])
+  })
+
   it('is case-insensitive and reports the word as written in the entry', () => {
     const result = matchEntries([entry('mara', 'Mara Venn', { triggers: ['Witch'] })], 'the WITCH came', null)
     expect(result).toHaveLength(1)

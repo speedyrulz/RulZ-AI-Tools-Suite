@@ -58,6 +58,8 @@ export interface Listing {
   /** null at the top of a drive or a network share. */
   parent: string | null
   entries: Entry[]
+  /** The folder's own modified time right before it was read, for `watch`. */
+  modified?: number
 }
 
 export const PIN_LIMIT = 100
@@ -95,6 +97,8 @@ export interface PasteConflict {
   name: string
   /** True when the source, the existing thing or both are folders: "Replace" then keeps both. */
   isFolder: boolean
+  /** The name is free in the target, but several of the sources have it. */
+  severalSources?: true
 }
 
 export interface PasteCheck {
@@ -104,7 +108,7 @@ export interface PasteCheck {
   /** Full paths, from the Windows clipboard or a drop. */
   sources: string[]
   target: string
-  /** Names that already exist in `target` (never the case of copying a thing into its own folder). */
+  /** Names that already exist in `target` or that several sources have (never the case of copying a thing into its own folder). */
   conflicts: PasteConflict[]
 }
 
@@ -164,8 +168,11 @@ export interface FileManagerApi {
 
   /** Lists a folder. Accepts what a user types in the address bar: quotes, %USERPROFILE%, "D:", "/" as "\\". */
   list(path: string): Promise<Result<Listing>>
-  /** Watches one folder for this window (null stops). A change calls onFolderChanged with the folder's path. */
-  watch(path: string | null): Promise<void>
+  /**
+   * Watches one folder for this window (null stops). A change calls onFolderChanged with the folder's path, and so does one
+   * since `modified` (from the listing that is shown).
+   */
+  watch(path: string | null, modified?: number): Promise<void>
   onFolderChanged(listener: (path: string) => void): () => void
 
   /** Opens a file with its Windows program. For a shortcut to a folder it answers with that folder instead. */
@@ -196,6 +203,8 @@ export interface FileManagerApi {
   /** Moves to the Recycle Bin. Something that cannot go there stays where it is and is reported as a problem. */
   recycle(paths: string[]): Promise<Result<OperationResult>>
   cancelOperation(id: string): Promise<void>
+  /** What did not work in an operation whose own window is closed. */
+  onProblems(listener: (problems: Problem[]) => void): () => void
   onProgress(listener: (progress: OperationProgress | null) => void): () => void
 
   /** Starts a search by name in a folder and its subfolders, and ends this window's earlier one. */

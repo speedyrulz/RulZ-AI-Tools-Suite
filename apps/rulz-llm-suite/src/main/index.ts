@@ -858,13 +858,8 @@ async function main(): Promise<void> {
     // The key, CORS and model settings are read per request; the address needs a new listener, or
     // switching from the network to this computer only would leave it reachable from the network.
     const api = (s: typeof next): string => `${s.apiServer.bind}:${s.apiServer.port}`
-    if (api(next) !== api(before) && apiServer.getStatus().running) {
-      // A failure (port in use) shows in the server status, not as a failed settings save.
-      await apiServer
-        .stop()
-        .then(() => apiServer.start())
-        .catch(() => undefined)
-    }
+    // A failure (port in use) shows in the server status, not as a failed settings save.
+    if (api(next) !== api(before)) await apiServer.restart().catch(() => undefined)
     return next
   })
   handle('promptCache:status', async () => {

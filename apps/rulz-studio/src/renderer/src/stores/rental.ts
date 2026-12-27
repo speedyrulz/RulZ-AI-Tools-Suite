@@ -14,8 +14,8 @@ import {
 } from '@shared/rental'
 import { create } from 'zustand'
 import { api } from '../lib/api'
-import { notifyError } from '../lib/notify'
-import { VAST_INSTANCES_URL, choiceKey, choiceLabels, cleanError, isForceQuestion, pickProblem } from '../lib/rental'
+import { errorMessage, notifyError } from '../lib/notify'
+import { VAST_INSTANCES_URL, choiceKey, choiceLabels, isForceQuestion, pickProblem } from '../lib/rental'
 
 // The Rental page's one store. Every call to the main process goes through it: one action that changes something runs
 // at a time, and what a dialog asks is held here (not in the component), so the order "ask, then send what was shown"
@@ -150,7 +150,7 @@ export const useRental = create<RentalStore>()((set, get) => {
       get().apply(await call())
       return true
     } catch (e) {
-      const text = cleanError(e)
+      const text = errorMessage(e)
       // The question "go on anyway?" is not an error: it opens its own dialog.
       if (onRefused?.(text)) return false
       notifyError(new Error(text))
@@ -170,7 +170,7 @@ export const useRental = create<RentalStore>()((set, get) => {
       if (lists.error) notifyError(new Error(lists.error))
       return lists
     } catch (e) {
-      notifyError(new Error(cleanError(e)))
+      notifyError(new Error(errorMessage(e)))
       return undefined
     } finally {
       set({ busy: null })
@@ -233,7 +233,7 @@ export const useRental = create<RentalStore>()((set, get) => {
       try {
         get().apply(await api().rental.state())
       } catch (e) {
-        notifyError(new Error(cleanError(e)))
+        notifyError(new Error(errorMessage(e)))
         set({ loaded: true })
       }
     },
@@ -260,7 +260,7 @@ export const useRental = create<RentalStore>()((set, get) => {
           return { choices: list, choicesLoaded: true, choicesError: null, picked: s.picked.filter((c) => known.has(choiceKey(c))) }
         })
       } catch (e) {
-        if (ticket === choicesTicket) set({ choicesLoaded: true, choicesError: cleanError(e) })
+        if (ticket === choicesTicket) set({ choicesLoaded: true, choicesError: errorMessage(e) })
       }
     },
 
@@ -301,7 +301,7 @@ export const useRental = create<RentalStore>()((set, get) => {
         void estimateSome(result.offers)
       } catch (e) {
         if (ticket !== searchTicket) return
-        const text = cleanError(e)
+        const text = errorMessage(e)
         set({ search: { status: 'error', result: null, filter, choices, error: text } })
         notifyError(new Error(text))
       }
@@ -385,7 +385,7 @@ export const useRental = create<RentalStore>()((set, get) => {
           const estimate = await api().rental.estimate(data.offer, choices, limits)
           set((cur) => (cur.dialog === data ? { dialog: { ...data, estimate } } : cur))
         } catch (e) {
-          set((cur) => (cur.dialog === data ? { dialog: { ...data, estimateError: cleanError(e) } } : cur))
+          set((cur) => (cur.dialog === data ? { dialog: { ...data, estimateError: errorMessage(e) } } : cur))
         }
       })()
     },
@@ -418,7 +418,7 @@ export const useRental = create<RentalStore>()((set, get) => {
       try {
         lines = await api().rental.log()
       } catch (e) {
-        lines = [cleanError(e)]
+        lines = [errorMessage(e)]
       }
       if (ticket === logTicket) set((s) => (s.dialog?.kind === 'log' ? { dialog: { kind: 'log', lines } } : s))
     },
@@ -515,7 +515,7 @@ export const useRental = create<RentalStore>()((set, get) => {
       try {
         await api().app.openExternal(VAST_INSTANCES_URL)
       } catch (e) {
-        notifyError(new Error(cleanError(e)))
+        notifyError(new Error(errorMessage(e)))
       }
     },
 

@@ -39,6 +39,9 @@ export function PlayView() {
   const [confirm, setConfirm] = useState<{ kind: 'choices' | 'delete'; id: string } | null>(null)
   const [typed, setTyped] = useState('')
   const endRef = useRef<HTMLDivElement>(null)
+  /** False while the reader has scrolled up from the end. */
+  const pinned = useRef(true)
+  const lastTop = useRef(0)
 
   const running = isRunning(job)
   const live = liveView(job, position)
@@ -48,10 +51,17 @@ export function PlayView() {
     return live.kind === 'passage' && live.replaces ? p.filter((n) => n.id !== live.replaces) : p
   }, [adv, position, live.kind === 'passage' ? live.replaces : null])
 
-  // Keep the newest text in view while it is written, and when the position changes.
+  // Keep the newest text in view while it is written, unless the reader scrolled up. A new passage and going somewhere else
+  // in the story start at the end again; the position also moves when a passage is done, which is not going somewhere.
   const streamLength = live.kind === 'passage' ? live.job.text.length : 0
+  const shown = useRef({ position, kind: live.kind })
   useEffect(() => {
-    endRef.current?.scrollIntoView?.({ block: 'end' })
+    const before = shown.current
+    shown.current = { position, kind: live.kind }
+    const begun = live.kind === 'passage' && before.kind !== 'passage'
+    const done = before.kind === 'passage' && position === job?.resultNodeId
+    if (begun || (before.position !== position && !done)) pinned.current = true
+    if (pinned.current) endRef.current?.scrollIntoView?.({ block: 'end' })
   }, [position, streamLength, live.kind])
 
   const actions: PassageActions = useMemo(
@@ -122,7 +132,16 @@ export function PlayView() {
       <ModeReloadBar modelId={adv.setup.modelId ?? activeModelId} mode="adventure" />
 
       <div className="flex min-h-0 flex-1">
-        <div className="min-w-0 flex-1 overflow-y-auto">
+        <div
+          className="min-w-0 flex-1 overflow-y-auto"
+          onScroll={(e) => {
+            const el = e.currentTarget
+            // Only a move up lets go of the end: text added since the last scroll also leaves it out of view.
+            if (el.scrollHeight - el.scrollTop - el.clientHeight < 80) pinned.current = true
+            else if (el.scrollTop < lastTop.current) pinned.current = false
+            lastTop.current = el.scrollTop
+          }}
+        >
           <div className="mx-auto max-w-[70ch] px-6 py-8">
             {remoteNodeId && adv.nodes[remoteNodeId] && remoteNodeId !== position && (
               <button

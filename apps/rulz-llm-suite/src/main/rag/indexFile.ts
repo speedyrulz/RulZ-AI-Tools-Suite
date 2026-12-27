@@ -26,6 +26,8 @@ export interface IndexFile {
   skipped: number
   /** Files without any text (a scanned PDF, say), so they are not read again at every update. */
   empty?: Record<string, { mtimeMs: number; size: number; skipped: boolean }>
+  /** How text files were decoded (TEXT_READING in service.ts); absent in an index of 0.107.1 or older. */
+  reading?: number
 }
 
 /** The first line: everything but the files, with the number of chunks and each file's date and size. */

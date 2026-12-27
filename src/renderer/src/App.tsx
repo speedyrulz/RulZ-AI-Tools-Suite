@@ -338,6 +338,8 @@ export function App() {
         focusSearch()
       } else if (
         !useApps.getState().selectedId &&
+        !maintenanceNow.current &&
+        !rentalsNow.current &&
         !e.ctrlKey &&
         !e.altKey &&
         !e.metaKey &&

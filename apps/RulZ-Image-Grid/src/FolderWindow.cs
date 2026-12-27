@@ -149,7 +149,7 @@ namespace RulZImageGrid
             return g;
         }
 
-        internal static string Count(int n, string what) => $"{n:N0} {what}{(n == 1 ? "" : "s")}";
+        internal static string Count(long n, string what) => $"{n:N0} {what}{(n == 1 ? "" : "s")}";
 
         void Refresh()
         {
@@ -166,9 +166,13 @@ namespace RulZImageGrid
             }
             bool rows = rowsRadio.IsChecked == true, byName = nameRadio.IsChecked == true;
             summary.Text = $"{Count(found.Folders.Count, "folder")}, {Count(grid.Across, byName ? "name" : "position")}, {Count(grid.EmptySlots, "empty slot")}";
-            okButton.IsEnabled = !grid.TooWide;
-            warning.SetResourceReference(TextBlock.ForegroundProperty, grid.TooWide ? "WarnText" : "Dim");
-            if (grid.TooWide)
+            okButton.IsEnabled = !grid.TooWide && !grid.TooBig;
+            warning.SetResourceReference(TextBlock.ForegroundProperty, okButton.IsEnabled ? "Dim" : "WarnText");
+            if (grid.TooBig) // said first: the other direction doesn't help
+                warning.Text = $"That takes {grid.SlotCount:N0} slots, and a grid holds at most {NameParts.MostSlots:N0}. " +
+                    (byName && !GridFor(rows, false).TooBig ? "Choose \"By position\" instead."
+                        : found.Files.Count <= NameParts.MostSlots ? "Just add the images, or pick fewer folders." : "Pick fewer folders.");
+            else if (grid.TooWide)
                 warning.Text = $"That takes {grid.Columns:N0} columns, and a grid has at most {Limits.Columns}. " +
                     (GridFor(!rows, byName).TooWide ? "The other direction takes too many as well: just add the images, or pick fewer folders."
                         : rows ? "Choose \"Each folder is a column\" instead." : "Choose \"Each folder is a row\" instead.");
@@ -190,7 +194,7 @@ namespace RulZImageGrid
 
         protected override void OnRender(DrawingContext dc)
         {
-            if (grid == null || grid.Columns == 0 || grid.Rows == 0) return;
+            if (grid?.Slots == null || grid.Columns == 0 || grid.Rows == 0) return;
             const double edge = 12, gap = 4;
             var look = Theme.Current;
             Brush text = Ui.Frozen(look.Text), dim = Ui.Frozen(look.Dim), full = Ui.Frozen(look.BorderStrong);

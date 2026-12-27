@@ -59,6 +59,7 @@ import type {
 } from '@shared/types'
 import type { BusyTarget, WorkAnswer } from './busyWatch'
 import {
+  backupDir,
   exists,
   extractZip,
   findFile,
@@ -560,6 +561,16 @@ function throwIfCancelled(signal: AbortSignal): void {
 async function dropStagedIfCancelled(signal: AbortSignal, staged: string): Promise<void> {
   if (signal.aborted) await rm(staged, { recursive: true, force: true }).catch(() => undefined)
   throwIfCancelled(signal)
+}
+
+/**
+ * An update that failed: removes the unpacked copy, which would keep a full drive full for the next app of Update all.
+ * Not when the old version could not be put back in its folder either (swapInto): then this is the only whole new one.
+ */
+async function dropStagedOfFailure(staged: string, dir: string): Promise<void> {
+  if (!(await exists(dir)) && (await exists(backupDir(dir)))) return
+  // (on Windows a file that was just written may still be held for a moment)
+  await rm(staged, { recursive: true, force: true, maxRetries: 3 }).catch(() => undefined)
 }
 
 /**
@@ -2789,19 +2800,25 @@ export class AppManager {
       const staged = stagingDir(dir)
       await rm(staged, { recursive: true, force: true })
       ctx.set({ phase: 'extracting', label: 'Extracting…', progress: 0 })
-      await extractZip(zip, staged, (f) => ctx.set({ progress: f }))
-      await flattenSingleFolder(staged)
-      const rel = relative(staged, await this.resolveLaunch(app, staged))
-      // Extracting can't be stopped, so a Cancel clicked meanwhile is honoured here, before the old files are replaced.
-      await dropStagedIfCancelled(ctx.signal, staged)
-      ctx.set({ phase: 'installing', label: 'Installing…', progress: null })
-      await mkdir(dirname(dir), { recursive: true })
-      if (run) await this.beforeChange(ctx, app, run, staged)
+      let rel: string
       try {
-        await swapInto(staged, dir)
+        await extractZip(zip, staged, (f) => ctx.set({ progress: f }))
+        await flattenSingleFolder(staged)
+        rel = relative(staged, await this.resolveLaunch(app, staged))
+        // Extracting can't be stopped, so a Cancel clicked meanwhile is honoured here, before the old files are replaced.
+        await dropStagedIfCancelled(ctx.signal, staged)
+        ctx.set({ phase: 'installing', label: 'Installing…', progress: null })
+        await mkdir(dirname(dir), { recursive: true })
+        if (run) await this.beforeChange(ctx, app, run, staged)
+        try {
+          await swapInto(staged, dir)
+        } catch (e) {
+          // The swap undoes itself where it can: with the program file there, the folder is the old version, whole.
+          if (run && prev && (await this.reach.look(prev.launchPath, true)) === 'there') run.end.files = 'untouched'
+          throw e
+        }
       } catch (e) {
-        // The swap undoes itself where it can: with the program file there, the folder is the old version, whole.
-        if (run && prev && (await this.reach.look(prev.launchPath, true)) === 'there') run.end.files = 'untouched'
+        await dropStagedOfFailure(staged, dir)
         throw e
       }
       if (run) this.filesComplete(ctx, run)
@@ -3000,25 +3017,20 @@ export class AppManager {
     const staged = stagingDir(dir)
     await rm(staged, { recursive: true, force: true })
     ctx.set({ phase: 'extracting', label: 'Extracting…', progress: 0 })
-    await extractZip(zip, staged, (f) => ctx.set({ progress: f }))
-    await flattenSingleFolder(staged)
-    // As for a zip: a Cancel during extraction stops before the installed files are touched.
-    await dropStagedIfCancelled(ctx.signal, staged)
     // A rollback: the files the installed version has and the chosen one lacks (added since) are found before anything is
     // changed. The installed archive stays unpacked until they are removed: a file is deleted only if it still equals its copy there.
     const old = `${staged}-installed`
     let stale: string[] = []
     try {
+      await extractZip(zip, staged, (f) => ctx.set({ progress: f }))
+      await flattenSingleFolder(staged)
+      // As for a zip: a Cancel during extraction stops before the installed files are touched.
+      await dropStagedIfCancelled(ctx.signal, staged)
       if (installedZip) {
         await rm(old, { recursive: true, force: true })
-        try {
-          await extractZip(installedZip, old)
-          await flattenSingleFolder(old)
-          stale = filesOnlyInInstalled(await listFiles(old), await listFiles(staged))
-        } catch (e) {
-          await rm(staged, { recursive: true, force: true }).catch(() => undefined)
-          throw e
-        }
+        await extractZip(installedZip, old)
+        await flattenSingleFolder(old)
+        stale = filesOnlyInInstalled(await listFiles(old), await listFiles(staged))
         await dropStagedIfCancelled(ctx.signal, staged)
       }
       ctx.set({ phase: 'installing', label: 'Copying files…', progress: null })
@@ -3037,6 +3049,9 @@ export class AppManager {
         await rm(dir, { recursive: true, force: true }) // empty (checked before the install started)
         await renameRetrying(staged, dir)
       }
+    } catch (e) {
+      await dropStagedOfFailure(staged, dir)
+      throw e
     } finally {
       await rm(old, { recursive: true, force: true }).catch(() => undefined)
     }

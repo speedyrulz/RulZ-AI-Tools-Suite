@@ -97,15 +97,32 @@ async function queryFirst(filters: GalleryFilters, want: number): Promise<Librar
 /** Whether a changed rating or tag can move or drop pictures of the list, which makes paging by offset skip or repeat some. */
 const orderMayHaveMoved = (f: GalleryFilters): boolean => changed && (f.sort === 'rating' || f.minRating > 0 || f.tag !== '')
 
+/** How often a running bulk edit puts its answers into the list. */
+const BULK_SHOW_MS = 250
+/** The answers of a running bulk edit that are not in the list yet: one list change per picture would draw the whole page
+ *  thousands of times. null when no bulk edit runs. */
+let held: Map<string, LibraryItem> | null = null
+
 /** Tag edits, one chain per picture, and the tags the last answer gave while a chain is busy. */
 const tagChains = new Map<string, { tail: Promise<void>; busy: number; tags?: string[] }>()
 
 export const useGallery = create<GalleryState>()((set, get) => {
-  const replaceItem = (item: LibraryItem): void =>
+  const replaceItems = (byId: Map<string, LibraryItem>): void =>
     set((s) => ({
-      items: s.items.map((i) => (i.id === item.id ? item : i)),
-      detail: s.detail?.id === item.id ? item : s.detail
+      items: s.items.map((i) => byId.get(i.id) ?? i),
+      detail: (s.detail && byId.get(s.detail.id)) ?? s.detail
     }))
+  const replaceItem = (item: LibraryItem): void => {
+    // This is the newest answer: an older one that still waits must not overwrite it.
+    held?.delete(item.id)
+    replaceItems(new Map([[item.id, item]]))
+  }
+  const showHeld = (): void => {
+    if (!held?.size) return
+    const byId = held
+    held = new Map()
+    replaceItems(byId)
+  }
 
   /** Reads the list from the start again, keeping at least `want` pictures. */
   const reread = async (want: number): Promise<LibraryPage | undefined> => {
@@ -127,7 +144,7 @@ export const useGallery = create<GalleryState>()((set, get) => {
     chain.busy++
     const run = async (): Promise<void> => {
       const s = get()
-      const known = chain.tags ?? s.items.find((i) => i.id === id)?.tags ?? (s.detail?.id === id ? s.detail.tags : undefined)
+      const known = chain.tags ?? held?.get(id)?.tags ?? s.items.find((i) => i.id === id)?.tags ?? (s.detail?.id === id ? s.detail.tags : undefined)
       const base = known ?? (await api().library.get(id))?.tags
       if (!base) {
         if (bulk) throw new Error('That picture is not in the library any more')
@@ -138,7 +155,8 @@ export const useGallery = create<GalleryState>()((set, get) => {
       const item = await api().library.setTags(id, next)
       changed = true
       chain.tags = item.tags
-      replaceItem(item)
+      if (bulk && held) held.set(id, item)
+      else replaceItem(item)
       if (!bulk) await get().loadTags()
     }
     const result = chain.tail.then(run)
@@ -155,6 +173,8 @@ export const useGallery = create<GalleryState>()((set, get) => {
     let ok = 0
     let failed = 0
     let first = ''
+    held = new Map()
+    let shown = Date.now()
     for (const id of ids) {
       try {
         await one(id)
@@ -163,7 +183,13 @@ export const useGallery = create<GalleryState>()((set, get) => {
         failed++
         first ||= errorMessage(e)
       }
+      if (Math.abs(Date.now() - shown) >= BULK_SHOW_MS) {
+        showHeld()
+        shown = Date.now()
+      }
     }
+    showHeld()
+    held = null
     set({ bulkBusy: false })
     if (failed) notifyError(new Error(`${done(ok)}, ${failed} failed: ${first}`))
     else notifyInfo(done(ok))
@@ -429,7 +455,7 @@ export const useGallery = create<GalleryState>()((set, get) => {
         async (id) => {
           const item = await api().library.setRating(id, rating)
           changed = true
-          replaceItem(item)
+          held?.set(id, item)
         }
       )
     },
@@ -469,6 +495,7 @@ export function resetGalleryModule(): void {
   clearTimeout(addedTimer)
   filterPending = false
   changed = false
+  held = null
   more = null
   reading = null
   stepping = false

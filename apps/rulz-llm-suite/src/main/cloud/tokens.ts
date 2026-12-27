@@ -15,6 +15,16 @@ export function textUnits(s: string): number {
   return ascii / 3.5 + other
 }
 
+/**
+ * The fewest tokens a text can be expected to have. textUnits is a worst case, for money; to say that a reply is past
+ * its limit takes a low count, or a whole reply in Russian or Greek (2 to 4 characters a token) looks far too long.
+ */
+export function minTextUnits(s: string): number {
+  let ascii = 0
+  for (let i = 0; i < s.length; i++) if (s.charCodeAt(i) < 128) ascii++
+  return ascii / 3.5 + (s.length - ascii) / 4
+}
+
 export const estimateText = (s: string): number => Math.ceil(textUnits(s))
 
 const PER_MESSAGE = 4

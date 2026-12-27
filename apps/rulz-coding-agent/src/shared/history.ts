@@ -113,6 +113,9 @@ export function dropReply(data: { messages: WireMessage[]; timeline: TimelineIte
   if (m) m.content = m.tool_calls?.length ? '' : DELETED_REPLY
 }
 
+/** What the model sees for a reply of its own that has no text: it was all thinking, or the server cut it off. */
+export const EMPTY_REPLY = '(This reply ended before it had any text.)'
+
 /** The result the model sees for a tool call that never got one (the app was closed during the step). */
 export const NOT_RUN_RESULT = 'Not run: the task ended before this step ran.'
 
@@ -120,7 +123,8 @@ export const NOT_RUN_RESULT = 'Not run: the task ended before this step ran.'
  * The history as sent to the model: without the links back to the timeline, and in a shape strict
  * chat templates (Gemma, Mistral) accept. Two user messages in a row (a note that came right after
  * the request, a task that ended without a reply, the "cut off" and "try another way" notes) are
- * sent as one, and a tool call left without a result gets one, so the roles still alternate.
+ * sent as one, and a tool call left without a result gets one, so the roles still alternate. A reply
+ * with nothing in it gets a few words, as some templates refuse an empty one.
  */
 export function forModel(messages: WireMessage[]): WireMessage[] {
   const out: WireMessage[] = []
@@ -141,7 +145,7 @@ export function forModel(messages: WireMessage[]): WireMessage[] {
       out[out.length - 1] = { ...last, content: joinContent(last.content, m.content) }
       continue
     }
-    out.push(m)
+    out.push(m.role === 'assistant' && !m.content && !m.tool_calls?.length ? { ...m, content: EMPTY_REPLY } : m)
     if (m.role === 'assistant' && m.tool_calls?.length) open = m.tool_calls.map((c) => c.id)
   }
   closeOpen()

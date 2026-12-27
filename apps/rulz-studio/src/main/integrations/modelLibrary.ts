@@ -45,40 +45,65 @@ export interface ModelLibraryQuery {
   sha256?: string
 }
 
-/** Trigger words for one LoRA: the linked RulZ Trainer run's `trigger_word`, else Civitai's `trained_words`. */
-export function readModelLibraryTriggers(indexPath: string, q: ModelLibraryQuery): string[] {
-  if (!existsSync(indexPath)) return []
+/** Without case for ASCII letters only, as SQLite's NOCASE compares. */
+const foldCase = (s: string): string => s.replace(/[A-Z]+/g, (m) => m.toLowerCase())
+/** normpath-like: backslashes, no doubled or closing separators. */
+const cleanWinPath = (path: string): string => win32.normalize(path).replace(/[\\/]+$/, '')
+
+type FileRow = { sha256?: unknown; run?: unknown } | undefined
+
+/** Finds the row of a file by its path. For many files the paths are read once, as the index has no order by path. */
+function pathFinder(db: DatabaseSync, many: boolean): (side: 'wsl' | 'win', path: string) => FileRow {
+  if (!many) {
+    return (side, path) =>
+      db.prepare(`SELECT sha256, run FROM files WHERE side = ? AND path = ?${side === 'win' ? ' COLLATE NOCASE' : ''}`).get(side, path) as FileRow
+  }
+  const ids = new Map<string, number>()
+  const keyOf = (side: string, path: string): string => `${side}|${side === 'win' ? foldCase(path) : path}`
+  for (const r of db.prepare("SELECT rowid AS id, side, path FROM files WHERE side IN ('wsl', 'win')").iterate() as Iterable<{ id: number; side: string; path: unknown }>) {
+    if (typeof r.path !== 'string') continue
+    const key = keyOf(r.side, r.path)
+    if (!ids.has(key)) ids.set(key, r.id)
+  }
+  const row = db.prepare('SELECT sha256, run FROM files WHERE rowid = ?')
+  return (side, path) => {
+    const id = ids.get(keyOf(side, path))
+    return id === undefined ? undefined : (row.get(id) as FileRow)
+  }
+}
+
+/** Trigger words for each LoRA, in the order asked: the linked RulZ Trainer run's `trigger_word`, else Civitai's
+ *  `trained_words`. The index is opened once. */
+export function readModelLibraryTriggersOf(indexPath: string, queries: ModelLibraryQuery[]): string[][] {
+  const none = (): string[][] => queries.map(() => [])
+  if (!existsSync(indexPath)) return none()
   let db: DatabaseSync | undefined
   try {
     db = new DatabaseSync(indexPath, { readOnly: true })
     db.exec('PRAGMA busy_timeout = 1000')
     const files = columns(db, 'files')
-    for (const c of ['path', 'side', 'sha256', 'run']) if (!files.has(c)) return []
-    let row: { sha256?: unknown; run?: unknown } | undefined
-    if (q.linuxPath) {
-      row = db.prepare("SELECT sha256, run FROM files WHERE side = 'wsl' AND path = ?").get(q.linuxPath) as typeof row
-    }
-    if (!row && q.winPath) {
-      // normpath-like (backslashes, no doubled or closing separators), then compared without case (ASCII, as SQLite does)
-      const path = win32.normalize(q.winPath).replace(/[\\/]+$/, '')
-      row = db.prepare("SELECT sha256, run FROM files WHERE side = 'win' AND path = ? COLLATE NOCASE").get(path) as typeof row
-    }
-    if (!row && q.sha256) {
-      row = db.prepare('SELECT sha256, run FROM files WHERE sha256 = ?').get(q.sha256.toLowerCase()) as typeof row
-    }
-    if (!row) return []
-    const runWord = jsonObject(row.run).trigger_word
-    const fromRun = typeof runWord === 'string' ? splitTriggerWords(runWord) : []
-    if (fromRun.length > 0) return fromRun
-    const sha = typeof row.sha256 === 'string' ? row.sha256 : q.sha256
-    if (!sha) return []
+    for (const c of ['path', 'side', 'sha256', 'run']) if (!files.has(c)) return none()
+    const byPath = pathFinder(db, queries.length > 1)
+    const bySha = db.prepare('SELECT sha256, run FROM files WHERE sha256 = ?')
     const civ = columns(db, 'civitai')
-    if (!civ.has('sha256') || !civ.has('json')) return []
-    const c = db.prepare('SELECT json FROM civitai WHERE sha256 = ?').get(sha) as { json?: unknown } | undefined
-    const words = jsonObject(c?.json).trained_words
-    return Array.isArray(words) ? words.filter((w): w is string => typeof w === 'string').flatMap(splitTriggerWords) : []
+    const civitai = civ.has('sha256') && civ.has('json') ? db.prepare('SELECT json FROM civitai WHERE sha256 = ?') : undefined
+    return queries.map((q) => {
+      let row: FileRow
+      if (q.linuxPath) row = byPath('wsl', q.linuxPath)
+      if (!row && q.winPath) row = byPath('win', cleanWinPath(q.winPath))
+      if (!row && q.sha256) row = bySha.get(q.sha256.toLowerCase()) as FileRow
+      if (!row) return []
+      const runWord = jsonObject(row.run).trigger_word
+      const fromRun = typeof runWord === 'string' ? splitTriggerWords(runWord) : []
+      if (fromRun.length > 0) return fromRun
+      const sha = typeof row.sha256 === 'string' ? row.sha256 : q.sha256
+      if (!sha || !civitai) return []
+      const c = civitai.get(sha) as { json?: unknown } | undefined
+      const words = jsonObject(c?.json).trained_words
+      return Array.isArray(words) ? words.filter((w): w is string => typeof w === 'string').flatMap(splitTriggerWords) : []
+    })
   } catch {
-    return []
+    return none()
   } finally {
     try {
       db?.close()
@@ -86,4 +111,9 @@ export function readModelLibraryTriggers(indexPath: string, q: ModelLibraryQuery
       /* already closed */
     }
   }
+}
+
+/** Trigger words for one LoRA. */
+export function readModelLibraryTriggers(indexPath: string, q: ModelLibraryQuery): string[] {
+  return readModelLibraryTriggersOf(indexPath, [q])[0]
 }

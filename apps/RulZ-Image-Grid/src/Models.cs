@@ -191,7 +191,9 @@ namespace RulZImageGrid
             return string.Join(" ", words);
         }
 
-        // The heights measured for one size, width and number of lines: a rebuild asks for the same few hundred again.
+        // The heights measured for one size, width and number of lines: a rebuild asks for the same ones again. There is room
+        // for the texts of the largest grid twice, as starting over halfway through a grid would measure all of it every time.
+        const int MostHeights = 2 * GridFile.MaxCells;
         [ThreadStatic] static Dictionary<string, double> heights;
         [ThreadStatic] static (double size, double width, int lines) heightsFor;
 
@@ -199,7 +201,7 @@ namespace RulZImageGrid
         public static double CaptionHeight(string text, double size, double width, int lines)
         {
             if (string.IsNullOrEmpty(text)) return 0;
-            if (heights == null || heights.Count > 5000 || heightsFor != (size, width, lines))
+            if (heights == null || heights.Count > MostHeights || heightsFor != (size, width, lines))
             {
                 heights = new Dictionary<string, double>();
                 heightsFor = (size, width, lines);

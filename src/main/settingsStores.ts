@@ -252,6 +252,8 @@ class JsonDoc implements StoreDoc {
   private readonly bom: string
   private readonly body: string
   private readonly tree: Tree
+  /** The text taken apart once, for source(): a restore asks it for every field. Never edited: change() makes its own. */
+  private readonly node: JsonNode
 
   constructor(text: string, root: 'object' | 'array') {
     this.bom = text.startsWith('\ufeff') ? '\ufeff' : ''
@@ -265,6 +267,7 @@ class JsonDoc implements StoreDoc {
     const parts = takeApart(this.body)
     // Putting the untouched pieces together must give the very same text, or nothing is changed in this file.
     if (parts.before + putTogether(parts.node) + parts.after !== this.body) throw new StoreError('proof')
+    this.node = parts.node
   }
 
   read(path: readonly string[]): unknown {
@@ -277,7 +280,7 @@ class JsonDoc implements StoreDoc {
   }
 
   source(path: readonly string[]): string | null {
-    let node = takeApart(this.body).node
+    let node = this.node
     for (const key of path) {
       const n = findItem(node, key)
       if (n < 0) return null

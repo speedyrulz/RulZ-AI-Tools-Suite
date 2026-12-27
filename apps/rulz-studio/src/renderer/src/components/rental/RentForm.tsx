@@ -66,10 +66,11 @@ export function ModelsView({ infos, picked, hfTokenSet, loaded, error, onToggle 
           {infos.map((info) => {
             const block = choiceBlock(info, hfTokenSet)
             const key = choiceKey(info)
+            // A ticked model can become blocked (the token was removed): it stays ticked, and can be unticked.
             return (
               <li key={key} className="flex flex-wrap items-start justify-between gap-2 rounded-lg border border-border bg-panel-2 px-3 py-2">
                 <div className="min-w-0">
-                  <Checkbox checked={on.has(key) && !block} disabled={block !== null} onChange={() => onToggle({ recipeId: info.recipeId, variantId: info.variantId })}>
+                  <Checkbox checked={on.has(key)} disabled={block !== null && !on.has(key)} onChange={() => onToggle({ recipeId: info.recipeId, variantId: info.variantId })}>
                     <span className="font-medium">{info.label}</span>
                   </Checkbox>
                   {block && (

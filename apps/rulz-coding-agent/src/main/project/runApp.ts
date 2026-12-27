@@ -2,6 +2,7 @@
 import type { ChildProcess } from 'node:child_process'
 import { existsSync, promises as fs } from 'node:fs'
 import { join } from 'node:path'
+import type { Readable } from 'node:stream'
 import type { PageProblem, RunEvent, RunPreview, RunState } from '@shared/types'
 import { childPids } from '../agent/childPids'
 import { cleanOutput, lastChars, startShell, stopShell } from '../agent/commands'
@@ -42,6 +43,10 @@ export function findLocalUrl(text: string): string | undefined {
 }
 
 const MAX_OUTPUT = 100_000
+/** How much of an unfinished line is kept to look for the app's address. */
+const MAX_URL_LINE = 2000
+/** An address at the very end of the output may go on in the next piece: this long is waited for it. */
+const URL_WAIT_MS = 500
 
 /** The preview window as the runner uses it: PreviewWindow (previewWindow.ts), which needs Electron. */
 export interface AppPreview {
@@ -319,24 +324,45 @@ export class AppRunner {
     this.child = child
     childPids.add(child.pid)
     // One decoder per stream: a character split across two chunks of one stream must not take bytes from the other.
-    const take = (): ((buf: Buffer) => void) => {
+    const take = (stream: Readable | null): void => {
       const decoder = new TextDecoder()
-      return (buf: Buffer): void => {
-        const chunk = cleanOutput(decoder.decode(buf, { stream: true }))
-        if (!chunk) return
+      let line = ''
+      let found: string | undefined
+      let wait: ReturnType<typeof setTimeout> | undefined
+      const tell = (): void => {
+        clearTimeout(wait)
+        if (found && !this.state.url && this.child === child) this.set({ url: found })
+      }
+      /** An address can come in two pieces, so the unfinished line before this piece is looked at with it. */
+      const lookForUrl = (raw: string): void => {
+        clearTimeout(wait)
+        // A line that is written over (\r) has ended, too.
+        const text = line + raw.replace(/\r/g, '\n')
+        line = text.slice(text.lastIndexOf('\n') + 1).slice(-MAX_URL_LINE)
+        const clean = cleanOutput(text)
+        found = findLocalUrl(clean)
+        const m = clean.match(LOCAL_URL)
+        if (m && m.index! + m[0].length === clean.length) wait = setTimeout(tell, URL_WAIT_MS)
+        else tell()
+      }
+      stream?.on('end', tell)
+      stream?.on('data', (buf: Buffer): void => {
+        const raw = decoder.decode(buf, { stream: true })
+        const chunk = cleanOutput(raw)
+        if (chunk) add(chunk)
+        // After the output, so the state with the address has it. Also for a piece that is only a line's end.
+        if (raw && !this.state.url) lookForUrl(raw)
+      })
+      const add = (chunk: string): void => {
         let output = this.state.output + chunk
         // Cut only once it is a quarter over: cutting copies it all, too much for every line of a chatty app.
         if (output.length > MAX_OUTPUT * 1.25) output = lastChars(output, MAX_OUTPUT)
         this.state.output = output
         this.emit({ type: 'output', projectPath: this.root, chunk })
-        if (!this.state.url) {
-          const url = findLocalUrl(chunk)
-          if (url) this.set({ url })
-        }
       }
     }
-    child.stdout?.on('data', take())
-    child.stderr?.on('data', take())
+    take(child.stdout)
+    take(child.stderr)
     child.on('error', (e) => {
       this.state.output += `\n${e.message}`
     })

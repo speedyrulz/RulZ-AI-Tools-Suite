@@ -653,7 +653,7 @@ picture is refused, or dropped, when one is running or starts. Not during coding
 - deleting (deleted files go to the Recycle Bin)
 - installing software for the whole computer
 - using admin rights
-- touching anything outside the project folder
+- touching anything outside the project folder, also when the path is written as Linux tools do (`/mnt/c/…`, `/c/…`)
 - changing Windows settings
 - closing other programs
 - sending anything to the internet (`git push`, publishing, a value put in a web address)
@@ -670,7 +670,7 @@ A command with several of these risks names them all, and **Allow for this task*
 **Always refuses**, with an explanation:
 
 - formatting or repartitioning disks
-- deleting outside the project
+- deleting outside the project, including in the folders of Linux itself when a command runs in WSL
 - emptying the Recycle Bin with `Clear-RecycleBin` or by deleting its folder (0.35.0), because deleted files wait there
 - editing the registry
 - turning off security software

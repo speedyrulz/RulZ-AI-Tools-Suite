@@ -104,6 +104,8 @@ export interface FMState {
 }
 
 export const LOADING_DELAY_MS = 200
+/** The longest rest between two listings of a folder that keeps changing. */
+export const MOST_REST_MS = 10_000
 export const SEARCH_DELAY_MS = 300
 export const SEARCH_FLUSH_MS = 100
 export const OPEN_ASK_ABOVE = 10
@@ -119,6 +121,8 @@ function plural(n: number, one: string, many: string): string {
 export interface NavOptions {
   mode?: 'push' | 'back' | 'forward' | 'replace'
   select?: string[]
+  /** The place in the history that Back or Forward goes to. */
+  to?: number
 }
 
 export class FileManagerStore {
@@ -131,6 +135,10 @@ export class FileManagerStore {
   private liveScroll = 0
   private loadingTimer: ReturnType<typeof setTimeout> | null = null
   private changedTimer: ReturnType<typeof setTimeout> | null = null
+  /** The listings that follow the changes in the open folder; `again`: something changed since the last one began. */
+  private following: { again: boolean } | null = null
+  /** How the folder in the error note was asked for. */
+  private failed: NavOptions = {}
   private searchSeq = 0
   private searchTimer: ReturnType<typeof setTimeout> | null = null
   private flushTimer: ReturnType<typeof setTimeout> | null = null
@@ -235,6 +243,7 @@ export class FileManagerStore {
     this.unsubscribers.push(
       this.api.onFolderChanged((p) => this.folderChanged(p)),
       this.api.onProgress((p) => this.set({ progress: p })),
+      this.api.onProblems((problems) => void this.showProblems(problems)),
       this.api.onSearch((b) => this.searchBatch(b))
     )
     void this.navigate(start, { mode: 'replace' })
@@ -330,9 +339,13 @@ export class FileManagerStore {
     if (token !== this.navToken) return // an older answer: a newer navigation has begun
     if (this.loadingTimer) clearTimeout(this.loadingTimer)
     if (!result.ok) {
+      this.failed = o
+      if (this.following) this.following.again = true // this navigation made it throw its answer away
       this.set({ loading: false, error: { path, message: result.error } })
       return
     }
+    this.failed = {}
+    this.following = null
     this.stopSearch(false) // one that was typed while the folder was loading
     const listing = result.value
     const s = this.state
@@ -344,7 +357,7 @@ export class FileManagerStore {
     } else {
       const remembered = H.remember(s.history, { scrollTop: this.liveScroll, selected: [...s.sel.selected], focus: s.sel.focus })
       if (mode === 'back' || mode === 'forward') {
-        history = H.rename(mode === 'back' ? H.back(remembered) : H.forward(remembered), listing.path)
+        history = H.rename(o.to !== undefined ? H.goTo(remembered, o.to) : mode === 'back' ? H.back(remembered) : H.forward(remembered), listing.path)
         restore = H.currentEntry(history)
       } else {
         history = H.push(remembered, listing.path)
@@ -365,19 +378,24 @@ export class FileManagerStore {
     })
     const shown = this.state.rows.length
     this.set({ announce: `${baseName(listing.path)}, ${formatCount(shown)}` })
-    void this.api.watch(listing.path)
+    void this.api.watch(listing.path, listing.modified)
   }
 
   back(): void {
-    const h = this.state.history
-    const t = h.entries[h.index - 1]
-    if (t) void this.navigate(t.path, { mode: 'back' })
+    this.step('back', -1)
   }
 
   forward(): void {
+    this.step('forward', 1)
+  }
+
+  private step(mode: 'back' | 'forward', by: number): void {
     const h = this.state.history
-    const t = h.entries[h.index + 1]
-    if (t) void this.navigate(t.path, { mode: 'forward' })
+    // a folder on the way that could not be opened (deleted, a drive that is off) must not block the ones behind it
+    const past = this.failed.mode === mode && this.failed.to !== undefined ? this.failed.to + by : h.index + by
+    const to = h.entries[past] ? past : h.index + by
+    const t = h.entries[to]
+    if (t) void this.navigate(t.path, { mode, to })
   }
 
   up(): void {
@@ -403,7 +421,7 @@ export class FileManagerStore {
 
   retryError(): void {
     const e = this.state.error
-    if (e) void this.navigate(e.path, { mode: this.state.folder === null ? 'replace' : 'push' })
+    if (e) void this.navigate(e.path, this.state.folder === null ? { mode: 'replace' } : this.failed)
   }
 
   setAddressEditing(on: boolean): void {
@@ -422,10 +440,13 @@ export class FileManagerStore {
     const want = this.wanted ?? {}
     this.wanted = null
     if (!result.ok) {
+      this.failed = {}
       this.set({ error: { path: folder, message: result.error } })
       return
     }
-    const patch: Partial<FMState> = { entries: result.value.entries, parent: result.value.parent, error: null }
+    const { error } = this.state
+    // a note about another folder stays until it is answered
+    const patch: Partial<FMState> = { entries: result.value.entries, parent: result.value.parent, error: error && !samePath(error.path, folder) ? error : null }
     const here = new Set(want.select ? result.value.entries.map((e) => e.path) : [])
     const select = (want.select ?? []).filter((p) => here.has(p))
     if (select.length > 0) patch.sel = S.selectMany(select)
@@ -437,7 +458,30 @@ export class FileManagerStore {
   private folderChanged(path: string): void {
     if (!samePath(path, this.state.folder)) return
     if (this.changedTimer) clearTimeout(this.changedTimer)
-    this.changedTimer = setTimeout(() => void this.refresh(), 200)
+    this.changedTimer = setTimeout(() => {
+      if (this.following) this.following.again = true
+      else void this.follow()
+    }, 200)
+  }
+
+  /**
+   * One listing at a time, and a rest as long as it took. In a slow folder that keeps changing, a new one for every change would
+   * throw away each answer before it is shown, and all of them together would leave nothing of the drive to a copy.
+   */
+  private async follow(): Promise<void> {
+    const me = { again: true }
+    this.following = me
+    try {
+      while (me.again && this.following === me) {
+        me.again = false
+        const from = this.clock()
+        await this.refresh()
+        const rest = Math.min(Math.max(this.clock() - from, 0), MOST_REST_MS)
+        await new Promise((r) => setTimeout(r, rest))
+      }
+    } finally {
+      if (this.following === me) this.following = null
+    }
   }
 
   // ---------- selection ----------
@@ -550,7 +594,11 @@ export class FileManagerStore {
     back: () => this.back(),
     forward: () => this.forward(),
     up: () => this.up(),
-    refresh: () => void this.refresh(),
+    refresh: () => {
+      const { error, folder } = this.state
+      if (error && folder !== null && !samePath(error.path, folder)) this.set({ error: null })
+      void this.refresh()
+    },
     open: () => void this.openSelected(),
     openContaining: () => this.openContaining(),
     newFolder: () => void this.newFolder(),
@@ -659,7 +707,8 @@ export class FileManagerStore {
     if (choice === null) return
     const result = await this.api.paste(check, choice)
     // what was skipped is still where it was
-    const skipped = new Set(choice === 'skip' ? check.conflicts.map((c) => c.name.toLowerCase()) : [])
+    // (of several with the same name the first one is moved, and the others are in the list of problems)
+    const skipped = new Set(choice === 'skip' ? check.conflicts.filter((c) => !c.severalSources).map((c) => c.name.toLowerCase()) : [])
     const moved = check.mode === 'move' ? check.sources.filter((p) => !skipped.has(baseName(p).toLowerCase())) : []
     await this.finish(result, { gone: moved, select: true, clearCut: check.mode === 'move' })
   }
@@ -704,10 +753,14 @@ export class FileManagerStore {
     const names = check.conflicts.map((c) => c.name)
     const shown = names.slice(0, 8)
     const more = names.length - shown.length
+    const several = check.conflicts.filter((c) => c.severalSources).length
+    const taken = names.length - several
+    const same = 'have the same name. Keep both gives them numbers, such as “Name (2)”. Otherwise only the first one goes there.'
     const answer = await this.ask({
-      title: names.length === 1 ? 'This name is already taken' : `${names.length} names are already taken`,
-      paragraphs: [
-        `${check.target} already has ${names.length === 1 ? 'an item' : 'items'} with the same ${names.length === 1 ? 'name' : 'names'}.`,
+      title: taken === 0 ? 'Several items have the same name' : names.length === 1 ? 'This name is already taken' : `${names.length} names are already taken`,
+      paragraphs: taken === 0 ? [`Some of the items for ${check.target} ${same}`] : [
+        `${check.target} already has ${taken === 1 ? 'an item' : 'items'} with the same ${taken === 1 ? 'name' : 'names'}.`,
+        ...(several > 0 ? [`Also, some of the new items ${same}`] : []),
         'Replace puts the old files in the Recycle Bin, so you can get them back. Folders are never merged: with Replace, a folder is kept as a copy named “Name (2)”.'
       ],
       list: shown.map((n) => ({ primary: n })),
@@ -715,7 +768,7 @@ export class FileManagerStore {
       buttons: [
         { id: 'cancel', label: 'Cancel', kind: 'ghost' },
         { id: 'skip', label: 'Skip', kind: 'secondary' },
-        { id: 'replace', label: 'Replace', kind: 'secondary' },
+        ...(taken > 0 ? [{ id: 'replace', label: 'Replace', kind: 'secondary' } as const] : []),
         { id: 'keep-both', label: 'Keep both', kind: 'primary', autofocus: true }
       ],
       cancelId: 'cancel'
@@ -867,7 +920,8 @@ export class FileManagerStore {
       return
     }
     const name = newName.trim()
-    if (name === entry.name) {
+    // untouched, also when the name begins with a space, which would be cut off
+    if (name === entry.name || newName === entry.name) {
       this.cancelRename()
       return
     }
@@ -898,6 +952,7 @@ export class FileManagerStore {
       else this.toast(result.error, 'error')
       return
     }
+    this.set({ history: H.moved(this.state.history, r.path, result.value) })
     const search = this.state.search
     if (search) {
       const inside = `${r.path}\\`

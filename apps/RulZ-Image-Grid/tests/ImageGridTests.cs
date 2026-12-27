@@ -55,6 +55,7 @@ static class ImageGridTests
             ChangedFiles(dir);
             ExplorerPath();
             SettingsFile(dir);
+            SettingsOfTwoWindows(dir);
             MemoryAfterASave(dir, files);
             BandedExport(dir);
             WholeExport(dir);
@@ -63,6 +64,7 @@ static class ImageGridTests
             RotatedImages(dir);
             UndoSteps();
             WrappedText(dir);
+            TextHeightsKept();
             SlotTests.Run(dir, Check);
             FitTests.Run(dir, Check);
             DetailTests.Run(dir, Check);
@@ -1198,6 +1200,71 @@ static class ImageGridTests
         var watch = Stopwatch.StartNew();
         for (int i = 0; i < 10; i++) GridLayout.Compute(s, many, Text);
         Check(watch.ElapsedMilliseconds < 500, $"laying out 600 wrapped texts again is quick ({watch.ElapsedMilliseconds / 10.0} ms)");
+        Directory.Delete(folder, true);
+    }
+
+    // The texts of the largest grid are measured once, not again at every rebuild.
+    static void TextHeightsKept()
+    {
+        var field = typeof(TextMetrics).GetField("heights", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+        var sizes = Enumerable.Repeat(new Size(160, 120), GridFile.MaxCells).ToList();
+        var s = new GridSettings { Columns = 100, CaptionLines = 2, CaptionFont = 13 };
+        GridLayout.Compute(s, sizes, i => "n" + i);
+        var kept = (Dictionary<string, double>)field.GetValue(null);
+        int measured = kept.Count;
+        s.Padding++;
+        GridLayout.Compute(s, sizes, i => "n" + i);
+        Check(measured == GridFile.MaxCells && field.GetValue(null) == kept && kept.Count == measured, $"the text heights of a full grid are all kept for the next rebuild ({measured} of {GridFile.MaxCells})");
+    }
+
+    // Two windows of the app are two programs, each with the settings it started with. Neither undoes what the other saved.
+    static void SettingsOfTwoWindows(string dir)
+    {
+        string folder = Path.Combine(dir, "ini of two");
+        Directory.CreateDirectory(folder);
+        string file = Path.Combine(folder, "settings.ini");
+        Settings Opened()
+        {
+            var o = new Settings();
+            o.Set("theme", "dark");
+            LayoutOptions.Store(new GridSettings { Columns = 3 }, o);
+            o.SaveTo(file);
+            return o;
+        }
+        string Saved() => string.Join(" ", File.ReadAllLines(file).OrderBy(l => l, StringComparer.Ordinal));
+        Settings a = Opened(), b = Opened();
+        string start = Saved();
+
+        a.Set("theme", "light");
+        LayoutOptions.Store(new GridSettings { Columns = 6 }, a);
+        a.SaveTo(file);
+        string ofA = Saved();
+        Check(ofA != start && ofA.Contains("theme=light"), "the first window's choices are saved: " + ofA);
+        LayoutOptions.Store(new GridSettings { Columns = 3, ShowCaptions = false }, b);
+        b.SaveTo(file);
+        Check(Saved().Contains("gridCaptions=0") && Saved().Contains("gridColumns=6") && Saved().Contains("theme=light"), "the second one's go beside them: " + Saved());
+        LayoutOptions.Store(new GridSettings { Columns = 3, ShowCaptions = false, CaptionLines = 2 }, b);
+        b.SaveTo(file);
+        Check(Saved().Contains("gridTextLines=2") && Saved().Contains("gridColumns=6") && Saved().Contains("theme=light"), "also when it saves again: " + Saved());
+        LayoutOptions.Store(new GridSettings { Columns = 6, CaptionLines = 1 }, a);
+        a.Remove("theme");
+        a.SaveTo(file);
+        Check(!Saved().Contains("theme=") && Saved().Contains("gridCaptions=0"), "an option that is taken out goes from the file: " + Saved());
+
+        // Sizes set by hand are remembered together, though the other window went back to automatic ones.
+        var sized = new GridSettings { Columns = 6, UserSized = true, Padding = 40, CaptionFont = 30, LabelFont = 50 };
+        LayoutOptions.Store(sized, b);
+        b.SaveTo(file);
+        File.WriteAllLines(file, File.ReadAllLines(file).Where(l => !l.StartsWith("gridSizesByHand") && !l.StartsWith("gridPadding") && !l.StartsWith("gridCaptionSize") && !l.StartsWith("gridLabelSize")));
+        sized.Padding = 45;
+        LayoutOptions.Store(sized, b);
+        b.SaveTo(file);
+        Check(new[] { "gridSizesByHand=1", "gridPadding=45", "gridCaptionSize=30", "gridLabelSize=50" }.All(l => File.ReadAllLines(file).Contains(l)), "sizes set by hand are saved together: " + Saved());
+
+        File.Delete(file);
+        b.Set("theme", "light");
+        b.SaveTo(file);
+        Check(Saved().Contains("theme=light") && Saved().Contains("gridPadding=45"), "a file that is gone is written whole: " + Saved());
         Directory.Delete(folder, true);
     }
 

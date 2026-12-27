@@ -379,8 +379,10 @@ export function createInputStore(opts: InputStoreOptions): CopyingInputStore {
       if (!p) return null
       try {
         return new Uint8Array(await readFile(p))
-      } catch {
-        return null
+      } catch (e) {
+        // only a missing file is gone: one that is locked for a moment is there, and the caller tries again
+        if ((e as { code?: string } | null)?.code === 'ENOENT') return null
+        throw e
       }
     }
   }

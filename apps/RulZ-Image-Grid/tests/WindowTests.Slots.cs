@@ -432,6 +432,35 @@ static partial class WindowTests
             w.Close();
         }
 
+        // 20 folders of 26 images, all with a name of their own: one grid by position, but 10,400 slots by name.
+        {
+            string many = Path.Combine(root, "many");
+            for (int d = 0; d < 20; d++)
+            {
+                Directory.CreateDirectory(Path.Combine(many, "f" + d));
+                for (int k = 0; k < 26; k++) File.WriteAllText(Path.Combine(many, "f" + d, $"f{d}_{k}.png"), "only listed, never opened");
+            }
+            var w = ShowWindow();
+            w.SwitchLook(true);
+            Drop(w, new[] { many }, f =>
+            {
+                Check(f.positionRadio.IsChecked == true && f.okButton.IsEnabled, "by position they fit: " + f.warning.Text);
+                f.nameRadio.IsChecked = true;
+                foreach (var direction in new[] { f.rowsRadio, f.columnsRadio })
+                {
+                    direction.IsChecked = true;
+                    f.UpdateLayout();
+                    Check(!f.okButton.IsEnabled && f.warning.Text == $"That takes {10400:N0} slots, and a grid holds at most {10000:N0}. Choose \"By position\" instead.", "a grid that could never be saved can't be made: " + f.warning.Text);
+                    Check(f.summary.Text == $"20 folders, 520 names, {9880:N0} empty slots", "and what it would take is shown: " + f.summary.Text);
+                }
+                f.positionRadio.IsChecked = true;
+                Check(f.okButton.IsEnabled, "the other choice turns OK on again");
+                f.Close();
+            });
+            w.SwitchLook(false);
+            w.Close();
+        }
+
         {
             var w = ShowWindow();
             w.SwitchLook(true);

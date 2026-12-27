@@ -197,6 +197,8 @@ export interface ApiServerDeps {
  */
 export class ApiServer {
   private server: http.Server | null = null
+  /** The last start or stop asked for; the next one waits for it. */
+  private turn: Promise<unknown> = Promise.resolve()
   private status: ApiServerStatus = { running: false, host: '127.0.0.1', port: 1234, requestCount: 0, jitInstances: [] }
   private log: ApiRequestLog[] = []
   /** Instances the server loaded itself (and so may unload when idle) → when it last used them. */
@@ -230,7 +232,31 @@ export class ApiServer {
     this.log = []
   }
 
-  async start(): Promise<ApiServerStatus> {
+  /** Starts and stops run one after another: one that overlaps another would miss the server that is still opening. */
+  private inTurn<T>(run: () => Promise<T>): Promise<T> {
+    const p = this.turn.then(run)
+    this.turn = p.catch(() => undefined)
+    return p
+  }
+
+  start(): Promise<ApiServerStatus> {
+    return this.inTurn(() => this.open())
+  }
+
+  stop(): Promise<ApiServerStatus> {
+    return this.inTurn(() => this.close())
+  }
+
+  /** Listens on the address in the settings from now on. A server that is off stays off. */
+  restart(): Promise<ApiServerStatus> {
+    return this.inTurn(async () => {
+      if (!this.server) return this.getStatus()
+      await this.close()
+      return this.open()
+    })
+  }
+
+  private async open(): Promise<ApiServerStatus> {
     if (this.server) return this.getStatus()
     const s = this.deps.getSettings()
     const host = s.bind === 'lan' ? '0.0.0.0' : '127.0.0.1'
@@ -269,7 +295,7 @@ export class ApiServer {
     return this.getStatus()
   }
 
-  async stop(): Promise<ApiServerStatus> {
+  private async close(): Promise<ApiServerStatus> {
     if (this.idleTimer) clearInterval(this.idleTimer)
     this.idleTimer = null
     const server = this.server
@@ -308,7 +334,7 @@ export class ApiServer {
 
     if (settings.cors) {
       res.setHeader('Access-Control-Allow-Origin', '*')
-      res.setHeader('Access-Control-Allow-Headers', `Content-Type, Authorization, x-api-key, anthropic-version, anthropic-beta, ${RE_SESSION_HEADER}`)
+      res.setHeader('Access-Control-Allow-Headers', corsHeaders(req.headers['access-control-request-headers']))
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
     }
     if (method === 'OPTIONS') {
@@ -1470,6 +1496,23 @@ export function ownHost(host: string | undefined): boolean {
   const name = (host ?? '').trim().toLowerCase().replace(/:\d+$/, '').replace(/\.$/, '')
   if (!name || name.startsWith('[') || !name.includes('.')) return true
   return /^\d{1,3}(\.\d{1,3}){3}$/.test(name) || /\.(local|localhost|lan|home|internal|ts\.net)$/.test(name)
+}
+
+/**
+ * The request headers a web page may send: the usual ones, and what its preflight asks for, since the OpenAI and Anthropic
+ * packages add headers of their own (x-stainless-*) and a browser blocks the request when one is missing here. This
+ * app's own headers (X-RulZ-Mode and so on) are for other apps and stay off the list.
+ */
+function corsHeaders(asked: string | undefined): string {
+  const names = ['Content-Type', 'Authorization', 'x-api-key', 'anthropic-version', 'anthropic-beta', RE_SESSION_HEADER]
+  const have = new Set(names.map((n) => n.toLowerCase()))
+  for (const raw of (asked ?? '').split(',')) {
+    const name = raw.trim().toLowerCase()
+    if (!/^[a-z0-9_-]+$/.test(name) || name.startsWith('x-rulz-') || have.has(name)) continue
+    have.add(name)
+    names.push(name)
+  }
+  return names.join(', ')
 }
 
 /**

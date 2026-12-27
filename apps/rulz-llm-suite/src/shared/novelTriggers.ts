@@ -10,9 +10,33 @@ export interface TriggerCandidate {
 
 const regexCache = new Map<string, RegExp | null>()
 
+// Chinese and Japanese are written without spaces, and Korean puts its particles right after a word, so a letter of
+// these scripts beside a name does not make it another word.
+const UNSPACED = '\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}\\p{Script=Hangul}ーｰ'
+const LETTER = '[\\p{L}\\p{N}]'
+const OTHER_LETTER = `(?![${UNSPACED}])${LETTER}`
+// A katakana word is a run of katakana: a name in it ends where the run ends.
+const KATAKANA = '[\\p{Script=Katakana}ーｰ]'
+const isKatakana = new RegExp(`^${KATAKANA}$`, 'u')
+const isHangul = /^\p{Script=Hangul}$/u
+const isUnspaced = new RegExp(`^[${UNSPACED}]$`, 'u')
+
+// What may not stand before a phrase that starts with this letter ('' = anything may), and after one that ends with it.
+function notBefore(first: string): string {
+  if (isKatakana.test(first)) return `(?<!${KATAKANA})`
+  // Korean has spaces before its words.
+  if (isHangul.test(first)) return `(?<!${LETTER})`
+  return isUnspaced.test(first) ? '' : `(?<!${OTHER_LETTER})`
+}
+
+function notAfter(last: string): string {
+  if (isKatakana.test(last)) return `(?!${KATAKANA})`
+  return isUnspaced.test(last) ? '' : `(?!${OTHER_LETTER})`
+}
+
 // Whole-word, case-insensitive, Unicode-aware. \b is ASCII-only, so the boundaries are lookarounds
-// on letters and digits. Spaces in a phrase match any run of whitespace ("the Salt Witch" also
-// matches across a line break).
+// on letters and digits (for scripts without spaces, see above). Spaces in a phrase match any run of
+// whitespace ("the Salt Witch" also matches across a line break).
 function phraseRegex(phrase: string): RegExp | null {
   const cached = regexCache.get(phrase)
   if (cached !== undefined) return cached
@@ -20,7 +44,8 @@ function phraseRegex(phrase: string): RegExp | null {
   let regex: RegExp | null = null
   if (words.length > 0) {
     const body = words.map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\s+')
-    regex = new RegExp(`(?<![\\p{L}\\p{N}])${body}(?![\\p{L}\\p{N}])`, 'iu')
+    const letters = [...words.join('')]
+    regex = new RegExp(`${notBefore(letters[0])}${body}${notAfter(letters[letters.length - 1])}`, 'iu')
   }
   if (regexCache.size > 500) regexCache.clear()
   regexCache.set(phrase, regex)

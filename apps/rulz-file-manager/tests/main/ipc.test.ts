@@ -46,6 +46,7 @@ function app(w = new World(), change: Partial<IpcDeps> = {}) {
     pinsChanged: (p) => pins.push([...p]),
     viewsChanged: (v) => views.push(v),
     startDrag: async (_id, paths) => void drags.push(paths),
+    problemsLeft: () => undefined,
     places: () => [],
     drives: async () => [],
     startFolder: () => w.c,

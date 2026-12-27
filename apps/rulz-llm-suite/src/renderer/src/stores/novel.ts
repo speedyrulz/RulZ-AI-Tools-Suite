@@ -364,6 +364,10 @@ const saving = new Map<string, Promise<boolean>>()
 const editors = new Map<string, EditorHandle>()
 let activeGen: GenHandle | null = null
 let stopRequested = false
+/** Last click wins when scenes and entries are opened one after another: the file of an earlier one may take longer to read. */
+let selectSeq = 0
+/** The file of that last click: an earlier click on the same one must not drop the text the last one shows. */
+let selectPath = ''
 /** Counts project opens and closes; a run started in an earlier one must not touch the current one. */
 let epoch = 0
 
@@ -1029,12 +1033,13 @@ export const useNovel = create<NovelState>((set, get) => {
     }
     try {
       const model = await resolveModel()
-      if (!model || stale()) return done(null)
+      // Stop was pressed while the model loaded or the request was counted: nothing is sent.
+      if (!model || stale() || stopRequested) return done(null)
       const estimated = { value: false }
       const base = await baseContext(model, { action, ...over }, estimated)
-      if (!base || stale()) return done(null)
+      if (!base || stale() || stopRequested) return done(null)
       const fit = await fitRequest(base.ctx, base.count, countWhole(model.modelId), estimated)
-      if (stale()) return done(null)
+      if (stale() || stopRequested) return done(null)
       set({ lastRequest: { source: 'run', action, at: Date.now(), built: fit.built, actual: fit.actual, tooBig: fit.tooBig, contextLength: model.contextLength } })
       if (fit.tooBig) {
         toast.error('This request does not fit in the context. The Context tab shows what is using it.')
@@ -1420,10 +1425,12 @@ export const useNovel = create<NovelState>((set, get) => {
       const s = get()
       const found = sceneOf(s.state, sceneId)
       if (!found || !s.folder) return
-      const path = scenePath(found.scene)
+      const seq = ++selectSeq
+      const path = (selectPath = scenePath(found.scene))
       const old = targetPath(s.target, s.state)
       if (old && old !== path) void get().save(old)
       if (!(await ensureBuffer(path))) return
+      if (seq !== selectSeq) return path === selectPath ? undefined : dropIfIdle(path)
       set({ target: { kind: 'scene', id: sceneId }, lastSceneId: sceneId, selection: { from: 0, to: 0 } })
       remember(sceneKey(s.folder), sceneId)
       if (old && old !== path) {
@@ -1435,10 +1442,12 @@ export const useNovel = create<NovelState>((set, get) => {
     selectEntry: async (entryId) => {
       const s = get()
       if (!s.folder) return
-      const path = entryPath(entryId)
+      const seq = ++selectSeq
+      const path = (selectPath = entryPath(entryId))
       const old = targetPath(s.target, s.state)
       if (old && old !== path) void get().save(old)
       if (!(await ensureBuffer(path))) return
+      if (seq !== selectSeq) return path === selectPath ? undefined : dropIfIdle(path)
       set({ target: { kind: 'entry', id: entryId } })
       if (old && old !== path) {
         void endTracker(old, 'left')

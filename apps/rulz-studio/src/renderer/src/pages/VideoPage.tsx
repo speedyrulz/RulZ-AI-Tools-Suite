@@ -14,6 +14,7 @@ import {
 } from '../components/video/VideoPanels'
 import { useCatalog } from '../stores/catalog'
 import { useVideo } from '../stores/video'
+import { onCtrlEnter } from '../lib/pageKeys'
 import { videoRecipes } from '../lib/video'
 import { EmptyState } from '../components/ui'
 import { Clapperboard } from 'lucide-react'
@@ -31,17 +32,7 @@ export function VideoPage() {
     if (have) void runCheck()
   }, [have, runCheck])
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.ctrlKey && e.key === 'Enter') {
-        if (e.repeat) return
-        e.preventDefault()
-        void generate()
-      }
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [generate])
+  useEffect(() => onCtrlEnter(() => void generate()), [generate])
 
   return (
     <div className="flex h-full min-h-0 flex-col">

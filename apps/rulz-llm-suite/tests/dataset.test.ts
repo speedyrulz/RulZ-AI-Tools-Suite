@@ -35,6 +35,22 @@ describe('inputs', () => {
     expect(parseInputs(' a \n\n b', 'lines')).toEqual([{ input: 'a' }, { input: 'b' }])
   })
 
+  it('gives every column a name of its own when headers clean to the same one', () => {
+    expect(parseInputs('item,price (€),price ($)\nlamp,10,11\n', 'csv')).toEqual([{ item: 'lamp', price: '10', 'price 2': '11' }])
+    expect(parseInputs('id,id,id 2\n1,2,3\n', 'csv')).toEqual([{ id: '1', 'id 3': '2', 'id 2': '3' }])
+    // A header that needs no cleaning keeps its name, also behind one that cleans to it.
+    expect(parseInputs('質問,column1\na,b\n', 'csv')).toEqual([{ 'column1 2': 'a', column1: 'b' }])
+    expect(parseInputs('{"text.":"c"}\n{"text":"important","text.":"d"}', 'jsonl')).toEqual([{ 'text 2': 'c' }, { text: 'important', 'text 2': 'd' }])
+  })
+
+  it('keeps long column names usable as a {{field}}', () => {
+    // Cut at 40 characters, the first one would end in a space.
+    const [row] = parseInputs(`a question about the garden and its many fine flowers,${'x'.repeat(50)},${'x'.repeat(60)}\none,two,three\n`, 'csv')
+    const names = Object.keys(row)
+    expect(names).toHaveLength(3)
+    expect(names.map((n) => fillTemplate(`{{${n}}}`, row))).toEqual(['one', 'two', 'three'])
+  })
+
   it('fills the template and names what is missing', () => {
     expect(fillTemplate('{{q}} / {{ missing }}', { q: 'hi' })).toBe('hi / ')
     expect(datasetProblems({ title: 't', config: cfg({ template: 'About {{topic}}' }), inputs: [{ input: 'x' }] })).toEqual(['The inputs have no column "topic".'])

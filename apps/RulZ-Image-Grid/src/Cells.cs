@@ -258,12 +258,22 @@ namespace RulZImageGrid
             Put("gridRowLabels", Bit(s.ShowRowLabels), Bit(Default.ShowRowLabels));
             Put("gridTextColor", TextColors[Math.Max(0, Math.Min(TextColors.Length - 1, s.TextColorMode))], TextColors[Default.TextColorMode]);
             Put("gridBackground", BackgroundName(s.Background, s.Transparent), BackgroundName(Default.Background, Default.Transparent));
+            bool others = changed;
+            changed = false;
             Put(SizesByHand, Bit(s.UserSized), Bit(false));
             // Stored even at the default: 20 px set by hand is not the same as 20 px because nothing was set.
             Put(SizeKeys[0], s.UserSized ? Text(s.Padding) : null, null);
             Put(SizeKeys[1], s.UserSized ? Text(s.CaptionFont) : null, null);
             Put(SizeKeys[2], s.UserSized ? Text(s.LabelFont) : null, null);
-            return changed;
+            if (changed && s.UserSized)
+            {
+                // One size changed: all are saved, as another window may have gone back to automatic sizes meanwhile.
+                to.Set(SizesByHand, Bit(true));
+                to.Set(SizeKeys[0], Text(s.Padding));
+                to.Set(SizeKeys[1], Text(s.CaptionFont));
+                to.Set(SizeKeys[2], Text(s.LabelFont));
+            }
+            return changed || others;
         }
 
         internal static readonly string[] TextColors = { "auto", "black", "white", "gray" }; // in the order of GridSettings.TextColorMode
