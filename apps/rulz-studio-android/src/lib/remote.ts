@@ -16,6 +16,12 @@ export type LinkState =
 const OPEN_TIMEOUT_MS = 8000
 const REQUEST_TIMEOUT_MS = 120_000
 const MAX_BACKOFF_MS = 15_000
+/** How long check() waits for an answer. A big piece on the way holds up everything behind it: 2 MB (2.8 MB as sent) takes
+ *  22 s at 1 Mbit/s, and the browser says nothing about a message before all of it is in. */
+const CHECK_TIMEOUT_MS = 10_000
+const CHECK_TIMEOUT_TRANSFER_MS = 45_000
+/** Requests whose question or answer is big. */
+const BIG_CHANNELS: ReadonlySet<string> = new Set(['phone.chunk', 'phone.uploadChunk', 'phone.preview'])
 /** The computer refuses a request beyond 8 in flight per connection; the phone keeps to 6 and queues the rest. */
 export const MAX_IN_FLIGHT = 6
 /** What the computer answers when it is asked for too much at once; asked again after a short wait. */
@@ -35,12 +41,13 @@ interface Queued {
 }
 
 interface Pending {
+  channel: string
   resolve: (v: unknown) => void
   reject: (e: Error) => void
   timer: ReturnType<typeof setTimeout>
 }
 
-type SocketLike = Pick<WebSocket, 'send' | 'close' | 'readyState'> & {
+type SocketLike = Pick<WebSocket, 'send' | 'close' | 'readyState' | 'bufferedAmount'> & {
   onopen: ((ev: Event) => void) | null
   onmessage: ((ev: MessageEvent) => void) | null
   onclose: ((ev: CloseEvent) => void) | null
@@ -58,6 +65,10 @@ export class RemoteLink {
   private nextId = 1
   backgroundIdle = false
   private readonly pending = new Map<string, Pending>()
+  /** Messages received on any connection: check() sees by it that a slow line still moves. */
+  private received = 0
+  /** The connection check() is asking about now: the heartbeat does not ask twice at the same time. */
+  private checking: SocketLike | null = null
   /** Requests sent by invoke() that have not been answered yet, and those waiting for a free place (first in, first out). */
   private inFlight = 0
   /** Counts the connections closed so far: a request belongs to the connection it was made on, never to a later one. */
@@ -103,15 +114,35 @@ export class RemoteLink {
     // An "outdated" answer is tried again (the other app may have been updated meanwhile): it costs no wrong-code try.
     if (!this.connected) return this.state.kind === 'denied' ? undefined : this.retryNow()
     const socket = this.ws
+    if (!socket || this.checking === socket) return
+    this.checking = socket
     try {
-      // app.version is the cheapest request the contract has: it only returns a string.
-      await this.request('app.version', [], 10000)
-    } catch (e) {
-      // An answer, even an error, means the connection works; only a timeout or a closed socket doesn't.
-      if (e instanceof RemoteError) return
-      if (!this.computer || this.ws !== socket) return
+      if ((await this.answers(socket)) || !this.computer || this.ws !== socket) return
       this.drop()
       this.open()
+    } finally {
+      if (this.checking === socket) this.checking = null
+    }
+  }
+
+  /** Whether the computer answers a quick request, however long that takes while the line is moving data. */
+  private async answers(socket: SocketLike): Promise<boolean> {
+    for (;;) {
+      const received = this.received
+      const transfer = [...this.pending.values()].some((p) => BIG_CHANNELS.has(p.channel))
+      // app.version is the cheapest request the contract has: it only returns a string.
+      const answer = this.request('app.version', [], transfer ? CHECK_TIMEOUT_TRANSFER_MS : CHECK_TIMEOUT_MS)
+      const unsent = socket.bufferedAmount
+      try {
+        await answer
+        return true
+      } catch (e) {
+        // An answer, even an error, means the connection works; only a timeout or a closed socket doesn't.
+        if (e instanceof RemoteError) return true
+        // Slow, not dead: something came in, or part of what was waiting went out.
+        if (this.ws === socket && (this.received !== received || socket.bufferedAmount < unsent)) continue
+        return false
+      }
     }
   }
 
@@ -194,7 +225,7 @@ export class RemoteLink {
         this.pending.delete(id)
         reject(new Error('Your computer took too long to answer.'))
       }, timeoutMs)
-      this.pending.set(id, { resolve, reject, timer })
+      this.pending.set(id, { channel, resolve, reject, timer })
       try {
         ws.send(JSON.stringify({ t: 'invoke', id, channel, args }))
       } catch {
@@ -238,6 +269,7 @@ export class RemoteLink {
     }
     ws.onmessage = (ev) => {
       if (this.ws !== ws) return
+      this.received++
       let msg: Record<string, unknown>
       try {
         msg = JSON.parse(String(ev.data)) as Record<string, unknown>
