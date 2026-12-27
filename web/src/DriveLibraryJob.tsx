@@ -50,7 +50,7 @@ export function DriveJobLine({ job, onEnd, onHide }: { job: DriveJob; onEnd: (jo
     setError('')
     try {
       const r = await sendJson<{ job: DriveJob }>('POST', `${DRIVE_JOBS}/${encodeURIComponent(now.id)}/cancel`, {})
-      setNow(r.job)
+      setNow((was) => (was.state === 'running' ? r.job : was)) // it may have ended while this answer was on its way
     } catch (e) {
       setError(errorText(e))
     }

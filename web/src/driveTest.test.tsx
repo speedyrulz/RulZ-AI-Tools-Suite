@@ -219,6 +219,23 @@ describe('a start that fetches from Google Drive', () => {
     expect(savedForm()).toBeNull() // the start took the form
   })
 
+  it('a panel in which another test is being set up is not left when the start has gone through', async () => {
+    const s = new Server()
+    await picked(s)
+    await click(startBtn())
+    const seeds = q<HTMLInputElement>('input[aria-label="Seeds"]')
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(seeds, '7, 8')
+      seeds.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    s.job = () => ({ status: 200, body: job(DONE) })
+    await until(() => card()?.getAttribute('data-start') === 'started', 'started')
+    expect(location.pathname).toBe('/app/compare')
+    expect(closed).toBe(0)
+    expect(text()).toContain('Look at the test')
+    expect(savedForm()).not.toBeNull()
+  })
+
   it('Cancel is sent once, the card says cancelled, and the next press uses a new start key', async () => {
     const s = new Server()
     await picked(s)
