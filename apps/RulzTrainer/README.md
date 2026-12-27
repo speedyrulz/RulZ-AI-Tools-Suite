@@ -707,10 +707,14 @@ goes on.
 
 - They do what a scheduled save or sample round does: the same file names, the averaged weights with `lora_ema`, the
   likeness scores of the samples, and a save counts for *Checkpoints to keep* (`keep_checkpoints`).
+- A save writes a training state too when each LoRA save does (`save_state` on and `save_state_every` at 0, the
+  defaults), so a run can be resumed from that step. It counts for `keep_states`: at 1 it replaces the state before it.
 - The training itself stays the same: the run draws the same pictures and the same noise as without them.
 - Pressed for a step that saves or samples anyway, nothing is done twice. After the last step, or after *Stop*, the
   final save and the final samples follow by themselves. A race side by side on several GPUs that you stop before it is
   decided is the exception: it saves each configuration that was training, and renders no samples.
+- A run stopped at a step whose samples are all there does not render them again at the end: the weights are the same.
+  (A full fine-tune does, because its last window goes back into the model first.)
 - *Sample now* needs sample prompts; without them it is off, or says so. Both work only while the run trains its steps:
   not while it loads or caches, not while a relay race waits for your pick, and not in the likeness reward stage.
 - A full fine-tune saves at the end of its cycle, when every window has trained alike.
@@ -719,6 +723,9 @@ goes on.
 - A save or a render that fails is logged and the run goes on.
 - The buttons leave a file in the job folder (`SAVE_NOW`, `SAMPLE_NOW`) that the trainer removes as it takes it. An
   instance on vast.ai needs a RulZ AI Trainer that knows them.
+- For a run on vast.ai the page shows the instance's own answer, which says when it is done. *No answer came back: it
+  may have arrived* means that the connection was lost after the request went out. Look for the new file before you
+  press again, or it may be done twice.
 
 They were tested with small runs on a CPU, not yet on a GPU or on a rented instance.
 
@@ -1244,7 +1251,7 @@ python scripts/vast/rulz_remote.py wait test1               # blocks until the r
 | `start --job NAME` | Queues a run from `--from JOB` or a local `--config FILE`, with `--set KEY=VALUE` and `--preset`. `--dry-run` shows what would change and queues nothing |
 | `wait NAME` | Blocks until the run ends (or `--step N`), riding out dropped connections. Exit status 0 finished, 1 failed, 2 `--timeout`, 3 unreachable |
 | `stop`, `stop --kill`, `queue` | The WebUI's Stop and Kill; the queue, with `queue pause`, `resume` and `remove ID` |
-| `ask save`, `ask sample` | Save now and Sample now: once, after the current step; the run goes on |
+| `ask save`, `ask sample` | Save now and Sample now: once, after the current step (the answer says when a full fine-tune saves); the run goes on |
 | `sync` | Copies this checkout's code to the instance, to test a change before a release. It only adds and overwrites |
 | `push PATH FOLDER`, `ssh -- COMMAND` | Copies files up (a dataset into `datasets`); runs anything in the install folder |
 
@@ -3032,8 +3039,8 @@ No run on a real GPU has tried this setting yet: it is tested on small stand-in 
 ## Training states
 
 `save_state` (on by default) writes `output/<job>/state_XXXXXX/` folders (fp32 LoRA, optimizer, LR scheduler, RNG states
-and the likeness controller) every `save_state_every` steps (0 = with each LoRA save), keeps a rolling `keep_states` of
-them (default 1; 0 = all), and writes the final state when training ends or is stopped.
+and the likeness controller) every `save_state_every` steps (0 = with each LoRA save, *Save now* included), keeps a
+rolling `keep_states` of them (default 1; 0 = all), and writes the final state when training ends or is stopped.
 
 A state takes about 3 times the size of the LoRA in fp32 with Adam.
 
@@ -6174,6 +6181,8 @@ renders on the instance. A trainer running on Windows never uses it.
   instance. Before the final samples, the trainer waits for the sample rounds still out, as long as the helper is
   alive and inside their deadlines.
 - **The final samples and the final probe** render on the instance.
+- **Samples you ask for with *Sample now*** go to the helper as well, but not in a run with *Sample every N* at 0: it
+  sends the helper no sample prompts, so they render on the instance.
 
 </details>
 

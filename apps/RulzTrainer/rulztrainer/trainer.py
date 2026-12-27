@@ -3713,6 +3713,10 @@ class Trainer(RaceParallelMixin):
             if (cfg.save_state and state_every > 0 and step % state_every == 0 and step < cfg.steps
                     and self.race is None and self.ft is None):
                 self.save_state(step, injected, optimizer, scheduler, gen, rng)  # (a race keeps no states)
+            elif ("save" in asked and cfg.save_state and not cfg.save_state_every  # Save now: with each LoRA save
+                  and self.race is None and self.ft is None):  # is with this one too, so a resume finds that step
+                self._asked_job(f"The training state at step {step}",
+                                lambda: self.save_state(step, injected, optimizer, scheduler, gen, rng))
             if self.holdout_stop and step < cfg.steps:
                 best = self.sweep.best if self.sweep is not None and self.sweep.best else (0.0, 0)
                 if getattr(self, "su_stop", False):
@@ -3759,7 +3763,7 @@ class Trainer(RaceParallelMixin):
         if cfg.save_state and self.race is None and self.ft is None:
             self.save_state(step, injected, optimizer, scheduler, gen, rng)
         if self._samples_on():
-            self._side_job("The final samples", lambda: self.sample_images(model, step))
+            self._side_job("The final samples", lambda: self._final_samples(model, step))
         if self.race is not None:
             self._race_decide()
             self._race_report()
@@ -6779,7 +6783,25 @@ class Trainer(RaceParallelMixin):
                                f"(run install.sh or install.bat again), or clear face_refs to train without face "
                                f"scores")
 
+    def _sample_moment(self, step: int) -> tuple:
+        """The weights a sample round at `step` shows, by name: the configuration training now (in a race), the step,
+        and the lookahead's pulls so far (a pull moves the weights at a probe, after that step's samples)."""
+        racer = self._image_prefix() if getattr(self, "race", None) is not None else ""
+        return racer, step, getattr(self, "la_pulls", 0)
+
+    def _final_samples(self, model, step: int) -> None:
+        """The samples at the end of a run. Not a second time when the run stopped at a step that sampled (a stop
+        while its samples rendered, mostly) and every picture of that round is in: the weights are the same ones. A
+        full fine-tune renders them always: its last window has gone back into the frozen model since."""
+        if getattr(self, "ft", None) is None and getattr(self, "sampled_moment", None) == self._sample_moment(step):
+            there = {Path(p) for p in self.status.data["samples"]}
+            if all(Path(j.out_path) in there for j in self._sample_jobs(step)):
+                log.info("The samples of step %d are already there, from the same weights: not rendered again", step)
+                return
+        self.sample_images(model, step)
+
     def sample_images(self, model, step):
+        self.sampled_moment = self._sample_moment(step)
         self._free_for_rendering()
         with self._averaged(replicas=True), lora_mod.frozen_adapters(), self._sampling_slots(model, step) as slots:
             return self._sample_with(slots, step)
@@ -10876,6 +10898,7 @@ class Trainer(RaceParallelMixin):
         on; they are finished when they come in), else here as before."""
         from . import remoterender as RR
 
+        self.sampled_moment = self._sample_moment(step)  # (also of a round that renders elsewhere and comes in later)
         started = self._sample_start(step)
         if started:  # sample_async: on the second GPU (it takes precedence over a remote helper)
             return
@@ -11210,7 +11233,8 @@ class Trainer(RaceParallelMixin):
         """What follows a sample round's pictures, wherever they were rendered (on the trainer thread: the scorers are
         not shared across threads): the status list, the similarity scores, the run history."""
         cfg = self.cfg
-        self.status.data["samples"] = paths + self.status.data["samples"]
+        # (a picture rendered again, at the end of a run that stopped at a step that sampled, is listed and scored once)
+        self.status.data["samples"] = paths + [p for p in self.status.data["samples"] if p not in paths]
         if (self.face_scorer is not None or self.body_scorer is not None) and paths:
             self.status.update(stage=f"similarity scoring (step {step})")
             try:
@@ -11218,20 +11242,25 @@ class Trainer(RaceParallelMixin):
                 from dataclasses import asdict
 
                 if getattr(self, "person_likeness", None) is not None:
-                    rows = self._score_samples_people(paths, step)
-                    self.status.data["face_scores"] = self.status.data.get("face_scores", []) + rows
+                    self._add_face_scores(self._score_samples_people(paths, step))
                     self._save_history()
                     self.status.update(stage="training")
                     free_cuda()
                     return
                 scores = score_samples(self.face_scorer, paths, step, self.job_dir, self.body_scorer,
                                        cfg.face_weight, cfg.body_weight, scale=self._likeness_scale())
-                self.status.data["face_scores"] = self.status.data.get("face_scores", []) + [asdict(s) for s in scores]
+                self._add_face_scores([asdict(s) for s in scores])
                 self._save_history()
             except Exception as e:  # noqa: BLE001
                 log.warning("Similarity scoring failed: %s", e)
         self.status.update(stage="training")
         free_cuda()
+
+    def _add_face_scores(self, rows: list[dict]) -> None:
+        """A sample round's scores into the status, in place of earlier ones of the same pictures."""
+        new = {r.get("image") for r in rows}
+        self.status.data["face_scores"] = [r for r in self.status.data.get("face_scores", [])
+                                           if r.get("image") not in new] + rows
 
     def _score_samples_people(self, paths: list, step: int) -> list[dict]:
         """Per-person likeness: each sample scored against the person its prompt names (else unscored)."""

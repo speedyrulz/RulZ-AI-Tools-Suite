@@ -999,7 +999,8 @@ How often a checkpoint is saved and how many are kept. The final file and the be
   - The training maps' *Every N* has its own choice too (`training_maps_every_unit`), and so do the region sweeps
     (`region_sweep_every_unit`, epochs by default).
 - **The settings by name:**
-  - `save_state_every` (default 0 = the same as `save_every`) sets how often a training state is saved.
+  - `save_state_every` (default 0 = the same as `save_every`, and with *Save now*) sets how often a training state is
+    saved.
   - `keep_states` (default 1; 0 keeps all) and `keep_checkpoints` (default 0 = keep all) set how many are kept.
   - `resume_state` points at a `state_XXXXXX` folder to continue from.
   - `resume_from` loads only the weights of an exported LoRA file (not for PSOFT; use a state folder).

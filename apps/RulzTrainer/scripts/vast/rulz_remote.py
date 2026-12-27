@@ -70,6 +70,8 @@ AGENT_COMMANDS = {"status", "jobs", "job", "log", "probes", "config", "start", "
 CONFIG_SLOT = b'SENT_CONFIG = ""'  # the line of rulz_agent.py that takes a local config
 SSH_FAILED = 255  # ssh's own exit status: it could not connect, or the connection dropped
 TIMED_OUT = 124  # the exit status Remote.run reports for a call that got no answer in its timeout (as timeout(1))
+# rulztrainer/livereq.py's: a Save now or Sample now that may or may not have got there
+NO_ANSWER = "No answer came back: it may have arrived. Look for the new file before asking again."
 SHORT_CALL_TIMEOUT = 120  # seconds for a snapshot, status or stop: ssh alive but hung must not wait for ever
 SHORT_COMMANDS = {"status", "jobs", "job", "log", "probes", "config", "stop", "ask", "queue", "snapshot", "record",
                   "webui", "files", "poll", "test-status", "test-stop", "file-state", "file-fetch", "fetch-state",
@@ -1017,7 +1019,11 @@ def main(argv=None) -> int:
             # ask that came through would save or render twice)
             once = (words[0] in ("start", "stop", "ask", "test-stop")
                     or (words[0] == "update" and "--check" not in words))
-            return forward(Remote(opts.instance, opts.key, opts.dir).agent(*words, config=config, retry=not once))
+            done = Remote(opts.instance, opts.key, opts.dir).agent(*words, config=config, retry=not once)
+            code = forward(done)
+            if words[0] == "ask" and code in (SSH_FAILED, TIMED_OUT):
+                print(NO_ANSWER, file=sys.stderr)
+            return code
         args = parser().parse_args(argv)
         if args.func is not cmd_connect:
             args.remote = Remote(args.instance, args.key, args.dir)

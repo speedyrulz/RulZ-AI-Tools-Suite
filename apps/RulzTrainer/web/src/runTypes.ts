@@ -61,8 +61,9 @@ export interface RemoteBlock extends RowRemote {
   history: string | null
   /** The last Stop run from this PC (it goes in the background after the 202). */
   stop: { state: 'sending' | 'sent' | 'refused'; error: string | null; reply: string | null; at: number | null } | null
-  /** The last Save now or Sample now from this PC (in the background too). */
-  ask?: { what: 'save' | 'sample'; state: 'sending' | 'sent' | 'refused'; error: string | null; at: number | null } | null
+  /** The last Save now or Sample now from this PC (in the background too), while the run goes. note: the instance's
+      answer, or what to do about a lost one ("unknown"). */
+  ask?: { what: 'save' | 'sample'; state: 'sending' | 'sent' | 'refused' | 'unknown'; note: string | null; error: string | null; at: number | null } | null
   download: RemoteDownload | null
   actions: { stop: boolean; download: boolean }
 }

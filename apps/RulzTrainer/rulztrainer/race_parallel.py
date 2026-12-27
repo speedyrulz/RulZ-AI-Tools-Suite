@@ -698,7 +698,7 @@ class RaceParallelMixin:
             path = self.save(self._rp_view(win), step, final=True)
             self.crash_save = None
             if win.cfg.sample_prompts:
-                self._side_job("The final samples", lambda: self.sample_images(model, step))
+                self._side_job("The final samples", lambda: self._final_samples(model, step))
         free_cuda()
         self._race_decide()
         self._race_report()
