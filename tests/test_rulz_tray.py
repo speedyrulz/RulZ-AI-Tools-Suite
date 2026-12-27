@@ -380,8 +380,11 @@ def test_main_starts_normally_on_a_free_port(tmp_path, monkeypatch):
     srv.shutdown()
     srv.server_close()  # now nothing listens
     argv, opened, boxes, ran = _main_env(monkeypatch, tmp_path, port)
+    # Windows needs 2 seconds to say that nobody listens, so a free port is not asked over HTTP: the start waited 3.
+    asked = []
+    monkeypatch.setattr(rulz_tray, "_open_local", lambda url, timeout: asked.append(url) or 1 / 0)
     assert rulz_tray.main(argv) == 0
-    assert ran == [1] and opened == [] and boxes == []
+    assert ran == [1] and opened == [] and boxes == [] and asked == []
 
 
 def test_is_our_app():
