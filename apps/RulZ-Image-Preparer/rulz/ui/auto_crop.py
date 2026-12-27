@@ -1290,6 +1290,11 @@ class AutoCropDialog(QDialog):
                 self._found, self._found_for = {}, f
             if self._found_for == f:
                 self._found.update(worker.masks)
+            for it in items:  # one searched again because its file has another size by now: so has its preview
+                found = worker.masks.get(id(it))
+                if found is not None and self._size(it) not in (None, found.size):
+                    self._pix.pop(id(it), None)
+                    self._learn_size(it, found.size)
             for it in worker.misfits:  # said below, picture by picture
                 self._drop_box(it, worker.boxes[id(it)])
             self._fill_again()

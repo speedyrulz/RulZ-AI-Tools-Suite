@@ -1,6 +1,7 @@
-"""What has to be known of the pictures before names for the saved files are chosen: which HEIC and AVIF pictures have
-transparency, as these become PNG and the others JPG. Most of it came with the thumbnails (ThumbLoad). Before every save
-the files are looked at again, off the GUI thread: one can have changed, or its thumbnail not be loaded yet."""
+"""What has to be known of the pictures before names for the saved files are chosen: which HEIC and AVIF pictures, and
+which named .jpg that are something else, have transparency, as these become PNG and the others JPG. Most of it came with
+the thumbnails (ThumbLoad). Before every save the files are looked at again, off the GUI thread: one can have changed, or
+its thumbnail not be loaded yet."""
 from __future__ import annotations
 
 import threading
