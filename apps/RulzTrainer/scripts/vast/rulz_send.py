@@ -324,12 +324,13 @@ def in_drive(entry: dict) -> bool:
 
 def zip_password(source: dict, name: str = "", root=None) -> str | None:
     """The zip's password from this PC's password file (rulztrainer.hfzip), read at the moment of the unpack step. That
-    of a zip in Google Drive goes by the dataset's name in the datasets folder root (rulztrainer.drivezip)."""
+    of a zip in Google Drive goes by the dataset's name in the datasets folder root and the zip's uid: the dataset may
+    have been saved again meanwhile, with another password (rulztrainer.drivezip)."""
     try:
         from rulztrainer import hfzip
         if in_drive(source):
             from rulztrainer import drivezip
-            return drivezip.password_for(name, root)
+            return drivezip.password_for(name, root, source.get("uid") or "")
     except ImportError:
         return None
     return hfzip.password_for(source["repo_type"], source["repo_id"], source["path"])
@@ -2257,32 +2258,42 @@ class SendManager:
         self._advance(sid, "files", f"{len(todo)} file(s) on the instance" if todo else "nothing to upload")
 
     def _fetch_drive_lora(self, s: dict, entry: dict, remote_, progress, cancel) -> None:
-        """A LoRA of the user's Google Drive onto the instance, through a copy that is lent for it. The list must still
-        name the very file that was checked when the send was made. When Google keeps refusing and the same file is on
-        this PC, it goes up from here, with a warning."""
+        """A LoRA of the user's Google Drive onto the instance, through a copy that is lent for it. The list, or a run's
+        record of what it replaced since, must still name the very file that was checked when the send was made. When it
+        is gone, or Google keeps refusing, and the same file is on this PC, it goes up from here, with a warning."""
         sid, src, name = s["id"], entry["source"], entry["name"]
-        got = self.fleet.library.lora_entry(src["uid"], self.fleet.runs())
+        got = self.fleet.library.lora_entry(src["uid"], self.fleet.runs()) or self.fleet.replaced_file(src["sha256"])
         if got is None or (got["sha256"], got["size"]) != (src["sha256"], src["size"]):
-            raise _Fatal(f"{name}: " + (self.fleet.library.problem() or drivelib.NOT_THERE))
-        try:
-            self.files.fetch_from_drive(remote_, self.fleet.drive, got, entry["dest"], progress=progress,
-                                        cancel=cancel, sleep=self.sleep)
-        except rulz_files.FilesError as e:
-            here = self._lora_here(s, src, cancel) if e.kind in KEPT_BACK else None
-            if here is None:
-                raise
-            self._warn(sid, f"drive:{src['uid']}", f"Google Drive did not hand out {name}, so it is sent from this PC.")
-            self.files.upload_file(remote_, str(here), entry["dest"], sha256=src["sha256"],
-                                   progress=lambda d, t: progress(d, t, said=f"{name}: uploading"), cancel=cancel,
-                                   sleep=self.sleep, home=self.home)
+            trouble = _Fatal(f"{name}: " + (self.fleet.library.problem() or drivelib.NOT_THERE))
+            said = f"{name} is not in the list of Google Drive files any more"
+        else:
+            try:
+                self.files.fetch_from_drive(remote_, self.fleet.drive, got, entry["dest"], progress=progress,
+                                            cancel=cancel, sleep=self.sleep)
+                return
+            except rulz_files.FilesError as e:
+                if e.kind not in KEPT_BACK:
+                    raise
+                trouble, said = e, f"Google Drive did not hand out {name}"
+            except rulz_drive.DriveError as e:
+                if e.kind != "gone":
+                    raise
+                trouble, said = e, f"{name} is no longer in Google Drive"
+        here = self._lora_here(s, src, cancel)
+        if here is None:
+            raise trouble
+        self._warn(sid, f"drive:{src['uid']}", f"{said}, so it is sent from this PC.")
+        self.files.upload_file(remote_, str(here), entry["dest"], sha256=src["sha256"],
+                               progress=lambda d, t: progress(d, t, said=f"{name}: uploading"), cancel=cancel,
+                               sleep=self.sleep, home=self.home)
 
     def _lora_here(self, s: dict, src: dict, cancel) -> Path | None:
-        """A LoRA of Google Drive on this PC, by its bytes: where its run's files were downloaded to, or in the output
-        folder."""
+        """A LoRA of Google Drive on this PC, by its bytes: where its run's files were downloaded to (also when the run
+        has saved another file of that name in Google Drive since), or in the output folder."""
         places, item = [], self.fleet.library.get(src["uid"]) or {}
         for run in self.fleet.runs():
             for path, kept in (run.get("drive_files") or {}).items():
-                if isinstance(kept, dict) and kept.get("sha256") == src["sha256"]:
+                if isinstance(kept, dict) and src["name"] in (kept.get("name"), path.rpartition("/")[2]):
                     with suppress(rulz_drive.DriveError):
                         places.append(self.fleet.pull_folder(run).joinpath(*rulz_drive.path_parts(path)[1:]))
         job = item.get("job")
@@ -2814,7 +2825,8 @@ class SendManager:
     def _record_pack(self, uid: str) -> str:
         """A pack that Google has whole becomes its dataset's saved cache, and the one it replaces is removed from
         Google Drive. One whose dataset is gone, or got another zip with a password (perhaps another one), is
-        removed itself. Every step can be done again."""
+        removed itself. Every step can be done again; ValueError when the datasets' records cannot be read now, which
+        says nothing about the dataset: nothing is changed then."""
         from rulztrainer import drivezip
 
         library = self.fleet.library
@@ -2822,7 +2834,7 @@ class SendManager:
         name, root = item["dataset"], Path(item["root"])
         if not root.is_dir():  # (a drive that is not connected says nothing about the dataset)
             raise ValueError("the datasets folder is not there.")
-        row = next((r for r in drivezip.list_sources(root, digests=False) if r["name"] == name), None)
+        row = next((r for r in drivezip.list_sources(root, digests=False, strict=True) if r["name"] == name), None)
         if row is None or (row["uid"] != item.get("zip") and (row["encrypted"] or item.get("encrypted"))):
             library.update(uid, unrecorded=False, unused=True)
             with suppress(rulz_drive.DriveError, ValueError):  # (at a later look)

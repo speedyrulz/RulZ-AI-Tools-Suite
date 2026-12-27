@@ -8,8 +8,9 @@ was made from the folder here: that folder is the user's own and is never delete
 every program shares, and a name is in one of the two files only. The id of the file is in the library alone
 (drivelib.py); no text of this module holds one.
 
-The password is in hfzip.py's password file under "drive:<name>:". Until a new zip is recorded its password waits under
-"drive:<name>:<uid>", because the zip that is still in use may have another one.
+The password is in hfzip.py's password file under "drive:<name>:". That of any other zip of the dataset is under
+"drive:<name>:<uid>": a new one's until it is recorded, and a replaced one's until its file is gone, because a send may
+still download that zip. _forget_left takes away what an ended program left of these.
 
 What an ended program leaves: its zip in the work folder beside the library, deleted by the next save or sweep; and a
 library item that is "uploading" or "unrecorded", with all that its record needs. _settle, at the start of every save
@@ -85,9 +86,19 @@ def _usable(entry) -> bool:
             and type(entry.get("size")) is int and entry["size"] > 0 and isinstance(entry.get("path"), str))
 
 
-def _sources(root: Path) -> dict:
-    """{name: entry} of the entries that can be used; {} when the file cannot be read now."""
-    data = hfzip._read(root / SOURCES_FILE).get("sources")
+def _all_sources(root: Path) -> dict:
+    """Every entry as the file has it. ValueError when that cannot be read: never "none" then."""
+    with contextlib.suppress(OSError, ValueError):
+        sources = read_object(root / SOURCES_FILE).get("sources") or {}
+        if isinstance(sources, dict):
+            return sources
+    raise ValueError(f"{root / SOURCES_FILE} cannot be read, so it is not known which datasets use a file in Google "
+                     "Drive.")
+
+
+def _sources(root: Path, strict: bool = False) -> dict:
+    """{name: entry} of the entries that can be used; {} (strict: ValueError) when the file cannot be read now."""
+    data = _all_sources(root) if strict else hfzip._read(root / SOURCES_FILE).get("sources")
     return {n: e for n, e in data.items() if _usable(e)} if isinstance(data, dict) else {}
 
 
@@ -144,8 +155,9 @@ def _not_on_hugging_face(name: str, root: Path) -> None:
 
 
 def _record(name: str, uid: str, item: dict, root: Path) -> None:
-    """Make a library item the zip of its dataset, with its password. _Taken when the name has got another zip since the
-    save began; any other ValueError (a file that cannot be written now) may be mended later."""
+    """Make a library item the zip of its dataset, with its password; the zip it replaces keeps its own under its uid.
+    _Taken when the name has got another zip since the save began; any other ValueError (a file that cannot be written
+    now) may be mended later."""
     with _locked(root), hfzip._lock:
         _not_on_hugging_face(name, root)
         with _edit(root) as sources:
@@ -161,10 +173,12 @@ def _record(name: str, uid: str, item: dict, root: Path) -> None:
                 entry["packed"] = {"digest": item["digest"]}
             if old.get("cache") and not item.get("new_key"):  # (a pack has the key of its dataset at that time)
                 entry["cache"] = old["cache"]
+            if old and old["uid"] != uid:
+                _keep_password(name, old)  # (before the record changes: a program may end after any of these steps)
             sources[name] = entry
         with hfzip.edit_passwords() as passwords:
             password = passwords.get(_key(name, uid)) or passwords.get(_key(name))
-            _forget_passwords(name, passwords)
+            _forget_passwords(name, uid, passwords)
             if entry["encrypted"] and password:
                 passwords[_key(name)] = password
 
@@ -175,10 +189,43 @@ def _key(name: str, uid: str = "") -> str:
     return hfzip.password_key("drive", name, uid)
 
 
-def _forget_passwords(name: str, passwords: dict) -> None:
-    """All of a dataset's, also those that wait for a zip that was never recorded. (No name has a colon.)"""
-    for key in [k for k in passwords if k.startswith(_key(name))]:
-        del passwords[key]
+def _forget_passwords(name: str, uid: str, passwords: dict) -> None:
+    """That of the dataset's zip of now, in both places."""
+    for key in (_key(name, uid), _key(name)):
+        passwords.pop(key, None)
+
+
+def _keep_password(name: str, entry: dict) -> None:
+    """The password of a zip that is replaced now, under its uid too: a send may still need it."""
+    with hfzip.edit_passwords() as passwords:
+        password = _password_of(name, entry, passwords)
+        if password:
+            passwords[_key(name, entry["uid"])] = password
+
+
+def left_passwords(library) -> list[str]:
+    """The keys of passwords whose zip is neither in the library nor a dataset's any more; none while that cannot be
+    read. (No name has a colon.)"""
+    keys = [(key, key.split(":")) for key in hfzip._passwords()]
+    mine = [(key, part[2]) for key, part in keys if len(part) == 3 and part[0] == "drive" and _UID.fullmatch(part[2])]
+    if not mine or library.problem():
+        return []
+    items = library.items()
+    try:
+        return [key for key, uid in mine
+                if uid not in items and not any(_users(uid, r) for r in _known_roots(library))]
+    except ValueError:
+        return []
+
+
+def _forget_left(library) -> None:
+    """Forget left_passwords. Within _alone, so that none waits for an upload that begins just now."""
+    with contextlib.suppress(OSError, ValueError):  # (at the next one)
+        left = left_passwords(library)
+        if left:
+            with hfzip.edit_passwords() as passwords:
+                for key in left:
+                    passwords.pop(key, None)
 
 
 def _password_of(name: str, entry: dict, passwords: dict) -> str | None:
@@ -186,10 +233,14 @@ def _password_of(name: str, entry: dict, passwords: dict) -> str | None:
     return value if entry.get("encrypted") and isinstance(value, str) and value else None
 
 
-def password_for(name: str, root: Path | None = None) -> str | None:
-    """The saved password of that dataset's zip; None when there is none, or the zip has none. Read it at the moment it
-    is used; keep it nowhere."""
+def password_for(name: str, root: Path | None = None, uid: str = "") -> str | None:
+    """The saved password of that dataset's zip; None when there is none, or the zip has none. uid: the zip that is
+    meant, for whoever knows it: when a newer one took its place, this is still the password of that very zip. Read it
+    at the moment it is used; keep it nowhere."""
     entry = _sources(_root(root)).get(name)
+    if uid and (entry or {}).get("uid") != uid:
+        value = hfzip._passwords().get(_key(name, uid))
+        return value if isinstance(value, str) and value else None
     return _password_of(name, entry, hfzip._passwords()) if entry else None
 
 
@@ -203,8 +254,7 @@ def set_password(name: str, password: str, root: Path | None = None) -> None:
         if password and not entry.get("encrypted"):
             raise ValueError(f"The zip of {name} has no password. Save the dataset again to give it one.")
         with hfzip.edit_passwords() as passwords:
-            passwords.pop(_key(name, entry["uid"]), None)
-            passwords.pop(_key(name), None)
+            _forget_passwords(name, entry["uid"], passwords)
             if password:
                 passwords[_key(name)] = password
 
@@ -251,15 +301,16 @@ def _row(name: str, root: Path) -> dict:
     return _view(name, entry, root, hfzip._passwords(), digests=False)
 
 
-def list_sources(root: Path | None = None, digests: bool = True) -> list[dict]:
+def list_sources(root: Path | None = None, digests: bool = True, strict: bool = False) -> list[dict]:
     """Every dataset with a zip in Google Drive: the keys of hfzip.list_sources (repo_type "drive"; repo_id, revision,
     link and commit empty) and store ("drive"), uid, encrypted, packed (the zip was made from the folder here) and
     missing_password. here: the folder is there and is what the zip holds; changed_here: the folder is there and is
-    not, so a send takes the folder. digests=False: no folder walk, as there. No password and no file id."""
+    not, so a send takes the folder. digests=False: no folder walk, as there. strict: ValueError when the records cannot
+    be read, for a caller that would take "no such dataset" for an answer. No password and no file id."""
     root = _root(root)
     passwords = hfzip._passwords()
     return [_view(n, e, root, passwords, digests)
-            for n, e in sorted(_sources(root).items(), key=lambda kv: kv[0].casefold())]
+            for n, e in sorted(_sources(root, strict).items(), key=lambda kv: kv[0].casefold())]
 
 
 def source_containing(path: str, root: Path | None = None) -> dict | None:
@@ -271,13 +322,8 @@ def source_containing(path: str, root: Path | None = None) -> dict | None:
 
 def _users(uid: str, root: Path) -> list[str]:
     """The datasets of one folder that use a file. ValueError when that cannot be read: never "none" then."""
-    try:
-        sources = read_object(root / SOURCES_FILE).get("sources") or {}
-        return [n for n, e in sources.items() if isinstance(e, dict)
-                and uid in (e.get("uid"), e["cache"].get("uid") if isinstance(e.get("cache"), dict) else None)]
-    except (OSError, ValueError, AttributeError):
-        raise ValueError(f"{root / SOURCES_FILE} cannot be read, so it is not known which datasets use a file in "
-                         "Google Drive.") from None
+    return [n for n, e in _all_sources(root).items() if isinstance(e, dict)
+            and uid in (e.get("uid"), e["cache"].get("uid") if isinstance(e.get("cache"), dict) else None)]
 
 
 def _known_roots(library) -> list[Path]:
@@ -302,9 +348,9 @@ def uses(uid: str) -> list[str]:
 # ---------------------------------------------------------------- small changes
 
 def remove_source(name: str, root: Path | None = None, delete_folder: bool = False) -> bool:
-    """Forget the dataset's zip and its password. The file in Drive stays, in the library's list. delete_folder: also
-    delete datasets/<name>, only when it came out of the zip; never a folder that the zip was made from. Returns
-    whether a folder was deleted."""
+    """Forget the dataset's zip and its password; a zip that it replaced keeps its own until that file is gone. The file
+    in Drive stays, in the library's list. delete_folder: also delete datasets/<name>, only when it came out of the zip;
+    never a folder that the zip was made from. Returns whether a folder was deleted."""
     root = _root(root)
     with _locked(root), hfzip._lock, hfzip.password_lock():
         hfzip._passwords_for_write()  # (a refusal leaves both files as they are)
@@ -313,7 +359,7 @@ def remove_source(name: str, root: Path | None = None, delete_folder: bool = Fal
                 raise _missing(name)
             entry = sources.pop(name)
         with hfzip.edit_passwords() as passwords:
-            _forget_passwords(name, passwords)
+            _forget_passwords(name, entry["uid"], passwords)
     folder = root / name
     if (delete_folder and entry.get("unzipped") and "packed" not in entry and folder.is_dir()
             and not folder.is_symlink()):
@@ -506,7 +552,8 @@ def _stopper(cancel):
 @contextlib.contextmanager
 def _alone(library, progress=None, cancel=None, wait: bool = True):
     """The work folder, empty, for one save (or sweep) on this PC at a time: whoever has it knows that no upload of a
-    dataset runs, so every unfinished one was left by a program that ended. wait=False: None when one runs."""
+    dataset runs, so every unfinished one was left by a program that ended. wait=False: None when one runs. At the end
+    the passwords of the zips that are gone by then are forgotten."""
     rd = drivelib._rulz_drive()
     lock, work = rd._Lock(library.path.with_name(f"{WORK}.lock"), 0.0), library.path.with_name(WORK)
     while True:
@@ -535,6 +582,7 @@ def _alone(library, progress=None, cancel=None, wait: bool = True):
         yield work
     finally:
         try:
+            _forget_left(library)
             if work.exists():
                 hfzip._remove(work)
         finally:

@@ -246,7 +246,8 @@ def sweep_when_due(fleet, manager, last: dict, every: float = SWEEP_EVERY, clock
         if fleet._drive is None and not _rd().CONFIG.is_file():
             return False
         rows = [r for kind in ("dataset", "lora") for r in fleet.library.items(kind).values()]
-        if not any(r["state"] == "uploading" or r.get("unrecorded") or r.get("replaces") for r in rows):
+        if not any(r["state"] == "uploading" or r.get("unrecorded") or r.get("replaces") for r in rows) \
+                and not drivezip.left_passwords(fleet.library):
             return False
         fleet.submit("", "zips", ("sweep_zips",), lambda: _sweep(fleet, manager))
         return True
@@ -493,14 +494,15 @@ def register(api, ui, *, json_body, no_store: dict) -> None:
         if not isinstance(body, dict) or body != {"confirm": True} or body["confirm"] is not True:
             raise ApiError(400, "bad_request", 'The body is {"confirm": true}.')
         try:
-            message = take_out(fleet_(), uid)
+            message, _ = take_out(fleet_(), uid)
         except InUse as e:
             return reply({"error": e.code, "message": e.message, "uses": e.uses}, e.status)
         return reply({**view(request), "message": message})
 
-    def take_out(fleet, uid: str) -> str:
-        """Delete a file of the library in Drive, then forget it; what was done, in words. ApiError as at the route
-        above, whose rules these are; InUse has the uses. Also for the datasets' own Remove (ui.drive_remove)."""
+    def take_out(fleet, uid: str) -> tuple[str, bool]:
+        """Delete a file of the library in Drive, then forget it: what was done, in words, and whether the file was
+        deleted. ApiError as at the route above, whose rules these are; InUse has the uses. Also for the datasets' own
+        Remove (ui.drive_remove)."""
         library, drive = fleet.library, fleet.drive
 
         def look() -> dict:
@@ -542,13 +544,15 @@ def register(api, ui, *, json_body, no_store: dict) -> None:
                     raise InUse([{"kind": "lent", "name": "", "text": "A rental downloads it now."}])
                 left = do("asking about the file",
                           lambda: library.check({uid: item}, drive))[uid] == drivelib.PROBLEMS["moved"]
-                if not left:
-                    do("deleting the file", lambda: drive.remove(item["id"], item["name"], item["parent"]))
+                gone = not left and do("deleting the file",
+                                       lambda: drive.remove(item["id"], item["name"], item["parent"]))
                 do("changing the list", lambda: library.drop(uid))
         seen["why"].pop(uid, None)
         name = redact(item["name"], 200)
+        if gone:
+            return f"{name} is deleted from Google Drive.", True
         return (f"{name} was renamed or moved in Google Drive, so it stays there. It is off this list." if left else
-                f"{name} is deleted from Google Drive.")
+                f"This Google account has no {name} (any more), so nothing was deleted. It is off this list."), False
 
     ui.drive_remove = take_out
 

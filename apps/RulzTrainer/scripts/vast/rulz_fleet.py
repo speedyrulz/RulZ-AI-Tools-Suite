@@ -65,7 +65,7 @@ import rulz_remote as remote  # noqa: E402
 from rulz_ids import VAST  # noqa: E402
 
 from rulztrainer import drivelib, ignoremask, storage  # noqa: E402  (standard library only)
-from rulztrainer.train_queue import QueueLock  # noqa: E402  (standard library only)
+from rulztrainer.train_queue import QueueLock, read_object  # noqa: E402  (standard library only)
 
 
 def config_bytes(config: dict) -> bytes:
@@ -204,11 +204,16 @@ def drive_verdict(entry: dict | None, row: dict | None, seen: dict | None) -> st
             "unsure": "Google does not say its checksum"}.get(found, "Google Drive has other bytes")
 
 
+SENDS_OVER = ("done", "failed", "cancelled")  # rulz_send.FINAL, which cannot be imported here
+
+
 def drive_retire(rec: dict, entries) -> None:
-    """Note files of a run's own Google Drive record that a newer one replaced: they are removed there next."""
+    """Note files of a run's own Google Drive record that a newer one replaced: they are removed there next, unless a
+    send still needs one. (Records of older versions have no size and sha256: those are removed as before.)"""
     old = rec.setdefault("drive_old", [])
     known = {e.get("id") for e in old}
-    old += [{k: e[k] for k in ("id", "name", "parent")} for e in entries if drive_entry(e) and e["id"] not in known]
+    old += [{k: e[k] for k in ("id", "name", "parent", "size", "sha256")} for e in entries
+            if drive_entry(e) and e["id"] not in known]
     if not old:
         rec.pop("drive_old")
 
@@ -3270,11 +3275,19 @@ class Fleet:
             LOG.warning("lent copies in Google Drive could not be swept (%s)", type(e).__name__)
 
     def _sweep_lent(self) -> None:
-        """One sweep, on its lane (it asks Google), while Drive is connected. A failure is logged by its type alone and
-        tried again when the next sweep is due."""
+        """One sweep, on its lane (it asks Google), while Drive is connected; then the replaced files of runs that had
+        to wait for a lend or a send, which no later upload may come to take away. A failure is logged by its type
+        alone and tried again when the next sweep is due."""
         try:
             if self.drive.status()["state"] == "ready":
                 self.drive.sweep_lent()
+                for key in [r["key"] for r in self.runs() if r.get("drive_old")]:
+                    lock = try_lock(self._drive_lock(key))
+                    if lock is not None:  # (else an upload of that run goes, and removes them itself)
+                        try:
+                            self._drive_drop_old(key)
+                        finally:
+                            lock.close()
         except Exception as e:  # noqa: BLE001  (its text is not for the log: it may name a file)
             LOG.warning("lent copies in Google Drive could not be swept (%s)", type(e).__name__)
 
@@ -3680,7 +3693,7 @@ class Fleet:
     def _drive_drop_old(self, key: str) -> None:
         """Remove the files that a newer one of this run replaced from Google Drive, for good (its trash would still
         fill it). Only files of this run's own record, and none it still names as saved; one that is being lent to a
-        rental waits until that is over."""
+        rental, or that a send on its way still has to fetch, waits until that is over (_sweep_lent comes back)."""
         rec = self.load_run(key) or {}
         kept = {e.get("id") for e in (rec.get("drive_files") or {}).values()}
         kept |= {e.get("id") for s in rec.get("drive_states") or [] for e in s["files"].values()}
@@ -3690,15 +3703,18 @@ class Fleet:
             lent = self.drive.lent_of(todo) if todo else set()
         except rulz_drive.DriveError:
             return  # (not known: nothing is removed until it is)
+        needed = self._sends_need() if todo else set()
+        if needed is None:
+            return
         for old in rec.get("drive_old") or []:
-            if old["id"] in lent:
+            if old["id"] in lent or (old["id"] not in kept and (old.get("sha256") or "")[:16] in needed):
                 continue
             if old["id"] not in kept:
                 try:
                     self.drive.remove(old["id"], old["name"], old["parent"])
                 except rulz_drive.DriveError as e:
                     if e.waits or e.kind == "local":
-                        break  # asked again after the next upload
+                        break  # asked again after the next upload, and by _sweep_lent
                     # (else the user moved or renamed it, or Google will not: it stays there)
             over.append(old["id"])
         if over:
@@ -3707,6 +3723,21 @@ class Fleet:
                 if not r["drive_old"]:
                     r.pop("drive_old")
             self.update_run(key, change)
+
+    def _sends_need(self) -> set[str] | None:
+        """The uids of the files in Google Drive that a send on its way may still fetch, by the rule of
+        SendManager.drive_in_use. Read from sends.json beside the fleet's folder, as in held_back_labels: the sends may
+        run in another program, or in none. None: it cannot be read, so any file may be needed."""
+        try:
+            return {uid for s in read_object(self.home.parent / "sends.json").get("sends") or []
+                    if s["state"] not in SENDS_OVER and not s.get("queued") for uid in s.get("drive_uids") or []}
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return None
+
+    def replaced_file(self, sha256: str) -> dict | None:
+        """The entry of a file that its run replaced in Google Drive and that was not removed there yet."""
+        return next((e for r in self.runs() for e in r.get("drive_old") or []
+                     if e.get("sha256") == sha256 and drive_entry(e)), None)
 
     def _state_rows(self, target, job: str) -> tuple[int, dict]:
         """(step, {path: {"path", "size", "mtime", "sha256"}}) of the newest complete training state on the instance;

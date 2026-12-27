@@ -66,7 +66,9 @@ The kept file is never shared. Each download gets its own **copy**, which is sha
 - One function builds the address and one test holds the allow lists of the PC and the agent to the same answers.
 - A `DriveError` that waits (`rate`, `offline`) is tried again by the send like an ssh error; the others end it readably.
 - When Google keeps refusing and the file is on this PC, the send offers the upload from this PC instead.
-- `Drive` entries know size and sha256, so the existing checks and sent records hold.
+- `Drive` entries know size and sha256, so the existing checks and sent records hold. A file that the instance has already
+  is not lent: `fetch-state` says done and `file-state` that it is there, with its size and sent record. The first alone
+  may be that of an old download whose file was deleted there since.
 
 ## 4. Uploads from this PC (`rulz_drive.py`)
 
@@ -95,8 +97,12 @@ through a temporary file. Item: `{kind: "lora" | "dataset" | "cache", name, id, 
 - `check(items)` asks Google (`confirm` + `problem`) before a file is offered for a send. A file that is gone, trashed or
   different is shown with that reason and cannot be picked.
 - Removing an item deletes the file in Drive, always after a confirmation that names it. A file that a dataset, a saved
-  draft or a send in progress uses is refused, as is one that is lent. Fleet's own removal of replaced run files waits for
-  a lend to end.
+  draft or a send in progress uses is refused, as is one that is lent. One that this account's Drive does not have is only
+  taken off the list, and the answer says so. Fleet's own removal of replaced run files waits for a lend to end, and for
+  a send that names the file (`drive_uids`) to queue its run or end: the Fleet reads `sends.json` itself, and removes none
+  while that cannot be read. The sweep of lent copies comes back to the ones that waited.
+- A send finds a LoRA that its run replaced meanwhile by its sha256 in the run's `drive_old`. When the file is gone all the
+  same, or Google keeps refusing, the same bytes on this PC go up instead, with a warning.
 
 ## 6. Datasets (`hfzip.py`, planner, send)
 
@@ -108,7 +114,9 @@ sees a plain folder and sends it as before, and never asks Hugging Face about a 
   the plan `commit` is there and empty. The lock works across programs. A name is in one of the two files only.
 - `packed = {digest}` says that the zip was made **from** the folder here. `unzipped` keeps its meaning: the folder came
   out of the zip. Only a folder with `unzipped` may ever be deleted with its source. Never one with `packed`.
-- Password key: `drive:<dataset name>:` in the existing file. It does not change when the zip is saved again.
+- Password key: `drive:<dataset name>:` in the existing file. It does not change when the zip is saved again. The password
+  of a replaced zip stays under `drive:<dataset name>:<uid>` until the library no longer has that zip: a send that was made
+  with it asks by its uid. What is left of these keys is forgotten at the end of every save and sweep.
 - `encrypted` is set from the zip itself. An encrypted source whose password is missing is refused in the plan, and its
   cache is never packed.
 - `rulz_files.fetch_zip(remote, source, dest, drive=...)` is the only way in for Drive; `fetch_from_repo` refuses
@@ -138,7 +146,8 @@ sees a plain folder and sends it as before, and never asks Hugging Face about a 
 - Agent: `drive-put`, `drive-hash` and `drive-state` take a pack as `--cachepack <name>`: exactly
   `output/_cachepack/<file>.rulzcache.zip` as `cache-pack-state` named it, nothing else outside a job folder.
 - The cache record gets `store: "drive"` and `uid`. The previous pack is removed from
-  Drive after the new one is recorded.
+  Drive after the new one is recorded. While the datasets' record file cannot be read, nothing is recorded or removed: the
+  next look tries again.
 - A protected dataset's cache is packed with the dataset's password or not at all (as now).
 - Putting back: `fetch_zip` with the cache record, the rest as now. A failure is a warning and the run computes the cache.
 - A dataset from Hugging Face keeps its cache on Hugging Face.
@@ -216,10 +225,12 @@ class LibraryError(ValueError)                # its text may be shown
 
 ```
 # rulztrainer/drivezip.py: datasets/.rulz_drive_zips.json (section 6); QueueLock across programs
-list_sources(root=None, digests=True) -> rows with every key of hfzip._view's rows (repo_type "drive", repo_id "",
+list_sources(root=None, digests=True, strict=False) -> rows with every key of hfzip._view's rows (repo_type "drive", repo_id "",
     revision "", link "", commit "") and: store "drive", uid, encrypted, packed (bool), missing_password (bool)
 source_containing(path, root) -> row | None            # as hfzip's; the planner asks both modules
-password_for(name, root=None) -> str | None; set_password(name, password, root=None)
+    # strict: ValueError when the record file cannot be read, instead of no rows
+password_for(name, root=None, uid="") -> str | None; set_password(name, password, root=None)
+    # uid: that very zip's, also after a newer one replaced it
 save_dataset(name, password, *, drive, library, root=None, progress=None, cancel=None) -> row   # Save, and Save again
 add_zip(path, name, password, *, drive, library, root=None, progress=None, cancel=None) -> row
 remove_source(name, root=None, delete_folder=False) -> bool     # delete_folder only with "unzipped", never "packed"
@@ -286,7 +297,8 @@ be continued from: other kinds, an unfinished upload, one half of an expert pair
 - `DELETE /drive/library/{uid}` `{"confirm": true}` (after a question that names the file): the list and `"message"`. 409
   `in_use` with `"uses"` (as `used_by`, also the kinds `lent` and `unknown`: it cannot be read what uses it), 409
   `run`, 409 `busy` (an upload goes on), 409 `library`
-  (damaged list), 409 `drive` (Google's refusal), 404 `not_found`. A file that the user renamed or moved stays in Drive.
+  (damaged list), 409 `drive` (Google's refusal), 404 `not_found`. A file that the user renamed or moved stays in Drive;
+  one that this Google account does not have is only taken off the list. `message` says which.
 - These three: any device, not on an instance; 409 `not_connected` when Drive is off.
 - `POST /drive/loras` `{"path": a .safetensors file of this PC}` (PC only, not on an instance): `{"job"}`; 400 `file`
   (not such a file), 409 `not_connected`, 409 `library`. The result: `{"uid", "name", "already": bool}`.
@@ -338,7 +350,9 @@ that take a password, as with Hugging Face.
 - `POST /datasets/{id}/drive/remove` `{"delete_file": bool}` answers the plan: `{"id", "name", "folder": bool (it is on this PC),
   "size", "cache_size": n | null, "changed_here", "message", "token"}`. Then the same body with `"apply": true, "token"`:
   `{"id", "name", "deleted_file": bool, "message", "draft_rev": n | null}`. The folder is never deleted. When Google does not
-  delete the file, `deleted_file` is false, `message` says why, and the file is still in the library's list. Without a folder
+  delete the zip or its saved cache, `deleted_file` is false and `message` says why, and what became of each: refused files
+  are still in the library's list; one that was renamed or moved there, or that this Google account does not have, is
+  taken off it. Without a folder
   here the dataset leaves the list and the settings (`draft_rev`: the draft's new rev). 409 `in_use` (a send may still need
   it, or the sends cannot be read), `changed` (ask for the plan again), `not_connected` (with `delete_file`; nothing was forgotten), `busy`.
 - 404 `drive`: that dataset has no zip in Google Drive (the last three).
@@ -383,6 +397,7 @@ files:    {"key", "name", "path": null, "keys": ["resume_from"], "bytes", "kind"
   "file_number", "files", "note" ("Trying again in N seconds"), "error", "message", "test_id", "url"}`.
 - `GET /tests/starts`: `{"starts": [job]}`, newest first. `GET /tests/starts/{id}`: the job, or 404 (also after a restart).
   `POST /tests/starts/{id}/cancel` `{"confirm": true}`: the job, or 409 `too_late`.
+- `GET /tests/{where}/{tid}`: such a contestant has `"source": "drive"` as well (its `run_id` can be null).
 - `GET /tests/{where}/{tid}/pick/{cid}` of a LoRA in Drive: the usual fields and `"source": "drive"`, `"job": "drive-<uid>"`;
   `run_id` can be null (hide what acts on a run). Its download goes to `<downloads>/<instance>/drive-<uid>/` with a
   `config.yaml`.
