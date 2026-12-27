@@ -1,0 +1,67 @@
+From de0e3fe1e650bd9546e2c4bf672457d3342b221b Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 4 Dec 2026 15:56:25 +0000
+Subject: [PATCH] LLM Suite 0.48.0: model labels and column filters
+
+---
+ LLM-Suite-Loading-Models.md |  2 ++
+ LLM-Suite-Model-Library.md  | 12 +++++++++++-
+ LLM-Suite.md                |  1 +
+ 3 files changed, 14 insertions(+), 1 deletion(-)
+
+diff --git a/LLM-Suite-Loading-Models.md b/LLM-Suite-Loading-Models.md
+index ab9a81b..bd28512 100644
+--- a/LLM-Suite-Loading-Models.md
++++ b/LLM-Suite-Loading-Models.md
+@@ -4,6 +4,8 @@ Press **Ctrl+L** to open the model picker. Choose a model on the left, adjust it
+ 
+ ![The load panel](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/apps/rulz-llm-suite/docs/screenshots/load-model.png)
+ 
++Models show their [labels](LLM-Suite-Model-Library#labels-and-filters-0480) here. The filter button next to the search filters the list by architecture, parameters, quantization, context, size, source, tag or vision.
++
+ The same settings appear in **My Models** (as that model's saved defaults) and in **Settings → Default load settings** (for models without their own).
+ 
+ ## Settings
+diff --git a/LLM-Suite-Model-Library.md b/LLM-Suite-Model-Library.md
+index 174e48b..ba8debe 100644
+--- a/LLM-Suite-Model-Library.md
++++ b/LLM-Suite-Model-Library.md
+@@ -66,6 +66,16 @@ Fine-tuning tools usually save adapters in Hugging Face's PEFT format: a folder
+ 
+ </details>
+ 
++## Labels and filters (0.48.0)
++
++File names like `Qwen3-30B-A3B-Instruct-2507-UD-Q4_K_XL` are hard to read, so you can give any model a **label**: a friendly name, tags and a colour.
++
++- **Adding a label.** Click a row to open the details panel and fill in **Label** at the top, or choose **Add a label…** in the row's **⋯** menu. Type a name, tags separated by commas (for example `coding, favourite`), pick a colour and press **Save label** (or Enter). **Remove** takes the label away.
++- **Where it shows.** The label's name replaces the file name in My Models and in the model picker (Ctrl+L), with the colour dot and the tags next to it and the file name underneath. Sorting by name uses the label. The file is not renamed and its load settings stay as they are.
++- **Filters.** Under the table header is a row of filters, one per column: **Architecture**, **Params**, **Quant**, **Context** and **Size** (in ranges), and in the Model column **Source** (this PC, vast.ai, OpenRouter), **Tag** and **Vision**, when your models differ there. Each choice shows how many models have it. **Clear filters** at the top right resets them. The search box also finds label names and tags.
++- **In the model picker** the same filters are behind the filter button next to the search; the number on it says how many are set. Opening the picker with a model's **Load** button clears the picker's filters if they would hide that model.
++- Filters are kept while the app runs. Labels are saved in `model-labels.json` in the app's data folder, and are removed with a model you move to the Recycle Bin.
++
+ ## Model details and defaults
+ 
+ Click a row to open the details panel: architecture, layers, attention heads, experts, sliding window, whether a chat template is included, the sidecar files, and the file path.
+@@ -97,5 +107,5 @@ Not yet tried on a real GPU.
+ ## Other actions
+ 
+ - **Load** opens the load panel with that model selected.
+-- The row's **⋯** menu has **Benchmark load settings…** (see above), **Show in Explorer**, which reveals the file, and **Move to Recycle Bin**.
++- The row's **⋯** menu has **Add a label…** / **Edit label…** (see [Labels and filters](#labels-and-filters-0480)), **Benchmark load settings…** (see above), **Show in Explorer**, which reveals the file, and **Move to Recycle Bin**.
+ - **Move to Recycle Bin** removes the model's files after a confirmation, and they can be restored from the Recycle Bin. A model that is currently loaded must be ejected first.
+diff --git a/LLM-Suite.md b/LLM-Suite.md
+index 880954c..2cdbcf9 100644
+--- a/LLM-Suite.md
++++ b/LLM-Suite.md
+@@ -34,6 +34,7 @@ All pages are listed in the sidebar. [Keyboard Shortcuts](LLM-Suite-Keyboard-Sho
+ 
+ | Version | Highlights |
+ | --- | --- |
++| **0.48.0** | **Model labels and column filters.** Give a model a friendly name, tags and a colour in [My Models](LLM-Suite-Model-Library#labels-and-filters-0480); it shows in place of the file name there and in the model picker. My Models has a filter per column (architecture, params, quant, context, size, source, tag, vision), and the model picker has the same filters behind its filter button. Search finds labels and tags too. Not yet seen in the running app. |
+ | **0.47.0** | The [memory estimate](LLM-Suite-Loading-Models#tensor-overrides-in-the-estimate-0470) follows the **Tensor overrides**: tensors that the rules keep in a CPU buffer are taken off the GPU share and counted in RAM, so moving a model's per-layer token embedding table to the CPU no longer shows it as VRAM. The Weights tile and the Tensor overrides hint show how much the rules keep in RAM. Not yet seen in the running app. |
+ | **0.46.0** | **Favorite and ignored vast.ai machines.** Star a machine to list it first, or ignore it to hide it from every later search. The lists are shared with the other RulZ apps that rent on vast.ai. |
+ | **0.45.0** | The [memory estimate](LLM-Suite-Loading-Models#corrected-by-benchmarks-0450) learns from the [load-settings benchmark](LLM-Suite-Model-Library#benchmarking-load-settings): benchmarked settings show the measured VRAM, other settings of the model are corrected by what the benchmarks found, and the fits / likely out of memory verdict follows. A note says what the figure rests on. Not yet seen in the running app. |
+-- 
+2.43.0
+
