@@ -353,7 +353,7 @@ The same button is in Writing's scene editor (it types at the cursor), the chara
 **Dictation**
 
 - **Get whisper.cpp** downloads the official Windows build from whisper.cpp's GitHub release, checked against GitHub's sha256. Or point to your own `whisper-server.exe`.
-- **Get speech model** downloads a whisper model (Base or Small, English-only or any language, or Large v3 turbo), checked against its sha256.
+- **Get speech model** downloads a whisper model (Base or Small, English-only or any language, or Large v3 turbo), checked against its sha256. Dictation uses the model you downloaded last, unless you choose one yourself.
 - Base and Small are fast enough on the CPU, which is the default (**Use the GPU** off).
 - **Language**: detect, or a fixed language.
 - whisper.cpp starts on first use and stops after ten idle minutes.

@@ -338,7 +338,7 @@ Entries for characters, places and things. Each is put into a request only when 
 Entries for characters, places, objects and anything else, each with a name, aliases, keyword triggers, a priority and an **Always include** switch. An entry is put into a request when:
 
 - it is set to **Always include**, or it is the scene's POV or one of the characters present;
-- its name, an alias or a trigger appears in the scene's beats, the text before the cursor, the selection or your note (whole words, any letter case);
+- its name, an alias or a trigger appears in the scene's beats, the text before the cursor, the selection or your note (whole words, any letter case; in Chinese, Japanese and Korean text also when other letters follow directly);
 - it was used earlier in the same scene;
 - another included entry mentions it (at half priority).
 
