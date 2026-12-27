@@ -236,9 +236,13 @@ def add_copy(test_dir, cells: list[dict], columns: list[dict], configs: dict, ba
 # ---------------------------------------------------------------- the suggestion
 
 
-def _passes(col: dict) -> list[str]:
-    """Why a column is not suggested (empty: it passes). A measure that did not run does not hold a column back."""
+def _passes(col: dict, most: int = 0) -> list[str]:
+    """Why a column is not suggested (empty: it passes). A measure that did not run does not hold a column back.
+    most: the pictures the best scored column has a score for. A column's mean is over its scored pictures alone, so
+    one that broke most faces would be judged by the few that came out."""
     failed = []
+    if col.get("n") is not None and col["n"] < SUGGEST_MIN_KEPT * most:
+        failed.append("unscored")
     fr = col.get("framing")
     if fr and fr["counted"] and fr["kept"] / fr["counted"] < SUGGEST_MIN_KEPT:
         failed.append("framing")
@@ -253,7 +257,8 @@ def suggest(cells: list[dict], columns: list[dict], order: list[str], full: int,
             companions: bool = False) -> dict:
     """The advisory pick among the complete, scored columns above strength 0 that beat the base model (when the test
     rendered it), keep the framing, are not soft and copy no photo: the highest likeness, and of those within
-    SUGGEST_TIE points of it the lowest strength. why says what was found, not_checked what was not looked at.
+    SUGGEST_TIE points of it the lowest strength. A column that lost the score of many pictures the others have one for
+    (no face found in them) is passed over too. why says what was found, not_checked what was not looked at.
     companions: the test had Also load files, which strength 0 has too, so it is only without the tested LoRA."""
     zero = "the model without the tested LoRA" if companions else "the model without a LoRA"
     def nothing(why: str) -> dict:
@@ -275,10 +280,12 @@ def suggest(cells: list[dict], columns: list[dict], order: list[str], full: int,
                 return nothing("The test was stopped early: no finished LoRA column made the pictures more alike than "
                                f"{zero}.")
             return nothing(f"No save made the pictures more alike than {zero}.")
-    passing = [c for c in loras if not _passes(c)]
+    most = max((c.get("n") or 0 for c in whole), default=0)
+    passing = [c for c in loras if not _passes(c, most)]
     if not passing:
-        fails = [f for c in loras for f in _passes(c)]
-        words = {"framing": "lost the framing", "soft": "turned soft", "copied": "copied a training photo"}
+        fails = [f for c in loras for f in _passes(c, most)]
+        words = {"unscored": "had too many pictures without a score (no face found)",
+                 "framing": "lost the framing", "soft": "turned soft", "copied": "copied a training photo"}
         parts = [f"{fails.count(k)} {v}" for k, v in words.items() if k in fails]
         which = "the only LoRA and strength column" if len(loras) == 1 else f"the {len(loras)} LoRA and strength columns"
         return nothing(f"Nothing passed: {', '.join(parts)} (of {which}).")
@@ -289,6 +296,11 @@ def suggest(cells: list[dict], columns: list[dict], order: list[str], full: int,
     why, not_checked = [], []
     if pick["combined"] < top:
         why.append(f"within {SUGGEST_TIE:g} points of the highest likeness that passed, at a lower strength")
+    lost = [c for c in loras if c["combined"] > pick["combined"] and "unscored" in _passes(c, most)]
+    if lost:
+        c = max(lost, key=lambda c: c["combined"])
+        whose = "" if c["contestant"] == pick["contestant"] else " of another LoRA"
+        why.append(f"strength {c['strength']:g}{whose} scored higher, but only {c['n']} of {most} pictures got a score")
     fr = pick.get("framing")
     if fr and fr["counted"]:
         text = f"framing kept {fr['kept']} of {fr['counted']}"

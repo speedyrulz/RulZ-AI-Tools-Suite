@@ -1532,9 +1532,36 @@ def fetch_here(name: str, root: Path | None = None, progress=None, cancel=None,
             _fetching.discard(mine)
 
 
+def _tidy(name: str, root: Path) -> None:
+    """What an earlier fetch of this name left in datasets/.rulz_incoming when the app was closed while it unpacked:
+    its half-unpacked copies go. The dataset it had moved aside (_swap_in) goes back when nothing took its place,
+    else it goes too. Called while this name is held, so no fetch of this app uses them."""
+    if name.endswith("-old"):  # its copies are named as the folders "<the name without -old>" moved aside: left alone
+        return
+    try:
+        found = [p for p in (root / INCOMING).iterdir() if p.is_dir() and not p.is_symlink()]
+    except OSError:
+        return
+    # (a source without an unpack record was added anew: what was moved aside is of the one removed, and put back it
+    # would stand in the way of this fetch as a dataset that did not come from the zip)
+    sources = _sources(root)
+    aside = [] if f"{name}-old" in sources or not (sources.get(name) or {}).get("unzipped") else \
+        [p for p in found if re.fullmatch(re.escape(name) + r"-old-[0-9a-f]{8}", p.name)]
+    if aside and not (root / name).exists():
+        newest = max(aside, key=lambda p: p.stat().st_mtime)
+        try:
+            os.replace(newest, root / name)
+        except OSError:  # held by another program: the only copy stays where it is
+            return
+        aside.remove(newest)
+    for p in aside + [p for p in found if re.fullmatch(re.escape(name) + r"-[0-9a-f]{8}(\.raw)?", p.name)]:
+        shutil.rmtree(p, ignore_errors=True)
+
+
 def _fetch(name: str, root: Path, progress, cancel, overwrite_changes: bool = False) -> Path:
     entry = _get(name, root)
     folder = root / name
+    _tidy(name, root)
     if not overwrite_changes and _changed_here(folder, entry):
         raise ChangedHere(f"{name} has files changed on this PC since it was unzipped; downloading again replaces "
                           "them.")
@@ -1553,10 +1580,12 @@ def _fetch(name: str, root: Path, progress, cancel, overwrite_changes: bool = Fa
     incoming = root / INCOMING
     incoming.mkdir(parents=True, exist_ok=True)
     free = shutil.disk_usage(incoming).free
-    if size * 2 + DISK_MARGIN > free:
-        raise ValueError(f"There is not enough disk: the zip ({size / 1e9:.1f} GB) and its unpacked copy need about "
-                         f"{size * 2 / 1e9:.1f} GB, {free / 1e9:.1f} GB are free.")
     part = incoming / f"dl-{sha[:16]}.zip.part"
+    here = min(size, part.stat().st_size) if part.is_file() else 0  # of a download that broke: it is carried on
+    need = size * 2 - here
+    if need + DISK_MARGIN > free:
+        raise ValueError(f"There is not enough disk: the zip ({size / 1e9:.1f} GB) and its unpacked copy need about "
+                         f"{need / 1e9:.1f} GB{' more' if here else ''}, {free / 1e9:.1f} GB are free.")
     key = "zip:" + os.path.normcase(os.path.abspath(part))  # two names of one zip would share the .part file
     with _lock:
         if key in _busy:

@@ -31,6 +31,7 @@ from pathlib import Path
 from . import clarity as CL
 from . import combined as CB
 from .caption_text import read_caption_text
+from .history import kept_probes
 from .history import probe_racer as _probe_racer
 from . import regionsweep, regionwatch
 
@@ -115,6 +116,25 @@ def _jsonl(path: Path) -> list:
     return out
 
 
+def _log_lines(job_dir: Path):
+    """The lines of the run's logs, oldest log first: train.log holds only what came after the last start; a run
+    carried on in its folder has the ones before as train_segment<N>.log and train_oom<N>.log (webui.keep_earlier_logs,
+    oom_recovery.keep_logs)."""
+    earlier = []
+    for path in job_dir.glob("train_*.log"):
+        m = re.fullmatch(r"train_(?:segment|oom)(\d+)\.log", path.name)
+        if m:
+            try:
+                earlier.append((path.stat().st_mtime, int(m[1]), path))
+            except OSError:
+                pass
+    for path in [p for *_, p in sorted(earlier)] + [job_dir / "train.log"]:
+        try:
+            yield from path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            pass
+
+
 def _resolve(root: Path, value) -> Path:
     p = Path(str(value))
     return p if p.is_absolute() else root / p
@@ -194,12 +214,8 @@ def load(job_dir, root=None) -> Run:
     if pictures and rows:
         run.maps = {"pictures": pictures, "rows": rows, "dir": maps_dir, "labels": meta.get("sigma_labels")}
     run.dataset = dataset_images(root, run.cfg)
-    try:
-        text = (job_dir / "train.log").read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        text = ""
     seen = set()
-    for line in text.splitlines():
+    for line in _log_lines(job_dir):
         m = re.search(r"step (\d+)/\d+ loss [\d.eE+-]+ avg [\d.eE+-]+ lr ([\d.eE+-]+)", line)
         if m:
             run.lr.append((int(m[1]), float(m[2])))
@@ -771,12 +787,17 @@ class Page:
                 lines[1] = _short(lines[1] + " …", value_chars)
             self.text(x, y, k, size=size, color=MUTED)
             self.text(x + key_w, y, "\n".join(lines), size=size, linespacing=1.25)
-            y += pitch * (1 + 0.78 * (len(lines) - 1))
+            y += self.row_height(v, pitch, value_chars)
         return y
+
+    @staticmethod
+    def row_height(value, pitch=0.235, value_chars=60) -> float:
+        """The height of one of rows' lines: a value that runs on to a second line takes more."""
+        return pitch * (1.78 if len(_wrap(value, value_chars)) > 1 else 1)
 
 
 def likeness_chart(ax, run: Run, legend=True):
-    pr = clarity_rows(run)  # in a race the winner's own line, not every configuration's in one zigzag
+    pr = kept_probes(clarity_rows(run))  # in a race the winner's own line, not every configuration's in one zigzag
     if not pr:
         ax.text(0.5, 0.5, "no likeness probes", ha="center", va="center", color=MUTED, transform=ax.transAxes)
         return
@@ -874,12 +895,20 @@ def clarity_chart(ax, run: Run):
 
 
 def loss_chart(ax, run: Run):
-    losses = [v for v in (run.status.get("losses") or []) if isinstance(v, (int, float)) and math.isfinite(v)]
+    kept = run.status.get("losses") or []
+    race = bool(race_names(run))
+    # one loss per step up to the last, and only the latest 2000 or those since a resume: numbered from the end. A race's
+    # status step counts every configuration's steps; the losses are those of the one that trained last
+    last = run.status.get("race_step") if race else run.status.get("step")
+    if not race and run.status.get("rewards"):  # the reward stage went on from the last of them: it has no loss
+        last = (run.status.get("total") or 0) - int(run.cfg.get("reward_steps") or 0)
+    last = last if last and last > 0 else len(kept)
+    points = [(int(last) - len(kept) + 1 + i, v) for i, v in enumerate(kept)
+              if isinstance(v, (int, float)) and math.isfinite(v)]
+    xs, losses = [x for x, _ in points], [v for _, v in points]
     if not losses:
         ax.text(0.5, 0.5, "no loss history", ha="center", va="center", color=MUTED, transform=ax.transAxes)
         return
-    total = int(run.status.get("step") or len(losses))
-    xs = [total * (i + 1) / len(losses) for i in range(len(losses))]
     ax.plot(xs, losses, color=GRID, lw=0.6)
     win = max(5, len(losses) // 40)
     smooth, acc = [], 0.0
@@ -890,7 +919,7 @@ def loss_chart(ax, run: Run):
     lo, hi = min(smooth[win:] or smooth), max(smooth[win:] or smooth)
     pad = (hi - lo) * 0.6 or 0.05
     ax.set_ylim(max(0, lo - pad), hi + pad)
-    ax.set_xlabel("training step", fontsize=7.5)
+    ax.set_xlabel("configuration step" if race else "training step", fontsize=7.5)
     ax.set_ylabel("loss (smoothed)", fontsize=7.5)
 
 
@@ -1336,21 +1365,30 @@ def pdf(run: Run, path: Path) -> Path:
         # 2: settings
         rows = settings_rows(run)
         page = new("Settings")
-        x, y, w, h = page.card(0.5, 0.9, W - 1.0, 0.75 + 0.235 * len(rows), "The run in short")
+        rows_h = sum(page.row_height(v, value_chars=84) for _, v in rows)
+        x, y, w, h = page.card(0.5, 0.9, W - 1.0, 0.75 + rows_h, "The run in short")
         page.rows(x, y, rows, key_w=1.8, value_chars=84)
         changed = changed_settings(run.cfg)
-        top = 1.9 + 0.235 * len(rows) + 0.75
-        per_page = int((A4[1] - top - 1.0) / 0.2)
-        chunk, rest = changed[:per_page], changed[per_page:]
-        x, y, w, h = page.card(0.5, top, W - 1.0, 0.75 + 0.2 * max(1, len(chunk)),
+        top = 1.9 + rows_h + 0.75
+
+        def fill(top, rest):  # the settings that fit below top, above the footer, the height they take, and the others
+            n, height, room = 0, 0.0, A4[1] - top - 0.75 - 0.55
+            while n < len(rest):
+                more = page.row_height(rest[n][1], 0.2, 82)
+                if n and height + more > room:
+                    break
+                n, height = n + 1, height + more
+            return rest[:n], height, rest[n:]
+
+        chunk, height, rest = fill(top, changed)
+        x, y, w, h = page.card(0.5, top, W - 1.0, 0.75 + max(0.2, height),
                                f"Every setting that differs from the defaults ({len(changed)})")
         page.rows(x, y, chunk or [("(none)", "")], key_w=2.6, size=7.6, pitch=0.2, value_chars=82)
         done(out, page)
         while rest:
-            per_page = int((A4[1] - 2.2) / 0.2)
-            chunk, rest = rest[:per_page], rest[per_page:]
+            chunk, height, rest = fill(0.9, rest)
             page = new("Settings, continued")
-            x, y, w, h = page.card(0.5, 0.9, W - 1.0, 0.75 + 0.2 * len(chunk), "Settings that differ from the defaults")
+            x, y, w, h = page.card(0.5, 0.9, W - 1.0, 0.75 + height, "Settings that differ from the defaults")
             page.rows(x, y, chunk, key_w=2.6, size=7.6, pitch=0.2, value_chars=82)
             done(out, page)
 

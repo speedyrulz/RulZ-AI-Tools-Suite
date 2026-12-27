@@ -9,10 +9,17 @@ import { DatasetPage, DatasetSidePanel } from './DatasetPage'
 import { DatasetsPage } from './DatasetsPage'
 import { forgetDatasetKeep, forgetLocal } from './useDatasets'
 import { forgetChoices, useKept } from './kept'
-import { confirmLeave, forgetDatasetStores, leaveWarning } from './datasetStore'
+import { confirmLeave, forgetDatasetStores, leaveWarning, UploadStore } from './datasetStore'
 import { Toasts } from './Toasts'
 import { draftFixture } from './trainFixtures'
 import type { DatasetItem, Picture } from './datasetModel'
+
+/** Every picture whose thumbnail was asked for by a drawing: which rows were drawn. */
+const drawn = vi.hoisted((): string[] => [])
+vi.mock('./datasetModel', async (orig) => {
+  const m = await orig<typeof import('./datasetModel')>()
+  return { ...m, thumbUrl: (id: string, name: string, ...rest: []) => { drawn.push(name); return m.thumbUrl(id, name, ...rest) } }
+})
 
 ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -1136,5 +1143,91 @@ describe('dataset clean-up in place', () => {
     expect(text()).toContain('"beach" is in 10 of 10 captions')
     await click(btn('Show 2 pictures'))
     expect(document.querySelector('img[src*="/image/a.png"]')).not.toBeNull()
+  })
+})
+
+describe('a queue of many files, and a look with many pictures', () => {
+  const start = async (files: File[]) => {
+    const input = document.querySelector<HTMLInputElement>('input[type="file"]')!
+    Object.defineProperty(input, 'files', { value: files, configurable: true })
+    await act(async () => { input.dispatchEvent(new Event('change', { bubbles: true })) })
+  }
+  it('reads the dataset again a few times for many files, not once per file, and once more at the end', async () => {
+    const s = new Server()
+    let up = 0
+    let readAt = 0
+    s.handlers.push((m, p) => {
+      if (m === 'PUT' && p.endsWith('/upload')) { up++; return { status: 200, body: {} } }
+      if (m === 'GET' && p.endsWith('/pictures')) readAt = up
+      return undefined
+    })
+    await page(s)
+    const reads = () => s.to('GET', /d1\/pictures$/).length + s.to('GET', /\/datasets$/).length
+    const before = reads()
+    await start(Array.from({ length: 60 }, (_, i) => new File(['aa'], `n${i}.png`)))
+    await until(() => (text().match(/Uploaded/g) ?? []).length === 60, 'all files')
+    await flush()
+    expect(up).toBe(60)
+    expect(readAt).toBe(60) // the last read saw every file
+    expect(reads() - before).toBeLessThanOrEqual(6)
+    await advance(5000)
+    expect(reads() - before).toBeLessThanOrEqual(6)
+  })
+  it('tells the page of many files a few times, shows the end at once, and Cancel all is one change', async () => {
+    const files = (n: number) => Array.from({ length: n }, (_, i) => new File(['aa'], `n${i}.png`))
+    const store = new UploadStore('d1', { put: async () => ({}), there: async () => false })
+    let told = 0
+    store.subscribe(() => { told++ })
+    store.add(files(50))
+    for (let i = 0; i < 100 && store.busy; i++) await flush()
+    expect(store.getSnapshot().items.every((i) => i.state === 'done')).toBe(true)
+    expect(told).toBeLessThanOrEqual(5)
+    const slow = new UploadStore('d2', { put: (_i, _n, _o, _t, _p, _u, signal) => new Promise((_r, no) => { signal.addEventListener('abort', () => no(new Error('aborted'))) }), there: async () => false })
+    slow.add(files(50))
+    await flush()
+    told = 0
+    slow.subscribe(() => { told++ })
+    slow.cancelAll()
+    expect(told).toBe(1)
+    expect(slow.getSnapshot().items.filter((i) => i.state === 'cancelled')).toHaveLength(49)
+    await flush()
+    expect(slow.busy).toBe(false)
+    expect(slow.getSnapshot().items.every((i) => i.state === 'cancelled')).toBe(true)
+  })
+  it('draws only the marked row again', async () => {
+    const s = new Server()
+    const scores = Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`p${i}.png`, i / 40]))
+    let marks = ['p3.png']
+    s.handlers.push((m, p, b) => {
+      if (m === 'GET' && p.endsWith('/look')) return { status: 200, body: { mode: 'face', scores, marks, baselines: [], device: 'cpu', excluded: 0 } }
+      if (m === 'PUT' && p.endsWith('/look/marks')) {
+        marks = (b as { marked: string[] }).marked
+        return { status: 200, body: { marks } }
+      }
+      return undefined
+    })
+    await page(s)
+    await click(btn('Look filter'))
+    await until(() => btn('Mark p0.png') != null, 'the look')
+    drawn.length = 0
+    await click(btn('Mark p1.png'))
+    expect(btn('Mark p1.png')!.getAttribute('aria-pressed')).toBe('true')
+    expect(btn('Mark p3.png')!.getAttribute('aria-pressed')).toBe('true')
+    expect((s.to('PUT', /look\/marks/)[0].body as { marked: string[] }).marked).toEqual(['p3.png', 'p1.png'])
+    expect(new Set(drawn.filter((n) => /^p\d/.test(n)))).toEqual(new Set(['p1.png']))
+  })
+})
+
+describe('is this a viewer on this PC', () => {
+  it('asks again after a settings read that failed', async () => {
+    const s = new Server()
+    s.settings = { local: true, native_dialog: true }
+    let n = 0
+    s.handlers.push((m, p) => (m === 'GET' && p === '/api/v1/settings' && ++n === 1 ? { status: 502, body: { error: 'x', message: 'x' } } : undefined))
+    await mount(s, createElement(DatasetsPage), () => text().includes('elena'))
+    await advance(1500)
+    expect(n).toBe(2)
+    await click(btn('Add a folder'))
+    expect(btn('Pick folder')).not.toBeNull()
   })
 })

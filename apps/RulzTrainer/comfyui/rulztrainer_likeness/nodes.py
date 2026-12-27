@@ -54,7 +54,8 @@ def _save_batch(images, folder: str, prefix: str, label: str) -> list[tuple[str,
     out = []
     for i, a in enumerate(arr):
         p = Path(folder) / f"{prefix}_{i + 1:03d}.png"
-        Image.fromarray(a[..., :3] if a.shape[-1] >= 3 else a[..., 0]).convert("RGB").save(p)
+        # compress_level 1: the same pixels in about a quarter of the time (the file is deleted after scoring)
+        Image.fromarray(a[..., :3] if a.shape[-1] >= 3 else a[..., 0]).convert("RGB").save(p, compress_level=1)
         out.append((f"{label} {i + 1}" if len(arr) > 1 else label, p))
     return out
 

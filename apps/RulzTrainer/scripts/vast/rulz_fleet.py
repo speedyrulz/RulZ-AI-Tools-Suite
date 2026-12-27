@@ -850,7 +850,8 @@ class Lane:
             func = self.jobs.get()
             try:
                 func()
-            except Exception as e:  # noqa: BLE001  (a lane must outlive one failed job)
+            except (Exception, SystemExit) as e:  # noqa: BLE001  (a lane must outlive one failed job; SystemExit is
+                # what Remote.agent_json raises for a dropped connection, and it would end the thread without a word)
                 print(f"[fleet] {threading.current_thread().name}: {e!r}", file=sys.stderr, flush=True)
             finally:
                 self.jobs.task_done()

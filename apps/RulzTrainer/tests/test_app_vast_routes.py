@@ -22,7 +22,7 @@ sys.path.insert(0, str(ROOT / "scripts" / "vast"))
 
 import rulz_machines  # noqa: E402
 import rulz_market as mk  # noqa: E402
-from test_vast_market import KEY, PUBKEY, Clock, Vast, inst_row, offer_row  # noqa: E402
+from test_vast_market import CURRENT_ENV, KEY, PUBKEY, Clock, Vast, inst_row, offer_row, template_row  # noqa: E402
 
 from rulztrainer.app import api, guide, security, vastmodel, vastroutes  # noqa: E402
 from rulztrainer.app.state import Hooks  # noqa: E402
@@ -976,3 +976,48 @@ def test_the_rent_must_name_the_disk_the_preview_showed(world):
     r = rent(world, key=a_key(80), disk_gb=300)  # another search (another device) put another disk on the offer
     assert r.status_code == 409 and r.json()["error"] == "search_again"
     assert world.puts() == []
+
+
+# ---------------------------------------------------------------- a template list that could not be read
+
+
+def flaky_templates(w, monkeypatch, fails):
+    real, reads = w.market.templates, []
+
+    def read():
+        reads.append(w.clock.now())
+        if len(reads) in fails:
+            raise mk.MarketError("vast.ai could not be reached.", "network", True)
+        return real()
+
+    monkeypatch.setattr(w.market, "templates", read)
+    return reads
+
+
+def test_a_template_list_that_could_not_be_read_is_not_a_missing_template_and_is_read_again_soon(world, monkeypatch):
+    world.vast.templates = [template_row("mine", 300, CURRENT_ENV)]
+    reads = flaky_templates(world, monkeypatch, {1})
+    search(world)
+    r = rent(world, key=a_key(1), template="mine")
+    assert r.status_code == 502 and "could not be read" in r.json()["message"] and not world.puts()
+    assert len(reads) == 1  # (not once per click while vast.ai is away)
+    world.clock.t += 30
+    search(world)
+    r = rent(world, key=a_key(2), template="mine")
+    assert r.status_code == 200 and r.json()["state"] == "rented" and len(reads) == 2
+
+
+def test_a_failed_read_of_the_templates_keeps_the_last_good_list(world, monkeypatch):
+    world.vast.templates = [template_row("mine", 300, CURRENT_ENV)]
+    reads = flaky_templates(world, monkeypatch, {2})
+    search(world)
+    world.clock.t += 700
+    search(world)
+    assert len(reads) == 2
+    assert rent(world, key=a_key(1), template="mine").status_code == 200
+
+
+def test_a_template_that_is_not_on_the_account_is_still_refused(world):
+    search(world)
+    r = rent(world, template="gone")
+    assert r.status_code == 409 and "not on your vast.ai account" in r.json()["message"]

@@ -1,6 +1,7 @@
 // The Datasets place and the dataset page: reads and the actions that change the list (phase 5).
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { ApiError, getJson, sendJson } from './api'
+import { askUntilRead } from './askUntilRead'
 import { draftStore } from './trainData'
 import { PAGE_SIZE, dsPath, errText, picturesPath, tick, type DatasetItem, type DatasetList, type Job, type LookData, type PicturesAnswer, type ShowFilter } from './datasetModel'
 import { JobStore, UploadStore, type AsideState, type AsideStore, type UploadItem } from './datasetStore'
@@ -111,17 +112,21 @@ export function forgetLocal(): void {
   localPromise = null
 }
 
+function readLocal(): Promise<LocalInfo> {
+  localPromise ??= getJson<{ local?: boolean; native_dialog?: boolean }>('/api/v1/settings').then(
+    (s) => ({ local: !!s.local, native_dialog: !!s.native_dialog }),
+    (e: unknown) => {
+      localPromise = null
+      throw e
+    }
+  )
+  return localPromise
+}
+
 /** Whether the native folder dialog is offered: `local` and `native_dialog` of the settings answer (as the Settings page). */
 export function useLocalViewer(): LocalInfo {
   const [info, setInfo] = useState<LocalInfo>({ local: false, native_dialog: false })
-  useEffect(() => {
-    let dead = false
-    localPromise ??= getJson<{ local?: boolean; native_dialog?: boolean }>('/api/v1/settings')
-      .then((s) => ({ local: !!s.local, native_dialog: !!s.native_dialog }))
-      .catch(() => ({ local: false, native_dialog: false }))
-    void localPromise.then((v) => { if (!dead) setInfo(v) })
-    return () => { dead = true }
-  }, [])
+  useEffect(() => askUntilRead(readLocal, setInfo), [])
   return info
 }
 
@@ -219,14 +224,16 @@ export interface UploadQueue {
   busy: boolean
 }
 
-/** The upload queue of a dataset (kept outside the page): `onDone` runs after each file arrives while this page is open. */
+/** The upload queue of a dataset (kept outside the page): `onDone` runs when files arrived while this page is open. */
 export function useUploads(store: UploadStore, onDone: () => void): UploadQueue {
   const snap = useSyncExternalStore(store.subscribe, store.getSnapshot)
   useEffect(() => {
     store.setOnDone(onDone)
     return () => store.setOnDone(() => undefined)
   })
-  return { items: snap.items, busy: snap.busy, add: (f) => store.add(f), resume: (k) => store.resume(k), cancel: (k) => store.cancel(k), cancelAll: () => store.cancelAll(), clear: () => store.clear() }
+  // the same functions at every drawing, so a row of the list that did not change is not drawn again
+  const calls = useMemo((): Omit<UploadQueue, 'items' | 'busy'> => ({ add: (f) => store.add(f), resume: (k) => store.resume(k), cancel: (k) => store.cancel(k), cancelAll: () => store.cancelAll(), clear: () => store.clear() }), [store])
+  return { items: snap.items, busy: snap.busy, ...calls }
 }
 
 // ---------------------------------------------------------------- set aside
