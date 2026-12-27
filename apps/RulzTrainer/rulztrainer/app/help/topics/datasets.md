@@ -61,6 +61,7 @@ The list shows every dataset with a few thumbnails. It holds the folders in `dat
 - Each picture has its caption and the **Face ref** and **Body ref** ticks.
 - **Train on this dataset** ticks it for training.
 - Pictures can be `.png`, `.jpg`, `.jpeg`, `.jfif`, `.jpe`, `.webp`, `.bmp` or `.avif` files. Other picture types (`.heic`, `.heif`, `.tif`, `.gif`, `.jxl`) do not train. The dataset page, the start warnings and the log say how many are left out. Save them as JPG or PNG to train on them.
+- A `.jfif` or `.jpe` beside a picture of the same name (`a.jfif` and `a.jpg`) is that picture's original. It does not train and is not counted, and the log names it. Alone, it trains like any picture. Versions up to 5.27.0 did not read these two types, so the start warnings name a file that would stop the run: a regularisation picture without a caption, or an edit picture without a control picture.
 - `a.jpg` and `a.png` in one folder both train with the caption `a.txt`. If they are different pictures, give each its own name and caption file. The start warnings, the log and **Check dataset** name them.
 - **Delete dataset** works on an opened dataset, and only for folders made in `datasets/`. On Windows it moves the folder to the Recycle Bin. Where there is none (Linux, Docker, vast.ai) it deletes the folder for good. A Hugging Face zip dataset has **Forget** instead. A dataset a run reads is refused.
 

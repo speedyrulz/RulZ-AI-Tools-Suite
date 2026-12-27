@@ -136,24 +136,24 @@ def test_an_edit_dataset_names_the_control_pictures_it_cannot_read(tmp_path):
     assert item.ref.name == "a.jpe"
 
 
-# ---------------------------------------------------------------- x.jpg and x.jfif side by side
+# ---------------------------------------------------------------- x.jpg and x.png side by side
 
 def test_two_pictures_of_one_name_share_the_caption_and_nothing_else(tmp_path):
     ds = tmp_path / "twins"
-    a, b = pic(ds / "x.jpg"), pic(ds / "x.jfif", color=(10, 20, 200))
+    a, b = pic(ds / "x.jpg"), pic(ds / "x.png", color=(10, 20, 200))
     items = D.scan_dataset(config(ds, flip_augment=True))
-    assert names(it.image for it in items) == ["x.jfif", "x.jpg"]
-    assert items[0].caption == items[1].caption and "red car" in items[0].caption  # x.txt, as x.jpg and x.png share it
+    assert names(it.image for it in items) == ["x.jpg", "x.png"]
+    assert items[0].caption == items[1].caption and "red car" in items[0].caption  # x.txt
     for part in ("latent_path", "latent_flip_path", "region_path"):
         assert len({getattr(it, part) for it in items}) == 2, part
     thumbs = webui.make_thumbs([a, b], ds)
     assert len(set(thumbs)) == 2 and all(t.suffix == ".jpg" and t.is_file() for t in thumbs)
-    assert ignoremask.mask_path(ds, "x.jpg") != ignoremask.mask_path(ds, "x.jfif")
+    assert ignoremask.mask_path(ds, "x.jpg") != ignoremask.mask_path(ds, "x.png")
     # one of the two is set aside: the other keeps the caption they share
     moved, errors = lookfilter.move_out(ds, [str(b)])
     assert len(moved) == 1 and not errors
     assert (ds / "x.txt").is_file() and not b.exists() and a.is_file()
-    assert (ds / "excluded_by_look" / "x.txt").is_file() and names(lookfilter.excluded_images(ds)) == ["x.jfif"]
+    assert (ds / "excluded_by_look" / "x.txt").is_file() and names(lookfilter.excluded_images(ds)) == ["x.png"]
 
 
 def shared_lines(lines) -> list[str]:

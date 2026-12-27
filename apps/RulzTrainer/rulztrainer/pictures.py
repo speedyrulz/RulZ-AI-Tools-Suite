@@ -29,8 +29,9 @@ AVIF_EXTS = frozenset({".avif"}) if ".avif" in Image.registered_extensions() els
 
 # The one list of the pictures the Trainer reads: every other module takes it from here, so a type added to it trains,
 # shows, is copied, scored and sent everywhere at once. .jfif (how some Windows browsers save a JPEG) and .jpe are
-# plain JPEG files under another name.
-JPEG_EXTS = frozenset({".jpg", ".jpeg", ".jfif", ".jpe"})
+# plain JPEG files under another name; beside a picture of the same name they are its original (originals).
+ORIGINAL_EXTS = frozenset({".jfif", ".jpe"})
+JPEG_EXTS = frozenset({".jpg", ".jpeg"}) | ORIGINAL_EXTS
 IMAGE_EXTS = frozenset({".png", ".webp", ".bmp"}) | JPEG_EXTS | AVIF_EXTS
 # What a page is told a picture is. Named here because Python's own table does not know every one of them, and a
 # browser does not show a picture that is sent as something else.
@@ -40,7 +41,7 @@ MEDIA_TYPES = {".png": "image/png", ".webp": "image/webp", ".bmp": "image/bmp", 
 # say so (left_out_note), as nothing else tells that a folder of phone photos trains only in part.
 UNREAD_EXTS = frozenset({".heic", ".heif", ".jxl", ".tif", ".tiff", ".gif", ".avif"}) - IMAGE_EXTS
 PREPARER_EXTS = frozenset({".heic", ".heif", ".tif", ".tiff", ".avif"})  # those RulZ Image Preparer converts
-LEFT_OUT_NAMED = 5  # file names left_out_note lists before "and N more"
+LEFT_OUT_NAMED = 5  # file names left_out_note and originals_note list before "and N more"
 SHARED_NAMED = 3  # caption files shared_caption_note lists before "and N more"
 
 log = logging.getLogger("rulztrainer")
@@ -66,6 +67,43 @@ def skipped(path: Path, root: Path | None = None) -> bool:
         except ValueError:
             return any(p in SKIP_DIRS for p in parts)
     return any(p in SKIP_DIRS or p.startswith(".") for p in parts)
+
+
+def originals(files) -> set[Path]:
+    """Of a folder's files (any types), the .jfif and .jpe ones beside a picture of the same name and another type that
+    is read: x.jfif beside x.jpg or x.png is what that picture was saved from, not a second picture. The Trainer did not
+    read the two types up to 5.27.0, so people saved such a file as JPG and left it where it was: read as a picture, the
+    photo trains twice, an edit pair has two control pictures and a regularisation picture has no caption. One without
+    such a picture beside it is a picture."""
+    files = [Path(p) for p in files]
+    found = [p for p in files if p.suffix.lower() in ORIGINAL_EXTS]
+    if not found:
+        return set()
+    beside: dict[tuple[Path, str], list[Path]] = {}
+    others = IMAGE_EXTS - ORIGINAL_EXTS
+    for p in files:
+        if p.suffix.lower() in others:
+            beside.setdefault((p.parent, p.stem.lower()), []).append(p)
+    # (is_file: a walk also yields folders and dead links; only the few files with an original are looked at)
+    return {p for p in found if any(q.is_file() for q in beside.get((p.parent, p.stem.lower()), ()))}
+
+
+def without_originals(files: list[Path]) -> list[Path]:
+    """A list of pictures without the originals(files) among them: what trains, is shown and is counted."""
+    aside = originals(files)
+    return [p for p in files if p not in aside] if aside else files
+
+
+def originals_note(files) -> str:
+    """The log's sentence about `files`, the originals() a folder holds: how many, a few names, what to do. "" for
+    none."""
+    files = list(files)
+    if not files:
+        return ""
+    named = ", ".join(p.name for p in files[:LEFT_OUT_NAMED])
+    more = f" and {len(files) - LEFT_OUT_NAMED} more" if len(files) > LEFT_OUT_NAMED else ""
+    return (f"{len(files)} .jfif or .jpe file{' is' if len(files) == 1 else 's are'} left out, as the original of a "
+            f"picture with the same name beside it: {named}{more}. Give one its own name to train on it too")
 
 
 def left_out(files) -> list[Path]:
