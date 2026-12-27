@@ -45,6 +45,7 @@ import { JOB_GONE_MESSAGE, routeFor, sameFolder } from '../lib/guidedPlan'
 import { link } from '../lib/remote'
 import { listenForGuidedPlanChanges, useGuidedPlan } from './guidedPlan'
 import { listenForGuidedSceneChanges, setStoryAccess, useGuidedScene } from './guidedScene'
+import { folderKey, guidedKept, keepGuided, onGuidedRead } from './guidedKeep'
 import { useProject } from './project'
 
 /** What the phone shows for a refusal: an older computer does not know the guided channels. */
@@ -115,7 +116,11 @@ interface GuidedStore {
   /** Reads the guided state of a project (and starts over when the project is another one). */
   load: (folder: string) => Promise<void>
   refresh: () => Promise<void>
-  reset: () => void
+  /**
+   * Starts over. Unsaved wizard text goes from the phone too (the author was asked, see askLeave), unless `keepTyped`:
+   * then it is there again when the project is opened the next time.
+   */
+  reset: (keepTyped?: boolean) => void
   makeGuided: () => Promise<boolean>
   showChecklist: () => void
   showList: (template: GuidedTemplateId) => void
@@ -218,6 +223,9 @@ const FRESH = {
   settingsSaving: false
 }
 
+/** The computer the form and the Canon rules on screen were typed for. */
+let typedFor = ''
+
 export const useGuided = create<GuidedStore>((set, get) => {
   let seq = 0
   let formSeq = 0
@@ -308,12 +316,30 @@ export const useGuided = create<GuidedStore>((set, get) => {
     }
   }
 
+  /** Android closed the app while a form or the Canon rules held unsaved text: they are opened again as they were. */
+  const restoreTyped = (): void => {
+    const { folder, story, form, canon, screen } = get()
+    if (!folder || !story || form || canon || screen !== 'checklist') return
+    const kept = guidedKept(typedFor)
+    const last = Object.values(kept.forms).filter((k) => sameFolder(k.folder, folder)).sort((a, b) => b.at - a.at)[0]
+    if (last) {
+      const typed = last.form.rev !== null && story.rev > last.form.rev ? rebaseSetup(last.form, story) : last.form
+      set({ form: typed, screen: 'form', listTemplate: last.listTemplate, returnScreen: last.returnScreen, formError: '', conflict: null })
+    } else if (kept.canon[folderKey(folder)] && useGuidedPlan.getState().actsCanon) get().showCanon()
+    else return
+    toast.success('Your unsaved text is still here.')
+  }
+  onGuidedRead(() => {
+    if (get().loaded) restoreTyped()
+  })
+
   return {
     ...FRESH,
     folder: null,
 
     load: async (folder) => {
-      if (get().folder !== null && !sameFolder(get().folder!, folder)) get().reset()
+      if (get().folder !== null && !sameFolder(get().folder!, folder)) get().reset(true)
+      if (get().folder === null) typedFor = link.computerId ?? ''
       const mine = ++seq
       const storyMark = storyEvents
       const planMark = useGuidedPlan.getState().planEventMark()
@@ -340,6 +366,7 @@ export const useGuided = create<GuidedStore>((set, get) => {
           const form = s.form && story && s.form.rev !== null && story.rev > s.form.rev ? rebaseSetup(s.form, story) : s.form
           return { story, form, damaged: got.damaged, docs: got.docs, loaded: true, unsupported: false, error: '', canon: s.canon ? rebaseCanon(s.canon, story) : null }
         })
+        restoreTyped()
         if (planJobs) useGuidedPlan.getState().loadJobs(planJobs, planRunning)
         // S3: the scene rows (step marks, next scene) and the open scene after a reconnect. A 0.53.0 computer refuses the
         // channel; the scene store then says so and everything from S1 and S2 keeps working (11.8).
@@ -367,8 +394,12 @@ export const useGuided = create<GuidedStore>((set, get) => {
       if (folder) await get().load(folder)
     },
 
-    reset: () => {
+    reset: (keepTyped = false) => {
       get().leaveAsk?.(true)
+      if (!keepTyped) {
+        set({ form: null, canon: null })
+        useGuidedPlan.setState({ edits: {}, actDrafts: {} })
+      }
       seq++
       formSeq++
       dismissed.clear()
@@ -399,7 +430,11 @@ export const useGuided = create<GuidedStore>((set, get) => {
     showReady: () => set({ screen: 'ready', listTemplate: null, returnScreen: null }),
     showActs: () => set({ screen: 'acts', listTemplate: null, returnScreen: null }),
 
-    showCanon: () => set((s) => ({ screen: 'canon', listTemplate: null, returnScreen: null, canon: openCanon(s.story) })),
+    showCanon: () =>
+      set((s) => {
+        const kept = s.folder !== null ? guidedKept(typedFor).canon[folderKey(s.folder)] : undefined
+        return { screen: 'canon', listTemplate: null, returnScreen: null, canon: kept ? rebaseCanon(kept, s.story) : openCanon(s.story) }
+      }),
     closeCanon: () => set({ screen: 'checklist', canon: null }),
     setCanonText: (text) => set((s) => (s.canon ? { canon: { ...s.canon, text } } : {})),
     useCanonTheirs: () => set((s) => (s.canon ? { canon: takeCanonTheirs(s.canon) } : {})),
@@ -791,6 +826,24 @@ export const useGuided = create<GuidedStore>((set, get) => {
       patchForm((f) => rebaseSetup(f, story))
     }
   }
+})
+
+// Unsaved text goes to the phone with every change, and from it once it is saved or its screen is closed. Leaving the
+// project without that question (another computer was chosen, for example) changes nothing: there is no folder then.
+useGuided.subscribe((s, p) => {
+  if (s.folder === null || (s.form === p.form && s.canon === p.canon)) return
+  const kept = guidedKept(typedFor)
+  const forms = { ...kept.forms }
+  if (p.form) delete forms[p.form.key]
+  if (s.form && isFormDirty(s.form)) forms[s.form.key] = { folder: s.folder, form: s.form, listTemplate: s.listTemplate, returnScreen: s.returnScreen, at: Date.now() }
+  else if (s.form) delete forms[s.form.key]
+  const canon = { ...kept.canon }
+  const key = folderKey(s.folder)
+  if (s.canon && canonDirty(s.canon)) canon[key] = s.canon
+  else if (s.canon || p.canon) delete canon[key]
+  const size = (o: object): number => Object.keys(o).length
+  // (A form that is only read changes nothing on the phone.)
+  if (size(forms) || size(canon) || size(kept.forms) || size(kept.canon)) keepGuided(typedFor, { forms, canon })
 })
 
 /** Events from the computer: a guided job moved, or the guided story changed. */

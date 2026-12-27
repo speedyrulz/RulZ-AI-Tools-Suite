@@ -30,6 +30,9 @@ interface AdventureStore {
   starting: boolean
   /** A typed action whose job ended without a passage: the play page puts it back in the box. */
   failedAction: string | null
+  /** What is typed in the action box and not sent, per adventure: leaving the page keeps it. */
+  typedActions: Record<string, string>
+  setTypedAction: (adventureId: string, change: (typed: string) => string) => void
   /** A new passage this phone started, not yet looked at for reading aloud (stores/adventureRead.ts). */
   toRead: string | null
   /** The app went to the background. */
@@ -79,7 +82,12 @@ export const useAdventure = create<AdventureStore>((set, get) => {
     finally { set({ starting: false }) }
   }
   return {
-    list: [], error: '', adventure: null, position: null, jobs: {}, ownJobs: [], followedJobs: [], otherNode: null, starting: false, failedAction: null, toRead: null,
+    list: [], error: '', adventure: null, position: null, jobs: {}, ownJobs: [], followedJobs: [], otherNode: null, starting: false, failedAction: null, typedActions: {}, toRead: null,
+    setTypedAction: (id, change) => {
+      const { [id]: typed = '', ...others } = get().typedActions
+      const text = change(typed)
+      set({ typedActions: text ? { ...others, [id]: text } : others })
+    },
     left: () => { for (const id of get().ownJobs) unheard.add(id) },
     load: async () => {
       try { set({ list: await link.invoke('adventure:list'), error: '' }) }

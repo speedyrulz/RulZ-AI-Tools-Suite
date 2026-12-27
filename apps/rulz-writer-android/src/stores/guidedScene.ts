@@ -61,6 +61,7 @@ import {
 import { mimeOf } from '../lib/manuscript'
 import { link } from '../lib/remote'
 import { shareText } from '../lib/share'
+import { guidedKept, keepGuided, onGuidedRead } from './guidedKeep'
 import { useProject } from './project'
 
 /** An Approve that found the scene file changed (or unsaved edits on the computer): both values, and the author chooses. */
@@ -264,6 +265,9 @@ const FRESH = {
 
 const clamp = (s: string, n: number): string => s.trim().slice(0, n)
 const NOTE_MAX = 4000
+
+/** The computer the typed texts in the store were typed for. */
+let typedFor = ''
 
 export const useGuidedScene = create<SceneStore>((set, get) => {
   // Counters that make a late answer harmless: an answer applies only when nothing newer was asked since.
@@ -550,6 +554,13 @@ export const useGuidedScene = create<SceneStore>((set, get) => {
     loadList: async (folder) => {
       // Another project: everything of the old one goes (typed texts of the old project are kept only by the old store state).
       if (get().folder !== null && !sameFolder(get().folder!, folder)) get().reset()
+      // Another computer can have a project in the same folder: each has its own typed texts.
+      const computer = link.computerId ?? ''
+      if (computer !== typedFor) {
+        typedFor = computer
+        const { drafts, notSent } = guidedKept(computer)
+        set({ drafts, notSent })
+      }
       const mine = ++listSeq
       listEvents.clear()
       set({ folder })
@@ -1312,6 +1323,25 @@ export const useGuidedScene = create<SceneStore>((set, get) => {
       }
     }
   }
+})
+
+// Every typed text goes to the phone too: Android may close the app in the background at any time.
+useGuidedScene.subscribe((s, p) => {
+  if (s.drafts === p.drafts && s.notSent === p.notSent) return
+  const kept = guidedKept(typedFor)
+  // (Every fresh view makes new maps of the same texts: those are not written again.)
+  const same = (a: object, b: object): boolean => {
+    const [x, y] = [Object.entries(a), Object.entries(b)]
+    return x.length === y.length && x.every(([k, v]) => (b as Record<string, unknown>)[k] === v)
+  }
+  if (!same(kept.drafts, s.drafts) || !same(kept.notSent, s.notSent)) keepGuided(typedFor, { drafts: s.drafts, notSent: s.notSent })
+})
+onGuidedRead(() => {
+  const { folder, openId, view } = useGuidedScene.getState()
+  const { drafts, notSent } = guidedKept(typedFor)
+  // The open scene was read before these texts were: what no longer fits it is listed as Not sent, as after any view.
+  const settled = folder && openId && view ? settleDrafts(drafts, view, draftPrefix(folder, openId)) : { drafts, notSent: [] }
+  useGuidedScene.setState({ drafts: settled.drafts, notSent: [...notSent, ...settled.notSent] })
 })
 
 /** Events from the computer: a scene job moved, or a scene's summary changed. A 0.53.0 computer never sends them. */

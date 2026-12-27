@@ -15,6 +15,7 @@ import { useHasUnsent } from '../stores/draftSync'
 import { useManuscriptExport } from '../stores/manuscriptExport'
 import { useProject } from '../stores/project'
 import { useUi } from '../stores/ui'
+import { EditSheet } from './EditSheet'
 import { ExportSheet } from './ExportSheet'
 import { MoveSceneSheet } from './MoveSceneSheet'
 import { WhyOff } from './NeedsComputer'
@@ -438,6 +439,12 @@ export function OutlineSheet() {
   )
 }
 
+/** Beats or a note were typed: closing the sheet asks first. (A title or a number is quickly typed again.) */
+export function holdsText(ask: Ask): boolean {
+  if (ask?.kind === 'beats') return ask.value !== ask.before
+  return (ask?.kind === 'plan-chapters' || ask?.kind === 'plan-scenes') && ask.note.trim() !== ''
+}
+
 function AskSheet({
   ask,
   setAsk,
@@ -478,12 +485,13 @@ function AskSheet({
   const destructive = ask?.kind === 'delete-scene' || ask?.kind === 'delete-chapter'
   const conflict = (ask?.kind === 'rename-scene' || ask?.kind === 'rename-chapter' || ask?.kind === 'beats') && ask.conflict === true
   return (
-    <Sheet
+    <EditSheet
       open={!!ask}
-      onOpenChange={(o) => !o && setAsk(null)}
+      changed={holdsText(ask)}
+      onClose={() => setAsk(null)}
       title={title}
       description={conflict ? 'This changed on another screen. Your text is still here. Use it to replace what is there now, or discard it.' : undefined}
-      footer={
+      footer={(close) =>
         conflict ? (
           <>
             <Button onClick={() => setAsk(null)}>Discard mine</Button>
@@ -493,7 +501,7 @@ function AskSheet({
           </>
         ) : (
           <>
-            <Button onClick={() => setAsk(null)}>Cancel</Button>
+            <Button onClick={close}>Cancel</Button>
             <Button variant={destructive ? 'danger' : 'primary'} onClick={onSubmit}>
               {destructive ? 'Move to trash' : ask?.kind === 'plan-chapters' || ask?.kind === 'plan-scenes' ? 'Ask the AI' : 'Done'}
             </Button>
@@ -519,7 +527,7 @@ function AskSheet({
         {ask?.kind === 'delete-scene' && <p className="text-[15px] text-muted">The scene’s text goes to this project’s trash on the computer. You can restore it from Trash. A chapter always keeps at least one scene.</p>}
         {ask?.kind === 'delete-chapter' && <p className="text-[15px] text-muted">The chapter and its {sceneCount(ask.id)} scenes go to this project’s trash on the computer. You can restore them from Trash.</p>}
       </div>
-    </Sheet>
+    </EditSheet>
   )
 }
 

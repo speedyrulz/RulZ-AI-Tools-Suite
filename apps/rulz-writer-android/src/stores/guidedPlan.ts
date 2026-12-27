@@ -21,6 +21,7 @@ import {
   type ProposalEdit
 } from '../lib/guidedPlan'
 import { link } from '../lib/remote'
+import { folderKey, guidedKept, keepGuided, onGuidedRead, type KeptPlan } from './guidedKeep'
 import { useProject } from './project'
 
 /** Where a Fix it or Open button wants the chapter guide to go once it is shown. */
@@ -136,6 +137,15 @@ function keepKnown<T>(map: Record<string, T>, plan: GuidedPlanFile | null): Reco
   return Object.fromEntries(Object.entries(map).filter(([id]) => ids.has(id)))
 }
 
+/** The computer the edits in the store were made for. */
+let typedFor = ''
+
+/** The edits for a plan: the ones on screen, and those kept on the phone from before the app was closed. */
+function typedEdits(folder: string, plan: GuidedPlanFile | null, now: KeptPlan): KeptPlan {
+  const kept = guidedKept(typedFor).plans[folderKey(folder)]
+  return { edits: keepKnown({ ...kept?.edits, ...now.edits }, plan), actDrafts: keepKnown({ ...kept?.actDrafts, ...now.actDrafts }, plan) }
+}
+
 export const useGuidedPlan = create<GuidedPlanStore>((set, get) => {
   const dismissed = new Set<string>()
   let refreshSeq = 0
@@ -165,6 +175,7 @@ export const useGuidedPlan = create<GuidedPlanStore>((set, get) => {
 
     applyGet: (folder, got, mark) => {
       const same = get().folder !== null && sameFolder(get().folder!, folder)
+      if (!same) typedFor = link.computerId ?? ''
       set((s) => {
         // A guided:planChanged event that came while this answer was on its way brought a newer plan: the older one is not
         // installed. Only then: without such an event the answer is the truth, even with a lower rev (the file was made anew).
@@ -181,8 +192,7 @@ export const useGuidedPlan = create<GuidedPlanStore>((set, get) => {
           twoModels: got.twoModels === true,
           plan,
           damaged: older ? s.damaged : (got.planDamaged ?? null),
-          edits: keepKnown(same ? s.edits : {}, plan),
-          actDrafts: keepKnown(same ? s.actDrafts : {}, plan),
+          ...typedEdits(folder, plan, same ? s : FRESH),
           conflicts: keepKnown(same ? s.conflicts : {}, plan)
         }
       })
@@ -197,8 +207,7 @@ export const useGuidedPlan = create<GuidedPlanStore>((set, get) => {
         supported: true,
         plan: change.plan,
         damaged: change.damaged,
-        edits: keepKnown(s.edits, change.plan),
-        actDrafts: keepKnown(s.actDrafts, change.plan),
+        ...typedEdits(change.folder, change.plan, s),
         conflicts: keepKnown(s.conflicts, change.plan)
       }))
     },
@@ -481,6 +490,21 @@ export const useGuidedPlan = create<GuidedPlanStore>((set, get) => {
       }
     }
   }
+})
+
+// Every edit goes to the phone too. Without a plan (its file is damaged, for example) the store has forgotten them, but
+// they are still the author's; and leaving the project (no folder) is not a change of them.
+useGuidedPlan.subscribe((s, p) => {
+  if (s.folder === null || s.plan === null || (s.edits === p.edits && s.actDrafts === p.actDrafts)) return
+  const { plans } = guidedKept(typedFor)
+  const key = folderKey(s.folder)
+  const { [key]: had, ...others } = plans
+  const some = Object.keys(s.edits).length > 0 || Object.keys(s.actDrafts).length > 0
+  if (some || had) keepGuided(typedFor, { plans: some ? { ...others, [key]: { edits: s.edits, actDrafts: s.actDrafts } } : others })
+})
+onGuidedRead(() => {
+  const s = useGuidedPlan.getState()
+  if (s.folder !== null && s.plan !== null) useGuidedPlan.setState(typedEdits(s.folder, s.plan, s))
 })
 
 function omit<T>(map: Record<string, T>, key: string): Record<string, T> {

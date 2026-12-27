@@ -1,6 +1,6 @@
 import { toast } from 'sonner'
 import { create } from 'zustand'
-import { sameComputer, type Computer } from '../lib/computers'
+import { knownAs, type Computer } from '../lib/computers'
 import { deviceName, loadPref, savePref } from '../lib/native'
 import { link, type LinkState } from '../lib/remote'
 
@@ -64,7 +64,7 @@ export const useLink = create<LinkStore>((set, get) => {
     },
 
     add: async (computer) => {
-      const existing = get().computers.find((c) => sameComputer(c, computer))
+      const existing = knownAs(get().computers, computer)
       const saved: Computer = { ...computer, id: existing?.id ?? crypto.randomUUID() }
       set((s) => ({ computers: [...s.computers.filter((c) => c.id !== saved.id), saved], currentId: saved.id }))
       await persist()

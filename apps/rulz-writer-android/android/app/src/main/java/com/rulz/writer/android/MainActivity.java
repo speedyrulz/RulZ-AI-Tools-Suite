@@ -15,6 +15,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(CapturePlugin.class);
         registerPlugin(TtsPlugin.class);
         registerPlugin(ShareOutPlugin.class);
+        registerPlugin(SafePrefsPlugin.class);
         restored = savedInstanceState != null;
         // The link the app was first started with (a pairing code, the Quick note shortcut) was handled already when Android
         // makes the activity again, or when it is opened from the recent apps. Before super.onCreate, which reads it.

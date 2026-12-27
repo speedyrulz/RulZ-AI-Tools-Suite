@@ -492,7 +492,12 @@ function ProposalCard({ job }: { job: WritingJob }) {
   const dismiss = useJobs((s) => s.dismiss)
   const state = useProject((s) => s.state)
   const [busy, setBusy] = useState(false)
-  const [summary, setSummary] = useState(result?.kind === 'summary' ? result.reply.summary : '')
+  const written = result?.kind === 'summary' ? result.reply.summary : ''
+  // A summary changed by hand is kept on the phone like text typed over a prose result, also when the sheet is closed.
+  const typed = useResultPicks((s) => s.picks[pickKey(pickComputer(), job.id, 0)])?.edit
+  const summary = typed ?? written
+  const setSummary = (text: string): void => useResultPicks.getState().setEdit(job, 0, written, text === written ? undefined : text, placeOf(job))
+  const [asking, setAsking] = useState(false)
   const retry = useRetry(job, busy)
   if (!result || !state || (result.kind !== 'summary' && result.kind !== 'chapters' && result.kind !== 'scenes')) return <PlainCard job={job} />
 
@@ -515,7 +520,7 @@ function ProposalCard({ job }: { job: WritingJob }) {
   const refs = result.kind === 'scenes' ? resolveSceneRefs(state.bible, result.reply.scenes).scenes : []
   return (
     <JobShell job={job} hasResult>
-      {result.kind === 'summary' && <Textarea rows={6} aria-label="Summary" value={summary} onChange={(e) => setSummary(e.target.value)} />}
+      {result.kind === 'summary' && <Textarea rows={6} aria-label="Summary" value={summary} disabled={busy} onChange={(e) => setSummary(e.target.value)} />}
       {result.kind === 'chapters' && (
         <ol className="space-y-2">
           {result.reply.chapters.map((c, i) => (
@@ -549,16 +554,20 @@ function ProposalCard({ job }: { job: WritingJob }) {
       {(result.kind === 'chapters' || result.kind === 'scenes') && result.unresolved.length > 0 && (
         <p className="text-[12.5px] text-warn">Not in the story bible: {result.unresolved.join(', ')}. They are left out.</p>
       )}
-      {retry.reason}
-      <div className="flex flex-wrap justify-end gap-2">
-        <Button variant="ghost" disabled={busy} onClick={() => void dismiss(job.id)}>
-          Reject
-        </Button>
-        {retry.button}
-        <Button variant="primary" disabled={busy || (result.kind === 'summary' && !summary.trim())} onClick={() => void accept()}>
-          {busy ? <Spinner /> : <Check size={16} />} Accept
-        </Button>
-      </div>
+      {!asking && retry.reason}
+      {asking ? (
+        <AskFirst question="Reject this result? The text you changed by hand is lost." no="Keep it" yes="Reject" onNo={() => setAsking(false)} onYes={() => void dismiss(job.id)} />
+      ) : (
+        <div className="flex flex-wrap justify-end gap-2">
+          <Button variant="ghost" disabled={busy} onClick={() => (typed?.trim() ? setAsking(true) : void dismiss(job.id))}>
+            Reject
+          </Button>
+          {retry.button}
+          <Button variant="primary" disabled={busy || (result.kind === 'summary' && !summary.trim())} onClick={() => void accept()}>
+            {busy ? <Spinner /> : <Check size={16} />} Accept
+          </Button>
+        </div>
+      )}
     </JobShell>
   )
 }
