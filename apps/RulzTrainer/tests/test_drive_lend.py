@@ -934,6 +934,17 @@ def test_get_replaces_nothing_unless_the_file_is_right(google, drive, big, tmp_p
     assert [f.name for f in tmp_path.glob("a.bin*")] == ["a.bin"]
 
 
+def test_get_leaves_a_file_that_comes_there_meanwhile_when_asked_to(google, drive, big, tmp_path):
+    to = tmp_path / "b.bin"
+    with pytest.raises(rd.DriveError) as e:
+        drive.get(big, to, progress=lambda done, total: to.write_bytes(b"mine"), over=False)
+    assert e.value.kind == "local" and "b.bin came there" in e.value.message
+    assert to.read_bytes() == b"mine" and [f.name for f in tmp_path.glob("b.bin*")] == ["b.bin"]
+    to.unlink()
+    drive.get(big, to, over=False)
+    assert sha(to.read_bytes()) == big["sha256"] and [f.name for f in tmp_path.glob("b.bin*")] == ["b.bin"]
+
+
 def test_get_clears_what_an_ended_program_left_and_asks_for_space(google, drive, big, tmp_path, ended, monkeypatch):
     old, live = tmp_path / f"a.bin.{ended}-0123abcd.part", tmp_path / f"a.bin.{os.getpid()}-0123abcd.part"
     mine = tmp_path / "a.bin.old.part"

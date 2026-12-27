@@ -271,10 +271,17 @@ def test_a_restart_in_the_middle_of_that_upload_goes_on_with_it(dw):
     assert kinds(dw, "fetch_from_drive") == ["fetch_from_drive"]  # (Google is not asked again)
 
 
-@pytest.mark.parametrize("change", ["no folder", "changed"])
+@pytest.mark.parametrize("change", ["no folder", "changed", "saved again"])
 def test_without_the_same_folder_here_the_send_ends_with_googles_reason(dw, change):
-    dw.anna(folder=change == "changed", save_cache=False)
+    dw.anna(folder=change != "no folder", save_cache=False)
     send = dw.create(config=cfg())
+    if change == "saved again":  # (the folder is that of another zip now: not what this send was made with)
+        def again():
+            (dw.ds / "anna" / "2.png").write_bytes(b"new")
+            with drivezip._edit(dw.ds) as sources:
+                sources["anna"].update(uid="b" * 16, sha256="b" * 64,
+                                       packed={"digest": hfzip.folder_digest(dw.ds / "anna")})
+        dw.files.on_fetch = again
     if change == "changed":  # (while Google is asked: before that, the plan itself takes the folder)
         dw.files.on_fetch = lambda: (dw.ds / "anna" / "2.png").write_bytes(b"new")
     dw.files.drive_errors = [rulz_files.FilesError("Google did not hand it out.", "withheld")]
