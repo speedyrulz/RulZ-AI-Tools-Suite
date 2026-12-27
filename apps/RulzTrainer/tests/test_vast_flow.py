@@ -1,6 +1,7 @@
 """A workflow's rental from rent to delete (scripts/vast/rulz_send.py, docs/vast-send-contract.md section 15), over
 fakes: the real manager and Fleet, the real program with the hour limit on a fake machine, a fake vast.ai. Nothing here
 rents or opens a connection."""
+import os
 import hashlib
 import json
 import re
@@ -759,3 +760,29 @@ def test_an_older_program_with_the_lock_makes_a_workflow_wait(w):
         w.rent()  # a send made by hand never asks
     finally:
         old.close()
+
+
+def test_a_change_of_holder_is_no_older_version(tmp_path):
+    """The two locks are taken and given back one after the other: a look in between waits a moment for the rest, and
+    a workflow's step does not end with 'An older version of the Trainer runs the rented machines'."""
+    import threading
+
+    from rulz_fleet import try_lock
+
+    note = tmp_path / "send.rules.json"
+    held = try_lock(tmp_path / "send.lock")  # (given back: the second lock and the note went first)
+    timer = threading.Timer(0.2, held.close)
+    timer.start()
+    assert rs.holder_state(tmp_path) == "free"
+    timer.join()
+    held, rules = try_lock(tmp_path / "send.lock"), []  # (taken: the second lock and the note come after)
+
+    def say():
+        note.write_text(json.dumps({"rules": rs.RULES, "pid": os.getpid()}), encoding="utf-8")
+        rules.append(try_lock(tmp_path / "send.rules.lock"))
+    timer = threading.Timer(0.2, say)
+    timer.start()
+    assert rs.holder_state(tmp_path) == "new"
+    timer.join()
+    rules[0].close()
+    held.close()
