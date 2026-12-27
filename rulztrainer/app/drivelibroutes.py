@@ -220,7 +220,7 @@ def download_lora(uid: str, folder: Path, *, drive, library, runs=lambda: [], pr
             _going_down[uid] = target
         try:
             drive.get(entry, target, progress=drivezip._steps(progress)(f"Downloading {name}", entry["size"], 0.0, 1.0),
-                      cancel=cancel)
+                      cancel=cancel, over=False)
         finally:
             with _guard:
                 _going_down.pop(uid, None)

@@ -1080,10 +1080,12 @@ class Drive:
                 raise trouble
             self._pause(min(60, 2 ** fails), cancel)
 
-    def get(self, entry: dict, path, *, progress: Callable[[int, int], None] | None = None, cancel=None) -> None:
+    def get(self, entry: dict, path, *, progress: Callable[[int, int], None] | None = None, cancel=None,
+            over: bool = True) -> None:
         """Download a kept file to `path` on this PC, with this PC's own sign-in; nothing is shared for it. The bytes go
         to a file of this call's own beside it, <name>.<pid>-<random>.part, which takes the place of `path` once its
-        size and checksum are the record's, and is deleted on every other way out. progress and cancel: as for put."""
+        size and checksum are the record's, and is deleted on every other way out. progress and cancel: as for put.
+        over False: a file that has come to `path` meanwhile stays as it is (DriveError "local")."""
         entry, path = _entry(entry), Path(path)
         _stopped(cancel)
         found = problem(entry, self._get(entry["id"]))
@@ -1102,7 +1104,14 @@ class Drive:
                 self._fetch(entry, f, _forward(progress, entry["size"]), cancel)
                 f.flush()
                 os.fsync(f.fileno())
-            os.replace(part, path)
+            if over:
+                os.replace(part, path)
+            elif os.name == "nt":
+                os.rename(part, path)  # (refused by Windows when there is a file)
+            else:
+                os.link(part, path)  # (the same; the .part name goes below)
+        except FileExistsError:
+            raise DriveError("local", f"Another file called {path.name} came there meanwhile: try again.") from None
         except OSError as e:
             raise DriveError("local", f"The file could not be written on this PC ({type(e).__name__}).") from None
         finally:

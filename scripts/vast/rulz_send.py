@@ -2399,7 +2399,7 @@ class SendManager:
         try:
             final = self._hf_zip_folder(s, ds, have, marks, base, total)
         except rulz_files.FilesError as e:
-            if not in_drive(ds) or e.kind not in KEPT_BACK or not self._folder_here(s, name):
+            if not in_drive(ds) or e.kind not in KEPT_BACK or not self._folder_here(s, ds):
                 raise
 
             def change(x):
@@ -2412,9 +2412,11 @@ class SendManager:
             self._put_back_cache(s, ds, final)
         return None
 
-    def _folder_here(self, s: dict, name: str) -> bool:
-        """Whether the folder of a dataset whose zip is in Google Drive is on this PC and still what the zip holds."""
-        return any(r["name"] == name and r["here"] for r in rulz_plan.drive_zips(self._datasets_root(s)))
+    def _folder_here(self, s: dict, ds: dict) -> bool:
+        """Whether the folder of a dataset whose zip is in Google Drive is on this PC and still what that zip holds: the
+        zip of this send's plan, not one that was saved meanwhile."""
+        return any(r["name"] == ds["name"] and r["here"] and r["uid"] == ds["source"].get("uid")
+                   for r in rulz_plan.drive_zips(self._datasets_root(s)))
 
     def _fetch_zip(self, remote_, source: dict, dest: str, **ways) -> None:
         """The instance downloads a zip or a saved cache from where it is kept."""
