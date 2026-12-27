@@ -199,7 +199,7 @@ export function SliderField({
         onChange={(e) => onChange(Number(e.target.value))}
         className="h-5 min-w-0 flex-1 cursor-pointer accent-accent"
       />
-      <NumberInput value={Number(value.toFixed(4))} onCommit={onChange} min={min} max={max} step={step} className={compact ? 'h-8 w-[88px]' : 'w-[88px]'} />
+      <NumberInput ariaLabel={`${label}, number`} value={Number(value.toFixed(4))} onCommit={onChange} min={min} max={max} step={step} className={compact ? 'h-8 w-[88px]' : 'w-[88px]'} />
     </div>
   )
 }

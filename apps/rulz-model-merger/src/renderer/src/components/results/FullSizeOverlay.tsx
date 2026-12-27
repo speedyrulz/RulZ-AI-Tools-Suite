@@ -8,7 +8,7 @@ import { zoomOffReason } from '../../lib/zoom'
 import { cellWhereText, columnLabel, keyDirection, neighbour, neighbourOnPage, rowLabel, sameCell, slotOf, type Direction } from '../../lib/results'
 import { useGrid } from '../../stores/grid'
 import { useResults } from '../../stores/results'
-import { Badge, Button, DialogMark } from '../ui'
+import { Badge, Button, DialogMark, useReturnFocus } from '../ui'
 import { saveCellImage, saveMix } from './actions'
 import { useClips } from './ClipPlayer'
 import { CellImage, StarButton } from './parts'
@@ -16,7 +16,7 @@ import { ScoreLine } from './ScoreLine'
 import { ZoomInButton } from './ZoomIn'
 
 /** The open cell large. Arrow keys move along the row and column (within the page, with a second setting), Esc closes;
- *  focus stays inside and returns to the cell. */
+ *  focus stays inside and returns to the cell it was opened from. */
 export function FullSizeOverlay({ job }: { job: GridJob }) {
   const open = useResults((s) => s.open)
   const setOpen = useResults((s) => s.setOpen)
@@ -110,12 +110,14 @@ export function FullSizeFrame({
   const selection = useResults((s) => s.selection)
   const assign = useResults((s) => s.assign)
   const slot = open ? slotOf(selection, open) : null
+  const giveBack = useReturnFocus(open !== null)
 
   return (
     <DialogPrimitive.Root open={open !== null} onOpenChange={(o) => !o && setOpen(null)}>
       <DialogPrimitive.Portal>
         <DialogPrimitive.Overlay className="fixed inset-0 z-40 bg-scrim backdrop-blur-[2px]" />
         <DialogPrimitive.Content
+          onCloseAutoFocus={giveBack}
           className="fixed inset-4 z-50 flex flex-col rounded-xl border border-border bg-panel focus:outline-none"
           onKeyDown={(e) => {
             const dir = keyDirection(e.key)

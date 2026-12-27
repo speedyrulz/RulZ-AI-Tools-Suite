@@ -156,9 +156,13 @@ export function ReviewCard({ taskId, report }: { taskId: string; report: ReviewR
       {(canFix || canLook) && (
         <div className="mt-2.5 flex flex-wrap items-center gap-2">
           {canFix && (
-            <Button size="sm" disabled={busy} title={busy ? REVIEW_WAIT : undefined} onClick={() => void fixReview(taskId)}>
-              <Wrench size={13} /> Fix these
-            </Button>
+            <Tooltip content={busy ? (notNow ?? REVIEW_WAIT) : 'Ask me to fix what this second look found'}>
+              <span>
+                <Button size="sm" disabled={busy} onClick={() => void fixReview(taskId)}>
+                  <Wrench size={13} /> Fix these
+                </Button>
+              </span>
+            </Tooltip>
           )}
           {canLook && (
             <Tooltip content={notNow ?? LOOK_HINT}>

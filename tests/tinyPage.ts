@@ -91,6 +91,20 @@ export class TinyElement extends TinyNode {
   all(tag: string): TinyElement[] {
     return this.childNodes.flatMap((c) => (c instanceof TinyElement ? [...(c.tagName === tag.toUpperCase() ? [c] : []), ...c.all(tag)] : []))
   }
+  /** The first element in the page's order that a list such as `[data-autofocus], input` names (only tags and attributes). */
+  querySelector(list: string): TinyElement | null {
+    const wanted = list.split(',').map((s) => s.trim())
+    const fits = (e: TinyElement): boolean => wanted.some((w) => (w.startsWith('[') ? w.slice(1, -1) in e.attributes : e.tagName === w.toUpperCase()))
+    for (const c of this.childNodes) {
+      if (!(c instanceof TinyElement)) continue
+      const found = fits(c) ? c : c.querySelector(list)
+      if (found) return found
+    }
+    return null
+  }
+  matches(tag: string): boolean {
+    return this.tagName === tag.toUpperCase()
+  }
   /** The button with this text, or this `aria-label` or `title`. */
   button(name: string): TinyElement {
     const found = this.all('button').find((b) => [b.textContent, b.attributes['aria-label'], b.attributes.title].some((x) => x === name))
@@ -98,7 +112,7 @@ export class TinyElement extends TinyNode {
     return found
   }
   /** Calls the handler the component gave this element. */
-  handle(name: 'onClick' | 'onChange', event: Record<string, unknown> = {}): void {
+  handle(name: 'onClick' | 'onChange' | 'onKeyDown' | 'onMouseMove', event: Record<string, unknown> = {}): void {
     const key = Object.keys(this).find((k) => k.startsWith('__reactProps$'))!
     const props = (this as unknown as Record<string, Record<string, Listener>>)[key]
     props[name]({ stopPropagation: () => undefined, preventDefault: () => undefined, target: this, ...event })
@@ -112,6 +126,16 @@ export async function tinyPage(rulz: unknown): Promise<{ body: TinyElement; act:
     activeElement: null,
     documentElement: { classList: { toggle: () => undefined }, style: {} },
     querySelector: () => null,
+    getElementById: (id: string): TinyElement | null => {
+      const find = (n: TinyNode): TinyElement | null => {
+        for (const c of n.childNodes) {
+          const found = c instanceof TinyElement && c.attributes.id === id ? c : find(c)
+          if (found) return found
+        }
+        return null
+      }
+      return find(document)
+    },
     createElement: (tag: string) => new TinyElement(1, tag.toUpperCase(), document),
     createElementNS: (_: string, tag: string) => new TinyElement(1, tag.toUpperCase(), document),
     createTextNode: (text: string) => Object.assign(new TinyNode(3, '#text', document), { data: text })

@@ -408,7 +408,7 @@ Recorded sessions are saved exactly as the model saw them, so you can grade them
 **The Sessions and training data card**
 
 - It lists every RE chat with its recorded rounds and grade; the buttons above the list show only one grade.
-- Each row can open its chat, and its bin button deletes the recorded data but keeps the chat.
+- Each row can open its chat, and its bin button deletes the recorded data but keeps the chat. It asks first, and the data goes to the Recycle Bin (0.107.5+; it is deleted for good when Windows cannot move it there).
 - **Data folder** opens `re-data`.
 
 </details>

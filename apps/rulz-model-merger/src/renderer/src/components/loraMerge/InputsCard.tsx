@@ -22,6 +22,7 @@ function Weight({ label, value, onChange }: { label: string; value: number; onCh
         className="h-5 min-w-0 flex-1 cursor-pointer accent-accent"
       />
       <NumberInput
+        ariaLabel={`${label}, number`}
         value={Number(value.toFixed(4))}
         onCommit={onChange}
         min={-LORA_WEIGHT_LIMIT}

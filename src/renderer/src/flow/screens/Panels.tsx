@@ -16,6 +16,16 @@ export function Search({ onClose }: { onClose: () => void }): React.JSX.Element 
   useModal(box, onClose)
   const found = useMemo(() => searchEntries(overview.state === 'ready' ? overview.data.runs : [], q), [overview, q])
   useEffect(() => setAt(0), [q])
+  useEffect(() => {
+    document.getElementById(`${list}-${at}`)?.scrollIntoView({ block: 'nearest' })
+  }, [at, q, list])
+  // Where the mouse was: a list that scrolls under a mouse at rest must not take the highlight back.
+  const pointer = useRef<{ x: number; y: number } | null>(null)
+  const point = (e: React.MouseEvent, i: number): void => {
+    const last = pointer.current
+    pointer.current = { x: e.screenX, y: e.screenY }
+    if (last && (last.x !== e.screenX || last.y !== e.screenY)) setAt(i)
+  }
   const open = (i: number): void => {
     const e = found[i]
     if (!e) return
@@ -48,7 +58,7 @@ export function Search({ onClose }: { onClose: () => void }): React.JSX.Element 
         <ul className="fl-results" id={list} role="listbox" aria-label="Results">
           {found.length === 0 && <li className="fl-results__none" role="option" aria-selected={false}>Nothing matches “{q}”.</li>}
           {found.map((e, i) => (
-            <li key={e.key} id={`${list}-${i}`} role="option" aria-selected={i === at} className={`rz-menu__item${i === at ? ' is-highlighted' : ''}`} onMouseMove={() => setAt(i)} onClick={() => open(i)}>
+            <li key={e.key} id={`${list}-${i}`} role="option" aria-selected={i === at} className={`rz-menu__item${i === at ? ' is-highlighted' : ''}`} onMouseMove={(e) => point(e, i)} onClick={() => open(i)}>
               <span className="fl-grow"><span className="rz-row__name">{e.title}</span><br /><span className="rz-row__meta">{e.sub}</span></span>
             </li>
           ))}

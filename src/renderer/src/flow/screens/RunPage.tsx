@@ -23,6 +23,37 @@ import { Machines, VAST_INSTANCES } from './Machines'
 
 const num = (n: number): string => n.toLocaleString('en-US')
 
+/** The question before a plain Close: it ends the run for good, which the word alone does not say. */
+function CloseRun({ view, onClose }: { view: RunView; onClose: () => void }): React.JSX.Element {
+  const { flow, fail } = useData()
+  const [busy, setBusy] = useState(false)
+  const rented = leftMachines(view.money).length > 0 || (view.money?.unread.length ?? 0) > 0
+  const close = async (): Promise<void> => {
+    setBusy(true)
+    const no = await flow.send(view.id, { request: 'close' })
+    setBusy(false)
+    if (no) fail(no)
+    else onClose()
+  }
+  return (
+    <Dialog
+      id="close-run"
+      title={`Close ${view.name} for good?`}
+      desc="It cannot be started or resumed again."
+      onClose={onClose}
+      foot={
+        <>
+          <button type="button" className="rz-btn rz-btn--ghost" data-autofocus onClick={onClose}>Keep it open</button>
+          <button type="button" className="rz-btn rz-btn--danger" disabled={busy} onClick={() => void close()}>Close the run</button>
+        </>
+      }
+    >
+      <p className="fl-p">Its programs that still run are ended. Its files stay in their folder.</p>
+      {rented && <StatusLine tone="warn">What it rented on vast.ai is ended too, as far as that is possible. A machine that is stopped already, or has files that are not on this PC, is not deleted: it costs money each day until you delete it.</StatusLine>}
+    </Dialog>
+  )
+}
+
 function CloseAnyway({ view, onClose }: { view: RunView; onClose: () => void }): React.JSX.Element {
   const { flow, fail } = useData()
   const rows = closeRows(view)
@@ -173,6 +204,7 @@ export function RunPage({ id, onDraft }: { id: RunId; onDraft: SetDraft }): Reac
 export function Run({ view, onDraft }: { view: RunView; onDraft: SetDraft }): React.JSX.Element {
   const { flow, fail, overview, answered } = useData()
   const [boxOpen, setBoxOpen] = useState(false)
+  const [closing, setClosing] = useState(false)
   const [busy, setBusy] = useState(false)
   const w = view.workflow
   const offers = offersOf(w, view.state, view.alive, view.lost)
@@ -331,7 +363,7 @@ export function Run({ view, onDraft }: { view: RunView; onDraft: SetDraft }): Re
                 <button type="button" className="rz-btn rz-btn--secondary" aria-haspopup="dialog" onClick={() => setBoxOpen(true)}><I.OctagonX className="rz-icon" aria-hidden />Close anyway</button>
               </>
             ) : offers.close && !finished ? (
-              <button type="button" className="rz-btn rz-btn--secondary" disabled={busy} onClick={() => void send({ request: 'close' })}><I.X className="rz-icon" aria-hidden />Close</button>
+              <button type="button" className="rz-btn rz-btn--secondary" aria-haspopup="dialog" disabled={busy} onClick={() => setClosing(true)}><I.X className="rz-icon" aria-hidden />Close</button>
             ) : null}
           </>
         }
@@ -423,6 +455,7 @@ export function Run({ view, onDraft }: { view: RunView; onDraft: SetDraft }): Re
         )}
         {log.length > shown.length && <div><button type="button" className="rz-btn rz-btn--ghost rz-btn--sm" onClick={() => setAll(true)}>Show all {log.length}</button></div>}
       </PanelCard>
+      {closing && offers.close && !offers.closeAnyway && !finished && <CloseRun view={view} onClose={() => setClosing(false)} />}
       {boxOpen && offers.closeAnyway && <CloseAnyway view={view} onClose={() => setBoxOpen(false)} />}
     </>
   )

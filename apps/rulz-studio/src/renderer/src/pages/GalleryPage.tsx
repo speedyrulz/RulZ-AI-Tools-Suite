@@ -30,10 +30,12 @@ export function BulkEdit({
   tagMany: (ids: string[], tag: string, mode: 'add' | 'remove') => Promise<void>
 }) {
   const [text, setText] = useState('')
+  const [chosen, setChosen] = useState('')
   // The tags the selected pictures carry; every tag when some of them are not on the loaded list, or the list would lie.
   const picked = new Set(selected)
   const loaded = items.filter((i) => picked.has(i.id))
   const removable = loaded.length === selected.length ? [...new Set(loaded.flatMap((i) => i.tags))].sort() : tags
+  const toRemove = removable.includes(chosen) ? chosen : ''
   const add = (): void => {
     const t = text.trim()
     if (!t || busy) return
@@ -67,19 +69,30 @@ export function BulkEdit({
         Add tag
       </Button>
       <Select
-        aria-label="Remove tag"
+        aria-label="Tag to remove from the selected pictures"
         className="h-8 w-36"
-        value=""
+        value={toRemove}
         disabled={removable.length === 0}
-        onChange={(e) => void tagMany(selected, e.target.value, 'remove')}
+        onChange={(e) => setChosen(e.target.value)}
       >
-        <option value="">Remove tag</option>
+        <option value="">Tag to remove</option>
         {removable.map((t) => (
           <option key={t} value={t}>
             {t}
           </option>
         ))}
       </Select>
+      <Button
+        size="sm"
+        disabled={!toRemove}
+        onClick={() => {
+          // Chosen for this once: it must not come back by itself for the next selection.
+          setChosen('')
+          void tagMany(selected, toRemove, 'remove')
+        }}
+      >
+        Remove tag
+      </Button>
     </fieldset>
   )
 }

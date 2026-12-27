@@ -15,6 +15,7 @@ import { useRag } from '../../stores/rag'
 import { NOT_SUPPORTED, supportsOf } from '../../lib/cloud'
 import { textToStops } from '../../lib/auditHelpers'
 import { formatCompact } from '../../lib/format'
+import { ConfirmDialog } from '../remote/ConfirmDialog'
 import { Button, Dialog, Field, IconButton, Input, NumberInput, Select, Slider, Switch, Textarea } from '../ui'
 import { AdapterPanel } from './AdapterPanel'
 
@@ -334,7 +335,7 @@ function DocumentsSection() {
     <Section
       title="Document folders"
       action={
-        <button className="text-[11px] text-muted hover:text-accent" onClick={() => setPage('settings')}>
+        <button className="text-[11px] text-muted hover:text-accent-text" onClick={() => setPage('settings')}>
           Manage
         </button>
       }
@@ -379,7 +380,7 @@ function ToolsSection() {
     <Section
       title="Tools (MCP)"
       action={
-        <button className="text-[11px] text-muted hover:text-accent" onClick={() => setPage('mcp')}>
+        <button className="text-[11px] text-muted hover:text-accent-text" onClick={() => setPage('mcp')}>
           Manage
         </button>
       }
@@ -399,7 +400,7 @@ function ToolsSection() {
           <div className="flex items-center justify-between text-[11px] text-muted">
             <span>Loaded in this chat</span>
             {loaded.length > 0 && (
-              <button className="hover:text-accent" onClick={() => mutate((c) => ({ ...c, activeTools: [] }))}>
+              <button className="hover:text-accent-text" onClick={() => mutate((c) => ({ ...c, activeTools: [] }))}>
                 Clear
               </button>
             )}
@@ -439,6 +440,7 @@ export function InferencePanel() {
   const updateSettings = useApp((s) => s.updateSettings)
   const [saveOpen, setSaveOpen] = useState(false)
   const [presetName, setPresetName] = useState('')
+  const [deleting, setDeleting] = useState<{ id: string; name: string } | null>(null)
   const [varietyOpen, setVarietyOpen] = useState(false)
   // An OpenRouter model honours only some settings; the rest are greyed. Undefined for local and rented models.
   // The entry is picked from the store and the rest worked out here: a selector that makes a new object each time renders forever.
@@ -473,7 +475,7 @@ export function InferencePanel() {
               <Save size={13} />
             </IconButton>
             {activePreset && (
-              <IconButton size="sm" label="Delete preset" onClick={() => void deletePreset(activePreset.id)}>
+              <IconButton size="sm" label="Delete preset" onClick={() => setDeleting(activePreset)}>
                 <Trash2 size={13} />
               </IconButton>
             )}
@@ -493,6 +495,7 @@ export function InferencePanel() {
       <Section title="System prompt">
         <Textarea
           rows={7}
+          aria-label="System prompt"
           className="max-h-[40vh] min-h-24"
           placeholder="You are a helpful assistant…"
           value={current.systemPrompt}
@@ -552,7 +555,7 @@ export function InferencePanel() {
           />
         </Field>
         {!!s.jsonSchema && (
-          <Textarea rows={8} className="font-mono text-xs" value={s.jsonSchema} onChange={(e) => setS('jsonSchema', e.target.value)} />
+          <Textarea rows={8} aria-label="JSON schema" className="font-mono text-xs" value={s.jsonSchema} onChange={(e) => setS('jsonSchema', e.target.value)} />
         )}
       </Section>
 
@@ -599,6 +602,18 @@ export function InferencePanel() {
           <Input autoFocus placeholder="Preset name" value={presetName} onChange={(e) => setPresetName(e.target.value)} />
         </div>
       </Dialog>
+      <ConfirmDialog
+        open={!!deleting}
+        title="Delete this preset?"
+        lines={[`“${deleting?.name}” is deleted for good.`, 'This chat keeps its system prompt and sampling settings.']}
+        confirmLabel="Delete"
+        variant="danger"
+        onCancel={() => setDeleting(null)}
+        onConfirm={() => {
+          if (deleting) void deletePreset(deleting.id)
+          setDeleting(null)
+        }}
+      />
     </aside>
   )
 }

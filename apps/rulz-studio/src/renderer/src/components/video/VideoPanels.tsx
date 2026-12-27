@@ -3,7 +3,7 @@ import { FreeMemoryButton } from '../FreeMemoryButton'
 import { MAX_SEED } from '@shared/types'
 import { EXTEND_MIN_FRAMES, EXTEND_OVERLAP, VIDEO_FRAME_STEP, VIDEO_MAX_FRAMES, VIDEO_MAX_SECONDS, VIDEO_MIN_SECONDS, extendMaxLength, extendProblem } from '@shared/video'
 import { AlertTriangle, ChevronDown, Clapperboard, Dices, FolderOpen, Loader2, Plus, StretchHorizontal, X } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../../lib/api'
 import {
   STRENGTH_MAX,
@@ -413,15 +413,21 @@ export function VideoLoraStack() {
   const recipe = useVideo((s) => s.recipe())
   const catalog = useCatalog((s) => s.loras)
   const [adding, setAdding] = useState(false)
+  const addButton = useRef<HTMLButtonElement>(null)
   const offered = useMemo(() => videoLoras(catalog, recipe), [catalog, recipe])
   const infoByFile = useMemo(() => new Map(catalog.map((l) => [l.file, l])), [catalog])
+  const closePicker = (): void => {
+    setAdding(false)
+    // The focus was in the picker, which goes away.
+    addButton.current?.focus()
+  }
   return (
     <Card
       title="LoRAs"
       actions={
         <div className="flex items-center gap-1">
           <RescanButton onRescanned={() => void useVideo.getState().runCheck()} />
-          <Button size="sm" onClick={() => setAdding((a) => !a)} aria-expanded={adding}>
+          <Button ref={addButton} size="sm" onClick={() => setAdding((a) => !a)} aria-expanded={adding}>
             <Plus size={14} />
             Add LoRA
           </Button>
@@ -434,7 +440,7 @@ export function VideoLoraStack() {
             loras={offered}
             taken={stack.map((l) => l.file)}
             onPick={add}
-            onClose={() => setAdding(false)}
+            onClose={closePicker}
             showFamily={false}
             emptyText="No MiniMax H3 video LoRA matches."
           />

@@ -6,7 +6,7 @@ import { formatBytes } from '../lib/format'
 import { useWorkspace } from '../stores/workspace'
 import { Badge, Button, Dialog, Input } from './ui'
 
-type View = { kind: 'working'; text: string } | { kind: 'error'; text: string } | { kind: 'plan'; plan: GithubPlan }
+type View = { kind: 'working'; text: string; saving?: boolean } | { kind: 'error'; text: string } | { kind: 'plan'; plan: GithubPlan }
 
 /** A list of every entry (it scrolls when long), with how many there are. */
 function Names({ title, names, children, action }: { title: string; names: string[]; children?: ReactNode; action?: { label: string; run: (name: string) => void } }) {
@@ -50,20 +50,33 @@ export function GithubDialog({ open, onOpenChange }: { open: boolean; onOpenChan
   // The name the owner chose for the first save, kept for "Check again".
   const chosen = useRef<string | undefined>(undefined)
   const path = project?.path
+  const isOpen = useRef(open)
+  isOpen.current = open
+  /** Counts the checks, so the answer of an older one, or of one the box was closed on, is not shown. */
+  const asked = useRef(0)
+  /** The check under way: the main process refuses a second one until it has ended. */
+  const checking = useRef<Promise<unknown>>(Promise.resolve())
 
   const prepare = useCallback(
     async (repoName?: string) => {
       if (!path) return
+      const mine = ++asked.current
       setView({ kind: 'working', text: 'Checking your project…' })
+      await checking.current
+      if (mine !== asked.current) return
       try {
-        const plan = await invoke('github:prepare', path, repoName)
+        const check = invoke('github:prepare', path, repoName)
+        checking.current = check.catch(() => undefined)
+        const plan = await check
+        if (mine !== asked.current) return
         if (plan.status === 'name') setName(plan.proposed)
         setView({ kind: 'plan', plan })
       } catch (e) {
+        if (mine !== asked.current) return
         setView({ kind: 'error', text: errorMessage(e) })
       }
       await invoke('github:status', path).then(
-        (st) => setLeftOut(st.leftOut),
+        (st) => mine === asked.current && setLeftOut(st.leftOut),
         () => undefined
       )
     },
@@ -74,21 +87,24 @@ export function GithubDialog({ open, onOpenChange }: { open: boolean; onOpenChan
     if (!open) return
     chosen.current = undefined
     void prepare()
+    return () => {
+      asked.current++
+    }
   }, [open, prepare])
 
   const leaveOut = async (file: string, leave = true): Promise<void> => {
     if (!path) return
     try {
       await invoke('github:leaveOut', path, file, leave)
-      await prepare(chosen.current)
+      if (isOpen.current) await prepare(chosen.current)
     } catch (e) {
-      setView({ kind: 'error', text: errorMessage(e) })
+      if (isOpen.current) setView({ kind: 'error', text: errorMessage(e) })
     }
   }
 
   const send = async (planId: string): Promise<void> => {
     if (!path) return
-    setView({ kind: 'working', text: 'Saving to GitHub…' })
+    setView({ kind: 'working', text: 'Saving to GitHub… This window stays open until it is done.', saving: true })
     try {
       await invoke('github:save', path, planId)
       // The conversation has the notice with the link.
@@ -99,10 +115,11 @@ export function GithubDialog({ open, onOpenChange }: { open: boolean; onOpenChan
   }
 
   const working = view.kind === 'working'
+  const saving = working && !!view.saving
   const plan = view.kind === 'plan' ? view.plan : null
   const footer = (
     <>
-      <Button onClick={() => onOpenChange(false)} disabled={working}>
+      <Button onClick={() => onOpenChange(false)} disabled={saving}>
         {plan?.status === 'nothing' ? 'Close' : 'Cancel'}
       </Button>
       {plan?.status === 'name' && (
@@ -131,7 +148,7 @@ export function GithubDialog({ open, onOpenChange }: { open: boolean; onOpenChan
       open={open}
       onOpenChange={(o) => {
         // Not closed while a save is being sent: the result comes back here.
-        if (!working || o) onOpenChange(o)
+        if (!saving || o) onOpenChange(o)
       }}
       title="Save to GitHub"
       description="A private backup of this project in your GitHub account"

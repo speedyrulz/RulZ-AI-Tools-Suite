@@ -23,16 +23,17 @@ export function OwnServerCard({
     >
       <div className="grid gap-4 md:grid-cols-2">
         <Field label="ComfyUI folder" hint="A full Windows path, such as C:\ai\ComfyUI.">
-          <DebouncedInput mono value={own.comfyDir} onCommit={(v) => onChange({ comfyDir: v })} disabled={locked} />
+          <DebouncedInput aria-label="ComfyUI folder" mono value={own.comfyDir} onCommit={(v) => onChange({ comfyDir: v })} disabled={locked} />
         </Field>
         <Field label="Python" hint="Relative to the ComfyUI folder (venv\Scripts\python.exe), or a full path.">
-          <DebouncedInput mono value={own.python} onCommit={(v) => onChange({ python: v })} disabled={locked} />
+          <DebouncedInput aria-label="Python" mono value={own.python} onCommit={(v) => onChange({ python: v })} disabled={locked} />
         </Field>
         <Field label="Base folder" hint="Where the own server keeps its output, input, user and custom_nodes folders. Must be outside the ComfyUI folder.">
-          <DebouncedInput mono value={own.baseDir} onCommit={(v) => onChange({ baseDir: v })} disabled={locked} />
+          <DebouncedInput aria-label="Base folder" mono value={own.baseDir} onCommit={(v) => onChange({ baseDir: v })} disabled={locked} />
         </Field>
         <Field label="Models folder" hint="Leave empty to use the models folder inside the ComfyUI folder.">
           <DebouncedInput
+            aria-label="Models folder"
             mono
             value={own.modelsDir}
             placeholder="<ComfyUI folder>\models"
@@ -41,17 +42,17 @@ export function OwnServerCard({
           />
         </Field>
         <Field label="First port" hint="The next free port at or above this one is used.">
-          <NumberInput value={own.portStart} min={1024} max={65535} onCommit={(v) => onChange({ portStart: v })} disabled={locked} />
+          <NumberInput ariaLabel="First port" value={own.portStart} min={1024} max={65535} onCommit={(v) => onChange({ portStart: v })} disabled={locked} />
         </Field>
         <Field label="Extra options" hint="Added to the ComfyUI command line, split on spaces.">
-          <DebouncedInput mono value={own.extraArgs} onCommit={(v) => onChange({ extraArgs: v })} disabled={locked} />
+          <DebouncedInput aria-label="Extra options" mono value={own.extraArgs} onCommit={(v) => onChange({ extraArgs: v })} disabled={locked} />
         </Field>
         <div className="grid grid-cols-2 gap-4">
           <Field label="Minimum free memory (GiB)" hint="Below this you must confirm before starting.">
-            <NumberInput value={own.minFreeRamGiB} min={0} max={1024} onCommit={(v) => onChange({ minFreeRamGiB: v })} disabled={locked} />
+            <NumberInput ariaLabel="Minimum free memory (GiB)" value={own.minFreeRamGiB} min={0} max={1024} onCommit={(v) => onChange({ minFreeRamGiB: v })} disabled={locked} />
           </Field>
           <Field label="Stop wait (seconds)" hint="Time to wait before the server is forced to stop.">
-            <NumberInput value={own.stopTimeoutSec} min={1} max={600} onCommit={(v) => onChange({ stopTimeoutSec: v })} disabled={locked} />
+            <NumberInput ariaLabel="Stop wait (seconds)" value={own.stopTimeoutSec} min={1} max={600} onCommit={(v) => onChange({ stopTimeoutSec: v })} disabled={locked} />
           </Field>
         </div>
       </div>

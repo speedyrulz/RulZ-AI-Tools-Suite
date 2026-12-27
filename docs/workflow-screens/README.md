@@ -34,6 +34,7 @@ is only the training: its test runs on the same machine.
 Built in stage 5, in `src/renderer/src/flow` (`rent.ts` has the words, `screens/Machines.tsx` the panels and boxes of 13 to 16).
 Where the drawings and the window differ:
 
+- 3 says that a new workflow waits until the one that runs is done. There is no queue: it is refused, and you start it later.
 - The spending limit starts empty. The drawing of 10 shows it after it was typed.
 - What the window cannot know is not said, or said differently: how many reference photos there are, what the disk of a machine
   costs before one is offered, how many saves are on this PC, since when this PC was off, how far the comparing of files is.

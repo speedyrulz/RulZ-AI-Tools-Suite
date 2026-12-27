@@ -56,6 +56,7 @@ set up). The training and its test then run on one rented machine; the other ste
 
 - **Runs** lists every run: running, waiting for you, and finished.
 - A run's page shows each step, what happened, and the buttons that fit: **Pause**, **Resume**, **Stop**, **Close**.
+  **Close** asks first: a closed run cannot be started or resumed again.
 - When a step fails, **Why it stopped** on the run's page shows the error, the last 60 lines of that step's log and what the
   launcher noted about it. **Copy report** copies all of it, **Open folder** opens the step's files. Your user folder, logins and
   anything that looks like a key are hidden. Other folders, web addresses and captions are not, so look the text over

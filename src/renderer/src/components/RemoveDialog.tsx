@@ -18,7 +18,7 @@ export function RemoveDialog({ view, onClose }: { view: AppView; onClose: () => 
             Cancel
           </Button>
           <Button
-            variant="primary"
+            variant={installed.managed ? 'danger' : 'primary'}
             onClick={() => {
               onClose()
               void act(() => invoke('apps:uninstall', app.id))

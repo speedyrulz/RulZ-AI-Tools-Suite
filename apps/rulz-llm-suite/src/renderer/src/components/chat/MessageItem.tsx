@@ -186,7 +186,7 @@ export const MessageItem = memo(function MessageItem({
   const actions = (
     <div className={cn('flex items-center gap-0.5', isUser && 'justify-end')}>
     {spot && <VersionArrows ref={arrows} spot={spot} onView={(id) => setViewId(id === message.id ? null : id)} />}
-    <div className={cn('flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100', isUser && 'justify-end')}>
+    <div className={cn('flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100', isUser && 'justify-end')}>
       <IconButton size="sm" label={copied ? 'Copied' : 'Copy'} onClick={copy}>
         {copied ? <Check size={13} /> : <Copy size={13} />}
       </IconButton>
@@ -226,7 +226,7 @@ export const MessageItem = memo(function MessageItem({
       {other && reading && <ReadAloudButton id={message.id} text={message.content} />}
     </div>
     {rateable && !other && (
-      <div className={cn('flex items-center gap-0.5 transition-opacity', !message.rating && 'opacity-0 group-hover:opacity-100')}>
+      <div className={cn('flex items-center gap-0.5 transition-opacity', !message.rating && 'opacity-0 group-hover:opacity-100 focus-within:opacity-100')}>
         <IconButton size="sm" label={message.rating === 'up' ? 'Good reply (click to clear)' : 'Good reply'} active={message.rating === 'up'} onClick={() => rateMessage(message.id, 'up')} disabled={poolOwned}>
           <ThumbsUp size={13} />
         </IconButton>
@@ -356,6 +356,7 @@ function EditBox({ message, onClose }: { message: ChatMessage; onClose: () => vo
     <div className="space-y-2 rounded-xl border border-accent/40 bg-panel p-3">
       <Textarea
         ref={ref}
+        aria-label="Edit message"
         value={text}
         rows={Math.min(16, Math.max(3, text.split('\n').length))}
         onChange={(e) => setText(e.target.value)}

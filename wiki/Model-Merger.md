@@ -774,6 +774,9 @@ Notes on the app's own server: GPU numbers, custom node packs, memory, extra opt
 
 ## Recent versions
 
+- **0.37.3:** Fixes from an audit of the screens. Closing a window, the full size view or Blind pick puts the keyboard back where
+  you were. When you compare two cells, Space also flips them after you clicked the picture. Screen readers name the
+  fields of the own server, the seeds, and the number boxes beside the sliders.
 - **0.37.1:** Fixes from an audit. When the app or the PC stops during a job, the unfinished files of that job no longer
   stay on the drive: the next start removes them. A finished model that was not moved yet is kept, and the job says where it
   is. The weight and strength fields always show the value that is used.

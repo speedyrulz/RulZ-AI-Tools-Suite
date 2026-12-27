@@ -17,15 +17,20 @@ interface McpState {
   servers: McpServerStatus[]
   /** mcp.json as the main process last read it, with any read or parse error. */
   config: McpConfigState | null
+  /** Unsaved text of the mcp.json editor, kept while another page is shown; null = the editor shows the file. */
+  draft: string | null
+  setDraft: (text: string | null) => void
   init: () => Promise<void>
 }
 
 export const useMcp = create<McpState>((set) => ({
   servers: [],
   config: null,
+  draft: null,
+  setDraft: (text) => set((s) => ({ draft: text === s.config?.text ? null : text })),
   init: once(async () => {
     on('mcp:changed', (servers) => set({ servers }))
-    on('mcp:config', (config) => set({ config }))
+    on('mcp:config', (config) => set((s) => ({ config, draft: s.draft === config.text ? null : s.draft })))
     const [servers, config] = await Promise.all([invoke('mcp:status'), invoke('mcp:getConfig')])
     set({ servers, config })
   })

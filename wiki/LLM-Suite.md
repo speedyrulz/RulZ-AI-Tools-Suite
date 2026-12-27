@@ -38,6 +38,7 @@ All pages are listed in the sidebar. [Keyboard Shortcuts](LLM-Suite-Keyboard-Sho
 
 | Version | Highlights |
 | --- | --- |
+| **0.107.5** | Fixes from an audit of the screens. The tool approval question no longer has **Allow once** pre-selected, so a stray Enter or Space cannot allow a call. Chats in the list and files on a Discover page can be opened with the keyboard. Deleting a preset, a saved prompt or recorded reverse engineering data asks first, and recorded data goes to the Recycle Bin. Unsaved text in `mcp.json` and in the prompt library is no longer lost when you change pages or pick another prompt. |
 | **0.107.3** | Fix: models load again with **Memory-map the model file** off or **Keep model in RAM** on when the llama.cpp build is a recent one. |
 | **0.107.2** | Fixes from an audit: **Read aloud** can be heard again, long cloud replies in Russian, Greek or Arabic arrive whole, a half-written message stays when you change pages, and prices no longer turn into maths. |
 | **0.107.1** | **[Reverse Engineering](LLM-Suite-Reverse-Engineering#recording-and-exporting-training-data)**: exports say which program each practice sample is from. |

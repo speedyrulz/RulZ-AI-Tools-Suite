@@ -73,6 +73,10 @@ export class MiniNode {
   all(test: (n: MiniNode) => boolean): MiniNode[] {
     return this.childNodes.flatMap((c) => [...(test(c) ? [c] : []), ...c.all(test)])
   }
+  /** Of a <select>: React marks the chosen one. */
+  get options(): MiniNode[] {
+    return this.all((n) => n.nodeName === 'OPTION')
+  }
   /** Tag names only. */
   querySelector(tag: string): MiniNode | null {
     return this.all((n) => n.nodeName === tag.toUpperCase())[0] ?? null

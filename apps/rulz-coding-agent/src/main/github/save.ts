@@ -47,7 +47,7 @@ export interface GithubSaverDeps {
   now?: () => number
 }
 
-export const SAVING_MESSAGE = 'Saving to GitHub. Wait for it to finish.'
+export const SAVING_MESSAGE = 'Checking or saving to GitHub. Wait for it to finish.'
 const MAX_FILE_BYTES = 50 * 1024 * 1024
 const MAX_FILES = 20_000
 const MAX_FOLDERS = 100_000
