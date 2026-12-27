@@ -219,8 +219,10 @@ The command line uses an `EngineWorker` by default, which runs the engine in a s
    - Write the thumbnail (section 7), then save in one transaction: the `engines` row if new,
      the `analyses` row (replacing an old one for the same file and engine), its `people` rows,
      and the file's size and mtime in `files`.
-5. `should_stop()` is checked before each image. When it returns True the run ends cleanly
-   after the image in progress, and the summary says `stopped`. Running `index` again resumes,
+5. `should_stop()` is checked before each image, and every half second while the scan lists the
+   folders (a slow drive can take minutes). When it returns True the run ends cleanly
+   after the image in progress, and the summary says `stopped`. A stop during the scan leaves the
+   source being listed, and those after it, as they were. Running `index` again resumes,
    because the finished images are valid. A `KeyboardInterrupt` or a crash keeps every image that
    was finished before it.
 6. `on_progress(done, total, path, status)` is called after each image. `total` is the number of
@@ -317,10 +319,13 @@ itself: `load_reference_set(data_dir, library_name, engine_id, has_joint_conf)` 
 that does not depend on the query (the read transaction, the `os.stat` calls, the groups, stacking
 the saved people of each scorable file, and their facing) and returns a
 `ReferenceSet`; `rank_references(refset, query, *, weights, allow_mirror)` scores it and builds
-the `RankResult`. The set keeps no database connection and its arrays are read-only;
+the `RankResult`. The `tick` of `load_reference_set` is called now and then during the `os.stat`
+calls, and an exception of it ends the load. The set keeps no database connection and its arrays are read-only;
 `rank_references` never changes it, so one set can be scored again and again, from any thread.
 With `last=LastComparison()` (one per thread, kept by the caller) a call that changes only the
-weights reuses the comparison of the call before, with the same result.
+weights reuses the comparison of the call before, with the same result. `enough(people)`, for a
+caller that shows only the top, is asked with the best entries so far (512 first, then more); once it
+says True no more are made, and `people` and `ranked` end there.
 Reload the set when the library, its files or the engine change. `RankedEntry.file_id` is the
 `files` row; it is not part of `to_dict()` or the JSON file.
 
@@ -565,6 +570,8 @@ best first, as `(file_id, person, mirrored)`, with their saved, unmirrored joint
   and emptied by the next run with another one. It holds at most 1,500 different ids (about 20 MB) and starts
   again when a run would not fit.
 - `cancelled()` is asked before each group. A stopped run returns `cancelled=True` and no groups.
+- With `most` the run ends when that many groups have been started: enough for a caller that needs only
+  their best results.
 
 **In the window** (`posematch/ui/grouping.py`): "Group similar poses" in Search options, off at
 start, and while it is on the slider "Similar" (`group_limit`, 50 to 100, start `GROUP_LIMIT`; the
@@ -598,7 +605,7 @@ Nothing is written and no image is changed.
   query options, `rank_references`, then `visible_entries` on `result.people`. With `group` on,
   everything that passes the filters is grouped (section 14) and each group's best is kept, so
   `top_n` counts groups. Only the top of the list is grouped, more of it while that gives fewer than
-  `top_n` groups; the result is the same as grouping it all.
+  `top_n` groups, and grouping ends at the `top_n`th group; the result is the same as grouping it all.
 - **Running.** `start_batch(token, library, paths, settings)` loads the reference set once, then
   takes the images one by one on the engine thread. A search is answered between two images.
   Ranking runs there too, so the scoring thread stays free for the window's sliders. `stop_batch`

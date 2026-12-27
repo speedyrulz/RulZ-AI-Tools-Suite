@@ -15,6 +15,7 @@ from collections import OrderedDict
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 
 from PySide6.QtCore import (
@@ -143,6 +144,7 @@ class InputThumbs(QObject):
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
         self._cache: OrderedDict[str, QImage | None] = OrderedDict()
+        self._old: set[str] = set()  # of these a new copy is asked for, and the kept one shown until then
         self._cond = threading.Condition()
         self._wanted: OrderedDict[str, None] = OrderedDict()
         self._busy: str | None = None
@@ -154,7 +156,8 @@ class InputThumbs(QObject):
         """The small copy when it is there; else None, and it is asked for."""
         if path in self._cache:
             self._cache.move_to_end(path)
-            return self._cache[path]
+            if path not in self._old:
+                return self._cache[path]
         with self._cond:
             if not self._closed and path != self._busy:
                 self._wanted[path] = None
@@ -166,14 +169,19 @@ class InputThumbs(QObject):
                         target=self._run, name="posematch-batch-thumbs", daemon=True)
                     self._thread.start()
                 self._cond.notify_all()
-        return None
+        return self._cache.get(path)
 
     def __len__(self) -> int:
         return len(self._cache)
 
+    def renew(self) -> None:
+        """Read every picture again when it is next seen: the files may have been repaired or replaced."""
+        self._old = set(self._cache)
+
     def forget(self) -> None:
         """Drop every copy and request (the list was cleared)."""
         self._cache.clear()
+        self._old.clear()
         with self._cond:
             self._wanted.clear()
 
@@ -214,6 +222,7 @@ class InputThumbs(QObject):
             return
         self._cache[path] = image
         self._cache.move_to_end(path)
+        self._old.discard(path)
         while len(self._cache) > INPUT_KEPT:
             self._cache.popitem(last=False)
         self.ready.emit()
@@ -233,6 +242,12 @@ class _Places:
 
 
 def _sizes() -> dict[str, int]:
+    """The sizes of a row's parts in the look and page size in use. Not to be changed: the dict is kept."""
+    return _sizes_of(theme.NEW_LOOK, theme.SCALE)
+
+
+@lru_cache(maxsize=1)  # asked for several times per row, of every row at a layout
+def _sizes_of(_new_look: bool, _scale: float) -> dict[str, int]:
     pick = theme.pick
     sizes = {
         "pad": pick(10, 12), "gap": pick(8, 10), "left": pick(196, 236), "thumb": pick(96, 112),
@@ -282,6 +297,7 @@ class BatchList(QListView):
         self.marks_provider: Callable[[], object] = lambda: None
         self.column = 0
         self.menu: QMenu | None = None
+        self._layout_due = False  # a changed row waits for the next layout
         self.setModel(self.batch)
         self.setItemDelegate(_RowDelegate(self))
         self.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
@@ -295,6 +311,26 @@ class BatchList(QListView):
         self.inputs.ready.connect(self.viewport().update)
 
     # -- sizes and places -------------------------------------------------------------------
+    def dataChanged(self, top_left: QModelIndex, bottom_right: QModelIndex, roles=()) -> None:  # noqa: N802
+        """QListView lays out every row again whenever one changed, which takes longer with each input.
+        A row that keeps its height, as nearly all do while they fill, is only painted again."""
+        row = top_left.row()
+        # While a layout is due nothing is asked: visualRect would do it at once, for every changed row.
+        # The height of the last row cannot be told, so it always gets a layout.
+        if (not self._layout_due and self.isVisible()
+                and row == bottom_right.row() and row + 1 < len(self.batch.items)):
+            # (the height of visualRect is the new one already; where the next row is comes from the layout)
+            laid_out = self.visualRect(self.batch.index(row + 1)).y() - self.visualRect(top_left).y()
+            if laid_out == self.row_height(self.batch.items[row]):
+                self.update(top_left)
+                return
+        self._layout_due = True
+        super().dataChanged(top_left, bottom_right, roles)
+
+    def doItemsLayout(self) -> None:  # noqa: N802
+        self._layout_due = False
+        super().doItemsLayout()
+
     def _columns(self, width: int) -> int:
         s = _sizes()
         room = width - (s["left"] + 3 * s["pad"] + s["gap"])

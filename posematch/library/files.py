@@ -15,6 +15,22 @@ _THREADS = 16
 _PART = 16  # files a thread takes at a time
 
 
+def with_tick(ask: Callable[[str], T], tick: Callable[[], None], every: int = 32) -> Callable[[str], T]:
+    """``ask`` for ``map_files``, with ``tick`` called before every few files. Only on the thread that
+    calls this: never from a helper thread. An exception of ``tick`` ends the asking."""
+    caller, asked = threading.get_ident(), 0
+
+    def ticking(path: str) -> T:
+        nonlocal asked
+        if threading.get_ident() == caller:
+            if asked % every == 0:
+                tick()
+            asked += 1
+        return ask(path)
+
+    return ticking
+
+
 def map_files(ask: Callable[[str], T], paths: Sequence[str]) -> list[T]:
     """``[ask(p) for p in paths]``, where each call waits for the disk.
 
