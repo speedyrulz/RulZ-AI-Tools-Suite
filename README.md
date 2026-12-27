@@ -2806,8 +2806,11 @@ same numbers). The setting and its rules come from AI-Toolkit:
   `1000, 750, 500, 250` is the same list.
 - Values are held to 0..1, sorted from high to low, and duplicates and zeros are dropped. Text that is no list of
   numbers is refused before the run starts, in both UIs.
-- The numbers are used as they are: no shift on top, and `sample_steps` and `sample_shift` are not used. The log says so
-  when the run starts, and warns about a list that starts below 0.9 (a sample starts from pure noise).
+- Write the numbers with points. A list with decimal commas (`1,0, 0,75, 0,5`) is refused, because the commas would split
+  it into other numbers.
+- The numbers are used as they are: no shift on top, and `sample_steps` and `sample_shift` are not used.
+- Before the start, the review's **Previews** row shows the levels as they were read. A list that starts below 0.9 gets a
+  warning on both pages and in the log, because a sample starts from pure noise.
 
 **Training samples only.** Likeness probes, held-out photos, self-training pictures and LoRA tests keep the model's own
 schedule, so their scores stay comparable between runs.
