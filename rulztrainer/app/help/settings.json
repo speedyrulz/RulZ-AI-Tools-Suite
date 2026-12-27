@@ -315,7 +315,7 @@
   ]
  },
  "checkpoint_save_attention": {
-  "long": "Experimental. Checkpointed blocks keep their attention outputs, so recomputing skips attention, at the cost of extra GPU memory. The automatic kept-block measurement includes that memory. Compiling takes longer, and compiled block-swapped blocks use plain checkpointing. Measured 6% faster per step at 2 MP with every block checkpointed (Krea 2, RTX 5090); no gain when most blocks are kept. Needs gradient checkpointing. Off by default; not for SDXL.",
+  "long": "Experimental. Checkpointed blocks keep their attention outputs, so recomputing skips attention, at the cost of extra GPU memory. The automatic kept-block measurement includes that memory. Compiling takes longer, and block-swapped blocks use plain checkpointing. Measured 6% faster per step at 2 MP with every block checkpointed (Krea 2, RTX 5090); no gain when most blocks are kept. Needs gradient checkpointing. Off by default; not for SDXL.",
   "topics": [
    "memory-and-speed"
   ]
