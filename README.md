@@ -7385,9 +7385,12 @@ Unmeasured here. Its parts:
    whose caption names a subject also trains on a freshly noised copy, with the subject swapped for its class phrase,
    held to what the model predicts there with the LoRA at 0, at `dop_weight` (2). Without the trigger the LoRA learns
    to change nothing.
-   - A caption that says what the subject is right after its word only loses the word: `gweltman, a young man walking`
-     becomes `a young man walking`. Up to 5.27.0 it became `a man, a young man walking`, which names two people. What
-     that did to a finished LoRA is not measured.
+   - A caption that opens with the subject's word (or `photo of` it) and then says what the subject is only loses the
+     word: `gweltman, a young man walking` becomes `a young man walking`. Up to 5.27.0 it became `a man, a young man
+     walking`, which names two people. What that did to a finished LoRA is not measured.
+   - In doubt the word is swapped as before: `gweltman, an old man behind him` becomes `a man, an old man behind him`, and
+     `rexodog, a red dog leash` becomes `a dog, a red dog leash`. A second man the caption does not place (`gweltman, an
+     old man with a cane`) still reads as the subject. Write `gweltman and an old man with a cane`.
    - The log shows the DOP loss. On MiniMax H3 and P-H3-Image both passes see the same silent-audio rows (since
      4.47.0; before, each drew its own noise, so the DOP target held a difference in the audio context the LoRA could
      not remove; the region prior and the training maps' effect maps had the same mismatch).

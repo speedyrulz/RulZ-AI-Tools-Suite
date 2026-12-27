@@ -77,38 +77,42 @@ def fuse(text: str, rules) -> str:
     return text
 
 
-# "gweltman, a young man": the words after a subject's word say what the subject is. These patterns find where they name
-# somebody (or something) else. In doubt the word is swapped as ever: a subject named twice is a smaller fault than one
-# that is gone.
-_PLACE = ("in|on|at|to|with|by|from|near|next|beside|behind|above|below|under|over|around|across|against|opposite|"
-          "between")
-_NO_ADJECTIVE = (  # "a woman beside a man", "a man walking his dog", "a second man"
-    r"(?:an?|the|this|that|his|her|its|their|my|our|your|and|or|of|for|like|as|who|is|another|other|second|third|"
-    rf"different|{_PLACE})\b")
-_NOT_THE_SUBJECT = (  # "a man's jacket", "a man-made lake", "a dog bed", "an old man behind him"
-    r"(?:\w|['\u2019-]\w|"
-    r"\s+(?:beds?|house|park|toys?|food|bowl|collar|tree|seats?|door|cave|show|poster|statue|costume)\b|"
-    r"\s+(?:\w+ing\s+)?(?:beside|behind|near|next\s+to|with|in\s+front\s+of)\s+(?:him|her|it|them)\b|"
-    r"\s+in\s+(?:the\s+)?background\b)")
-_LEAD_IN = re.compile(  # "Beside gweltman, a young man laughs", "In this photo of gweltman, a young man smiles": the
-    r"(?:^|\n|[^\w\s'\u2019-])\s*(?:and\s+)?"  # man after the comma is the sentence's own subject
-    rf"(?=(?:{_PLACE}|left|right|(?!(?:showing|featuring|depicting|painting|drawing|rendering)\b)\w+ing)\b)"
-    rf"(?:[\w'\u2019-]+\s+)*(?:{_PLACE}|of|\w+ing)\s*$", re.I)
+# "gweltman, a young man walking" says what the subject is, so its trigger-free caption is "a young man walking", not
+# "a man, a young man walking". The word is dropped only where every part below fits, so that the text after it is
+# plainly its own description. In doubt it is swapped as ever: a subject named twice is a smaller fault than a lost one.
+_SMALL = (r"(?:an?|the|his|her|its|and|of|for|as|with|in|into|on|at|to|by|from|near|next|beside|under|over|against|"
+          r"through|across|along|down|up)\b")
+_CLASS = rf"(?:{'|'.join(CLASS_WORDS)})\b"
+_ADJECTIVES = (  # up to three; none that lead to another one ("a woman with dog", "a boy walking dog", "a second man")
+    rf"(?:(?:black\s+and\s+white|(?!{_SMALL}|{_CLASS}|(?:other|second|third|hot|toy|stuffed)\b)[\w'\u2019-]+)\s+)"
+    r"{0,3}?")
+_END = r"\s*(?:$|[,.;:!?\"\n])"
+_OPENS = (  # the word, or a "photo of" it, opens the caption, a sentence, a line or a JSON text
+    rf"(?:^|[.!?\"\n])\s*(?:(?:(?:an?|the|this)\s+)?{_ADJECTIVES}"
+    r"(?:photo(?:graph)?|picture|image|portrait|close-?up|shot|selfie)\s+(?:of|shows)\s+)?")
+_GOES_ON = (  # after the class noun: an end, what it wears, a verb; not "man bun", "cat scratching post", "baby swing"
+    rf"(?:{_END}|\s+(?:(?:with|in|on|at)\s+(?!the\b)|(?:is|has|wears|wearing|holds|holding|dressed|seated|parked)\b|"
+    rf"(?!painting|drawing)(?:\w*[aeiouy]\w*ing|\w*[^\Ws]s)(?={_END}|\s+(?:{_SMALL}\s+\w|\w+ly\b))))")
+_BESIDE = (  # the clause (", standing behind him" is part of it) speaks of somebody beside the subject
+    r"(?:[^,.;:!?\"\n]|,(?=\s*\w+ing\b))*(?:"
+    r"\b(?:him|them|(?<!\bin )(?:his|her|their)|(?:in|the)\s+background|back|distance|left|right|side|behind|nearby|"
+    r"passing|another|other|next(?!\s+to)|front(?!\s+of))\b|"
+    rf",\s*(?:(?:and|both|two|together|side)\b|an?\s+{_ADJECTIVES}{_CLASS}))")
 _MARK = "\ue000"  # a character no caption uses
 
 
 def _described(word: str, phrase: str) -> re.Pattern:
-    """A subject's word, with its comma, in front of its own description: an article, up to three words (as
-    resolve_subject reads the class) and the class noun."""
-    adjectives = rf"(?:(?!{_NO_ADJECTIVE})[\w'\u2019-]+\s+){{0,3}}?"
-    noun = rf"{re.escape(phrase.split()[-1])}(?!{_NOT_THE_SUBJECT})"
-    return re.compile(rf"{_word(word).pattern}(?:\s*,)?\s*(?=(?:an?|the)\s+{adjectives}{noun})", re.I)
+    """A subject's word in front of its own description, on one line: an article, adjectives and the class noun. Group 1
+    is what stands before the word."""
+    noun = re.escape(phrase.split()[-1])
+    return re.compile(rf"({_OPENS}){_word(word).pattern}[^\S\n]*,?[^\S\n]*"
+                      rf"(?=(?:an?|the)\s+{_ADJECTIVES}{noun}(?!{_BESIDE}){_GOES_ON})", re.I)
 
 
 def dop_caption(caption: str, pairs) -> str | None:
     """The trigger-free caption: every subject's word swapped for its class phrase (dropped when that is empty, or when
-    the caption goes on to say it: "gweltman, a young man walking" is "a young man walking", never "a man, a young man
-    walking"; after Fizgig), or None when the caption names no subject (nothing to keep apart)."""
+    the caption plainly goes on to say it: "gweltman, a young man walking" is "a young man walking", not "a man, a young
+    man walking"; after Fizgig), or None when the caption names no subject (nothing to keep apart)."""
     if not caption:
         return None
     out, hit = caption, False
@@ -117,8 +121,7 @@ def dop_caption(caption: str, pairs) -> str | None:
         if pat.search(out):
             hit = True
             if phrase:
-                out = _described(word, phrase).sub(
-                    lambda m: m.group() if _LEAD_IN.search(m.string[:m.start()]) else _MARK * 2, out)
+                out = _described(word, phrase).sub(rf"\g<1>{_MARK * 2}", out)
             out = pat.sub(f"{_MARK}{i}{_MARK}", out)
     if not hit:
         return None
