@@ -12,6 +12,7 @@ import re
 from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
+from string import Formatter
 
 import numpy as np
 import torch
@@ -22,7 +23,7 @@ from safetensors.torch import load_file
 from . import ignoremask
 from .archs import get_arch
 from .atomic import save_safetensors, writing
-from .config import AUDIO_EXTS, VIDEO_EXTS, TrainConfig
+from .config import AUDIO_EXTS, COMFY_TEXT_ENCODER_FILES, COMFY_TEXT_ENCODER_QUANTS, VIDEO_EXTS, TrainConfig
 from .caption_text import read_caption_text
 from .pictures import (IMAGE_EXTS, ORIGINAL_EXTS, SKIP_DIRS, UNREAD_EXTS, colour_tag, file_colour_tag,  # noqa: F401
                        file_has_alpha, has_alpha, left_out_note, originals, originals_note, shared_caption_note,
@@ -1349,6 +1350,15 @@ def crop_caption(template: str, caption: str, cfg: TrainConfig, trigger: str | N
     return template.format(caption=caption, raw=raw, trigger=trigger).strip()
 
 
+def item_crop_caption(template: str, caption: str, cfg: TrainConfig, trigger: str | None = None) -> str:
+    """A crop's caption: the template around its picture's caption. A structured (JSON) caption takes it in the field
+    that describes the picture (Arch.rewrite_caption), so it stays the JSON the model was trained on. A template that
+    names neither {caption} nor {raw} replaces the caption, whatever its form."""
+    if not any(name in ("caption", "raw") for _, name, _, _ in Formatter().parse(template or "")):
+        return crop_caption(template, caption, cfg, trigger)
+    return get_arch(cfg).rewrite_caption(caption, lambda text: crop_caption(template, text, cfg, trigger))
+
+
 def augment_items(items: list[Item], cfg: TrainConfig, analysis: dict[str, dict]) -> list[Item]:
     """Add face / bust crop items for images with a detected face (crop_augment = face | face+bust).
 
@@ -1401,10 +1411,10 @@ def augment_items(items: list[Item], cfg: TrainConfig, analysis: dict[str, dict]
                 if share <= 0:  # (nothing is painted inside it: a crop like any other)
                     ignore = None
             word = picture_trigger(cfg, it)
-            caption = crop_caption(template, it.caption, cfg, word)
+            caption = item_crop_caption(template, it.caption, cfg, word)
             alts = []  # caption_lines: the picture's other lines, each in the crop's template
             for c in getattr(it, "alt_captions", None) or []:
-                c = crop_caption(template, c, cfg, word)
+                c = item_crop_caption(template, c, cfg, word)
                 if c != caption and c not in alts:
                     alts.append(c)
             stem = _hash(f"{latent_key(it.image)}|crop{box[0]},{box[1]},{box[2]},{box[3]}") + f"_{bw}x{bh}"
@@ -1908,12 +1918,29 @@ def text_cache_path(cfg: TrainConfig, prompt: str) -> Path:
         from .mgit.loading import text_cache_tag
 
         tag += text_cache_tag(cfg)
+    if arch not in ("sdxl", "ostris_mgit"):  # (theirs is inside the checkpoint, tagged above)
+        tag += _text_encoder_tag(cfg, arch)
     return cfg.resolved_cache_dir() / "text" / f"{_hash(prompt)}_{length}{tag}.safetensors"
 
 
 def edit_text_cache_path(cfg: TrainConfig, prompt: str, ref: Path, w: int, h: int) -> Path:
     plain = text_cache_path(cfg, prompt)
     return plain.with_name(f"{_hash('edit|' + prompt + '|' + latent_key(ref) + f'|{w}x{h}')}_{plain.name.split('_', 1)[1]}")
+
+
+def _text_encoder_tag(cfg: TrainConfig, arch: str) -> str:
+    """A text encoder file of the user's own (fine-tuned, abliterated) writes other features than the family's: a short
+    tag from its path and size, so neither reads the other's cache. "" for the family's encoder, by its download's file
+    name: the caches made before this tag stay in use, and a config has one name before and after its downloads."""
+    path = cfg.text_encoder_file if cfg.model_source == "files" else ""
+    if not path:
+        return ""
+    files = COMFY_TEXT_ENCODER_FILES.get(arch, {})
+    names = files.values() if isinstance(files, dict) else [files.format(quant=q)
+                                                            for q in COMFY_TEXT_ENCODER_QUANTS[arch]]
+    if re.split(r"[\\/]", path)[-1].lower() in {n.rsplit("/", 1)[-1].lower() for n in names}:
+        return ""
+    return _file_tag(path)
 
 
 def _sdxl_text_tag(cfg: TrainConfig) -> str:
@@ -1924,8 +1951,10 @@ def _sdxl_text_tag(cfg: TrainConfig) -> str:
     from .sdxl.loading import _checkpoint
 
     path = _checkpoint(cfg, "text_encoder_file")
-    if not path:
-        return ""
+    return _file_tag(path) if path else ""
+
+
+def _file_tag(path: str) -> str:
     try:
         size = Path(path).stat().st_size
     except OSError:

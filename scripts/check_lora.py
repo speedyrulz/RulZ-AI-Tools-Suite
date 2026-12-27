@@ -7,13 +7,15 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import torch  # noqa: E402
 from safetensors import safe_open  # noqa: E402
 
 from rulztrainer.moss.model import MOSSImageTransformer  # noqa: E402
 
 
 def main(path):
-    model_keys = set(MOSSImageTransformer().state_dict().keys())
+    with torch.device("meta"):  # only the layer names are read: no memory for the 5 billion weights (20 GB in fp32)
+        model_keys = set(MOSSImageTransformer().state_dict().keys())
     bad, modules = [], set()
     with safe_open(path, "pt") as f:
         meta = f.metadata() or {}

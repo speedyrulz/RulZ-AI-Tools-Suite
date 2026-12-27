@@ -527,3 +527,40 @@ def test_draft_rows_are_the_indexes_counted_as_this_dataset(w, tmp_path):
     assert by["anna"]["training"] is True
     w.change({"datasets": []})
     assert all(d["draft_rows"] == [] for d in w.call("GET", "/datasets").json()["datasets"])
+
+
+# ---------------------------------------------------------------- names with ~2: a phone's edited copies
+
+
+@pytest.mark.parametrize("name", ["20220101_123456~2.jpg", "IMG~2.jpg", "trip~1/a.png"])
+def test_a_real_picture_named_with_a_tilde_and_digit_works_everywhere(w, name):
+    """Android galleries save an edited photo as <name>~2.jpg: it was listed, but its thumbnail, its caption and its move
+    were refused, and the undo of a bulk caption change left it changed for good."""
+    ds = w.root / "phone"
+    img(ds / name, "a red car")
+    img(ds / "b.png", "a red car")
+    url = f"/datasets/{w.ident(ds)}"
+    assert name in [p["name"] for p in w.call("GET", f"{url}/pictures").json()["pictures"]]
+    assert w.call("GET", f"{url}/thumb/{name}", ok=None).status_code == 200
+    ask = {"find": "red", "replace": "blue"}
+    plan = w.call("POST", f"{url}/captions/bulk", ask).json()
+    assert plan["count"] == 2
+    w.call("POST", f"{url}/captions/bulk", {**ask, "apply": True, "token": plan["token"]})
+    caption = (ds / name).with_suffix(".txt")
+    assert caption.read_text(encoding="utf-8") == "a blue car"
+    assert w.call("POST", f"{url}/captions/undo").json() == {"restored": 2, "skipped": []}
+    assert caption.read_text(encoding="utf-8") == "a red car"
+    plan = w.call("POST", f"{url}/pictures/move-out", {"names": [name]}).json()
+    w.call("POST", f"{url}/pictures/move-out", {"names": [name], "apply": True, "token": plan["token"]})
+    assert not (ds / name).exists()
+    assert [p["name"] for p in w.call("GET", f"{url}/pictures?show=moved").json()["pictures"]] == [name]
+    assert w.call("GET", f"{url}/thumb/{name}?moved=1", ok=None).status_code == 200
+
+
+def test_a_bulk_change_leaves_out_a_caption_its_undo_would_refuse(w, monkeypatch):
+    ds = w.root / "odd"
+    img(ds / "a.png", "a red car")
+    img(ds / "b.png", "a red car")
+    monkeypatch.setattr(datasets, "DEVICE_NAMES", {"b"})  # (Windows makes no file with a real device's name)
+    plan = w.call("POST", f"/datasets/{w.ident(ds)}/captions/bulk", {"find": "red", "replace": "blue"}).json()
+    assert [c["name"] for c in plan["changes"]] == ["a.png"] and plan["unreadable"] == 1

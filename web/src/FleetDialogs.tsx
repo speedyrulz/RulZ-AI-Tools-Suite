@@ -5,7 +5,7 @@ import * as I from './icons'
 import { ApiError } from './api'
 import { Dialog, CheckBox } from './ui'
 import { toast } from './toast'
-import { draftStore } from './trainData'
+import { draftRef } from './SendDialog'
 import { KeyHolder } from './remoteModel'
 import {
   fleetCalls, planSummary, removePlanSummary, type FleetPastRun, type FleetPlan, type FleetQueue, type PlanSource, type RemovePlan
@@ -91,9 +91,8 @@ export function AddFleetDialog(props: { queue: FleetQueue | null; pastKey?: stri
   const sourceBody = async (): Promise<PlanSource | string> => {
     if (source === 'run') return run ? { source: 'run', run } : 'Pick a past run.'
     if (source === 'file') return path.trim() ? { source: 'file', path: path.trim() } : 'Type the path of a config file.'
-    await draftStore.settle() // what was typed on the Train page goes first
-    if (!draftStore.current()) await draftStore.load()
-    const d = draftStore.current()
+    // what was typed on the Train page goes first; it throws the words to show when an edit could not be saved
+    const d = await draftRef()
     return d ? { source: 'draft', id: d.id, rev: d.rev } : 'The Train page settings are not loaded yet. Open the Train page once, then try again.'
   }
   const makePlan = async () => {

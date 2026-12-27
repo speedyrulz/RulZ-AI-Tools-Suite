@@ -5,6 +5,7 @@ import { act, createElement, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { forgetBlocks, setBlockOpen } from './blockOpen'
+import { AddFleetDialog } from './FleetDialogs'
 import { VIEW_KEY } from './guideModel'
 import { emitTopic } from './liveBus'
 import { navigate } from './nav'
@@ -2210,5 +2211,113 @@ describe('All settings: drawn controls in a tile', () => {
     const warm = q('[data-key="warmup_steps"]')
     expect(warm.querySelector('.tf-warm input[aria-label="Warmup steps"]')).not.toBeNull()
     expect(warm.querySelector('svg.tf-ramp[aria-hidden="true"]')).not.toBeNull()
+  })
+})
+
+describe('a read that failed once (the Trainer was starting again)', () => {
+  /** The first GET of `path` fails; the count of its GETs. */
+  const failOnce = (s: Server, path: string, how: () => Reply): (() => number) => {
+    const real = s.handle.bind(s)
+    let n = 0
+    s.handle = async (p, m, b) => (p === path && ++n === 1 ? how() : real(p, m, b))
+    return () => n
+  }
+  const lost = (): Reply => { throw new TypeError('Failed to fetch') }
+
+  it('the summary is asked again and Start comes back; a read that worked is not repeated', async () => {
+    const s = new Server(draftFixture({ id: 'again1' }))
+    const gets = failOnce(s, '/api/v1/draft/summary', lost)
+    install(s)
+    held.state = { run: null, queue: null }
+    await mount(ADAPTER)
+    await advance(300)
+    await until(() => q('.sp-why').textContent === 'Failed to fetch', 'the reason')
+    expect(startBtn().disabled).toBe(true)
+    await advance(1000)
+    await until(() => !startBtn().disabled, 'Start')
+    await advance(60000)
+    expect(gets()).toBe(2)
+  })
+
+  it('waits longer after each failed summary, and stops when the page goes', async () => {
+    const s = new Server(draftFixture({ id: 'again2' }))
+    s.summaryStatus = 500
+    install(s)
+    held.state = { run: null, queue: null }
+    await mount(ADAPTER)
+    await advance(60000)
+    expect(s.summaryGets).toBeGreaterThan(4)
+    expect(s.summaryGets).toBeLessThan(10)
+    const before = s.summaryGets
+    await unmount()
+    await advance(60000)
+    expect(s.summaryGets).toBe(before)
+  })
+
+  it('what this machine offers is asked again', async () => {
+    const s = new Server(draftFixture({ id: 'again3' }))
+    const gets = failOnce(s, '/api/v1/train/options', () => ({ status: 502, body: { error: 'x', message: 'x' } }))
+    install(s)
+    await mount(ADAPTER)
+    await advance(60000)
+    expect(gets()).toBe(2)
+    await unmount()
+    await mount(ADAPTER)
+    expect(gets()).toBe(2)
+  })
+
+  it('a server without the options route is asked once', async () => {
+    const s = new Server(draftFixture({ id: 'again4' }))
+    const real = s.handle.bind(s)
+    let n = 0
+    s.handle = async (p, m, b) => { if (p === '/api/v1/train/options') { n++; return { status: 404, body: { error: 'not_found', message: 'x' } } } return real(p, m, b) }
+    install(s)
+    await mount(ADAPTER)
+    await advance(60000)
+    expect(n).toBe(1)
+  })
+
+  it('the settings list is asked again and the page opens', async () => {
+    const s = new Server(draftFixture({ id: 'again5' }))
+    failOnce(s, '/api/v1/schema', lost)
+    install(s)
+    history.replaceState(null, '', ADAPTER)
+    host = document.createElement('div')
+    document.body.appendChild(host)
+    root = createRoot(host)
+    await act(async () => { root!.render(createElement(TrainPage)) })
+    await until(() => (document.body.textContent ?? '').includes('could not be read: Failed to fetch'), 'the reason')
+    await advance(1000)
+    await until(() => document.querySelector('.tf') != null, 'the page')
+  })
+})
+
+describe('Add to the Fleet queue with the settings of the Train page', () => {
+  /** Open the dialog with the Train page left, do `first`, press Plan: the error shown. */
+  async function plan(s: Server, first: () => void): Promise<string> {
+    install(s)
+    await mount(ADAPTER)
+    await unmount()
+    host = document.createElement('div')
+    document.body.appendChild(host)
+    root = createRoot(host)
+    await act(async () => { root!.render(createElement(AddFleetDialog, { queue: null, onClose: () => undefined, onDone: () => undefined })) })
+    await act(async () => { first() })
+    await click([...document.querySelectorAll('button')].find((b) => b.textContent === 'Plan')!)
+    await until(() => document.querySelector('[role="alert"]') != null || s.posts.length > 0, 'the answer')
+    return document.querySelector('[role="alert"]')?.textContent ?? ''
+  }
+
+  it('plans nothing when a change could not be sent', async () => {
+    const s = new Server(draftFixture({ id: 'fleet1' }))
+    s.onPatch = () => ({ status: 500, body: { error: 'x', message: 'The server could not save it.' } })
+    expect(await plan(s, () => draftStore.set('job_name', 'new_name', true))).toContain('A change of yours could not be sent')
+    expect(s.posts).toHaveLength(0)
+  })
+
+  it('plans nothing while a row on the Train page is not valid yet', async () => {
+    const s = new Server(draftFixture({ id: 'fleet2' }))
+    expect(await plan(s, () => draftStore.keepRows('race_configs', 'Race configurations', [{ name: 'x' }], {}))).toContain('Fix Race configurations first')
+    expect(s.posts).toHaveLength(0)
   })
 })

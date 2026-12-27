@@ -365,3 +365,28 @@ describe('the Ignore areas editor', () => {
     await until(() => !!document.querySelector('[data-testid="paint-area"]'), 'the editor')
   })
 })
+
+describe('Undo while a save is on its way', () => {
+  it('does nothing then, and the step is still there afterwards', async () => {
+    const s = new Server()
+    await mount(s)
+    const real = globalThis.fetch
+    let go: () => void = () => undefined
+    vi.stubGlobal('fetch', async (u: string, init?: RequestInit) => {
+      if (init?.method === 'PUT') await new Promise<void>((r) => { go = r })
+      return real(u, init)
+    })
+    await open()
+    await paint([10, 10], [90, 10])
+    const one = /\d+% ignored/.exec(editor()!.textContent ?? '')?.[0]
+    await paint([10, 40], [90, 40])
+    await click(btn('Save'))
+    await until(() => text().includes('Saving'), 'the save')
+    await key(editor()!, 'z', { ctrlKey: true })
+    await until(() => { go(); return !text().includes('Saving') }, 'the answer')
+    await click(btn('Undo'))
+    expect(one).toBeTruthy()
+    expect(editor()!.textContent).toContain(one)
+    expect(btn('Undo')!.disabled).toBe(false)
+  })
+})

@@ -107,10 +107,14 @@ def build_workbook(job_dir: Path):
     job_dir = Path(job_dir)
     from .clarity import merged_records
 
-    probes = merged_records(job_dir, read_probes(job_dir))  # (clarity.jsonl fills a finished run measured later)
+    from .history import kept_probes, probe_racer
+
+    names = _race_names(job_dir)
+    probes = kept_probes(read_probes(job_dir), lambda rec: probe_racer(rec, names))  # (a resumed run's own line)
+    probes = merged_records(job_dir, probes)  # (clarity.jsonl fills a finished run measured later)
     if not probes:
         raise FileNotFoundError(f"No likeness probes in {job_dir} yet (likeness.jsonl)")
-    return build_workbook_from(probes, _load_cfg(job_dir), _race_names(job_dir))
+    return build_workbook_from(probes, _load_cfg(job_dir), names)
 
 
 def build_workbook_from(probes: list[dict], cfg, race_names=()):

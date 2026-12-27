@@ -84,6 +84,16 @@ def add_trigger(caption_text: str, trigger: str) -> str:
     return compact(caption)
 
 
+def rewrite_caption(caption_text: str, change) -> str:
+    """change(text) on a sentence, or on a JSON caption's short_description."""
+    caption = parse_caption(caption_text)
+    if caption is None:
+        return change(caption_text)
+    desc = caption.get("short_description")
+    caption["short_description"] = change(desc if isinstance(desc, str) else "")
+    return compact(caption)
+
+
 # One reference picture inside an edit prompt, where ComfyUI's FIBO 2 tokenizer puts it (inside the JSON, not before it)
 VISION_MARKER = "<|vision_start|><|image_pad|><|vision_end|>"
 IMAGE_PAD = "<|image_pad|>"

@@ -29,6 +29,7 @@ VERSION = 1
 SAMPLE_EVERY = 600.0  # a row at least this often while the WebUI watches
 MAX_GAP = 1200.0  # between two samples more than this: the WebUI was closed, nothing is integrated
 CACHE_SECONDS = 900.0  # billed charges are asked for again after 15 minutes
+TAIL_BLOCK = 65536  # read_rows narrows down where to start reading to this many bytes
 LEDGER_FILE = "ledger.jsonl"
 CACHE_FILE = "charges_cache.json"
 ALERT_FILE = "ledger_alerts.json"
@@ -94,11 +95,38 @@ def changed(old: dict | None, new: dict) -> bool:
     return a is not None and b is not None and b > a + TOPUP_EPSILON
 
 
+def _offset_of(f, since: float) -> int:
+    """Where to start reading a ledger file for the rows from `since` on: the start of a line that has none of them
+    before it. sample() appends in time order and nothing trims the file, so a few lines on the way are looked at instead
+    of all of them. 0 (the whole file) when one of those cannot be read or is out of order."""
+    low, high = 0, f.seek(0, os.SEEK_END)
+    low_t, high_t = float("-inf"), float("inf")
+    while high - low > TAIL_BLOCK:
+        f.seek((low + high) // 2)
+        f.readline()  # the rest of a line that began before
+        start = f.tell()
+        if start >= high:
+            break
+        try:
+            t = _num(json.loads(f.readline())["t"])
+        except (ValueError, TypeError, KeyError):  # (ValueError: also bytes that are no text)
+            return 0
+        if t is None or not low_t <= t <= high_t:
+            return 0
+        if t < since:
+            low, low_t = start, t
+        else:
+            high, high_t = start, t
+    return low
+
+
 def read_rows(path: Path, since: float | None = None) -> list[dict]:
     """The rows of a ledger file in time order. A broken line (a half-written one, a hand edit) is skipped."""
     rows: list[dict] = []
     try:
-        text = Path(path).read_text(encoding="utf-8", errors="replace")
+        with open(path, "rb") as f:
+            f.seek(_offset_of(f, since) if since is not None else 0)
+            text = f.read().decode("utf-8", errors="replace")
     except OSError:
         return rows
     for line in text.splitlines():

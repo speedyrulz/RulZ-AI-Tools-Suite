@@ -764,6 +764,27 @@ _SECRET_RES = (
 )
 
 
+_ROW_LABELS = ("Rank / factor", "Alpha", "Optimizer", "Learning rate", "Scheduler", "Steps (this file)", "Max steps",
+               "Batch size", "Gradient accumulation", "Resolution", "Seed", "Weight average (EMA)")
+_own_words: list | None = None
+
+
+def _own_patterns() -> list:
+    """What every card says itself, whoever made it: the labels of its settings table (in README.md, and in
+    civitai.txt's one line), its header's key for the steps, this program's name, and the base models' names as the
+    label, the file name and the repo id write them. The user name or a folder name inside one of these is no leak."""
+    global _own_words
+    if _own_words is None:
+        _arch_info({}, {})  # fills _arch_map
+        labels = "|".join(re.escape(x) for x in _ROW_LABELS)
+        names = {n for a in (_arch_map or {}).values() for n in (a["label"], a["name"], a["modelspec"])}
+        _own_words = [re.compile(rf"^\| (?:{labels}) \|", re.M), re.compile(rf"(?:^|; )(?:{labels}): ", re.M),
+                      re.compile(r"^ss_(?:max_train_steps|seed)="),
+                      re.compile(r"RulZ (?:AI )?Trainer|rulz-ai-trainer|RulZ OFT \+ LoRA Loader"),
+                      *(rx for rx in map(_name_re, sorted(names)) if rx is not None)]
+    return _own_words
+
+
 class _Scanner:
     """What a card must not contain, for one job folder: hits(text) lists the problems found in a text."""
 
@@ -832,9 +853,14 @@ class _Scanner:
         jd = str(self.job_dir)
         if jd and (jd in text or jd.replace("\\", "/") in text):
             found.append(("block", "contains the job folder path"))
+        own = None
         for rx, what in self.names:
-            if rx.search(text):
-                found.append(("block", f"contains {what}"))
+            for m in rx.finditer(text):
+                if own is None:
+                    own = [o.span() for p in _own_patterns() for o in p.finditer(text)]
+                if not any(a <= m.start() and m.end() <= b for a, b in own):
+                    found.append(("block", f"contains {what}"))
+                    break
         for rx, what in ((self.job_re, "the job name"), (self.job_dir_re, "the job folder name")):
             if rx is not None and rx.search(text):
                 found.append(("block" if with_job else "warn", f"contains {what}"))

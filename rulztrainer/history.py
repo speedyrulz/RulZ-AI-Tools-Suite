@@ -25,6 +25,7 @@ import math
 import os
 import re
 import sys
+import threading
 import time
 import uuid
 from datetime import datetime
@@ -118,6 +119,23 @@ def probe_racer(rec: dict, names) -> str:
         if m and m["name"] in names:
             return m["name"]
     return ""
+
+
+def kept_probes(rows: list[dict], racer=lambda rec: "") -> list[dict]:
+    """The probe records of the run as it went on: likeness.jsonl is only ever added to, so a run carried on from an
+    earlier state in its own folder has the steps after that state twice. A record at or after the step of a later one
+    is of the part that was thrown away. racer(record): the configuration it belongs to (each counts its own steps)."""
+    lines: dict[str, list[dict]] = {}
+    dropped = set()
+    for rec in rows:
+        step = rec.get("step")
+        if not isinstance(step, (int, float)):
+            continue
+        line = lines.setdefault(racer(rec), [])
+        while line and line[-1]["step"] >= step:
+            dropped.add(id(line.pop()))
+        line.append(rec)
+    return [rec for rec in rows if id(rec) not in dropped]
 
 
 def probe_series(probes: list[dict], names=()) -> dict:
@@ -585,20 +603,49 @@ def _healed(rec: dict) -> dict:
     return rec
 
 
+# the records list_runs parsed, by file name with the time and size they were read at, of one history folder: a running
+# training rewrites its own record at every probe and save, and every other one was parsed again for it
+_parsed: dict = {"root": None, "files": {}}
+_parsed_lock = threading.Lock()
+PARSED_SETTLED = 2.0  # seconds: a file written this recently is read again (two writes can share a time stamp)
+
+
+def _read_run(path: Path) -> dict | None:
+    """A saved run's record; None for a file that is not one."""
+    text = path.read_text(encoding="utf-8")
+    try:
+        rec = json.loads(text)
+        if isinstance(rec, dict) and rec.get("id") and "identity" in rec and "probes" in rec:
+            return _healed(rec) if _NOT_FINITE.search(text) else rec
+    except ValueError:
+        pass
+    return None
+
+
 def list_runs(root: Path | None = None) -> list[dict]:
-    """Every saved run, newest first."""
+    """Every saved run, newest first. Each record is the caller's own dict, but what is in it is shared with the next
+    call: replace a value (rec["probes"] = ...), never change one in place."""
     root = history_dir() if root is None else root
-    runs = []
+    key = os.path.abspath(root)
+    with _parsed_lock:
+        before = _parsed["files"] if _parsed["root"] == key else {}
+    now, files, runs = time.time(), {}, []
     for p in sorted(root.glob("*.json")) if root.is_dir() else []:
         if p.name.startswith("_"):  # _hidden_vast.json and the like: not a run
             continue
         try:
-            text = p.read_text(encoding="utf-8")
-            rec = json.loads(text)
-            if isinstance(rec, dict) and rec.get("id") and "identity" in rec and "probes" in rec:
-                runs.append(_healed(rec) if _NOT_FINITE.search(text) else rec)
+            st = p.stat()
+            stamp = (st.st_mtime_ns, st.st_size)
+            held = before.get(p.name)
+            rec = held[1] if held is not None and held[0] == stamp else _read_run(p)
         except (OSError, ValueError):
             continue
+        if now - st.st_mtime > PARSED_SETTLED:
+            files[p.name] = (stamp, rec)
+        if rec is not None:
+            runs.append(dict(rec))
+    with _parsed_lock:
+        _parsed.update(root=key, files=files)
     return sorted(runs, key=_started, reverse=True)
 
 
