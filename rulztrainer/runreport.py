@@ -32,7 +32,7 @@ from . import clarity as CL
 from . import combined as CB
 from .caption_text import read_caption_text
 from .history import probe_racer as _probe_racer
-from .pictures import IMAGE_EXTS, to_rgb
+from .pictures import IMAGE_EXTS, to_rgb, without_originals
 from . import regionsweep, regionwatch
 
 INK, MUTED, FAINT, GRID, SURFACE, CARD = "#1a1a19", "#6b6a63", "#9b9a92", "#e4e3dd", "#f4f3ef", "#ffffff"
@@ -125,7 +125,7 @@ def dataset_images(root: Path, cfg: dict, limit: int = 4000) -> list[Path]:
     for spec in cfg.get("datasets") or []:
         folder = _resolve(root, spec.get("path") if isinstance(spec, dict) else spec)
         try:
-            out += sorted(p for p in folder.iterdir() if p.suffix.lower() in IMAGE_EXTS)[:limit]
+            out += without_originals(sorted(p for p in folder.iterdir() if p.suffix.lower() in IMAGE_EXTS))[:limit]
         except OSError:
             pass
     return out

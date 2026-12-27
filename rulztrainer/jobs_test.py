@@ -53,11 +53,12 @@ def prompt_of(text: str, trigger: str) -> str:
 
 
 def pictures(folders: list[str]) -> list[str]:
-    from .pictures import IMAGE_EXTS
+    from .pictures import IMAGE_EXTS, without_originals
 
     out = []
     for f in folders:
-        out += sorted(str(p) for p in Path(f).iterdir() if p.is_file() and p.suffix.lower() in IMAGE_EXTS)
+        found = [p for p in Path(f).iterdir() if p.is_file() and p.suffix.lower() in IMAGE_EXTS]
+        out += sorted(str(p) for p in without_originals(found))
     return out
 
 

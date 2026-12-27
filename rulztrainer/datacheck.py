@@ -36,7 +36,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from .pictures import IMAGE_EXTS, keep_last, shared_caption_note, skipped
+from .pictures import IMAGE_EXTS, keep_last, shared_caption_note, skipped, without_originals
 
 log = logging.getLogger("rulztrainer")
 
@@ -80,8 +80,9 @@ def list_images(folder, exclude_dirs: list[Path] | None = None) -> list[Path]:
     if not root.is_dir():
         return []
     excluded = [Path(d).resolve() for d in (exclude_dirs or [])]
-    return sorted(p for p in root.rglob("*") if p.is_file() and p.suffix.lower() in IMAGE_EXTS and not skipped(p, root)
-                  and not any(p.resolve().is_relative_to(d) for d in excluded))
+    return without_originals(sorted(
+        p for p in root.rglob("*") if p.is_file() and p.suffix.lower() in IMAGE_EXTS and not skipped(p, root)
+        and not any(p.resolve().is_relative_to(d) for d in excluded)))
 
 
 def caption_of(p: Path) -> Path:

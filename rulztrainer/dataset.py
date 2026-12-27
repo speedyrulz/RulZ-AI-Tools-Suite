@@ -24,8 +24,9 @@ from .archs import get_arch
 from .atomic import save_safetensors, writing
 from .config import AUDIO_EXTS, VIDEO_EXTS, TrainConfig
 from .caption_text import read_caption_text
-from .pictures import (IMAGE_EXTS, SKIP_DIRS, UNREAD_EXTS, colour_tag, file_colour_tag, file_has_alpha, has_alpha,  # noqa: F401
-                       left_out_note, shared_caption_note, skipped, to_rgb)
+from .pictures import (IMAGE_EXTS, ORIGINAL_EXTS, SKIP_DIRS, UNREAD_EXTS, colour_tag, file_colour_tag,  # noqa: F401
+                       file_has_alpha, has_alpha, left_out_note, originals, originals_note, shared_caption_note,
+                       skipped, to_rgb)
 from .triggers import picture_trigger
 
 log = logging.getLogger("rulztrainer")
@@ -618,9 +619,15 @@ def scan_dataset(cfg: TrainConfig, broken: dict[Path, str] | None = None) -> lis
         first_item = len(items)
         controls = {}
         unread_controls: list[Path] = []
+        doubles: list[Path] = []  # the .jfif and .jpe originals of its pictures and control pictures
         if control and control.is_dir():
-            for ref in sorted(control.rglob("*")):
+            refs = sorted(control.rglob("*"))
+            aside = originals(refs)
+            for ref in refs:
                 if ref.is_file() and ref.suffix.lower() in IMAGE_EXTS and not skipped(ref, control):
+                    if ref in aside:
+                        doubles.append(ref)
+                        continue
                     rel = ref.relative_to(control)
                     controls.setdefault((rel.parent, rel.stem), []).append(ref)
                 elif ref.suffix.lower() in UNREAD_EXTS and ref.is_file() and not skipped(ref, control):
@@ -629,7 +636,9 @@ def scan_dataset(cfg: TrainConfig, broken: dict[Path, str] | None = None) -> lis
         missing = []
         aspect_mismatch = 0
         masks = _MaskLog(root)
-        for p in sorted(root.rglob("*")):
+        files = sorted(root.rglob("*"))
+        aside = originals(files)
+        for p in files:
             if control and p.resolve().is_relative_to(control):
                 continue
             mult, folder = folder_repeat_of(p, root) if cfg.folder_repeats else (1, "")
@@ -659,6 +668,9 @@ def scan_dataset(cfg: TrainConfig, broken: dict[Path, str] | None = None) -> lis
             if not p.is_file() or p.suffix.lower() not in IMAGE_EXTS or skipped(p, root):
                 if p.suffix.lower() in UNREAD_EXTS and p.is_file() and not skipped(p, root):
                     unread.append(p)
+                continue
+            if p in aside:
+                doubles.append(p)
                 continue
             ref = None
             if control:
@@ -725,6 +737,8 @@ def scan_dataset(cfg: TrainConfig, broken: dict[Path, str] | None = None) -> lis
         left = left_out_note([*unread, *(it.image for it in items[first_item:])]) if unread else ""
         if left:
             log.warning("Dataset %s: %s", root, left)
+        if doubles:
+            log.info("Dataset %s: %s", root, originals_note(doubles))
         shared = shared_caption_note((it.image for it in items[first_item:]), lambda p: arch.caption_file(p, cfg))
         if shared:
             log.warning("Dataset %s: %s", root, shared)
@@ -994,6 +1008,35 @@ class _MaskLog:
                      ignoremask.FOLDER)
 
 
+def _reg_caption(p: Path, cfg: TrainConfig, arch) -> str:
+    """The text of a regularisation picture's own caption file, "" when it has none or it describes nothing."""
+    cap_file = arch.caption_file(p, cfg)  # the file itself: a family with JSON captions wraps an empty one
+    raw = read_caption_text(cap_file).strip() if cap_file.is_file() else ""
+    if raw and cap_file.suffix.lower() == ".json":
+        try:
+            raw = raw if json.loads(raw) else ""  # {} or [] describes nothing
+        except ValueError:
+            pass  # not JSON after all: read as the plain caption it is
+    return raw
+
+
+def reg_new_types_warning(cfg: TrainConfig, files) -> str:
+    """The start warning about the .jfif and .jpe pictures without a caption among the regularisation folder's `files`,
+    "" for none. scan_reg stops the run for any picture without one, and up to 5.27.0 it did not read these two types:
+    a folder that trained before would stop a run, a queued one in the middle of the night, with nothing said first."""
+    if str(cfg.reg_caption or "").strip():
+        return ""
+    arch = get_arch(cfg)
+    bare = [p for p in files if p.suffix.lower() in ORIGINAL_EXTS and not _reg_caption(p, cfg, arch)]
+    if not bare:
+        return ""
+    one = len(bare) == 1
+    return (f"{len(bare)} .jfif or .jpe picture{' has' if one else 's have'} no caption, and the run stops at a "
+            f"regularisation picture without one: {_named(bare)}. Versions up to 5.27.0 did not read these types. "
+            f"Caption {'it' if one else 'them'}, move {'it' if one else 'them'} out of the folder, or set reg_caption "
+            "to one caption for all.")
+
+
 def scan_reg(cfg: TrainConfig) -> list[Item]:
     """The regularisation dataset's items (cfg.reg_dir; [] when it is off): one per picture and training resolution of
     the run, marked `reg`, at the loss weight reg_weight, with its own caption and no trigger word, in the folder's own
@@ -1020,13 +1063,16 @@ def scan_reg(cfg: TrainConfig) -> list[Item]:
     uncaptioned: list[Path] = []
     triggered: list[Path] = []
     unread: list[Path] = []  # pictures of a type that is not read (.heic, .tif ...)
+    doubles: list[Path] = []  # the .jfif and .jpe originals of its pictures
     n_images = n_videos = n_fallback = 0
     fallback = str(cfg.reg_caption or "").strip()  # for a picture with no caption of its own
     control_dirs = [(root / s.control_dir).resolve() for s in cfg.dataset_specs()
                     if s.control_dir and Path(s.path).resolve() == root.resolve()
                     and (root / s.control_dir).resolve() != root.resolve()
                     and (root / s.control_dir).resolve().is_relative_to(root.resolve())]
-    for p in sorted(root.rglob("*")):
+    files = sorted(root.rglob("*"))
+    aside = originals(files)
+    for p in files:
         if skipped(p, root) or any(p.resolve().is_relative_to(d) for d in control_dirs):
             continue
         if p.suffix.lower() in VIDEO_EXTS:
@@ -1036,19 +1082,15 @@ def scan_reg(cfg: TrainConfig) -> list[Item]:
             if p.suffix.lower() in UNREAD_EXTS and p.is_file():
                 unread.append(p)
             continue
+        if p in aside:
+            doubles.append(p)
+            continue
         try:
             w, h, transparent, colour = scan_header(p)
         except Exception as e:  # noqa: BLE001
             log.warning("Skipping unreadable regularisation image %s: %s", p, e)
             continue
-        cap_file = arch.caption_file(p, cfg)  # the file itself: a family with JSON captions wraps an empty one
-        raw = read_caption_text(cap_file).strip() if cap_file.is_file() else ""
-        if raw and cap_file.suffix.lower() == ".json":
-            try:
-                raw = raw if json.loads(raw) else ""  # {} or [] describes nothing
-            except ValueError:
-                pass  # not JSON after all: read as the plain caption it is
-        if not raw:
+        if not _reg_caption(p, cfg, arch):
             if not fallback:
                 uncaptioned.append(p)
                 continue
@@ -1084,6 +1126,8 @@ def scan_reg(cfg: TrainConfig) -> list[Item]:
         raise ValueError(f"No images found in the regularisation folder {root}" + (f": {left}" if left else ""))
     if left:
         log.warning("Regularisation folder %s: %s", root, left)
+    if doubles:
+        log.info("Regularisation folder %s: %s", root, originals_note(doubles))
     shared = shared_caption_note((it.image for it in items), lambda p: arch.caption_file(p, cfg))
     if shared:
         log.warning("Regularisation folder %s: %s", root, shared)

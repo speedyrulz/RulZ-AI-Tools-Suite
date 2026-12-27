@@ -7895,9 +7895,19 @@ of your own) without first making a merged checkpoint.
 
 A dataset's pictures are PNG, JPEG (`.jpg`, `.jpeg`, `.jfif`, `.jpe`), WebP or BMP files, and AVIF (`.avif`, since
 4.154.0, as in Fizgig) wherever the installed Pillow reads it (11.3 and later do; the Trainer installs 13 on Python
-3.11 and later). `x.jpg` and `x.jfif` beside each other are two pictures that share the caption `x.txt`, as `x.jpg` and
-`x.png` are. If they show different things, one of them trains with the wrong caption, so the log, the start warnings
-and *Check dataset* name such pictures (three caption files at most). Nothing is said when there is no `x.txt`.
+3.11 and later). `x.jpg` and `x.png` beside each other are two pictures that share the caption `x.txt`. If they show
+different things, one of them trains with the wrong caption, so the log, the start warnings and *Check dataset* name such
+pictures (three caption files at most). Nothing is said when there is no `x.txt`.
+
+Versions up to 5.27.0 did not read `.jfif` and `.jpe`, so many folders hold such a file next to the JPG that was made
+from it. A `.jfif` or `.jpe` beside a picture of the same name and another type (`x.jfif` beside `x.jpg` or `x.png`) is
+therefore that picture's original. It does not train, is not shown or counted, and one line in the log names such files.
+The same goes for control pictures, the regularisation folder and a folder of likeness references. A copy, a zip or a
+send takes the file along, and so do *Set aside* and *Restore*. To train on both, give one its own name.
+
+A `.jfif` or `.jpe` without such a picture beside it trains. In a regularisation folder without a caption, or in an edit
+dataset without a control picture, it stops the run, as any picture there does. The start warnings name these files
+first, because a folder that worked before may hold some.
 
 HEIC and HEIF, TIFF, GIF and JPEG XL pictures (and AVIF without the codec) are not read. They are left out, and the log,
 the start warnings and the dataset page say how many of each type and name a few (the regularisation folder: the log and
@@ -7960,8 +7970,8 @@ it:
 - **Filter the whole dataset**, not only the page shown: *Caption contains* (any case) and *Show* (All, No caption,
   Flagged by Check, Set aside). Both apply together.
 - **Set aside** on a picture moves it and its caption to `excluded_by_look/` inside the dataset, which never trains.
-  Nothing is deleted or overwritten. A caption still being typed is saved first; if it cannot be saved, the picture
-  stays. Quick clicks are done one after the other.
+  Its `.jfif` or `.jpe` original goes along. Nothing is deleted or overwritten. A caption still being typed is saved
+  first; if it cannot be saved, the picture stays. Quick clicks are done one after the other.
 - **Undo** (in the message) brings back what was just set aside; **Restore**, under *Show > Set aside*, brings one
   picture back at any time. A name taken meanwhile gets a numbered one (`a_2.png`). Face ref and Body ref ticks are
   removed when a picture is set aside and are not ticked again.
