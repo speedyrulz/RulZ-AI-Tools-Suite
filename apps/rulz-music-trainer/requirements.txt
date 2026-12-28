@@ -3,7 +3,7 @@ safetensors>=0.6
 huggingface_hub>=0.30
 pyyaml>=6
 numpy
-# CQT key detection and the CPU beat tracker (downloads its checkpoint on first use)
+# CQT key detection and the beat tracker (downloads its checkpoint on first use)
 librosa>=0.10
 beat-this
 # Optional audio metadata tags
