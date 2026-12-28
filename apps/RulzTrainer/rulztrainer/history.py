@@ -221,7 +221,7 @@ def keep_probe_images(run_id: str, status: dict, root: Path | None = None, base:
             dest = root / run_id / name
             if not dest.is_file():
                 src = _source(img, base)
-                if not src.is_file():
+                if not src.is_file() and dest not in todo:  # (the copy a picture before it makes is this one's too)
                     continue
                 todo.setdefault(dest, src)
             else:

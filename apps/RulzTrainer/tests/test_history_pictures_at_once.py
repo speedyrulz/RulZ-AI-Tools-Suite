@@ -78,3 +78,24 @@ def test_the_copies_and_entries_are_those_of_a_plain_loop(tmp_path, monkeypatch,
             im.save(want, quality=90)
         assert (root / "run" / f"{name}.jpg").read_bytes() == want.read_bytes()
     assert history.keep_probe_images("none", {}, root) == [] and not (root / "none").exists()
+
+
+@pytest.mark.parametrize("cores", [1, 4])
+def test_a_picture_that_moved_is_listed_with_the_copy_made_under_its_name(tmp_path, monkeypatch, cores):
+    """A step logged twice (a run carried on), whose second picture is no longer where the record says: the copy made of
+    the first one is its picture too, on the first save as on every later one."""
+    monkeypatch.setattr(pictures.os, "cpu_count", lambda: cores)
+    name = "step000100_face_0.png"
+    good, bad = _picture(tmp_path / "a" / name, 1), tmp_path / "b" / name
+    bad.parent.mkdir()
+    bad.write_bytes(b"junk")
+    gone = str(tmp_path / "gone" / name)
+
+    def faces(root, *images):
+        status = {"probes": [{"step": 100, "face": float(i), "images": [img]} for i, img in enumerate(images)]}
+        return [[e["face"] for e in history.keep_probe_images("run", status, tmp_path / root)] for _ in range(2)]
+
+    assert faces("h1", good, gone) == [[0.0, 1.0]] * 2
+    assert faces("h2", gone, good, gone) == [[1.0, 2.0], [0.0, 1.0, 2.0]]
+    assert faces("h3", str(bad), gone) == [[], []]
+    assert faces("h4", str(bad), gone, good, gone) == [[2.0, 3.0], [0.0, 1.0, 2.0, 3.0]]
