@@ -2,6 +2,7 @@ import { Clapperboard, ImageOff, Star } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { PhoneItem } from '@shared/phone'
 import { cn } from '../lib/format'
+import { watchNear } from '../lib/near'
 import { link } from '../lib/remote'
 import { PictureCache } from '../lib/thumbs'
 import type { GalleryStore } from '../stores/gallery'
@@ -28,9 +29,7 @@ export function CachedPicture({ id, cache, className, alt = '', eager, video }: 
 
   useEffect(() => {
     if (visible || !ref.current) return
-    const io = new IntersectionObserver((entries) => entries.some((e) => e.isIntersecting) && setVisible(true), { rootMargin: '300px' })
-    io.observe(ref.current)
-    return () => io.disconnect()
+    return watchNear(ref.current, 300, () => setVisible(true))
   }, [visible])
 
   useEffect(() => {
@@ -64,6 +63,7 @@ export function GalleryGrid({ store, onOpen }: { store: GalleryStore; onOpen: (i
   const done = store((s) => s.done)
   const error = store((s) => s.error)
   const loadMore = store((s) => s.loadMore)
+  const loadAhead = store((s) => s.loadAhead)
   const reload = store((s) => s.reload)
   const sentinel = useRef<HTMLDivElement>(null)
 
@@ -71,10 +71,8 @@ export function GalleryGrid({ store, onOpen }: { store: GalleryStore; onOpen: (i
   useEffect(() => {
     const el = sentinel.current
     if (!el) return
-    const io = new IntersectionObserver((entries) => entries.some((e) => e.isIntersecting) && void loadMore(), { rootMargin: '600px' })
-    io.observe(el)
-    return () => io.disconnect()
-  }, [loadMore, items.length, done, loading])
+    return watchNear(el, 600, () => void loadAhead())
+  }, [loadAhead, items.length, done, loading])
 
   return (
     <div>

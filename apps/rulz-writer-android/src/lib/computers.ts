@@ -73,7 +73,17 @@ export function socketUrl(host: string, port: number): string {
   return `ws://${h}:${port}${PHONE_PATH}`
 }
 
-/** The same computer paired again (a new QR code) replaces the old entry. */
+/**
+ * The saved entry of a computer that is paired again (a new QR code): it is replaced and keeps its id, which the texts
+ * waiting on this phone are kept under. The pairing code is the computer's own and stays when its address or port
+ * changes, so it is looked at first; the address is what is left when the computer has made a new code.
+ */
+export function knownAs(computers: readonly Computer[], paired: Omit<Computer, 'id'>): Computer | undefined {
+  const byCode = computers.filter((c) => c.token === paired.token)
+  return byCode.find((c) => sameComputer(c, paired)) ?? byCode[0] ?? computers.find((c) => sameComputer(c, paired))
+}
+
+/** The same address. */
 export function sameComputer(a: Pick<Computer, 'host' | 'port'>, b: Pick<Computer, 'host' | 'port'>): boolean {
   return a.host.toLowerCase() === b.host.toLowerCase() && a.port === b.port
 }

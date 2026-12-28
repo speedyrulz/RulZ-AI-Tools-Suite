@@ -141,6 +141,42 @@ describe('RemoteLink', () => {
     expect(link.state.kind).toBe('connected')
   })
 
+  it('after a good connection tries the address that worked first, then the other one', () => {
+    link.connect(computer, 'Pixel')
+    last().welcome()
+    vi.advanceTimersByTime(20_000)
+    last().close()
+    vi.advanceTimersByTime(0)
+    expect(FakeSocket.all.map((s) => s.url)).toEqual(['ws://100.88.114.32:7420/rulz', 'ws://100.88.114.32:7420/rulz'])
+    last().close()
+    vi.advanceTimersByTime(2000)
+    expect(last().url).toBe('ws://jeff-ai.tail1.ts.net:7420/rulz')
+  })
+
+  it('goes back to the name when only that works', () => {
+    link.connect(computer, 'Pixel')
+    last().close()
+    vi.advanceTimersByTime(1000)
+    last().welcome()
+    expect(link.overName).toBe(true)
+    link.connect(computer, 'Pixel')
+    expect(last().url).toBe('ws://jeff-ai.tail1.ts.net:7420/rulz')
+    // Another computer starts with its own address.
+    link.connect({ ...computer, id: '2', host: '100.9.9.9', dns: 'other.tail1.ts.net' }, 'Pixel')
+    expect(last().url).toBe('ws://100.9.9.9:7420/rulz')
+    expect(link.overName).toBe(false)
+  })
+
+  it('starts with the name when that worked the last time the app ran', () => {
+    link.connect({ ...computer, nameFirst: true }, 'Pixel')
+    expect(last().url).toBe('ws://jeff-ai.tail1.ts.net:7420/rulz')
+    last().close()
+    vi.advanceTimersByTime(1000)
+    expect(last().url).toBe('ws://100.88.114.32:7420/rulz')
+    last().welcome()
+    expect(link.overName).toBe(false)
+  })
+
   it('gives up on a socket that never opens', () => {
     link.connect(computer, 'Pixel')
     vi.advanceTimersByTime(8000)

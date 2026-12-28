@@ -30,7 +30,9 @@ export function AdventurePlay() {
   const settingsGuard = useRef(createSaveGuard())
   const [savingSettings, setSavingSettings] = useState(false)
   const path = useMemo(() => adv ? pathTo(adv, position) : [], [adv, position])
-  const [action, setAction] = useState('')
+  const advId = adv?.id ?? ''
+  const action = useAdventure((s) => s.typedActions[advId] ?? '')
+  const setTypedAction = useAdventure((s) => s.setTypedAction)
   const [menu, setMenu] = useState<string | null>(null)
   const [sheet, setSheet] = useState<'state' | 'map' | 'settings' | 'edit' | 'choice' | null>(null)
   const [choiceId, setChoiceId] = useState('')
@@ -80,10 +82,10 @@ export function AdventurePlay() {
   // The job of a typed action failed (no model loaded, for example): its text goes back in the box, unless something
   // else was typed there meanwhile.
   useEffect(() => {
-    if (!failedAction) return
-    setAction((current) => current || failedAction)
+    if (!failedAction || !advId) return
+    setTypedAction(advId, (current) => current || failedAction)
     useAdventure.setState({ failedAction: null })
-  }, [failedAction])
+  }, [failedAction, advId, setTypedAction])
 
   if (!adv) {
     return <div className="p-4"><Button onClick={() => go('adventures')}>Back to adventures</Button></div>
@@ -183,12 +185,12 @@ export function AdventurePlay() {
                 <ActionBox
                   action={action}
                   busy={busy}
-                  onChange={setAction}
+                  onChange={(text) => setTypedAction(adv.id, () => text)}
                   onSubmit={() => {
                     const value = action.trim()
-                    setAction('')
+                    setTypedAction(adv.id, () => '')
                     void play({ adventureId: adv.id, parentId: node.id, input: { kind: 'action', text: value } })
-                      .then((job) => { if (!job) setAction((current) => current || value) })
+                      .then((job) => { if (!job) setTypedAction(adv.id, (current) => current || value) })
                   }}
                 />
               </div>

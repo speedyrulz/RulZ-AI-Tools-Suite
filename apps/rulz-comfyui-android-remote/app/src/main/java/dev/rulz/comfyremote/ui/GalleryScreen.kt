@@ -109,7 +109,7 @@ fun GalleryScreen(vm: AppViewModel, workflowId: String?) {
                 if (gallery.hasMore && gallery.error == null) {
                     item(span = wide) {
                         // Reaching the end of what is loaded asks for the next page.
-                        LaunchedEffect(gallery.nextOffset) { vm.loadMoreGallery() }
+                        NextPage(gallery, vm::loadMoreGallery)
                         Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
                             CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
                         }

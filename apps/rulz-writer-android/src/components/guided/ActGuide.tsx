@@ -23,6 +23,7 @@ import {
 import { cn } from '../../lib/format'
 import { useGuided } from '../../stores/guided'
 import { planBusy, useGuidedPlan } from '../../stores/guidedPlan'
+import { EditSheet } from '../EditSheet'
 import { Button, Field, IconButton, Input, Sheet, Spinner, Textarea } from '../ui'
 import { JobStrip } from './JobStrip'
 import { Header, Notice } from './parts'
@@ -263,20 +264,23 @@ function ActGuideEditSheet({ guide, onClose }: { guide: GuidedActGuide | null; o
   }
 
   return (
-    <Sheet
-      open
+    <EditSheet
       full
-      onOpenChange={(o) => !o && !saving && onClose()}
+      changed={changed}
+      busy={saving}
+      onClose={onClose}
       title="Edit the acts"
       description="Renaming an act renames its chapters' act label too."
-      footer={
+      footer={(close) => (
         <>
-          <Button onClick={onClose}>Cancel</Button>
+          <Button disabled={saving} onClick={close}>
+            Cancel
+          </Button>
           <Button variant="primary" disabled={saving || 'problem' in built || !changed || conflict || !guide} onClick={() => void send()}>
             {saving && <Spinner />} Save
           </Button>
         </>
-      }
+      )}
     >
       <div className="space-y-3 px-4 pb-4">
         {/* No typing while Save is on its way: the sheet closes when it succeeds and the text would be lost. */}
@@ -304,7 +308,7 @@ function ActGuideEditSheet({ guide, onClose }: { guide: GuidedActGuide | null; o
           </div>
         )}
       </div>
-    </Sheet>
+    </EditSheet>
   )
 }
 

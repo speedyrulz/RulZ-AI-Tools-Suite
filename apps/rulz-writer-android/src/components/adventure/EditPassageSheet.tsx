@@ -2,7 +2,8 @@ import { ArrowDown, ArrowUp, Plus, Trash2 } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { toast } from 'sonner'
 import type { AdventureEdit, AdventureNode } from '@shared/adventure'
-import { Button, Field, IconButton, Input, Sheet, Textarea } from '../ui'
+import { EditSheet } from '../EditSheet'
+import { Button, Field, IconButton, Input, Textarea } from '../ui'
 import { choicesForEdit, createSaveGuard, statValueOf, type ChoiceRow, type StatRow } from './editHelpers'
 
 let nextKey = 0
@@ -45,6 +46,8 @@ export function EditPassageSheet({
       return next
     })
   }
+  const typed = JSON.stringify([text, choices, inventory, flags, stats])
+  const [opened] = useState(typed)
   const save = (): void => {
     const stateStats = Object.fromEntries(
       stats.filter((row) => row.name.trim()).map((row) => [row.name.trim(), statValueOf(row)])
@@ -69,7 +72,7 @@ export function EditPassageSheet({
   }
 
   return (
-    <Sheet open onOpenChange={(open) => !open && onClose()} title="Edit passage">
+    <EditSheet changed={typed !== opened} busy={saving} onClose={onClose} title="Edit passage">
       <fieldset disabled={saving} className="m-0 min-w-0 space-y-4 border-0 px-4 pb-4">
         {conflict && (
           <div className="space-y-2 rounded-lg bg-accent-soft p-3 text-text" role="alert">
@@ -153,6 +156,6 @@ export function EditPassageSheet({
         </Field>
         <Button variant="primary" className="w-full" disabled={conflict} onClick={save}>{saving ? 'Saving…' : 'Save'}</Button>
       </fieldset>
-    </Sheet>
+    </EditSheet>
   )
 }

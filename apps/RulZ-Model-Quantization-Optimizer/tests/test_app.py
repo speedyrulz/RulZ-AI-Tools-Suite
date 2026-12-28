@@ -7,6 +7,7 @@ import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -57,6 +58,12 @@ class ParseLogTest(unittest.TestCase):
         self.assertEqual(info["detail"], "mixed")
         self.assertNotIn("step", info)
         self.assertEqual(info["error"], "mqo: error: boom")
+
+    def test_only_the_stop_message_of_the_ram_guard_is_an_error(self):
+        start = "[mqo] RAM guard: stop at 90.0 GB used by mqo or under 8.0 GB available\n"
+        self.assertNotIn("error", jobs.parse_log(start + "mqo: warning: could not read total RAM, so the RAM guard is off\n"))
+        stopped = "mqo: RAM guard stopped the run (exit 86): 4.0 GB available"
+        self.assertEqual(jobs.parse_log(start + stopped + "\n")["error"], stopped)
 
 
 class ReadLogTest(unittest.TestCase):
@@ -228,6 +235,139 @@ class ManagerTest(unittest.TestCase):
         self.assertEqual(self.destroyed, [1])
         self.assertEqual(self.m.get(a["id"])["cleanup"], {"state": "done", "destroyed": [1], "error": None})
 
+    def test_a_label_the_job_sets_itself_is_searched_for(self):
+        job_file = self.data / "job.json"
+        job_file.write_text(json.dumps({"name": "v", "target": "vast", "vast": {"label": "mqo-mine"}}), encoding="utf-8")
+        rec = self.settle(self.m.submit("run", [str(job_file)], job_file=str(job_file))["id"])
+        self.fake_instances = [{"id": 1, "label": "mqo-mine", "start_date": time.time()},
+                               {"id": 2, "label": "mqo-mine-2", "start_date": time.time()},
+                               {"id": 3, "label": "mqo-v-0123abcd", "start_date": time.time()}]  # not a label this job gives
+        self.m._vast_cleanup(rec["id"], rounds=1, wait_s=0)
+        self.assertEqual(self.destroyed, [1])
+        # Run again was used, and the new run's rental (4) has the same label: 5 is still the old run's.
+        new = dict(rec, id="new", status="running", ended=None)
+        (self.m.jobs_dir / "new").mkdir()
+        (self.m.jobs_dir / "new" / "log.txt").write_text("Vast instance 4 created (mqo-mine)\n", encoding="utf-8")
+        self.m.jobs["new"] = new
+        self.fake_instances = [{"id": i, "label": "mqo-mine", "start_date": time.time()} for i in (4, 5)]
+        self.m._vast_cleanup(rec["id"], rounds=1, wait_s=0)
+        self.m.jobs.pop("new")
+        self.assertEqual(self.destroyed, [1, 5])
+
+    def vast_job(self, name="v"):
+        job_file = self.data / f"{name}.json"
+        job_file.write_text(json.dumps({"name": name, "target": "vast"}), encoding="utf-8")
+        return self.m.submit("run", [str(job_file)], job_file=str(job_file))
+
+    def ended_vast_job(self, cleanup):
+        """The record of a vast.ai run that was ended at once an hour ago."""
+        rec = self.settle(self.vast_job()["id"])
+        rec.update(status="killed", killed=True, started=time.time() - 3700, ended=time.time() - 3600, cleanup=cleanup)
+        self.m._save(rec)
+        return rec
+
+    def test_remove_waits_for_the_search_for_the_rental(self):
+        import threading
+
+        asked, answer = threading.Event(), threading.Event()
+
+        def instances(_va):
+            asked.set()
+            answer.wait(30)
+            return list(self.fake_instances)
+        self.m._vast_instances = instances
+        rec = self.vast_job("wait")
+        self.assertTrue(wait_for(lambda: self.m.get(rec["id"])["status"] == "running"))
+        self.fake_instances = [{"id": 5, "label": "mqo-wait-0123abcd", "start_date": rec["started"]}]
+        self.m.kill(rec["id"])
+        self.settle(rec["id"])
+        self.assertTrue(asked.wait(30))
+        with self.assertRaisesRegex(ValueError, "still looking"):
+            self.m.remove(rec["id"])
+        answer.set()
+        self.m.close()  # the search ends after the look it is at
+        self.assertEqual(self.destroyed, [5])
+        self.m.remove(rec["id"])  # now it can go
+        self.assertNotIn(rec["id"], self.m.jobs)
+
+    def test_a_record_that_cannot_be_saved_does_not_end_the_search(self):
+        rec = self.settle(self.vast_job()["id"])
+        (self.m.jobs_dir / rec["id"] / "log.txt").write_text("Vast instance 6 created (mqo-v-0123abcd)\n", encoding="utf-8")
+        self.fake_instances = [{"id": 6, "label": "mqo-v-0123abcd", "start_date": time.time()}]
+        with unittest.mock.patch.object(self.m, "_save", side_effect=OSError(28, "No space left on device")):
+            self.m._vast_cleanup(rec["id"], rounds=1, wait_s=0)
+        self.assertEqual(self.destroyed, [6])
+
+    def test_a_search_cut_short_goes_on_at_the_next_start(self):
+        rec = self.ended_vast_job({"state": "cut short", "destroyed": [], "error": None})
+        other = self.ended_vast_job({"state": "done", "destroyed": [], "error": None})
+        self.fake_instances = [
+            {"id": 7, "label": "mqo-v-0123abcd", "start_date": rec["ended"] - 10},
+            {"id": 8, "label": "mqo-v-4567abcd", "start_date": rec["ended"] + 1800},  # a later run, from a terminal
+        ]
+        again = jobs.JobManager(self.data, entry=FAKE)
+        self.no_vast(again)
+        again.start()
+        try:
+            self.assertTrue(wait_for(lambda: self.destroyed == [7]))
+        finally:
+            again.close()
+        self.assertEqual(list(again._cleanups), [rec["id"]])
+        self.assertEqual(again.get(other["id"])["cleanup"]["state"], "done")
+        self.assertEqual(self.destroyed, [7])
+
+    def test_the_search_leaves_a_new_run_of_the_same_job_alone(self):
+        rec = self.settle(self.vast_job()["id"])
+        started, now = rec["started"], time.time()
+        # Run again was used: that run has rented, and its log does not say so yet.
+        new = dict(rec, id="new", status="running", started=now + 200, created=now + 200, ended=None)
+        (self.m.jobs_dir / "new").mkdir()
+        self.m.jobs["new"] = new
+        log = self.m.jobs_dir / "new" / "log.txt"
+        self.fake_instances = [{"id": 1, "label": "mqo-v-0123abcd", "start_date": started},
+                               {"id": 2, "label": "mqo-v-4567abcd", "start_date": now + 210}]
+        self.m._vast_cleanup(rec["id"], rounds=1, wait_s=0)
+        self.assertEqual(self.destroyed, [1])
+        self.assertEqual(rec["cleanup"]["state"], "cut short")  # instance 2 could be the old run's as well
+        log.write_text("Vast instance 2 created (mqo-v-4567abcd)\n", encoding="utf-8")
+        self.m._vast_cleanup(rec["id"], rounds=1, wait_s=0)
+        self.m.jobs.pop("new")
+        self.assertEqual(self.destroyed, [1])
+        self.assertEqual(rec["cleanup"], {"state": "done", "destroyed": [1], "error": None})
+
+    def test_the_search_reads_the_logs_after_the_account(self):
+        rec = self.settle(self.vast_job()["id"])
+        new = dict(rec, id="new", status="running", started=time.time(), ended=None)
+        (self.m.jobs_dir / "new").mkdir()
+        self.m.jobs["new"] = new
+
+        def instances(_va):  # the new run's rental reaches its log while vast.ai answers
+            (self.m.jobs_dir / "new" / "log.txt").write_text("Vast instance 2 created (mqo-v-4567abcd)\n", encoding="utf-8")
+            return [{"id": 2, "label": "mqo-v-4567abcd", "start_date": time.time()}]
+        self.m._vast_instances = instances
+        self.m._vast_cleanup(rec["id"], rounds=1, wait_s=0)
+        self.m.jobs.pop("new")
+        self.assertEqual((self.destroyed, rec["cleanup"]["state"]), ([], "done"))
+
+    def test_a_run_stopped_at_its_spend_limit_has_not_succeeded(self):
+        rec = self.settle(self.vast_job("capped")["id"])
+        self.assertEqual((rec["status"], rec["exit_code"]), ("failed", 0))
+        self.assertIn("spend limit", rec["error"])
+        self.assertEqual(self.settle(self.vast_job("fine")["id"])["status"], "succeeded")
+
+    def test_an_ended_jobs_log_is_read_once(self):
+        rec = self.settle(self.m.submit("calibrate", ["ok"])["id"])
+        self.m.summary(rec)
+        with unittest.mock.patch.object(jobs, "parse_log", side_effect=jobs.parse_log) as parse:
+            first = self.m.summary(rec)["progress"]
+            first["phase"] = "changed by a caller"
+            self.assertEqual(self.m.summary(rec)["progress"]["phase"], "Done")
+            self.assertEqual(parse.call_count, 0)
+            with open(self.m._dir(rec["id"]) / "log.txt", "a", encoding="utf-8") as f:
+                f.write("mqo: error: late\n")
+            self.assertEqual(self.m.summary(rec)["progress"]["error"], "mqo: error: late")
+            self.assertEqual(parse.call_count, 1)
+
     def test_kill_refuses_an_ended_job(self):
         rec = self.settle(self.m.submit("calibrate", ["ok"])["id"])
         with self.assertRaises(ValueError):
@@ -240,6 +380,17 @@ class ManagerTest(unittest.TestCase):
         self.m.stop(a["id"])
         self.settle(a["id"])
         self.m.submit("calibrate", ["ok"])  # fine once the first has ended
+
+    def test_the_same_job_file_spelled_another_way_is_refused(self):
+        (self.data / "sub").mkdir()
+        job_file = self.data / "wait.json"
+        job_file.write_text(json.dumps({"name": "wait"}), encoding="utf-8")
+        other = os.path.join(self.data, "sub", "..", "wait.json")
+        a = self.m.submit("run", [str(job_file)], job_file=str(job_file))
+        self.assertIn(a["status"], jobs.ACTIVE)
+        with self.assertRaisesRegex(ValueError, "already"):
+            self.m.submit("run", [other], job_file=other)
+        self.m.submit("run", [other, "--dry-run"], job_file=other)  # a dry run writes nothing: fine next to it
 
     def test_process_identity(self):
         start = jobs.proc_start(os.getpid())
@@ -267,6 +418,20 @@ class ManagerTest(unittest.TestCase):
             else:
                 with contextlib.suppress(OSError):
                     os.kill(real, 9)
+
+
+class BrowseTest(unittest.TestCase):
+    def test_a_path_the_windows_code_page_cannot_write(self):
+        picked = "C:/Users/\u0141ukasz/\u6a21\u578b/job.json"
+        with tempfile.TemporaryDirectory() as d:
+            # A stand-in for tkinter: no window opens, and the "dialog" answers with a path that cp1252 has no letters for.
+            (Path(d) / "tkinter").mkdir()
+            (Path(d) / "tkinter" / "__init__.py").write_text(
+                "class Tk:\n    def withdraw(self): pass\n    def attributes(self, *a): pass\n", encoding="utf-8")
+            (Path(d) / "tkinter" / "filedialog.py").write_text(
+                f"def askopenfilename(**k): return {ascii(picked)}\n", encoding="utf-8")
+            with unittest.mock.patch.dict(os.environ, {"PYTHONPATH": d, "PYTHONIOENCODING": "cp1252"}):
+                self.assertEqual(server.browse("json", "Choose a job file", None), picked)
 
 
 class SaveFileTest(unittest.TestCase):

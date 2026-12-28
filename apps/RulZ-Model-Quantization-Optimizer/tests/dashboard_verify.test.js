@@ -388,6 +388,43 @@ test('report view: made-up layers are marked on the heatmap, the inspector and t
   assert.equal(state.metric, 'auto'); assert.equal($('hm-bar-label').textContent, 'Bottom bar: active error (model_mse)');
 });
 
+test('layers table: a filter or a pin keeps the rows that are there, and shows and sorts what it should', () => {
+  const ex = buildExampleReport();
+  loadReportObject(ex, '', true);
+  state.sortCol = 'index'; state.sortAsc = true;
+  state.filterSearch = ''; state.filterKind = 'all'; state.filterFormat = 'all';
+  renderTable();
+  const all = trs().slice();
+  const made = [];
+  const before = document.createElement;
+  document.createElement = (tag) => { if (tag === 'tr') made.push(tag); return before(tag); };
+  try {
+    const shown = () => trs().filter((tr) => !tr.hidden).map((tr) => all.indexOf(tr));
+    const count = () => $('table-count-label').textContent;
+    const wanted = (pick) => Array.from(ex.layers.keys()).filter((i) => pick(ex.layers[i]));
+    state.filterSearch = 'Double_blocks.7'; renderTable();
+    const some = wanted((l) => l.name.includes('double_blocks.7'));
+    assert.ok(some.length && some.length < all.length);
+    assert.deepEqual(shown(), some); assert.equal(count(), some.length + ' / ' + all.length);
+    // a layer that is pinned while the filter hides it is right when it is shown again
+    const hidden = ex.layers.findIndex((l) => !l.name.includes('double_blocks.7') && l.allowed.includes('nvfp4'));
+    state.overrides[ex.layers[hidden].name] = 'nvfp4';
+    renderTable(); assert.deepEqual(shown(), some);
+    state.filterSearch = ''; renderTable();
+    assert.equal(shown().length, all.length); assert.equal(count(), all.length + ' / ' + all.length);
+    assert.match(all[hidden].innerHTML, /<option value="nvfp4" selected>Pin: nvfp4<\/option>/);
+    state.filterFormat = 'pinned'; renderTable(); assert.deepEqual(shown(), [hidden]);
+    state.filterFormat = 'all'; state.sortCol = 'params'; state.sortAsc = false; renderTable();
+    const params = shown().map((i) => ex.layers[i].params);
+    assert.equal(params.length, all.length); assert.deepEqual(params, params.slice().sort((a, b) => b - a));
+    assert.deepEqual(made, []);  // not one row was made again
+    // another report with fewer layers leaves none of the old rows behind
+    const fewer = buildExampleReport(); fewer.layers = fewer.layers.slice(0, 5);
+    loadReportObject(fewer, '', true); state.sortCol = 'index'; state.sortAsc = true; renderTable();
+    assert.equal(trs().length, 5); assert.equal(count(), '5 / 5');
+  } finally { document.createElement = before; state.overrides = {}; }
+});
+
 test('report view: an old report shows no model columns, no inputs column, no marks and no sensitivity line', () => {
   const old = buildExampleReport();
   delete old.sensitivity;

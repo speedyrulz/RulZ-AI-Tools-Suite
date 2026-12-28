@@ -34,13 +34,24 @@ export const useLink = create<LinkStore>((set, get) => {
     void persist()
   }
 
+  /** Keeps which of a computer's two addresses worked, so the next start of the app doesn't wait for the other one first. */
+  const setNameFirst = (id: string, nameFirst: boolean): void => {
+    const c = get().computers.find((x) => x.id === id)
+    if (!c || !!c.nameFirst === nameFirst) return
+    set((s) => ({ computers: s.computers.map((x) => (x.id === id ? { ...x, nameFirst } : x)) }))
+    void persist()
+  }
+
   link.onState((state) => {
     set({ state })
     // A refusal of the computer on screen is kept too: once another computer is chosen, its watcher must not try again by itself.
     const id = get().currentId
     if (!id || link.target?.id !== id) return
     if (state.kind === 'denied') setDenied(id, state.reason)
-    else if (state.kind === 'connected') setDenied(id, null)
+    else if (state.kind === 'connected') {
+      setDenied(id, null)
+      setNameFirst(id, link.overName)
+    }
   })
 
   return {

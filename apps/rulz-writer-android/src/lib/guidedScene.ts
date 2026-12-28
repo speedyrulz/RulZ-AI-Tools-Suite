@@ -299,7 +299,8 @@ export function activeRound(view: GuidedSceneView | null): GuidedRound | null {
   return view && view.rounds.length > 0 ? view.rounds[view.rounds.length - 1] : null
 }
 
-let notSentCounter = 1
+// Not from 1: the notes are kept over a restart of the app, and dismissing one must not take another with the same id.
+let notSentCounter = Date.now()
 
 /** The owner id a Fix note is typed for: the version and the finding (a new check can put another finding in the same place). */
 const fixOwnerId = (versionId: string, findingKey: string): string => `${versionId}:${findingKey}`

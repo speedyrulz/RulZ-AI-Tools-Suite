@@ -39,6 +39,7 @@ All pages are listed in the sidebar. [Keyboard Shortcuts](LLM-Suite-Keyboard-Sho
 
 | Version | Highlights |
 | --- | --- |
+| **0.109.1** | **Stop using it** on your own vast.ai instance switches auto-stop off on that instance first, and tells you if it could not. |
 | **0.109.0** | **[Basalt](LLM-Suite-Basalt)**, a second engine for models on RTX 50-series cards. Install it in **Settings → Basalt**, download its `.basalt` models in **Discover**, and use them in chats, Writing, the API server and benchmarks like any other model. llama.cpp models work as before. |
 | **0.108.3** | Speed fixes from an audit, for [Writer for Android](Writer-Android-App) 0.24.3. After each save a phone gets only the new word counts: 0.3 KB instead of 61 KB in a story of 120 scenes and 100 story bible entries (measured on a Linux server). The phone's copies of scenes that did not change are not sent again. Finding which story bible entries a scene names is faster in a big story. Fixed: a change in a watched [document folder](LLM-Suite-Chat#document-folders-0800) could be missed when Windows held the index file for a moment. |
 | **0.108.2** | Speed fixes from an audit. A dataset run with thousands of outputs and the Reverse Engineering page with hundreds of sessions open at once: their rows are drawn as you scroll to them. Opening a chat with hundreds of messages takes about a fifth less work, and with many saved chats the app is ready a moment sooner. |

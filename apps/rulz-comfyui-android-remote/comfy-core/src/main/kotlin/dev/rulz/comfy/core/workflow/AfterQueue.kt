@@ -24,19 +24,25 @@ object AfterQueue {
     internal const val IMAGE_QUEUE_SPENT = "rulz_spent"
     private const val CONTROL_FILTER = "control_filter_list"
 
-    /** The values to store after a run of [workflow] (the values that were just sent) is queued. */
-    fun changes(workflow: Workflow, form: WorkflowForm, random: Random = Random.Default): Map<ValueKey, JsonElement> {
+    /**
+     * The values to store after a run is queued. [workflow] holds the values as they are now, [sent]
+     * those of the run. The form can be edited while the request is under way, so a value moves on
+     * only while it still is the one that was sent; what the user set meanwhile is for the next run.
+     */
+    fun changes(workflow: Workflow, form: WorkflowForm, random: Random = Random.Default, sent: Workflow = workflow): Map<ValueKey, JsonElement> {
         val result = LinkedHashMap<ValueKey, JsonElement>()
         for (field in form.fields) {
             val control = field.control ?: continue
             val spec = field.spec ?: continue
             val mode = (WorkflowEditor.valueOf(workflow, control) as? JsonPrimitive)?.content ?: continue
             val current = WorkflowEditor.valueOf(workflow, field.key) ?: continue
+            if (sent !== workflow && !WorkflowEditor.sameValue(WorkflowEditor.valueOf(sent, field.key), current)) continue
             val filter = (WorkflowEditor.valueOf(workflow, control.copy(name = CONTROL_FILTER)) as? JsonPrimitive)?.content
             ValueControl.next(spec, current, mode, random, filter)?.let { result[field.key] = it }
         }
         for (queueKey in form.imageBatchNodes) {
             val queue = WorkflowEditor.valueOf(workflow, queueKey) as? JsonArray ?: continue
+            if (sent !== workflow && !continuesList(workflow, sent, queueKey)) continue
             when {
                 queue.size > 1 -> {
                     val rest = JsonArray(queue.drop(1))
@@ -47,6 +53,16 @@ object AfterQueue {
             }
         }
         return result
+    }
+
+    /** Whether the list is the one that was sent, with nothing changed but images added at its end. */
+    private fun continuesList(now: Workflow, sent: Workflow, queueKey: ValueKey): Boolean {
+        val spentKey = queueKey.copy(name = IMAGE_QUEUE_SPENT)
+        fun spent(workflow: Workflow) = InputSpec.isTruthy(WorkflowEditor.valueOf(workflow, spentKey))
+        val before = WorkflowEditor.valueOf(sent, queueKey) as? JsonArray ?: return false
+        val after = WorkflowEditor.valueOf(now, queueKey) as? JsonArray ?: return false
+        // A spent list is replaced by the images that are picked next, so those are a new list.
+        return spent(sent) == spent(now) && after.take(before.size) == before.toList()
     }
 }
 

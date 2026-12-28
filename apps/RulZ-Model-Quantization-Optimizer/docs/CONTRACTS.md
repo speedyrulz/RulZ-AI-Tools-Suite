@@ -60,7 +60,7 @@ prompts and seeds. The file is `<model stem>_mqo_all_<format>.safetensors`, in t
 model; it is reused while its `mqo_recipe_sha256` and `mqo_model_sha256` metadata match, and the run refuses
 (before building or rendering) when that path is the mixed model or the source model, or when a file there was
 not written by mqo. The extra disk is about the size of that model; the extra time is one more render set.
-Vast jobs never build or verify (the recipe file is not uploaded), so the field has no effect there.
+A vast.ai job with a `recipe` uploads that file and runs the same steps on the rental (since 0.5.1).
 
 `verify.seed_floor` (bool, absent = `false`) and `verify.floor_seed_offset` (non-zero int, default `1000`): the
 **different-seed floor**. The original model's render set also renders each verify prompt at

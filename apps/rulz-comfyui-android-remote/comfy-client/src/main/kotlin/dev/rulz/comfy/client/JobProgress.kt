@@ -6,6 +6,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.longOrNull
 
 /** One thing a node produced: files (images, video, audio) or text. */
 sealed interface JobOutput {
@@ -146,12 +147,19 @@ data class JobProgress(
         val messages = (status?.get("messages") as? JsonArray).orEmpty().mapNotNull { it as? JsonArray }
         val errorMessage = messages.firstOrNull { (it.getOrNull(0) as? JsonPrimitive)?.contentOrNull == "execution_error" }
         val interrupted = messages.any { (it.getOrNull(0) as? JsonPrimitive)?.contentOrNull == "execution_interrupted" }
-        val base = copy(outputs = if (collected.size >= outputs.size) collected else outputs)
+        // How long it took by the server's own clock, which need not agree with the phone's. The phone
+        // may ask hours after the run ended, so the time of asking says nothing about it.
+        val times = messages.associate { (it.getOrNull(0) as? JsonPrimitive)?.contentOrNull to ((it.getOrNull(1) as? JsonObject)?.get("timestamp") as? JsonPrimitive)?.longOrNull }
+        val ended = times["execution_success"] ?: times["execution_error"] ?: times["execution_interrupted"]
+        val took = times["execution_start"]?.let { start -> ended?.minus(start) }?.takeIf { it >= 0 }
+        val started = startedAtMs ?: took?.let { nowMs - it }
+        val endMs = if (started != null && took != null) started + took else nowMs
+        val base = copy(outputs = if (collected.size >= outputs.size) collected else outputs, startedAtMs = started)
         return when {
-            errorMessage != null -> base.reduce(SocketEvent.Message("execution_error", withPrompt(errorMessage.getOrNull(1))), nowMs)
-            interrupted -> base.finish(Phase.INTERRUPTED, nowMs)
-            statusText == "success" || completed -> base.finish(Phase.SUCCEEDED, nowMs)
-            else -> base.finish(Phase.FAILED, nowMs).copy(error = JobError(null, null, "The run ended with status \"$statusText\".", null, emptyList()))
+            errorMessage != null -> base.reduce(SocketEvent.Message("execution_error", withPrompt(errorMessage.getOrNull(1))), endMs)
+            interrupted -> base.finish(Phase.INTERRUPTED, endMs)
+            statusText == "success" || completed -> base.finish(Phase.SUCCEEDED, endMs)
+            else -> base.finish(Phase.FAILED, endMs).copy(error = JobError(null, null, "The run ended with status \"$statusText\".", null, emptyList()))
         }
     }
 

@@ -79,6 +79,10 @@ export class RemoteLink implements RulzApi {
   private device = 'Android phone'
   private ws: SocketLike | null = null
   private attempt = 0
+  /** Which of the computer's addresses is next: the one that worked last (0), then the other, in turn. */
+  private turn = 0
+  /** The address that connected last. */
+  private goodHost: string | null = null
   /** When the socket was made, while it has not opened yet. */
   private openingSince: number | null = null
   private retryTimer: ReturnType<typeof setTimeout> | null = null
@@ -106,12 +110,18 @@ export class RemoteLink implements RulzApi {
     return this.computer
   }
 
+  /** Whether the computer's Tailscale name connected last, and not its address. */
+  get overName(): boolean {
+    return !!this.goodHost && this.goodHost === this.computer?.dns
+  }
+
   /** Connects to a computer (dropping any other), and keeps reconnecting until told to stop. */
   connect(computer: Computer, device: string): void {
     this.drop()
     this.computer = computer
     this.device = device
     this.attempt = 0
+    this.turn = 0
     this.open()
   }
 
@@ -143,6 +153,7 @@ export class RemoteLink implements RulzApi {
     if (!this.computer || this.connected) return
     if (this.ws && this.state.kind === 'connecting' && (this.openingSince === null || Date.now() - this.openingSince < STUCK_OPEN_MS)) return
     this.attempt = 0
+    this.turn = 0
     this.drop()
     this.open()
   }
@@ -250,10 +261,11 @@ export class RemoteLink implements RulzApi {
     for (const l of this.stateListeners) l(s)
   }
 
-  private hostFor(attempt: number): string {
+  private nextHost(): string {
     const c = this.computer!
     const hosts = [c.host, c.dns].filter((h): h is string => !!h)
-    return hosts[attempt % hosts.length]
+    if (hosts.length > 1 && (this.goodHost && hosts.includes(this.goodHost) ? this.goodHost === hosts[1] : c.nameFirst)) hosts.reverse()
+    return hosts[this.turn % hosts.length]
   }
 
   private open(): void {
@@ -261,9 +273,10 @@ export class RemoteLink implements RulzApi {
     if (!c) return
     const attempt = this.attempt
     this.setState({ kind: 'connecting', attempt, error: this.state.kind === 'connecting' ? this.state.error : undefined })
+    const host = this.nextHost()
     let ws: SocketLike
     try {
-      ws = this.makeSocket(socketUrl(this.hostFor(attempt), c.port))
+      ws = this.makeSocket(socketUrl(host, c.port))
     } catch (e) {
       this.lost(e instanceof Error ? e.message : String(e))
       return
@@ -298,6 +311,8 @@ export class RemoteLink implements RulzApi {
             return
           }
           this.attempt = 0
+          this.turn = 0
+          this.goodHost = host
           welcomedAt = Date.now()
           this.setState({ kind: 'connected', name: String(msg.name ?? c.name), version: String(msg.version ?? '') })
           this.heartbeat = setInterval(() => void this.check(), 40_000)
@@ -338,15 +353,16 @@ export class RemoteLink implements RulzApi {
       this.heartbeat = null
       this.failPending(`Lost the connection to ${c.name}.`)
       const lasted = welcomedAt !== null && Date.now() - welcomedAt >= LASTED_MS
-      this.lost(settled ? 'The connection dropped.' : `Can't reach ${c.name}.`, lasted && !this.backgroundIdle)
+      this.lost(settled ? 'The connection dropped.' : `Can't reach ${c.name}.`, lasted)
     }
   }
 
-  /** The socket closed on its own: try again later, a little slower each time. `now`: the first try doesn't wait. */
-  private lost(error: string, now = false): void {
+  /** The socket closed on its own: try again later, a little slower each time. `lasted`: after a good connection the same address is tried first, and at once. */
+  private lost(error: string, lasted = false): void {
     if (!this.computer) return
     this.attempt++
-    const delay = now ? 0 : Math.min(1000 * 2 ** Math.min(this.attempt - 1, 7), this.backgroundIdle ? Math.max(90_000, this.maxBackoffMs) : this.maxBackoffMs)
+    this.turn = lasted ? 0 : this.turn + 1
+    const delay = lasted && !this.backgroundIdle ? 0 : Math.min(1000 * 2 ** Math.min(this.attempt - 1, 7), this.backgroundIdle ? Math.max(90_000, this.maxBackoffMs) : this.maxBackoffMs)
     this.setState({ kind: 'connecting', attempt: this.attempt, error })
     this.retryTimer = setTimeout(() => {
       this.retryTimer = null

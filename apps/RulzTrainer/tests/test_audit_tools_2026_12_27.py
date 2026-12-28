@@ -18,6 +18,7 @@ for folder in (ROOT, ROOT / "comfyui", ROOT / "scripts", ROOT / "scripts" / "pan
     if str(folder) not in sys.path:
         sys.path.insert(0, str(folder))
 
+from rulztrainer import bodysim  # noqa: E402
 from rulztrainer.config import TrainConfig  # noqa: E402
 from rulztrainer.lora import save_lora  # noqa: E402
 from rulztrainer_likeness import core, nodes  # noqa: E402
@@ -150,6 +151,47 @@ def test_verify_pan2_exits_with_1_for_a_damaged_file(tmp_path):
 
 
 # ---------------------------------------------------------------- the ComfyUI likeness node
+
+
+class CountedModel:
+    def __init__(self):
+        self.where, self.moves = "cpu", 0
+
+    def to(self, device, *_a):
+        self.moves += device != self.where
+        self.where = device
+        return self
+
+
+def test_the_likeness_node_keeps_sam3_on_the_gpu_for_a_batch(tmp_path, monkeypatch):
+    """SAM 3 (1.7 GB) went to the GPU and back for every image, although SilhouetteScorer.hold() exists."""
+    sil = object.__new__(bodysim.SilhouetteScorer)  # the real person_mask and hold, without the weights
+    sil.torch, sil.device, sil.held, sil.model = torch, "cuda:0", False, CountedModel()
+    sil._segment = lambda image, device, h, w: sil.model.to(device) and {"masks": []}
+    body = object.__new__(bodysim.BodyScorer)
+    body.silhouette, body.profile, body.min_visibility = sil, {}, 0.5
+    body.landmarks = lambda path: None
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
+    monkeypatch.setattr(core, "body_model", lambda *a, **k: body)
+    pics = []
+    for i in range(4):
+        pics.append(tmp_path / f"{i}.png")
+        Image.new("RGB", (8, 8)).save(pics[-1])
+    core.build_references([], pics, body_kind="proportions")
+    assert (sil.model.moves, sil.model.where) == (2, "cpu")  # there and back once
+    body.profile = {"hip/shoulder": 1.0}
+    refs = core.RefSet(body=body, body_kind="proportions")
+    sil.model.moves = 0
+    assert len(core.score_rows(refs, [(p.name, p) for p in pics])) == 4
+    assert (sil.model.moves, sil.model.where) == (2, "cpu")
+
+    def stop():
+        if sil.model.where != "cpu":
+            raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        core.score_rows(refs, [(p.name, p) for p in pics], interrupted=stop)
+    assert sil.model.where == "cpu" and not sil.held  # an interrupted run gives the GPU memory back
 
 
 def test_the_likeness_nodes_temporary_pngs_are_exact_and_written_fast(tmp_path, monkeypatch):

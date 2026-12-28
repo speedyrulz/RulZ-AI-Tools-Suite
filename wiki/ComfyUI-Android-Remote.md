@@ -6,6 +6,10 @@ live sampling preview and progress, then the results.
 
 ## Recent versions
 
+- **0.1.5**: fixes from an audit. After a short loss of Wi-Fi the app notices the silence and reconnects. A run is sent
+  once, also when the connection breaks as you tap **Run**, and **Run** x32 keeps every run. A seed from a separate
+  Primitive node shows and changes after each run. What you type while a run is being sent stays. Turning the phone keeps
+  the full-screen picture or prompt open.
 - **0.1.4**: fixes from an audit of the screens. A number that cannot be used shows why, and which value runs use until
   then. The queue says when there is no connection instead of "Nothing running or waiting". The Server screen says when
   Android blocks the app's notifications. A tap on a value's name opens its options, and more buttons and fields have

@@ -293,7 +293,8 @@ def main(argv=None) -> int:
     except KeyboardInterrupt:
         return 130
     except (ValueError, OSError, RuntimeError) as e:
-        print(f"mqo: error: {e}", file=sys.stderr)
+        reason = getattr(e, "reason", "") if isinstance(e, RuntimeError) else ""  # vast.ai's own words (mqo.remote.vast)
+        print(f"mqo: error: {e}" + (f": {reason}" if reason else ""), file=sys.stderr)
         return 2
 
 

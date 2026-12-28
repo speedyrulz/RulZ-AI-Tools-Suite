@@ -17,13 +17,21 @@ vi.mock('../src/lib/native', () => ({
 
 const calls: string[] = []
 let target: Computer | null = null
+let linkState: (s: object) => void = () => undefined
+let overName = false
 vi.mock('../src/lib/remote', () => ({
   link: {
     state: { kind: 'idle' },
     get target() {
       return target
     },
-    onState: () => () => undefined,
+    onState: (f: (s: object) => void) => {
+      linkState = f
+      return () => undefined
+    },
+    get overName() {
+      return overName
+    },
     connect: (c: Computer) => {
       target = c
       calls.push(`connect ${c.id}`)
@@ -63,6 +71,19 @@ describe('the link store', () => {
     // Choosing it is the owner's own try.
     useLink.getState().select('a')
     expect(calls.at(-1)).toBe('connect a')
+  })
+
+  it('keeps which of the two addresses worked', async () => {
+    prefs.set('computers', [pc('a', { slot: 0, dns: 'a.ts.net' })])
+    prefs.set('currentComputer', 'a')
+    const useLink = await freshStore()
+    await useLink.getState().load()
+    for (const name of [true, false]) {
+      overName = name
+      linkState({ kind: 'connected', name: 'a', version: '1.0.0' })
+      expect(useLink.getState().computers[0].nameFirst).toBe(name)
+      await vi.waitFor(() => expect((prefs.get('computers') as Computer[])[0].nameFirst).toBe(name))
+    }
   })
 
   it('connects a computer that was not refused when the app starts', async () => {

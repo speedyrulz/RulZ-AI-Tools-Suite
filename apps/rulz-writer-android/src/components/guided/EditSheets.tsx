@@ -4,7 +4,8 @@ import { findChapter, findScene } from '@shared/novelOutline'
 import { characterOptions, togglePresent } from '../../lib/guidedPlan'
 import { chapterDraftOf, chapterEdit, sceneDraftOf, sceneEdit, type ChapterDraft, type OutlineEdit, type SceneDraft } from '../../lib/outlineOps'
 import { useProject } from '../../stores/project'
-import { Button, Field, Input, Select, Sheet, Textarea } from '../ui'
+import { EditSheet } from '../EditSheet'
+import { Button, Field, Input, Select, Textarea } from '../ui'
 import { PresentChips } from './parts'
 
 // Edit a chapter or a scene of the chapter guide in a bottom sheet. Every changed field is sent with the value it was
@@ -25,7 +26,7 @@ function EditFooter({ conflict, busy, onUseMine, onDiscard, onCancel, onSave, ca
     </>
   ) : (
     <>
-      <Button onClick={onCancel}>Cancel</Button>
+      <Button disabled={busy} onClick={onCancel}>Cancel</Button>
       <Button variant="primary" disabled={busy || !canSave} onClick={onSave}>
         Save
       </Button>
@@ -64,14 +65,16 @@ export function ChapterEditSheet({ chapterId, onClose }: { chapterId: string; on
   }
 
   return (
-    <Sheet
-      open
-      onOpenChange={(o) => !o && !busy && onClose()}
+    <EditSheet
+      changed={JSON.stringify(draft) !== JSON.stringify(base)}
+      busy={busy}
+      onClose={onClose}
       title="Edit chapter"
       description={conflict ? CONFLICT_TEXT : undefined}
-      footer={<EditFooter conflict={conflict} busy={busy} canSave onSave={() => void send(chapterEdit(chapterId, base, draft))} onCancel={onClose} onDiscard={onClose} onUseMine={useMine} />}
+      footer={(close) => <EditFooter conflict={conflict} busy={busy} canSave onSave={() => void send(chapterEdit(chapterId, base, draft))} onCancel={close} onDiscard={onClose} onUseMine={useMine} />}
     >
-      <div className="space-y-4 px-4 pb-4">
+      {/* No typing while Save is on its way: the sheet closes when it succeeds and the newer text would be lost. */}
+      <fieldset disabled={busy} className="m-0 min-w-0 space-y-4 border-0 px-4 pb-4">
         <Field label="Title">
           <Input value={draft.title} onChange={(e) => setDraft({ ...draft, title: e.target.value })} />
         </Field>
@@ -81,8 +84,8 @@ export function ChapterEditSheet({ chapterId, onClose }: { chapterId: string; on
         <Field label="Synopsis" hint="Two or three sentences about what this chapter does.">
           <Textarea rows={5} value={draft.summary} onChange={(e) => setDraft({ ...draft, summary: e.target.value })} />
         </Field>
-      </div>
-    </Sheet>
+      </fieldset>
+    </EditSheet>
   )
 }
 
@@ -90,6 +93,8 @@ export function ChapterEditSheet({ chapterId, onClose }: { chapterId: string; on
 function targetProblem(text: string): string | null {
   return text.trim() === '' || /^\d{1,6}$/.test(text.trim()) ? null : 'Target length must be a whole number of words, or empty.'
 }
+
+const targetText = (scene: SceneDraft | null): string => (scene === null || scene.targetWords === null ? '' : String(scene.targetWords))
 
 export function SceneEditSheet({ sceneId, onClose }: { sceneId: string; onClose: () => void }) {
   const patch = useProject((s) => s.patchOutlineChecked)
@@ -99,7 +104,7 @@ export function SceneEditSheet({ sceneId, onClose }: { sceneId: string; onClose:
     return found ? sceneDraftOf(found.scene) : null
   })
   const [draft, setDraft] = useState<SceneDraft | null>(base)
-  const [target, setTarget] = useState(base?.targetWords === null || base === null ? '' : String(base.targetWords))
+  const [target, setTarget] = useState(targetText(base))
   const [conflict, setConflict] = useState(false)
   const [busy, setBusy] = useState(false)
   if (!base || !draft) return null
@@ -128,14 +133,16 @@ export function SceneEditSheet({ sceneId, onClose }: { sceneId: string; onClose:
   }
 
   return (
-    <Sheet
-      open
-      onOpenChange={(o) => !o && !busy && onClose()}
+    <EditSheet
+      changed={target !== targetText(base) || JSON.stringify(draft) !== JSON.stringify(base)}
+      busy={busy}
+      onClose={onClose}
       title="Edit scene"
       description={conflict ? CONFLICT_TEXT : undefined}
-      footer={<EditFooter conflict={conflict} busy={busy} canSave={problem === null} onSave={() => void send(sceneEdit(sceneId, base, current()))} onCancel={onClose} onDiscard={onClose} onUseMine={useMine} />}
+      footer={(close) => <EditFooter conflict={conflict} busy={busy} canSave={problem === null} onSave={() => void send(sceneEdit(sceneId, base, current()))} onCancel={close} onDiscard={onClose} onUseMine={useMine} />}
     >
-      <div className="space-y-4 px-4 pb-4">
+      {/* No typing while Save is on its way: the sheet closes when it succeeds and the newer text would be lost. */}
+      <fieldset disabled={busy} className="m-0 min-w-0 space-y-4 border-0 px-4 pb-4">
         <Field label="Title">
           <Input value={draft.title} onChange={(e) => setDraft({ ...draft, title: e.target.value })} />
         </Field>
@@ -162,7 +169,7 @@ export function SceneEditSheet({ sceneId, onClose }: { sceneId: string; onClose:
           <Input inputMode="numeric" value={target} onChange={(e) => setTarget(e.target.value)} />
           {problem && <p className="mt-1 text-[12.5px] text-danger">{problem}</p>}
         </Field>
-      </div>
-    </Sheet>
+      </fieldset>
+    </EditSheet>
   )
 }

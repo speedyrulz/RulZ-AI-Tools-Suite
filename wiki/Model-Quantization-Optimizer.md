@@ -8,6 +8,12 @@ from a measurement and compare the result with the original.
 
 ## Recent versions
 
+- **0.5.1**: Fixes from an audit.
+  - vast.ai: a job that builds your own recipe gets that recipe on the rented machine. **End at once** also finds a machine
+    with a label of your own, goes on looking after a restart of the app, and leaves a new run's machine alone. One slow
+    answer from a new machine no longer ends the run, and errors say why.
+  - The original model is never overwritten by a result with the same name and folder.
+  - A mistake in a job or recipe is reported before the measuring starts. Folder names with any letters work.
 - **0.5.0**: Removing blocks. Many models are a stack of similar blocks, and some still work with fewer of them, which
   makes the file smaller and every step faster. **New job** has three new choices: **Block test** finds the blocks a model
   can best do without, **Remove blocks** writes the smaller file, and **Fit a LoRA** adapts a LoRA to it. With MiniMax H3,
@@ -140,7 +146,8 @@ recogniser, and measured motion and sound level:
 
 - **Stop** works like Ctrl+C. A vast.ai run destroys its instance first, so it costs nothing more.
 - **End at once** is for a job that does not stop. For a vast.ai run the app then looks for the job's instance on your
-  account for about 3 minutes and destroys it. Check the **vast.ai** page afterwards.
+  account for about 3 minutes and destroys it. If you quit during that time, the search goes on at the next start. Check
+  the **vast.ai** page afterwards.
 - Starting a vast.ai run, or running one again, asks first and shows the job's spend and time limits. The same job
   cannot run twice at once.
 

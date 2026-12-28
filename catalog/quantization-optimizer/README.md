@@ -43,7 +43,8 @@ From a terminal: `python -m mqo app`.
   jobs start at once.
 - **Stop** stops a job as Ctrl+C would: a vast.ai run destroys its instance before it ends. **End at once** is for
   a job that does not stop; for a vast.ai run the app then looks for the job's instance on your account for about
-  3 minutes and destroys it (the run's own reaper does too, once it has started).
+  3 minutes and destroys it (the run's own reaper does too, once it has started). If you quit during that time, the
+  search goes on at the next start.
 - Starting a vast.ai run, or running one again, asks first and shows its spend and time limits. The same job cannot
   run twice at once.
 - **vast.ai**: every instance on your account, the balance and what you are spending now, with the job each

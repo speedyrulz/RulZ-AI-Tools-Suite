@@ -275,8 +275,9 @@ def browse(kind: str, title: str, initial: str | None) -> str | None:
     if os.name == "nt" and python.lower().endswith("pythonw.exe"):
         python = python[:-5] + ".exe"  # pythonw has no stdout to read the answer from
     kwargs = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
-    r = subprocess.run([python, "-c", script, kind, title, init, name], capture_output=True, text=True, timeout=600,
-                       **kwargs)
+    # UTF-8 both ways: a pipe has the Windows code page otherwise, which has no letter for many folder names.
+    r = subprocess.run([python, "-c", script, kind, title, init, name], capture_output=True, encoding="utf-8",
+                       errors="replace", env=dict(os.environ, PYTHONIOENCODING="utf-8"), timeout=600, **kwargs)
     if r.returncode != 0:
         raise RuntimeError("the file dialog could not open: " + (r.stderr.strip().splitlines() or ["no tkinter"])[-1])
     return r.stdout.strip() or None

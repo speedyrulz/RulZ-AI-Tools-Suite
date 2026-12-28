@@ -774,6 +774,8 @@ Notes on the app's own server: GPU numbers, custom node packs, memory, extra opt
 
 ## Recent versions
 
+- **0.37.7:** The quantize engine has the fixes of Model Quantization Optimizer 0.5.1: recipes on vast.ai, and the original model is
+  never overwritten.
 - **0.37.6:** LPIPS scores work again with torch 2.16. That torch refuses the older format of the LPIPS weights file, so
   the scores of a sweep and Verify in Quantize gave SSIM only. The engine is now Model Quantization Optimizer 0.5.0. Its new
   removal of transformer blocks has no screen in this app.

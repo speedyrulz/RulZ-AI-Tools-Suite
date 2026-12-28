@@ -45,11 +45,13 @@ export const useApp = create<AppState>((set) => ({
   },
 
   resync: async () => {
+    const computer = link.target?.id
     try {
       const [settings, info, connection] = await Promise.all([invoke('settings:get'), invoke('app:info'), invoke('server:status')])
       set({ settings, info, connection })
     } catch (e) {
-      toast.error(errorMessage(e))
+      // Another computer was chosen meanwhile (or none): the app closed that connection itself.
+      if (link.target?.id === computer) toast.error(errorMessage(e))
     }
   },
 

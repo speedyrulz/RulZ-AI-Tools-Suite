@@ -183,6 +183,21 @@ class TestBuild(unittest.TestCase):
         # an untouched layer stays a plain tensor
         self.assertEqual(sd["final_layer.linear.weight"].dtype, torch.bfloat16)
 
+    def test_the_source_model_is_never_the_output(self):
+        before = I.file_sha256(self.src)
+        (self.dir / "sub").mkdir(exist_ok=True)
+        for out in (self.src, self.dir / "sub" / ".." / self.src.name):
+            with self.subTest(out=out), self.assertRaisesRegex(ValueError, "is the source model itself"):
+                build.build_model(self.recipe, self.src, out, device="cpu", progress=None)
+        self.assertEqual(I.file_sha256(self.src), before)
+
+    def test_a_recipe_file_that_holds_no_recipe(self):
+        path = self.dir / "not_a_recipe.json"
+        for text in ("[]", "3", "null", '{"kind": "report"}'):
+            path.write_text(text, encoding="utf-8")
+            with self.subTest(text=text), self.assertRaisesRegex(ValueError, "not a recipe.json"):
+                build.load_recipe(path)
+
     def test_refuses_wrong_sha(self):
         bad = make_recipe(self.src, {}, sha="0" * 64)
         with self.assertRaisesRegex(ValueError, "sha256"):

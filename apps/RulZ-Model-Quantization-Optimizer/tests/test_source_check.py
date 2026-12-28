@@ -1,4 +1,5 @@
 import contextlib
+import errno
 import io
 import json
 import tempfile
@@ -429,6 +430,31 @@ class DownloadErrorTests(unittest.TestCase):
         http.response = MagicMock(status_code=503)
         message = self.fail_with(http)
         self.assertEqual(message, "Hugging Face download failed for o/r/dir/x.safetensors: HTTP 503")
+
+    def test_the_real_shape_of_the_hubs_errors(self):
+        """huggingface_hub 1.0 and later: its errors are an OSError, and its connections are httpx's."""
+        def named(name, *bases, status=None):
+            exc = type(name, bases, {})("secret text " + TOKEN)
+            exc.response = MagicMock(status_code=status) if status else None
+            return exc
+        Http = type("HfHubHTTPError", (OSError,), {})
+        Repo = type("RepositoryNotFoundError", (Http,), {})
+        Entry = type("EntryNotFoundError", (Exception,), {})
+        Httpx = type("TransportError", (Exception,), {})
+        for exc, reason in ((named("GatedRepoError", Repo, status=403), "gated repo (accept the licence and send your token)"),
+                            (named("RepositoryNotFoundError", Http, status=401), "repo not found, or private"),
+                            (named("RevisionNotFoundError", Http, status=404), "revision not found"),
+                            (named("RemoteEntryNotFoundError", Http, Entry, status=404), "no such file in the repo"),
+                            (named("LocalEntryNotFoundError", FileNotFoundError, Entry), "network error"),
+                            (named("HfHubHTTPError", OSError, status=503), "HTTP 503"),
+                            (OSError(errno.ENOSPC, "No space left on device"), "the disk is full"),
+                            (PermissionError(errno.EACCES, "x"), "the file cannot be written"),
+                            (named("ReadTimeout", Httpx), "network error"),
+                            (ConnectionResetError(errno.ECONNRESET, "x"), "network error")):
+            with self.subTest(exc=type(exc).__name__, reason=reason):
+                message = self.fail_with(exc)
+                self.assertTrue(message.startswith("Hugging Face download failed for o/r/dir/x.safetensors: " + reason), message)
+                self.assertNotIn(TOKEN, message)
 
     def test_fallback_without_huggingface_hub_names_the_file(self):
         response = MagicMock()

@@ -7,6 +7,10 @@ vi.hoisted(() => {
   ;(globalThis as any).window = { matchMedia: () => ({ matches: false, addEventListener() {} }) }
 })
 // The sheet needs a real page; here it is just its content.
+// Only its button: the sheet above draws no footer.
+vi.mock('../src/components/FolderPicker', () => ({
+  FolderPicker: (p: any) => (p.open ? { type: 'button', props: { onClick: () => p.onPick('D:\\game'), children: p.action }, key: null } : null)
+}))
 vi.mock('../src/components/ui', async (orig) => ({
   ...((await orig()) as object),
   Sheet: (p: any) => (p.open ? p.children : null),
@@ -590,6 +594,16 @@ describe('the reverse engineering sheet', () => {
     page.button(/^Start$/).props.onClick()
     await page.settle()
     expect(boxes()).toBe(true)
+  })
+  it('closes the folder picker once a folder is chosen', async () => {
+    const page = mount(React.createElement(ReSheet, { open: true, onOpenChange: () => undefined } as any))
+    await page.settle()
+    page.button(/^Browse folders$/).props.onClick()
+    await page.settle()
+    page.button(/^Use this folder$/).props.onClick()
+    await page.settle()
+    expect(page.has('input', (d) => d.props.value === 'D:\\game')).toBe(true)
+    expect(page.has('button', (d) => d.text === 'Use this folder')).toBe(false)
   })
 })
 

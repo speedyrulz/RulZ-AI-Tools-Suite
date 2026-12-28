@@ -125,6 +125,23 @@ describe('queue actions (phone)', () => {
     expect(toastError).toHaveBeenCalledWith('The queue is running. Pause it first.')
   })
 
+  it('never shows the queue of the project before while the new one is still being read', async () => {
+    useQueue.setState({ queue: state([item('waiting', 'a')]) })
+    let answer = (_q: QueueState): void => undefined
+    invoke.mockImplementationOnce(() => new Promise((r) => (answer = r as typeof answer)))
+    useWorkspace.setState({ project: { path: 'C:/p/other', name: 'other', lastOpened: 0 } })
+    const loading = useQueue.getState().load()
+    expect(useQueue.getState().queue).toBeNull()
+    const other = state([item('waiting', 'b')], { projectPath: 'C:/p/other' })
+    answer(other)
+    await loading
+    expect(useQueue.getState().queue).toEqual(other)
+    // Read again after a reconnect: the same project's stays on screen meanwhile.
+    invoke.mockImplementationOnce(() => new Promise(() => undefined))
+    void useQueue.getState().load()
+    expect(useQueue.getState().queue).toEqual(other)
+  })
+
   it('does nothing without an open project', async () => {
     useWorkspace.setState({ project: null })
     expect(await useQueue.getState().add('a')).toBe(false)
