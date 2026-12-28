@@ -167,7 +167,8 @@ def test_a_step_of_the_slider_leaves_the_buttons_alone(tmp_path, app, web):  # n
     button(web, "Remove a.png").click()
     counted(web, "2 of 2 shown")
     web.click("#showRemovedBtn")
-    assert web.locator("#grid .card.removed .remove-btn").inner_text() == "Restore"
+    # (text_content: inner_text is empty for the one frame until the browser draws a card that comes back into view)
+    assert web.locator("#grid .card.removed .remove-btn").text_content() == "Restore"
     button(web, "Restore a.png").click()
     counted(web, "3 of 3 shown")
     assert web.locator("#grid .card.removed").count() == 0 and button(web, "Remove a.png").is_visible()
