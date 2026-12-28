@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import dataclasses
+import functools
 import math
 import re
 from dataclasses import dataclass, field
@@ -380,7 +381,13 @@ def keel_consensus_mode(spec: str, optimizer: str) -> str:
 
 def family_named_in(text: str) -> str | None:
     """The model family a path, repo id or file name names (krea/Krea-2-Turbo: krea2), or None when it names none."""
-    hint = (text or "").lower()
+    return _family_in((text or "").lower())
+
+
+@functools.lru_cache(maxsize=2048)
+def _family_in(hint: str) -> str | None:
+    """family_named_in of a lower-case text. Kept: one config check asks for the same few names a dozen times, and the
+    Train page's look at what goes together checks hundreds of configs after every change."""
     if "qwen-image" in hint or "qwen_image" in hint or "qwenimage" in hint:
         return "qwen_image21"
     # Tongyi-MAI/Z-Image-Turbo, z_image_turbo_bf16, zimage_turbo_...: the last path part only, so a FLUX.2 Klein file
@@ -1430,6 +1437,13 @@ QUANT_FIELDS = ("model_file_quant", "text_encoder_file_quant", "transformer_quan
 NO_LIMIT_KEYS = ("max_grad_norm", "hull_clip", "hull_factor_cap", "hull_safety_cap", "hull_gain_max",
                  "automagic_clip_threshold", "automagic_max_lr", "keel_face_gain_max", "likeness_lr_max",
                  "loss_watch_high", "loss_watch_fence", "id_loss_sigma_max", "race_drop_margin", "race_pick_minutes")
+
+
+@functools.lru_cache(maxsize=8)
+def _number_fields(cls) -> tuple[tuple[str, str], ...]:
+    """(name, type as written) of a config class' fields that hold a number or a list of numbers, in their order."""
+    return tuple((f.name, str(f.type)) for f in dataclasses.fields(cls)
+                 if str(f.type) in ("int", "float", "list[int]", "list[float]"))
 
 
 @dataclass
@@ -2832,28 +2846,29 @@ class TrainConfig:
         5B: bf16 only), so configs saved from it hold null, which no download table lists: the run failed after its
         start with "model_file_quant None: ... has bf16". The default is what the setting meant: the family's own
         file is picked from it (comfy_files._file_quant)."""
-        for f in dataclasses.fields(self):
-            if f.name in QUANT_FIELDS and (getattr(self, f.name) is None or not str(getattr(self, f.name)).strip()):
-                setattr(self, f.name, f.default)
+        for key in QUANT_FIELDS:
+            if getattr(self, key) is None or not str(getattr(self, key)).strip():
+                setattr(self, key, self.__dataclass_fields__[key].default)
 
     def validate_numbers(self) -> None:
         """Every number setting holds a number: text, NaN, a fraction where a whole number belongs and infinity (but for
         NO_LIMIT_KEYS) are refused here by name. The run would fail on them later without naming the setting, or
         finish with a LoRA that did not train."""
-        for f in dataclasses.fields(self):
-            kind, value = str(f.type), getattr(self, f.name)
-            many = kind in ("list[int]", "list[float]") and isinstance(value, (list, tuple))
-            kind = kind[5:-1] if many else kind
-            if kind not in ("int", "float"):
+        for name, kind in _number_fields(type(self)):
+            value = getattr(self, name)
+            many = kind in ("list[int]", "list[float]")
+            if many and not isinstance(value, (list, tuple)):
                 continue
+            kind = kind[5:-1] if many else kind
             for v in value if many else (value,):
-                if v is None and not many:
+                # (the plain numbers first: the abstract types below take several times longer to ask)
+                if type(v) is int or type(v) is float and kind == "float" and math.isfinite(v) or v is None and not many:
                     continue
                 known = isinstance(v, Integral) or (isinstance(v, Real) and math.isfinite(v))
                 if kind == "int" and not (known and v == int(v)):
-                    raise ValueError(f"{f.name} must be a whole number, got {v!r}")
-                if not known and not (v == math.inf and f.name in NO_LIMIT_KEYS):
-                    raise ValueError(f"{f.name} must be a number, got {v!r}")
+                    raise ValueError(f"{name} must be a whole number, got {v!r}")
+                if not known and not (v == math.inf and name in NO_LIMIT_KEYS):
+                    raise ValueError(f"{name} must be a number, got {v!r}")
         if self.steps < 0:
             raise ValueError(f"steps must be 0 or more, got {self.steps!r}")
         if self.resolution <= 0 and not self.resolutions:  # (resolutions replaces it)
