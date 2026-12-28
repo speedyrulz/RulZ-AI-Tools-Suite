@@ -767,8 +767,9 @@ class Rented(jt.Train):
 
     def say(self, view: dict, rec: dict | None) -> None:
         job = self.job
-        if view["step"] == "run" and rec and rec.get("state") == "running" and rec.get("total") and not str(
-                rec.get("stage") or "").startswith("caching"):
+        stage = str((rec or {}).get("stage") or "training")
+        if view["step"] == "run" and rec and rec.get("state") == "running" and rec.get("total") and \
+                not stage.startswith("caching") and (rec.get("step") or stage.startswith("training")):
             step, total, eta = int(rec.get("step") or 0), int(rec["total"]), rec.get("eta")
             job.progress(f"Training on the rented machine: step {step} of {total}", done=step, total=total,
                          seconds_left=eta if isinstance(eta, (int, float)) else None)
@@ -974,9 +975,13 @@ class Rented(jt.Train):
                     self.end_send(key)
             job.long.ended()
         finally:  # (also when the machine could not be ended: what is here is here)
-            folder = self.folder(key)
+            try:
+                folder = self.folder(key)
+            except (Exception, SystemExit) as e:  # noqa: BLE001  (the error on its way says more)
+                jr.log(f"{type(e).__name__}: {e}")
+                folder = None
             if folder is not None:
-                self.keep_so_far(self.found(key), jt.read_status(folder))
+                self.keep_so_far(folder, lambda: self.found(key))
 
     def end_send(self, key: str) -> None:
         """The run first: it is stopped over ssh, which needs no lock, so it saves also while another program runs the sends.

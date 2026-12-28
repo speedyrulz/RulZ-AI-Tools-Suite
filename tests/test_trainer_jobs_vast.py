@@ -1244,7 +1244,8 @@ def stop_with_delete(h):
     assert h.w.deletes() == 1 and not h.w.vast.of("PUT", "instances") and seen["stop"]
     assert not (h.out / "result.json").exists()
     # what it saved is in the step's folder, but is no result
-    assert list(h.out.glob("*.safetensors")) and "is in the folder of this step" in notes(got), got
+    assert list((h.out / "saved-so-far").glob("*.safetensors")) and not list(h.out.glob("*.safetensors"))
+    assert "is in the folder of this step" in notes(got), got
     assert '"id"' not in (h.out / "items.jsonl").read_text(encoding="utf-8")
     assert train(h, req)[0] == 3 and h.w.deletes() == 1  # (STOP is there at the start: nothing is left to do)
 
