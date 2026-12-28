@@ -28,7 +28,7 @@ from .fetcher import FetchedImage
 from .folder import LOCAL_IMAGE_EXTS
 from .storage import (
     _plain_name, _unlink_quietly, _ZipStream, contained, entry_tags, is_visible, json_bytes, move_aside, read_removed,
-    removed_closure, replace_retrying, run_tags,
+    removed_closure, run_tags, write_atomic,
 )
 from .urls import file_stem
 
@@ -166,13 +166,7 @@ class NearMissStore:
                 doc = {"version": FORMAT_VERSION, "capped": self.capped, "near_misses": list(self.entries)}
             folder = self.folder / REVIEW_DIR
             folder.mkdir(parents=True, exist_ok=True)
-            tmp = folder / (NEAR_MISSES_FILE + ".part")
-            try:
-                tmp.write_bytes(json_bytes(doc, indent=2))
-                replace_retrying(tmp, folder / NEAR_MISSES_FILE)
-            except BaseException:
-                _unlink_quietly(tmp)
-                raise
+            write_atomic(folder / NEAR_MISSES_FILE, json_bytes(doc, indent=2))
             self._written = max(self._written, version)
             return True
 
@@ -296,12 +290,9 @@ class LabelStore:
                     labels.pop(tag_id)
             else:
                 marks[key] = value
-            tmp = folder / (LABELS_FILE + ".part")
             try:
-                tmp.write_bytes(json_bytes({"version": FORMAT_VERSION, "labels": labels}, indent=2))
-                replace_retrying(tmp, path)
+                write_atomic(path, json_bytes({"version": FORMAT_VERSION, "labels": labels}, indent=2))
             except OSError as e:
-                _unlink_quietly(tmp)
                 raise LabelError(500, f"Could not save the marks: {e}")
             return dict(labels.get(tag_id, {}))
 
