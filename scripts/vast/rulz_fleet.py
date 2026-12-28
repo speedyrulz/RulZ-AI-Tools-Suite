@@ -3494,7 +3494,7 @@ class Fleet:
 
     def drive_push(self, inst: dict, key: str, kinds: list[str], final: bool = False, *, manual: bool = False) -> dict:
         """Have an instance save a run's files of these kinds (or ["states"]: its newest training state) in Google
-        Drive, one file after the other: {"to": "drive", "sent", "mb", "error"?}. One at a time per run, whichever
+        Drive, small files several at a time: {"to": "drive", "sent", "mb", "error"?}. One of these per run, whichever
         program asks. final: every file is hashed again and asked for at Google; else a file on record at its size and
         time is left. Nothing comes to this PC, also when it fails."""
         result: dict = {"to": "drive", "sent": 0, "mb": 0.0}
@@ -3630,18 +3630,60 @@ class Fleet:
     def _drive_keep(self, key: str, path: str, entry: dict, kinds: list[str], new: bool = True) -> None:
         """A file that Google has confirmed goes on record; the one it replaces is removed there later. new: Google
         took it just now, so nothing waits for Google any more."""
+        self._drive_keep_all(key, {path: entry}, {path: kinds}, new)
+
+    def _drive_keep_all(self, key: str, entries: dict, kinds: dict, new: bool = True) -> None:
+        """_drive_keep() for several files, {path: its record} and {path: its kinds}, in one write of the run's file."""
         def change(r):
             files, pending = r.setdefault("drive_files", {}), r.get("drive_pending") or {}
-            old = files.get(path)
-            files[path] = {**{k: entry.get(k) for k in DRIVE_FILE}, "kinds": list(kinds), "at": entry.get("at")}
-            if (pending.get(path) or {}).get("id") == entry["id"]:
-                pending.pop(path)
-            if drive_entry(old) and old["id"] != entry["id"]:
-                drive_retire(r, [old])
+            for path, entry in entries.items():
+                old = files.get(path)
+                files[path] = {**{k: entry.get(k) for k in DRIVE_FILE}, "kinds": list(kinds[path]), "at": entry.get("at")}
+                if (pending.get(path) or {}).get("id") == entry["id"]:
+                    pending.pop(path)
+                if drive_entry(old) and old["id"] != entry["id"]:
+                    drive_retire(r, [old])
             if new:
                 r.pop("drive_wait", None)
         if self.update_run(key, change) is None:
             raise rulz_drive.DriveError("cancelled", "The run is no longer on record.")
+
+    def _drive_note(self, key: str, records: dict, kinds: dict) -> None:
+        """The records of uploads that begin now, {path: record}: written before any of their addresses leaves this
+        PC."""
+        def change(r):
+            rows = r.setdefault("drive_pending", {})
+            for path, record in records.items():
+                if drive_entry(rows.get(path)) and rows[path]["id"] != record["id"]:
+                    drive_retire(r, [rows[path]])  # (nobody follows that one any more: it is removed if it came through)
+                rows[path] = {**{k: record.get(k) for k in DRIVE_FILE}, "kinds": list(kinds[path])}
+        if self.update_run(key, change) is None:
+            raise rulz_drive.DriveError("cancelled", "The run is no longer on record.")
+
+    def _drive_send_small(self, target, rec: dict, rows: list[dict], kinds: dict, result: dict, write,
+                          done: dict) -> dict:
+        """Several small files to Google Drive in one go (rulz_drive.send_small), on record before their addresses leave
+        this PC, and again those that Google has confirmed. {path: "" when it is saved, or the DriveError it failed
+        with}; a file that is not in it is still to be sent, by _drive_send."""
+        key, last = rec["key"], [0.0]
+
+        def progress(sent):
+            now = self.now()
+            if now - last[0] >= 1:
+                last[0] = now
+                write(files_done=done["files"], bytes_done=done["bytes"] + sent)
+
+        said = rulz_drive.send_small(
+            self.drive, target, str(rec["job"]),
+            [{**row, "to": f"{self.ids.path(rec['instance'])}/{row['path']}",
+              "marks": drive_marks(row, kinds[row["path"]])} for row in rows],
+            pending=lambda records: self._drive_note(key, records, kinds), progress=progress, sleep=self.drive_sleep)
+        saved = {p: e for p, e in said.items() if isinstance(e, dict)}
+        if saved:
+            self._drive_keep_all(key, saved, kinds)
+        result["sent"] += len(saved)
+        result["mb"] += sum(e["size"] for e in saved.values()) / 1e6
+        return {p: "" if p in saved else e for p, e in said.items()}
 
     def _drive_send(self, target, rec: dict, path: str, row: dict, kinds: list[str], result: dict, write,
                     done: dict) -> None:
@@ -3650,13 +3692,7 @@ class Fleet:
         key, job = rec["key"], str(rec["job"])
 
         def pending(record):
-            def note(r):
-                rows = r.setdefault("drive_pending", {})
-                if drive_entry(rows.get(path)) and rows[path]["id"] != record["id"]:
-                    drive_retire(r, [rows[path]])  # (nobody follows that one any more: it is removed if it came through)
-                rows[path] = {**{k: record.get(k) for k in DRIVE_FILE}, "kinds": list(kinds)}
-            if self.update_run(key, note) is None:
-                raise rulz_drive.DriveError("cancelled", "The run is no longer on record.")
+            self._drive_note(key, {path: record}, {path: kinds})
 
         last = [0.0]
 
@@ -3695,6 +3731,22 @@ class Fleet:
             room -= f["size"]
         return out
 
+    @staticmethod
+    def _drive_parts(batch: list[str], small: dict) -> list[list[str]]:
+        """The paths of a batch in parts: small files ({path: size}) together, as many as go in one call, and every
+        other file on its own."""
+        out, group, room = [], [], 0
+        for path in batch:
+            if path not in small:
+                out.append([path])
+                continue
+            if not group or len(group) >= rulz_drive.SMALL_FILES or small[path] > room:
+                group, room = [], rulz_drive.SMALL_BYTES
+                out.append(group)
+            group.append(path)
+            room -= small[path]
+        return out
+
     def _drive_files(self, inst: dict, rec: dict, kinds: list[str], final: bool, manual: bool, result: dict,
                      write) -> None:
         """drive_push() for everything but the training state."""
@@ -3718,31 +3770,47 @@ class Fleet:
                 had = ledger.get(f["path"])
                 return bool(had) and f["path"] not in lost and (had["size"], had.get("mtime")) == (f["size"],
                                                                                                   f.get("mtime"))
+
+            def saved(row):
+                had = ledger.get(row["path"])
+                return bool(had) and row["path"] not in lost and (had["size"], had["sha256"]) == (row["size"],
+                                                                                                 row["sha256"])
             todo = [f for f in files.values() if final or not same(f)]
             write(files_total=len(todo), bytes_total=sum(f["size"] for f in todo))
             trouble, done = None, {"files": 0, "bytes": 0}
             for batch in self._drive_batches(todo):
                 hashed = rulz_drive.hash_files(target, job, batch, sleep=self.drive_sleep)
-                for path in batch:
-                    row, had = hashed["files"].get(path), ledger.get(path)
-                    if path in hashed["changed"]:
-                        trouble = trouble or rulz_drive.DriveError("changed", "A file changes while it is read.")
-                    elif row and had and path not in lost and (had["size"], had["sha256"]) == (row["size"],
-                                                                                              row["sha256"]):
-                        if (had.get("mtime"), had.get("kinds")) != (row["mtime"], files[path]["kinds"]):
-                            self._drive_keep(key, path, {**had, "mtime": row["mtime"]}, files[path]["kinds"], new=False)
-                    elif row:
-                        try:
-                            self._drive_send(target, rec, path, row, files[path]["kinds"], result, write, done)
-                            lost.discard(path)
-                        except rulz_drive.DriveError as e:
-                            if e.waits or e.kind in ("ssh", "cancelled", "local"):
-                                raise
-                            if trouble is None or trouble.kind == "changed":  # (the other files get their turn)
-                                trouble = e
-                    done["files"] += 1
-                    done["bytes"] += files[path]["size"]
-                    write(files_done=done["files"], bytes_done=done["bytes"])
+                began = (self.load_run(key) or {}).get("drive_pending") or {}
+                small = {p: r["size"] for p, r in hashed["files"].items() if r["size"] <= rulz_drive.SMALL_BYTES
+                         and not saved(r) and p not in began}  # (one that may still go on is followed on its own)
+                for part in self._drive_parts(batch, small):
+                    sent = self._drive_send_small(target, rec, [hashed["files"][p] for p in part],
+                                                  {p: files[p]["kinds"] for p in part}, result, write,
+                                                  done) if len(part) > 1 else {}
+                    lost -= {p for p, e in sent.items() if not e}
+                    for path in part:
+                        row, had = hashed["files"].get(path), ledger.get(path)
+                        if path in hashed["changed"]:
+                            trouble = trouble or rulz_drive.DriveError("changed", "A file changes while it is read.")
+                        elif row and path not in sent and saved(row):
+                            if (had.get("mtime"), had.get("kinds")) != (row["mtime"], files[path]["kinds"]):
+                                self._drive_keep(key, path, {**had, "mtime": row["mtime"]}, files[path]["kinds"],
+                                                 new=False)
+                        elif row:
+                            try:
+                                if path not in sent:
+                                    self._drive_send(target, rec, path, row, files[path]["kinds"], result, write, done)
+                                    lost.discard(path)
+                                elif sent[path]:
+                                    raise sent[path]
+                            except rulz_drive.DriveError as e:
+                                if e.waits or e.kind in ("ssh", "cancelled", "local"):
+                                    raise
+                                if trouble is None or trouble.kind == "changed":  # (the other files get their turn)
+                                    trouble = e
+                        done["files"] += 1
+                        done["bytes"] += files[path]["size"]
+                        write(files_done=done["files"], bytes_done=done["bytes"])
             self._drive_drop_old(key)
             if trouble:
                 raise trouble
