@@ -7390,7 +7390,8 @@ this once; no learning rate is changed for you.
 - `nora` is also refused with the Keel optimizers and Hull, the Wan 2.2 A14B expert pair, `resume_from` (a finished file
   no longer holds the raw A: use `resume_state`), `weight_noise_mode: absolute` when weight noise is on, and in a relay
   race whose rows are not all `nora`.
-- A training state of a `nora` run holds the raw A in `adapter_native.safetensors` and continues only as a `nora` run.
+- A training state of a `nora` run holds the raw A in `adapter_native.safetensors` and continues only as a `nora` run,
+  whatever `resume_force` says.
 - **Races.** Put `lora_init` in a row ("LoRA start" group). Rows with one seed share the random draw, so `default`,
   `nora_init` and `nora` rows differ only in what is done with it.
 - The saved file records its start in `rulztrainer_lora_init`, and the model card gets one line.

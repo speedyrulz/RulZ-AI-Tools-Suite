@@ -2647,6 +2647,7 @@ class Trainer(RaceParallelMixin):
             else:
                 log.info("fused_lora does nothing in this run: it needs a plain LoRA (not DoRA, LoKr or OFT, not a "
                          "fine-tune) on int8 / int8_convrot layers with int8_matmul on")
+        self._nora_init_start(cfg, injected)  # before resume_from: the layers its file covers take the file's weights
         if cfg.resume_from:
             n = self._load_resume_lora(injected, cfg.resume_from)
             log.info("Resumed %d LoRA modules from %s", n, cfg.resume_from)
@@ -5029,9 +5030,8 @@ class Trainer(RaceParallelMixin):
 
     def _nora_start(self, cfg, injected) -> None:
         """After the usual random start, before the optimizer and any compile: nora turns the flag on in every model
-        copy's layers (on a resume_state too: its raw A is loaded later), nora_init normalises lora_down once (not on a
-        resume: the saved weights carry on). No random number is drawn. A race's rows carry their own
-        (race.swap_in, _race_setup)."""
+        copy's layers (on a resume_state too: its raw A is loaded later); nora_init's own step came before
+        (_nora_init_start). No random number is drawn. A race's rows carry their own (race.swap_in, _race_setup)."""
         if self.ft is not None or cfg.soup_files or cfg.noise_files:
             return
         cfgs = [v for _, v, _ in self.race_rows] if self.race_rows is not None else [cfg]
@@ -5047,10 +5047,16 @@ class Trainer(RaceParallelMixin):
             for _, inj, _ in self.replicas:
                 for m in inj.values():
                     m.nora = True
-        elif nora_mod.wants_nora_init(cfg) and not (cfg.resume_from or cfg.resume_state):
-            with torch.no_grad():
-                for m in injected.values():
-                    m.lora_down.weight.copy_(nora_mod.normalize(m.lora_down.weight))
+
+    def _nora_init_start(self, cfg, injected) -> None:
+        """lora_init: nora_init: lora_down normalised once, right after its random start. A resume_from file is loaded
+        after this, so a layer the file does not cover starts normalised too; a resume_state brings every layer."""
+        if (self.ft is not None or cfg.soup_files or cfg.noise_files or self.race_rows is not None or cfg.resume_state
+                or not nora_mod.wants_nora_init(cfg)):
+            return
+        with torch.no_grad():
+            for m in injected.values():
+                m.lora_down.weight.copy_(nora_mod.normalize(m.lora_down.weight))
 
     # ------------------------------------------------------------ lora_init: eva (eva.py)
 

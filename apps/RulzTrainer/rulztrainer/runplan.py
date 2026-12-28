@@ -795,9 +795,6 @@ def resume_identity(saved, current, force: bool = False, arch_only: bool = False
     if bool(saved_cfg.dora) != bool(current_cfg.dora):
         refusals.append(f"the state was trained with DoRA {'on' if saved_cfg.dora else 'off'}, "
                         f"this run has DoRA {'on' if current_cfg.dora else 'off'}")
-    if nora.wants_nora(saved_cfg) != nora.wants_nora(current_cfg):
-        refusals.append(f"the state was trained with lora_init {saved_cfg.lora_init}, this run uses lora_init "
-                        f"{current_cfg.lora_init} (a nora run continues only as a nora run)")
     if str(current_cfg.network_type) == "psoft":
         for key, label in _RESUME_PSOFT:
             old, new = getattr(saved_cfg, key), getattr(current_cfg, key)
@@ -821,6 +818,10 @@ def resume_identity(saved, current, force: bool = False, arch_only: bool = False
         if old_size is not None and new_size is not None and old_size != new_size:
             warnings.append(f"the state was trained on a transformer file of {old_size} bytes, "
                             f"this run's file is {new_size} bytes")
+    nora_refusals = []  # stay refusals whatever resume_force says: the optimizer state belongs to the raw lora_down,
+    if nora.wants_nora(saved_cfg) != nora.wants_nora(current_cfg):  # which only a nora run trains
+        nora_refusals.append(f"the state was trained with lora_init {saved_cfg.lora_init}, this run uses lora_init "
+                             f"{current_cfg.lora_init} (a nora run continues only as a nora run)")
     pair_refusals = _expert_pair_identity(saved_cfg, current_cfg)
     if pair_refusals:
         warnings = [w for w in warnings if not w.startswith("the state was trained on transformer file ")]
@@ -829,7 +830,7 @@ def resume_identity(saved, current, force: bool = False, arch_only: bool = False
         refusals = []
     # Wan 2.2 A14B's experts stay refusals whatever resume_force says: an expert's adapter on another expert's
     # weights (or another switch schedule) trains a mix, not a riskier copy of the same run
-    return refusals + pair_refusals, warnings
+    return refusals + nora_refusals + pair_refusals, warnings
 
 
 def holds_output(folder) -> bool:
