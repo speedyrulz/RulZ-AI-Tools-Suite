@@ -739,8 +739,12 @@ class Database(UndoMixin):
     def _existing(self, table: str, ids: list[int]) -> set[int]:
         return {r[0] for r in self.q(f"SELECT id FROM {table} WHERE id IN ({','.join('?' * len(ids))})", ids)}
 
-    def photos(self, person_ids: list[int] | None = None) -> list[Photo]:
-        """All photos newest first; optionally only photos containing *all* given people."""
+    def photos(self, person_ids: list[int] | None = None,
+               known: dict[int, tuple[tuple, Photo]] | None = None) -> list[Photo]:
+        """All photos newest first; optionally only photos containing *all* given people.
+
+        ``known`` (photo id -> its row and the Photo made of it) is kept by the caller, empty at first: a photo whose
+        row is still the same is the same object as the last time, and only the others are made anew."""
         sql = f"SELECT {PHOTO_COLS} FROM photos"
         params: list = []
         if person_ids:
@@ -751,8 +755,21 @@ class Database(UndoMixin):
             params += list(person_ids)
         sql += " ORDER BY taken_at DESC, id DESC"
         # The columns by their place: asking each row for them by name is slow for a whole library.
-        return [Photo(i, path, taken or 0, w or 0, h or 0, size or 0, bool(fav), kind, ms, user, bool(dated))
-                for i, path, taken, w, h, size, fav, kind, ms, user, dated in self.q(sql, params)]
+        cur = self.conn.cursor()
+        cur.row_factory = None
+        rows = cur.execute(sql, params).fetchall()
+        known = {} if known is None else known
+        before = known.copy()
+        known.clear()
+        photos = []
+        for row in rows:
+            had = before.get(row[0])
+            if had is None or had[0] != row:
+                i, path, taken, w, h, size, fav, kind, ms, user, dated = row
+                had = row, Photo(i, path, taken or 0, w or 0, h or 0, size or 0, bool(fav), kind, ms, user, bool(dated))
+            known[row[0]] = had
+            photos.append(had[1])
+        return photos
 
     def photo(self, photo_id: int) -> Photo | None:
         r = self.one(f"SELECT {PHOTO_COLS} FROM photos WHERE id=?", (photo_id,))

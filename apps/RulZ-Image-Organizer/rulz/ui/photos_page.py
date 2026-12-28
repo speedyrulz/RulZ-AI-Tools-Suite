@@ -74,6 +74,7 @@ class PhotosPage(QWidget):
         self._cache_version = -1
         self._cache_state = None  # Database.state() when the photos were read
         self._cache_photos: list = []
+        self._cache_known: dict = {}  # what they were made of (Database.photos)
         self._cache_tiles: dict = {}
         self._cache_all = None  # the unfiltered month sections
         self._names_from, self._names = None, []  # what the search box offers, and what that was made from
@@ -505,15 +506,16 @@ class PhotosPage(QWidget):
             pass
 
     def _photos_and_tiles(self):
-        """All photos (newest first) and a tile lookup for them, rebuilt only when the library data changed."""
+        """All photos (newest first) and a tile lookup for them, read again only when the library data changed. The
+        photos that are as they were keep their object and tile: a scan changes a few of them every few seconds."""
         version = self.ctx.data_version
         if version != self._cache_version:
             # A scan counts as a change even when it found nothing new (the one at each start mostly does): the photos
             # are read again only when something in the library file did change.
             state = self.ctx.db.state()
             if state is None or state != self._cache_state:
-                self._cache_photos = self.ctx.db.photos()
-                self._cache_tiles = {}
+                self._cache_photos = self.ctx.db.photos(known=self._cache_known)
+                self._cache_tiles = {i: t for i, t in self._cache_tiles.items() if i in self._cache_known}
                 self._cache_all = None
                 self._cache_state = state
             self._cache_version = version
@@ -522,7 +524,7 @@ class PhotosPage(QWidget):
 
         def tile(ph):
             t = cache.get(ph.id)
-            if t is None:
+            if t is None or t.data is not ph:
                 t = cache[ph.id] = photo_tile(ph, thumb)
             return t
 
@@ -539,6 +541,7 @@ class PhotosPage(QWidget):
         ids = set(photo_ids)
         for ph in self._cache_photos:
             if ph.id in ids:
+                self._cache_known.pop(ph.id, None)  # not what its row says any more: made anew with the next read
                 ph.favorite = on
                 t = self._cache_tiles.get(ph.id)
                 if t is not None:
