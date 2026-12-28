@@ -717,6 +717,31 @@ class RentAgainTest(Base):
             self.assertEqual((e.exception.code, len(self.manager.jobs)), ("rents", 1))
             self.assertEqual(self.manager.retry(first["id"], rent_ok=True)["target"], "vast")
 
+    def test_run_again_over_http(self):
+        app = server.App(0, self.tmp / "data2")
+        httpd = server._Server(("127.0.0.1", 0), server.make_handler(app))
+        app.port = httpd.server_address[1]
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        path = self.own(job(target="vast", vast={"max_total_usd": 4.5, "max_hours": 3}))
+        with unittest.mock.patch.object(app.manager, "_launch"):
+            first = app.manager.submit("run", [str(path)], job_file=str(path), rent_ok=True)
+            app.manager.jobs[first["id"]]["status"] = "succeeded"
+
+            def again(body):
+                req = urllib.request.Request(f"http://127.0.0.1:{app.port}/api/jobs/{first['id']}/retry", method="POST",
+                                             data=json.dumps(body).encode(), headers={"X-RulZ-Token": app.token})
+                return urllib.request.urlopen(req, timeout=10)
+
+            with self.assertRaises(urllib.error.HTTPError) as e:
+                again({})
+            answer = json.loads(e.exception.read())
+            self.assertEqual((e.exception.code, answer["code"], answer["max_total_usd"]), (409, "rents", 4.5))
+            self.assertEqual(len(app.manager.jobs), 1)
+            with again({"rent_ok": True}) as r:
+                self.assertEqual(r.status, 200)
+
     def test_a_waiting_local_job_never_rents(self):
         path = self.own(job(target="local"))
         with unittest.mock.patch.object(self.manager, "_launch"):
