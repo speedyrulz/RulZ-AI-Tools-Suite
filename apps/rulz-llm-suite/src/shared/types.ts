@@ -104,6 +104,54 @@ export interface LoadConfig {
    * the default strength: what API requests and chats without their own adapter settings get.
    */
   adapters: LoadAdapter[]
+  /** Settings only a Basalt model uses (shared/basalt.ts); a llama.cpp model ignores them. */
+  basalt: BasaltLoad
+}
+
+/** A drafter a Basalt pack can carry. */
+export type BasaltDrafter = 'dmtp' | 'dflash2' | 'mtp'
+
+/**
+ * The part of the load settings only Basalt has. A Basalt model also uses these shared fields: contextLength, parallel,
+ * thinking, reasoningEffort, thinkingBudget, seed, sampling, adapters and extraArgs. The rest are llama.cpp's.
+ */
+export interface BasaltLoad {
+  /** The main GPU by the app's number; null = the first one Basalt can run on (an RTX 50-series card). */
+  gpu: number | null
+  /** More GPUs that help (the app's numbers); empty = one card. */
+  moreGpus: number[]
+  /** How the GPUs share the work (--gpu-mode); used only with `moreGpus`. */
+  gpuMode: 'peer' | 'split' | 'tensor'
+  /** The KV cache's format (--kv), one of kvFormatsOf(architecture); 'auto' = the one Basalt recommends for the model. */
+  kv: string
+  /** The drafter inside the pack (--drafter); 'auto' = the pack's best, 'off' = no speculative decoding. */
+  drafter: 'auto' | 'off' | BasaltDrafter
+  /** Tokens per draft window (--spec), 2 to 32; null = Basalt's default for the model. */
+  draftWindow: number | null
+  /** The vision encoder: 'dynamic' = on the GPU only while it reads an image, 'gpu' = always on the GPU, 'cpu', or 'off'. */
+  vision: 'dynamic' | 'gpu' | 'cpu' | 'off'
+  /** VRAM left free on the main GPU, in MiB (--vram-reserve-mib); null = Basalt's default. */
+  vramReserveMiB: number | null
+  /** RAM left free, in MiB (--ram-reserve-mib); null = Basalt's default. */
+  ramReserveMiB: number | null
+  /** Most RAM the experts may take, in GiB (--resident-budget-gib); null = automatic. */
+  expertRamGiB: number | null
+  /** RAM for earlier conversations' KV, in MiB (--conversation-cache-mib); 0 = off. */
+  conversationCacheMiB: number
+}
+
+/** What the app reads from a Basalt pack's header besides `info`. */
+export interface BasaltPack {
+  /** Sizes by what they are, from the pack's section table. */
+  expertBytes: number
+  visionBytes: number
+  drafterBytes: number
+  /** The drafters inside the pack. */
+  drafters: BasaltDrafter[]
+  /** The pack has a vision encoder. */
+  vision: boolean
+  /** Files the pack is split into; 1 = a single file. */
+  parts: number
 }
 
 /** An adapter by AdapterEntry id with a strength; 0 = off, 1 = as trained. */
@@ -255,6 +303,8 @@ export interface AppSettings {
   /** At least this many of the most recent tool results are sent in full (older ones are shortened in batches). */
   keepFullToolResults: number
   apiServer: ApiServerSettings
+  /** The second local engine, for .basalt models (shared/basalt.ts). */
+  basalt: BasaltSettings
   /** Fast resume: llama-server keeps the processed long prompts of models on this PC on disk between loads. */
   promptCache: PromptCacheSettings
   /** Reverse engineering mode. */
@@ -263,6 +313,13 @@ export interface AppSettings {
   engineBuilds: EngineBuildRecord[]
   /** The llama-server folder Switch back returns to ('' = none); main only. */
   previousEngineDir: string
+}
+
+export interface BasaltSettings {
+  /** A Basalt folder of your own (a self-built or unpacked one); '' = the one the app installed. */
+  folder: string
+  /** The GitHub repository releases come from, "owner/name". */
+  repo: string
 }
 
 export interface PromptCacheSettings {
@@ -801,6 +858,10 @@ export interface ModelEntry {
   info: GgufInfo | null
   error?: string
   modifiedAt: number
+  /** A Basalt pack (.basalt): it runs on Basalt instead of llama.cpp, on this PC only (docs/basalt-design.md). Absent = llama.cpp. */
+  engine?: 'basalt'
+  /** Set with `engine: 'basalt'`, unless the pack could not be read (`error`). */
+  basalt?: BasaltPack
   /** Runs on a vast.ai rental (docs/vast-design.md); path, files and sidecars then describe the source, not files to load here. */
   remote?: boolean
   /** A remote Hugging Face model's architecture and name, read from the start of its file; `info` stays null for it. */
@@ -847,6 +908,24 @@ export interface MemoryEstimate {
   moeCache?: boolean
   /** "Fill one GPU first": where the layers went (absent in the other modes, and when the load behaves like Auto). */
   fill?: FillEstimate
+  /** A Basalt model: how its memory was worked out (then `cpuExpertBytes` is the experts that stay in RAM). */
+  basalt?: BasaltEstimate
+}
+
+/** The Basalt part of a memory estimate. */
+export interface BasaltEstimate {
+  /** 'plan' = worked out by Basalt itself (--gpu-plan); 'file' = only the pack's size is known, so the verdict is 'unknown'. */
+  source: 'plan' | 'file'
+  /** The KV format the numbers are for. */
+  kv: string | null
+  /** All expert weights; those that do not fit on the GPU stay in RAM and are copied over when used. */
+  expertBytes: number
+  /** The part of them that fits on the GPU with the free memory of now, before any context is used. */
+  expertGpuBytes: number
+  /** The longest context that starts with this KV format; null = not known. */
+  maxContext: number | null
+  /** Why it does not fit, or why there is no plan, in Basalt's words or the app's; absent = nothing to say. */
+  why?: string
 }
 
 /** What "Fill one GPU first" worked out for this load, for the form and the estimate view. */
@@ -956,6 +1035,8 @@ export interface LoadedInstance {
   adapters: InstanceAdapter[]
   /** The vast.ai rental it runs on; absent = this PC. */
   host?: RemoteHost
+  /** Runs on Basalt instead of llama-server (this PC only); absent = llama.cpp. */
+  engine?: 'basalt'
   /** Runs on NInfer instead of llama-server (a rental only): /props, /tokenize and the like are answered by the app. */
   remoteEngine?: 'ninfer'
   /** NInfer: the tokens of context its memory holds (all conversations and the prefix cache), from /monitor/info; null = not read. */

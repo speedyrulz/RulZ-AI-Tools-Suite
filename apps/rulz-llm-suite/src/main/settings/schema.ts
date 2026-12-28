@@ -3,6 +3,7 @@ import { clampScale } from '@shared/adapters'
 import { DEFAULT_LOAD_CONFIG, DEFAULT_SAMPLING, DEFAULT_SETTINGS } from '@shared/defaults'
 import type { EngineBuildRecord } from '@shared/engineUpdate'
 import { cleanModelRules } from '@shared/modelRules'
+import { GITHUB_REPO } from '@shared/basalt'
 import { PYTHON_TIMEOUT_MAX, PYTHON_TIMEOUT_MIN } from '@shared/python'
 import { RAG_BUDGET_MAX, RAG_BUDGET_MIN, RAG_TOPK_MAX } from '@shared/rag'
 import { APP_MODES, modeDefaultsEmpty, type AllModeDefaults, type ModeDefaults, type ModelModeDefaults } from '@shared/modes'
@@ -16,6 +17,8 @@ const whole = (limits: (n: z.ZodNumber) => z.ZodNumber = (n) => n) => z.number()
 const texts = (max: number) => z.array(z.string()).transform((list) => list.slice(0, max))
 const kvType = z.enum(KV_CACHE_TYPES as [string, ...string[]])
 const posIntOrNull = whole((n) => n.positive()).nullable()
+const gpuIndex = whole((n) => n.min(0).max(63))
+const B = L.basalt
 
 /** Most adapters one model can load. */
 export const MAX_ADAPTERS = 16
@@ -98,7 +101,22 @@ export const loadConfigSchema = z.object({
       xtcThreshold: z.number().min(0).max(1).nullable().catch(null),
       override: z.boolean().catch(false)
     })
-    .catch(L.sampling)
+    .catch(L.sampling),
+  basalt: z
+    .object({
+      gpu: gpuIndex.nullable().catch(B.gpu),
+      moreGpus: z.array(gpuIndex).max(8).transform((list) => [...new Set(list)]).catch(B.moreGpus),
+      gpuMode: z.enum(['peer', 'split', 'tensor']).catch(B.gpuMode),
+      kv: z.string().regex(/^[a-z0-9]{2,12}$/).catch(B.kv),
+      drafter: z.enum(['auto', 'off', 'dmtp', 'dflash2', 'mtp']).catch(B.drafter),
+      draftWindow: whole((n) => n.min(2).max(32)).nullable().catch(B.draftWindow),
+      vision: z.enum(['dynamic', 'gpu', 'cpu', 'off']).catch(B.vision),
+      vramReserveMiB: whole((n) => n.min(256).max(65536)).nullable().catch(B.vramReserveMiB),
+      ramReserveMiB: whole((n) => n.min(0).max(1048576)).nullable().catch(B.ramReserveMiB),
+      expertRamGiB: whole((n) => n.min(1).max(4096)).nullable().catch(B.expertRamGiB),
+      conversationCacheMiB: whole((n) => n.min(0).max(1048576)).catch(B.conversationCacheMiB)
+    })
+    .catch({ ...B, moreGpus: [] })
 })
 
 const S = DEFAULT_SAMPLING
@@ -212,6 +230,12 @@ export const settingsSchema = z.object({
       modelMap: z.unknown().transform(cleanModelRules).catch([])
     })
     .catch({ ...D.apiServer, modelMap: [] }),
+  basalt: z
+    .object({
+      folder: z.string().max(2000).catch(D.basalt.folder),
+      repo: z.string().regex(GITHUB_REPO).catch(D.basalt.repo)
+    })
+    .catch(D.basalt),
   promptCache: z
     .object({
       enabled: z.boolean().catch(D.promptCache.enabled),

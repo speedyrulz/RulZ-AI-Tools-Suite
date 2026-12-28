@@ -7,13 +7,16 @@ import { randomUUID } from 'node:crypto'
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, Notification, safeStorage, shell, Tray, type WebContents } from 'electron'
 import { batchAdapters } from '@shared/batch'
 import { backgroundLockData, isBackgroundMode, sentInBackground } from './backgroundMode'
+import { isBasalt } from '@shared/basalt'
 import { isLocalInstance, isLocalModel, type CloudIpcInvoke } from '@shared/cloud'
 import { DEFAULT_SAMPLING } from '@shared/defaults'
 import { resolveDraft } from '@shared/draft'
 import { APP_MODES, modeSampling, type AppMode } from '@shared/modes'
 import type { RemoteIpcInvoke } from '@shared/remote'
 import { META_TOOL_DEFS, toolCatalogNote } from '@shared/tools'
-import type { AppSettings, ChatExportScope, Conversation, EngineBuildChoice, EngineInfo, LoadConfig, LoadedInstance, LoadNeedsUnload, LoadUnloadChoice, McpServerConfig, ModelEntry, RePracticeSource, Theme } from '@shared/types'
+import type { AppSettings, ChatExportScope, Conversation, EngineBuildChoice, EngineInfo, LoadConfig, LoadedInstance, LoadNeedsUnload, LoadUnloadChoice, McpServerConfig, MemoryEstimate, ModelEntry, RePracticeSource, Theme } from '@shared/types'
+import { BasaltPlanner } from './basalt/planner'
+import { BasaltService } from './basalt/service'
 import { ChatService, localModelInUse } from './chat/service'
 import { createCloudService } from './cloud/service'
 import { ConversationStore } from './chat/conversations'
@@ -253,6 +256,21 @@ async function main(): Promise<void> {
     (adapters) => broadcast('adapters:changed', withoutTensorSizes(adapters))
   )
 
+  // Basalt, the second engine for models on this PC (docs/basalt-design.md).
+  const basalt: BasaltService = new BasaltService({
+    dataDir: join(userData, 'basalt'),
+    settings: () => settings.get().basalt,
+    // Its children need the app's GPU order, like llama-server.
+    env: async () => {
+      await hardware.firstReading()
+      return engineEnv()
+    },
+    inUse: () => instances.list().some((i) => isBasalt(i)),
+    onChange: (status) => broadcast('basalt:changed', status),
+    onLog: (line) => broadcast('basalt:logLine', line)
+  })
+  const basaltPlanner: BasaltPlanner = new BasaltPlanner({ launch: () => basalt.launch() })
+
   // `model`: the model the preview is for. With "Fill one GPU first" its own loaded instance counts as free too, since a reload
   // replaces it (the other modes keep their old numbers). `reading`: nothing is given back, because the caller has just read the
   // GPUs after the unloads (a launch).
@@ -296,11 +314,15 @@ async function main(): Promise<void> {
   const engineHelp = new HelpProbe()
   const engineOptions = new EngineOptions({ help: engineHelp })
   const moeCacheSupport = (cfg: LoadConfig, unknown: 'yes' | 'no'): MoeCacheSupport => moeCacheForEstimate(cfg, engineOptions.known(), engineEnv(), unknown)
+  // A Basalt model's estimate comes from Basalt's own planner; the split settings of llama.cpp say nothing about it.
+  const basaltEstimate = (model: ModelEntry, cfg: LoadConfig, kept?: readonly string[]): MemoryEstimate =>
+    basaltPlanner.estimate(model, cfg, freeMemory({ ...cfg, splitMode: 'auto' }, kept, model.id))
   const rawEstimate = (model: ModelEntry, cfg: LoadConfig, kept?: readonly string[]) =>
-    estimateMemory({ ...model, draft: draftFor(model, cfg) }, cfg, freeMemory(cfg, kept, model.id), adapterBytes(cfg), moeCacheSupport(cfg, 'yes'))
+    isBasalt(model) ? basaltEstimate(model, cfg, kept) : estimateMemory({ ...model, draft: draftFor(model, cfg) }, cfg, freeMemory(cfg, kept, model.id), adapterBytes(cfg), moeCacheSupport(cfg, 'yes'))
   // `fillPlan`: the plan a launch worked out (fillPlanFor); the estimate then rates that plan instead of resolving a new one.
   // A plan comes with a reading taken for the launch, so no memory is given back again.
   const estimate = (model: ModelEntry, cfg: LoadConfig, kept?: readonly string[], moeCache?: MoeCacheSupport, fillPlan?: FillPlan | null) => {
+    if (isBasalt(model)) return basaltEstimate(model, cfg, kept)
     const free = freeMemory(cfg, kept, model.id, fillPlan !== undefined)
     const raw = estimateMemory({ ...model, draft: draftFor(model, cfg) }, cfg, free, adapterBytes(cfg), moeCache ?? moeCacheSupport(cfg, 'yes'), fillPlan)
     return calibrate(raw, cfg, model, sampleIndex.get(model.id) ?? [], free.gpus ?? [], calibrationBuild)
@@ -318,6 +340,7 @@ async function main(): Promise<void> {
       .map((g) => ({ index: g.index, name: g.name, totalBytes: g.memTotalMiB * MiB, freeBytes: Math.max(0, (g.memTotalMiB - g.memUsedMiB) * MiB) }))
     const local = instances.list().filter((i) => isLocalInstance(i))
     const free = freeForFit(read, snap.ramTotalBytes - snap.ramUsedBytes, cfg, local, freed)
+    if (isBasalt(model)) return basaltPlanner.estimate(model, cfg, free)
     const raw = estimateMemory({ ...model, draft: draftFor(model, cfg) }, cfg, free, adapterBytes(cfg), moeCacheSupport(cfg, 'no'))
     return calibrate(raw, cfg, model, sampleIndex.get(model.id) ?? [], free.gpus ?? [], calibrationBuild)
   }
@@ -399,6 +422,7 @@ async function main(): Promise<void> {
     engine,
     promptCache,
     engineOptions,
+    basalt: basaltPlanner,
     moeCacheDir: join(userData, 'expert-cache'),
     launcher: remote.launcher,
     cloud,
@@ -852,6 +876,7 @@ async function main(): Promise<void> {
     if (saved.phonePort !== before.phonePort) void phone.access.start()
     if (next.modelsDir !== before.modelsDir) void library.scan()
     if (next.enginePath !== before.enginePath) { calibrationBuild = undefined; void engine.getInfo(true).then((info) => { calibrationBuild = info.version }).finally(() => void updater.engineChanged()) }
+    if (next.basalt.folder !== before.basalt.folder || next.basalt.repo !== before.basalt.repo) basalt.settingsChanged()
     if (next.theme !== before.theme) mainWindow?.setBackgroundColor(windowBackground(next.theme))
     if (next.promptCache.maxGB !== before.promptCache.maxGB) void promptCache.enforceLimit()
     if (!next.minimizeToTray && !next.closeToTray && tray) showMainWindow()
@@ -918,6 +943,15 @@ async function main(): Promise<void> {
   handle('engineUpdate:cleanupList', () => updater.cleanupList())
   handle('engineUpdate:cleanup', (dirs) => updater.cleanup(dirs))
 
+  handle('basalt:status', () => basalt.status())
+  handle('basalt:refresh', () => basalt.refresh())
+  handle('basalt:check', () => basalt.check())
+  handle('basalt:install', () => basalt.install())
+  handle('basalt:prepare', () => basalt.prepare())
+  handle('basalt:cancel', () => basalt.cancel())
+  handle('basalt:remove', () => basalt.remove())
+  handle('basalt:log', () => basalt.log())
+
   handle('models:list', () => modelsForWindow())
   handle('models:rescan', async () => {
     await library.scan()
@@ -968,11 +1002,12 @@ async function main(): Promise<void> {
     await settings.setModeDefaults(modelId, mode, defaults ?? null)
     sendModeDefaults()
   })
-  handle('models:estimate', (modelId, config) => {
+  handle('models:estimate', async (modelId, config) => {
     const model = catalog.get(modelId)
     if (!model) throw new Error('Model not found')
     // Nothing is loaded here for an OpenRouter model, so there is no memory to estimate.
     if (model.cloud) throw new Error('An OpenRouter model has no memory estimate.')
+    if (isBasalt(model)) await basaltPlanner.prime(model, config)
     return estimate(model, config)
   })
 
@@ -1940,6 +1975,7 @@ async function main(): Promise<void> {
     rag.dispose()
     embedder.dispose(true)
     voice.dispose()
+    basalt.disposeSync()
     // A running llama.cpp build (cmake and MSBuild) would otherwise outlive the app.
     updater.disposeSync()
     setGenerator.disposeSync()

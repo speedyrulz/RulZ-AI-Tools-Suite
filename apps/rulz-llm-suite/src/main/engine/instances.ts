@@ -8,6 +8,8 @@ import { DEFAULT_LOAD_CONFIG, SAVING_CHATS_STAGE } from '@shared/defaults'
 import type { AppMode } from '@shared/modes'
 import type { NinferStats, RemoteHost } from '@shared/remote'
 import type { AdapterEntry, InstanceAdapter, InstanceErrorEvent, LoadAdapter, LoadConfig, LoadedInstance, LoadNeedsUnload, MemoryEstimate, ModelEntry, MoeCacheInfo, MoeCacheResult, SidecarFile, UnloadPlanItem } from '@shared/types'
+import { basaltFetch } from '../basalt/api'
+import type { BasaltRuntime } from '../basalt/runtime'
 import type { CloudGateway } from '../cloud/contract'
 import { addMoeCache, fitsPerGpu, pickUnloadSet, type MoeCacheSupport } from '../models/estimate'
 import type { FillPlan } from '../models/fillSplit'
@@ -239,6 +241,8 @@ export interface InstanceManagerDeps {
   promptCache?: PromptCache
   /** What the llama.cpp build can do (automatic GPU cache, repeated-text speed-up); without it no load passes those options. */
   engineOptions?: EngineOptions
+  /** The Basalt engine for .basalt models; without it they cannot be loaded. */
+  basalt?: BasaltRuntime
   /** The folder with one small file per model that says which experts its GPU cache held; without it no load remembers them. */
   moeCacheDir?: string
   /** Asks a server to shut down normally; injectable for tests. */
@@ -384,6 +388,7 @@ export class InstanceManager {
    */
   fetch(instance: LoadedInstance, path: string, init?: RequestInit, by: UseBy = 'window'): Promise<Response> {
     if (instance.remoteEngine === 'ninfer') return this.ninfer.fetch(instance, this.baseUrl(instance), path, init)
+    if (instance.engine === 'basalt') return basaltFetch(this.baseUrl(instance), path, init)
     if (!instance.cloud) return patientFetch(`${this.baseUrl(instance)}${path}`, init)
     const gateway = this.deps.cloud
     if (!gateway) return Promise.reject(new Error('OpenRouter models are not available in this build.'))
