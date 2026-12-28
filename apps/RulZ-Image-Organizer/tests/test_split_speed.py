@@ -1,5 +1,7 @@
 """Splitting a person while a scan runs: the many small looks of _tree don't wake the threads of the matrix product,
 and the groups are the ones that product gave."""
+import time
+
 import numpy as np
 import pytest
 
@@ -73,3 +75,58 @@ def test_also_of_hardly_any_faces(vecs, monkeypatch):
     _same_groups(len(vecs), joins, before)
     if len(vecs) == 5:
         assert set(clustering._cut(5, joins, 0.99)) == {0}
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    """Time that only the looks take: ``cost`` of a look by one thread and by all of them, in seconds."""
+    now, cost = [0.0], {"vecdot": 1e-3, "matmul": 1e-4}
+
+    class Timed(_Watched):
+        def __array_ufunc__(self, ufunc, *args, **kw):
+            now[0] += cost.get(ufunc.__name__, 0)
+            return super().__array_ufunc__(ufunc, *args, **kw)
+
+    monkeypatch.setattr(time, "perf_counter", lambda: now[0])
+    monkeypatch.setattr(clustering, "THREADS_FROM", 50, raising=False)
+    _Watched.calls = {}
+    return Timed, cost
+
+
+def test_on_an_idle_pc_all_threads_look(clock):
+    timed, _ = clock
+    vecs = _faces(3)
+    joins = clustering._tree(vecs.view(timed), 0.2)
+    looks = _Watched.calls["vecdot"], _Watched.calls.get("matmul", 0)
+    assert looks[1] > 200 and looks[1] > 2 * looks[0]  # only the first ones and those at fewer than 50 are alone
+    _same_groups(len(vecs), joins, clustering._tree(vecs, 0.2))
+
+
+def test_threads_that_have_to_be_waited_for_rest(clock):
+    timed, cost = clock
+    cost["matmul"] = 0.1
+    vecs = _faces(3)
+    joins = clustering._tree(vecs.view(timed), 0.2)
+    assert _Watched.calls["matmul"] == 1  # one try of over 500 looks; the next is due a second later
+    _same_groups(len(vecs), joins, clustering._tree(vecs, 0.2))
+
+
+def test_they_are_asked_again_after_a_while_and_a_hiccup_is_forgiven(clock):
+    timed, cost = clock
+    look, vecs = clustering._looker(), np.ones((60, 4), np.float32).view(timed)
+
+    def looks(n):
+        _Watched.calls = {}
+        assert all(np.array_equal(look(vecs, 0), np.full(60, 4)) for _ in range(n))
+        return _Watched.calls.get("vecdot", 0), _Watched.calls.get("matmul", 0)
+
+    assert looks(20) == (2, 18)
+    cost["matmul"] = 5e-3
+    assert looks(1) == (0, 1)      # slow once: they had saved more than that
+    cost["matmul"] = 1e-4
+    assert looks(20) == (0, 20)
+    cost["matmul"] = 1.0
+    assert looks(500) == (499, 1)  # slow: a rest of a second
+    cost["matmul"] = 1e-4
+    alone, threads = looks(600)
+    assert 500 <= alone <= 502 and threads == 600 - alone
