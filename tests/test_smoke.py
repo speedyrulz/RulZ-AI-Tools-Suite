@@ -63,7 +63,8 @@ def test_keys_match_real_checkpoint_index():
     if not index.exists():
         return
     expected = set(json.loads(index.read_text())["weight_map"])
-    model = MOSSImageTransformer()
+    with torch.device("meta"):  # the names only: with real weights the full-size model takes 19 GB
+        model = MOSSImageTransformer()
     have = set(model.state_dict().keys())
     assert have == expected, (sorted(have - expected)[:10], sorted(expected - have)[:10])
 
