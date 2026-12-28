@@ -55,6 +55,8 @@ async function api(path, body) {
   }
   const r = await fetch(path, opts);
   const data = await r.json().catch(() => ({}));
+  // Only a server from before an update has no answer for something this page asks.
+  if (r.status === 404 && data.error === 'not found') data.error = 'The app was updated while it was running, and this needs the new version. Restart the app.';
   if (!r.ok) throw Object.assign(new Error(data.error || `HTTP ${r.status}`), { status: r.status, code: data.code, data });
   return data;
 }
@@ -189,6 +191,35 @@ $('#quit-btn').addEventListener('click', () => {
     action: async () => { await api('/api/quit', {}); document.body.innerHTML = '<div class="empty" style="padding-top:20vh">RulZ Model Quantization Optimizer has quit. You can close this window.</div>'; window.close(); },
   });
 });
+
+// ---- updated while running ----
+// The files on disk are newer than the running server (one from before 0.7.1 does not say its version at all).
+const outdated = (state) => !!state && (!state.version || state.version !== state.disk_version);
+function updateBar() {
+  const bar = $('#update-bar');
+  const show = outdated(S.state);
+  if (show === !bar.hidden) return;
+  bar.hidden = !show;
+  if (!show) { bar.innerHTML = ''; return; }
+  bar.innerHTML = `<div class="notice notice--warn">${icon('alert')}<div><strong>The app was updated.</strong> Restart it to use the new version. Running jobs carry on.</div>
+    <button class="rz-btn rz-btn--secondary rz-btn--sm" id="restart-btn">Restart now</button></div>`;
+  $('#restart-btn').addEventListener('click', restartApp);
+}
+async function restartApp() {
+  const btn = $('#restart-btn');
+  btn.disabled = true;
+  let text = 'The app is restarting and opens in a new window. You can close this one.';
+  try {
+    try { await api('/api/restart', {}); } catch (e) {
+      if (e.status !== 404) throw e;
+      await api('/api/quit', {});  // a server from before 0.7.1 can only quit
+      text = 'The app has quit. Open it again from the RulZ launcher.';
+    }
+  } catch (e) { btn.disabled = false; toast(e.message); return; }
+  document.body.innerHTML = `<div class="empty" style="padding-top:20vh">${esc(text)}</div>`;
+  clearInterval(polling);
+  if (text.includes('new window')) window.close();
+}
 
 function toast(message, kind = 'danger') {
   const el = document.createElement('div');
@@ -542,6 +573,7 @@ async function refresh() {
   try {
     S.state = await api('/api/state');
     lostSince = 0;
+    updateBar();
     railCard();
     if (S.page === 'jobs') renderJobs($('#view'));
     else if (S.page === 'vast') renderVast($('#view'));
@@ -554,6 +586,6 @@ async function refresh() {
 }
 // Never a second question while the app still works on the first. A hidden window asks once a minute only, so that the
 // app does not quit as unused.
-setInterval(() => { if (!asking && (!document.hidden || Date.now() - askedAt >= 60000)) refresh(); }, 1500);
+const polling = setInterval(() => { if (!asking && (!document.hidden || Date.now() - askedAt >= 60000)) refresh(); }, 1500);
 document.addEventListener('visibilitychange', () => { if (!document.hidden && !asking) refresh(); });
 refresh();
