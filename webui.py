@@ -33,16 +33,20 @@ from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
+# Python's garbage collector rests while the modules below load: they are hundreds of thousands of new objects, all of
+# them kept, and each full collection they set off looks through every one again, for nothing.
+_COLLECTOR_ON = gc.isenabled()
+gc.disable()
+
 from fastapi import Request
 from nicegui import app, background_tasks, run, ui
 from nicegui.binding import BindableProperty
 
-from rulztrainer.archs import get_arch
 from rulztrainer.config import (AUTOMAGIC, EVERY_KEYS, KEEL, ON_A5, KEEL_SWITCH_SAMPLINGS, SCHEDULE_FREE, alpha_differs, alpha_lr_note, effective_optimizer, lr_at_alpha_rank, trained_optimizer, LR_SCHEDULERS, KEEL_FB, KEEL_ON_A5, OPTIMIZERS, ARCH_DEFAULT_TARGETS, ARCH_TURBO, MEGAPIXEL_CHOICES, SAMPLE_MP_CHOICES,
                                 MODEL_PRESETS, ARCH_SAMPLE_LORA, VIDEO_ARCHS, VIDEO_EXTS, AUDIO_EXTS, VIDEO_DATA_PRESETS,
                                 STILL_FFN_TARGETS,
                                 TrainConfig, mp_to_side, quick_yaml, read_config_text, side_to_mp)
-from rulztrainer import (__version__, blockaudit, bodysim, capabilities, ckptnames, datacheck, facesim, history, lookfilter, loratest, machine,
+from rulztrainer import (__version__, blockaudit, capabilities, ckptnames, datacheck, facesim, history, lookfilter, loratest, machine,
                          oom_recovery, promptcheck, safenames, storage, trainclock, votes)
 from rulztrainer.train_queue import StartDeferred, TrainQueue, replace_file
 from rulztrainer.listenport import free_port as _free_port
@@ -60,10 +64,9 @@ from rulztrainer import modelstore  # deleting downloaded models on a rental: ev
 from rulztrainer import scoreruns  # Score sample folders runs: the GPU they hold (4d)
 from rulztrainer import livereq  # Save now and Sample now of a run that trains
 from rulztrainer import clarity as rz_clarity  # the Clarity score (4.106.0): logged only, no decision reads it
-from rulztrainer.dataset import SKIP_DIRS, reg_new_types_warning, skipped as dataset_skipped
 from rulztrainer.caption_text import read_caption_text
-from rulztrainer.pictures import (IMAGE_EXTS, MEDIA_TYPES, ORIGINAL_EXTS, UNREAD_EXTS, left_out_note,
-                                  shared_caption_note, to_rgb, without_originals)
+from rulztrainer.pictures import (IMAGE_EXTS, MEDIA_TYPES, ORIGINAL_EXTS, SKIP_DIRS, UNREAD_EXTS, left_out_note,
+                                  shared_caption_note, skipped as dataset_skipped, to_rgb, without_originals)
 from rulztrainer.triggers import dataset_triggers, form_trigger, run_trigger
 from rulztrainer.losswatch import read_verdicts
 from rulztrainer.regionwatch import describe as region_watch_line
@@ -110,13 +113,15 @@ from rulztrainer.app.guide import (adapter_extra_gb, ADAPTER_NAMES, adapter_over
                                    STYLE_CAME_FAMILIES, STYLE_CAME_LR, suggested_prompts, thinning_extra_gb,  # noqa: F401
                                    turbo_lora_applies, WIZARD_AUTO, WIZARD_BASICS, WIZARD_FOCUS, WIZARD_GOALS,  # noqa: F401
                                    ZIMAGE_FINETUNE_LR, IDEO46_CHARACTER_LR, KLEIN2_FINETUNE_LR, zimage_variant_of,  # noqa: F401
-                                   Guide)  # noqa: F401
+                                   Guide, get_arch)  # noqa: F401
 from rulztrainer.app import guide as wizard_guide
 try:  # renting a vast.ai GPU and sending a run there: a missing or broken module only leaves it out
     from rulztrainer import vastui
 except Exception as _vast_error:  # noqa: BLE001
     print(f"[vast] the Rent GPUs parts are off: {type(_vast_error).__name__}", flush=True)
     vastui = None
+if _COLLECTOR_ON:
+    gc.enable()
 
 ROOT = Path(__file__).resolve().parent
 os.chdir(ROOT)
@@ -2903,6 +2908,8 @@ def face_preview(paths: list[str], provider: str, det_size: int,
 
 def body_preview(paths: list[str], backend: str = "mediapipe", sam3_model: str = "facebook/sam3",
                  device: str = "cuda:0", body_score: str = "appearance", nlf_model: str = "") -> str:
+    from rulztrainer import bodysim  # (it loads PyTorch)
+
     ok, msg = bodysim.available()
     if not ok:
         return msg
@@ -6298,7 +6305,6 @@ def parse_ranks(text) -> list[int]:
 def clean_share_hint(form) -> str:
     """What the timestep settings put at the clean end (sigma below 0.5), and what clean_share makes of it."""
     from rulztrainer import clean_share as cs
-    from rulztrainer.archs import get_arch
 
     try:
         cfg = form.to_config()
@@ -8009,9 +8015,12 @@ def removed_run_folders(picked: list[dict], runs: list[dict], root: Path | None 
 
 # ---- Previous Runs: Open in Train tab, Queue again, Compare settings (the parts that need no page)
 
+_TRAIN_CONFIG_KEYS = tuple(fld.name for fld in dataclasses.fields(TrainConfig))
+
+
 def train_config_keys() -> list[str]:
     """Every setting a TrainConfig has: what a record that kept only some of them (history.CONFIG_KEYS) lacks."""
-    return [fld.name for fld in dataclasses.fields(TrainConfig)]
+    return list(_TRAIN_CONFIG_KEYS)
 
 
 def record_config(rec: dict, runs: list[dict]) -> tuple[dict, list[str]]:
@@ -8337,15 +8346,19 @@ def local_states(job_folder, cfg: dict) -> tuple[Path | None, Path | None]:
     from rulztrainer.runplan import carries_on
 
     job = _under_root(job_folder)
-    try:
-        found = [(step, p) for p in job.iterdir() if p.is_dir() and carries_on(job, str(p))
-                 for step in [_state_step(p)] if step is not None]
+    try:  # (the name first: the other folders of a run, its samples and probes, are not resolved for nothing)
+        found = [(step, p) for p in job.iterdir() if (step := _state_step(p)) is not None and p.is_dir()]
     except OSError:
         return None, None
     found.sort(key=lambda item: (item[0], len(item[1].name) == 12, item[1].name), reverse=True)
     kind = str((cfg or {}).get("network_type") or "")
-    newest = next((p for _, p in found if local_state_complete(p, kind)), None)
-    return newest, (found[0][1] if found else None)
+    top = None
+    for _, p in found:  # from the highest step down, until one is complete: the older ones are not looked at
+        if carries_on(job, str(p)):
+            top = p if top is None else top
+            if local_state_complete(p, kind):
+                return p, top
+    return None, top
 
 
 def newest_local_state(job_folder, cfg: dict) -> Path | None:
@@ -8366,8 +8379,10 @@ def local_continue_problem(cfg: dict, folder) -> str | None:
     if cfg.get("finetune") or cfg.get("race"):
         return "A fine-tune or a race keeps no training states, so there is nothing to continue from."
     try:
-        mine = (_under_root(str(out or TrainConfig.output_dir)) / str(cfg.get("job_name") or "")).resolve()
-        there = _under_root(folder).resolve()
+        named = _under_root(str(out or TrainConfig.output_dir)) / str(cfg.get("job_name") or "")
+        mine = named.resolve()
+        there = _under_root(folder)
+        there = mine if str(there) == str(named) else there.resolve()
     except (OSError, RuntimeError, ValueError):
         return "The run's folder could not be worked out from its settings."
     if os.path.normcase(str(mine)) != os.path.normcase(str(there)):
@@ -13239,8 +13254,6 @@ def start_warnings(cfg: TrainConfig) -> list[str]:
     learning rate well outside the model's usual range."""
     import re
 
-    from rulztrainer.archs import get_arch
-
     out = []
     from rulztrainer.config import effective_optimizer
 
@@ -13302,6 +13315,8 @@ def start_warnings(cfg: TrainConfig) -> list[str]:
                     doubled_words.add(trigger)
     out += left_out_warnings(cfg)
     if cfg.reg_dir:
+        from rulztrainer.dataset import reg_new_types_warning  # (it loads PyTorch)
+
         others = list_dataset_images(cfg.reg_dir)
         try:
             bare = reg_new_types_warning(cfg, others) if arch is not None else ""
@@ -31201,6 +31216,37 @@ def new_ui_hooks():
                  key_stores=_key_stores())
 
 
+LOAD_ERROR: list[BaseException] = []  # what stopped PyTorch from loading (load_model_code); the server ends with it
+
+
+def load_model_code() -> None:
+    """Loads PyTorch and what the Train page asks it, in a thread started with the server: PyTorch takes longer to
+    import than everything else here together, so the pages answer meanwhile and only what needs it (the GPU list, a
+    model's family, the memory plan) waits for it. No module this file imports at its top may load it (tests). An
+    install whose PyTorch does not load still stops the WebUI, with the same error: the server is asked to end here,
+    and the main block raises it."""
+    try:
+        from rulztrainer import compiling
+
+        compiling.LAZY = True  # (the count below needs no torch.compile, whose import held up the first page by 1-2 s)
+        from rulztrainer import bodysim, dataset  # noqa: F401  (archs too: what the first questions need)
+    except Exception as e:  # noqa: BLE001
+        LOAD_ERROR.append(e)
+        app.shutdown()
+        return
+    finally:
+        gc.enable()  # (off since the main block's start)
+    # the memory plan's first count builds a model on the meta device, which spends seconds setting torch's meta
+    # kernels up once: done here, off the page, so the wizard's first refresh does not stall
+    adapter_extra_gb(TrainConfig())
+
+
+def start_model_code() -> None:
+    """load_model_code in its thread. Not a daemon thread: Python crashes when it ends while a thread is inside PyTorch,
+    so a WebUI quit in its first seconds lets this one finish first, before PyTorch's own clean-up at the end."""
+    threading.Thread(target=load_model_code, name="rulz-memplan").start()
+
+
 def background_mode(environ=None) -> bool:
     """RULZ_BACKGROUND is 1, true, yes or on (any case): a coding agent is testing the app, so --open opens no browser."""
     env = os.environ if environ is None else environ
@@ -31222,6 +31268,7 @@ if __name__ in {"__main__", "__mp_main__"}:
                          "the next free port: for a WebUI behind a reverse proxy, such as vast.ai's Instance Portal")
     a = ap.parse_args()
     port = _free_port(a.host, a.port, strict=a.strict_port)
+    gc.disable()  # until PyTorch is loaded too (load_model_code), as while the modules above loaded
     setup_theme()
     if a.tailscale:
         try:
@@ -31252,13 +31299,7 @@ if __name__ in {"__main__", "__mp_main__"}:
         SENDTO = SendTo()
         app.on_startup(SENDTO.start)
         app.on_shutdown(SENDTO.stop)
-    # the memory plan's first count builds a model on the meta device, which spends seconds setting torch's meta
-    # kernels up once: done here, off the page, so the wizard's first refresh does not stall
-    from rulztrainer import compiling
-
-    compiling.LAZY = True  # (the count needs no torch.compile, whose import held up the first page by 1-2 s)
-    app.on_startup(lambda: threading.Thread(target=adapter_extra_gb, args=(TrainConfig(),), name="rulz-memplan",
-                                            daemon=True).start())
+    app.on_startup(start_model_code)
     if VAST_INSTANCE is None:  # this computer looks after the vast.ai instances; an instance looks after itself
         app.on_startup(lambda: threading.Thread(target=fleet_loop, name="rulz-fleet", daemon=True).start())
         if vastui is not None:  # the account's credit once a minute, and the sends' beat every 3 s
@@ -31282,3 +31323,5 @@ if __name__ in {"__main__", "__mp_main__"}:
     start_history_import()
     ui.run(host=a.host, port=port, title="RulZ AI Trainer", show=a.open and not background_mode(), reload=False, dark=True,
            favicon=ASSETS / "icon.png")
+    if LOAD_ERROR:
+        raise LOAD_ERROR[0]
