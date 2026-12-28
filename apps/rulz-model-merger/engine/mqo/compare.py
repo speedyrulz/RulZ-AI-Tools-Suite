@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import copy
 import gc
-import hashlib
 import json
 import math
 import os
@@ -447,26 +446,10 @@ def mean_metrics(per_scene: list[dict]) -> dict:
 
 
 def make_lpips(device=None):
-    """An LPIPS callable ``f(a, b) -> float`` on ``[3, H, W]`` images in [0, 1], or ``(None, reason)``."""
-    try:
-        import lpips  # type: ignore
-        import torch
-    except Exception as e:
-        return None, f"lpips not available ({type(e).__name__})"
-    try:
-        net = lpips.LPIPS(net="alex", verbose=False).eval()
-        if device is not None:
-            net = net.to(device)
-    except Exception as e:
-        return None, f"lpips could not be initialised ({type(e).__name__}: {e})"
+    """:func:`mqo.verify.make_lpips`, which needs torch, so it is imported here."""
+    from . import verify
 
-    def f(a, b):
-        with torch.no_grad():
-            if device is not None:
-                a, b = a.to(device), b.to(device)
-            return float(net(a[None] * 2 - 1, b[None] * 2 - 1).mean())
-
-    return f, None
+    return verify.make_lpips(device)
 
 
 # --- one clip's outputs ----------------------------------------------------------------------------------
@@ -585,14 +568,6 @@ def _save_clip(clip: dict, dest_dir: Path, scene_id: str, hold_dir: Path) -> dic
 
 
 # --- downloading and checking files ------------------------------------------------------------------------
-def _sha256_file(path, block: int = 8 * 1024 * 1024) -> str:
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(block), b""):
-            h.update(chunk)
-    return h.hexdigest()
-
-
 def resolve_compare_files(job: dict, plan: dict, models_root, job_dir=None) -> dict:
     """Download every model and extra file (4 at a time) and hash the models that name a sha256.
 
@@ -600,6 +575,7 @@ def resolve_compare_files(job: dict, plan: dict, models_root, job_dir=None) -> d
     that failed is reported in its entry (the caller decides what that means), an extra file raises.
     """
     from . import pipeline, sources
+    from .inspect_model import file_sha256
 
     root = Path(models_root)
     fixed = pipeline._absolute_sources(job, job_dir) if job_dir is not None else job
@@ -625,7 +601,7 @@ def resolve_compare_files(job: dict, plan: dict, models_root, job_dir=None) -> d
     def task(w):
         _kind, _key, folder, source, name, sha = w
         path = Path(sources.resolve_source(source, root / folder, name, models_root=root))
-        return path, _sha256_file(path).lower() if sha else None
+        return path, file_sha256(path) if sha else None
 
     results = {}
     with ThreadPoolExecutor(min(4, len(wanted))) as pool:
@@ -1023,7 +999,6 @@ class _Run:
         for key, saved in clips.items():
             if key in (rtag, ftag):
                 continue
-            scene = scene_by_id[key]
             rec = {"files": {k: self.rel(tag, saved[k]) for k in ("video", "audio")}, "wall_s": saved["wall_s"]}
             rec["files"]["stills"] = [self.rel(tag, s) for s in saved["stills"]]
             if is_base:
