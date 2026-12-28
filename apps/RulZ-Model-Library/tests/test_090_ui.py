@@ -7,6 +7,7 @@ import os
 import threading
 import time
 import types
+from pathlib import Path
 from typing import Any
 
 from nicegui import ui
@@ -426,9 +427,11 @@ def test_the_runs_tab_lists_its_pictures_for_the_route(tmp_path) -> None:
     asyncio.run(_run())
 
 
-def test_the_version() -> None:
+def test_the_version_is_the_same_in_both_places() -> None:
+    import tomllib
     import rulz_model_library
-    assert rulz_model_library.__version__ == '0.21.3'
+    project = tomllib.loads((Path(__file__).parents[1] / 'pyproject.toml').read_text(encoding='utf-8'))
+    assert rulz_model_library.__version__ == project['project']['version']
 
 
 # ---------------------------------------------------------------- review fixes
