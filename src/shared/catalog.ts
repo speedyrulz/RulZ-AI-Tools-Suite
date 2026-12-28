@@ -789,9 +789,9 @@ export const CATALOG: CatalogApp[] = [
     description:
       'Finds, layer by layer, which parts of a ComfyUI image or video model can go to nvfp4 (smallest and fastest on ' +
       'RTX 50 cards) and which should stay at int8 or bf16, then builds one mixed .safetensors file that ComfyUI loads ' +
-      'as it is, and checks it against the original with SSIM and LPIPS on your own workflow. Write the job in the ' +
-      'job builder, choose the mix from the measurement and compare the result with the original, all in the app. ' +
-      'Start a measurement, ' +
+      'as it is, and checks it against the original with SSIM and LPIPS on your own workflow. A step-by-step ' +
+      'guide builds the job; then choose the mix from the measurement and compare the result with the original, all ' +
+      'in the app. It can also remove blocks from a model to make it smaller and faster. Start a measurement, ' +
       'a dry run with the cost estimate, a verify or a build on this PC or on a rented vast.ai GPU, and follow each ' +
       'job live: its step, progress, time, cost and log. A vast.ai job destroys its instance when it ends or is ' +
       'stopped, and the vast.ai page shows every instance on your account.',
@@ -866,7 +866,7 @@ export const CATALOG: CatalogApp[] = [
     tagline: 'Merges checkpoints and LoRAs with ComfyUI and compares mixes in grids',
     description:
       'A Windows app for merging image models through ComfyUI: checkpoint with checkpoint, LoRAs baked into a ' +
-      'model, LoRA with LoRA, and quantizing to int8, nvfp4 or a measured mix of both. Sweeps render a merge at ' +
+      'model, LoRA with LoRA, and quantizing to int8, w6a8, nvfp4 or a measured mix of them. Sweeps render a merge at ' +
       'several settings as a grid of sample images, a Results page compares them and History keeps everything. It ' +
       'starts its own ComfyUI on a GPU you pick (or the CPU), so your other ComfyUI servers and their ' +
       'queues are not touched, or sends jobs to a ComfyUI that is already running.',
@@ -896,8 +896,8 @@ export const CATALOG: CatalogApp[] = [
       { id: 'comfyui-launcher', why: 'Starts ComfyUI servers that this app can send its jobs to.' },
       { id: 'quantization-optimizer', why: 'Runs the same measurement as a tracked job, here or on a rented vast.ai GPU.' }
     ],
-    highlights: ['Checkpoint and LoRA merges', 'int8 and nvfp4 quantizing', 'Sample-grid sweeps', 'Its own ComfyUI server'],
-    keywords: ['merge', 'quantize', 'quantization', 'int8', 'nvfp4', 'checkpoints']
+    highlights: ['Checkpoint and LoRA merges', 'int8, w6a8 and nvfp4 quantizing', 'Sample-grid sweeps', 'Its own ComfyUI server'],
+    keywords: ['merge', 'quantize', 'quantization', 'int8', 'w6a8', 'nvfp4', 'checkpoints']
   },
   {
     id: 'rulz-studio',

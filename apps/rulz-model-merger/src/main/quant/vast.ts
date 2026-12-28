@@ -10,6 +10,7 @@ import type {
   QuantVastOffer,
   QuantVastOptions
 } from '@shared/quant'
+import { isQuickFormat } from './logic'
 import { accountId } from './rentals'
 
 /** Local files above this are worth a note: their upload takes a while and traffic is billed apart from the cap. */
@@ -120,7 +121,7 @@ export function validateVastRequest(req: QuantMeasureRequest): string[] {
       const seen = new Set<string>()
       for (const t of b.targets) {
         let suffix: string | null = null
-        if (t && t.kind === 'all' && (t.format === 'int8_convrot' || t.format === 'nvfp4')) suffix = `all_${t.format}`
+        if (t && t.kind === 'all' && isQuickFormat(t.format)) suffix = `all_${t.format}`
         else if (t && t.kind === 'vram_target') {
           if (!num(t.targetGb) || t.targetGb <= 0 || t.targetGb > 1000) out.push('A size target must be a number of GB above 0.')
           else if (!num(t.speedWeight) || t.speedWeight < 0 || t.speedWeight > 1) out.push('The speed weight of a size target must be from 0 to 1.')

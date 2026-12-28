@@ -1,0 +1,159 @@
+/* The guided New job page. Parts from the RulZ AI Tools design system (project/components/bundle.css, comfortable
+   density: StepPath, ChoiceCard, SummaryTicket, Field, SegmentedControl, SettingTile, StatusLine, Card), with this
+   app's --c-* tokens. Classes starting with g- are this page's own layout. */
+
+/* StepPath */
+.rz-path { --n: 7; border: 1px solid var(--c-border); border-radius: var(--radius-2xl); background: var(--c-panel); padding: var(--space-4) var(--space-3); }
+.rz-path__list { position: relative; list-style: none; margin: 0; padding: 0; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); }
+.rz-path__list::before { content: ""; position: absolute; left: calc(50% / var(--n)); right: calc(50% / var(--n)); top: calc(var(--space-2) + var(--control-lg) / 2 - 2px); height: 4px; border-radius: var(--radius-full); background: var(--c-border); }
+.rz-path__btn { position: relative; width: 100%; min-width: 0; display: flex; flex-direction: column; align-items: center; gap: 2px; padding: var(--space-2) var(--space-1); border: 0; border-radius: var(--radius-xl); background: transparent; color: var(--c-muted); font-size: 14px; line-height: 20px; text-align: center; cursor: pointer; overflow-wrap: anywhere; }
+.rz-path__node { position: relative; margin-bottom: var(--space-2); box-shadow: 0 0 0 5px var(--c-panel); transition: box-shadow .15s; }
+.rz-path__btn:hover .rz-path__node { box-shadow: 0 0 0 4px var(--c-panel), 0 0 0 6px var(--c-border-strong); }
+.rz-path__flag { position: absolute; top: -5px; right: -5px; width: 22px; height: 22px; display: grid; place-items: center; border-radius: var(--radius-full); border: 2px solid var(--c-panel); background: var(--warn); color: var(--c-panel); font: 700 14px/1 var(--font-sans); }
+.rz-path__name { font-size: 16px; line-height: 24px; font-weight: 600; color: var(--c-text); }
+.rz-path__val--warn { color: var(--warn-text); }
+.rz-tint--round { width: var(--control-lg); height: var(--control-lg); border-radius: var(--radius-full); }
+.rz-tint--orange { background: var(--tint-orange-bg); color: var(--tint-orange-fg); }
+.rz-tint--pink { background: var(--tint-pink-bg); color: var(--tint-pink-fg); }
+.rz-path__node--ready.rz-tint { background: var(--ok-bg); color: var(--ok); }
+.rz-path__val--ready { color: var(--ok-text); font-weight: 600; }
+
+/* Card of a step */
+.rz-panelcard { display: flex; flex-direction: column; gap: var(--space-4); padding: var(--space-6); border: 1px solid var(--c-border); border-radius: var(--radius-2xl); background: var(--c-panel); min-width: 0; scroll-margin-top: var(--space-4); }
+.rz-panelcard__top { display: flex; align-items: center; gap: var(--space-3) var(--space-3\.5); flex-wrap: wrap; }
+.rz-panelcard__step { display: block; font-size: 14px; line-height: 20px; color: var(--c-muted); }
+.rz-panelcard__h { margin: 0; font-size: 24px; line-height: 1.3; color: var(--c-text); }
+
+/* ChoiceCard */
+.rz-choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 168px), 1fr)); gap: var(--space-3\.5); }
+.rz-choice { position: relative; display: flex; flex-direction: column; padding: 0; overflow: hidden; border: 2px solid var(--c-border); border-radius: var(--radius-xl); background: var(--c-panel-2); color: var(--c-text); text-align: left; cursor: pointer; min-width: 0; }
+.rz-choice:hover { border-color: var(--c-border-strong); }
+.rz-choice[aria-checked="true"] { border-color: var(--accent); }
+.rz-choice__pic { display: grid; place-items: center; width: 100%; aspect-ratio: 2 / 1; background: color-mix(in srgb, var(--chart-1) 14%, var(--c-bg)); }
+.rz-choice__pic svg { width: 100%; height: 100%; fill: var(--chart-1); }
+.rz-choice__pic svg .line { fill: none; stroke: var(--chart-1); stroke-width: 4; stroke-linecap: round; }
+.rz-choice__body { display: flex; flex-direction: column; gap: var(--space-1); padding: var(--space-3\.5) var(--space-4) var(--space-4); }
+.rz-choice__t { font-size: 18px; line-height: 26px; font-weight: 600; }
+.rz-choice__x { font-size: 15px; line-height: 22px; color: var(--c-muted); }
+.rz-choice[aria-checked="true"] .rz-choice__x { color: var(--c-body); }
+.rz-choice__on { position: absolute; top: var(--space-2\.5); right: var(--space-2\.5); display: grid; place-items: center; width: 30px; height: 30px; border-radius: var(--radius-full); background: var(--accent); color: var(--accent-fg); }
+.rz-choice__on .rz-icon { width: 18px; height: 18px; }
+.rz-choice--sm { align-items: center; justify-content: center; gap: var(--space-1\.5); min-height: 84px; padding: var(--space-2\.5) var(--space-2); border: 1px solid var(--c-border-strong); border-radius: var(--radius-lg); color: var(--c-muted); font-size: 15px; line-height: 22px; text-align: center; }
+.rz-choice--sm:hover { color: var(--c-text); background: var(--c-hover); }
+.rz-choice--sm[aria-checked="true"] { background: var(--accent-soft); color: var(--c-text); box-shadow: inset 0 0 0 1px var(--accent); }
+
+/* Field */
+.rz-input, .rz-select { width: 100%; min-width: 0; height: var(--control-md); padding: 0 var(--space-3); border-radius: var(--radius-lg); border: 1px solid var(--c-border-strong); background: var(--c-panel); color: var(--c-text); font-size: 15px; line-height: 22px; outline: none; font-variant-numeric: tabular-nums; }
+.rz-input::placeholder { color: var(--c-faint); }
+.rz-input:hover, .rz-select:hover { border-color: var(--c-muted); }
+.rz-input:focus, .rz-select:focus { border-color: var(--accent); }
+.rz-input:focus-visible, .rz-select:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
+.rz-select { appearance: none; padding-right: 32px; cursor: pointer; background-image: linear-gradient(45deg, transparent 50%, var(--c-muted) 50%), linear-gradient(135deg, var(--c-muted) 50%, transparent 50%); background-position: calc(100% - 17px) 50%, calc(100% - 12px) 50%; background-size: 5px 5px, 5px 5px; background-repeat: no-repeat; }
+textarea.rz-input.g-text { height: auto; min-height: 72px; padding: var(--space-2\.5) var(--space-3); resize: vertical; }
+
+/* SegmentedControl (a radio group here, so the picked one is aria-checked) */
+.rz-seg { display: inline-flex; flex-wrap: wrap; gap: var(--space-1); padding: var(--space-1); border: 1px solid var(--c-border); border-radius: var(--radius-xl); background: var(--c-panel); max-width: 100%; }
+.rz-seg__b { display: inline-flex; align-items: center; justify-content: center; height: var(--control-sm); padding: 0 var(--space-5); border: 0; border-radius: var(--radius-md); background: transparent; color: var(--c-muted); font-size: 16px; font-weight: 600; cursor: pointer; white-space: nowrap; }
+.rz-seg__b:hover { color: var(--c-text); background: var(--c-hover); }
+.rz-seg__b[aria-checked="true"] { color: var(--c-bg); background: var(--c-text); }
+
+/* SettingTile grid: a labelled field as a tile */
+.rz-settings { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr)); gap: var(--space-3\.5); }
+.rz-settings > .g-field { gap: var(--space-2\.5); padding: var(--space-5); border: 1px solid var(--c-border); border-radius: var(--radius-xl); background: var(--c-panel); }
+.rz-setting__hint { margin: 0; font-size: 15px; line-height: 22px; color: var(--c-muted); overflow-wrap: anywhere; }
+
+/* StatusLine */
+.rz-status { display: flex; align-items: flex-start; gap: var(--space-2\.5); margin: 0; padding: var(--space-2\.5) var(--space-3); border-radius: var(--radius-lg); font-size: 15px; line-height: 22px; min-width: 0; }
+.rz-status > span { min-width: 0; overflow-wrap: anywhere; }
+.rz-status .rz-icon { margin-top: 1px; }
+.rz-status--ok { background: var(--ok-bg); color: var(--ok-text); font-weight: 600; }
+.rz-status--ok .rz-icon { color: var(--ok); }
+.rz-status--warn { background: var(--warn-bg); color: var(--warn-text); }
+.rz-status--warn .rz-icon { color: var(--warn); }
+.rz-status--error { background: var(--danger-bg); color: var(--danger-text); }
+.rz-status--wait { background: var(--c-panel-2); color: var(--c-muted); }
+.rz-status__go, .g-link { display: block; margin-top: var(--space-1); padding: 0; border: 0; background: none; color: inherit; font-size: 15px; line-height: 22px; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.g-link { display: inline; margin: 0; }
+
+/* SummaryTicket */
+.rz-ticket { display: flex; flex-direction: column; width: 380px; max-width: 100%; border: 1px solid var(--c-border); border-radius: var(--radius-2xl); background: var(--c-panel); overflow: hidden; }
+.rz-ticket__scroll { display: flex; flex-direction: column; gap: var(--space-4); padding: var(--space-5); overflow: auto; min-height: 0; }
+.rz-ticket__h { margin: 0; font-size: 24px; line-height: 1.3; color: var(--c-text); }
+.rz-ticket__parts { list-style: none; margin: 0; padding: 0; }
+.rz-ticket__part { display: flex; align-items: center; gap: var(--space-3); min-height: 40px; }
+.rz-ticket__m { flex: none; width: 26px; height: 26px; display: grid; place-items: center; border-radius: var(--radius-full); background: var(--ok-bg); color: var(--ok); font: 700 15px/1 var(--font-sans); }
+.rz-ticket__m .rz-icon { width: 16px; height: 16px; }
+.rz-ticket__m--warn { background: var(--warn-bg); color: var(--warn-text); }
+.rz-ticket__n { color: var(--c-muted); }
+.rz-ticket__v { flex: 1 1 auto; min-width: 0; text-align: right; font-weight: 600; color: var(--c-text); overflow-wrap: anywhere; }
+.rz-ticket__part--warn .rz-ticket__v { color: var(--warn-text); }
+.rz-ticket__foot { display: flex; flex: none; flex-direction: column; gap: var(--space-2\.5); padding: var(--space-4) var(--space-5) var(--space-5); border-top: 1px solid var(--c-border); }
+.rz-btn--primary:disabled { opacity: 1; background: var(--accent-disabled-bg); color: var(--accent-disabled-fg); }
+
+/* ---- this page ---- */
+.g-root { display: flex; flex-direction: column; gap: var(--space-6); }
+.g-root .page-head { margin: 0; }
+.g-offer:empty { display: none; }
+.g-layout { display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: var(--space-6); align-items: start; }
+.g-cards { display: flex; flex-direction: column; gap: var(--space-6); min-width: 0; }
+.g-ticket { position: sticky; top: var(--space-4); max-height: calc(100vh - 2 * var(--space-4)); }
+.g-sheetbtn { display: none; }
+@media (max-width: 1455px) { .g-layout { grid-template-columns: minmax(0, 1fr) 340px; } .rz-ticket { width: 340px; } }
+/* Under 1240px the ticket is a bar at the bottom, and its summary a sheet above it. */
+@media (max-width: 1239px) {
+  /* The bar stays in the window from the top of the page on, so there is always one Start in view. */
+  .g-layout { display: contents; }
+  .g-ticket { position: sticky; top: auto; bottom: 0; width: 100%; max-height: 75vh; z-index: 5; box-shadow: var(--shadow-menu); }
+  .g-ticket .rz-ticket__scroll { display: none; }
+  .g-ticket .rz-ticket__scroll.is-open { display: flex; }
+  .g-sheetbtn { display: inline-flex; align-self: flex-start; }
+  .rz-ticket__foot { padding: var(--space-3) var(--space-4); }
+}
+/* A narrow window: the path wraps and loses its line. */
+@media (max-width: 1099px) {
+  .g-path .rz-path__list { grid-auto-flow: row; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); }
+  .g-path .rz-path__list::before { display: none; }
+}
+@media (max-width: 699px) {
+  .rz-panelcard { padding: var(--space-4); }
+  .rz-panelcard__h, .rz-ticket__h { font-size: 18px; line-height: 26px; }
+  .g-path { padding: var(--space-3) var(--space-2); }
+  .g-ticket { max-height: 70vh; }
+}
+
+.g-field { display: flex; flex-direction: column; gap: var(--space-1\.5); min-width: 0; }
+.g-field > label, .g-label { margin: 0 0 var(--space-1); font-size: 18px; line-height: 26px; font-weight: 600; color: var(--c-text); overflow-wrap: anywhere; }
+.g-row { display: flex; gap: var(--space-2\.5); align-items: flex-start; }
+.g-row .rz-input { flex: 1 1 auto; }
+.g-bad { margin: 0; color: var(--danger-text); font-size: 15px; line-height: 22px; }
+.g-actions { display: flex; flex-wrap: wrap; gap: var(--space-2\.5); }
+.g-adv { border-top: 1px solid var(--c-border); padding-top: var(--space-3); }
+.g-adv > summary { cursor: pointer; font-weight: 600; color: var(--c-muted); min-height: var(--control-sm); display: flex; align-items: center; gap: var(--space-2); }
+.g-adv > summary::before { content: "+"; width: 16px; text-align: center; }
+.g-adv[open] > summary::before { content: "\2212"; }
+.g-adv__body { display: flex; flex-direction: column; gap: var(--space-4); padding-top: var(--space-3); }
+.g-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--space-2) var(--space-4); margin: 0; font-size: 15px; line-height: 22px; }
+.g-facts:empty { display: none; }
+.g-facts dt { color: var(--c-muted); }
+.g-facts dd { margin: 0; overflow-wrap: anywhere; }
+.g-list { margin: var(--space-2) 0 0; padding-left: var(--space-5); color: var(--c-muted); font-size: 15px; line-height: 22px; overflow-wrap: anywhere; }
+.g-scenes, .g-found, .g-filelist, .g-sets, .g-problems { display: flex; flex-direction: column; gap: var(--space-3); }
+.g-found, .g-problems { list-style: none; margin: 0; padding: 0; }
+.g-found__row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); min-width: 0; }
+.g-found__row > span { min-width: 0; overflow-wrap: anywhere; }
+.g-found__row > .g-field, .g-found__row > .rz-btn { flex: 1 1 100%; }
+.g-found__row > .rz-btn { flex: none; }
+.g-item { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-3); border: 1px solid var(--c-border); border-radius: var(--radius-lg); }
+.g-item > .rz-iconbtn { align-self: flex-end; }
+.g-wrapbtn { height: auto; min-height: var(--control-md); padding-top: var(--space-2); padding-bottom: var(--space-2); white-space: normal; text-align: left; justify-content: flex-start; overflow-wrap: anywhere; }
+.g-set { align-items: flex-start; text-align: left; padding: var(--space-3) var(--space-4); overflow-wrap: anywhere; }
+.g-problem { display: flex; gap: var(--space-2\.5); align-items: flex-start; font-size: 15px; line-height: 22px; }
+.g-problem--block { color: var(--warn-text); }
+.g-problem--warn { color: var(--c-body); }
+.g-problem > span { min-width: 0; overflow-wrap: anywhere; }
+.g-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.rz-panelcard .mono { overflow-wrap: anywhere; }
+
+@media (prefers-reduced-motion: reduce) {
+  .g-root *, .g-root *::before, .g-root *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+}

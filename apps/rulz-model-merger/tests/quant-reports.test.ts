@@ -218,6 +218,14 @@ describe('saveMixes', () => {
     expect((await store.get(meta.id)).mixes).toEqual(saved)
   })
 
+  it('keeps a w6a8 pin where the layer allows it and drops it where the report has no w6a8', async () => {
+    const store = makeStore()
+    const layers = reportObj().layers as Array<{ name: string; allowed: string[] }>
+    const meta = await store.add(reportText({ layers: layers.map((l, i) => (i === 0 ? { ...l, allowed: [...l.allowed, 'w6a8'] } : l)) }), OPTS)
+    const [saved] = await store.saveMixes(meta.id, [mix({}, { pins: { [layers[0].name]: 'w6a8', [layers[1].name]: 'w6a8' } })])
+    expect(saved.settings.pins).toEqual({ [layers[0].name]: 'w6a8' })
+  })
+
   it('drops pins to unknown layers and to formats the layer does not allow', async () => {
     const store = makeStore()
     const meta = await store.add(reportText(), OPTS)

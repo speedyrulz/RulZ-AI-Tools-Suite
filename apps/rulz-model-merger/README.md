@@ -9,7 +9,7 @@ RulZ AI Tools family.
 | [Merge](#merging) and [bake](#baking-loras) | Merges checkpoints and diffusion models, and bakes LoRAs into them. |
 | [LoRAs](#merging-loras) | Merges LoRAs with LoRAs, shrinks one, or [extracts one](#extracting-a-lora) from the difference between two models. |
 | [Compare](#comparing-two-models) and [combine](#combining-fine-tunes-ties-and-dare) | Shows block by block where two models differ, and combines several fine-tunes with TIES or DARE. |
-| [Quantize](#quantizing) | Makes int8, nvfp4 or measured mixes of both, measured on your own GPU, on the CPU or on a [GPU rented on vast.ai](#rented-gpus-vastai), and checks the result against the original. |
+| [Quantize](#quantizing) | Makes int8, w6a8, nvfp4 or measured mixes of them, measured on your own GPU, on the CPU or on a [GPU rented on vast.ai](#rented-gpus-vastai), and checks the result against the original. |
 | [Sweep](#sweeps) | Renders a merge (or several model files) over one setting or two at once with your own ComfyUI workflow. |
 | [Results](#results), [Queue](#queue), [History](#history) | Compares the images, runs jobs one after another, and keeps everything you merged, quantized, verified or rendered. |
 
@@ -66,7 +66,7 @@ folder, with text encoder and VAE).
 - **Checks before merging.** On the own server the app reads the headers of the files (a few milliseconds, the weights
   are not loaded) and blocks the merge when A and B are different model types or have layers of different shapes. It
   also says when the files are quantized and how much memory the merge needs against what is free.
-- **Quantized files** (int8, fp8, nvfp4) can be merged: ComfyUI unpacks the weights, merges them and saves the result
+- **Quantized files** (int8, fp8, w6a8, nvfp4) can be merged: ComfyUI unpacks the weights, merges them and saves the result
   in A's format again. That adds a little loss; merging the bf16 originals is best when you have them.
 - **Full checkpoints:** the text encoder can be merged with the same share or taken from A or B. The VAE is taken
   from A or B, never merged.
@@ -206,7 +206,7 @@ base, B a fine-tune or a saved merge of it; A plus the LoRA then comes close to 
   higher rank keeps more of the change and makes a bigger file. The button **Extract a LoRA from this merge** on a
   finished merge or bake fills in A and B, once the file is in the models folder.
 - **How it runs:** on the CPU, in the ComfyUI install of the own-server settings. No server has to run and no GPU is
-  used. It opens both files with ComfyUI's own loader, also int8, fp8 and nvfp4 ones, and works on one layer at a time.
+  used. It opens both files with ComfyUI's own loader, also int8, fp8, w6a8 and nvfp4 ones, and works on one layer at a time.
 - **What it reports:** how much of the change the LoRA kept, overall and in the lowest layer, and which weights only one
   of the models has. Rounding in quantized files counts as change too, and it does not fit into a LoRA. A low share
   from quantized files can therefore still be a good LoRA; use the bf16 originals when you have them.
@@ -316,22 +316,23 @@ never changed. Measuring on a GPU rented on vast.ai works again since 0.30.0 (se
 | Format | What you get |
 | --- | --- |
 | int8 (`int8_convrot`) | Close to the original, about half the size of bf16. Runs on any recent NVIDIA card. |
+| w6a8 | Between the two: about 39% of bf16, close to int8 in quality and a little slower (about 9% on an RTX PRO 6000). RTX 20-series and newer. |
 | nvfp4 | The smallest, about a quarter of bf16. Runs fast only on RTX 50-series (Blackwell) cards, with more quality loss. |
 
 - **Quick quantize** puts every layer that can be quantized into the chosen format. Layers that ComfyUI's own
   quantizer leaves alone (embeddings, the final layer, very narrow layers) stay as stored; the page lists them with
   the reason.
-- **Layers ComfyUI recognises a model by** never go to nvfp4, in a quick quantize and in a mix: nvfp4 stores a layer
-  at half its width, and ComfyUI reads the width of two SDXL layers (`label_emb.0.0` and the first `attn2.to_k`) to tell
+- **Layers ComfyUI recognises a model by** never go to nvfp4 or w6a8, in a quick quantize and in a mix: nvfp4 stores a
+  layer at half its width and w6a8 at three quarters, and ComfyUI reads the width of two SDXL layers (`label_emb.0.0` and the first `attn2.to_k`) to tell
   what the model is, so the file could not be loaded. They go to int8 or stay as stored. MOSS-Image, Krea2 and
   Kandinsky ImageSR models have no such layer.
 - **Engine check.** The page checks the Python, torch, safetensors and comfy_kitchen of your ComfyUI environment.
   The app runs its engine from its own folder and checks every file against its checksum first. The engine is the
-  Model Quantization Optimizer 0.5.1 (since 0.2.0 it works with ComfyUI's December 2026 workflow runner; the older copy could
+  Model Quantization Optimizer 0.6.0 (since 0.2.0 it works with ComfyUI's December 2026 workflow runner; the older copy could
   not measure or verify there).
 - **Source check before building.** The app reads only the file header and shows the model type, stored precision,
-  size, the number of layers that can be quantized and the estimated size after int8 and after nvfp4. A file that is
-  already quantized (int8, nvfp4, mqo mixes) is blocked: quantize its bf16 or fp16 original instead. A file
+  size, the number of layers that can be quantized and the estimated size after int8, w6a8 and nvfp4, and how
+  many layers do not fit a format. A file that is already quantized (int8, w6a8, nvfp4, mqo mixes) is blocked: quantize its bf16 or fp16 original instead. A file
   with diffusers layer names that ComfyUI renames while loading (Flux, SD3, AuraFlow, PixArt, Z-Image, SD and SDXL UNets)
   is blocked too: ComfyUI would lose the scales of the quantized layers. Use the ComfyUI version of the model. When the free
   space in the models folder is below the estimate, the page warns.
@@ -352,7 +353,7 @@ never changed. Measuring on a GPU rented on vast.ai works again since 0.30.0 (se
 
 ### Measuring
 
-**Measure** runs your own ComfyUI workflow and finds out, layer by layer, what int8 and nvfp4 cost in quality and gain in
+**Measure** runs your own ComfyUI workflow and finds out, layer by layer, what int8, w6a8 and nvfp4 cost in quality and gain in
 speed. The report is what **Mixes** works with.
 
 **Watch the memory:** the engine stops a run before this PC runs out of memory, but it checks four times a second, so it is a
@@ -362,7 +363,7 @@ safety net, not a hard limit.
 
 **Measure** finds out, layer by layer, what each format costs. It runs your own ComfyUI workflow (saved in API format)
 with your prompts and seeds on this PC, records what goes into every layer while the image is made (calibration),
-then measures each layer's error in int8 and nvfp4 and, with **Measure speed too** on, its speed in each format. The
+then measures each layer's error in int8, w6a8 and nvfp4 and, with **Measure speed too** on, its speed in each format. The
 result is a report the **Mixes** section uses. **Where** sets whether it runs on **This PC** or on a **Rented GPU
 (vast.ai)** ([below](#rented-gpus-vastai)); the rest of this section is about This PC.
 
@@ -417,14 +418,18 @@ builds the result. It works like the Model Quantization Optimizer's own dashboar
 Layers the workflow never ran have made-up numbers in the report; they stay at int8 or bf16 unless you pin them, and the
 page says how many there are.
 
-- **Error budget** moves the layers that save the most size for the least error to nvfp4 until the sum of their
+A report made before 0.38.0 has no w6a8 numbers: measure again to use w6a8 in a mix. Until then its mixes stay exactly as
+they were.
+
+- **Error budget** moves the layers that save the most size for the least error to w6a8 or nvfp4 until the sum of their
   errors reaches the budget; the others stay int8, and layers whose int8 error is above the **int8 protection
-  threshold** stay bf16. **VRAM target** moves layers to nvfp4 until the file reaches the size (in GB of 10⁹ bytes).
-  **Speed weight** lets measured layer speed count too (only with a report that has speed numbers).
+  threshold** stay bf16. **VRAM target** moves layers to w6a8 or nvfp4 until the file reaches the size (in GB of 10⁹ bytes).
+  **Speed weight** lets measured layer speed count too (only with a report that has speed numbers). It favours nvfp4,
+  which is faster than w6a8 on the cards that support it: set it to 0 when quality matters most.
 - **Estimate:** file size, step time against the original when the report has speed numbers, the sum of the layers'
   errors (a ranking aid; only rendering with the built file shows the real result), and how many layers get each
   format.
-- **Layers by block:** one cell per layer, labelled 16, 8 or 4 by its format (the colour is never the only cue).
+- **Layers by block:** one cell per layer, labelled 16, 8, 6 or 4 by its format (the colour is never the only cue).
   **Sensitivity** colours the cells by their nvfp4 error instead. Press a cell to pin that layer to a format; press
   again for the next format, then back to automatic. The **layer table** filters, sorts and pins too.
 - **Saved mixes:** save the settings and pins under a name, load, rename, duplicate or delete them, and **Export

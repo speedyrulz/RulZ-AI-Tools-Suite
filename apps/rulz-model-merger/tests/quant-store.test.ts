@@ -32,7 +32,7 @@ const info = (over: Partial<QuantSourceInfo> = {}): QuantSourceInfo => ({
   inspect: null,
   quantizableLayers: 10,
   keptLayers: [],
-  estimates: { int8_convrot: 520, nvfp4: 280 },
+  estimates: { int8_convrot: 520, w6a8: 390, nvfp4: 280 },
   problems: [],
   warnings: [],
   ...over

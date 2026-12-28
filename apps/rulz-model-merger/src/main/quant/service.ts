@@ -1181,7 +1181,7 @@ export class QuantService extends EventEmitter {
     let runDir: string | null = null
     try {
       if (!recipe || typeof recipe !== 'object') throw new Error('No recipe was given.')
-      if (!isQuickFormat(recipe.format)) throw new Error('Choose int8_convrot or nvfp4.')
+      if (!isQuickFormat(recipe.format)) throw new Error('Choose int8_convrot, w6a8 or nvfp4.')
       const stem = outputStem(String(recipe.outputName ?? ''))
       this.checkStemName(stem)
       const s = structuredClone(this.d.settings())
@@ -3801,7 +3801,7 @@ export class QuantService extends EventEmitter {
       let mqoRecipe: Record<string, unknown>
       if (a.mixPlan) mqoRecipe = a.mixPlan.recipe
       else {
-        if (!isQuickFormat(job.recipe.format)) throw new Error('Choose int8_convrot or nvfp4.')
+        if (!isQuickFormat(job.recipe.format)) throw new Error('Choose int8_convrot, w6a8 or nvfp4.')
         mqoRecipe = buildMqoRecipe(insp, job.recipe.source, sha, job.recipe.format, a.stem)
       }
       const total = Object.keys((mqoRecipe.layers ?? {}) as Record<string, string>).length

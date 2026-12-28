@@ -1,18 +1,20 @@
 // Pure helpers for the Quantize page (no React, no IPC).
 import type { QuantFormat, QuantJob, QuantJobStatus, QuantMixRef, QuantProbe, QuantSourceInfo, QuickQuantFormat, QuickQuantRecipe } from '@shared/quant'
+import { QUICK_QUANT_FORMATS } from '@shared/quant'
 import type { MergeJob } from '@shared/merge'
 import { splitName, validOutputName } from './merge'
 
 export const QUANT_NAME_MAX = 80
 
-export const QUICK_FORMAT_LABEL: Record<QuickQuantFormat, string> = { int8_convrot: 'int8', nvfp4: 'nvfp4' }
+export const QUICK_FORMAT_LABEL: Record<QuickQuantFormat, string> = { int8_convrot: 'int8', w6a8: 'w6a8', nvfp4: 'nvfp4' }
 
 export const QUICK_FORMAT_TEXT: Record<QuickQuantFormat, string> = {
   int8_convrot: 'Near-lossless, about half the size of bf16, runs on any recent NVIDIA card.',
+  w6a8: 'Close to int8 in quality, about 39% of bf16, a little slower than int8 (about 9% on an RTX PRO 6000). RTX 20-series and newer.',
   nvfp4: 'Smallest, about a quarter of bf16, runs fast only on RTX 50-series (Blackwell). More quality loss.'
 }
 
-const SUFFIX: Record<QuickQuantFormat, string> = { int8_convrot: '_int8', nvfp4: '_nvfp4' }
+const SUFFIX: Record<QuickQuantFormat, string> = { int8_convrot: '_int8', w6a8: '_w6a8', nvfp4: '_nvfp4' }
 
 /** Allowed characters of an output name, at most QUANT_NAME_MAX long (the merge rule plus a length cap). */
 export function validQuantName(name: string): boolean {
@@ -24,7 +26,13 @@ export function sourceStem(source: string): string {
   return splitName(source).file.replace(/\.(safetensors|ckpt|pt|pth|bin|gguf)$/i, '')
 }
 
-/** "<source stem>_int8" or "_nvfp4", cleaned to the allowed characters. */
+/** Which quick formats leave some quantizable layers as stored, or '' when every format takes them all. */
+export function unfitText(unfit: QuantSourceInfo['unfitLayers']): string {
+  const parts = QUICK_QUANT_FORMATS.filter((f) => unfit?.[f]).map((f) => `${unfit![f]!.toLocaleString('en-US')} as ${QUICK_FORMAT_LABEL[f]}`)
+  return parts.length ? `Quantizable layers that stay as stored because their shape does not fit: ${parts.join(', ')}.` : ''
+}
+
+/** "<source stem>_int8", "_w6a8" or "_nvfp4", cleaned to the allowed characters. */
 export function defaultOutputName(source: string, format: QuickQuantFormat): string {
   return nameWithSuffix(source, SUFFIX[format])
 }
@@ -203,7 +211,7 @@ export function quantRecipeSummary(r: QuickQuantRecipe | null | undefined, mix?:
   return `${sourceStem(r.source)} to ${fmt}, saved as ${r.outputName}`
 }
 
-/** "int8" / "nvfp4", or "mix: <name>" for a mix build ("mix" alone when the name is unknown). */
+/** "int8" / "w6a8" / "nvfp4", or "mix: <name>" for a mix build ("mix" alone when the name is unknown). */
 export function quantFormatLabel(format: QuickQuantFormat | 'mix' | string, mix?: QuantMixRef | null): string {
   if (format === 'mix') return mix?.mixName ? `mix: ${mix.mixName}` : 'mix'
   return QUICK_FORMAT_LABEL[format as QuickQuantFormat] ?? String(format)

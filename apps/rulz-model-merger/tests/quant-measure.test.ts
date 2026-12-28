@@ -185,7 +185,7 @@ describe('job.json', () => {
       extra_files: [{ comfy_folder: 'vae', name: 'v.safetensors', source: '/m/vae/v.safetensors' }],
       model_node: '1',
       calibration: { prompts: ['a', 'b'], seeds: [1, 2], steps: 8, max_tokens_per_layer: 512, timestep_samples: 4 },
-      measure: { formats: ['int8_convrot', 'nvfp4'], benchmark: true, bench_iters: 20 },
+      measure: { formats: ['int8_convrot', 'w6a8', 'nvfp4'], benchmark: true, bench_iters: 20 },
       verify: { enabled: false },
       output: { dir: RUN },
       local: { comfy_root: '/home/jeff/ComfyUI', load_custom_nodes: true, cuda_device: 1, max_ram_gb: 40, min_free_ram_gb: 8 }

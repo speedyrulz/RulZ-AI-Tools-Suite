@@ -8,6 +8,13 @@ from a measurement and compare the result with the original.
 
 ## Recent versions
 
+- **0.7.0**: **New job** is now a step-by-step guide, and the separate **Job builder** page is gone.
+  - Choose what you want to do; the guide asks for the model, the workflow, the test scenes and where to run, and shows
+    what is still missing. **Quick**, **Standard** and **Thorough** set how long it tests. Graphics cards are listed by name.
+  - The job file is saved for you. Jobs you already have open in the same guide, with every setting kept. Examples open as
+    a copy, and a backup is made before a file is replaced.
+  - A finished block test offers **Remove blocks** with the numbers filled in, and that offers **Fit a LoRA**.
+  - A vast.ai machine is never rented without asking, also from a typed command or **Run again**.
 - **0.6.0**: **w6a8**, a third format next to int8 and nvfp4. It stores 6-bit weights: about 20% smaller than int8 and close
   to it in quality, but a little slower. The optimizer measures it per layer and mixes all three by itself. New jobs in
   the **Job builder** measure it; untick it there to leave it out. Jobs and reports you already have work as before. In a
@@ -90,10 +97,19 @@ renting says so when a model needs a token the rental would not get.
 
 ## Pages
 
-- **Job builder**: fill in a job: name, this PC or vast.ai, the model (a file, `hf:`, `civitai:`), the ComfyUI workflow
-  saved in API format, the extra files it needs, the calibration prompts and seeds, what to measure and verify, and the
-  vast.ai limits. **Save job.json** saves it where you choose; **Run this job** then opens it in **New job**. The job
-  builder remembers the last job you were writing.
+- **New job**: a guide that builds the job step by step.
+  1. **Goal**: make a model smaller, find removable blocks, remove blocks, fit a LoRA, build or verify a mix, or open an
+     existing job. Shorter goals have fewer steps.
+  2. **Model**: a file on this PC, or a pasted Hugging Face or Civitai address.
+  3. **Workflow**: a ComfyUI workflow saved with **Workflow > Export (API)**. The app reads which model loader, text
+     encoder, VAE and LoRA files it uses, and asks only for what it cannot find.
+  4. **Test scenes**: the prompts, and **Quick**, **Standard** or **Thorough**.
+  5. **Where**: a graphics card of this PC, or vast.ai with your limits for money and hours.
+  6. **Review**: a summary. **Check the plan** shows what would happen (for vast.ai the offer and the estimated cost,
+     without renting); **Start** runs it.
+
+  Every other setting is under **Advanced** in its step, and so is any other `mqo` command (in the first step). Changes
+  you did not save are offered again the next time. Removing blocks is explained under [Removing blocks](#removing-blocks).
 - **Mix**: open a measurement's `report.json` (**Open report.json**, or **Choose the mix** on the job). Choose the mix
   by an error budget or a target size; the summary shows the size, the speed and the expected change in the output.
   **Layers** lists every layer, where you can pin one to a format. **Save recipe.json** saves the mix (next to the
@@ -101,10 +117,6 @@ renting says so when a model needs a token the rental would not get.
 - **Verify**: open a `verify.json` (**Open verify.json**, or **Compare images** on the job). The app finds its images
   from it. It shows the scores of the mix, the all-int8 version and the original with other seeds, and a swipe to
   compare each image with the original.
-- **New job**: choose a job file (the examples and the ones used before are listed, or **Browse**), then what to do:
-  **Run** (measure; build and verify too when the job has a recipe), **Dry run** (the plan, and for vast.ai the offer and
-  the estimated cost, without renting), **Verify**, **Build** or any other `mqo` command. **Block test**,
-  **Remove blocks** and **Fit a LoRA** are explained under [Removing blocks](#removing-blocks).
 - **Jobs**: every job with its state and step, progress, time, and for vast.ai the GPU, instance and cost so far; the
   live log; the result files in the run folder. Local jobs that use the graphics card wait in a queue, one at a time.
 - **vast.ai**: every instance on your account, the balance and what you spend now, with the job each instance belongs
@@ -138,9 +150,10 @@ original's images (1.0 = the same picture):
 This makes a model smaller and faster without training, at the cost of some quality. How many blocks a model can spare
 differs per model, so test first. Everything is on the **New job** page:
 
-1. **Block test**: runs the job's workflow and skips one block at a time, then the least important ones together. The
-   result lists the blocks from least to most important, with the change and the speed for growing sets. It needs a job
-   file and always uses this PC's graphics card, and it changes no model file. For MiniMax H3 there is an example job.
+1. **Find removable blocks** (the block test): runs your workflow and skips one block at a time, then the least
+   important ones together. The result lists the blocks from least to most important, with the change and the speed for
+   growing sets. It always uses this PC's graphics card, and it changes no model file. When it is finished, the job has a
+   **Remove blocks** button that opens step 2 with the measured sets to choose from. For MiniMax H3 there is an example job.
 2. **Remove blocks**: choose the model, the block numbers (such as `6-11,13,15`) and the name of the new file. The original
    is only read, and an existing file is never replaced. ComfyUI's own loader opens the new file.
 3. **Fit a LoRA**: a LoRA made for the full model does not fit the smaller one. This writes a copy that does. Do it for
