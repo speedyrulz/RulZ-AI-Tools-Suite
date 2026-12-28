@@ -362,6 +362,7 @@ code then points to it. Push the tag by hand only if that didn't happen.
 npm run dev          # the app in a desktop browser at http://127.0.0.1:5199
 npm test             # unit tests (pairing links, the connection, saving, accepting, jobs, outline and state)
 npm run typecheck
+node scripts/gradle.mjs testDebugUnitTest   # unit tests of the Android part, after npm run android:sync
 ```
 
 In a browser, saved computers go to `localStorage`, and a pairing link can be given as `?pair=<link>`.
