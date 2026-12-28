@@ -137,6 +137,21 @@ def test_a_broken_pytorch_still_ends_the_webui_with_its_error(loader, monkeypatc
     assert len(webui.LOAD_ERROR) == 1 and isinstance(webui.LOAD_ERROR[0], ImportError)
 
 
+def test_python_waits_for_the_loader_before_it_ends(tmp_path):
+    """Ending while a thread is inside PyTorch crashes Python (a WebUI quit in its first seconds). PyTorch cleans up at
+    the end of Python too, and the loader must be done before that."""
+    out = fresh("import atexit, time, webui\n"
+                "ran = []\n"
+                "def load():\n"
+                "    atexit.register(lambda: (ran.append('cleaned up'), print(json.dumps(ran))))\n"
+                "    time.sleep(1)\n"
+                "    ran.append('loaded')\n"
+                "webui.load_model_code = load\n"
+                "webui.start_model_code()\n"
+                "time.sleep(0.2)\n", tmp_path)
+    assert out == ["loaded", "cleaned up"]
+
+
 def test_a_module_another_thread_still_imports_is_waited_for(monkeypatch):
     from rulztrainer import archs, latechecks
 
