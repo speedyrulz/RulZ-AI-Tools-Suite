@@ -9,7 +9,7 @@ import { errorCode, lookUp, type FileSystem, type Stats } from './fileSystem'
 import { copyNames, keepBothNames, newFolderNames, type NameSeries } from './names'
 import { baseName, childOf, fullPath, isAtOrInsideAny, isInRecycleBin, isRoot, isShellSafe, nameProblem, sameText } from './paths'
 import type { ReadRecycleLimit } from './recycleLimits'
-import { isInsideFolder, isSameFolder, isSameThing } from './sameFile'
+import { isInsideFolder, isSameThing, sameFolderAs } from './sameFile'
 
 export interface EngineDeps {
   fs: FileSystem
@@ -124,6 +124,7 @@ export class Engine {
     const found = new Map<string, PasteConflict>()
     /** The names that are free in `target`, with whether the first source of that name is a folder. */
     const free = new Map<string, boolean>()
+    const isTarget = sameFolderAs(this.fs, target)
     for (const source of distinct(sources)) {
       const name = baseName(source)
       if (name === '' || isRoot(source)) continue
@@ -138,7 +139,7 @@ export class Engine {
           if (first !== undefined) found.set(key, { name, isFolder: first || isFolder(from), severalSources: true })
           continue
         }
-        if (await isSameFolder(this.fs, win32.dirname(source), target)) continue
+        if (await isTarget(win32.dirname(source))) continue
         found.set(key, { name, isFolder: isFolder(from) || isFolder(there) || (found.get(key)?.isFolder ?? false) })
       } catch {
         /* the paste itself reports it */
@@ -274,6 +275,8 @@ class Transfer {
   private readonly done = { files: 0, bytes: 0 }
   private readonly total = { files: 0, bytes: 0 }
   private counted = false
+  /** A folder that turns into the target (or stops being it) during the paste does no harm: names are checked for each source. */
+  private readonly isTarget: (folder: string) => Promise<boolean>
 
   constructor(
     private readonly deps: EngineDeps,
@@ -283,6 +286,7 @@ class Transfer {
   ) {
     this.fs = deps.fs
     this.asked = new Set(plan.conflicts.map((n) => n.toLowerCase()))
+    this.isTarget = sameFolderAs(deps.fs, plan.target)
   }
 
   private made(path: string): void {
@@ -371,7 +375,7 @@ class Transfer {
     if (isFolder(st) && (await this.fs.stat(parent)).dev !== st.dev) throw new Refused('Another drive is mounted here, so it was left out.')
 
     const name = baseName(source)
-    const here = await isSameFolder(this.fs, parent, target)
+    const here = await this.isTarget(parent)
     if (here && this.moving) throw new Refused('It is already in this folder.')
     if (isFolder(st) && (await isInsideFolder(this.fs, target, source))) {
       throw new Refused('A folder cannot be put into itself or into a folder inside it.') // rule 7
