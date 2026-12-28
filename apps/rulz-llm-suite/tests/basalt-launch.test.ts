@@ -4,13 +4,14 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_LOAD_CONFIG } from '@shared/defaults'
 import type { BasaltLoad, LoadConfig, ModelEntry, ModelSampling } from '@shared/types'
-import { basaltCards, basaltFailure, buildBasaltArgs, type BasaltArgsInput } from '../src/main/basalt/launch'
+import { parseDoctor } from '../src/main/basalt/doctor'
+import { basaltCards, basaltFailure, buildBasaltArgs, loadForTasks, type BasaltArgsInput } from '../src/main/basalt/launch'
 import { buildServerArgs } from '../src/main/engine/args'
 
 /** The options of v0.11.0 this file can pass. `--adapter` is not among them. */
 const V11 = new Set([
   'model', 'alias', 'host', 'port', 'gpu', 'gpu-mode', 'max-context', 'kv', 'max-running', 'spec', 'drafter', 'vision', 'vram-reserve-mib', 'ram-reserve-mib', 'resident-budget-gib',
-  'conversation-cache-mib', 'health-loading', 'fit-max-tokens', 'more-samplers', 'gbnf-grammar', 'totals-file', 'reasoning-effort', 'reasoning-budget-tokens', 'temperature', 'top-k',
+  'conversation-cache-mib', 'health-loading', 'fit-max-tokens', 'more-samplers', 'gbnf-grammar', 'totals-file', 'image-remote-only', 'reasoning-effort', 'reasoning-budget-tokens', 'temperature', 'top-k',
   'top-p', 'min-p', 'repetition-penalty', 'presence-penalty', 'xtc-probability', 'xtc-threshold', 'seed'
 ])
 /** The owner's PC: the older card has the lower number. */
@@ -70,6 +71,19 @@ describe('the command line of a Basalt server', () => {
     expect(build({}, { launch: { flags: null, gpus: GPUS, version: null } }).args).toEqual(build().args)
   })
 
+  it('requests can never make it read files or web pages, and nothing starts without that', () => {
+    const { args } = build({ extraArgs: '--suffix-draft on' })
+    expect(args.filter((a) => a === '--image-remote-only')).toHaveLength(1)
+    // With a value after it, it would no longer be on.
+    expect(args[args.indexOf('--image-remote-only') + 1]).toMatch(/^--/)
+    expect(build({}, { launch: { flags: null, gpus: GPUS, version: null } }).args).toContain('--image-remote-only')
+    const old = { flags: new Set([...V11].filter((f) => f !== 'image-remote-only')), gpus: GPUS, version: '0.2.0' }
+    expect(() => build({}, { launch: old })).toThrow('Basalt 0.2.0 is too old: requests could read files of this PC through it. Update Basalt, then load the model again.')
+    for (const extraArgs of ['--image-remote-only=false', '--image-remote-only false', '--no-image-remote-only', '--no-image-remote-only=true']) {
+      expect(() => build({ extraArgs }), extraArgs).toThrow('The app always starts Basalt with --image-remote-only, so that nobody can read files of this PC through the API server. It cannot be changed.')
+    }
+  })
+
   it('several cards come with their mode, one card never does', () => {
     expect(valueOf(build({ basalt: { moreGpus: [0], gpuMode: 'split' } }).args, 'gpu')).toBe('1,0')
     expect(valueOf(build({ basalt: { moreGpus: [0], gpuMode: 'split' } }).args, 'gpu-mode')).toBe('split')
@@ -107,6 +121,24 @@ describe('the command line of a Basalt server', () => {
     expect(valueOf(inside.args, 'vision')).toBe('dynamic')
     expect(inside.notes[0]).toContain('[option skipped] Image encoder on the CPU')
     expect(build({}, { model: model('qwen4exp', { vision: false }) }).args).not.toContain('--vision')
+  })
+
+  it('an image encoder that always stays on the GPU gets the number nvidia-smi has for the card', () => {
+    // The app lists the 5060 Ti first, nvidia-smi the 4060 Ti.
+    const doctor = (ids: unknown[]) =>
+      parseDoctor(JSON.stringify({ checks: [], gpus: ids.map((index, i) => ({ index, name: i ? 'NVIDIA GeForce RTX 4060 Ti' : 'NVIDIA GeForce RTX 5060 Ti', arch: i ? '8.9' : '12.0', vram_mib: 16311 })) }))!.gpus
+    const gpus = doctor([1, 0])
+    expect(gpus).toMatchObject([{ index: 0, smi: 1, main: true }, { index: 1, smi: 0, main: false }])
+    const { args } = build({ basalt: { vision: 'gpu', moreGpus: [1] } }, { launch: { flags: V11, gpus, version: '0.11.0' } })
+    // --gpu goes by the order the app gives CUDA.
+    expect(valueOf(args, 'gpu')).toBe('0,1')
+    expect(valueOf(args, 'vision')).toBe('1')
+    // A report without usable numbers: the app's own is the best there is.
+    for (const ids of [[undefined, undefined], [-1, '0'], [1.5, null]]) {
+      const without = doctor(ids)
+      expect(without.some((g) => 'smi' in g)).toBe(false)
+      expect(valueOf(build({ basalt: { vision: 'gpu' } }, { launch: { flags: V11, gpus: without, version: '0.11.0' } }).args, 'vision')).toBe('0')
+    }
   })
 
   it('memory, parallel requests and the seed', () => {
@@ -180,6 +212,14 @@ describe('the command line of a Basalt server', () => {
     for (const flag of ['--host 0.0.0.0', '--port=1', '--model x', '--config x', '--alias x', '--api-key k', '--health-loading 200', '--engine-bin x', '--mock-engine', '--gpu 0', '--gpu-mode split', '--max-context 5', '--kv fp16', '--lazy']) {
       expect(() => build({ extraArgs: flag }), flag).toThrow(/\.$/)
     }
+  })
+
+  it('several tasks at once: a Basalt model is asked for the context of one, llama-server for that of all', () => {
+    const asked = { parallel: 4, contextLength: 4 * 8192, reasoningBudget: 100 }
+    expect(loadForTasks(model(), asked)).toEqual({ parallel: 4, contextLength: 8192, reasoningBudget: 100 })
+    expect(loadForTasks(model(), { parallel: 1, contextLength: 8192 })).toEqual({ parallel: 1, contextLength: 8192 })
+    expect(loadForTasks({}, asked)).toBe(asked)
+    expect(loadForTasks(model(), null)).toBeNull()
   })
 
   it('llama-server is never given a pack', () => {

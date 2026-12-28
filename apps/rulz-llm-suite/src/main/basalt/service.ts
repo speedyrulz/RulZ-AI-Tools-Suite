@@ -73,6 +73,8 @@ interface Place {
   at: { root: string; exe: string } | null
   version: string | null
   problem: string | null
+  /** None is in use, but what the versions share is there. */
+  leftovers?: boolean
 }
 
 /** What a look at it gave. */
@@ -99,6 +101,8 @@ interface Work {
 }
 
 const NOT_INSTALLED = 'Basalt is not installed. Install it in Settings, under Basalt.'
+/** What the versions share, in dataDir. A folder of your own that was set up here uses it too. */
+const SHARED = ['uv', 'python', 'cache', 'cublas']
 const LOG_LINES = 500
 /** The first start of a program this large can wait long for a virus scanner. */
 const DOCTOR_MS = 120_000
@@ -186,7 +190,7 @@ export class BasaltService {
 
   async remove(): Promise<BasaltStatus> {
     this.refuseTwo()
-    if (this.deps.inUse()) throw new Error('A Basalt model is loaded. Unload it first, then remove Basalt.')
+    if (this.deps.inUse()) throw new Error('A Basalt model is loaded or loading. Unload it first, then remove Basalt.')
     this.removing = true
     try {
       await this.tidying
@@ -202,20 +206,22 @@ export class BasaltService {
 
   private async removeInstalled(): Promise<void> {
     const state = await this.readState()
-    if (!state) throw new Error('The app has not installed Basalt, so there is nothing to remove.')
     const { dataDir } = this.deps
+    // A folder of your own that was set up here goes on using the Python and the cuBLAS.
+    const shared = this.deps.settings().folder.trim() ? [] : SHARED
+    const goes = (name: string): boolean => isVersionFolder(name) || this.isLeftover(name) || this.isDamagedState(name) || shared.includes(name)
+    // Without a Basalt in use there can still be what a stopped install or a folder of your own left behind.
+    if (!state && !(await this.entries()).some(goes)) throw new Error('The app has not installed Basalt, so there is nothing to remove.')
     // First out of the way in one step: Windows refuses that while a file in it is open, and then nothing is lost.
     try {
-      await this.discard(join(dataDir, state.dir), 5)
+      if (state) await this.discard(join(dataDir, state.dir), 5)
     } catch {
       throw new Error("Basalt's files are in use by another program. Close it, then remove Basalt again.")
     }
     await fs.rm(this.stateFile, { force: true })
     this.installed = null
-    // A folder of your own that was set up here goes on using the Python and the cuBLAS.
-    const shared = this.deps.settings().folder.trim() ? [] : ['uv', 'python', 'cache', 'cublas']
     try {
-      for (const name of await this.entries()) if (isVersionFolder(name) || this.isLeftover(name) || shared.includes(name)) await removeAll(join(dataDir, name))
+      for (const name of await this.entries()) if (goes(name)) await removeAll(join(dataDir, name))
       await fs.rmdir(dataDir).catch(() => undefined)
     } catch (e) {
       throw new Error(`Basalt is removed, but some of its files in ${dataDir} could not be deleted: ${sentence(e)}`)
@@ -235,8 +241,13 @@ export class BasaltService {
       .catch(() => undefined)
   }
 
-  async launch(): Promise<BasaltLaunch> {
-    const look = await this.look()
+  async launch(again?: boolean): Promise<BasaltLaunch> {
+    const before = this.last
+    let look = await this.look()
+    // What was wrong can be put right by now (a virus scanner that blocked it, an old driver, a busy PC) without anything
+    // in the key showing it. An answer that is new with this call is not asked for twice.
+    if (again && look === before && look.at && !this.isReady(look) && !this.work) look = await this.look(look)
+    if (this.removing) throw new Error('Basalt is being removed.')
     if (!look.at || !this.isReady(look)) {
       if (this.work) throw new Error(`Basalt is being ${look.at ? 'set up' : 'installed'}. Try again when that is done.`)
       throw new Error(look.problem ?? NOT_INSTALLED)
@@ -268,8 +279,28 @@ export class BasaltService {
   private async readState(): Promise<Installed | null> {
     const s = await readJson<Partial<Installed> | null>(this.stateFile, null)
     // The name becomes a path, so only one this service can have written counts.
-    this.installed = typeof s?.dir === 'string' && isVersionFolder(s.dir) && typeof s.version === 'string' ? { dir: s.dir, version: s.version, repo: String(s.repo ?? '') } : null
+    this.installed = typeof s?.dir === 'string' && isVersionFolder(s.dir) && typeof s.version === 'string' ? { dir: s.dir, version: s.version, repo: String(s.repo ?? '') } : await this.takeOver()
     return this.installed
+  }
+
+  private async writeState(state: Installed): Promise<void> {
+    await writeJsonAtomic(this.stateFile, state)
+    // The damaged one is what lets takeOver() act. Kept any longer, it would let a build through whose install never ended.
+    for (const name of await this.entries()) if (this.isDamagedState(name)) await fs.rm(join(this.deps.dataDir, name), { force: true }).catch(() => undefined)
+  }
+
+  /** The build in use when state.json was damaged and readJson has put it aside: the only one there is. Null = not known. */
+  private async takeOver(): Promise<Installed | null> {
+    const names = await this.entries()
+    // The build of a running install is not complete yet.
+    if (this.work || !names.some((n) => this.isDamagedState(n))) return null
+    const builds: string[] = []
+    for (const name of names) if (isVersionFolder(name) && (await isRoot(join(this.deps.dataDir, name), this.exeName))) builds.push(name)
+    if (builds.length !== 1) return null
+    const state = { dir: builds[0], version: builds[0].replace(/-[0-9a-f]{8}$/, ''), repo: this.deps.settings().repo }
+    // When it cannot be written now, the next look does the same again.
+    await this.writeState(state).catch(() => undefined)
+    return state
   }
 
   private placeAt(source: 'app' | 'own', root: string, version: string | null): Place {
@@ -285,10 +316,12 @@ export class BasaltService {
       return { source: 'own', folder: own, at: null, version: null, problem: `There is no Basalt in ${own}. Choose the folder that holds bin, serve and data in Settings, under Basalt, or leave the field empty.` }
     }
     const state = await this.readState()
-    if (!state) return { source: null, folder: null, at: null, version: null, problem: NOT_INSTALLED }
-    const root = join(this.deps.dataDir, state.dir)
-    if (await isRoot(root, this.exeName)) return this.placeAt('app', root, state.version)
-    return { source: null, folder: null, at: null, version: null, problem: 'Files of the installed Basalt are missing; a virus scanner may have removed them. Install it again in Settings, under Basalt.' }
+    if (state) {
+      const root = join(this.deps.dataDir, state.dir)
+      if (await isRoot(root, this.exeName)) return this.placeAt('app', root, state.version)
+    }
+    const problem = state ? 'Files of the installed Basalt are missing; a virus scanner may have removed them. Install it again in Settings, under Basalt.' : NOT_INSTALLED
+    return { source: null, folder: null, at: null, version: null, problem, leftovers: (await this.entries()).some((n) => SHARED.includes(n)) }
   }
 
   /** The folder with the app's own cuBLAS; null = not downloaded. */
@@ -298,13 +331,16 @@ export class BasaltService {
     return dir
   }
 
-  /** The Basalt in use and whether it runs. Asks it only when something changed since the last time, or with `fresh`. */
-  private look(fresh = false): Promise<Look> {
+  /**
+   * The Basalt in use and whether it runs. Asks it only when something changed since the last time, or with `fresh`. A look
+   * given as `fresh` is made anew only while it is still the last one, so that several callers wait for one answer.
+   */
+  private look(fresh: boolean | Look = false): Promise<Look> {
     return this.inTurn(async () => {
       const place = await this.find()
       this.tidying ??= this.tidy()
       const key = await this.keyOf(place)
-      if (!fresh && this.last?.key === key) return this.last
+      if (this.last?.key === key && fresh !== true && fresh !== this.last) return this.last
       return this.keep(await this.examine(place, key))
     })
   }
@@ -325,7 +361,7 @@ export class BasaltService {
 
   /** What the answer of a look depends on. Nothing is asked of the graphics cards while there is no Basalt. */
   private async keyOf(place: Place): Promise<string> {
-    if (!place.at) return JSON.stringify([place.source, place.folder, place.problem])
+    if (!place.at) return JSON.stringify([place.source, place.folder, place.problem, place.leftovers])
     const st = await fs.stat(place.at.exe).catch(() => null)
     const env = await this.deps.env()
     return JSON.stringify([place.source, place.at.exe, st?.size, st?.mtimeMs, env.CUDA_VISIBLE_DEVICES ?? null, await this.cublasDir()])
@@ -372,8 +408,10 @@ export class BasaltService {
   private updateAvailable(look: Look | null): boolean {
     const latest = this.known()
     if (look?.source !== 'app' || !latest || !this.installed) return false
-    // From another repository than the one set now: its release is offered whatever its number.
-    if (this.installed.repo.toLowerCase() !== this.deps.settings().repo.toLowerCase()) return folderOf(latest) !== this.installed.dir
+    // A number does not tell which is newer when the release is from another repository than the installed build, or was
+    // built anew under the same number. Then any other build is offered.
+    const moved = this.installed.repo.toLowerCase() !== this.deps.settings().repo.toLowerCase()
+    if (moved || latest.version === this.installed.version) return folderOf(latest) !== this.installed.dir
     return isNewer(latest.version, this.installed.version)
   }
 
@@ -399,6 +437,8 @@ export class BasaltService {
       cublas: look?.cublas ?? false,
       latest: latest && { version: latest.version, sizeBytes: latest.asset.size, minDriver: latest.minDriver },
       updateAvailable: this.updateAvailable(look),
+      adapters: look?.flags?.has('adapter'),
+      leftovers: !!look?.leftovers,
       busy: w && { step: w.step, done: w.done, total: w.total || null },
       outcome: this.outcome
     }
@@ -442,6 +482,8 @@ export class BasaltService {
       this.work = null
       this.outcome = outcome
       this.changed()
+      // What a first install downloaded before it failed is there to be removed.
+      if (!this.last?.at) void this.look().catch(() => undefined)
     })()
   }
 
@@ -480,7 +522,7 @@ export class BasaltService {
       const missing = this.missing(look)
       if (missing) throw new Error(missing)
       if (w.ctrl.signal.aborted) throw STOPPED
-      await this.adopt(look, () => writeJsonAtomic(this.stateFile, { dir, version: release.version, repo } satisfies Installed))
+      await this.adopt(look, () => this.writeState({ dir, version: release.version, repo }))
     } catch (e) {
       // What was in use goes on as before; the new build is not kept half done.
       await this.discard(root).catch(() => undefined)
@@ -648,6 +690,11 @@ export class BasaltService {
     return /^(tmp|old)-[0-9a-f]{8}$/.test(name)
   }
 
+  /** A state.json that could not be read, as readJson renames it. */
+  private isDamagedState(name: string): boolean {
+    return name.startsWith('state.json.corrupt-')
+  }
+
   /** Deletes a folder, moving it aside first: that fails as a whole while a program runs from it. */
   private async discard(dir: string, attempts?: number): Promise<void> {
     const aside = join(this.deps.dataDir, `old-${randomBytes(4).toString('hex')}`)
@@ -667,8 +714,8 @@ export class BasaltService {
     const names = await this.entries()
     if (!names.length) return
     const state = await this.readState().catch(() => undefined)
-    // Not known which one is in use: nothing is deleted.
-    if (state === undefined || (!state && names.includes('state.json'))) return
+    // Not known which one is in use, because state.json says nothing usable or was put aside as damaged: nothing is deleted.
+    if (state === undefined || (!state && names.some((n) => n.startsWith('state.json')))) return
     const loaded = this.deps.inUse() || this.now() - this.launchedAt < LAUNCH_GRACE_MS
     for (const name of names) {
       const path = join(this.deps.dataDir, name)

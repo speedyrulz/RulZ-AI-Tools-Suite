@@ -2,13 +2,15 @@
 // Basalt in its own form, and what it does not have is said in a sentence.
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_LOAD_CONFIG, DEFAULT_SAMPLING } from '@shared/defaults'
-import type { ApiRequestLog, LoadConfig, LoadedInstance, ModelEntry, StreamEvent } from '@shared/types'
+import type { ModelModeDefaults } from '@shared/modes'
+import type { ApiRequestLog, LoadConfig, LoadedInstance, MemoryEstimate, ModelEntry, StreamEvent } from '@shared/types'
 import { basaltFetch } from '../src/main/basalt/api'
 import { ChatService } from '../src/main/chat/service'
 import type { InstanceManager } from '../src/main/engine/instances'
-import { ApiServer } from '../src/main/server/apiServer'
+import { ApiServer, type ApiServerDeps } from '../src/main/server/apiServer'
+import { parseUsage } from '../src/main/server/helpers'
 import { fixRequest, ToolOrders } from '../src/main/server/requestFixes'
 import { localEntry, sse } from './helpers/cloudFakes'
 
@@ -60,15 +62,16 @@ const instance = (model: ModelEntry, port: number, config: LoadConfig, engine?: 
     adapters: [], ...(engine ? { engine } : {})
   }) as unknown as LoadedInstance
 
-async function setup(over: { config?: Partial<LoadConfig>; engine?: 'basalt' | null; loaded?: boolean; holdTokenize?: (gaveUp: Promise<void>) => void } = {}): Promise<{ base: string; seen: Seen[]; log: ApiRequestLog[]; ensured: () => number }> {
-  const { port: enginePort, seen } = await basalt([], over.holdTokenize)
-  const engine: 'basalt' | undefined = over.engine === null ? undefined : 'basalt'
-  const model = { ...localEntry('Qwen/pack.basalt', 'pack'), ...(engine ? { engine } : {}) }
-  const inst = instance(model, enginePort, { ...DEFAULT_LOAD_CONFIG, ...over.config }, engine)
+async function setup(over: { config?: Partial<LoadConfig>; engine?: 'basalt' | null; loaded?: boolean; model?: Partial<ModelEntry>; holdTokenize?: (gaveUp: Promise<void>) => void } & Partial<ApiServerDeps> = {}): Promise<{ base: string; seen: Seen[]; log: ApiRequestLog[]; ensured: () => number }> {
+  const { config, engine: asked, loaded, model: entry, holdTokenize, ...deps } = over
+  const { port: enginePort, seen } = await basalt([], holdTokenize)
+  const engine: 'basalt' | undefined = asked === null ? undefined : 'basalt'
+  const model = { ...localEntry('Qwen/pack.basalt', 'pack'), ...(engine ? { engine } : {}), ...entry }
+  const inst = instance(model, enginePort, { ...DEFAULT_LOAD_CONFIG, ...config }, engine)
   let ensured = 0
   const instances = {
-    list: () => (over.loaded === false ? [] : [inst]),
-    readyFor: () => (over.loaded === false ? undefined : inst),
+    list: () => (loaded === false ? [] : [inst]),
+    readyFor: () => (loaded === false ? undefined : inst),
     ensure: async () => {
       ensured++
       return { instance: inst, started: true }
@@ -89,7 +92,8 @@ async function setup(over: { config?: Partial<LoadConfig>; engine?: 'basalt' | n
     getLoadDefaults: () => ({ config: DEFAULT_LOAD_CONFIG, custom: false }),
     setLoadDefaults: async () => undefined,
     onStatus: () => undefined,
-    onRequest: (e: ApiRequestLog) => log.push(e)
+    onRequest: (e: ApiRequestLog) => log.push(e),
+    ...deps
   } as unknown as ConstructorParameters<typeof ApiServer>[0])
   await server.start()
   cleanups.push(() => server.stop())
@@ -122,6 +126,53 @@ describe('a Basalt model behind the API server', () => {
     const { base, seen } = await setup({ config: { sampling: { ...DEFAULT_LOAD_CONFIG.sampling, xtcProbability: 0.5, xtcThreshold: 0.1 } } })
     await fetch(`${base}/v1/chat/completions`, post({ messages: HELLO, top_k: 0 }))
     expect(chats(seen)[0].top_k).toBe(64)
+  })
+
+  it('thinks for a request that asks for it, also when it was loaded with thinking off', async () => {
+    for (const config of [{ thinking: 'off' as const }, { thinkingBudget: 0 }]) {
+      const { base, seen } = await setup({ config })
+      const last = (): unknown => JSON.parse(seen.at(-1)!.text)
+      const on = { chat_template_kwargs: { enable_thinking: true } }
+      await fetch(`${base}/v1/chat/completions`, post({ messages: HELLO, ...on, thinking_budget_tokens: 700 }))
+      expect(last()).toEqual({ messages: HELLO, ...on, thinking_budget_tokens: 700, reasoning_effort: 'high' })
+      await fetch(`${base}/v1/messages`, post({ messages: HELLO, max_tokens: 3000, thinking: { type: 'enabled' } }))
+      expect(last()).toMatchObject({ thinking: { type: 'enabled' }, output_config: { effort: 'high' } })
+      await fetch(`${base}/v1/responses`, post({ input: 'hi', ...on, reasoning: { summary: 'auto' } }))
+      expect(last()).toMatchObject({ reasoning: { summary: 'auto', effort: 'high' } })
+      // A request that says nothing about it keeps what the model was loaded with.
+      await fetch(`${base}/v1/chat/completions`, post({ messages: HELLO }))
+      expect(last()).toEqual({ messages: HELLO })
+    }
+  })
+
+  it('never gets a file path or a web address to open, and the answer says what to send instead', async () => {
+    const { base, seen, log } = await setup()
+    const file = 'C:\\Users\\me\\project\\.env'
+    const requests = [
+      ['/apply-template', { messages: [{ role: 'user', content: [{ type: 'file', file: { file_url: file } }] }] }],
+      ['/v1/chat/completions', { messages: [{ role: 'user', content: [{ type: 'image_url', image_url: { url: 'http://127.0.0.1:8080/router' } }] }] }],
+      ['/v1/responses', { input: [{ type: 'function_call_output', call_id: '1', output: [{ type: 'input_file', file_url: file }] }] }],
+      // The part only gets its place while the request is fitted.
+      ['/v1/messages', { max_tokens: 50, messages: HELLO, extra_params: { system: [{ type: 'document', source: { type: 'url', url: file } }] } }]
+    ] as const
+    for (const [path, body] of requests) {
+      const res = await fetch(base + path, post(body))
+      expect(res.status, path).toBe(400)
+      const { error } = (await res.json()) as { error: { message: string } }
+      expect(error.message, path).toMatch(/as a data: URL or as base64 data\.$/)
+      expect(log.at(-1)).toMatchObject({ status: 400, error: error.message })
+    }
+    expect(seen).toEqual([])
+    const picture = [{ role: 'user', content: [{ type: 'image_url', image_url: { url: 'data:image/png;base64,aGVsbG8=' } }] }]
+    expect((await fetch(`${base}/v1/chat/completions`, post({ messages: picture }))).status).toBe(200)
+    expect(chats(seen)[0].messages).toEqual(picture)
+  })
+
+  it('leaves the speed out of the request log when Basalt could not measure one', () => {
+    const answer = { usage: { prompt_tokens: 7, completion_tokens: 0 }, timings: { prompt_n: 5, cache_n: 2, predicted_n: 0, predicted_ms: 0, predicted_per_second: null } }
+    expect(parseUsage(JSON.stringify(answer), false)).toEqual({ promptTokens: 7, completionTokens: 0, cachedTokens: 2 })
+    expect(parseUsage(JSON.stringify({ usage: answer.usage, timings: { prompt_n: null, predicted_n: null, predicted_per_second: null } }), false)).toEqual({ promptTokens: 7, completionTokens: 0 })
+    expect(parseUsage(JSON.stringify({ timings: { prompt_n: 5, predicted_n: 9, predicted_per_second: 41.5 } }), false)).toEqual({ promptTokens: 5, completionTokens: 9, tokensPerSecond: 41.5 })
   })
 
   it('gets no thinking budget from the app: it keeps room for the answer itself', async () => {
@@ -178,6 +229,114 @@ describe('a Basalt model behind the API server', () => {
     await new Promise((r) => setTimeout(r, 50))
     expect(chats(seen)).toEqual([])
     expect(log.at(-1)).toMatchObject({ status: 499 })
+  })
+})
+
+describe('the load settings of a Basalt model over the API', () => {
+  type Entry = Record<string, unknown> & { config: LoadConfig; estimate: { gpuBytes: number }; error?: { message: string } }
+  /** `planned`: what the planner was asked. The estimate knows only those settings, like the app's. */
+  async function settings(over: Parameters<typeof setup>[0] = {}): Promise<{ call: (body?: object, mode?: string) => Promise<{ status: number; entry: Entry }>; saved: () => LoadConfig; planned: LoadConfig[]; modes: ModelModeDefaults }> {
+    let saved: LoadConfig = DEFAULT_LOAD_CONFIG
+    const modes: ModelModeDefaults = {}
+    const planned: LoadConfig[] = []
+    const { base } = await setup({
+      loaded: false,
+      model: { info: { architecture: 'qwen4exp', contextLength: 262144, blockCount: 48, expertCount: 64 } as ModelEntry['info'] },
+      getLoadDefaults: () => ({ config: saved, custom: true }),
+      setLoadDefaults: async (_id, config) => void (saved = config),
+      gpus: () => [],
+      modes: {
+        get: () => modes,
+        setLoad: async (_id, mode, load) => void (modes[mode] = { load: typeof load === 'function' ? load(modes[mode]?.load ?? saved) : load } as ModelModeDefaults['re'])
+      },
+      primeEstimate: async (_m, config) => {
+        await new Promise((r) => setTimeout(r, 5))
+        planned.push(config)
+      },
+      estimate: (_m, config) => ({ gpuBytes: planned.includes(config) ? config.contextLength : 0 }) as unknown as MemoryEstimate,
+      ...over
+    })
+    const call = async (body?: object, mode?: string): Promise<{ status: number; entry: Entry }> => {
+      const res = await fetch(`${base}/v1/models/pack${mode ? `/modes/${mode}` : ''}/load-config`, body ? post(body) : undefined)
+      return { status: res.status, entry: (await res.json()) as Entry }
+    }
+    return { call, saved: () => saved, planned, modes }
+  }
+
+  it('say that it runs on Basalt, and the estimate waits for Basalt’s memory plan', async () => {
+    const { call, planned } = await settings()
+    const { entry } = await call()
+    expect(entry).toMatchObject({ engine: 'basalt', moe_layers: null, has_draft: false, draft_choices: [], estimate: { gpuBytes: 8192 } })
+    // RulZ Coding Agent reads these fields whatever the engine is.
+    for (const key of ['gpuLayers', 'flashAttention', 'cacheTypeK', 'cacheTypeV', 'useDraft']) expect(entry.config).toHaveProperty(key)
+    expect((await call({ config: { contextLength: 65536 }, dry_run: true })).entry).toMatchObject({ dry_run: true, estimate: { gpuBytes: 65536 } })
+    expect((await call(undefined, 're')).entry).toMatchObject({ engine: 'basalt', mode: 're', estimate: { gpuBytes: 8192 } })
+    expect(planned.map((c) => c.contextLength)).toEqual([8192, 65536, 8192])
+  })
+
+  it('answer without the plan when Basalt takes too long for it', async () => {
+    let asked = 0
+    const { call } = await settings({ primeEstimate: () => (asked++, new Promise(() => undefined)) })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const answer = call()
+      while (!asked) await new Promise((r) => setImmediate(r))
+      // RulZ Coding Agent gives up after 10 s.
+      await vi.advanceTimersByTimeAsync(9000)
+      expect((await answer).entry).toMatchObject({ engine: 'basalt', estimate: { gpuBytes: 0 } })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('take what a Basalt model has', async () => {
+    const { call, saved } = await settings()
+    const config = { contextLength: 32768, parallel: 2, thinking: 'off', reasoningEffort: 'low', thinkingBudget: 500, adapters: [], sampling: { temperature: 0.5, xtcProbability: 0.2, override: true } }
+    const { status, entry } = await call({ config })
+    expect(status).toBe(200)
+    expect(entry.config).toMatchObject(config)
+    expect(saved()).toMatchObject(config)
+  })
+
+  it('refuse what only llama.cpp has, by name, and change nothing', async () => {
+    const { call, saved, modes } = await settings()
+    const said = async (config: object, over: object = {}, mode?: string): Promise<string> => {
+      const { status, entry } = await call({ config, ...over }, mode)
+      expect(status).toBe(400)
+      return entry.error!.message
+    }
+    expect(await said({ gpuLayers: 20, contextLength: 4096 })).toMatch(/^gpuLayers does nothing for pack, because it runs on Basalt and not on llama\.cpp\. Choose /)
+    expect(await said({ cacheTypeK: 'q4_0', cacheTypeV: 'q4_0', draftFile: 'builtin' }, { dry_run: true })).toMatch(/^cacheTypeK, cacheTypeV and draftFile do nothing for pack/)
+    expect(await said({ sampling: { temperature: 1, dryMultiplier: 0.8 } })).toMatch(/^sampling\.dryMultiplier does nothing/)
+    expect(await said({ cpuMoe: 'all' }, { reload: true }, 're')).toMatch(/^cpuMoe does nothing/)
+    expect(await said({ gpuLayers: 'many' })).toMatch(/^Invalid load setting gpuLayers/)
+    expect(saved()).toBe(DEFAULT_LOAD_CONFIG)
+    expect(modes).toEqual({})
+  })
+
+  it('take back what they showed, with the changes a Basalt model has', async () => {
+    const { call, saved, modes } = await settings()
+    const { entry } = await call()
+    expect((await call({ config: { ...entry.config, contextLength: 16384 } })).status).toBe(200)
+    // Also the settings that change each other in llama.cpp stay as they were.
+    expect(saved()).toEqual({ ...DEFAULT_LOAD_CONFIG, contextLength: 16384 })
+    const { sampling: _all, ...forMode } = (await call(undefined, 're')).entry.config
+    expect((await call({ config: { ...forMode, parallel: 3 } }, 're')).status).toBe(200)
+    expect(modes.re?.load).toEqual({ ...saved(), parallel: 3 })
+    // What a mode was shown counts, not what the model has without it.
+    modes.re!.load = { ...modes.re!.load!, gpuLayers: 7 }
+    expect((await call({ config: { gpuLayers: 7 }, dry_run: true }, 're')).status).toBe(200)
+    expect((await call({ config: { gpuLayers: 7 }, dry_run: true })).status).toBe(400)
+  })
+
+  it('stay as they were for a llama.cpp model', async () => {
+    const { call, saved, planned } = await settings({ engine: null })
+    const { entry } = await call()
+    expect(entry).not.toHaveProperty('engine')
+    expect(entry.moe_layers).toBe(48)
+    expect((await call({ config: { gpuLayers: 20, cpuMoe: 5, sampling: { dryMultiplier: 0.8 } } })).status).toBe(200)
+    expect(saved()).toMatchObject({ gpuLayers: 20, cpuMoe: 5, moeCache: false, sampling: { dryMultiplier: 0.8 } })
+    expect(planned).toEqual([])
   })
 })
 

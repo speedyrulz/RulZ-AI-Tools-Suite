@@ -6,8 +6,11 @@ import { BASALT_ADAPTER_ARCHS, isBasalt } from '@shared/basalt'
 import type { AdapterEntry, LoadAdapter, ModelEntry } from '@shared/types'
 import { setLoadAdapterScale, toggleLoadAdapter } from '../../lib/adapters'
 import { cn, formatBytes } from '../../lib/format'
+import { useBasalt } from '../../stores/basalt'
 import { useModels } from '../../stores/models'
 import { NumberInput } from '../ui'
+
+const CANNOT_LOAD = 'This version of Basalt cannot load adapters.'
 
 /** "Adapters" section of the load settings: tick the LoRA adapters to load and set a default strength for each. */
 export function AdapterPicker({
@@ -23,10 +26,13 @@ export function AdapterPicker({
   remote?: boolean
 }) {
   const all = useModels((s) => s.adapters)
-  const choices = adapterChoices(model, all)
+  const basalt = isBasalt(model)
+  const status = useBasalt((s) => s.status)
+  // A Basalt that cannot load adapters refuses the whole model with one. Those ticked before stay in the list, to be unticked.
+  const cannot = basalt && status?.adapters === false
+  const choices = adapterChoices(model, all).filter((c) => !cannot || adapters.some((a) => a.id === c.id))
   const [open, setOpen] = useState(adapters.length > 0)
   const ticked = adapters.filter((a) => choices.some((c) => c.id === a.id)).length
-  const basalt = isBasalt(model)
   return (
     <Collapsible.Root open={open} onOpenChange={setOpen}>
       <Collapsible.Trigger className="flex items-center gap-1 text-xs font-medium text-muted hover:text-text">
@@ -40,14 +46,18 @@ export function AdapterPicker({
               ? 'The architecture of this model is not known yet, so no adapters can be matched.'
               : basalt && !BASALT_ADAPTER_ARCHS.includes(model.info?.architecture ?? '')
                 ? 'Basalt cannot load adapters with this model.'
-                : 'No adapters for this architecture in the models folder.'}
+                : cannot
+                  ? CANNOT_LOAD
+                  : 'No adapters for this architecture in the models folder.'}
           </p>
         ) : (
           <>
             <p className="pb-1 text-[11px] text-faint">
-              {basalt
-                ? 'LoRA adapters are loaded with the model, and Basalt keeps each at the strength set here until the model is loaded again. An older Basalt cannot load them and says so.'
-                : 'LoRA adapters are loaded with the model. The strength is the default for chats and the API server; each chat can change it while the model stays loaded.'}
+              {cannot
+                ? `${CANNOT_LOAD} Switch off the ones below, or the model does not load.`
+                : basalt
+                  ? `LoRA adapters are loaded with the model, and Basalt keeps each at the strength set here until the model is loaded again.${status?.adapters ? '' : ' Basalt 0.11.0 and older cannot load them.'}`
+                  : 'LoRA adapters are loaded with the model. The strength is the default for chats and the API server; each chat can change it while the model stays loaded.'}
             </p>
             {remote && (
               <p className="pb-1 text-[11px] text-faint">
@@ -88,7 +98,8 @@ function AdapterRow({
             type="checkbox"
             className="shrink-0"
             checked={checked}
-            disabled={!usable}
+            // Basalt refuses the model while one is ticked that it cannot take, so that can always be unticked.
+            disabled={!usable && !(checked && isBasalt(model))}
             onChange={(e) => onChange(toggleLoadAdapter(list, adapter.id, e.target.checked))}
           />
           <span className="min-w-0 truncate" title={adapter.id}>

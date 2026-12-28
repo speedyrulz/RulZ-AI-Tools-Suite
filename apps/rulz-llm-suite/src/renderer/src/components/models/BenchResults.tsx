@@ -46,7 +46,7 @@ const STATUS: Record<BenchResultStatus, { label: string; tone: 'neutral' | 'acce
   running: { label: 'Running', tone: 'accent', hint: 'Loading or measuring now.' },
   ok: { label: 'Done', tone: 'ok', hint: 'Measured.' },
   failed: { label: 'Failed', tone: 'danger', hint: 'The model did not load or a request failed.' },
-  skipped: { label: 'Skipped', tone: 'warn', hint: 'Not measured: the memory estimate said it would not fit, or the llama.cpp build left out a setting it was meant to use.' },
+  skipped: { label: 'Skipped', tone: 'warn', hint: 'Not measured: the memory estimate said it would not fit, or the engine left out a setting it was meant to use.' },
   stopped: { label: 'Stopped', tone: 'neutral', hint: 'The run was stopped before this one finished.' }
 }
 

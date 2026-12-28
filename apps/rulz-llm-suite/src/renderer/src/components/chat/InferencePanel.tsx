@@ -314,7 +314,7 @@ function TokenProbsSection() {
       >
         <Switch disabled={!hasChat} checked={on} onCheckedChange={(v) => mutate((c) => ({ ...c, tokenProbs: v || undefined }))} />
       </Field>
-      {on && toolsOn && <div className="text-[11px] text-warn-text">Tools are on: a reply that offers the model tools keeps no probabilities (llama-server sends none with tools).</div>}
+      {on && toolsOn && <div className="text-[11px] text-warn-text">Tools are on: a reply that offers the model tools keeps no probabilities.</div>}
     </Section>
   )
 }

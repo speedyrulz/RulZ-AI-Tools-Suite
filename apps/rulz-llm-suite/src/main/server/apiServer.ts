@@ -9,7 +9,7 @@ import { fileName } from '@shared/draft'
 import { modeLoad, modePromptExtra, reloadFor, type AppMode, type ModelModeDefaults } from '@shared/modes'
 import { API_RE_ID, RE_OUTCOMES, RE_SESSION_HEADER } from '@shared/re'
 import { SKILL_NAME, unknownSkillText, type Skill } from '@shared/skills'
-import { basaltContext, basaltMissing, basaltPath, fitBasaltRequest, startsWithXtc } from '../basalt/api'
+import { basaltContext, basaltDefaults, basaltMissing, basaltOutsideSource, basaltPath, fitBasaltRequest } from '../basalt/api'
 import { samplingRequestFields, type RecordedRound } from '../chat/service'
 import { BatchApiError, type ReBatchApi } from '../re/batchApi'
 import { LoadNeedsUnloadError, type InstanceManager } from '../engine/instances'
@@ -22,6 +22,7 @@ import {
   adaptersFromRemote,
   applyRemoteLoadPatch,
   authorized,
+  basaltLoadPatch,
   draftChoices,
   draftFileFromRemote,
   errorBody,
@@ -46,6 +47,8 @@ const MAX_BODY_BYTES = 64 * 1024 * 1024
 const DRAIN_LIMIT_BYTES = 1024 * 1024 * 1024
 const MAX_LOG = 300
 const IDLE_CHECK_MS = 15_000
+/** The longest a load-config answer waits for a Basalt model's memory plan: RulZ Coding Agent gives up on the answer after 10 s. */
+const PRIME_WAIT_MS = 8000
 
 /** Paths proxied to a model's llama-server as-is. Everything else under /v1 is rejected. */
 const PROXY_POST = new Set([
@@ -136,6 +139,8 @@ export interface ApiServerDeps {
   getLoadDefaults: (modelId: string) => { config: LoadConfig; custom: boolean }
   setLoadDefaults: (modelId: string, config: LoadConfig) => Promise<void>
   estimate: (model: ModelEntry, config: LoadConfig) => MemoryEstimate | null
+  /** For a Basalt model: asks Basalt what these settings need, so that `estimate` knows it. Without it the estimate says what it knows. */
+  primeEstimate?: (model: ModelEntry, config: LoadConfig) => Promise<void>
   gpus: () => GpuStat[]
   onStatus: (s: ApiServerStatus) => void
   onRequest: (entry: ApiRequestLog) => void
@@ -482,7 +487,7 @@ export class ApiServer {
             if (rawConfig && typeof rawConfig === 'object' && (rawConfig as { sampling?: unknown }).sampling !== undefined) {
               return fail(400, 'Invalid load setting sampling: the API server sampling belongs to all modes, set it on /load-config', 'invalid_request_error')
             }
-            const checked = this.checkLoadPatch(rawConfig, model)
+            const checked = this.checkLoadPatch(rawConfig, model, modeLoad(base, modes.get(model.id), mode))
             if (!checked.ok) return fail(400, checked.error, 'invalid_request_error')
             // Merged when its turn to be saved comes, so a change saved just before is not undone.
             write = (current) => applyRemoteLoadPatch(current, checked.patch)
@@ -498,7 +503,7 @@ export class ApiServer {
             }
           }
         }
-        const entry = this.loadConfigEntry(model, preview, mode) as Record<string, unknown>
+        const entry = (await this.loadConfigEntry(model, preview, mode)) as Record<string, unknown>
         res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(blocked ? { ...entry, reload_blocked: blocked } : entry))
         return finish(200)
       }
@@ -514,9 +519,10 @@ export class ApiServer {
           if (!json) return
           // `adapters` may sit beside `config` as well as in it.
           const raw = json.adapters !== undefined ? { ...((json.config as object | undefined) ?? {}), adapters: json.adapters } : (json.config ?? {})
-          const checked = this.checkLoadPatch(raw, model)
+          const current = this.deps.getLoadDefaults(model.id).config
+          const checked = this.checkLoadPatch(raw, model, current)
           if (!checked.ok) return fail(400, checked.error, 'invalid_request_error')
-          const merged = applyRemoteLoadPatch(this.deps.getLoadDefaults(model.id).config, checked.patch)
+          const merged = applyRemoteLoadPatch(current, checked.patch)
           // dry_run only estimates memory for the changed settings, so a form can show it while editing.
           if (json.dry_run === true) preview = merged
           else {
@@ -527,7 +533,7 @@ export class ApiServer {
             if (json.reload !== false) this.reload(model.id)
           }
         }
-        res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(this.loadConfigEntry(model, preview)))
+        res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(await this.loadConfigEntry(model, preview)))
         return finish(200)
       }
       if (path === MOE_CACHE_PATH && (method === 'GET' || method === 'POST')) {
@@ -907,7 +913,7 @@ export class ApiServer {
       if (json && isBasalt(inst)) {
         const stop = new AbortController()
         onClientGone = () => stop.abort()
-        const ctx = basaltContext(this.deps.instances.baseUrl(inst), { signal: stop.signal, xtcByDefault: startsWithXtc(inst.config.sampling) })
+        const ctx = basaltContext(this.deps.instances.baseUrl(inst), { signal: stop.signal, defaults: basaltDefaults(inst.config) })
         const fitted = await fitBasaltRequest(path, json, ctx)
         onClientGone = null
         if (clientGone) return
@@ -915,6 +921,8 @@ export class ApiServer {
           json = fitted.body
           for (const line of fitted.notes) note(line)
         }
+        const outside = basaltOutsideSource(json, inst.config.extraArgs)
+        if (outside) return fail(400, outside, 'invalid_request_error')
         // Written anew also when nothing changed: Basalt refuses a whole number written as 512.0, which this makes 512.
         rewritten = true
       }
@@ -1417,11 +1425,13 @@ export class ApiServer {
     }
   }
 
-  /** A client's load-config patch, checked: unlike saved settings, bad values are refused. Errors are the 400 message. */
-  private checkLoadPatch(raw: unknown, model: ModelEntry): { ok: true; patch: RemoteLoadPatch } | { ok: false; error: string } {
+  /** A client's load-config patch for `current`, checked: unlike saved settings, bad values are refused. Errors are the 400 message. */
+  private checkLoadPatch(raw: unknown, model: ModelEntry, current: LoadConfig): { ok: true; patch: RemoteLoadPatch } | { ok: false; error: string } {
     const parsed = parseRemoteLoadPatch(raw)
     if (!parsed.ok) return { ok: false, error: `Invalid load setting ${parsed.error}` }
-    const patch = { ...parsed.patch }
+    const fitted = isBasalt(model) ? basaltLoadPatch(parsed.patch, remoteLoadView(current, model), model.name) : parsed
+    if (!fitted.ok) return fitted
+    const patch = { ...fitted.patch }
     if (patch.draftFile !== undefined) {
       const draftFile = draftFileFromRemote(patch.draftFile, model, this.deps.getModels())
       if (draftFile === undefined) return { ok: false, error: 'Invalid load setting draftFile: not one of draft_choices' }
@@ -1464,14 +1474,21 @@ export class ApiServer {
     }
   }
 
-  private loadConfigEntry(m: ModelEntry, preview?: LoadConfig, mode?: ApiMode): unknown {
+  private async loadConfigEntry(m: ModelEntry, preview?: LoadConfig, mode?: ApiMode): Promise<unknown> {
     const saved = this.deps.getLoadDefaults(m.id)
     const modes = mode ? this.deps.modes?.get(m.id) : undefined
     const config = preview ?? (mode ? modeLoad(saved.config, modes, mode) : saved.config)
+    if (isBasalt(m) && this.deps.primeEstimate) {
+      let timer: NodeJS.Timeout | undefined
+      await Promise.race([this.deps.primeEstimate(m, config), new Promise((r) => (timer = setTimeout(r, PRIME_WAIT_MS)))])
+      clearTimeout(timer)
+    }
     const inst = this.deps.instances.list().find((i) => i.modelId === m.id && i.status !== 'stopping')
     return {
       id: publicModelId(m, this.deps.getModels()),
       object: 'model.load_config',
+      // Only for Basalt: `config` keeps every field, but the ones of llama.cpp do nothing there (basaltLoadPatch).
+      ...(isBasalt(m) ? { engine: 'basalt' } : {}),
       ...(mode ? { mode, mode_own: !!modes?.[mode]?.load } : {}),
       config: remoteLoadView(config, m),
       custom: saved.custom,
@@ -1486,8 +1503,8 @@ export class ApiServer {
       // The estimate is about this PC's memory, which says nothing about a rental.
       estimate: m.remote || m.cloud ? null : this.deps.estimate(m, config),
       max_context_length: m.cloud ? m.cloud.info.contextLength : m.info?.contextLength,
-      // Layers whose experts cpuMoe can keep on the CPU; null for dense models.
-      moe_layers: m.info?.expertCount ? (m.info.expertBytesByLayer?.length ?? m.info.blockCount ?? null) : null,
+      // Layers whose experts cpuMoe can keep on the CPU; null for dense models, and for Basalt, which places them itself.
+      moe_layers: m.info?.expertCount && !isBasalt(m) ? (m.info.expertBytesByLayer?.length ?? m.info.blockCount ?? null) : null,
       state: inst?.status ?? 'not-loaded',
       loaded_config: inst ? remoteLoadView(inst.config, m) : undefined,
       loaded_context_length: inst?.contextLength ?? undefined

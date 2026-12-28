@@ -3,8 +3,9 @@
 import { createElement, type ComponentType, type ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import type { BasaltStatus } from '@shared/basalt'
+import { isBlackwellName, type BasaltCheck, type BasaltStatus } from '@shared/basalt'
 import { DEFAULT_SETTINGS } from '@shared/defaults'
+import { problemOf } from '../src/main/basalt/doctor'
 
 interface ButtonProps { children?: ReactNode; label?: string; disabled?: boolean; onClick?: () => void }
 interface ConfirmProps { open: boolean; title: string; onConfirm: () => void }
@@ -71,7 +72,7 @@ const TI4060 = { index: 1, name: 'NVIDIA GeForce RTX 4060 Ti', arch: '8.9', vram
 const READY: BasaltStatus = { ...NONE, source: 'app', folder: 'C:\\data\\basalt\\0.11.0-9858b530', version: '0.11.0', ready: true, problem: null, gpus: [TI4060, TI5060], python: true, cublas: true, checks: [{ id: 'video', status: 'warn', message: 'video input is off' }] }
 
 /** What the server draws of a store is the object it started with, so the test's state is written into that. */
-async function draw(state: { status?: BasaltStatus | null; log?: string[]; looking?: boolean }): Promise<string> {
+async function draw(state: { status?: BasaltStatus | null; log?: string[]; looking?: boolean; removing?: boolean }): Promise<string> {
   const { BasaltSection } = await section()
   const start = (await store()).getInitialState()
   const before = { ...start }
@@ -130,6 +131,20 @@ describe('the Basalt card', () => {
     expect(buttons()).toContain('Install')
   })
 
+  it('offers to remove what an earlier download left, and asks first', async () => {
+    const html = await draw({ status: { ...NONE, leftovers: true } })
+    expect(html).toContain('downloaded for Basalt earlier are still there')
+    expect(buttons()).toEqual(['Install', 'Remove', 'Browse'])
+    press('Remove')
+    expect(h.calls).toEqual([])
+    ;(h.confirms as ConfirmProps[]).find((c) => c.title === 'Remove what is left of Basalt?')!.onConfirm()
+    expect(h.calls).toEqual(['basalt:remove'])
+
+    await draw({ status: { ...NONE, leftovers: true }, removing: true })
+    expect((h.buttons as ButtonProps[]).filter((b) => b.disabled).map((b) => textOf(b.children))).toEqual(['Install', 'Remove'])
+    expect(await draw({ status: { ...NONE, leftovers: false } })).not.toContain('still there')
+  })
+
   it('shows the step, the bar and Stop while it installs, and the log', async () => {
     const html = await draw({ status: { ...NONE, busy: { step: 'Downloading cuBLAS', done: 100 * 1024 ** 2, total: 400 * 1024 ** 2 } }, log: ['Downloading cuBLAS', 'https://x'] })
     expect(html).toContain('Downloading cuBLAS')
@@ -157,6 +172,9 @@ describe('the Basalt card', () => {
     expect(html).toContain('Basalt 0.12.0 is out (105 MB). It needs NVIDIA driver 590 or newer.')
     expect(buttons()).toContain('Update to 0.12.0')
     expect(await draw({ status: { ...READY, latest: { version: '0.11.0', sizeBytes: 1, minDriver: null } } })).toContain('This is the newest release.')
+    // Built anew under the number of the installed one.
+    expect(await draw({ status: { ...READY, updateAvailable: true, latest: { version: '0.11.0', sizeBytes: 105 * 1024 ** 2, minDriver: null } } })).toContain('Another build of Basalt 0.11.0 is out (105 MB).')
+    expect(buttons()).toContain('Update to 0.11.0')
   })
 
   it('shows a problem once, in its words, with the button that solves it', async () => {
@@ -174,6 +192,37 @@ describe('the Basalt card', () => {
     html = await draw({ status: { ...READY, ready: false, problem: 'The driver is older than Basalt needs.', checks: [{ id: 'driver', status: 'fail', message: 'the driver is older than Basalt needs' }] } })
     expect(html.match(/driver is older/g)).toHaveLength(1)
     expect(buttons()).not.toContain('Set up')
+  })
+
+  it("gives no second instruction beside its own sentence about Set up, but Basalt's words beside another problem", async () => {
+    const python: BasaltCheck = { id: 'python', status: 'fail', message: 'the Python environment of C:\\b\\.venv lacks numpy: run `uv sync` in C:\\b (uv: https://docs.astral.sh/uv), or name an interpreter with --python' }
+    const cublas: BasaltCheck = { id: 'cublas', status: 'fail', message: 'cuBLAS 13 did not load: download a CUDA 13 libcublas zip and copy its DLLs beside basalt.exe' }
+    const driver: BasaltCheck = { id: 'driver', status: 'fail', message: 'the NVIDIA driver 566.36 is older than Basalt needs' }
+    const ram: BasaltCheck = { id: 'ram', status: 'warn', message: 'little RAM' }
+    const say = (html: string): number => html.match(/Basalt says:/g)?.length ?? 0
+    const shown = (...checks: BasaltCheck[]): Promise<string> => draw({ status: { ...READY, ready: false, problem: problemOf({ checks, gpus: [], python: null, cublas: false }), checks } })
+
+    for (const missing of [[python], [cublas], [python, cublas]]) {
+      const html = await shown(...missing, ram)
+      expect(html).toContain('Press Set up in Settings, under Basalt.')
+      expect(html).toContain('Basalt says: little RAM')
+      expect(say(html), missing.map((c) => c.id).join()).toBe(1)
+      expect(buttons()).toContain('Set up')
+    }
+    // Here they are what says why there is a Set up button.
+    const html = await shown(driver, python, cublas)
+    expect(html).toContain('The NVIDIA driver 566.36 is older')
+    expect(say(html)).toBe(2)
+    expect(buttons()).toContain('Set up')
+  })
+
+  it('writes what is wrong in the colour made for text', async () => {
+    // The icons beside the sentences keep the other one.
+    const colourOf = (html: string, text: string): string | undefined => html.replace(/<svg.*?<\/svg>/g, '').split(text)[0].match(/\btext-warn[\w-]*/g)?.at(-1)
+    const problem = 'The driver is older than Basalt needs.'
+    expect(colourOf(await draw({ status: { ...READY, ready: false, problem } }), problem)).toBe('text-warn-text')
+    h.models = { hardware: { gpus: [TI4060] } }
+    expect(colourOf(await draw({ status: NONE }), 'This PC has no such card')).toBe('text-warn-text')
   })
 
   it('neither updates nor removes a folder of your own', async () => {
@@ -194,12 +243,13 @@ describe('the Basalt card', () => {
 
   it('saves the folder and the repository together, and refuses what is no repository', async () => {
     await draw({ status: NONE })
-    const [folder, repo] = h.inputs as { onCommit: (v: string) => void }[]
+    const [folder, repo] = h.inputs as { onCommit: (v: string) => unknown }[]
     folder.onCommit('D:\\basalt')
     expect(h.app.updateSettings).toHaveBeenLastCalledWith({ basalt: { folder: 'D:\\basalt', repo: 'jesdga95/basalt' } })
-    repo.onCommit('https://github.com/someone/basalt')
+    expect(repo.onCommit('https://github.com/someone/basalt')).toBe(true)
     expect(h.app.updateSettings).toHaveBeenLastCalledWith({ basalt: { folder: '', repo: 'someone/basalt' } })
-    repo.onCommit('no repository')
+    // False: the field shows the repository in use again.
+    expect(repo.onCommit('no repository')).toBe(false)
     expect(h.app.updateSettings).toHaveBeenCalledTimes(2)
     expect(h.toasts).toEqual(['"no repository" is not a GitHub repository. Write it as owner/name.'])
   })
@@ -211,6 +261,11 @@ describe('the Basalt card', () => {
     for (const t of ['a', 'https://example.com/a/b', '../b', 'a b/c']) expect(repoOf(t), t).toBeNull()
     expect(cardProblem([])).toContain('No NVIDIA card')
     expect(cardProblem(['NVIDIA RTX PRO 6000 Blackwell Workstation Edition'])).toBeNull()
+  })
+
+  it('knows a card Basalt runs on by its name, also beside workstation cards with a similar number', () => {
+    for (const name of ['NVIDIA GeForce RTX 5060 Ti', 'NVIDIA GeForce RTX 5050', 'NVIDIA GeForce RTX 5090 Laptop GPU', 'NVIDIA RTX PRO 6000 Blackwell Workstation Edition']) expect(isBlackwellName(name), name).toBe(true)
+    for (const name of ['NVIDIA RTX 5000 Ada Generation', 'Quadro RTX 5000', 'NVIDIA GeForce RTX 4060 Ti']) expect(isBlackwellName(name), name).toBe(false)
   })
 
   it('has its place on the Settings page, after the engine of llama.cpp', async () => {

@@ -58,6 +58,13 @@ Under `<userData>\basalt`, one folder per build (`<version>-<start of the zip's 
    goes to a shared folder that is put on the PATH of Basalt's processes.
 5. `basalt doctor --json` decides whether it is ready.
 
+`state.json` names the build in use. When it is damaged and exactly one complete build is there, that build is taken over;
+otherwise no build is deleted until one is installed again. What a first install downloaded before it stopped or failed
+stays for the next try, and Settings offers to remove it (`BasaltStatus.leftovers`).
+
+The answer of `basalt doctor` is remembered until the program, the order of the GPUs or cuBLAS changes. After a failed
+check a load asks once more (`launch(again)`); an estimate does not, because a check can take two minutes.
+
 Settings can name a folder of your own instead (a self-built Basalt), and another repository for releases. The app never
 updates or deletes your own folder; "Set up" only adds the Python environment (`.venv`) there.
 
@@ -67,11 +74,21 @@ updates or deletes your own folder; "Set up" only adds the Python environment (`
 
 - One card unless more are chosen. No card chosen: the first one Basalt can use as its main card, never simply GPU 0. The
   app's GPU number is Basalt's `--gpu`, because both count inside the `CUDA_VISIBLE_DEVICES` that `engineEnv()` sets.
-- A context length left empty becomes the longest one that starts, from the plan, at most the model's own maximum.
+  `--vision N` counts the cards as nvidia-smi does instead; that number is the `index` in the answer of `basalt doctor`.
+- A context length left empty becomes the longest one that starts, from the plan, less what an image encoder on the GPU
+  takes, at most the model's own maximum.
+- The model is listed as loading ("Checking memory", no port and no process yet) before Basalt is asked for its plan, so an
+  unload can cancel it and Basalt cannot be removed meanwhile.
+- `--image-remote-only` is always passed and cannot be changed: without it a request through the app's API server could read
+  files and web pages of this PC. Pictures, videos and files come as `data:` URLs.
 - KV format "auto" is the 8-bit one Basalt recommends for the model (int8, or fp8).
 - `--more-samplers on`, `--gbnf-grammar on` and `--fit-max-tokens` make it accept what llama-server accepts.
 - Progress comes from `/health`. A failed start is explained from Basalt's own `error:` lines.
 - Unloading kills the process tree: there is no shutdown request, and nothing has to be saved.
+- When the engine behind a ready server has ended, asking for the model again (Load, or a request that needs it loaded)
+  replaces the server with one that has the same settings.
+- In a practice batch with several tasks at once a Basalt model is loaded with the context of one task, because every
+  request can use all of it.
 
 ## 5. Memory
 
@@ -79,9 +96,13 @@ Basalt has a planner: `--gpu-plan` prints what a load needs without loading weig
 is open and again right before a load. Of a mixture-of-experts model it keeps as many experts on the GPU as fit and the
 rest in RAM, so the estimate says: base (weights, whole KV, work space) plus the experts that fit. It is
 
-- "fits" when all experts are on the GPU,
-- "partly in RAM" when some stay in RAM,
+- "fits" when all experts are on the GPU and stay there with the whole context in use,
+- "partly in RAM" when some lie in RAM, from the start or once the KV cache has grown into their room,
 - "likely out of memory" when the base does not fit.
+
+When Basalt refuses for another reason than GPU memory (such as RAM for the experts), the estimate shows Basalt's reason and
+the real need, and names no longest context. With the layers divided between two cards the plan is the one for empty cards:
+Basalt divides them anew when it loads, so with little memory free on one card the estimate is too careful, and says so.
 
 Without a plan (Basalt not installed, a model it has no plan for) the verdict is "unknown". The app does not guess from
 the file size: a pack also holds tables that are read from the disk.

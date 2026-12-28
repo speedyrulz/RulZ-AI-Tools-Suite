@@ -7,7 +7,8 @@
 // has for llama-server wherever Basalt can give it. What llama-server refuses too (a grammar together with tools, say) goes
 // on as it is, because Basalt's own error says what is wrong with it.
 
-import type { ModelSampling } from '@shared/types'
+import { splitArgs } from '@shared/engineOptions'
+import type { LoadConfig, ModelSampling } from '@shared/types'
 import { patientFetch } from '../util/patientFetch'
 
 /** What the loaded model takes of token biases (logit_bias). */
@@ -18,14 +19,22 @@ export interface BasaltBiasRules {
   vocab: number | null
 }
 
+/** What the model was loaded with that also counts for a request that does not name it (basaltDefaults). */
+export interface BasaltDefaults {
+  /** The server was started with XTC on. */
+  xtc: boolean
+  /** The server was started with thinking off. */
+  thinkingOff: boolean
+}
+
 /** What fitting needs from the loaded model. */
 export interface BasaltFitContext {
   /** The token ids of a text, or null when they could not be asked for (then avoided words are left out). */
   tokenize: (text: string) => Promise<number[] | null>
   /** Asked only for a request with a bias; null, or without this: not known, so the bias is sent. */
   biasRules?: () => Promise<BasaltBiasRules | null>
-  /** The server was started with XTC on, so it also applies to a request that does not name it. */
-  xtcByDefault?: boolean
+  /** Without it: neither of the two. */
+  defaults?: BasaltDefaults
 }
 
 export interface BasaltFit {
@@ -396,6 +405,22 @@ function thinkingOff(d: Draft, kind: Kind): void {
 }
 
 /**
+ * Names a level for a request that switches thinking on without one, for a model loaded with thinking off. With
+ * llama-server the request wins. Basalt reads the bare switch as no wish at all and stays off; only a level (or the budget
+ * of a Messages request, which stands for one) turns thinking on. "high" is what most of its models think with when none is
+ * named.
+ */
+function thinkingOn(d: Draft, kind: Kind, switches: Json, thinking: Json): void {
+  if (switches.enable_thinking !== true && switches.thinking !== true && !(kind === 'messages' && thinking.type === 'enabled')) return
+  const field = kind === 'messages' ? 'output_config' : 'reasoning'
+  const holder = isObject(d.out[field]) ? d.out[field] : {}
+  if (holder.effort) return
+  if (kind === 'chat') {
+    if (!d.out.reasoning_effort && !switches.reasoning_effort) d.set('reasoning_effort', 'high')
+  } else if (kind !== 'messages' || !thinking.budget_tokens) d.set(field, { ...holder, effort: 'high' })
+}
+
+/**
  * The text of a reply the request has begun: a last message of the assistant with text only. llama-server goes on writing
  * it. Null when there is none; '' when it has no text yet.
  */
@@ -416,7 +441,7 @@ function begunReply(messages: unknown): string | null {
   return text
 }
 
-function fitThinking(d: Draft, kind: Kind): void {
+function fitThinking(d: Draft, kind: Kind, loadedOff: boolean): void {
   if (kind === 'completions') return
   let kwargs = d.out.chat_template_kwargs
   // llama-server reads anything but an object as none, and a switch that is null as not set. Basalt reads it as off.
@@ -463,6 +488,7 @@ function fitThinking(d: Draft, kind: Kind): void {
   d.drop('reasoning_budget_message')
   const off = switches.enable_thinking === false || switches.thinking === false || isOff(kind === 'chat' ? d.out.reasoning_effort : null)
   if (budget === 0 || (off && kind !== 'chat')) thinkingOff(d, kind)
+  else if (loadedOff && !off) thinkingOn(d, kind, switches, thinking)
 
   // Basalt goes on writing a begun reply only with thinking off; with it on the reply counts as finished and a new one
   // starts. The thinking of a reply that has text is over, so nothing is lost. Not for the Responses format, whose
@@ -528,8 +554,14 @@ function fitFormat(d: Draft, kind: Kind): void {
 
 // ---------- The whole request ----------
 
-/** Whether a model with these sampling defaults is started with XTC on (launch.ts), for `xtcByDefault`. */
+/** Whether a model with these sampling defaults is started with XTC on (launch.ts). */
 export const startsWithXtc = (s: Pick<ModelSampling, 'xtcProbability' | 'xtcThreshold'>): boolean => (s.xtcProbability ?? 0) > 0 && (s.xtcThreshold ?? 0) <= 0.5
+
+/** The defaults a model with these load settings is started with: launch.ts passes the options for them under the same conditions. */
+export const basaltDefaults = (config: LoadConfig): BasaltDefaults => ({
+  xtc: startsWithXtc(config.sampling),
+  thinkingOff: config.thinking === 'off' || config.thinkingBudget === 0
+})
 
 /** The request as Basalt takes it, or null when nothing had to change. `body` itself is not touched. */
 export async function fitBasaltRequest(path: string, body: Record<string, unknown>, ctx: BasaltFitContext): Promise<BasaltFit | null> {
@@ -543,14 +575,14 @@ export async function fitBasaltRequest(path: string, body: Record<string, unknow
 
   // Any name is answered by the loaded model, but an empty one is not.
   if (typeof d.out.model === 'string' && !d.out.model.trim()) d.drop('model')
-  fitThinking(d, kind)
+  fitThinking(d, kind, ctx.defaults?.thinkingOff === true)
   fitFormat(d, kind)
   // Without tools there is nothing to choose from, and Basalt refuses a choice that needs one.
   if (isSet(d.out.tool_choice) && d.out.tool_choice !== 'auto' && d.out.tool_choice !== 'none' && !(Array.isArray(d.out.tools) && d.out.tools.length)) d.drop('tool_choice')
   // Counting a Messages request checks these as well.
   fitStop(d, kind)
   if (writes) {
-    fitSamplers(d, ctx.xtcByDefault === true)
+    fitSamplers(d, ctx.defaults?.xtc === true)
     fitLimit(d, kind)
     fitProbabilities(d, kind)
     if (isSet(d.out.stream_options) && !isObject(d.out.stream_options)) d.drop('stream_options')
@@ -565,6 +597,34 @@ export async function fitBasaltRequest(path: string, body: Record<string, unknow
   if (!d.changed && !d.notes.length) return null
   // The app's counting asks for a prompt often, and says nothing new about the request that follows.
   return { body: d.out, notes: writes ? d.notes : [] }
+}
+
+// ---------- Pictures, videos and files ----------
+
+/** The parts of a message whose content Basalt loads (serve/frontend.py, serve/api/documents.py), and the fields that can name it. */
+const MEDIA_PARTS: unknown[] = ['image', 'image_url', 'input_image', 'video', 'video_url', 'input_video', 'document', 'file', 'input_file']
+const MEDIA_FIELDS = ['source', 'image_url', 'video_url', 'input_video', 'file', 'file_url']
+
+/** The file paths and web addresses that a request's parts name, wherever a part can stand: also in a tool's result or a document. */
+function namedSources(v: unknown): string[] {
+  if (Array.isArray(v)) return v.flatMap(namedSources)
+  if (!isObject(v)) return []
+  const named = MEDIA_PARTS.includes(v.type) ? MEDIA_FIELDS.map((key) => v[key]).flatMap((from) => (isObject(from) ? [from.url, from.path, from.file_url] : [from])) : []
+  return [...named.filter((from): from is string => typeof from === 'string' && from !== '' && !/^data:/i.test(from)), ...[v.content, v.output, v.source].flatMap(namedSources)]
+}
+
+/**
+ * The sentence for another program's request that names a file path or a web address as a picture, video or file, or null.
+ * Basalt would open it on this PC and answer with what is in it. It refuses that itself when it is started with
+ * --image-remote-only (launch.ts), but in words for whoever runs the server. `extraArgs`: the ones the model was loaded
+ * with; --image-dir and --image-url-host there allow paths and addresses, and Basalt then checks each one.
+ */
+export function basaltOutsideSource(body: Record<string, unknown>, extraArgs: string): string | null {
+  const allows = (flag: string): boolean => splitArgs(extraArgs).some((token) => token.split('=')[0] === flag)
+  const paths = allows('--image-dir')
+  const addresses = allows('--image-url-host')
+  if (Object.values(body).flatMap(namedSources).every((from) => (/^https?:/i.test(from) ? addresses : paths))) return null
+  return 'File paths and web addresses are not opened for a Basalt model. Send the picture, video or file itself in the request, as a data: URL or as base64 data.'
 }
 
 // ---------- Paths ----------
@@ -619,7 +679,7 @@ const WORDS_KEPT = 5000
 const wordTokens = new Map<string, { started: number; words: Map<string, number[]> }>()
 
 /** What fitting asks the Basalt server at `base`. For one request: the answers can differ after the next load. */
-export function basaltContext(base: string, opts: { send?: Send; signal?: AbortSignal | null; xtcByDefault?: boolean } = {}): BasaltFitContext {
+export function basaltContext(base: string, opts: { send?: Send; signal?: AbortSignal | null; defaults?: BasaltDefaults } = {}): BasaltFitContext {
   const send = opts.send ?? patientFetch
   let limit: AbortSignal | undefined
   const ask = async (path: string, init?: RequestInit): Promise<unknown> => {
@@ -642,7 +702,7 @@ export function basaltContext(base: string, opts: { send?: Send; signal?: AbortS
       return { engine: m.engine, words: kept.words }
     }))
   return {
-    ...(opts.xtcByDefault ? { xtcByDefault: true } : {}),
+    ...(opts.defaults ? { defaults: opts.defaults } : {}),
     biasRules: async () => {
       const engine = (await factsOnce())?.engine
       if (!engine) return null
@@ -670,9 +730,16 @@ const missingAnswer = (message: string): Response =>
 
 /**
  * A request of the app to a Basalt server: fitted, sent without time limits; paths it does not have are answered here (404).
- * `xtcByDefault`: the model was loaded with XTC on (BasaltFitContext).
+ * `defaults`: what the model was loaded with. `onNotes` gets what was changed or left out and matters to the person, before
+ * the request is sent.
  */
-export async function basaltFetch(base: string, path: string, init?: RequestInit, send: Send = patientFetch, xtcByDefault = false): Promise<Response> {
+export async function basaltFetch(
+  base: string,
+  path: string,
+  init?: RequestInit,
+  opts: { send?: Send; defaults?: BasaltDefaults; onNotes?: (notes: string[]) => void } = {}
+): Promise<Response> {
+  const send = opts.send ?? patientFetch
   const method = (init?.method ?? 'GET').toUpperCase()
   const missing = basaltMissing(method, path)
   if (missing) return missingAnswer(missing)
@@ -684,7 +751,8 @@ export async function basaltFetch(base: string, path: string, init?: RequestInit
     } catch {
       // Not JSON: Basalt says so itself.
     }
-    const fitted = isObject(body) ? await fitBasaltRequest(path, body, basaltContext(base, { send, signal: init.signal, xtcByDefault })) : null
+    const fitted = isObject(body) ? await fitBasaltRequest(path, body, basaltContext(base, { send, signal: init.signal, defaults: opts.defaults })) : null
+    if (fitted?.notes.length) opts.onNotes?.(fitted.notes)
     if (fitted) return send(url, { ...init, body: JSON.stringify(fitted.body) })
   }
   return send(url, init)

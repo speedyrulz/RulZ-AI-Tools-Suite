@@ -1,9 +1,9 @@
 /// <reference lib="dom" />
 // Basalt models in the window: what the load form, the memory estimate, the lists and the dialogs show for a .basalt pack,
 // and that a llama.cpp model sees none of it.
-import { createElement, type ComponentType, type ReactNode } from 'react'
+import { act, createElement, type ComponentType, type ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { adapterChoices } from '@shared/adapters'
 import { BASALT_SAMPLERS, type BasaltStatus } from '@shared/basalt'
 import { DEFAULT_LOAD_CONFIG, DEFAULT_SAMPLING, DEFAULT_SETTINGS } from '@shared/defaults'
@@ -12,6 +12,7 @@ import { basaltCards, gpusOf, hasDrafter, kvLabel, mainCard, noPlanText, oneRequ
 import { noDryText, NOT_SUPPORTED, onBasalt, supportsOf } from '../src/renderer/src/lib/cloud'
 import { matchesSearch, valuesOf } from '../src/renderer/src/lib/modelFilters'
 import { gpuHint, sameGpuWarning } from '../src/renderer/src/lib/remote'
+import { miniDom } from './helpers/miniDom'
 
 interface NumberProps { value: number | null; placeholder?: string; min?: number; max?: number; disabled?: boolean; onChange: (v: number | null) => void }
 interface SelectProps { value: string | number; children: ReactNode; onChange: (e: { target: { value: string } }) => void }
@@ -376,6 +377,24 @@ describe('the load form of a Basalt model', () => {
     expect(await form({ model: basaltModel() })).toContain('No card in this PC can run this model')
   })
 
+  it('writes its warnings in the colour that can be read in the light theme', async () => {
+    /** The classes of the element that holds this text itself. */
+    const classesOf = (html: string, words: string): string[] => (html.match(new RegExp(`class="([^"]*)"[^>]*>${words}`))?.[1] ?? '').split(' ')
+    const onOld: LoadConfig = { ...DEFAULT_LOAD_CONFIG, basalt: { ...DEFAULT_LOAD_CONFIG.basalt, gpu: 1 } }
+    expect(classesOf(await form({ model: basaltModel(), config: onOld }), 'Basalt cannot run on the chosen GPU')).toContain('text-warn-text')
+    h.basalt = { ...h.basalt, status: status({ gpus: [], ready: false, problem: 'Basalt is not installed.' }) }
+    h.models = { ...h.models, hardware: { gpus: [TI4060] } }
+    const html = await form({ model: basaltModel() })
+    expect(classesOf(html, 'No card in this PC')).toContain('text-warn-text')
+    // The sentence takes the colour of its box, and only the icon keeps the bright one.
+    expect(html).toMatch(/<div class="[^"]*\btext-warn-text"><svg[^>]*text-warn[ "][^]*?Basalt is not installed\./)
+  })
+
+  it('has room for the longest place to read images in', async () => {
+    await form({ model: basaltModel('qwen35moe', { vision: true }) })
+    expect(selectWith('dynamic')).toMatchObject({ className: 'w-60' })
+  })
+
   it('changes one Basalt setting and keeps the others', async () => {
     const config: LoadConfig = { ...DEFAULT_LOAD_CONFIG, basalt: { ...DEFAULT_LOAD_CONFIG.basalt, gpu: 0, kv: 'nvfp4', ramReserveMiB: 4096, vision: 'off' } }
     const seen: LoadConfig[] = []
@@ -409,6 +428,55 @@ describe('the load form of a Basalt model', () => {
 
   it('leaves the adapters out where each request would need its own strengths', async () => {
     expect(await form({ model: basaltModel(), hideBasaltAdapters: true })).not.toContain('Adapters')
+  })
+
+  describe('its adapters', () => {
+    const q = (id: string): AdapterEntry => adapter(id, 'qwen4exp')
+    const withAdapters = (ids: string[], over: Partial<BasaltStatus>): Promise<string> => {
+      h.basalt = { ...h.basalt, status: status(over) }
+      return form({ model: basaltModel(), config: { ...DEFAULT_LOAD_CONFIG, adapters: ids.map((id) => ({ id, scale: 1 })) } })
+    }
+    beforeEach(() => void (h.models = { ...h.models, adapters: [q('Tide'), q('Reef')] }))
+
+    it('are offered with a Basalt that can load them', async () => {
+      const html = await withAdapters([], { adapters: true })
+      for (const word of ['Tide', 'Reef', 'LoRA adapters are loaded with the model']) expect(html, word).toContain(word)
+      expect(html).not.toMatch(/cannot load/)
+    })
+
+    it('name the versions that cannot load them while it is not known', async () => {
+      expect(await withAdapters([], {})).toContain('Basalt 0.11.0 and older cannot load them.')
+    })
+
+    it('are not offered with a Basalt that cannot load them', async () => {
+      const html = await withAdapters([], { adapters: false })
+      expect(html).toContain('This version of Basalt cannot load adapters.')
+      expect(html).not.toMatch(/Tide|Reef|Switch off/)
+    })
+
+    it('that are ticked already can still be switched off there', async () => {
+      const html = await withAdapters(['Reef'], { adapters: false })
+      expect(html).toContain('This version of Basalt cannot load adapters. Switch off the ones below, or the model does not load.')
+      expect(html).toContain('Reef')
+      expect(html).not.toContain('Tide')
+    })
+
+    it('can be unticked even when their path cannot be used', async () => {
+      h.models = { ...h.models, adapters: [{ ...q('Tide'), path: 'a,b.gguf' }, { ...q('Reef'), path: 'c,d.gguf' }] }
+      const boxes = (await withAdapters(['Reef'], {})).match(/<input type="checkbox"[^>]*>(?=<span class="min-w-0 truncate" title="(?:Tide|Reef)")/g)!
+      expect(boxes.map((b) => b.includes('disabled'))).toEqual([true, false])
+      // A llama.cpp model has its own way with those.
+      h.models = { ...h.models, adapters: [{ ...adapter('Reef', 'llama'), path: 'c,d.gguf' }] }
+      expect(await form({ model: llamaModel, config: { ...DEFAULT_LOAD_CONFIG, adapters: [{ id: 'Reef', scale: 1 }] } })).toMatch(/<input type="checkbox"[^>]*disabled=""[^>]*>(?=<span class="min-w-0 truncate" title="Reef")/)
+    })
+
+    it('of a llama.cpp model do not depend on Basalt', async () => {
+      h.basalt = { ...h.basalt, status: status({ adapters: false }) }
+      h.models = { ...h.models, adapters: [adapter('Tide', 'llama')] }
+      const html = await form({ model: llamaModel })
+      expect(html).toContain('Tide')
+      expect(html).toContain('each chat can change it while the model stays loaded')
+    })
   })
 
   it('says in one line why Basalt cannot load models now, with the way to Settings', async () => {
@@ -448,6 +516,15 @@ describe('the memory estimate of a Basalt model', () => {
     expect(text).not.toContain('CPU')
   })
 
+  it('says how much more lies in RAM with the whole context in use', () => {
+    const notes = (cpuExpertBytes: number, expertRamFullBytes?: number, verdict: MemoryEstimate['verdict'] = 'partial'): string[] => planNotes(estimate({ verdict, cpuExpertBytes }, { maxContext: null, expertRamFullBytes }))
+    expect(notes(0, 3 * GB)).toEqual(['All experts are on the GPU at first. Once the whole context is in use, 3.0 GB of them are in RAM, because the KV cache takes their room. That is slower.'])
+    expect(notes(20 * GB, 23 * GB)).toEqual(['20.0 GB of experts stay in RAM, and 23.0 GB once the whole context is in use, because the KV cache takes their room. That is slower.'])
+    // The same number twice says nothing.
+    for (const full of [20 * GB, 20 * GB + 1, undefined]) expect(notes(20 * GB, full)).toEqual(['20.0 GB of experts stay in RAM, which is slower.'])
+    expect(notes(0, 0, 'fits')).toEqual([])
+  })
+
   it('has no numbers without a plan, only the reason', async () => {
     const none = estimate({ verdict: 'unknown', gpuBytes: 0, kvBytes: null, cpuExpertBytes: 0 }, { source: 'file', kv: null, expertGpuBytes: 0, maxContext: null })
     h.basalt = { ...h.basalt, status: status({ ready: false }) }
@@ -474,6 +551,126 @@ describe('the memory estimate of a Basalt model', () => {
     expect(await badge(llama)).toContain('Partly on CPU')
     expect(await view(llama)).not.toContain('Basalt')
     expect(await badge(estimate())).toContain('Partly in RAM')
+  })
+})
+
+describe('the memory estimate while Basalt works it out', () => {
+  const WORKING = 'Working out the memory...'
+  // The other tests draw on the server: they have no document, and a window that answers nothing.
+  const plain = globalThis.window
+  let unmount: (() => Promise<void>) | undefined
+  afterEach(async () => {
+    await unmount?.()
+    unmount = undefined
+    vi.useRealTimers()
+    vi.stubGlobal('window', plain)
+    vi.stubGlobal('document', undefined)
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', false)
+  })
+
+  /** The estimate and its badge as the load window shows them; `answer` gives the answer to the oldest request that has none. */
+  async function open() {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const asked: ((e: MemoryEstimate) => void)[] = []
+    vi.stubGlobal('window', { ...plain, rulz: { invoke: () => new Promise((answer) => asked.push(answer)), on: () => () => undefined } })
+    const box = miniDom()
+    const { createRoot } = await import('react-dom/client')
+    const { useEstimate, EstimateView, FitBadge } = await load<{ useEstimate: (id: string, c: LoadConfig) => MemoryEstimate | null; EstimateView: ComponentType<{ estimate: MemoryEstimate | null }>; FitBadge: ComponentType<{ estimate: MemoryEstimate | null }> }>(
+      'components/models/EstimateView.tsx'
+    )
+    const Shown = ({ modelId, config }: { modelId: string; config: LoadConfig }): ReactNode => {
+      const e = useEstimate(modelId, config)
+      return createElement('div', null, createElement(EstimateView, { estimate: e }), createElement('footer', null, createElement(FitBadge, { estimate: e })))
+    }
+    const root = createRoot(box as unknown as Element)
+    unmount = () => act(async () => root.unmount())
+    return {
+      show: (modelId: string, context: number) => act(async () => root.render(createElement(Shown, { modelId, config: { ...DEFAULT_LOAD_CONFIG, contextLength: context } }))),
+      pass: (ms: number) => act(async () => void vi.advanceTimersByTime(ms)),
+      answer: (e: MemoryEstimate) => act(async () => asked.shift()!(e)),
+      text: () => box.textContent,
+      badge: () => box.querySelector('footer')!.textContent,
+      dimmed: () => box.all((n) => (n.getAttribute('class') ?? '').includes('opacity-50')).length > 0
+    }
+  }
+  const fits = estimate({ verdict: 'fits', cpuExpertBytes: 0 }, { kv: 'int8' })
+
+  it('says so from the first moment on, without numbers', async () => {
+    const at = await open()
+    await at.show('qwen.basalt', 8192)
+    expect(at.badge()).toBe(WORKING)
+    expect(at.text()).toBe(`Estimated memory${WORKING}${WORKING}`)
+    await at.pass(200)
+    await at.answer(fits)
+    expect(at.badge()).toBe('Fits in VRAM')
+    expect(at.text()).toContain('KV cache (int8)')
+    expect(at.text()).not.toContain(WORKING)
+  })
+
+  it('dims the numbers of the settings before until the newest request is answered', async () => {
+    const at = await open()
+    await at.show('qwen.basalt', 8192)
+    await at.pass(200)
+    await at.answer(fits)
+    await at.pass(1000)
+    await at.show('qwen.basalt', 16384)
+    // An answer Basalt gave before comes at once, and nothing blinks for it.
+    await at.pass(400)
+    expect([at.badge(), at.dimmed()]).toEqual(['Fits in VRAM', false])
+    await at.pass(100)
+    expect([at.badge(), at.dimmed()]).toEqual([WORKING, true])
+    expect(at.text()).toContain('KV cache (int8)')
+    // Changed once more: the answer for the settings in between does not count, and it stays dimmed.
+    await at.show('qwen.basalt', 32768)
+    expect([at.badge(), at.dimmed()]).toEqual([WORKING, true])
+    await at.pass(200)
+    await at.answer(fits)
+    expect([at.badge(), at.dimmed()]).toEqual([WORKING, true])
+    await at.answer(estimate())
+    expect([at.badge(), at.dimmed()]).toEqual(['Partly in RAM', false])
+    await at.pass(1000)
+    expect(at.badge()).toBe('Partly in RAM')
+  })
+
+  it('does not blink when the answer comes at once', async () => {
+    const at = await open()
+    await at.show('qwen.basalt', 8192)
+    await at.pass(200)
+    await at.answer(fits)
+    for (const context of [16384, 32768]) {
+      await at.show('qwen.basalt', context)
+      await at.pass(200)
+      await at.answer(fits)
+      await at.pass(1000)
+      expect(at.badge()).toBe('Fits in VRAM')
+    }
+  })
+
+  it('never shows the numbers of another model', async () => {
+    const other = { ...basaltModel(), id: 'other.basalt' }
+    setModels([basaltModel(), other])
+    const at = await open()
+    await at.show('qwen.basalt', 8192)
+    await at.pass(200)
+    await at.answer(fits)
+    await at.show('other.basalt', 8192)
+    expect(at.badge()).toBe(WORKING)
+    expect(at.text()).not.toContain('KV cache')
+  })
+
+  it('leaves the estimate of a llama.cpp model as it is until the new one is here', async () => {
+    const at = await open()
+    await at.show('small.gguf', 8192)
+    expect(at.text()).toBe('')
+    await at.pass(200)
+    await at.answer(estimate({ verdict: 'fits' }, null))
+    expect(at.badge()).toBe('Fits in VRAM')
+    await at.show('small.gguf', 16384)
+    await at.pass(5000)
+    expect([at.badge(), at.dimmed()]).toEqual(['Fits in VRAM', false])
+    await at.answer(estimate({}, null))
+    expect(at.badge()).toBe('Partly on CPU (slower)')
   })
 })
 

@@ -167,9 +167,10 @@ function applyUsage(out: UsageInfo, j: unknown): void {
     if (u.prompt_tokens === undefined && count(u.cache_read_input_tokens)) out.cachedTokens = u.cache_read_input_tokens
   }
   if (o.timings) {
-    if (o.timings.prompt_n !== undefined) out.promptTokens = o.timings.prompt_n + (count(o.timings.cache_n) ? o.timings.cache_n : 0)
-    if (o.timings.predicted_n !== undefined) out.completionTokens = o.timings.predicted_n
-    if (o.timings.predicted_per_second !== undefined) out.tokensPerSecond = o.timings.predicted_per_second
+    // Basalt writes null for a speed it could not measure.
+    if (count(o.timings.prompt_n)) out.promptTokens = o.timings.prompt_n + (count(o.timings.cache_n) ? o.timings.cache_n : 0)
+    if (count(o.timings.predicted_n)) out.completionTokens = o.timings.predicted_n
+    if (count(o.timings.predicted_per_second)) out.tokensPerSecond = o.timings.predicted_per_second
     if (count(o.timings.cache_n)) out.cachedTokens = o.timings.cache_n
     // Both servers leave the draft counts out when the request drafted nothing.
     if (count(o.timings.draft_n) && o.timings.draft_n > 0 && count(o.timings.draft_n_accepted)) {
@@ -522,6 +523,35 @@ export function parseRemoteLoadPatch(raw: unknown): { ok: true; patch: RemoteLoa
   const issue = r.error.issues[0]
   const where = issue.path.join('.') || 'config'
   return { ok: false, error: `${where}: ${issue.message}` }
+}
+
+/** The API's load settings that a Basalt model has too (basalt/launch.ts). The others are llama.cpp's. */
+const BASALT_LOAD_KEYS = new Set<string>(['contextLength', 'parallel', 'thinking', 'reasoningEffort', 'thinkingBudget', 'adapters', 'sampling'] satisfies RemoteLoadKey[])
+const isDry = (key: string): boolean => key.startsWith('dry')
+
+/**
+ * A client's change for a Basalt model, without the settings only llama.cpp has. One that differs from `current` (what
+ * the client was shown) is refused, because it would be saved and change nothing. The same value again asks for no change:
+ * a form may send back all it was given.
+ */
+export function basaltLoadPatch(patch: RemoteLoadPatch, current: RemoteLoadView, name: string): { ok: true; patch: RemoteLoadPatch } | { ok: false; error: string } {
+  const changed: string[] = []
+  const without = (values: object, shown: object, foreign: (key: string) => boolean, prefix = ''): object =>
+    Object.fromEntries(
+      Object.entries(values).filter(([key, v]) => {
+        if (!foreign(key)) return true
+        if (JSON.stringify(v) !== JSON.stringify((shown as Record<string, unknown>)[key])) changed.push(prefix + key)
+        return false
+      })
+    )
+  const out = without(patch, current, (key) => !BASALT_LOAD_KEYS.has(key)) as RemoteLoadPatch
+  if (out.sampling) out.sampling = without(out.sampling, current.sampling, isDry, 'sampling.')
+  if (!changed.length) return { ok: true, patch: out }
+  const names = changed.length > 1 ? `${changed.slice(0, -1).join(', ')} and ${changed.at(-1)} do` : `${changed[0]} does`
+  return {
+    ok: false,
+    error: `${names} nothing for ${name}, because it runs on Basalt and not on llama.cpp. Choose its GPUs, KV cache format, drafter and image encoder in its load settings in RulZ LLM Suite.`
+  }
 }
 
 /** The part of a load config the API shows and accepts. */

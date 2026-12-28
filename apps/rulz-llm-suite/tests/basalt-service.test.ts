@@ -189,7 +189,7 @@ describe('a PC without Basalt', () => {
   it('starts no program, asks nobody and writes nothing', async () => {
     const s = service()
     const st = await s.status()
-    expect(st).toMatchObject({ source: null, folder: null, version: null, ready: false, checks: [], gpus: [], busy: null, latest: null, updateAvailable: false, problem: 'Basalt is not installed. Install it in Settings, under Basalt.' })
+    expect(st).toMatchObject({ source: null, folder: null, version: null, ready: false, checks: [], gpus: [], busy: null, latest: null, updateAvailable: false, adapters: undefined, leftovers: false, problem: 'Basalt is not installed. Install it in Settings, under Basalt.' })
     await expect(s.launch()).rejects.toThrow('Basalt is not installed. Install it in Settings, under Basalt.')
     await s.refresh()
     const seen = statuses.length
@@ -335,6 +335,19 @@ describe('installing', () => {
     expect(await done(s)).toMatchObject({ source: null, outcome: { ok: false, message: 'Stopped. Basalt was not installed.' } })
   })
 
+  it('keeps what a first install downloaded before it failed, says so by itself and can remove it', async () => {
+    settings.repo = 'someone/basalt'
+    serve('someone/basalt', release('0.11.0'))
+    pc.pythonWorks = false
+    const s = service()
+    expect((await s.status()).leftovers).toBe(false)
+    await s.install()
+    await vi.waitFor(() => expect(statuses.at(-1)).toMatchObject({ source: null, busy: null, outcome: { ok: false }, leftovers: true }), { timeout: 10_000 })
+    expect(readdirSync(dataDir).sort()).toEqual(['cublas', 'uv'])
+    expect(await s.remove()).toMatchObject({ source: null, leftovers: false, outcome: null })
+    expect(existsSync(dataDir)).toBe(false)
+  })
+
   it('ends everything at once when the app quits, and starts nothing after that', async () => {
     settings.repo = 'someone/basalt'
     serve('someone/basalt', release('0.11.0'))
@@ -396,6 +409,18 @@ describe('updating', () => {
     expect(programs()).toEqual([])
   })
 
+  it('offers a release that was built anew under the same number', async () => {
+    const s = await installed('0.11.0')
+    expect((await s.check()).updateAvailable).toBe(false)
+    serve('someone/basalt', release('0.11.0', 'b'.repeat(64)))
+    expect(await s.check()).toMatchObject({ version: '0.11.0', latest: { version: '0.11.0' }, updateAvailable: true })
+    await s.install()
+    expect(await done(s)).toMatchObject({ ready: true, updateAvailable: false, outcome: { ok: true, message: 'Basalt 0.11.0 is installed.' } })
+    expect(versions()).toEqual(['0.11.0-bbbbbbbb'])
+    // Only the program is another one.
+    expect(downloads).toHaveLength(1)
+  })
+
   it('checks and completes the newest version when it is installed already', async () => {
     const s = await installed('0.11.0')
     rmSync(join(dataDir, versions()[0], '.venv'), { recursive: true })
@@ -428,8 +453,8 @@ describe('looking at it', () => {
     expect(Number(spawned[0].args[3])).toBeGreaterThan(1023)
     // The card's number is its place in the list, not nvidia-smi's.
     expect(st.gpus).toEqual([
-      { index: 0, name: 'NVIDIA GeForce RTX 5060 Ti', arch: '12.0', vramMiB: 16311, main: true },
-      { index: 1, name: 'NVIDIA GeForce RTX 4060 Ti', arch: '8.9', vramMiB: 8188, main: false }
+      { index: 0, smi: 1, name: 'NVIDIA GeForce RTX 5060 Ti', arch: '12.0', vramMiB: 16311, main: true },
+      { index: 1, smi: 0, name: 'NVIDIA GeForce RTX 4060 Ti', arch: '8.9', vramMiB: 8188, main: false }
     ])
     env.CUDA_VISIBLE_DEVICES = 'GPU-a,GPU-b'
     pc.cards = [TI4060, TI5060]
@@ -440,6 +465,59 @@ describe('looking at it', () => {
     expect(spawned).toHaveLength(3)
     await s.refresh()
     expect(spawned).toHaveLength(4)
+  })
+
+  it('looks again for a load after a check that failed, once for all loads that wait, and not for an estimate', async () => {
+    await installed('0.11.0')
+    let blocked = true
+    const s = service({
+      spawn: (exe, args, o) => {
+        if (!blocked) return spawnFake(exe, args, o)
+        spawned.push({ exe, args, cwd: o.cwd, env: o.env, child: null as unknown as ChildProcess })
+        throw new Error('spawn EPERM')
+      }
+    })
+    // Nothing is remembered yet, so the answer is a new one and is not asked for twice.
+    await expect(s.launch(true)).rejects.toThrow('Basalt could not be started (spawn EPERM). A virus scanner may have blocked it. Allow it, then try again.')
+    expect(spawned).toHaveLength(1)
+    await expect(s.launch(true)).rejects.toThrow('spawn EPERM')
+    expect(spawned).toHaveLength(2)
+
+    blocked = false
+    // The load form asks for an estimate at every change, and the check can take two minutes.
+    await expect(s.launch()).rejects.toThrow('spawn EPERM')
+    expect((await s.status()).ready).toBe(false)
+    expect(spawned).toHaveLength(2)
+    expect((await Promise.all([s.launch(true), s.launch(true)])).map((l) => l.version)).toEqual(['0.11.0', '0.11.0'])
+    expect(spawned).toHaveLength(3)
+    expect(statuses.at(-1)).toMatchObject({ ready: true, problem: null })
+    // One that works is remembered for loads too.
+    await s.launch(true)
+    expect(spawned).toHaveLength(3)
+  })
+
+  it('does not look again for a load while it is being set up', async () => {
+    const s = await installed('0.11.0')
+    rmSync(join(dataDir, versions()[0], '.venv'), { recursive: true })
+    expect((await s.refresh()).ready).toBe(false)
+    pc.uv = 'hangs'
+    await s.prepare()
+    await vi.waitFor(() => expect(programs()).toContain('uv.exe sync'), { timeout: 10_000 })
+    const count = spawned.length
+    await expect(s.launch(true)).rejects.toThrow('Basalt is being set up. Try again when that is done.')
+    expect(spawned).toHaveLength(count)
+    s.cancel()
+    await done(s)
+  })
+
+  it('says whether this Basalt takes adapters, as far as its table of options can be read', async () => {
+    const s = await installed('0.11.0')
+    expect((await s.status()).adapters).toBe(false)
+    const table = join(dataDir, versions()[0], 'data', 'flags.toml')
+    writeFileSync(table, '[engine]\nadapter.flag = {value = "FILE[,...]", type = "string"}\n')
+    expect((await s.refresh()).adapters).toBe(true)
+    rmSync(table)
+    expect(await s.refresh()).toMatchObject({ ready: true, adapters: undefined })
   })
 
   it('gives loads the program, its options and an environment with cuBLAS first on the PATH', async () => {
@@ -596,6 +674,17 @@ describe('a folder of your own', () => {
     expect(existsSync(join(own, 'bin', 'basalt.exe'))).toBe(true)
   })
 
+  it('leaves files that can be removed once the field is emptied', async () => {
+    settings.folder = own
+    const s = service()
+    await s.prepare()
+    expect((await done(s)).leftovers).toBe(false)
+    settings.folder = ''
+    expect(await s.status()).toMatchObject({ source: null, leftovers: true })
+    expect((await s.remove()).leftovers).toBe(false)
+    expect([existsSync(dataDir), existsSync(join(own, 'bin', 'basalt.exe'))]).toEqual([false, true])
+  })
+
   it('keeps an environment that runs with another Python: uv would otherwise delete it', async () => {
     settings.folder = own
     touch(venvPython(own))
@@ -636,6 +725,14 @@ describe('removing', () => {
     await expect(s.remove()).rejects.toThrow('nothing to remove')
   })
 
+  it('gives no Basalt to a load that was waiting for one when Remove was pressed', async () => {
+    const s = await installed('0.11.0')
+    const load = s.launch(true)
+    const removed = s.remove()
+    await expect(load).rejects.toThrow('Basalt is being removed.')
+    expect((await removed).source).toBeNull()
+  })
+
   it('leaves the Python and the cuBLAS that a folder of your own uses', async () => {
     const s = await installed('0.11.0')
     const own = join(dir, 'own')
@@ -660,5 +757,67 @@ describe('a start after a crash', () => {
     const state = JSON.parse(readFileSync(join(dataDir, 'state.json'), 'utf8')) as object
     writeFileSync(join(dataDir, 'state.json'), JSON.stringify({ ...state, dir: join('..', '..', 'elsewhere') }))
     expect((await service().status()).source).toBeNull()
+  })
+
+  it.each([
+    ['cut off', '{"dir": "0.11'],
+    ['empty', ''],
+    ['full of zeros', '\0'.repeat(90)]
+  ])('goes on with the installed build when the state file is %s', async (_what, text) => {
+    await installed('0.11.0')
+    const [build] = versions()
+    writeFileSync(join(dataDir, 'state.json'), text)
+    const s = service()
+    expect(await s.status()).toMatchObject({ source: 'app', version: '0.11.0', ready: true, updateAvailable: false })
+    expect(JSON.parse(readFileSync(join(dataDir, 'state.json'), 'utf8'))).toEqual({ dir: build, version: '0.11.0', repo: 'someone/basalt' })
+    // Work waits for the clearing up, so this is what it left.
+    await s.prepare()
+    await done(s)
+    expect(readdirSync(dataDir).sort()).toEqual([build, 'cublas', 'state.json', 'uv'])
+    expect(downloads).toEqual([])
+  })
+
+  it('deletes no build while it is not known which one is in use', async () => {
+    await installed('0.11.0')
+    const build = versions()[0]
+    unpackBasalt(join(dataDir, '0.12.0-01234567'))
+    writeFileSync(join(dataDir, 'state.json'), '{')
+    const s = service()
+    expect(await s.status()).toMatchObject({ source: null, version: null, leftovers: true })
+    // Work waits for the clearing up, so this is what it left.
+    served = {}
+    await s.install()
+    expect((await done(s)).outcome?.ok).toBe(false)
+    expect(versions()).toEqual([build, '0.12.0-01234567'])
+
+    serve('someone/basalt', release('0.13.0'))
+    await s.install()
+    expect(await done(s)).toMatchObject({ version: '0.13.0', ready: true })
+    // Known again: the others go, and the damaged file with them.
+    expect(readdirSync(dataDir).sort()).toEqual([versions()[0], 'cublas', 'state.json', 'uv'])
+    expect(versions()).toHaveLength(1)
+  })
+
+  it('removes builds too when it is not known which one is in use', async () => {
+    await installed('0.11.0')
+    unpackBasalt(join(dataDir, '0.12.0-01234567'))
+    writeFileSync(join(dataDir, 'state.json'), '{')
+    expect(await service().remove()).toMatchObject({ source: null, leftovers: false })
+    expect(existsSync(dataDir)).toBe(false)
+  })
+
+  it('does not take a build for the installed one that is only being installed', async () => {
+    const before = await installed('0.11.0')
+    rmSync(join(dataDir, versions()[0], 'bin', 'basalt.exe'))
+    writeFileSync(join(dataDir, 'state.json'), '{')
+    pc.uv = 'hangs'
+    expect((await before.status()).source).toBeNull()
+    await before.install()
+    await vi.waitFor(() => expect(programs()).toContain('uv.exe sync'), { timeout: 10_000 })
+    expect(existsSync(join(dataDir, versions()[0], 'bin', 'basalt.exe'))).toBe(true)
+    expect((await before.status()).source).toBeNull()
+    expect(existsSync(join(dataDir, 'state.json'))).toBe(false)
+    before.cancel()
+    expect(await done(before)).toMatchObject({ source: null, outcome: { message: 'Stopped. Basalt was not installed.' }, problem: 'Basalt is not installed. Install it in Settings, under Basalt.' })
   })
 })

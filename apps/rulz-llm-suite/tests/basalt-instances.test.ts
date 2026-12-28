@@ -44,6 +44,8 @@ class FakeProc extends EventEmitter {
   stdout = new EventEmitter()
   stderr = new EventEmitter()
   dead = false
+  /** The requests it got, without the ones about its health. */
+  readonly asked: string[] = []
   readonly server: Server
   constructor(
     readonly name: string,
@@ -55,6 +57,7 @@ class FakeProc extends EventEmitter {
   ) {
     super()
     this.server = createServer((req, res) => {
+      if (req.url !== '/health') this.asked.push(`${req.method} ${req.url}`)
       const { code, body } =
         req.url === '/health' ? health() : req.url === '/props' ? { code: 200, body: { default_generation_settings: { n_ctx: 8192 }, modalities: { vision: true } } } : { code: 404, body: {} }
       res.writeHead(code, { 'Content-Type': 'application/json' }).end(JSON.stringify(body))
@@ -79,10 +82,14 @@ interface RigOptions {
   needs?: Record<string, number>
   unloadPrevious?: boolean
   config?: Partial<Omit<LoadConfig, 'basalt'>> & { basalt?: Partial<BasaltLoad> }
-  launch?: () => Promise<BasaltLaunch>
+  launch?: (again?: boolean) => Promise<BasaltLaunch>
   /** Basalt cannot say what a model needs. */
   noPlan?: boolean
   maxContext?: number
+  /** The pack has an image encoder of this size. */
+  visionBytes?: number
+  /** Every run of Basalt's planner waits for this. */
+  planning?: () => Promise<void>
   deps?: Partial<InstanceManagerDeps>
 }
 
@@ -91,7 +98,7 @@ const LAUNCH: BasaltLaunch = {
   dir: 'basalt',
   version: '0.11.0',
   env: { PATH: 'cublas' },
-  flags: new Set(['model', 'alias', 'host', 'port', 'gpu', 'max-context', 'kv', 'health-loading', 'fit-max-tokens', 'more-samplers', 'gbnf-grammar', 'totals-file', 'gpu-plan', 'plan-reclaim-mib', 'spec']),
+  flags: new Set(['model', 'alias', 'host', 'port', 'gpu', 'max-context', 'kv', 'health-loading', 'fit-max-tokens', 'more-samplers', 'gbnf-grammar', 'totals-file', 'image-remote-only', 'vision', 'reasoning-effort', 'gpu-plan', 'plan-reclaim-mib', 'spec']),
   gpus: [
     { index: 0, name: '4060 Ti', arch: '8.9', vramMiB: 16384, main: false },
     { index: 1, name: '5060 Ti', arch: '12.0', vramMiB: 16384, main: true }
@@ -111,6 +118,8 @@ class Rig {
   free: number
   /** Memory of an ended server that the card still shows as used, for this many readings. */
   lag = 0
+  /** The same for readings of the cards by nvidia-smi. */
+  lateReadings = 0
   private late = 0
   private pid = 100
   readonly mgr: InstanceManager
@@ -122,6 +131,7 @@ class Rig {
       launch: o.launch ?? (async () => LAUNCH),
       run: async (_exe, args) => {
         this.plans.push(args)
+        await o.planning?.()
         return { code: 0, stdout: JSON.stringify(o.noPlan ? { memory: null, memory_reason: 'no dry run' } : this.plan(args)), lines: [], error: null, timedOut: false }
       }
     })
@@ -151,7 +161,11 @@ class Rig {
         const free = freeForFit(gpus(), 64 * G, cfg, this.mgr.list(), freed)
         return m.engine ? this.planner.estimate(m, cfg, free) : llamaEstimate(m.id, free.gpus![1].freeBytes)
       },
-      refreshHardware: async () => true,
+      refreshHardware: async () => {
+        if (this.lateReadings && !--this.lateReadings) this.giveBack()
+        return true
+      },
+      gpuReading: gpus,
       vramSettleMs: 1,
       loadSettleMs: 5000,
       pidFile: join(dir, 'pids.json'),
@@ -165,7 +179,7 @@ class Rig {
         const holds = basalt ? Math.min(this.free, 14 * G) : (o.needs?.[name] ?? G)
         this.free -= holds
         const proc = new FakeProc(name, this.pid++, args, holds, basalt && o.health ? o.health : () => LOADED, () => {
-          if (this.lag) this.late += holds
+          if (this.lag || this.lateReadings) this.late += holds
           else this.free += holds
         })
         this.procs.set(name, proc)
@@ -192,17 +206,19 @@ class Rig {
     return {
       ...base,
       engine: 'basalt',
-      basalt: { expertBytes: 16 * G, visionBytes: 0, drafterBytes: 0, drafters: [], vision: false, parts: 1 },
+      basalt: { expertBytes: 16 * G, visionBytes: this.o.visionBytes ?? 0, drafterBytes: 0, drafters: [], vision: !!this.o.visionBytes, parts: 1 },
       info: { architecture: 'qwen4exp', contextLength: this.o.maxContext ?? 262144, expertCount: 256, expertUsedCount: 8 } as ModelEntry['info']
     }
   }
 
+  private giveBack(): void {
+    this.free += this.late
+    this.late = 0
+  }
+
   /** What Basalt would answer: the card as it is, or an empty one with --plan-reclaim-mib. */
   private plan(args: string[]): unknown {
-    if (!args.includes('--plan-reclaim-mib') && this.lag && !--this.lag) {
-      this.free += this.late
-      this.late = 0
-    }
+    if (!args.includes('--plan-reclaim-mib') && this.lag && !--this.lag) this.giveBack()
     const free = args.includes('--plan-reclaim-mib') ? CARD : this.free
     const context = Number(args[args.indexOf('--max-context') + 1])
     const kv = context * PER_TOKEN
@@ -236,6 +252,9 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
 })
 
+const never = (): Promise<never> => new Promise(() => undefined)
+/** The entry of a Basalt load that has no server yet. */
+const CHECKING = { status: 'loading', stage: 'Checking memory', port: 0, pid: null, estimate: null }
 const argOf = (args: string[], flag: string): string | undefined => (args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined)
 
 describe('starting a Basalt model', () => {
@@ -303,6 +322,245 @@ describe('starting a Basalt model', () => {
     const unknown = new Rig({ config: { contextLength: null }, noPlan: true })
     expect((await unknown.mgr.load('basalt-a', null)).estimate).toMatchObject({ verdict: 'unknown', perGpu: [] })
     expect(argOf(unknown.spawned[0].args, '--max-context')).toBe('65536')
+  })
+
+  it('an open context leaves room for an image encoder that stays on the GPU, as the load settings show it', async () => {
+    const context = async (vision: BasaltLoad['vision']): Promise<number> => {
+      const rig = new Rig({ config: { contextLength: null, basalt: { vision } }, maxContext: 1_000_000, visionBytes: G })
+      const cfg = { ...DEFAULT_LOAD_CONFIG, contextLength: null, basalt: { ...DEFAULT_LOAD_CONFIG.basalt, vision } }
+      const card = { index: 1, name: '5060 Ti', freeBytes: CARD, totalBytes: CARD }
+      await rig.planner.prime(rig.model('basalt-a'), cfg)
+      const shown = rig.planner.estimate(rig.model('basalt-a'), cfg, { vramBytes: CARD, ramBytes: 64 * G, gpus: [card] }).contextLength
+      const info = await rig.mgr.load('basalt-a', null)
+      expect(argOf(rig.spawned[0].args, '--max-context'), vision).toBe(String(shown))
+      expect(info.estimate!.contextLength).toBe(shown)
+      return shown!
+    }
+    const without = await context('dynamic')
+    expect(without - (await context('gpu'))).toBeGreaterThan((G / PER_TOKEN) * 0.9)
+  })
+
+  it('an open context waits until the cards show the memory of what was unloaded for the load', async () => {
+    const open = { unloadPrevious: true, needs: { llama: 8 * G }, config: { contextLength: null }, maxContext: 1_000_000 }
+    const alone = new Rig(open)
+    await alone.mgr.load('basalt-a', null)
+    const rig = new Rig(open)
+    await rig.mgr.load('llama', null)
+    rig.lateReadings = 3
+    await rig.mgr.load('basalt-a', null)
+    expect(argOf(rig.spawned[1].args, '--max-context')).toBe(argOf(alone.spawned[0].args, '--max-context'))
+    expect(rig.plans).toHaveLength(1)
+    // A context that is set does not depend on it: Basalt is asked at once.
+    const set = new Rig({ ...open, config: {} })
+    await set.mgr.load('llama', null)
+    set.lateReadings = 2
+    await set.mgr.load('basalt-a', null)
+    expect(argOf(set.spawned[1].args, '--max-context')).toBe('8192')
+    expect(set.lateReadings).toBe(1)
+  })
+
+  it('looks at Basalt once more when the last answer was a problem', async () => {
+    const asked: (boolean | undefined)[] = []
+    const launch = async (again?: boolean): Promise<BasaltLaunch> => {
+      asked.push(again)
+      if (!again) throw new Error('Basalt did not answer in time.')
+      return LAUNCH
+    }
+    const rig = new Rig({ launch })
+    expect((await rig.mgr.load('basalt-a', null)).status).toBe('ready')
+    // The memory plan and everything else a preview needs does not start a new check.
+    expect(asked).toEqual([true])
+  })
+
+  it('the adapters run at the strengths of the start, and Basalt is not told any others', async () => {
+    const adapters = ['tone', 'style', 'none'].map((id) => ({ id, name: id, path: join('loras', `${id}.safetensors`) }) as AdapterEntry)
+    const rig = new Rig({
+      launch: async () => ({ ...LAUNCH, flags: new Set([...LAUNCH.flags!, 'adapter']) }),
+      config: { adapters: [{ id: 'tone', scale: 0.5 }, { id: 'none', scale: 0 }, { id: 'style', scale: 1 }] },
+      deps: { getAdapter: (id) => adapters.find((a) => a.id === id) }
+    })
+    const info = await rig.mgr.load('basalt-a', null)
+    expect(rig.spawned[0].args.filter((_, i, all) => all[i - 1] === '--adapter')).toEqual([`${join('loras', 'tone.safetensors')},scale=0.5`, `${join('loras', 'style.safetensors')},scale=1`])
+    expect(info.adapters.map((a) => [a.name, a.scale])).toEqual([['tone', 0.5], ['none', 0], ['style', 1]])
+    expect(rig.procs.get('basalt-a')!.asked).toEqual(['GET /props'])
+    const log = rig.mgr.getLog(info.instanceId).filter((l) => /adapter/i.test(l) && !l.startsWith('$'))
+    expect(log).toEqual(['[adapter] tone at strength 0.5, for every request', '[adapter] style at strength 1, for every request'])
+  })
+})
+
+describe('while the memory for a Basalt model is checked', () => {
+  it('it is listed as loading, holds nothing and belongs to Basalt', async () => {
+    let go!: () => void
+    const rig = new Rig({ planning: () => new Promise<void>((r) => (go = r)) })
+    const load = rig.mgr.load('basalt-a', null)
+    await vi.waitFor(() => expect(rig.plans).toHaveLength(1))
+    expect(rig.mgr.list()).toMatchObject([{ ...CHECKING, modelId: 'basalt-a', engine: 'basalt' }])
+    // The window was told, and an update of llama.cpp is not held up.
+    expect(rig.changes.at(-1)).toMatchObject([CHECKING])
+    expect(rig.mgr.localActivity()).toEqual([])
+    const { instanceId } = rig.mgr.list()[0]
+    // The same model asked for again waits for this load.
+    const second = rig.mgr.load('basalt-a', null)
+    go()
+    expect(await load).toMatchObject({ instanceId, status: 'ready', pid: 100, port: expect.any(Number) })
+    expect((await second).instanceId).toBe(instanceId)
+    expect(rig.mgr.list()[0].port).toBeGreaterThan(0)
+    expect(rig.events).toEqual(['spawn basalt-a'])
+  })
+
+  // Each of the waits before the server is started: a rig, what comes before the load, and how to tell that it waits there.
+  const waits: Record<string, () => { rig: Rig; before: () => Promise<unknown>; there: (rig: Rig) => boolean }> = {
+    'for another load': () => {
+      const rig = new Rig({ free: 64 * G, health: () => loading(20) })
+      return { rig, before: async () => void rig.mgr.load('basalt-b', null).catch(() => undefined), there: (r) => r.mgr.list().length === 2 }
+    },
+    'for the plan': () => ({ rig: new Rig({ planning: never }), before: async () => undefined, there: (r) => r.plans.length === 1 }),
+    'between two plans': () => {
+      const rig = new Rig({ unloadPrevious: true, needs: { llama: 15 * G }, deps: { vramSettleMs: 20_000 } })
+      return { rig, before: () => rig.mgr.load('llama', null).then(() => (rig.lag = 99)), there: (r) => r.plans.length === 1 }
+    },
+    'for the memory of an unloaded model': () => {
+      const rig = new Rig({ unloadPrevious: true, config: { contextLength: null }, deps: { vramSettleMs: 2900 } })
+      return { rig, before: () => rig.mgr.load('llama', null).then(() => (rig.lateReadings = 99)), there: (r) => r.lateReadings === 98 }
+    },
+    'for a reading of the cards': () => {
+      let reading = 0
+      const rig = new Rig({ deps: { refreshHardware: () => (++reading === 1 ? never() : Promise.resolve(true)) } })
+      return { rig, before: async () => undefined, there: () => reading === 1 }
+    }
+  }
+  it.each(Object.keys(waits))('an unload ends the wait %s at once, and the next load has its turn', async (wait) => {
+    const { rig, before, there } = waits[wait]()
+    await before()
+    const load = rig.mgr.load('basalt-a', null)
+    load.catch(() => undefined)
+    const mine = (): LoadedInstance | undefined => rig.mgr.list().find((i) => i.modelId === 'basalt-a')
+    await vi.waitFor(() => expect(mine() && there(rig)).toBe(true))
+    expect(mine()).toMatchObject(CHECKING)
+    const from = Date.now()
+    await rig.mgr.unload(mine()!.instanceId)
+    expect(mine()).toBeUndefined()
+    await expect(load).rejects.toThrow(/^Load cancelled$/)
+    expect(Date.now() - from).toBeLessThan(2000)
+    // Nobody is told of an error, and nothing was started that has to be ended.
+    expect(rig.errors).toEqual([])
+    expect(rig.events).not.toContain('spawn basalt-a')
+    rig.lag = rig.lateReadings = 0
+    expect((await rig.mgr.load('other', null)).status).toBe('ready')
+    expect(rig.events).not.toContain('spawn basalt-a')
+  })
+
+  it('one unload ends every call that waited for the same load, and later calls load the model', async () => {
+    let go!: () => void
+    const rig = new Rig({ planning: () => new Promise<void>((r) => (go = r)) })
+    const first = rig.mgr.load('basalt-a', null)
+    const waiting = [rig.mgr.ensure('basalt-a'), rig.mgr.load('basalt-a', null)]
+    for (const p of [first, ...waiting]) p.catch(() => undefined)
+    await vi.waitFor(() => expect(rig.plans).toHaveLength(1))
+    await rig.mgr.unload(rig.mgr.list()[0].instanceId)
+    for (const p of [first, ...waiting]) await expect(p).rejects.toThrow(/^Load cancelled$/)
+    expect(rig.mgr.list()).toEqual([])
+    expect(rig.plans).toHaveLength(1)
+    const again = rig.mgr.load('basalt-a', null)
+    // Basalt plans one load at a time, so the cancelled one ends first.
+    go()
+    await vi.waitFor(() => expect(rig.plans).toHaveLength(2))
+    go()
+    expect((await again).status).toBe('ready')
+  })
+
+  it('a load with other settings that waits behind a cancelled one still runs', async () => {
+    let go!: () => void
+    const rig = new Rig({ planning: () => new Promise<void>((r) => (go = r)) })
+    const first = rig.mgr.load('basalt-a', null)
+    first.catch(() => undefined)
+    const other = rig.mgr.load('basalt-a', { ...DEFAULT_LOAD_CONFIG, contextLength: 4096 })
+    await vi.waitFor(() => expect(rig.plans).toHaveLength(1))
+    await rig.mgr.unload(rig.mgr.list()[0].instanceId)
+    await expect(first).rejects.toThrow(/^Load cancelled$/)
+    go()
+    await vi.waitFor(() => expect(rig.plans).toHaveLength(2))
+    go()
+    expect((await other).config.contextLength).toBe(4096)
+  })
+
+  it('its Basalt counts as in use from before the other models are unloaded', async () => {
+    // The old model's server ends only when this test says so.
+    const rig = new Rig({ unloadPrevious: true, deps: { killProcess: () => undefined, unloadWaitMs: [20_000, 20_000] } })
+    await rig.mgr.load('llama', null)
+    expect(rig.mgr.basaltStarting()).toBe(false)
+    const load = rig.mgr.load('basalt-a', null)
+    await vi.waitFor(() => expect(rig.mgr.list()).toMatchObject([{ modelId: 'llama', status: 'stopping' }]))
+    expect(rig.mgr.basaltStarting()).toBe(true)
+    rig.procs.get('llama')!.exit(0)
+    expect((await load).status).toBe('ready')
+    // It is listed itself now, and a load that fails or a model of llama.cpp leaves nothing marked.
+    expect(rig.mgr.basaltStarting()).toBe(false)
+    const back = rig.mgr.load('llama', null)
+    await vi.waitFor(() => expect(rig.mgr.list()).toMatchObject([{ modelId: 'basalt-a', status: 'stopping' }]))
+    expect(rig.mgr.basaltStarting()).toBe(false)
+    rig.procs.get('basalt-a')!.exit(0)
+    expect((await back).status).toBe('ready')
+  })
+
+  it('one that does not fit was listed meanwhile and leaves nothing behind', async () => {
+    const rig = new Rig({ free: 3 * G })
+    await expect(rig.mgr.load('basalt-a', null)).rejects.toThrow(/^basalt-a was not loaded, because it does not fit into memory: too little free VRAM/)
+    expect(rig.changes.map((list) => list.map((i) => i.stage))).toEqual([['Checking memory'], []])
+    expect(rig.errors).toEqual([])
+    rig.free = CARD
+    expect((await rig.mgr.load('basalt-a', null)).status).toBe('ready')
+    expect(rig.spawned).toHaveLength(1)
+    await vi.waitFor(() => expect(JSON.parse(readFileSync(join(dir, 'pids.json'), 'utf8'))).toEqual([100]))
+  })
+
+  it('the app can quit: no server is started after that', async () => {
+    for (const quit of ['killed', 'closed'] as const) {
+      let go!: () => void
+      const rig = new Rig({ planning: () => new Promise<void>((r) => (go = r)) })
+      const load = rig.mgr.load('basalt-a', null)
+      load.catch(() => undefined)
+      await vi.waitFor(() => expect(rig.plans).toHaveLength(1))
+      if (quit === 'killed') {
+        rig.mgr.killAllSync()
+        await expect(load).rejects.toThrow('Load cancelled')
+      } else {
+        await rig.mgr.closeForQuit()
+        go()
+        await expect(load).rejects.toThrow('The app is closing.')
+      }
+      go()
+      await new Promise((r) => setTimeout(r, 20))
+      expect(rig.events, quit).toEqual([])
+      expect(rig.mgr.list(), quit).toEqual([])
+    }
+  })
+
+  it('a Basalt that was removed while another load was waited for costs no running model', async () => {
+    let state = loading(20)
+    let there = true
+    const rig = new Rig({
+      needs: { idle: 14 * G },
+      config: { contextLength: 32768 },
+      health: () => state,
+      launch: async () => {
+        if (!there) throw new Error('Basalt is not installed. Install it in Settings.')
+        return LAUNCH
+      }
+    })
+    const other = rig.mgr.load('basalt-b', null)
+    await vi.waitFor(() => expect(rig.events).toContain('spawn basalt-b'))
+    rig.free = CARD
+    await rig.mgr.load('idle', null)
+    const load = rig.mgr.load('basalt-a', null, undefined, undefined, { autoUnload: 'auto' })
+    load.catch(() => undefined)
+    await vi.waitFor(() => expect(rig.plans.length).toBeGreaterThan(1))
+    there = false
+    state = LOADED
+    await other
+    await expect(load).rejects.toThrow('Basalt is not installed. Install it in Settings.')
+    expect(rig.mgr.list().map((i) => i.modelId)).toEqual(['basalt-b', 'idle'])
+    expect(rig.events.filter((e) => e.startsWith('kill'))).toEqual([])
   })
 })
 
@@ -379,6 +637,86 @@ describe('a running Basalt model', () => {
     expect(rig.events).toEqual(['spawn basalt-a', 'spawn basalt-a', 'kill basalt-a'])
   })
 
+  it('whose engine has ended is loaded again when it is asked for', async () => {
+    let ended = false
+    const rig: Rig = new Rig({ health: () => (ended && rig.spawned.length === 1 ? { code: 200, body: { status: 'ok', loaded: false, loading: false, percent: null } } : LOADED) })
+    const cfg = { ...DEFAULT_LOAD_CONFIG, contextLength: 16384 }
+    const first = await rig.mgr.load('basalt-a', cfg)
+    expect((await rig.mgr.load('basalt-a', cfg)).instanceId).toBe(first.instanceId)
+    ended = true
+    // Its next request starts the engine again, so one that runs now is not cut off.
+    const release = rig.mgr.acquire(first.instanceId)
+    expect((await rig.mgr.load('basalt-a', cfg)).instanceId).toBe(first.instanceId)
+    release()
+    expect(rig.events).toEqual(['spawn basalt-a'])
+    // Whoever asks for the model with any settings gets the ones it had, as while its engine ran.
+    const { instance, started } = await rig.mgr.ensure('basalt-a')
+    expect(started).toBe(true)
+    expect(instance).toMatchObject({ status: 'ready', config: { contextLength: 16384 } })
+    expect(instance.instanceId).not.toBe(first.instanceId)
+    expect(argOf(rig.spawned[1].args, '--max-context')).toBe('16384')
+    expect(rig.events).toEqual(['spawn basalt-a', 'kill basalt-a', 'spawn basalt-a'])
+    expect(rig.errors).toEqual([])
+    expect(rig.mgr.list()).toHaveLength(1)
+  })
+
+  it('is left alone while its engine is loading or its server gives no usable answer', async () => {
+    let answer: Health = LOADED
+    const rig = new Rig({ health: () => answer })
+    const first = await rig.mgr.load('basalt-a', null)
+    for (const now of [loading(40), { code: 200, body: { loaded: false, loading: true } }, { code: 500, body: { loaded: false } }, { code: 200, body: null }, { code: 200, body: { status: 'ok' } }]) {
+      answer = now
+      expect((await rig.mgr.load('basalt-a', null)).instanceId).toBe(first.instanceId)
+    }
+    expect(rig.events).toEqual(['spawn basalt-a'])
+  })
+
+  it('unloaded while its engine is asked about is loaded anew', async () => {
+    let asked!: () => void
+    const looking = new Promise<void>((r) => (asked = r))
+    let armed = false
+    const rig = new Rig({
+      health: () => {
+        if (armed) asked()
+        return LOADED
+      }
+    })
+    const first = await rig.mgr.load('basalt-a', null)
+    armed = true
+    const again = rig.mgr.load('basalt-a', null)
+    await looking
+    armed = false
+    await rig.mgr.unload(first.instanceId)
+    expect((await again).instanceId).not.toBe(first.instanceId)
+    expect(rig.events).toEqual(['spawn basalt-a', 'kill basalt-a', 'spawn basalt-a'])
+  })
+
+  it('says in its log what was changed about a request, once', async () => {
+    const rig = new Rig({ config: { thinking: 'off' } })
+    const info = await rig.mgr.load('basalt-a', null)
+    expect(argOf(rig.spawned[0].args, '--reasoning-effort')).toBe('none')
+    const sent: Record<string, unknown>[] = []
+    vi.stubGlobal('fetch', async (_url: string, init?: RequestInit) => {
+      if (typeof init?.body === 'string') sent.push(JSON.parse(init.body) as Record<string, unknown>)
+      return new Response('{}')
+    })
+    const ask = (body: object): Promise<Response> => rig.mgr.fetch(info, '/v1/chat/completions', { method: 'POST', body: JSON.stringify({ messages: [{ role: 'user', content: 'hi' }], ...body }) })
+    await ask({ n: 2 })
+    await ask({ n: 3 })
+    await ask({ n: 2, max_tokens: 0 })
+    const said = rig.mgr.getLog(info.instanceId).filter((l) => l.startsWith('[request] '))
+    expect(said).toEqual(['[request] One reply is written instead of the number asked for: Basalt writes one per request.', '[request] A limit of 0 tokens is sent as 1: Basalt reads 0 as no limit.'])
+    // It was loaded with thinking off, so a request that switches it on has to name a level.
+    await ask({ chat_template_kwargs: { enable_thinking: true } })
+    expect(sent.at(-1)).toMatchObject({ reasoning_effort: 'high' })
+    expect(sent[0]).not.toHaveProperty('reasoning_effort')
+    // Another load starts with an empty log.
+    vi.unstubAllGlobals()
+    await rig.mgr.unload(info.instanceId)
+    const next = await rig.mgr.load('basalt-a', null)
+    expect(rig.mgr.getLog(next.instanceId).filter((l) => l.startsWith('[request] '))).toEqual([])
+  })
+
   it('does not hold up an update of llama.cpp', async () => {
     const rig = new Rig({ free: 64 * G })
     await rig.mgr.load('basalt-a', null)
@@ -427,6 +765,20 @@ describe('making room, with both engines', () => {
     expect(rig.mgr.list()).toHaveLength(2)
     expect(info.estimate).toMatchObject({ verdict: 'partial' })
     expect(rig.events).not.toContain('kill llama')
+  })
+
+  it('unloads nothing for a load that Basalt refuses for want of RAM', async () => {
+    /** The GPU is short beside `idle` and has room without it, but Basalt says no either way. */
+    const refused = (freed: readonly string[]): MemoryEstimate => ({
+      weightsBytes: 0, kvBytes: 0, overheadBytes: 0, gpuBytes: 4 * G, totalBytes: 4 * G, contextLength: 8192, freeVramBytes: null, freeRamBytes: 0, verdict: 'tight', cpuExpertBytes: 0, adapterBytes: 0,
+      perGpu: [{ index: 1, name: '5060 Ti', share: 1, bytes: 4 * G, freeBytes: freed.length ? CARD : 2 * G, totalBytes: CARD }]
+    })
+    const rig = new Rig({ needs: { idle: 14 * G }, deps: { fitEstimate: (_m, _cfg, freed) => refused(freed) } })
+    await rig.mgr.load('idle', null)
+    rig.free = 3 * G
+    await expect(rig.mgr.load('basalt-a', null, undefined, undefined, { autoUnload: 'auto' })).rejects.toThrow('does not fit into memory')
+    expect(rig.mgr.list().map((i) => i.modelId)).toEqual(['idle'])
+    expect(rig.events).toEqual(['resolve llama-server', 'spawn idle'])
   })
 
   it('an idle Basalt model makes room for a llama.cpp one', async () => {

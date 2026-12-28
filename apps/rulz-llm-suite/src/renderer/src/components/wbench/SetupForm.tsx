@@ -10,6 +10,7 @@ import { BUILTIN_PROMPTS, randomSeeds, type BenchCandidate, type BenchPrompt } f
 import { invoke } from '../../lib/api'
 import { supportsOf } from '../../lib/cloud'
 import { uid } from '../../lib/format'
+import { appLoadConfig } from '../../lib/loadDefaults'
 import { useApp } from '../../stores/app'
 import { useChat } from '../../stores/chat'
 import { isCloudModelId, type SamplerSupport } from '@shared/cloud'
@@ -70,6 +71,13 @@ export function effectiveSampling(base: SamplingParams, all: Partial<SamplingPar
 export function effectiveLoad(saved: LoadConfig, all: Partial<LoadConfig>, own: Partial<LoadConfig>): LoadConfig | null {
   if (Object.keys(all).length === 0 && Object.keys(own).length === 0) return null
   return roundLoad({ ...saved, ...all, ...own, adapters: [] })
+}
+
+/** The load settings for all candidates as one model takes them: their extra arguments are llama-server's, and Basalt would refuse to start on them. */
+export function sharedLoad(all: Partial<LoadConfig>, modelId: string): Partial<LoadConfig> {
+  if (!/\.basalt$/i.test(modelId)) return all
+  const { extraArgs: _args, ...rest } = all
+  return rest
 }
 
 const sameValue = (a: unknown, b: unknown): boolean => {
@@ -133,7 +141,7 @@ function CandidateLoad({
   adapters: LoadAdapter[]
   onChange: (own: Partial<LoadConfig>, adapters: LoadAdapter[]) => void
 }) {
-  const appDefault = useApp((s) => s.settings?.defaultLoadConfig) ?? DEFAULT_LOAD_CONFIG
+  const appDefault = appLoadConfig(model.id)
   // null until the model's saved settings are read: edits must start from them, not from the app default.
   const [saved, setSaved] = useState<LoadConfig | null>(null)
   // Bumped on "Use the model's saved settings" so the form's uncontrolled fields show the saved values again.
@@ -406,7 +414,7 @@ function CandidateCard({
             <CandidateLoad
               key={model.id}
               model={model}
-              allLoad={all.load}
+              allLoad={sharedLoad(all.load, model.id)}
               own={draft.own.load}
               adapters={draft.adapters}
               onChange={(load, adapters) => apply({ own: { ...draft.own, load }, adapters })}
@@ -473,11 +481,12 @@ export function SetupForm({ onCancel }: { onCancel: () => void }) {
     if (problem || running || starting) return
     setStarting(true)
     try {
-      const appDefault = settings?.defaultLoadConfig ?? DEFAULT_LOAD_CONFIG
       // Everything is settled here: each candidate is stored with its full sampling and, when anyone changed a load setting, its full load settings.
       const candidates: BenchCandidate[] = await Promise.all(
         labelled.map(async (d) => {
-          const needsLoad = Object.keys(all.load).length > 0 || Object.keys(d.own.load).length > 0
+          const shared = sharedLoad(all.load, d.modelId)
+          const appDefault = appLoadConfig(d.modelId)
+          const needsLoad = Object.keys(shared).length > 0 || Object.keys(d.own.load).length > 0
           const saved = needsLoad ? await invoke('models:getDefaults', d.modelId).then((r) => r?.config ?? appDefault).catch(() => appDefault) : appDefault
           return {
             id: d.id,
@@ -486,7 +495,7 @@ export function SetupForm({ onCancel }: { onCancel: () => void }) {
             modelName: models.find((m) => m.id === d.modelId)?.name ?? d.modelId,
             adapters: d.adapters,
             sampling: effectiveSampling(resolveSampling(d.sampling, settings, presets), all.sampling, d.own.sampling),
-            load: effectiveLoad(saved, all.load, d.own.load)
+            load: effectiveLoad(saved, shared, d.own.load)
           }
         })
       )

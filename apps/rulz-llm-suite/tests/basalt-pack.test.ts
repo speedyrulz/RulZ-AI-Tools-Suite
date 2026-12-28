@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { BASALT_HEAD_BYTES, basaltInfo, basaltPartPath, basaltQuant, metaSection, parseBasaltHeader, readBasaltPack, type BasaltHeader } from '../src/main/basalt/pack'
+import { formatBytes } from '../src/renderer/src/lib/format'
 import { buildBasalt, buildBasaltParts, QWEN4_KV, type FakeBasalt } from './helpers/basaltFakes'
 
 const dirs: string[] = []
@@ -225,6 +226,15 @@ describe('readBasaltPack', () => {
     const whole = buildBasalt({ sections: { experts: 4000 } })
     const dir = folder({ 'x.basalt': whole.subarray(0, whole.length - 1) })
     await expect(readBasaltPack(join(dir, 'x.basalt'))).rejects.toThrow(/x\.basalt is not complete: .* of .*download it again/)
+  })
+
+  it('counts the size of an unfinished pack like the size shown beside it', async () => {
+    // Only the start is there; the header says how much there will be.
+    const start = (experts: number): Buffer => buildBasalt({ headOnly: true, sections: { experts } })
+    const dir = folder({ 'big.basalt': start(17e9), 'small.basalt': start(10.5e9) })
+    await expect(readBasaltPack(join(dir, 'big.basalt'))).rejects.toThrow(`big.basalt is not complete: 0.00 GB of ${formatBytes(17e9)}.`)
+    // Under 10 GB with one more digit.
+    await expect(readBasaltPack(join(dir, 'small.basalt'))).rejects.toThrow('small.basalt is not complete: 0.00 GB of 9.78 GB.')
   })
 
   const NAMES = ['Deep-01.basalt', 'Deep-02.basalt']

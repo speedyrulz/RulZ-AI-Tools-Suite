@@ -1,7 +1,8 @@
 # RulZ LLM Suite
 
 A Windows desktop app for running local LLMs, modelled on LM Studio's feature set. Models run in your own
-llama.cpp build (`llama-server.exe`), one process per loaded model, bound to `127.0.0.1`.
+llama.cpp build (`llama-server.exe`), one process per loaded model, bound to `127.0.0.1`. On RTX 50-series cards it can
+also run models with a second engine, [Basalt](#basalt).
 
 **Documentation:** setup, guides and troubleshooting are in the [wiki](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/LLM-Suite).
 The plan behind the December 2026 features, document folders (RAG) and voice among them, is in [docs/feature-plan-2026-12.md](docs/feature-plan-2026-12.md); all nine have shipped.
@@ -23,9 +24,9 @@ The next features are planned in [docs/feature-plan-2-2026-12.md](docs/feature-p
 
 ### Models
 
-- **My Models** — scans a folder (default `C:\LLM`) for `.gguf` files and watches it for changes. It reads the GGUF
-  metadata (architecture, parameters, quantization, trained context, layers), pairs vision projectors (`mmproj`) and MTP
-  draft files with their model, and joins split shards.
+- **My Models** — scans a folder (default `C:\LLM`) for `.gguf` files (and [Basalt](#basalt)'s `.basalt` files) and watches it
+  for changes. It reads the GGUF metadata (architecture, parameters, quantization, trained context, layers), pairs vision
+  projectors (`mmproj`) and MTP draft files with their model, and joins split shards.
 - **Discover** — searches Hugging Face for GGUF models, says whether each quantization fits your GPUs before you
   download it, and downloads into the models folder.
 
@@ -1109,7 +1110,7 @@ The next features are planned in [docs/feature-plan-2-2026-12.md](docs/feature-p
   - Each task has its own REA process on this PC (about 1.3 GB of RAM each) and stays on one model server.
   - Rows show the hosts and, for rentals, the cost and the cost per solved task.
   - **Context per session** starts from the context saved in the model's Reverse engineering load settings, shared out
-    over the tasks at once (0.34.1).
+    over the tasks at once (0.34.1). With a [Basalt](#basalt) model each task gets the whole context.
   - **Stop the rentals when the run ends** is an option.
   - A task cut off by a lost connection goes back to the queue instead of counting as failed.
 
@@ -1297,6 +1298,35 @@ the next rental installs.
 - **Switch now** moves the app to the new build. Models must be unloaded first; the dialog offers to do it.
 - **Switch back** returns to the previous build in one click.
 - **Clean up old builds** sends older updater builds to the Recycle Bin after you confirm.
+
+</details>
+
+## Basalt
+
+[Basalt](https://github.com/jesdga95/basalt) (MIT) is a second engine for models on this PC (0.109.0). It runs a fixed list of
+models, Qwen4-35B-A3B among them, from its own `.basalt` files on RTX 50-series cards with driver 580 or newer. A `.gguf` model
+runs on llama.cpp and a `.basalt` model on Basalt; both can be loaded at once.
+
+- **Settings ▸ Basalt** installs it into the app's data folder (about 0.6 GB: Basalt, a Python of its own and NVIDIA's cuBLAS),
+  updates it when you ask, and removes it. Or point it at a build of your own.
+- **Discover** has a switch between **GGUF** and **Basalt**.
+- Chats, tools, Writing, Reverse Engineering, judges, the API server and the load-settings benchmark work with both engines.
+
+<details><summary>Load settings, memory and what is not available</summary>
+
+- A Basalt model has its own load settings: context length, GPU, KV cache format, drafter and draft window, reading images,
+  parallel requests, thinking, sampling defaults, the VRAM and RAM to leave free, and extra arguments.
+- The memory estimate comes from Basalt's own planner. **Partly in RAM** is normal for mixture-of-experts models: the experts
+  that do not fit on the card stay in RAM, and more of them move there as a long chat takes their room.
+- Releases of `jesdga95/basalt` are checked against a signature key built into the app, and every download against its sha256.
+  Another repository (a fork) can be named under **Advanced**; its releases have the checksums only.
+- Requests written for llama-server are translated. The request log says what was left out, such as DRY. Pictures and files
+  must be in the request itself: Basalt is started so that it opens no files or web addresses named in one.
+- Not available for Basalt models: embeddings, quantizing, quality measurements, refusal maps, custom chat templates, Fast
+  resume and rentals. LoRA adapters need a newer Basalt than 0.11.0.
+- Going back to 0.108.0: if you run or delete a benchmark there, it deletes the saved Basalt runs that compare KV formats.
+- How it is built: [docs/basalt-design.md](docs/basalt-design.md). The guide is in the
+  [wiki](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/LLM-Suite-Basalt).
 
 </details>
 

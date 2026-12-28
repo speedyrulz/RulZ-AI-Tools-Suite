@@ -4,8 +4,8 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_LOAD_CONFIG } from '@shared/defaults'
 import type { BasaltLoad, LoadConfig, ModelEntry } from '@shared/types'
-import { openContext, planJson, readPlan } from '../src/main/basalt/estimate'
-import { BasaltPlanner } from '../src/main/basalt/planner'
+import { openContext, planJson, readPlan, type PlannedLoad } from '../src/main/basalt/estimate'
+import { BasaltPlanner, openContextOf } from '../src/main/basalt/planner'
 import type { RunResult } from '../src/main/basalt/run'
 import type { BasaltLaunch } from '../src/main/basalt/runtime'
 import { fitsPerGpu, type FreeMemory } from '../src/main/models/estimate'
@@ -78,7 +78,7 @@ const LAUNCH: BasaltLaunch = {
   dir: 'basalt',
   version: '0.11.0',
   env: { PATH: 'cublas' },
-  flags: new Set(['gpu', 'gpu-mode', 'kv', 'max-context', 'max-running', 'vision', 'spec', 'gpu-plan', 'plan-reclaim-mib', 'temperature', 'vram-reserve-mib']),
+  flags: new Set(['gpu', 'gpu-mode', 'kv', 'max-context', 'max-running', 'vision', 'spec', 'image-remote-only', 'gpu-plan', 'plan-reclaim-mib', 'temperature', 'vram-reserve-mib']),
   gpus: [
     { index: 0, name: '4060 Ti', arch: '8.9', vramMiB: 16380, main: false },
     { index: 1, name: '5060 Ti', arch: '12.0', vramMiB: 16311, main: true }
@@ -234,7 +234,7 @@ describe('asking Basalt', () => {
   })
 
   it('an older Basalt without the planner is not run', async () => {
-    const { p, runs } = planner(PLAN, { launch: async () => ({ ...LAUNCH, version: '0.3.0', flags: new Set(['gpu']) }) })
+    const { p, runs } = planner(PLAN, { launch: async () => ({ ...LAUNCH, version: '0.3.0', flags: new Set(['gpu', 'image-remote-only']) }) })
     await p.prime(model(), config())
     expect(runs).toHaveLength(0)
     expect(p.estimate(model(), config(), free(15 * GB)).basalt?.why).toBe('Basalt 0.3.0 cannot say what a model needs.')
@@ -253,8 +253,8 @@ describe('the estimate from a plan', () => {
     expect(e.verdict).toBe('partial')
     expect(e.basalt).toMatchObject({ source: 'plan', kv: 'int8', expertBytes: 18119557120, maxContext: 262144 })
     expect(e.basalt!.why).toBeUndefined()
-    // The plan's own number of expert bytes.
-    expect(Math.abs(e.basalt!.expertGpuBytes - 12359780352)).toBeLessThan(1024)
+    // The plan's own number of experts, 6984 of 10240. The memory it names for them is a little more than their weights.
+    expect(Math.abs(e.basalt!.expertGpuBytes - 18119557120 * (6984 / 10240))).toBeLessThan(1024)
     expect(e.cpuExpertBytes).toBe(18119557120 - e.basalt!.expertGpuBytes)
     expect(e.weightsBytes).toBe(2732589056 + 18119557120)
     expect(e.kvBytes).toBe(3245534208)
@@ -310,7 +310,8 @@ describe('the estimate from a plan', () => {
   it('keeps the reason of a model that does not fit an empty card', async () => {
     const e = await estimate(15 * GB, { answer: withMemory({ verdict: 'no', why: 'its KV leaves no room' }, { free: TOTAL }) })
     expect(e.verdict).toBe('tight')
-    expect(fitsPerGpu(e)).toBe(false)
+    // The card has the room for it, so another model that is unloaded from it would be unloaded for nothing.
+    expect(fitsPerGpu(e)).toBe(true)
     expect(e.basalt!.why).toBe('its KV leaves no room')
   })
 
@@ -319,6 +320,35 @@ describe('the estimate from a plan', () => {
     const beside = await estimate(9 * GB, { config: config(262144, { vision: 'gpu' }) })
     expect(Math.round((dynamic.basalt!.expertGpuBytes - beside.basalt!.expertGpuBytes) / GB)).toBe(1)
     expect(beside.overheadBytes - dynamic.overheadBytes).toBe(GB)
+  })
+
+  it('the open context of a load leaves room for such an encoder', () => {
+    const long = model({ info: { architecture: 'qwen4exp', contextLength: 2_000_000 } as ModelEntry['info'] })
+    /** What a load gets when Basalt names this as the longest context that starts. Its plan knows nothing of the encoder. */
+    const open = (starts: number, vision: BasaltLoad['vision'], m = long): number =>
+      openContextOf(m, config(null, { vision }), readPlan(withMemory({ largest_context: { ...PLAN.memory.largest_context, int8: { starts, fits: 0 } } }), [1], m) as PlannedLoad)
+    for (const vision of ['dynamic', 'cpu', 'off'] as const) expect(open(393216, vision), vision).toBe(openContext(long, 393216))
+    // The KV cache takes 12,100 bytes per token, and the encoder 1 GB.
+    const room = 393216 - GB / 12100
+    expect(open(393216, 'gpu')).toBeLessThanOrEqual(room)
+    expect(open(393216, 'gpu')).toBeGreaterThan(room * 0.95)
+    // With room for more than the model takes, nothing is lost.
+    expect(open(977920, 'gpu', model())).toBe(262144)
+    // Basalt never names more than the model's own maximum. Beside that one the card has 9 GB to spare, so nothing is lost.
+    const capped = readPlan(withMemory({ largest_context: { ...PLAN.memory.largest_context, int8: { starts: 262144, fits: 0 } } }), [1], model()) as PlannedLoad
+    const spare = (bytes: number): number => {
+      const card = capped.cards[0]
+      const freeBytes = card.baseBytes + card.reserveBytes + card.leastExpertBytes + bytes
+      return openContextOf(model(), config(null, { vision: 'gpu' }), { ...capped, cards: [{ ...card, freeBytes }] })
+    }
+    expect(openContextOf(model(), config(null, { vision: 'gpu' }), capped)).toBe(262144)
+    expect(spare(GB)).toBe(262144)
+    // With 0.5 GB to spare, only the other half of the encoder costs context.
+    expect(spare(GB / 2)).toBeLessThanOrEqual(262144 - GB / 2 / 12100)
+    expect(spare(GB / 2)).toBeGreaterThan((262144 - GB / 2 / 12100) * 0.95)
+    // Not even the encoder fits: as short as it gets, and not as long as without a plan.
+    expect(open(2048, 'gpu')).toBeLessThanOrEqual(2048)
+    expect(openContextOf(long, config(null, { vision: 'gpu' }), null)).toBe(openContext(long, null))
   })
 
   it('deals the experts over a helper card, and needs a reading of both', async () => {
@@ -332,7 +362,9 @@ describe('the estimate from a plan', () => {
     await p.prime(model(), cfg)
     const both = p.estimate(model(), cfg, free(16 * GB))
     expect(both.perGpu.map((g) => g.index)).toEqual([1, 0])
-    expect(both.verdict).toBe('fits')
+    // Together they hold all experts at the start. Beside the whole KV cache it is 5219 and 3256 of the 10240, as Basalt says.
+    expect(both.cpuExpertBytes).toBe(0)
+    expect(both.verdict).toBe('partial')
     expect(both.perGpu.reduce((sum, g) => sum + g.share, 0)).toBeCloseTo(1)
     const one = p.estimate(model(), cfg, { vramBytes: GB, ramBytes: GB, gpus: [{ index: 1, name: 'x', freeBytes: GB, totalBytes: GB }] })
     expect(one).toMatchObject({ verdict: 'unknown', perGpu: [] })

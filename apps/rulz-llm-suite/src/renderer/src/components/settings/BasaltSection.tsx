@@ -30,15 +30,24 @@ export function cardProblem(names: string[] | null): string | null {
   return names.length ? `This PC has no such card (${names.join(', ')}), so Basalt cannot run here.` : 'No NVIDIA card was found in this PC, so Basalt cannot run here.'
 }
 
-/** Whether Set up can help: something is missing that it brings. */
-export const canSetUp = (s: Pick<BasaltStatus, 'folder' | 'checks'>): boolean => !!s.folder && s.checks.some((c) => c.status === 'fail' && (c.id === 'python' || c.id === 'cublas'))
+/** A check that failed because something is missing that Set up brings. */
+const solvedBySetUp = (c: BasaltCheck): boolean => c.status === 'fail' && (c.id === 'python' || c.id === 'cublas')
+
+/** Whether Set up can help. */
+export const canSetUp = (s: Pick<BasaltStatus, 'folder' | 'checks'>): boolean => !!s.folder && s.checks.some(solvedBySetUp)
 
 /** Checks about what the app chooses itself at a load (port, model), or does not offer (video). */
 const NOT_SHOWN = ['port', 'web_port', 'model', 'config', 'arguments', 'video']
 
 /** The checks worth reading in Basalt's own words: what failed besides the problem already shown, and its warnings. */
-export const remarks = (s: Pick<BasaltStatus, 'checks' | 'ready' | 'problem'>): BasaltCheck[] =>
-  s.checks.filter((c) => (c.status === 'warn' || (c.status === 'fail' && !s.ready)) && c.message && !NOT_SHOWN.includes(c.id) && !s.problem?.toLowerCase().includes(c.message.toLowerCase()))
+export function remarks(s: Pick<BasaltStatus, 'checks' | 'ready' | 'problem'>): BasaltCheck[] {
+  // Basalt says how to do by hand what Set up does. Below the app's own sentence about Set up (problemOf in
+  // main/basalt/doctor.ts) that would be a second instruction; below another problem it is what explains the button.
+  const setUpAsked = !!s.problem?.includes('Press Set up')
+  return s.checks.filter(
+    (c) => (c.status === 'warn' || (c.status === 'fail' && !s.ready)) && c.message && !NOT_SHOWN.includes(c.id) && !(setUpAsked && solvedBySetUp(c)) && !s.problem?.toLowerCase().includes(c.message.toLowerCase())
+  )
+}
 
 /** Basalt, the second engine (Settings, Basalt): installing it, whether it can run, updates, and a folder of your own. */
 export function BasaltSection() {
@@ -83,9 +92,25 @@ function CheckAgain() {
   )
 }
 
+/** Deletes what the app has of Basalt, after a question. */
+function RemoveButton({ title, body, disabled }: { title: string; body: string; disabled: boolean }) {
+  const removing = useBasalt((s) => s.removing)
+  const [ask, setAsk] = useState(false)
+  const { remove } = useBasalt.getState()
+  return (
+    <>
+      <Button size="sm" variant="ghost" onClick={() => setAsk(true)} disabled={disabled}>
+        {removing ? <LoaderCircle size={14} className="animate-spin" /> : <Trash2 size={14} />} Remove
+      </Button>
+      <ConfirmDialog open={ask} onOpenChange={setAsk} title={title} confirm="Remove" onConfirm={() => void remove()} body={<p>{body}</p>} />
+    </>
+  )
+}
+
 /** What Basalt is and needs, and the button that installs it. */
 function NotInstalled({ status }: { status: BasaltStatus }) {
   const hardware = useModels((s) => s.hardware)
+  const removing = useBasalt((s) => s.removing)
   const [ask, setAsk] = useState(false)
   const { install } = useBasalt.getState()
   const problem = cardProblem(hardware ? hardware.gpus.map((g) => g.name) : null)
@@ -99,9 +124,19 @@ function NotInstalled({ status }: { status: BasaltStatus }) {
       </p>
       {damaged && <Warning>{damaged}</Warning>}
       {problem && <Warning>{problem}</Warning>}
-      <Button size={problem ? 'sm' : undefined} variant={problem ? 'ghost' : 'primary'} onClick={() => (problem ? setAsk(true) : void install())}>
-        <Download size={14} /> {problem ? 'Install anyway' : 'Install'}
-      </Button>
+      {status.leftovers && <p className="text-xs text-muted">Files that the app downloaded for Basalt earlier are still there. Installing uses them again.</p>}
+      <div className="flex flex-wrap items-center gap-2">
+        <Button size={problem ? 'sm' : undefined} variant={problem ? 'ghost' : 'primary'} onClick={() => (problem ? setAsk(true) : void install())} disabled={removing}>
+          <Download size={14} /> {problem ? 'Install anyway' : 'Install'}
+        </Button>
+        {status.leftovers && (
+          <RemoveButton
+            title="Remove what is left of Basalt?"
+            body="What the app downloaded for Basalt is deleted. Your .basalt models stay. A Basalt folder of your own that was set up here has to be set up again."
+            disabled={removing}
+          />
+        )}
+      </div>
       <ConfirmDialog
         open={ask}
         onOpenChange={setAsk}
@@ -125,8 +160,7 @@ function InUse({ status }: { status: BasaltStatus }) {
   const checking = useBasalt((s) => s.checking)
   const looking = useBasalt((s) => s.looking)
   const removing = useBasalt((s) => s.removing)
-  const [confirmRemove, setConfirmRemove] = useState(false)
-  const { check, install, prepare, remove } = useBasalt.getState()
+  const { check, install, prepare } = useBasalt.getState()
   const { ready, latest } = status
   const own = status.source === 'own'
   const blocked = !!status.busy || removing
@@ -139,7 +173,7 @@ function InUse({ status }: { status: BasaltStatus }) {
           {ready ? <CircleCheck size={14} className="shrink-0 text-ok" /> : <CircleAlert size={14} className="shrink-0 text-warn" />}
           {notFound ? 'Basalt was not found' : `Basalt${status.version ? ` ${status.version}` : ''} is ${ready ? 'ready' : 'not ready'}`}
         </div>
-        {status.problem && <div className="mt-1 break-words text-warn">{status.problem}</div>}
+        {status.problem && <div className="mt-1 break-words text-warn-text">{status.problem}</div>}
         {card && (
           <div className="mt-1 text-muted">
             Card: GPU{card.index}, {card.name}
@@ -154,7 +188,7 @@ function InUse({ status }: { status: BasaltStatus }) {
       </div>
       {latest && !own && (
         <p className="text-xs text-muted">
-          {status.updateAvailable ? `Basalt ${latest.version} is out (${formatBytes(latest.sizeBytes, 0)}).${latest.minDriver ? ` It needs NVIDIA driver ${latest.minDriver} or newer.` : ''}` : 'This is the newest release.'}
+          {status.updateAvailable ? `${latest.version === status.version ? 'Another build of ' : ''}Basalt ${latest.version} is out (${formatBytes(latest.sizeBytes, 0)}).${latest.minDriver ? ` It needs NVIDIA driver ${latest.minDriver} or newer.` : ''}` : 'This is the newest release.'}
         </p>
       )}
       <div className="flex flex-wrap gap-2">
@@ -174,20 +208,14 @@ function InUse({ status }: { status: BasaltStatus }) {
             <Button size="sm" onClick={() => void check()} disabled={checking || blocked}>
               <RefreshCw size={14} className={checking ? 'animate-spin' : undefined} /> Check for updates
             </Button>
-            <Button size="sm" variant="ghost" onClick={() => setConfirmRemove(true)} disabled={blocked}>
-              {removing ? <LoaderCircle size={14} className="animate-spin" /> : <Trash2 size={14} />} Remove
-            </Button>
+            <RemoveButton
+              title="Remove Basalt?"
+              body="Basalt and what the app downloaded for it are deleted. Your .basalt models stay, but cannot be loaded until you install it again."
+              disabled={blocked}
+            />
           </>
         )}
       </div>
-      <ConfirmDialog
-        open={confirmRemove}
-        onOpenChange={setConfirmRemove}
-        title="Remove Basalt?"
-        confirm="Remove"
-        onConfirm={() => void remove()}
-        body={<p>Basalt and what the app downloaded for it are deleted. Your .basalt models stay, but cannot be loaded until you install it again.</p>}
-      />
     </div>
   )
 }
@@ -238,10 +266,11 @@ function Places() {
   const [open, setOpen] = useState(false)
   if (!basalt) return null
   const save = (patch: Partial<BasaltSettings>): void => void update({ basalt: { ...basalt, ...patch } })
-  const setRepo = (text: string): void => {
+  const setRepo = (text: string): boolean => {
     const repo = repoOf(text)
     if (repo) save({ repo })
     else toast.error(`"${text}" is not a GitHub repository. Write it as owner/name.`)
+    return !!repo
   }
   return (
     <>
@@ -282,8 +311,8 @@ function Disclosure({ label, open, setOpen, children }: { label: string; open: b
 
 function Warning({ children }: { children: ReactNode }) {
   return (
-    <div className="flex items-start gap-2 rounded-md border border-warn/40 bg-warn/10 px-3 py-2 text-xs text-warn">
-      <CircleAlert size={14} className="mt-px shrink-0" />
+    <div className="flex items-start gap-2 rounded-md border border-warn/40 bg-warn/10 px-3 py-2 text-xs text-warn-text">
+      <CircleAlert size={14} className="mt-px shrink-0 text-warn" />
       <div className="min-w-0 break-words">{children}</div>
     </div>
   )

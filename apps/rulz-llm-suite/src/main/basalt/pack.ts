@@ -219,7 +219,9 @@ export function basaltPartPath(first: string, part: number): string | null {
   return join(dirname(first), `${name.slice(0, -FIRST_PART.length)}-${String(part + 1).padStart(2, '0')}.basalt`)
 }
 
-const gb = (bytes: number): string => `${(bytes / 1e9).toFixed(bytes >= 1e10 ? 1 : 2)} GB`
+const GB = 1024 ** 3
+/** Counted like the sizes the window shows. */
+const gb = (bytes: number): string => `${(bytes / GB).toFixed(bytes >= 10 * GB ? 1 : 2)} GB`
 
 async function readAt(fh: fs.FileHandle, offset: number, bytes: number): Promise<Buffer> {
   const buf = Buffer.alloc(bytes)

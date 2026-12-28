@@ -37,11 +37,12 @@ export function parseDoctor(stdout: string): DoctorReport | null {
     return id && (status === 'ok' || status === 'warn' || status === 'fail') ? [{ id, status, message: text(c.message) ?? '' }] : []
   })
   // The place in the list is the app's number of the card: engineEnv gives CUDA the cards in the app's order. The
-  // report's own `index` is nvidia-smi's number.
+  // report's own `index` is nvidia-smi's number, which only --vision needs.
   const gpus: BasaltGpu[] = (Array.isArray(doc.gpus) ? doc.gpus : []).map(object).map((g, index) => {
     const name = text(g.name) ?? 'Unknown GPU'
     const arch = text(g.arch)
-    return { index, name, arch, vramMiB: typeof g.vram_mib === 'number' && g.vram_mib > 0 ? g.vram_mib : null, main: canBeMain(arch, name) }
+    const smi = typeof g.index === 'number' && Number.isInteger(g.index) && g.index >= 0 ? { smi: g.index } : {}
+    return { index, ...smi, name, arch, vramMiB: typeof g.vram_mib === 'number' && g.vram_mib > 0 ? g.vram_mib : null, main: canBeMain(arch, name) }
   })
   return { checks, gpus, python: text(object(doc.python).version), cublas: object(object(doc.cuda).cublas).found === true }
 }

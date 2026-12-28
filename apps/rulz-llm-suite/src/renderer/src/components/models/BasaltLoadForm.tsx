@@ -101,7 +101,7 @@ export function BasaltLoadForm({
       {pack?.vision && (
         <Field inline label="Reading images" hint={visionModes.includes('gpu') ? 'Where the image encoder runs. Always on the GPU keeps VRAM for it' : 'The image encoder of this model takes VRAM only while it reads one'}>
           <Select
-            className="w-52"
+            className="w-60"
             value={visionModes.includes(b.vision) ? b.vision : 'dynamic'}
             onChange={(e) => setBasalt({ vision: e.target.value as BasaltLoad['vision'] })}
           >
@@ -174,8 +174,8 @@ function BasaltProblem() {
   if (!status || status.ready) return null
   const busy = status.busy
   return (
-    <div className="flex items-center gap-2 rounded-md border border-warn/40 bg-warn/10 px-3 py-2 text-xs text-warn">
-      {busy ? <LoaderCircle size={14} className="shrink-0 animate-spin" /> : <AlertTriangle size={14} className="shrink-0" />}
+    <div className="flex items-center gap-2 rounded-md border border-warn/40 bg-warn/10 px-3 py-2 text-xs text-warn-text">
+      {busy ? <LoaderCircle size={14} className="shrink-0 animate-spin text-warn" /> : <AlertTriangle size={14} className="shrink-0 text-warn" />}
       <div className="min-w-0 flex-1">{busy ? `Basalt is being set up: ${busy.step}` : (status.problem ?? 'Basalt is not ready.')}</div>
       <Button size="sm" onClick={openBasaltSettings}>
         Open Settings
@@ -214,9 +214,9 @@ function Gpus({ b, cards, onChange }: { b: BasaltLoad; cards: ReturnType<typeof 
           {missing && <option value={b.gpu!}>GPU{b.gpu} (not found)</option>}
         </Select>
         {cards.length > 0 && !auto && (
-          <p className="text-[11px] text-warn">No card in this PC can run this model: Basalt needs an RTX 50-series card. Choose a .gguf model instead; llama.cpp runs those on any card.</p>
+          <p className="text-[11px] text-warn-text">No card in this PC can run this model: Basalt needs an RTX 50-series card. Choose a .gguf model instead; llama.cpp runs those on any card.</p>
         )}
-        {auto && b.gpu !== null && !main?.main && <p className="text-[11px] text-warn">Basalt cannot run on the chosen GPU. Choose another one or Automatic.</p>}
+        {auto && b.gpu !== null && !main?.main && <p className="text-[11px] text-warn-text">Basalt cannot run on the chosen GPU. Choose another one or Automatic.</p>}
       </Field>
       {others.length > 0 && (
         <Field label="More GPUs" hint="Help the main one with models that do not fit on it">

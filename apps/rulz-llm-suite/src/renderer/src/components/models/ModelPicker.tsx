@@ -11,6 +11,7 @@ import { errorMessage, invoke } from '../../lib/api'
 import { priceShort, supportsOf } from '../../lib/cloud'
 import { cn, formatBytes, formatTokens } from '../../lib/format'
 import { loadLastModelId, pickOpeningModel } from '../../lib/lastModel'
+import { appLoadConfig } from '../../lib/loadDefaults'
 import { activeFilterCount, FILTER_KEYS, filterOptions, matchesSearch, passesFilters, useModelFilters } from '../../lib/modelFilters'
 import { modesFor, pickerScope, scopeFromValue, scopeLoad, scopeValue, startLoad, startScope, withModeLoad, withModeSaves, type PickerScope } from '../../lib/modes'
 import { loadPlan, rentalLabel } from '../../lib/remote'
@@ -314,7 +315,7 @@ function LoadPanel({ model, onDone }: { model: ModelEntry; onDone: () => void })
       .catch((e) => {
         // Without this the panel stays blank; fall back to the app defaults.
         toast.error(`Could not read this model's saved settings: ${errorMessage(e)}`)
-        const fallback = useApp.getState().settings?.defaultLoadConfig ?? DEFAULT_LOAD_CONFIG
+        const fallback = appLoadConfig(model.id)
         setBase({ config: fallback, custom: false })
         setConfig(startLoad(fallback, modeDefaultsOf(model.id), scopeRef.current, inst?.config))
       })
@@ -418,9 +419,14 @@ function LoadPanel({ model, onDone }: { model: ModelEntry; onDone: () => void })
               onClick={async () => {
                 // Only the chosen scope's load settings go; a mode keeps its sampling and prompt.
                 const target = scope
+                let fresh: { config: LoadConfig; custom: boolean } | null = null
                 try {
                   if (target) await invoke('models:setModeDefaults', model.id, target, withModeLoad(modeDefaultsOf(model.id)?.[target], null, base?.config.sampling))
-                  else await invoke('models:setDefaults', model.id, null)
+                  else {
+                    await invoke('models:setDefaults', model.id, null)
+                    // Asked again, because the app defaults do not all apply to every model: a Basalt pack takes no extra llama-server arguments.
+                    fresh = await invoke('models:getDefaults', model.id)
+                  }
                 } catch (e) {
                   toast.error(`Could not reset the settings: ${errorMessage(e)}`)
                   return
@@ -430,9 +436,9 @@ function LoadPanel({ model, onDone }: { model: ModelEntry; onDone: () => void })
                 setRemember(false)
                 if (target) {
                   if (base) setConfig(base.config)
-                } else if (settings) {
-                  setBase({ config: settings.defaultLoadConfig, custom: false })
-                  setConfig(settings.defaultLoadConfig)
+                } else if (fresh) {
+                  setBase(fresh)
+                  setConfig(fresh.config)
                 }
               }}
             >

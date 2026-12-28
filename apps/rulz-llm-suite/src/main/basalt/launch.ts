@@ -3,7 +3,7 @@
 // Options are named as in Basalt's data/flags.toml. `basalt serve` takes the server's own ([server]) and passes the
 // engine's ([engine]) on as typed; an option the model does not have, or a value out of range, stops the start, so this
 // file leaves out what cannot work and says so in the log.
-import { BASALT_ADAPTER_ARCHS, BASALT_DRAFTERS, basaltEffort, kvOf, type BasaltGpu } from '@shared/basalt'
+import { BASALT_ADAPTER_ARCHS, BASALT_DRAFTERS, basaltEffort, isBasalt, kvOf, type BasaltGpu } from '@shared/basalt'
 import { splitArgs } from '@shared/engineOptions'
 import type { LoadConfig, ModelEntry } from '@shared/types'
 import type { BasaltLaunch } from './runtime'
@@ -29,6 +29,8 @@ export interface BasaltArgsInput {
   adapters?: { name: string; path: string; scale: number }[]
 }
 
+const REMOTE_ONLY = 'The app always starts Basalt with --image-remote-only, so that nobody can read files of this PC through the API server. It cannot be changed.'
+
 /** The options the app sets itself, or that would break its connection to the server. */
 const REFUSED = new Map<string, string>([
   ['host', 'The server only listens on this PC, so --host cannot be changed.'],
@@ -46,7 +48,9 @@ const REFUSED = new Map<string, string>([
   ['gpu', 'Choose the GPUs in the load settings: --gpu cannot be used in the extra arguments, because the app plans the memory for the GPUs chosen there.'],
   ['gpu-mode', 'Choose how the GPUs share the work in the load settings: --gpu-mode cannot be used in the extra arguments.'],
   ['max-context', 'Set the context length in the load settings: --max-context cannot be used in the extra arguments, because the app plans the memory for the length set there.'],
-  ['kv', 'Choose the KV cache format in the load settings: --kv cannot be used in the extra arguments, because the app plans the memory for the format chosen there.']
+  ['kv', 'Choose the KV cache format in the load settings: --kv cannot be used in the extra arguments, because the app plans the memory for the format chosen there.'],
+  ['image-remote-only', REMOTE_ONLY],
+  ['no-image-remote-only', REMOTE_ONLY]
 ])
 
 /** The architectures without batch slots: they refuse --max-running. */
@@ -58,6 +62,16 @@ const DRAFTER_ARCH = 'qwen4exp'
 
 /** The pack's image encoder can run beside the engine, as a program of its own. */
 export const encoderBeside = (model: ModelEntry): boolean => !!model.basalt?.vision && !VISION_INSIDE.has(model.info?.architecture ?? '')
+
+/** What an image encoder of its own takes on the main card. The engine's memory plan knows nothing of it. */
+export const encoderBytes = (model: ModelEntry, config: LoadConfig): number => (config.basalt.vision === 'gpu' && encoderBeside(model) ? (model.basalt?.visionBytes ?? 0) : 0)
+
+/**
+ * The load a run with several tasks at once asks for. Its context is that of all tasks together, as llama-server takes
+ * it and splits it between them. With Basalt every request can use the whole context, so a Basalt model gets that of one.
+ */
+export const loadForTasks = <T extends { parallel: number; contextLength: number } | null>(model: Pick<ModelEntry, 'engine'>, load: T): T =>
+  load && isBasalt(model) ? { ...load, contextLength: Math.round(load.contextLength / load.parallel) } : load
 
 const cardName = (g: Pick<BasaltGpu, 'index' | 'name'>): string => `GPU${g.index} (${g.name})`
 
@@ -151,7 +165,10 @@ export function buildBasaltArgs({ launch, model, config, port, alias, contextLen
     if ((c.vision === 'gpu' || c.vision === 'cpu') && !encoderBeside(model)) {
       skip(`Image encoder ${c.vision === 'cpu' ? 'on the CPU' : 'always on the GPU'}`, 'this model reads images inside the engine, on the GPU and only while there is one to read')
       add('vision', 'dynamic')
-    } else add('vision', c.vision === 'gpu' ? cards.main : c.vision)
+    } else if (c.vision === 'gpu') {
+      // Unlike --gpu, which counts the cards in the app's order, this is nvidia-smi's number of the card.
+      add('vision', launch.gpus.find((g) => g.index === cards.main)?.smi ?? cards.main)
+    } else add('vision', c.vision)
   }
 
   if (finite(c.vramReserveMiB)) add('vram-reserve-mib', Math.max(0, Math.round(c.vramReserveMiB)))
@@ -175,6 +192,12 @@ export function buildBasaltArgs({ launch, model, config, port, alias, contextLen
   add('more-samplers', 'on')
   add('gbnf-grammar', 'on')
   add('totals-file', 'none')
+  // Basalt reads files and web pages that a request names for programs on this PC, and through the app's API server a
+  // request of another computer or of a web page looks like one of those. With this only `data:` URLs are read.
+  if (!has('image-remote-only')) {
+    throw new Error(`Basalt ${launch.version ?? 'of this version'} is too old: requests could read files of this PC through it. Update Basalt, then load the model again.`)
+  }
+  args.push('--image-remote-only')
 
   if (config.thinking === 'off' || config.thinkingBudget === 0) {
     // A budget of 0 is "no thinking" in the app and "no limit" in Basalt.

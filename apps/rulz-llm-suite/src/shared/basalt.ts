@@ -86,7 +86,7 @@ export const BASALT_SAMPLERS: SamplerSupport = {
 }
 
 /** Whether a card's name says it is one Basalt's release runs on (RTX 50-series, RTX PRO Blackwell). The doctor's answer is better where there is one. */
-export const isBlackwellName = (name: string): boolean => /\bRTX\s*50\d\d\b|\bRTX\s*PRO\s*\d{4}\b|Blackwell/i.test(name)
+export const isBlackwellName = (name: string): boolean => /\bRTX\s*50[5-9]\d\b|\bRTX\s*PRO\s*\d{4}\b|Blackwell/i.test(name)
 
 // ---------- The engine on this PC ----------
 
@@ -94,6 +94,8 @@ export const isBlackwellName = (name: string): boolean => /\bRTX\s*50\d\d\b|\bRT
 export interface BasaltGpu {
   /** The app's number of the card, which is also Basalt's --gpu (engineEnv lists the cards in the app's order). */
   index: number
+  /** nvidia-smi's number of the card, which can differ: what Basalt's --vision takes. Absent = not known. */
+  smi?: number
   name: string
   /** CUDA compute capability: "12.0" = RTX 50-series, "8.9" = RTX 40-series. Null = not known. */
   arch: string | null
@@ -131,6 +133,10 @@ export interface BasaltStatus {
   latest: { version: string; sizeBytes: number; minDriver: string | null } | null
   /** `latest` is newer than the installed one (never with a folder of your own). */
   updateAvailable: boolean
+  /** This Basalt can load LoRA adapters (its --adapter option). Absent = not known. */
+  adapters?: boolean
+  /** No Basalt is installed, but parts of one are left from a stopped install or a folder set up earlier: `basalt:remove` deletes them. */
+  leftovers?: boolean
   /** An install or set-up that is running. `total` null = no percentage. */
   busy: { step: string; done: number; total: number | null } | null
   /** How the last install or set-up ended; null = none ran since the app started. */
@@ -150,7 +156,7 @@ export interface BasaltIpcInvoke {
   'basalt:prepare': () => BasaltStatus
   /** Stops a running install or set-up; what was in use stays. */
   'basalt:cancel': () => void
-  /** Deletes the Basalt the app installed. Refused while a Basalt model is loaded. */
+  /** Deletes the Basalt the app installed, or what a stopped install left of one. Refused while a Basalt model is loaded. */
   'basalt:remove': () => BasaltStatus
   /** The last lines of the running or last install, oldest first. */
   'basalt:log': () => string[]

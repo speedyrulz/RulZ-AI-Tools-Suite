@@ -921,11 +921,13 @@ export interface BasaltEstimate {
   source: 'plan' | 'file'
   /** The KV format the numbers are for. */
   kv: string | null
-  /** All expert weights; those that do not fit on the GPU stay in RAM and are copied over when used. */
+  /** All expert weights; those that do not fit on the GPU stay in RAM. */
   expertBytes: number
   /** The part of them that fits on the GPU with the free memory of now, before any context is used. */
   expertGpuBytes: number
-  /** The longest context that starts with this KV format; null = not known. */
+  /** The part of them that lies in RAM once the whole context is in use: the KV cache grows into their room. Absent = not known, or it does not fit. */
+  expertRamFullBytes?: number
+  /** The longest context that starts with this KV format; null = not known, or it would not help to name it (the context was left open, or something else than the context is too big). */
   maxContext: number | null
   /** Why it does not fit, or why there is no plan, in Basalt's words or the app's; absent = nothing to say. */
   why?: string

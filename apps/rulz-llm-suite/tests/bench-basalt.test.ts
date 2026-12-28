@@ -521,6 +521,15 @@ describe('saved runs', () => {
     expect(comboLabel(read.results[0].combo, undefined, read.engine)).toBe('Draft tokens 2')
   })
 
+  it('knows a Basalt run by its pack when an older app version wrote it without the engine', async () => {
+    const { engine: _engine, ...run } = await harness().go(request([{ key: 'draft', values: [8] }]))
+    const back = cleanBenchRun(run)!
+    expect(back.engine).toBe('basalt')
+    expect(engineNote(back)).toBe(' · Basalt 0.11.0')
+    expect(comboLabel(back.results[0].combo, undefined, back.engine)).toBe('Draft window 8')
+    expect(cleanBenchRun({ ...run, modelId: 'l/model.gguf' })).not.toHaveProperty('engine')
+  })
+
   it('drops token counts that cannot be read, and a Basalt run without Basalt settings', async () => {
     const run = await harness().go(request())
     const bad = { ...run, results: [{ ...run.results[0], chat: { promptTokens: { min: 'x', max: 1 }, genTokens: { min: 1, max: 1 } } }] }

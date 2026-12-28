@@ -1,10 +1,11 @@
 // Requests written for llama-server, fitted to Basalt (src/main/basalt/api.ts). The rules themselves were checked against
 // Basalt 0.11.0; here a fake server answers what fitting asks for.
 import { describe, expect, it } from 'vitest'
-import { DEFAULT_SAMPLING } from '@shared/defaults'
+import { DEFAULT_LOAD_CONFIG, DEFAULT_SAMPLING } from '@shared/defaults'
 import { FICTION_SAMPLING } from '@shared/novelPrompts'
-import type { SamplingParams, WireMessage } from '@shared/types'
-import { basaltContext, basaltFetch, basaltMissing, basaltPath, fitBasaltRequest, startsWithXtc, type BasaltFitContext } from '../src/main/basalt/api'
+import type { LoadConfig, ModelEntry, SamplingParams, WireMessage } from '@shared/types'
+import { basaltContext, basaltDefaults, basaltFetch, basaltMissing, basaltOutsideSource, basaltPath, fitBasaltRequest, startsWithXtc, type BasaltFitContext } from '../src/main/basalt/api'
+import { buildBasaltArgs } from '../src/main/basalt/launch'
 import { addTokenProbs, buildRequestBody } from '../src/main/chat/service'
 
 const CHAT = '/v1/chat/completions'
@@ -89,7 +90,7 @@ describe('samplers', () => {
     expect(await fit({ xtc_probability: 0, xtc_threshold: 0.1, top_k: 0 })).toBeNull()
     expect(await sent({ xtc_probability: 0.5, xtc_threshold: 0.6, top_k: 0 })).toEqual({ xtc_probability: 0, top_k: 0 })
 
-    const loadedWithXtc = { ...letters, xtcByDefault: true }
+    const loadedWithXtc = { ...letters, defaults: { xtc: true, thinkingOff: false } }
     expect(await sent({ top_k: 0 }, CHAT, loadedWithXtc)).toEqual({ top_k: 64 })
     // Neither is named: the server's own two fit each other.
     expect(await fit({ temperature: 1 }, CHAT, loadedWithXtc)).toBeNull()
@@ -103,6 +104,25 @@ describe('samplers', () => {
     expect(startsWithXtc({ xtcProbability: 0.5, xtcThreshold: 0.6 })).toBe(false)
     expect(startsWithXtc({ xtcProbability: 0, xtcThreshold: 0.1 })).toBe(false)
     expect(startsWithXtc({ xtcProbability: null, xtcThreshold: null })).toBe(false)
+  })
+
+  it('the defaults of a model are those its server is started with', () => {
+    const model = { id: 'p.basalt', path: 'p.basalt', engine: 'basalt', info: { architecture: 'qwen4exp' } } as unknown as ModelEntry
+    const launch = { flags: null, gpus: [{ index: 0, name: 'RTX 5090', main: true }], version: '0.11.0' } as unknown as Parameters<typeof buildBasaltArgs>[0]['launch']
+    const xtc = { ...DEFAULT_LOAD_CONFIG.sampling, xtcProbability: 0.5 }
+    const loads: Partial<LoadConfig>[] = [
+      {}, { thinking: 'on' }, { thinking: 'off' }, { thinkingBudget: 0 }, { thinkingBudget: 500 }, { thinking: 'on', thinkingBudget: 0 }, { reasoningEffort: 'high' }, { thinking: 'off', reasoningEffort: 'high' },
+      { sampling: xtc }, { sampling: { ...xtc, xtcThreshold: 0.1 } }, { sampling: { ...xtc, xtcThreshold: 0.6 } }, { sampling: { ...xtc, xtcProbability: 0 } }
+    ]
+    const found = loads.map((over) => {
+      const config = { ...DEFAULT_LOAD_CONFIG, ...over }
+      const { args } = buildBasaltArgs({ launch, model, config, port: 1, alias: 'p', contextLength: null })
+      const at = args.indexOf('--reasoning-effort')
+      expect(basaltDefaults(config), JSON.stringify(over)).toEqual({ xtc: args.includes('--xtc-probability'), thinkingOff: at >= 0 && args[at + 1] === 'none' })
+      return basaltDefaults(config)
+    })
+    expect(found.filter((f) => f.thinkingOff)).toHaveLength(4)
+    expect(found.filter((f) => f.xtc)).toHaveLength(2)
   })
 
   it('leaves out what Basalt does not have, in one note, and only when it was on', async () => {
@@ -253,6 +273,50 @@ describe('thinking', () => {
     expect(await sent({ reasoning: { effort: 'minimal', summary: 'auto' } }, '/v1/responses')).toEqual({ reasoning: { effort: 'low', summary: 'auto' } })
   })
 
+  describe('with a model loaded with thinking off', () => {
+    // Basalt 0.11.0 started with --reasoning-effort none stays off for the bare switch and turns on for a level.
+    const loadedOff = { ...letters, defaults: { xtc: false, thinkingOff: true } }
+    const on = { chat_template_kwargs: { enable_thinking: true } }
+
+    it('a request that switches thinking on gets a level, in every format, and keeps its budget', async () => {
+      expect(await sent({ ...on, thinking_budget_tokens: 700 }, CHAT, loadedOff)).toEqual({ ...on, thinking_budget_tokens: 700, reasoning_effort: 'high' })
+      expect(await sent(on, '/apply-template', loadedOff)).toEqual({ ...on, reasoning_effort: 'high' })
+      expect(await sent({ chat_template_kwargs: { thinking: true } }, CHAT, loadedOff)).toMatchObject({ reasoning_effort: 'high' })
+      const enabled = { thinking: { type: 'enabled' } }
+      expect(await sent(enabled, '/v1/messages', loadedOff)).toEqual({ ...enabled, output_config: { effort: 'high' } })
+      expect(await sent({ messages: HELLO, extra_params: { ...on, thinking_budget_tokens: 600 } }, '/v1/messages', loadedOff)).toMatchObject({ output_config: { effort: 'high' }, thinking_budget_tokens: 600 })
+      expect(await sent({ ...on, reasoning: { summary: 'auto' } }, '/v1/responses', loadedOff)).toEqual({ ...on, reasoning: { summary: 'auto', effort: 'high' } })
+      // As the app's own chat sends it.
+      const app = buildRequestBody('m', HELLO as WireMessage[], { ...DEFAULT_SAMPLING, thinking: 'on', thinkingBudget: 500 }, false)
+      expect(await sent(app as Record<string, unknown>, CHAT, loadedOff)).toMatchObject({ reasoning_effort: 'high', thinking_budget_tokens: 500 })
+    })
+
+    it('a level that the request names itself stays', async () => {
+      expect(await fit({ ...on, reasoning_effort: 'low' }, CHAT, loadedOff)).toBeNull()
+      expect(await fit({ chat_template_kwargs: { enable_thinking: true, reasoning_effort: 'low' } }, CHAT, loadedOff)).toBeNull()
+      expect(await fit({ ...on, reasoning: { effort: 'low' } }, CHAT, loadedOff)).toBeNull()
+      expect(await fit({ ...on, reasoning: { effort: 'low' } }, '/v1/responses', loadedOff)).toBeNull()
+      expect(await fit({ thinking: { type: 'enabled' }, output_config: { effort: 'low' } }, '/v1/messages', loadedOff)).toBeNull()
+      // The budget of a Messages request is a level for Basalt.
+      expect(await fit({ thinking: { type: 'enabled', budget_tokens: 1500 } }, '/v1/messages', loadedOff)).toBeNull()
+    })
+
+    it('stays off for every other request', async () => {
+      for (const body of [{ messages: HELLO }, { thinking_budget_tokens: 500 }, { chat_template_kwargs: { enable_thinking: false } }]) expect(await fit(body, CHAT, loadedOff)).toBeNull()
+      expect(await fit({ thinking: { type: 'adaptive' } }, '/v1/messages', loadedOff)).toBeNull()
+      expect(await fit({ reasoning: { summary: 'auto' } }, '/v1/responses', loadedOff)).toBeNull()
+      expect(await sent({ ...on, thinking_budget_tokens: 0 }, CHAT, loadedOff)).toEqual(off)
+      expect(await sent({ ...on, messages: [...HELLO, { role: 'assistant', content: 'Once upon a' }] }, CHAT, loadedOff)).toMatchObject(off)
+    })
+
+    it('a model loaded with thinking on needs no level', async () => {
+      for (const ctx of [letters, { ...letters, defaults: { xtc: true, thinkingOff: false } }]) {
+        expect(await fit(on, CHAT, ctx)).toBeNull()
+        expect(await fit({ thinking: { type: 'enabled' } }, '/v1/messages', ctx)).toBeNull()
+      }
+    })
+  })
+
   it('a begun reply is continued with thinking off, and the person is told', async () => {
     const messages = [...HELLO, { role: 'assistant', content: 'Once upon a' }]
     expect(await sent({ messages, reasoning_effort: 'high' })).toEqual({ messages, ...off })
@@ -344,6 +408,60 @@ describe('paths', () => {
   })
 })
 
+describe('pictures, videos and files of another program', () => {
+  const PATH = 'C:\\Users\\me\\.env'
+  const user = (...content: object[]): object => ({ messages: [{ role: 'user', content }] })
+  const refused = (body: object, extraArgs = ''): boolean => basaltOutsideSource(body as Record<string, unknown>, extraArgs) !== null
+
+  it('are refused when they name a path or an address, wherever Basalt would open one', () => {
+    for (const from of [PATH, '/etc/passwd', 'file:///C:/x', 'http://192.168.0.1/', 'HTTPS://example.com/a.png', '\\\\pc\\share\\x', ' data:image/png;base64,aa']) {
+      const bodies = [
+        user({ type: 'text', text: 'hi' }, { type: 'image_url', image_url: { url: from } }),
+        user({ type: 'image_url', image_url: from }),
+        user({ type: 'video_url', video_url: { url: from } }),
+        user({ type: 'input_video', input_video: { url: from } }),
+        user({ type: 'video', source: from }),
+        user({ type: 'file', file: { filename: 'a.txt', file_url: from } }),
+        user({ type: 'image', source: { type: 'url', url: from } }),
+        user({ type: 'image', source: { type: 'path', path: from } }),
+        user({ type: 'document', source: { type: 'content', content: [{ type: 'image', source: { type: 'url', url: from } }] } }),
+        user({ type: 'tool_result', tool_use_id: 't', content: [{ type: 'document', source: { type: 'url', url: from } }] }),
+        { system: [{ type: 'document', source: { type: 'url', url: from } }], messages: HELLO },
+        { messages: [{ role: 'tool', content: { type: 'file', file: { file_url: from } } }] },
+        { input: [{ role: 'user', content: [{ type: 'input_image', image_url: from }] }] },
+        { input: [{ type: 'input_file', file_url: from }] },
+        { input: [{ type: 'function_call_output', call_id: '1', output: [{ type: 'input_file', file_url: from }] }] }
+      ]
+      for (const body of bodies) expect(refused(body), JSON.stringify(body)).toBe(true)
+    }
+    expect(basaltOutsideSource(user({ type: 'image_url', image_url: { url: PATH } }) as Record<string, unknown>, '')).toMatch(/^File paths and web addresses are not opened .* base64 data\.$/)
+  })
+
+  it('pass with their content in the request, and so does text that only talks about a path', () => {
+    const data = 'data:image/png;base64,aGVsbG8='
+    const bodies = [
+      user({ type: 'image_url', image_url: { url: data } }, { type: 'image_url', image_url: { url: data.replace('data:', 'DATA:') } }, { type: 'text', text: PATH }),
+      user({ type: 'file', file: { filename: PATH, file_data: data } }),
+      user({ type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'aGVsbG8=' } }),
+      user({ type: 'document', title: PATH, source: { type: 'text', media_type: 'text/plain', data: 'http://example.com' } }),
+      user({ type: 'input_video', input_video: { data: 'aGVsbG8=', format: 'mp4' } }),
+      user({ type: 'tool_use', id: 't', name: 'read', input: { type: 'file', file: PATH, url: 'http://x' } }),
+      { messages: [{ role: 'user', content: PATH }], tools: [{ type: 'function', function: { name: 'f', parameters: { properties: { url: { type: 'string' } } } } }] },
+      { input: 'http://example.com' },
+      { input: [{ type: 'input_image', image_url: data }, { type: 'constructor', source: PATH }, null, 5] },
+      { content: PATH }
+    ]
+    for (const body of bodies) expect(refused(body), JSON.stringify(body)).toBe(false)
+  })
+
+  it('leave it to Basalt where the extra arguments allow them', () => {
+    const path = user({ type: 'image_url', image_url: { url: PATH } })
+    const address = user({ type: 'image_url', image_url: { url: 'https://pics.example/a.png' } })
+    expect([refused(path, '--image-dir "C:\\my pics"'), refused(address, '--image-dir C:\\pics')]).toEqual([false, true])
+    expect([refused(path, '--image-url-host=pics.example'), refused(address, '--image-url-host=pics.example')]).toEqual([true, false])
+  })
+})
+
 describe('a request of the app to a Basalt server', () => {
   const recorder = (): { calls: { url: string; init?: RequestInit }[]; send: (url: string, init?: RequestInit) => Promise<Response> } => {
     const calls: { url: string; init?: RequestInit }[] = []
@@ -354,7 +472,7 @@ describe('a request of the app to a Basalt server', () => {
     const { calls, send } = recorder()
     const { signal } = new AbortController()
     const headers = { 'Content-Type': 'application/json' }
-    await basaltFetch('http://b', CHAT, { method: 'POST', headers, body: JSON.stringify({ repeat_penalty: 1.1, stream: true }), signal }, send)
+    await basaltFetch('http://b', CHAT, { method: 'POST', headers, body: JSON.stringify({ repeat_penalty: 1.1, stream: true }), signal }, { send })
     expect(calls).toHaveLength(1)
     expect(calls[0].url).toBe(`http://b${CHAT}`)
     expect(calls[0].init).toMatchObject({ method: 'POST', headers })
@@ -362,13 +480,30 @@ describe('a request of the app to a Basalt server', () => {
     expect(JSON.parse(String(calls[0].init?.body))).toEqual({ repetition_penalty: 1.1, stream: true })
   })
 
+  it('fits it to what the model was loaded with, and tells what was left out', async () => {
+    const { calls, send } = recorder()
+    const told: string[][] = []
+    const opts = { send, defaults: { xtc: true, thinkingOff: true }, onNotes: (notes: string[]) => void told.push(notes) }
+    await basaltFetch('http://b', CHAT, { method: 'POST', body: JSON.stringify({ top_k: 0, chat_template_kwargs: { enable_thinking: true }, mirostat: 2 }) }, opts)
+    expect(JSON.parse(String(calls[0].init?.body))).toEqual({ top_k: 64, chat_template_kwargs: { enable_thinking: true }, reasoning_effort: 'high' })
+    expect(told).toEqual([[expect.stringMatching(/^XTC/), 'Left out, because Basalt does not have it: Mirostat.']])
+    // The avoided words of a chat, on a model that takes none while it can answer several requests at once.
+    const several = async (url: string, init?: RequestInit): Promise<Response> => (url.endsWith('/metrics') ? Response.json({ engine: { logit_bias: 1000, batch_slots: 2 } }) : send(url, init))
+    await basaltFetch('http://b', CHAT, { method: 'POST', body: JSON.stringify({ logit_bias: [['word', -5]] }) }, { ...opts, send: several })
+    expect(JSON.parse(String(calls[1].init?.body))).toEqual({})
+    expect(told[1]).toEqual([expect.stringMatching(/avoided words/i)])
+    // Nothing to tell: a request that only got other names.
+    await basaltFetch('http://b', CHAT, { method: 'POST', body: JSON.stringify({ repeat_penalty: 1.1 }) }, { ...opts, defaults: undefined })
+    expect(told).toHaveLength(2)
+  })
+
   it('passes on what needs no fitting, and what is no JSON, untouched', async () => {
     const { calls, send } = recorder()
     const plain = { method: 'POST', body: '{"content":"x"}' }
-    await basaltFetch('http://b', '/tokenize', plain, send)
+    await basaltFetch('http://b', '/tokenize', plain, { send })
     const broken = { method: 'POST', body: 'not json' }
-    await basaltFetch('http://b', CHAT, broken, send)
-    await basaltFetch('http://b', '/props?model=x', undefined, send)
+    await basaltFetch('http://b', CHAT, broken, { send })
+    await basaltFetch('http://b', '/props?model=x', undefined, { send })
     expect(calls.map((c) => c.url)).toEqual(['http://b/tokenize', `http://b${CHAT}`, 'http://b/props'])
     expect(calls[0].init).toBe(plain)
     expect(calls[1].init).toBe(broken)
@@ -376,7 +511,7 @@ describe('a request of the app to a Basalt server', () => {
 
   it('answers a missing path itself, in llama-server’s error shape', async () => {
     const { calls, send } = recorder()
-    const res = await basaltFetch('http://b', '/completion', { method: 'POST', body: '{}' }, send)
+    const res = await basaltFetch('http://b', '/completion', { method: 'POST', body: '{}' }, { send })
     expect(res.status).toBe(404)
     expect(await res.json()).toEqual({ error: { code: 404, type: 'not_found_error', message: expect.stringContaining('/v1/completions') } })
     expect(calls).toHaveLength(0)

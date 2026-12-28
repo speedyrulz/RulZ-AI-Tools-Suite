@@ -337,7 +337,7 @@ export function DeveloperPage() {
             <Field
               inline
               label="Leave room for the answer"
-              hint="A model that thinks can use a reply's whole token limit for thinking and never answer. On: thinking stops while a quarter of the limit (at least 512 tokens, at most half) is left for the answer. A request that sets a smaller thinking budget itself keeps it"
+              hint="A model that thinks can use a reply's whole token limit for thinking and never answer. On: thinking stops while a quarter of the limit (at least 512 tokens, at most half) is left for the answer. A request that sets a smaller thinking budget itself keeps it. Basalt models always keep this room, whatever is chosen here"
             >
               <Switch checked={s.answerRoom !== false} onCheckedChange={(v) => set('answerRoom', v)} />
             </Field>

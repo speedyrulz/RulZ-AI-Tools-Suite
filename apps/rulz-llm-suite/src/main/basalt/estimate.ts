@@ -18,13 +18,21 @@ export interface PlannedCard extends BasaltPlanCard {
   startBytes: number
   /** The whole KV cache is there from the start, so startBytes grows with the context too. */
   kvAtStart: boolean
-  /** The fewest experts this card must hold for the model to run at all. */
+  /** What the KV cache still takes from the experts after the start, until the whole context is in use. */
+  growBytes: number
+  /** The memory `expertBytes` takes there. Basalt gives every expert the room of the largest one, so it can be more. */
+  expertRoomBytes: number
+  /** The room of the fewest experts this card must hold for the model to run at all. */
   leastExpertBytes: number
 }
 
 /** A plan with what the estimate needs besides. */
 export interface PlannedLoad extends BasaltPlan {
   cards: PlannedCard[]
+  /** The helper cards fill the room they have left with copies of the experts on the main card. */
+  helperCopies: boolean
+  /** The expert weights that lie in RAM once the whole context is in use; null = Basalt did not say. */
+  expertRamFullBytes: number | null
 }
 
 type Json = Record<string, unknown>
@@ -36,6 +44,8 @@ const text = (v: unknown): string => (typeof v === 'string' ? v.trim() : '')
 const STEP = 1024
 /** The share of a GPU's free memory a load may take for the app to call it fitting (fitsPerGpu in models/estimate.ts). */
 const FIT_SHARE = 0.95
+/** How far the need worked out from the longest context may lie below the sum of the plan's fields. */
+const TRIED_BELOW = 512 * 1024 ** 2
 /** Experts a token needs at least, as a share of all, when the pack does not say (8 of 256). */
 const LEAST_EXPERTS = 1 / 32
 
@@ -82,11 +92,17 @@ export function readPlan(answer: Json, asked: readonly number[], model: ModelEnt
   const perTokenAll = perToken.reduce((a, b) => a + b, 0)
   const used = model.info?.expertUsedCount
   const count = model.info?.expertCount
-  const least = expertBytes * (used && count ? Math.min(1, used / count) : LEAST_EXPERTS)
+  const least = used && count ? Math.min(1, used / count) : LEAST_EXPERTS
+  // How many experts there are, and how many each card holds: at the start, and with the whole context in use.
+  const total = bytes(experts.total)
+  const context = bytes(m.context)
+  const heldOn = list.map((c) => (isObject(c.experts) ? c.experts : {}))
+  const all = (counts: readonly unknown[]): number => counts.reduce<number>((sum, n) => sum + bytes(n), 0)
+  const full = heldOn.map((h) => h.full)
 
   const cards = list.map((c, i): PlannedCard => {
     const kv = isObject(c.kv) ? c.kv : {}
-    const held = isObject(c.experts) ? c.experts : {}
+    const held = heldOn[i]
     const role = c.role === 'peer' || c.role === 'split' ? c.role : 'main'
     const split = list.some((x) => x.role === 'split')
     // Every card of a split holds the experts of its own layers; the KV per token says how many layers those are.
@@ -98,10 +114,11 @@ export function readPlan(answer: Json, asked: readonly number[], model: ModelEnt
     const kvStart = bytes(kv.bytes)
     const kvBytes = Math.max(bytes(kv.full), kvStart)
     const expertsStart = bytes(held.bytes)
+    const expertRoomBytes = total && bytes(held.count) ? Math.max(expertBytes, (expertsStart / bytes(held.count)) * total) * part : expertBytes * part
     const placed = weightsBytes + kvStart + workBytes
     // A card that could not take all its experts was filled to the reserve, so what is not experts is known exactly:
     // some models keep more free beside them than the other fields say.
-    const full = role !== 'peer' && expertsStart > 0 && expertsStart < expertBytes * part * 0.98
+    const filled = role !== 'peer' && expertsStart > 0 && expertsStart < expertRoomBytes * 0.98
     return {
       index: typeof c.visible === 'number' && Number.isInteger(c.visible) ? c.visible : (asked[typeof c.device === 'number' ? c.device : i] ?? asked[0]),
       role,
@@ -110,13 +127,18 @@ export function readPlan(answer: Json, asked: readonly number[], model: ModelEnt
       reserveBytes,
       baseBytes: weightsBytes + kvBytes + workBytes,
       kvBytes,
-      kvBytesPerToken: perToken[i],
+      // With the layers divided between cards v0.11.0 names several times too much for a token. It cannot be more than the
+      // whole cache divided by its tokens.
+      kvBytesPerToken: context > 0 ? Math.min(perToken[i], kvBytes / context) : perToken[i],
       expertBytes: expertBytes * part,
       weightsBytes,
       workBytes,
-      startBytes: full ? Math.max(placed, freeBytes - reserveBytes - expertsStart) : placed,
+      startBytes: filled ? Math.max(placed, freeBytes - reserveBytes - expertsStart) : placed,
       kvAtStart: kvBytes > 0 && kvStart >= kvBytes * 0.999,
-      leastExpertBytes: role === 'peer' ? 0 : least * part
+      // A full card that keeps all its experts has no room to give: the KV cache then grows only where memory is left.
+      growBytes: filled && bytes(held.full) >= bytes(held.count) ? 0 : kvBytes - kvStart,
+      expertRoomBytes,
+      leastExpertBytes: role === 'peer' ? 0 : least * expertRoomBytes
     }
   })
 
@@ -130,11 +152,13 @@ export function readPlan(answer: Json, asked: readonly number[], model: ModelEnt
     verdict,
     ...(why ? { why } : {}),
     kv: text(m.kv) || null,
-    contextLength: bytes(m.context),
+    contextLength: context,
     cards,
     expertBytes,
     hostBytes: Math.max(0, bytes(host.total) - bytes(host.expert_bytes)),
-    largestContext
+    largestContext,
+    helperCopies: total > 0 && all(heldOn.map((h) => h.count)) > total,
+    expertRamFullBytes: total > 0 && full.every((n) => typeof n === 'number') ? expertBytes * Math.max(0, 1 - all(full) / total) : null
   }
 }
 
@@ -166,7 +190,10 @@ function needOn(plan: PlannedLoad, card: PlannedCard, context: number): number {
   const starts = plan.kv === null ? 0 : (plan.largestContext[plan.kv] ?? 0)
   if (plan.cards.length > 1 || !card.kvBytesPerToken || !starts) return need
   const tried = card.freeBytes - (starts - context) * card.kvBytesPerToken
-  return starts >= context ? Math.min(need, tried) : Math.max(need, tried)
+  if (starts < context) return Math.max(need, tried)
+  // Up to 4096 tokens every parallel request has a KV cache of its own, so the bytes per token do not hold for the long
+  // context that was tried. The answer is then far below what the fields add up to.
+  return need - tried > TRIED_BELOW ? need : Math.min(need, tried)
 }
 
 export interface EstimateInput {
@@ -195,12 +222,17 @@ export function estimateFromPlan({ model, plan, contextLength, free, extraBytes 
   // Without a reading of every card nothing can be said about what fits; the sizes are still worth showing.
   const known = cards.length > 0 && cards.length === plan.cards.length
 
-  // The longest context: what is over (or missing) for the planned one, in tokens of KV cache.
+  /** No card has more free memory than in the plan, or none has less. */
+  const noMore = known && cards.every(({ card, usable }) => usable <= card.freeBytes)
+  const noLess = known && cards.every(({ card, usable }) => usable >= card.freeBytes)
+
+  // The longest context: what is over (or missing) for the planned one, in tokens of KV cache. Basalt tried it out for the
+  // memory of the plan, and less memory never makes it longer.
   const most = model.info?.contextLength || starts || Infinity
   const room = known
     ? cards.flatMap(({ card, usable }) => (card.kvBytesPerToken > 0 ? [plan.contextLength + (usable - needOn(plan, card, plan.contextLength)) / card.kvBytesPerToken] : []))
     : []
-  const longest = room.length ? Math.max(0, Math.floor(Math.min(...room) / STEP) * STEP) : starts
+  const longest = room.length ? Math.max(0, Math.floor(Math.min(...room, (noMore && starts) || Infinity) / STEP) * STEP) : starts
   const maxContext = longest === null ? null : Math.min(longest, most)
   const context = contextLength ?? openContext(model, maxContext)
   const more = context - plan.contextLength
@@ -208,35 +240,64 @@ export function estimateFromPlan({ model, plan, contextLength, free, extraBytes 
   const kvOn = (card: PlannedCard): number => Math.max(0, card.kvBytes + more * card.kvBytesPerToken)
   const baseOn = (card: PlannedCard): number => card.baseBytes - card.kvBytes + kvOn(card)
 
-  // Basalt's own answer counts where it was given for just this context: a "no" with as much free memory or less, any
-  // other with as much or more.
-  const same = known && plan.contextLength === context
-  const refused = same && plan.verdict === 'no' && cards.every(({ card, usable }) => usable <= card.freeBytes)
-  const starting = same && plan.verdict !== 'no' && cards.every(({ card, usable }) => usable >= card.freeBytes)
+  // Basalt's own answer counts for what is no easier than what it was asked (as long a context or longer, as much free
+  // memory or less), and a good answer for what is no harder.
+  const harder = noMore && context >= plan.contextLength
+  const easier = noLess && context <= plan.contextLength
+  const refused = harder && plan.verdict === 'no'
+  const starting = easier && plan.verdict !== 'no'
+  const short = cards.some(({ card, usable }) => needOn(plan, card, context) > usable)
+  const tooLong = !!starts && starts < context
+  // Every card has room enough and Basalt refuses all the same: something else is short, such as the RAM for the experts.
+  // Then no other context helps, and only Basalt knows the reason.
+  const elsewhere = refused && !short && !tooLong
 
   let fits = !refused
+  // The expert weights on no card at the start, those on the cards with the whole context in use, and those the helpers
+  // may still copy.
   let left = plan.expertBytes
+  let heldFull = 0
+  let copies = plan.helperCopies ? plan.expertBytes : 0
   const placed = cards.map(({ card, gpu, usable }) => {
     const limit = Math.floor(gpu.freeBytes * FIT_SHARE)
     const need = needOn(plan, card, context)
     if (refused || (!starting && need > usable)) {
       fits = false
-      return { gpu, bytes: Math.max(Math.ceil(need + extraOn(card)), limit + 1) }
+      const needed = Math.ceil(need + extraOn(card))
+      return { gpu, bytes: need > usable || (tooLong && !short) ? Math.max(needed, limit + 1) : Math.min(needed, limit) }
     }
     const space = usable - card.reserveBytes
     const start = card.startBytes + (card.kvAtStart ? more * card.kvBytesPerToken : 0)
-    const experts = Math.max(0, Math.min(left, card.expertBytes, space - start))
-    left -= experts
+    const grow = card.kvAtStart ? 0 : Math.max(0, card.growBytes + more * card.kvBytesPerToken)
+    const helper = card.role === 'peer'
+    /** The weights that fit into so much room. */
+    const inRoom = (bytes: number): number => (card.expertRoomBytes > 0 ? Math.max(0, bytes * (card.expertBytes / card.expertRoomBytes)) : 0)
+    const experts = Math.min(card.expertBytes, helper ? Math.max(left, copies) : left, inRoom(space - start))
+    if (helper) copies = Math.max(0, copies - experts)
+    left = Math.max(0, left - experts)
     // The experts make room for the KV cache as it grows, so both together never take more than the space.
-    return { gpu, bytes: Math.min(limit, Math.round(Math.max(baseOn(card), Math.min(baseOn(card) + experts, space)) + extraOn(card))) }
+    heldFull += Math.min(experts, inRoom(space - start - grow))
+    const taken = experts > 0 ? experts * (card.expertRoomBytes / card.expertBytes) : 0
+    return { gpu, bytes: Math.min(limit, Math.round(Math.max(baseOn(card), Math.min(baseOn(card) + taken, space)) + extraOn(card))) }
   })
   const expertBytes = Math.round(plan.expertBytes)
   const expertGpuBytes = known && fits ? Math.min(expertBytes, Math.round(plan.expertBytes - left)) : 0
+  let expertRamFullBytes = Math.max(0, plan.expertBytes - heldFull)
+  if (plan.verdict !== 'no' && plan.expertRamFullBytes !== null) {
+    if (harder) expertRamFullBytes = Math.max(expertRamFullBytes, plan.expertRamFullBytes)
+    if (easier) expertRamFullBytes = Math.min(expertRamFullBytes, plan.expertRamFullBytes)
+  }
+  expertRamFullBytes = Math.max(expertBytes - expertGpuBytes, Math.round(expertRamFullBytes))
   const gpuBytes = known ? placed.reduce((sum, p) => sum + p.bytes, 0) : Math.round(plan.cards.reduce((sum, c) => sum + baseOn(c) + extraOn(c), 0))
 
+  // Basalt divides the layers anew for the memory that is free when the model is loaded; the plan has them as for empty GPUs.
+  const divided = !fits && !refused && !noLess && cards.some(({ card }) => card.role === 'split')
+
   let why: string | undefined
-  if (!plan.cards.length || (refused && plan.why)) why = plan.why ?? 'Basalt says that it does not fit.'
-  else if (known && !fits) {
+  if (!plan.cards.length || elsewhere || (refused && !maxContext)) why = plan.why ?? 'Basalt says that it does not fit.'
+  else if (known && divided) {
+    why = 'With the layers divided as for empty GPUs it does not fit. Basalt divides them anew when it loads the model, so it may start all the same.'
+  } else if (known && !fits) {
     why = maxContext
       ? `The longest context that starts with the free GPU memory is about ${maxContext.toLocaleString('en-US')} tokens.`
       : 'The model does not fit into the free GPU memory, not even with a short context and its experts in RAM.'
@@ -250,13 +311,22 @@ export function estimateFromPlan({ model, plan, contextLength, free, extraBytes 
     contextLength: context,
     freeVramBytes: known ? cards.reduce((sum, c) => sum + c.gpu.freeBytes, 0) : free.vramBytes,
     freeRamBytes: free.ramBytes,
-    verdict: !plan.cards.length ? 'tight' : !known ? 'unknown' : !fits ? 'tight' : expertGpuBytes < expertBytes ? 'partial' : 'fits',
+    verdict: !plan.cards.length ? 'tight' : !known ? 'unknown' : !fits ? 'tight' : expertRamFullBytes > 0 ? 'partial' : 'fits',
     perGpu: known
       ? placed.map(({ gpu, bytes: b }) => ({ index: gpu.index, name: gpu.name, share: gpuBytes > 0 ? b / gpuBytes : 0, bytes: b, freeBytes: gpu.freeBytes, totalBytes: gpu.totalBytes }))
       : [],
     cpuExpertBytes: expertBytes - expertGpuBytes,
     adapterBytes: 0,
-    basalt: { source: 'plan', kv: plan.kv, expertBytes, expertGpuBytes, maxContext, ...(why ? { why } : {}) }
+    basalt: {
+      source: 'plan',
+      kv: plan.kv,
+      expertBytes,
+      expertGpuBytes,
+      ...(known && fits ? { expertRamFullBytes } : {}),
+      // Beside a context that was left open, which is a little shorter, this number would look like a contradiction.
+      maxContext: elsewhere || divided || contextLength === null ? null : maxContext,
+      ...(why ? { why } : {})
+    }
   }
 }
 

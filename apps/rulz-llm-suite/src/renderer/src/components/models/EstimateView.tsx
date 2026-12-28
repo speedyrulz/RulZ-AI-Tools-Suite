@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
+import { isBasalt } from '@shared/basalt'
 import { isRemoteModelId } from '@shared/remote'
 import type { GpuEstimate, LoadConfig, MemoryEstimate } from '@shared/types'
 import { invoke } from '../../lib/api'
 import { isCloudId } from '../../lib/cloud'
-import { BASALT_VERDICT, isPlanned, noPlanText, planNotes } from '../../lib/basaltModels'
+import { BASALT_VERDICT, isPlanned, noPlanText, planNotes, WORKING_OUT } from '../../lib/basaltModels'
 import { cn, formatBytes } from '../../lib/format'
 import { calibrationNote } from '../../lib/bench'
 import { useBasalt } from '../../stores/basalt'
@@ -17,27 +18,71 @@ const VERDICT = {
   unknown: { tone: 'neutral', text: 'VRAM unknown' }
 } as const
 
+export interface ShownEstimate extends MemoryEstimate {
+  /** The answer for the settings of now is not here yet: the numbers, if any, are those of the settings before. */
+  pending?: boolean
+}
+
+/** How long the numbers of the settings before stay as they are. An answer Basalt gave before is here sooner, so typing does not make them blink. */
+const PENDING_AFTER_MS = 500
+
+/** Stands for a Basalt model's estimate until its first answer is here. */
+const NO_ANSWER_YET: ShownEstimate = {
+  weightsBytes: 0,
+  kvBytes: null,
+  overheadBytes: 0,
+  gpuBytes: 0,
+  totalBytes: 0,
+  contextLength: null,
+  freeVramBytes: null,
+  freeRamBytes: 0,
+  verdict: 'unknown',
+  perGpu: [],
+  cpuExpertBytes: 0,
+  adapterBytes: 0,
+  basalt: { source: 'file', kv: null, expertBytes: 0, expertGpuBytes: 0, maxContext: null },
+  pending: true
+}
+
 /**
  * The memory estimate for a model and settings. A remote model is estimated for a rental's GPUs: pass its id as
  * `rentalId`; without one a remote model has no estimate (this PC's GPUs say nothing about it).
+ * For a Basalt model, which can take seconds to answer, it says when it is `pending`.
  */
-export function useEstimate(modelId: string | null, config: LoadConfig, rentalId?: number | null): MemoryEstimate | null {
-  const [estimate, setEstimate] = useState<MemoryEstimate | null>(null)
+export function useEstimate(modelId: string | null, config: LoadConfig, rentalId?: number | null): ShownEstimate | null {
+  const [answer, setAnswer] = useState<{ estimate: MemoryEstimate | null; modelId: string; key: string } | null>(null)
+  /** The answer to the newest settings takes longer than a moment. */
+  const [late, setLate] = useState(false)
   const key = JSON.stringify(config)
+  const basalt = useModels((s) => s.models.some((m) => m.id === modelId && isBasalt(m)))
   useEffect(() => {
     // An OpenRouter model uses no memory here: there is nothing to estimate.
-    if (!modelId || isCloudId(modelId, useModels.getState().models) || (isRemoteModelId(modelId) && !rentalId)) return setEstimate(null)
+    if (!modelId || isCloudId(modelId, useModels.getState().models) || (isRemoteModelId(modelId) && !rentalId)) return setAnswer(null)
     let cancelled = false
+    const wait = basalt ? setTimeout(() => setLate(true), PENDING_AFTER_MS) : undefined
+    const answered = (estimate: MemoryEstimate | null): void => {
+      if (cancelled) return
+      clearTimeout(wait)
+      setLate(false)
+      setAnswer({ estimate, modelId, key })
+    }
     const t = setTimeout(() => {
       const ask = isRemoteModelId(modelId) && rentalId ? invoke('remote:estimate', rentalId, modelId, config) : invoke('models:estimate', modelId, config)
-      ask.then((e) => !cancelled && setEstimate(e)).catch(() => !cancelled && setEstimate(null))
+      ask.then(answered).catch(() => answered(null))
     }, 200)
     return () => {
       cancelled = true
       clearTimeout(t)
+      clearTimeout(wait)
     }
-  }, [modelId, key, rentalId])
-  return estimate
+  }, [modelId, key, rentalId, basalt])
+  return useMemo(() => {
+    const estimate = answer?.estimate ?? null
+    if (!basalt || (answer?.modelId === modelId && answer?.key === key)) return estimate
+    // The numbers of another model say nothing about this one.
+    if (!estimate || answer?.modelId !== modelId) return NO_ANSWER_YET
+    return late ? { ...estimate, pending: true } : estimate
+  }, [answer, basalt, late, modelId, key])
 }
 
 /** What stays in system RAM, if anything: experts (MoE offload), a per-layer embedding table, tensor overrides, layers left on the CPU. */
@@ -58,8 +103,9 @@ function ramNote(e: MemoryEstimate): string | undefined {
  * The fit verdict alone, for the picker's footer next to Load: the full estimate is further up the form, often out of
  * view once the settings are scrolled.
  */
-export function FitBadge({ estimate }: { estimate: MemoryEstimate | null }) {
+export function FitBadge({ estimate }: { estimate: ShownEstimate | null }) {
   if (!estimate) return null
+  if (estimate.pending) return <Badge>{WORKING_OUT}</Badge>
   const v = (estimate.basalt ? BASALT_VERDICT : VERDICT)[estimate.verdict]
   const numbers = !estimate.basalt || isPlanned(estimate)
   return (
@@ -69,7 +115,7 @@ export function FitBadge({ estimate }: { estimate: MemoryEstimate | null }) {
   )
 }
 
-export function EstimateView({ estimate }: { estimate: MemoryEstimate | null }) {
+export function EstimateView({ estimate }: { estimate: ShownEstimate | null }) {
   if (!estimate) return null
   if (estimate.basalt) return <BasaltEstimateView estimate={estimate} />
   const v = VERDICT[estimate.verdict]
@@ -134,7 +180,7 @@ export function EstimateView({ estimate }: { estimate: MemoryEstimate | null }) 
 }
 
 /** What Basalt itself worked out for a .basalt pack; without its plan there are no numbers to show, only the reason. */
-function BasaltEstimateView({ estimate: e }: { estimate: MemoryEstimate }) {
+function BasaltEstimateView({ estimate: e }: { estimate: ShownEstimate }) {
   const ready = useBasalt((s) => !!s.status?.ready)
   useEffect(() => void useBasalt.getState().load(), [])
   const v = BASALT_VERDICT[e.verdict]
@@ -143,12 +189,12 @@ function BasaltEstimateView({ estimate: e }: { estimate: MemoryEstimate }) {
     <div className="rounded-lg border border-border bg-panel-2 p-3">
       <div className="mb-2 flex items-center justify-between">
         <span className="text-xs font-medium text-muted">Estimated memory</span>
-        <Badge tone={v.tone}>{v.text}</Badge>
+        {e.pending ? <Badge>{WORKING_OUT}</Badge> : <Badge tone={v.tone}>{v.text}</Badge>}
       </div>
       {!isPlanned(e) ? (
-        <p className="text-xs text-faint">{noPlanText(e, ready)}</p>
+        !e.pending && <p className="text-xs text-faint">{noPlanText(e, ready)}</p>
       ) : (
-        <>
+        <div className={cn(e.pending && 'opacity-50')}>
           <div className="grid grid-cols-3 gap-2 text-xs">
             <Stat label="GPU" value={formatBytes(e.gpuBytes)} sub={e.freeVramBytes !== null ? `${formatBytes(e.freeVramBytes)} free` : undefined} />
             {b.expertBytes > 0 && e.verdict !== 'unknown' ? (
@@ -180,7 +226,7 @@ function BasaltEstimateView({ estimate: e }: { estimate: MemoryEstimate }) {
               ))}
             </div>
           )}
-        </>
+        </div>
       )}
     </div>
   )

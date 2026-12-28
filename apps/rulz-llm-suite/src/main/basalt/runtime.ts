@@ -36,6 +36,8 @@ export interface BasaltPlanCard {
   kvBytesPerToken: number
   /** The expert weights this card could hold at most (all of them, or its share of them). */
   expertBytes: number
+  /** The room of the fewest experts this card must hold for the model to run at all. Absent = not known. */
+  leastExpertBytes?: number
 }
 
 /** What Basalt says a load needs (--gpu-plan), for the settings it was asked about. */
@@ -55,8 +57,11 @@ export interface BasaltPlan {
 
 /** What a load and an estimate need from the installed Basalt; InstanceManager and index.ts see only this. */
 export interface BasaltRuntime {
-  /** The Basalt to start models with. Throws a sentence that says what to do when there is none or it is not set up. */
-  launch(): Promise<BasaltLaunch>
+  /**
+   * The Basalt to start models with. Throws a sentence that says what to do when there is none or it is not set up. `again`
+   * (a load the person asked for): a remembered failure is not taken as the answer, Basalt is looked at once more.
+   */
+  launch(again?: boolean): Promise<BasaltLaunch>
   /**
    * Asks Basalt what loading `model` needs right now. Null when it cannot say (an old version, a model it has no plan for,
    * a failed run): the load then goes ahead and Basalt itself refuses what does not fit. Never throws.

@@ -124,6 +124,9 @@ export const BASALT_VERDICT = {
 /** The estimate was made by Basalt; without one only the pack's size is known. */
 export const isPlanned = (e: MemoryEstimate): boolean => e.basalt?.source === 'plan'
 
+/** Shown until Basalt has answered: a plan can take seconds. */
+export const WORKING_OUT = 'Working out the memory...'
+
 /** Why there are no numbers. `ready`: Basalt can load models now. */
 export function noPlanText(e: MemoryEstimate, ready: boolean): string {
   return e.basalt?.why ?? (ready ? 'Basalt gave no memory plan for these settings.' : 'Basalt works out the memory a model needs. The numbers show here once it is installed.')
@@ -134,7 +137,13 @@ export function planNotes(e: MemoryEstimate): string[] {
   const b = e.basalt
   if (!b) return []
   const out: string[] = b.why ? [b.why] : []
-  if (e.verdict === 'partial' && e.cpuExpertBytes > 0) out.push(`${formatBytes(e.cpuExpertBytes)} of experts stay in RAM. They are copied to the GPU when they are used, which is slower.`)
+  if (e.verdict === 'partial') {
+    const start = formatBytes(e.cpuExpertBytes)
+    const full = formatBytes(b.expertRamFullBytes ?? e.cpuExpertBytes)
+    if (e.cpuExpertBytes <= 0) out.push(`All experts are on the GPU at first. Once the whole context is in use, ${full} of them are in RAM, because the KV cache takes their room. That is slower.`)
+    else if (start === full) out.push(`${start} of experts stay in RAM, which is slower.`)
+    else out.push(`${start} of experts stay in RAM, and ${full} once the whole context is in use, because the KV cache takes their room. That is slower.`)
+  }
   // Basalt's reason can name the longest context itself.
   if (b.maxContext && !b.why?.includes(b.maxContext.toLocaleString('en-US'))) out.push(`The longest context that fits is ${b.maxContext.toLocaleString()} tokens.`)
   return out

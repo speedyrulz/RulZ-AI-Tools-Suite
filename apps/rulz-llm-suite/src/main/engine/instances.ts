@@ -9,9 +9,9 @@ import { DEFAULT_LOAD_CONFIG, SAVING_CHATS_STAGE } from '@shared/defaults'
 import type { AppMode } from '@shared/modes'
 import type { NinferStats, RemoteHost } from '@shared/remote'
 import type { AdapterEntry, InstanceAdapter, InstanceErrorEvent, LoadAdapter, LoadConfig, LoadedInstance, LoadNeedsUnload, MemoryEstimate, ModelEntry, MoeCacheInfo, MoeCacheResult, SidecarFile, UnloadPlanItem } from '@shared/types'
-import { basaltFetch, startsWithXtc } from '../basalt/api'
-import { openContext } from '../basalt/estimate'
+import { basaltDefaults, basaltFetch } from '../basalt/api'
 import { basaltFailure, buildBasaltArgs, withAdvice } from '../basalt/launch'
+import { openContextOf } from '../basalt/planner'
 import type { BasaltLaunch, BasaltPlan, BasaltRuntime } from '../basalt/runtime'
 import type { CloudGateway } from '../cloud/contract'
 import { addMoeCache, fitsPerGpu, pickUnloadSet, type MoeCacheSupport } from '../models/estimate'
@@ -39,6 +39,8 @@ const REMOTE_LOAD_TIMEOUT_MS = 60 * 60 * 1000
 const BASALT_LOAD_TIMEOUT_MS = 60 * 60 * 1000
 /** How often Basalt is asked how far a load is; each answer can move the load bar. */
 const BASALT_HEALTH_MS = 250
+/** Short: a load waits for it, and Basalt's server answers it at once also without its engine. */
+const BASALT_ENGINE_MS = 2000
 /** A health check through the tunnel can take a while; a short timeout would read a slow answer as "not up". */
 const REMOTE_HEALTH_TIMEOUT_MS = 10_000
 const RECONNECT_POLL_MS = 2000
@@ -57,6 +59,8 @@ const MOE_CACHE_SAVE_MS = 5000
 const MOE_CACHE_SPLIT = /--moe-cache-split\s*:\s*([\d,\s.]+?)\s*\(MiB for each device\)/
 
 type UseBy = 'window' | 'api' | 'phone'
+/** What a reading of the GPUs said, per GPU. */
+type GpuReading = { index: number; freeBytes: number; totalBytes: number }[]
 
 interface Running {
   info: LoadedInstance
@@ -75,7 +79,7 @@ interface Running {
   moeBusy?: boolean
   /** The server was started with this --moe-cache-file: it is asked to write it before it is unloaded. */
   moeCacheFile?: string
-  /** Null only while a remote server is still being started (nothing to stop yet). */
+  /** Null only while a remote server is still being started, or Basalt's memory plan is made (nothing to stop yet). */
   handle: ServerHandle | null
   host?: RemoteHost
   /** An OpenRouter model: no process, no port; it is its own host key and nothing on this PC touches it. */
@@ -90,11 +94,13 @@ interface Running {
   users: number
   /** When it became ready or was last released by a user. */
   lastUsedAt: number
-  /** Unloaded (or the app quit) before its remote server was up; a handle that arrives later is stopped. */
+  /** Unloaded (or the app quit) before its server was started; a remote handle that arrives later is stopped. */
   cancelled: boolean
   cancel: { promise: Promise<never>; reject: (err: Error) => void }
   /** An unload in progress, so a second call joins it. */
   unloading?: Promise<void>
+  /** What its log says already about requests that were changed for Basalt. */
+  requestNotes?: Set<string>
   /** Fast resume: set when its server keeps long prompts on disk (only then is a normal close worth its time). */
   diskCache?: {
     /** A request with `PROMPT_CACHE_MIN_TOKENS` or more, or of unknown size, has run: there may be something to save. */
@@ -195,8 +201,8 @@ export interface InstanceManagerDeps {
    * reads the GPUs first). Called once per load. Without it a fill load passes no split, like Auto.
    */
   fillPlan?: (model: ModelEntry, config: LoadConfig, kept: readonly string[], moeCache: MoeCacheSupport) => FillPlan | null
-  /** The GPUs' free and total memory as the last reading shows them, nothing added back; a fill load waits for it to settle after unloads. */
-  gpuReading?: () => { index: number; freeBytes: number; totalBytes: number }[]
+  /** The GPUs' free and total memory as the last reading shows them, nothing added back; a load that plans with it waits for it to settle after unloads. */
+  gpuReading?: () => GpuReading
   /** An adapter file by id, for the adapters a load config names. */
   getAdapter?: (id: string) => AdapterEntry | undefined
   pidFile: string
@@ -321,6 +327,12 @@ export class InstanceManager {
   private loadQueues = new Map<string, Promise<unknown>>()
   /** Loads queued or starting, so ensure() of a remote model finds the host a queued load is about to use. */
   private pending: { modelId: string; host?: RemoteHost }[] = []
+  /** Counts the calls for a load, so that it can be told which of them came before a cancel. */
+  private loadCalls = 0
+  /** Basalt loads cancelled before their server was started, by model: calls made before that end with them. */
+  private readonly droppedLoads = new Map<string, { asked: number; config: LoadConfig }>()
+  /** The load whose turn it is on this PC has chosen its Basalt. */
+  private basaltTurn = false
   /** Set when the app is quitting; no server may be started after that. */
   private disposed = false
   /** Set while the models are closed normally before the app quits: no server may be started any more. */
@@ -395,13 +407,27 @@ export class InstanceManager {
    */
   fetch(instance: LoadedInstance, path: string, init?: RequestInit, by: UseBy = 'window'): Promise<Response> {
     if (instance.remoteEngine === 'ninfer') return this.ninfer.fetch(instance, this.baseUrl(instance), path, init)
-    if (instance.engine === 'basalt') return basaltFetch(this.baseUrl(instance), path, init, undefined, startsWithXtc(instance.config.sampling))
+    if (instance.engine === 'basalt') {
+      return basaltFetch(this.baseUrl(instance), path, init, { defaults: basaltDefaults(instance.config), onNotes: (notes) => this.logRequestNotes(instance.instanceId, notes) })
+    }
     if (!instance.cloud) return patientFetch(`${this.baseUrl(instance)}${path}`, init)
     const gateway = this.deps.cloud
     if (!gateway) return Promise.reject(new Error('OpenRouter models are not available in this build.'))
     const body = init?.body
     if (body !== undefined && body !== null && typeof body !== 'string') return Promise.reject(new Error('A request to an OpenRouter model must have a text body.'))
     return gateway.fetch(instance.modelId, path, { method: init?.method, body: body ?? undefined, signal: init?.signal ?? undefined }, by)
+  }
+
+  /** Writes what was changed about a request for Basalt into the model's log, once each: all requests of a chat say the same. */
+  private logRequestNotes(instanceId: string, notes: string[]): void {
+    const run = this.running.get(instanceId)
+    if (!run) return
+    const said = (run.requestNotes ??= new Set())
+    for (const note of notes) {
+      if (said.has(note)) continue
+      said.add(note)
+      run.log.push(`[request] ${note}`)
+    }
   }
 
   /**
@@ -497,7 +523,15 @@ export class InstanceManager {
     const key = this.deps.getModel(modelId)?.cloud ? 'cloud' : hostKey(target)
     const entry = { modelId, host: target }
     this.pending.push(entry)
-    const started = (this.loadQueues.get(key) ?? Promise.resolve()).then(() => this.startLoad(modelId, config, reuseAny, target, mode, refuse, opts))
+    const asked = ++this.loadCalls
+    const started = (this.loadQueues.get(key) ?? Promise.resolve()).then(async () => {
+      try {
+        return await this.startLoad(modelId, config, reuseAny, target, mode, refuse, opts, asked)
+      } finally {
+        // Loads on this PC take turns, so this is about the turn that ends here.
+        if (key === hostKey()) this.basaltTurn = false
+      }
+    })
     // The queue only waits for the start; a failed start must not block the next load.
     this.loadQueues.set(key, started.catch(() => undefined))
     const done = (): void => {
@@ -573,6 +607,11 @@ export class InstanceManager {
       use.open--
       if (tokens === undefined || tokens >= PROMPT_CACHE_MIN_TOKENS) use.long = true
     }
+  }
+
+  /** Whether a load has chosen its Basalt and is not listed yet, because the models before it are still being unloaded. */
+  basaltStarting(): boolean {
+    return this.basaltTurn
   }
 
   /** How many requests or chats use an instance right now (acquire without release); 0 when it is gone. */
@@ -680,7 +719,11 @@ export class InstanceManager {
     if (fresh === false) return null
     const base = existing ? [existing.info.instanceId] : []
     const estimateWithout = (ids: readonly string[]): MemoryEstimate | null => fitEstimate(model, cfg, [...base, ...ids])
-    const fitsWithout = (ids: readonly string[]): boolean => fitsPerGpu(estimateWithout(ids)) === true
+    const fitsWithout = (ids: readonly string[]): boolean => {
+      const est = estimateWithout(ids)
+      // Basalt can refuse a load for another reason than GPU memory, such as too little RAM: unloading does not help then.
+      return fitsPerGpu(est) === true && !(isBasalt(model) && est?.verdict === 'tight')
+    }
     const now = estimateWithout([])
     // Fits, or cannot be told (no estimate, no GPUs): the load goes as it always did.
     if (fitsPerGpu(now) !== false) return null
@@ -783,7 +826,8 @@ export class InstanceManager {
     host: RemoteHost | undefined,
     mode?: AppMode,
     refuse?: () => string | null,
-    opts?: LoadOptions
+    opts?: LoadOptions,
+    asked = 0
   ): Promise<{ ready: Promise<LoadedInstance>; started: boolean }> {
     this.checkDisposed()
     const found = this.deps.getModel(modelId)
@@ -803,14 +847,23 @@ export class InstanceManager {
       await this.deps.gpusReady().catch(() => undefined)
       this.checkDisposed()
     }
-    const cfg = config ?? this.deps.getDefaults(modelId, mode)
+    let cfg = config ?? this.deps.getDefaults(modelId, mode)
     const model = { ...found, draft: this.deps.draftFor(found, cfg) }
     const key = hostKey(host)
 
     const existing = [...this.running.values()].find((r) => r.info.modelId === modelId && runKey(r) === key && r.info.status !== 'stopping')
-    if (existing && (reuseAny || sameConfig(existing.info.config, cfg))) return { ready: existing.ready, started: false }
+    if (existing && (reuseAny || sameConfig(existing.info.config, cfg))) {
+      if (!isBasalt(found) || !(await this.engineEnded(existing))) return { ready: existing.ready, started: false }
+      // Replaced by one with the settings it had: whoever asks for the model with any settings would have got those too.
+      cfg = existing.info.config
+    }
+    // A Basalt load keeps its turn while its memory is checked, so calls that would have joined it wait behind it. Cancelling
+    // it ends those as well, as it does once a server is started.
+    const dropped = this.droppedLoads.get(modelId)
+    if (!existing && dropped && asked < dropped.asked && (reuseAny || sameConfig(dropped.config, cfg))) throw new Error('Load cancelled')
     // Before anything is unloaded: a Basalt that is not installed, or settings it cannot start with, must not cost a running model.
-    const basalt = isBasalt(found) ? await this.basaltLaunch(found, cfg) : null
+    let basalt = isBasalt(found) ? await this.basaltLaunch(found, cfg) : null
+    if (basalt) this.basaltTurn = true
     this.checkDisposed()
     // Models the caller keeps (never the one being loaded) are left alone by "unload the previous model".
     const kept = (opts?.keep ?? []).filter((id) => id !== modelId)
@@ -833,6 +886,11 @@ export class InstanceManager {
       else await this.askEngineOptions(cfg, model)
       this.checkDisposed()
       room = await this.planRoom(model, cfg, existing, kept, autoUnload!, opts?.refuseUnloadHeld)
+      if (basalt) {
+        // That can wait minutes for another load, long enough for Basalt to be updated or removed. Nothing is unloaded yet.
+        basalt = await this.deps.basalt!.launch()
+        this.checkDisposed()
+      }
     }
     // Asked in the same step as the first unload, so nothing can start using a model in between; what has to go then goes
     // at once, not one after another. From here to the first stop nothing is awaited.
@@ -888,7 +946,7 @@ export class InstanceManager {
     if (madeRoom) await this.checkRoomAfterUnload(model, cfg, madeRoom)
     this.checkDisposed()
     if (found.remote) return this.startRemote(model, cfg, host!)
-    if (basalt) return this.startBasalt(found, cfg, kept, basalt, leaving)
+    if (basalt) return this.startBasalt(found, cfg, kept, basalt, leaving, before)
     const exe = await (cfg.engineDir?.trim() ? this.deps.engine.resolveExeFor(cfg.engineDir) : this.deps.engine.resolveExe())
     this.checkDisposed()
     const instanceId = randomUUID()
@@ -978,105 +1036,160 @@ export class InstanceManager {
   /** The Basalt a load starts with. Throws the sentence for one that is not there, and for settings it cannot start with. */
   private async basaltLaunch(model: ModelEntry, cfg: LoadConfig): Promise<BasaltLaunch> {
     if (!this.deps.basalt) throw new Error('Basalt models cannot be loaded in this build.')
-    const launch = await this.deps.basalt.launch()
+    const launch = await this.deps.basalt.launch(true)
     const { loaded: adapters } = resolveAdapters(cfg.adapters ?? [], this.deps.getAdapter ?? (() => undefined))
     buildBasaltArgs({ launch, model, config: cfg, port: 0, alias: model.name, contextLength: cfg.contextLength, adapters })
     return launch
   }
 
   /**
-   * Starts a Basalt model, once everything that had to go is unloaded (`before`: the models that were on this PC when the
-   * load began). Basalt says first whether it fits into the memory that is free now; without its answer the load goes
-   * ahead, and Basalt itself refuses what does not fit.
+   * Whether the engine behind a ready Basalt model has ended. Its server stays, and starts the engine again only with the
+   * next request; until then the model is listed as ready and holds no memory. A model in use is left to that request, and
+   * a server that does not answer in time is taken to be fine. A model that was unloaded during the wait has ended too.
    */
-  private async startBasalt(model: ModelEntry, cfg: LoadConfig, kept: readonly string[], launch: BasaltLaunch, before: Running[]): Promise<{ ready: Promise<LoadedInstance>; started: boolean }> {
-    const plan = await this.planBasalt(model, cfg, launch, before)
-    const contextLength = cfg.contextLength ?? openContext(model, plan?.kv ? plan.largestContext[plan.kv] : null)
-    const { loaded: adapters, notes: adapterNotes } = resolveAdapters(cfg.adapters ?? [], this.deps.getAdapter ?? (() => undefined))
-    const port = await freePort()
-    const { args, notes } = buildBasaltArgs({ launch, model, config: cfg, port, alias: model.name, contextLength, adapters })
-    // The estimate is about the memory that is free now, before the server takes its part.
-    await (this.deps.refreshHardware?.() ?? Promise.resolve()).catch(() => false)
-    this.checkDisposed()
-    const estimate = this.deps.estimate(model, { ...cfg, contextLength }, kept)
-    const handle = startLocalServer({
-      exe: launch.exe,
-      args,
-      port,
-      cwd: launch.dir,
-      env: launch.env,
-      spawnServer: this.deps.spawnServer,
-      killProcess: this.deps.killProcess,
-      unloadWaitMs: this.deps.unloadWaitMs
-    })
+  private async engineEnded(run: Running): Promise<boolean> {
+    if (run.info.status !== 'ready') return false
+    let ended = false
+    try {
+      const res = await fetch(`${this.baseUrl(run.info)}/health`, { signal: AbortSignal.timeout(BASALT_ENGINE_MS) })
+      const body = (await res.json()) as { loaded?: unknown } | null
+      ended = res.ok && body?.loaded === false && basaltHealth(body).progress === null
+    } catch {
+      // Nothing is known, so nothing is replaced.
+    }
+    return run.exited || !!run.unloading || (ended && run.users === 0)
+  }
+
+  /**
+   * Starts a Basalt model, once everything that had to go is unloaded (`leaving`: the models that were on this PC when the
+   * load began, `before`: the GPUs as they were then). It is listed as loading at once, so the window shows it, an unload
+   * can cancel it and Basalt's files count as in use; the load keeps its turn until the server is started. One that is not
+   * started leaves nothing behind.
+   */
+  private async startBasalt(model: ModelEntry, cfg: LoadConfig, kept: readonly string[], launch: BasaltLaunch, leaving: Running[], before: GpuReading): Promise<{ ready: Promise<LoadedInstance>; started: boolean }> {
+    const { loaded: adapters, notes } = resolveAdapters(cfg.adapters ?? [], this.deps.getAdapter ?? (() => undefined))
     const info: LoadedInstance = {
       instanceId: randomUUID(),
       modelId: model.id,
       modelName: model.name,
       engine: 'basalt',
-      port,
-      pid: handle.pid,
+      // Chosen when the server is started.
+      port: 0,
+      pid: null,
       status: 'loading',
-      progress: 0.02,
-      stage: 'Starting',
+      progress: 0.01,
+      stage: 'Checking memory',
       config: cfg,
       startedAt: Date.now(),
       contextLength: null,
       hasVision: false,
       // They apply to every request at these strengths: Basalt cannot change them per request.
       adapters,
-      estimate
+      // It holds no memory yet, and an estimate would count as memory that it gives back.
+      estimate: null
     }
-    const loadedAdapters = adapters.filter((a) => a.scale !== 0).map((a) => `[adapter] ${a.name} at strength ${a.scale}, for every request`)
-    const run = this.newRun(info, handle, [`$ basalt ${args.join(' ')}`, ...notes, ...adapterNotes, ...loadedAdapters])
-    this.running.set(info.instanceId, run)
-    this.attachHandle(run, handle)
-    run.ready = this.waitReady(run)
+    const run = this.newRun(info, null, notes)
+    const started = this.bringUpBasalt(run, model, kept, launch, leaving, before)
+    run.ready = started.then(() => this.waitReady(run))
     // Avoid an unhandled rejection when nobody awaits a failed background load.
     run.ready.catch(() => undefined)
-    void this.savePids()
-    this.emit()
+    await started
     return { ready: run.ready, started: true }
   }
 
   /**
+   * Lists a Basalt load, plans it and starts its server. Basalt says first whether the model fits into the memory that is
+   * free now; without its answer the load goes ahead, and Basalt itself refuses what does not fit.
+   */
+  private async bringUpBasalt(run: Running, model: ModelEntry, kept: readonly string[], launch: BasaltLaunch, leaving: Running[], before: GpuReading): Promise<void> {
+    const { info } = run
+    const cfg = info.config
+    this.running.set(info.instanceId, run)
+    this.emit()
+    try {
+      const plan = await this.planBasalt(run, model, launch, leaving, before)
+      const contextLength = cfg.contextLength ?? openContextOf(model, cfg, plan)
+      const port = await this.unlessCancelled(run, freePort())
+      const { args, notes } = buildBasaltArgs({ launch, model, config: cfg, port, alias: model.name, contextLength, adapters: info.adapters })
+      // The estimate is about the memory that is free now, before the server takes its part.
+      await this.unlessCancelled(run, (this.deps.refreshHardware?.() ?? Promise.resolve()).catch(() => false))
+      const estimate = this.deps.estimate(model, { ...cfg, contextLength }, kept)
+      // In the same step as the start, so that no server starts for a load that is cancelled.
+      this.checkCancelled(run)
+      const handle = startLocalServer({
+        exe: launch.exe,
+        args,
+        port,
+        cwd: launch.dir,
+        env: launch.env,
+        spawnServer: this.deps.spawnServer,
+        killProcess: this.deps.killProcess,
+        unloadWaitMs: this.deps.unloadWaitMs
+      })
+      run.log.unshift(`$ basalt ${args.join(' ')}`, ...notes)
+      run.log.push(...info.adapters.filter((a) => a.scale !== 0).map((a) => `[adapter] ${a.name} at strength ${a.scale}, for every request`))
+      run.handle = handle
+      run.baseEstimate = info.estimate = estimate
+      info.port = port
+      info.pid = handle.pid
+      info.progress = 0.02
+      info.stage = 'Starting'
+      this.attachHandle(run, handle)
+    } catch (err) {
+      if (run.cancelled) {
+        this.droppedLoads.set(info.modelId, { asked: ++this.loadCalls, config: cfg })
+        throw new Error('Load cancelled')
+      }
+      this.onExit(run, null)
+      throw err
+    }
+    void this.savePids()
+    this.emit()
+  }
+
+  /** Throws when a load whose server is not started yet was cancelled, or the app is closing. */
+  private checkCancelled(run: Running): void {
+    if (run.cancelled) throw new Error('Load cancelled')
+    this.checkDisposed()
+  }
+
+  /** Waits for a step of a load whose server is not started yet; a cancel ends the wait at once. */
+  private async unlessCancelled<T>(run: Running, work: Promise<T>): Promise<T> {
+    const done = await Promise.race([work, run.cancel.promise])
+    this.checkCancelled(run)
+    return done
+  }
+
+  /**
    * Basalt's memory plan for a load, with the memory free now. Another load still starting is waited for first: its memory
-   * shows only in part. A driver can take a moment to hand back what this load unloaded, so a "no" is asked again then.
+   * shows only in part. A driver can take a moment to hand back what this load unloaded, so a "no" is asked again then; a
+   * context that is left open is as long as the free memory allows, so for one the memory is waited for before the plan.
    * Throws Basalt's reason when the model does not fit.
    */
-  private async planBasalt(model: ModelEntry, cfg: LoadConfig, launch: BasaltLaunch, before: Running[]): Promise<BasaltPlan | null> {
-    await this.otherLoadsSettled(undefined)
-    const unloaded = before.some((r) => !this.running.has(r.info.instanceId))
+  private async planBasalt(run: Running, model: ModelEntry, launch: BasaltLaunch, leaving: Running[], before: GpuReading): Promise<BasaltPlan | null> {
+    const cfg = run.info.config
+    await this.unlessCancelled(run, this.otherLoadsSettled(run.info.instanceId))
+    const gone = leaving.filter((r) => !this.running.has(r.info.instanceId))
+    if (cfg.contextLength === null && gone.length) await this.unlessCancelled(run, this.memoryBack(gone, before))
     let plan: BasaltPlan | null = null
-    for (let tries = unloaded ? 3 : 1; tries > 0; tries--) {
-      plan = await this.deps.basalt!.plan(launch, model, cfg)
-      this.checkDisposed()
+    for (let tries = gone.length ? 3 : 1; tries > 0; tries--) {
+      plan = await this.unlessCancelled(run, this.deps.basalt!.plan(launch, model, cfg))
       if (plan?.verdict !== 'no') return plan
-      if (tries > 1) await new Promise((r) => setTimeout(r, this.deps.vramSettleMs ?? 500))
+      if (tries > 1) await this.unlessCancelled(run, new Promise((r) => setTimeout(r, this.deps.vramSettleMs ?? 500)))
     }
     throw new Error(`${model.name} was not loaded, because it does not fit into memory: ${withAdvice(plan?.why ?? 'Basalt gave no reason.')}`)
   }
 
   /**
-   * The plan of a "Fill one GPU first" load, from a fresh reading of the GPUs. nvidia-smi can show memory late, so when this
-   * load unloaded models (`gone`) the reading is repeated (a short wait between, `vramSettleMs`, about 3 s at most) until each
-   * GPU shows roughly what they held (80%), or it has come back in part and two readings are the same (what they held is an
-   * estimate); two old readings that show nothing back yet do not count. Another load still starting is waited for first: its
-   * memory shows only in part. No reading at all: the plan is null and the load goes ahead as Auto, with a log line.
+   * Reads the GPUs until they show the memory of the models a load unloaded (`gone`) as free again, because nvidia-smi can
+   * show it late. The reading is repeated (a short wait between, `vramSettleMs`, about 3 s at most) until each GPU shows
+   * roughly what they held (80%), or it has come back in part and two readings are the same (what they held is an estimate);
+   * two old readings that show nothing back yet do not count. Without such models it is one reading. False: none succeeded.
    */
-  private async planFillLaunch(
-    model: ModelEntry,
-    cfg: LoadConfig,
-    kept: readonly string[],
-    moeCache: MoeCacheSupport,
-    gone: Running[],
-    before: { index: number; freeBytes: number; totalBytes: number }[]
-  ): Promise<{ plan: FillPlan | null; note?: string }> {
+  private async memoryBack(gone: Running[], before: GpuReading): Promise<boolean> {
     const deps = this.deps
-    if (!deps.fillPlan) return { plan: null }
     const held = new Map<number, number>()
     for (const r of gone) for (const g of r.info.estimate?.perGpu ?? []) held.set(g.index, (held.get(g.index) ?? 0) + g.bytes)
-    await this.otherLoadsSettled(undefined)
     const wait = deps.vramSettleMs ?? 500
     const deadline = Date.now() + 3000
     let judged = false
@@ -1102,8 +1215,26 @@ export class InstanceManager {
       if (reads >= 7 || Date.now() + wait > deadline) break
       await new Promise((r) => setTimeout(r, wait))
     }
-    if (!judged) return { plan: null, note: '[fill] Free GPU memory could not be read, so the model is loaded with the automatic split.' }
-    return { plan: deps.fillPlan(model, cfg, kept, moeCache) }
+    return judged
+  }
+
+  /**
+   * The plan of a "Fill one GPU first" load, from a fresh reading of the GPUs, once the memory of what this load unloaded
+   * (`gone`) is back (memoryBack). Another load still starting is waited for first: its memory shows only in part. No reading
+   * at all: the plan is null and the load goes ahead as Auto, with a log line.
+   */
+  private async planFillLaunch(
+    model: ModelEntry,
+    cfg: LoadConfig,
+    kept: readonly string[],
+    moeCache: MoeCacheSupport,
+    gone: Running[],
+    before: GpuReading
+  ): Promise<{ plan: FillPlan | null; note?: string }> {
+    if (!this.deps.fillPlan) return { plan: null }
+    await this.otherLoadsSettled(undefined)
+    if (!(await this.memoryBack(gone, before))) return { plan: null, note: '[fill] Free GPU memory could not be read, so the model is loaded with the automatic split.' }
+    return { plan: this.deps.fillPlan(model, cfg, kept, moeCache) }
   }
 
   /**
@@ -1504,7 +1635,8 @@ export class InstanceManager {
     } else {
       await this.readProps(run, base, remote)
     }
-    await this.applyAdapterScales(run, base)
+    // Basalt was started with the strengths, and cannot be told others.
+    if (!basalt) await this.applyAdapterScales(run, base)
     await this.readMoeCache(run, base)
     // An unload (or a crash) while /props was being read: report that, not a ready model, or the
     // exit that follows would look like an unexpected stop.
@@ -1615,9 +1747,16 @@ export class InstanceManager {
       run.info.stage = normal ? SAVING_CHATS_STAGE : 'Unloading'
       this.emit()
       const id = run.info.instanceId
+      if (!run.handle) {
+        // Its server is not started yet, so there is nothing to stop: the load ends at what it waits for.
+        run.cancelled = true
+        run.cancel.reject(new Error('Load cancelled'))
+        this.onExit(run, null)
+        return
+      }
       if (run.moeCacheFile && run.info.moeCache && before.status === 'ready' && !run.exited) await this.saveMoeCache(run)
       try {
-        await run.handle!.stop(normal ? { progress: () => this.deps.promptCache!.progress(id) } : undefined)
+        await run.handle.stop(normal ? { progress: () => this.deps.promptCache!.progress(id) } : undefined)
       } catch (err) {
         if (!run.exited) {
           // It may still run: listed as before, so that it can be unloaded again (then by a kill).

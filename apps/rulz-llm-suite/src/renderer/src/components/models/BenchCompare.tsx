@@ -12,7 +12,7 @@ const STATUS: Record<BenchRowStatus, { label: string; tone: 'neutral' | 'accent'
   running: { label: 'Running', tone: 'accent', hint: 'Being measured now.' },
   done: { label: 'Done', tone: 'ok', hint: 'Measured.' },
   failed: { label: 'Failed', tone: 'danger', hint: 'The model could not be measured.' },
-  skipped: { label: 'Skipped', tone: 'warn', hint: 'No combination was measured: the memory estimate said none would fit, or the llama.cpp build left out a setting.' },
+  skipped: { label: 'Skipped', tone: 'warn', hint: 'No combination was measured: the memory estimate said none would fit, or the engine left out a setting.' },
   stopped: { label: 'Stopped', tone: 'neutral', hint: 'The benchmark was stopped before this model was finished.' },
   none: { label: 'No result', tone: 'neutral', hint: 'This model was not started, or its run was deleted or is no longer kept.' }
 }
@@ -40,7 +40,7 @@ export function BenchCompareTable({ rows, seriesId, active, nameOf }: { rows: Be
     { key: 'prompt', label: 'Prompt t/s', hint: 'Prompt processing speed, tokens per second.' },
     { key: 'ttft', label: 'First token', hint: 'Time to first token, median.' },
     { key: 'vram', label: 'Peak VRAM', hint: 'Highest GPU memory the model added while loaded, summed over the GPUs, in GB.' },
-    { key: 'context', label: 'Context (tokens)', hint: 'Context one request can use, in tokens: the loaded context divided by the model’s Parallel slots.' },
+    { key: 'context', label: 'Context (tokens)', hint: 'Context one request can use, in tokens. With llama.cpp this is the loaded context divided by the model’s Parallel slots; with Basalt each request can use all of it.' },
     { key: 'load', label: 'Load time', hint: 'From starting the server until the model was ready.' }
   ]
   return (

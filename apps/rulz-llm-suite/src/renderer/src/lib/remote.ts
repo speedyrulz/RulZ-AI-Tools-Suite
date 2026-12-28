@@ -595,20 +595,21 @@ function tasksFitting(total: number, most: number): number {
 /**
  * A target for the chosen hosts, with sessions and context defaults. Without a known context (`total`): 1 task for this
  * PC alone, 4 when a rental is in it, each with 65536 tokens. With one, it is the total the model loads with over all
- * tasks at once (llama-server splits it over its slots), so the default shares it out and never goes over it.
+ * tasks at once (llama-server splits it over its slots), so the default shares it out and never goes over it. With
+ * `whole` (a Basalt model) every task can use all of it, so nothing is shared out.
  */
-export function targetFor(hosts: BatchHost[], prev?: Partial<BatchTarget>, total?: number | null, modelCount = 1): BatchTarget {
+export function targetFor(hosts: BatchHost[], prev?: Partial<BatchTarget>, total?: number | null, modelCount = 1, whole = false): BatchTarget {
   const hs = hosts.length ? hosts : DEFAULT_BATCH_TARGET.hosts
   const hasRental = hs.some((h) => h.kind === 'vast')
   // OpenRouter: one task unless the user asks for more (every task costs money), and the context is the model's own.
   const cloud = hs.some((h) => h.kind === 'cloud')
   const most = maxSessionsFor(hs.length, cloud, modelCount)
   const known = total && total > 0 ? total : null
-  const fallbackN = hasRental ? (known ? tasksFitting(known, most) : 4) : 1
+  const fallbackN = hasRental ? (known && !whole ? tasksFitting(known, most) : 4) : 1
   const n = Math.min(most, Math.max(1, prev?.sessionsPerHost ?? fallbackN))
   if (cloud) return { hosts: hs, sessionsPerHost: n, contextPerSession: null, stopRentalsAfter: false }
   const needCtx = n > 1 || hasRental
-  const share = known ? (n === 1 ? known : Math.max(1024, Math.floor(known / n / 1024) * 1024)) : CONTEXT_PER_SESSION_PARALLEL
+  const share = known ? (n === 1 || whole ? known : Math.max(1024, Math.floor(known / n / 1024) * 1024)) : CONTEXT_PER_SESSION_PARALLEL
   const ctx = prev?.contextPerSession ?? (needCtx ? share : null)
   return { hosts: hs, sessionsPerHost: n, contextPerSession: needCtx ? (ctx ?? share) : ctx, stopRentalsAfter: hasRental ? (prev?.stopRentalsAfter ?? false) : false }
 }

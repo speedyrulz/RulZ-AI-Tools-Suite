@@ -22,6 +22,7 @@ import { openFolder } from '../lib/openFolder'
 import { packRows } from '../lib/basaltModels'
 import { badgesFor, priceLine, priceShort } from '../lib/cloud'
 import { cn, formatBytes, formatTokens, relativeTime } from '../lib/format'
+import { appLoadConfig } from '../lib/loadDefaults'
 import { activeFilterCount, filterOptions, matchesSearch, passesFilters, useModelFilters } from '../lib/modelFilters'
 import { useApp } from '../stores/app'
 import { useModels } from '../stores/models'
@@ -508,7 +509,7 @@ function ModelDetails({ model, focusLabel, onClose, onBenchmark }: { model: Mode
       },
       (e) => {
         toast.error(`Could not read this model's load settings: ${errorMessage(e)}`)
-        if (settings) setConfig(settings.defaultLoadConfig)
+        if (settings) setConfig(appLoadConfig(model.id))
       }
     )
   }, [model.id])
@@ -649,13 +650,16 @@ function ModelDetails({ model, focusLabel, onClose, onBenchmark }: { model: Mode
           <Button
             variant="ghost"
             onClick={async () => {
+              let fresh: LoadConfig
               try {
                 await invoke('models:setDefaults', model.id, null)
+                // Asked again, because the app defaults do not all apply to every model: a Basalt pack takes no extra llama-server arguments.
+                fresh = (await invoke('models:getDefaults', model.id)).config
               } catch (e) {
                 return void toast.error(`Could not reset the load settings: ${errorMessage(e)}`)
               }
               setCustom(false)
-              if (settings) setConfig(settings.defaultLoadConfig)
+              setConfig(fresh)
               toast.success('Using app default settings')
             }}
           >

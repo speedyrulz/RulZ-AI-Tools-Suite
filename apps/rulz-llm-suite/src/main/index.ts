@@ -15,6 +15,7 @@ import { APP_MODES, modeSampling, type AppMode } from '@shared/modes'
 import type { RemoteIpcInvoke } from '@shared/remote'
 import { META_TOOL_DEFS, toolCatalogNote } from '@shared/tools'
 import type { AppSettings, ChatExportScope, Conversation, EngineBuildChoice, EngineInfo, LoadConfig, LoadedInstance, LoadNeedsUnload, LoadUnloadChoice, McpServerConfig, MemoryEstimate, ModelEntry, RePracticeSource, Theme } from '@shared/types'
+import { loadForTasks } from './basalt/launch'
 import { BasaltPlanner } from './basalt/planner'
 import { BasaltService } from './basalt/service'
 import { ChatService, localModelInUse } from './chat/service'
@@ -265,11 +266,11 @@ async function main(): Promise<void> {
       await hardware.firstReading()
       return engineEnv()
     },
-    inUse: () => instances.list().some((i) => isBasalt(i)),
+    inUse: () => instances.basaltStarting() || instances.list().some((i) => isBasalt(i)),
     onChange: (status) => broadcast('basalt:changed', status),
     onLog: (line) => broadcast('basalt:logLine', line)
   })
-  const basaltPlanner: BasaltPlanner = new BasaltPlanner({ launch: () => basalt.launch() })
+  const basaltPlanner: BasaltPlanner = new BasaltPlanner({ launch: (again) => basalt.launch(again) })
 
   // `model`: the model the preview is for. With "Fill one GPU first" its own loaded instance counts as free too, since a reload
   // replaces it (the other modes keep their old numbers). `reading`: nothing is given back, because the caller has just read the
@@ -314,9 +315,10 @@ async function main(): Promise<void> {
   const engineHelp = new HelpProbe()
   const engineOptions = new EngineOptions({ help: engineHelp })
   const moeCacheSupport = (cfg: LoadConfig, unknown: 'yes' | 'no'): MoeCacheSupport => moeCacheForEstimate(cfg, engineOptions.known(), engineEnv(), unknown)
-  // A Basalt model's estimate comes from Basalt's own planner; the split settings of llama.cpp say nothing about it.
+  // A Basalt model's estimate comes from Basalt's own planner; the split settings of llama.cpp say nothing about it. 'fill'
+  // counts the model's own loaded instance as free, which is right here too: Basalt fills the card, and a reload empties it.
   const basaltEstimate = (model: ModelEntry, cfg: LoadConfig, kept?: readonly string[]): MemoryEstimate =>
-    basaltPlanner.estimate(model, cfg, freeMemory({ ...cfg, splitMode: 'auto' }, kept, model.id))
+    basaltPlanner.estimate(model, cfg, freeMemory({ ...cfg, splitMode: 'fill' }, kept, model.id))
   const rawEstimate = (model: ModelEntry, cfg: LoadConfig, kept?: readonly string[]) =>
     isBasalt(model) ? basaltEstimate(model, cfg, kept) : estimateMemory({ ...model, draft: draftFor(model, cfg) }, cfg, freeMemory(cfg, kept, model.id), adapterBytes(cfg), moeCacheSupport(cfg, 'yes'))
   // `fillPlan`: the plan a launch worked out (fillPlanFor); the estimate then rates that plan instead of resolving a new one.
@@ -676,6 +678,7 @@ async function main(): Promise<void> {
     getLoadDefaults: (id) => settings.getModelDefaults(id),
     setLoadDefaults: (id, config) => settings.setModelDefaults(id, config),
     estimate,
+    primeEstimate: (model, config) => basaltPlanner.prime(model, config),
     gpus: () => hardware.snapshot().gpus,
     onStatus: (s) => broadcast('server:changed', s),
     onRequest: (e) => broadcast('server:request', e),
@@ -1382,17 +1385,18 @@ async function main(): Promise<void> {
           if (h.kind === 'local') {
             if (model.remote) throw new Error(`${model.name} runs on a vast.ai rental, not on this PC.`)
             const opts = keep ? { keep } : undefined
+            const asked = loadForTasks(model, load)
             if (adapters) {
               // An API run's adapters: a per-run override, never saved (see loadWithOverride).
-              const inst = await loadWithOverride(model, adapters, load, {
+              const inst = await loadWithOverride(model, adapters, asked, {
                 load: (config) => instances.load(modelId, config, undefined, undefined, opts),
                 base: () => getDefaults(modelId, 're'),
                 adapters: () => library.listAdapters()
               })
               return poolHost(inst, 0)
             }
-            const inst = load
-              ? await instances.load(modelId, { ...getDefaults(modelId, 're'), ...load }, undefined, undefined, opts)
+            const inst = asked
+              ? await instances.load(modelId, { ...getDefaults(modelId, 're'), ...asked }, undefined, undefined, opts)
               : (instances.readyFor(modelId) ?? (await instances.ensure(modelId, 're', opts)).instance)
             return poolHost(inst, 0)
           }

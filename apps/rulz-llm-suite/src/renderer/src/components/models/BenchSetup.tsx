@@ -26,11 +26,11 @@ import {
   type BenchForm
 } from '../../lib/bench'
 import { toast } from 'sonner'
-import { DEFAULT_LOAD_CONFIG } from '@shared/defaults'
 import { errorMessage, invoke } from '../../lib/api'
 import { useApp } from '../../stores/app'
 import { useModels } from '../../stores/models'
 import { cn } from '../../lib/format'
+import { appLoadConfig } from '../../lib/loadDefaults'
 import { benchActive, useBench } from '../../stores/bench'
 import { Button, Field, Input, NumberInput, Select, Switch } from '../ui'
 import { BenchQueuePicker } from './BenchQueuePicker'
@@ -157,7 +157,7 @@ export function BenchSetup({ model }: { model: ModelEntry }) {
         if (!live) return
         // Start from the app defaults instead of leaving the panel waiting for good.
         toast.error(`Could not read this model's load settings: ${errorMessage(e)}`)
-        setBase(useApp.getState().settings?.defaultLoadConfig ?? DEFAULT_LOAD_CONFIG)
+        setBase(appLoadConfig(model.id))
         setCustom(false)
       }
     )

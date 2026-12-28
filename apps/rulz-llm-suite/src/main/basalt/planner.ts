@@ -6,13 +6,13 @@
 import { kvOf } from '@shared/basalt'
 import type { LoadConfig, MemoryEstimate, ModelEntry } from '@shared/types'
 import type { FreeMemory } from '../models/estimate'
-import { estimateFromFile, estimateFromPlan, planJson, readPlan, type NoPlan, type PlannedLoad } from './estimate'
-import { basaltCards, basaltReason, buildBasaltArgs, encoderBeside } from './launch'
+import { estimateFromFile, estimateFromPlan, openContext, planJson, readPlan, type NoPlan, type PlannedLoad } from './estimate'
+import { basaltCards, basaltReason, buildBasaltArgs, encoderBytes } from './launch'
 import { Runner, type RunOptions, type RunResult } from './run'
 import type { BasaltLaunch, BasaltPlan, BasaltRuntime } from './runtime'
 
 export interface BasaltPlannerDeps {
-  launch: () => Promise<BasaltLaunch>
+  launch: (again?: boolean) => Promise<BasaltLaunch>
   /** Runs Basalt to its end; tests give their own. */
   run?: (exe: string, args: string[], o: RunOptions) => Promise<RunResult>
   now?: () => number
@@ -31,6 +31,8 @@ const RETRY_MS = 60_000
 const KEEP = 64
 /** The context of the plan when the load settings leave it open; the plan names the longest one whatever it is asked. */
 const OPEN_PLAN_CONTEXT = 8192
+/** Basalt plans contexts in steps of this many tokens. */
+const CONTEXT_STEP = 1024
 
 /** The options that change what a load needs, all of them the engine's own; the rest means nothing to the planner. */
 const PLAN_OPTIONS = new Set([
@@ -96,9 +98,9 @@ export class BasaltPlanner implements BasaltRuntime {
     this.now = deps.now ?? Date.now
   }
 
-  async launch(): Promise<BasaltLaunch> {
+  async launch(again?: boolean): Promise<BasaltLaunch> {
     try {
-      this.last = await this.deps.launch()
+      this.last = await this.deps.launch(again)
       this.problem = null
       return this.last
     } catch (err) {
@@ -152,9 +154,7 @@ export class BasaltPlanner implements BasaltRuntime {
     const known = this.known.get(ask.key)
     const plan = nearest(known, ask.context)
     if (!plan) return nothing(known?.none?.why ?? 'Basalt has not said yet what this model needs.')
-    // An encoder on the GPU beside the engine is a program of its own, which the engine's plan leaves out.
-    const extraBytes = config.basalt.vision === 'gpu' && encoderBeside(model) ? (model.basalt?.visionBytes ?? 0) : 0
-    return estimateFromPlan({ model, plan, contextLength: config.contextLength, free, extraBytes })
+    return estimateFromPlan({ model, plan, contextLength: config.contextLength, free, extraBytes: encoderBytes(model, config) })
   }
 
   /** Ends a plan being made, for the quit teardown. */
@@ -242,6 +242,25 @@ export class BasaltPlanner implements BasaltRuntime {
       known.plans.delete(oldest)
     }
   }
+}
+
+/**
+ * The context of a load whose setting is left empty: what the plan made for it says starts, less what an image encoder on
+ * the GPU takes, as the estimate counts it. That one takes its memory before the engine does.
+ */
+export function openContextOf(model: ModelEntry, config: LoadConfig, plan: BasaltPlan | null): number {
+  const starts = plan?.kv ? (plan.largestContext[plan.kv] ?? null) : null
+  // The main card is always the first.
+  const main = plan?.cards[0]
+  const encoder = encoderBytes(model, config)
+  if (!plan || !starts || !main?.kvBytesPerToken || !encoder) return openContext(model, starts)
+  // Basalt names no longer context than the model's own maximum, and the card can have room to spare at that one.
+  const most = model.info?.contextLength
+  const taken = main.baseBytes + (starts - plan.contextLength) * main.kvBytesPerToken + main.reserveBytes + (main.leastExpertBytes ?? 0)
+  const spare = most && starts >= most ? Math.max(0, main.freeBytes - taken) : 0
+  const lost = Math.max(0, encoder - spare) / main.kvBytesPerToken
+  // At least one token, because 0 stands for "not known" there: a model that does not fit is refused by Basalt itself.
+  return openContext(model, Math.max(1, Math.floor((starts - lost) / CONTEXT_STEP) * CONTEXT_STEP))
 }
 
 /** The plan for this context, else the one for the context closest to it, scaled by the estimate. */

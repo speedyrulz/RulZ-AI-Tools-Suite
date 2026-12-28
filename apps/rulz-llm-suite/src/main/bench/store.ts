@@ -102,7 +102,8 @@ export function cleanBenchRun(raw: unknown): BenchmarkRun | null {
   if (startedAt === undefined) return null
   if (!isObj(raw.base) || !Array.isArray(raw.base.adapters) || !isObj(raw.base.sampling)) return null
   // Saving a combination as the model's settings reads this block of a Basalt run; a run from before Basalt has none.
-  const engine = raw.engine === 'basalt' ? ('basalt' as const) : undefined
+  // The file name counts too: an app version from before Basalt drops the engine when it writes the runs again.
+  const engine = raw.engine === 'basalt' || /\.basalt$/i.test(raw.modelId) ? ('basalt' as const) : undefined
   if (engine && !(isObj(raw.base.basalt) && Array.isArray(raw.base.basalt.moreGpus))) return null
   if (!Array.isArray(raw.axes) || !isObj(raw.prompt) || !Array.isArray(raw.results)) return null
   if (benchRequestProblem({ axes: raw.axes as BenchmarkRun['axes'], prompt: raw.prompt as unknown as BenchmarkRun['prompt'] })) return null
