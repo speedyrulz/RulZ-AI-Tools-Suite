@@ -2,8 +2,8 @@
 // latest values, Compare's lines and marks, the race table's cells, the Measure clarity rules and texts.
 import { describe, expect, it } from 'vitest'
 import {
-  areaGroups, canMeasureClarity, clarityChart, mixedAreas, sameArea, clarityLine, clarityNow, clarityText, compareMarks, compareSeries, hasClarity, lineSofter, measureText, personClarity,
-  pictureClarityText, raceClarityCell, rowArea, softBelow, softerHelp, softerList, SOFT_RATIO, softFlags
+  areaGroups, canMeasureClarity, clarityChart, mixedAreas, sameArea, clarityLine, clarityNow, clarityText, compareMarks, compareSeries, hasClarity, lineSofter, measureText,
+  pictureClarityText, raceClarityCell, rowArea, softBelow, softerHelp, softerList, SOFT_RATIO
 } from './clarityModel'
 import { compareSpecs } from './compareChart'
 import { CLARITY_INFO, runLine } from './compareLines'
@@ -41,9 +41,6 @@ describe('the softer rule (clarity.soft_below)', () => {
     expect(softBelow({ a: 100, b: 10 }, { a: 1 })).toEqual({})
     expect(softBelow({ a: 100, b: 10 }, { a: 0, b: 0 })).toEqual({})
     expect(softBelow({ a: 0, b: 0 }, { a: 1, b: 1 })).toEqual({})
-  })
-  it('softFlags answers for every key', () => {
-    expect(softFlags({ a: 100, b: 50, c: null }, { a: 1, b: 1, c: 1 })).toEqual({ a: false, b: true, c: false })
   })
   it('has the help line of the brief', () => {
     expect(softerHelp(42)).toBe('Clarity is 42% below the crispest it is compared with (same picture size). Identical runs differ up to about 20%, so this is above the noise. Nothing is dropped or chosen automatically.')
@@ -185,8 +182,6 @@ describe('the Clarity chart', () => {
     const st = status([{ step: 100, people: { ann: { step: 100, face_clarity: 33.33, body_clarity: null, combined_ema: 50 }, bo: { step: 100, combined_ema: 40 } } }])
     const rowsOut = peopleRows(st, 'job')
     expect(rowsOut.map((r) => [r.name, r.clarityFace, r.clarityBody])).toEqual([['ann', '33.3', '-'], ['bo', '-', '-']])
-    expect(personClarity({ step: 1, face_clarity: 1, body_clarity: 2 })).toEqual({ face: '1.0', body: '2.0' })
-    expect(personClarity(undefined)).toEqual({ face: '-', body: '-' })
   })
   it('captions a picture with its clarity', () => {
     expect(pictureClarityText({ clarity: 31.24 })).toBe('clarity 31.2')

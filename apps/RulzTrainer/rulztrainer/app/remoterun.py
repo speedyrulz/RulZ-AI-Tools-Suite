@@ -25,7 +25,6 @@ import copy
 import hashlib
 import inspect
 import json
-import math
 import os
 import re
 import secrets
@@ -46,6 +45,7 @@ from starlette.responses import Response
 
 from .. import livereq
 from .answers import JSONResponse
+from .common import num as _num
 from .runs import FLEET_STATES, Run, RunFile, is_inside, safe_parts, split_id
 from .security import ApiError
 
@@ -246,14 +246,6 @@ def capability(snap: dict | None) -> str:
     if version is None:
         return "old"
     return "full" if version >= RELAY_MIN_VERSION else "old"
-
-
-def _num(v):
-    try:
-        ok = isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
-    except OverflowError:  # an integer too large for a float
-        ok = False
-    return v if ok else None
 
 
 def _int(v) -> int | None:

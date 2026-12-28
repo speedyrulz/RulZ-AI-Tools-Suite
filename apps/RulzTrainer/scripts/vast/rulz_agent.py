@@ -188,9 +188,10 @@ def status_brief(status: dict) -> dict:
     return brief
 
 
-def job_line(d: Path, active: Path | None) -> dict:
-    """One job in a listing."""
-    status = read_json(d / "status.json", {}) or {}
+def job_line(d: Path, active: Path | None, status: dict | None = None) -> dict:
+    """One job in a listing. status: its status.json when the caller has read it already."""
+    if status is None:
+        status = read_json(d / "status.json", {}) or {}
     likeness = status.get("likeness") or {}
     line = {"job": d.name, "running": active is not None and d.resolve() == active.resolve(),
             "step": status.get("step"), "total": status.get("total"), "done": status.get("done"),
@@ -367,7 +368,7 @@ def cmd_jobs(args) -> int:
         for d in all_job_dirs():
             status = read_json(d / "status.json", {}) or {}
             running = active is not None and d.resolve() == active.resolve()
-            lines.append(dict(job_line(d, active), run_id=status.get("run_id"), state=job_state(status, running),
+            lines.append(dict(job_line(d, active, status), run_id=status.get("run_id"), state=job_state(status, running),
                               has_status=(d / "status.json").is_file()))
         show(lines)
         return 0
@@ -384,7 +385,7 @@ def cmd_snapshot(args) -> int:
     for d in job_dirs()[:args.jobs]:
         status = read_json(d / "status.json", {}) or {}
         running = active is not None and d.resolve() == active.resolve()
-        jobs.append(dict(job_line(d, active), run_id=status.get("run_id"), state=job_state(status, running)))
+        jobs.append(dict(job_line(d, active, status), run_id=status.get("run_id"), state=job_state(status, running)))
     data["jobs"] = jobs
     data["tests_running"] = tests_running_count()
     data["drive_running"] = drive_running_count()

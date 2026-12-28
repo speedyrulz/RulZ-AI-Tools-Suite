@@ -80,6 +80,8 @@ log = logging.getLogger("rulztrainer")
 _MD_LOCK = threading.Lock()  # (data-parallel threads reach module_dropout's first log line together)
 DP_COMPILE_QUIET_STEPS = 3  # data parallel + compile: serial steps without a new graph before going parallel
 BOARD_STEP_SECONDS = 0.3  # a render's step counter is written to status.json at most this often (_Board.step)
+STATUS_STEP_SECONDS = 0.5  # and the training steps' figures at most this often (Status.update)
+RENDER_PNG_LEVEL = 1  # rendered pictures: the GPU waits while one is packed, and PNG keeps every pixel at any level
 START_CONDITIONS = 8  # encoded I2V start pictures kept in RAM (Trainer._start_condition)
 START_SETTLED_NS = 2_000_000_000  # one is kept only when its file is at least this old
 _START_LOCK = threading.Lock()  # (the GPUs of a round share them)
@@ -500,6 +502,7 @@ class Status:
 
         self.path = path
         self.lock = threading.RLock()  # GPU worker threads report progress concurrently
+        self.written = -math.inf  # when the file was last written (time.monotonic)
         self.data = {"stage": "starting", "step": 0, "total": 0, "loss": None, "avg_loss": None,
                      "elapsed": 0.0, "eta": None, "samples": [], "saved": [], "error": None, "done": False,
                      "losses": [], "states": [], "stage_since": time.time(), "stage_frac": None}
@@ -515,11 +518,13 @@ class Status:
                 kw.setdefault("stage_frac", None)
             self.data.update(kw)
 
-    def update(self, **kw):
-        """note() and the write."""
+    def update(self, every: float = 0.0, **kw):
+        """note() and the write. every: write only when the last write is that many seconds ago (the figures of each
+        optimizer step: a write is the whole file, which grows with the run's probes and samples)."""
         with self.lock:
             self.note(**kw)
-            self.write()
+            if every <= 0 or time.monotonic() - self.written >= every:
+                self.write()
 
     def write(self):
         """Atomic replace with retries: on Windows a reader (the WebUI poll) can briefly lock the target."""
@@ -533,11 +538,13 @@ class Status:
             try:
                 tmp.write_text(payload, encoding="utf-8")
                 tmp.replace(self.path)
+                self.written = time.monotonic()
                 return
             except OSError:
                 time.sleep(0.02 * (attempt + 1))
         try:  # last resort: non-atomic write; a torn read is handled by the UI's JSON error check
             self.path.write_text(payload, encoding="utf-8")
+            self.written = time.monotonic()
         except OSError as e:
             log.debug("status write skipped: %s", e)
 
@@ -3613,7 +3620,8 @@ class Trainer(RaceParallelMixin):
                 id_extra = {**id_extra, **wn_stats}
             if self._lr_resets_total > 0:
                 id_extra = {**id_extra, "lr_resets": self._lr_resets_total}
-            self.status.update(step=compute_done if self.race is not None else step,
+            self.status.update(every=STATUS_STEP_SECONDS if step < cfg.steps else 0.0,  # (the last one always)
+                               step=compute_done if self.race is not None else step,
                                total=self.race.estimate["total"] if self.race is not None else cfg.steps,
                                loss=accum_loss, avg_loss=avg, elapsed=elapsed, eta=eta, lr=lr_now,
                                losses=losses[-2000:],
@@ -6719,14 +6727,15 @@ class Trainer(RaceParallelMixin):
                 clips.save_clip(clips.clip_path(job.out_path), frames, self.arch.video_fps)  # first: the gallery
                 if sound is not None:
                     self._save_sound_clip(slot, job, frames, sound)
-                Image.fromarray(frames[clips.still_index(len(frames))]).save(job.out_path)  # watches the stills
+                Image.fromarray(frames[clips.still_index(len(frames))]).save(  # watches the stills
+                    job.out_path, compress_level=RENDER_PNG_LEVEL)
             else:
                 img = self.arch.decode_latents(slot.vae, lat)[0]
                 arr = ((img.permute(1, 2, 0).float().cpu().numpy() + 1) * 127.5).round().clip(0, 255).astype("uint8")
                 # sample_downscale: samples and likeness probes are saved (and scored) at 1/n of the rendered size;
                 # self-training pictures train at the size they render, so they keep it
                 factor = 1 if job.kind == "selftrain" else cfg.sample_downscale
-                reduce_render(Image.fromarray(arr), factor).save(job.out_path)
+                reduce_render(Image.fromarray(arr), factor).save(job.out_path, compress_level=RENDER_PNG_LEVEL)
             board.set(slot.device, f"{job.label} done")
             return str(job.out_path)
 
@@ -8576,7 +8585,7 @@ class Trainer(RaceParallelMixin):
                     img = self.arch.decode_latents(vae, xs[-1][k:k + 1])[0]
                     arr = ((img.permute(1, 2, 0).float().cpu().numpy() + 1) * 127.5).round().clip(0, 255)
                     path = out_dir / f"step{step0 + s:06d}_{k}.png"
-                    Image.fromarray(arr.astype("uint8")).save(path)
+                    Image.fromarray(arr.astype("uint8")).save(path, compress_level=RENDER_PNG_LEVEL)
                     rewards.append(self._reward_of(path, prompt, scale))
                 vae = None
                 self._park_vae()

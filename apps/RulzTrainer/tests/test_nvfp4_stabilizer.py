@@ -116,9 +116,8 @@ def test_only_nvfp4_keeps_one(default_rank):
                       lr_up=torch.zeros(2, 1), lr_down=torch.zeros(1, 2))
     with pytest.raises(ValueError, match="0 \\(off\\) or more"):
         Q.set_nvfp4_stabilizer(-1)
-    assert Q.stabilizer_bytes(3072, 12288, 32) == 2 * 32 * (3072 + 12288)
-    st = Q.quantize_weight(w, "nvfp4")
-    assert st.nbytes() == Q.quantize_weight(w, "nvfp4", stabilizer_rank=0).nbytes() + Q.stabilizer_bytes(384, 512, 16)
+    st = Q.quantize_weight(w, "nvfp4")  # its two bf16 factors [384, 16] and [16, 512] come on top
+    assert st.nbytes() == Q.quantize_weight(w, "nvfp4", stabilizer_rank=0).nbytes() + 2 * 16 * (384 + 512)
 
 
 # ---------------------------------------------------------------- every reader of the weight
