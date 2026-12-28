@@ -87,7 +87,7 @@ def _quantized_output(x, qw, real: bool, call, amax, n_out: int) -> torch.Tensor
 
     nvfp4 quantizes the activation with one per-tensor scale per *call*. The captured rows are a
     subsample of their calls, so rows are grouped by call id and each group uses its call's full
-    activation amax. int8's activation scales are per row, so it needs no grouping.
+    activation amax. int8's and w6a8's activation scales are per row, so they need no grouping.
     """
     fn = formats.real_linear if real else formats.emulated_linear
     if qw.fmt != formats.NVFP4 or call is None or amax is None:
@@ -227,7 +227,7 @@ def run_measure(job: dict, job_dir, files: dict, out_dir, *, progress=print) -> 
             for fmt in want:
                 if fmt not in offered:
                     continue
-                qw = formats.quantize_weight(w, fmt, device if fmt == formats.NVFP4 else None)
+                qw = formats.quantize_weight(w, fmt, device if fmt in formats.DEVICE_FORMATS else None)
                 with torch.inference_mode():
                     out = _quantized_output(xd, qw, real_used[fmt], call, amax, ref.shape[1])
                     if bias is not None:

@@ -352,7 +352,7 @@ test('report view: made-up layers are marked on the heatmap, the inspector and t
   const ex = buildExampleReport();
   assert.equal(loadReportObject(ex, '', true), true);
   // header line about the model-output test, and the warning banner count
-  assert.match($('hdr-sensitivity').textContent, /^Model-output test: group granularity, 4 sampled step\(s\) of 8, formats int8_convrot, nvfp4; noise floor 0\.00400; \d+ group\(s\): 0 not_called, 0 failed\.$/);
+  assert.match($('hdr-sensitivity').textContent, /^Model-output test: group granularity, 4 sampled step\(s\) of 8, formats int8_convrot, w6a8, nvfp4; noise floor 0\.00400; \d+ group\(s\): 0 not_called, 0 failed\.$/);
   assert.equal($('hdr-sensitivity').hidden, false);
   assert.match($('report-warnings').textContent, /2 layer\(s\) were measured on made-up inputs/);
   // heatmap: dashed class and a ~ after the format letter, only on the two made-up layers
@@ -480,7 +480,7 @@ test('review fixes: the inspector says "within noise" when the group score is at
 });
 
 test('review fixes: job warnings for the model-output test and the similarity floor', () => {
-  const warn = () => { buildJobJson(); return $('job-warnings').textContent; };
+  const warn = () => { buildJobJson(); return $('job-warnings').hidden ? '' : $('job-warnings').textContent; };
   resetJobFields();
   $('job-calib-prompts').value = 'a\nb'; $('job-calib-seeds').value = '1, 2, 3'; $('job-calib-steps').value = '8';
   $('job-verify-seeds').value = '11, 12, 13';
@@ -504,4 +504,23 @@ test('review fixes: job warnings for the model-output test and the similarity fl
   $('job-verify-seed-floor').checked = false; assert.doesNotMatch(warn(), /Similarity floor/);
   $('job-verify-seed-floor').checked = true; $('job-verify-seeds').value = '11, 12, 13'; assert.doesNotMatch(warn(), /Similarity floor/);
   $('job-verify-seeds').value = '5, 1005, 1, 1001'; assert.match(warn(), /verify seed\(s\) 5, 1/);
+});
+
+test('job builder: w6a8 is a measure format, and a loaded job keeps its own list', () => {
+  const load = (measure) => {
+    store.mqo_job_draft = JSON.stringify({ schema: 'mqo/1', kind: 'job', measure });
+    loadJobDraftFromStorage(); buildJobJson();
+    return JSON.parse($('job-json-textarea').value).measure.formats;
+  };
+  assert.match(html, /<input type="checkbox" id="job-fmt-w6a8" checked> w6a8/);
+  assert.deepEqual(load({ formats: ['int8_convrot', 'w6a8', 'nvfp4'] }), ['int8_convrot', 'w6a8', 'nvfp4']);
+  assert.deepEqual(load({ formats: ['int8_convrot', 'nvfp4'] }), ['int8_convrot', 'nvfp4']);
+  $('job-fmt-w6a8').checked = true;
+  assert.deepEqual(load({}), ['int8_convrot', 'nvfp4']);
+  // a job without a list gets the engine's default, whatever was ticked before; Reset ticks all three again
+  assert.deepEqual(load({ formats: ['w6a8'] }), ['w6a8']);
+  assert.deepEqual(load({}), ['int8_convrot', 'nvfp4']);
+  const reset = html.slice(html.indexOf("$('btn-reset-job').addEventListener"), html.indexOf("$('btn-copy-job').addEventListener"));
+  for (const id of ['int8', 'w6a8', 'nvfp4']) assert.ok(reset.includes(`$('job-fmt-${id}').checked = true;`), id);
+  delete store.mqo_job_draft;
 });
