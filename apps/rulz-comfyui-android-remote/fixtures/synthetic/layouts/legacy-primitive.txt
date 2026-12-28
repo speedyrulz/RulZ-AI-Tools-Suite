@@ -1,4 +1,5 @@
 ## Settings
+  SEED        Seed  [1.value]
   NUMBER      Steps  [2.steps]
   NUMBER      CFG  [2.cfg]
   NUMBER      Denoise  [2.denoise]

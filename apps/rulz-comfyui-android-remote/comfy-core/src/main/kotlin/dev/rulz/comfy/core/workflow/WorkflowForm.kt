@@ -80,6 +80,8 @@ class FormField(
     val targetType: String? = null,
     /** For a promoted value: every input inside the subgraph that it feeds. */
     val feeds: List<Feed> = emptyList(),
+    /** For the value of a legacy primitive node: every input beside it that it is wired to, each with a [Feed.path] of one node. */
+    val wiredTo: List<Feed> = emptyList(),
 ) {
     val choices: List<JsonElement> get() = spec?.choices.orEmpty()
 
@@ -134,6 +136,10 @@ class WorkflowForm(val sections: List<FormSection>, val nodes: List<FormNode> = 
         }
         for (section in sections) {
             for (field in section.fields) {
+                if (field.wiredTo.isNotEmpty() && section.nodeIds.any { own ->
+                        val beside = own.substringBeforeLast(':', "").let { if (it.isEmpty()) "" else "$it:" }
+                        field.wiredTo.any { input in it.names && beside + it.path.single() == serverNodeId }
+                    }) return field
                 if (field.feeds.isEmpty()) continue
                 for (instance in section.nodeIds) {
                     if (field.feeds.any { input in it.names && "$instance:${it.path.joinToString(":")}" == serverNodeId }) return field
@@ -183,6 +189,13 @@ class WorkflowForm(val sections: List<FormSection>, val nodes: List<FormNode> = 
                     walk(subgraph.graph, subgraph.id, path + node.id, names + title, chain + key, enclosing + subgraph.id)
                     continue
                 }
+                if (node.type == KnownNodes.PRIMITIVE) {
+                    val title = node.title ?: "Primitive"
+                    add(graphId, node, serverId, names + title) {
+                        listOfNotNull(primitiveField(graph, node, graphId, FormNode(key, node.type, title, names + title, serverId, node.mode, false, chain + key, null)))
+                    }
+                    continue
+                }
                 if (node.type in KnownNodes.FRONTEND_ONLY) continue
                 val definition = definitions[node.type] ?: continue
                 val title = node.title ?: definition.defaultTitle
@@ -225,6 +238,31 @@ class WorkflowForm(val sections: List<FormSection>, val nodes: List<FormNode> = 
                 fields += FormField(ValueKey(graphId, node.id, name), name, kindOf(spec), spec, named.getValue(name), control, node = formNode, targetType = node.type)
             }
             return fields
+        }
+
+        /**
+         * The value of a legacy primitive node, which [PromptBuilder] sends in place of the widgets it
+         * is wired to. It is shown as the first of those that is sent, whose definition gives its
+         * limits, as on the desktop. The primitive's own mode does not matter there either.
+         */
+        private fun primitiveField(graph: Graph, node: GraphNode, graphId: String?, formNode: FormNode): FormField? {
+            val named = node.namedWidgetValues ?: return null
+            val value = named["value"] ?: return null
+            val wiredTo = ArrayList<Feed>()
+            var shown: Triple<GraphNode, String, InputSpec>? = null
+            for (link in graph.linksFrom(node.id)) {
+                val target = graph.node(link.targetId)?.takeIf(::isActive) ?: continue
+                val slot = target.inputs.firstOrNull { it.linkId == link.id } ?: continue
+                val name = slot.widgetName ?: slot.name
+                val spec = definitions[target.type]?.widget(name) { target.namedWidgetValues?.get(it) } ?: continue
+                // The image batch node keeps its images in its own list, not in this value.
+                if (target.type == AfterQueue.IMAGE_BATCH_NODE || KnownNodes.isDisplayOnly(target.type, name)) continue
+                wiredTo += Feed(listOf(target.id), setOf(slot.name, name))
+                if (shown == null) shown = Triple(target, name, spec)
+            }
+            val (target, name, spec) = shown ?: return null
+            val control = if (CONTROL in named) ValueKey(graphId, node.id, CONTROL) else null
+            return FormField(ValueKey(graphId, node.id, "value"), name, kindOf(spec), spec, value, control, node = formNode, targetType = target.type, wiredTo = wiredTo)
         }
 
         private fun isLinked(node: GraphNode, widget: String): Boolean =

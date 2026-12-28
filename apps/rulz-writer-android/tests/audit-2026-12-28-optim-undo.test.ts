@@ -27,7 +27,12 @@ vi.mock('@capacitor/core', () => ({
     new Proxy(
       {},
       {
-        get: (_t, method: string) => async (o: { name?: string; text?: string } = {}) => {
+        get: (_t, method: string) => async (o: { name?: string; text?: string; key?: string; value?: string } = {}) => {
+          // The settings are written with SafePrefsPlugin.java and read with Preferences.
+          if (plugin === 'SafePrefs' && method === 'set') {
+            if (phone.settingsFail('set', o.key!)) throw new Error('The phone could not write it.')
+            return void (phone.settings[o.key!] = o.value!)
+          }
           if (plugin !== 'UndoTexts' || !phone.plugin) throw new Error(`"${plugin}" plugin is not implemented on android`)
           const { name = '' } = o
           phone.calls.push({ method, name })

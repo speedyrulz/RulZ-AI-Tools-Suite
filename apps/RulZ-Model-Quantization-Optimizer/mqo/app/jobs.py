@@ -195,8 +195,11 @@ def parse_log(text: str) -> dict:
                     if name == "Verifying":
                         info["detail"] = m.group(1)
                     break
-        if line.startswith("mqo: error:") or line.startswith("[mqo-app] crashed") or "RAM guard" in line:
+        # Only the guard's own stop message: its normal start and warning lines name it as well.
+        if line.startswith(("mqo: error:", "[mqo-app] crashed", "mqo: RAM guard stopped the run")):
             info["error"] = line
+        if line == "Remote run reached its time or spend limit":  # what mqo.remote.vast prints; the exit code is 0
+            info["capped"] = True
         if _DESTROY_FAILED.search(line):
             info["error"] = info["destroy_failed"] = line
     return info
@@ -266,6 +269,13 @@ def results(run_dir: Path) -> dict:
 
 # --- the manager -------------------------------------------------------------------------------------------------
 
+def same_args(args: list[str], job_file: str | None) -> list[str]:
+    """The arguments with the job file spelled one way: C:\\Jobs\\a.json, C:/jobs/a.json and jobs\\..\\a.json are one
+    file, and two runs of one job write to one run folder."""
+    return [job_file if job_file and not a.startswith("-") and Path(a).resolve() == Path(job_file) else a
+            for a in args]
+
+
 def describe(command: str, args: list[str]) -> str:
     if os.name == "nt":
         return "mqo " + subprocess.list2cmdline([command, *args])
@@ -287,7 +297,7 @@ class JobManager:
                 self.jobs[d.name] = rec
         self.settings = self._load_settings()
         self._stop = threading.Event()
-        self._cleanups: list[threading.Thread] = []
+        self._cleanups: dict[str, threading.Thread] = {}
         self._parsed: dict[str, tuple] = {}
         self._thread = threading.Thread(target=self._loop, args=(poll_s,), daemon=True, name="mqo-app-jobs")
         self.refresh()
@@ -316,11 +326,20 @@ class JobManager:
 
     def start(self) -> None:
         self._thread.start()
+        with self.lock:
+            for job_id, rec in self.jobs.items():  # a check for a rental that ended with the app goes on
+                if rec.get("vast_label_prefix") and (rec.get("cleanup") or {}).get("state") in ("checking", "cut short"):
+                    self._start_cleanup(job_id)
 
     def close(self) -> None:
         self._stop.set()
-        for t in self._cleanups:  # a vast.ai cleanup finishes its current look before the app quits
+        for t in list(self._cleanups.values()):  # a vast.ai cleanup finishes its current look before the app quits
             t.join(30)
+
+    def _start_cleanup(self, job_id: str) -> None:
+        t = threading.Thread(target=self._vast_cleanup, args=(job_id,), daemon=True)
+        self._cleanups[job_id] = t
+        t.start()
 
     # records
     def _save(self, rec: dict) -> None:
@@ -356,10 +375,12 @@ class JobManager:
         local = meta["target"] != "vast" or "--force-local" in args or command != "run"
         if command == "run" and "--force-local" in args:
             meta["target"] = "local"
+        wanted = same_args(args, meta.get("job_file"))
         with self.lock:
             for other in self.jobs.values():
-                if (other["status"] in ACTIVE and other["command"] == command and other["args"] == list(args)
-                        and other.get("job_file") == meta.get("job_file")):
+                if (other["status"] in ACTIVE and other["command"] == command
+                        and other.get("job_file") == meta.get("job_file")
+                        and same_args(other["args"], other.get("job_file")) == wanted):
                     raise ValueError(f"the same job is already {other['status']} ({other['id']})")
         job_id = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:4]
         rec = {"id": job_id, **meta, "command": command, "args": list(args), "dry_run": dry,
@@ -370,6 +391,9 @@ class JobManager:
             # The start of the label mqo.remote.vast._label gives this job's rentals (mqo-<name>-<run id>), so that
             # End at once can find a rental its runner was killed before it could log.
             rec["vast_label_prefix"] = vast_label_prefix(job)
+            fixed = (job.get("vast") or {}).get("label")
+            if isinstance(fixed, str) and fixed:  # the job names its rental itself
+                rec["vast_label"] = fixed
         with self.lock:
             self._dir(job_id).mkdir(parents=True)
             self.jobs[job_id] = rec
@@ -463,9 +487,7 @@ class JobManager:
             rec["killed"] = True
             if rec.get("vast_label_prefix"):
                 rec["cleanup"] = {"state": "checking", "destroyed": []}
-                t = threading.Thread(target=self._vast_cleanup, args=(job_id,), daemon=True)
-                self._cleanups.append(t)
-                t.start()
+                self._start_cleanup(job_id)
             self._save(rec)
         self.refresh()
         return rec
@@ -478,44 +500,66 @@ class JobManager:
     def _vast_cleanup(self, job_id: str, *, rounds: int = 12, wait_s: float = 15) -> None:
         """After End at once on a vast.ai run. The runner may have been killed while its rental was being made,
         before its reaper started, and then nothing else would destroy the instance. Look for this job's rental on
-        the account for a few minutes (a create in flight can still land) and destroy it."""
+        the account for a few minutes (a create in flight can still land) and destroy it. A look that the end of the
+        app cut short is done again when the app starts (:meth:`start`)."""
         from mqo.app import vastacct
 
         rec = self.jobs.get(job_id)
         if not rec:
             return
-        prefix = rec["vast_label_prefix"]
+        prefix, fixed = rec["vast_label_prefix"], rec.get("vast_label")
         started = rec.get("started") or rec["created"]
-        known = self.summary(rec)["progress"].get("instance")
-        destroyed: list[int] = []
+        # Not summary(): that saves the record, and End at once is saving it right now. Two writers at one file ended
+        # this search, or the request, with an error.
+        known = self._progress(rec).get("instance") or rec.get("vast", {}).get("instance")
+        destroyed: list[int] = list((rec.get("cleanup") or {}).get("destroyed") or [])
         error = None
-        cut = False
+        cut = held = False
+
+        def note(state: str) -> None:
+            with self.lock:
+                rec["cleanup"] = {"state": state, "destroyed": destroyed, "error": error}
+                try:
+                    self._save(rec)
+                except OSError as e:  # the search matters more than its record
+                    print(f"[mqo-app] could not save {job_id}: {e}", file=sys.stderr, flush=True)
+
         for i in range(rounds):
             try:
+                held = False
+                # The account first, then the logs: a rental that a new run of the same job made after this list was
+                # read is not in it, and one it made before has had the time to reach that run's log.
+                instances = self._vast_instances(vastacct)
                 with self.lock:
-                    claimed = {(self.summary(r)["progress"].get("label")) for r in self.jobs.values()
-                               if r["id"] != job_id and r["status"] in ACTIVE}
-                for inst in self._vast_instances(vastacct):
-                    label = str(inst.get("label") or "")
-                    ours = inst.get("id") == known or (
-                        label.startswith(prefix) and re.fullmatch(r"[0-9a-f]{8}", label[len(prefix):]) is not None
-                        and label not in claimed and (inst.get("start_date") or started) >= started - 120)
-                    if ours and inst.get("id") not in destroyed:
-                        self._vast_destroy(vastacct, int(inst["id"]))
-                        destroyed.append(int(inst["id"]))
+                    others = [self.summary(r) for r in self.jobs.values() if r["id"] != job_id and r["status"] in ACTIVE]
+                claimed = {o["progress"].get("instance") for o in others}  # runs of one job can share a label
+                # A new run of the same job that has not logged its rental yet: what appeared since it began may be its.
+                unlogged = min((o["started"] or o["created"] for o in others if o.get("vast_label_prefix") == prefix
+                                and not o["progress"].get("label")), default=None)
+                last = (rec.get("ended") or time.time()) + 600  # a later run of the job, in a terminal, is not this one
+                for inst in instances:
+                    if inst.get("id") in destroyed:
+                        continue
+                    if inst.get("id") != known:
+                        label = str(inst.get("label") or "")
+                        began = inst.get("start_date") or started
+                        named = label == fixed if fixed else (
+                            label.startswith(prefix) and re.fullmatch(r"[0-9a-f]{8}", label[len(prefix):]) is not None)
+                        if not named or inst.get("id") in claimed or not started - 120 <= began <= last:
+                            continue
+                        if unlogged is not None and (inst.get("start_date") or unlogged) >= unlogged - 120:
+                            held = True  # looked at again in the next round
+                            continue
+                    self._vast_destroy(vastacct, int(inst["id"]))
+                    destroyed.append(int(inst["id"]))
                 error = None
             except Exception as e:  # noqa: BLE001 - reported on the job, then tried again
                 error = str(e)
-            with self.lock:
-                rec["cleanup"] = {"state": "checking", "destroyed": destroyed, "error": error}
-                self._save(rec)
+            note("checking")
             if i + 1 < rounds and self._stop.wait(wait_s):
                 cut = True  # the app is quitting
                 break
-        with self.lock:
-            state = "failed" if error else "cut short" if cut else "done"
-            rec["cleanup"] = {"state": state, "destroyed": destroyed, "error": error}
-            self._save(rec)
+        note("failed" if error else "cut short" if cut or held else "done")
 
     # seams for the tests
     @staticmethod
@@ -533,6 +577,10 @@ class JobManager:
             rec = self.get(job_id)
             if rec["status"] in ACTIVE:
                 raise ValueError("stop the job first")
+            cleanup = self._cleanups.get(job_id)
+            if cleanup is not None and cleanup.is_alive():  # it needs the job's record, and a rental costs money
+                raise ValueError("the app is still looking for this job's vast.ai instance; remove it in a few minutes")
+            self._cleanups.pop(job_id, None)
             self._parsed.pop(job_id, None)
             self.jobs.pop(job_id)
             self.procs.pop(job_id, None)
@@ -564,6 +612,8 @@ class JobManager:
                 rec.update(exit_code=code, ended=time.time())
                 if rec.get("killed"):
                     rec["status"] = "killed"
+                elif code == 0 and rec.get("vast_label_prefix") and self._progress(rec).get("capped"):
+                    rec.update(status="failed", error="Stopped at its time or spend limit before it was finished")
                 elif code == 0:
                     rec["status"] = "succeeded"
                 elif code == 130 or rec.get("stop_requested"):

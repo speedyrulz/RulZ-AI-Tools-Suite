@@ -135,8 +135,16 @@ export function InterviewTab() {
   )
 }
 
-function VoiceSheet({ note, setNote }: { note: VoiceNote | null; setNote: (n: VoiceNote | null) => void }) {
+/** The longest voice note (novelVoice.ts cuts what is longer). */
+const VOICE_NOTE_MAX = 500
+/** How long a note is as it is saved: one line, no leading #. */
+export const voiceNoteLength = (text: string): number => text.replace(/\s+/g, ' ').trim().replace(/^#+\s*/, '').length
+
+export function VoiceSheet({ note, setNote }: { note: VoiceNote | null; setNote: (n: VoiceNote | null) => void }) {
   const [busy, setBusy] = useState(false)
+  const length = voiceNoteLength(note?.text ?? '')
+  // The box opens with the whole answer: only typing is held to the limit by the box itself.
+  const tooLong = length > VOICE_NOTE_MAX
   return (
     <Sheet
       open={note !== null}
@@ -148,7 +156,7 @@ function VoiceSheet({ note, setNote }: { note: VoiceNote | null; setNote: (n: Vo
           <Button onClick={() => setNote(null)}>Cancel</Button>
           <Button
             variant="primary"
-            disabled={busy || !note?.text.trim()}
+            disabled={busy || tooLong || !note?.text.trim()}
             onClick={async () => {
               setBusy(true)
               try {
@@ -164,8 +172,11 @@ function VoiceSheet({ note, setNote }: { note: VoiceNote | null; setNote: (n: Vo
       }
     >
       <div className="px-4 pb-4">
-        <Textarea rows={6} maxLength={500} value={note?.text ?? ''} onChange={(e) => note && setNote({ ...note, text: e.target.value })} />
-        <p className="mt-1 text-right text-[12px] text-faint">{(note?.text ?? '').length} / 500</p>
+        <Textarea rows={6} maxLength={VOICE_NOTE_MAX} value={note?.text ?? ''} onChange={(e) => note && setNote({ ...note, text: e.target.value })} />
+        <p className="mt-1 text-right text-[12px] text-faint">
+          {length} / {VOICE_NOTE_MAX}
+        </p>
+        {tooLong && <p className="text-[13px] text-warn">Shorten it to {VOICE_NOTE_MAX} characters.</p>}
       </div>
     </Sheet>
   )

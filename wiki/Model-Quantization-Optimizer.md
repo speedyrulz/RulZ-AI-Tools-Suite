@@ -1,13 +1,23 @@
 # RulZ Model Quantization Optimizer
 
 Finds, layer by layer, which parts of a ComfyUI image or video model can go to **nvfp4** (smallest, and fastest on
-RTX 50 cards) and which should stay at **int8** or bf16. It then builds one mixed `.safetensors` file that ComfyUI's own
+RTX 50 cards) or **w6a8** (between nvfp4 and int8 in size) and which should stay at **int8** or bf16. It then builds one mixed `.safetensors` file that ComfyUI's own
 loader opens, and checks it against the original on your own workflow (SSIM and LPIPS). The app starts these jobs on
 this PC or on a rented vast.ai GPU and follows each one live. It also has the pages to write a job, choose the mix
 from a measurement and compare the result with the original.
 
 ## Recent versions
 
+- **0.6.0**: **w6a8**, a third format next to int8 and nvfp4. It stores 6-bit weights: about 20% smaller than int8 and close
+  to it in quality, but a little slower. The optimizer measures it per layer and mixes all three by itself. New jobs in
+  the **Job builder** measure it; untick it there to leave it out. Jobs and reports you already have work as before. In a
+  test with FLUX.2 klein 4B the mixes with w6a8 stayed closer to the original at the same size (see [w6a8](#w6a8)).
+- **0.5.1**: Fixes from an audit.
+  - vast.ai: a job that builds your own recipe gets that recipe on the rented machine. **End at once** also finds a machine
+    with a label of your own, goes on looking after a restart of the app, and leaves a new run's machine alone. One slow
+    answer from a new machine no longer ends the run, and errors say why.
+  - The original model is never overwritten by a result with the same name and folder.
+  - A mistake in a job or recipe is reported before the measuring starts. Folder names with any letters work.
 - **0.5.0**: Removing blocks. Many models are a stack of similar blocks, and some still work with fewer of them, which
   makes the file smaller and every step faster. **New job** has three new choices: **Block test** finds the blocks a model
   can best do without, **Remove blocks** writes the smaller file, and **Fit a LoRA** adapts a LoRA to it. With MiniMax H3,
@@ -101,6 +111,28 @@ renting says so when a model needs a token the rental would not get.
   to. **Destroy** removes an instance that was left behind.
 - **Settings**: the Python that runs the jobs, how many local GPU jobs may run at once, and the key status.
 
+## w6a8
+
+Use it when a mix has to be smaller than int8 and nvfp4 changes the picture too much. It runs on RTX 20 cards and newer.
+Measured with FLUX.2 klein 4B (1024x1024, 4 steps, RTX PRO 6000, 12 images each); SSIM is the similarity to the
+original's images (1.0 = the same picture):
+
+| Model | File | Time per step | SSIM |
+| --- | --- | --- | --- |
+| Original | 7.75 GB | 110 ms | |
+| All int8 | 4.07 GB | 83 ms | 0.960 |
+| All w6a8 | 3.27 GB | 90 ms | 0.934 |
+| Mix without w6a8 | 3.26 GB | 76 ms | 0.856 |
+| Mix with w6a8 | 3.26 GB | 89 ms | 0.925 |
+| Mix without w6a8 | 2.83 GB | 73 ms | 0.809 |
+| Mix with w6a8 | 2.85 GB | 79 ms | 0.848 |
+
+- These mixes were made with **Speed priority** at 0% on the **Mix** page. At its default of 25% the optimizer prefers the
+  faster nvfp4: the 3.27 GB mix with w6a8 then takes 77 ms per step and scores 0.864. Choose 0% when quality matters
+  more than speed.
+- This is one model on one card. Other models and cards give other numbers.
+- With three formats the model-output test takes about 50% longer than with two.
+
 ## Removing blocks
 
 This makes a model smaller and faster without training, at the cost of some quality. How many blocks a model can spare
@@ -140,7 +172,8 @@ recogniser, and measured motion and sound level:
 
 - **Stop** works like Ctrl+C. A vast.ai run destroys its instance first, so it costs nothing more.
 - **End at once** is for a job that does not stop. For a vast.ai run the app then looks for the job's instance on your
-  account for about 3 minutes and destroys it. Check the **vast.ai** page afterwards.
+  account for about 3 minutes and destroys it. If you quit during that time, the search goes on at the next start. Check
+  the **vast.ai** page afterwards.
 - Starting a vast.ai run, or running one again, asks first and shows the job's spend and time limits. The same job
   cannot run twice at once.
 

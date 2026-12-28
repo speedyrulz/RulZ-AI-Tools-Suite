@@ -36,7 +36,7 @@
     "timestep_samples": 4
   },
   "measure": {
-    "formats": ["int8_convrot", "nvfp4"],
+    "formats": ["int8_convrot", "w6a8", "nvfp4"],
     "benchmark": true,
     "bench_iters": 20
   },

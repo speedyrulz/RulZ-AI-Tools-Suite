@@ -1,10 +1,10 @@
 import { Check, Copy } from 'lucide-react'
-import { Children, Component, createContext, isValidElement, memo, useContext, useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react'
+import { Children, Component, createContext, Fragment, isValidElement, memo, useContext, useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react'
 import ReactMarkdown, { type Components } from 'react-markdown'
-import remarkGfm from 'remark-gfm'
 import { toast } from 'sonner'
 import { copyToClipboard } from '../lib/clipboard'
 import { cn } from '../lib/format'
+import { gfm } from '../lib/gfm'
 import { highlightBlock, isKnownLanguage } from '../lib/highlight'
 import { nestsTooDeep } from '../lib/nesting'
 import { openLink } from '../lib/openLink'
@@ -153,21 +153,92 @@ export class PlainOnError extends Component<{ text: string; children: ReactNode 
   }
 }
 
+/** What cutting a text gave, for the next time more of it has come. */
+interface Cut {
+  text: string
+  /** Where each block starts. */
+  starts: number[]
+  /** Nested too deep to draw (see nestsTooDeep). */
+  deep: boolean
+  /** Link addresses or footnotes given apart from where they are used: every block may need them, so the text stays one piece. */
+  linked: boolean
+}
+
+type MdNode = { type: string; position?: { start: { offset?: number } }; children?: MdNode[] }
+
+const definesLinks = (node: MdNode): boolean => node.type === 'definition' || node.type === 'footnoteDefinition' || !!node.children?.some(definesLinks)
+
+/**
+ * Where the top-level blocks of a text start, by the Markdown parser itself; null when it defines links or footnotes.
+ * Blocks without an empty line between them stay together, and code that is only indented stays with what is around it:
+ * the parser reads some things differently right after those.
+ */
+function blockStarts(text: string): number[] | null {
+  let starts: number[] | null = [0]
+  const look = () => (tree: MdNode): void => {
+    const blocks = tree.children ?? []
+    // From the start of its line: the spaces before a list count for what is inside it.
+    const lines = blocks.map((b) => text.lastIndexOf('\n', b.position!.start.offset! - 1) + 1)
+    const indented = (i: number): boolean => blocks[i].type === 'code' && !/^ {0,3}[`~]/.test(text.slice(lines[i], lines[i] + 4))
+    const apart = (i: number): boolean => /\n[ \t]*\r?\n$/.test(text.slice(lines[i - 1], lines[i])) && !indented(i - 1) && !indented(i)
+    starts = definesLinks(tree) ? null : [0, ...lines.filter((_, i) => i > 0 && apart(i))]
+    // Only the places are wanted: nothing is left to draw.
+    tree.children = []
+  }
+  // A plain function without hooks; it is called for its parser.
+  ReactMarkdown({ children: text, remarkPlugins: [gfm, look] })
+  return starts
+}
+
+/**
+ * Cuts a text that streams in into its top-level blocks. Text that is added can only change the last block, or join the
+ * last two when their line was not complete yet, so only those are parsed again.
+ */
+export function cutBlocks(text: string, last: Cut | null): Cut {
+  const more = last && text.startsWith(last.text) ? last : null
+  if (more && more.text === text) return more
+  const kept = more ? more.starts.slice(0, -2) : []
+  const from = more?.starts[kept.length] ?? 0
+  const rest = text.slice(from)
+  if (more?.linked) return { text, starts: [0], linked: true, deep: nestsTooDeep(text) }
+  // Checked before parsing: parsing very deep text freezes the app for seconds. The blocks before were not too deep.
+  if (nestsTooDeep(rest)) return { text, starts: [0], linked: false, deep: true }
+  const found = blockStarts(rest)
+  if (!found) return { text, starts: [0], linked: true, deep: false }
+  return { text, starts: [...kept, ...found.map((at) => from + at)], linked: false, deep: false }
+}
+
+const Block = memo(function Block({ text }: { text: string }) {
+  return (
+    <ReactMarkdown remarkPlugins={[gfm]} components={components}>
+      {text}
+    </ReactMarkdown>
+  )
+})
+
+/** A text that streams in, drawn block by block: the blocks that are complete are not parsed and drawn again with every piece. */
+function Blocks({ text, streaming }: { text: string; streaming: boolean }): ReactNode {
+  const cut = useRef<Cut | null>(null)
+  // A text that never streamed is drawn in one go. One that did keeps its blocks: drawing it anew would lose what is selected in it.
+  if (streaming || cut.current) cut.current = cutBlocks(text, cut.current)
+  if (cut.current ? cut.current.deep : nestsTooDeep(text)) return plain(text)
+  const starts = cut.current?.starts ?? [0]
+  return starts.map((at, i) => (
+    <Fragment key={at}>
+      {i > 0 && '\n'}
+      <Block text={text.slice(at, starts[i + 1])} />
+    </Fragment>
+  ))
+}
+
 export const Markdown = memo(function Markdown({ text, className, streaming = false }: { text: string; className?: string; streaming?: boolean }) {
   return (
     <div className={cn('md', className)}>
-      {/* Checked before parsing: drawing very deep text (a model stuck repeating "1. 1. 1. …") first freezes the app for seconds. */}
-      {nestsTooDeep(text) ? (
-        plain(text)
-      ) : (
-        <Streaming value={streaming}>
-          <PlainOnError text={text}>
-            <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
-              {text}
-            </ReactMarkdown>
-          </PlainOnError>
-        </Streaming>
-      )}
+      <Streaming value={streaming}>
+        <PlainOnError text={text}>
+          <Blocks text={text} streaming={streaming} />
+        </PlainOnError>
+      </Streaming>
     </div>
   )
 })

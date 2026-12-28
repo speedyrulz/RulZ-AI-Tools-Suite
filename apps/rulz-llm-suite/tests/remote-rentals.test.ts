@@ -1221,6 +1221,78 @@ describe('review fixes', () => {
     expect(rental(h, 900).countdown).not.toBeNull()
   })
 
+  describe('limits of an attached instance', () => {
+    type Sent = { autoStop: { enabled: boolean; capHours: number | null }; capAt: number | null }
+    const isOff = (l: unknown): boolean => {
+      const { autoStop: a, capAt } = l as Sent
+      return !a.enabled && a.capHours === null && capAt === null
+    }
+    const attachedOff = async (): Promise<Harness> => {
+      const h = new Harness()
+      h.probeResult = { ...h.probeResult, watchdog: { armed: false } }
+      await h.attached()
+      expect(h.armed).toHaveLength(0)
+      return h
+    }
+    const limited = async (): Promise<Harness> => {
+      const h = await attachedOff()
+      await h.m.setAutoStop(900, { enabled: true, idleMinutes: 30, capHours: 4 })
+      await h.m.idle()
+      expect(h.armed.map(isOff)).toEqual([false])
+      return h
+    }
+
+    it('are switched off there when the app stops using it', async () => {
+      const h = await limited()
+      await h.m.detach(900)
+      expect(h.armed.map(isOff)).toEqual([false, true])
+      expect(h.state().rentals).toHaveLength(0)
+    })
+
+    it('that were never switched on need nothing sent', async () => {
+      const h = await attachedOff()
+      await h.m.detach(900)
+      expect(h.armed).toHaveLength(0)
+    })
+
+    it('that could not be switched off are said to be still on, and go when it is attached again', async () => {
+      const h = await limited()
+      const arm = h.ops.armWatchdog
+      h.ops.armWatchdog = async () => {
+        throw new Error('ssh refused')
+      }
+      await expect(h.m.detach(900)).rejects.toThrow(/may still stop by itself.*ssh refused/)
+      expect(h.state().rentals).toHaveLength(0)
+      h.ops.armWatchdog = arm
+      h.probeResult = { ...h.probeResult, watchdog: { armed: true } }
+      await h.attached()
+      expect(h.armed.map(isOff)).toEqual([false, true])
+    })
+
+    it('come back when it was taken into use while they were switched off', async () => {
+      const h = await limited()
+      const arm = h.ops.armWatchdog
+      let release: () => void = () => undefined
+      h.ops.armWatchdog = async (id, l) => {
+        if (isOff(l)) release = h.m.use(900, 'chat', 'window')
+        return arm(id, l)
+      }
+      const capAt = rental(h, 900).capAt
+      await expect(h.m.detach(900)).rejects.toThrow(/in use \(chat\)/)
+      await h.m.idle()
+      expect(rental(h, 900)).toMatchObject({ autoStop: { enabled: true, capHours: 4 }, capAt })
+      expect(h.armed.map(isOff)).toEqual([false, true, false])
+      release()
+    })
+
+    it('are switched off there also right after they were switched on, before the next look at it', async () => {
+      const h = await limited()
+      await h.m.setAutoStop(900, { enabled: false, capHours: null })
+      await h.m.idle()
+      expect(h.armed.map(isOff)).toEqual([false, true])
+    })
+  })
+
   it('an older arming that finishes late does not put the old limit back', async () => {
     const h = new Harness()
     const id = await h.running()

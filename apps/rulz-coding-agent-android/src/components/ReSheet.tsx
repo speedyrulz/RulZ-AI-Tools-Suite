@@ -239,7 +239,10 @@ function StartForm({ data, busy, onStart }: { data: ReOverview; busy: boolean; o
         title="Choose the app's folder"
         start={target.trim() || project?.path || ''}
         action="Use this folder"
-        onPick={(p) => setTarget(p)}
+        onPick={(p) => {
+          setBrowse(false)
+          setTarget(p)
+        }}
       />
       {mode === 'analyse' ? (
         <Field label="What to find out">

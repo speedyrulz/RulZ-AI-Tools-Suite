@@ -59,7 +59,10 @@ function start(askToPair: (c: Omit<Computer, 'id'>) => void): void {
       void useJobs.getState().refresh()
       await useCatalog.getState().load()
       await Promise.all([useCreate.getState().init(), useVideo.getState().init()])
-      if (useGallery.getState().items.length > 0) void useGallery.getState().reload()
+      // A list that failed to load is asked for again too; one that was never opened loads when it is.
+      const gallery = useGallery.getState()
+      if (gallery.items.length > 0 || gallery.error) void gallery.refresh()
+      if (usePicker.getState().error) void usePicker.getState().refresh()
     })()
   })
 

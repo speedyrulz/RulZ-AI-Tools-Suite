@@ -352,7 +352,7 @@ test('report view: made-up layers are marked on the heatmap, the inspector and t
   const ex = buildExampleReport();
   assert.equal(loadReportObject(ex, '', true), true);
   // header line about the model-output test, and the warning banner count
-  assert.match($('hdr-sensitivity').textContent, /^Model-output test: group granularity, 4 sampled step\(s\) of 8, formats int8_convrot, nvfp4; noise floor 0\.00400; \d+ group\(s\): 0 not_called, 0 failed\.$/);
+  assert.match($('hdr-sensitivity').textContent, /^Model-output test: group granularity, 4 sampled step\(s\) of 8, formats int8_convrot, w6a8, nvfp4; noise floor 0\.00400; \d+ group\(s\): 0 not_called, 0 failed\.$/);
   assert.equal($('hdr-sensitivity').hidden, false);
   assert.match($('report-warnings').textContent, /2 layer\(s\) were measured on made-up inputs/);
   // heatmap: dashed class and a ~ after the format letter, only on the two made-up layers
@@ -386,6 +386,43 @@ test('report view: made-up layers are marked on the heatmap, the inspector and t
   // switching to the layer score changes the bar label only; the columns stay (the report still has model scores)
   state.metric = 'layer'; loadReportObject(buildExampleReport(), '', true);  // a new load goes back to auto
   assert.equal(state.metric, 'auto'); assert.equal($('hm-bar-label').textContent, 'Bottom bar: active error (model_mse)');
+});
+
+test('layers table: a filter or a pin keeps the rows that are there, and shows and sorts what it should', () => {
+  const ex = buildExampleReport();
+  loadReportObject(ex, '', true);
+  state.sortCol = 'index'; state.sortAsc = true;
+  state.filterSearch = ''; state.filterKind = 'all'; state.filterFormat = 'all';
+  renderTable();
+  const all = trs().slice();
+  const made = [];
+  const before = document.createElement;
+  document.createElement = (tag) => { if (tag === 'tr') made.push(tag); return before(tag); };
+  try {
+    const shown = () => trs().filter((tr) => !tr.hidden).map((tr) => all.indexOf(tr));
+    const count = () => $('table-count-label').textContent;
+    const wanted = (pick) => Array.from(ex.layers.keys()).filter((i) => pick(ex.layers[i]));
+    state.filterSearch = 'Double_blocks.7'; renderTable();
+    const some = wanted((l) => l.name.includes('double_blocks.7'));
+    assert.ok(some.length && some.length < all.length);
+    assert.deepEqual(shown(), some); assert.equal(count(), some.length + ' / ' + all.length);
+    // a layer that is pinned while the filter hides it is right when it is shown again
+    const hidden = ex.layers.findIndex((l) => !l.name.includes('double_blocks.7') && l.allowed.includes('nvfp4'));
+    state.overrides[ex.layers[hidden].name] = 'nvfp4';
+    renderTable(); assert.deepEqual(shown(), some);
+    state.filterSearch = ''; renderTable();
+    assert.equal(shown().length, all.length); assert.equal(count(), all.length + ' / ' + all.length);
+    assert.match(all[hidden].innerHTML, /<option value="nvfp4" selected>Pin: nvfp4<\/option>/);
+    state.filterFormat = 'pinned'; renderTable(); assert.deepEqual(shown(), [hidden]);
+    state.filterFormat = 'all'; state.sortCol = 'params'; state.sortAsc = false; renderTable();
+    const params = shown().map((i) => ex.layers[i].params);
+    assert.equal(params.length, all.length); assert.deepEqual(params, params.slice().sort((a, b) => b - a));
+    assert.deepEqual(made, []);  // not one row was made again
+    // another report with fewer layers leaves none of the old rows behind
+    const fewer = buildExampleReport(); fewer.layers = fewer.layers.slice(0, 5);
+    loadReportObject(fewer, '', true); state.sortCol = 'index'; state.sortAsc = true; renderTable();
+    assert.equal(trs().length, 5); assert.equal(count(), '5 / 5');
+  } finally { document.createElement = before; state.overrides = {}; }
 });
 
 test('report view: an old report shows no model columns, no inputs column, no marks and no sensitivity line', () => {
@@ -443,7 +480,7 @@ test('review fixes: the inspector says "within noise" when the group score is at
 });
 
 test('review fixes: job warnings for the model-output test and the similarity floor', () => {
-  const warn = () => { buildJobJson(); return $('job-warnings').textContent; };
+  const warn = () => { buildJobJson(); return $('job-warnings').hidden ? '' : $('job-warnings').textContent; };
   resetJobFields();
   $('job-calib-prompts').value = 'a\nb'; $('job-calib-seeds').value = '1, 2, 3'; $('job-calib-steps').value = '8';
   $('job-verify-seeds').value = '11, 12, 13';
@@ -467,4 +504,23 @@ test('review fixes: job warnings for the model-output test and the similarity fl
   $('job-verify-seed-floor').checked = false; assert.doesNotMatch(warn(), /Similarity floor/);
   $('job-verify-seed-floor').checked = true; $('job-verify-seeds').value = '11, 12, 13'; assert.doesNotMatch(warn(), /Similarity floor/);
   $('job-verify-seeds').value = '5, 1005, 1, 1001'; assert.match(warn(), /verify seed\(s\) 5, 1/);
+});
+
+test('job builder: w6a8 is a measure format, and a loaded job keeps its own list', () => {
+  const load = (measure) => {
+    store.mqo_job_draft = JSON.stringify({ schema: 'mqo/1', kind: 'job', measure });
+    loadJobDraftFromStorage(); buildJobJson();
+    return JSON.parse($('job-json-textarea').value).measure.formats;
+  };
+  assert.match(html, /<input type="checkbox" id="job-fmt-w6a8" checked> w6a8/);
+  assert.deepEqual(load({ formats: ['int8_convrot', 'w6a8', 'nvfp4'] }), ['int8_convrot', 'w6a8', 'nvfp4']);
+  assert.deepEqual(load({ formats: ['int8_convrot', 'nvfp4'] }), ['int8_convrot', 'nvfp4']);
+  $('job-fmt-w6a8').checked = true;
+  assert.deepEqual(load({}), ['int8_convrot', 'nvfp4']);
+  // a job without a list gets the engine's default, whatever was ticked before; Reset ticks all three again
+  assert.deepEqual(load({ formats: ['w6a8'] }), ['w6a8']);
+  assert.deepEqual(load({}), ['int8_convrot', 'nvfp4']);
+  const reset = html.slice(html.indexOf("$('btn-reset-job').addEventListener"), html.indexOf("$('btn-copy-job').addEventListener"));
+  for (const id of ['int8', 'w6a8', 'nvfp4']) assert.ok(reset.includes(`$('job-fmt-${id}').checked = true;`), id);
+  delete store.mqo_job_draft;
 });

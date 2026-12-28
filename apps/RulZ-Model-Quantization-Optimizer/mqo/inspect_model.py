@@ -39,8 +39,12 @@ EMBEDDING_TABLE = re.compile(
 
 # --- shared helpers -----------------------------------------------------------------------------
 def read_json(path):
-    with open(path, "r", encoding="utf-8") as f:
-        return json.load(f)
+    """The JSON in a file, with or without a byte order mark. ``ValueError``, naming the file, when it is not JSON."""
+    with open(path, "r", encoding="utf-8-sig") as f:
+        try:
+            return json.load(f)
+        except ValueError as e:  # not JSON, or not UTF-8
+            raise ValueError(f"{path} is not valid JSON: {e}") from None
 
 
 def write_json(path, obj, *, indent: int = 2) -> None:

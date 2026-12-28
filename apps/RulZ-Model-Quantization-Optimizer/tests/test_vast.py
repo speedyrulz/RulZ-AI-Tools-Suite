@@ -1,6 +1,8 @@
 import gzip
 import base64
 import contextlib
+import hashlib
+import importlib.util
 import io
 import json
 import os
@@ -267,6 +269,136 @@ class RunTests(VastBase):
         self.assertEqual(len([e for e in self.log if e[0] == "scp" and e[1].endswith("/results")]), 3)
         out = json.loads((self.root / "out" / "remote_run.json").read_text(encoding="utf-8"))
         self.assertEqual(out["outcome"], "results_missing")
+
+    def finished_without_results(self, scp):
+        """Run a job whose results do not arrive; returns what was printed and the error."""
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(RuntimeError) as caught:
+            self.run_job(Api(self.log), scp=scp)
+        self.assertEqual((self.destroyed, self.outcome()), ([42], "results_missing"))
+        self.assertIn("Could not retrieve all remote results", out.getvalue().splitlines())  # Model Merger reads this line
+        return out.getvalue(), str(caught.exception)
+
+    def test_missing_results_come_with_the_reason(self):
+        def scp(host, port, source, target, **kwargs):
+            return SimpleNamespace(returncode=1 if str(source).startswith("root@") else 0,
+                                   stderr="** banner **\nscp: write local \"x\": No space left on device\n")
+        printed, error = self.finished_without_results(scp)
+        for text in (printed, error):
+            self.assertIn('scp: write local "x": No space left on device', text)
+
+    def test_a_limit_that_ends_the_copy_of_the_results_is_named(self):
+        self.job["vast"].update(max_hours=1, max_total_usd=100)
+        printed, _ = self.finished_without_results(self.slow_copies(lambda s, t: s.endswith("/results"), 5000))
+        self.assertIn("the time or spend limit was reached", printed)
+
+    def models_scp(self, host, port, source, target, **kwargs):
+        if str(source).endswith("/models"):
+            (Path(target) / "models").mkdir(exist_ok=True)
+            (Path(target) / "models" / "mixed.safetensors").write_bytes(b"new model")
+        elif str(source).startswith("root@") and kwargs.get("recursive"):
+            (Path(target) / "results" / "calibration").mkdir(parents=True, exist_ok=True)
+            (Path(target) / "results" / "report.json").write_text("{}", encoding="utf-8")
+            (Path(target) / "results" / "calibration" / "a.bin").write_bytes(b"a")
+        return SimpleNamespace(returncode=0)
+
+    def test_results_are_moved_not_copied_a_second_time(self):
+        models = self.root / "models"
+        models.mkdir()
+        (models / "mixed.safetensors").write_bytes(b"old")
+        (models / "other.safetensors").write_bytes(b"other")
+        with patch.object(vast.shutil, "copytree", side_effect=AssertionError("a second copy")), \
+                patch.object(vast.shutil, "copy2", side_effect=AssertionError("a second copy")):
+            self.run_job(Api(self.log), scp=self.models_scp)
+        self.assertEqual({p.name: p.read_bytes() for p in models.iterdir()},
+                         {"mixed.safetensors": b"new model", "other.safetensors": b"other"})
+        self.assertTrue((self.root / "out" / "calibration" / "a.bin").is_file())
+        self.assertFalse(list((self.root / "out").glob(".mqo-*.part")))
+
+    def test_a_full_drive_leaves_no_half_model_under_its_name(self):
+        real = os.replace
+        def replace(source, target):  # the models folder is on another drive
+            if Path(target).parent.name == "models" and not str(source).endswith(".part"):
+                raise OSError(18, "Invalid cross-device link")
+            return real(source, target)
+        def copy2(source, target):
+            Path(target).write_bytes(b"half")
+            raise OSError(28, "No space left on device")
+        with patch.object(vast.os, "replace", replace), patch.object(vast.shutil, "copy2", copy2):
+            printed, error = self.finished_without_results(self.models_scp)
+        self.assertIn("No space left on device", printed)
+        self.assertIn("No space left on device", error)
+        self.assertEqual(list((self.root / "models").iterdir()), [])
+        kept = list((self.root / "out").glob(".mqo-*.part/models/mixed.safetensors"))
+        self.assertEqual([p.read_bytes() for p in kept], [b"new model"])  # and what arrived is kept
+
+    def test_a_copy_that_cannot_be_removed_does_not_fail_the_run(self):
+        real, unlink = os.replace, Path.unlink
+        def replace(source, target):  # the models folder is on another drive
+            if Path(target).parent.name == "models" and not str(source).endswith(".part"):
+                raise OSError(18, "Invalid cross-device link")
+            return real(source, target)
+        def held(path, *args, **kwargs):  # on Windows a virus scanner can still have the file open
+            if path.name == "mixed.safetensors":
+                raise PermissionError(13, "in use")
+            return unlink(path, *args, **kwargs)
+        with patch.object(vast.os, "replace", replace), patch.object(Path, "unlink", held):
+            self.run_job(Api(self.log), scp=self.models_scp)
+        self.assertEqual(self.outcome(), "complete")
+        self.assertEqual((self.root / "models" / "mixed.safetensors").read_bytes(), b"new model")
+
+    def test_the_model_folder_is_relative_to_the_job_file(self):
+        self.job["output"]["model_dir"] = "built"
+        away = tempfile.TemporaryDirectory()
+        self.addCleanup(away.cleanup)
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(away.name)
+        self.run_job(Api(self.log), scp=self.models_scp)
+        os.chdir(self.root)
+        self.assertTrue((self.root / "built" / "mixed.safetensors").is_file())
+        self.assertEqual(os.listdir(away.name), [])
+
+    def probing(self, answer):
+        """ssh whose sshd check (``true``) gets its answer from ``answer(try number)``."""
+        tries = []
+        def ssh(host, port, command, **kwargs):
+            if command == "true":
+                tries.append(self.clock.t)
+                return answer(len(tries), kwargs)
+            return SimpleNamespace(stdout="complete\n", returncode=0)
+        return ssh, tries
+
+    def test_a_slow_first_answer_over_ssh_is_tried_again(self):
+        def answer(n, kwargs):
+            if n < 3:
+                self.clock.t += kwargs["timeout"]
+                raise vast.subprocess.TimeoutExpired("ssh", kwargs["timeout"])
+            return SimpleNamespace(stdout="", returncode=0)
+        ssh, tries = self.probing(answer)
+        self.run_job(Api(self.log), ssh=ssh)
+        self.assertEqual((len(tries), self.outcome()), (3, "complete"))
+
+    def test_ssh_that_never_answers_is_given_up_with_its_reason(self):
+        def hangs(n, kwargs):
+            self.clock.t += kwargs["timeout"]
+            raise vast.subprocess.TimeoutExpired("ssh", kwargs["timeout"])
+        refused = "Warning: Permanently added 'h'\nroot@host: Permission denied (publickey).\n"
+        for answer, reason in ((hangs, "timed out"),
+                               (lambda n, k: SimpleNamespace(stdout="", stderr=refused, returncode=255), "Permission denied")):
+            with self.subTest(reason=reason):
+                self.clock.t, self.destroyed[:] = 0.0, []
+                ssh, tries = self.probing(answer)
+                with self.assertRaisesRegex(RuntimeError, "SSH to the instance never became available: .*" + reason):
+                    self.run_job(Api(self.log), ssh=ssh)
+                self.assertEqual(self.destroyed, [42])
+                self.assertLess(self.clock.t, 720)
+
+    def test_a_failed_upload_says_why(self):
+        def scp(host, port, source, target, **kwargs):
+            raise subprocess.CalledProcessError(1, ["scp", "secret-argument"], stderr="scp: Connection reset by peer\n")
+        with self.assertRaisesRegex(RuntimeError, "^Copying mqo failed: scp: Connection reset by peer$"):
+            self.run_job(Api(self.log), scp=scp)
+        self.assertEqual(self.destroyed, [42])
 
     def test_cap_with_ssh_host_present_skips_upload_and_destroys(self):
         self.job["vast"]["max_hours"] = 0.01
@@ -681,6 +813,24 @@ class RunTests(VastBase):
             self.run_job(Api(self.log, put=put))
         self.assertNotIn(("GET", "instances/"), self.log)
 
+    def test_a_refusal_says_what_vast_ai_said(self):
+        from mqo import cli
+        answer = MagicMock(status_code=400)
+        answer.raise_for_status.side_effect = vast.requests.HTTPError("400 for https://x/?api_key=secret")
+        answer.json.return_value = {"success": False, "error": "insufficient_credit", "msg": "Your account lacks\ncredit; key secret"}
+        with patch.object(vast.requests, "request", return_value=answer), self.assertRaises(RuntimeError) as caught:
+            vast._create_instance({"id": 1}, {}, "mqo-x-1", "secret")
+        # Model Merger's launcher compares this text, so the reason stands next to it.
+        self.assertEqual(str(caught.exception), "Vast refused the rental request")
+        self.assertEqual(caught.exception.reason, "Your account lacks credit; key ***")
+        with patch.object(vast, "_api", return_value={"success": False, "msg": "no such ask"}), self.assertRaises(RuntimeError) as told:
+            vast._create_instance({"id": 1}, {}, "mqo-x-1", "secret")
+        self.assertEqual((str(told.exception), told.exception.reason), ("Vast refused the rental request", "no such ask"))
+        err = io.StringIO()
+        with patch.object(cli, "cmd_inspect", side_effect=caught.exception), contextlib.redirect_stderr(err):
+            self.assertEqual(cli.main(["inspect", "x"]), 2)
+        self.assertEqual(err.getvalue(), "mqo: error: Vast refused the rental request: Your account lacks credit; key ***\n")
+
     def test_instance_rate_used_for_cap(self):
         # offer says $0.5/h, instance really costs $50/h: $10 cap lasts 0.2 h = 720 s
         self.job["vast"]["max_hours"] = 4
@@ -767,6 +917,60 @@ class PlanTests(VastBase):
         self.job["extra_files"] = [{"comfy_folder": "vae", "name": "link.safetensors", "source": "local"}]
         with self.assertRaisesRegex(ValueError, "escapes"):
             self.plan(self.job)
+
+
+@unittest.skipUnless(importlib.util.find_spec("torch"), "the recipe checks need torch")
+class RecipeTests(VastBase):
+    """A job with a recipe builds the mix on the rental, after the measurement."""
+
+    def setUp(self):
+        super().setUp()
+        self.recipe = {"kind": "recipe", "model": {"sha256": hashlib.sha256(b"x").hexdigest()},
+                       "output_name": "mix.safetensors", "layers": {}}
+        self.job["recipe"] = "my recipe.json"
+        self.save()
+
+    def save(self):
+        (self.root / "my recipe.json").write_text(json.dumps(self.recipe), encoding="utf-8")
+
+    def refused(self, error, text):
+        with self.assertRaisesRegex(error, text):
+            self.run_job(Api(self.log))
+        self.assertNotIn("PUT", self.kinds())  # nothing was rented
+
+    def test_the_recipe_goes_to_the_rental(self):
+        sent = []
+        def scp(host, port, source, target, **kwargs):
+            if str(source).endswith("job.json"):
+                sent.append(json.loads(Path(source).read_text(encoding="utf-8")))
+            self.log.append(("scp", str(source)))
+            if str(source).startswith("root@") and kwargs.get("recursive"):
+                got = Path(target) / str(source).rsplit("/", 1)[1]
+                got.mkdir(exist_ok=True)
+                (got / "report.json").write_text("{}", encoding="utf-8")
+            return SimpleNamespace(returncode=0)
+        self.run_job(Api(self.log), scp=scp)
+        self.assertEqual(sent[0]["recipe"], vast.REMOTE + "/inputs/recipe.json")
+        self.assertIn(("scp", str(self.root / "my recipe.json")), self.log)
+
+    def test_a_recipe_that_cannot_work_fails_before_renting(self):
+        self.job["recipe"] = "missing.json"
+        self.refused(FileNotFoundError, "Recipe file not found")
+        self.job["recipe"] = "my recipe.json"
+        self.recipe["model"] = {"sha256": "0" * 64}
+        self.save()
+        self.refused(ValueError, "recipe was made for model sha256 0")
+        self.recipe["model"] = {}
+        self.save()
+        self.refused(ValueError, "no model.sha256")
+        (self.root / "my recipe.json").write_text("[]", encoding="utf-8")
+        self.refused(ValueError, "not a recipe.json")
+
+    def test_a_mix_that_would_replace_the_model_is_refused(self):
+        self.recipe["output_name"] = "model.safetensors"
+        self.save()
+        self.job["output"]["model_dir"] = str(self.root)
+        self.refused(ValueError, "is the source model itself")
 
 
 class BucketJobTests(VastBase):

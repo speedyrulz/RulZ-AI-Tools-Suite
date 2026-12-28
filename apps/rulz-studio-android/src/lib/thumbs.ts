@@ -10,7 +10,11 @@
 export class PictureCache {
   private readonly cache = new Map<string, string | null>()
   private readonly inflight = new Map<string, Promise<string | null>>()
-  private readonly waiting: (() => void)[] = []
+  /** Requests that wait for a free place, in groups: those of one moment (a screen of thumbnails) are one group. The
+   *  newest group goes first, and inside it the first one asked for, so what is on screen fills from the top. */
+  private readonly waiting: (() => void)[][] = []
+  /** The group that requests of this moment still join. */
+  private group: (() => void)[] | null = null
   private running = 0
   /** Counts clear() calls: an answer that comes back after one belongs to the old computer and is not kept. */
   private generation = 0
@@ -68,10 +72,10 @@ export class PictureCache {
     // Taken now, not after the wait: a request that waited through a clear() belongs to the computer before it.
     const generation = this.generation
     if (this.running >= this.concurrency) {
-      await new Promise<void>((resolve) => this.waiting.push(resolve))
+      await new Promise<void>((resolve) => this.wait(resolve))
       if (generation !== this.generation) {
         // Not asked for: the cache was cleared (another computer) while this one waited. Its place goes on to the next.
-        this.waiting.shift()?.()
+        this.next()
         throw new Error('The picture was not asked for: the phone moved to another computer.')
       }
     }
@@ -88,7 +92,28 @@ export class PictureCache {
       return url
     } finally {
       this.running--
-      this.waiting.shift()?.()
+      this.next()
     }
+  }
+
+  private wait(resolve: () => void): void {
+    if (!this.group) {
+      this.group = []
+      this.waiting.push(this.group)
+      queueMicrotask(() => (this.group = null))
+    }
+    this.group.push(resolve)
+  }
+
+  /** Gives a free place to the next one that waits. */
+  private next(): void {
+    const newest = this.waiting[this.waiting.length - 1]
+    if (!newest) return
+    const resolve = newest.shift()
+    if (newest.length === 0) {
+      this.waiting.pop()
+      if (this.group === newest) this.group = null
+    }
+    resolve?.()
   }
 }

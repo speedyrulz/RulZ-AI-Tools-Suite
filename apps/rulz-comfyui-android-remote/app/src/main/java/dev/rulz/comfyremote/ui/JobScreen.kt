@@ -34,7 +34,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -64,7 +63,7 @@ fun JobScreen(vm: AppViewModel, id: String) {
     LaunchedEffect(id, session) { vm.loadJob(id) }
     val state = shown?.takeIf { it.id == id }
     val detail = state?.detail
-    var viewing by remember { mutableStateOf<Int?>(null) }
+    var viewing by rememberOverlay<Int>(id)
     var reuseProblem by rememberSaveable(id) { mutableStateOf<String?>(null) }
 
     Scaffold(

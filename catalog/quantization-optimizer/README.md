@@ -1,8 +1,8 @@
 # RulZ Model Quantization Optimizer
 
 Finds, layer by layer, which Linear layers of a ComfyUI diffusion model can go to
-**nvfp4** (smallest, fastest on RTX 50-series) and which should stay at **int8 convrot**
-(near-lossless) or bf16, then builds the mixed `.safetensors` file ComfyUI's stock loader opens. It can also find the
+**nvfp4** (smallest, fastest on RTX 50-series) or **w6a8** (between the two in size) and which should stay at
+**int8 convrot** (near-lossless) or bf16, then builds the mixed `.safetensors` file ComfyUI's stock loader opens. It can also find the
 transformer blocks a model can do without and write a smaller, faster copy without them. Part of
 [RulZ AI Tools Suite](https://github.com/speedyrulz/RulZ-AI-Tools-Suite), whose launcher installs it. Guide:
 [the wiki](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Model-Quantization-Optimizer).
@@ -43,7 +43,8 @@ From a terminal: `python -m mqo app`.
   jobs start at once.
 - **Stop** stops a job as Ctrl+C would: a vast.ai run destroys its instance before it ends. **End at once** is for
   a job that does not stop; for a vast.ai run the app then looks for the job's instance on your account for about
-  3 minutes and destroys it (the run's own reaper does too, once it has started).
+  3 minutes and destroys it (the run's own reaper does too, once it has started). If you quit during that time, the
+  search goes on at the next start.
 - Starting a vast.ai run, or running one again, asks first and shows its spend and time limits. The same job cannot
   run twice at once.
 - **vast.ai**: every instance on your account, the balance and what you are spending now, with the job each
@@ -185,6 +186,41 @@ valid picture. The Verify tab shows it as the row "Original, other seed (floor)"
 Close to 1.0 means the same picture; at or below the floor means the mix made a different take, which is not by
 itself worse quality: look at the images. Cost: one more image per verify seed.
 
+## w6a8
+
+w6a8 stores 6-bit weights and runs them through ComfyUI's int8 multiply. It takes about 0.78 bytes per weight
+(int8 about 1.0, nvfp4 about 0.56). It is a little slower than int8. Like int8 it runs on RTX 20-series
+and newer, while fast nvfp4 needs RTX 50-series.
+
+It helps when a mix has to be smaller than int8 and some layers lose too much in nvfp4: those can go to w6a8. The
+optimizer uses it only where the report measured it, and drops it when the mix without it scores as well or better.
+A layer can use w6a8 when its input width is a multiple of 256 and at most 17408, and it has at least 64 rows.
+
+New jobs measure it by default. With three formats the model-output test takes about 50% longer than with two. To
+switch it off, untick w6a8 in the Job Builder, or leave `"w6a8"` out of `measure.formats`. A job without
+`measure.formats` measures int8 and nvfp4 only.
+
+Measured with FLUX.2 klein 4B (1024x1024, 4 steps, RTX PRO 6000, 6 prompts, 12 images each). SSIM and LPIPS compare
+with the original's images; the original with other seeds scores 0.446 and 0.536.
+
+| Model | File | Step | SSIM | LPIPS |
+| --- | --- | --- | --- | --- |
+| Original (bf16) | 7.75 GB | 110 ms | | |
+| All int8 | 4.07 GB | 83 ms | 0.960 | 0.025 |
+| All w6a8 | 3.27 GB | 90 ms | 0.934 | 0.045 |
+| All nvfp4 | 2.46 GB | 71 ms | 0.764 | 0.210 |
+| Mix int8 + nvfp4, speed priority 25% (default) | 3.27 GB | 75 ms | 0.857 | 0.106 |
+| Mix with w6a8, speed priority 25% (default) | 3.27 GB | 77 ms | 0.864 | 0.098 |
+| Mix int8 + nvfp4, speed priority 0% | 3.26 GB | 76 ms | 0.856 | 0.107 |
+| Mix with w6a8, speed priority 0% | 3.26 GB | 89 ms | 0.925 | 0.050 |
+| Mix int8 + nvfp4, speed priority 25% (default) | 2.86 GB | 73 ms | 0.819 | 0.143 |
+| Mix with w6a8, speed priority 25% (default) | 2.86 GB | 75 ms | 0.850 | 0.109 |
+| Mix int8 + nvfp4, speed priority 0% | 2.83 GB | 73 ms | 0.809 | 0.155 |
+| Mix with w6a8, speed priority 0% | 2.85 GB | 79 ms | 0.848 | 0.110 |
+
+**Set Speed priority to 0% when quality matters more than speed**, above all for a size near the all-w6a8 one: any
+higher value makes the optimizer prefer the faster nvfp4. This is one model on one card; other models and cards differ.
+
 ## Two error scores: layer output and model output
 
 `measure` scores each layer by how much its own output changes when quantized (`rel_mse`, the **layer score**). The
@@ -193,7 +229,7 @@ layers is quantized (`model_mse`, the **model score**): one extra model evaluati
 step, run at the end of calibration with the model still loaded.
 
 ```json
-"measure": { "formats": ["int8_convrot", "nvfp4"], "benchmark": true,
+"measure": { "formats": ["int8_convrot", "w6a8", "nvfp4"], "benchmark": true,
              "sensitivity": { "enabled": true, "granularity": "group", "steps": 4, "runs": 1 } }
 ```
 
@@ -209,7 +245,8 @@ costs time: its 640 extra evaluations took 33 minutes, so calibration took 44 mi
 
 Layers the workflow never ran during sampling (a text refiner that runs once per run, for example) are measured
 on made-up inputs (`error_source: "synthetic"`). The dashboard marks them with a dashed outline and `~`, and the
-optimizer keeps them off nvfp4 unless you pin them or turn on "Allow nvfp4 on layers measured on made-up inputs".
+optimizer keeps them off w6a8 and nvfp4 unless you pin them or turn on "Allow w6a8 and nvfp4 on layers measured on
+made-up inputs" ("Allow nvfp4 on ..." for a report without w6a8).
 
 ## Removing transformer blocks
 
@@ -223,7 +260,7 @@ smaller and every sampling step shorter. Which blocks a model can spare differs 
    single-block runs did not use when the job has enough of them. It prints a table and writes `depth.json`. Nothing
    is changed on disk. Example job: `examples/minimax-h3-ref2va/depth_job.json`.
 2. **Write the smaller model.** `python -m mqo blocks prune model.safetensors --drop 6-11,13,15 --out smaller.safetensors`
-   copies the file without those blocks and renumbers the rest. Weights are copied byte for byte, so int8, nvfp4 and
+   copies the file without those blocks and renumbers the rest. Weights are copied byte for byte, so int8, w6a8, nvfp4 and
    mixed files work as they are. The source is only read, and an existing output file is never replaced. ComfyUI's
    stock loader opens the result.
 3. **Fit your LoRAs.** A LoRA made for the full model would land on the wrong blocks. `python -m mqo blocks lora
@@ -299,8 +336,8 @@ Python that has it: `python -m pytest tests/test_vast_machines.py`.
 
 ## Limits
 
-- A few layers are never nvfp4, not even with a pin, because ComfyUI recognises the model by their width and nvfp4
-  stores it halved: two kinds in SD / SDXL models and one in CogVideoX (the names are in `docs/CONTRACTS.md`). They can
+- A few layers are never w6a8 or nvfp4, not even with a pin, because ComfyUI recognises the model by their width and
+  both formats store it narrower: two kinds in SD / SDXL models and one in CogVideoX (the names are in `docs/CONTRACTS.md`). They can
   be int8. Versions before 0.4.1 allowed it, and ComfyUI answered "Could not detect model type" for the SDXL file. A
   `report.json` from then still works; a recipe that puts such a layer in nvfp4 is refused, so save the mix again
   from its report.

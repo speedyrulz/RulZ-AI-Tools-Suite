@@ -179,12 +179,16 @@ data class NodeDefinition(
  * Node definitions for the classes a workflow uses. Unknown classes simply are not in it. Compared by
  * content, so a second answer from the server that says the same can be told from a changed one.
  */
-data class NodeDefinitions(private val byClass: Map<String, NodeDefinition>) {
+data class NodeDefinitions(
+    private val byClass: Map<String, NodeDefinition>,
+    /** Classes the server has but failed to describe, because the node's own code raised an error. */
+    val broken: Set<String> = emptySet(),
+) {
     operator fun get(type: String): NodeDefinition? = byClass[type]
 
     val size: Int get() = byClass.size
 
-    operator fun plus(other: NodeDefinitions): NodeDefinitions = NodeDefinitions(byClass + other.byClass)
+    operator fun plus(other: NodeDefinitions): NodeDefinitions = NodeDefinitions(byClass + other.byClass, broken + other.broken)
 
     companion object {
         private val json = Json { isLenient = true }

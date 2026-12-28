@@ -25,6 +25,7 @@ The app has no accounts of its own. Your messages and files go elsewhere only wh
 
 | Version | Highlights |
 | --- | --- |
+| Android 0.28.5 | Fixes from an audit of the phone app. Long answers no longer make scrolling and taps hang. The phone tries the computer's last working address first. A request sent just before a drop can't be sent twice. **Undo** offers the last task that changed files, also after a question. |
 | Android 0.28.3 | The [Android app](Coding-Agent-Android-App) needs less data to connect to a long project: with 60 tasks of 20 steps 0.26 MB instead of 1.34 MB (measured on a Linux server). The output of an older step is fetched when you open that step. Needs RulZ Coding Agent 0.42.6; with an older version it works as before. Not yet tried on a real phone. |
 | **0.42.6** | Speed fix from an audit, for the [Android app](Coding-Agent-Android-App) 0.28.3: it gets a long project without the long outputs of older steps. Nothing changes in the window on the computer. |
 | **0.42.5** | Speed fixes from an audit. The window shows a little sooner from the second start on: the app keeps its compiled program code in its data folder (a few MB). |

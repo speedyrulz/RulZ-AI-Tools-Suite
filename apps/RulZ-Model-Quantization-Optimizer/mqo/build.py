@@ -6,13 +6,13 @@ because the shapes of ``comfy_kitchen``'s outputs are deterministic (:func:`mqo.
 Then each quantized layer is read, quantized and written on its own (peak memory is one layer
 plus a few MB of cached scales), and every other tensor is copied byte for byte from the
 source file. Tensors keep the alignment official safetensors writers give them: the large
-one-byte tensors (int8 / nvfp4 weights, fp8 block scales, whose sizes are multiples of 8)
-come first, then 4-byte, then 2-byte tensors, then the small odd-sized one-byte tensors
+one-byte tensors (int8 / w6a8 / nvfp4 weights, fp8 block and group scales, whose sizes are
+multiples of 8; w6a8's because its layers are a multiple of 256 wide) come first, then 4-byte, then 2-byte tensors, then the small odd-sized one-byte tensors
 (``comfy_quant`` tags).
 
 The file layout is the one ComfyUI (and the WAS Quantize Model node) writes: per quantized layer
 ``<p>.weight``, ``<p>.weight_scale`` [, ``<p>.weight_scale_2``] and a ``<p>.comfy_quant`` uint8
-JSON tag; biases and everything else are untouched. ComfyUI's loader finds the ``comfy_quant``
+JSON tag (w6a8 has ``<p>.weight_s_rel`` and ``<p>.weight_s_channel`` instead of a ``weight_scale``); biases and everything else are untouched. ComfyUI's loader finds the ``comfy_quant``
 keys and builds ``MixedPrecisionOps`` layers per layer. The source file's ``__metadata__`` is
 kept and ``mqo_*`` keys are added.
 """
@@ -31,7 +31,7 @@ import torch
 from . import __version__, comfy_env, formats
 from .inspect_model import (DTYPE_BYTES, file_sha256, list_layers, natural_key, read_header, read_json,
                             tensor_infos)
-from .width_layers import reads_width
+from .width_layers import NARROWED, reads_width
 
 _DTYPE_STR = {
     torch.bfloat16: "BF16", torch.float16: "F16", torch.float32: "F32", torch.int8: "I8",
@@ -42,24 +42,42 @@ _STR_DTYPE = {"BF16": torch.bfloat16, "F16": torch.float16, "F32": torch.float32
 
 def load_recipe(path_or_dict) -> dict:
     r = path_or_dict if isinstance(path_or_dict, dict) else read_json(path_or_dict)
-    if r.get("kind") != "recipe":
+    if not isinstance(r, dict) or r.get("kind") != "recipe":
         raise ValueError("not a recipe.json (kind != 'recipe')")
     _refuse_unrecognisable(r.get("layers") or {})
     return r
 
 
 def _refuse_unrecognisable(assign: dict) -> None:
-    """``ValueError``, naming every layer, when nvfp4 would stop ComfyUI from recognising the model.
+    """``ValueError``, naming every layer, when nvfp4 or w6a8 would stop ComfyUI from recognising the model.
 
-    Recipes made before 0.4.1 can hold such layers (see :mod:`mqo.width_layers`).
+    Recipes made before 0.4.1 can hold such layers in nvfp4 (see :mod:`mqo.width_layers`).
     """
-    bad = sorted((n for n, f in assign.items() if f == formats.NVFP4 and reads_width(n)), key=natural_key)
-    if bad:
-        raise ValueError(
-            f"nvfp4 is not allowed for {', '.join(bad)}: ComfyUI reads the width of "
-            f"{'this layer' if len(bad) == 1 else 'these layers'} to recognise the model and nvfp4 stores it halved, "
-            "so the file would not load properly. Make the recipe again from its report.json, or set "
-            f"{'the layer' if len(bad) == 1 else 'the layers'} to int8_convrot or bf16 in the recipe")
+    for fmt in NARROWED:
+        bad = sorted((n for n, f in assign.items() if f == fmt and reads_width(n)), key=natural_key)
+        if bad:
+            raise ValueError(
+                f"{fmt} is not allowed for {', '.join(bad)}: ComfyUI reads the width of "
+                f"{'this layer' if len(bad) == 1 else 'these layers'} to recognise the model and {fmt} stores it "
+                f"{'halved' if fmt == formats.NVFP4 else 'narrower'}, "
+                "so the file would not load properly. Make the recipe again from its report.json, or set "
+                f"{'the layer' if len(bad) == 1 else 'the layers'} to int8_convrot or bf16 in the recipe")
+
+
+def refuse_source(model_path, out_path) -> None:
+    """``ValueError`` when the output would replace the model it is made from."""
+    if Path(out_path).resolve() == Path(model_path).resolve():
+        raise ValueError(f"{out_path} is the source model itself and would be overwritten; choose another output name")
+
+
+def check_model(recipe: dict, model_sha: str, model_name: str, *, allow_unverified: bool = False) -> None:
+    """``ValueError`` unless the recipe was made for the model with this sha256."""
+    want_sha = (recipe.get("model") or {}).get("sha256")
+    if not want_sha and not allow_unverified:
+        raise ValueError("the recipe has no model.sha256, so it cannot be checked against this model "
+                         "(pass allow_unverified / --allow-unverified to build anyway)")
+    if want_sha and want_sha != model_sha:
+        raise ValueError(f"recipe was made for model sha256 {want_sha}, but {model_name} is {model_sha}")
 
 
 def recipe_sha256(recipe: dict) -> str:
@@ -123,7 +141,7 @@ def _plan_layout(infos: dict, assign: dict, insp_layers: dict):
         qlayers.append(name)
         for suffix, dtype, shp in spec:
             e = _entry(f"{name}.{suffix}", _DTYPE_STR[dtype], shp)
-            if suffix in ("weight", "weight_scale") and dtype in (torch.int8, torch.uint8, torch.float8_e4m3fn):
+            if suffix in ("weight", "weight_scale", "weight_s_rel") and dtype in (torch.int8, torch.uint8, torch.float8_e4m3fn):
                 e["group"] = "stream"
                 g1.append(e)
             elif suffix == "comfy_quant":
@@ -199,17 +217,13 @@ def build_model(recipe, model_path, out_path, *, device=None, progress=print, sh
 
     recipe = load_recipe(recipe)
     model_path, out_path = Path(model_path), Path(out_path)
-    want_sha = (recipe.get("model") or {}).get("sha256")
+    refuse_source(model_path, out_path)
     model_sha = file_sha256(model_path, sha_cache)
-    if not want_sha and not allow_unverified:
-        raise ValueError("the recipe has no model.sha256, so it cannot be checked against this model "
-                         "(pass allow_unverified / --allow-unverified to build anyway)")
+    check_model(recipe, model_sha, model_path.name, allow_unverified=allow_unverified)
     if report_path is not None and recipe.get("report_sha256"):
         got = file_sha256(report_path)
         if got != recipe["report_sha256"]:
             raise ValueError(f"recipe report_sha256 {recipe['report_sha256']} does not match {report_path} ({got})")
-    if want_sha and want_sha != model_sha:
-        raise ValueError(f"recipe was made for model sha256 {want_sha}, but {model_path.name} is {model_sha}")
 
     header, data_start = read_header(model_path)
     infos = tensor_infos(header)
@@ -233,7 +247,9 @@ def build_model(recipe, model_path, out_path, *, device=None, progress=print, sh
     meta["mqo_recipe"] = str(recipe.get("output_name") or out_path.name)
     meta["mqo_model_sha256"] = model_sha
     meta["mqo_recipe_sha256"] = recipe_sha256(recipe)
-    meta["mqo_layers"] = json.dumps({f: counts.get(f, 0) for f in formats.ALL_FORMATS})
+    # w6a8 only when used: a file without it is byte for byte what it was before the format existed
+    meta["mqo_layers"] = json.dumps({f: counts.get(f, 0) for f in formats.ALL_FORMATS
+                                     if f != formats.W6A8 or counts.get(f)})
     head = {"__metadata__": meta}
     head.update(hdr)
     raw = json.dumps(head, separators=(",", ":")).encode("utf-8")
@@ -269,7 +285,7 @@ def build_model(recipe, model_path, out_path, *, device=None, progress=print, sh
                 layer = _finished_layer(finished, name, fmt, insp_layers[name]["shape"], by_key)
                 if layer is None:
                     w = sf.get_tensor(name + ".weight")
-                    qw = formats.quantize_weight(w, fmt, device if fmt == formats.NVFP4 else None)
+                    qw = formats.quantize_weight(w, fmt, device if fmt in formats.DEVICE_FORMATS else None)
                     layer = {f"{name}.{suffix}": t for suffix, t in qw.tensors.items()}
                     del w, qw
                 for key, t in layer.items():

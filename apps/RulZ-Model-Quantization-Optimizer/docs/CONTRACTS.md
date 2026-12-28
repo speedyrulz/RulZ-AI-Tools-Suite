@@ -5,8 +5,14 @@ The engine (Python) writes `report.json` and `verify.json` and reads `job.json` 
 `recipe.json`. The dashboard (claude.ai Artifact) reads `report.json` and `verify.json`
 and writes `job.json` and `recipe.json`. Both sides must accept unknown extra fields.
 
-Format names used everywhere: `"bf16"`, `"int8_convrot"`, `"nvfp4"`.
+Format names used everywhere: `"bf16"`, `"int8_convrot"`, `"w6a8"`, `"nvfp4"`.
 `bf16` means "leave at the model's original precision" (bf16/fp16/fp32 as stored).
+
+`w6a8` stores 6-bit weights that run through ComfyUI's int8 multiply (about 0.78 bytes per weight; int8 about 1.0,
+nvfp4 about 0.56). Like int8 it runs on RTX 20-series (compute capability 7.5) and newer. A layer allows it when
+`in_features % 256 == 0`, `in_features <= 17408` and it has at least 64 rows. In a built file such a layer is
+`weight` (int8, `[out, 3·in/4]`), `weight_s_rel` (fp8, `[out, in/32]`), `weight_s_channel` (fp32, `[out]`) and the
+`comfy_quant` tag `{"format": "w6a8_int8", "group_size": 32, "convrot": true, "convrot_groupsize": 256}`.
 
 ## job.json (`kind: "job"`)
 
@@ -26,7 +32,8 @@ Format names used everywhere: `"bf16"`, `"int8_convrot"`, `"nvfp4"`.
   "model_node": null,                   // optional: id of the workflow node that loads the diffusion model; null = auto-detect UNETLoader/CheckpointLoaderSimple
   "calibration": { "prompts": ["a red fox in snow", "..."], "seeds": [1, 2], "steps": 8,
                    "max_tokens_per_layer": 512, "timestep_samples": 4 },
-  "measure": { "formats": ["int8_convrot", "nvfp4"], "benchmark": true, "bench_iters": 20 },
+  "measure": { "formats": ["int8_convrot", "w6a8", "nvfp4"], "benchmark": true, "bench_iters": 20 },
+                                        // formats absent = int8_convrot and nvfp4 only
   "verify": { "enabled": true, "seeds": [11, 12, 13], "lpips": true,
               "references": ["int8_convrot"] },                    // optional, default []: see below
   "output": { "dir": "runs/flux2-klein-9b-mix",                       // results folder on this PC
@@ -53,14 +60,14 @@ Format names used everywhere: `"bf16"`, `"int8_convrot"`, `"nvfp4"`.
 }
 ```
 
-`verify.references` lists formats (`"int8_convrot"`, `"nvfp4"`; duplicates are dropped, anything else is
+`verify.references` lists formats (`"int8_convrot"`, `"w6a8"`, `"nvfp4"`; duplicates are dropped, anything else is
 an error before any model loads). For each one `verify` also builds a reference model, in which every
 quantizable layer that allows the format gets it and the others stay bf16, and renders it with the same
 prompts and seeds. The file is `<model stem>_mqo_all_<format>.safetensors`, in the same folder as the mixed
 model; it is reused while its `mqo_recipe_sha256` and `mqo_model_sha256` metadata match, and the run refuses
 (before building or rendering) when that path is the mixed model or the source model, or when a file there was
 not written by mqo. The extra disk is about the size of that model; the extra time is one more render set.
-Vast jobs never build or verify (the recipe file is not uploaded), so the field has no effect there.
+A vast.ai job with a `recipe` uploads that file and runs the same steps on the rental (since 0.5.1).
 
 `verify.seed_floor` (bool, absent = `false`) and `verify.floor_seed_offset` (non-zero int, default `1000`): the
 **different-seed floor**. The original model's render set also renders each verify prompt at
@@ -75,7 +82,7 @@ original set's step time and VRAM then include the floor renders (same model, so
 `measure.sensitivity`: the **model-output test** (optional; absent or `enabled: false` = off, old jobs unchanged):
 
 ```json
-"measure": { "formats": ["int8_convrot", "nvfp4"], "benchmark": true, "bench_iters": 20,
+"measure": { "formats": ["int8_convrot", "w6a8", "nvfp4"], "benchmark": true, "bench_iters": 20,
              "sensitivity": { "enabled": true, "granularity": "group", "steps": 4, "runs": 1 } }
 ```
 
@@ -366,7 +373,7 @@ must be made for the original, unpruned model.
   "run": { "target": "vast", "gpu": "NVIDIA GeForce RTX 5090", "compute_capability": "12.0",
            "torch": "2.15.0+cu132", "comfy_version": "0.45.0", "comfy_kitchen": "0.2.41",
            "duration_s": 1834, "cost_usd": 0.61 },
-  "formats": ["bf16", "int8_convrot", "nvfp4"],
+  "formats": ["bf16", "int8_convrot", "w6a8", "nvfp4"],
   "non_quantizable_bytes": 412000000,     // params that stay at original precision in every mix (norms, embeds, ...)
   "baseline_step_ms": 812.0,              // measured bf16 time per denoise step (null if not benchmarked)
   "baseline_offloaded_bytes": 0,          // bytes of the model that were NOT resident on the GPU while baseline_step_ms was timed
@@ -379,13 +386,14 @@ must be made for the original, unpruned model.
       "shape": [9216, 3072],                    // [out_features, in_features]
       "params": 28311552,
       "calls_per_step": 1,
-      "allowed": ["bf16", "int8_convrot", "nvfp4"],   // formats valid for this layer (shape limits etc.)
-      "bytes": { "bf16": 56623104, "int8_convrot": 28320768, "nvfp4": 15925248 },
+      "allowed": ["bf16", "int8_convrot", "w6a8", "nvfp4"],   // formats valid for this layer (shape limits etc.)
+      "bytes": { "bf16": 56623104, "int8_convrot": 28320768, "w6a8": 22155264, "nvfp4": 15925248 },
       "error": {                                 // measured on captured activations; bf16 is 0
         "int8_convrot": { "rel_mse": 0.00041, "cosine": 0.99979 },
+        "w6a8":         { "rel_mse": 0.0031,  "cosine": 0.99845 },
         "nvfp4":        { "rel_mse": 0.0123,  "cosine": 0.99381 }
       },
-      "time_ms": { "bf16": 0.91, "int8_convrot": 0.55, "nvfp4": 0.33 },  // per call at captured token count; null if not benchmarked
+      "time_ms": { "bf16": 0.91, "int8_convrot": 0.55, "w6a8": 0.56, "nvfp4": 0.33 },  // per call at captured token count; null if not benchmarked
       "error_source": "captured",               // "captured" | "synthetic" (no captured input: measured on N(0,1) rows)
       "model_group": "double_blocks.0.img_attn", // only when the model-output test ran: this layer's target
       "model_status": "measured"                // "measured" | "not_called" | "failed"; only when the test ran
@@ -401,12 +409,12 @@ must be made for the original, unpruned model.
 
 ```json
 "sensitivity": {
-  "granularity": "group", "formats": ["int8_convrot", "nvfp4"],
+  "granularity": "group", "formats": ["int8_convrot", "w6a8", "nvfp4"],
   "steps": [0, 2, 5, 7], "total_steps": 8,          // sampled step indices (0-based) and steps per run
   "runs": [ { "seed": 1, "prompt": "a red fox in snow" } ],
   "parts": ["output"],                              // or e.g. ["video", "audio"] for a packed output
   "output": "diffusion_model",                      // or "apply_model" (fallback, see notes)
-  "real_kernel": { "int8_convrot": true, "nvfp4": true },
+  "real_kernel": { "int8_convrot": true, "w6a8": true, "nvfp4": true },
   "evaluations": 640, "duration_s": 912.4,
   "quantize_s": 41.2, "eval_s": 850.7,              // time spent quantizing weights / evaluating the model
   "noise_floor": { "rel_l2": 0.0004, "by_step": [0.0003, 0.0005, 0.0004, 0.0002] },  // unquantized repeat; null if never measured
@@ -434,25 +442,57 @@ must be made for the original, unpruned model.
 - A group is `failed` when its evaluation raised (one failing target never stops the others; a note says why) or
   when no format is allowed by all its layers. A layer ComfyUI recognises the model by (see the optimizer rules) does
   not count here: its group is tested in nvfp4 with that layer left as it is, and the nvfp4 score is shared by the
-  other layers. `report.json` always has the `sensitivity` key (null when the test
+  other layers. w6a8 is tested with the layers of a group that allow it; the others are left as they are and get no
+  w6a8 score (when none allows it, the group has no w6a8 entry). `report.json` always has the `sensitivity` key (null when the test
   did not run or did not complete).
 
-Optimizer rules (the dashboard and `mqo/optimize.py` follow the same ones):
+Optimizer rules (the dashboard and `mqo/optimize.py` follow the same ones; RulZ Model Merger's
+`quantOptimizer.ts` is a third port that does not know `w6a8` and drops it from `allowed`):
 - **Score** (`metric`): `"layer"` uses `error[fmt].rel_mse`, `"model"` uses `error[fmt].model_mse`; `"auto"` means
-  `model` when any layer has a `model_mse`, else `layer`. Under `model`, a layer without `model_mse` for `nvfp4` or
-  for its starting format is never moved to nvfp4 by the optimizer (it keeps its starting format; pins still work).
+  `model` when any layer has a `model_mse`, else `layer`. Under `model`, a layer is only moved to `w6a8` or `nvfp4`
+  when that format and its starting format have a `model_mse` (else it keeps its starting format; pins still work).
   The two scores have different units, so an error budget and the int8 protection threshold belong to one score.
-- **Made-up inputs**: a layer with `error_source: "synthetic"` is never moved to nvfp4 by the optimizer unless
-  `allow_synthetic_nvfp4` is true; a pin still can.
-
-- **Layers ComfyUI recognises the model by** are never nvfp4, not even with a pin. ComfyUI reads the width of a few
-  layers to tell which model a file is, and nvfp4 stores the width halved: SD / SDXL `label_emb.0.0` and
-  `input_blocks.N.1.transformer_blocks.0.attn2.to_k` (diffusers names:
+- **Made-up inputs**: a layer with `error_source: "synthetic"` is never moved to `w6a8` or `nvfp4` by the optimizer
+  unless `allow_synthetic_nvfp4` is true (the name is from before `w6a8`); a pin still can.
+- **Layers ComfyUI recognises the model by** are never `w6a8` or `nvfp4`, not even with a pin. ComfyUI reads the width
+  of a few layers to tell which model a file is, and `nvfp4` stores the width halved, `w6a8` at three quarters: SD /
+  SDXL `label_emb.0.0` and `input_blocks.N.1.transformer_blocks.0.attn2.to_k` (diffusers names:
   `down_blocks.N.attentions.N.transformer_blocks.0.attn2.to_k`), where ComfyUI refuses the whole file, and CogVideoX
   `blocks.0.norm1.linear`, where it sets the model up wrong. Names may have a prefix such as
-  `model.diffusion_model.`. Since 0.4.1 `allowed` leaves nvfp4 out for them (int8 keeps the width and stays), and it is
-  taken out of older reports when they are read. The names are in `mqo/width_layers.py`; the dashboard's
-  `WIDTH_LAYERS` and RulZ Model Merger's `quantOptimizer.ts` hold the same list.
+  `model.diffusion_model.`. `allowed` leaves both formats out for them (int8 keeps the width and stays), and they are
+  taken out of a report that lists them when it is read; a list that would become empty stays as it is. The names are in
+  `mqo/width_layers.py`; the dashboard's `WIDTH_LAYERS` and RulZ Model Merger's `quantOptimizer.ts` hold the same list.
+
+**The mix search.** All numbers are IEEE doubles; sums start at 0 and run in report layer order.
+
+- *Start* format `S` of a layer: `int8_convrot` if allowed, else `bf16`, else the first allowed. In error-budget mode a
+  layer whose int8 error is above the protection threshold starts at `bf16` and does not move.
+- *Targets*: `w6a8`, then `nvfp4`, each when allowed, not `S`, and `saved(f) = bytes(S) − bytes(f) > 0` (missing bytes
+  count as 0). `w6a8` also needs a finite `bytes.w6a8` and a finite value of the active score: missing data must not
+  make it look free. The made-up-input and model-score rules above then apply.
+- Per target, `err(f) = max(0, E(f) − E(S))` and `time(f) = calls · (t[S] − t[f])`. A layer is *missing* timing when
+  `t[S]` or `t[f]` of any of its targets is not a finite number; its `time(f)` are then all 0.
+- *Totals* over the layers with a target add each layer's largest `saved`, `err` and (when not missing) `|time|`.
+  `w` is `speed_weight` clamped to 0..0.9, and 0 when any layer is missing or the time total is 0.
+- **VRAM target.** `cost(f) = err(f)` when `w = 0`, else `(1−w)·err(f)/errTotal − w·time(f)/timeTotal`. A layer's
+  *path* is one step `S → f`, or two, `S → w6a8 → nvfp4`, when both are targets, `saved(w6a8) < saved(nvfp4)` and
+  `cost(w6a8)/saved(w6a8) < (cost(nvfp4) − cost(w6a8)) / (bytes(w6a8) − bytes(nvfp4))` (the lower convex hull).
+  Off the hull it is `S → nvfp4`; when `w6a8` is not larger than `nvfp4`, the cheaper one (tie: nvfp4). A second
+  step saves and costs the difference. Steps sort by `cost/saved` (with `w > 0`: cost ≤ 0 first, by cost), stably from
+  (layer order, step order). While the size is above the target, the first step in that list whose earlier step is
+  taken is taken. With `w > 0`, then, repeatedly, the most costly (`cost > 0`) last step of a layer that can be undone
+  with the size still within the target is undone.
+- If a path holds `w6a8`, the search also runs with one step `S → nvfp4` per layer that has `nvfp4` as a target (same
+  `w`, totals and costs). Its result is used when it reaches the target and either the first does not, or the sum of
+  the costs of the final formats is no larger. So a `w6a8` mix never scores worse than the nvfp4-only search under the same costs.
+- **Error budget** (dashboard only). The benefit `ben(f)` is `saved(f)` when `w = 0`, else
+  `(1−w)·saved(f)/savedTotal + w·time(f)/timeTotal`; targets with `ben ≤ 0` are dropped. The path is `S → w6a8 → nvfp4`
+  when `err(w6a8) < err(nvfp4)`, `ben(w6a8) < ben(nvfp4)` and the first step's `ben/err` is higher than the second's;
+  else the one of the two with the higher `ben/err` (tie: nvfp4). Steps sort by `ben/err` descending and each is taken,
+  in that order and after its earlier step, if the total error stays within the budget; a step that does not fit is
+  dropped with the one after it. The same check without `w6a8` is made, and wins when its summed benefit is at least as large.
+
+A report without `w6a8` gives the same mix as before the format existed.
 
 Rules the dashboard relies on:
 - `layers` holds every Linear the engine can quantize, in model order.
@@ -496,8 +536,8 @@ Rules the dashboard relies on:
 
 The engine refuses a recipe whose `model.sha256` differs from the model it is building from
 (or is missing, unless `build --allow-unverified`), and refuses a format not in that layer's
-`allowed` list. A recipe that names nvfp4 for layers ComfyUI recognises the model by (one made before 0.4.1) is refused
-with a message that lists them: make it again from its report. The dashboard always writes `default_format: "bf16"` and lists every layer it
+`allowed` list. A recipe that names `w6a8` or `nvfp4` for layers ComfyUI recognises the model by (as ones made before
+0.4.1 can) is refused with a message that lists them: make it again from its report. The dashboard always writes `default_format: "bf16"` and lists every layer it
 quantizes, so layers that are not in `report.layers` stay at original precision, as its size
 estimate assumes.
 

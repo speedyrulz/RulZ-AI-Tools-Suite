@@ -91,7 +91,8 @@ fun RunScreen(vm: AppViewModel, path: String) {
     val session by vm.session.collectAsStateWithLifecycle()
     val controller = remember(path, session) { vm.controller(path) }
     var menu by remember { mutableStateOf(false) }
-    var viewing by remember { mutableStateOf<Pair<List<ResultItem>, Int>?>(null) }
+    // Prompt id and position in that run's results. The results themselves are too large to save.
+    var viewing by rememberOverlay<Pair<String, Int>>(path)
 
     Scaffold(
         topBar = {
@@ -142,7 +143,7 @@ fun RunScreen(vm: AppViewModel, path: String) {
             item(key = "live") {
                 val runs by runsFlow.collectAsStateWithLifecycle(remember(controller) { controller.state.value.runs })
                 val preview by controller.preview.collectAsStateWithLifecycle()
-                LiveCard(runs, preview, images, onOpen = { items, index -> viewing = items to index }, onCancel = controller::cancel)
+                LiveCard(runs, preview, images, onOpen = { id, index -> viewing = id to index }, onCancel = controller::cancel)
             }
             state.info?.let { info ->
                 item(key = "info") {
@@ -169,12 +170,12 @@ fun RunScreen(vm: AppViewModel, path: String) {
                     SharedCard(shared.size, fitting, busy = state.uploading != null, onDismiss = vm::clearShared) { target ->
                         // Kept until the upload has worked, so a failed one can be tried again.
                         if (target.control == Control.IMAGE_BATCH) {
-                            controller.upload(shared) { paths ->
+                            controller.upload(shared) { sent, paths ->
                                 controller.addToBatch(target.field, paths)
-                                vm.clearShared()
+                                vm.sharedSent(sent)
                             }
                         } else {
-                            controller.upload(shared.take(1)) { paths ->
+                            controller.upload(shared.take(1)) { _, paths ->
                                 controller.setValue(target.field.key, JsonPrimitive(paths.first()))
                                 vm.clearShared()
                             }
@@ -228,7 +229,10 @@ fun RunScreen(vm: AppViewModel, path: String) {
             if (state.warnings.isNotEmpty()) item(key = "warnings") { Warnings(state.warnings) }
         }
     }
-    viewing?.let { (items, index) -> ResultViewer(vm, items, index) { viewing = null } }
+    viewing?.let { (id, index) ->
+        val items = remember(id, controller) { ResultItem.from(controller?.state?.value?.runs?.firstOrNull { it.progress.promptId == id }?.progress?.outputs.orEmpty()) }
+        ResultViewer(vm, items, index) { viewing = null }
+    }
 }
 
 /** The screen's state without the runs, and only when something other than the runs changed. */
@@ -287,7 +291,7 @@ private fun RunBar(vm: AppViewModel, controller: RunController) {
 
 /** The newest run: live preview while it samples, then its results. Other runs of this workflow below. */
 @Composable
-private fun LiveCard(runs: List<PhoneRun>, preview: PreviewFrame?, images: ImageLoader?, onOpen: (List<ResultItem>, Int) -> Unit, onCancel: (String) -> Unit) {
+private fun LiveCard(runs: List<PhoneRun>, preview: PreviewFrame?, images: ImageLoader?, onOpen: (promptId: String, index: Int) -> Unit, onCancel: (String) -> Unit) {
     val current = runs.firstOrNull { it.progress.phase == JobProgress.Phase.RUNNING } ?: runs.lastOrNull { !it.progress.isFinished } ?: runs.firstOrNull()
     Card(Modifier.fillMaxWidth().padding(16.dp)) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -316,11 +320,11 @@ private fun LiveCard(runs: List<PhoneRun>, preview: PreviewFrame?, images: Image
                 progress.isFinished && firstImage != null ->
                     RemoteImage(
                         images, images?.thumbnailUrl(firstImage.output.file), 1024, "Result",
-                        Modifier.fillMaxWidth().aspectRatio(1f).clip(shape).clickable { onOpen(results, results.indexOf(firstImage)) },
+                        Modifier.fillMaxWidth().aspectRatio(1f).clip(shape).clickable { onOpen(progress.promptId, results.indexOf(firstImage)) },
                         contentScale = ContentScale.Fit,
                     )
                 progress.isFinished && media.isNotEmpty() ->
-                    ResultTile(images, media.first(), 256, Modifier.fillMaxWidth().heightIn(min = 96.dp).clip(shape).clickable { onOpen(results, results.indexOf(media.first())) })
+                    ResultTile(images, media.first(), 256, Modifier.fillMaxWidth().heightIn(min = 96.dp).clip(shape).clickable { onOpen(progress.promptId, results.indexOf(media.first())) })
                 frame != null && !progress.isFinished -> {
                     val box = Modifier.fillMaxWidth().aspectRatio(frame.aspect.coerceIn(0.4f, 2.5f)).clip(shape)
                     val image = frame.image
@@ -366,14 +370,14 @@ private fun LiveCard(runs: List<PhoneRun>, preview: PreviewFrame?, images: Image
             if (tiles.size > 1 || tiles.any { it != firstImage && it != media.firstOrNull() }) {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(tiles) { item ->
-                        ResultTile(images, item, 256, Modifier.size(88.dp).clip(RoundedCornerShape(8.dp)).clickable { onOpen(results, results.indexOf(item)) })
+                        ResultTile(images, item, 256, Modifier.size(88.dp).clip(RoundedCornerShape(8.dp)).clickable { onOpen(progress.promptId, results.indexOf(item)) })
                     }
                 }
             }
             for (text in results.filterIsInstance<ResultItem.Text>()) {
                 Text(
                     text.text, style = MaterialTheme.typography.bodyMedium, maxLines = 12, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.clickable { onOpen(results, results.indexOf(text)) },
+                    modifier = Modifier.clickable { onOpen(progress.promptId, results.indexOf(text)) },
                 )
             }
             val others = runs.filter { it !== current }

@@ -327,7 +327,7 @@ never changed. Measuring on a GPU rented on vast.ai works again since 0.30.0 (se
   Kandinsky ImageSR models have no such layer.
 - **Engine check.** The page checks the Python, torch, safetensors and comfy_kitchen of your ComfyUI environment.
   The app runs its engine from its own folder and checks every file against its checksum first. The engine is the
-  Model Quantization Optimizer 0.4.8 (since 0.2.0 it works with ComfyUI's December 2026 workflow runner; the older copy could
+  Model Quantization Optimizer 0.5.1 (since 0.2.0 it works with ComfyUI's December 2026 workflow runner; the older copy could
   not measure or verify there).
 - **Source check before building.** The app reads only the file header and shows the model type, stored precision,
   size, the number of layers that can be quantized and the estimated size after int8 and after nvfp4. A file that is

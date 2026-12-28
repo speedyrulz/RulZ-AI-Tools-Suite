@@ -43,9 +43,9 @@ import dev.rulz.comfy.client.NodeDefinitionCache
 import dev.rulz.comfy.client.OutputFile
 import dev.rulz.comfy.client.PromptRejectedException
 import dev.rulz.comfy.client.SocketEvent
+import dev.rulz.comfy.client.SocketWatch
 import dev.rulz.comfy.client.SystemStats
 import dev.rulz.comfy.client.WorkflowFile
-import dev.rulz.comfy.client.jsonObjectOf
 import dev.rulz.comfy.core.ServerAddress
 import java.io.File
 import java.net.ConnectException
@@ -56,7 +56,6 @@ import java.util.Date
 import java.util.Locale
 import java.util.UUID
 import javax.net.ssl.SSLException
-import kotlin.random.Random
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -278,7 +277,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val settings = MutableStateFlow(ServerSettings())
     private var connectJob: Job? = null
     private var socketJob: Job? = null
-    private var testPromptId: String? = null
+    private val testJob = TestJob { text -> _server.update { it.copy(testJobState = text) } }
+    /** Kept over reconnects: how the last connection ended decides how much the next one is trusted. */
+    private val socketWatch = SocketWatch { id -> (_session.value?.api ?: error("Not connected")).job(id) }
     private var queueRefresh: Job? = null
     private var galleryJob: Job? = null
     private var jobLoad: Job? = null
@@ -403,7 +404,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                _server.update { it.copy(connecting = false, error = friendlyError(e)) }
+                _server.update { it.copy(connecting = false, error = connectError(e)) }
                 log("Connect failed: ${e.javaClass.simpleName}: ${e.message}", important = true)
             }
         }
@@ -434,10 +435,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 _server.update {
                     it.copy(socket = if (it.socket == SocketState.Disconnected) SocketState.Connecting else SocketState.Reconnecting)
                 }
+                var ended = false // by either side saying so, as opposed to the network going away
                 coroutineScope {
                     val reading = launch {
                         socket.events(clientId).collect { event ->
                             if (event is SocketEvent.Opened) backoffMs = 1_000L
+                            if (event is SocketEvent.Closed) ended = true
+                            socketWatch.heard()
                             handle(event)
                             events.emit(event)
                         }
@@ -450,9 +454,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                             }
                         }
                     }
+                    val listening = launch {
+                        socketWatch.untilDeaf {
+                            if (_server.value.socket == SocketState.Connected) _activity.value.run?.takeIf { it.accepted }?.progress else null
+                        }
+                        log("The socket is open but gets no events; opening it again", important = true)
+                        ended = true
+                        reading.cancel()
+                    }
                     reading.join()
                     idle.cancel()
+                    listening.cancel()
                 }
+                if (!ended) socketWatch.lost()
                 if (!socketWanted.value) continue
                 _server.update { it.copy(socket = SocketState.Reconnecting) }
                 // Coming back to the app tries again at once instead of waiting the pause out.
@@ -481,6 +495,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun handleMessage(m: SocketEvent.Message) {
+        testJob.onMessage(m)
         val pid = m.promptId?.take(8)
         when (m.type) {
             "status" -> {
@@ -497,17 +512,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             "executed" -> {
                 val output = m.data["output"] as? JsonObject
                 log("executed node ${m.data.str("node")}: ${output?.keys?.joinToString() ?: "-"} [$pid]", important = true)
-                if (m.promptId != null && m.promptId == testPromptId) showTestOutput(output)
+                if (m.promptId != null && m.promptId == testJob.promptId) showTestOutput(output)
             }
             "execution_start", "execution_cached", "execution_success", "execution_interrupted" -> {
                 log("${m.type} [$pid]", important = m.type != "execution_cached")
-                if (m.promptId == testPromptId && m.type == "execution_success") _server.update { it.copy(testJobState = "Finished") }
                 if (m.type != "execution_cached" && _screens.value.lastOrNull() == Screen.Queue) scheduleQueueRefresh()
                 if (m.type == "execution_success" || m.type == "execution_interrupted") jobEnded()
             }
             "execution_error" -> {
                 log("execution_error node ${m.data.str("node_id")}: ${m.data.str("exception_message")} [$pid]", important = true)
-                if (m.promptId == testPromptId) _server.update { it.copy(testJobState = "Failed: ${m.data.str("exception_message")}") }
                 jobEnded()
             }
             // Each of these carries a whole clip; never turn one into text for the log.
@@ -573,10 +586,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 val active = api.jobs(limit = 100, statuses = listOf("in_progress", "pending")).jobs
                 val recent = api.jobs(limit = 15, statuses = JobRow.FINISHED).jobs
-                // Running first, then pending in the order they will run.
-                val ordered = active.sortedWith(compareBy<JobRow> { it.status != "in_progress" }.thenBy { it.priority ?: 0.0 })
+                val ordered = queueOrder(active)
                 // Only the load the pull started ends its spinner; one that was already under way does not.
-                if (current(api)) _queue.update { it.copy(loading = false, pulled = it.pulled && !byUser, active = ordered, recent = recent) }
+                if (current(api)) _queue.update { it.copy(loading = false, pulled = it.pulled && !byUser, active = ordered, recent = recent.distinctBy { row -> row.id }) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -797,6 +809,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Some of the shared files were uploaded; the others wait for another try. */
+    fun sharedSent(sent: List<Uri>) = _shared.update { it - sent.toSet() }
+
     fun clearShared() {
         _shared.value = emptyList()
     }
@@ -959,25 +974,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     // endregion
     // region Connection test job (Phase 0)
 
-    /**
-     * Queues a 2-node job (Empty Image -> Preview Image) that loads no models and finishes in
-     * milliseconds once it reaches the front of the queue. It exercises the event path and the
-     * thumbnail URL. It does not sample, so it produces no live preview frames.
-     */
+    /** Queues the [TestJob]. */
     fun queueTestJob() {
         val client = _session.value?.api ?: return
-        val color = Random.nextInt(0, 0xFFFFFF) // a new value each time, so the result is never cached
-        val prompt = jsonObjectOf(
-            """{"1":{"class_type":"EmptyImage","inputs":{"width":256,"height":256,"batch_size":1,"color":$color}},
-               "2":{"class_type":"PreviewImage","inputs":{"images":["1",0]}}}"""
-        )
-        _server.update { it.copy(testJobState = "Queueing", testOutput = null) }
+        _server.update { it.copy(testOutput = null) }
         viewModelScope.launch {
             try {
-                val r = client.queuePrompt(prompt, clientId)
-                testPromptId = r.promptId
-                _server.update { it.copy(testJobState = "Queued (${r.promptId.take(8)}), waiting for its turn") }
-                log("Queued test job ${r.promptId}", important = true)
+                log("Queued test job ${testJob.queue(client, clientId)}", important = true)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -1065,11 +1068,19 @@ fun friendlyError(e: Throwable): String = when (e) {
     is PromptRejectedException -> e.message
     is ComfyHttpException -> when (e.code) {
         403 -> "The server rejected the request (403)."
-        404 -> "Reached a web server, but it doesn't look like ComfyUI (404)."
+        404 -> "The server doesn't have this any more (404). It may have been renamed or deleted there."
         else -> "Server error ${e.code}: ${e.body.take(200)}"
     }
     else -> e.message ?: e.javaClass.simpleName
 }
+
+/** [friendlyError] for the first contact with an address, where a 404 means that something else answers there. */
+internal fun connectError(e: Throwable): String =
+    if (e is ComfyHttpException && e.code == 404) "Reached a web server, but it doesn't look like ComfyUI (404)." else friendlyError(e)
+
+/** Running first, then pending in the order they will run. Each job once: the list on screen cannot hold the same id twice. */
+internal fun queueOrder(active: List<JobRow>): List<JobRow> =
+    active.sortedWith(compareBy<JobRow> { it.status != "in_progress" }.thenBy { it.priority ?: 0.0 }).distinctBy { it.id }
 
 /**
  * Loads result images over the session's HTTP client, scaled down while decoding, with a small

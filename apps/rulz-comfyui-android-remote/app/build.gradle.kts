@@ -14,8 +14,8 @@ android {
         minSdk { version = release(29) }
         // Runtime-behaviour opt-in; raised separately from compileSdk.
         targetSdk { version = release(36) }
-        versionCode = 6
-        versionName = "0.1.4"
+        versionCode = 7
+        versionName = "0.1.5"
     }
 
     buildTypes {
@@ -36,6 +36,12 @@ android {
 
     buildFeatures {
         compose = true
+    }
+
+    testOptions {
+        // The unit tests run without Android. RunController and ImageLoader only touch a few of its
+        // classes in passing; those then answer null or 0 instead of throwing.
+        unitTests.isReturnDefaultValues = true
     }
 
     packaging {

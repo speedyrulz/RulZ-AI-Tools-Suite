@@ -133,6 +133,21 @@ describe('the link heartbeat and failures', () => {
     expect(FakeSocket.all).toHaveLength(2)
   })
 
+  it('a long story that is still arriving on a slow line is not cut off, and a dead line still is', async () => {
+    const story = link.invoke('adventure:get', 'a-1').catch((e: Error) => e)
+    const id = (sock().sent.at(-1) as { id: string }).id
+    // Nothing is seen of a message before all of it is in: 85 s of silence.
+    await vi.advanceTimersByTimeAsync(85_000)
+    expect(FakeSocket.all).toHaveLength(1)
+    sock().reply({ t: 'result', id, ok: true, value: { id: 'a-1' } })
+    expect(await story).toEqual({ id: 'a-1' })
+    // The heartbeat (asked once, not at every beat) waits on, as something came in.
+    expect(sock().sent.filter((m) => m.channel === 'writing:job')).toHaveLength(1)
+    // Then nothing at all comes in any more.
+    await vi.advanceTimersByTimeAsync(56_000)
+    expect(FakeSocket.all).toHaveLength(2)
+  })
+
   it('A4: a send that throws leaves no pending entry or timer behind', async () => {
     const before = vi.getTimerCount()
     sock().send = () => {

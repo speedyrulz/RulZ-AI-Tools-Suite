@@ -1,5 +1,5 @@
 import { App } from '@capacitor/app'
-import { Capacitor } from '@capacitor/core'
+import { Capacitor, registerPlugin } from '@capacitor/core'
 import { Preferences } from '@capacitor/preferences'
 
 // Phone features, with plain-browser fallbacks so the app also runs in a desktop browser while developing.
@@ -7,8 +7,11 @@ import { Preferences } from '@capacitor/preferences'
 export const isNative = Capacitor.isNativePlatform()
 
 const readRaw = async (key: string): Promise<string | null> => (isNative ? (await Preferences.get({ key })).value : localStorage.getItem(key))
+/** SafePrefsPlugin.java: writes where Preferences reads, and rejects when the phone could not write it. */
+const SafePrefs = registerPlugin<{ set: (options: { key: string; value: string }) => Promise<void> }>('SafePrefs')
 const writeRaw = async (key: string, raw: string): Promise<void> => {
-  if (isNative) await Preferences.set({ key, value: raw })
+  // (Preferences.set answers before the file is written, and never says that a full phone did not write it.)
+  if (isNative) await SafePrefs.set({ key, value: raw })
   else localStorage.setItem(key, raw)
 }
 

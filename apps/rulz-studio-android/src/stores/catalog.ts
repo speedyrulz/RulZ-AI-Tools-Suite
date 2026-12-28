@@ -44,6 +44,20 @@ export function failureText(failed: { part: string; reason: unknown }[]): string
   return `Couldn't read ${list}: ${message(failed[0].reason)}`
 }
 
+/** Asks again for the folders asked for before. An empty answer (no card up) or a failure keeps the list that was there. */
+async function readAskedFolders(set: (f: (s: CatalogState) => Partial<CatalogState>) => void): Promise<void> {
+  await Promise.all(
+    [...asked].map(async (folder) => {
+      try {
+        const list = await link.invoke('models.list', folder)
+        if (list.length) set((s) => ({ files: { ...s.files, [folder]: list } }))
+      } catch {
+        // Asked again on the next connection.
+      }
+    })
+  )
+}
+
 export const useCatalog = create<CatalogState>()((set, get) => ({
   recipes: [],
   loras: [],
@@ -87,7 +101,8 @@ export const useCatalog = create<CatalogState>()((set, get) => ({
       loaded: got.recipes !== undefined || s.loaded,
       error: failed.length ? failureText(failed) : ''
     }))
-    await Promise.all([...asked].map((f) => get().ensureFolder(f)))
+    // Also the folders that have a list: files may have been added on the computer meanwhile.
+    await readAskedFolders(set)
   },
 
   ensureFolder: async (folder) => {
@@ -109,16 +124,7 @@ export const useCatalog = create<CatalogState>()((set, get) => ({
     } catch {
       // Asked again on the next connection.
     }
-    await Promise.all(
-      [...asked].map(async (folder) => {
-        try {
-          const list = await link.invoke('models.list', folder)
-          if (list.length) set((s) => ({ files: { ...s.files, [folder]: list } }))
-        } catch {
-          // Same.
-        }
-      })
-    )
+    await readAskedFolders(set)
   },
 
   setStatuses: (statuses) => {

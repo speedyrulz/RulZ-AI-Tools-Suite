@@ -4,6 +4,7 @@ import android.content.ContentResolver
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
+import kotlinx.coroutines.CancellationException
 
 /** A file picked on the phone (photo picker or document picker). */
 data class PickedFile(val uri: Uri, val name: String, val mimeType: String?, val size: Long = -1)
@@ -28,6 +29,23 @@ class PhoneFiles(private val resolver: ContentResolver) {
     }
 
     fun open(uri: Uri): java.io.InputStream = resolver.openInputStream(uri) ?: error("Could not open the picked file.")
+}
+
+/** What [sendInOrder] got done: the files that arrived with their server paths, and what to tell the user when not all did. */
+internal class SentFiles<T>(val sent: List<T>, val paths: List<String>, val notice: String?)
+
+/** Sends [files] one after the other, up to the first that fails. */
+internal suspend fun <T> sendInOrder(files: List<T>, send: suspend (index: Int, file: T) -> String): SentFiles<T> {
+    val paths = ArrayList<String>()
+    try {
+        for ((index, file) in files.withIndex()) paths += send(index, file)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        val part = if (paths.isEmpty()) "" else " after ${paths.size} of ${files.size} files"
+        return SentFiles(files.take(paths.size), paths, "Upload failed$part: ${friendlyError(e)}")
+    }
+    return SentFiles(files, paths, null)
 }
 
 /** Name order with numbers compared by value (`img2` before `img10`), as the desktop sorts uploads. */
