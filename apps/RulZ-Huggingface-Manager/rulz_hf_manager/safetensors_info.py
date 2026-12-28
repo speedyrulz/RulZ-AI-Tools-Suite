@@ -80,7 +80,6 @@ class Summary:
     metadata: dict[str, str] = field(default_factory=dict)
     params: int = 0
     size: int = 0
-    header_bytes: int = 0
     parts: int = 1
     parts_read: int = 0
     missing: list[str] = field(default_factory=list)  # parts that are not there
@@ -104,7 +103,6 @@ class Summary:
                 break
             self.metadata.setdefault(key, value)
         self.more_fields |= header.more_fields
-        self.header_bytes += header.length
         self.parts_read += 1
         self.short_files += header.too_long
 

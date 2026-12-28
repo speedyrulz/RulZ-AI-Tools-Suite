@@ -82,7 +82,8 @@ def test_a_running_job_that_knows_how_stops_between_two_items(loop):
     async def scenario(m):
         def work(job):
             for i in range(1000):
-                job.stop_if_cancelled()
+                if job.cancelling:
+                    raise JobCancelled
                 done.append(i)
                 time.sleep(0.01)
         job = m.submit('rows', work, stoppable=True)
@@ -659,11 +660,12 @@ def test_unfinished_files_are_not_uploaded(tmp_path):
     (tmp_path / 'sub').mkdir()
     for name in (LEFT, f'sub/{LEFT}'):
         (tmp_path / name).write_bytes(b'half')
-    assert hub.push_file_summary(tmp_path) == (0, 0)  # so a push says that there is nothing, also with Mirror
+    assert hub.push_state(tmp_path)[:2] == ([], 0)  # so a push says that there is nothing, also with Mirror
     assert hub.local_items_to_uploads([tmp_path], '') == []
     for name in ('own.part', 'b.rulz-notes.part'):  # the user's own
         (tmp_path / name).write_bytes(b'x')
-    assert hub.push_file_summary(tmp_path) == (2, 2) and len(hub.local_items_to_uploads([tmp_path], '')) == 2
+    files, size, _digest = hub.push_state(tmp_path)
+    assert (len(files), size) == (2, 2) and len(hub.local_items_to_uploads([tmp_path], '')) == 2
 
 
 @pytest.mark.parametrize('direction, expected', [

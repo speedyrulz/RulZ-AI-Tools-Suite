@@ -214,15 +214,15 @@ def _src(kind, repo_id, *paths):
 
 
 def test_token_needed(summaries):
-    assert vast.token_needed([_src('model', 'u/pub'), _src('space', 'u/space'), _src('bucket', 'u/bucket')]) is False
-    assert vast.token_needed([_src('model', 'u/pub'), _src('model', 'u/priv')]) is True
-    assert vast.token_needed([_src('model', 'u/gated')]) is True
-    assert vast.token_needed([_src('bucket', 'u/secret', 'a.bin')]) is True
-    assert vast.token_needed([_src('model', 'u/pub'), _src('dataset', 'u/broken')]) is None
+    assert vast.token_check([_src('model', 'u/pub'), _src('space', 'u/space'), _src('bucket', 'u/bucket')])[0] is False
+    assert vast.token_check([_src('model', 'u/pub'), _src('model', 'u/priv')])[0] is True
+    assert vast.token_check([_src('model', 'u/gated')])[0] is True
+    assert vast.token_check([_src('bucket', 'u/secret', 'a.bin')])[0] is True
+    assert vast.token_check([_src('model', 'u/pub'), _src('dataset', 'u/broken')])[0] is None
     assert vast.token_check([_src('model', 'u/pub'), _src('dataset', 'u/broken')]) == (None, 'u/broken')
-    assert vast.token_needed([_src('dataset', 'u/broken'), _src('model', 'u/priv')]) is True  # goes anyway
+    assert vast.token_check([_src('dataset', 'u/broken'), _src('model', 'u/priv')])[0] is True  # goes anyway
     summaries.clear()
-    vast.token_needed([_src('model', 'u/pub', 'a'), _src('model', 'u/pub', 'b'), _src('model', 'u/pub')])
+    vast.token_check([_src('model', 'u/pub', 'a'), _src('model', 'u/pub', 'b'), _src('model', 'u/pub')])
     assert summaries == [('model', 'u/pub')]  # one lookup per repo
 
 

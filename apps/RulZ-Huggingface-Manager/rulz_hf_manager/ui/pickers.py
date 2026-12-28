@@ -168,11 +168,12 @@ async def pick_local(mode: str = 'any', title: str | None = None, start: str | P
                 select_btn = ui.button('Select', icon='check', on_click=lambda: finish())
 
     def toggle(row: dict) -> None:
-        if any(r['path'] == row['path'] for r in table.selected):
-            table.selected[:] = [r for r in table.selected if r['path'] != row['path']]
-        else:
-            table.selected.append(row)
-        table.update()
+        with table.same_rows():  # both changes of ``selected`` too: each asks for an update of its own
+            if any(r['path'] == row['path'] for r in table.selected):
+                table.selected[:] = [r for r in table.selected if r['path'] != row['path']]
+            else:
+                table.selected.append(row)
+            table.update()
         update_status()
 
     def update_status() -> None:
