@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { readdir, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
+import { join } from 'node:path'
 import { withoutCost } from '@shared/flow/approval'
 import { obj, type Obj } from '@shared/flow/contract'
 import { readRequest, readWorkflow, shownStatus, type FlowRequest, type JobStep, type RunState, type Workflow } from '@shared/flow/run'

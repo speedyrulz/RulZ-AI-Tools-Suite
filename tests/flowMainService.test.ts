@@ -458,7 +458,7 @@ describe('opening', () => {
     writeFileSync(join(out, 'b.safetensors'), 'x')
     expect(await seen()).toEqual({ step: '7-train', files: 2 })
     expect(await service().openFolder(id(), '7-train')).toBeNull()
-    steps['7-train'].state = 'working' // (the runner is gone, the training may still go on)
+    steps['7-train'].state = 'running' // (the runner is gone, the training may still go on)
     run.save()
     const r = await service().run(id())
     expect('ok' in r && r.ok.savedSoFar).toBeUndefined()
