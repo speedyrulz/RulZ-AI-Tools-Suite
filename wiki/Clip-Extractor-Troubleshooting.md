@@ -40,7 +40,7 @@ The dialog says why. Lossless needs both marks on keyframes, and no crop, scale,
 
 ## Lossless is greyed out right after opening a video
 
-The keyframes are still being found. The status bar says **finding keyframes…** until they are, which takes about a second per 400 MB. If it says **keyframes unknown**, the scan failed; re-encode with NVENC instead.
+The keyframes are still being found. The status bar says **finding keyframes…** until they are, which takes about a second per 400 MB the first time you open a video. If it says **keyframes unknown**, the scan failed; re-encode with NVENC instead.
 
 ## A lossless clip ends with one extra frame
 
@@ -171,7 +171,7 @@ Every frame is corrected on the CPU before it is encoded, so these exports take 
 
 1. Close the app first. A running app writes its settings and clip list back.
 2. Delete the registry key `HKEY_CURRENT_USER\Software\SimpleCut` to reset the settings. The first-launch question then comes back too.
-3. To also remove the stored clip lists, scene cuts and waveforms, delete the folder `%LOCALAPPDATA%\SimpleCut`.
+3. To also remove the stored clip lists, keyframes, scene cuts and waveforms, delete the folder `%LOCALAPPDATA%\SimpleCut`.
 
 Your videos and exported clips are not touched. See [Preferences and Themes](Clip-Extractor-Preferences-and-Themes#where-settings-are-stored).
 

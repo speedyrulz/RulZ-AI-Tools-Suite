@@ -1,6 +1,7 @@
 import type { LikenessRecord } from '@shared/likeness'
 import { verdict } from '@shared/likeness'
-import type { JobSettings, LibraryItem, TestAxis, TestRun, TestStatus } from '@shared/types'
+import type { WindowItem } from '@shared/ipc'
+import type { JobSettings, TestAxis, TestRun, TestStatus } from '@shared/types'
 import { scoresFit } from './likeness'
 import { errorMessage } from './notify'
 import { testProgress } from './test-spec'
@@ -68,7 +69,7 @@ export function noPictureReason(status: TestStatus, col: number, y: number | nul
 export type ColumnSettings = { settings: JobSettings } | { error: string }
 
 /** The settings of the first of these pictures the library still has. */
-export async function readColumnSettings(ids: string[], get: (id: string) => Promise<LibraryItem | null>): Promise<ColumnSettings> {
+export async function readColumnSettings(ids: string[], get: (id: string) => Promise<WindowItem | null>): Promise<ColumnSettings> {
   let failure = ''
   for (const id of ids) {
     try {

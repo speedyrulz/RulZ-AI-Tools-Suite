@@ -719,7 +719,7 @@ class MainWindow(QMainWindow):
             album = self.db.album(album_id)
             if album is None:
                 dialogs.info(self, "Add to album", "That album was deleted, so nothing was added.")
-                self.data_changed()
+                self.data_changed(photos=False)
                 return False
             step.label = f"Add {self.count_of(len(ids), ids)} to “{album.name}”"
             added = self.db.add_to_album(album_id, ids)
@@ -1372,7 +1372,7 @@ class MainWindow(QMainWindow):
             for q in job.queries:  # now, so the search below knows them while the server is still starting
                 self.db.ai_search_id(q, create=True)
             if dlg.nothing_to_do:
-                self.data_changed(quiet=True)
+                self.data_changed(quiet=True, photos=False)
         on_shown = shown is not None and job.photo_ids == shown
         # One photo or a selection keeps the search as it is: the sidebar's Show results shows the matches.
         if kind == "look" and len(job.queries) == 1 and self.root.currentWidget() is not self.viewer \

@@ -589,6 +589,3 @@ export interface RemoteIpcInvoke {
 export interface RemoteIpcEvents {
   'remote:changed': RemoteState
 }
-
-/** The channels that start, stop or end billing (docs/vast-design.md, section 2). */
-export const BILLING_CHANNELS = ['remote:rent', 'remote:start', 'remote:stop', 'remote:destroy'] as const

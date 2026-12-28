@@ -253,11 +253,13 @@ def test_suggestions_are_worked_out_again_after_an_undo_during_a_scan(qapp, data
     page = PersonPage(ctx, SimpleNamespace(back=lambda: None))
     page.person_id = 5
     page._show_suggestions()
+    _wait(qapp, lambda: page._sug_asked is None)  # (they are worked out on a pool thread)
     ctx.data_version = 2  # the scan changed something: kept
     page._show_suggestions()
     assert len(calls) == 1
     ctx.data_version, ctx.undo_seq = 3, 1  # an undo: worked out again, scan or not
     page._show_suggestions()
+    _wait(qapp, lambda: page._sug_asked is None)
     assert len(calls) == 2
     ctx.data_version = 4
     page._show_suggestions()
@@ -365,7 +367,7 @@ def _tagger(window, tmp_path, monkeypatch):
     db = window.db
     ph = db.photo(1)
     shown, loads = [], []
-    v = SimpleNamespace(ctx=SimpleNamespace(db=db, data_changed=lambda quiet=False: None), _gen=1,
+    v = SimpleNamespace(ctx=SimpleNamespace(db=db, data_changed=lambda quiet=False, photos=True: None), _gen=1,
                         _embed_ctx={1: _Shot(ph, Image.new("RGB", (32, 24)))}, changed=False,
                         _load_faces=lambda: loads.append(1), window=lambda: window)
     monkeypatch.setattr(dialogs, "info", lambda parent, title, text: shown.append((title, text)))

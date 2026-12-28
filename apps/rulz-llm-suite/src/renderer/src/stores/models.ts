@@ -178,12 +178,14 @@ export const useModels = create<ModelsState>((set, get) => {
         toast.error(`${e.modelName}: ${e.error}`, { description: e.logTail.slice(-4).join('\n'), duration: 15000 })
       })
       on('hardware:update', (hardware) => set({ hardware }))
-      const [models, instances, hardware] = await Promise.all([
-        invoke('models:list'),
-        invoke('instances:list'),
-        invoke('hardware:snapshot')
-      ])
-      set((s) => ({ models: s.models.length ? s.models : models, scanned: s.scanned || models.length > 0, instances, hardware }))
+      // Not awaited: it runs nvidia-smi, which can take seconds, and only the meters and GPU names use it. A hardware:update
+      // event that arrived first is as new or newer.
+      void invoke('hardware:snapshot').then(
+        (hardware) => set((s) => (s.hardware && s.hardware.at >= hardware.at ? s : { hardware })),
+        () => undefined
+      )
+      const [models, instances] = await Promise.all([invoke('models:list'), invoke('instances:list')])
+      set((s) => ({ models: s.models.length ? s.models : models, scanned: s.scanned || models.length > 0, instances }))
       // An adapters:changed event that arrived first is newer than this list.
       void invoke('adapters:list').then(
         (adapters) => set((s) => (s.adapters.length ? s : { adapters })),

@@ -1,3 +1,4 @@
+import type { WindowItem } from '@shared/ipc'
 import type { LibraryItem } from '@shared/types'
 import { createElement } from 'react'
 import { renderToString } from 'react-dom/server'
@@ -200,7 +201,7 @@ describe('show batch', () => {
     fill(3, (i) => ({ batchId: i === 2 ? 'other' : 'mine' }))
     await g().load()
     const item = g().items[0]
-    const actions = (i: LibraryItem) => html(() => createElement(Actions, { item: i, onClose: () => undefined }))
+    const actions = (i: WindowItem) => html(() => createElement(Actions, { item: i, onClose: () => undefined }))
     expect(actions(item)).toContain('Show batch')
     expect(actions({ ...item, batchId: '' })).not.toContain('Show batch')
     expect(actions({ ...item, kind: 'grid' })).not.toContain('Show batch')

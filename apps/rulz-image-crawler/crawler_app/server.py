@@ -530,14 +530,23 @@ def _sse(event: dict[str, Any]) -> bytes:
     return b"".join((b"event: ", event["type"].encode("utf-8"), b"\ndata: ", json_bytes(event), b"\n\n"))
 
 
-async def _picture(path: Path, thumb: str) -> Response:
-    """The picture as it is, or for ?thumb=1 (the page's cards) a small copy of a large JPEG made in memory."""
+async def _picture(request: Request, path: Path, thumb: str) -> Response:
+    """The picture as it is, or for ?thumb=1 (the page's cards) a small copy of a large JPEG made in memory. The browser
+    keeps that copy but asks each time (a deleted picture must show as missing), and is told without a decode when the
+    one it has is still right."""
     if thumb == "1":
+        try:  # looked at before the picture is read: one replaced meanwhile gets another ETag the next time
+            etag = thumbs.etag(await asyncio.to_thread(path.stat))
+        except OSError:  # deleted since the caller looked
+            raise HTTPException(404, "no such file")
+        headers = {"ETag": etag, "Cache-Control": "private, no-cache"}
+        if etag in (tag.strip().removeprefix("W/") for tag in request.headers.get("if-none-match", "").split(",")):
+            return Response(status_code=304, headers=headers)
         data = await asyncio.get_running_loop().run_in_executor(thumbs.POOL, thumbs.make_thumb, path)
         if data is not None:
             # named as what it is: "Save image as" on a card must not pass for the original
             name = _attachment(f"preview-{path.stem}.jpg").replace("attachment", "inline", 1)
-            return Response(data, media_type="image/jpeg", headers={"Content-Disposition": name})
+            return Response(data, media_type="image/jpeg", headers={**headers, "Content-Disposition": name})
     return FileResponse(path)
 
 
@@ -595,11 +604,9 @@ def create_app(
                 return started
 
             relaunch = launch_chromium
-            try:
-                b = await relaunch()
-            except Exception as e:  # noqa: BLE001 - folder scans, past searches and exports need no browser
-                log.error("Chromium could not be started; the next website search tries again: %s", e)
         app.state.manager = RunManager(settings, svc, b, relaunch=relaunch)
+        # Not waited for: Chromium takes longer to start than all the rest, and the page needs none.
+        first_start = asyncio.create_task(app.state.manager.start_browser()) if relaunch else None
 
         async def model_up() -> bool:
             return (await app.state.manager.svc.health())["server"] == "up"
@@ -620,6 +627,8 @@ def create_app(
             if signin is not None:
                 await close_quietly("sign-in window", signin.aclose)
             await app.state.manager.shutdown()
+            if first_start is not None:  # closed at once after opening: the browser has to be there to be ended
+                await close_quietly("start of Chromium", lambda: first_start)
             if pw is not None:
                 if app.state.manager.browser is not None:  # a hung Chromium must not hold up shutdown
                     await close_quietly("browser", app.state.manager.browser.close)
@@ -957,7 +966,7 @@ def create_app(
         path = run.storage.file_path(name) if run.storage is not None else None  # None also for a link leaving the folder
         if path is None or not await asyncio.to_thread(path.is_file):  # deleted by hand
             raise HTTPException(404, "no such file")
-        return await _picture(path, thumb)
+        return await _picture(request, path, thumb)
 
     # ---- history: every run folder on disk, including ones from before this app was started ----
 
@@ -1004,14 +1013,14 @@ def create_app(
         return await asyncio.to_thread(work)
 
     @app.get("/api/history/{name}/files/{file}")
-    async def history_file(name: str, file: str, thumb: str = ""):
+    async def history_file(name: str, file: str, request: Request, thumb: str = ""):
         st = await asyncio.to_thread(_history_storage, name, False)
         # Only names listed in matches.json, so no path can escape; the listing is cached, so check
         # the file is still there (it may have been deleted by hand since).
         path = st.file_path(file)
         if path is None or not await asyncio.to_thread(path.is_file):
             raise HTTPException(404, "no such file")
-        return await _picture(path, thumb)
+        return await _picture(request, path, thumb)
 
     @app.get("/api/history/{name}/zip")
     async def history_zip(name: str, min_confidence: float = 0.0, tag: str | None = None):
@@ -1149,7 +1158,7 @@ def create_app(
         return await _in_thread(work)
 
     @app.get("/api/history/{name}/near-miss/{sha256}")
-    async def near_miss_file(name: str, sha256: str, thumb: str = ""):
+    async def near_miss_file(name: str, sha256: str, request: Request, thumb: str = ""):
         def work():
             st = _history_storage(name, fresh=False)
             entry = history.near_misses(name)[2].get(sha256)  # only hashes listed in near_misses.json
@@ -1158,7 +1167,7 @@ def create_app(
                 raise HTTPException(404, "no such file")
             return path
 
-        return await _picture(await _in_thread(work), thumb)
+        return await _picture(request, await _in_thread(work), thumb)
 
     @app.post("/api/history/{name}/labels")
     async def review_label(name: str, body: LabelIn):

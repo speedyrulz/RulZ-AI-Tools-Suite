@@ -484,17 +484,6 @@ def load_region_map(path: Path) -> RegionMap | None:
                      meta.get("weights_print", ""), meta.get("face_print", ""), meta.get("mask_source", ""))
 
 
-def _stale(path: Path, key: str, want: str) -> bool:
-    """A cached map whose metadata `key` is not `want` (built another way, or before the map recorded it)."""
-    from safetensors import safe_open
-
-    try:
-        with safe_open(str(path), "pt") as f:
-            return (f.metadata() or {}).get(key) != want
-    except Exception:  # noqa: BLE001
-        return True
-
-
 def _map_meta(path: Path) -> dict | None:
     from safetensors import safe_open
 
@@ -524,11 +513,6 @@ def _map_stale(it, cfg, wprint: str, parts_want: str | None, analysis: dict[str,
     if not meta.get("face_print"):
         return face == "1" and not meta.get("face_cells")
     return meta["face_print"] != face
-
-
-def _parts_stale(path: Path, want: str) -> bool:
-    """A cached map without the parts tensor this run wants, or with one built another way."""
-    return _stale(path, "parts_print", want)
 
 
 def flip_region_map(rm: RegionMap, bw: int) -> RegionMap:

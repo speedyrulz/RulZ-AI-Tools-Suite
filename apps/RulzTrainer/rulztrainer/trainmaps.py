@@ -481,23 +481,29 @@ def shared_floats():
 
 
 def read(job_dir) -> dict | None:
-    """A run's maps: {"probes", "sigmas", "words", "captures": [{"step", "epoch", "maps"}]} (a step written twice,
-    by a resumed run, keeps the later), or None when the folder has none."""
-    d = maps_dir(job_dir)
+    """A run's maps (read_dir of its training_maps folder), or None when it has none."""
+    return read_dir(maps_dir(job_dir))
+
+
+def read_dir(d) -> dict | None:
+    """The maps of a folder that holds probes.json and maps.jsonl, whatever its name (the history's kept copy is not
+    called training_maps): {"probes", "sigmas", "words", "dir", "captures": [{"step", "epoch", "maps", "bleed"}]} (a
+    step written twice, by a resumed run, keeps the later), or None without probes.json."""
+    d = Path(d)
     try:
         meta = json.loads((d / "probes.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    by = {}
-    number = shared_floats()
+    by: dict[int, dict] = {}
+    number = shared_floats()  # (a reader keeps these maps in a cache)
     try:
         with open(d / "maps.jsonl", encoding="utf-8") as f:
             for line in f:
                 try:
                     row = json.loads(line, parse_float=number)
-                except ValueError:
-                    continue  # a line still being written
-                by[int(row.get("step", 0))] = row
+                    by[int(row.get("step", 0))] = row
+                except (ValueError, TypeError, AttributeError):
+                    continue  # a line still being written, or damaged
     except OSError:
         pass
     return {"probes": meta.get("probes") or [], "sigmas": meta.get("sigmas") or list(SIGMAS),

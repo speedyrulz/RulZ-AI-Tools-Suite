@@ -1200,6 +1200,14 @@ a LoRA, LoKr or DoRA run goes on from its last checkpoint like this.
 
 ## Recent versions
 
+- **0.33.7:** **Speed fixes from an audit.** In **Try it** the song you are listening to plays on while the next ones
+  are rendered. The **Fleet** tab no longer stops the whole WebUI while a slow or unreachable downloads folder answers;
+  what a click did shows as soon as it has. A long loss curve in the **Monitor** is redrawn every few seconds instead of
+  every second, which sends about a sixth of the data for a run of 3,000 steps.
+- **0.33.6:** Speed fixes from an audit.
+  - **Check songs** takes about a third less time.
+  - On a rented machine that runs both trainers, a RulZ AI Trainer you started by hand with `run_webui.sh` counts as busy
+    too, so no music training starts beside its runs.
 - **0.33.5:** Fixes from an audit of the screens.
   - Buttons, tick boxes and switches show when they have the keyboard, and the list of rented machines in the send dialog
     works with it.

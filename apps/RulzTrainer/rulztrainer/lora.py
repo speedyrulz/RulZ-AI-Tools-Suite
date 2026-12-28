@@ -126,9 +126,6 @@ FOLDED_ALPHA_KEY = "rulztrainer_lora_alpha"  # folded files: {module: alpha} the
 FORMAT_META_KEYS = ("rulztrainer_network", "ss_network_module", "ss_network_args", "rulztrainer_dora",
                     "lora_adapter_metadata", FOLDED_ALPHA_KEY, "rulztrainer_alpha", "rulztrainer_trained_as",
                     "rulztrainer_oftlora_layout")
-OFT_PREFIX = CB.PREFIXES["1"]["oft"]  # an OFT + LoRA file's key prefixes (layout 1, see the module docstring): the OFT
-LORA_PREFIX = CB.PREFIXES["1"]["lora"]  # half and the LoRA half; combined.py has every kind's prefixes (layout 2 has "rz2_")
-OFTLORA_LAYOUT = "1"  # rulztrainer_oftlora_layout of an OFT + LoRA file: the version of that layout ("2" for the LoKr kinds)
 # peft 0.21 LoraConfig fields: diffusers rebuilds the adapter config from the file metadata with LoraConfig(**these)
 PEFT_CONFIG_TEMPLATE = {
     "alora_invocation_tokens": None,
@@ -273,9 +270,6 @@ def is_combined_key(key: str) -> bool:
     return CB.is_combined_key(key)
 
 
-is_oftlora_key = is_combined_key  # (its name before the LoKr kinds: an OFT + LoRA file's key, either half's prefix)
-
-
 def combined_file_error(path, keys, meta: dict | None = None) -> str | None:
     """Why a file's keys are not a well-formed combined file (None when they are, or when it is no such file): an unknown
     prefix, both layouts' keys, a key without a prefix, a set of parts no kind has, a metadata layout this version does not
@@ -283,23 +277,10 @@ def combined_file_error(path, keys, meta: dict | None = None) -> str | None:
     return CB.file_error(path, keys, meta)
 
 
-oftlora_file_error = combined_file_error
-
-
 def split_combined(state: dict, path="", meta: dict | None = None):
     """(kind, {part: tensors with that part's prefix stripped}) of a combined file: for each part the keys a plain file of
     it holds. None for a file without the prefixes. Raises ValueError for a malformed one (combined.classify)."""
     return CB.split(state, path, meta)
-
-
-def split_oftlora(state: dict, path="") -> tuple[dict, dict] | None:
-    """(OFT half, LoRA half) of an OFT + LoRA file's tensors, each with its prefix stripped: the keys a plain OFT file and
-    a plain LoRA file hold. None for a file without the prefixes (not a combined file). Raises ValueError for a malformed
-    one (combined.classify). A combined file of another kind gives the halves it has ({} for a missing one)."""
-    got = split_combined(state, path)
-    if got is None:
-        return None
-    return got[1].get("oft", {}), got[1].get("lora", {})
 
 
 def read_metadata_or_none(path) -> dict | None:
@@ -331,10 +312,6 @@ def meta_kind(kind: str) -> str:
     (OFT + LoKr: no rank, no alpha) writes the rotation's block size and constraint, as a plain OFT file does; any other
     kind is its own."""
     return "oft" if CB.is_combined(kind) and not CB.has_part(kind, "lora") else kind
-
-
-def combined_parts(kind) -> tuple:
-    return CB.parts_of(kind)
 
 
 def has_part(kind, part: str) -> bool:
@@ -1707,13 +1684,6 @@ def combined_views(injected: dict, kind: str | None = None) -> dict[str, dict]:
                 rank=int(getattr(m, "rank", 0)), alpha=1.0, scale=1.0,
                 adapter_params=lambda p=params: {"lokr_w1": p["lokr_w1"], "lokr_w2": p["lokr_w2"]})
     return views
-
-
-def oftlora_views(injected: dict) -> tuple[dict, dict]:
-    """The two plain modules an OFT + LoRA layer holds, per layer: ({name: an OFT module}, {name: a LoRA module}) (the
-    OFT + LoRA case of combined_views)."""
-    views = combined_views(injected, "oftlora")
-    return views.get("oft", {}), views.get("lora", {})
 
 
 def export_state_dict(injected: dict[str, LoRALinear], dtype=torch.bfloat16, fmt: str = "comfy") -> dict[str, torch.Tensor]:

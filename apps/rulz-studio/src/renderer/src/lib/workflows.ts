@@ -1,4 +1,5 @@
-import type { GpuChoice, LibraryItem, SeedMode, ServerConfig, ServerStatus } from '@shared/types'
+import type { WindowItem } from '@shared/ipc'
+import type { GpuChoice, SeedMode, ServerConfig, ServerStatus } from '@shared/types'
 import { MAX_SEED } from '@shared/types'
 import {
   EMPTY_WORKFLOW_LAYOUT,
@@ -203,20 +204,6 @@ export function sizeGroups(sizes: WorkflowField[]): { group: string; fields: Wor
   const groups = new Map<string, WorkflowField[]>()
   for (const f of sizes) groups.set(f.group, [...(groups.get(f.group) ?? []), f])
   return [...groups].map(([group, fields]) => ({ group, fields, titled: groups.size > 1 && group !== '' }))
-}
-
-/** Every field the page can show, for counting what is hidden. */
-export function allViewFields(view: FormView): WorkflowField[] {
-  return [
-    ...view.prompts,
-    ...view.pictures,
-    ...view.sizes,
-    ...view.models,
-    ...view.loras.flatMap((r) => r.fields),
-    ...view.extras,
-    ...view.seeds,
-    ...view.more.flatMap((g) => g.fields)
-  ]
 }
 
 /** Names that appear twice in one part: the page adds the node's name under them. */
@@ -491,7 +478,7 @@ export function outputsLine(outputs: WorkflowForm['outputs']): string {
   return parts.length > 0 ? `Files ${parts.join(' and ')} per run` : 'Files nothing'
 }
 
-export function isWorkflowItem(item: Pick<LibraryItem, 'settings'>): boolean {
+export function isWorkflowItem(item: Pick<WindowItem, 'settings'>): boolean {
   return item.settings.workflow !== undefined
 }
 
@@ -507,7 +494,7 @@ export function valueText(v: WorkflowValue | undefined, kind?: WorkflowFieldKind
 
 /** The values of a workflow picture that differ from what the workflow was saved with, by their field names. */
 export function changedRows(
-  saved: NonNullable<LibraryItem['settings']['workflow']>,
+  saved: NonNullable<WindowItem['settings']['workflow']>,
   form: WorkflowForm,
   layout: WorkflowLayout,
   limit = 30

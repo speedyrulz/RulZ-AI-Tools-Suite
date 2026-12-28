@@ -71,7 +71,6 @@ class PlanReq(BaseModel):
     bucket_name: str
     selection: dict | None = None
     pin: bool = True
-    add_to_existing: bool = False
 
 
 class BuildReq(BaseModel):

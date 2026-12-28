@@ -55,6 +55,7 @@ QUIET_PEAK_DB = -20.0
 LOW_RATE = 32000
 DEFAULT_LONG_S = 240.0
 SHARED_CAPTION_SHARE = 0.5
+BLOCK = 1 << 17  # samples looked at together: about what fits the processor's cache with its copies (_blocks)
 
 SEVERITY_ORDER = {"error": 0, "warn": 1, "info": 2}
 SEVERITY_LABELS = {"error": "Problem", "warn": "Check", "info": "Note"}
@@ -94,6 +95,14 @@ def decode(path: str | Path) -> tuple[np.ndarray, int]:
     return np.concatenate(chunks, axis=1), rate
 
 
+def _blocks(wave: np.ndarray, multiple: int = 1) -> Iterable[np.ndarray]:
+    """`wave` in stretches of about BLOCK samples, each a multiple of `multiple` (the last one has what is left). The
+    sums below make copies of what they look at: those of a stretch stay in the processor's cache, those of a whole song
+    are up to 100 MB each."""
+    step = max(1, BLOCK // multiple) * multiple
+    return (wave[:, i:i + step] for i in range(0, wave.shape[1], step))
+
+
 def _clip_fraction(wave: np.ndarray) -> float:
     """Share of samples at full scale that sit in runs of CLIP_RUN or more (a single loud peak is not clipping)."""
     hits = np.abs(wave) >= CLIP_LEVEL
@@ -108,14 +117,19 @@ def _clip_fraction(wave: np.ndarray) -> float:
     return total / float(hits.size)
 
 
-def _silences(level: np.ndarray, rate: int) -> list[tuple[float, float]]:
-    """Silent stretches as (start, end) seconds, from 100 ms windows whose RMS is below SILENCE_DB."""
+def _silences(wave: np.ndarray, rate: int) -> list[tuple[float, float]]:
+    """Silent stretches as (start, end) seconds, from 100 ms windows whose RMS over all channels is below
+    SILENCE_DB."""
     win = max(1, rate // 10)
-    n = level.size // win
+    n = wave.shape[1] // win
     if n == 0:
         return []
-    rms = np.sqrt(np.mean(level[: n * win].reshape(n, win) ** 2, axis=1) + 1e-20)
-    quiet = 20.0 * np.log10(rms) < SILENCE_DB
+    rms = []
+    for part in _blocks(wave[:, : n * win], win):
+        part = np.ascontiguousarray(part)  # channel after channel: WAV and FLAC are decoded sample after sample
+        level = np.sqrt(np.mean(part ** 2, axis=0))  # not the mean: an inverted channel would cancel the other
+        rms.append(np.sqrt(np.mean(level.reshape(-1, win) ** 2, axis=1) + 1e-20))
+    quiet = 20.0 * np.log10(np.concatenate(rms)) < SILENCE_DB
     padded = np.concatenate(([False], quiet, [False])).astype(np.int8)
     edges = np.flatnonzero(np.diff(padded))
     return [(s * 0.1, e * 0.1) for s, e in zip(edges[0::2], edges[1::2])]
@@ -141,13 +155,15 @@ def check_wave(wave: np.ndarray, rate: int, long_seconds: float = DEFAULT_LONG_S
     if rate and rate < LOW_RATE:
         issues.append(_issue("low_rate", "warn", f"Recorded at {rate / 1000:g} kHz: the model learns its missing top "
                                                  "octave as part of the style. Use a 44.1 or 48 kHz copy if you have one."))
-    if not np.isfinite(wave).all():
+    high, low = np.max(wave), np.min(wave)
+    if not (np.isfinite(high) and np.isfinite(low)):  # a NaN anywhere makes both NaN
         issues.append(_issue("unreadable", "error", "Holds samples that are not numbers (NaN or infinite): export the "
                                                     "song again."))
         return issues, facts
-    peak = float(np.max(np.abs(wave)))
+    loudest = max(high, -low)
+    peak = float(loudest)
     facts["peak_db"] = round(_db(peak), 1)
-    clip = _clip_fraction(wave)
+    clip = _clip_fraction(wave) if loudest >= CLIP_LEVEL else 0.0
     facts["clip_share"] = round(clip, 5)
     if clip > CLIP_FRACTION:
         issues.append(_issue("clipping", "warn", f"Clipped: {clip * 100:.2f}% of samples are at full scale. "
@@ -155,8 +171,7 @@ def check_wave(wave: np.ndarray, rate: int, long_seconds: float = DEFAULT_LONG_S
     elif peak < 10 ** (QUIET_PEAK_DB / 20.0):
         issues.append(_issue("quiet", "warn", f"Very quiet: the loudest sample is {_db(peak):.0f} dBFS. "
                                               "Set a loudness target on the Train page, or use a louder copy."))
-    level = np.sqrt(np.mean(wave ** 2, axis=0))  # not the mean: an inverted channel would cancel the other
-    gaps = _silences(level, rate) if rate else []
+    gaps = _silences(wave, rate) if rate else []
     head = next((e - s for s, e in gaps if s <= 0.0), 0.0)
     tail = next((e - s for s, e in gaps if e >= seconds - 0.1), 0.0)
     inner = max((e - s for s, e in gaps if s > 0.0 and e < seconds - 0.1), default=0.0)
@@ -175,8 +190,7 @@ def check_wave(wave: np.ndarray, rate: int, long_seconds: float = DEFAULT_LONG_S
     if channels == 1:
         issues.append(_issue("fake_stereo", "info", "Mono file: it trains as the same sound on both sides."))
     elif channels >= 2:
-        diff = float(np.max(np.abs(wave[0] - wave[1]))) if samples else 0.0
-        if diff < 1e-4:
+        if all(float(np.max(np.abs(part[0] - part[1]))) < 1e-4 for part in _blocks(wave)):
             issues.append(_issue("fake_stereo", "info", "Both channels are the same (mono in a stereo file)."))
     return issues + _long_issues(seconds, long_seconds), facts
 

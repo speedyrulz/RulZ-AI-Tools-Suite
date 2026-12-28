@@ -623,6 +623,8 @@ The next features are planned in [docs/feature-plan-2-2026-12.md](docs/feature-p
   - It sees no files of this PC (only its own in-memory ones, gone after the call), cannot start programs and has no
     network.
   - Each call starts fresh and is stopped at the time limit you set (30 s by default).
+  - After a call the app keeps the next such process ready for 5 minutes (about 170 MB of memory), so the next call
+    does not wait for Python to load. A process is never used for two calls.
   - RE auto-approve never covers it, and practice runs never get it.
 
   </details>

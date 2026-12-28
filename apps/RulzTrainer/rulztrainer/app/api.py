@@ -25,7 +25,7 @@ import math
 import threading
 from pathlib import Path
 
-from fastapi import APIRouter, Depends
+from fastapi import Depends
 from starlette.requests import Request
 from starlette.responses import (FileResponse, HTMLResponse, PlainTextResponse, RedirectResponse, Response)
 from starlette.websockets import WebSocket
@@ -69,6 +69,10 @@ RUN_INLINE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/j
                     ".txt": "text/plain; charset=utf-8", ".yaml": "text/plain; charset=utf-8",
                     ".yml": "text/plain; charset=utf-8", ".csv": "text/plain; charset=utf-8"}
 RUN_FILE_HEADERS = {**NO_STORE, "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "sandbox"}
+# a run's or a test's pictures, clips and sounds: the browser keeps them, and asks each time whether its copy is still
+# the file (the ETag), so coming back to a page does not download them all again
+RUN_MEDIA_HEADERS = {**RUN_FILE_HEADERS, "Cache-Control": "private, no-cache"}
+GRID_SIZES = (640,)  # ?w= of a picture: the copies a grid can ask for, by their long side in px (Hooks.grid_picture)
 # phase 6: the routes that take a run id in their path and answer for a run on a vast.ai instance (a `fleet:` id),
 # each through the relay explicitly (remoterun.py); every other such route refuses one (remote_gate), whichever
 # module adds it, now or later (tests/test_app_remote_runs.py walks the route table)
@@ -167,6 +171,48 @@ def send_file(path: Path, request: Request, media_type: str, headers: dict, down
     if etag and _etag_matches(request.headers.get("if-none-match"), etag):
         return Response(status_code=304, headers={"ETag": etag, **headers})
     return resp
+
+
+def media_sender(hooks: Hooks):
+    """send_media(path, request, media_type, folder, w): a file of a run or a test for the page. A picture, clip or sound
+    is sent with RUN_MEDIA_HEADERS, any other file with RUN_FILE_HEADERS. With `w` one of GRID_SIZES a picture that has
+    a small copy (Hooks.grid_picture, kept for `folder`) is sent as that copy; every other `w` means the file itself."""
+    def send_media(path: Path, request: Request, media_type: str, folder: Path | None, w: int = 0) -> Response:
+        headers = RUN_MEDIA_HEADERS if media_type.startswith(("image/", "video/", "audio/")) else RUN_FILE_HEADERS
+        if w in GRID_SIZES and folder is not None and hooks.grid_picture is not None and media_type.startswith("image/"):
+            small = hooks.grid_picture(path, folder, w)
+            if small is not None:
+                return send_file(small, request, "image/jpeg", headers)
+        return send_file(path, request, media_type, headers)
+
+    return send_media
+
+
+class AppRoutes:
+    """The part of FastAPI's APIRouter the route modules use, which adds each route to the app itself, once.
+    app.include_router works every route out a second time, and newer FastAPI versions do so again after each change of
+    the app's routes, which NiceGUI makes while it starts: with some 330 routes that held up the first page."""
+
+    def __init__(self, app, prefix: str, dependencies: list):
+        self.app, self.prefix, self.dependencies = app, prefix, dependencies
+
+    def api_route(self, path: str, *, dependencies=(), **options):
+        return self.app.api_route(self.prefix + path, dependencies=[*self.dependencies, *dependencies], **options)
+
+    def get(self, path: str, **options):
+        return self.api_route(path, methods=["GET"], **options)
+
+    def post(self, path: str, **options):
+        return self.api_route(path, methods=["POST"], **options)
+
+    def put(self, path: str, **options):
+        return self.api_route(path, methods=["PUT"], **options)
+
+    def patch(self, path: str, **options):
+        return self.api_route(path, methods=["PATCH"], **options)
+
+    def delete(self, path: str, **options):
+        return self.api_route(path, methods=["DELETE"], **options)
 
 
 def _scrub_validation_errors(app) -> None:
@@ -326,7 +372,7 @@ def mount(app, hooks: Hooks, dist_dir: Path | None = None, tailscale_url: str | 
             shown = (ui.dist / "index.html").is_file()
             return RedirectResponse("/app/" if shown else classic, status_code=307, headers=NO_STORE)
 
-    pages = APIRouter(dependencies=[Depends(page_host)])
+    pages = AppRoutes(app, "", [Depends(page_host)])
 
     @pages.get("/app", include_in_schema=False)
     def app_root() -> Response:
@@ -349,7 +395,7 @@ def mount(app, hooks: Hooks, dist_dir: Path | None = None, tailscale_url: str | 
                 return ui.dist_file(f, request)
         return ui.index()
 
-    api = APIRouter(prefix="/api/v1", dependencies=[Depends(api_host), Depends(api_token), Depends(remote_gate)])
+    api = AppRoutes(app, "/api/v1", [Depends(api_host), Depends(api_token), Depends(remote_gate)])
 
     @api.get("/state")
     def api_state(request: Request) -> Response:
@@ -365,8 +411,11 @@ def mount(app, hooks: Hooks, dist_dir: Path | None = None, tailscale_url: str | 
             return Response(status_code=304, headers=headers)
         return Response(body, media_type="application/json", headers=headers)
 
+    send_media = media_sender(hooks)
+
     @api.get("/runs/{run_id}/files/{path:path}")
-    def api_run_file(run_id: str, path: str, request: Request) -> Response:
+    def api_run_file(run_id: str, path: str, request: Request, w: int = 0) -> Response:
+        """A file of the run (?w=640: a picture's small copy for a grid, media_sender)."""
         run = ui.resolver.resolve_any(run_id)  # (a race configuration serves only its own files)
         if run is not None and run.kind == "fleet":  # (opted in: a kept copy, or fetched in the background)
             return remoterun.file_response(ui, run, path, request, send_file, error)
@@ -374,8 +423,9 @@ def mount(app, hooks: Hooks, dist_dir: Path | None = None, tailscale_url: str | 
         if f is None:
             return error(404, "run", "No such file in this run.")
         media = RUN_INLINE_TYPES.get(Path(f.name).suffix.lower())
-        return send_file(f.path, request, media or "application/octet-stream", RUN_FILE_HEADERS,
-                         download=media is None)
+        if media is None:
+            return send_file(f.path, request, "application/octet-stream", RUN_FILE_HEADERS, download=True)
+        return send_media(f.path, request, media, run.disk_folder(), w)
 
     @api.get("/draft")
     def api_draft() -> Response:
@@ -388,12 +438,13 @@ def mount(app, hooks: Hooks, dist_dir: Path | None = None, tailscale_url: str | 
         status, out = ui.draft().patch(body)
         return JSONResponse(out, status_code=status, headers=NO_STORE)
 
-    runroutes.register(api, ui, json_body=json_body, error=error, send_file=send_file, inline_types=RUN_INLINE_TYPES,
-                       file_headers=RUN_FILE_HEADERS, no_store=NO_STORE)
+    runroutes.register(api, ui, json_body=json_body, error=error, send_file=send_file, send_media=send_media,
+                       inline_types=RUN_INLINE_TYPES, file_headers=RUN_FILE_HEADERS, no_store=NO_STORE)
     blind.register(api, ui, json_body=json_body, error=error, send_file=send_file, inline_types=RUN_INLINE_TYPES,
                    file_headers=RUN_FILE_HEADERS, no_store=NO_STORE)
-    testroutes.register(api, ui, json_body=json_body, error=error, send_file=send_file, inline_types=RUN_INLINE_TYPES,
-                        file_headers=RUN_FILE_HEADERS, no_store=NO_STORE)  # after blind: it opens blind sessions
+    testroutes.register(api, ui, json_body=json_body, error=error, send_file=send_file, send_media=send_media,
+                        inline_types=RUN_INLINE_TYPES, file_headers=RUN_FILE_HEADERS,
+                        no_store=NO_STORE)  # after blind: it opens blind sessions
     trainroutes.register(api, ui, json_body=json_body, read_json=read_json, no_store=NO_STORE)
     runactions.register(api, ui, json_body=json_body, no_store=NO_STORE)
     linkroutes.register(api, ui, json_body=json_body, no_store=NO_STORE)
@@ -425,9 +476,6 @@ def mount(app, hooks: Hooks, dist_dir: Path | None = None, tailscale_url: str | 
     @api.api_route("/{rest:path}", methods=ALL_METHODS, include_in_schema=False)
     def api_unknown(rest: str) -> Response:
         return error(404, "not_found", "No such API route.")
-
-    app.include_router(pages)
-    app.include_router(api)
 
     async def api_live(websocket: WebSocket) -> None:
         await live.serve(websocket, policy=ui.policy, tokens=ui.tokens, cache=ui.cache, version=hooks.version,

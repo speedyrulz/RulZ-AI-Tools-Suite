@@ -2,10 +2,11 @@
 // and the clips an extension goes on from, kept as '<sha256>.mp4' (+ '<sha256>.json') beside them.
 // Content-addressed, outside 'Library/' (the gallery index never sees it), and never deleted by Studio.
 import { createHash, randomBytes } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { copyFile, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { existsSync, readFileSync, statSync } from 'node:fs'
+import { copyFile, mkdir, readdir, readFile, rename, rm, stat } from 'node:fs/promises'
+import { join } from 'node:path'
 import { CLIP_REF_RE, INPUT_MAX_SIDE, INPUT_REF_RE, type ClipInfo, type ClipRef, type InputInfo, type InputRef, type StudioSettings } from '@shared/types'
+import { writeAtomic, writeAtomicSync } from './atomicFile'
 import type { InputStore } from './contracts'
 import { readMp4Facts } from './workflows/mp4'
 
@@ -93,17 +94,9 @@ export function createInputStore(opts: InputStoreOptions): CopyingInputStore {
 
   const saveList = (): void => {
     if (!listFile) return
-    const tmp = `${listFile}.${randomBytes(6).toString('hex')}.tmp`
     try {
-      mkdirSync(dirname(listFile), { recursive: true })
-      writeFileSync(tmp, JSON.stringify({ folders: previous }), 'utf8')
-      renameSync(tmp, listFile)
+      writeAtomicSync(listFile, JSON.stringify({ folders: previous }))
     } catch (e) {
-      try {
-        rmSync(tmp, { force: true })
-      } catch {
-        /* nothing to clean */
-      }
       report(`The list of earlier library folders could not be saved: ${e instanceof Error ? e.message : String(e)}`)
     }
   }
@@ -203,17 +196,6 @@ export function createInputStore(opts: InputStoreOptions): CopyingInputStore {
       if (existsSync(p.png) && existsSync(p.json)) return p
     }
     return cur
-  }
-
-  const writeAtomic = async (target: string, data: Uint8Array | string): Promise<void> => {
-    const tmp = `${target}.${randomBytes(6).toString('hex')}.tmp`
-    try {
-      await writeFile(tmp, data)
-      await rename(tmp, target)
-    } catch (e) {
-      await rm(tmp, { force: true }).catch(() => undefined)
-      throw e
-    }
   }
 
   /** Whether the file is there with exactly these bytes. A damaged one (cut off by a power loss, say) sits under the

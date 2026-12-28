@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_LOAD_CONFIG, DEFAULT_SAMPLING } from '@shared/defaults'
-import { addPairs, BUILTIN_PROMPTS, cleanRun, newRun, nextOutput, nextPair, randomSeeds, scores, speedByCandidate } from '@shared/writingBench'
+import { addPairs, BUILTIN_PROMPTS, cleanRun, newRun, nextOutput, randomSeeds, scores, speedByCandidate } from '@shared/writingBench'
 
 function fixture() {
   return newRun({ label: 'test', prompts: BUILTIN_PROMPTS.slice(0, 2), candidates: ['a', 'b'].map((id) => ({ id, label: id, modelId: id, modelName: id, adapters: [], sampling: DEFAULT_SAMPLING, load: null })), seeds: [1, 2], maxTokens: 600 }, '2026-01-01', 'run')
@@ -12,12 +12,11 @@ describe('writing benchmark', () => {
     run.outputs[0].status = 'done'
     expect(nextOutput(run)).toBe(run.outputs[1])
   })
-  it('adds stable distinct pairs and finds the next unvoted pair', () => {
+  it('adds stable distinct pairs', () => {
     const run = fixture(); run.outputs.forEach((o) => { o.status = 'done' })
     const paired = addPairs(run, () => 0)
     expect(paired.pairs).toHaveLength(4)
     expect(addPairs(paired, () => 1).pairs).toEqual(paired.pairs)
-    expect(nextPair(paired)).toEqual(paired.pairs[0])
     expect(addPairs(run, () => 1).pairs.map((p) => p.id)).toEqual(paired.pairs.map((p) => p.id))
   })
   it('computes Elo in vote order including ties and ignores skips', () => {

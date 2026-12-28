@@ -1,11 +1,19 @@
 """A cache of built datasets (M2 contract 3.4): a resume or a repeated run in the same job dir loads the samples
 instead of rendering and tokenizing every row again (about 2.5 minutes for the RE data with the Qwen3-8B tokenizer).
 
-    build = build_dataset(cfg.data, tokenizer, max_tokens=16384, cache_dir=job / "data_cache")
-    build.report["cache"]        # "hit" | "miss" | "off" (no safe key for this tokenizer: built, not cached)
-    build.report["cache_key"]    # the key (hit and miss)
+    build = build_dataset(cfg.data, tokenizer, max_tokens=16384, cache_dir=job / "data_cache",
+                          shared_dir=shared_folder())
+    build.report["cache"]        # "hit" | "shared" | "miss" | "off" (no safe key for this tokenizer: built, not cached)
+    build.report["cache_key"]    # the key (hit, shared and miss)
 
-Files, per key in the cache folder (`<job>/data_cache/` for the trainer):
+There are two folders. `cache_dir` (`<job>/data_cache/` for the trainer) belongs to one run and stays with it.
+`shared_dir` (`prepared-data` beside the converted base models, system.cache_dir) is for the next check or run on the
+same data in another job folder: it is looked into second ("shared"), and every build that was not found goes there,
+also one that must not write into its job folder. It stays small by itself (prune_shared) and can be deleted at any
+time. Two processes can use it at once: a file is written under a name of its own and then renamed, and the same data
+gives the same arrays file, so either's JSON fits.
+
+Files, per key in a cache folder:
 
     <key>.safetensors   the token arrays: input_ids and labels of every sample concatenated (int32), offsets (int64)
     <key>.json          everything else, written last: per sample its id, source, kind, task id, n_trained, cut and
@@ -32,8 +40,8 @@ The key is a sha256 over
 * only for a run that continues from an earlier one: what the earlier runs trained and held out (history.py) and
   whether it takes only new samples.
 
-The newest KEEP entries are kept; older ones are deleted when a new one is written. A cache that cannot be written
-(a full disk, a locked file) is logged and skipped: the build is still returned.
+Of a run's own folder the newest KEEP entries are kept; older ones are deleted when a new one is written. A cache that
+cannot be written (a full disk, a locked file) is logged and skipped: the build is still returned.
 """
 from __future__ import annotations
 
@@ -42,13 +50,20 @@ import hashlib
 import json
 import logging
 import os
+import re
 import time
 import uuid
 from pathlib import Path
 
+from .. import system
+from ..keep import replace
+
 CACHE_FORMAT = "rulzllm-data-cache-1"
 CACHE_DIR = "data_cache"
-KEEP = 3  # entries kept per cache folder
+KEEP = 3  # entries kept per cache folder of a run
+SHARED_DIR = "prepared-data"
+SHARED_KEEP, SHARED_BYTES, SHARED_DAYS = 8, 2 * 1024 ** 3, 14  # the limits of the shared folder (prune_shared)
+SHARED_FILE = re.compile(r"[0-9a-f]{64}\.(json|safetensors)(\..+\.tmp)?")  # the only names touched in it
 IGNORE = -100
 REPLACE_TRIES = 6  # on Windows a reader (the WebUI's poll, a virus scan) can briefly lock a file
 TOKENIZER_FILES = ("tokenizer.json", "tokenizer_config.json", "special_tokens_map.json", "added_tokens.json",
@@ -179,32 +194,32 @@ def _paths(cache_dir, key: str) -> tuple[Path, Path]:
 
 
 def _replace(tmp: Path, path: Path) -> None:
-    for attempt in range(REPLACE_TRIES):
-        try:
-            os.replace(tmp, path)
-            return
-        except PermissionError:
-            if attempt == REPLACE_TRIES - 1:
-                raise
-            time.sleep(0.05 * (attempt + 1))
+    replace(tmp, path, tries=REPLACE_TRIES)
 
 
 def _tmp(path: Path) -> Path:
     return path.with_name(f"{path.name}.{os.getpid()}-{uuid.uuid4().hex[:8]}.tmp")
 
 
+def shared_folder() -> Path:
+    """The folder of the prepared data that every check and run may use."""
+    return system.cache_dir(SHARED_DIR)
+
+
 def remove(cache_dir, key: str) -> None:
+    """Delete an entry, its JSON first: when that is in use (Windows), the entry stays whole."""
     for p in _paths(cache_dir, key):
         try:
             p.unlink(missing_ok=True)
         except OSError:
-            pass
+            return
 
 
-def save(cache_dir, key: str, build) -> Path | None:
+def save(cache_dir, key: str, build, *, shared: bool = False) -> Path | None:
     """Write `build` (a DatasetBuild) under `key`: the arrays first, the JSON last (a folder never holds a JSON whose
     arrays are missing, unless they were deleted afterwards: then the load fails its check and rebuilds). Keeps the
-    newest KEEP entries. Returns the JSON path, or None when nothing could be written (logged)."""
+    newest KEEP entries, in the `shared` folder what prune_shared keeps. Returns the JSON path, or None when nothing
+    could be written (logged)."""
     import numpy as np
     from safetensors.numpy import save_file
 
@@ -222,7 +237,7 @@ def save(cache_dir, key: str, build) -> Path | None:
         labels = np.fromiter((t for _, s in samples for t in s.labels), dtype=np.int32, count=int(offsets[-1]))
         tmp_arr = _tmp(arr_path)
         save_file({"input_ids": ids, "labels": labels, "offsets": offsets}, str(tmp_arr),
-                  metadata={"format": CACHE_FORMAT, "key": key})
+                  metadata={"format": CACHE_FORMAT})  # (one entry: several are written in any order)
         arrays = {"file": arr_path.name, "sha256": _sha256_file(tmp_arr), "size": tmp_arr.stat().st_size,
                   "tokens": int(offsets[-1])}
         _replace(tmp_arr, arr_path)
@@ -248,7 +263,10 @@ def save(cache_dir, key: str, build) -> Path | None:
                     pass
         return None
     try:
-        prune(cache_dir, keep=KEEP, protect=key)
+        if shared:
+            prune_shared(cache_dir)
+        else:
+            prune(cache_dir, keep=KEEP, protect=key)
     except Exception as e:  # noqa: BLE001  (the entry is written; an old one left over costs disk only)
         log.warning("Could not prune the data cache in %s (%s: %s)", cache_dir, type(e).__name__, e)
     return meta_path
@@ -279,6 +297,48 @@ def prune(cache_dir, *, keep: int = KEEP, protect: str | None = None) -> list[st
         if a.stem not in kept and not (d / f"{a.stem}.json").exists():
             try:
                 a.unlink()
+            except OSError:
+                pass
+    return removed
+
+
+def prune_shared(cache_dir) -> list[str]:
+    """Keep the shared folder small: delete the entries not used for SHARED_DAYS and, beyond SHARED_KEEP entries or
+    SHARED_BYTES together, those used longest ago (a JSON's modification time is when its entry was last used), and what
+    writes that never finished left. The folder can lie where the user keeps other things (RULZ_LLM_TRAINER_CACHE): only
+    files this module wrote are touched. Returns the keys removed."""
+    now = time.time()
+    by_key: dict[str, dict] = {}  # key -> {"json": its stat, "safetensors": its stat}
+    left = []  # files of no entry
+    try:
+        files = [e for e in os.scandir(cache_dir) if SHARED_FILE.fullmatch(e.name)]
+    except OSError:  # no folder yet
+        return []
+    for e in files:
+        key, _, kind = e.name.partition(".")
+        try:
+            info = os.stat(e.path)  # (not e.stat(): on Windows that is what the folder's listing says)
+        except OSError:  # deleted since the listing
+            continue
+        if kind in ("json", "safetensors"):
+            by_key.setdefault(key, {})[kind] = info
+        else:
+            left.append((info.st_mtime, e.path))
+    for key in [k for k, found in by_key.items() if "json" not in found]:
+        left.append((by_key.pop(key)["safetensors"].st_mtime, _paths(cache_dir, key)[1]))
+    removed, total = [], 0
+    newest = sorted(by_key.items(), key=lambda x: x[1]["json"].st_mtime, reverse=True)
+    for n, (key, found) in enumerate(newest, 1):
+        size = sum(x.st_size for x in found.values())
+        if n > SHARED_KEEP or total + size > SHARED_BYTES or now - found["json"].st_mtime > SHARED_DAYS * 86400:
+            remove(cache_dir, key)
+            removed.append(key)
+        else:
+            total += size
+    for mtime, path in left:
+        if now - mtime > 86400:  # (a newer one can be another process's, still being written)
+            try:
+                os.unlink(path)
             except OSError:
                 pass
     return removed
@@ -417,11 +477,31 @@ def held_out_key(cache_dir, fingerprint: str) -> str | None:
 
 
 # ------------------------------------------------------------------------------------------------ the hook
-def cached_build(build_fn, cfg_data, tokenizer, *, max_tokens: int, cache_dir, write: bool = True, **start):
-    """build_fn(cfg_data, tokenizer, max_tokens=..., **start) through the cache in `cache_dir`: a valid entry is loaded
-    ("hit"), else the data is built ("miss") and, with `write`, stored. Without `write` nothing is created (the
-    trainer's --check, --fit-check and a resume before its checks pass). The report gets `cache` and `cache_key`.
-    `start`: `history` and `only_new` of a continued run (also part of the key)."""
+def _share(folder, key: str, build, cfg, tokenizer, *, max_tokens: int, **start) -> None:
+    """Store a build in the shared folder, unless it is too large to stay there or its files changed while it was made
+    (the key is of what they were)."""
+    from . import DataError
+
+    if _paths(folder, key)[0].is_file():  # another process was faster
+        return
+    if 8 * sum(len(s.input_ids) for s in [*build.train, *build.held_out]) > SHARED_BYTES:  # (prune_shared deletes it)
+        return
+    try:
+        same = cache_key(cfg, tokenizer, max_tokens=max_tokens, **start) == key
+    except (DataError, OSError, UnicodeEncodeError):
+        same = False
+    if same:
+        save(folder, key, build, shared=True)
+
+
+def cached_build(build_fn, cfg_data, tokenizer, *, max_tokens: int, cache_dir, write: bool = True, shared_dir=None,
+                 read: bool = True, **start):
+    """build_fn(cfg_data, tokenizer, max_tokens=..., **start) through the cache in `cache_dir` and the one in
+    `shared_dir` (either can be None): a valid entry is loaded ("hit", "shared"), else the data is built ("miss") and,
+    with `write`, stored. Without `write` nothing is created in `cache_dir` (the trainer's --check, --fit-check and a
+    resume before its checks pass); a build goes into `shared_dir` either way. Without `read` the data is always built
+    (Check data, whose build_fn collects more than an entry holds). The report gets `cache` and `cache_key`. `start`:
+    `history` and `only_new` of a continued run (also part of the key)."""
     from . import DataError, _data_config
 
     cfg = _data_config(cfg_data)
@@ -432,18 +512,29 @@ def cached_build(build_fn, cfg_data, tokenizer, *, max_tokens: int, cache_dir, w
         state = None
     else:
         state = "off" if key is None else None
-    if key is not None:
+    if shared_dir is not None:
+        if key is not None:  # its use is noted before it is read, so that no other process prunes it meanwhile
+            try:
+                os.utime(_paths(shared_dir, key)[0])
+            except OSError:
+                pass
+        prune_shared(shared_dir)
+    for how, folder in (("hit", cache_dir), ("shared", shared_dir)):
+        if key is None or folder is None or not read:
+            continue
         t0 = time.perf_counter()
         try:
-            hit = load(cache_dir, key, cfg, tokenizer, max_tokens=max_tokens)
+            hit = load(folder, key, cfg, tokenizer, max_tokens=max_tokens)
         except CacheInvalid as e:
             log.warning("Data cache %s is not valid (%s): building the data again", key[:12], e)
-            if write:
-                remove(cache_dir, key)
+            if write or how == "shared":
+                remove(folder, key)
             hit = None
         if hit is not None:
-            hit.report.update(cache="hit", cache_key=key)
-            log.info("Data cache hit %s (%d train / %d held out samples, %.1f s)", key[:12], len(hit.train),
+            if how == "shared" and write and cache_dir is not None:
+                save(cache_dir, key, hit)
+            hit.report.update(cache=how, cache_key=key)
+            log.info("Data cache %s %s (%d train / %d held out samples, %.1f s)", how, key[:12], len(hit.train),
                      len(hit.held_out), time.perf_counter() - t0)
             return hit
     build = build_fn(cfg, tokenizer, max_tokens=max_tokens, **start)
@@ -453,8 +544,10 @@ def cached_build(build_fn, cfg_data, tokenizer, *, max_tokens: int, cache_dir, w
             log.info("Data cache off: the tokenizer has no files or serialisation to key it by")
         return build
     build.report = json.loads(json.dumps(build.report, default=str))  # as a hit returns it (lists, string keys)
-    if write:
+    if write and cache_dir is not None:
         save(cache_dir, key, build)
+    if shared_dir is not None:
+        _share(shared_dir, key, build, cfg, tokenizer, max_tokens=max_tokens, **start)
     build.report.update(cache="miss", cache_key=key)
     log.info("Data cache miss %s%s", key[:12], "" if write else " (not written)")
     return build

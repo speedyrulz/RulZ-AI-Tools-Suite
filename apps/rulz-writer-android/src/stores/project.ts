@@ -1,8 +1,10 @@
 import { toast } from 'sonner'
 import { create } from 'zustand'
 import type { NovelProjectState, NovelProjectSummary, NovelStatePatchResult, NovelTrashItem, OutlineExpect, OutlineOp, StateOp } from '@shared/novel'
+import type { PhoneProjectState } from '@shared/phone'
 import { isForeign, isNotSent, isRefused } from '../lib/autosave'
 import { errorMessage } from '../lib/format'
+import { keepSame } from '../lib/keepSame'
 import { listKey, offlineDb, projectKey, projectsPrefix, type ListCopy, type ProjectCopy } from '../lib/offlineDb'
 import { link } from '../lib/remote'
 import { findChapter, findScene, isOutlineConflict, OUTLINE_CONFLICT_MESSAGE } from '@shared/novelOutline'
@@ -19,8 +21,8 @@ interface ProjectStore {
   listFromCopy: boolean
   /** Counts the lists the computer sent (the copy is written for each). */
   listSeq: number
-  /** The open project, as the computer last sent it. */
-  state: NovelProjectState | null
+  /** The open project, as the computer last sent it. What has not changed in it keeps its object (lib/keepSame.ts). */
+  state: PhoneProjectState | null
   /**
    * The open project comes from the phone's copy and is not open on the computer (yet): scenes and the story bible can
    * be read and written, everything else needs the computer. Not set when the connection drops in mid-session.
@@ -44,7 +46,7 @@ interface ProjectStore {
   /** Another computer was chosen: nothing of the old one stays, and an open() still waiting opens nothing. */
   reset: () => void
   /** Takes what the computer says the open project is now. Refused when that is another project in the same folder. */
-  setState: (state: NovelProjectState) => void
+  setState: (state: PhoneProjectState) => void
   /** `expect`: what the fields were when editing began; a change on another screen refuses the patch (shows the toast). */
   patchOutline: (ops: OutlineOp[], expect?: OutlineExpect[]) => Promise<boolean>
   /**
@@ -78,6 +80,15 @@ const computerId = (): string => currentComputer()?.id ?? ''
 const invoke: typeof link.invoke = (channel, ...args) => (isOtherComputer() ? Promise.reject(notYet()) : link.invoke(channel, ...args))
 /** The project on the computer is not the one that is open here (its folder was replaced or renamed). */
 const isOther = (open: NovelProjectState, now: NovelProjectState): boolean => isForeign({ projectId: open.project?.id }, now.project?.id)
+/**
+ * What the computer answered with, over the state that is open here. Always an object of its own, also when nothing in it
+ * is new: that the computer has answered is news by itself (search and the copies on this phone go by it).
+ */
+const answered = (open: PhoneProjectState | null, now: PhoneProjectState): PhoneProjectState => (open?.folder === now.folder ? { ...keepSame(open, now) } : now)
+/** The states that came with a change event. */
+const news = new WeakSet<object>()
+/** The state is one the computer told of by itself, not an answer to this phone. */
+export const isNews = (state: PhoneProjectState): boolean => news.has(state)
 /** A project is being opened again on a new connection (see reopen). */
 let reopening: { folder: string; done: Promise<void> } | null = null
 /** A copy for the computer that is chosen now; null when there is none. */
@@ -226,7 +237,7 @@ export const useProject = create<ProjectStore>((set, get) => {
         }
         if (mine !== epoch) continue
         if (isOther(open, state)) return refuseOther(open)
-        set({ state, fromCopy: false, copyRefused: '' })
+        set({ state: answered(open, state), fromCopy: false, copyRefused: '' })
         return
       } finally {
         release()
@@ -326,7 +337,7 @@ export const useProject = create<ProjectStore>((set, get) => {
           if (open?.folder !== folder) return
           // Looked at also when a newer reload started: the editors wait for this very answer, not for that one.
           if (isOther(open, state)) refuseOther(open)
-          else if (mine === epoch) set({ state })
+          else if (mine === epoch) set({ state: answered(open, state) })
         } catch (e) {
           // Without a connection there is nothing to tell: the next one opens it again.
           if (mine === epoch && !isNotSent(e)) toast.error(`Couldn’t open the project again: ${errorMessage(e)}`)
@@ -357,7 +368,7 @@ export const useProject = create<ProjectStore>((set, get) => {
       const open = get().state
       // Another project was put in its folder: the one open here stays, or the editors would save its text into that one.
       if (open && open.folder === state.folder && isOther(open, state)) refuseOther(open)
-      else set({ state })
+      else set({ state: isNews(state) ? state : answered(open, state) })
     },
 
     patchOutline: async (ops, expect) => {
@@ -437,7 +448,8 @@ export const useProject = create<ProjectStore>((set, get) => {
       try {
         const project = await invoke('novel:projectPatch', folder, { modelId })
         const s = get().state
-        if (s && s.folder === folder) get().setState({ ...s, project })
+        // (Put together here, so the computer's mark for the state it sent is not this one's.)
+        if (s && s.folder === folder) get().setState({ ...s, project, mark: undefined })
       } catch (e) {
         toast.error(errorMessage(e))
       }
@@ -480,12 +492,48 @@ setOnScreen(() => {
   return state && !copyRefused ? state.folder : null
 })
 
+/**
+ * The state the computer tells of a project, when that one is open here. (Not while it is open from the copy: the answer
+ * to opening it brings the whole state, and the editors follow it.)
+ */
+function takeNews(folder: string, now: (open: PhoneProjectState) => PhoneProjectState): void {
+  const { state: open, fromCopy } = useProject.getState()
+  if (!open || open.folder !== folder || fromCopy) return
+  const state = keepSame(open, now(open))
+  // Nothing in it is new (a save that left the word count as it was): nothing to draw, look through or write.
+  if (state === open) return
+  news.add(state)
+  useProject.getState().setState(state)
+}
+
+/** Asks for the whole state of the open project again (one request at a time). */
+let asking = false
+async function askForState(folder: string): Promise<void> {
+  if (asking) return
+  asking = true
+  const release = holdProject(folder)
+  try {
+    const state = await openProject(folder)
+    const { state: open, fromCopy } = useProject.getState()
+    if (open?.folder === folder && !fromCopy) useProject.getState().setState(state)
+  } catch {
+    // The next change or connection brings it.
+  } finally {
+    asking = false
+    release()
+  }
+}
+
 /** Applies events from the computer: the project state changed (outline, project, bible, state). */
 export function listenForProjectChanges(): void {
   link.on('novel:changed', (change) => {
-    if (change.kind !== 'state') return
-    const { state: s, fromCopy } = useProject.getState()
-    // (Not while it is open from the copy: the answer to opening it brings the whole state, and the editors follow it.)
-    if (s && s.folder === change.folder && !fromCopy) useProject.getState().setState(change.state)
+    if (change.kind === 'state') takeNews(change.folder, () => change.state)
+  })
+  link.on('novel:words', ({ folder, mark, words }) => {
+    const { state: open, fromCopy } = useProject.getState()
+    if (!open || open.folder !== folder || fromCopy) return
+    if (open.mark === mark) takeNews(folder, () => ({ ...open, words }))
+    // These counts go with a state this phone was sent and did not take (it was going to another project, say).
+    else void askForState(folder)
   })
 }

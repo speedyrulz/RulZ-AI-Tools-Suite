@@ -550,7 +550,7 @@ function changeOf(item: unknown): UpdateStateChange | null {
   return null
 }
 
-/** Like parseCheckReply but with the error instead of a throw. */
+/** At most 20 findings, values trimmed, unknown types and empty quote/problem dropped. */
 export function parseCheckReplyResult(raw: string): Parsed<CheckReply> {
   const parsed = parseReply(raw, lenientReply('findings'))
   if (!parsed.ok) return parsed
@@ -558,26 +558,12 @@ export function parseCheckReplyResult(raw: string): Parsed<CheckReply> {
   return { ok: true, value: { findings: findings.slice(0, MAX_FINDINGS) } }
 }
 
-/** At most 20 findings, values trimmed, unknown types and empty quote/problem dropped. Throws when the reply is not the expected JSON. */
-export function parseCheckReply(text: string): CheckReply {
-  const result = parseCheckReplyResult(text)
-  if (!result.ok) throw new Error(result.error)
-  return result.value
-}
-
-/** Like parseUpdateStateReply but with the error instead of a throw. */
+/** Unknown ops and kinds dropped, values one line and at most 300 characters. */
 export function parseUpdateStateReplyResult(raw: string): Parsed<UpdateStateReply> {
   const parsed = parseReply(raw, lenientReply('changes'))
   if (!parsed.ok) return parsed
   const changes = parsed.value.map(changeOf).filter((change): change is UpdateStateChange => change !== null)
   return { ok: true, value: { changes } }
-}
-
-/** Unknown ops and kinds dropped, values one line and at most 300 characters. Throws when the reply is not the expected JSON. */
-export function parseUpdateStateReply(text: string): UpdateStateReply {
-  const result = parseUpdateStateReplyResult(text)
-  if (!result.ok) throw new Error(result.error)
-  return result.value
 }
 
 /** The system prompt of a character interview (stage 3). */

@@ -26,11 +26,6 @@ export interface WalkOptions {
 /** A file or folder that vanished while measuring is not a problem; anything else is. */
 const gone = (e: unknown): boolean => ['ENOENT', 'ENOTDIR'].includes((e as NodeJS.ErrnoException)?.code ?? '')
 
-/** Reads the next entry of an opened folder: the entry, null at the end of the folder, or throws on a read error. */
-async function nextEntry(handle: { read: () => Promise<{ name: string } | null> }): Promise<{ name: string } | null> {
-  return handle.read()
-}
-
 /**
  * The size of everything below `root`, in bytes (a file's own size, not the space it takes on the disk). A symlink or
  * junction is counted as the link itself and never followed, so a link back up the tree can't loop and a link to another
@@ -66,7 +61,7 @@ export async function folderSize(root: string, o: WalkOptions = {}): Promise<num
         while (names.length < BATCH && !aborted()) {
           let entry
           try {
-            entry = await nextEntry(handle)
+            entry = await handle.read()
           } catch (e) {
             // A read error is not the end of the folder: what was not read is missing from the total.
             if (!gone(e)) o.onUnreadable?.()
@@ -165,7 +160,7 @@ export async function measureInstall(dir: string, o: WalkOptions = {}): Promise<
       if (o.signal?.aborted) break
       let entry
       try {
-        entry = await nextEntry(handle)
+        entry = await handle.read()
       } catch (e) {
         if (!gone(e)) o.onUnreadable?.()
         break
@@ -180,22 +175,20 @@ export async function measureInstall(dir: string, o: WalkOptions = {}): Promise<
 }
 
 async function measureTop(dir: string, name: string, sizes: Sizes, o: WalkOptions): Promise<void> {
-  {
-    const path = join(dir, name)
-    let st
-    try {
-      st = await lstat(path)
-    } catch (e) {
-      if (!gone(e)) o.onUnreadable?.()
-      return
-    }
-    o.onEntries?.(1)
-    // A link is named like a folder would be, but only the link itself is counted.
-    const isDir = st.isDirectory() || st.isSymbolicLink()
-    const kind = classifyTopLevel(name, isDir)
-    const size = st.isDirectory() && !st.isSymbolicLink() ? await folderSize(path, o) : st.size
-    sizes[kind] += size
+  const path = join(dir, name)
+  let st
+  try {
+    st = await lstat(path)
+  } catch (e) {
+    if (!gone(e)) o.onUnreadable?.()
+    return
   }
+  o.onEntries?.(1)
+  // A link is named like a folder would be, but only the link itself is counted.
+  const isDir = st.isDirectory() || st.isSymbolicLink()
+  const kind = classifyTopLevel(name, isDir)
+  const size = st.isDirectory() && !st.isSymbolicLink() ? await folderSize(path, o) : st.size
+  sizes[kind] += size
 }
 
 /** Whether a root folder is there: 'no' only for "not there"; any other failure (no access, a disk error) is 'unknown'. */

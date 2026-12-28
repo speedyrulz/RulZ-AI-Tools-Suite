@@ -90,7 +90,7 @@ def test_cli_runs_as_a_module(tiny_model_dir, tmp_path):
     assert list((job / "exports").glob("adapter-*/*.gguf")) and not (job / "export").exists()
 
 
-def test_cli_with_check_writes_logits_check_json(tmp_path_factory):
+def test_cli_with_check_writes_logits_check_json(tmp_path_factory, monkeypatch):
     tok = real_tokenizer_dir()
     if tok is None or not have_converters() or not have_perplexity():
         pytest.skip("needs llama.cpp's converters and llama-perplexity, and the real Qwen3 tokenizer files")
@@ -98,12 +98,8 @@ def test_cli_with_check_writes_logits_check_json(tmp_path_factory):
     base = build_real_tok_base(root / "base", tok)
     peft = make_peft_adapter(base, root / "peft")
     job = make_job(root, base, None)
-    import os
-    os.environ["RULZ_LLM_TRAINER_CACHE"] = str(root / "cache")
-    try:
-        code = cli.main([str(job), "--peft-dir", str(peft), "--check"])
-    finally:
-        del os.environ["RULZ_LLM_TRAINER_CACHE"]
+    monkeypatch.setenv("RULZ_LLM_TRAINER_CACHE", str(root / "cache"))
+    code = cli.main([str(job), "--peft-dir", str(peft), "--check"])
     assert code == 0
     data = json.loads((job / "export" / "logits_check.json").read_text(encoding="utf-8"))
     assert data["passed"] is True and len(list((job / "export").glob("*.gguf"))) == 1

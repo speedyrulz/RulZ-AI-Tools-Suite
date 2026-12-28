@@ -78,7 +78,7 @@ export function App(props: { store: FileManagerStore; thumbs: ThumbLoader }): Re
 
   // free space of the drives changes while the window is away
   useEffect(() => {
-    const onFocus = (): void => void store.refreshDrives()
+    const onFocus = (): void => void store.refreshDrives(true)
     window.addEventListener('focus', onFocus)
     return () => window.removeEventListener('focus', onFocus)
   }, [store])

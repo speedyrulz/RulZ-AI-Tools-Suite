@@ -1,6 +1,7 @@
 import { ArrowLeft, Download, Eye, MoreHorizontal, PanelRightClose, PanelRightOpen, Pencil, Shuffle, Signpost, Square } from 'lucide-react'
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { childForChoice, pathTo, type Adventure, type AdventureNode } from '@shared/adventure'
+import { useGrowBack } from '../../hooks/useGrowBack'
 import { isRunning, jobStatusText, liveView, siblingIndex, stepLine } from '../../lib/adventure'
 import { cn } from '../../lib/format'
 import { useAdventure } from '../../stores/adventure'
@@ -38,6 +39,7 @@ export function PlayView() {
   const [editId, setEditId] = useState<string | null>(null)
   const [confirm, setConfirm] = useState<{ kind: 'choices' | 'delete'; id: string } | null>(null)
   const [typed, setTyped] = useState('')
+  const scroller = useRef<HTMLDivElement>(null)
   const endRef = useRef<HTMLDivElement>(null)
   /** False while the reader has scrolled up from the end. */
   const pinned = useRef(true)
@@ -51,6 +53,15 @@ export function PlayView() {
     return live.kind === 'passage' && live.replaces ? p.filter((n) => n.id !== live.replaces) : p
   }, [adv, position, live.kind === 'passage' ? live.replaces : null])
 
+  const toEnd = (): void => endRef.current?.scrollIntoView?.({ block: 'end' })
+  // A long story opens with its newest passages, like a chat: drawing all of them in one go froze the window.
+  const start = useGrowBack(path.length, scroller, pinned, (el) => {
+    toEnd()
+    // The passages added above moved the end down the page. A reader who moves up from here must be let go, also when the
+    // browser tells of both in one scroll event.
+    lastTop.current = el.scrollTop
+  })
+
   // Keep the newest text in view while it is written, unless the reader scrolled up. A new passage and going somewhere else
   // in the story start at the end again; the position also moves when a passage is done, which is not going somewhere.
   const streamLength = live.kind === 'passage' ? live.job.text.length : 0
@@ -61,7 +72,7 @@ export function PlayView() {
     const begun = live.kind === 'passage' && before.kind !== 'passage'
     const done = before.kind === 'passage' && position === job?.resultNodeId
     if (begun || (before.position !== position && !done)) pinned.current = true
-    if (pinned.current) endRef.current?.scrollIntoView?.({ block: 'end' })
+    if (pinned.current) toEnd()
   }, [position, streamLength, live.kind])
 
   const actions: PassageActions = useMemo(
@@ -133,6 +144,7 @@ export function PlayView() {
 
       <div className="flex min-h-0 flex-1">
         <div
+          ref={scroller}
           className="min-w-0 flex-1 overflow-y-auto"
           onScroll={(e) => {
             const el = e.currentTarget
@@ -161,7 +173,8 @@ export function PlayView() {
               </div>
             )}
 
-            {path.map((n, i) => {
+            {path.slice(start).map((n, k) => {
+              const i = start + k
               const sib = siblingIndex(adv, n.id)
               return (
                 <Fragment key={n.id}>

@@ -14,6 +14,8 @@ Below grouping is what helps the user to clean up: merge suggestions, likeness, 
 from __future__ import annotations
 
 import hashlib
+import math
+import time
 from dataclasses import dataclass
 from typing import Callable
 
@@ -31,6 +33,7 @@ TREE_FACES = 20_000  # no more faces are compared all with all in _tree (twice a
 # How alike the faces of two groups are on average (_tree), against how alike their average faces are: about half, as
 # two photos of one person are far from equal. This times the match level is where two groups are no longer one person.
 ON_AVERAGE = 0.5
+THREADS_FROM = 1000  # fewer faces are looked through by one thread: quick enough, and nothing has to be waited for
 TRIES = 3  # how often a pass goes over the groups again that an answer of the user came in between
 
 
@@ -97,6 +100,31 @@ def _union(parent: np.ndarray, u: np.ndarray, v: np.ndarray) -> None:
 Joins = tuple[np.ndarray, np.ndarray, np.ndarray]
 
 
+def _looker() -> Callable[[np.ndarray, int], np.ndarray]:
+    """What gives ``vecs @ vecs[i]`` in the many small looks of ``_tree``: by all processor threads, or by this one alone.
+
+    The matrix product wakes all threads for a few thousand rows and waits for the last of them. On an idle PC that is
+    four times as quick as one thread, next to a scan (or any other program that keeps the cores busy) up to a hundred
+    times as slow. So both are timed, and once the threads have lost more than they gained they rest for a second."""
+    row, gained, rest_till = math.inf, 0.002, time.perf_counter() + 0.002  # row: seconds this thread takes for one
+
+    def look(vecs: np.ndarray, i: int) -> np.ndarray:
+        nonlocal row, gained, rest_till
+        start = time.perf_counter()
+        if start < rest_till or row == math.inf or len(vecs) < THREADS_FROM:
+            sims = np.vecdot(vecs, vecs[i])
+            row = min(row, (time.perf_counter() - start) / len(vecs))
+            return sims
+        sims = vecs @ vecs[i]
+        end = time.perf_counter()
+        gained = min(gained + row * len(vecs) - (end - start), 0.1)  # hiccups are forgiven, a busy PC is not
+        if gained < 0:
+            gained, rest_till = 0.002, end + 1  # they get some looks to wake up in
+        return sims
+
+    return look
+
+
 def _tree(vecs: np.ndarray, level: float, apart: np.ndarray | None = None) -> Joins:
     """Join the faces (rows of ``vecs``) that look most alike, then the groups that do, as long as the faces of two
     groups are at least ``level`` (above 0) alike on average. Returns the joins: how alike, a row of the one, a row of
@@ -126,7 +154,7 @@ def _tree(vecs: np.ndarray, level: float, apart: np.ndarray | None = None) -> Jo
     height = np.full(len(rows), np.inf)  # a group's last join
     done = np.zeros(len(rows), bool)
     joins: list[tuple[float, int, int]] = []
-    left, first, chain = len(rows), 0, []
+    left, first, chain, look = len(rows), 0, [], _looker()
     while left:
         if not chain:
             if left < 0.6 * len(rows):  # what is done only costs time from here on
@@ -139,7 +167,7 @@ def _tree(vecs: np.ndarray, level: float, apart: np.ndarray | None = None) -> Jo
                 first += 1
             chain.append(first)
         i = chain[-1]
-        sims = mean @ mean[i]  # what is done is all zeros: below every level
+        sims = look(mean, i)  # what is done is all zeros: below every level
         sims[i] = -1
         if foes.get(i):
             sims[list(foes[i])] = -1
@@ -219,7 +247,8 @@ def _in_videos(db: Database) -> bool:
     return db.one("SELECT 1 FROM faces WHERE from_ms IS NOT NULL LIMIT 1") is not None
 
 
-def cluster(db: Database, threshold: float | None = None, should_stop: Callable[[], bool] | None = None) -> dict:
+def cluster(db: Database, threshold: float | None = None, should_stop: Callable[[], bool] | None = None,
+            since: int | None = None) -> dict:
     """Give the faces without a person one: someone the library knows, or a new group.
 
     The faces in photos first, as if there were no videos (but for the faces in them the user put to someone). Then
@@ -228,10 +257,15 @@ def cluster(db: Database, threshold: float | None = None, should_stop: Callable[
 
     ``should_stop`` is asked while the faces are compared, which takes most of the time (the better part of a minute
     with a hundred thousand of them). When it says yes, Cancelled is raised: the next call goes on with the faces that
-    have no person yet."""
+    have no person yet.
+
+    ``since``: the newest face an earlier pass knew. Only the faces found after it are placed then, and the older ones
+    that look like one of them or are in a "not the same person" answer: thousands that no pass could place are not
+    compared with everyone again. It is for the passes while a scan runs. One without it has to follow, as an older
+    face can look like someone only by now."""
     t = threshold if threshold is not None else db.match_threshold()
-    before = _state(db, t)
-    if before == db.get_setting(_SETTLED):
+    before = _state(db, t) if since is None else None
+    if since is None and before == db.get_setting(_SETTLED):
         return {"assigned": 0, "new_people": 0}
     if not _in_videos(db):
         passes = [("person_id IS NULL", "person_id IS NOT NULL", _two_faces)]
@@ -241,10 +275,10 @@ def cluster(db: Database, threshold: float | None = None, should_stop: Callable[
                    f"person_id IS NOT NULL AND ({_SURE} OR {_BEST_OF_VIDEOS})", _seen_enough)]
     assigned = new_people = 0
     for candidates, known, enough in passes:
-        a, n = _cluster_pass(db, t, candidates, known, enough, should_stop)
+        a, n = _cluster_pass(db, t, candidates, known, enough, should_stop, since)
         assigned, new_people = assigned + a, new_people + n
     db.cleanup_people()
-    if not assigned and _state(db, t) == before:  # nothing left to do, until something here changes
+    if since is None and not assigned and _state(db, t) == before:  # nothing left to do, until something here changes
         db.set_setting(_SETTLED, before)
     return {"assigned": assigned, "new_people": new_people}
 
@@ -356,18 +390,27 @@ def _best_single(block: np.ndarray, known: np.ndarray, starts: np.ndarray) -> np
 
 def _cluster_pass(db: Database, t_assign: float, candidates: str, known_where: str,
                   enough: Callable[[Database, list[int]], bool], should_stop: Callable[[], bool] | None = None,
-                  tries: int = TRIES) -> tuple[int, int]:
+                  since: int | None = None, tries: int = TRIES) -> tuple[int, int]:
     """(faces that got a person, new people). ``candidates`` and ``known_where``: which faces to place, and which to
-    compare them with. ``enough``: whether these faces may be a new person."""
+    compare them with. ``enough``: whether these faces may be a new person. ``since``: see ``cluster``."""
     t_link = t_assign + 0.05  # stricter for building new groups, to avoid chaining strangers together
     check = _checker(should_stop)
 
-    cand_ids, _, cand = db.embeddings(candidates)
+    cand_ids, _, cand = db.embeddings(candidates if since is None else f"{candidates} AND id>{since}")
     if len(cand_ids) == 0:
         return 0, 0
+    pairs = db.not_same_pairs()
+    if since is not None:
+        old_ids, _, old = db.embeddings(f"{candidates} AND id<={since}")
+        # Those of the pairs always: they keep a new face away from the person they were told apart from (_keep_apart).
+        near = np.isin(old_ids, np.array(pairs, np.int64))
+        step = _rows_per_block(len(cand_ids))
+        for lo in range(0, len(old_ids), step):
+            check()
+            near[lo:lo + step] |= (old[lo:lo + step] @ cand.T >= t_link).any(1)
+        cand_ids, cand = np.concatenate([old_ids[near], cand_ids]), np.concatenate([old[near], cand])
     fresh = {r[0] for r in db.q("SELECT id FROM faces WHERE person_id IS NULL AND assigned_by IS NULL")}
     rejected = db.rejected_pairs()
-    pairs = db.not_same_pairs()
     owner = {f: p for f, p in db.q("SELECT id, person_id FROM faces WHERE person_id IS NOT NULL AND id IN "
                                    "(SELECT a FROM not_same UNION SELECT b FROM not_same)")} if pairs else {}
     # A face never goes to a person holding a face it is paired with, just as to one it was rejected from.
@@ -476,7 +519,7 @@ def _cluster_pass(db: Database, t_assign: float, candidates: str, known_where: s
             n_assigned += db.conn.executemany("UPDATE faces SET person_id=?, assigned_by='auto' WHERE id=?",
                                               [(pid, fid) for fid in still]).rowcount
     if again and tries > 1:
-        more, n = _cluster_pass(db, t_assign, candidates, known_where, enough, should_stop, tries - 1)
+        more, n = _cluster_pass(db, t_assign, candidates, known_where, enough, should_stop, since, tries - 1)
         return n_assigned + more, n_new + n
     return n_assigned, n_new
 

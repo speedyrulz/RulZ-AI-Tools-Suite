@@ -253,10 +253,11 @@ function renderJobs(v) {
       <div class="jobs-layout"><div class="job-list" id="job-list"></div><div class="detail" id="detail"></div></div></div>`;
     $('#to-new', v).addEventListener('click', () => setPage('new'));
     S.logJob = null;
+    S.listHtml = null;
   }
   if (!S.selected || !jobs.find((j) => j.id === S.selected)) S.selected = jobs[0]?.id || null;
   const list = $('#job-list', v);
-  list.innerHTML = jobs.length ? jobs.map((j) => {
+  const html = jobs.length ? jobs.map((j) => {
     const cost = costOf(j);
     return `<button class="job-row" data-id="${esc(j.id)}" aria-current="${j.id === S.selected}">
       <div class="job-row__top"><span class="job-row__name">${esc(j.name)}</span>${statusBadge(j.status)}</div>
@@ -266,7 +267,10 @@ function renderJobs(v) {
       ${j.started ? `<span class="tabular">${icon('clock', 'rz-icon-sm')}${duration(j.elapsed)}</span>` : ''}
       ${cost ? `<span class="tabular">${esc(cost.value)}</span>` : ''}</div></button>`;
   }).join('') : `<div class="card empty">${icon('layers')}<div>No jobs yet.</div><div class="caption">Start one from <b>New job</b>.</div></div>`;
-  list.querySelectorAll('.job-row').forEach((b) => b.addEventListener('click', () => { S.selected = b.dataset.id; S.logJob = null; renderJobs(v); }));
+  if (html !== S.listHtml) {  // most polls bring nothing new
+    S.listHtml = list.innerHTML = html;
+    list.querySelectorAll('.job-row').forEach((b) => b.addEventListener('click', () => { S.selected = b.dataset.id; S.logJob = null; renderJobs(v); }));
+  }
   renderDetail($('#detail', v));
 }
 
@@ -606,7 +610,11 @@ function renderSettings(v) {
 
 // ---- polling ----
 let lostSince = 0;
+let asking = 0;
+let askedAt = 0;
 async function refresh() {
+  asking++;
+  askedAt = Date.now();
   try {
     S.state = await api('/api/state');
     lostSince = 0;
@@ -618,7 +626,10 @@ async function refresh() {
   } catch (e) {
     if (!lostSince) lostSince = Date.now();
     if (Date.now() - lostSince > 4000) $('#running-card').innerHTML = '<strong>App not reachable</strong>It may have quit. Start it again from the RulZ launcher.';
-  }
+  } finally { asking--; }
 }
-setInterval(refresh, 1500);
+// Never a second question while the app still works on the first. A hidden window asks once a minute only, so that the
+// app does not quit as unused.
+setInterval(() => { if (!asking && (!document.hidden || Date.now() - askedAt >= 60000)) refresh(); }, 1500);
+document.addEventListener('visibilitychange', () => { if (!document.hidden && !asking) refresh(); });
 refresh();

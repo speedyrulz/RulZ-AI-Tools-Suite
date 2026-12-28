@@ -450,7 +450,7 @@ _status_ids_lock = threading.Lock()
 
 def status_run_id(folder) -> tuple[bool, str | None]:
     """(status.json could be read as a JSON object, its run_id or None), read again only when the file changed. The
-    stamp is (mtime_ns, size, file id): the trainer replaces status.json atomically at every step, which gives it a new
+    stamp is (mtime_ns, size, file id): the trainer replaces status.json atomically at every write, which gives it a new
     file id even when a clock tick and the size are the same; only an in-place rewrite of the same size within one tick
     could be missed. A file that cannot be read now (locked, torn) is not kept."""
     if folder is None:

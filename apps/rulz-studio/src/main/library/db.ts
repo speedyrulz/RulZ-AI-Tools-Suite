@@ -1,7 +1,7 @@
 // The library index: a node:sqlite file that can always be rebuilt from the settings files next to the pictures.
 import { existsSync, mkdirSync, rmSync } from 'node:fs'
 import { dirname } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
+import { DatabaseSync, type StatementSync } from 'node:sqlite'
 import type { GalleryQuery } from '@shared/gallery'
 import type { LibraryItem, LibraryPage } from '@shared/types'
 import { WORKFLOW_RECIPE_ID } from '@shared/workflows'
@@ -37,6 +37,16 @@ CREATE TABLE tags (
   PRIMARY KEY (id, tag_lc)
 );
 CREATE INDEX idx_tags_lc ON tags(tag_lc);
+`
+
+/** Indexes that came later than the schema. An index file without them is still good, so the version stays the same: a new
+ *  one would read the whole library again, and an older RulZ Render could not go on with the file. Without them the
+ *  filters and orders below read every row, its long json included. */
+const LATER_INDEXES = `
+CREATE INDEX IF NOT EXISTS idx_items_kind ON items(kind, created_at, id);
+CREATE INDEX IF NOT EXISTS idx_items_family ON items(family, created_at, id);
+CREATE INDEX IF NOT EXISTS idx_items_rating ON items(rating, created_at, id);
+CREATE INDEX IF NOT EXISTS idx_items_batch ON items(batch_id);
 `
 
 /** A row here means the index was made empty and has not yet been filled from a readable library folder. */
@@ -90,12 +100,25 @@ function likeEscape(s: string): string {
 }
 
 export class LibraryIndex {
+  /** Kept ready: while a LoRA test runs, each job notice asks for every finished picture of it. */
+  private readonly oneItem: StatementSync
+  private readonly anyItem: StatementSync
+
   private constructor(
     private db: DatabaseSync,
     /** true when the index is empty and must be rebuilt from the settings files: the file was missing, damaged or of
      *  another version, and no rebuild from a readable library folder has finished since (see markScanned). */
     readonly fresh: boolean
-  ) {}
+  ) {
+    try {
+      db.exec(LATER_INDEXES)
+    } catch (e) {
+      // a full disk, say: the queries are only slower without them, and the next start tries again
+      console.warn(`RulZ Render: could not add indexes to the library index: ${e instanceof Error ? e.message : String(e)}`)
+    }
+    this.oneItem = db.prepare('SELECT json FROM items WHERE id = ?')
+    this.anyItem = db.prepare('SELECT 1 AS x FROM items WHERE id = ?')
+  }
 
   static open(path: string): LibraryIndex {
     mkdirSync(dirname(path), { recursive: true })
@@ -211,12 +234,20 @@ export class LibraryIndex {
   }
 
   get(id: string): LibraryItem | null {
-    const r = this.db.prepare('SELECT json FROM items WHERE id = ?').get(id) as Row | undefined
+    const r = this.oneItem.get(id) as Row | undefined
     return r ? (JSON.parse(String(r.json)) as LibraryItem) : null
   }
 
   has(id: string): boolean {
-    return this.db.prepare('SELECT 1 AS x FROM items WHERE id = ?').get(id) !== undefined
+    return this.anyItem.get(id) !== undefined
+  }
+
+  /** See Library.testPictures(). */
+  testPictures(testId: string, jobIds: string[]): { id: string; jobId: string }[] {
+    const own = jobIds.length > 0 ? `(test_id = ? OR job_id IN (${jobIds.map(() => '?').join(', ')}))` : 'test_id = ?'
+    // The "+" as in query(): the index of kind would walk through every picture of the library, for each test.
+    const rows = this.db.prepare(`SELECT id, job_id FROM items WHERE ${own} AND +kind = 'image' ORDER BY created_at ASC, id ASC`).all(testId, ...jobIds) as Row[]
+    return rows.map((r) => ({ id: String(r.id), jobId: String(r.job_id) }))
   }
 
   hasJob(jobId: string): boolean {
@@ -235,6 +266,9 @@ export class LibraryIndex {
   query(q: GalleryQuery, opts: { hideWorkflowText?: boolean; jobIds?: string[] } = {}): LibraryPage {
     const where: string[] = []
     const args: (string | number)[] = []
+    // A test, a tag or a batch names few pictures and is looked up first. The "+" keeps SQLite from taking the index of
+    // one of these other columns instead, which can match most of the library.
+    const plus = q.testId || q.tag?.trim() || q.batchId ? '+' : ''
     const like = (col: string, s: string): void => {
       where.push(`${col} LIKE ? ESCAPE '\\'`)
       args.push(`%${likeEscape(s.toLowerCase())}%`)
@@ -247,7 +281,7 @@ export class LibraryIndex {
       }
     }
     if (q.family) {
-      where.push('family = ?')
+      where.push(`${plus}family = ?`)
       args.push(String(q.family))
     }
     if (q.recipeId) {
@@ -261,7 +295,7 @@ export class LibraryIndex {
       args.push(q.tag.trim().toLowerCase())
     }
     if (q.kind === 'image' || q.kind === 'grid' || q.kind === 'video') {
-      where.push('kind = ?')
+      where.push(`${plus}kind = ?`)
       args.push(q.kind)
     }
     if (q.testId) {
@@ -275,7 +309,7 @@ export class LibraryIndex {
       args.push(q.batchId)
     }
     if (q.minRating !== undefined && q.minRating > 0) {
-      where.push('rating >= ?')
+      where.push(`${plus}rating >= ?`)
       args.push(q.minRating)
     }
     if (q.from !== undefined) {

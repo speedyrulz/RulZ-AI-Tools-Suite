@@ -3,13 +3,15 @@ import { createServer, type IncomingMessage, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import type { Duplex } from 'node:stream'
 import { WebSocket, WebSocketServer, type RawData } from 'ws'
-import { PHONE_EVENTS, PHONE_PATH, PHONE_PROTOCOL, type PhoneClient, type PhoneEventChannel } from '@shared/phone'
+import type { NovelChange } from '@shared/novel'
+import { PHONE_EVENTS, PHONE_FEATURE_WORDS, PHONE_PATH, PHONE_PROTOCOL, type PhoneClient, type PhoneEventChannel } from '@shared/phone'
+import { markAnswer, StateEvent, type SentStates } from './projectStates'
 
 // The phone app talks to this computer over a WebSocket on the Tailscale address only. Tailscale encrypts the
 // traffic; the pairing code proves it is the owner's phone. Only the channels in PHONE_INVOKE are answered and only
 // the events in PHONE_EVENTS are sent (contract: src/shared/phone.ts).
 //
-// Phone → computer:  { t: 'hello', token, device, protocol }   then   { t: 'invoke', id, channel, args }
+// Phone → computer:  { t: 'hello', token, device, protocol, features? }   then   { t: 'invoke', id, channel, args }
 // Computer → phone:  { t: 'welcome', protocol, version, name }  { t: 'result', id, ok, value | error }
 //                    { t: 'event', channel, payload }           { t: 'denied', reason }
 
@@ -60,6 +62,8 @@ interface Conn {
   opened: number
   /** Its requests that are running. */
   running: Set<Promise<void>>
+  /** The project states it was sent; null for a phone that can't take word counts alone (projectStates.ts). */
+  states: SentStates | null
 }
 
 export function newToken(): string {
@@ -74,14 +78,17 @@ export function tokenMatches(given: unknown, expected: string): boolean {
 export class PhoneServer {
   private servers: Server[] = []
   /**
-   * Big replies (a whole adventure, a long scene) are compressed for a phone that offers it, about 4 times smaller. On
-   * a slow mobile link the phone's own sign-of-life request waits behind such a reply, and it gives up on the connection
-   * when that takes too long. Streamed text stays under the threshold. `maxPayload` counts the size after unpacking.
+   * What goes to a phone that offers it is compressed: a big reply (a whole adventure, a long scene) about 4 times
+   * smaller. On a slow mobile link the phone's own sign-of-life request waits behind such a reply, and it gives up on
+   * the connection when that takes too long. The compressor keeps its window between messages (about 300 KB of memory
+   * per phone), because text that streams is sent whole about 4 times a second and each time differs from the last by a
+   * few words. serverNoContextTakeover is left out, not false: with false a phone that asks for it would be refused.
+   * The threshold only counts for such a phone. `maxPayload` counts the size after unpacking.
    */
   private readonly wss = new WebSocketServer({
     noServer: true,
     maxPayload: 4 * 1024 * 1024,
-    perMessageDeflate: { threshold: 16 * 1024, zlibDeflateOptions: { level: 3 }, serverNoContextTakeover: true, clientNoContextTakeover: true }
+    perMessageDeflate: { threshold: 1024, zlibDeflateOptions: { level: 3 }, clientNoContextTakeover: true }
   })
   private readonly conns = new Map<string, Conn>()
   /** Connections waiting for their pairing code, and where each comes from. */
@@ -275,7 +282,8 @@ export class PhoneServer {
       const device = typeof msg.device === 'string' && msg.device.trim() ? msg.device.trim().slice(0, 60) : 'Phone'
       if (!this.dropEarlier(address, device, opened)) return ws.terminate()
       const id = randomUUID()
-      const conn: Conn = { info: { id, device, address, connectedAt: Date.now() }, ws, alive: true, owner: `phone:${id}`, opened, running: new Set() }
+      const states = Array.isArray(msg.features) && msg.features.includes(PHONE_FEATURE_WORDS) ? new Map() : null
+      const conn: Conn = { info: { id, device, address, connectedAt: Date.now() }, ws, alive: true, owner: `phone:${id}`, opened, running: new Set(), states }
       this.conns.set(id, conn)
       ws.on('pong', () => (conn.alive = true))
       ws.on('message', (d) => {
@@ -322,7 +330,8 @@ export class PhoneServer {
     const args = Array.isArray(msg.args) ? msg.args : []
     let reply: object
     try {
-      reply = { t: 'result', id, ok: true, value: await this.host.invoke(conn.owner, channel, args) }
+      const value = await this.host.invoke(conn.owner, channel, args)
+      reply = { t: 'result', id, ok: true, value: conn.states ? markAnswer(conn.states, value) : value }
     } catch (e) {
       reply = { t: 'result', id, ok: false, error: e instanceof Error ? e.message : String(e) }
     }
@@ -340,12 +349,15 @@ export class PhoneServer {
       if (typeof f !== 'string' || f === '' || !this.host.ownsProject) return
       guidedFolder = f
     }
-    const text = JSON.stringify({ t: 'event', channel, payload })
+    const change = channel === 'novel:changed' ? (payload as NovelChange) : null
+    let text: string | undefined
+    let state: StateEvent | undefined
     for (const c of this.conns.values()) {
       if (c.ws.readyState !== WebSocket.OPEN) continue
       if (guidedFolder !== null && !this.ownsSafe(c.owner, guidedFolder)) continue
       if (c.ws.bufferedAmount > MAX_BUFFERED) c.ws.terminate()
-      else c.ws.send(text)
+      else if (c.states && change?.kind === 'state') c.ws.send((state ??= new StateEvent(change.state)).textFor(c.states))
+      else c.ws.send((text ??= JSON.stringify({ t: 'event', channel, payload })))
     }
   }
 

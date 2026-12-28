@@ -124,9 +124,8 @@ export function navigate(sel: Selection, keys: readonly string[], key: NavKey, o
   return only(target)
 }
 
-/** After the list changed: forget what is gone, keep the rest. */
-export function reconcile(sel: Selection, keys: readonly string[]): Selection {
-  const present = new Set(keys)
+/** After the list changed: forget what is gone, keep the rest. `present` knows every path in the list. */
+export function reconcile(sel: Selection, present: { has(key: string): boolean }): Selection {
   let changed = false
   const selected = new Set<string>()
   for (const k of sel.selected) {

@@ -350,7 +350,7 @@ class AICard(QFrame):
                            "as the first time.".replace("searchs", "searches"),
                            ok_text="Clear", danger=True):
             self.ctx.db.ai_clear()
-            self.ctx.data_changed()
+            self.ctx.data_changed(photos=False)
             self._update()
 
 
@@ -653,7 +653,7 @@ class AIJobDialog(dialogs._Base):
         if dialogs.confirm(self, "Forget search", f"Forget “{it.data(Qt.UserRole)}” and every answer the AI gave "
                            "for it? Looking for it again asks the AI again.", ok_text="Forget", danger=True):
             self.db.ai_forget_search(it.data(Qt.UserRole + 1))
-            self.ctx.data_changed(quiet=True)
+            self.ctx.data_changed(quiet=True, photos=False)
             self._fill_saved(self.db.ai_searches())
             self._update_info()
 

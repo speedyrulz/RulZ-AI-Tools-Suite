@@ -1,11 +1,12 @@
 // Restore points for "Undo last task". With git installed, each project gets its own repository in
 // the app's data folder (never a .git inside the project, so the owner's own repositories are
 // untouched). Without git, files the agent changes are copied aside before each change.
-import { execFile, spawn } from 'node:child_process'
+import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { promises as fs, type Dirent } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { constants, setPriority, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { ChangedFile, TaskRecord } from '@shared/types'
+import { killTree } from '../agent/commands'
 import { SKIP_DIRS } from '../agent/fileTools'
 import { toRel } from '../agent/pathGuard'
 import { findProgram } from '../agent/syntaxCheck'
@@ -91,6 +92,10 @@ export interface Snapshotter {
   bringBack?(point: UndonePoint): Promise<void>
   hasUndone?(point: UndonePoint): Promise<boolean>
   forgetUndone?(point: UndonePoint): Promise<void>
+  /** Packs what was saved so far, when it got a lot. Called at a quiet moment; anything else done here ends it first. */
+  pack?(): Promise<void>
+  /** Ends the packing going on, if any. */
+  stopPacking?(): Promise<void>
 }
 
 /** The value of a settled promise, or its error thrown. */
@@ -202,6 +207,33 @@ interface Look {
 /** What makes git leave out the very large files such a look found. */
 const lookExcludes = (look?: Look): string[] => (look?.large ? [`--exclude-from=${look.large.exclude}`] : [])
 
+/**
+ * Git keeps every version of every file as a file of its own, and packing them saves most of the room: from this many on,
+ * or this many KiB, they are packed.
+ */
+const PACK_FROM = { objects: 1500, kib: 100 * 1024 }
+
+/** The packing going on, by git folder: ends it, and resolves once it has. */
+const packing = new Map<string, () => Promise<void>>()
+
+/** How long to wait for it to end. */
+const PACK_STOP_MS = 5000
+
+/**
+ * What the last packing left as single files, by git folder: nothing names them any more (they are kept all the same), or
+ * it failed. It is only tried again once as many new ones have come.
+ */
+const leftLoose = new Map<string, { objects: number; kib: number }>()
+
+const packDir = (gitDir: string): string => join(gitDir, 'objects', 'pack')
+
+/** Deletes the unfinished packs of a packing that was cut off. A finished one has another name (pack-…). */
+async function dropUnfinishedPacks(gitDir: string): Promise<void> {
+  for (const name of await fs.readdir(packDir(gitDir)).catch((): string[] => [])) {
+    if (name.startsWith('tmp_')) await dropTmp(join(packDir(gitDir), name))
+  }
+}
+
 const excludeLine = (rel: string): string => `/${rel.replace(/([*?[\]!#])/g, '\\$1')}`
 
 /** Git folders whose leftover lock files were cleared since the app started. */
@@ -225,6 +257,7 @@ function clearStaleLocks(gitDir: string): Promise<void> {
   const tidy = async (): Promise<void> => {
     await walk(gitDir)
     await fs.rm(join(gitDir, TMP_DIR), { recursive: true, force: true }).catch(() => undefined)
+    await dropUnfinishedPacks(gitDir)
   }
   if (!done) unlocked.set(gitDir, (done = tidy()))
   return done
@@ -306,7 +339,7 @@ export class GitSnapshots implements Snapshotter {
     return git
   }
 
-  private async git(args: string[], opts: { buffer?: boolean; input?: string; index?: string; workTree?: string } = {}): Promise<string | Buffer> {
+  private async git(args: string[], opts: { buffer?: boolean; input?: string; index?: string; workTree?: string; started?: (child: ChildProcess) => void } = {}): Promise<string | Buffer> {
     const program = await this.program()
     return new Promise((resolve, reject) => {
       const child = execFile(
@@ -325,6 +358,7 @@ export class GitSnapshots implements Snapshotter {
         }
       )
       if (opts.input !== undefined) child.stdin?.end(opts.input)
+      opts.started?.(child)
     })
   }
 
@@ -357,7 +391,14 @@ export class GitSnapshots implements Snapshotter {
     return join(this.gitDir, 'info', 'rulz-add-pathspec')
   }
 
-  private ensure(): Promise<void> {
+  /** Before any work with the restore points. */
+  private async ensure(): Promise<void> {
+    await this.stopPacking()
+    await this.repository()
+  }
+
+  /** The git folder, made when it isn't there yet. */
+  private repository(): Promise<void> {
     this.ready ??= (async () => {
       await clearStaleLocks(this.gitDir)
       const exists = await fs.stat(join(this.gitDir, 'HEAD')).then(() => true, () => false)
@@ -375,6 +416,77 @@ export class GitSnapshots implements Snapshotter {
       throw e
     })
     return this.ready
+  }
+
+  /**
+   * Packs the restore points. Nothing is given up for it: what no restore point names is neither packed nor deleted, and
+   * a file goes only once a pack that was read back whole has what is in it. It can be cut off at any moment.
+   */
+  async pack(from = PACK_FROM): Promise<void> {
+    if (packing.has(this.gitDir)) return
+    let child: ChildProcess | null = null
+    let stopped = false
+    const git = async (args: string[], input?: string): Promise<string> => {
+      if (stopped) throw new Error('The packing was stopped.')
+      const started = (c: ChildProcess): void => {
+        child = c
+        if (stopped) void killTree(c)
+        try {
+          if (c.pid !== undefined) setPriority(c.pid, constants.priority.PRIORITY_LOW)
+        } catch {
+          // It has ended already, or the system doesn't allow it.
+        }
+      }
+      // Not started in the project's folder: Windows would not let anyone rename that meanwhile.
+      return String(await this.git(args, { input, started, workTree: this.gitDir }))
+    }
+    const loose = async (): Promise<{ objects: number; kib: number; packedToo: number }> => {
+      const out = await git(['count-objects', '-v'])
+      const value = (name: string): number => Number(new RegExp(`^${name}: (\\d+)$`, 'm').exec(out)?.[1] ?? 0)
+      return { objects: value('count'), kib: value('size'), packedToo: value('prune-packable') }
+    }
+    const packs = async (): Promise<string[]> => (await fs.readdir(packDir(this.gitDir))).filter((n) => n.endsWith('.idx')).map((n) => n.slice(0, -4))
+    const work = async (): Promise<void> => {
+      if (!(await fs.stat(join(this.gitDir, 'HEAD')).catch(() => null))) return
+      await this.repository()
+      const now = await loose()
+      const left = leftLoose.get(this.gitDir) ?? { objects: 0, kib: 0 }
+      if (now.objects - left.objects < from.objects && now.kib - left.kib < from.kib) return
+      // The single files go only once the pack is there: with less room than twice their size, packing could fill the disk.
+      const disk = await fs.statfs(this.gitDir)
+      if (disk.bavail * disk.bsize < 2 * now.kib * 1024) return
+      try {
+        // What an earlier packing that was cut off had packed, but maybe not checked, is checked now.
+        const checked = new Set(now.packedToo ? [] : await packs())
+        // What "git repack" does (without -a), step by step: each is a single program that can be ended.
+        const pack = ['pack-objects', '-q', '--all', '--reflog', '--indexed-objects', '--unpacked', '--incremental', '--non-empty', '--delta-base-offset']
+        await git([...pack, '--threads=1', '--window-memory=128m', join(packDir(this.gitDir), 'pack')], '')
+        for (const name of await packs()) if (!checked.has(name)) await git(['index-pack', '--verify', '--threads=1', join(packDir(this.gitDir), `${name}.pack`)])
+        // Deletes the single files that are in a pack as well; one that is in use stays.
+        await git(['prune-packed', '-q'])
+      } finally {
+        if (!stopped) leftLoose.set(this.gitDir, await loose())
+      }
+    }
+    const ended = work()
+      .catch(() => undefined)
+      .then(() => dropUnfinishedPacks(this.gitDir))
+    const stop = async (): Promise<void> => {
+      stopped = true
+      if (child) void killTree(child)
+      let timer: NodeJS.Timeout | undefined
+      // Should it not end: git allows other work at the same time, it is only slower.
+      await Promise.race([ended, new Promise((r) => (timer = setTimeout(r, PACK_STOP_MS)))])
+      clearTimeout(timer)
+      if (packing.get(this.gitDir) === stop) packing.delete(this.gitDir)
+    }
+    packing.set(this.gitDir, stop)
+    await ended
+    if (packing.get(this.gitDir) === stop) packing.delete(this.gitDir)
+  }
+
+  async stopPacking(): Promise<void> {
+    await packing.get(this.gitDir)?.()
   }
 
   /**
@@ -712,12 +824,17 @@ export class GitSnapshots implements Snapshotter {
   private async sizesInGit(ids: string[]): Promise<Map<string, number>> {
     const sizes = new Map<string, number>()
     if (!ids.length) return sizes
+    let missing = false
     // "<id> blob <size>", or "<id> missing".
     for (const line of splitZ(String(await this.git(['cat-file', '--batch-check'], { input: ids.join('\n') + '\n' })).replaceAll('\n', '\0'))) {
       const [id, type, size] = line.split(' ')
-      if (type === 'missing') await this.notLocked(join(this.gitDir, 'objects', id.slice(0, 2), id.slice(2)))
-      else sizes.set(id, Number(size))
+      if (type === 'missing') {
+        missing = true
+        await this.notLocked(join(this.gitDir, 'objects', id.slice(0, 2), id.slice(2)))
+      } else sizes.set(id, Number(size))
     }
+    // It may be in a pack that can't be read now.
+    if (missing) for (const name of await fs.readdir(packDir(this.gitDir)).catch((): string[] => [])) await this.notLocked(join(packDir(this.gitDir), name))
     return sizes
   }
 

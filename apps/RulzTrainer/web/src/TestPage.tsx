@@ -20,6 +20,7 @@ import {
 } from './testsModel'
 import { useTestView } from './useTests'
 import { Dialog, ScrollBox } from './ui'
+import { TileImg } from './TileImg'
 import { toast } from './toast'
 import { Viewer, ViewerItem } from './Viewer'
 import { slotLook } from './compareModel'
@@ -354,7 +355,7 @@ export function TestPage({ where, id }: { where: string; id: string }) {
                             <div key={o.index} className="cp-cell tr-cell" data-state={cell ? 'at' : 'none'}>
                               {cell ? (
                                 <button type="button" className="cp-img" aria-label={`Open ${colLabel(c, extra)}, ${rowTitle(row)}`} onClick={() => setOpenAt(`${ri}:${o.index}`)}>
-                                  <img src={cell.img} alt={`${colLabel(c, extra)}, ${rowTitle(row)}`} loading="lazy" />
+                                  <TileImg url={cell.img} alt={`${colLabel(c, extra)}, ${rowTitle(row)}`} />
                                 </button>
                               ) : <div className="cp-none">{v.active ? 'Not made yet' : 'No picture'}</div>}
                               <div className="cp-cap rz-tnum">

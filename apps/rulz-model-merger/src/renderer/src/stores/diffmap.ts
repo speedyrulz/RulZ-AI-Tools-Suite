@@ -4,9 +4,7 @@ import type { DiffCheck, DiffJob, DiffRecipe, DiffResult } from '@shared/diffmap
 import type { MergeCheck, MergeRecipe } from '@shared/merge'
 import { call, errText, invoke } from '../lib/api'
 import { chosenNode, currentTicks, diffKey, groupLayers, mapTicks, nodeInputsFor, planRatios, type BlockSort, type Prepared } from '../lib/diffmap'
-import { extractJobIsActive } from '../lib/extract'
 import { useApp } from './app'
-import { useExtract } from './extract'
 import { useGrid } from './grid'
 import { useMerge } from './merge'
 
@@ -304,11 +302,6 @@ export const useDiff = create<DiffStore>((set, get) => ({
     return off
   }
 }))
-
-/** Whether another heavy job (an extract) runs. */
-export function extractRunning(): boolean {
-  return useExtract.getState().jobs.some((j) => extractJobIsActive(j.status))
-}
 
 type Prep = (Extract<Prepared, { ok: true }> & { layers: DiffResult['layers'] }) | { ok: false; reason: string }
 

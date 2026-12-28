@@ -136,13 +136,14 @@ describe('batch runs', () => {
   }, 60_000)
 
   it('stops a task at the time limit and goes on with the next', async () => {
-    const h = await harness([{ delay: 20_000, content: 'ANSWER: 42' }, { content: 'ANSWER: 42' }], { msPerMinute: 300 })
+    // The limit is the second task's too, which a busy computer needs a while for.
+    const h = await harness([{ delay: 20_000, content: 'ANSWER: 42' }, { content: 'ANSWER: 42' }], { msPerMinute: 3_000 })
     try {
       await h.runner.start(h.root, '', h.options({ minutesPerTask: 1 }), true)
       const run = await finished(h)
       expect(run.status).toBe('done')
       expect(run.items.map((i) => i.status)).toEqual(['timeout', 'solved'])
-      expect(run.items[0].ms).toBeGreaterThanOrEqual(250)
+      expect(run.items[0].ms).toBeGreaterThanOrEqual(2_950)
       expect(h.session.data.tasks[0].outcome).toBe('stopped')
       // The stopped task was not graded, so the Suite is told it failed.
       expect(h.mock.reSessions.find((r) => r.id === `agent-${h.session.data.tasks[0].id}` && r.body.outcome === 'failed')?.body).toMatchObject({

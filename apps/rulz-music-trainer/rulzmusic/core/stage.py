@@ -72,9 +72,6 @@ class Stage(ABC):
         """(logits, targets, mask); the mask [B, T] marks the positions that count."""
         raise NotImplementedError("logits_and_targets is for token stages")
 
-    def probe(self, nets: dict[str, torch.nn.Module], spec: Any) -> Any:
-        raise NotImplementedError
-
     def export(self, adapters: dict[str, torch.Tensor], fmt: str) -> Any:
         raise NotImplementedError
 
@@ -111,7 +108,6 @@ class Family(ABC):
 
     name: str = ""
     label: str = ""
-    license_note: str = ""
     gated: bool = False
     variants: tuple[str, ...] = ()
     codec: Any = None  # encode(wave) / decode(latents or tokens), sample_rate, channels

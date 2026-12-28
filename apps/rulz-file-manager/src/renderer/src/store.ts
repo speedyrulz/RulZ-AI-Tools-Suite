@@ -181,13 +181,13 @@ export class FileManagerStore {
       const rows = sortEntries(filterHidden(source, next.settings.showHidden), next.settings.sortKey, next.settings.sortDescending)
       const keys = rows.map((r) => r.path)
       this.byPath = new Map(rows.map((r) => [r.path, r]))
-      next = { ...next, rows, keys, sel: S.reconcile(next.sel, keys) }
+      next = { ...next, rows, keys, sel: S.reconcile(next.sel, this.byPath) }
       if (next.renaming && !this.byPath.has(next.renaming.path)) {
         // what was being renamed is gone: without its field the keys belong to the list again
         next = { ...next, renaming: null, focusRequest: { target: 'list', nonce: next.focusRequest.nonce + 1 } }
       }
     } else if (patch.sel !== undefined) {
-      next = { ...next, sel: S.reconcile(next.sel, next.keys) }
+      next = { ...next, sel: S.reconcile(next.sel, this.byPath) }
     }
     this.state = next
     for (const l of [...this.listeners]) l()
@@ -256,9 +256,10 @@ export class FileManagerStore {
     this.unsubscribers = []
   }
 
-  async refreshDrives(): Promise<void> {
+  /** `spaceOnly`: most likely only the free space has changed. */
+  async refreshDrives(spaceOnly = false): Promise<void> {
     try {
-      const drives = await this.api.drives()
+      const drives = await this.api.drives(spaceOnly)
       this.set({ drives })
     } catch {
       /* the drives that were shown stay */
@@ -430,14 +431,14 @@ export class FileManagerStore {
     if (this.state.addressEditing !== on) this.set({ addressEditing: on })
   }
 
-  /** Updates the listing without moving anything: selection and scroll stay. */
-  async refresh(o: { select?: string[]; rename?: string } = {}): Promise<void> {
+  /** Updates the listing without moving anything: selection and scroll stay. `follow`: only because Windows told about a change. */
+  async refresh(o: { select?: string[]; rename?: string; follow?: boolean } = {}): Promise<void> {
     const folder = this.state.folder
     if (folder === null) return
     if (o.select || o.rename) this.wanted = o
     const seq = ++this.refreshSeq
     const nav = this.navToken
-    const result = await this.api.list(folder)
+    const result = await this.api.list(folder, o.follow === true)
     if (seq !== this.refreshSeq || nav !== this.navToken || !samePath(this.state.folder, folder)) return
     const want = this.wanted ?? {}
     this.wanted = null
@@ -477,7 +478,7 @@ export class FileManagerStore {
       while (me.again && this.following === me) {
         me.again = false
         const from = this.clock()
-        await this.refresh()
+        await this.refresh({ follow: true })
         const rest = Math.min(Math.max(this.clock() - from, 0), MOST_REST_MS)
         await new Promise((r) => setTimeout(r, rest))
       }

@@ -86,9 +86,9 @@ through both cards (`cards` with each card's peaks and layers, `assignment`).
 A run, in order:
 
 1. preparing: the data (rulzllm.data.build_dataset) with the model's tokenizer (the run's commit), through the job's
-   data cache: a resume or a repeated run with the same sources, tokenizer, template and data settings loads the
-   samples instead of building them (status.json `data.cache`: hit | miss | off). No training samples is refused, no
-   held-out samples means no held-out loss (status says so).
+   data cache and the one all runs share: a resume, a repeated run or a run after a check with the same sources,
+   tokenizer, template and data settings loads the samples instead of building them (status.json `data.cache`: hit |
+   shared | miss | off). No training samples is refused, no held-out samples means no held-out loss (status says so).
 2. loading: `memory.vram_limit_gb` first, on each card (CUDA: torch.cuda.set_per_process_memory_fraction(limit /
    card), so the process cannot use more, as on a smaller card), then the base (rulzllm.model.load; two copies: then
    replicate), LoRA (inject_lora, its init drawn after seeding train.seed), the memory settings (apply_memory), AdamW
@@ -232,10 +232,8 @@ ADVICE = ("To fit, resume with more memory.block_swap (that many layers keep the
 # a split model refuses block swap (M5): its own advice
 SPLIT_ADVICE = ("To fit, resume with a gpus.split_plan that moves layers off the card that ran out, or start a new run "
                 "with a lower data.max_tokens or model.base_format 4bit.")
-# memory keys whose change makes a resumed keep_blocks auto measure again
+# memory keys whose change makes a resumed keep_blocks auto measure again (the cards: Trainer.layout_changes)
 RECALIBRATE_ON = ("block_swap", "vram_limit_gb", "activation_offload", "tile_mlp")
-# ... and the cards (M3): gpus keys whose change does too (compared as the cards really used: their devices)
-RECALIBRATE_ON_GPUS = ("mode", "devices", "split_plan")
 
 
 class TrainError(RuntimeError):
@@ -587,14 +585,15 @@ def load_tokenizer(cfg_model, src=None):
 def build_data(cfg, job: Path | None, *, write: bool = True, src=None, start=None):
     """rulzllm.data.build_dataset at data.max_tokens with the model's tokenizer (of `src` when the run resolved the
     model already, resolve_model), through the data cache in `<job>/data_cache` (`write` False only reads it; no job:
-    no cache). The report says `cache`: hit | miss | off. With start.run the split follows the earlier runs (`start`:
-    rulzllm.starting.of, read here when it is not given)."""
+    none) and the one all runs share, where every build goes. The report says `cache`: hit | shared | miss | off. With
+    start.run the split follows the earlier runs (`start`: rulzllm.starting.of, read here when it is not given)."""
     from rulzllm.data import build_dataset
+    from rulzllm.data.cache import shared_folder
 
     start = start or starting.of(cfg, job)
     return build_dataset(cfg.data, load_tokenizer(starting.model_of(cfg.model, start), src),
                          max_tokens=int(cfg.data.max_tokens), cache_write=write,
-                         cache_dir=(Path(job) / DATA_CACHE) if job is not None else None,
+                         cache_dir=(Path(job) / DATA_CACHE) if job is not None else None, shared_dir=shared_folder(),
                          **starting.data_args(cfg, start))
 
 
@@ -611,9 +610,9 @@ def nothing_to_train(build, start=None) -> str:
 
 
 def store_data_cache(build, job: Path) -> None:
-    """Write a build that missed a read-only cache lookup (a resume builds before its checks, which must leave the job
-    dir as it was) into `<job>/data_cache`, once the run has started."""
-    if build is None or build.report.get("cache") != "miss" or not build.report.get("cache_key"):
+    """Write a build that a read-only lookup did not find in `<job>/data_cache` into it, once the run has started (a
+    resume builds before its checks, which must leave the job dir as it was)."""
+    if build is None or build.report.get("cache") not in ("miss", "shared") or not build.report.get("cache_key"):
         return
     from rulzllm.data import cache as data_cache
 
@@ -1034,7 +1033,6 @@ class Trainer:
         self.phase = "starting"  # what the run is doing (what a first Ctrl+C does depends on it)
         self.stop_reason: str | None = None  # "STOP file" | "Ctrl+C" once the loop stopped
         self.base: dict | None = base  # base_identity of the model this run trains on (trainer_state.json "base")
-        self._rng_snapshot: dict | None = None  # every generator's state at the start of the step under way
         self.held_out_errors: list[list] = []  # [step, "out of memory"] per held-out measurement that ran out
         self.oom_stop = False  # the run stopped out of GPU memory (recorded in the checkpoint it saved)
         self.tokenizer = None  # the base model's tokenizer (load_model)
@@ -1081,7 +1079,7 @@ class Trainer:
             build = build_data(self.cfg, self.job, src=self.source, start=self.start)
         self.build = build
         summ = prepare.summary(build)
-        if build.report.get("cache"):  # hit | miss | off (rulzllm.data.cache); absent for a build passed in
+        if build.report.get("cache"):  # hit | shared | miss | off (rulzllm.data.cache); absent for a build passed in
             summ["cache"] = build.report["cache"]
         st.update(force=True, data=summ, train_samples=len(build.train), held_out_samples=len(build.held_out),
                   held_out=[list(x) for x in (self.resume_state or {}).get("held_out") or []])
@@ -1397,9 +1395,9 @@ class Trainer:
         return rows
 
     def gpus_layout(self) -> dict:
-        """The cards as resume compares them (RECALIBRATE_ON_GPUS): mode, the devices really used, the split plan,
-        each card's name and total memory (a swapped card behind the same number is another card) and, split, each
-        card's layer range."""
+        """The cards as resume compares them (layout_changes): mode, the devices really used, the split plan, each
+        card's name and total memory (a swapped card behind the same number is another card) and, split, each card's
+        layer range."""
         return {"mode": "one" if self.mode == "train_helper" else self.mode,  # (the training is one card's)
                 "devices": [str(c.device) for c in self.cards],
                 "split_plan": self.cfg.gpus.split_plan if self.mode == "split" else "",
@@ -1460,8 +1458,8 @@ class Trainer:
         """The kept-layer counts of a resumed run: keep_blocks given as a number in the new config is used on every
         card (apply_memory set it); "auto" keeps the counts the checkpoint recorded per card, unless they are not ones
         auto measured for these settings: a memory key of RECALIBRATE_ON changed, the cards changed
-        (RECALIBRATE_ON_GPUS: mode, the devices, the split plan; a card's name or memory: another card behind the
-        same number; a split's layer ranges; a checkpoint without `gpus` ran one card on its recorded device),
+        (layout_changes: mode, the devices, the split plan; a card's name or memory: another card behind the same
+        number; a split's layer ranges; a checkpoint without `gpus` ran one card on its recorded device),
         keep_blocks was a number in the stopped run, or the run stopped out of GPU memory (the checkpoint's
         `oom_stop`). Then `self.recalibrate` says why and run() measures again. Returns (the primary's count now,
         how)."""
@@ -1611,7 +1609,7 @@ class Trainer:
         card's capacity and verified on it."""
         from rulzllm.model import calibrate
 
-        cfg, card = self.cfg, self.cards[pos]
+        card = self.cards[pos]
         copy = self.copy_on(pos)
         card.verified = []
 
@@ -1657,7 +1655,6 @@ class Trainer:
         from rulzllm.common import checkpointing as ck
         from rulzllm.model.memory import calibrate_cards
 
-        cfg = self.cfg
         for c in self.cards:
             c.verified = []
         plans: dict[int, tuple[int, dict]] = {}
@@ -2069,7 +2066,7 @@ class Trainer:
         kept layers (_shrink_after_oom). Two copies: both cards' threads are done before the error surfaces and both
         copies' gradients go. A card that ran out with none kept stops the run, even when the other card still keeps
         some; when the card is not known every card that keeps some gives up half."""
-        snap = self._rng_snapshot = ckptio.rng_state()
+        snap = ckptio.rng_state()
         retried = False
         while True:
             what = None
@@ -3397,7 +3394,7 @@ def _run_locked(cfg, job: Path, *, resume: bool, devs: list, dtype: torch.dtype,
             keepio.clear_pins(job)  # (nor are its pins: a fresh run needs a folder without checkpoints)
         write_config_copy(cfg if start is None or not resume else dataclasses.replace(cfg, start=dataclasses.replace(
             cfg.start, run=start.info["path"], step=start.info["step"])), job)  # (where it did start)
-        store_data_cache(build, job)  # a resume's build that missed the cache (the checks have passed)
+        store_data_cache(build, job)  # a resume's build that was not in the job's cache (the checks have passed)
         exports = _last_exports(job) if resume else {}
         status = StatusWriter(job, cfg.name, 0)
         if resume:
@@ -3461,7 +3458,7 @@ def check(config_path, job_dir=None) -> dict:
     With start.run: `start`, as in status.json (starting.status; starting.lines puts it in words).
     `start_unknown`: True beside an error that start.unchecked would let pass (starting.StartUnknown).
     Reads the tokenizer only: no weights, no status file; the job dir's data cache is read when valid, nothing is
-    written."""
+    written into the job dir (the prepared data goes into the folder all runs share: rulzllm.data.cache)."""
     from rulzllm.data import DataError, step_plan
     from rulzllm.source import LoadError
 
@@ -3577,7 +3574,7 @@ def fit_check(cfg, job_dir=None, *, device: str | torch.device | None = None, dt
     included); free_gb is the card's free memory before the model loaded; capacity_gb what this process may hold for
     the pass (free + its own cache, at most the card and vram_limit_gb).
     With two cards the top-level card figures are the worst card's (worst_card), so 0.1.0 readers keep working.
-    Nothing is written into the job dir (the data cache is only read) and every random generator is put back as it
+    Nothing is written into the job dir (its data cache is only read) and every random generator is put back as it
     was. Errors other than out of memory are raised. The cards: resolve_devices (`devices` for tests)."""
     job = Path(job_dir or cfg.output_dir)
     check_gpus_mode(cfg)

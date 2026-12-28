@@ -147,7 +147,6 @@ export function addPairs(run: WritingBenchRun, rand: () => number): WritingBench
   }
   return { ...run, pairs }
 }
-export function nextPair(run: WritingBenchRun): BenchPair | null { return run.pairs.find((p) => p.vote === null) ?? null }
 /** What one Elo rating keeps: the rating and how the votes went. */
 export interface EloStat { rating: number; wins: number; losses: number; ties: number; votes: number }
 export const ELO_START = 1000

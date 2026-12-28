@@ -27,7 +27,6 @@ from rulztrainer import ignoremask, ledger as spend_ledger
 
 VAST_DIR = Path(__file__).resolve().parents[1] / "scripts" / "vast"
 MANAGE_KEYS_URL = "https://cloud.vast.ai/manage-keys/"
-CREATE_URL = "https://cloud.vast.ai/create/"
 INSTANCES_URL = "https://cloud.vast.ai/instances/"
 SET_KEY_COMMAND = "vastai set api-key"
 TAB = "Rent GPUs"
@@ -42,7 +41,6 @@ SHORT_DAYS = 3.0
 ASSUMED_UPLOAD_MBPS = 100.0  # this PC's upload speed is not known: the estimate says what it assumes
 STEP_ORDER = ("rent", "boot", "reach", "setup", "update", "files", "datasets", "check", "queue", "run", "download",
               "after")
-BEFORE_QUEUE = STEP_ORDER[:STEP_ORDER.index("queue")]
 ENDED_STATES = ("done", "failed", "cancelled")
 HOW_LABELS = {"upload": "Upload to the instance", "bucket": "Via a Hugging Face bucket",
               "standard": "Use the standard file", "link": "The instance downloads it from the link"}
@@ -2825,9 +2823,8 @@ class SendDialog:
             self.section("1. Where to run", "cloud")
             self.where_box = ui.column().classes("w-full gap-2")
             with ui.row().classes("items-center gap-2"):
-                self.rent_btn = self.vast.local_only(ui.button("Rent a new one", icon="add_shopping_cart",
-                                                               on_click=self.rent_new, color=None)
-                                                     .props("outline no-caps"))
+                self.vast.local_only(ui.button("Rent a new one", icon="add_shopping_cart", on_click=self.rent_new,
+                                               color=None).props("outline no-caps"))
                 self.where_note = self.kit.hint("")
             # 2. what goes up
             self.section("2. What goes up", "cloud_upload")

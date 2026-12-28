@@ -44,6 +44,10 @@ interface OpenWindow {
   asking: boolean
 }
 
+/** Windows sends it to every window when a drive or another device comes or goes. */
+const WM_DEVICECHANGE = 0x0219
+let devicesChanged = false
+
 /** By the id of the window's webContents. */
 const windows = new Map<number, OpenWindow>()
 /** Windows is logging off or shutting down: nothing is asked. */
@@ -151,6 +155,7 @@ function openWindow(startFolder: string, theme: ThemeName, background: boolean, 
       })
       .finally(() => (me.asking = false))
   })
+  if (process.platform === 'win32') win.hookWindowMessage(WM_DEVICECHANGE, () => (devicesChanged = true))
   win.on('session-end', () => {
     sessionEnding = true
     queue.cancelAll()
@@ -319,7 +324,14 @@ async function main(): Promise<void> {
       if (id !== undefined) send(id, 'problems', problems)
     },
     places,
-    drives: createDrives(powershell),
+    drives: createDrives(powershell, {
+      fs,
+      devicesChanged: () => {
+        const changed = devicesChanged
+        devicesChanged = false
+        return changed
+      }
+    }),
     startFolder: (id) => windows.get(id)?.startFolder ?? app.getPath('home'),
     newWindow: (folder) => openWindow(folder, settings.get().theme, isBackgroundMode() && onlyBackground, handlers, queue, git),
     openPath: (path) => shell.openPath(path),

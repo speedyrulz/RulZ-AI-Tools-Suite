@@ -4,7 +4,8 @@ Reads the sources, renders and labels them with the model's tokenizer and chat t
 and prints the report as JSON (rulzllm.data.report; plus the data fingerprint a resume checks). Only the tokenizer
 files are read: no model weights are loaded and no GPU is touched. The trainer uses the same functions for its
 `preparing` state and for `--check`. With `--inspect` the same build's samples are also written to DIR, as text that
-the Data page can show (rulzllm.datainspect); what is printed stays the report.
+the Data page can show (rulzllm.datainspect); what is printed stays the report. The prepared data goes into the folder
+all runs share (rulzllm.data.cache), so the run that follows does not prepare it again.
 
     tokenizer = load_tokenizer(cfg.model)
     build = build_data(cfg, tokenizer)          # rulzllm.data.DatasetBuild
@@ -15,8 +16,12 @@ the Data page can show (rulzllm.datainspect); what is printed stays the report.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
+import logging
+import re
 import sys
+import time
 from pathlib import Path
 
 
@@ -29,14 +34,16 @@ def load_tokenizer(cfg_model):
     return tokenizer_of(src.path)
 
 
-def build_data(cfg, tokenizer, *, start=None):
+def build_data(cfg, tokenizer, *, start=None, shared_dir=None):
     """rulzllm.data.build_dataset for a RunConfig, at `data.max_tokens`. With start.run the split follows the earlier
-    runs (`start`: rulzllm.starting.of, read here when it is not given)."""
+    runs (`start`: rulzllm.starting.of, read here when it is not given). `shared_dir`: the folder of the prepared data
+    that all runs share (rulzllm.data.cache.shared_folder)."""
     from rulzllm import starting
     from rulzllm.data import build_dataset
 
     start = start or starting.of(cfg, cfg.output_dir)
-    return build_dataset(cfg.data, tokenizer, max_tokens=int(cfg.data.max_tokens), **starting.data_args(cfg, start))
+    return build_dataset(cfg.data, tokenizer, max_tokens=int(cfg.data.max_tokens), shared_dir=shared_dir,
+                         **starting.data_args(cfg, start))
 
 
 def step_shape(lengths: list[int], tokens_per_step: int, mode: str, *, seed: int = 0) -> dict:
@@ -86,7 +93,8 @@ def full_report(build, cfg, start=None) -> dict:
     `start` (rulzllm.starting.Start), status.json's `start`."""
     from rulzllm import starting
 
-    return {**build.report, "fingerprint": build.fingerprint, "step_shape": build_shape(build, cfg),
+    report = {k: v for k, v in build.report.items() if k not in ("cache", "cache_key")}
+    return {**report, "fingerprint": build.fingerprint, "step_shape": build_shape(build, cfg),
             **({"start": starting.status(start, cfg, build)} if start is not None else {})}
 
 
@@ -145,6 +153,7 @@ def main(argv: list[str] | None = None) -> int:
     from rulzllm import config as rcfg
     from rulzllm import datainspect, starting
     from rulzllm.data import DataError
+    from rulzllm.data.cache import shared_folder
     from rulzllm.source import LoadError
 
     try:
@@ -153,9 +162,9 @@ def main(argv: list[str] | None = None) -> int:
         tokenizer = load_tokenizer(starting.model_of(cfg.model, start))
         seen = None
         if a.inspect is None:
-            build = build_data(cfg, tokenizer, start=start)
+            build = build_data(cfg, tokenizer, start=start, shared_dir=shared_folder())
         else:
-            build, seen = datainspect.collect(cfg, tokenizer, start=start)
+            build, seen = datainspect.collect(cfg, tokenizer, start=start, shared_dir=shared_folder())
     except (rcfg.ConfigError, DataError, LoadError, OSError, ValueError) as e:
         print(f"prepare failed: {e}", file=sys.stderr)
         return 1
@@ -163,12 +172,18 @@ def main(argv: list[str] | None = None) -> int:
     print(json.dumps(report, indent=2), flush=True)  # ASCII escapes: a Windows console's code page cannot print all
     code = 0
     if a.out is not None:  # after the print: a path that cannot be written must not cost the answer
-        from rulzllm.common.atomic import writing
+        from rulzllm.data.cache import _replace, _tmp  # (rulzllm.common.atomic loads torch)
 
+        tmp = _tmp(a.out)
         try:
             a.out.parent.mkdir(parents=True, exist_ok=True)
-            with writing(a.out) as tmp:
-                Path(tmp).write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+            _sweep(a.out)
+            try:
+                tmp.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+                _replace(tmp, a.out)
+            finally:
+                with contextlib.suppress(OSError):
+                    tmp.unlink(missing_ok=True)
         except OSError as e:
             print(f"prepare: could not write {a.out}: {e}", file=sys.stderr)
             code = 1
@@ -180,5 +195,38 @@ def main(argv: list[str] | None = None) -> int:
     return code
 
 
+def _sweep(out: Path) -> None:
+    """Delete the temporary files that killed checks left beside `out` (as rulzllm.common.atomic does)."""
+    name = re.compile(re.escape(out.name) + r"(\.\d+-[0-9a-f]{8})?\.tmp")
+    found = []
+    with contextlib.suppress(OSError):  # the folder cannot be listed: the report can still be written
+        found = [p for p in out.parent.iterdir() if name.fullmatch(p.name)]
+    for old in found:
+        with contextlib.suppress(OSError):  # another check deleted it first, or another program has it open
+            if time.time() - old.stat().st_mtime > 600:
+                old.unlink()
+
+
+def _without_torch() -> None:
+    """Make PyTorch look not installed in this process. Nothing here uses it, but transformers loads it wherever it
+    finds it (over a second), also for a tokenizer alone. Its note that only tokenizers will work is left out."""
+    sys.modules.setdefault("torch", None)  # type: ignore[arg-type]
+    logging.getLogger("transformers").addFilter(lambda r: not r.getMessage().startswith("PyTorch was not found"))
+
+
+def _command() -> int:
+    """main() without PyTorch. A tokenizer with code of its own can ask for it: then the check runs again, with it."""
+    _without_torch()
+    try:
+        return main()
+    except ImportError:
+        if sys.modules.get("torch") is not None:
+            raise
+    import subprocess
+
+    again = "from rulzllm.prepare import main; raise SystemExit(main())"
+    return subprocess.run([sys.executable, "-c", again, *sys.argv[1:]]).returncode
+
+
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(_command())

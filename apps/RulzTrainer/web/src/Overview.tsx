@@ -145,7 +145,7 @@ function RaceStrip({ answer, job, running }: { answer: StatusAnswer; job: string
 }
 
 /** The run's own GPU note (its second GPU's job). The GPUs and memory themselves are in the left rail on every page (Rail.tsx; a bar under the top bar on a phone). */
-function GpuStrip({ answer, isLive }: { answer: StatusAnswer; gpus: GpusData | null; isLive: boolean }) {
+function GpuStrip({ answer, isLive }: { answer: StatusAnswer; isLive: boolean }) {
   const note = answer.notes?.second_gpu
   if (!isLive || !note) return null
   return (
@@ -338,7 +338,7 @@ export function Overview(p: OverviewProps) {
       </RunBand>
       <Banners list={bannerList} />
       <RaceStrip answer={p.answer} job={p.job} running={p.isLive} />
-      <GpuStrip answer={p.answer} gpus={p.gpus} isLive={p.isLive} />
+      <GpuStrip answer={p.answer} isLive={p.isLive} />
       <Newest pictures={p.pictures} answer={p.answer} job={p.job} isLive={p.isLive} state={p.state} />
       <div className="rp-charts">
         <FoldCard fold="overview:likeness" title="Likeness">

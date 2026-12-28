@@ -23,6 +23,7 @@ Pieces: a piece of text that an earlier render had is not tokenized again.
 from __future__ import annotations
 
 import json
+import re
 import unicodedata
 from array import array
 from dataclasses import dataclass, field
@@ -116,6 +117,7 @@ class Pieces:
     def __init__(self, tokenizer):
         self.tokenizer = tokenizer
         self.cuts = cut_tokens(tokenizer)
+        self._cut = re.compile("|".join(map(re.escape, self.cuts)))
         self._ids: dict[str, array] = {}
         self._kept = self._longest = 0  # tokens
         self._ahead: dict[str, array] = {}
@@ -151,19 +153,31 @@ class Pieces:
         self._kept = self._longest = 0
 
     def _split(self, text: str) -> list[str]:
-        parts = [text]
-        for cut in self.cuts:
-            split = []
-            for p in parts:
-                head, *rest = p.split(cut)
-                if head:
-                    split.append(head)
-                split += [cut + r for r in rest]
-            parts = split
-        return parts
+        """`text` cut before each of the cut tokens (one pass finds them all: none lies across another, cut_tokens)."""
+        if not self.cuts:
+            return [text]
+        at = [0, *(m.start() for m in self._cut.finditer(text)), len(text)]
+        return [text[a:b] for a, b in zip(at, at[1:]) if b > a]
 
-    def ids(self, text: str) -> array:
+    def prefix_ids(self, text: str, full: array) -> array | None:
+        """ids(text) when `full` starts with them, else None. The pieces that are known already often show that it does
+        not, and the others are then not tokenized."""
         parts = self._split(text)
+        at = 0
+        for p in parts:
+            known = self._ids.get(p, self._ahead.get(p))
+            if known is None:
+                break
+            if full[at:at + len(known)] != known:
+                return None
+            at += len(known)
+        ids = self.ids(text, parts)
+        return ids if full[:len(ids)] == ids else None
+
+    def ids(self, text: str, parts: list[str] | None = None) -> array:
+        """The token ids of `text` (`parts`: its pieces, when the caller has them)."""
+        if parts is None:
+            parts = self._split(text)
         new = []
         for p in dict.fromkeys(parts):
             if p in self._ids:
@@ -190,16 +204,16 @@ class Pieces:
 
 
 def render_ids(tokenizer, messages: list[dict], tools: list | None, *, add_generation_prompt: bool = False,
-               pieces: Pieces | None = None, **template_kw) -> list[int] | array:
+               pieces: Pieces | None = None, start_of: array | None = None, **template_kw) -> list[int] | array | None:
     """Token ids of `messages` rendered with the tokenizer's chat template (`template_kw`: variables for the template).
     transformers 5 returns a dict from `apply_chat_template(tokenize=True)`, so the ids are taken from
     `return_dict=True`'s "input_ids". With `pieces` (of this tokenizer) the same ids as an array, tokenizing only what
-    it has not seen yet."""
+    it has not seen yet, and with `start_of` as well None unless that starts with them (Pieces.prefix_ids)."""
     try:
         if pieces is not None and pieces.cuts:
-            return pieces.ids(tokenizer.apply_chat_template(messages, tools=tools, tokenize=False,
-                                                            add_generation_prompt=add_generation_prompt,
-                                                            **template_kw))
+            text = tokenizer.apply_chat_template(messages, tools=tools, tokenize=False,
+                                                 add_generation_prompt=add_generation_prompt, **template_kw)
+            return pieces.ids(text) if start_of is None else pieces.prefix_ids(text, start_of)
         out = tokenizer.apply_chat_template(messages, tools=tools, tokenize=True, return_dict=True,
                                             add_generation_prompt=add_generation_prompt, **template_kw)
     except Exception as e:  # jinja TemplateError, or a template that raises on this conversation
@@ -246,6 +260,14 @@ class Renderer:
             if self.cache_limit is None or len(ids) <= self.cache_limit:
                 self._cache[key] = ids
         return ids
+
+    def prefix(self, n: int, full: array) -> array | None:
+        """render(n) when `full` starts with it, else None: found without tokenizing all of a render that is not kept
+        yet and starts differently."""
+        if self.pieces.cuts and (n, False) not in self._cache and n < len(self.messages):
+            return render_ids(self.tokenizer, self.messages[:n], self.tools, pieces=self.pieces, start_of=full)
+        ids = self.render(n)
+        return ids if full[:len(ids)] == ids else None
 
     def empty_thought(self) -> array:
         """Token ids of Gemma 4's empty thought block (ordinary text to any other tokenizer)."""
@@ -313,8 +335,8 @@ def label_turns(renderer: Renderer, full, upto: int | None = None, *, limit: int
         if i < first:
             continue
         try:
-            b = renderer.render(i + 1, False)
-            found = answer_start(renderer, i, b) if full[:len(b)] == b else None
+            b = renderer.prefix(i + 1, full)
+            found = answer_start(renderer, i, b) if b is not None else None
         except TemplateError:
             found = None
         if found is None:

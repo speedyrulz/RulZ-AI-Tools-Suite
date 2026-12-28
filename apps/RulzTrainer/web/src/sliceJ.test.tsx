@@ -9,7 +9,7 @@ import { Ctx, type TrainCtx } from './trainCtx'
 import { draftStore } from './trainData'
 import { draftFixture } from './trainFixtures'
 import { countText, formatBlocks, inverted, parseBlocks, PRESETS, selectionOf, textOfPreset, textOfSelection, toggled } from './blockPickerModel'
-import { chosenText, emptyText, humanSize, pathKindOf } from './pathBrowseModel'
+import { chosenText, emptyText, humanSize } from './pathBrowseModel'
 import { forgetLocal } from './useDatasets'
 
 ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -67,8 +67,6 @@ describe('path browse texts', () => {
     expect(emptyText('file', true, ['.safetensors'])).toBe('Empty folder')
     expect(emptyText('dir', false, null)).toBe('Empty folder')
     expect(chosenText('file', '/a', null)).toBe('No file selected')
-    expect(pathKindOf('folder')).toBe('dir')
-    expect(pathKindOf('text')).toBeNull()
   })
 })
 

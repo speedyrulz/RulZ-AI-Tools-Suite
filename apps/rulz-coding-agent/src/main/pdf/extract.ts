@@ -1,17 +1,17 @@
 // Reads text out of a PDF with pdf.js. It runs inside the PDF worker thread (or, in tests, in-process); the
 // main thread never parses a file. pdf.js is used for text only: no rendering, no scripts, no fonts, no network.
 import { existsSync } from 'node:fs'
-import { itemsToText, matchesOnPage, MAX_PAGE_CHARS, PdfProblem, parsePageRange, SEARCH_PAGES_SHOWN, type PageMatches, type PageText, type TextItemLike } from './text'
+import { addMatches, itemsToText, MAX_PAGE_CHARS, PdfProblem, parsePageRange, type PageMatches, type PageText, type TextItemLike } from './text'
 
 /** What to read. `pages` is the text the tool was given ("2-5"), checked against the real page count here. */
 export type PdfJob =
   | { type: 'pages'; pages: string | null; /** Stop reading once this many characters are in hand (the page that crosses it is kept). */ maxChars: number }
-  | { type: 'search'; pages: string | null; query: string }
+  | { type: 'search'; pages: string | null; query: string; /** Send back the pages that were read as well, if they are at most this many characters together. */ keepChars?: number }
 
 export interface PdfJobResult {
   pageCount: number
   title: string
-  /** The pages that were read, in order (a 'pages' job). */
+  /** The pages that were read, in order (a 'pages' job, or a 'search' job that asked for them). */
   pages?: PageText[]
   /** Pages with matches (a 'search' job), and how many pages were searched. */
   hits?: PageMatches[]
@@ -137,13 +137,17 @@ export async function runPdfJob(data: Uint8Array, job: PdfJob, opts: { cmapDir?:
       return { pageCount, title, pages }
     }
     const hits: PageMatches[] = []
+    const maxKept = job.keepChars ?? 0
+    let kept: PageText[] | null = maxKept > 0 ? [] : null
+    let chars = 0
     for (const n of wanted) {
       const p = await readPage(n)
-      const m = matchesOnPage(n, p.text, job.query)
-      // Pages past the ones a result shows are only counted.
-      if (m) hits.push(hits.length < SEARCH_PAGES_SHOWN ? m : { ...m, snippets: [] })
+      addMatches(hits, p, job.query)
+      chars += p.text.length
+      if (chars > maxKept) kept = null
+      kept?.push(p)
     }
-    return { pageCount, title, hits, searched: wanted.length }
+    return { pageCount, title, hits, searched: wanted.length, ...(kept ? { pages: kept } : {}) }
   } finally {
     await task.destroy().catch(() => undefined)
   }

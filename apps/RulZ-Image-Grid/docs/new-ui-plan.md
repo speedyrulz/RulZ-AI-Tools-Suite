@@ -39,7 +39,7 @@ logic. Split it so the two UIs are files you can delete one of later:
 
 The guide's **comfortable** colours in both themes, from `tokens.json`. They fill the same brush keys the old look
 uses (`Back` = comfortable-bg, `Panel`, `Control` = panel-2, `Dim` = muted…), plus the new ones: `Rail`, `Body`,
-`Faint`, `AccentSoft`, `AccentDisabledBg/Fg`, `DangerBg/Text/Border`, `Ok`. The grid's workspace is
+`AccentDisabledBg/Fg`, `DangerBg/Text/Border`. The grid's workspace is
 `comfortable-rail` in dark and `comfortable-hover` in light. Type in pixels (WPF): 14 / 15 / 16 / 18 / 22 / 24 / 28,
 Segoe UI Variable Text and Display, nothing under 14px.
 

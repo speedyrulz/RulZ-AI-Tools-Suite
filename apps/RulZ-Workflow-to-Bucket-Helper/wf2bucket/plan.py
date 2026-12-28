@@ -7,6 +7,7 @@ import os
 import re
 import shlex
 import stat
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from huggingface_hub.utils import HfUri, parse_hf_uri
@@ -27,16 +28,19 @@ def analyze(data, filename: str, comfy: str, workflow_bytes: bytes | None = None
     nodes, subgraph_ids = parse_nodes(data)
     local = LocalModels(comfy)
     refs = extract_models(nodes, local.folder_of)
-    if offline or (api is None and finder is None):
-        results = [{"local_path": str(p) if (p := local.find(r.name, r.folder)) else None,
-                    "local_size": p.stat().st_size if p else None, "candidates": [], "error": None} for r in refs]
-    else:
-        results = find_all(finder or CandidateFinder(api), refs, local)
+    # the custom nodes meanwhile: both mostly wait for answers from the network
+    with ThreadPoolExecutor(max_workers=1) as ex:
+        resolving = ex.submit(resolve_packs, nodes, subgraph_ids, resolver or Resolver(comfy, offline=offline))
+        if offline or (api is None and finder is None):
+            results = [{"local_path": str(p) if (p := local.find(r.name, r.folder)) else None,
+                        "local_size": p.stat().st_size if p else None, "candidates": [], "error": None} for r in refs]
+        else:
+            results = find_all(finder or CandidateFinder(api), refs, local)
+        packs, warnings = resolving.result()
     models = []
     for i, (r, res) in enumerate(zip(refs, results)):
         models.append({"id": f"m{i}", "name": r.name, "folder": r.folder, "folder_source": r.folder_source,
                        "url": r.url, "nodes": r.nodes, "invalid": r.invalid, **res, "auto": auto_pick(res["candidates"])})
-    packs, warnings = resolve_packs(nodes, subgraph_ids, resolver or Resolver(comfy, offline=offline))
     if not filename.lower().endswith(".json"):
         filename += ".json"
     return {"filename": safe_name(filename), "workflow_bytes": workflow_bytes or json.dumps(data, indent=1).encode(), "models": models, "packs": packs, "warnings": warnings,

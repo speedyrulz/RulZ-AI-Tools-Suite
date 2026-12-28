@@ -2,8 +2,9 @@
 // The work runs in the main process (src/main/engine/updater.ts).
 import { create } from 'zustand'
 import { toast } from 'sonner'
-import { applyLogLine, applyLogSnapshot, type EngineCleanupItem, type EngineLogView, type EngineSwitchTarget, type EngineUpdateStatus } from '@shared/engineUpdate'
+import { applyLogLine, applyLogSnapshot, type EngineCleanupItem, type EngineLogLine, type EngineLogView, type EngineSwitchTarget, type EngineUpdateStatus } from '@shared/engineUpdate'
 import { errorMessage, invoke, on } from '../lib/api'
+import { lineBatch } from '../lib/logLines'
 import { once } from '../lib/once'
 import { useApp } from './app'
 
@@ -55,7 +56,9 @@ export const useEngineUpdate = create<EngineUpdateState>((set, get) => ({
 
   init: once(async () => {
     on('engineUpdate:changed', (status) => set((s) => nextStatus(s, status)))
-    on('engineUpdate:log', (entry) => set((s) => withLog(applyLogLine(s.logView, entry))))
+    // A build prints thousands of lines. One that waited here while a new update emptied the log belongs to the older run.
+    const lines = lineBatch<EngineLogLine>((add) => set((s) => withLog(add.filter((e) => e.runId >= s.logView.runId).reduce(applyLogLine, s.logView))))
+    on('engineUpdate:log', lines.push)
     try {
       const status = await invoke('engineUpdate:status')
       set((s) => nextStatus(s, status))

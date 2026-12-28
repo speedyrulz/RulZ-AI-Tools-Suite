@@ -1,10 +1,10 @@
 import { LOOK_TEXT_MAX, joinPrompt, type Look } from '@shared/looks'
+import type { WindowItem } from '@shared/ipc'
 import {
   MAX_SEED,
   type BatchRequest,
   type GpuChoice,
   type JobSettings,
-  LibraryItem,
   LoraInfo,
   ParamKey,
   PickMode,
@@ -131,7 +131,7 @@ interface CreateState {
   /** The batch whose pictures the Create page shows. */
   batchId: string | null
   /** Pictures added lately (any batch); the page filters by batchId. */
-  recent: LibraryItem[]
+  recent: WindowItem[]
   /** Shown after Use these settings when the card that made the picture is offline. */
   note: string | null
   /** Per recipe, for this session: what was chosen last. */
@@ -170,9 +170,9 @@ interface CreateState {
   generate: () => Promise<boolean>
   /** M5: one picture per prompt (the prompt helper's variations), as one batch; the other settings stay. */
   generateVariations: (prompts: string[]) => Promise<boolean>
-  applyItem: (item: LibraryItem) => void
+  applyItem: (item: WindowItem) => void
   /** Use the pattern: like applyItem, then the pattern text, wildcards on and the pick mode, count and seed of the batch. */
-  applyPattern: (item: LibraryItem) => void
+  applyPattern: (item: WindowItem) => void
   setWildcards: (on: boolean) => void
   setPickMode: (mode: PickMode) => void
   setBefore: (text: string) => void
@@ -187,9 +187,9 @@ interface CreateState {
   saveLookAs: (name: string, before: string, after: string) => Promise<Look | null>
   /** Overwrites the current look with the page's setup, keeping its name and id. */
   updateLook: () => Promise<boolean>
-  sameWithNewSeed: (item: LibraryItem) => Promise<boolean>
-  variations: (item: LibraryItem) => Promise<boolean>
-  onLibraryAdded: (items: LibraryItem[]) => void
+  sameWithNewSeed: (item: WindowItem) => Promise<boolean>
+  variations: (item: WindowItem) => Promise<boolean>
+  onLibraryAdded: (items: WindowItem[]) => void
   buildSettings: (seed?: number) => JobSettings | null
   flushSave: () => Promise<void>
 }
@@ -247,7 +247,7 @@ export const useCreate = create<CreateState>()((set, get) => {
 
   /** Use these settings: puts a picture's setup on this page. false when it went elsewhere (a clip, an edit) or cannot be placed.
    *  The prompt is the picture's final one, so wildcards go off and a look's text is cleared: the same picture comes back. */
-  const placeItem = (item: LibraryItem): boolean => {
+  const placeItem = (item: WindowItem): boolean => {
     // A picture a workflow made has no recipe: its form is on the Workflows page.
     if (item.settings.workflow) {
       void useWorkflows.getState().openFromItem(item)
@@ -788,7 +788,7 @@ export const useCreate = create<CreateState>()((set, get) => {
 })
 
 /** Pictures of the batch the Create page is following. */
-export function batchResults(recent: LibraryItem[], batchId: string | null): LibraryItem[] {
+export function batchResults(recent: WindowItem[], batchId: string | null): WindowItem[] {
   if (!batchId) return []
   return recent.filter((i) => i.batchId === batchId).sort((a, b) => a.createdAt - b.createdAt)
 }

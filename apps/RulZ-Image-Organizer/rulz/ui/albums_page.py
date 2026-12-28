@@ -99,7 +99,7 @@ class AlbumsOverview(QWidget):
         except AlbumNameTaken:  # made meanwhile
             dialogs.info(self, "New album", f"You already have an album called “{name}”.")
             return
-        self.ctx.data_changed()
+        self.ctx.data_changed(photos=False)
 
     def _menu(self, tile, pos):
         m = QMenu(self)
@@ -217,7 +217,7 @@ class AlbumPage(QWidget):
         except AlbumNameTaken:
             dialogs.info(self, "Rename album", f"You already have an album called “{name}”.")
             return
-        self.ctx.data_changed()
+        self.ctx.data_changed(photos=False)
 
     def delete(self, album_id: int | None):
         db = self.ctx.db
@@ -233,7 +233,7 @@ class AlbumPage(QWidget):
             db.delete_album(a.id)
         if self.album_id == a.id:
             self.owner.back()
-        self.ctx.data_changed()
+        self.ctx.data_changed(photos=False)
 
     def _ids(self) -> list[int]:
         return [t.key for t in self.grid.selected_tiles()]
@@ -245,7 +245,7 @@ class AlbumPage(QWidget):
             with self.ctx.db.undoable(f"Remove {ctx_items(self.ctx, len(ids))} from “{a.name if a else 'the album'}”"):
                 self.ctx.db.remove_from_album(self.album_id, ids)
             self.grid.clear_selection()
-            self.ctx.data_changed()
+            self.ctx.data_changed(photos=False)
 
     def _change_date(self, tiles: list):
         # A scan may take a photo away while a menu is open.
@@ -261,7 +261,7 @@ class AlbumPage(QWidget):
             with self.ctx.db.undoable(f"Change the cover of “{a.name if a else 'the album'}”"):
                 self.ctx.db.set_album_cover(self.album_id, ids[0])
             self.grid.clear_selection()
-            self.ctx.data_changed()
+            self.ctx.data_changed(photos=False)
 
     def _sel_changed(self):
         tiles = self.grid.selected_tiles()

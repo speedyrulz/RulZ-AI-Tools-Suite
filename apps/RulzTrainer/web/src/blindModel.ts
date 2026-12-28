@@ -288,15 +288,6 @@ export function agreementRows(a: VotesAnswer | null): { scorer: string; n: numbe
   return ['face', 'body', 'gold', 'combined'].filter((k) => a.agreement[k]?.n).map((k) => ({ scorer: SCORER_LABEL[k], n: a.agreement[k].n, agree: a.agreement[k].agree, share: a.agreement[k].share_text }))
 }
 
-/** The note under the table, as the classic words it. */
-export function votesNote(a: VotesAnswer): string {
-  const counted = a.counted
-  const parts = [counted ? `${counted} blind vote${counted === 1 ? '' : 's'} counted.` : 'No blind votes yet.']
-  parts.push(a.all ? 'Showing all your votes.' : 'Showing the votes that involve the compared runs.')
-  if (a.unblind) parts.push(`${a.unblind} vote${a.unblind === 1 ? '' : 's'} with the names shown ${a.unblind === 1 ? 'is' : 'are'} not counted.`)
-  return parts.join(' ')
-}
-
 export function forgetText(total: number): string {
   return `Forget all ${total} vote${total === 1 ? '' : 's'}? This also forgets Test LoRAs votes and cannot be undone.`
 }

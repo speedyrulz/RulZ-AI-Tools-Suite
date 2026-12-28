@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import secrets
 import time
@@ -12,10 +13,10 @@ from fastapi import Response
 from nicegui import app, background_tasks, run, ui
 
 from .. import previews
-from .actions import DEBOUNCE_SECONDS, OP_LABELS, ActionDialogs
+from .actions import OP_LABELS, ActionDialogs
 from .backup_tab import PHASE_WORDS, BackupTab
 from .batch_dialog import ref_name, result_lists, stopped_by_user
-from .common import APP_NAME, fmt_size, notify_error, notify_ok, page_slot
+from .common import APP_NAME, LongList, TypedSearch, fmt_size, notify_error, notify_ok, page_slot
 from .duplicates_tab import DuplicatesTab
 from .holding_tab import HoldingTab
 from .inbox_tab import InboxTab
@@ -45,6 +46,7 @@ class ModelLibraryPage:
 
     def __init__(self, library: Any) -> None:
         self.library = library
+        self._list = LongList(library)
         self.look: PageLook | None = None
         self.tabs: Any = None
         self.library_tab: LibraryTab | None = None
@@ -83,7 +85,7 @@ class ModelLibraryPage:
 
         self._client: Any = None
         self._search_input: Any = None
-        self._search_handle: Any = None  # the wait before a typed search is applied
+        self._typing = TypedSearch(self._apply_search)
         self._search_applied = ''
         self._last_view_version: Any = None
         self._redraw_not_before = 0.0  # monotonic: a big library's redraws are spaced out while a job runs
@@ -122,7 +124,7 @@ class ModelLibraryPage:
     def _draw_page(self, carry: dict[str, Any] | None) -> None:
         version = self._view_version()
         self.look = PageLook(self.library)
-        self._client = ui.context.client
+        self._client = self._typing.client = ui.context.client
         ui.page_title(APP_NAME)
         self._ui_seen = self._ui_setting()
         look = (carry or {}).get('look') or self._ui_seen
@@ -336,7 +338,7 @@ class ModelLibraryPage:
         text = str(carry.get('search') or '')
         if text and self._search_input is not None:
             self._search_input.set_value(text)
-            self._cancel_pending_search()
+            self._typing.cancel()
         self._apply_search(text)
         if lib is not None:
             lib.refresh()
@@ -381,39 +383,10 @@ class ModelLibraryPage:
             self.library_tab.select_file(key)
 
     def _on_search(self, value: str | None) -> None:
-        """The search box changed. Typing waits until the user stops for DEBOUNCE_SECONDS (each keystroke starts the
-        wait again, on the server); emptying the box, or no event loop to wait on, applies at once."""
-        self._cancel_pending_search()
-        text = (value or '').strip()
-        if not text:
-            self._apply_search(text)
-            return
-        try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            self._apply_search(text)
-            return
-        self._search_handle = loop.call_later(DEBOUNCE_SECONDS, self._apply_pending_search, text)
-
-    def _cancel_pending_search(self) -> None:
-        if self._search_handle is not None:
-            self._search_handle.cancel()
-            self._search_handle = None
-
-    def _apply_pending_search(self, text: str) -> None:
-        self._search_handle = None
-        client = self._client
-        if client is not None:
-            with client:
-                self._apply_search(text)
-        else:
-            self._apply_search(text)
+        self._typing.typed(value)
 
     def _search_now(self) -> None:
-        """Enter in the search box: apply what is typed without waiting."""
-        self._cancel_pending_search()
-        text = ((self._search_input.value if self._search_input is not None else '') or '').strip()
-        self._apply_search(text)
+        self._typing.enter(self._search_input)
 
     def _apply_search(self, text: str) -> None:
         self._search_applied = text
@@ -424,7 +397,7 @@ class ModelLibraryPage:
 
     def _clear_search_box(self) -> None:
         """"Clear filters" on the Library tab: the search box goes empty too."""
-        self._cancel_pending_search()
+        self._typing.cancel()
         if self._search_input is not None and (self._search_input.value or ''):
             self._search_input.set_value('')
 
@@ -434,9 +407,9 @@ class ModelLibraryPage:
         if tab_name == 'library' and self.library_tab is not None:
             self.library_tab.refresh_opened()
         elif tab_name == 'duplicates' and self.duplicates_tab is not None:
-            self.duplicates_tab.refresh()
+            self._list.draw(self.duplicates_tab.refresh)
         elif tab_name == 'problems' and self.problems_tab is not None:
-            self.problems_tab.refresh()
+            self._list.draw(self.problems_tab.refresh)
         elif tab_name == 'missing' and self.missing_tab is not None:
             self.missing_tab.refresh(True)
         elif tab_name == 'space' and self.space_tab is not None:
@@ -1391,10 +1364,11 @@ class ModelLibraryPage:
 
     def _draw_now(self, version: Any, started: float) -> None:
         after_action, self._after_action = self._after_action, False
-        self._last_view_version = version
-        self._refresh_all_data(force=False)
-        if after_action and self.library_tab is not None and self.tabs is not None and self.tabs.value == 'library':
-            self.library_tab.refresh_detail()  # also what the file's record does not say
+        self._last_view_version = version  # first: when the read fails, the next change tries again, not every poll
+        with self._list.at_once() or contextlib.nullcontext():  # one list for all, whatever a running job changes
+            self._refresh_all_data(force=False)
+            if after_action and self.library_tab is not None and self.tabs is not None and self.tabs.value == 'library':
+                self.library_tab.refresh_detail()  # also what the file's record does not say
         ended = time.monotonic()
         took = ended - started
         self._redraw_not_before = ended + min(REDRAW_SPACING * took, REDRAW_WAIT_MAX) if took > REDRAW_SLOW else 0.0

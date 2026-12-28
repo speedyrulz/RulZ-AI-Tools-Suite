@@ -101,7 +101,6 @@ export interface Release {
 export interface Commit {
   sha: string
   date: string | null
-  message: string
 }
 
 export class GitHubError extends Error {
@@ -554,7 +553,7 @@ export async function recentReleases(repo: string, count = 10): Promise<Release[
   return list.filter((r) => !r.draft).map(toRelease)
 }
 
-type RawCommit = { sha: string; commit: { message: string; committer: { date: string } | null } }
+type RawCommit = { sha: string; commit: { committer: { date: string } | null } }
 
 /**
  * The newest commit on `branch`. Asked for as a one-commit list: the single-commit answer also carries every changed
@@ -562,7 +561,7 @@ type RawCommit = { sha: string; commit: { message: string; committer: { date: st
  */
 export async function headCommit(repo: string, branch: string): Promise<Commit> {
   const c = await api(`/repos/${repo}/commits?sha=${encodeURIComponent(branch)}&per_page=1`, (list: RawCommit[]): Commit | null =>
-    list[0] ? { sha: list[0].sha, date: list[0].commit.committer?.date ?? null, message: list[0].commit.message.split('\n')[0] } : null
+    list[0] ? { sha: list[0].sha, date: list[0].commit.committer?.date ?? null } : null
   )
   if (!c) throw new GitHubError(`The ${branch} branch has no commits.`, 404)
   return c

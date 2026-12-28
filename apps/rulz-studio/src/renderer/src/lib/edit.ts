@@ -1,3 +1,4 @@
+import type { WindowItem } from '@shared/ipc'
 import {
   EDIT_MAX_MP,
   EDIT_SIZE_STEP,
@@ -6,7 +7,6 @@ import {
   type BatchRequest,
   type Family,
   type GpuChoice,
-  type LibraryItem,
   type LoraPick,
   type ParamKey,
   type RecipeSummary,
@@ -52,10 +52,6 @@ export const UPSCALE_MODEL_FAMILY = 'upscale-model'
 // ---------------------------------------------------------------------------------------------
 // Recipes per tab
 // ---------------------------------------------------------------------------------------------
-export function isTextToImage(recipe: Pick<RecipeSummary, 'task'> | undefined): boolean {
-  return !recipe || recipe.task === 'text-to-image'
-}
-
 /** Create and Test list only these. */
 export function textToImageRecipes(recipes: RecipeSummary[]): RecipeSummary[] {
   return recipes.filter((r) => r.task === 'text-to-image')
@@ -112,11 +108,6 @@ export function pickRecipe(candidates: RecipeSummary[], from?: { recipeId: strin
     candidates.find((r) => from.family !== undefined && r.family === from.family) ??
     candidates[0]
   )
-}
-
-/** The family of a recipe id, when the catalog knows it. */
-export function familyOf(recipes: RecipeSummary[], recipeId: string): Family | undefined {
-  return recipes.find((r) => r.id === recipeId)?.family
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -391,7 +382,7 @@ export interface Carry {
  * but the picture, the mask and the size. A prompt that describes a picture is not an instruction, so the Edit with a
  * prompt tab starts empty unless the picture was itself such an edit.
  */
-export function carryFromItem(recipe: RecipeSummary, item: LibraryItem, itemRecipe: RecipeSummary | undefined, tab: EditTab, exact = false): Carry {
+export function carryFromItem(recipe: RecipeSummary, item: WindowItem, itemRecipe: RecipeSummary | undefined, tab: EditTab, exact = false): Carry {
   const s = item.settings
   const sameFamily = !!itemRecipe && itemRecipe.family === recipe.family
   const sameFlavour = sameFamily && recipeStem(itemRecipe.id) === recipeStem(recipe.id)
@@ -418,7 +409,7 @@ export function carryFromItem(recipe: RecipeSummary, item: LibraryItem, itemReci
 }
 
 /** A gallery picture put on a recipe of a tab: the recipe in place with what the picture hands over, and its LoRAs. */
-export function itemSetup(recipe: RecipeSummary, item: LibraryItem, itemRecipe: RecipeSummary | undefined, tab: EditTab): EditPlacement & { loras: LoraPick[] } {
+export function itemSetup(recipe: RecipeSummary, item: WindowItem, itemRecipe: RecipeSummary | undefined, tab: EditTab): EditPlacement & { loras: LoraPick[] } {
   const carry = carryFromItem(recipe, item, itemRecipe, tab)
   return { ...placeEdit(recipe, tab, { variantId: carry.variantId, models: carry.models, values: carry.values }), loras: carry.loras }
 }

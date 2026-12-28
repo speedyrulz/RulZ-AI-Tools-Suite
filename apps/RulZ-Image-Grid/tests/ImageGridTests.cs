@@ -268,11 +268,11 @@ static class ImageGridTests
         File.Copy(files[1], Path.Combine(folder, "img2.jpg"));
         File.Copy(files[2], Path.Combine(folder, "sub", "img1.jpg"));
         File.WriteAllText(Path.Combine(folder, "notes.txt"), "not an image");
-        var found = ImageLoader.FindImages(new[] { folder, Path.Combine(dir, "gone.jpg"), files[3] });
-        var names = found.files.Select(Path.GetFileName).ToList();
+        var found = ImageLoader.Find(new[] { folder, Path.Combine(dir, "gone.jpg"), files[3] });
+        var names = found.Files.Select(Path.GetFileName).ToList();
         Check(names.SequenceEqual(new[] { "img2.jpg", "img10.jpg", Path.GetFileName(files[3]) }),
             "a folder adds its own images in name order, then the loose files: " + string.Join(", ", names));
-        Check(found.failed.Count == 1 && found.failed[0].Contains("gone.jpg"), "a path that can't be found is reported, the rest still added");
+        Check(found.Failed.Count == 1 && found.Failed[0].Contains("gone.jpg"), "a path that can't be found is reported, the rest still added");
         Directory.Delete(folder, true);
     }
 
@@ -286,7 +286,7 @@ static class ImageGridTests
         try
         {
             Environment.CurrentDirectory = dir;
-            var found = ImageLoader.FindImages(new[] { Path.Combine("relative", "r.jpg"), "relative" }).files;
+            var found = ImageLoader.Find(new[] { Path.Combine("relative", "r.jpg"), "relative" }).Files;
             Check(found.Count == 2 && found.All(f => string.Equals(f, Path.Combine(folder, "r.jpg"), StringComparison.OrdinalIgnoreCase)),
                 "relative files and folders are added by their full path: " + string.Join(", ", found));
         }

@@ -10,7 +10,6 @@ The helpers at the top are pure (no NiceGUI elements), so the tests call them wi
 """
 from __future__ import annotations
 
-import re
 import time
 from datetime import datetime
 from pathlib import Path
@@ -21,6 +20,7 @@ from nicegui import run, ui
 from .. import keep
 from ..runlock import is_held
 from . import presets, queue_view, start_view, state
+from .compare_page import probe_steps
 from .export_page import (EFFECT_TOO_SMALL, best_export_error, best_note, check_lines, checkpoint_marks,
                           checkpoint_rows, export_tags, export_title, pin_and_say, pins_state)
 from .frame import STATUS, StatusBadge, choose, confirm, frame, notify_error, notify_ok, open_folder
@@ -272,22 +272,6 @@ def read_helper(job_dir: str | Path, status: dict | None = None) -> dict | None:
     return {**mirrored, **own} if own else mirrored
 
 
-def probe_steps_on_disk(job_dir: str | Path | None) -> list[int]:
-    """Steps with a `<job>/probes/step-<N>.jsonl` file on disk, oldest first (0 = base)."""
-    if job_dir is None:
-        return []
-    steps: list[int] = []
-    try:
-        entries = list((Path(job_dir) / "probes").iterdir())
-    except OSError:
-        return []
-    for p in entries:
-        m = re.fullmatch(r"step-(\d+)\.jsonl", p.name)
-        if m and p.is_file():
-            steps.append(int(m.group(1)))
-    return sorted(steps)
-
-
 def _format_step_list(steps: list[int], start: dict | None = None) -> str:
     """`start`: status.json `start` of a continued run, whose step 0 is the earlier run's adapter."""
     return ", ".join(start_view.zero_label(start) if s == 0 else f"step {s}" for s in steps)
@@ -447,7 +431,7 @@ def probe_progress_summary(status: dict | None, helper: dict | None,
     probes = probes if isinstance(probes, dict) else {}
     helper = helper if isinstance(helper, dict) else {}
     hprobes = helper.get("probes") if isinstance(helper.get("probes"), dict) else {}
-    disk_steps = probe_steps_on_disk(job_dir)
+    disk_steps = probe_steps(job_dir) if job_dir is not None else []
     if not probes and not helper and not disk_steps:
         return None
     done: set[int] = set(disk_steps)

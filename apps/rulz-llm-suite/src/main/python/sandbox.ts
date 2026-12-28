@@ -1,7 +1,8 @@
-// The run_python tool (0.78.0): Python in a sandbox. Each call starts a fresh process (the app's own executable as Node,
+// The run_python tool (0.78.0): Python in a sandbox. Each call has a fresh process (the app's own executable as Node,
 // with Node's permission model) that runs the code in Pyodide, Python compiled to WebAssembly: no files of this PC, no
 // programs, no network, in-memory files only. See resources/python-sandbox/runner.cjs for the layers. The process is
-// killed at the time limit.
+// killed at the time limit. Loading Pyodide takes much longer than a short piece of code, so after a call the next
+// process is started ahead (SpareSandbox).
 import { spawn as nodeSpawn, type ChildProcess, type SpawnOptions } from 'node:child_process'
 import { dirname } from 'node:path'
 import { cutAt } from '@shared/tools'
@@ -42,6 +43,8 @@ export interface PythonRunResult {
 
 export const MAX_CODE_CHARS = 100_000
 const MAX_TOOL_TEXT = 20_000
+/** How long a spare process waits for the next call; it holds about 170 MB. */
+export const SPARE_IDLE_MS = 5 * 60_000
 
 export type SpawnFn = (cmd: string, args: string[], opts: SpawnOptions) => ChildProcess
 
@@ -49,20 +52,110 @@ export interface PythonDeps {
   paths: () => PythonSandboxPaths
   settings: () => { enabled: boolean; timeoutSeconds: number }
   spawn?: SpawnFn
+  /** Keeps a process ready between calls; without it every call waits for its own process to start. */
+  spare?: SpareSandbox
 }
 
-/** Runs code in a fresh sandbox process. */
-export function runInSandbox(code: string, timeoutMs: number, paths: PythonSandboxPaths, spawn: SpawnFn = nodeSpawn, signal?: AbortSignal): Promise<PythonRunResult> {
+/** Starts a sandbox process: it loads and locks itself down, then waits for its code on stdin. */
+function startSandbox(paths: PythonSandboxPaths, spawn: SpawnFn): ChildProcess {
+  const env: NodeJS.ProcessEnv = { ELECTRON_RUN_AS_NODE: '1' }
+  // Windows needs these two for the process to start at all; nothing else of the app's environment goes in.
+  if (process.env.SYSTEMROOT) env.SYSTEMROOT = process.env.SYSTEMROOT
+  if (process.env.WINDIR) env.WINDIR = process.env.WINDIR
+  return spawn(
+    paths.execPath,
+    ['--permission', `--allow-fs-read=${dirname(paths.runner)}`, `--allow-fs-read=${paths.pyodideDir}`, '--max-old-space-size=512', paths.runner, paths.pyodideDir],
+    { env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true }
+  )
+}
+
+function killSandbox(child: ChildProcess): void {
+  try {
+    child.kill('SIGKILL')
+  } catch {
+    // already gone
+  }
+}
+
+const pathsKey = (p: PythonSandboxPaths): string => JSON.stringify([p.execPath, p.runner, p.pyodideDir])
+
+/**
+ * One sandbox process that is started ahead of the next call, so the call does not wait for Pyodide to load. It has seen
+ * no code: each process still runs one piece of code and ends. It is ended after idleMs without a call.
+ */
+export class SpareSandbox {
+  private child: ChildProcess | null = null
+  private key = ''
+  private idleTimer: ReturnType<typeof setTimeout> | null = null
+  private disposed = false
+
+  constructor(
+    private readonly spawn: SpawnFn = nodeSpawn,
+    private readonly idleMs = SPARE_IDLE_MS
+  ) {}
+
+  /** The waiting process, which is the caller's from now on; null when there is none for these paths. */
+  take(paths: PythonSandboxPaths): ChildProcess | null {
+    const child = this.child
+    if (!child || this.key !== pathsKey(paths) || child.exitCode !== null || child.signalCode !== null) {
+      this.stop()
+      return null
+    }
+    this.forget()
+    return child
+  }
+
+  /** Starts a process for the next call unless one waits already; it then waits idleMs from now on. */
+  prepare(paths: PythonSandboxPaths): void {
+    if (this.disposed) return
+    if (this.child && this.key !== pathsKey(paths)) this.stop()
+    if (!this.child) {
+      let child: ChildProcess
+      try {
+        child = startSandbox(paths, this.spawn)
+      } catch {
+        // The next call starts its own process and says what is wrong.
+        return
+      }
+      const gone = (): void => {
+        if (this.child === child) this.forget()
+      }
+      child.on('error', gone)
+      child.on('exit', gone)
+      // Writing to a process that has just died; the call then sees that it ended without an answer.
+      child.stdin?.on('error', () => undefined)
+      this.child = child
+      this.key = pathsKey(paths)
+    }
+    if (this.idleTimer) clearTimeout(this.idleTimer)
+    this.idleTimer = setTimeout(() => this.stop(), this.idleMs)
+    this.idleTimer.unref?.()
+  }
+
+  /** Ends the waiting process (the tool was switched off); a later call may prepare one again. */
+  stop(): void {
+    const child = this.child
+    this.forget()
+    if (child) killSandbox(child)
+  }
+
+  /** For app quit: ends the waiting process and starts none any more. */
+  dispose(): void {
+    this.disposed = true
+    this.stop()
+  }
+
+  private forget(): void {
+    if (this.idleTimer) clearTimeout(this.idleTimer)
+    this.idleTimer = null
+    this.child = null
+  }
+}
+
+/** Runs code in a sandbox process that has run nothing before: a spare one that waits, or a new one. */
+export function runInSandbox(code: string, timeoutMs: number, paths: PythonSandboxPaths, spawn: SpawnFn = nodeSpawn, signal?: AbortSignal, spare?: ChildProcess | null): Promise<PythonRunResult> {
   return new Promise((resolve) => {
-    const env: NodeJS.ProcessEnv = { ELECTRON_RUN_AS_NODE: '1' }
-    // Windows needs these two for the process to start at all; nothing else of the app's environment goes in.
-    if (process.env.SYSTEMROOT) env.SYSTEMROOT = process.env.SYSTEMROOT
-    if (process.env.WINDIR) env.WINDIR = process.env.WINDIR
-    const child = spawn(
-      paths.execPath,
-      ['--permission', `--allow-fs-read=${dirname(paths.runner)}`, `--allow-fs-read=${paths.pyodideDir}`, '--max-old-space-size=512', paths.runner, paths.pyodideDir],
-      { env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true }
-    )
+    const child = spare ?? startSandbox(paths, spawn)
     let out = ''
     let err = ''
     let done = false
@@ -74,21 +167,14 @@ export function runInSandbox(code: string, timeoutMs: number, paths: PythonSandb
       signal?.removeEventListener('abort', onAbort)
       resolve(r)
     }
-    const kill = (): void => {
-      try {
-        child.kill('SIGKILL')
-      } catch {
-        // already gone
-      }
-    }
     const onAbort = (): void => {
-      kill()
+      killSandbox(child)
       finish({ ok: false, sandbox: true, stdout: '', stderr: 'The run was stopped.', result: null })
     }
     signal?.addEventListener('abort', onAbort)
     const timer = setTimeout(() => {
       timedOut = true
-      kill()
+      killSandbox(child)
     }, timeoutMs)
     child.stdout?.setEncoding('utf8')
     child.stderr?.setEncoding('utf8')
@@ -102,7 +188,8 @@ export function runInSandbox(code: string, timeoutMs: number, paths: PythonSandb
         const j = JSON.parse(line) as Partial<PythonRunResult>
         finish({ ok: j.ok === true, sandbox: j.sandbox !== false, stdout: String(j.stdout ?? ''), stderr: String(j.stderr ?? ''), result: typeof j.result === 'string' ? j.result : null })
       } catch {
-        finish({ ok: false, sandbox: false, stdout: '', stderr: `The Python sandbox ended without an answer.${err.trim() ? ` ${err.trim().split('\n').slice(-3).join(' ')}` : ''}`, result: null })
+        // The runner writes an empty line once it has the code: with it, the code itself ended the process.
+        finish({ ok: false, sandbox: out !== '', stdout: '', stderr: `The Python sandbox ended without an answer.${err.trim() ? ` ${err.trim().split('\n').slice(-3).join(' ')}` : ''}`, result: null })
       }
     })
     child.stdin?.on('error', () => undefined)
@@ -130,5 +217,17 @@ export function runPythonTool(name: string, args: Record<string, unknown>, deps:
   const limit = deps.settings().timeoutSeconds
   const asked = typeof args.timeout_seconds === 'number' && Number.isFinite(args.timeout_seconds) ? Math.floor(args.timeout_seconds) : 30
   const seconds = Math.max(1, Math.min(limit, asked))
-  return runInSandbox(code, seconds * 1000, deps.paths(), deps.spawn, signal).then((r) => ({ text: formatRun(r), isError: !r.ok }))
+  return runWithSpare(code, seconds * 1000, deps, signal).then((r) => ({ text: formatRun(r), isError: !r.ok }))
+}
+
+/** Runs the code in the spare process when one waits, and prepares the next one once the code has run. */
+async function runWithSpare(code: string, timeoutMs: number, deps: PythonDeps, signal?: AbortSignal): Promise<PythonRunResult> {
+  const paths = deps.paths()
+  const waiting = deps.spare?.take(paths)
+  let r = await runInSandbox(code, timeoutMs, paths, deps.spawn, signal, waiting)
+  // The spare process had died unnoticed, before it could take the code.
+  if (waiting && !r.sandbox) r = await runInSandbox(code, timeoutMs, paths, deps.spawn, signal)
+  // After a call, so that it does not compete with the one the model waits for. Not when the sandbox does not work here.
+  if (r.sandbox && !signal?.aborted && deps.settings().enabled) deps.spare?.prepare(paths)
+  return r
 }

@@ -18,17 +18,15 @@ When m variants are compared with the same base run, one of them passes by luck 
 """
 from __future__ import annotations
 
-import json
 import re
 import threading
-import time
 from dataclasses import dataclass, replace
 from pathlib import Path
 
 from .suite import SCORED
+from .system import read_json
 
 SIGNIFICANCE = 20  # a verdict needs p < 1 / SIGNIFICANCE = 0.05, divided by the number of variants compared
-MIN_DIFFERING = 6  # the smallest p of n differing tasks is 2 / 2**n: below 0.05 from 6 tasks on
 BETTER, WORSE, CLOSE = "better", "worse", "too close to tell"
 GROUPS = (("never", "Never in the data"), ("held_out", "Held out (used to follow the run)"), ("trained", "Trained on"))
 _OUTCOMES = {"both": (True, True), "neither": (False, False), "adapter_only": (False, True),
@@ -68,24 +66,9 @@ _locks: dict[str, threading.Lock] = {}
 _locks_guard = threading.Lock()
 
 
-def _read_json(path: Path) -> dict | None:
-    for attempt in range(8):
-        try:
-            data = json.loads(path.read_text(encoding="utf-8-sig"))
-        except PermissionError:  # on Windows a file is briefly locked while it is replaced
-            if attempt == 7:
-                return None
-            time.sleep(0.01)
-            continue
-        except (OSError, ValueError):
-            return None
-        return data if isinstance(data, dict) else None
-    return None
-
-
 def _run_fingerprint(job: Path) -> str | None:
     """status.json data.fingerprint, else the newest checkpoint's data_fingerprint."""
-    data = (_read_json(job / "status.json") or {}).get("data")
+    data = (read_json(job / "status.json") or {}).get("data")
     if isinstance(data, dict) and isinstance(data.get("fingerprint"), str):
         return data["fingerprint"]
     steps = []
@@ -97,7 +80,7 @@ def _run_fingerprint(job: Path) -> str | None:
     except OSError:
         return None
     for _step, folder in sorted(steps, reverse=True)[:1]:
-        fp = (_read_json(folder / "trainer_state.json") or {}).get("data_fingerprint")
+        fp = (read_json(folder / "trainer_state.json") or {}).get("data_fingerprint")
         if isinstance(fp, str):
             return fp
     return None
@@ -123,7 +106,7 @@ def _from_cache(job: Path, fingerprint: str) -> tuple[TrainingTasks, bool] | Non
 
     for path in (job / "data_cache").glob("*.json"):
         try:
-            doc = _read_json(path) or {}
+            doc = read_json(path) or {}
             payload = doc.get("payload")
             if (doc.get("format") != cache.CACHE_FORMAT or not isinstance(payload, dict)
                     or payload.get("fingerprint") != fingerprint or doc.get("sha256") != cache._sha256_json(payload)):

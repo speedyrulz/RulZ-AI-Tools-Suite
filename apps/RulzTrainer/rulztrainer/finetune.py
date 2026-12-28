@@ -396,10 +396,6 @@ class FineTuner:
             w.sub_(w.sub(base).mul_(rate))
             del base
 
-    @property
-    def at_cycle_start(self) -> bool:
-        return self.active is None or self.active == 0
-
     # ------------------------------------------------------------ files
     def save_delta(self, path, metadata: dict | None = None) -> Path:
         """The fine-tune's state: every trained slot's bf16 delta, keyed by module name, and the deltas of the layers an

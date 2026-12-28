@@ -181,6 +181,12 @@ export function matchesOnPage(page: number, text: string, query: string): PageMa
   return count ? { page, count, snippets } : null
 }
 
+/** Adds one page's matches to those of the pages before. Pages past the ones a result shows are only counted. */
+export function addMatches(hits: PageMatches[], p: PageText, query: string): void {
+  const m = matchesOnPage(p.page, p.text, query)
+  if (m) hits.push(hits.length < SEARCH_PAGES_SHOWN ? m : { ...m, snippets: [] })
+}
+
 // ---------- result layout ----------
 
 export interface PdfInfo {

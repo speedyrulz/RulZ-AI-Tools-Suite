@@ -9,6 +9,7 @@ import { BatchResults, BatchStart } from '../components/re/BatchRuns'
 import { PracticeSets, readSavedSet, saveSet } from '../components/re/PracticeSets'
 import { ConfirmDialog } from '../components/remote/ConfirmDialog'
 import { Badge, Button, Field, IconButton, Input, NumberInput, Select, Switch, Textarea, Tooltip } from '../components/ui'
+import { useGrowing } from '../hooks/useGrowing'
 import { errorMessage, invoke } from '../lib/api'
 import { openFolder } from '../lib/openFolder'
 import { cn, formatBytes, relativeTime } from '../lib/format'
@@ -739,6 +740,8 @@ function Sessions() {
       .map((t) => ({ id: t.conversationId, title: t.api!.title || t.api!.goal || 'Untitled session', target: t.api!.target, updatedAt: t.updatedAt, outcome: t.api!.outcome, trace: t, client: t.api!.client }))
   ]
   const sessions = all.filter((s) => filter === 'all' || s.outcome === filter)
+  // The box shows about ten of them. All rows of some hundred sessions at once held up every visit of the page.
+  const shown = useGrowing(sessions.length, 20, 200)
   const count = (o: ReOutcome): number => all.filter((s) => s.outcome === o).length
   const graded = all.filter((s) => outcomes.includes(s.outcome) && s.trace)
   // The models of the sessions that could be exported, with how many sessions each one replied in.
@@ -804,7 +807,7 @@ function Sessions() {
               </tr>
             </thead>
             <tbody>
-              {sessions.map((s) => (
+              {sessions.slice(0, shown).map((s) => (
                 <SessionTr
                   key={s.id}
                   id={s.id}

@@ -69,26 +69,31 @@ def load_png(path) -> torch.Tensor:
     return torch.from_numpy(arr).permute(2, 0, 1).contiguous()
 
 
-def make_lpips():
-    """An LPIPS callable ``f(a, b) -> float`` on ``[3, H, W]`` images in [0, 1], or ``(None, reason)``."""
+def make_lpips(device=None):
+    """An LPIPS callable ``f(a, b) -> float`` on ``[3, H, W]`` images in [0, 1], or ``(None, reason)``. ``device``: where
+    it computes (default: where the images are, the CPU)."""
     try:
         import lpips  # type: ignore
     except Exception as e:  # not installed
         return None, f"lpips not available ({type(e).__name__})"
     try:
         net = lpips.LPIPS(net="alex", verbose=False).eval()
+        if device is not None:
+            net = net.to(device)
     except Exception as e:  # weights missing / no network
         return None, f"lpips could not be initialised ({type(e).__name__}: {e})"
 
     def f(a, b):
         with torch.no_grad():
+            if device is not None:
+                a, b = a.to(device), b.to(device)
             return float(net(a[None] * 2 - 1, b[None] * 2 - 1).mean())
 
     return f, None
 
 
 # --- rendering ----------------------------------------------------------------------------------
-def _first_image(runner_outputs: dict, comfy_dir: Path) -> Path:
+def _first_image(runner_outputs: dict) -> Path:
     import folder_paths
 
     for nid in sorted(runner_outputs, key=lambda x: str(x)):
@@ -160,7 +165,7 @@ def _render_set(runner, workflow, job, model_path: Path, tag: str, items, steps,
                                                 model_name=model_path.name, model_node=job.get("model_node"))
             print(f"[mqo] verify {tag} seed={seed}", flush=True)
             outputs = calibrate.execute_run(runner, col, wf, info["model_node"], f"verify {tag} seed={seed}")
-            src = _first_image(outputs, out_dir)
+            src = _first_image(outputs)
             dst = out_dir / "verify" / name
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(src, dst)

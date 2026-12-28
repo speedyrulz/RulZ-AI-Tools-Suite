@@ -1,6 +1,7 @@
 // Every StudioApi call as an ipcMain handler on 'studio:<group>.<name>'. Arguments come from the renderer, so each is
 // checked here (types, ranges, ids) before it reaches a module; a path is never taken from the renderer.
 import { DATASET_MAX, type DatasetsApi } from '@shared/datasetExport'
+import type { WindowItem, WindowPage } from '@shared/ipc'
 import type { BatchRequest, HandoffTargets, Job, LibraryItem, LoraInfo, ServerConfig, StudioSettings, TestStatus } from '@shared/types'
 import type { Handoff, InputStore, Library, LoraCatalog, RecipeService, Scheduler, TestService } from './contracts'
 import { WORKFLOW_RECIPE_ID } from '@shared/workflows'
@@ -123,6 +124,11 @@ function needDatasets(d: IpcDeps): DatasetsApi {
   return d.datasets
 }
 
+/** The item without what the window never reads (see WindowItem). */
+export function forWindow({ apiPrompt: _graph, ...item }: LibraryItem): WindowItem {
+  return item
+}
+
 export function createHandlers(d: IpcDeps): Record<string, Handler> {
   const needItem = (itemId: string): LibraryItem => {
     const item = d.library.get(itemId)
@@ -207,7 +213,6 @@ export function createHandlers(d: IpcDeps): Record<string, Handler> {
     'queue.submit': (req) => d.scheduler.submit(parseBatchRequest(req)),
     'queue.submitList': (req) => d.scheduler.submitJobs(parsePromptBatch(req)),
     'queue.list': (): Job[] => d.scheduler.list(),
-    'queue.others': () => d.scheduler.others(),
     'queue.cancel': (jobId) => d.scheduler.cancel(id(jobId, 'The job id')),
     'queue.cancelBatch': (batchId) => d.scheduler.cancelBatch(id(batchId, 'The batch id')),
     'queue.cancelAll': () => d.scheduler.cancelAll(),
@@ -215,10 +220,18 @@ export function createHandlers(d: IpcDeps): Record<string, Handler> {
     'queue.freeMemory': (jobId) => d.scheduler.freeMemory(id(jobId, 'The job id')),
     'queue.clearFinished': () => d.scheduler.clearFinished(),
 
-    'library.query': (q) => d.library.query(parseLibraryQuery(q)),
-    'library.get': (itemId) => d.library.get(id(itemId, 'The picture id')),
-    'library.setRating': (itemId, rating) => d.library.setRating(id(itemId, 'The picture id'), int(rating, 'The rating', 0, 5)),
-    'library.setTags': (itemId, tags) => d.library.setTags(id(itemId, 'The picture id'), stringList(tags, 'The tags', 100, 100)),
+    'library.query': (q): WindowPage => {
+      const page = d.library.query(parseLibraryQuery(q))
+      return { ...page, items: page.items.map(forWindow) }
+    },
+    'library.get': (itemId): WindowItem | null => {
+      const item = d.library.get(id(itemId, 'The picture id'))
+      return item && forWindow(item)
+    },
+    'library.setRating': (itemId, rating): Promise<WindowItem> =>
+      d.library.setRating(id(itemId, 'The picture id'), int(rating, 'The rating', 0, 5)).then(forWindow),
+    'library.setTags': (itemId, tags): Promise<WindowItem> =>
+      d.library.setTags(id(itemId, 'The picture id'), stringList(tags, 'The tags', 100, 100)).then(forWindow),
     'library.trash': (ids) => d.library.trash(idList(ids, 'The pictures', 1000)),
     'library.reveal': (itemId) => {
       const p = d.library.filePath(id(itemId, 'The picture id'))

@@ -22,8 +22,8 @@ export interface NoticeDeps {
 }
 
 /** A run that is done or closed only changes when the user goes on with it: its files are looked at this often. */
-const SETTLED_EVERY_MS = 60_000
-const SETTLED: readonly Status[] = ['done', 'closed']
+export const SETTLED_EVERY_MS = 60_000
+export const SETTLED: readonly Status[] = ['done', 'closed']
 
 const TOLD: readonly Status[] = ['waiting-for-you', 'done', 'failed']
 

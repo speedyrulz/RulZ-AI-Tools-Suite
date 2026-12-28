@@ -105,7 +105,7 @@ share sheet.
 
 - `src/lib/resume.ts` and `src/stores/resume.ts` (new): the last project and scene per computer, and the place in up to
   200 scenes. It replaces today's `lastScenes` (`src/pages/Workspace.tsx:102`, `:118`), which is kept per folder only, so
-  there is one answer to "where was I"; the old value is read once and carried over. Kept in memory at once, written after 500 ms and when the app goes to the background.
+  there is one answer to "where was I"; the old value is read once and carried over. Kept in memory at once, written after 15 seconds and when the app goes to the background.
 - A **Continue** card on Projects; hidden or disabled when the project is gone or has no copy offline.
 - `BufferTextarea` (`src/components/EditorParts.tsx`) restores scroll and cursor each time the scene editor appears
   (so also after another tab), without taking focus, so the keyboard should stay down. Only the scene editor asks for

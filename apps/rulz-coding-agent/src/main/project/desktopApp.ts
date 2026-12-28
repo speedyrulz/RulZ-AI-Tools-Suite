@@ -102,21 +102,24 @@ export async function findDesktopApp(root: string, platform: NodeJS.Platform = p
   const main = mainName(pkg)
   const found = await mainFile(root, main)
   if (found === 'outside') return no(`The app's main file (${plainText(main, 100)}) is outside the project's folder, so it isn't started.`)
-  const code = await scanSource(root, found, false)
-  const target: DesktopTarget = { root, program, entry: root, onlyOneCopy: code.onlyOneCopy, movesData: code.movesData }
+  // Reads all the project's code, so only for an answer that needs it: this is asked after every step of the agent.
+  const target = async (): Promise<DesktopTarget> => {
+    const code = await scanSource(root, found, false)
+    return { root, program, entry: root, onlyOneCopy: code.onlyOneCopy, movesData: code.movesData }
+  }
 
   const names = await fs.readdir(root).catch((): string[] => [])
   if ('electron-vite' in deps || names.some((n) => /^electron\.vite\.config\.\w+$/.test(n))) {
     if (!(await isFolder(join(root, 'node_modules', 'electron-vite')))) return no("electron-vite isn't installed in this project's folder yet. Install the project's packages first (npm install), then the app can be tried out.")
     // --no-install: npx must use the project's own copy, never download one.
-    return { ok: true, target, build: { command: 'npx --no-install electron-vite build', why: 'The app has to be built before it can be tried out, so the trial uses its newest code.' } }
+    return { ok: true, target: await target(), build: { command: 'npx --no-install electron-vite build', why: 'The app has to be built before it can be tried out, so the trial uses its newest code.' } }
   }
   const inOutput = /^(\.[\\/])?(dist|out|build|lib|\.vite|\.webpack)[^\\/]*[\\/]/i.test(main)
   // Written in TypeScript and built next to it.
   const besideSource = /\.[cm]?js$/i.test(main) && (await isFile(resolve(root, main.replace(/js$/i, 'ts'))))
   if (!found || inOutput || besideSource) {
     const how = await buildCommand(root, asObject(pkg.scripts))
-    if (how.command) return { ok: true, target, build: { command: how.command, why: 'The app has to be built before it can be tried out, so the trial uses its newest code.' } }
+    if (how.command) return { ok: true, target: await target(), build: { command: how.command, why: 'The app has to be built before it can be tried out, so the trial uses its newest code.' } }
     if (inOutput && Object.keys(deps).some((d) => d.startsWith('@electron-forge/'))) {
       return no("This app is made with Electron Forge, which builds it only while it starts or packs it, so it can't be tried out automatically. Start it and read its output for errors instead.")
     }
@@ -126,7 +129,7 @@ export async function findDesktopApp(root: string, platform: NodeJS.Platform = p
     }
   }
   if (!found) return no(`The app's main file (${plainText(main, 100)}, named in package.json) isn't there, so the app can't be started.`)
-  return { ok: true, target }
+  return { ok: true, target: await target() }
 }
 
 const mainName = (pkg: PackageJson | null): string => (typeof pkg?.main === 'string' && pkg.main.trim() ? pkg.main.trim() : 'index.js')

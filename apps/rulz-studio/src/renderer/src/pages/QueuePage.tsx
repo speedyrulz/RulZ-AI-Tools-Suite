@@ -17,6 +17,10 @@ import { useJobs } from '../stores/jobs'
 import { useRental } from '../stores/rental'
 import { useServers } from '../stores/servers'
 
+/** The usual height in a batch card, in px: the title with a line of the prompt, and one row with the space above it. */
+const CARD_HEAD = 52
+const ROW = 82
+
 function Stat({ label, value }: { label: string; value: string }) {
   return (
     <div>
@@ -192,6 +196,9 @@ export function QueuePage() {
           {groups.map((g) => (
             <Card
               key={g.batchId}
+              // cards out of sight are not laid out or painted; until then a card counts with its usual height
+              className="[content-visibility:auto]"
+              style={{ containIntrinsicHeight: `auto ${CARD_HEAD + g.jobs.length * ROW}px` }}
               title={
                 g.jobs[0].settings.workflow
                   ? `${g.jobs[0].settings.workflow.name}: ${g.jobs.length} ${g.jobs.length === 1 ? 'run' : 'runs'}`

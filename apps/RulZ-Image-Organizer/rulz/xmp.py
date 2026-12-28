@@ -422,14 +422,20 @@ def _read(db: Database, scope, should_stop: Callable[[], bool]):
     return photos, by_photo, records
 
 
+_MANY_NAMES = 500  # a folder with more names than this rests between two listings (_Folders):
+_REST = 20         # so many times as long as the last one took,
+_MOST_REST = 2.0   # but no more than this many seconds
+
+
 class _Folders:
     """The stems of the picture and video files in each folder (case ignored). A folder is listed again when its
     time changed since the last look: a file may have been added while the job runs. Each sidecar written changes that
-    time too, so only the names that came or went are taken apart then."""
+    time too, so only the names that came or went are taken apart then, and a big folder isn't listed for each of its
+    photos, which took minutes: a file added to it is seen up to _MOST_REST seconds later."""
 
     def __init__(self):
-        # folder -> (its time before it was listed, the names in it, the stems)
-        self._seen: dict[str, tuple[int, set[str], Counter]] = {}
+        # folder -> (its time before it was listed, the names in it, the stems, not to be listed again before)
+        self._seen: dict[str, tuple[int, set[str], Counter, float]] = {}
 
     @staticmethod
     def _stems_of(names) -> Counter:
@@ -440,12 +446,15 @@ class _Folders:
         try:
             mtime = os.stat(folder).st_mtime_ns  # before the listing: a file added during it is seen next time
             seen = self._seen.get(key)
-            if seen is None or seen[0] != mtime:
+            if seen is None or (seen[0] != mtime and time.perf_counter() >= seen[3]):
+                began = time.perf_counter()
                 names = set(os.listdir(folder))
-                _, before, stems = seen or (None, set(), Counter())
+                _, before, stems, _ = seen or (None, set(), Counter(), 0)
                 stems.update(self._stems_of(names - before))
                 stems.subtract(self._stems_of(before - names))
-                seen = self._seen[key] = (mtime, names, stems)
+                now = time.perf_counter()
+                rest = min(_MOST_REST, _REST * (now - began)) if len(names) > _MANY_NAMES else 0
+                seen = self._seen[key] = (mtime, names, stems, now + rest)
         except OSError:
             return None
         return seen[2]

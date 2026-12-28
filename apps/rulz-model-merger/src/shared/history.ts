@@ -22,8 +22,6 @@ export type HistoryEntry =
   | { kind: 'quantMeasure'; job: QuantMeasureJob }
   | { kind: 'quantVerify'; job: QuantVerifyJob }
 
-export type HistoryKind = HistoryEntry['kind']
-
 /** history.json */
 export interface HistoryFile {
   version: 1

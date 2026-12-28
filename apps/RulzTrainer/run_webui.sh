@@ -8,4 +8,5 @@ EXTRA=()
 if [ "${3:-}" = "tailscale" ]; then EXTRA=(--tailscale); fi
 if [ -x venv/bin/python ]; then PY=venv/bin/python; else PY="$(command -v python3 || command -v python)"; fi
 echo "Starting RulZ AI Trainer WebUI on http://$HOST:$PORT"
-exec "$PY" webui.py --port "$PORT" --host "$HOST" "${EXTRA[@]}"
+# -m webui, not webui.py: Python keeps the compiled form of a module, but compiles a script again at every start
+exec "$PY" -m webui --port "$PORT" --host "$HOST" "${EXTRA[@]}"

@@ -38,11 +38,6 @@
 .gp-chips .rz-chip .rz-icon { width: var(--icon-sm); height: var(--icon-sm); margin-left: var(--space-1); }
 
 /* this PC */
-.gp-gpus { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-2); }
-.gp-gpu { display: grid; grid-template-columns: minmax(180px, 1.4fr) minmax(140px, 1fr) minmax(120px, 0.8fr); align-items: center; gap: var(--space-4); }
-.gp-gpu__n { display: flex; align-items: center; gap: var(--space-2); min-width: 0; overflow-wrap: anywhere; }
-.gp-gpu__n .rz-icon { flex: none; color: var(--muted); }
-.gp-meter { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .gp-second { display: flex; align-items: center; gap: var(--space-2); margin: 0; font: var(--text-ui); flex-wrap: wrap; }
 .gp-pcrow { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-5); align-items: center; }
 .gp-disk { display: inline-flex; align-items: center; gap: var(--space-2); }
@@ -148,7 +143,6 @@
 
 /* phone: cards stack, the filters are a sheet over the page */
 @media (max-width: 699.98px) {
-  .gp-gpu { grid-template-columns: minmax(0, 1fr); gap: var(--space-2); }
   .gp-grid { grid-template-columns: minmax(0, 1fr); }
   .gp-rent { grid-template-columns: minmax(0, 1fr); }
   .gp-offer { flex-direction: column; align-items: stretch; gap: var(--space-2); }

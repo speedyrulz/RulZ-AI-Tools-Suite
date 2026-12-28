@@ -2,11 +2,12 @@
 // read, and the pure logic both screens and main use (the step rules, beats, paragraphs, next scene, staleness,
 // continuity counts and ceilings, the settle tables of Undo and Edit). Design: docs/guided-writing-design.md, section 11.
 // Shared with Writer for Android (sync-shared), so it imports only files the phone syncs, by relative path: types from
-// ./guided and ./novel, and ./novelOutline. guided.ts imports types from this file and this file imports types from
-// guided.ts: type-only both ways, so neither needs the other at load time.
+// ./guided and ./novel, ./novelOutline and ./novelText. guided.ts imports types from this file and this file imports
+// types from guided.ts: type-only both ways, so neither needs the other at load time.
 import type { GuidedJobStatus } from './guided'
 import type { BibleKind, CheckFinding, NovelOutline, StateFact, StateKind, UpdateStateChange } from './novel'
 import { isBlankChapter } from './novelOutline'
+import { cyrb53 } from './novelText'
 
 // ---------------------------------------------------------------------------------------------
 // Format, ids, limits (11.1)
@@ -155,20 +156,11 @@ export function utf8Length(text: string): number {
 }
 
 /**
- * hashText (cyrb53, base 36) of a text: GuidedVersionMeta.textHash and the basis hashes. The same function as
- * novelRun.ts hashText, copied because the phone does not sync novelRun.ts. Not a file's byte hash.
+ * hashText (cyrb53, base 36) of a text: GuidedVersionMeta.textHash and the basis hashes. The same as novelRun.ts
+ * hashText, which the phone does not have. Not a file's byte hash.
  */
 export function guidedTextHash(text: string): string {
-  let h1 = 0xdeadbeef
-  let h2 = 0x41c6ce57
-  for (let i = 0; i < text.length; i++) {
-    const c = text.charCodeAt(i)
-    h1 = Math.imul(h1 ^ c, 2654435761)
-    h2 = Math.imul(h2 ^ c, 1597334677)
-  }
-  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909)
-  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909)
-  return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36)
+  return cyrb53(text).toString(36)
 }
 
 /** The text of a scene JSON file: two-space JSON, LF, a trailing newline (unknown keys are whatever the object holds). */

@@ -8,9 +8,9 @@ import {
   useRef,
   useState,
   type ButtonHTMLAttributes,
+  type CSSProperties,
   type InputHTMLAttributes,
   type KeyboardEvent,
-  type MutableRefObject,
   type ReactNode,
   type SelectHTMLAttributes,
   type TextareaHTMLAttributes
@@ -87,78 +87,6 @@ export const Input = forwardRef<HTMLInputElement, InputHTMLAttributes<HTMLInputE
     />
   )
 })
-
-/** Text field that saves after the user stops typing (default 400 ms) and on blur or unmount. */
-export function DebouncedInput({
-  value,
-  onCommit,
-  onDraft,
-  flushRef,
-  delay = 400,
-  mono,
-  ...props
-}: Omit<InputHTMLAttributes<HTMLInputElement>, 'value' | 'onChange'> & {
-  value: string
-  onCommit: (v: string) => void | Promise<void>
-  /** Called with the live text on every keystroke and when an outside value is adopted. */
-  onDraft?: (v: string) => void
-  /** Filled with a function that saves any pending text now and resolves when the save is done. */
-  flushRef?: MutableRefObject<(() => Promise<void>) | null>
-  delay?: number
-  mono?: boolean
-}) {
-  const [draft, setDraft] = useState(value)
-  const dirty = useRef(false)
-  const timer = useRef<number | undefined>(undefined)
-  const inflight = useRef<Promise<void>>(Promise.resolve())
-  const latest = useRef({ draft, onCommit, onDraft })
-  latest.current = { draft, onCommit, onDraft }
-
-  // Adopt outside changes while the user is not typing.
-  useEffect(() => {
-    if (!dirty.current) {
-      setDraft(value)
-      latest.current.onDraft?.(value)
-    }
-  }, [value])
-
-  const flush = (): void => {
-    window.clearTimeout(timer.current)
-    if (!dirty.current) return
-    dirty.current = false
-    inflight.current = Promise.resolve(latest.current.onCommit(latest.current.draft)).catch(() => undefined)
-  }
-  useEffect(() => {
-    if (flushRef) {
-      flushRef.current = async () => {
-        flush()
-        await inflight.current
-      }
-    }
-    return () => {
-      if (flushRef) flushRef.current = null
-      flush()
-    }
-  }, [])
-
-  return (
-    <Input
-      {...props}
-      className={cn(mono && 'font-mono text-xs', props.className)}
-      value={draft}
-      onChange={(e) => {
-        const next = e.target.value
-        latest.current.draft = next
-        setDraft(next)
-        latest.current.onDraft?.(next)
-        dirty.current = true
-        window.clearTimeout(timer.current)
-        timer.current = window.setTimeout(flush, delay)
-      }}
-      onBlur={flush}
-    />
-  )
-}
 
 /** Number field: typing is a draft, applied (clamped) on blur or Enter. */
 export function NumberInput({
@@ -467,9 +395,9 @@ export function StatusChip({ tone, label, busy }: { tone: StatusTone; label: str
   )
 }
 
-export function Card({ title, description, actions, children, className }: { title?: ReactNode; description?: ReactNode; actions?: ReactNode; children: ReactNode; className?: string }) {
+export function Card({ title, description, actions, children, className, style }: { title?: ReactNode; description?: ReactNode; actions?: ReactNode; children: ReactNode; className?: string; style?: CSSProperties }) {
   return (
-    <section className={cn('rounded-xl border border-border bg-panel p-5', className)}>
+    <section className={cn('rounded-xl border border-border bg-panel p-5', className)} style={style}>
       {(title || actions) && (
         <div className="mb-4 flex items-start justify-between gap-3">
           <div>

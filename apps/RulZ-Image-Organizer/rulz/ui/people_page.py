@@ -373,6 +373,8 @@ class PersonPage(QWidget):
         self._with_query = BackgroundQuery(self, lambda: self.ctx.db.path)
         # (person, tiles) left after a Yes/No: reused instead of recomputing every suggestion on each click.
         self._carry_sug: tuple[int, list[Tile]] | None = None
+        self._sug_asked: _PersonData | None = None  # whose suggestions are being worked out
+        self._sug_query = BackgroundQuery(self, lambda: self.ctx.db.path)
         # Least alike first: (person, {face: likeness}, the faces there were then). Kept while no face is new, so that
         # the faces stay where they are while the wrong ones are taken out.
         self._like: tuple[int, dict[int, float], frozenset] | None = None
@@ -569,8 +571,8 @@ class PersonPage(QWidget):
                 data.suggestion_tiles = self._carry_sug[1]
             elif (old is not None and old.suggestion_tiles is not None and self.ctx.scanner.running
                   and old.undo_seq == getattr(self.ctx, "undo_seq", 0)):  # not after an undo
-                # The scan changes the data every few seconds; working out the suggestions again each time
-                # froze the window for about a second. They are worked out again when the scan has ended.
+                # The scan changes the data every few seconds; working out the suggestions again each time compares
+                # every unassigned face again. They are worked out again when the scan has ended.
                 data.suggestion_tiles = old.suggestion_tiles
             data.undo_seq = getattr(self.ctx, "undo_seq", 0)
             self._cache[person_id] = data
@@ -598,7 +600,6 @@ class PersonPage(QWidget):
         self.family_action.setEnabled(bool(p.name))  # a family tree needs a name
         self.split_action.setEnabled(p.face_count > 1)
         self.split_btn.setEnabled(p.face_count > 1)
-        who = p.name or "this person"
         self.not_btn.setText(f"Not {button_text(p.name)}" if p.name else "Not this person")
         self.yes_btn.setText(f"Yes, it's {button_text(p.name)}" if p.name else "Yes, same person")
 
@@ -610,7 +611,6 @@ class PersonPage(QWidget):
             self.born_line.widen()
         self.born_line.look(p)
         self._show_photos(data, reset_scroll)
-        self.suggest.set_empty("Nothing to review", f"There are no other unassigned faces that look like {who}.")
         if self.stack.currentIndex() == self.TAB_SUGGEST:
             self._show_suggestions(reset_scroll)
         else:
@@ -750,20 +750,50 @@ class PersonPage(QWidget):
             self.ctx.open_viewer(ids, ids.index(tile.key), highlight_person=self.person_id)  # their face is marked
 
     def _show_suggestions(self, reset_scroll: bool = False):
-        """Suggestions compare against every unassigned face, so they're only worked out when looked at."""
+        """Suggestions compare against every unassigned face, so they're only worked out when looked at, and on a pool
+        thread. Until they are in, what this person showed before stays."""
         if self.person_id is None:
             return
         data = self._data(self.person_id)
-        if data.suggestion_tiles is None:
-            data.suggestion_tiles = [Tile(key=fid, image=face_image(fid), badge=f"{round(score * 100)}%")
-                                     for fid, score in clustering.suggestions(self.ctx.db, self.person_id)]
-        if self._shown_sug != (self.person_id, data.version) or reset_scroll:
-            reset_scroll = reset_scroll or self._shown_sug is None or self._shown_sug[0] != self.person_id
-            self._shown_sug = (self.person_id, data.version)
+        tiles, key = data.suggestion_tiles, (self.person_id, data.version)
+        reset_scroll = reset_scroll or self._shown_sug is None or self._shown_sug[0] != self.person_id
+        if tiles is None:
+            self.suggest.set_empty("Looking for faces…", f"Comparing the unassigned faces with {self._who()}.")
+            self._look_for_faces(self.person_id, data)
+            if not reset_scroll:
+                return
+        else:
+            self.suggest.set_empty("Nothing to review",
+                                   f"There are no other unassigned faces that look like {self._who()}.")
+        if self._shown_sug != key or reset_scroll:
+            self._shown_sug = key if tiles is not None else None
             if reset_scroll:
                 self.suggest.clear_selection()  # a face can be suggested for several people
-            self.suggest.set_sections([Section(None, data.suggestion_tiles)], keep_scroll=not reset_scroll)
+            self.suggest.set_sections([Section(None, tiles or [])], keep_scroll=not reset_scroll)
         self._update_suggest_tab(data)
+
+    def _look_for_faces(self, person_id: int, data: "_PersonData"):
+        if self._sug_asked is not data:
+            self._sug_asked = data
+            self._sug_query.start(lambda db: clustering.suggestions(db, person_id),
+                                  lambda found: self._suggested(person_id, data, found),
+                                  on_error=lambda: self._not_suggested(person_id))
+
+    def _suggested(self, person_id: int, data: "_PersonData", found: list[tuple[int, float]]):
+        self._sug_asked = None
+        data.suggestion_tiles = [Tile(key=fid, image=face_image(fid), badge=f"{round(score * 100)}%")
+                                 for fid, score in found]
+        if person_id == self.person_id:
+            if self.stack.currentIndex() == self.TAB_SUGGEST:
+                self._show_suggestions()  # (looks again if the library changed meanwhile)
+            elif self._cache.get(person_id) is data:  # it didn't change: the number on the tab is right
+                self._update_suggest_tab(data)
+
+    def _not_suggested(self, person_id: int):
+        self._sug_asked = None
+        if person_id == self.person_id:
+            self.suggest.set_empty("Couldn't look for faces",
+                                   "The library was busy. Choose this tab again to try once more.")
 
     def _update_suggest_tab(self, data: "_PersonData"):
         s_tiles = data.suggestion_tiles
@@ -1034,11 +1064,13 @@ class PersonPage(QWidget):
 
     def _answered(self, ids: list[int]):
         """After Yes/No, the other suggestions stand: keep them rather than recompute all of them (it
-        compares against every unassigned face, about a second per click in a big library)."""
+        compares against every unassigned face)."""
         cached = self._cache.get(self.person_id)
+        done = set(ids)
         if cached is not None and cached.suggestion_tiles is not None:
-            done = set(ids)
             self._carry_sug = (self.person_id, [t for t in cached.suggestion_tiles if t.key not in done])
+        else:  # they are being worked out again (and are once more, with this answer): only these go now
+            self.suggest.set_sections([Section(None, [t for t in self.suggest.flat if t.key not in done])])
         self.suggest.clear_selection()
         self.ctx.data_changed(photos=False)
         self._carry_sug = None

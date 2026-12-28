@@ -33,7 +33,6 @@ const api: StudioApi = {
     submit: call('queue.submit'),
     submitList: call('queue.submitList'),
     list: call('queue.list'),
-    others: call('queue.others'),
     cancel: call('queue.cancel'),
     cancelBatch: call('queue.cancelBatch'),
     cancelAll: call('queue.cancelAll'),

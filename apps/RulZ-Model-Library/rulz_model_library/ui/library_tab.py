@@ -4,6 +4,7 @@ and favourited, tagged or moved to Holding together: the ticks are only ever of 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import copy
 import logging
 from collections.abc import Callable
@@ -15,6 +16,7 @@ from ..headers import file_meta
 from ..overrides import KINDS
 from .actions import BUSY_TEXT, ActionDialogs, action_block_reason
 from .common import (
+    LongList,
     copy_path,
     copy_text,
     flag_label,
@@ -47,11 +49,20 @@ KIND_FROM = {'you': 'Set by you', 'folder': 'From the folder', 'header': 'From t
 CHECK_STATUS = {'have': ('Have', 'rz-ok'), 'possible': ('Possible match', 'rz-warn'), 'missing': ('Missing', 'rz-err')}
 NOTES_LOCKED = 'Your notes could not be read, so tags and favourites are read-only until this is fixed.'
 PAGE_TICK_TEXT = 'Tick or untick the rows on this page'
-# no "All": the header box sends every row of the page, and a big library would pass NiceGUI's message limit
-PAGE_SIZES = [10, 25, 50, 100, 250]
+PAGE_SIZES = [10, 25, 50, 100, 250]  # no "All": the browser gets one page of the list, never all of a big library
 # a click in the checkbox cell is for the checkbox: it never opens the detail panel
 ROW_CLICK_JS = ('(evt, row, index) => { const td = evt.target.closest("td"); '
                 'if (td && td.cellIndex === 0) return; emit(evt, row, index); }')
+
+
+def sort_key(value: Any) -> tuple:
+    """Sorts a column as Quasar's table does in the browser: numbers as numbers, text in lower case by its UTF-16
+    units, nothing at all first."""
+    if value is None:
+        return (0,)
+    if isinstance(value, (int, float)):
+        return 1, value
+    return 2, str(value).lower().encode('utf-16-be', 'surrogatepass')
 
 
 def files_text(n: int) -> str:
@@ -105,6 +116,7 @@ class LibraryTab:
     def __init__(self, library: Any, actions: ActionDialogs | None = None) -> None:
         self.library = library
         self.actions = actions or ActionDialogs(library)
+        self._list = LongList(library)
         self.busy = False
         self.search: str = ''
         self.root_id: str = ''
@@ -158,7 +170,8 @@ class LibraryTab:
         self._chips: list[tuple[ui.button, Callable[[], bool]]] = []  # every filter chip, and when it is on
         self._clear_btn: ui.button | None = None
         self._base_select: Any = None
-        self._drawn_rows: list[dict[str, Any]] | None = None
+        self._drawn_rows: list[dict[str, Any]] = []  # all rows the filters show; the table has one page of them
+        self._pager: dict[str, Any] = {'page': 1, 'rowsPerPage': 50, 'sortBy': 'name', 'descending': False}
         self._detail_sig: Any = None
         # the pictures of the selected file are listed off the event loop (a LoRA linked to a Trainer run can have
         # many sample pictures): (token, list) of the last answer, and the token that was asked for last
@@ -207,8 +220,7 @@ class LibraryTab:
                         rows=[],
                         row_key='key',
                         selection='multiple',
-                        on_select=self._on_pick,
-                        pagination={'rowsPerPage': 50, 'sortBy': 'name', 'descending': False},
+                        pagination={**self._pager, 'rowsNumber': 0},  # rowsNumber: the pages are cut and sorted here
                     ).classes('w-full rulz-table rz-lib-table') \
                         .props(f'flat bordered dense hide-selected-banner :rows-per-page-options="{PAGE_SIZES}"')
                     # Quasar's header box ticks the rows of the page on screen only: it says so
@@ -254,6 +266,8 @@ class LibraryTab:
                         '</div>'
                         '</q-td>',
                     )
+                    self._table.on('request', self._on_page, ['pagination'])
+                    self._table.on('selection', self._on_pick, ['added', 'keys'])
                     self._table.on('rowClick', self._on_row_click, js_handler=ROW_CLICK_JS)
                     self._build_pick_bar()
 
@@ -279,12 +293,11 @@ class LibraryTab:
         if text == self.search:
             return
         self.search = text
-        self._render_chips()  # "Clear filters" shows while a search is set
-        self.refresh_table()
+        self._list.draw(self._render_chips, self.refresh_table)  # chips: "Clear filters" shows while a search is set
 
     def select_file(self, key: str) -> None:
         self.selected_key = key
-        self.refresh_detail()
+        self._list.draw(self.refresh_detail)
 
     def _has_filters(self) -> bool:
         return bool(self.search or self.root_id or self.kind or self.base_model or self.flag or self.linked_only
@@ -303,7 +316,7 @@ class LibraryTab:
         self.tag = ''
         if self.clear_search_box is not None:
             self.clear_search_box()  # the top bar box shows what is searched: it goes empty too
-        self.refresh()
+        self._list.draw(self.refresh)
 
     def _toggle_filter(self, attr: str, value: str) -> None:
         current = getattr(self, attr)
@@ -312,9 +325,7 @@ class LibraryTab:
 
     def _filter_pressed(self) -> None:
         """As refresh(), but the chips stay when they can: a new one would take the focus from the one pressed."""
-        self._render_chips()
-        self.refresh_table()
-        self.refresh_detail()
+        self._list.draw(self._render_chips, self.refresh_table, self.refresh_detail)
 
     def _chip(self, text: str, on_click: Callable[..., Any], is_on: Callable[[], bool], icon: str | None = None,
               ) -> ui.button:
@@ -363,8 +374,7 @@ class LibraryTab:
         new_val = value or ''
         if new_val != self.tag:
             self.tag = new_val
-            self._render_chips()  # "Clear filters" shows now
-            self.refresh_table()
+            self._list.draw(self._render_chips, self.refresh_table)  # chips: "Clear filters" shows now
 
     def refresh(self, force: bool = True) -> None:
         """Redraw all three parts. `force=False` (the status poll): only the parts whose data changed."""
@@ -373,13 +383,13 @@ class LibraryTab:
         self.refresh_detail(force)
 
     def refresh_opened(self) -> None:
-        """The tab was opened: as refresh(), but the table (all rows, a big message) is only sent when it differs."""
+        """The tab was opened: as refresh(), but the table is only sent when it differs."""
+        self._list.draw(self._draw_opened)
+
+    def _draw_opened(self) -> None:
         self._render_chips(True)
         self.refresh_table(force=False)
         self.refresh_detail()
-
-    def refresh_changed(self) -> None:
-        self.refresh(force=False)
 
     def _render_chips(self, force: bool = False) -> None:
         if self._chips_box is None or self._source_box is None:
@@ -535,8 +545,7 @@ class LibraryTab:
         new_val = value or ''
         if new_val != self.base_model:
             self.base_model = new_val
-            self._render_chips()  # "Clear filters" shows now
-            self.refresh_table()
+            self._list.draw(self._render_chips, self.refresh_table)  # chips: "Clear filters" shows now
 
     def _shown_records(self) -> list[dict[str, Any]]:
         """The records the filters and the search show."""
@@ -545,17 +554,15 @@ class LibraryTab:
                                   **self._filter_args())
 
     def refresh_table(self, force: bool = True) -> None:
-        """Draw the rows the filters and the search show (`force=False`: only when they differ) and untick every file
-        that is not among them."""
+        """Draw the page of the rows the filters and the search show (`force=False`: only when it differs) and untick
+        every file that is not among them."""
         if self._table is None:
             return
         rows = [_to_row(r) for r in self._shown_records()]
         if force or rows != self._drawn_rows:
-            self._table.rows = rows
-            self._drawn_rows = self._table.rows  # NiceGUI keeps a copy: hold that one, not the rows twice
+            self._drawn_rows = rows
             self.picked &= {r['key'] for r in rows}  # a hidden file is never acted on
-            self._set_selected()
-            self._table.update()
+            self._draw_page(force)
         self._update_bar()
 
         totals = self.library.totals() or {}
@@ -576,7 +583,39 @@ class LibraryTab:
         if self._totals_label is not None:
             self._totals_label.set_text(' · '.join(parts))
 
-    def _export_csv(self) -> None:
+    def _draw_page(self, force: bool = True) -> None:
+        """Sort all rows, cut out the page and send only that to the browser (`force=False`: when it differs)."""
+        rows, pager = self._drawn_rows, self._pager
+        field = next((c['field'] for c in TABLE_COLUMNS if c['name'] == pager['sortBy']), None)
+        if field is not None:  # None: the third click on a header, the library's own order
+            rows = sorted(rows, key=lambda r: sort_key(r[field]), reverse=pager['descending'])
+        size = pager['rowsPerPage']
+        pager['page'] = max(1, min(pager['page'], -(-len(rows) // size)))  # rows may be gone since
+        page = rows[(pager['page'] - 1) * size:pager['page'] * size]
+        pagination = {**pager, 'rowsNumber': len(rows)}
+        if not force and page == self._table.rows and pagination == self._table.pagination:
+            self._set_selected()
+            return
+        with self._table.props.suspend_updates():  # one message for all three
+            self._table.rows = page
+            self._table.pagination = pagination
+            self._set_selected()
+        self._table.update()
+
+    def _on_page(self, e: Any) -> None:
+        """The browser asks for another page, another number of rows on it, or another order."""
+        want = e.args.get('pagination') or {}
+        page, size = want.get('page'), want.get('rowsPerPage')
+        self._pager = {'page': page if isinstance(page, int) else 1,
+                       'rowsPerPage': size if size in PAGE_SIZES else 50,
+                       'sortBy': want.get('sortBy'), 'descending': bool(want.get('descending'))}
+        self._draw_page()
+
+    def _export_csv(self) -> Any:
+        """Download the list as it is filtered now (see _send_csv)."""
+        return self._list.act(self._send_csv)
+
+    def _send_csv(self) -> None:
         """Download the list as it is filtered now (same search and filters as the table). Nothing is written to disk
         here: the browser receives the bytes."""
         try:
@@ -594,7 +633,7 @@ class LibraryTab:
         row = args[1] if isinstance(args, list) and len(args) > 1 and isinstance(args[1], dict) else None
         if row and row.get('key'):
             self.selected_key = row['key']
-            self.refresh_detail()
+            self._list.draw(self.refresh_detail)
 
     # ---- ticked files (0.21.0)
 
@@ -608,18 +647,20 @@ class LibraryTab:
             self._notes_btns = []
             if callable(getattr(self.library, 'set_notes_many', None)):
                 for text, icon, do in (('Favourite', 'star', self._favourite_picked),
-                                       ('Unfavourite', 'star_border', self._ask_unfavourite),
-                                       ('Add tag', 'new_label', self._ask_add_tag),
-                                       ('Remove tag', 'label_off', self._ask_remove_tag)):
+                                       ('Unfavourite', 'star_border', lambda: self._list.act(self._ask_unfavourite)),
+                                       ('Add tag', 'new_label', lambda: self._list.act(self._ask_add_tag)),
+                                       ('Remove tag', 'label_off', lambda: self._list.act(self._ask_remove_tag))):
                     self._notes_btns.append(ui.button(text, icon=icon, on_click=lambda _=None, fn=do: fn(),
                                                       color=None).props('outline dense no-caps'))
             if callable(getattr(self.library, 'plan_batch', None)) \
                     and callable(getattr(self.library, 'delete_many', None)):
-                self._hold_btn = ui.button('Move to Holding', icon='inventory', on_click=self._hold_picked,
-                                           color=None).props('unelevated dense no-caps').classes('rz-danger-btn')
+                self._hold_btn = ui.button('Move to Holding', icon='inventory', color=None,
+                                           on_click=lambda: self._list.act(self._hold_picked)) \
+                    .props('unelevated dense no-caps').classes('rz-danger-btn')
                 with self._hold_btn:
                     self._hold_tip = ui.tooltip(BUSY_TEXT)
-            self._pick_all_btn = ui.button('', on_click=self._pick_all_shown, color=None).props('flat dense no-caps')
+            self._pick_all_btn = ui.button('', on_click=lambda: self._list.draw(self._pick_all_shown), color=None) \
+                .props('flat dense no-caps')
             ui.button('Clear', on_click=self._clear_picked, color=None).props('flat dense no-caps')
             with ui.row().classes('w-full items-start gap-2 no-wrap') as locked:
                 ui.icon('warning_amber').classes('rz-warn text-base')
@@ -628,19 +669,24 @@ class LibraryTab:
         bar.set_visibility(False)
 
     def _set_selected(self) -> None:
-        """The table's ticks are `picked`, in the rows' order. Keys only, and only sent when they differ."""
-        want = [r['key'] for r in self._table.rows if r['key'] in self.picked]
-        if [r.get('key') for r in self._table.selected] != want:
-            self._table.selected = [{'key': k} for k in want]
+        """The table's ticks are those of `picked` on its page. Keys only, and only sent when they differ."""
+        want = [{'key': r['key']} for r in self._table.rows if r['key'] in self.picked]
+        if self._table.selected != want:
+            self._table.selected = want
 
     def _on_pick(self, e: Any) -> None:
-        """A tick or untick in the browser (one row, or the rows of a page)."""
-        self.picked = {r.get('key') for r in e.selection} & {r['key'] for r in self._table.rows}
+        """A tick or untick in the browser (one row, or the rows of a page). It names its files: it counts for those,
+        also when another page is on its way to the browser already."""
+        keys = set(e.args.get('keys') or [])
+        if e.args.get('added'):
+            self.picked |= keys & {r['key'] for r in self._drawn_rows}
+        else:
+            self.picked -= keys
         self._set_selected()
         self._update_bar()
 
     def _picked_rows(self) -> list[dict[str, Any]]:
-        return [r for r in self._table.rows if r['key'] in self.picked] if self._table is not None else []
+        return [r for r in self._drawn_rows if r['key'] in self.picked]
 
     def _update_bar(self) -> None:
         if self._pick_bar is None or self._table is None:
@@ -657,12 +703,12 @@ class LibraryTab:
         if self._hold_btn is not None:
             self._hold_btn.set_enabled(not self.busy)
             self._hold_tip.set_visibility(self.busy)
-        self._pick_all_btn.set_text(f'Select all {len(self._table.rows):,} shown')
-        self._pick_all_btn.set_enabled(len(rows) < len(self._table.rows))
+        self._pick_all_btn.set_text(f'Select all {len(self._drawn_rows):,} shown')
+        self._pick_all_btn.set_enabled(len(rows) < len(self._drawn_rows))
 
     def _pick_all_shown(self) -> None:
         self.refresh_table(force=False)
-        self.picked = {r['key'] for r in self._table.rows}
+        self.picked = {r['key'] for r in self._drawn_rows}
         self._set_selected()
         self._update_bar()
 
@@ -680,13 +726,18 @@ class LibraryTab:
             ui.notify('None of the ticked files is shown any more.', type='warning')
         return keys
 
+    async def _prune(self, only: list[str] | None = None) -> list[str]:
+        """_prune_now() that does not hold up the page while a long list is read."""
+        with await self._list.fresh():
+            return self._prune_now(only)
+
     def _hold_picked(self) -> None:
         keys = self._prune_now()
         if keys:
             self.actions.open_batch(keys)  # plan, then confirm: nothing moves before
 
     async def _favourite_picked(self) -> None:
-        keys = self._prune_now()
+        keys = await self._prune()
         if keys:
             await self._change_many(keys, favourite=True)
 
@@ -709,7 +760,7 @@ class LibraryTab:
         finally:
             self._notes_busy = False
             self._update_bar()
-        with self._pick_bar:
+        with await self._list.recent(), self._pick_bar:
             self.refresh_table(force=False)  # a filter or the search may gain or lose files
             self._render_chips()
             self._redraw_detail()
@@ -776,7 +827,7 @@ class LibraryTab:
             return
 
         async def confirm() -> bool:
-            now = self._prune_now(keys)
+            now = await self._prune(keys)
             return not now or await self._change_many(now, favourite=False)
 
         self._ask(f'Remove {files_text(len(keys))} from favourites?',
@@ -794,7 +845,7 @@ class LibraryTab:
             if not tag:
                 ui.notify('Type a tag first.', type='warning')
                 return False
-            now = self._prune_now(keys)
+            now = await self._prune(keys)
             return not now or await self._change_many(now, tag=tag)
 
         def fields(go: Callable[..., Any]) -> None:
@@ -825,7 +876,7 @@ class LibraryTab:
         box: dict[str, Any] = {}
 
         async def confirm() -> bool:
-            now = self._prune_now(keys)
+            now = await self._prune(keys)
             return not now or await self._change_many(now, untag=box['tag'].value)
 
         def fields(_go: Callable[..., Any]) -> None:
@@ -864,9 +915,11 @@ class LibraryTab:
         return rec, reason, pics, hint, notes
 
     def _pics_token(self, key: str, rec: dict[str, Any]) -> Any:
-        """What the picture list depends on: the file and the Library's change counter (its record when it has none)."""
+        """What the picture list depends on: the file, the Library's change counter (its record when it has none), and
+        what the pictures are found by: a click can be drawn from a list that is older than the counter."""
         version = self._lib('view_version')
-        return (key, version if version is not None else repr(rec))
+        return (key, version if version is not None else repr(rec),
+                *(rec.get(k) for k in ('sha256', 'hash_state', 'run', 'civitai')))
 
     def _cached_pics(self, key: str | None) -> list[dict[str, Any]]:
         cache = self._pics_cache
@@ -887,8 +940,12 @@ class LibraryTab:
         background_tasks.create(self._load_pics(key, token), name='preview-list')
 
     async def _load_pics(self, key: str, token: Any) -> None:
+        def listed() -> Any:
+            with self._list.now() or contextlib.nullcontext():  # the pictures of what the page shows
+                return self._lib('preview_list', key, default=[])
+
         try:
-            pics = await run.io_bound(lambda: self._lib('preview_list', key, default=[]))
+            pics = await run.io_bound(listed)
         except Exception:
             log.exception('listing the pictures failed')
             if self._pics_want == token:
@@ -900,7 +957,8 @@ class LibraryTab:
         drawn = self._detail_sig
         if isinstance(drawn, tuple) and drawn[0] == key and drawn[3] == self._pics_cache[1]:
             return  # the panel already shows these pictures: nothing to draw (and no rebuild under a typing user)
-        self.refresh_detail(force=False)
+        with await self._list.recent():
+            self.refresh_detail(force=False)
 
     @staticmethod
     def _same_but_note(new: Any, old: Any) -> bool:
@@ -1017,12 +1075,14 @@ class LibraryTab:
 
             # File actions (rename, move, delete)
             with ui.row().classes('w-full items-center flex-wrap gap-2'):
-                rename_btn = ui.button('Rename', icon='edit', on_click=lambda k=key: self.actions.open_rename(k),
-                                       color=None).props('outline dense no-caps')
-                move_btn = ui.button('Move', icon='drive_file_move', on_click=lambda k=key: self.actions.open_move(k),
-                                     color=None).props('outline dense no-caps')
-                delete_btn = ui.button('Delete', icon='delete_outline',
-                                       on_click=lambda k=key: self.actions.open_delete(k), color=None) \
+                rename_btn = ui.button('Rename', icon='edit', color=None,
+                                       on_click=lambda k=key: self._list.draw(lambda: self.actions.open_rename(k))) \
+                    .props('outline dense no-caps')
+                move_btn = ui.button('Move', icon='drive_file_move', color=None,
+                                     on_click=lambda k=key: self._list.draw(lambda: self.actions.open_move(k))) \
+                    .props('outline dense no-caps')
+                delete_btn = ui.button('Delete', icon='delete_outline', color=None,
+                                       on_click=lambda k=key: self._list.draw(lambda: self.actions.open_delete(k))) \
                     .props('unelevated dense no-caps').classes('rz-danger-btn')
                 if reason:
                     for btn in (rename_btn, move_btn, delete_btn):
@@ -1402,8 +1462,9 @@ class LibraryTab:
 
     async def _family_catch_up(self, gen: int) -> None:
         await asyncio.sleep(BLUR_WAIT)
-        if gen == self._detail_gen and not self._family_busy:
-            self.refresh_detail(force=False)
+        with await self._list.recent():
+            if gen == self._detail_gen and not self._family_busy:
+                self.refresh_detail(force=False)
 
     async def _set_family(self, key: str, field: str, gen: int, value: Any) -> None:
         """Save one select at once (off the page's thread). A change that is refused is said once and the select goes
@@ -1415,23 +1476,27 @@ class LibraryTab:
             saved = await self._save_family(key, field, value)
         finally:
             self._family_saving[key] -= 1
-        if saved:
-            self._render_chips()  # first: a filter on the old value is dropped before the table is filtered
-            self.refresh_table(force=False)
-        if saved is None or gen != self._detail_gen:  # nothing to save, or another file by now
+        if saved is None:  # nothing to save
             return
-        if self._family_saving[key]:  # a newer pick is on its way: drawn now, its select would jump back
-            return
-        self._family_busy.clear()  # the choice is made: the panel may be drawn over the select
-        if saved:
-            self._redraw_detail()
-        else:
-            self.refresh_detail()  # drawn anew: a refused name is still typed in the box, and in its list
+        with await (self._list.fresh() if saved else self._list.recent()):
+            if saved:
+                self._render_chips()  # first: a filter on the old value is dropped before the table is filtered
+                self.refresh_table(force=False)
+            if gen != self._detail_gen:  # another file by now
+                return
+            if self._family_saving[key]:  # a newer pick is on its way: drawn now, its select would jump back
+                return
+            self._family_busy.clear()  # the choice is made: the panel may be drawn over the select
+            if saved:
+                self._redraw_detail()
+            else:
+                self.refresh_detail()  # drawn anew: a refused name is still typed in the box, and in its list
 
     async def _save_family(self, key: str, field: str, value: Any) -> bool | None:
         """True: saved, False: refused (said to the user), None: that is what is stored already."""
         async with self._family_locks.setdefault(key, asyncio.Lock()):  # a second pick waits for the first
-            rec = self.library.file(key) or {}
+            with await self._list.fresh():
+                rec = self.library.file(key) or {}
             old = str(rec.get(field) or '') if rec.get(f'{field}_from') == 'you' else ''
             if value == old:
                 return None
@@ -1543,7 +1608,7 @@ class LibraryTab:
 
     def _set_revealed(self, key: str, show: bool) -> None:
         (self._revealed.add if show else self._revealed.discard)(key)
-        self._redraw_detail()
+        self._list.draw(self._redraw_detail)
 
     def _open_big(self, key: str, n: int, rev: Any) -> None:
         if self._big_dialog is None:
@@ -1565,7 +1630,8 @@ class LibraryTab:
             notify_ok('Downloading the picture in the background.')
         except Exception as exc:
             notify_error(str(exc))
-        self._redraw_detail()
+        with await self._list.recent():
+            self._redraw_detail()
 
     # ---- notes, tags, favourites (F6)
 
@@ -1624,7 +1690,7 @@ class LibraryTab:
             await run.io_bound(lambda: self.library.set_notes(key, **fields))
         except ValueError as exc:
             notify_error(str(exc))
-            self._redraw_detail()
+            self._list.draw(self._redraw_detail)
             return False
         except Exception as exc:
             log.exception('set_notes failed')
@@ -1632,9 +1698,10 @@ class LibraryTab:
             return False
         if on_ok is not None:
             on_ok()
-        self._redraw_detail()
-        self.refresh_table(force=False)  # a note search may gain or lose the file
-        self._render_chips()
+        with await self._list.recent():  # notes, tags and favourites are not part of the list: they are always new
+            self._redraw_detail()
+            self.refresh_table(force=False)  # a note search may gain or lose the file
+            self._render_chips()
         return True
 
     def _redraw_detail(self) -> None:
@@ -1650,11 +1717,12 @@ class LibraryTab:
         two quick changes cannot overwrite each other. `change` returns the new list, or None for "nothing to do"."""
         lock = self._tag_locks.setdefault(key, asyncio.Lock())
         async with lock:
-            tags = change(list((self.library.file(key) or {}).get('tags') or []))
+            with await self._list.fresh():
+                tags = change(list((self.library.file(key) or {}).get('tags') or []))
             if tags is None:
                 if on_ok is not None:
                     on_ok()
-                    self.refresh_detail(force=False)
+                    self._list.draw(lambda: self.refresh_detail(force=False))
                 return True
             return await self._set_notes(key, on_ok=on_ok, tags=tags)
 
@@ -1688,7 +1756,8 @@ class LibraryTab:
         if gen is not None and gen != self._detail_gen:
             return
         text = str(box.value or '').strip()
-        rec = self.library.file(key) or {}
+        with await self._list.recent():
+            rec = self.library.file(key) or {}
         if text == (rec.get('note') or '').strip():
             self._note_drafts.pop(key, None)
             if loud:
@@ -1707,13 +1776,14 @@ class LibraryTab:
                 return
             if (self._note_drafts.get(key) or '').strip() == text:  # typing went on meanwhile: keep the newer text
                 self._note_drafts.pop(key, None)
-            if key == self.selected_key:
-                # The panel already shows the saved note, so a poll must not rebuild it for the note alone. Anything else
-                # that changed meanwhile (a hash, a picture, a pickle check) is left for the poll to draw.
-                new = (self.selected_key, *self._detail_state(self.selected_key), self.selected_key in self._revealed)
-                if self._same_but_note(new, self._detail_sig):
-                    self._detail_sig = copy.deepcopy(new)
-            self.refresh_table(force=False)
+            with await self._list.recent():
+                if key == self.selected_key:
+                    # The panel already shows the saved note, so a poll must not rebuild it for the note alone. Anything
+                    # else that changed meanwhile (a hash, a picture, a pickle check) is left for the poll to draw.
+                    new = (key, *self._detail_state(key), key in self._revealed)
+                    if self._same_but_note(new, self._detail_sig):
+                        self._detail_sig = copy.deepcopy(new)
+                self.refresh_table(force=False)
             if loud:
                 notify_ok('Note saved.')
         finally:
@@ -1736,8 +1806,9 @@ class LibraryTab:
                 notify_ok(f"Found on Civitai: {res['model']}")
             else:
                 notify_ok('No match found on Civitai.')
-            self._redraw_detail()
-            self.refresh_table(force=False)
+            with await self._list.fresh():
+                self._redraw_detail()
+                self.refresh_table(force=False)
         except Exception as exc:
             notify_error(f'Civitai lookup failed: {exc}')
         finally:
