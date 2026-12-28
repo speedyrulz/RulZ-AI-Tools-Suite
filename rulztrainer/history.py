@@ -180,6 +180,22 @@ def _source(path: str, base: Path | None = None) -> Path:
     return p if p.is_absolute() else ROOT / p
 
 
+def _keep_picture(src: Path, dest: Path) -> bool:
+    """A probe picture copied as a JPEG of at most PROBE_THUMB_PX; False for a damaged or huge one."""
+    from PIL import Image
+    from .pictures import to_rgb
+
+    try:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        with Image.open(src) as im:
+            im = to_rgb(im)
+            im.thumbnail((PROBE_THUMB_PX, PROBE_THUMB_PX))
+            im.save(dest, quality=90)
+    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
+        return False
+    return True
+
+
 def keep_probe_images(run_id: str, status: dict, root: Path | None = None, base: Path | None = None) -> list[dict]:
     """Copy the run's probe images into root/<run id>/ (JPEG, at most PROBE_THUMB_PX; already copied ones are kept)
     and return their entries: {"step", "kind", "seed", "racer", "file" (relative to root), "face", "body",
@@ -188,6 +204,8 @@ def keep_probe_images(run_id: str, status: dict, root: Path | None = None, base:
     root = history_dir() if root is None else root
     names = race_names(status)
     out = []
+    found = []  # each picture with its record; src: the picture when its copy is still to be made
+    todo: dict[Path, Path] = {}  # {copy: picture}
     for rec in status.get("probes") or []:
         racer = probe_racer(rec, names) if names else ""
         norm = rec.get("face_norm") is not None or rec.get("body_norm") is not None
@@ -205,29 +223,32 @@ def keep_probe_images(run_id: str, status: dict, root: Path | None = None, base:
                 src = _source(img, base)
                 if not src.is_file():
                     continue
-                from PIL import Image
-                from .pictures import to_rgb
+                todo.setdefault(dest, src)
+            else:
+                src = None
+            found.append((rec, racer, scores, img, m, person, name, dest, src))
+    kept: dict[Path, bool] = {}
+    if todo:  # several at once: a run downloaded from vast.ai brings hundreds of pictures
+        from .pictures import on_threads
 
-                try:
-                    dest.parent.mkdir(parents=True, exist_ok=True)
-                    with Image.open(src) as im:
-                        im = to_rgb(im)
-                        im.thumbnail((PROBE_THUMB_PX, PROBE_THUMB_PX))
-                        im.save(dest, quality=90)
-                except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):  # a damaged or huge picture
-                    continue
-            entry = {"step": int(rec.get("step", m["step"])), "kind": m["kind"], "seed": int(m["seed"]),
-                     "racer": racer, "file": f"{run_id}/{name}", **scores}
-            sharp = clarity.picture_named((rec.get("people") or {}).get(person) if person else rec, Path(img).name)
-            if sharp is not None:  # clarity.py: this picture's index and the area it was measured at
-                entry["clarity"], entry["clarity_area"] = sharp
-            if person:  # per-person likeness: the render is that person's, with that person's scores
-                own = (rec.get("people") or {}).get(person) or {}
-                own_norm = own.get("face_norm") is not None or own.get("body_norm") is not None
-                entry.update(person=person, face=own.get("face_norm") if own_norm else own.get("face"),
-                             body=own.get("body_norm") if own_norm else own.get("body"),
-                             combined=own.get("combined"))
-            out.append(entry)
+        kept = dict(zip(todo, on_threads(lambda dest: _keep_picture(todo[dest], dest), todo)))
+    for rec, racer, scores, img, m, person, name, dest, src in found:
+        if src is not None and not kept[dest]:
+            if src == todo[dest] or not _keep_picture(src, dest):  # (else another picture under the same name)
+                continue
+            kept[dest] = True
+        entry = {"step": int(rec.get("step", m["step"])), "kind": m["kind"], "seed": int(m["seed"]),
+                 "racer": racer, "file": f"{run_id}/{name}", **scores}
+        sharp = clarity.picture_named((rec.get("people") or {}).get(person) if person else rec, Path(img).name)
+        if sharp is not None:  # clarity.py: this picture's index and the area it was measured at
+            entry["clarity"], entry["clarity_area"] = sharp
+        if person:  # per-person likeness: the render is that person's, with that person's scores
+            own = (rec.get("people") or {}).get(person) or {}
+            own_norm = own.get("face_norm") is not None or own.get("body_norm") is not None
+            entry.update(person=person, face=own.get("face_norm") if own_norm else own.get("face"),
+                         body=own.get("body_norm") if own_norm else own.get("body"),
+                         combined=own.get("combined"))
+        out.append(entry)
     return out
 
 
