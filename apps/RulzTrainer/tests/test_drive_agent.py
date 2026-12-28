@@ -95,10 +95,10 @@ def at_once(monkeypatch):
 
         def go(self):
             job = json.loads(self.sent)
-            started.append(job)
+            started.extend(job if isinstance(job, list) else [job])
             module = agent.embedded(self.cmd[2], "rulz_drive_put_test")
             module.SLEEP = lambda s: None
-            module.run(job)
+            (module.run_all if isinstance(job, list) else module.run)(job)
 
     monkeypatch.setattr(agent.subprocess, "Popen", Proc)
     monkeypatch.setattr(agent.time, "sleep", lambda s: None)

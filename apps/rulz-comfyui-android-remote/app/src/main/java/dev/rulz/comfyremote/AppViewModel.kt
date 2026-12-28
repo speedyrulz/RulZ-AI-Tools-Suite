@@ -39,6 +39,7 @@ import dev.rulz.comfy.client.HardwareMonitor
 import dev.rulz.comfy.client.JobDetail
 import dev.rulz.comfy.client.JobRow
 import dev.rulz.comfy.client.KjPreview
+import dev.rulz.comfy.client.NodeDefinitionCache
 import dev.rulz.comfy.client.OutputFile
 import dev.rulz.comfy.client.PromptRejectedException
 import dev.rulz.comfy.client.SocketEvent
@@ -97,6 +98,9 @@ class Session(
     val events: SharedFlow<SocketEvent>,
     val settings: StateFlow<ServerSettings>,
 ) {
+    /** Shared by all workflows opened on this server, which mostly use the same nodes. */
+    val definitions = NodeDefinitionCache(api)
+
     val serverKey: String get() = api.address.toString()
 }
 
@@ -422,6 +426,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     // What happens meanwhile is read from the server when the socket opens again.
                     if (_server.value.socket != SocketState.Disconnected) log("Socket paused while the app is in the background", important = true)
                     _server.update { it.copy(socket = SocketState.Disconnected) }
+                    // Closing it from here sends no event, and the server may be restarted before it opens again.
+                    events.emit(SocketEvent.Closed(1000, "paused"))
                     socketWanted.first { it }
                     backoffMs = 1_000L
                 }
@@ -1067,46 +1073,24 @@ fun friendlyError(e: Throwable): String = when (e) {
 
 /**
  * Loads result images over the session's HTTP client, scaled down while decoding, with a small
- * memory cache. Coil would do this too; at this size a few lines avoid the dependency.
+ * memory cache ([PictureStore]). Coil would do this too; at this size a few lines avoid the dependency.
  */
 class ImageLoader(private val api: ComfyApi) {
-    /**
-     * Bounded by the memory the pictures take, not by how many there are: a thumbnail is a few
-     * hundred kilobytes, but one result opened in the viewer can be tens of megabytes, and a
-     * count would let a long look through the viewer keep gigabytes alive.
-     */
-    private val cache =
-        object : android.util.LruCache<String, ImageBitmap>(cacheKilobytes()) {
-            override fun sizeOf(key: String, value: ImageBitmap): Int = (value.width.toLong() * value.height * 4 / 1024).toInt().coerceAtLeast(1)
+    private val pictures =
+        PictureStore(cacheKilobytes(), fetch = api::bytes, decode = ::decode, shrink = ::shrink) { image: ImageBitmap ->
+            (image.width.toLong() * image.height * 4 / 1024).toInt()
         }
 
     fun thumbnailUrl(file: OutputFile): String = api.thumbnailUrl(file)
 
     fun fullUrl(file: OutputFile): String = api.viewUrl(file)
 
-    fun cached(url: String, maxPx: Int): ImageBitmap? = cache.get("$maxPx|$url")
+    fun cached(url: String, maxPx: Int): ImageBitmap? = pictures.cached(url, maxPx)
 
-    /** The file as it is on the server, for formats that are not decoded to one bitmap (animations). Null when it cannot be fetched. */
-    suspend fun bytes(url: String): ByteArray? =
-        try {
-            api.bytes(url)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Throwable) {
-            null
-        }
+    /** The file's bytes when it is an animation; null when it is a still picture, which [load] then has ready, or cannot be fetched. */
+    suspend fun animation(url: String, maxPx: Int): ByteArray? = pictures.animation(url, maxPx)
 
-    suspend fun load(url: String, maxPx: Int): ImageBitmap? {
-        cached(url, maxPx)?.let { return it }
-        return try {
-            val bytes = api.bytes(url)
-            withContext(Dispatchers.Default) { decode(bytes, maxPx) }?.also { cache.put("$maxPx|$url", it) }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Throwable) {
-            null
-        }
-    }
+    suspend fun load(url: String, maxPx: Int): ImageBitmap? = pictures.load(url, maxPx)
 
     companion object {
         /** A quarter of the app's heap limit, between 32 and 128 MB: room for a screen of thumbnails and the last few full-size results. */
@@ -1119,6 +1103,15 @@ class ImageLoader(private val api: ComfyApi) {
             while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= maxPx) sample *= 2
             val options = BitmapFactory.Options().apply { inSampleSize = sample }
             return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)?.asImageBitmap()
+        }
+
+        /** Halved as often as [decode] would have, one step at a time so that every pixel counts. */
+        private fun shrink(image: ImageBitmap, maxPx: Int): ImageBitmap {
+            var bitmap = image.asAndroidBitmap()
+            while (maxOf(bitmap.width, bitmap.height) / 2 >= maxPx) {
+                bitmap = Bitmap.createScaledBitmap(bitmap, (bitmap.width / 2).coerceAtLeast(1), (bitmap.height / 2).coerceAtLeast(1), true)
+            }
+            return bitmap.asImageBitmap()
         }
     }
 }

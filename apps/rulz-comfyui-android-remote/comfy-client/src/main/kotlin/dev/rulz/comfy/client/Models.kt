@@ -27,9 +27,6 @@ data class SystemInfo(
     @SerialName("ram_total") val ramTotal: Long = 0,
     @SerialName("ram_free") val ramFree: Long = 0,
     @SerialName("comfyui_version") val comfyuiVersion: String? = null,
-    @SerialName("required_frontend_version") val frontendVersion: String? = null,
-    @SerialName("python_version") val pythonVersion: String? = null,
-    @SerialName("pytorch_version") val pytorchVersion: String? = null,
 )
 
 @Serializable

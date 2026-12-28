@@ -1,10 +1,10 @@
 """The instance's side of "Send to vast.ai" and "Save from vast.ai". Standard library only, Python 3.8+ (a transfer
 needs Python 3.10+, because huggingface_hub does: see install_hub).
 
-RulZ Huggingface Manager pipes this file into ``python -`` over ssh on every call, with the call's arguments written
-into ``PAYLOAD`` below (compressed JSON as base64), so nothing has to be installed on the instance beforehand and the instance always
-runs the same version as the app. Arguments never go on the command line: the Hugging Face token travels in this
-program's text on stdin, and the background download gets it through its environment only.
+RulZ Huggingface Manager pipes this file, compressed, into ``python -`` over ssh on every call, with the call's arguments
+in the place of ``PAYLOAD`` below (compressed JSON as base64), so nothing has to be installed on the instance beforehand
+and the instance always runs the same version as the app. Arguments never go on the command line: the Hugging Face token
+travels in that program's text on stdin, and the background download gets it through its environment only.
 
 Calls (``cmd`` in the payload): info, ls, df, scan, start, jobs, status, watch, cancel, retry, forget.
 

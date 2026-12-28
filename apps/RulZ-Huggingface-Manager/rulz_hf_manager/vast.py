@@ -14,6 +14,7 @@ import base64
 import codecs
 import copy
 import fnmatch
+import functools
 import json
 import os
 import posixpath
@@ -53,7 +54,7 @@ def vast_root() -> str:
 
 
 AGENT = Path(__file__).with_name('remote_agent.py')
-PAYLOAD_SLOT = "PAYLOAD = ''"
+PAYLOAD_SLOT = "PAYLOAD = ''"  # remote_agent.py without a call; agent_program says the call's before the program
 # The instance's Python: vast's own venv when there is one (it has pip), else the system python3.
 REMOTE_PYTHON = ('P=/venv/main/bin/python; test -x "$P" || P="$(command -v python3 || command -v python)"; '
                  'exec "$P" -')
@@ -442,14 +443,24 @@ def _ssh_error(stderr: bytes | str, conn: Conn) -> str:
     return str(ssh_failure(stderr, conn))
 
 
-def agent_program(payload: dict) -> bytes:
-    """remote_agent.py as it goes down the pipe, the call's arguments written into it (compressed: the list of a
-    2,000 file transfer is 0.8 MB, which took half a second to send at 10 Mbit/s)."""
-    source = AGENT.read_text(encoding='utf-8')
-    encoded = base64.b64encode(zlib.compress(json.dumps(payload).encode('utf-8'), 6)).decode('ascii')
+@functools.lru_cache(maxsize=1)
+def _packed_agent(path: Path, stamp: tuple[int, int]) -> str:
+    """remote_agent.py without its PAYLOAD_SLOT, compressed and as base64: kept while the file is the same (stamp)."""
+    source = path.read_text(encoding='utf-8')
     if PAYLOAD_SLOT not in source:
         raise RuntimeError('remote_agent.py has no payload slot')
-    return source.replace(PAYLOAD_SLOT, f"PAYLOAD = '{encoded}'", 1).encode('utf-8')
+    return base64.b64encode(zlib.compress(source.replace(PAYLOAD_SLOT, '', 1).encode('utf-8'), 9)).decode('ascii')
+
+
+def agent_program(payload: dict) -> bytes:
+    """remote_agent.py as it goes down the pipe into ``python -``, with the call's arguments: a short program that
+    unpacks both and runs the helper in its own place. Compressed, because it goes along with every call: 41 KB
+    instead of 107 every 5 seconds while a transfer is watched, and the list of a 2,000 file transfer is 0.8 MB."""
+    encoded = base64.b64encode(zlib.compress(json.dumps(payload).encode('utf-8'), 6)).decode('ascii')
+    st = AGENT.stat()
+    packed = _packed_agent(AGENT, (st.st_mtime_ns, st.st_size))
+    return (f"import base64,zlib\nPAYLOAD = '{encoded}'\n"
+            f"exec(zlib.decompress(base64.b64decode('{packed}')))\n").encode('ascii')
 
 
 def runner_source() -> str:
