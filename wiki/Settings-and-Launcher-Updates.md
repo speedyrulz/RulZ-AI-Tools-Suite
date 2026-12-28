@@ -255,6 +255,7 @@ At startup (if the update check is on) the launcher checks its own latest GitHub
 
 | Version | What changed |
 | --- | --- |
+| 1.62.11 | The description of RulZ Model Merger in the launcher matches its new version. The launcher itself is unchanged. |
 | 1.62.10 | The description of RulZ Image Preparer states the right size of its install: about 160 MB to download and 440 MB on disk. The launcher itself is unchanged. |
 | 1.62.9 | **Speed fixes from an audit.** The page of an app with a long guide shows its beginning at once, while the rest is still being prepared. A link to a section further down works in the meantime too. |
 | 1.62.8 | The descriptions of RulZ AI Trainer and RulZ LLM Trainer in the launcher match their new versions. The launcher itself is unchanged. |

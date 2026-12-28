@@ -774,6 +774,9 @@ Notes on the app's own server: GPU numbers, custom node packs, memory, extra opt
 
 ## Recent versions
 
+- **0.37.5:** Quantize measures the layers with nvfp4 in less time, most of all for models with large layers and with many
+  prompts: the weights of a layer go to the graphics card once and not again for every model call. The scores are exactly
+  the same. The engine is now Model Quantization Optimizer 0.4.8.
 - **0.37.4:** Speed fixes from an audit. Scoring a sweep computes the reference picture once and not again for every
   picture: 11.6 s instead of 15.7 s of processor time for 8 pictures (measured on a Linux server's processor), with the
   same scores. Compare models spreads its sums better over the processor's cores. A measurement and the next build or
