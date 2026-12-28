@@ -1108,6 +1108,8 @@ def import_jobs(output: Path | None = None, root: Path | None = None) -> int:
     root = history_dir() if root is None else root
     import yaml
 
+    from .config import quick_yaml
+
     if not _can_write(root):
         return 0
     output = output or ROOT / "output"
@@ -1129,7 +1131,7 @@ def import_jobs(output: Path | None = None, root: Path | None = None) -> int:
         cfg_path = job_dir / "config.yaml"
         try:
             status = json.loads(status_path.read_text(encoding="utf-8"))
-            cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8")) or {}
+            cfg = quick_yaml(cfg_path.read_text(encoding="utf-8")) or {}
         except (OSError, ValueError, yaml.YAMLError):
             return None
         if not isinstance(status, dict) or not isinstance(cfg, dict):
