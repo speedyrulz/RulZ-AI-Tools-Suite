@@ -32,9 +32,6 @@ DUPLICATES_LABEL = "Find duplicates"
 TIMING_LABEL = "Time lyric lines (for section crops)"
 STEMS_DIR = ".rulz_stems"  # `rulzmusic.prep.stems.STEMS_DIR`, used when that module is not there
 STEM_LABELS = {"vocals": "Vocals", "instrumental": "Instrumental"}
-STATE_WORDS = {"starting": "Starting", "downloading": "Downloading", "analysing": "Analysing",
-               "separating": "Separating", "transcribing": "Transcribing", "timing": "Timing lyrics", "captioning": "Captioning",
-               "comparing": "Comparing"}
 
 
 def default_form() -> dict[str, Any]:
@@ -321,14 +318,3 @@ def stem_stamp(dataset: str | Path, audio: str | Path) -> tuple | None:
         return tuple(out)
     except (OSError, KeyError):
         return None
-
-
-def progress_text(status: dict | None, state_word: str = "") -> str:
-    """"Separating: 3 of 10 songs". Without a word, the one of the status file's state (all the prepare job's states,
-    separating and comparing included)."""
-    if not state_word:
-        state_word = STATE_WORDS.get(str((status or {}).get("state") or ""), "")
-    if not status:
-        return state_word
-    step, steps = int(status.get("step") or 0), int(status.get("steps") or 0)
-    return f"{state_word}: {step} of {steps} songs" if steps else state_word

@@ -16,7 +16,7 @@ import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 from nicegui import app as nicegui_app
 from nicegui import background_tasks, run, ui
@@ -515,17 +515,23 @@ def fleet_roots(root: Any) -> list[Path]:
     return [Path(r) for r in root if r is not None]
 
 
-def is_network_path(path: str | Path | None) -> bool:
-    """Amendment 8: True for a UNC path or a Windows mapped network drive (DRIVE_REMOTE = 4)."""
+def resolved_path(path: str | Path) -> Path | None:
+    """The path resolved for links and junctions, or None when that fails."""
+    try:
+        return Path(path).resolve()
+    except (OSError, ValueError):
+        return None
+
+
+def is_network_path(path: str | Path | None, target: Path | None = None) -> bool:
+    """Amendment 8: True for a UNC path or a Windows mapped network drive (DRIVE_REMOTE = 4). `target`: the path
+    resolved, when the caller has it."""
     if not path:
         return False
     raw = str(path).strip()
     if raw.startswith("\\\\") or raw.startswith("//"):
         return True
-    try:
-        resolved = str(Path(path).resolve())
-    except (OSError, ValueError):
-        resolved = raw
+    resolved = str(target or resolved_path(path) or raw)
     if resolved.startswith("\\\\") or resolved.startswith("//") or resolved.startswith("\\\\?\\UNC\\"):
         return True
     if os.name == "nt":
@@ -544,20 +550,33 @@ def is_network_path(path: str | Path | None) -> bool:
 def fleet_folder(rec: dict | None, root: Any) -> Path | None:
     """A run's downloaded folder when it lies strictly inside one of the trusted roots (resolved for links/junctions)."""
     folder = (rec or {}).get("folder")
-    if not folder:
+    path = resolved_path(folder) if folder else None
+    if path is None:
         return None
-    try:
-        path = Path(folder).resolve()
-    except (OSError, ValueError):
-        return None
-    for one in fleet_roots(root):
-        try:
-            base = one.resolve()
-            if path != base and path.is_relative_to(base):
-                return path
-        except (OSError, ValueError):
+    return path if inside_a_root(path, map(resolved_path, fleet_roots(root))) else None
+
+
+def inside_a_root(path: Path, bases: Iterable[Path | None]) -> bool:
+    return any(base is not None and path != base and path.is_relative_to(base) for base in bases)
+
+
+def run_places(runs: list[dict], roots: list[Path],
+               known: dict[str, tuple[Path, bool]]) -> dict[str, tuple[Path, bool]]:
+    """{a folder in the run records: (the folder to show and to open, whether it is on a network path)}. `known`: what
+    an earlier look found with the same roots. Those folders are not looked up again: on a network share each look-up
+    takes its time."""
+    out: dict[str, tuple[Path, bool]] = {}
+    bases = None
+    for folder in dict.fromkeys(str(r["folder"]) for r in runs if r.get("folder")):
+        if folder in known:
+            out[folder] = known[folder]
             continue
-    return None
+        if bases is None:
+            bases = [resolved_path(r) for r in roots]
+        path = resolved_path(folder)
+        inside = path is not None and inside_a_root(path, bases)
+        out[folder] = (path if inside else Path(folder), is_network_path(folder, path))
+    return out
 
 
 def folder_mb(path: str | Path | None) -> float:
@@ -974,7 +993,11 @@ def build_fleet_page(kit: Any = None, services: Any = None) -> None:
         "dl_open": False,
         "runs": [],
         "runs_sig": None,
+        "places": {},  # run_places of the runs, found when the folders downloads may be in were "places_for"
+        "places_for": None,
+        "rt": {},  # {instance id: whether it is RulZ AI Trainer's}
         "mgr_instances": {},
+        "clicks": 0,  # refreshes asked for by a click
         "render_wait": set(),
         "rules_open": set(),  # the runs whose Per-run download rules are open: a redraw keeps them open
     }
@@ -1092,8 +1115,17 @@ def build_fleet_page(kit: Any = None, services: Any = None) -> None:
             return None
         if ok:
             notify_ok(ok)
-        refresh(force=True)
+        await refresh(force=True)
         return True if result is None else result
+
+    def by_hand(name: str, key: Any, value: Any) -> bool:
+        """Whether a control was changed by hand: a redraw puts the saved value into page_state[name] first. The new
+        value counts as the saved one from now on, not from the next draw, which waits for a slow downloads folder:
+        changing it back before that is a change too. (A save that failed: the next refresh puts the saved one back.)"""
+        if value == page_state[name].get(key):
+            return False
+        page_state[name][key] = value
+        return True
 
     async def remove_entry(entry_id: str, job: str) -> None:
         """0.9.0 review: a waiting run leaves the queue (and its reserved run folders that hold only their marks are
@@ -1115,7 +1147,7 @@ def build_fleet_page(kit: Any = None, services: Any = None) -> None:
             type="warning" if note else "positive",
             multi_line=True,
         )
-        refresh(force=True)
+        await refresh(force=True)
 
     def look_once() -> str:
         hold_fn = getattr(fl, "hold", None)
@@ -1134,7 +1166,7 @@ def build_fleet_page(kit: Any = None, services: Any = None) -> None:
             return
         if note:
             ui.notify(note, type="info", multi_line=True)
-        refresh(force=True)
+        await refresh(force=True)
 
     # ----------------------------------------------------------------------------------------------------
     # 1. Top Fleet bar & Instances
@@ -1245,9 +1277,9 @@ def build_fleet_page(kit: Any = None, services: Any = None) -> None:
                 reply = await run.io_bound(fl.update_trainer, iid)
         except Exception as e:  # noqa: BLE001
             ui.notify(vastui.sentence(e, "The update did not work."), type="warning", multi_line=True)
-            refresh(force=True)
+            await refresh(force=True)
             return
-        refresh(force=True)
+        await refresh(force=True)
         if isinstance(reply, dict):
             now_on = (reply.get("to") if reply.get("state") == "done" else reply.get("current")) or {}
             if reply.get("state") == "current":
@@ -1513,7 +1545,7 @@ def build_fleet_page(kit: Any = None, services: Any = None) -> None:
                         "Takes queued runs",
                         value=inst.get("accept", True),
                         on_change=lambda e, i=iid: act(fl.set_instance, i, accept=bool(e.value))
-                        if e.value != page_state["accept"].get(i, True) else None,
+                        if by_hand("accept", i, e.value) else None,
                     ).mark(f"fleet-accept-{iid}")
                 ui.space()
                 if callable(getattr(fl, "remove_instance", None)):
@@ -1600,24 +1632,23 @@ def build_fleet_page(kit: Any = None, services: Any = None) -> None:
                 w["accept"].value = inst.get("accept", True)
             w["accept"].set_visibility(st_name not in ("gone", "off"))
 
-    def current_runs() -> list[dict]:
+    def read_runs(force: bool) -> tuple[list[dict], Any]:
+        """(the run records, their files' signature). Without `force` the records are read only when it changed."""
         sig_fn = getattr(fl, "runs_signature", None)
         runs_fn = getattr(fl, "runs", None)
         if not callable(runs_fn):
-            return []
+            return [], None
         sig = sig_fn() if callable(sig_fn) else None
-        if sig is None or page_state.get("runs_sig") != sig or not page_state.get("runs"):
-            try:
-                page_state["runs"] = list(runs_fn() or [])
-                page_state["runs_sig"] = sig
-            except Exception:  # noqa: BLE001
-                page_state["runs"] = []
-        return page_state["runs"]
+        if not force and sig is not None and page_state["runs_sig"] == sig and page_state["runs"]:
+            return page_state["runs"], sig
+        try:
+            return list(runs_fn() or []), sig
+        except Exception:  # noqa: BLE001
+            return [], None if force else page_state["runs_sig"]
 
     def draw_instances(view: dict) -> None:
         instances = list(view.get("instances") or [])
-        mgr_map = manager_instances_map()
-        shape = [(i["id"], i.get("label"), is_rt_instance(i, fl, mgr_map)) for i in instances]
+        shape = [(i["id"], i.get("label"), page_state["rt"].get(i["id"], False)) for i in instances]
         if shape != page_state["shape"]:
             page_state["shape"] = shape
             page_state["cards"] = {}
@@ -1625,8 +1656,7 @@ def build_fleet_page(kit: Any = None, services: Any = None) -> None:
             with grid:
                 for inst in instances:
                     iid = inst["id"]
-                    rt_flag = is_rt_instance(inst, fl, mgr_map)
-                    w = page_state["cards"][iid] = make_instance_card(inst, rt_flag)
+                    w = page_state["cards"][iid] = make_instance_card(inst, page_state["rt"].get(iid, False))
                     w["stop"].on_click(lambda _, w=w: stop_instance_run(*w["stop_target"]))
                     w["update"].on_click(lambda _, i=iid: update_trainer(i))
                     w["download"].on_click(lambda _, w=w: ask_download(w.get("download_key")))
@@ -1637,14 +1667,12 @@ def build_fleet_page(kit: Any = None, services: Any = None) -> None:
                         w["open"].on_click(lambda _, i=iid: open_webui(i))
                     if "reboot" in w:
                         w["reboot"].on_click(lambda _, w=w: reboot_instance(*w["reboot_target"]))
-        current_runs()
         for inst in instances:
             fill_instance_card(page_state["cards"][inst["id"]], inst)
             fill_render(page_state["cards"][inst["id"]], inst["id"])
         no_instances.set_visibility(not instances)
 
-    def draw_pulls() -> None:
-        entries = pull_entries()
+    def draw_pulls(entries: list[dict]) -> None:
         pull_strip.set_visibility(bool(entries))
         pull_list.clear()
         with pull_list:
@@ -2118,7 +2146,7 @@ def build_fleet_page(kit: Any = None, services: Any = None) -> None:
                     ui.notify(f"{rec.get('job')}: report written to {where}", type="positive")
             finally:
                 _REPORT_BUSY.discard(key)
-        refresh(force=True)
+        await refresh(force=True)
 
     forget_one_run = in_host(forget_one_run)  # Past runs is redrawn while a run trains (see in_host)
     delete_one_run = in_host(delete_one_run)
@@ -2157,13 +2185,15 @@ def build_fleet_page(kit: Any = None, services: Any = None) -> None:
             return ""
         return f"Race {name}: " + " | ".join(parts) if parts else ""
 
-    def draw_runs() -> None:
-        runs = current_runs()
-        run_count.set_text(f"{len(runs)} run{'s' if len(runs) != 1 else ''} on record")
+    def offer_runs(runs: list[dict]) -> None:
+        """The runs whose settings a new queue entry can take over."""
         options = {r["key"]: f"{r.get('job')} \u00b7 {r.get('instance')}" for r in runs if r.get("config")}
         if options != q_run.options:
             q_run.set_options(options, value=q_run.value if q_run.value in options else None)
 
+    def draw_runs() -> None:
+        runs = page_state["runs"]
+        run_count.set_text(f"{len(runs)} run{'s' if len(runs) != 1 else ''} on record")
         needle = str(run_filter.value or "").strip().lower()
         filtered = [
             r for r in runs
@@ -2172,7 +2202,6 @@ def build_fleet_page(kit: Any = None, services: Any = None) -> None:
                 for f in ("job", "instance", "state", "group", "gpu")
             )
         ]
-        roots = cached_roots()
         race_lines: dict[Any, str] = {}  # one look per race in this draw, not one per row
         # A look at a training run changes that run's record only: the other rows stay as they are. run_rows:
         # (key, n) -> (what the row shows and its buttons use, its holder); n counts records with one key (a copied file). It lives in "seen", so whatever empties that (a
@@ -2218,8 +2247,7 @@ def build_fleet_page(kit: Any = None, services: Any = None) -> None:
                 if dl_kinds or dl_mb:
                     facts.append(f"downloaded {fleet_num(dl_mb or 0.0)} MB" + (f" ({dl_kinds})" if dl_kinds else ""))
                 probe_summary = fleet_probe_text(rec.get("last_probe") or rec.get("probe_summary") or rec.get("probes"))
-                folder = fleet_folder(rec, roots) or (Path(rec["folder"]) if rec.get("folder") else None)
-                net_path = is_network_path(rec.get("folder") or folder)
+                folder, net_path = page_state["places"].get(str(rec.get("folder") or ""), (None, False))
                 if rec.get("group") and rec["group"] not in race_lines:
                     race_lines[rec["group"]] = race_line_text(rec["group"], runs)
 
@@ -2333,7 +2361,7 @@ def build_fleet_page(kit: Any = None, services: Any = None) -> None:
                     value="off",
                     on_change=lambda e, k=kind: (
                         act(fl.set_download, {k: e.value})
-                        if e.value != page_state["dl"].get(k)
+                        if by_hand("dl", k, e.value)
                         else None
                     ),
                 ).props("outlined dense").classes("w-56").mark(f"fleet-dl-{kind}")
@@ -2347,10 +2375,9 @@ def build_fleet_page(kit: Any = None, services: Any = None) -> None:
 
             async def save_every() -> None:
                 """When the typing is done (Enter, or the field is left): each digit is not a value of its own."""
-                saved = page_state["dl"].get("every")
                 if not dl_every.value:
-                    dl_every.value = saved
-                elif int(dl_every.value) != saved:
+                    dl_every.value = page_state["dl"].get("every")
+                elif by_hand("dl", "every", int(dl_every.value)):
                     await act(fl.set_download, {}, every=int(dl_every.value))
 
             dl_every.on("blur", save_every)
@@ -2422,7 +2449,7 @@ def build_fleet_page(kit: Any = None, services: Any = None) -> None:
         ui.label("The last 20 events").classes("text-sm font-medium")
         event_list = ui.column().classes("w-full gap-0").mark("fleet-event-list")
 
-    def draw_watches(view: dict) -> None:
+    def draw_watches(view: dict, events: list[dict]) -> None:
         note = watches_looking_note(view)
         watch_note.set_text(note)
         watch_note.set_visibility(bool(note))
@@ -2432,7 +2459,6 @@ def build_fleet_page(kit: Any = None, services: Any = None) -> None:
         if changed("watch_instances", sorted(options.items())):
             w_instance.set_options(options, value=w_instance.value if w_instance.value in options else 0)
         watches = list(view.get("watches") or [])
-        events = fl.events(last=20) if callable(getattr(fl, "events", None)) else []
         if changed("watch_list", [watches, sorted(names.items())]):
             watch_list.clear()
             with watch_list:
@@ -2472,33 +2498,79 @@ def build_fleet_page(kit: Any = None, services: Any = None) -> None:
         if dl_every.value != every_val:
             dl_every.value = every_val
 
+    def signature(value: Any) -> str:
+        return json.dumps(value, sort_keys=True, default=str)
+
     def changed(name: str, value: Any) -> bool:
-        sig = json.dumps(value, sort_keys=True, default=str)
+        sig = signature(value)
         if sig == page_state["seen"].get(name):
             return False
         page_state["seen"][name] = sig
         return True
 
-    def paint_pulls_folder() -> None:
-        here = pulls_path()
+    def paint_pulls_folder(here: Path, missing: Path | None) -> None:
         open_tip.set_text(f"Opens {here} on this computer")
         pulls_hint.set_text(
             f"Downloads folder: {here}. Files are fetched only once at their size. An instance's disk goes with the "
             "instance: what is not downloaded when it is destroyed is gone."
         )
-        missing_fn = getattr(fl, "pulls_missing", None)
-        missing = missing_fn() if callable(missing_fn) else None
         pulls_missing_note.set_text(
             f"Downloads folder not found: {missing}. Is the drive connected or the share online?" if missing else ""
         )
         pulls_missing_note.set_visibility(missing is not None)
 
-    def refresh(force: bool = False) -> None:
+    def instances_key(instances: list[dict]) -> list[dict]:
+        return [{k: v for k, v in i.items() if k != "age"} for i in instances]
+
+    def look(force: bool, folders: bool = True) -> dict[str, Any]:
+        """Everything one refresh shows, read from disk in one go; it changes nothing on the page. With `folders` it
+        also asks the downloads folders ("missing", "places") and must run in a worker thread: a network share that
+        does not answer would stop every tab of the WebUI. The rest is the fleet's own files on this computer."""
+        def ask(name: str, *args, default: Any = None, **kw) -> Any:
+            fn = getattr(fl, name, None)
+            return fn(*args, **kw) if callable(fn) else default
+
+        got: dict[str, Any] = {"pulls": pulls_path(), "missing": ask("pulls_missing") if folders else None,
+                               "view": ask("overview", default={}), "events": ask("events", last=20, default=[]),
+                               "entries": pull_entries()}
+        instances = list(got["view"].get("instances") or [])
+        got["rt"] = page_state["rt"]
+        if force or signature(instances_key(instances)) != page_state["seen"].get("instances"):
+            mgr_map = manager_instances_map()
+            got["rt"] = {i["id"]: is_rt_instance(i, fl, mgr_map) for i in instances}
+        got["runs"], got["runs_sig"] = read_runs(force)
+        got["places"] = None
+        if folders:
+            roots = cached_roots()
+            got["places_for"] = [[str(r) for r in roots], got["missing"]]
+            known = page_state["places"] if not force and got["places_for"] == page_state["places_for"] else {}
+            got["places"] = run_places(got["runs"], roots, known)
+        return got
+
+    look_lock = asyncio.Lock()
+
+    async def refresh(force: bool = False) -> None:
+        """Look, then draw what changed. `force` (after a click) draws everything anew. One look at a time: the timer's
+        is left out while another one works; a click's comes after it, so the page shows what the click did."""
         if force:
-            page_state["seen"] = {}
-            page_state["runs_sig"] = None
-        paint_pulls_folder()
-        view = fl.overview() if callable(getattr(fl, "overview", None)) else {}
+            page_state["clicks"] += 1
+        elif look_lock.locked():
+            return
+        clicks = page_state["clicks"]
+        async with look_lock:
+            if clicks != page_state["clicks"]:  # clicked again while this one waited: that look shows both
+                return
+            got = await run.io_bound(look, force)
+            if host.is_deleted or clicks != page_state["clicks"]:  # the page is gone, or a newer look follows
+                return
+            if force:
+                page_state["seen"] = {}
+            draw(got)
+
+    def draw(got: dict[str, Any]) -> None:
+        page_state.update(runs=got["runs"], runs_sig=got["runs_sig"], rt=got["rt"])
+        view = got["view"]
+        paint_pulls_folder(got["pulls"], got["missing"])
         instances = list(view.get("instances") or [])
         q = view.get("queue") or {"waiting": [], "starting": [], "recent": [], "paused": False}
         looked = view.get("looked")
@@ -2516,7 +2588,7 @@ def build_fleet_page(kit: Any = None, services: Any = None) -> None:
         vast_note.set_text(f"vast.ai could not be asked: {disc_err}" if disc_err else "")
         vast_note.set_visibility(bool(disc_err))
 
-        if changed("instances", [{k: v for k, v in i.items() if k != "age"} for i in instances]):
+        if changed("instances", instances_key(instances)):
             draw_instances(view)
         else:
             for inst in instances:
@@ -2528,20 +2600,23 @@ def build_fleet_page(kit: Any = None, services: Any = None) -> None:
             draw_queue(view)
         if changed("settings", view.get("settings") or {}):
             draw_downloads(view)
-        draw_watches(view)  # MT 0.11 (it redraws only what changed)
-        if changed("pulls", pull_entries()):
-            draw_pulls()
+        draw_watches(view, got["events"])  # MT 0.11 (it redraws only what changed)
+        if changed("pulls", got["entries"]):
+            draw_pulls(got["entries"])
+        offer_runs(got["runs"])
+        if got["places"] is None:  # the first drawing: Past runs comes with the first look at the folders
+            return
+        page_state.update(places=got["places"], places_for=got["places_for"])
         # drawn from the run records, the races, the rules for every run and the folders downloads may be in
         # (the records by their files' stamps: their losses and probes are long, and this runs at every beat)
-        runs = current_runs()
-        runs_key = runs if page_state["runs_sig"] is None else [len(runs), page_state["runs_sig"]]
-        if changed("runs", [runs_key, view.get("races"), page_state["dl"], [str(r) for r in cached_roots()]]):
+        runs_key = got["runs"] if got["runs_sig"] is None else [len(got["runs"]), got["runs_sig"]]
+        if changed("runs", [runs_key, view.get("races"), page_state["dl"], got["places_for"]]):
             draw_runs()
 
-    refresh(force=True)
+    draw(look(force=True, folders=False))
     while_conn = getattr(kit, "while_connected", None)
     timer_cb = while_conn(refresh) if callable(while_conn) else refresh
-    ui.timer(3.0, timer_cb)
+    ui.timer(3.0, timer_cb)  # the first time as soon as the page is up
 
 
 __all__ = [
