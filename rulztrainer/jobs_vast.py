@@ -964,14 +964,19 @@ class Rented(jt.Train):
         key = job.long.key
         rental = r.known(key) and r.sync(key)
         jr.stopped_at(job)
-        if rental is None:
-            self.call_off(key)
-        elif rental["state"] not in jr.SETTLED:
-            if r.surely(key) is None:
-                r.adrift(key)
-            else:
-                self.end_send(key)
-        job.long.ended()
+        try:
+            if rental is None:
+                self.call_off(key)
+            elif rental["state"] not in jr.SETTLED:
+                if r.surely(key) is None:
+                    r.adrift(key)
+                else:
+                    self.end_send(key)
+            job.long.ended()
+        finally:  # (also when the machine could not be ended: what is here is here)
+            folder = self.folder(key)
+            if folder is not None:
+                self.keep_so_far(self.found(key), jt.read_status(folder))
 
     def end_send(self, key: str) -> None:
         """The run first: it is stopped over ssh, which needs no lock, so it saves also while another program runs the sends.

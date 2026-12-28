@@ -3167,6 +3167,14 @@ class SendManager:
                 what = "prompts" if "text" in stage or "prompt" in stage else "pictures"
                 text = f"caching {what} {rec.get('step') or 0} of {rec.get('total') or '?'}"
                 frac = None
+            elif stage and not rec.get("step") and not rec.get("total"):
+                # no step is counted yet: what the trainer does meanwhile, such as "Downloading x: 1.02 / 9.35 GB (11%)"
+                text = clean(stage)
+                done = re.search(r"\((\d{1,3})%\)$", text) or re.search(r": (\d+(?:\.\d+)?) / (\d+(?:\.\d+)?) [GM]B$", text)
+                frac = None
+                if done:
+                    of = float(done.group(2)) if done.lastindex == 2 else 100.0
+                    frac = min(1.0, float(done.group(1)) / of) if of else None
             else:
                 text = f"step {rec.get('step') or 0} of {rec.get('total') or '?'}"
                 frac = (rec.get("step") or 0) / rec["total"] if rec.get("total") else None
