@@ -11,7 +11,7 @@ What the callers use:
   files; put and get move a file between this PC and Drive, marked lists the kept ones.
 - Drive.lend(entry): the only way a file is shared. lent_address builds the address, lent_address_ok knows its form;
   sweep_lent deletes copies that were left behind, lent names those that are there.
-- hash_files and send_file: `drive-hash`, `drive-put` and `drive-state` of rulz_agent.py on an instance (a
+- hash_files, send_file and send_small: `drive-hash`, `drive-put` and `drive-state` of rulz_agent.py on an instance (a
   rulz_remote.Remote), driven from here.
 - problem(entry, seen): whether what Google holds is the file of a record.
 - DriveError: everything that goes wrong, with a kind and a text that is safe to show.
@@ -75,6 +75,7 @@ MAX_SESSIONS = 4  # upload sessions for one file in one call
 MAX_STARTS = 12  # drive-put calls for one file in one call
 SLOWEST = 100_000  # bytes a second: an upload slower than this over its whole length is given up (after QUIET more)
 QUIET = 2400.0  # seconds without a byte more before this PC stops waiting (the instance itself stops after 1800)
+SMALL_FILES, SMALL_BYTES = 50, 64 * 1024 * 1024  # files, and their bytes, that send_small takes in one go
 LENT_NAME = "Lent"  # the folder, below the app's, of the copies that rentals download
 LENT = "lent"  # the mark (appProperties "rulz") of such a copy: only a file that has it is ever swept
 LENT_AT = "https://drive.usercontent.google.com/download"
@@ -724,14 +725,19 @@ class Drive:
         rows = data.get("folders")
         return {k: v for k, v in rows.items() if isinstance(v, str) and ID.fullmatch(v)} if isinstance(rows, dict) else {}
 
-    def new_id(self) -> str:
-        """A file id Google keeps for this account (files.generateIds)."""
-        answer, _ = self.call("GET", f"{self.google.api}/files/generateIds", {"count": 1, "space": "drive",
+    def new_ids(self, count: int) -> list[str]:
+        """File ids Google keeps for this account (files.generateIds), all of them different."""
+        answer, _ = self.call("GET", f"{self.google.api}/files/generateIds", {"count": count, "space": "drive",
                                                                               "fields": "ids"})
         ids = answer.get("ids")
-        if not isinstance(ids, list) or not ids or not isinstance(ids[0], str) or not ID.fullmatch(ids[0]):
+        if (not isinstance(ids, list) or not all(isinstance(i, str) and ID.fullmatch(i) for i in ids[:count])
+                or len(set(ids[:count])) != count):
             raise DriveError("offline", "Google's answer could not be used.")
-        return ids[0]
+        return ids[:count]
+
+    def new_id(self) -> str:
+        """One file id Google keeps for this account."""
+        return self.new_ids(1)[0]
 
     def make_folder(self, name: str, parent: str = "", marks: dict | None = None) -> str:
         """A new folder's id. The id is asked for first, so a call that is asked twice makes one folder."""
@@ -827,18 +833,18 @@ class Drive:
             raise DriveError("refused", "The marks of a file for Google Drive cannot be used.")
         return dict(marks)
 
-    def begin(self, path: str, size: int, sha256: str, marks: dict | None = None) -> Upload:
+    def begin(self, path: str, size: int, sha256: str, marks: dict | None = None, fid: str = "") -> Upload:
         """An upload session for one new file at path below the app's folder (<instance>/<job>/<path below the job>):
         always a new file with an id asked for first, also when one of that name is there. Nothing is in Drive until all
         of its bytes are. Keep .entry() before .address leaves this PC. marks: {"rulz": one of KEPT, "uid"} for a file
-        that the library keeps; marked() finds it by them."""
+        that the library keeps; marked() finds it by them. fid: an id of new_ids() that nothing else uses."""
         parts = path_parts(path)
         marks = self._kept_marks(marks) if marks is not None else None
         if type(size) is not int or not 0 <= size <= SIZE_MAX or not SHA.fullmatch(str(sha256)):
             raise DriveError("refused", "A file's size or checksum cannot be used.")
         for attempt in range(2):
             parent = self.folder("/".join(parts[:-1]))
-            fid = self.new_id()
+            fid = fid or self.new_id()
             try:
                 address = self.open_session(fid, parts[-1], parent, size, marks)
                 return Upload(fid, parts[-1], parent, size, sha256, address)
@@ -2005,6 +2011,13 @@ def _settle(drive: Drive, entry: dict, sleep, patient: bool) -> bool:
         waited, pause = waited + pause, min(10.0, pause * 2)
 
 
+def _failed(ended: dict) -> DriveError:
+    """The error of an upload that ended on the instance as refused, stalled or failed."""
+    what = {"refused": "was refused", "stalled": "got no further", "failed": "failed"}[ended["state"]]
+    return DriveError("instance", f"The upload on the instance {what}"
+                                  f"{' (' + ended['reason'] + ')' if ended['reason'] else ''}.")
+
+
 def send_file(drive: Drive, remote, job: str, file: dict, to: str, *, pending: Callable[[dict], None],
               began: dict | None = None, progress: Callable[[int, int], None] | None = None, cancel=None,
               sleep=time.sleep, poll: float = 5.0, clock=time.monotonic, marks: dict | None = None) -> dict:
@@ -2091,8 +2104,98 @@ def send_file(drive: Drive, remote, job: str, file: dict, to: str, *, pending: C
                 raise DriveError("quota", "Google Drive is full.")
             raise DriveError("instance", "The upload on the instance was refused.")
         elif ended["state"] in ("refused", "stalled", "failed"):
-            what = {"refused": "was refused", "stalled": "got no further", "failed": "failed"}[ended["state"]]
-            raise DriveError("instance", f"The upload on the instance {what}"
-                                         f"{' (' + ended['reason'] + ')' if ended['reason'] else ''}.")
+            raise _failed(ended)
         # interrupted or none: its program is gone (a reboot): the same address goes on where Google has got to
     raise DriveError("instance", "The upload on the instance kept ending early.")
+
+
+def send_small(drive: Drive, remote, job: str, files: list[dict], *, pending: Callable[[dict[str, dict]], None],
+               progress: Callable[[int], None] | None = None, cancel=None, sleep=time.sleep, poll: float = 5.0,
+               clock=time.monotonic) -> dict[str, dict | DriveError]:
+    """Have an instance send several small files of a job to Drive in one go. Google is asked once for their ids and once
+    for what it holds of each folder, and the instance gets all addresses in one call: a run has hundreds of samples,
+    and a finished rental bills while they are saved. send_file stays the one that settles whatever is not simply done.
+
+    files: {"path", "size", "mtime", "sha256"} from hash_files, with "to" and "marks" as send_file takes them; at most
+    SMALL_FILES and SMALL_BYTES, none with a record of an upload that may still go on. pending(records): called once,
+    with {path: record as for send_file's pending}, before the first address leaves this PC; it must write all of them
+    down, and an error of its own ends the call with nothing sent. progress(bytes): the instance's word.
+
+    Returns {path: the record with "at", only when Google has just said that it holds that file with its name, folder,
+    size and checksum; or the DriveError "instance" of an upload that failed there}. Every other file is missing from it
+    and nothing is known of it: give it to send_file, with its record of pending (if it got one) as began. DriveError
+    when Google or the instance cannot be asked, or cancelled: then no file counts as sent, and the records of pending
+    stay true."""
+    ask = {"timeout": CALL_TIMEOUT, "sleep": sleep, "cancel": cancel}
+    rows, uploads = {f["path"]: _row(f) for f in files}, {}
+    _cancelled(cancel)
+    ids = drive.new_ids(len(files))
+    for f in files:
+        _cancelled(cancel)
+        row = rows[f["path"]]
+        try:
+            uploads[f["path"]] = drive.begin(f["to"], row["size"], row["sha256"], marks=f.get("marks"), fid=ids.pop())
+        except DriveError as e:
+            if e.kind in ("cancelled", "local"):
+                raise
+            if e.waits:  # those that have a session are sent; send_file meets this again with the next one
+                break
+            # (else it is about this one file, and for send_file to say)
+    if not uploads:
+        return {}
+    entries = {p: {**up.entry(), "mtime": rows[p]["mtime"], "began": round(time.time())} for p, up in uploads.items()}
+    pending({p: dict(e) for p, e in entries.items()})
+
+    def states(answer: dict) -> dict[str, dict]:
+        said = answer.get("files")
+        if not isinstance(said, list) or len(said) != len(entries) or not all(isinstance(s, dict) for s in said):
+            raise DriveError("instance", UNUSABLE)
+        return {p: _put_state(s, p, rows[p]["size"]) for p, s in zip(entries, said)}
+
+    trouble, total = None, sum(rows[p]["size"] for p in entries)
+    most, quiet, spent, pause = -len(entries) - 1, 0.0, 0.0, min(poll, 0.5)
+    try:
+        now = states(_ask(remote, "drive-put", job, {"files": [
+            {**rows[p], "id": up.id, "address": up.address} for p, up in uploads.items()]}, **ask))
+        while True:
+            going = [p for p, s in now.items() if s["state"] in LIVE and s["id"] == entries[p]["id"]]
+            done = sum(s["done"] for s in now.values())
+            if progress:
+                progress(done)
+            if not going:
+                break
+            if done - len(going) > most:  # (an empty file has no byte to come)
+                most, quiet = done - len(going), 0.0
+            elif quiet > QUIET:
+                trouble = DriveError("instance", "The upload on the instance stands still.")
+                break
+            if spent > QUIET + total / SLOWEST:
+                trouble = DriveError("instance", "The upload on the instance takes far too long.")
+                break
+            sleep(pause)
+            asked = clock()
+            now = states(_ask(remote, "drive-state", job, {"paths": list(entries)}, **ask))
+            took = pause + max(0.0, clock() - asked)
+            quiet, spent, pause = quiet + took, spent + took, min(poll, pause * 2)
+    except DriveError as e:
+        if e.kind != "instance":
+            raise
+        return {}  # it refused one of them, or its answer cannot be used
+
+    folders: dict[str, list[str]] = {}
+    for entry in entries.values():
+        folders.setdefault(entry["parent"], []).append(entry["id"])
+    seen: dict = {}
+    for folder, held in folders.items():
+        seen.update(drive.confirm(held, folder=folder))
+    out: dict[str, dict | DriveError] = {}
+    for path, entry in entries.items():
+        state = now[path]
+        if not problem(entry, seen.get(entry["id"])):
+            out[path] = {**entry, "at": round(time.time())}
+        elif path in going:
+            out[path] = trouble
+        elif (state["id"] == entry["id"] and state["state"] in ("refused", "stalled", "failed")
+              and state["reason"] not in QUOTA_WORDS):  # (a Drive said to be full is send_file's question to Google)
+            out[path] = _failed(state)
+    return out

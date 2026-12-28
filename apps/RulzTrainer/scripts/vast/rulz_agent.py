@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """The instance side of rulz_remote.py: reads a RulzTrainer install's runs and queues new ones, as JSON or plain text.
 
-rulz_remote.py pipes this file over ssh for every call (`cd /workspace/RulzTrainer && python - status`), so it works
-on an instance that is already running, whatever its checkout's age. Only `update` changes the install and restarts
+rulz_remote.py pipes this file, packed, over ssh for every call (`cd /workspace/RulzTrainer && python - status`), so it
+works on an instance that is already running, whatever its checkout's age. Only `update` changes the install and restarts
 the WebUI. It needs the standard library, plus psutil, yaml and the repo's own modules where noted; keep it ASCII.
 
 It talks to the trainer the way the WebUI does: a new run goes into output/_queue.json and the WebUI's queue thread
@@ -39,7 +39,7 @@ NOT_JOBS = {"_history", "_crops"}  # folders under output/ that are not jobs (hi
 LOG_SUFFIXES = {".log", ".yaml", ".yml", ".json", ".jsonl", ".txt", ".csv"}
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp"}
 SAMPLE_SUFFIXES = IMAGE_SUFFIXES | {".mp4", ".webm"}  # a video model's samples are clips, with their sound
-SENT_CONFIG = ""  # a local config for start, base64: rulz_remote.py writes it into this line of the piped script
+SENT_CONFIG = ""  # a local config for start, base64: rulz_remote.agent_program puts it in the place of this line
 START_WAIT = 12.0  # seconds a start waits to see the WebUI's queue pick the run up (it looks every 3 s)
 # status.json's per-step series: thousands of numbers, summed up instead of shown (job --full has them)
 STATUS_SERIES = ("losses", "step_times", "grad_norms", "states", "probes", "samples", "saved")
@@ -2003,12 +2003,13 @@ def cmd_fetch_state(args) -> int:
 # ---------------------------------------------------------------- drive-put: a file or cache pack sent to Google Drive
 
 DRIVE_PROGRAM = r'''#!/usr/bin/env python3
-"""Sends one file to an upload session of Google Drive, detached from the agent that started it (rulz_agent.py
-drive-put). The job (file, size, mtime, the session's address, state file) arrives as one JSON line on stdin: the
-address is never on a command line, on disk or in a text, because whoever has it can write to that one upload. There is
-no other credential here. The file is opened once, compared with the size and time it had when it was hashed, and sent
-from that handle in pieces; Google's own answer says where the next piece starts. What Google holds at the end is
-checked by the PC, never by this program."""
+"""Sends one file to an upload session of Google Drive, or each file of a list to its own, detached from the agent that
+started it (rulz_agent.py drive-put). The job (file, size, mtime, the session's address, state file), or the list of
+them, arrives as one JSON line on stdin: the address is never on a command line, on disk or in a text, because whoever
+has it can write to that one upload. There is no other credential here. The file is opened once, compared with the size
+and time it had when it was hashed, and sent from that handle in pieces; Google's own answer says where the next piece
+starts. What Google holds at the end is checked by the PC, never by this program."""
+import concurrent.futures
 import http.client
 import json
 import os
@@ -2024,6 +2025,7 @@ CHUNK = 64 * 1024 * 1024  # bytes per PUT: a multiple of 256 KiB, as Google asks
 BLOCK = 1024 * 1024
 TIMEOUT = 120  # seconds one read or write of the connection may take
 STALL = 1800.0  # seconds without one more byte confirmed by Google: then it ends, so it never keeps a rental awake
+TOGETHER = 4  # files of a list that go up at the same time
 HOST = "www.googleapis.com"
 PATH = "/upload/drive/v3/files"
 ALLOW_LOOPBACK = False  # tests only
@@ -2257,12 +2259,22 @@ def run(job):
     return state
 
 
+def run_all(jobs):
+    """Send the files of a list, TOGETHER at a time, each as run() does; returns their final state names. Every state
+    file names this program before the first upload, so that a file whose turn has not come does not look given up."""
+    for job in jobs:
+        Sender(job).write(force=True)
+    with concurrent.futures.ThreadPoolExecutor(TOGETHER) as pool:
+        return list(pool.map(run, jobs))
+
+
 def main():
     for name in ("SIGHUP", "SIGPIPE"):
         if hasattr(signal, name):
             signal.signal(getattr(signal, name), signal.SIG_IGN)
     job = json.loads(sys.stdin.readline())
-    return 0 if run(job) == "done" else 1
+    states = run_all(job) if isinstance(job, list) else [run(job)]
+    return 0 if set(states) == {"done"} else 1
 
 
 if __name__ == "__main__":
@@ -2273,6 +2285,7 @@ DRIVE_LOCK = FETCH_DIR / "drive.lock"  # held while a drive-put starts its child
 DRIVE_LOCK_WAIT = 15.0  # seconds
 DRIVE_STATE_KEPT = 3600.0  # seconds the state of a finished upload stays: the PC then has Google's own answer
 DRIVE_ID = re.compile(r"[A-Za-z0-9_-]{8,200}")  # a Google Drive file id
+DRIVE_MANY = 100  # files in one drive-put or drive-state
 
 
 def drive_job(command: str) -> dict:
@@ -2435,23 +2448,39 @@ def drive_tidy() -> None:
             pass
 
 
+def drive_list(command: str, rows) -> list:
+    """The rows of a drive command that names several files, or a refusal."""
+    if not isinstance(rows, list) or not 0 < len(rows) <= DRIVE_MANY:
+        raise Refused(f"{command} takes 1 to {DRIVE_MANY} files.")
+    return rows
+
+
 def cmd_drive_put(args) -> int:
     """Start (or find already going) a detached upload of one file of a job, or of a dataset's cache pack (--cachepack),
     to Google Drive. In the sent config: {"path" (<job>/<path>, or cache-pack-state's path of the pack), "size",
     "mtime", "sha256" (all as drive-hash gave them), "id" (the Google file it becomes), "address" (its upload
     session)}; the child gets the address through a pipe. One upload per file at a time: while another one goes, its
     state is the answer (its "id" is another). The same id and address again go on where Google has got to. Answers
-    drive-state's shape."""
+    drive-state's shape.
+    Several small files at once: {"files": [such an object for each]}, sent by one child; nothing is started when one
+    of them is refused. Answers {"files": [drive-state's shape for each, in that order]}."""
     _, find = drive_source(args)
-    job = drive_job("drive-put")
-    rel, size, mtime, sha, fid, address = (job.get(k) for k in ("path", "size", "mtime", "sha256", "id", "address"))
-    if (type(size) is not int or size < 0 or type(mtime) is not int or not isinstance(sha, str)
-            or not re.fullmatch(r"[0-9a-f]{64}", sha) or not isinstance(fid, str) or not DRIVE_ID.fullmatch(fid)):
-        raise Refused("drive-put needs {path, size, mtime, sha256, id, address} in the sent config.")
-    if not embedded(DRIVE_PROGRAM, "rulz_drive_put").address_allowed(address):
-        raise Refused("That address is not an upload session of Google Drive (https://www.googleapis.com"
-                      "/upload/drive/v3/files).")
-    path = find(rel)
+    sent = drive_job("drive-put")
+    jobs = drive_list("drive-put", sent["files"]) if "files" in sent else [sent]
+    allowed, paths = embedded(DRIVE_PROGRAM, "rulz_drive_put").address_allowed, {}
+    for job in jobs:
+        size, mtime, sha, fid = (job.get(k) for k in ("size", "mtime", "sha256", "id")) if isinstance(job, dict) else (
+            None,) * 4
+        if (type(size) is not int or size < 0 or type(mtime) is not int or not isinstance(sha, str)
+                or not re.fullmatch(r"[0-9a-f]{64}", sha) or not isinstance(fid, str) or not DRIVE_ID.fullmatch(fid)):
+            raise Refused("drive-put needs {path, size, mtime, sha256, id, address} in the sent config.")
+        if not allowed(job.get("address")):
+            raise Refused("That address is not an upload session of Google Drive (https://www.googleapis.com"
+                          "/upload/drive/v3/files).")
+        path = find(job.get("path"))
+        if job["path"] in paths:
+            raise Refused("drive-put takes each file once.")
+        paths[job["path"]] = path
     end = time.monotonic() + DRIVE_LOCK_WAIT
     lock = hold_lock(DRIVE_LOCK)
     while lock is None and time.monotonic() < end:
@@ -2460,44 +2489,55 @@ def cmd_drive_put(args) -> int:
     if lock is None:
         raise Refused("Another upload is being started right now: try again.")
     with lock:
-        now = drive_status(rel)
-        if now["state"] in ("starting", "running") or (now["state"] == "done" and now["id"] == fid):
-            show(now)
-            return 0
-        drive_tidy()
-        state_path = drive_state_path(rel)
-        begun = {"path": rel, "id": fid, "state": "starting", "done": 0, "size": size, "pid": None,
-                 "updated": time.time()}
-        if path is None:
-            write_json(state_path, dict(begun, state="changed", error="The file is not there any more."))
-            show(drive_status(rel))
-            return 0
-        write_json(state_path, begun)
-        child = {"path": rel, "file": str(path), "size": size, "mtime": mtime, "id": fid, "address": address,
-                 "state": str(state_path)}
-        flags = {"start_new_session": True} if sys.platform != "win32" else {
-            "creationflags": getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)}
-        proc = subprocess.Popen([sys.executable, "-c", DRIVE_PROGRAM], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
-                                stderr=subprocess.DEVNULL, close_fds=True, **flags)
-        proc.stdin.write((json.dumps(child) + "\n").encode("utf-8"))
-        proc.stdin.close()
-        child = address = None
-    time.sleep(0.5)
-    now = drive_status(rel)
+        children = []
+        for job in jobs:
+            rel, path = job["path"], paths[job["path"]]
+            now = drive_status(rel)
+            if now["state"] in ("starting", "running") or (now["state"] == "done" and now["id"] == job["id"]):
+                continue
+            state_path = drive_state_path(rel)
+            begun = {"path": rel, "id": job["id"], "state": "starting", "done": 0, "size": job["size"], "pid": None,
+                     "updated": time.time()}
+            if path is None:
+                write_json(state_path, dict(begun, state="changed", error="The file is not there any more."))
+                continue
+            write_json(state_path, begun)
+            children.append({"path": rel, "file": str(path), "size": job["size"], "mtime": job["mtime"],
+                             "id": job["id"], "address": job["address"], "state": str(state_path)})
+        if children:
+            drive_tidy()
+            flags = {"start_new_session": True} if sys.platform != "win32" else {
+                "creationflags": getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)}
+            proc = subprocess.Popen([sys.executable, "-c", DRIVE_PROGRAM], stdin=subprocess.PIPE,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True, **flags)
+            proc.stdin.write((json.dumps(children if len(children) > 1 else children[0]) + "\n").encode("utf-8"))
+            proc.stdin.close()
+    if children:
+        time.sleep(0.5)
+
+    def look() -> list:
+        return [drive_status(rel) for rel in paths]
+
+    now = look()
     end = time.monotonic() + SMALL_FETCH_WAIT
-    while size <= SMALL_FETCH and now["state"] in ("starting", "running") and time.monotonic() < end:
+    while (children and sum(job["size"] for job in jobs) <= SMALL_FETCH and time.monotonic() < end
+           and any(n["state"] in ("starting", "running") for n in now)):
         time.sleep(0.1)  # a sample is there in a moment: said in this answer, not in another connection's
-        now = drive_status(rel)
-    show(now)
+        now = look()
+    show({"files": now} if "files" in sent else now[0])
     return 0
 
 
 def cmd_drive_state(args) -> int:
-    """How an upload of drive-put stands. In the sent config: {"path": as for drive-put}. See drive_status."""
+    """How an upload of drive-put stands. In the sent config: {"path": as for drive-put}, see drive_status; or {"paths":
+    [several]}, which answers {"files": [the same for each, in that order]}."""
     check, _ = drive_source(args)
-    rel = drive_job("drive-state").get("path")
-    check(rel)
-    show(drive_status(rel))
+    sent = drive_job("drive-state")
+    rels = drive_list("drive-state", sent["paths"]) if "paths" in sent else [sent.get("path")]
+    for rel in rels:
+        check(rel)
+    now = [drive_status(rel) for rel in rels]
+    show({"files": now} if "paths" in sent else now[0])
     return 0
 
 
