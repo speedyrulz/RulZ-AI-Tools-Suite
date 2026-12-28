@@ -987,7 +987,7 @@
         if (actionOf(G) === 'run' && j.target === 'vast' && !p.forceLocal) return 'vast.ai';
         const idx = get(j, ['local', 'cuda_device']);
         const gpu = (((G.info || {}).gpus) || []).find((g) => g.index === idx);
-        return gpu ? gpu.name : idx === undefined || idx === null ? 'This PC' : `This PC, card ${numText(idx)}`;
+        return gpu ? gpu.name : idx === undefined || idx === null ? (blocking().some((x) => x.step === 'where') ? 'Choose a card' : 'This PC') : `This PC, card ${numText(idx)}`;
       }
       case 'blocks': return p.drop ? `${countBlocks(p.drop)} blocks` : '';
       case 'newfile': return baseName(p.out);
