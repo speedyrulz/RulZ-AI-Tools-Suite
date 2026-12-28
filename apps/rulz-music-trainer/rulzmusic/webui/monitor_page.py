@@ -26,6 +26,7 @@ from .widgets import card, page_title
 REMOTE_FILE = "remote.json"
 RUNS_SCAN_SECONDS = 5.0  # the run list is scanned (off the event loop) at most this often
 RACE_RESCAN_SECONDS = 15.0  # the folders next to a run are searched for its race at most this often
+CHART_POINTS_PER_SECOND = 200  # how much of a running run's loss curve is sent to the browser, on average
 SAMPLE_FILE_TRIES = 5  # a sample listed in status.json whose file is not there is looked for this many times
 SCORES_HINT = ("Small changes are normal: compare by ear. A step is worth keeping when drift rises clearly above its "
                "spread and nothing is flagged.")
@@ -636,7 +637,8 @@ def build_power_card() -> None:
 
 def build() -> None:
     st = state.get()
-    view: dict = {"dir": None, "samples_built": set(), "step_cards": {}, "chart_key": None, "cp_key": None,
+    view: dict = {"dir": None, "samples_built": set(), "step_cards": {}, "chart_key": None, "chart_at": 0.0,
+                  "cp_key": None,
                   "runs_key": None, "runs_seen": None, "runs_labels": [], "log": None, "samples_busy": False, "runs": None, "runs_at": float("-inf"),
                   "runs_busy": False, "scores_key": None, "scores_list": [], "probe_summary": [], "score_step": None,
                   "race_key": None, "samples_gen": 0, "samples_missing": {}, "tick_busy": False, "tick_again": False,
@@ -1434,7 +1436,7 @@ def build() -> None:
                 if status:
                     update_progress(status, name)
                     sync_finetune(status)
-                    sync_chart(status)
+                    sync_chart(status, name)
                     sync_held_loss(status)
                     sync_scores(status)
                     if not view["samples_busy"] and len(view["samples_built"]) < len(status.get("samples") or []):
@@ -1487,12 +1489,19 @@ def build() -> None:
             if error:
                 error_label.set_text(str(error))
 
-        def sync_chart(status: dict) -> None:
+        def sync_chart(status: dict, name: str) -> None:
+            """Draw the losses. Each drawing sends the whole curve to the browser, so while the run goes on a long one
+            is drawn less often (1500 points: every 7.5 seconds): a few more points hardly change it."""
             losses = status.get("losses") if isinstance(status.get("losses"), list) else []
             key = (len(losses), losses[-1] if losses else None)
-            if key == view["chart_key"]:
+            drawn = view["chart_key"]
+            if key == drawn:
                 return
-            view["chart_key"] = key
+            now = time.monotonic()
+            if drawn is not None and name in ACTIVE_STATES and len(losses) >= drawn[0] \
+                    and now - view["chart_at"] < len(losses) / CHART_POINTS_PER_SECOND:
+                return
+            view.update(chart_key=key, chart_at=now)
             chart.options["series"][0]["data"] = losses
             chart.update()
 

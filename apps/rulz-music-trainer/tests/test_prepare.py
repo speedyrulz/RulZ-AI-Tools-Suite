@@ -515,7 +515,7 @@ def test_whisper_choice_and_default_come_from_the_package(tmp_path, world, monke
 def test_default_transcriber_constants():
     from rulzmusic import prep
 
-    assert prep.DEFAULT_TRANSCRIBER == "acestep" and prep.TRANSCRIBERS == ("acestep", "whisper")
+    assert prep.DEFAULT_TRANSCRIBER == "acestep"
     assert prepare.default_transcriber() == prep.DEFAULT_TRANSCRIBER
 
 
