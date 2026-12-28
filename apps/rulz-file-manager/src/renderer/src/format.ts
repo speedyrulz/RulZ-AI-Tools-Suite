@@ -28,9 +28,13 @@ export function formatSize(bytes: number, locale?: string): string {
   return `${rounded.toLocaleString(locale, { minimumFractionDigits: 0, maximumFractionDigits: digits })} ${UNITS[unit]}`
 }
 
+// Kept: toLocaleString makes a new one for every call, which costs far more than the text, and the list asks for every row it draws.
+const SHORT = { dateStyle: 'short', timeStyle: 'short' } as const
+const DATE = new Intl.DateTimeFormat(undefined, SHORT)
+
 export function formatDate(ms: number | null, locale?: string): string {
   if (ms === null || !Number.isFinite(ms)) return ''
-  return new Date(ms).toLocaleString(locale, { dateStyle: 'short', timeStyle: 'short' })
+  return (locale === undefined ? DATE : new Intl.DateTimeFormat(locale, SHORT)).format(ms)
 }
 
 export function formatCount(n: number, locale?: string): string {

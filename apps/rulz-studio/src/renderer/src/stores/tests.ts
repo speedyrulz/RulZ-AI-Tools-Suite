@@ -1,5 +1,6 @@
 import type { LikenessResult } from '@shared/likeness'
-import type { CheckpointGroup, GpuChoice, JobSettings, LibraryItem, PromptSet, RecipeSummary, TestSpec, TestStatus } from '@shared/types'
+import type { WindowItem } from '@shared/ipc'
+import type { CheckpointGroup, GpuChoice, JobSettings, PromptSet, RecipeSummary, TestSpec, TestStatus } from '@shared/types'
 import { create } from 'zustand'
 import { api } from '../lib/api'
 import { clampStrength, choicesFor, findVariant, hasParam, onlineServerIds, planFromItem, visibleParams } from '../lib/create'
@@ -94,7 +95,7 @@ interface TestsState {
   formShown: () => void
   setBase: (settings: JobSettings, source: string) => void
   /** Gallery's "Test these settings". */
-  openWithItem: (item: LibraryItem) => void
+  openWithItem: (item: WindowItem) => void
   setMode: (mode: TestMode) => void
   setStrengthSlot: (slot: number) => void
   setStrengthValues: (values: number[]) => void

@@ -212,8 +212,6 @@ export interface JobState {
   /** Bytes per second while downloading. */
   speed?: number
   error?: string
-  /** Set on failure when the setup log has the details. */
-  hasLog?: boolean
   /** Required prerequisites that are still missing (the install stopped; they need installing by hand). */
   missing?: RequirementId[]
   /** An update that closes the running app and opens it again: how it ended comes as one message ('apps:reopened'). */

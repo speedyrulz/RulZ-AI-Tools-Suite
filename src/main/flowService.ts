@@ -13,6 +13,7 @@ import type { InstalledInfo } from '@shared/types'
 import type { RunnerInfo } from '../runner/lock'
 import { folderOf, insideReal, itemsOf, loadRun, outOf, ResultCache, RunCache, rowOf, runIdOf, readLog, stateOf, STEP_ID, stepReportOf, stepResult } from './flowFiles'
 import type { JobCommand } from './flowOptions'
+import { SETTLED } from './flowNotices'
 import type { FlowSettingsStore } from './flowSettings'
 
 // Everything behind `window.flow` (src/shared/flow/window.ts). Each call checks what the window sent: a RunId is looked
@@ -70,6 +71,8 @@ export interface FlowServiceDeps {
   /** Shows the Rentals page in the launcher's window. */
   openRentals?(): void
   onSettings?(s: FlowSettings): void
+  /** The user asked something of this run. */
+  onSent?(folder: string): void
   /** The user's folder, hidden in reports; this PC's own unless a test says otherwise. */
   home?: string
   log(line: string): void
@@ -153,17 +156,24 @@ export class FlowService {
   async overview(): Promise<Overview> {
     const folders = await this.folders()
     const { info } = await this.aliveFolder()
-    const live = info && info !== 'unknown' ? (folders.find((f) => runIdOf(f) === runIdOf(info.folder)) ?? null) : null
+    const works = info && info !== 'unknown' ? runIdOf(info.folder) : null
+    const live = folders.some((f) => runIdOf(f) === works) ? works : null
     const runs = []
     // (the newest first)
     for (const f of [...folders].reverse()) {
       // (rowOf only reads the run, which the cache shares)
       const run = await this.loaded.get(f)
       if (!run) continue
-      const alive = live !== null && runIdOf(live) === runIdOf(f)
+      const alive = live === runIdOf(f)
       runs.push(rowOf(run, alive, this.d.flow.machine?.(f, run.workflow, run.state, alive)))
     }
-    return { runs, live: live ? runIdOf(live) : null, unknownRunner: info === 'unknown' || (!!info && !live) }
+    return { runs, live, unknownRunner: info === 'unknown' || (!!info && !live) }
+  }
+
+  /** The run is done or closed and no rented machine of it is left: nothing changes until the user goes on with it. */
+  async settled(folder: string): Promise<boolean> {
+    const run = await this.loaded.get(folder)
+    return !!run?.state && SETTLED.includes(run.state.status) && !this.d.flow.machine?.(folder, run.workflow, run.state, false)
   }
 
   async run(id: unknown): Promise<Result<RunView>> {
@@ -400,7 +410,9 @@ export class FlowService {
         throw e
       }
     }
-    return this.d.flow.send(folder, r)
+    const problem = await this.d.flow.send(folder, r)
+    this.d.onSent?.(folder)
+    return problem
   }
 
   async openFolder(id: unknown, step: unknown): Promise<string | null> {

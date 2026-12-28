@@ -1,13 +1,14 @@
-import type { LibraryItem, LibraryPage } from '@shared/types'
+import type { WindowItem, WindowPage } from '@shared/ipc'
 import { create } from 'zustand'
 import { api } from '../lib/api'
 import { EMPTY_FILTERS, PAGE_SIZE, exclusiveKinds, filtersToQuery, nextSelection, pictures, type GalleryFilters } from '../lib/gallery'
 import { errorMessage, guard, notifyError, notifyInfo } from '../lib/notify'
+import { sameData } from '../lib/sameData'
 import { useApp } from './app'
 
 interface GalleryState {
   filters: GalleryFilters
-  items: LibraryItem[]
+  items: WindowItem[]
   total: number
   loading: boolean
   tags: string[]
@@ -15,7 +16,7 @@ interface GalleryState {
   anchor: string | null
   detailId: string | null
   /** The open picture; kept here so it survives a filter change. */
-  detail: LibraryItem | null
+  detail: WindowItem | null
   /** The result to go back to, while its original is open: that one is often not in the list, so there is no other way back. */
   backTo: string | null
   /** The picture whose delete is waiting for a yes, from the detail view. */
@@ -60,7 +61,7 @@ interface GalleryState {
   /** Removes one tag from the picture's newest known tags; calls for one picture run one after the other. */
   removeTag: (id: string, tag: string) => Promise<void>
   trash: (ids: string[]) => Promise<number>
-  onLibraryAdded: (items: LibraryItem[]) => void
+  onLibraryAdded: (items: WindowItem[]) => void
 }
 
 let requestToken = 0
@@ -80,8 +81,8 @@ let trashing = false
 const MAX_QUERY = 2000
 
 /** The first `want` pictures of the list, in as many queries as the limit needs. */
-async function queryFirst(filters: GalleryFilters, want: number): Promise<LibraryPage> {
-  const found = new Map<string, LibraryItem>()
+async function queryFirst(filters: GalleryFilters, want: number): Promise<WindowPage> {
+  const found = new Map<string, WindowItem>()
   let offset = 0
   let total = 0
   do {
@@ -101,18 +102,18 @@ const orderMayHaveMoved = (f: GalleryFilters): boolean => changed && (f.sort ===
 const BULK_SHOW_MS = 250
 /** The answers of a running bulk edit that are not in the list yet: one list change per picture would draw the whole page
  *  thousands of times. null when no bulk edit runs. */
-let held: Map<string, LibraryItem> | null = null
+let held: Map<string, WindowItem> | null = null
 
 /** Tag edits, one chain per picture, and the tags the last answer gave while a chain is busy. */
 const tagChains = new Map<string, { tail: Promise<void>; busy: number; tags?: string[] }>()
 
 export const useGallery = create<GalleryState>()((set, get) => {
-  const replaceItems = (byId: Map<string, LibraryItem>): void =>
+  const replaceItems = (byId: Map<string, WindowItem>): void =>
     set((s) => ({
       items: s.items.map((i) => byId.get(i.id) ?? i),
       detail: (s.detail && byId.get(s.detail.id)) ?? s.detail
     }))
-  const replaceItem = (item: LibraryItem): void => {
+  const replaceItem = (item: WindowItem): void => {
     // This is the newest answer: an older one that still waits must not overwrite it.
     held?.delete(item.id)
     replaceItems(new Map([[item.id, item]]))
@@ -125,7 +126,7 @@ export const useGallery = create<GalleryState>()((set, get) => {
   }
 
   /** Reads the list from the start again, keeping at least `want` pictures. */
-  const reread = async (want: number): Promise<LibraryPage | undefined> => {
+  const reread = async (want: number): Promise<WindowPage | undefined> => {
     const was = changed
     changed = false
     const request = guard(() => queryFirst(get().filters, want))
@@ -268,7 +269,14 @@ export const useGallery = create<GalleryState>()((set, get) => {
       // It superseded whatever load or loadMore was running, so it clears their `loading` too.
       set({ loading: false })
       if (!page) return
-      set({ items: page.items, total: page.total })
+      // Every picture of the answer is a new object. One that did not change keeps the object it had, so its tile is not
+      // drawn again.
+      const had = new Map(get().items.map((i) => [i.id, i]))
+      const items = page.items.map((i) => {
+        const old = had.get(i.id)
+        return old && sameData(old, i) ? old : i
+      })
+      set({ items, total: page.total })
     },
 
     loadMore: () => {

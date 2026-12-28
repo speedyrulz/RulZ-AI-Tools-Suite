@@ -562,6 +562,7 @@ async function main(): Promise<void> {
     // PDFs no message uses (never sent, or older than a day) and half-sent uploads are cleared away.
     void created.sweepPdfs()
     void created.checkUndos()
+    created.packLater()
     const info = { path: abs, name: basename(abs), lastOpened: Date.now() }
     session = created
     runner = new AppRunner(

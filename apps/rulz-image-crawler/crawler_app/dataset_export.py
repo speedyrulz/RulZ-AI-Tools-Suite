@@ -71,8 +71,8 @@ from .library import (
 )
 from .runs import ByteBudget
 from .storage import (
-    _RESERVED, RUN_FOLDER_RE, RemovedError, RunStorage, _unlink_quietly, contained, entry_tags, is_visible, json_bytes,
-    removed_closure, replace_retrying, run_tags,
+    _RESERVED, RUN_FOLDER_RE, RemovedError, RunStorage, contained, entry_tags, is_visible, json_bytes,
+    removed_closure, run_tags, write_atomic,
 )
 
 log = logging.getLogger("crawler_app.dataset_export")
@@ -172,13 +172,7 @@ def save_settings(path: Path, value: SavedSettings) -> None:
     """Atomic: written beside the file and renamed over it (retried: on Windows a reader can hold it for a moment)."""
     path.parent.mkdir(parents=True, exist_ok=True)
     with _SETTINGS_LOCK:  # two saves at once would share the .part file
-        tmp = path.with_name(path.name + ".part")
-        try:
-            tmp.write_bytes(json_bytes(value.model_dump(), indent=2))
-            replace_retrying(tmp, path)
-        except BaseException:
-            _unlink_quietly(tmp)
-            raise
+        write_atomic(path, json_bytes(value.model_dump(), indent=2))
 
 
 # ---- which pictures, and where they go -----------------------------------------------------------------

@@ -1,3 +1,4 @@
+import type { WindowItem } from '@shared/ipc'
 import type { LibraryItem } from '@shared/types'
 import { MAX_SEED } from '@shared/types'
 import { createElement } from 'react'
@@ -41,7 +42,7 @@ beforeEach(async () => {
 afterEach(teardown)
 
 /** Lets the fake render every queued job, then reads the batch as the preview does. */
-async function renderAll(): Promise<LibraryItem[]> {
+async function renderAll(): Promise<WindowItem[]> {
   for (let i = 0; i < 40; i++) fake().advance()
   useJobs.getState().setJobs(await api().queue.list())
   await v().loadBatch(true)
@@ -109,7 +110,7 @@ describe('Clips', () => {
 })
 
 describe('the strip', () => {
-  async function run(clips = 3): Promise<LibraryItem[]> {
+  async function run(clips = 3): Promise<WindowItem[]> {
     v().setClips(clips)
     v().setSeedMode('fixed')
     v().setSeed(70)

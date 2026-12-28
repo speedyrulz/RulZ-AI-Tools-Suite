@@ -1618,9 +1618,6 @@ export function createFakeStudio(opts: { withVideo?: boolean; withExtended?: boo
       async list() {
         return structuredClone(state.jobs)
       },
-      async others() {
-        return []
-      },
       async cancel(jobId) {
         const j = state.jobs.find((x) => x.id === jobId)
         if (j && (j.state === 'queued' || j.state === 'waiting' || j.state === 'running')) j.state = 'cancelled'

@@ -61,7 +61,6 @@ COMFY_LAYOUT = {INT8: "TensorWiseINT8Layout", NVFP4: "TensorCoreNVFP4Layout"}
 
 #: Hadamard block sizes an int8_convrot layer can rotate by (powers of 4), largest first.
 ROTATIONS = (256, 64, 16)
-NVFP4_BLOCK = 16
 SMALLEST = 1e-30
 
 # --- which layers ComfyUI's / WAS's "like Comfy-Org" quantizer leaves alone -----------------
@@ -216,10 +215,6 @@ class QWeight:
     def to(self, device) -> "QWeight":
         return QWeight(self.fmt, self.shape, {k: v.to(device) for k, v in self.tensors.items()}, self.group)
 
-    def state_tensors(self, name: str) -> dict:
-        """``{"<name>.weight": ..., "<name>.weight_scale": ..., "<name>.comfy_quant": ...}``."""
-        return {f"{name}.{k}": v for k, v in self.tensors.items()}
-
     def nbytes(self) -> int:
         return sum(t.numel() * t.element_size() for t in self.tensors.values())
 
@@ -260,10 +255,12 @@ def quantize_weight(weight: torch.Tensor, fmt: str, device=None) -> QWeight:
         group = rotation_for(cols)
         exact = weight.detach().to("cpu", torch.float32)
         h = int8_utils._build_hadamard(group, device="cpu", dtype=torch.float32)
-        exact = int8_utils._rotate_weight(exact, h, group)
-        largest = exact.abs().amax(dim=-1, keepdim=True).clamp(min=SMALLEST)
+        exact = int8_utils._rotate_weight(exact, h, group)  # always a new tensor, so the steps below may write into it
+        # abs and amax of each row's two ends only: the same result, also for NaN, without a copy of the whole weight.
+        ends = torch.cat(exact.aminmax(dim=-1, keepdim=True), dim=-1)
+        largest = ends.abs().amax(dim=-1, keepdim=True).clamp(min=SMALLEST)
         scale = (largest * (1.0 / 127.0)).clamp(min=SMALLEST)
-        codes = torch.round(exact / scale).clamp(-127, 127).to(torch.int8)
+        codes = exact.div_(scale).round_().clamp_(-127, 127).to(torch.int8)
         qw = QWeight(INT8, (rows, cols), {"weight": codes, "weight_scale": scale}, group)
     elif fmt == NVFP4:
         if cols % 16 or rows % 16:

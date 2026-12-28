@@ -121,10 +121,6 @@ export function batchTitle(count: number, video: boolean): string {
   return `Batch of ${count} ${noun}${count === 1 ? '' : 's'}`
 }
 
-export function jobsOfServer(jobs: Job[], serverId: string): Job[] {
-  return jobs.filter((j) => j.serverId === serverId && isActive(j))
-}
-
 /** The job to show in the live preview: the running one of the batch, else the last one that ran. */
 export function previewJob(jobs: Job[], batchId: string | null): Job | undefined {
   if (!batchId) return undefined

@@ -5,6 +5,7 @@ import { promises as fs } from 'node:fs'
 import { dirname, sep } from 'node:path'
 import { PDF_ID } from '@shared/pdf'
 import type { PdfReader } from '../pdf/reader'
+import type { PdfTextCache } from '../pdf/textCache'
 import { readPdfTool } from '../pdf/tool'
 import type { AttachmentStore } from './attachments'
 import type { ToolOutcome } from './fileTools'
@@ -27,7 +28,7 @@ function scrub(text: string, hide: string[], to: string): string {
   return out
 }
 
-export async function runReadPdf(root: string, args: Record<string, unknown>, pdf: PdfTools | undefined, signal: AbortSignal): Promise<ToolOutcome> {
+export async function runReadPdf(root: string, args: Record<string, unknown>, pdf: PdfTools | undefined, signal: AbortSignal, texts?: PdfTextCache): Promise<ToolOutcome> {
   if (!pdf) return fail('PDF reading is not available here.')
   if (typeof args.path !== 'string' || !args.path.trim()) return fail('Give the path of the PDF, like "docs/manual.pdf", or "attachment:<id>" for an attached one.')
   const raw = unquotePath(args.path)
@@ -44,7 +45,7 @@ export async function runReadPdf(root: string, args: Record<string, unknown>, pd
     const real = await fs.realpath(found.path).catch(() => '')
     if (real) hide.push(real, dirname(real), dirname(dirname(real)))
     try {
-      const out = await readPdfTool(found.path, args, pdf.reader, signal)
+      const out = await readPdfTool(found.path, args, pdf.reader, signal, texts)
       return { text: scrub(out.text, hide, found.name), isError: out.isError }
     } catch (e) {
       if (signal.aborted) return fail('The tool call was stopped.')
@@ -60,6 +61,6 @@ export async function runReadPdf(root: string, args: Record<string, unknown>, pd
     return fail(e instanceof PathError ? e.message : `Couldn't use "${raw}": ${(e as Error).message}`)
   }
   if (!target.rel) return fail('That is the project folder, not a PDF. Use list_files to see what is in it.')
-  const out = await readPdfTool(target.abs, args, pdf.reader, signal)
+  const out = await readPdfTool(target.abs, args, pdf.reader, signal, texts)
   return { text: out.text.split(target.abs).join(target.rel), isError: out.isError }
 }

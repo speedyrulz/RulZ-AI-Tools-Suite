@@ -127,7 +127,7 @@ describe('branch heads', () => {
       asked = url
       return Response.json([{ sha: 'c0ffee', commit: { message: 'Title\n\nbody', committer: { date: '2026-11-13' } } }])
     })
-    expect(await headCommit('o/list', 'app/x')).toEqual({ sha: 'c0ffee', date: '2026-11-13', message: 'Title' })
+    expect(await headCommit('o/list', 'app/x')).toEqual({ sha: 'c0ffee', date: '2026-11-13' })
     expect(asked).toBe('https://api.github.com/repos/o/list/commits?sha=app%2Fx&per_page=1')
   })
 })

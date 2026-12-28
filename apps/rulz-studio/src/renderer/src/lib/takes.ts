@@ -1,4 +1,5 @@
-import type { Job, LibraryItem } from '@shared/types'
+import type { WindowItem } from '@shared/ipc'
+import type { Job } from '@shared/types'
 import { MAX_SEED } from '@shared/types'
 import { randomSeed } from './create'
 import { isActive } from './jobs'
@@ -40,14 +41,14 @@ export function takeLabel(values: { seed?: string | number; prompt?: string | nu
 }
 
 export type Take =
-  | { kind: 'clip'; key: string; label: string; item: LibraryItem }
+  | { kind: 'clip'; key: string; label: string; item: WindowItem }
   | { kind: 'failed'; key: string; label: string; state: 'failed' | 'cancelled'; reason: string }
 
 /**
  * The strip of a batch: every clip of it that is in the library, and every job of it that will not make one.
  * A finished job whose clip is not in the library is left out: it was deleted (or is being filed right now).
  */
-export function batchTakes(jobs: Job[], clips: LibraryItem[], batchId: string, byPrompt: boolean): Take[] {
+export function batchTakes(jobs: Job[], clips: WindowItem[], batchId: string, byPrompt: boolean): Take[] {
   const mine = jobs.filter((j) => j.batchId === batchId)
   const indexOf = new Map(mine.map((j) => [j.id, j.index]))
   const takes: { order: number; at: number; take: Take }[] = []
@@ -78,7 +79,7 @@ export interface TimeKey {
 }
 
 /** The middle render time of the clips made with the same recipe, length and size on the same card; null when none. */
-export function medianSeconds(items: LibraryItem[], key: TimeKey): number | null {
+export function medianSeconds(items: WindowItem[], key: TimeKey): number | null {
   const times = items
     .filter(
       (i) =>

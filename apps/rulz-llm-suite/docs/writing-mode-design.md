@@ -442,8 +442,8 @@ interview transcripts on disk; fuzzy quote matching; a setting for the state sha
   triggered entries (the design only said "before story so far").
 - The whole-scene refusal for Check and Update state also fires on a "whole scene" warning, since one oversized
   paragraph gives a warning with `proseStart` 0.
-- The reply parsers come in two forms: `parseCheckReply` / `parseUpdateStateReply` throw on bad JSON; the renderer
-  uses the non-throwing `...Result` forms to show the raw reply with Retry.
+- The reply parsers `parseCheckReplyResult` / `parseUpdateStateReplyResult` give the error back instead of throwing on
+  bad JSON, so the raw reply can be shown with Retry.
 - The State tab has a third view, **All**, so facts that start later or already ended stay reachable; the Checks tab
   can bring back dismissed findings; findings with the same type and quote are shown once.
 - Untouched facts are written back exactly as read. A value with leading or trailing spaces or a line break is

@@ -8,6 +8,11 @@ yourself.
 
 ## Recent versions
 
+- **0.7.4**: speed fixes from an audit. The Details view reacts faster when you scroll, hold an arrow key or type in the
+  search field: 3 ms instead of 20 ms for a letter with 20,000 files (measured on a Linux server's processor). A folder
+  that keeps changing is much less work to keep up to date: after one change only that file is looked at again, not all
+  of them (network folders are still read completely). Coming back to the window no longer starts a PowerShell each time
+  (`RulZ-File-Manager-Setup-0.7.4.exe`).
 - **0.7.3**: fixes from an audit of the screens. A question starts on its answer button, so Enter answers it (before, it
   closed the question). While the message about a folder that could not be opened shows, keys no longer act on the files
   behind it, and Esc closes it. A search that matches only hidden items says so

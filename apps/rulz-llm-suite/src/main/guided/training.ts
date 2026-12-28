@@ -8,6 +8,7 @@
 import { resolve } from 'node:path'
 import { validGuidedId, type GuidedEarlierApproval, type GuidedSceneIndex, type GuidedVersionMeta } from '@shared/guidedScene'
 import type { NovelAction, RecordAlt, RecordFinish, RecordLine, RecordMessage, RecordRegion, RecordRequestLine } from '@shared/novel'
+import { locateFinal, newRecordId } from '@shared/novelRecord'
 import type { SamplingParams } from '@shared/types'
 import { readVersionFile, type GuidedStore, type SceneTx } from './store'
 import { emptyTrainingFile, type GuidedRecorder, type GuidedRecordTry, type GuidedTrainingApproval, type GuidedTrainingFile } from './trainingEntries'
@@ -76,27 +77,12 @@ function withRequests(file: GuidedTrainingFile, changes: Record<string, Training
   return { ...file, requests: { ...raw, ...changes } }
 }
 
-/** A new record id: 16 lowercase hex characters. */
-export function newRecordId(): string {
-  const bytes = globalThis.crypto.getRandomValues(new Uint8Array(8))
-  return [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('')
-}
-
 // ---------------------------------------------------------------------------------------------
 // Pure parts: regions, finals, the approved line and the lines of an approval
 // ---------------------------------------------------------------------------------------------
 
-/**
- * Stage 4's final rule (writing-mode-design.md, "Recording"): the later document must start with accepted[0:start]
- * and end with accepted[end:]; then the region's text is what lies between. null when it cannot be told.
- */
-export function locateFinal(accepted: string, region: RecordRegion, later: string): string | null {
-  const head = accepted.slice(0, region.start)
-  const tail = accepted.slice(region.end)
-  if (later.length < head.length + tail.length) return null
-  if (!later.startsWith(head) || !later.endsWith(tail)) return null
-  return later.slice(head.length, later.length - tail.length)
-}
+/** Stage 4's final rule (writing-mode-design.md, "Recording"), the same as for the Editor's records. */
+export { locateFinal }
 
 /**
  * Where each part's text sits in the stored version text, in order (12.13: measured against the text actually kept).

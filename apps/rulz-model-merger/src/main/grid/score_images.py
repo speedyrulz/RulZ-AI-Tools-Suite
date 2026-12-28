@@ -41,11 +41,31 @@ def short(text: str, n: int = 160) -> str:
     return text if len(text) <= n else text[: n - 1] + "..."
 
 
-def ssim(a, b) -> float:
+def keep_features(kept: dict) -> None:
+    """LPIPS runs AlexNet on the reference and then on the image, for every image. From here on AlexNet's answer to the
+    first input after ``kept`` was emptied (the reference) stays in it and is given again for an equal input."""
+    import torch
+    from lpips.pretrained_networks import alexnet
+
+    run = alexnet.forward
+
+    def forward(self, x):
+        if kept and torch.equal(x, kept["input"]):
+            return kept["features"]
+        features = run(self, x)
+        if not kept:
+            kept["input"], kept["features"] = x, features
+        return features
+
+    alexnet.forward = forward
+
+
+def ssim(a, b, kept: dict | None = None, key=None) -> float:
     """The SSIM of mqo.verify.ssim (same window, same constants) for two ``[C, H, W]`` images in [0, 1], several times faster.
 
     The Gaussian window is a column times a row, so two passes of 11 values give what one pass of 121 gives, up to the last
     bits of a float64. The engine folder is a pinned copy that must stay as it is, so this lives here; a test compares the two.
+    ``kept[key]`` holds the part that only depends on ``a``, for the next image with the same ``a``.
     """
     import torch
 
@@ -63,8 +83,14 @@ def ssim(a, b) -> float:
     def blur(t):
         return conv2d(conv2d(t, column), row)
 
-    mu_a, mu_b = blur(a), blur(b)
-    saa = blur(a * a) - mu_a * mu_a
+    of_a = kept.get(key) if kept is not None else None
+    if of_a is None:
+        mu_a = blur(a)
+        of_a = mu_a, blur(a * a) - mu_a * mu_a
+        if kept is not None:
+            kept[key] = of_a
+    mu_a, saa = of_a
+    mu_b = blur(b)
     sbb = blur(b * b) - mu_b * mu_b
     sab = blur(a * b) - mu_a * mu_b
     c1, c2 = 0.01 ** 2, 0.03 ** 2
@@ -125,6 +151,7 @@ def main() -> None:
     # rows y..y+n+10. The weighted mean of the strips is the whole-image number (to 9 decimals) at a fraction of the memory.
     PAD = 10
     STRIP = 32
+    KEEP = 4_000_000  # pixels: the kept part of the reference is about 50 MB for each million
 
     def strip_ssim(a, b, pool):
         h = a.shape[-2]
@@ -132,7 +159,8 @@ def main() -> None:
         if min(a.shape[-1], h) <= PAD or n <= STRIP:
             return float(ssim(a, b))
         spans = [(y, min(STRIP, n - y)) for y in range(0, n, STRIP)]
-        parts = pool.map(lambda sp: float(ssim(a[:, sp[0]:sp[0] + sp[1] + PAD], b[:, sp[0]:sp[0] + sp[1] + PAD])) * sp[1], spans)
+        kept = ref["blurs"] if h * a.shape[-1] <= KEEP else None
+        parts = pool.map(lambda sp: float(ssim(a[:, sp[0]:sp[0] + sp[1] + PAD], b[:, sp[0]:sp[0] + sp[1] + PAD], kept, sp[0])) * sp[1], spans)
         return sum(parts) / n
 
     def lpips_whole(a, b):
@@ -142,12 +170,19 @@ def main() -> None:
         finally:
             torch.set_num_threads(1)
 
-    # Only the reference image and the current one are kept in memory.
-    ref = {"path": None, "img": None, "err": None}
+    # Only the reference image, what was computed of it alone, and the current image are kept in memory.
+    ref = {"path": None, "img": None, "err": None, "blurs": {}, "features": {}}
+    if lp is not None:
+        try:
+            keep_features(ref["features"])
+        except (ImportError, AttributeError):
+            pass  # another LPIPS: it computes the reference again for every image
 
     def load_ref(path):
         if ref["path"] != path:
             ref["path"], ref["img"], ref["err"] = path, None, None
+            ref["blurs"].clear()
+            ref["features"].clear()
             try:
                 ref["img"] = load_png(path)
             except Exception as e:  # noqa: BLE001

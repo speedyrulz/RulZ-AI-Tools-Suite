@@ -26,7 +26,7 @@ from typing import Any, Awaitable, Callable
 
 from image_detection import ModelServerDown
 
-from .storage import _unlink_quietly, json_bytes, move_aside, replace_retrying
+from .storage import json_bytes, move_aside, write_atomic
 
 log = logging.getLogger("crawler_app.queue")
 
@@ -138,17 +138,11 @@ class QueueStore:
         """Atomic: beside the file, then put in place (retried while a reader holds it)."""
         if self.readonly:
             raise QueueError(409, self.readonly_why)
-        tmp = self.path.with_name(self.path.name + ".part")
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            tmp.write_bytes(json_bytes({"version": VERSION, "items": self.items}, indent=2))
-            replace_retrying(tmp, self.path)
+            write_atomic(self.path, json_bytes({"version": VERSION, "items": self.items}, indent=2))
         except OSError as e:
-            _unlink_quietly(tmp)
             raise QueueError(500, f"Could not save the queue: {e}")
-        except BaseException:
-            _unlink_quietly(tmp)
-            raise
 
     def _find(self, item_id: str) -> int:
         return next((i for i, it in enumerate(self.items) if it["id"] == item_id), -1)

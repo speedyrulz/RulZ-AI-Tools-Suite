@@ -14,7 +14,6 @@ import {
   GUIDED_STEP_ORDER,
   GUIDED_SUPERSEDED_PLANNED_LABEL,
   GUIDED_UPDATE_EMPTY_MESSAGE,
-  applyParagraphEdits,
   continuityBlockedMessage,
   continuityStatusOf,
   guidedReplacedByLine,
@@ -748,18 +747,6 @@ export function changeCards(base: string, change: Pick<GuidedTrackedChange, 'edi
 export function changeFits(baseText: string | null, baseTextHash: string | null, change: Pick<GuidedTrackedChange, 'baseTextHash'>): boolean {
   if (baseText === null) return false
   return baseTextHash === null || baseTextHash === change.baseTextHash
-}
-
-/** The text with the accepted edits applied; null when they do not fit the base. */
-export function acceptedText(base: string, change: Pick<GuidedTrackedChange, 'edits'>, accepted: ReadonlySet<number>): string | null {
-  try {
-    return applyParagraphEdits(
-      base,
-      change.edits.filter((_, i) => accepted.has(i))
-    )
-  } catch {
-    return null
-  }
 }
 
 export interface DiffRun {

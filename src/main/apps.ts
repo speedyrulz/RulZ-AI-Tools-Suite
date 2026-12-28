@@ -1479,7 +1479,6 @@ export class AppManager {
             label: cancelled ? 'Cancelled' : 'Failed',
             error: cancelled ? undefined : errorText(e),
             progress: null,
-            hasLog: log.length > 1,
             missing: e instanceof MissingRequirementsError ? e.missing : undefined
           })
         }

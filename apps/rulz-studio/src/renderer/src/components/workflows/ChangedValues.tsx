@@ -1,4 +1,4 @@
-import type { LibraryItem } from '@shared/types'
+import type { WindowItem } from '@shared/ipc'
 import { useEffect, useState } from 'react'
 import { splitFile } from '../../lib/format'
 import { changedRows } from '../../lib/workflows'
@@ -18,7 +18,7 @@ function Row({ label, children }: { label: string; children: React.ReactNode }) 
  * from the saved snapshot) the values that differ from the workflow, under their field names. Without the form, only
  * the facts the picture itself holds.
  */
-export function WorkflowSettingsRows({ item }: { item: LibraryItem }) {
+export function WorkflowSettingsRows({ item }: { item: WindowItem }) {
   const saved = item.settings.workflow
   const [rows, setRows] = useState<{ label: string; value: string }[] | null>(null)
   useEffect(() => {

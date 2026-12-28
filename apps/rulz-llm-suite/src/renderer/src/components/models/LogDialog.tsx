@@ -2,9 +2,11 @@ import { Copy } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { invoke } from '../../lib/api'
+import { sameLines } from '../../lib/logLines'
 import { useApp } from '../../stores/app'
 import { useModels } from '../../stores/models'
 import { Button, Dialog } from '../ui'
+import { LogLines } from './LogLines'
 
 const NO_LINES: string[] = []
 
@@ -23,9 +25,14 @@ export function LogDialog() {
     if (!id) return
     stick.current = true
     let alive = true
+    // Only lines that differ from the last answer are drawn. The first answer always counts: when the log of the same model
+    // is opened again, its box is drawn after the effect below ran for the kept lines, and this one takes it to the end.
+    let last: string[] = []
     const tick = async (): Promise<void> => {
       const l = await invoke('instances:log', id).catch(() => null)
-      if (alive && l && l.length) setLog({ id, lines: l })
+      if (!alive || !l || !l.length || sameLines(last, l)) return
+      last = l
+      setLog({ id, lines: l })
     }
     void tick()
     const t = setInterval(tick, 1000)
@@ -65,11 +72,7 @@ export function LogDialog() {
           stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40
         }}
       >
-        {lines.map((l, i) => (
-          <div key={i} className={/error|failed/i.test(l) ? 'text-danger' : /warn/i.test(l) ? 'text-warn' : undefined}>
-            {l}
-          </div>
-        ))}
+        <LogLines lines={lines} />
         <div ref={bottom} />
       </div>
     </Dialog>

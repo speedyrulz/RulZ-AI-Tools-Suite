@@ -472,6 +472,20 @@ export function shaCacheText(path: string, id: Pick<FileIdentity, 'size' | 'mtim
   return `{"path": ${JSON.stringify(win32.normalize(path))}, "size": ${id.size}, "mtime_ns": ${id.mtimeNs}, "sha256": "${sha.toLowerCase()}"}\n`
 }
 
+/** The sha256 in such a text (the app's or the engine's), when it is about this path and this state of the file; else null. */
+export function readShaCacheText(text: string, path: string, id: Pick<FileIdentity, 'size' | 'mtimeNs'>): string | null {
+  let o: { path?: unknown; size?: unknown; sha256?: unknown } | null
+  try {
+    o = JSON.parse(text)
+  } catch {
+    return null
+  }
+  if (o?.path !== win32.normalize(path) || o.size !== Number(id.size)) return null
+  // From the text: a time in ns is too long for JSON.parse.
+  if (/"mtime_ns": ?(\d+)/.exec(text)?.[1] !== String(id.mtimeNs)) return null
+  return typeof o.sha256 === 'string' && /^[0-9a-f]{64}$/i.test(o.sha256) ? o.sha256 : null
+}
+
 /**
  * Checks the bundled engine in place: every file MQO_VERSION.json lists, byte for byte (the same hashes the manifest
  * test checks). No copy is made: mqo_run.py imports the engine from the app's own engine folder.

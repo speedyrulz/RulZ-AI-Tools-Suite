@@ -126,7 +126,6 @@ export interface QuantizeIpcInvoke {
   'quantize:status': () => QuantizeToolsStatus
   'quantize:start': (job: QuantizeJob) => { ok: true; jobId: string } | { ok: false; error: string }
   'quantize:stop': () => void
-  'quantize:active': () => QuantizeProgress | null
   /** The last job of this app session, running or ended, so the dialog shows its result when it is opened again. */
   'quantize:last': () => QuantizeProgress | null
   /** The saved quality numbers of a model file, when the file is still the one that was measured. */

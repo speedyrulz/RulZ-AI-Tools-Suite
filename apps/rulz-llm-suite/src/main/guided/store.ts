@@ -606,6 +606,20 @@ export async function guidedSceneFiles(folder: string, sceneIds: string[]): Prom
 }
 
 /**
+ * The names under .rulz/guided/scenes in lower case (Windows does not tell cases apart), so that only scenes with a
+ * folder are read. Null when they cannot be listed for any other reason than that nothing is there.
+ */
+async function sceneFolderNames(root: string): Promise<Set<string> | null> {
+  const dir = join(root, '.rulz', 'guided', 'scenes')
+  try {
+    await assertAppPath(root, dir)
+    return new Set((await fs.readdir(dir)).map((n) => n.toLowerCase()))
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === 'ENOENT' ? new Set() : null
+  }
+}
+
+/**
  * The scenes with guided work (11.1): `drafted` = a version (.md or .part) or an approval; `started` = drafted, or a
  * submitted round. An index that cannot be read counts as started (damaged guided work is never thrown away), not as
  * drafted (only text locks a chapter). Read from disk: takes no queue.
@@ -614,28 +628,33 @@ export async function guidedWorkOf(folder: string, sceneIds: string[]): Promise<
   const root = resolve(folder)
   const started = new Set<string>()
   const drafted = new Set<string>()
-  for (const id of sceneIds) {
-    if (!validSceneId(id)) continue
-    const dir = sceneDir(root, id)
-    if ((await namesIn(root, join(dir, 'versions'))).some((n) => VERSION_FILE.test(n))) drafted.add(id)
-    let text: string | null = null
-    let unreadable = false
-    try {
-      text = await readText(root, join(dir, 'index.json'))
-    } catch {
-      unreadable = true
-    }
-    if (text !== null) {
-      const p = parseSceneIndex(text, id)
-      if ('damaged' in p) unreadable = true
-      else {
-        if (p.index.approved || p.index.versions.length > 0) drafted.add(id)
-        if (p.index.rounds.some((r) => r.submitted)) started.add(id)
-      }
-    }
-    if (unreadable || drafted.has(id)) started.add(id)
+  const there = await sceneFolderNames(root)
+  const ids = sceneIds.filter((id) => validSceneId(id) && (!there || there.has(id.toLowerCase())))
+  for (let i = 0; i < ids.length; i += SCENE_BATCH) {
+    const batch = ids.slice(i, i + SCENE_BATCH)
+    const work = await Promise.all(batch.map((id) => sceneWorkOf(root, id)))
+    batch.forEach((id, n) => {
+      if (work[n].started) started.add(id)
+      if (work[n].drafted) drafted.add(id)
+    })
   }
   return { started, drafted }
+}
+
+async function sceneWorkOf(root: string, id: string): Promise<{ started: boolean; drafted: boolean }> {
+  const dir = sceneDir(root, id)
+  let drafted = (await namesIn(root, join(dir, 'versions'))).some((n) => VERSION_FILE.test(n))
+  let text: string | null
+  try {
+    text = await readText(root, join(dir, 'index.json'))
+  } catch {
+    return { started: true, drafted }
+  }
+  if (text === null) return { started: drafted, drafted }
+  const p = parseSceneIndex(text, id)
+  if ('damaged' in p) return { started: true, drafted }
+  drafted ||= !!p.index.approved || p.index.versions.length > 0
+  return { started: drafted || p.index.rounds.some((r) => r.submitted), drafted }
 }
 
 /** The byte hash of a file's bytes, '' when it does not exist (the NovelTextFile.hash and saveFile convention). */

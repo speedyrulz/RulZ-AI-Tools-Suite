@@ -17,7 +17,7 @@ from typing import Any
 
 from image_detection.rubrics import TAG_ID_RE
 
-from .storage import _unlink_quietly, json_bytes, move_aside, replace_retrying
+from .storage import json_bytes, move_aside, write_atomic
 
 log = logging.getLogger("crawler_app.checklists")
 
@@ -119,16 +119,10 @@ class ChecklistStore:
         """Atomic: written beside the file, then put in place (retried while a reader holds it, as
         matches.json is)."""
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_name(self.path.name + ".part")
         try:
-            tmp.write_bytes(json_bytes({"version": VERSION, "checklists": entries}, indent=2))
-            replace_retrying(tmp, self.path)
+            write_atomic(self.path, json_bytes({"version": VERSION, "checklists": entries}, indent=2))
         except OSError as e:
-            _unlink_quietly(tmp)
             raise ChecklistError(500, f"Could not save the checklists: {e}")
-        except BaseException:
-            _unlink_quietly(tmp)
-            raise
 
     @staticmethod
     def _find(entries: list[dict[str, str]], name: str) -> int:

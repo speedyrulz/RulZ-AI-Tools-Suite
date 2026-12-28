@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { CATALOG } from '@shared/catalog'
-import { enterAction, matchesQuery, rankBySearch, searchScore, searchWords } from '@shared/search'
+import { enterAction, rankBySearch, searchScore, searchWords } from '@shared/search'
 import type { AppView, CatalogApp, InstalledInfo, JobState } from '@shared/types'
 
 /** A made-up app: every text empty unless the test gives it. */
@@ -71,9 +71,8 @@ describe('several words', () => {
 
   it('every word must match; a word that matches nowhere gives null', () => {
     expect(searchScore(name, 'alpha zzz')).toBeNull()
-    expect(matchesQuery(name, 'alpha zzz')).toBe(false)
-    expect(matchesQuery(name, 'beta alpha')).toBe(true)
-    expect(matchesQuery(name, '  alpha \t beta ')).toBe(true)
+    expect(searchScore(name, 'beta alpha')).not.toBeNull()
+    expect(searchScore(name, '  alpha \t beta ')).not.toBeNull()
   })
 
   it('ranks by the worst word first, then by the sum, then by the input order', () => {
@@ -158,16 +157,16 @@ describe('the real catalog', () => {
 
   it('still finds words anywhere in the app text, in any order and case', () => {
     const trainer = byId('rulz-trainer')
-    expect(matchesQuery(trainer, '')).toBe(true)
-    expect(matchesQuery(trainer, 'LORA')).toBe(true)
-    expect(matchesQuery(trainer, 'wizard lora')).toBe(true)
-    expect(matchesQuery(trainer, 'lora spreadsheet')).toBe(false)
-    expect(matchesQuery(trainer, 'ai training')).toBe(true)
-    expect(matchesQuery(trainer, 'fleet')).toBe(true)
-    expect(matchesQuery(trainer, '  wizard \t  lora  ')).toBe(true)
+    expect(searchScore(trainer, '')).not.toBeNull()
+    expect(searchScore(trainer, 'LORA')).not.toBeNull()
+    expect(searchScore(trainer, 'wizard lora')).not.toBeNull()
+    expect(searchScore(trainer, 'lora spreadsheet')).toBeNull()
+    expect(searchScore(trainer, 'ai training')).not.toBeNull()
+    expect(searchScore(trainer, 'fleet')).not.toBeNull()
+    expect(searchScore(trainer, '  wizard \t  lora  ')).not.toBeNull()
     // A word that is only in the tagline.
     expect(trainer.description).not.toContain('guided')
-    expect(matchesQuery(trainer, 'guided')).toBe(true)
+    expect(searchScore(trainer, 'guided')).not.toBeNull()
   })
 })
 

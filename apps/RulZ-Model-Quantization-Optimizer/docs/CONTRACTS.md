@@ -131,6 +131,7 @@ Model / file `source` grammar:
 - `hf-bucket:<owner>/<bucket>/<path/in/bucket>`: a file in a Hugging Face bucket (no revision). It is downloaded under
   a temporary name and renamed when complete; an existing file of another size is refused, not replaced. Needs `huggingface_hub` 1.5 or newer (the vast bootstrap upgrades it).
 - `civitai:<modelVersionId>` or a `https://civitai.com/...` URL (`/models/<id>?modelVersionId=<v>` or `/api/download/models/<v>`).
+  Its checksum is checked once and noted in `.cache/mqo` beside the file; it is read again when its size or date changes.
 
 ### Optional job keys: input images, builds, uploads
 
@@ -419,6 +420,10 @@ The engine refuses a recipe whose `model.sha256` differs from the model it is bu
 with a message that lists them: make it again from its report. The dashboard always writes `default_format: "bf16"` and lists every layer it
 quantizes, so layers that are not in `report.layers` stay at original precision, as its size
 estimate assumes.
+
+For that check the whole model is read. `build --sha-cache FILE` keeps its checksum in a small JSON file, so the next
+build of the same, unchanged model does not read it again; with `--report` and without this option the
+`model.sha256.json` beside the report is used when it is there.
 
 ## verify.json (`kind: "verify"`)
 

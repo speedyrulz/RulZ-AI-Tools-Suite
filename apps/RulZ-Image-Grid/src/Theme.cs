@@ -22,7 +22,7 @@ namespace RulZImageGrid
         public Color Back, Panel, Control, Hover, Border, BorderStrong, Text, Dim;
         public Color Accent, AccentText, AccentFill, AccentFillHover, AccentPressed, OnAccent, Workspace, WarnText, DangerText;
         // Only the new look uses these (NewUi/NewPalettes.cs); the old palettes leave them empty.
-        public Color Rail, Body, Faint, AccentSoft, AccentDisabledBg, AccentDisabledFg, Ok, DangerBg, DangerBorder, DangerHover;
+        public Color Rail, Body, AccentDisabledBg, AccentDisabledFg, DangerBg, DangerBorder, DangerHover;
         public string LogoResource, MarkResource;
 
         public static readonly Palette Dark = new Palette
@@ -147,11 +147,8 @@ namespace RulZImageGrid
             Add("DangerText", p.DangerText);
             Add("Rail", p.Rail);
             Add("Body", p.Body);
-            Add("Faint", p.Faint);
-            Add("AccentSoft", p.AccentSoft);
             Add("AccentDisabledBg", p.AccentDisabledBg);
             Add("AccentDisabledFg", p.AccentDisabledFg);
-            Add("Ok", p.Ok);
             Add("DangerBg", p.DangerBg);
             Add("DangerBorder", p.DangerBorder);
             Add("DangerHover", p.DangerHover);

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import io
 import math
+import os
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -64,6 +65,12 @@ def sample_thumb(data: bytes) -> bytes | None:
             return buf.getvalue()
     except Exception:  # noqa: BLE001 - damaged, too large to open, no memory for it now...: a card without a picture
         return None
+
+
+def etag(st: os.stat_result) -> str:
+    """The ETag of make_thumb's picture of the file `st` is of. It must change with the file and with how the small copy
+    is made: raise the leading 1 when make_thumb changes in a way the three sizes do not say."""
+    return f'"1-{st.st_mtime_ns:x}-{st.st_size:x}-{MIN_EDGE}-{EDGE}-{QUALITY}"'
 
 
 def make_thumb(path: Path) -> bytes | None:

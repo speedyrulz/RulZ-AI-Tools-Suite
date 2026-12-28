@@ -83,10 +83,28 @@ export function inside(dir: string, rel: string): string | null {
   return file.startsWith(resolve(dir) + sep) ? file : null
 }
 
+/** The screenshots among the catalog's files, sorted by name, by app id. */
+function screenshotsByApp(files: CatalogManifest['files']): Map<string, { name: string; sha: string }[]> {
+  const byApp = new Map<string, { name: string; sha: string }[]>()
+  for (const [path, e] of Object.entries(files)) {
+    const slash = path.indexOf('/')
+    const rest = path.slice(slash + 1)
+    if (slash < 0 || !SCREENSHOT.test(rest)) continue
+    const appId = path.slice(0, slash)
+    const list = byApp.get(appId) ?? []
+    list.push({ name: rest.slice('screenshots/'.length), sha: e.sha })
+    byApp.set(appId, list)
+  }
+  for (const list of byApp.values()) list.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+  return byApp
+}
+
 export class CatalogCache {
   private manifest: CatalogManifest | null = null
   /** git hashes of bundled files, worked out once each. */
   private bundledSha = new Map<string, string | null>()
+  /** Every app's screenshots, and the list of files they were taken from: made again when a check brought another list. */
+  private shots: { files: CatalogManifest['files']; byApp: Map<string, { name: string; sha: string }[]> } | null = null
   private syncing: Promise<SyncResult> | null = null
 
   constructor(private readonly o: CatalogCacheOptions) {}
@@ -151,14 +169,14 @@ export class CatalogCache {
 
   /**
    * The app's screenshot file names (sorted) with a short hash each, for URLs that change when the picture does; null
-   * when GitHub hasn't been asked yet (the bundled folder is listed instead).
+   * when GitHub hasn't been asked yet (the bundled folder is listed instead). Asked for every app at each change of any
+   * app, so the answers are kept (the list of files is replaced as a whole, never changed in place).
    */
-  screenshots(appId: string): { name: string; sha: string }[] | null {
-    if (!this.manifest) return null
-    return this.entries(`${appId}/`)
-      .filter(([rest]) => SCREENSHOT.test(rest))
-      .map(([rest, e]) => ({ name: rest.slice('screenshots/'.length), sha: e.sha }))
-      .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+  screenshots(appId: string): readonly { name: string; sha: string }[] | null {
+    const files = this.manifest?.files
+    if (!files) return null
+    if (this.shots?.files !== files) this.shots = { files, byApp: screenshotsByApp(files) }
+    return this.shots.byApp.get(appId) ?? []
   }
 
   /** Asks GitHub what changed and fetches it. Calls made while a check runs share it. */

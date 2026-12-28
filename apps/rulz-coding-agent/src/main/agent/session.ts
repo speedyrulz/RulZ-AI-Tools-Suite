@@ -75,6 +75,7 @@ import { askTask, backgroundNote, buildPlanTask, CHECK_TASK, FIX_CHECK_SHOWN, fi
 import { approvalKey, askedEveryTime, classifyCommand, classifyStartCommand, needsApproval, type ActionKind } from './safety'
 import { attachmentBlock, imageBlock, pdfsForPrompt, pointedPictureBlock } from './pdfNotes'
 import { selectImages } from './imageMessages'
+import { PdfTextCache } from '../pdf/textCache'
 import { runReadPdf, type PdfTools } from './readPdf'
 import { CHECK_APP_DEF, CHECK_APP_TOOL, describeCommand, describeStep, EXTRA_TOOL_DEFS, EXTRA_TOOL_NAMES, parseToolArgs, PDF_TOOL, PDF_TOOL_DEF, SAVE_CHECK_DEF, SAVE_CHECK_TOOL, serverLabel, SKILL_TOOL, SKILL_TOOL_DEF, TOOL_DEFS, TOOL_NAMES, withScreenshotOption } from './tools'
 import { readSkills, runLoadSkill } from './reSkills'
@@ -133,6 +134,8 @@ const CUT_OFF_NOTE = '[Note: Your last reply was cut off because it was too long
 /** Saves are spaced further apart while a task runs: the whole project state is written each time. */
 const SAVE_DELAY_MS = 1500
 const SAVE_DELAY_RUNNING_MS = 5000
+/** How long nothing must have run (since the last task, or since the project was opened) before its restore points are packed. */
+const PACK_DELAY_MS = 60_000
 
 /**
  * Whether a server error says the request didn't fit the model's context. Never for an OpenRouter error (`cloud_` code):
@@ -456,6 +459,11 @@ export class ProjectSession {
   /** See taskToolRounds. */
   private toolRounds = 0
   private saveTimer: NodeJS.Timeout | null = null
+  private packTimer: NodeJS.Timeout | null = null
+  /** Has the restore points being packed, or packed last. */
+  private packer: Snapshotter | null = null
+  /** What read_pdf has read of the last PDFs. */
+  private readonly pdfTexts = new PdfTextCache()
   private statusNow: AgentStatus = { phase: 'idle' }
   /** Real tokens per estimated token, learnt from the server's counts (see tokenScale). */
   private scale = 1
@@ -697,6 +705,29 @@ export class ProjectSession {
     this.saveTimer = null
     await this.deps.store.save(this.data)
     this.saveFailedTold = false
+  }
+
+  /** Packs the restore points once nothing has run for a while; anything that uses them meanwhile goes first (see Snapshotter.pack). */
+  packLater(): void {
+    if (this.packTimer) clearTimeout(this.packTimer)
+    this.packTimer = null
+    if (this.closed) return
+    this.packTimer = setTimeout(() => {
+      this.packTimer = null
+      // The end of a task asks again.
+      if (this.running) return
+      if (this.busy) return this.packLater()
+      void this.deps
+        .snapshotter('auto', this.root)
+        .then((snap) => {
+          if (this.closed || this.running || this.busy) return
+          this.packer = snap
+          return snap.pack?.()
+        })
+        // It only saves room.
+        .catch(() => undefined)
+    }, PACK_DELAY_MS)
+    this.packTimer.unref()
   }
 
   /** A save nobody waits for failed: the conversation says so once, until a save works again. */
@@ -1034,8 +1065,13 @@ export class ProjectSession {
       await Promise.race([this.appCheck, new Promise((r) => (timer = setTimeout(r, APP_GONE_MS)))]).catch(() => undefined)
       clearTimeout(timer)
     }
+    if (this.packTimer) clearTimeout(this.packTimer)
+    this.pdfTexts.clear()
+    const packingEnded = this.packer?.stopPacking?.()
     await this.background.stopAll()
     await this.saveNow()
+    // Last: a git that doesn't end takes longer than the app waits when it quits, and the save must not be lost for it.
+    await packingEnded
   }
 
   canUndo(): TaskRecord | undefined {
@@ -1670,6 +1706,7 @@ export class ProjectSession {
       } catch {
         // Same: the state is already reset; what is left is only telling the screens.
       }
+      this.packLater()
       await this.saveNow().catch((e) => this.tellSaveFailed(e))
     }
   }
@@ -3625,7 +3662,7 @@ export class ProjectSession {
       case 'read_file':
         return files.readFile(root, args, { pdfHint: this.pdfOffered() })
       case PDF_TOOL:
-        return runReadPdf(root, args, this.deps.pdf, signal)
+        return runReadPdf(root, args, this.deps.pdf, signal, this.pdfTexts)
       // Only returns a skill's text: nothing is written or run, so there is nothing to ask the owner, in any mode or on any model.
       case SKILL_TOOL:
         return abortable(runLoadSkill(args, this.taskSkills, this.deps.client), signal)

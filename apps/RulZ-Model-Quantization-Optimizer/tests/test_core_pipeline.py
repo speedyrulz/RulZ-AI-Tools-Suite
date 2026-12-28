@@ -196,7 +196,7 @@ class TestReferenceRecipes(unittest.TestCase):
         self.assertEqual(r["output_name"], "model_mqo_all_int8_convrot.safetensors")
         from mqo import build
 
-        assign, _ = build.resolve_assignments(r, self.INSP)  # the build accepts it
+        assign = build.resolve_assignments(r, self.INSP)  # the build accepts it
         self.assertEqual(assign, {"a": "int8_convrot", "b": "bf16", "c": "int8_convrot"})
         r4 = pipeline.reference_recipe("nvfp4", self.INSP, "/x/model.safetensors", "abc")
         self.assertEqual(r4["layers"], {"b": "nvfp4", "c": "nvfp4"})

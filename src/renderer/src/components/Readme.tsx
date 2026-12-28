@@ -1,5 +1,5 @@
 import { Github, Loader2 } from 'lucide-react'
-import { memo, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { toJsxRuntime } from 'hast-util-to-jsx-runtime'
 import type { Root } from 'hast'
 import { Fragment, jsx, jsxs } from 'react/jsx-runtime'
@@ -7,6 +7,7 @@ import { resolveReadmeUrl } from '@shared/readme'
 import type { ReadmeDoc } from '@shared/types'
 import { invoke } from '../lib/api'
 import { openLink } from '../stores/apps'
+import { layOutInParts, scrollToId } from '../lib/readmeLayout'
 import { readmeTree } from '../lib/readmeTrees'
 
 /** A section heading of the README, for the page's "On this page" list. */
@@ -52,7 +53,7 @@ export const Readme = memo(function Readme({
     const onLink = (href: string | undefined): void => {
       if (!href) return
       if (href.startsWith('#')) {
-        root.current?.querySelector(`[id="${CSS.escape(decodeURIComponent(href.slice(1)))}"]`)?.scrollIntoView({ behavior: 'smooth' })
+        scrollToId(root.current, decodeURIComponent(href.slice(1)))
         return
       }
       const url = /^https?:\/\//i.test(href) ? href : loaded.doc.linkBase ? resolveReadmeUrl(href, loaded.doc.linkBase) : null
@@ -83,6 +84,11 @@ export const Readme = memo(function Readme({
       }
     })
   }, [loaded])
+
+  useLayoutEffect(() => {
+    const md = root.current?.querySelector<HTMLElement>('.md')
+    return md ? layOutInParts(md) : undefined
+  }, [doc])
 
   // After the README is in the page: the ids are the ones rehypeReadme gave the headings.
   useEffect(() => {

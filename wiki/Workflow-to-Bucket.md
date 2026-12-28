@@ -13,6 +13,10 @@ It runs on Windows and you use it in your browser. A ComfyUI inside WSL works to
 
 ## Recent versions
 
+- **0.2.3**: speed fixes from an audit. **Analyze** finds the downloads of missing models faster, because the searches
+  on Hugging Face run side by side, and from the second time on it reads only new and changed custom-node files. The
+  model list of ComfyUI-Manager is loaded once per analysis, and a known download can no longer be missed while that
+  list is still loading. One package less to install.
 - **0.2.2**: fixes from an audit of the screens. The progress and result of a build stay visible when you choose another
   workflow. After you change the token, the page no longer shows the account of the old one, and it checks the new one
   when you leave the box. Without a login it says what to do. A line beside **Build bucket** says why it is off, and the

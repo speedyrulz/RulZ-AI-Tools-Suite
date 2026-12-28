@@ -107,8 +107,8 @@ describe('keys in a grid', () => {
 describe('reconcile and select all', () => {
   it('drops what is gone and keeps the rest (the same object when nothing changed)', () => {
     const s = S.selectMany(['a', 'c'])
-    expect(S.reconcile(s, keys)).toBe(s)
-    const r = S.reconcile(s, ['a', 'b'])
+    expect(S.reconcile(s, new Set(keys))).toBe(s)
+    const r = S.reconcile(s, new Set(['a', 'b']))
     expect([...r.selected]).toEqual(['a'])
     expect(r.focus).toBe('a')
   })

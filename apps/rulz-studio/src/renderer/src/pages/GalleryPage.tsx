@@ -1,4 +1,4 @@
-import type { LibraryItem } from '@shared/types'
+import type { WindowItem } from '@shared/ipc'
 import { Download, Images, Maximize2, Send, Tag, Trash2, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { BulkUpscaleDialog } from '../components/gallery/BulkUpscale'
@@ -23,7 +23,7 @@ export function BulkEdit({
   tagMany
 }: {
   selected: string[]
-  items: LibraryItem[]
+  items: WindowItem[]
   tags: string[]
   busy: boolean
   rateMany: (ids: string[], rating: number) => Promise<void>
@@ -98,7 +98,7 @@ export function BulkEdit({
 }
 
 /** The selected ids as the gallery shows them; those not on the loaded list follow, in the order they were picked. */
-export function inListOrder(selected: string[], items: LibraryItem[]): string[] {
+export function inListOrder(selected: string[], items: WindowItem[]): string[] {
   const picked = new Set(selected)
   const listed = items.filter((i) => picked.has(i.id)).map((i) => i.id)
   const known = new Set(listed)

@@ -286,6 +286,7 @@ class JobManager:
         self.settings = self._load_settings()
         self._stop = threading.Event()
         self._cleanups: list[threading.Thread] = []
+        self._parsed: dict[str, tuple] = {}
         self._thread = threading.Thread(target=self._loop, args=(poll_s,), daemon=True, name="mqo-app-jobs")
         self.refresh()
 
@@ -526,6 +527,7 @@ class JobManager:
             rec = self.get(job_id)
             if rec["status"] in ACTIVE:
                 raise ValueError("stop the job first")
+            self._parsed.pop(job_id, None)
             self.jobs.pop(job_id)
             self.procs.pop(job_id, None)
             shutil.rmtree(self._dir(job_id), ignore_errors=True)
@@ -590,10 +592,28 @@ class JobManager:
             return sum(1 for r in self.jobs.values() if r["status"] in ACTIVE)
 
     # views
+    def _progress(self, rec: dict) -> dict:
+        """What the job's log says. The page asks for every job every 1.5 seconds, so the answer for an ended job is
+        kept until its log changes."""
+        log = self._dir(rec["id"]) / "log.txt"
+        key = None
+        if rec["status"] not in ACTIVE:
+            try:
+                st = log.stat()
+                key = (st.st_size, st.st_mtime_ns)
+            except OSError:
+                pass
+        kept = self._parsed.get(rec["id"])
+        if key is not None and kept is not None and kept[0] == key:
+            return dict(kept[1])
+        progress = parse_log(tail(log, 64 * 1024))
+        if key is not None:
+            self._parsed[rec["id"]] = (key, dict(progress))
+        return progress
+
     def summary(self, rec: dict) -> dict:
         out = dict(rec)
-        log = tail(self._dir(rec["id"]) / "log.txt", 64 * 1024)
-        out["progress"] = progress = parse_log(log)
+        out["progress"] = progress = self._progress(rec)
         # A long job's log scrolls the offer and instance lines out of the tail: keep them on the record.
         seen = {k: progress[k] for k in ("instance", "label", "rate", "gpu", "limit_usd") if k in progress}
         if seen and any(rec.get("vast", {}).get(k) != v for k, v in seen.items()):

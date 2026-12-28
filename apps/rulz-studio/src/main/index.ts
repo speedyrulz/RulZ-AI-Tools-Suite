@@ -22,7 +22,7 @@ import { createFileSize } from './integrations/wslFiles'
 import { createHandoff } from './integrations/handoff'
 import { createLoraCatalog } from './integrations/loras'
 import { modelLibraryIndexPath } from './integrations/modelLibrary'
-import { createHandlers, registerIpc } from './ipc'
+import { createHandlers, forWindow, registerIpc } from './ipc'
 import { createModelService } from './models'
 import { createModelsCheck } from './modelsCheck'
 import { loadManifest, type Manifest } from './rental/manifest'
@@ -440,7 +440,7 @@ async function main(): Promise<void> {
       phoneHost?.serversChanged(status)
     },
     onLibraryAdded: (items) => {
-      send('libraryAdded', items)
+      send('libraryAdded', items.map(forWindow))
       phoneHost?.libraryAdded(items)
       tests?.libraryChanged(
         items.map((i) => i.testId).filter((t): t is string => !!t),
@@ -514,7 +514,7 @@ async function main(): Promise<void> {
       likenessService.testsChanged(list)
     },
     onLibraryAdded: (items) => {
-      send('libraryAdded', items)
+      send('libraryAdded', items.map(forWindow))
       phoneHost?.libraryAdded(items)
     }
   })

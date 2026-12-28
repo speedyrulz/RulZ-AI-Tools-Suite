@@ -87,7 +87,7 @@ describe('ETags', () => {
     const second = await headCommit('o/e1', 'app/x')
     expect(seen).toEqual([undefined, '"abc"'])
     expect(second).toEqual(first)
-    expect(first).toEqual({ sha: 'f00', date: '2026-10-01', message: 'Fix it' })
+    expect(first).toEqual({ sha: 'f00', date: '2026-10-01' })
   })
 
   it('survives a restart through the snapshot, kept slim', async () => {

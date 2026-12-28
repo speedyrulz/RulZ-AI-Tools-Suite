@@ -1,4 +1,4 @@
-import { AlertTriangle, ChevronDown, ChevronRight, GitCompareArrows, Loader2, RefreshCw, XCircle } from 'lucide-react'
+import { ChevronDown, ChevronRight, GitCompareArrows, Loader2, RefreshCw } from 'lucide-react'
 import { Fragment, useEffect, useMemo } from 'react'
 import type { DiffCheck, DiffJob, DiffLayer } from '@shared/diffmap'
 import {
@@ -32,6 +32,7 @@ import { useCombine } from '../../stores/combine'
 import { useDiff } from '../../stores/diffmap'
 import { useExtract } from '../../stores/extract'
 import { useMerge } from '../../stores/merge'
+import { CheckIssues } from '../CheckIssues'
 import { Button, CancelButton, Card, Field, Segmented, StatusChip, Tooltip } from '../ui'
 import { ModelSelect, SliderField } from '../merge/controls'
 import { SourceLine } from '../merge/CheckPanel'
@@ -140,26 +141,7 @@ function CheckCard({ check, checking, checkError, ready, storedProblem }: { chec
               <dd className={cn('text-[13px] tabular-nums', tightRam && 'text-warn-text')}>{formatSize(check.ramFreeBytes)}</dd>
             </div>
           </dl>
-          {check.problems.length > 0 && (
-            <ul className="space-y-1.5 rounded-lg border border-danger-border bg-danger-bg px-3 py-2">
-              {check.problems.map((p) => (
-                <li key={p} className="flex items-start gap-2 text-[13px] text-danger-text">
-                  <XCircle size={14} className="mt-0.5 shrink-0" />
-                  {p}
-                </li>
-              ))}
-            </ul>
-          )}
-          {check.warnings.length > 0 && (
-            <ul className="space-y-1.5 rounded-lg border border-warn/25 bg-warn/10 px-3 py-2">
-              {check.warnings.map((w) => (
-                <li key={w} className="flex items-start gap-2 text-[13px] text-warn-text">
-                  <AlertTriangle size={14} className="mt-0.5 shrink-0" />
-                  {w}
-                </li>
-              ))}
-            </ul>
-          )}
+          <CheckIssues problems={check.problems} warnings={check.warnings} />
           {storedProblem && <p className="text-[13px] break-words text-warn-text">{storedProblem}</p>}
           {check.problems.length === 0 && check.warnings.length === 0 && <p className="text-[13px] text-ok">These files can be compared.</p>}
         </div>

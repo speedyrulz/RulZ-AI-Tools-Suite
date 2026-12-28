@@ -1,10 +1,10 @@
 // LoRA catalog: file list from the server, family and adapter type from training notes, folder name and layer names,
 // trigger words from Studio's own list, Model Library and training notes.
-import { randomBytes } from 'node:crypto'
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { readFileSync, renameSync } from 'node:fs'
+import { join } from 'node:path'
 import type { LoraEntry } from '@shared/loraFiles'
 import type { AdapterType, Family, LoraInfo } from '@shared/types'
+import { writeAtomicSync } from '../atomicFile'
 import type { LoraCatalog, ServerHandle } from '../contracts'
 import { fileInfo, modelFilePath, readSafetensorsHeader, type FileInfo, type SafetensorsHeader } from './wslFiles'
 import { readModelLibraryTriggersOf, splitTriggerWords, type ModelLibraryQuery } from './modelLibrary'
@@ -183,13 +183,6 @@ function readTriggerFileForWrite(path: string): TriggerFile {
   }
 }
 
-function writeAtomic(path: string, text: string): void {
-  mkdirSync(dirname(path), { recursive: true })
-  const tmp = `${path}.${randomBytes(4).toString('hex')}.tmp`
-  writeFileSync(tmp, text, 'utf8')
-  renameSync(tmp, path)
-}
-
 // ---- the catalog ---------------------------------------------------------------------------------------------------------
 
 export interface LoraCatalogDeps {
@@ -345,7 +338,7 @@ export function createLoraCatalog(deps: LoraCatalogDeps): LoraCatalog {
       if (clean.length > 0) target[key] = clean
       else delete target[key]
       if (hash) delete t.byFile[file] // an older entry by file name would shadow nothing, but keep one place
-      writeAtomic(triggersPath, `${JSON.stringify(t, null, 2)}\n`)
+      writeAtomicSync(triggersPath, `${JSON.stringify(t, null, 2)}\n`)
       return applyTriggers(e)
     }
   }

@@ -26,7 +26,7 @@ import { CloudKeyStore } from './cloud/keyStore'
 import { searchWeb, type WebToolDeps } from './web/tools'
 import { WEB_TOOLS } from '@shared/web'
 import { RUN_PYTHON_TOOL } from '@shared/python'
-import type { PythonDeps } from './python/sandbox'
+import { SpareSandbox, type PythonDeps } from './python/sandbox'
 import { exportDatasetRun } from './dataset/export'
 import { parseInputs } from '@shared/dataset'
 import { DiscoverService } from './discover/service'
@@ -516,8 +516,10 @@ async function main(): Promise<void> {
   void webKeys.load()
   const webDeps: WebToolDeps = { settings: () => settings.get().web, braveKey: () => webKeys.get() }
   // Python tool (0.78.0): this app's own executable runs as Node in a locked-down process, with Pyodide beside it.
+  const pythonSpare = new SpareSandbox()
   const pythonDeps: PythonDeps = {
     settings: () => settings.get().python,
+    spare: pythonSpare,
     paths: () => {
       const base = app.isPackaged ? join(process.resourcesPath, 'python-sandbox') : join(__dirname, '../../resources/python-sandbox')
       return {
@@ -689,13 +691,8 @@ async function main(): Promise<void> {
         return s
       },
       overview: async (model) => {
-        const chats = []
         const summaries = await conversations.list()
-        const reSummaries = summaries.filter((s) => s.reOutcome).slice(0, MAX_OVERVIEW_SESSIONS)
-        for (const s of reSummaries) {
-          const c = await conversations.get(s.id).catch(() => null)
-          if (c?.re) chats.push({ id: c.id, title: c.title, updatedAt: c.updatedAt, re: c.re, modelId: s.modelId })
-        }
+        const chats = await conversations.reChats(summaries.filter((s) => s.reOutcome).slice(0, MAX_OVERVIEW_SESSIONS))
         const re = settings.get().re
         const library = catalog.list()
         // The model asked for may be a public id: its library entry gives the name the practice results are matched by;
@@ -854,6 +851,7 @@ async function main(): Promise<void> {
     if (next.enginePath !== before.enginePath) { calibrationBuild = undefined; void engine.getInfo(true).then((info) => { calibrationBuild = info.version }).finally(() => void updater.engineChanged()) }
     if (next.theme !== before.theme) mainWindow?.setBackgroundColor(windowBackground(next.theme))
     if (next.promptCache.maxGB !== before.promptCache.maxGB) void promptCache.enforceLimit()
+    if (!next.python.enabled) pythonSpare.stop()
     if (!next.minimizeToTray && !next.closeToTray && tray) showMainWindow()
     // The key, CORS and model settings are read per request; the address needs a new listener, or
     // switching from the network to this computer only would leave it reachable from the network.
@@ -948,7 +946,6 @@ async function main(): Promise<void> {
   handle('quantize:status', () => quantizer.status())
   handle('quantize:start', (job) => quantizer.start(job))
   handle('quantize:stop', () => quantizer.stop())
-  handle('quantize:active', () => quantizer.active())
   handle('quantize:last', () => quantizer.last())
   handle('quantize:quality', (path) => qualityStore.get(path))
   handle('models:getDefaults', (modelId) => settings.getModelDefaults(modelId))
@@ -1252,12 +1249,8 @@ async function main(): Promise<void> {
   })
   handle('re:calcStatus', () => ({ available: !!python, python: python ? `${python.command} ${python.version}` : null }))
   handle('re:export', async (opts) => {
-    const sessions: ExportSession[] = []
-    for (const s of await conversations.list()) {
-      if (!s.reOutcome) continue
-      const c = await conversations.get(s.id).catch(() => null)
-      if (c?.re) sessions.push({ id: c.id, re: c.re })
-    }
+    const chats = await conversations.reChats((await conversations.list()).filter((s) => s.reOutcome))
+    const sessions: ExportSession[] = chats.map(({ id, re }) => ({ id, re }))
     // Sessions other apps ran through the API server.
     for (const t of await traces.list()) {
       if (!t.api) continue
@@ -1944,6 +1937,7 @@ async function main(): Promise<void> {
     updater.disposeSync()
     setGenerator.disposeSync()
     remote.rentals.dispose()
+    pythonSpare.dispose()
     void mcp.dispose()
     void apiServer.stop()
   })

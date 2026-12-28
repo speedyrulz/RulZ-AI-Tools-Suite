@@ -42,7 +42,7 @@ from .config import AppSettings
 from .fetcher import FetchedImage
 from .neardup import MAX_DISTANCE, Fingerprint, fingerprint, near
 from .storage import (
-    RUN_FOLDER_RE, RunStorage, _plain_name, _unlink_quietly, contained, json_bytes, move_aside, replace_retrying,
+    RUN_FOLDER_RE, RunStorage, _plain_name, contained, json_bytes, move_aside, write_atomic,
 )
 
 log = logging.getLogger("crawler_app.library")
@@ -186,17 +186,11 @@ def keep_prints(path: Path, made: dict[str, Fingerprint | None]) -> str:
             kept[sha] = None if fp is None else fp.to_json()
         for sha in list(islice(kept, max(0, len(kept) - MAX_PRINTS))):
             del kept[sha]
-        tmp = path.with_name(path.name + ".part")
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
-            tmp.write_bytes(json_bytes({"version": PRINTS_VERSION, "prints": kept}, separators=(",", ":")))
-            replace_retrying(tmp, path)
+            write_atomic(path, json_bytes({"version": PRINTS_VERSION, "prints": kept}, separators=(",", ":")))
         except OSError as e:
-            _unlink_quietly(tmp)
             return f"{path.name} could not be written: {e.strerror or type(e).__name__}"
-        except BaseException:
-            _unlink_quietly(tmp)
-            raise
     return ""
 
 
@@ -485,13 +479,7 @@ class AlreadySaved:
         """already_saved.json in `folder`, atomically."""
         with self._write_lock:  # taken before the copy: a later write always holds the newer state
             doc = self.doc()
-            tmp = folder / (ALREADY_FILE + ".part")
-            try:
-                tmp.write_bytes(json_bytes(doc, indent=2))
-                replace_retrying(tmp, folder / ALREADY_FILE)
-            except BaseException:
-                _unlink_quietly(tmp)
-                raise
+            write_atomic(folder / ALREADY_FILE, json_bytes(doc, indent=2))
             self._written = doc["total"]
 
 

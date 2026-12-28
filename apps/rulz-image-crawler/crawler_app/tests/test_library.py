@@ -15,7 +15,7 @@ from PIL import Image
 from review_support import RED, png, tree_bytes
 from test_neardup import encode, photo
 
-from crawler_app import library, neardup
+from crawler_app import library, neardup, storage
 from crawler_app.fetcher import check_image_bytes
 from crawler_app.library import (
     AlreadySaved, Picture, PrintIndex, SavedIndex, already_saved_view, fill_prints, keep_prints, known_prints, past_runs,
@@ -207,7 +207,7 @@ def test_a_file_that_cannot_be_written_or_read_costs_only_time(tmp_path, monkeyp
         raise PermissionError(13, "Permission denied")
 
     with monkeypatch.context() as m:
-        m.setattr(library, "replace_retrying", refuse)
+        m.setattr(storage, "replace_retrying", refuse)
         pictures = saved_pictures(tmp_path / "out", "r1")
         assert "could not be written" in Filler(path)(pictures) and pictures[0].fp == fingerprint(a)
     assert path.read_bytes() == before and not list(tmp_path.glob("*.part"))
@@ -346,7 +346,7 @@ def test_the_list_is_capped_and_written_atomically(tmp_path, monkeypatch):
     def fail(tmp, target):
         raise OSError(28, "No space left on device")
 
-    monkeypatch.setattr(library, "replace_retrying", fail)
+    monkeypatch.setattr(storage, "replace_retrying", fail)
     listed.add(_img(4), Picture("r", "a.png", "x"), False)
     with pytest.raises(OSError):
         listed.write(tmp_path)

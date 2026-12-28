@@ -20,7 +20,7 @@ import zlib
 from pathlib import Path
 from typing import Iterable
 
-from .storage import _unlink_quietly, json_bytes, replace_retrying
+from .storage import json_bytes, write_atomic
 
 SEEN_FILE = "seen.json.gz"
 VERSION = 1
@@ -72,14 +72,7 @@ class SeenSet:
                 version = self._version
                 urls, shas = sorted(self.urls), sorted(self.sha256)
             doc = {"version": VERSION, "urls": _fit(urls, shas), "sha256": shas}
-            target = folder / SEEN_FILE
-            tmp = folder / (SEEN_FILE + ".part")
-            try:
-                tmp.write_bytes(gzip.compress(json_bytes(doc), compresslevel=6, mtime=0))
-                replace_retrying(tmp, target)
-            except BaseException:
-                _unlink_quietly(tmp)
-                raise
+            write_atomic(folder / SEEN_FILE, gzip.compress(json_bytes(doc), compresslevel=6, mtime=0))
             self._written = max(self._written, version)
 
 
