@@ -188,7 +188,7 @@ def _load_scan(folder, mode: str) -> dict | None:
 
     def name_of(p):
         try:
-            n = Path(p).relative_to(root).as_posix()
+            n = rel_name(p, root)
         except ValueError:
             return None
         return n if lookfilter.safe_name(n) and n.split("/")[0].casefold() != EXCLUDED_DIR else None

@@ -2122,12 +2122,24 @@ class RulesEngine:
             self.review()
 
     def review_save_path(self) -> None:
-        """A headless owner's review: the Save as path only (the page's review also renders its rows)."""
+        """A headless owner's review: the Save as path only (the page's review also renders its rows). Asked after every
+        change of any control, so the whole config is worked out only when the path has something to follow."""
+        if self.save_path_followed():
+            return
         try:
             cfg = self.to_config()
         except (TypeError, ValueError):
             return
         self.follow_save_path(cfg.job_name)
+
+    def save_path_followed(self) -> bool:
+        """follow_save_path for the form's own job name (Form.to_config's) would change nothing."""
+        ctl, name = self.extras.get("wizard_cfg_path"), self.w["job_name"].value
+        if ctl is None or not isinstance(name, (str, type(None))):
+            return ctl is None
+        job = (name or "").strip() or "my_lora"
+        return self.last_save_path == f"configs/{job}.yaml" \
+            and default_save_path(ctl.value, self.save_path_typed, job) == ctl.value
 
     def follow_save_path(self, job_name: str) -> None:
         """The job's default Save as path follows a renamed job; a path typed there stays."""

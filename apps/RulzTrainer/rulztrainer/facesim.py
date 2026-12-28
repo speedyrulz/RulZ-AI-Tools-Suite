@@ -148,6 +148,11 @@ def mixed_onnxruntime_hint() -> str:
 
 
 def available() -> tuple[bool, str]:
+    try:  # PyTorch first: onnxruntime finds the CUDA libraries it brings only once it is loaded, else it works on the
+        # CPU without a word, and the WebUI's page answers before PyTorch is there
+        import torch  # noqa: F401
+    except Exception:  # noqa: BLE001  (a PyTorch that does not load ends the WebUI and says why there)
+        pass
     try:
         import insightface  # noqa: F401
         import onnxruntime  # noqa: F401

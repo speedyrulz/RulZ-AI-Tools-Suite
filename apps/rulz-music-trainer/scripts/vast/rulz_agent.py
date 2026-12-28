@@ -2180,7 +2180,8 @@ def busy(root, rt_root=None):
 
 
 def rt_webui_running(rt_root):
-    """MT: whether RulZ AI Trainer's WebUI runs on this instance (its webui.py, started in its own install folder)."""
+    """MT: whether RulZ AI Trainer's WebUI runs on this instance (its webui.py, or `-m webui` as its run_webui.sh starts
+    it, started in its own install folder)."""
     try:
         import psutil
     except ImportError:
@@ -2189,7 +2190,7 @@ def rt_webui_running(rt_root):
         want = str(Path(rt_root).resolve())
         for proc in psutil.process_iter(["cmdline"]):
             args = [str(a) for a in (proc.info.get("cmdline") or [])]
-            if not any(os.path.basename(a) == "webui.py" for a in args[1:]):
+            if not (any(os.path.basename(a) == "webui.py" for a in args[1:]) or ("-m", "webui") in zip(args, args[1:])):
                 continue
             if any(a == os.path.join(want, "webui.py") for a in args):
                 return True

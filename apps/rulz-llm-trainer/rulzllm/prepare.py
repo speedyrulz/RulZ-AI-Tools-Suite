@@ -15,8 +15,12 @@ the Data page can show (rulzllm.datainspect); what is printed stays the report.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
+import logging
+import re
 import sys
+import time
 from pathlib import Path
 
 
@@ -163,12 +167,18 @@ def main(argv: list[str] | None = None) -> int:
     print(json.dumps(report, indent=2), flush=True)  # ASCII escapes: a Windows console's code page cannot print all
     code = 0
     if a.out is not None:  # after the print: a path that cannot be written must not cost the answer
-        from rulzllm.common.atomic import writing
+        from rulzllm.data.cache import _replace, _tmp  # (rulzllm.common.atomic loads torch)
 
+        tmp = _tmp(a.out)
         try:
             a.out.parent.mkdir(parents=True, exist_ok=True)
-            with writing(a.out) as tmp:
-                Path(tmp).write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+            _sweep(a.out)
+            try:
+                tmp.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+                _replace(tmp, a.out)
+            finally:
+                with contextlib.suppress(OSError):
+                    tmp.unlink(missing_ok=True)
         except OSError as e:
             print(f"prepare: could not write {a.out}: {e}", file=sys.stderr)
             code = 1
@@ -180,5 +190,38 @@ def main(argv: list[str] | None = None) -> int:
     return code
 
 
+def _sweep(out: Path) -> None:
+    """Delete the temporary files that killed checks left beside `out` (as rulzllm.common.atomic does)."""
+    name = re.compile(re.escape(out.name) + r"(\.\d+-[0-9a-f]{8})?\.tmp")
+    found = []
+    with contextlib.suppress(OSError):  # the folder cannot be listed: the report can still be written
+        found = [p for p in out.parent.iterdir() if name.fullmatch(p.name)]
+    for old in found:
+        with contextlib.suppress(OSError):  # another check deleted it first, or another program has it open
+            if time.time() - old.stat().st_mtime > 600:
+                old.unlink()
+
+
+def _without_torch() -> None:
+    """Make PyTorch look not installed in this process. Nothing here uses it, but transformers loads it wherever it
+    finds it (over a second), also for a tokenizer alone. Its note that only tokenizers will work is left out."""
+    sys.modules.setdefault("torch", None)  # type: ignore[arg-type]
+    logging.getLogger("transformers").addFilter(lambda r: not r.getMessage().startswith("PyTorch was not found"))
+
+
+def _command() -> int:
+    """main() without PyTorch. A tokenizer with code of its own can ask for it: then the check runs again, with it."""
+    _without_torch()
+    try:
+        return main()
+    except ImportError:
+        if sys.modules.get("torch") is not None:
+            raise
+    import subprocess
+
+    again = "from rulzllm.prepare import main; raise SystemExit(main())"
+    return subprocess.run([sys.executable, "-c", again, *sys.argv[1:]]).returncode
+
+
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(_command())

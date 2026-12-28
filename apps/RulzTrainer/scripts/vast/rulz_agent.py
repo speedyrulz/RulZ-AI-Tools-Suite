@@ -154,8 +154,11 @@ def job_dir(name: str | None) -> Path:
 def webui_running() -> bool:
     import psutil
 
-    return any(a.endswith("webui.py") for proc in psutil.process_iter(["cmdline"])
-               for a in proc.info.get("cmdline") or [])
+    for proc in psutil.process_iter(["cmdline"]):
+        args = proc.info.get("cmdline") or []
+        if any(a.endswith("webui.py") for a in args) or ("-m", "webui") in zip(args, args[1:]):  # (run_webui.sh)
+            return True
+    return False
 
 
 def queue():

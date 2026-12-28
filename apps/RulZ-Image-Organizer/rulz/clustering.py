@@ -14,6 +14,8 @@ Below grouping is what helps the user to clean up: merge suggestions, likeness, 
 from __future__ import annotations
 
 import hashlib
+import math
+import time
 from dataclasses import dataclass
 from typing import Callable
 
@@ -31,6 +33,7 @@ TREE_FACES = 20_000  # no more faces are compared all with all in _tree (twice a
 # How alike the faces of two groups are on average (_tree), against how alike their average faces are: about half, as
 # two photos of one person are far from equal. This times the match level is where two groups are no longer one person.
 ON_AVERAGE = 0.5
+THREADS_FROM = 1000  # fewer faces are looked through by one thread: quick enough, and nothing has to be waited for
 TRIES = 3  # how often a pass goes over the groups again that an answer of the user came in between
 
 
@@ -97,6 +100,31 @@ def _union(parent: np.ndarray, u: np.ndarray, v: np.ndarray) -> None:
 Joins = tuple[np.ndarray, np.ndarray, np.ndarray]
 
 
+def _looker() -> Callable[[np.ndarray, int], np.ndarray]:
+    """What gives ``vecs @ vecs[i]`` in the many small looks of ``_tree``: by all processor threads, or by this one alone.
+
+    The matrix product wakes all threads for a few thousand rows and waits for the last of them. On an idle PC that is
+    four times as quick as one thread, next to a scan (or any other program that keeps the cores busy) up to a hundred
+    times as slow. So both are timed, and once the threads have lost more than they gained they rest for a second."""
+    row, gained, rest_till = math.inf, 0.002, time.perf_counter() + 0.002  # row: seconds this thread takes for one
+
+    def look(vecs: np.ndarray, i: int) -> np.ndarray:
+        nonlocal row, gained, rest_till
+        start = time.perf_counter()
+        if start < rest_till or row == math.inf or len(vecs) < THREADS_FROM:
+            sims = np.vecdot(vecs, vecs[i])
+            row = min(row, (time.perf_counter() - start) / len(vecs))
+            return sims
+        sims = vecs @ vecs[i]
+        end = time.perf_counter()
+        gained = min(gained + row * len(vecs) - (end - start), 0.1)  # hiccups are forgiven, a busy PC is not
+        if gained < 0:
+            gained, rest_till = 0.002, end + 1  # they get some looks to wake up in
+        return sims
+
+    return look
+
+
 def _tree(vecs: np.ndarray, level: float, apart: np.ndarray | None = None) -> Joins:
     """Join the faces (rows of ``vecs``) that look most alike, then the groups that do, as long as the faces of two
     groups are at least ``level`` (above 0) alike on average. Returns the joins: how alike, a row of the one, a row of
@@ -126,7 +154,7 @@ def _tree(vecs: np.ndarray, level: float, apart: np.ndarray | None = None) -> Jo
     height = np.full(len(rows), np.inf)  # a group's last join
     done = np.zeros(len(rows), bool)
     joins: list[tuple[float, int, int]] = []
-    left, first, chain = len(rows), 0, []
+    left, first, chain, look = len(rows), 0, [], _looker()
     while left:
         if not chain:
             if left < 0.6 * len(rows):  # what is done only costs time from here on
@@ -139,7 +167,7 @@ def _tree(vecs: np.ndarray, level: float, apart: np.ndarray | None = None) -> Jo
                 first += 1
             chain.append(first)
         i = chain[-1]
-        sims = mean @ mean[i]  # what is done is all zeros: below every level
+        sims = look(mean, i)  # what is done is all zeros: below every level
         sims[i] = -1
         if foes.get(i):
             sims[list(foes[i])] = -1
