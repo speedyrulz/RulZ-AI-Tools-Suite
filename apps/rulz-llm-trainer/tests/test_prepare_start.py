@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -37,9 +38,9 @@ def config(tmp_path, tiny_model_dir):
     return path
 
 
-def _run(*args, code=AS_MODULE):
+def _run(*args, code=AS_MODULE, **kw):
     return subprocess.run([sys.executable, "-c", code, *map(str, args)], cwd=APP, capture_output=True, text=True,
-                          encoding="utf-8", timeout=180, env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+                          encoding="utf-8", timeout=180, env={**os.environ, "PYTHONIOENCODING": "utf-8"}, **kw)
 
 
 def _samples(folder: Path) -> tuple[dict, bytes]:
@@ -94,6 +95,50 @@ def test_a_model_folder_without_a_tokenizer_is_still_named(config, tmp_path):
     assert done.stderr.startswith("prepare failed: ") and "PyTorch" not in done.stderr
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="transformers asks no question there: it refuses such a tokenizer")
+@pytest.mark.parametrize("needs", ["import torch\nassert torch.tensor([1])\n", "import not_installed_anywhere\n"])
+def test_a_tokenizer_whose_own_code_needs_pytorch_still_gets_it(config, tmp_path, monkeypatch, needs):
+    """Such code runs when the user says yes to transformers' question in a terminal."""
+    monkeypatch.setenv("HF_MODULES_CACHE", str(tmp_path / "modules"))
+    want = json.loads(_run(config).stdout)
+    cfg = yaml.safe_load(config.read_text(encoding="utf-8"))
+    own = tmp_path / "own"
+    shutil.copytree(cfg["model"]["path"], own)
+    (own / "tokenization_own.py").write_text(
+        needs + "from transformers import PreTrainedTokenizerFast\n\n\n"
+        "class OwnTokenizer(PreTrainedTokenizerFast):\n    pass\n", encoding="utf-8")
+    settings = json.loads((own / "tokenizer_config.json").read_text(encoding="utf-8"))
+    settings.update(tokenizer_class="OwnTokenizer", auto_map={"AutoTokenizer": ["tokenization_own.OwnTokenizer"] * 2})
+    (own / "tokenizer_config.json").write_text(json.dumps(settings), encoding="utf-8")
+    (own / "config.json").write_text('{"model_type": "own"}', encoding="utf-8")
+    cfg["model"]["path"] = str(own)
+    config.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    user, terminal = os.openpty()
+    try:
+        os.write(user, b"y\ny\n")  # (it asks again when it runs again)
+        done = _run(config, "--out", tmp_path / "report.json", stdin=terminal)
+    finally:
+        os.close(user)
+        os.close(terminal)
+    if "torch" in needs:
+        assert done.returncode == 0, done.stderr
+        assert json.loads((tmp_path / "report.json").read_text(encoding="utf-8")) == want
+    else:  # what PyTorch does not mend is said as before
+        assert done.returncode == 1 and not (tmp_path / "report.json").exists()
+        assert "not_installed_anywhere" in done.stderr and "torch halted" not in done.stderr
+
+
+def test_a_check_that_lacks_a_module_without_pytorch_runs_again_with_it(config):
+    """The same on every system: the first run ends as such a tokenizer ends it."""
+    code = ("from rulzllm import prepare\n\n\ndef main():\n    import torch\n\n\n"
+            "prepare.main = main\nraise SystemExit(prepare._command())\n")
+    done = _run(config, code=code)
+    assert done.returncode == 0, done.stderr
+    assert json.loads(done.stdout) == json.loads(_run(config).stdout)
+    done = _run(config.with_name("missing.yaml"), code=code)
+    assert (done.returncode, done.stdout) == (1, "") and done.stderr.startswith("prepare failed: ")
+
+
 def test_only_the_note_about_pytorch_is_left_out(monkeypatch):
     from rulzllm import prepare
 
@@ -117,3 +162,18 @@ def test_a_report_that_cannot_be_written_leaves_nothing_behind(config, tmp_path,
     said = capsys.readouterr()
     assert json.loads(said.out)["fingerprint"] and "prepare: could not write" in said.err
     assert not list(tmp_path.glob("*.tmp"))
+
+
+def test_what_killed_checks_left_beside_the_report_is_deleted(config, tmp_path):
+    from rulzllm import prepare
+
+    old = [tmp_path / n for n in ("report.json.123-0123abcd.tmp", "report.json.tmp")]
+    kept = [tmp_path / n for n in ("report.json.9-ffffffff.tmp", "report.json.bak.tmp", "other.json.123-0123abcd.tmp",
+                                   "report.json.123-0123abcd")]
+    for p in old + kept:
+        p.write_text("{", encoding="utf-8")
+        os.utime(p, (1, 1))
+    os.utime(kept[0])  # another check is writing this one now
+    assert prepare.main([str(config), "--out", str(tmp_path / "report.json")]) == 0
+    assert not any(p.exists() for p in old) and all(p.exists() for p in kept)
+    assert json.loads((tmp_path / "report.json").read_text(encoding="utf-8"))["fingerprint"]
