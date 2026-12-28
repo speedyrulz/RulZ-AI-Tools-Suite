@@ -7368,7 +7368,7 @@ slower: 144 seconds for one 3072 x 3072 layer on CPU.
 | `psoft_scales` | `true` | Train the two scale vectors along with the rotation. |
 | `psoft_orthogonal` | `true` | Keep the rotation orthogonal with Cayley. False uses I + rot, a free matrix. |
 
-## NoRA (`lora_init: nora_init` and `nora`)
+## NoRA (`lora_init: nora_init` and `nora`, 5.34.0)
 
 NoRA (Normalized Low-Rank Adaptation, arXiv 2608.31036; the authors' code github.com/Joluck/NoRA, MIT) normalises a
 LoRA's `lora_down` (A, `[rank, in]`) so that each input column has length 1 over the rank dimension:
