@@ -6,24 +6,36 @@ import { QUANT_NAME_MAX, formatBytes, nameWithSuffix, validQuantName } from './q
 // ---- formats ----
 
 /** Short label of a cell: the bits of the format. */
-export const FORMAT_BITS: Record<QuantFormat, string> = { bf16: '16', int8_convrot: '8', nvfp4: '4' }
+export const FORMAT_BITS: Record<QuantFormat, string> = { bf16: '16', int8_convrot: '8', w6a8: '6', nvfp4: '4' }
 /** Name of a format as the page says it. */
-export const FORMAT_NAME: Record<QuantFormat, string> = { bf16: 'bf16', int8_convrot: 'int8', nvfp4: 'nvfp4' }
-export const ALL_FORMATS: QuantFormat[] = ['bf16', 'int8_convrot', 'nvfp4']
+export const FORMAT_NAME: Record<QuantFormat, string> = { bf16: 'bf16', int8_convrot: 'int8', w6a8: 'w6a8', nvfp4: 'nvfp4' }
+export const ALL_FORMATS: QuantFormat[] = ['bf16', 'int8_convrot', 'w6a8', 'nvfp4']
 
-/** Tailwind classes of a heatmap cell in the format view (the user's choice, 2026-11-30: existing tokens only). */
+/** Whether any layer of the report lists w6a8. A report without it (older) shows nothing of w6a8. */
+export function hasW6a8(report: Pick<QuantReport, 'layers'> | null | undefined): boolean {
+  return !!report && report.layers.some((l) => l.allowed.includes('w6a8'))
+}
+
+/** The formats the page lists for a report. */
+export function reportFormats(report: Pick<QuantReport, 'layers'> | null | undefined): QuantFormat[] {
+  return hasW6a8(report) ? ALL_FORMATS : ALL_FORMATS.filter((f) => f !== 'w6a8')
+}
+
+/** Tailwind classes of a heatmap cell in the format view (the user's choice, 2026-11-30: existing tokens only). w6a8 uses
+ *  the chart token (blue) as fill and border, a mark; its number is in the text colour. */
 export const FORMAT_CELL_CLASS: Record<QuantFormat, string> = {
   bf16: 'bg-panel-2 border border-border text-muted',
   int8_convrot: 'bg-border-strong border border-border-strong text-text',
+  w6a8: 'bg-chart-1/25 border border-chart-1 text-text',
   nvfp4: 'bg-accent-soft border border-accent/40 text-accent-text'
 }
 
 /** Inset ring of a pinned cell: 1.5px in the text colour. */
 export const PIN_RING = 'inset 0 0 0 1.5px var(--text)'
 
-/** The nvfp4 error of a layer (its int8 error when nvfp4 is not allowed): what the sensitivity view shows. null = none. */
+/** The nvfp4 error of a layer (its w6a8, then int8 error when nvfp4 is not allowed): what the sensitivity view shows. null = none. */
 export function sensitivityOf(layer: Pick<QuantReportLayer, 'error'>): number | null {
-  const v = layer.error?.nvfp4?.rel_mse ?? layer.error?.int8_convrot?.rel_mse
+  const v = layer.error?.nvfp4?.rel_mse ?? layer.error?.w6a8?.rel_mse ?? layer.error?.int8_convrot?.rel_mse
   return typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : null
 }
 
@@ -144,12 +156,13 @@ export function cellAriaLabel(layer: QuantReportLayer, assigned: QuantFormat | u
 
 // ---- layers table ----
 
-export type LayerSort = 'name' | 'size' | 'int8Error' | 'nvfp4Error' | 'timeSaved'
+export type LayerSort = 'name' | 'size' | 'int8Error' | 'w6a8Error' | 'nvfp4Error' | 'timeSaved'
 
 export const LAYER_SORTS: Array<{ value: LayerSort; label: string }> = [
   { value: 'name', label: 'Name' },
   { value: 'size', label: 'Size' },
   { value: 'int8Error', label: 'int8 error' },
+  { value: 'w6a8Error', label: 'w6a8 error' },
   { value: 'nvfp4Error', label: 'nvfp4 error' },
   { value: 'timeSaved', label: 'Time saved' }
 ]
@@ -172,7 +185,7 @@ export function layerKinds(layers: Array<Pick<QuantReportLayer, 'kind'>>): strin
 export function timeSavedMs(layer: Pick<QuantReportLayer, 'time_ms'>): number | null {
   const t = layer.time_ms
   if (!t || typeof t.bf16 !== 'number') return null
-  const others = [t.int8_convrot, t.nvfp4].filter((v): v is number => typeof v === 'number')
+  const others = [t.int8_convrot, t.w6a8, t.nvfp4].filter((v): v is number => typeof v === 'number')
   return others.length === 0 ? null : t.bf16 - Math.min(...others)
 }
 
@@ -205,6 +218,8 @@ export function sortLayerIndexes(layers: QuantReportLayer[], indexes: number[], 
         return layerSize(l)
       case 'int8Error':
         return l.error.int8_convrot?.rel_mse ?? null
+      case 'w6a8Error':
+        return l.error.w6a8?.rel_mse ?? null
       case 'nvfp4Error':
         return l.error.nvfp4?.rel_mse ?? null
       case 'timeSaved':

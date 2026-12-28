@@ -866,7 +866,7 @@ export const CATALOG: CatalogApp[] = [
     tagline: 'Merges checkpoints and LoRAs with ComfyUI and compares mixes in grids',
     description:
       'A Windows app for merging image models through ComfyUI: checkpoint with checkpoint, LoRAs baked into a ' +
-      'model, LoRA with LoRA, and quantizing to int8, nvfp4 or a measured mix of both. Sweeps render a merge at ' +
+      'model, LoRA with LoRA, and quantizing to int8, w6a8, nvfp4 or a measured mix of them. Sweeps render a merge at ' +
       'several settings as a grid of sample images, a Results page compares them and History keeps everything. It ' +
       'starts its own ComfyUI on a GPU you pick (or the CPU), so your other ComfyUI servers and their ' +
       'queues are not touched, or sends jobs to a ComfyUI that is already running.',
@@ -896,8 +896,8 @@ export const CATALOG: CatalogApp[] = [
       { id: 'comfyui-launcher', why: 'Starts ComfyUI servers that this app can send its jobs to.' },
       { id: 'quantization-optimizer', why: 'Runs the same measurement as a tracked job, here or on a rented vast.ai GPU.' }
     ],
-    highlights: ['Checkpoint and LoRA merges', 'int8 and nvfp4 quantizing', 'Sample-grid sweeps', 'Its own ComfyUI server'],
-    keywords: ['merge', 'quantize', 'quantization', 'int8', 'nvfp4', 'checkpoints']
+    highlights: ['Checkpoint and LoRA merges', 'int8, w6a8 and nvfp4 quantizing', 'Sample-grid sweeps', 'Its own ComfyUI server'],
+    keywords: ['merge', 'quantize', 'quantization', 'int8', 'w6a8', 'nvfp4', 'checkpoints']
   },
   {
     id: 'rulz-studio',

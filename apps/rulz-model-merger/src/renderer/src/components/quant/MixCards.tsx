@@ -6,7 +6,6 @@ import type { MixAssignment, MixEstimate } from '@shared/quantOptimizer'
 import { cn } from '../../lib/format'
 import { QUANT_NAME_MAX, formatBytes, validQuantName } from '../../lib/quant'
 import {
-  ALL_FORMATS,
   BUDGET_NUMBER,
   BUDGET_SLIDER,
   FORMAT_BITS,
@@ -24,12 +23,14 @@ import {
   layerErrorText,
   formatMs,
   groupByBlock,
+  hasW6a8,
   layerKinds,
   layerLines,
   logPosition,
   mixNameError,
   nextFocus,
   reportFacts,
+  reportFormats,
   sensitivityAlpha,
   sensitivityBackground,
   sensitivityScale,
@@ -268,7 +269,7 @@ export function OptimizerCard() {
   const hi = Math.max(lo, roundGb(range.max))
   const vram = settings.mode === 'vram_target'
   return (
-    <Card title="Optimizer" description="Choose how the layers are shared between bf16, int8 and nvfp4. The picture and the estimate below update as you move the controls.">
+    <Card title="Optimizer" description={`Choose how the layers are shared between bf16, int8${hasW6a8(report) ? ', w6a8' : ''} and nvfp4. The picture and the estimate below update as you move the controls.`}>
       <div className="space-y-5">
         <Field label="Mode" hint={vram ? 'Reach a file size and lose as little as possible.' : 'Spend an error budget on the layers where it saves the most.'}>
           <Segmented
@@ -365,8 +366,8 @@ function SpeedNumber({ value, disabled, onCommit }: { value: number; disabled: b
 
 // ---- estimate ----
 
-function countsText(est: MixEstimate): string {
-  return ALL_FORMATS.map((f) => `${FORMAT_NAME[f]} ${est.counts[f].toLocaleString('en-US')}`).join(', ')
+function countsText(est: MixEstimate, formats: QuantFormat[]): string {
+  return formats.map((f) => `${FORMAT_NAME[f]} ${(est.counts[f] ?? 0).toLocaleString('en-US')}`).join(', ')
 }
 
 /** What the optimizer expects the mix to give. */
@@ -383,12 +384,15 @@ export function EstimateCard() {
           {error}
         </p>
       )}
-      {computed && <EstimateBody est={computed.estimate} assignment={computed.assignment} />}
+      {computed && <EstimateBody report={report} est={computed.estimate} assignment={computed.assignment} />}
     </Card>
   )
 }
 
-function EstimateBody({ est, assignment }: { est: MixEstimate; assignment: MixAssignment }) {
+function EstimateBody({ report, est, assignment }: { report: QuantReport; est: MixEstimate; assignment: MixAssignment }) {
+  const w6a8 = hasW6a8(report)
+  const slowerW6a8 = est.slowerW6a8Layers ?? 0
+  const layersText = (n: number): string => `${n.toLocaleString('en-US')} ${n === 1 ? 'layer' : 'layers'}`
   return (
     <div className="space-y-3">
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
@@ -400,12 +404,12 @@ function EstimateBody({ est, assignment }: { est: MixEstimate; assignment: MixAs
         />
         <Stat label="Sum of error" value={formatError(est.sumRelMse)} hint="A ranking aid. Verify measures the real result." />
         <Stat
-          label="nvfp4 slower than int8"
-          value={`${est.slowerLayers.toLocaleString('en-US')} ${est.slowerLayers === 1 ? 'layer' : 'layers'}`}
-          hint="nvfp4 layers that ran slower than int8 when each layer was timed on its own."
+          label={w6a8 ? 'Slower than int8' : 'nvfp4 slower than int8'}
+          value={w6a8 ? `${slowerW6a8.toLocaleString('en-US')} w6a8, ${est.slowerLayers.toLocaleString('en-US')} nvfp4` : layersText(est.slowerLayers)}
+          hint={`${w6a8 ? 'w6a8 and nvfp4' : 'nvfp4'} layers that ran slower than int8 when each layer was timed on its own.`}
         />
       </div>
-      <p className="text-[13px] tabular-nums">Layers: {countsText(est)}</p>
+      <p className="text-[13px] tabular-nums">Layers: {countsText(est, reportFormats(report))}</p>
       <p className="text-xs text-faint">The sum of error is a ranking aid. Verifying a built file measures the real result.</p>
       {assignment.notes.map((n, i) => (
         <p key={i} className="text-[13px] break-words text-warn-text">
@@ -484,10 +488,10 @@ const HeatRow = memo(function HeatRow({ row, layers, assignments, pins, heat, sc
   )
 }, rowsEqual)
 
-function Legend({ heat }: { heat: HeatMode }) {
+function Legend({ heat, formats }: { heat: HeatMode; formats: QuantFormat[] }) {
   return (
     <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted">
-      {ALL_FORMATS.map((f) => (
+      {formats.map((f) => (
         <span key={f} className="inline-flex items-center gap-1.5">
           <span className={cn('inline-flex size-5 items-center justify-center rounded text-[10px] font-medium', FORMAT_CELL_CLASS[f])}>{FORMAT_BITS[f]}</span>
           {FORMAT_NAME[f]}
@@ -499,7 +503,9 @@ function Legend({ heat }: { heat: HeatMode }) {
         </span>
         pinned
       </span>
-      {heat === 'sensitivity' && <span>Darker red means a larger nvfp4 error (log scale). The number is still the format.</span>}
+      {heat === 'sensitivity' && <span>
+          Darker red means a larger nvfp4 error (log scale), or {formats.includes('w6a8') ? 'w6a8 or int8' : 'int8'} error for a layer that has none. The number is still the format.
+        </span>}
     </div>
   )
 }
@@ -556,7 +562,7 @@ export function Heatmap() {
       }
     >
       <div className="space-y-3">
-        <Legend heat={heat} />
+        <Legend heat={heat} formats={reportFormats(report)} />
         <div
           ref={grid}
           role="grid"
@@ -656,7 +662,7 @@ export function LayersTable() {
           <div className="w-44">
             <Field label="Sort by">
               <select aria-label="Sort layers" className={SELECT_CLASS} value={sort} onChange={(e) => setSort(e.target.value as LayerSort)}>
-                {LAYER_SORTS.map((s) => (
+                {LAYER_SORTS.filter((s) => s.value !== 'w6a8Error' || hasW6a8(report)).map((s) => (
                   <option key={s.value} value={s.value}>
                     {s.label}
                   </option>
@@ -681,6 +687,7 @@ export function LayersTable() {
                 <th className="px-3 py-2 font-medium">Kind</th>
                 <th className="px-3 py-2 font-medium">Size</th>
                 <th className="px-3 py-2 font-medium">int8 error</th>
+                {hasW6a8(report) && <th className="px-3 py-2 font-medium">w6a8 error</th>}
                 <th className="px-3 py-2 font-medium">nvfp4 error</th>
                 <th className="px-3 py-2 font-medium">Time saved</th>
                 <th className="px-3 py-2 font-medium">Chosen</th>
@@ -700,6 +707,7 @@ export function LayersTable() {
                     <td className="px-3 py-1.5">{l.kind}</td>
                     <td className="px-3 py-1.5">{formatBytes(layerSize(l))}</td>
                     <td className="px-3 py-1.5">{layerErrorText(l, 'int8_convrot')}</td>
+                    {hasW6a8(report) && <td className="px-3 py-1.5">{layerErrorText(l, 'w6a8')}</td>}
                     <td className="px-3 py-1.5">{layerErrorText(l, 'nvfp4')}</td>
                     <td className="px-3 py-1.5">{saved === null ? '-' : formatMs(saved)}</td>
                     <td className="px-3 py-1.5">{assignments[l.name] ? FORMAT_NAME[assignments[l.name]] : '-'}</td>

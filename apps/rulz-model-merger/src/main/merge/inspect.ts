@@ -49,10 +49,24 @@ export function comparableKeys(header: SafetensorsHeader): Map<string, Safetenso
 function labelFromText(text: string): string | null {
   const t = text.toLowerCase()
   if (t.includes('nvfp4')) return 'nvfp4'
+  if (t.includes('w6a8')) return 'w6a8' // before int8: ComfyUI calls it "w6a8_int8"
   if (t.includes('int8')) return 'int8'
   if (t.includes('fp8') || t.includes('float8')) return 'fp8'
   if (t.includes('fp4') || t.includes('float4')) return 'fp4'
   return null
+}
+
+/**
+ * A w6a8 weight, from the header alone: 6-bit codes packed into int8 ([out, in * 3/4]) with one scale per 32 (mqo and
+ * Comfy-Org) or 16 weights in weight_s_rel, and no codebook. So 8 * stored columns / scale columns = 6 * group size. 3-bit
+ * with groups of 32 gives 96 as well, but it has a codebook.
+ */
+export function isW6a8Weight(key: string, t: SafetensorsTensor, keys: Map<string, SafetensorsTensor>): boolean {
+  if (t.dtype !== 'I8' || t.shape.length !== 2) return false
+  const scales = keys.get(key.replace(/\.weight$/, '.weight_s_rel'))
+  if (!scales || scales.shape.length !== 2 || keys.has(key.replace(/\.weight$/, '.weight_codebook'))) return false
+  const perGroup = (8 * t.shape[1]) / scales.shape[1]
+  return perGroup === 6 * 32 || perGroup === 6 * 16
 }
 
 function detectQuantization(
@@ -60,13 +74,13 @@ function detectQuantization(
   keys: Map<string, SafetensorsTensor>,
   name: string
 ): { quantized: boolean; label: string | null } {
-  const hasScales = [...keys.keys()].some((k) => /scale|comfy_quant/.test(k))
+  const hasScales = [...keys.keys()].some((k) => /scale|comfy_quant|weight_s_rel/.test(k))
   const hasScale2 = [...keys.keys()].some((k) => k.endsWith('weight_scale_2'))
   const formats = new Set<string>()
   if (hasScales) {
     for (const [k, t] of keys) {
       if (!k.endsWith('.weight') || !QUANT_WEIGHT_DTYPES.has(t.dtype)) continue
-      if (t.dtype === 'I8') formats.add('int8')
+      if (t.dtype === 'I8') formats.add(isW6a8Weight(k, t, keys) ? 'w6a8' : 'int8')
       else if (t.dtype === 'F8_E4M3' || t.dtype === 'F8_E5M2') formats.add('fp8')
       else if (t.dtype === 'F4') formats.add('fp4')
       else formats.add(hasScale2 ? 'nvfp4' : 'fp4') // U8 / U4 hold packed 4-bit values

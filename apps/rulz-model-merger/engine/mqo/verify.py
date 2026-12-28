@@ -9,7 +9,7 @@ window 11, sigma 1.5, mean over channels); LPIPS (alex) only when ``import lpips
 weights are available, else ``null``. Peak VRAM is ``torch.cuda.max_memory_allocated`` over the whole
 workflow (null on the CPU); ``sampling_vram`` is measured per model evaluation (see
 :class:`mqo.calibrate.Collector`); step times come from the same ``apply_model`` probe calibration uses.
-``job.verify.references`` adds all-int8 / all-nvfp4 models (built beforehand by :mod:`mqo.pipeline`),
+``job.verify.references`` adds all-int8 / all-w6a8 / all-nvfp4 models (built beforehand by :mod:`mqo.pipeline`),
 rendered with the same seeds and compared with the original. ``job.verify.seed_floor`` makes the original
 also render every prompt at ``seed + floor_seed_offset`` (``verify/<seed>_floor.png``), scored against the
 original image of ``seed``: the score of a completely different but valid image (:func:`validate_floor`).

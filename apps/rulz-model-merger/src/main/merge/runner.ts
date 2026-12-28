@@ -690,7 +690,7 @@ export class MergeRunner extends EventEmitter {
     const { keys: aKeys, optional, addsQuantInfo } = savedNames(ctx.aHeader)
     // Buffers (such as rope.bands) are not saved by ComfyUI and are rebuilt on load; only weights, biases and
     // quantization data count as missing.
-    const isReal = (k: string): boolean => /\.(weight|bias)$/.test(k) || k.includes('scale') || k.includes('comfy_quant')
+    const isReal = (k: string): boolean => /\.(weight|bias|weight_s_rel|weight_s_channel|weight_codebook)$/.test(k) || k.includes('scale') || k.includes('comfy_quant')
     let missing = 0
     const buffers: string[] = []
     for (const k of aKeys) {

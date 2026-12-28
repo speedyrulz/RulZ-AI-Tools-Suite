@@ -472,7 +472,7 @@ describe('startMeasure on vast.ai', () => {
     const { p, runDir, id } = await startRun(f, {
       remoteSource: 'hf:owner/repo/x.safetensors',
       extraSources: { 'vae/sub/vae.safetensors': 'hf-bucket:me/b/vae.safetensors' },
-      build: { targets: [{ kind: 'all', format: 'nvfp4' }, { kind: 'vram_target', targetGb: 12.5, speedWeight: 0.25, tag: '12p5gb' }], upload: 'hf-bucket:me/bucket/out' }
+      build: { targets: [{ kind: 'all', format: 'nvfp4' }, { kind: 'all', format: 'w6a8' }, { kind: 'vram_target', targetGb: 12.5, speedWeight: 0.25, tag: '12p5gb' }], upload: 'hf-bucket:me/bucket/out' }
     })
     const job = p.atStart.job
     expect(job.target).toBe('vast')
@@ -490,7 +490,7 @@ describe('startMeasure on vast.ai', () => {
       exclude_countries: ['CN'], send_tokens: true, comfy_repo: 'https://github.com/speedyrulz/ComfyUI', comfy_ref: 'master', fetch_calibration: false
     })
     expect(job.build).toEqual({
-      targets: [{ kind: 'all', format: 'nvfp4' }, { kind: 'vram_target', target_gb: 12.5, speed_weight: 0.25, tag: '12p5gb' }],
+      targets: [{ kind: 'all', format: 'nvfp4' }, { kind: 'all', format: 'w6a8' }, { kind: 'vram_target', target_gb: 12.5, speed_weight: 0.25, tag: '12p5gb' }],
       upload: 'hf-bucket:me/bucket/out'
     })
     // The run: the engine's launcher with exactly these arguments, in the run folder, no memory limit (it would end it).

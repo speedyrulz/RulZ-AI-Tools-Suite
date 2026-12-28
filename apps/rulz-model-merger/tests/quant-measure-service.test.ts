@@ -756,7 +756,7 @@ describe('reports and mixes', () => {
 
   it('the page cannot start a build with format mix through quant:start', async () => {
     const f = setup()
-    await expect(f.svc.start({ source: 'x.safetensors', format: 'mix', outputName: 'o' })).rejects.toThrow(/int8_convrot or nvfp4/)
+    await expect(f.svc.start({ source: 'x.safetensors', format: 'mix', outputName: 'o' })).rejects.toThrow(/int8_convrot, w6a8 or nvfp4/)
   })
 })
 

@@ -9,7 +9,7 @@ It runs everything through ComfyUI on Windows: its own server on a GPU you pick,
 <summary>Everything it does</summary>
 
 It merges checkpoints and diffusion models, bakes LoRAs into them, merges LoRAs with LoRAs, shows where two models differ, combines several fine-tunes with TIES or DARE, quantizes
-diffusion models to int8, nvfp4 or a measured mix of both (measured on your own GPU or on the CPU) and
+diffusion models to int8, w6a8, nvfp4 or a measured mix of them (measured on your own GPU or on the CPU) and
 checks the result against the original, renders sweeps of a merge or of several model files with your own ComfyUI
 workflow, compares them on a Results page, runs jobs one after another from a queue, and keeps a history.
 
@@ -107,7 +107,7 @@ The **Merge** page merges two models through the connected ComfyUI and saves the
    `-3`... instead. Moving needs a drive that supports hard links (NTFS). If a file or folder cannot be cleaned up, the
    job message names it.
 
-- **Quantized files** (int8, fp8, nvfp4) can be merged: ComfyUI unpacks the weights, merges them and saves the result in
+- **Quantized files** (int8, fp8, w6a8, nvfp4) can be merged: ComfyUI unpacks the weights, merges them and saves the result in
   A's format again, which adds a little loss. Merging the bf16 originals is best when you have them.
 - **Full checkpoints:** the text encoder is merged with the same share (**Merge**) or taken from A or B (**From A**,
   **From B**); the VAE is taken from A or B, never merged.
@@ -224,7 +224,7 @@ the LoRA then comes close to B, in a much smaller file.
    overwritten.
 
 - **Kept share:** the result says how much of the change the LoRA kept, overall and in the lowest layer. Rounding in
-  quantized files (int8, fp8, nvfp4) counts as change too and does not fit into a LoRA, so a low share can still be a good
+  quantized files (int8, fp8, w6a8, nvfp4) counts as change too and does not fit into a LoRA, so a low share can still be a good
   LoRA. Use the bf16 originals when you have them.
 - **Example** (CPU, rank 32): two FLUX.3 Klein int8 models took 4 min 47 s and gave a 145 MiB LoRA with 64.8% of the change.
 - **Baking the LoRA into an int8 model** rounds the weights again: in the same test the baked file held 44.9% of the change.
@@ -301,7 +301,7 @@ choose **TIES** or **DARE**, read the check and press **Combine and save**.
 
 ## Quantizing
 
-Makes a smaller copy of a model (int8, nvfp4 or a mix of both) that ComfyUI loads as it is. Your original is never changed.
+Makes a smaller copy of a model (int8, w6a8, nvfp4 or a mix of them) that ComfyUI loads as it is. Your original is never changed.
 
 Quantize works on Windows without WSL (0.29.0). It runs on this PC with your ComfyUI's Python in its own process. A quick quantize and a mix build use the CPU; measuring and verifying use the CPU or a GPU you pick. ComfyUI does not need to run. Measuring on a rented vast.ai GPU works again since 0.30.0 (see "Rented GPUs (vast.ai)" below).
 
@@ -315,12 +315,13 @@ ComfyUI's Python, in its own process. ComfyUI does not need to be running, and y
 | Format | What you get |
 | --- | --- |
 | int8 (`int8_convrot`) | Close to the original, about half the size of bf16. Runs on any recent NVIDIA card. |
+| w6a8 | Between the two: about 39% of bf16, close to int8 in quality and a little slower (about 9% on an RTX PRO 6000). RTX 20-series and newer. |
 | nvfp4 | The smallest, about a quarter of bf16. Runs fast only on RTX 50-series (Blackwell) cards, with more quality loss. |
 
 1. The **Engine** card checks your ComfyUI environment (Python, torch, safetensors, comfy_kitchen). The app
    checks every file of its engine against its checksum before a run.
 2. Pick a model in **Source**. The app reads only the file header and shows the model type, stored precision, size, how
-   many layers can be quantized, which stay as stored and why, and the estimated size after int8 and after nvfp4. A file
+   many layers can be quantized, which stay as stored and why, and the estimated size after int8, w6a8 and nvfp4. A file
    that is already quantized is blocked: quantize its bf16 or fp16 original instead.
 3. Choose the format and the output name, then click **Quantize**. The run hashes the source, builds the file in its own
    folder and moves it into `models/diffusion_models/quantized/`, where ComfyUI lists it. An existing file is never
@@ -341,7 +342,7 @@ The page has three sections: **Quick** (above), **Measure** and **Mixes**.
   server the app did not start is never asked.
 - **Memory guard:** the engine stops a run before this PC runs out of memory. It checks four times a second, so it is a
   safety net, not a hard limit. A run without the guard is refused.
-- **Layers ComfyUI recognises a model by** never go to nvfp4: nvfp4 halves a layer's stored width, and ComfyUI reads
+- **Layers ComfyUI recognises a model by** never go to nvfp4 or w6a8: both shrink a layer's stored width, and ComfyUI reads
   the width of two SDXL layers to tell what the model is. They go to int8 or stay as stored.
 - **Tested on Windows so far:** on the CPU with a real SDXL model (quick quantize, measure, a mix build and verify) and
   with a 4 GB image model (quick quantize); on an RTX 4060 Ti a measurement with speed numbers and a verification of an
@@ -360,7 +361,7 @@ Measures, layer by layer, how much each smaller format costs in quality and spee
 
 **Measure** finds out, layer by layer, what each format costs. It runs your own ComfyUI workflow (saved in API format)
 with your prompts and seeds on this PC, records what goes into every layer while the image is made, then measures each
-layer's error in int8 and nvfp4 and, with **Measure speed too** on, its speed in each format. The result is a report for
+layer's error in int8, w6a8 and nvfp4 and, with **Measure speed too** on, its speed in each format. The result is a report for
 the **Mixes** section.
 
 1. Pick the model and a workflow with a **Load Diffusion Model** node and a text prompt (a model without a text
@@ -395,13 +396,14 @@ Picks a format for every layer from a measurement and builds the file, within th
 **Mixes** picks a format for every layer from a report and builds the result. It gives the same results as the Model
 Quantization Optimizer's own dashboard.
 
-- **Error budget** moves the layers that save the most size for the least error to nvfp4 until the sum of their errors
+- **Error budget** moves the layers that save the most size for the least error to w6a8 or nvfp4 until the sum of their errors
   reaches the budget; layers whose int8 error is above the **int8 protection threshold** stay bf16. **VRAM target**
-  moves layers to nvfp4 until the file reaches the size (GB of 10⁹ bytes). **Speed weight** lets measured speed count
-  too.
+  moves layers to w6a8 or nvfp4 until the file reaches the size (GB of 10⁹ bytes). **Speed weight** lets measured speed
+  count too, which favours nvfp4: set it to 0 when quality matters most.
+- A report made before 0.38.0 has no w6a8 numbers: measure again to use w6a8 in a mix.
 - The **estimate** shows the file size, the step time against the original (with speed numbers), the sum of errors (a
   ranking aid) and the layers per format.
-- **Layers by block** shows one cell per layer, labelled 16, 8 or 4 by its format; **Sensitivity** colours cells by
+- **Layers by block** shows one cell per layer, labelled 16, 8, 6 or 4 by its format; **Sensitivity** colours cells by
   their nvfp4 error. Press a cell (or use the arrow keys and Enter) to pin a layer to a format. The layer table
   filters, sorts and pins too.
 - Save the settings as named **mixes**, load, rename, duplicate or delete them, or **Export recipe** for the
@@ -774,6 +776,10 @@ Notes on the app's own server: GPU numbers, custom node packs, memory, extra opt
 
 ## Recent versions
 
+- **0.38.0:** Quantize has a third format, **w6a8** (6 bits per weight): about 39% of bf16, close to int8 in quality. Use it
+  for a quick quantize, on a rented GPU, or in a mix with int8 and nvfp4. Measure a model again to get its w6a8 numbers.
+  w6a8 files are recognised as model A or B. The engine is Model Quantization Optimizer 0.6.0. Tested on an RTX PRO 6000
+  with FLUX.2 Klein 4B in the Optimizer; not yet on RTX 20 to 50-series cards.
 - **0.37.7:** The quantize engine has the fixes of Model Quantization Optimizer 0.5.1: recipes on vast.ai, and the original model is
   never overwritten.
 - **0.37.6:** LPIPS scores work again with torch 2.16. That torch refuses the older format of the LPIPS weights file, so

@@ -16,6 +16,7 @@ import { DEFAULT_SETTINGS } from '@shared/types'
 import { DiffService } from '../src/main/diffmap/service'
 import { DiffStore } from '../src/main/diffmap/store'
 import { ExtractService } from '../src/main/extract/service'
+import { describeModelFile } from '../src/main/merge/inspect'
 import { readSafetensorsHeader } from '../src/main/models/safetensors'
 import { buildScoreSpec, parseScoreLine, parseScoreSummary } from '../src/main/grid/scoreScripts'
 import { runChild } from '../src/main/proc/childRun'
@@ -57,7 +58,15 @@ describe.runIf(real)('the real scripts on two tiny models', () => {
       timeout: 170_000
     })
     if (made.status !== 0) throw new Error(`the tiny models could not be made: ${made.stderr}`)
-  }, 180_000)
+    // A second pair, twice as wide: A holds its large block matrices in w6a8 (written by the bundled engine), B is plain.
+    const q = spawnSync(PYTHON, [GENERATOR, COMFY, join(models, 'diffusion_models', 'qa.safetensors'), join(models, 'diffusion_models', 'qb.safetensors'), ENGINE], {
+      env: pythonEnv({ CUDA_VISIBLE_DEVICES: '-1', PYTHONDONTWRITEBYTECODE: '1' }),
+      windowsHide: true,
+      encoding: 'utf8',
+      timeout: 170_000
+    })
+    if (q.status !== 0) throw new Error(`the w6a8 models could not be made: ${q.stderr}`)
+  }, 360_000)
   afterAll(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }))
 
   it('extracts a LoRA: the script runs, the file is read back and moved into loras\\extracted', async () => {
@@ -98,6 +107,30 @@ describe.runIf(real)('the real scripts on two tiny models', () => {
     expect(j.result?.layers.filter((l) => l.d2 > 0).length).toBeGreaterThanOrEqual(5)
     expect(j.result?.summary.unmatched).toBe(0)
     expect(readdirSync(join(base, 'lora-merge'))).toEqual([])
+  }, 200_000)
+
+  it('unpacks a w6a8 model: it is called w6a8, and Extract and Compare read its real weights', async () => {
+    const header = await readSafetensorsHeader(join(models, 'diffusion_models', 'qa.safetensors'))
+    expect(describeModelFile('qa.safetensors', header).quantLabel).toBe('w6a8')
+
+    const extract = new ExtractService({ settings, appVersion: 'test', helpersDir: HELPERS, progressMs: 0 })
+    await extract.start({ ...DEFAULT_EXTRACT_RECIPE, kind: 'diffusion', a: 'qa.safetensors', b: 'qb.safetensors', rank: 4, outputName: 'w6a8 lora' })
+    await until(() => ['done', 'error', 'cancelled'].includes(extract.jobs()[0].status), 'the w6a8 extract')
+    expect(extract.jobs()[0].error).toBeNull()
+    expect(extract.jobs()[0].output?.quantized).toBe(true)
+    expect(extract.jobs()[0].output?.verify?.ok).toBe(true)
+
+    const svc = new DiffService({ settings, appVersion: 'test', helpersDir: HELPERS, results: new DiffStore(join(dir, 'diff-store-w6')), progressMs: 0 })
+    await svc.start({ kind: 'diffusion', a: 'qa.safetensors', b: 'qb.safetensors' })
+    await until(() => ['done', 'error', 'cancelled'].includes(svc.state()?.status ?? ''), 'the w6a8 comparison')
+    const j = svc.state() as DiffJob
+    expect(j.error).toBeNull()
+    expect(j.result?.summary.quantized).toBe(true)
+    expect(j.result?.summary.unmatched).toBe(0)
+    // 10 matrices of the block are w6a8 and B changed at most 4 of them, so at least 6 differ by the w6a8 rounding alone (a few
+    // percent). Codes read as weights would be far off.
+    const rounding = j.result!.layers.filter((l) => l.d2 > 0 && Math.sqrt(l.d2 / l.a2) < 0.08)
+    expect(rounding.length).toBeGreaterThanOrEqual(6)
   }, 200_000)
 
   it('stops a run on cancel and leaves nothing behind', async () => {
