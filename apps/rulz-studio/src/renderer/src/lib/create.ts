@@ -1,11 +1,11 @@
 import type { RentalView } from '@shared/rental'
+import type { WindowItem } from '@shared/ipc'
 import {
   MAX_SEED,
   type BatchRequest,
   type Family,
   type GpuChoice,
   type JobSettings,
-  type LibraryItem,
   type LoraInfo,
   type LoraPick,
   type ParamKey,
@@ -481,7 +481,7 @@ export interface ItemPlan {
 export const OFFLINE_NOTE =
   'The card that made it is offline; another card may give a slightly different picture.'
 
-export function planFromItem(item: LibraryItem, onlineIds: string[]): ItemPlan {
+export function planFromItem(item: WindowItem, onlineIds: string[]): ItemPlan {
   const online = onlineIds.includes(item.server.id)
   return {
     settings: structuredClone(item.settings),
@@ -495,7 +495,7 @@ function withSeed(settings: JobSettings, seed: number): JobSettings {
 }
 
 /** Same settings, one picture, a fresh random seed, on the card that made it when that is online. */
-export function newSeedRequest(item: LibraryItem, onlineIds: string[], rng?: () => number): BatchRequest {
+export function newSeedRequest(item: WindowItem, onlineIds: string[], rng?: () => number): BatchRequest {
   const plan = planFromItem(item, onlineIds)
   return {
     settings: withSeed(plan.settings, randomSeed(rng)),
@@ -508,6 +508,6 @@ export function newSeedRequest(item: LibraryItem, onlineIds: string[], rng?: () 
 }
 
 /** Four pictures with random seeds. */
-export function variationsRequest(item: LibraryItem, onlineIds: string[], rng?: () => number): BatchRequest {
+export function variationsRequest(item: WindowItem, onlineIds: string[], rng?: () => number): BatchRequest {
   return { ...newSeedRequest(item, onlineIds, rng), count: 4 }
 }

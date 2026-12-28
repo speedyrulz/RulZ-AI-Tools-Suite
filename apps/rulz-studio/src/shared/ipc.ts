@@ -26,7 +26,6 @@ import type {
   LibraryItem,
   LibraryPage,
   LoraInfo,
-  OtherJob,
   PreviewFrame,
   PromptHelperRequest,
   PromptHelperResult,
@@ -48,6 +47,11 @@ export interface RetryRequest {
   jobIds: string[]
   gpu: GpuChoice
 }
+
+/** A gallery item as the window gets it: without the graph ComfyUI ran, which is more than half of its size and which
+ *  only the main process reads. */
+export type WindowItem = Omit<LibraryItem, 'apiPrompt'>
+export type WindowPage = Omit<LibraryPage, 'items'> & { items: WindowItem[] }
 
 export interface StudioApi {
   servers: {
@@ -90,7 +94,6 @@ export interface StudioApi {
       sourceItemId?: string
     }): Promise<{ batchId: string; jobIds: string[] }>
     list(): Promise<Job[]>
-    others(): Promise<OtherJob[]>
     cancel(jobId: string): Promise<void>
     cancelBatch(batchId: string): Promise<void>
     cancelAll(): Promise<void>
@@ -103,10 +106,10 @@ export interface StudioApi {
     clearFinished(): Promise<void>
   }
   library: {
-    query(q: GalleryQuery): Promise<LibraryPage>
-    get(id: string): Promise<LibraryItem | null>
-    setRating(id: string, rating: number): Promise<LibraryItem>
-    setTags(id: string, tags: string[]): Promise<LibraryItem>
+    query(q: GalleryQuery): Promise<WindowPage>
+    get(id: string): Promise<WindowItem | null>
+    setRating(id: string, rating: number): Promise<WindowItem>
+    setTags(id: string, tags: string[]): Promise<WindowItem>
     /** Moves the pictures and their settings files to the Recycle Bin. */
     trash(ids: string[]): Promise<{ trashed: string[]; failed: { id: string; error: string }[] }>
     reveal(id: string): Promise<void>
@@ -237,7 +240,7 @@ export interface StudioApi {
     jobs(cb: (jobs: Job[]) => void): () => void // full list, throttled to at most 5 per second
     preview(cb: (frame: PreviewFrame) => void): () => void
     servers(cb: (status: ServerStatus[]) => void): () => void
-    libraryAdded(cb: (items: LibraryItem[]) => void): () => void
+    libraryAdded(cb: (items: WindowItem[]) => void): () => void
     /** Full list after any change (a cell finished, a grid saved, a test removed). */
     tests(cb: (tests: TestStatus[]) => void): () => void
     /** Full list after any change of a record. Sent before the `tests` event the change causes. */
@@ -252,8 +255,6 @@ export interface StudioApi {
     openPage(cb: (page: NotificationPage) => void): () => void
   }
 }
-
-export type GpuChoiceLabel = { value: GpuChoice; label: string }
 
 declare global {
   interface Window {

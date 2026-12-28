@@ -1,10 +1,10 @@
 // Studio's settings file: <userData>/settings.json. Read once at start, written atomically at every change.
-import { randomBytes, randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
-import { dirname } from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { existsSync, readFileSync, renameSync } from 'node:fs'
 import type { NotificationSettings } from '@shared/notifications'
 import { PHONE_DEFAULT_PORT } from '@shared/phone'
 import { DEFAULT_PROMPT_HELPER_URL, type StudioSettings } from '@shared/types'
+import { writeAtomicSync } from './atomicFile'
 import { isRecord, normalizeHelperUrl, parseGpu, parseJobSettings } from './validate'
 
 export const DEFAULT_RAM_MARGIN_GIB = 12
@@ -146,13 +146,6 @@ export interface NotificationSettingsStore {
   setNotifications(settings: NotificationSettings): NotificationSettings
 }
 
-function writeAtomic(file: string, text: string): void {
-  mkdirSync(dirname(file), { recursive: true })
-  const tmp = `${file}.${randomBytes(4).toString('hex')}.tmp`
-  writeFileSync(tmp, text, 'utf8')
-  renameSync(tmp, file)
-}
-
 export function loadSettings(file: string, deps: SettingsDeps): SettingsStore & PhoneAccessSettingsStore & NotificationSettingsStore {
   const now = deps.now ?? Date.now
   let raw: unknown
@@ -174,7 +167,7 @@ export function loadSettings(file: string, deps: SettingsDeps): SettingsStore & 
   let phone = normalizePhoneSettings(raw)
   let notes = normalizeNotificationSettings(raw)
   const write = (s: StudioSettings, p: PhoneAccessSettings = phone, n: NotificationSettings = notes): void =>
-    writeAtomic(file, `${JSON.stringify({ ...s, ...p, rentalNotifications: n.rental }, null, 2)}\n`)
+    writeAtomicSync(file, `${JSON.stringify({ ...s, ...p, rentalNotifications: n.rental }, null, 2)}\n`)
   // The client id is made once and kept: write it (and everything else) right away.
   if (firstStart || !isRecord(raw) || raw.clientId !== current.clientId) {
     try {

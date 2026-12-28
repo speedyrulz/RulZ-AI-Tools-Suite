@@ -125,7 +125,7 @@ export function createTestService(deps: TestServiceOptions): TestServiceImpl {
       if (j) {
         const first = j.resultIds[0]
         // the job still names its picture, but the picture may have been trashed since
-        if (first && !deps.library.get(first)) return { state: 'gone' as const }
+        if (first && !deps.library.hasItem(first)) return { state: 'gone' as const }
         return { state: j.state, itemId: first, error: j.error }
       }
       const item = libMapOf(run).get(c.jobId)

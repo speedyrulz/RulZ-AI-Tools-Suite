@@ -6,6 +6,7 @@ import type { GalleryQuery } from '@shared/gallery'
 import type { LibraryItem, LibraryPage, PromptPattern, StudioSettings, TestRun, VideoInfo } from '@shared/types'
 import { EXTEND_MAX_TOTAL_FRAMES, VIDEO_FPS } from '@shared/video'
 import { WORKFLOW_RECIPE_ID } from '@shared/workflows'
+import { writeAtomic } from '../atomicFile'
 import type { Library, NewResult } from '../contracts'
 import { LibraryIndex } from './db'
 import {
@@ -19,8 +20,7 @@ import {
   pictureForSidecar,
   safeName,
   timePrefix,
-  uniqueStem,
-  writeAtomic
+  uniqueStem
 } from './files'
 
 export interface LibraryOptions {
@@ -695,7 +695,8 @@ export function createLibrary(opts: LibraryOptions): Library {
       return run
     },
     has: (jobId: string, outputIndex?: number) =>
-      outputIndex === undefined ? index.hasJob(jobId) : index.get(`${jobId}-${outputIndex}`) !== null,
+      outputIndex === undefined ? index.hasJob(jobId) : index.has(`${jobId}-${outputIndex}`),
+    hasItem: (id) => index.has(id),
     query: (q: GalleryQuery, o): LibraryPage => index.query(q, o),
     get: (id) => index.get(id),
     setRating(id, rating) {

@@ -1,4 +1,4 @@
-import type { LibraryItem } from '@shared/types'
+import type { WindowItem } from '@shared/ipc'
 import type { WorkflowField, WorkflowValue } from '@shared/workflows'
 import { isInputRefValue } from '@shared/workflows'
 import { AlertTriangle, ClipboardPaste, Dices, FolderOpen, Images, Lock } from 'lucide-react'
@@ -68,7 +68,7 @@ function ChoiceControl({ field, label }: { field: WorkflowField; label: string }
 // Pictures
 // ---------------------------------------------------------------------------------------------
 function GalleryPicker({ open, onOpenChange, onPick }: { open: boolean; onOpenChange: (o: boolean) => void; onPick: (itemId: string) => void }) {
-  const [items, setItems] = useState<LibraryItem[] | null>(null)
+  const [items, setItems] = useState<WindowItem[] | null>(null)
   const [text, setText] = useState('')
   const ticket = useRef(0)
   useEffect(() => {

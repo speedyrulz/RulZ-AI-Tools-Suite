@@ -1,27 +1,12 @@
 // tests.json and prompt-sets.json in the app data folder: written atomically (temp file + rename), an unreadable
 // file is moved to <name>.<time>.bad and the list starts empty; dropped entries go to <name>.bad.
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { appendFileSync, copyFileSync, existsSync, readFileSync, renameSync } from 'node:fs'
+import { join } from 'node:path'
 import type { PromptSet, TestRun } from '@shared/types'
+import { writeAtomicSync } from '../atomicFile'
 import { parseTestAxis } from '../validate'
 
 export const MAX_TESTS = 200
-
-function writeAtomicSync(file: string, data: string): void {
-  mkdirSync(dirname(file), { recursive: true })
-  const tmp = `${file}.tmp`
-  for (let attempt = 0; ; attempt++) {
-    try {
-      writeFileSync(tmp, data)
-      renameSync(tmp, file)
-      return
-    } catch (e) {
-      rmSync(tmp, { force: true })
-      // Windows can refuse a rename for a moment while a virus scanner holds the file
-      if (attempt >= 2) throw e
-    }
-  }
-}
 
 /** What a read could not keep safe yet. The file itself is never replaced while something from it is unsaved: the next
  *  save first tries again (`beforeSave`), and when that still fails it copies the original to

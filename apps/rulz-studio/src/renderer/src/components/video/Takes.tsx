@@ -1,4 +1,4 @@
-import type { LibraryItem } from '@shared/types'
+import type { WindowItem } from '@shared/ipc'
 import { AlertTriangle } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { api } from '../../lib/api'
@@ -22,7 +22,7 @@ export function TakeStrip({ takes, ended }: { takes: Take[]; ended: boolean }) {
       if (v !== playing) v.pause()
     })
   }
-  const ask = (keep: LibraryItem): void => setAsked({ keep: keep.id, others: clips.filter((c) => c.id !== keep.id).map((c) => c.id) })
+  const ask = (keep: WindowItem): void => setAsked({ keep: keep.id, others: clips.filter((c) => c.id !== keep.id).map((c) => c.id) })
   const n = asked?.others.length ?? 0
   return (
     <>

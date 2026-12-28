@@ -3,34 +3,14 @@ import { FreeMemoryButton } from '../FreeMemoryButton'
 import { ImageIcon } from 'lucide-react'
 import { useRef } from 'react'
 import { api } from '../../lib/api'
+import { cn } from '../../lib/format'
 import { STATE_LABELS, jobFraction, previewJob, stateTone } from '../../lib/jobs'
+import { sameData } from '../../lib/sameData'
 import { useCreate, batchResults } from '../../stores/create'
 import { openPicture } from '../../stores/events'
 import { useJobs } from '../../stores/jobs'
 import { useServers } from '../../stores/servers'
 import { Badge, EmptyState, ProgressBar } from '../ui'
-
-/** Structural equality of plain data (primitives, arrays, objects), without building strings. */
-function sameData(a: unknown, b: unknown): boolean {
-  if (a === b) return true
-  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false
-  if (Array.isArray(a)) {
-    if (!Array.isArray(b) || a.length !== b.length) return false
-    for (let i = 0; i < a.length; i++) if (!sameData(a[i], b[i])) return false
-    return true
-  }
-  if (Array.isArray(b)) return false
-  const x = a as Record<string, unknown>
-  const y = b as Record<string, unknown>
-  let n = 0
-  for (const k in x) {
-    n++
-    if (!(k in y) || !sameData(x[k], y[k])) return false
-  }
-  let m = 0
-  for (const _k in y) m++
-  return n === m
-}
 
 /** Two jobs with the same content. The main process sends fresh copies of every job on each update, so reference
  *  equality never holds; content equality lets a row or a pane skip a render when its own job did not change. It
@@ -66,13 +46,49 @@ export function useBatchPreview(batchId: string | null): { job: Job | undefined;
   return { job, batchCount, frame }
 }
 
+/** The "Live preview" part of the Create, Edit and Workflows page: the job of the batch that renders now, with its
+ *  latest frame and its progress. `noun` is what the page calls one job of a batch. */
+export function LivePreview({ batchId, noun = 'Picture', maxHeight = 'max-h-[52vh]' }: { batchId: string; noun?: string; maxHeight?: string }) {
+  const servers = useServers((s) => s.servers)
+  const { job, batchCount, frame } = useBatchPreview(batchId)
+  const serverName = servers.find((s) => s.id === job?.serverId)?.name
+  return (
+    <section className="space-y-3">
+      <div className="flex flex-wrap items-center gap-3">
+        <h2 className="font-[family-name:var(--font-display)] text-[15px] font-semibold">Live preview</h2>
+        {job && <Badge tone={stateTone(job.state)}>{STATE_LABELS[job.state]}</Badge>}
+        {job && batchCount > 1 && (
+          <span className="text-xs text-faint tabular-nums">
+            {noun} {job.index + 1} of {batchCount}
+          </span>
+        )}
+        {serverName && <span className="text-xs text-faint">{serverName}</span>}
+      </div>
+      <div className={cn('flex aspect-[4/3] w-full items-center justify-center overflow-hidden rounded-xl border border-border bg-media', maxHeight)}>
+        {frame ? (
+          <img src={frame} alt="Preview of the picture being made" className="size-full object-contain" />
+        ) : (
+          <span className="text-[13px] text-faint">{job?.waitReason ?? 'No preview yet'}</span>
+        )}
+      </div>
+      {job && (
+        <div className="space-y-1.5">
+          <ProgressBar value={jobFraction(job)} />
+          <FreeMemoryButton job={job} />
+          <div className="flex justify-between gap-3 text-xs text-faint tabular-nums">
+            <span>{job.progress ? `Step ${job.progress.value} of ${job.progress.max}` : (job.waitReason ?? '')}</span>
+            {job.error && <span className="text-danger-text">{job.error}</span>}
+          </div>
+        </div>
+      )}
+    </section>
+  )
+}
+
 export function PreviewPane() {
   const batchId = useCreate((s) => s.batchId)
   const recent = useCreate((s) => s.recent)
-  const servers = useServers((s) => s.servers)
-  const { job, batchCount, frame } = useBatchPreview(batchId)
   const results = batchResults(recent, batchId)
-  const serverName = servers.find((s) => s.id === job?.serverId)?.name
 
   if (!batchId) {
     return (
@@ -86,35 +102,7 @@ export function PreviewPane() {
 
   return (
     <div className="space-y-5 p-6">
-      <section className="space-y-3">
-        <div className="flex flex-wrap items-center gap-3">
-          <h2 className="font-[family-name:var(--font-display)] text-[15px] font-semibold">Live preview</h2>
-          {job && <Badge tone={stateTone(job.state)}>{STATE_LABELS[job.state]}</Badge>}
-          {job && batchCount > 1 && (
-            <span className="text-xs text-faint tabular-nums">
-              Picture {job.index + 1} of {batchCount}
-            </span>
-          )}
-          {serverName && <span className="text-xs text-faint">{serverName}</span>}
-        </div>
-        <div className="flex aspect-[4/3] max-h-[52vh] w-full items-center justify-center overflow-hidden rounded-xl border border-border bg-media">
-          {frame ? (
-            <img src={frame} alt="Preview of the picture being made" className="size-full object-contain" />
-          ) : (
-            <span className="text-[13px] text-faint">{job?.waitReason ?? 'No preview yet'}</span>
-          )}
-        </div>
-        {job && (
-          <div className="space-y-1.5">
-            <ProgressBar value={jobFraction(job)} />
-            <FreeMemoryButton job={job} />
-            <div className="flex justify-between text-xs text-faint tabular-nums">
-              <span>{job.progress ? `Step ${job.progress.value} of ${job.progress.max}` : (job.waitReason ?? '')}</span>
-              {job.error && <span className="text-danger-text">{job.error}</span>}
-            </div>
-          </div>
-        )}
-      </section>
+      <LivePreview batchId={batchId} />
       <section className="space-y-3">
         <h2 className="font-[family-name:var(--font-display)] text-[15px] font-semibold">
           Pictures of this batch <span className="font-normal text-faint tabular-nums">({results.length})</span>
