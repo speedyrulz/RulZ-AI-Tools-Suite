@@ -19,7 +19,7 @@ from typing import Any
 from nicegui import background_tasks, run, ui
 
 from .actions import BUSY_TEXT, ActionDialogs, PlanDialog
-from .batch_dialog import CHANGED_TEXT, POLL_SECONDS, BatchDialog, stopped_by_user
+from .batch_dialog import BatchDialog, stopped_by_user, worst_first
 from .common import fmt_date, fmt_size, in_slot, notify_error, page_slot
 
 OP = 'backup-batch'
@@ -149,6 +149,12 @@ def _banner(kind: str, icon: str, classes: str = '') -> Any:
 class BackupDialog(BatchDialog):
     """Plan, confirm, progress and result of one backup, in the batch dialog's frame."""
 
+    op = OP
+    start_text, start_icon = 'Back up', 'save'
+    start_error = 'Could not start the backup'
+    stop_tip = 'Stops the copy. Finished backups stay.'
+    stopping_text = 'Cancelling. Finished backups stay.'
+
     def __init__(self, library: Any, shas: list[str], actions: ActionDialogs, on_done: Any = None) -> None:
         super().__init__(library, [], None, title='Back up to another drive', on_done=on_done)
         self.shas = list(shas)
@@ -162,22 +168,6 @@ class BackupDialog(BatchDialog):
     def _plan_with_keepers(self, keys: list[str], keep: dict[str, str] | None,
                            include: list[str]) -> tuple[dict[str, Any], dict[str, str]]:
         return self.library.backup_plan(list(self.shas)), {}
-
-    def _render_footer(self) -> None:
-        self.footer.clear()
-        self.move_btn = None
-        with self.footer:
-            if self.stage == 'result':
-                ui.button('Close', on_click=self.dialog.close, color=None) \
-                    .props('unelevated dense no-caps color=primary')
-            elif self.stage == 'running':
-                ui.button('Cancel', icon='close', on_click=self._cancel_batch, color=None) \
-                    .props('outline dense no-caps').tooltip('Stops the copy. Finished backups stay.')
-            else:
-                ui.button('Cancel', on_click=self.dialog.close, color=None).props('flat dense no-caps')
-                self.move_btn = ui.button('Back up', icon='save', on_click=self._start, color=None) \
-                    .props('unelevated dense no-caps color=primary')
-                self.move_btn.disable()
 
     def _render_plan(self) -> None:
         if self.notice:
@@ -201,21 +191,22 @@ class BackupDialog(BatchDialog):
                 ui.label(str(w)).classes('text-sm')
         if included:
             with ui.column().classes('w-full rz-box p-2 gap-0 max-h-64 overflow-auto no-wrap'):
-                for item in included:
-                    self._render_item(item)
+                self._pages['included'].draw(worst_first(included), self._render_item)
         if refused:
             with ui.column().classes('w-full gap-1 rz-banner info max-h-48 overflow-auto no-wrap'):
                 ui.label(f'Not backed up ({len(refused)})').classes('text-sm font-semibold')
-                for item in refused:
-                    with ui.column().classes('w-full gap-0 refused-item'):
-                        ui.label(str(item.get('name') or item.get('sha256') or '')) \
-                            .classes('text-xs font-medium break-all')
-                        ui.label(str(item.get('refusal') or '')).classes('text-xs rz-warn break-words')
+                self._pages['refused'].draw(refused, self._refused_item)
         if not included and not self.pending:
             ui.label('Nothing is left to back up.').classes('text-sm rulz-muted')
         with ui.column().classes('w-full gap-1 rz-box p-3 plan-facts'):
             for fact in FACTS:
                 ui.label(fact).classes('text-xs')
+
+    @staticmethod
+    def _refused_item(item: dict[str, Any]) -> None:
+        with ui.column().classes('w-full gap-0 refused-item'):
+            ui.label(str(item.get('name') or item.get('sha256') or '')).classes('text-xs font-medium break-all')
+            ui.label(str(item.get('refusal') or '')).classes('text-xs rz-warn break-words')
 
     def _render_item(self, item: dict[str, Any]) -> None:
         with ui.column().classes('w-full gap-0 py-1 rz-file-row plan-item'):
@@ -263,22 +254,25 @@ class BackupDialog(BatchDialog):
                 ui.label(UNCACHED_TEXT).classes('text-sm')
                 for name in self.cached[:10]:
                     ui.label(name).classes('text-xs break-all')
-        self._result_list(f'Backed up ({len(done)})', done, 'No file was backed up.',
+        self._result_list('done', f'Backed up ({len(done)})', done, 'No file was backed up.',
                           lambda r: ' '.join(filter(None, [
                               'It was there already: read and recorded.' if r.get('adopted') else '',
                               str(r.get('note') or ''), f'to {r.get("to")}' if r.get('to') else ''])))
         if not_done:
-            self._result_list(f'Not backed up ({len(not_done)})', not_done, '', lambda r: str(r.get('why') or ''))
+            self._result_list('not_done', f'Not backed up ({len(not_done)})', not_done, '',
+                              lambda r: str(r.get('why') or ''))
         if refused:
-            self._result_list(f'Refused in the plan ({len(refused)})', refused, '', lambda r: str(r.get('why') or ''))
+            self._result_list('refused_in_plan', f'Refused in the plan ({len(refused)})', refused, '',
+                              lambda r: str(r.get('why') or ''))
         if done:
             ui.label('Use "Safely remove" in Windows before you unplug the drive.').classes('text-xs rulz-muted')
 
-    def _result_list(self, title: str, rows: list[dict[str, Any]], empty: str, extra: Callable[[dict], str]) -> None:
+    def _result_list(self, name: str, title: str, rows: list[dict[str, Any]], empty: str,
+                     extra: Callable[[dict], str]) -> None:
         ui.label(title).classes('text-xs font-semibold rulz-muted')
         with ui.column().classes('w-full rz-box p-2 gap-0 max-h-48 overflow-auto no-wrap'):
-            for r in rows:
-                self._file_line(str(r.get('name') or ''), str(r.get('path') or ''), None, extra(r))
+            self._pages[name].draw(rows, lambda r: self._file_line(str(r.get('name') or ''), str(r.get('path') or ''),
+                                                                   None, extra(r)))
             if not rows:
                 ui.label(empty).classes('text-xs rulz-muted')
 
@@ -302,86 +296,35 @@ class BackupDialog(BatchDialog):
 
     # ---- running
 
-    async def _start(self) -> None:
-        if self._starting or self.pending or self.closed or self.stage != 'plan' or not self.included:
-            return
-        self._starting = True
-        self._set_move_enabled()
-        fingerprint = self.plan.get('fingerprint')
-        try:
-            before = self.library.action_status() or {}
-            self._base_time = (before.get('last') or {}).get('time') if isinstance(before.get('last'), dict) else None
-            self.actions.backup_keys = {str(i.get('sha256')): str(i.get('key') or '') for i in self.included}
-            await run.io_bound(self.library.backup_run, list(self.shas), fingerprint)
-        except ValueError as exc:
-            self._starting = False
-            if self.closed:
-                return
-            if getattr(exc, 'code', '') == 'changed':  # PlanChanged: show the new plan, the user confirms again
-                self.notice = CHANGED_TEXT
-                await self.replan()
-            else:
-                notify_error(str(exc))
-                self._set_move_enabled()
-            return
-        except Exception as exc:
-            self._starting = False
-            with in_slot(self.page):  # the dialog may be closed, and deleted, by now
-                notify_error(f'Could not start the backup: {exc}')
-            if not self.closed:
-                self.refusal = 'Something went wrong, so this list cannot be used. Close this window and open it again.'
-                self._render()
-            return
-        self._starting = False
-        self.actions._started()
-        if self.closed:  # Cancel was pressed while the plan was made again
-            self._cancel_late()
-            return
-        self.stage = 'running'
-        self._render()
-        with self.dialog:
-            self.timer = ui.timer(POLL_SECONDS, self._poll)
-        self._poll()
+    async def _run_batch(self, fingerprint: Any) -> None:
+        self.actions.backup_keys = {str(i.get('sha256')): str(i.get('key') or '') for i in self.included}
+        await run.io_bound(self.library.backup_run, list(self.shas), fingerprint)
 
-    def _poll(self) -> None:
-        if self.closed:
+    def _on_started(self) -> None:
+        self.actions._started()
+
+    def _show_progress(self, st: dict[str, Any]) -> None:
+        if st.get('op') != self.op:
             return
-        try:
-            st = self.library.action_status() or {}
-        except Exception:
-            return
-        if st.get('running'):
-            if self.stage == 'running' and self._progress_label is not None and st.get('op') == OP:
-                n, count = int(st.get('batch_done') or 0), int(st.get('batch_total') or 0)
-                done, total = int(st.get('done') or 0), int(st.get('total') or 0)
-                name = str(st.get('name') or '')
-                self._progress_label.set_text(f'Backing up {name}'.strip())
-                parts = []
-                if count:
-                    parts.append(f'File {min(n + 1, count):,} of {count:,}')
-                phase = str(st.get('phase') or '')
-                if phase:
-                    parts.append(PHASE_WORDS.get(phase, phase))
-                if total:
-                    parts.append(f'{fmt_size(min(done, total))} of {fmt_size(total)}')
-                self._progress_sub.set_text(' · '.join(parts))
-                if total > 0:
-                    self._progress_bar.props(remove='indeterminate')
-                    self._progress_bar.set_value(min(max(done / total, 0.0), 1.0))
-                else:
-                    self._progress_bar.props('indeterminate')
-            return
-        last = st.get('last') if isinstance(st.get('last'), dict) else None
-        if last and last.get('op') == OP and last.get('time') != self._base_time:
-            self.last = dict(last)
-            self.stage = 'result'
-            if self.timer is not None:
-                self.timer.deactivate()
-            self._render()
-            if self.last.get('done'):
-                background_tasks.create(self._look_for_cached(), name='backup-result')
-            if self.on_done is not None:
-                self.on_done()
+        n, count = int(st.get('batch_done') or 0), int(st.get('batch_total') or 0)
+        done, total = int(st.get('done') or 0), int(st.get('total') or 0)
+        name = str(st.get('name') or '')
+        self._progress_label.set_text(f'Backing up {name}'.strip())
+        parts = []
+        if count:
+            parts.append(f'File {min(n + 1, count):,} of {count:,}')
+        phase = str(st.get('phase') or '')
+        if phase:
+            parts.append(PHASE_WORDS.get(phase, phase))
+        if total:
+            parts.append(f'{fmt_size(min(done, total))} of {fmt_size(total)}')
+        self._progress_sub.set_text(' · '.join(parts))
+        self._set_bar(done, total)
+
+    def _on_ended(self) -> None:
+        if self.last.get('done'):
+            background_tasks.create(self._look_for_cached(), name='backup-result')
+        super()._on_ended()
 
     async def _look_for_cached(self) -> None:
         """Which of the new backups were not read back from the disk itself: said in the result."""
@@ -394,14 +337,6 @@ class BackupDialog(BatchDialog):
                        if i.get('sha256') in shas and i.get('status') == 'backed_up' and not i.get('uncached')]
         if self.cached and not self.closed:
             self._render()
-
-    def _cancel_batch(self) -> None:
-        try:
-            self.library.cancel_action()
-        except Exception as exc:
-            notify_error(f'Could not cancel: {exc}')
-            return
-        ui.notify('Cancelling. Finished backups stay.', type='info')
 
 
 # ------------------------------------------------------------------ copy back

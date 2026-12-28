@@ -643,9 +643,8 @@ class Library:
             raise ValueError('Give the full path of the folder, like D:\\models.')
         return path
 
-    def add_workflow_folder(self, side: Side, path: str, label: str = '') -> WorkflowFolder:
-        """Add a folder of workflow files the user named. The folder must exist and not overlap a listed one."""
-        self._refuse_if_inert()
+    def _checked_folder(self, side: Side, path: str, example: str) -> str:
+        """The full path of a folder the user named, which must be there. example: such a path inside WSL."""
         path = (path or '').strip()
         if side not in ('win', 'wsl') or not path:
             raise ValueError('Choose a folder.')
@@ -653,15 +652,21 @@ class Library:
             path = self._full_win_path(path)
             if not os.path.isdir(path):
                 raise ValueError('That folder does not exist: %s' % path)
-        else:
-            path = posixpath.normpath(path.replace('\\', '/'))
-            distro = self._wsl_distro()
-            if not distro:
-                raise ValueError('WSL did not answer.' if self._unanswered else 'WSL is not available.')
-            if not path.startswith('/'):
-                raise ValueError('Give the folder as a path inside WSL, like /home/me/ComfyUI/user/default/workflows.')
-            if not os.path.isdir(wsl.unc_path(distro, path)):
-                raise ValueError('That folder does not exist in %s: %s' % (distro, path))
+            return path
+        path = posixpath.normpath(path.replace('\\', '/'))
+        distro = self._wsl_distro()
+        if not distro:
+            raise ValueError('WSL did not answer.' if self._unanswered else 'WSL is not available.')
+        if not path.startswith('/'):
+            raise ValueError('Give the folder as a path inside WSL, like %s.' % example)
+        if not os.path.isdir(wsl.unc_path(distro, path)):
+            raise ValueError('That folder does not exist in %s: %s' % (distro, path))
+        return path
+
+    def add_workflow_folder(self, side: Side, path: str, label: str = '') -> WorkflowFolder:
+        """Add a folder of workflow files the user named. The folder must exist and not overlap a listed one."""
+        self._refuse_if_inert()
+        path = self._checked_folder(side, path, '/home/me/ComfyUI/user/default/workflows')
         with self._lock:
             why = self._folder_refusal(side, path)
             if why:
@@ -875,22 +880,7 @@ class Library:
 
     def add_root(self, side: Side, path: str, label: str = '') -> Root:
         self._refuse_if_inert()
-        path = (path or '').strip()
-        if side not in ('win', 'wsl') or not path:
-            raise ValueError('Choose a folder.')
-        if side == 'win':
-            path = self._full_win_path(path)
-            if not os.path.isdir(path):
-                raise ValueError('That folder does not exist: %s' % path)
-        else:
-            path = posixpath.normpath(path.replace('\\', '/'))
-            distro = self._wsl_distro()
-            if not distro:
-                raise ValueError('WSL did not answer.' if self._unanswered else 'WSL is not available.')
-            if not path.startswith('/'):
-                raise ValueError('Give the folder as a path inside WSL, like /home/me/models.')
-            if not os.path.isdir(wsl.unc_path(distro, path)):
-                raise ValueError('That folder does not exist in %s: %s' % (distro, path))
+        path = self._checked_folder(side, path, '/home/me/models')
         with self._lock:
             why = self._folder_refusal(side, path)
             if why:
@@ -1430,6 +1420,8 @@ class Library:
     def records_to_read(self) -> bool:
         """The next look at the list (files(), file(), facets(), ...) reads all of it again, and it is a long one: call
         read_records() in a worker thread first, then draw inside shown_from()."""
+        if getattr(self._view, 'records', None) is not None:
+            return False  # inside shown_from(): nothing is read
         cache = self._cache
         return not (cache and cache[0] == self._records_sig()) and self._index.count() >= self.READ_AHEAD_FILES
 
@@ -1437,15 +1429,26 @@ class Library:
         """The list as it is now, for shown_from(). Slow for a long list: off the UI loop."""
         return self._assemble()
 
+    def last_records(self) -> tuple[list[dict], dict[str, dict]] | None:
+        """The list as it was read last, however old, for shown_from(): to show something at once. None while it is
+        being read (the old one is let go first)."""
+        cache = self._cache
+        return (cache[1], cache[2]) if cache else None
+
+    def recent_records(self) -> tuple[list[dict], dict[str, dict]]:
+        """last_records(), after waiting for a read that runs; without any the list is read now. Off the UI loop."""
+        with self._read_lock:
+            return self.last_records() or self.read_records()
+
     @contextlib.contextmanager
     def shown_from(self, read: tuple[list[dict], dict[str, dict]]):
         """Until the end of the `with`, this thread is answered from these records, also when the index has changed
         since: a running job changes it all the time, and each change would have the whole list read again here."""
-        self._view.records = read
+        before, self._view.records = getattr(self._view, 'records', None), read
         try:
             yield
         finally:
-            self._view.records = None
+            self._view.records = before
 
     def _assemble(self) -> tuple[list[dict], dict[str, dict]]:
         shown = getattr(self._view, 'records', None)
