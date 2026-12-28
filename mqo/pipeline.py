@@ -463,11 +463,11 @@ def _up_to_date(target: Path, recipe: dict, model_sha: str) -> bool:
 
 def _reusable_formats(built_before: bool) -> tuple:
     """The formats whose layers another build may copy from a finished file and get the bytes it would compute itself.
-    int8 is always computed on the CPU; a file from before this run may have its nvfp4 from another device."""
-    return ("int8_convrot",) if built_before else ("int8_convrot", "nvfp4")
+    int8 is always computed on the CPU; a file from before this run may have its w6a8 or nvfp4 from another device."""
+    return ("int8_convrot",) if built_before else ("int8_convrot", "w6a8", "nvfp4")
 
 
-REFERENCE_FORMATS = ("int8_convrot", "nvfp4")
+REFERENCE_FORMATS = ("int8_convrot", "w6a8", "nvfp4")
 
 
 def reference_formats(job: dict) -> list[str]:

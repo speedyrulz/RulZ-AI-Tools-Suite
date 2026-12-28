@@ -53,6 +53,8 @@ class TestFormats(unittest.TestCase):
             for fmt in F.QUANT_FORMATS:
                 if fmt == F.NVFP4 and (shape[0] % 16 or shape[1] % 16):
                     continue
+                if fmt == F.W6A8 and shape[1] % 256:
+                    continue
                 qw = F.quantize_weight(w, fmt)
                 spec = F.output_spec(shape, fmt)
                 self.assertEqual([k for k, _, _ in spec], list(qw.tensors), (shape, fmt))
@@ -75,18 +77,18 @@ class TestFormats(unittest.TestCase):
 
     def test_allowed_formats(self):
         a = F.allowed_formats("transformer_blocks.3.attn.to_q", (4096, 4096))
-        self.assertEqual(a, ["bf16", "int8_convrot", "nvfp4"])
+        self.assertEqual(a, ["bf16", "int8_convrot", "w6a8", "nvfp4"])
         # width not divisible by 16: nothing
         self.assertEqual(F.allowed_formats("blocks.0.attn.qkv", (512, 300)), ["bf16"])
-        # rows not divisible by 16: int8 only
-        self.assertEqual(F.allowed_formats("blocks.0.attn.qkv", (520, 512)), ["bf16", "int8_convrot"])
+        # rows not divisible by 16: no nvfp4
+        self.assertEqual(F.allowed_formats("blocks.0.attn.qkv", (520, 512)), ["bf16", "int8_convrot", "w6a8"])
         # layers ComfyUI/WAS never quantize
         for name in ("final_layer.linear", "img_in", "blocks.0.adapter.proj", "time_text_embed.linear_1",
                      "blocks.0.router.gate", "blocks.0.rotary.proj", "proj_out"):
             self.assertEqual(F.allowed_formats(name, (4096, 4096)), ["bf16"], name)
         self.assertEqual(F.allowed_formats("blocks.0.x", (128, 4096)), ["bf16"])  # narrow
         self.assertEqual(F.allowed_formats("final_layer.linear", (4096, 4096), strict=False)[1:],
-                         ["int8_convrot", "nvfp4"])
+                         ["int8_convrot", "w6a8", "nvfp4"])
 
     def test_layers_comfyui_recognises_a_model_by_get_no_nvfp4(self):
         shape = (1280, 2048)
@@ -97,7 +99,7 @@ class TestFormats(unittest.TestCase):
                                      ["bf16", "int8_convrot"], (prefix + name, strict))
                 for name in NOT_WIDTH_NAMES:
                     self.assertEqual(F.allowed_formats(prefix + name, shape, strict=strict),
-                                     ["bf16", "int8_convrot", "nvfp4"], (prefix + name, strict))
+                                     ["bf16", "int8_convrot", "w6a8", "nvfp4"], (prefix + name, strict))
 
     def test_comfyui_recognises_an_sdxl_unet_with_every_allowed_layer_in_nvfp4(self):
         # ComfyUI's own detection, on shapes only (meta tensors)

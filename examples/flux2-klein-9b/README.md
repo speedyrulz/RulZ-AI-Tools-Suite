@@ -5,7 +5,7 @@
   settings of the "Flux 2 Klein T2I" workflow: euler, simple scheduler, 4 steps, CFG 1, the
   `qwen3-8b-heretic-v1.4_klein9b_int8_convrot` text encoder (type `flux2`) and
   `flux2-vae_small`, at 1024x1024.
-- `job.json`: 6 prompts x 4 steps for calibration, int8_convrot and nvfp4 measured with
+- `job.json`: 6 prompts x 4 steps for calibration, int8_convrot, w6a8 and nvfp4 measured with
   benchmarks, verify on seeds 11-13. It runs on torch device 1 (the RTX 5060 Ti) and writes
   results to `runs/flux2-klein-9b-mix/` in this repo (git-ignored).
 
