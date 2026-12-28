@@ -226,7 +226,8 @@ The engine entry is `mqo/compare.py` (`validate_compare(job)` -> plan, `clip_cou
   "floor_seed": 12,                       // optional int, default seed + 1, must differ from seed
   "lpips_every": 4,                       // LPIPS on every n-th frame (default 4); needs verify.lpips not false
   "models": [ { "tag": "bf16", "label": "Stock bf16", "source": "hf-bucket:owner/bucket/x.safetensors",
-                "name": null, "sha256": "<64 hex, optional>", "required": true } ],   // first = baseline, at least 2
+                "name": null, "sha256": "<64 hex, optional>", "required": true,
+                "set": { "20": { "lora_name": "x.safetensors" } } } ],   // first = baseline, at least 2; set is optional
   "scenes": [ { "id": "fox", "prompt": "...", "set": { "4": { "image": "reference.png" } } } ]
 }
 ```
@@ -239,7 +240,8 @@ The engine entry is `mqo/compare.py` (`validate_compare(job)` -> plan, `clip_cou
 - `tag` and scene `id`: `[A-Za-z0-9_-]{1,40}`, unique ignoring case; `<baseline tag>_repeat` and `<baseline tag>_floor` are reserved. `required`
   defaults to `true`; the baseline is always required. `set` maps a node id to `{input: value}` and is applied to a
   copy of the workflow before the prompt, seed and steps are patched in; an unknown node id is an error before
-  anything downloads. The workflow needs a `SaveVideo`, a `PreviewImage` (every frame, as PNG) and an audio save node;
+  anything downloads. A model can have a `set` too: it applies to that model's renders only and wins over the scene's, so
+  a model without some of its blocks can load the LoRA fitted to it (add that file to `extra_files`). The workflow needs a `SaveVideo`, a `PreviewImage` (every frame, as PNG) and an audio save node;
   the files are found by extension. `examples/minimax-h3-ref2va/compare_workflow_api.json` is one.
 - Run: validate; download every model and extra file (4 at a time); check every given `sha256` (a mismatch of a
   required model stops the run before rendering, an optional one is recorded as `failed` and skipped); trial (render
