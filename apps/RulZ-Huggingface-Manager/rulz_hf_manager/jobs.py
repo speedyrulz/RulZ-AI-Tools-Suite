@@ -81,7 +81,7 @@ class Job:
     files_done: int = 0  # whole files a download has put in place
     unfinished: list[str] = field(default_factory=list)  # the files a bucket download writes now (see hub.part_suffix)
     volume: str = ''  # the drive it goes to (space.Room.volume)
-    stoppable: bool = False  # fn stops when it is asked to while it runs (cancel_fn, or stop_if_cancelled)
+    stoppable: bool = False  # fn stops when it is asked to while it runs (cancel_fn, or it looks at cancelling)
     cancelling: bool = False  # the user pressed Cancel and fn has not ended yet
     cancel_fn: Callable[[], None] | None = None  # tells the running fn to stop; called on the event loop, must not wait
     dropped: Callable[[], Any] | None = None  # see JobManager.submit
@@ -200,11 +200,6 @@ class Job:
         if self.status == 'queued':
             return self.limited
         return self.status == 'running' and self.stoppable and not self.cancelling
-
-    def stop_if_cancelled(self) -> None:
-        """For a job that runs in this process: call it between two items (and submit the job with ``stoppable``)."""
-        if self.cancelling:
-            raise JobCancelled
 
 
 _account_lock = threading.Lock()  # around a job's token_mark and account, and what the file says of them

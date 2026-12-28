@@ -1373,8 +1373,8 @@ records the request; the next start that holds the instance lock acts on it, bef
   `view_version()` differs from the value at the last draw, or when a scan or a hash run has just ended (a Library
   without `view_version` is compared on every tick). Hash progress bytes are not part of it. A redraw from the poll is
   per part, each compared with what is drawn: source and kind chips, the base-model select (replaced only when its
-  options change; its value follows the filter), flag chips and *Clear filters*, the table rows (sent only when they
-  differ), the totals line, the detail panel (selected key, the selected record, the reason actions are off). So an
+  options change; its value follows the filter), flag chips and *Clear filters*, the table's page (sent only when it
+  differs), the totals line, the detail panel (selected key, the selected record, the reason actions are off). So an
   open drop-down list stays open while files are hashed. An explicit refresh (a filter, a source change,
   `LibraryTab.refresh()`) redraws all parts as before. An ended file action redraws once: the parts that differ, and the
   detail panel. (0.13.3) Opening the Library tab, saving a note, tag or
@@ -1386,10 +1386,18 @@ records the request; the next start that holds the instance lock acts on it, bef
   the next look at the list would read all records again. The page then calls `read_records()` in a worker thread and
   redraws inside `shown_from(records)`, which answers that thread from these records, also when a running job has changed
   the index since. A smaller library is read and drawn in the same poll. One thread at a time reads the records.
-- **Long lists are drawn 100 at a time** (`ui/common.py` `Pages`, *Show more*): the lists of the batch and Keep one copy
-  dialogs, the Holding, Duplicates and Problems tabs. Counts, sizes and the action always cover the whole list. When the
-  batch dialog or the Problems tab has more than 100 entries, those that need a look come first.
-- **Search** applies 0.35 s (`actions.DEBOUNCE_SECONDS`) after the last keystroke, on the server (each keystroke
+  A click goes through `ui/common.py` `LongList`: what it shows comes from `last_records()`, the list as it was read
+  last (the poll draws what is new), or from `recent_records()` in a worker thread while that list is being read. What
+  the user just changed, and the ticked files an action is about to use, come from a new read, in a worker thread too.
+- **The Library table has one page of the list** (`LibraryTab._draw_page`): it is sorted and cut on the server, by the
+  rule Quasar uses in the browser (numbers by value, text in lower case, equal values in the library's order), and the
+  browser asks for another page or order with the table's `request` event. `picked` and *Select all shown* cover the
+  whole filtered list.
+- **Long lists are drawn 100 at a time** (`ui/common.py` `Pages`, *Show more*): the lists of the batch, Inbox, Backup
+  and Keep one copy dialogs, the Holding, Duplicates and Problems tabs; the Runs tab draws 20 runs at a time. Counts,
+  sizes and the action always cover the whole list. When one of the batch dialogs or the Problems tab has more than 100
+  entries, those that need a look come first.
+- **Search** applies 0.35 s (`common.DEBOUNCE_SECONDS`) after the last keystroke, on the server (each keystroke
   starts the wait again); Enter and an emptied box apply at once.
 - ***Clear filters*** shows whenever any filter or a search is set and clears all of them, the search box included.
 - **Dialogs.** A dialog closed while its plan is still being worked out draws nothing more. One action dialog at a
@@ -2535,7 +2543,8 @@ The 0.9.0 loader was run on a 0.10.0 `settings.json` (both inbox keys set): stat
 - **Pickle check.** When the first 64 KiB do not decide, a file whose first pickle ends there is tried on 1 MiB before up to
   64 MiB are read. The verdict and `checked_bytes` are those of the whole read.
 - **`action_history`** parses a line again only for the rows it returns. **`records_csv`** encodes while it writes.
-- **Page.** The Library table's rows are held once per browser tab (`_drawn_rows` is the table's own list: never edit it).
+- **Page.** The Library table's rows are held once per browser tab (`_drawn_rows`; the table's page has the same dicts:
+  never edit them).
 
 # 0.13.7: links from workflows
 
@@ -3210,8 +3219,7 @@ batch fingerprint, so a copy that stops counting between the dialog and the clic
 ## UI
 
 - The Library table has a tick per row (`selection='multiple'`); the header box ticks or unticks the rows of the page on
-  screen. The page sizes are 10 to 250, without "All": the box sends every row of the page, over NiceGUI's message limit
-  in a big library. A
+  screen. The page sizes are 10 to 250, without "All": the browser never gets all of a big library. A
   click in the tick column does not open the detail panel.
 - The ticks are pruned to the rows the filters and the search show at every refresh and again at the click on an action
   (and at the confirm of its dialog). They are kept in memory only and are not carried across a look switch.

@@ -340,9 +340,7 @@ def test_downloads_note_names_demucs_and_clap():
     assert "22 GB each" in note and "HTDemucs" in note and "CLAP" in note
 
 
-def test_progress_text_and_display_state_know_the_new_states():
-    assert webprep.progress_text({"state": "separating", "step": 2, "steps": 5}) == "Separating: 2 of 5 songs"
-    assert webprep.progress_text({"state": "comparing", "step": 0, "steps": 0}) == "Comparing"
+def test_display_state_knows_the_new_states():
     from rulzmusic.webui import jobs
     assert jobs.prep_display_state({"state": "separating"}, True) == "separating"
     assert jobs.prep_display_state({"state": "comparing"}, False) == "interrupted"

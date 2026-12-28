@@ -422,10 +422,6 @@ class Notifier:
     def wants(self, key: str) -> bool:
         return any(c.get("enabled") and key in c.get("events", []) for c in self.get_settings().get("channels", []))
 
-    def wants_fleet(self) -> bool:
-        return any(c.get("enabled") and any(e.startswith("fleet_") for e in c.get("events", []))
-                   for c in self.get_settings().get("channels", []))
-
     def _deliver(self, channel: dict, title: str, text: str, event: dict, picture: Callable | None = None,
                  link: str = "") -> tuple[bool, str]:
         ok, err = send(channel, title, text, picture() if picture else None, opener=self.opener, event=event,

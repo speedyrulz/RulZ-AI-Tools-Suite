@@ -164,10 +164,8 @@ def install_vast_demo(vast) -> None:
     vast.key_source = lambda: 'saved in this app'
     route = [{'route': 'direct', 'host': DEMO_CONN['host'], 'port': DEMO_CONN['port']}]
     vast.list_instances = lambda: [
-        vast.Instance(61204417, 'trainer-5090', 'running', 'RTX 5090', 1, 0.90, 200.0, 64.0, 'vastai/pytorch',
-                      'RulzTrainer', '', route),
-        vast.Instance(61207733, 'comfy-4090', 'running', 'RTX 4090', 1, 0.45, 120.0, 38.0, 'vastai/comfy', 'ComfyUI',
-                      '', route),
+        vast.Instance(61204417, 'trainer-5090', 'running', 'RTX 5090', 1, 0.90, 200.0, 'vastai/pytorch', route),
+        vast.Instance(61207733, 'comfy-4090', 'running', 'RTX 4090', 1, 0.45, 120.0, 'vastai/comfy', route),
     ]
     vast.reachable = lambda conn: True
     vast.reconnect = lambda conn: conn

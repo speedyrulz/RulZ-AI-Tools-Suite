@@ -23,6 +23,7 @@ from rulztrainer import scoreruns
 from rulztrainer.score_folders import BASELINE, TooManyFiles, racer_unprefixed, kind_of, racer_files, step_of
 
 from .answers import JSONResponse
+from .common import as_dict
 from .runs import contained
 from .security import ApiError
 from .subruns import is_subrun
@@ -84,7 +85,6 @@ def count_pictures(folder: Path, racer: dict | None = None) -> dict:
 def register(api, ui, *, json_body, send_file, no_store: dict) -> None:
     hooks = ui.hooks
     keys = StartKeys(keep_for=ANSWERS_KEPT_FOR)
-    ui.score_keys = keys
 
     def reply(data, status: int = 200) -> Response:
         return JSONResponse(data, status_code=status, headers=no_store)
@@ -96,11 +96,6 @@ def register(api, ui, *, json_body, send_file, no_store: dict) -> None:
         if hooks.scorer is None:
             raise ApiError(503, "unavailable", "Score sample folders is not available here.")
         return hooks.scorer
-
-    def as_dict(body) -> dict:
-        if not isinstance(body, dict):
-            raise bad("The body must be a JSON object.")
-        return body
 
     def only(body: dict, allowed: set) -> None:
         extra = sorted(set(body) - allowed)

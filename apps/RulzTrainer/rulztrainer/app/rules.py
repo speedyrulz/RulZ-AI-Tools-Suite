@@ -339,7 +339,6 @@ _LORA_MODE_VALUES = {"auto": "auto", "none": "", "file": "a_file.safetensors"}  
 FAMILY_MODE_VALUES = {"turbo_mode": _LORA_MODE_VALUES, "sample_lora_mode": _LORA_MODE_VALUES,
                       "guidance_lora_mode": _LORA_MODE_VALUES,
                       "adapter_mode": _LORA_MODE_VALUES}
-FORM_FAMILY_KEYS = {v: k for k, v in FAMILY_FORM_KEYS.items()}
 _LABELS: dict[str, str] | None = None
 
 

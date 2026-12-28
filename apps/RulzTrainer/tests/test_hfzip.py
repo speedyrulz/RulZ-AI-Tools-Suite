@@ -946,13 +946,21 @@ def test_an_error_in_the_unzip_loop_kills_unzip_and_its_group_and_leaves_nothing
     script = tmp_path / "unzip"
     script.write_text(f"#!/bin/sh\necho $$ > {pids}.sh\nsleep 600 &\necho $! > {pids}.sleep\nwait\n")
     script.chmod(0o755)
+    noted = [Path(f"{pids}.{name}") for name in ("sh", "sleep")]
+
+    def boom_once_it_runs(*_a):  # on a busy machine the first call can come before the stand-in has started its sleep
+        if all(p.exists() and p.read_text().strip() for p in noted):
+            raise RuntimeError("boom")
+
     for i, child in enumerate(unzip_copies()):
+        for p in noted:
+            p.unlink(missing_ok=True)
         z = zipcrypto_zip(tmp_path / f"z{i}.zip", IMAGES, "secret")
         got = []
 
         def go():
             try:
-                child.system_unzip(str(z), str(tmp_path / f"out{i}"), "secret", progress=_raise_boom,
+                child.system_unzip(str(z), str(tmp_path / f"out{i}"), "secret", progress=boom_once_it_runs,
                                    unzip=str(script))
             except BaseException as e:  # noqa: BLE001
                 got.append(e)

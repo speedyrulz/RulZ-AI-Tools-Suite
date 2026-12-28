@@ -1,5 +1,7 @@
 """Hull's region gains (docs/hull-optimizer.md sections 5.1-5.3): the parts tensor, the LoRA backward and the optimizer's
 excess. The design's M1b tests that need no model."""
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 import torch
@@ -217,13 +219,15 @@ def test_a_map_keeps_its_parts_and_a_mismatch_rebuilds(tmp_path):
     cfg = TrainConfig()
     rm = R.uniform_region_map(96, 96)
     rm.parts, rm.parts_print = R.build_parts(classes(6, 6), 96, 96, None, 1), R.parts_print(cfg, 96, 96)
+    rm.weights_print = "weights"
     path = tmp_path / "x_regions.safetensors"
     R.save_region_map(path, rm)
     back = R.load_region_map(path)
     assert torch.equal(back.parts, rm.parts) and back.parts_print == rm.parts_print
-    assert not R._parts_stale(path, R.parts_print(cfg, 96, 96))
+    item = SimpleNamespace(region_path=path, image=tmp_path / "x.png")
+    assert not R._map_stale(item, cfg, rm.weights_print, R.parts_print(cfg, 96, 96), {})
     cfg.hull_ring_cells = 2
-    assert R._parts_stale(path, R.parts_print(cfg, 96, 96))
+    assert R._map_stale(item, cfg, rm.weights_print, R.parts_print(cfg, 96, 96), {})
 
 
 @pytest.mark.parametrize("change", [dict(flip_augment=True), dict(region_weights=True), dict(multi_gpu="data_parallel"),

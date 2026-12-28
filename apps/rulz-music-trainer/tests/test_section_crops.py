@@ -157,7 +157,9 @@ def test_prepare_cli_and_page_args_carry_timing():
     args = webprep.build_args({**webprep.default_form(), "lyrics": False, "captions": False, "analysis": False,
                                "timing": True, "lyrics_vocals": True})
     assert args[-2:] == ["--lyrics-from", "vocals"]
-    assert "timing" in webprep.STATE_WORDS
+    from rulzmusic.webui.frame import STATUS
+
+    assert STATUS["timing"][0] == "Timing lyrics"
 
 
 # ---- the ACE-Step stage

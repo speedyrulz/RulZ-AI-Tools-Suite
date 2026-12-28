@@ -247,7 +247,8 @@ def _in_videos(db: Database) -> bool:
     return db.one("SELECT 1 FROM faces WHERE from_ms IS NOT NULL LIMIT 1") is not None
 
 
-def cluster(db: Database, threshold: float | None = None, should_stop: Callable[[], bool] | None = None) -> dict:
+def cluster(db: Database, threshold: float | None = None, should_stop: Callable[[], bool] | None = None,
+            since: int | None = None) -> dict:
     """Give the faces without a person one: someone the library knows, or a new group.
 
     The faces in photos first, as if there were no videos (but for the faces in them the user put to someone). Then
@@ -256,10 +257,15 @@ def cluster(db: Database, threshold: float | None = None, should_stop: Callable[
 
     ``should_stop`` is asked while the faces are compared, which takes most of the time (the better part of a minute
     with a hundred thousand of them). When it says yes, Cancelled is raised: the next call goes on with the faces that
-    have no person yet."""
+    have no person yet.
+
+    ``since``: the newest face an earlier pass knew. Only the faces found after it are placed then, and the older ones
+    that look like one of them or are in a "not the same person" answer: thousands that no pass could place are not
+    compared with everyone again. It is for the passes while a scan runs. One without it has to follow, as an older
+    face can look like someone only by now."""
     t = threshold if threshold is not None else db.match_threshold()
-    before = _state(db, t)
-    if before == db.get_setting(_SETTLED):
+    before = _state(db, t) if since is None else None
+    if since is None and before == db.get_setting(_SETTLED):
         return {"assigned": 0, "new_people": 0}
     if not _in_videos(db):
         passes = [("person_id IS NULL", "person_id IS NOT NULL", _two_faces)]
@@ -269,10 +275,10 @@ def cluster(db: Database, threshold: float | None = None, should_stop: Callable[
                    f"person_id IS NOT NULL AND ({_SURE} OR {_BEST_OF_VIDEOS})", _seen_enough)]
     assigned = new_people = 0
     for candidates, known, enough in passes:
-        a, n = _cluster_pass(db, t, candidates, known, enough, should_stop)
+        a, n = _cluster_pass(db, t, candidates, known, enough, should_stop, since)
         assigned, new_people = assigned + a, new_people + n
     db.cleanup_people()
-    if not assigned and _state(db, t) == before:  # nothing left to do, until something here changes
+    if since is None and not assigned and _state(db, t) == before:  # nothing left to do, until something here changes
         db.set_setting(_SETTLED, before)
     return {"assigned": assigned, "new_people": new_people}
 
@@ -384,18 +390,27 @@ def _best_single(block: np.ndarray, known: np.ndarray, starts: np.ndarray) -> np
 
 def _cluster_pass(db: Database, t_assign: float, candidates: str, known_where: str,
                   enough: Callable[[Database, list[int]], bool], should_stop: Callable[[], bool] | None = None,
-                  tries: int = TRIES) -> tuple[int, int]:
+                  since: int | None = None, tries: int = TRIES) -> tuple[int, int]:
     """(faces that got a person, new people). ``candidates`` and ``known_where``: which faces to place, and which to
-    compare them with. ``enough``: whether these faces may be a new person."""
+    compare them with. ``enough``: whether these faces may be a new person. ``since``: see ``cluster``."""
     t_link = t_assign + 0.05  # stricter for building new groups, to avoid chaining strangers together
     check = _checker(should_stop)
 
-    cand_ids, _, cand = db.embeddings(candidates)
+    cand_ids, _, cand = db.embeddings(candidates if since is None else f"{candidates} AND id>{since}")
     if len(cand_ids) == 0:
         return 0, 0
+    pairs = db.not_same_pairs()
+    if since is not None:
+        old_ids, _, old = db.embeddings(f"{candidates} AND id<={since}")
+        # Those of the pairs always: they keep a new face away from the person they were told apart from (_keep_apart).
+        near = np.isin(old_ids, np.array(pairs, np.int64))
+        step = _rows_per_block(len(cand_ids))
+        for lo in range(0, len(old_ids), step):
+            check()
+            near[lo:lo + step] |= (old[lo:lo + step] @ cand.T >= t_link).any(1)
+        cand_ids, cand = np.concatenate([old_ids[near], cand_ids]), np.concatenate([old[near], cand])
     fresh = {r[0] for r in db.q("SELECT id FROM faces WHERE person_id IS NULL AND assigned_by IS NULL")}
     rejected = db.rejected_pairs()
-    pairs = db.not_same_pairs()
     owner = {f: p for f, p in db.q("SELECT id, person_id FROM faces WHERE person_id IS NOT NULL AND id IN "
                                    "(SELECT a FROM not_same UNION SELECT b FROM not_same)")} if pairs else {}
     # A face never goes to a person holding a face it is paired with, just as to one it was rejected from.
@@ -504,7 +519,7 @@ def _cluster_pass(db: Database, t_assign: float, candidates: str, known_where: s
             n_assigned += db.conn.executemany("UPDATE faces SET person_id=?, assigned_by='auto' WHERE id=?",
                                               [(pid, fid) for fid in still]).rowcount
     if again and tries > 1:
-        more, n = _cluster_pass(db, t_assign, candidates, known_where, enough, should_stop, tries - 1)
+        more, n = _cluster_pass(db, t_assign, candidates, known_where, enough, should_stop, since, tries - 1)
         return n_assigned + more, n_new + n
     return n_assigned, n_new
 

@@ -45,6 +45,9 @@ class Hooks:
     probe_steps: Callable[[list, list], dict] | None = None  # webui.probe_steps
     sample_steps: Callable[[list, list, list], dict] | None = None  # webui.sample_steps
     sample_media: Callable[[Any], tuple] | None = None  # webui.sample_media
+    # webui.sample_thumb(picture, grid_thumbs_dir(the run's or test's folder), px): the picture's small copy for a grid,
+    # or None when it has none (the page gets the picture itself)
+    grid_picture: Callable[[Any, Any, int], Any] | None = None
     job_loras: Callable[[Any], list] | None = None  # webui.job_loras
     group_job_loras: Callable[[list], list] | None = None  # webui.group_job_loras
     job_zip: Callable[[str, str], Any] | None = None  # webui._serve_job_zip(job, kind): a FileResponse

@@ -776,8 +776,9 @@ def test_a_batch_that_doesnt_match_falls_back_to_the_exact_reason(lib):
 
 
 def test_adding_100000_photos_to_an_album_undoes_quickly(lib, capsys):
-    lib.conn.executemany("INSERT INTO photos(folder_id, path, taken_at) VALUES(1, ?, 0)",
-                         [(f"C:\\pics\\big{n}.jpg",) for n in range(100_000)])
+    with lib.transaction():  # a commit per row would take minutes on a slow disk
+        lib.conn.executemany("INSERT INTO photos(folder_id, path, taken_at) VALUES(1, ?, 0)",
+                             [(f"C:\\pics\\big{n}.jpg",) for n in range(100_000)])
     ids = [r[0] for r in lib.q("SELECT id FROM photos WHERE path LIKE 'C:\\pics\\big%'")]
     a = lib.create_album("Everything")
     before = dump(lib)
@@ -932,7 +933,8 @@ def test_startup_maintenance_is_quick_with_a_big_history(lib, capsys):
             lib.set_favorite([1], s % 2 == 0)
     steps = [sid for sid, _ in _steps(lib)]
     rows = [(steps[n % 50], "photos", "U", n, None) for n in range(500_000)]
-    lib.conn.executemany("INSERT INTO undo_changes(step_id, tbl, op, k1, k2) VALUES(?,?,?,?,?)", rows)
+    with lib.transaction():  # a commit per row would take minutes on a slow disk
+        lib.conn.executemany("INSERT INTO undo_changes(step_id, tbl, op, k1, k2) VALUES(?,?,?,?,?)", rows)
     orphan = max(steps) + 7
     lib.x("INSERT INTO undo_changes(step_id, tbl, op, k1, k2) VALUES(?, 'photos', 'U', 1, NULL)", (orphan,))
     cid = lib.one("SELECT MAX(id) FROM undo_changes")[0]

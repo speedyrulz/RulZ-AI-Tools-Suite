@@ -567,7 +567,7 @@ def import_found(ctx, parent, found, names: list[str], include_other: bool) -> s
         dialogs.info(parent, "Library is busy", "RulZ is saving scan results right now, so nothing was imported. "
                                                 "Please try again in a moment.")
         return None
-    ctx.data_changed()
+    ctx.data_changed(photos=False)
     text = result_text(done)
     if done.faces:
         text += dialogs.undo_hint(ctx, " This can't be undone." if ctx.db.undo_unavailable else "")

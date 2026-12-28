@@ -44,7 +44,6 @@ log = logging.getLogger("rulzllm")
 PROBES_DIR = "probes"
 STEP_FILE = "step-{}.jsonl"
 PROMPTS_FILE = "prompts.jsonl"  # <job>/probes/prompts.jsonl: what each probe asked, so the answers stand alone
-FINISHES = ("stop", "length", "refused", "oom")
 REFUSE_NO_PROMPT = "no prompt or messages"
 REFUSE_BAD_MESSAGES = "messages is not a list of objects with a role"
 REFUSE_BAD_TOOLS = "tools is not a list"

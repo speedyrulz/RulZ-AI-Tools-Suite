@@ -7,9 +7,10 @@
     steps = step_plan(build.train, tokens_per_step=16384, seed=1234, epoch=0)
 
 The parts: formats.py reads and detects the sources, template.py is the chat-template rule (which tokens are
-trained), cutting.py fits long conversations and windows plain text, heldout.py splits by a stable hash grouped by
-task (and plain-text windows by document, so a document is wholly train or held out), batching.py plans the steps,
-report.py counts. This module ties them together and owns the two public types.
+trained), cutting.py fits long conversations (pool.py: those of a large source in worker processes) and windows plain
+text, heldout.py splits by a stable hash grouped by task (and plain-text windows by document, so a document is wholly
+train or held out), batching.py plans the steps, report.py counts, cache.py keeps finished builds. This module ties
+them together and owns the two public types.
 
 Sample ids are sha256 of (source name, row or window index, content hash), 16 hex characters. The source name is the
 file's name (or <folder>/<path inside it> for a text folder), not the absolute path, so the held-out pick of a dataset
@@ -44,6 +45,7 @@ import logging
 import sys
 from array import array
 from collections import Counter
+from contextlib import closing
 from dataclasses import dataclass
 from functools import partial
 from typing import Callable
@@ -175,20 +177,21 @@ def held_out_key(held_out: list[Sample]) -> str | None:
     return _held_out_hash((s.sample_id, _int_bytes(s.input_ids), _int_bytes(s.labels)) for s in held_out)
 
 
-def build_dataset(cfg_data, tokenizer, *, max_tokens: int, cache_dir=None, cache_write: bool = True, history=None,
-                  only_new: bool = False) -> DatasetBuild:
+def build_dataset(cfg_data, tokenizer, *, max_tokens: int, cache_dir=None, cache_write: bool = True, shared_dir=None,
+                  history=None, only_new: bool = False) -> DatasetBuild:
     """Read every source of `cfg_data` (a DataConfig or a `data:` mapping), render and label the conversations with
     the tokenizer's chat template, fit them into `max_tokens` (`long_sessions`), window plain text, split train /
     held out and report. Bad rows are refused and counted, never fatal; a source that cannot be read raises
     DataError. With `cache_dir` the result is loaded from / stored in that folder (rulzllm.data.cache; `cache_write`
-    False only reads) and the report says `cache`: hit | miss | off. `history` and `only_new`: a run that continues
-    from an earlier one (module docstring)."""
+    False only reads) and the report says `cache`: hit | shared | miss | off. `shared_dir`: the folder all runs share
+    (cache.shared_folder), looked into second and always written. `history` and `only_new`: a run that continues from
+    an earlier one (module docstring)."""
     start = {} if history is None else {"history": history, "only_new": only_new}
-    if cache_dir is not None:
+    if cache_dir is not None or shared_dir is not None:
         from . import cache
 
         build = cache.cached_build(_build, cfg_data, tokenizer, max_tokens=max_tokens, cache_dir=cache_dir,
-                                   write=cache_write, **start)
+                                   write=cache_write, shared_dir=shared_dir, **start)
     else:
         build = _build(cfg_data, tokenizer, max_tokens=max_tokens, **start)
     build.history = history
@@ -394,22 +397,50 @@ def _add_later(more: _Later, first: Sample, is_held: bool, rep: report.SourceRep
 
 AHEAD_ROWS = 256  # conversations tokenized in one call, as long as their messages stay within AHEAD_CHARS
 AHEAD_CHARS = 2_000_000
+WORKER_ROWS, WORKER_CHARS = 64, 400_000  # the same for a group that goes to a worker process (pool.py)
+
+
+def _groups(src_rows: list, most_rows: int, most_chars: int):
+    """The rows in lists of up to `most_rows`, as long as their messages stay within `most_chars` (one row at least)."""
+    start = 0
+    while start < len(src_rows):
+        end, chars = start, 0
+        while end < len(src_rows) and end - start < most_rows and (end == start or chars < most_chars):
+            # everything in a message: in an agent session most of the text can be in the tool calls
+            chars += sum(len(v if isinstance(v, str) else str(v)) for m in src_rows[end].messages for v in m.values())
+            end += 1
+        yield src_rows[start:end]
+        start = end
 
 
 def _looking_ahead(src_rows: list, pieces: Pieces):
     """The rows, one by one; the text of each group of them is tokenized together before its first (Pieces)."""
-    start = 0
-    while start < len(src_rows):
-        end, chars = start, 0
-        while end < len(src_rows) and end - start < AHEAD_ROWS and (end == start or chars < AHEAD_CHARS):
-            # everything in a message: in an agent session most of the text can be in the tool calls
-            chars += sum(len(v if isinstance(v, str) else str(v)) for m in src_rows[end].messages for v in m.values())
-            end += 1
-        if end - start > 1:
-            pieces.look_ahead([(row.messages, row.tools) for row in src_rows[start:end]])
-        yield from src_rows[start:end]
-        start = end
+    for group in _groups(src_rows, AHEAD_ROWS, AHEAD_CHARS):
+        if len(group) > 1:
+            pieces.look_ahead([(row.messages, row.tools) for row in group])
+        yield from group
     pieces.look_ahead([])
+
+
+def _rows_encoded(src: formats.SourceRead, tokenizer, pieces: Pieces, **settings):
+    """(row, what a worker process made of it: pool.encode) of every row, in order. The second is None when this process
+    is to do it: a small source, or workers that failed."""
+    from . import pool
+
+    done, n = 0, pool.workers(src)
+    if n:
+        log.info("Data: %d worker processes prepare %s", n, src.name)
+        groups = _groups(src.rows, WORKER_ROWS, WORKER_CHARS)
+        try:
+            with closing(pool.encode(groups, tokenizer, n, **settings)) as answers:
+                for answer in answers:
+                    yield src.rows[done], answer
+                    done += 1
+        except pool.PoolError as e:
+            log.warning("Data: the worker processes failed (%s); this process prepares the other %d rows of %s", e,
+                        len(src.rows) - done, src.name)
+    for row in _looking_ahead(src.rows[done:], pieces):
+        yield row, None
 
 
 def _conversation_samples(src: formats.SourceRead, kind: str, tokenizer, rep: report.SourceReport, seen: set[str],
@@ -423,13 +454,14 @@ def _conversation_samples(src: formats.SourceRead, kind: str, tokenizer, rep: re
 
     out = []
     pieces = Pieces(tokenizer)
-    for row in _looking_ahead(src.rows, pieces):
+    for row, answer in _rows_encoded(src, tokenizer, pieces, max_tokens=max_tokens, long_sessions=long_sessions,
+                                     messages=collector is not None):
         sid = sample_id(src.name, row.index, row.content_hash)
         if sid in seen:
             refuse(row.index, REFUSE_DUPLICATE)
             continue
-        enc = cutting.encode_conversation(tokenizer, row.messages, row.tools, max_tokens=max_tokens,
-                                          long_sessions=long_sessions, pieces=pieces)
+        enc = answer[0] if answer is not None else cutting.encode_conversation(
+            tokenizer, row.messages, row.tools, max_tokens=max_tokens, long_sessions=long_sessions, pieces=pieces)
         if isinstance(enc, cutting.Refusal):
             refuse(row.index, enc.reason, enc.full_length)
             continue
@@ -456,8 +488,9 @@ def _conversation_samples(src: formats.SourceRead, kind: str, tokenizer, rep: re
         if collector is not None:
             collector.keep_conversation(s, row.index, enc, left_out=dropped)
         if has_parts:
-            encs, unstable = cutting.later_parts(tokenizer, row.messages, row.tools, enc, max_tokens=max_tokens,
-                                                 last_reply=formats.is_chat_export(row.meta), pieces=pieces)
+            encs, unstable = answer[1] if answer is not None else cutting.later_parts(
+                tokenizer, row.messages, row.tools, enc, max_tokens=max_tokens,
+                last_reply=formats.is_chat_export(row.meta), pieces=pieces)
             later[sid] = _Later([_Part(
                 Sample(sample_id=sample_id(src.name, row.index, f"{row.content_hash}\x00part {k}"),
                        source=str(src.file), kind=kind, task_id=row.task_id, input_ids=ints(e.input_ids),

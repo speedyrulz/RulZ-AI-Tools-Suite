@@ -1071,7 +1071,8 @@ def test_a_retried_job_can_be_cancelled_while_it_runs(tab, tmp_path, monkeypatch
 
     def until_cancelled(job):
         wait(lambda: job.cancelling)
-        job.stop_if_cancelled()
+        if job.cancelling:
+            raise jobs.JobCancelled
 
     async def go():
         client = tab.open()
