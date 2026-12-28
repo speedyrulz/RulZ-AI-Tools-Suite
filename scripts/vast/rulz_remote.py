@@ -28,6 +28,7 @@ from __future__ import annotations
 import argparse
 import base64
 import errno
+import functools
 import hashlib
 import io
 import json
@@ -41,6 +42,7 @@ import tarfile
 import threading
 import time
 import uuid
+import zlib
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
@@ -67,12 +69,14 @@ AGENT_COMMANDS = {"status", "jobs", "job", "log", "probes", "config", "start", "
                   "fetch-state", "watchdog", "dataset-unzip", "unzip-state", "unzip-stop", "cache-pack",
                   "cache-pack-state", "cache-place", "cache-state", "proof", "drive-hash", "drive-put",
                   "drive-state"}  # rulz_agent.py's
-CONFIG_SLOT = b'SENT_CONFIG = ""'  # the line of rulz_agent.py that takes a local config
+AGENT = HERE / "rulz_agent.py"
+CONFIG_SLOT = b'SENT_CONFIG = ""'  # rulz_agent.py without a local config; agent_program says it before the program
 SSH_FAILED = 255  # ssh's own exit status: it could not connect, or the connection dropped
 TIMED_OUT = 124  # the exit status Remote.run reports for a call that got no answer in its timeout (as timeout(1))
 # rulztrainer/livereq.py's: a Save now or Sample now that may or may not have got there
 NO_ANSWER = "No answer came back: it may have arrived. Look for the new file before asking again."
 SHORT_CALL_TIMEOUT = 120  # seconds for a snapshot, status or stop: ssh alive but hung must not wait for ever
+FEED_STALL = 900  # seconds in which ssh takes nothing more of what Remote.feed() has for it (a dead line ends in 2 min)
 SHORT_COMMANDS = {"status", "jobs", "job", "log", "probes", "config", "stop", "ask", "queue", "snapshot", "record",
                   "webui", "files", "poll", "test-status", "test-stop", "file-state", "file-fetch", "fetch-state",
                   "watchdog", "dataset-unzip", "unzip-state", "unzip-stop", "cache-pack", "cache-pack-state",
@@ -252,13 +256,24 @@ def saved_connection(wanted: int | None) -> dict | None:
     return conn if wanted in (None, conn.get("id")) else None
 
 
+@functools.lru_cache(maxsize=1)
+def _packed_agent(path: Path, stamp: tuple) -> bytes:
+    """rulz_agent.py without its CONFIG_SLOT, compressed and as base64: kept while the file is the same (stamp)."""
+    source = path.read_bytes()
+    if CONFIG_SLOT not in source:
+        raise RuntimeError("rulz_agent.py has no place for a config")
+    return base64.b64encode(zlib.compress(source.replace(CONFIG_SLOT, b"", 1), 9))
+
+
 def agent_program(config: bytes | None = None) -> bytes:
-    """rulz_agent.py as it is piped to the instance, a local config written into it. A config can't go on the command
-    line: Git for Windows' ssh cuts a command at about 8190 characters, with no error and exit status 0."""
-    source = (HERE / "rulz_agent.py").read_bytes()
-    if config is None:
-        return source
-    return source.replace(CONFIG_SLOT, b'SENT_CONFIG = "' + base64.b64encode(config) + b'"', 1)
+    """rulz_agent.py as it is piped to `python3 -` on the instance, with a local config: a short program that unpacks
+    the agent and runs it in its own place. It goes along with every call, a look every 20 seconds included, so it goes
+    packed: 0.09 MB instead of 0.23. It is a text for the same `python3 -`, not raw bytes for a `python3 -c "..."`:
+    the command line, which each ssh for Windows quotes in its own way, stays as it was. A config can't go on the
+    command line: Git for Windows' ssh cuts a command at about 8190 characters, with no error and exit status 0."""
+    st = AGENT.stat()
+    return b'import base64,zlib\nSENT_CONFIG = "%b"\nexec(zlib.decompress(base64.b64decode("%b")))\n' % (
+        base64.b64encode(config or b""), _packed_agent(AGENT, (st.st_mtime_ns, st.st_size)))
 
 
 class Remote:
@@ -293,6 +308,53 @@ class Remote:
             self.conn = find_connection(self.instance, self.key, self.remember)
             done = once()
         return done
+
+    def feed(self, shell: str, blocks, tick, stall: float = FEED_STALL) -> int:
+        """The command over ssh, once, with the bytes of `blocks` (a generator) as its stdin while they are read: one
+        connection for a file of any size, and never all of it in memory. Its exit status; TIMED_OUT when ssh took
+        nothing for `stall` seconds. tick() is called about twice a second, in this thread; an error of it, or of
+        blocks (read in another thread), ends ssh and is raised here. What got there by then stays there."""
+        proc = subprocess.Popen(self.command(shell), stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL)
+        moved, failed = [time.monotonic()], []
+
+        def write():
+            try:
+                for block in blocks:
+                    try:
+                        proc.stdin.write(block)
+                    except OSError:  # ssh has ended: its exit status is the answer
+                        return
+                    moved[0] = time.monotonic()
+            except BaseException as e:  # noqa: BLE001  (raised below, in the caller's thread)
+                failed.append(e)
+                proc.kill()  # (before the pipe closes, which would look like the end of the file)
+            finally:
+                blocks.close()  # (its file)
+                try:
+                    proc.stdin.close()
+                except OSError:
+                    pass
+
+        writer = threading.Thread(target=write, name="ssh-feed", daemon=True)
+        writer.start()
+        code = None
+        try:
+            while code is None:
+                try:
+                    code = proc.wait(timeout=0.5)
+                except subprocess.TimeoutExpired:
+                    tick()
+                    if time.monotonic() - moved[0] > stall:
+                        code = TIMED_OUT
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            writer.join(timeout=10)
+        if failed:
+            raise failed[0]
+        return code
 
     def agent(self, *args: str, config: bytes | None = None, retry: bool = True,
               timeout: float | None | str = "auto") -> subprocess.CompletedProcess:

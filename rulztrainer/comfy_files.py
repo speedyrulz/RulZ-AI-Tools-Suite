@@ -13,10 +13,11 @@ import dataclasses
 import logging
 from pathlib import Path
 
-from .config import (ARCH_GUIDANCE_LORA, ARCH_SAMPLE_LORA, ARCH_SAMPLE_MODEL, ARCH_TRAINING_ADAPTER, ARCH_TURBO, COMFY_DIFFUSION_FILES, COMFY_DIFFUSION_QUANTS, COMFY_REPOS,
+from .config import (ARCH_GUIDANCE_LORA, ARCH_SAMPLE_MODEL, ARCH_TRAINING_ADAPTER, ARCH_TURBO, COMFY_DIFFUSION_FILES, COMFY_DIFFUSION_QUANTS, COMFY_REPOS,
                      COMFY_TEXT_ENCODER_FILES, COMFY_TEXT_ENCODER_QUANTS, COMFY_VAE_FILES, SDXL_SINGLE_FILE, TrainConfig)
 from .config import (COMFY_DEFAULT_QUANT, COMFY_TEXT_ENCODER_REPOS, COMFY_VAE_REPOS, MGIT_FILE, MGIT_REPO,
                      WAN22_14B_FAMILIES, training_adapter_for, training_adapter_in_finetune)
+from .config import COMFY_QUANT_NAMES, auto_sample_lora, auto_turbo_entry, preview_recipe_for
 
 log = logging.getLogger("rulztrainer")
 
@@ -95,9 +96,10 @@ def auto_turbo(cfg: TrainConfig, fam: str | None = None) -> tuple[str, str] | No
     from .archs import guess_arch_name
 
     fam = fam or guess_arch_name(cfg)
-    if fam not in ARCH_TURBO or cfg.samples_on_distilled_model():
+    entry = auto_turbo_entry(fam, cfg.preview_recipe)
+    if entry is None or cfg.samples_on_distilled_model():
         return None
-    return ARCH_TURBO[fam]["repo"], ARCH_TURBO[fam]["file"]
+    return entry["repo"], entry["file"]
 
 
 def auto_turbo_2(cfg: TrainConfig, fam: str | None = None) -> tuple[str, str] | None:
@@ -110,6 +112,26 @@ def auto_turbo_2(cfg: TrainConfig, fam: str | None = None) -> tuple[str, str] | 
     if cfg.turbo_lora != "auto" or fam not in WAN22_14B_FAMILIES or cfg.samples_on_distilled_model():
         return None
     return ARCH_TURBO[fam]["repo"], ARCH_TURBO[fam]["file_2"]
+
+
+def _recipe_model_file(cfg: TrainConfig, fam: str) -> tuple[str, str] | None:
+    """(repo, file) of the preview recipe's sampling model as one of Comfy-Org's single files (model_source "files"):
+    Fizgig renders Z-Image Base and FLUX 3 Klein Base on their distilled file, not a whole diffusers repo. None without
+    the recipe, for a sampling model of the user's own, and for one with no such file (Anima Turbo: its own rule)."""
+    model = preview_recipe_for(fam, cfg.preview_recipe).get("model")
+    if (not model or cfg.model_source != "files" or cfg.finetune  # (a fine-tune renders itself)
+            or cfg.sample_model_path.strip().rstrip("/").lower() != model["path"].lower()):
+        return None
+    pattern = COMFY_DIFFUSION_FILES.get(model["path"])
+    if pattern is None:
+        return None
+    # the training model's format where the sampling model has it, else int8 (which both have)
+    quant = _file_quant(fam, cfg.model_file_quant)
+    has = pattern if isinstance(pattern, dict) else COMFY_DIFFUSION_QUANTS[fam]
+    quant = quant if quant in has else "int8_convrot"
+    if isinstance(pattern, dict):
+        return pattern[quant]
+    return COMFY_REPOS[fam], pattern.format(quant=COMFY_QUANT_NAMES.get(fam, {}).get(quant, quant))
 
 
 def planned_downloads(cfg: TrainConfig) -> list[tuple[str, str, str]]:
@@ -159,8 +181,6 @@ def planned_downloads(cfg: TrainConfig) -> list[tuple[str, str, str]]:
             if model_quant not in COMFY_DIFFUSION_QUANTS[fam]:
                 raise ValueError(f"model_file_quant {cfg.model_file_quant!r}: {COMFY_REPOS[fam]} has "
                                  f"{', '.join(COMFY_DIFFUSION_QUANTS[fam])}")
-            from .config import COMFY_QUANT_NAMES
-
             quant = COMFY_QUANT_NAMES.get(fam, {}).get(model_quant, model_quant)
             if isinstance(pattern, dict):  # one repo per format (FLUX.2 Klein's, Z-Image's)
                 if quant not in pattern:  # (Z-Image Base has no nvfp4 file)
@@ -197,10 +217,13 @@ def planned_downloads(cfg: TrainConfig) -> list[tuple[str, str, str]]:
         # the family's default sampling model: fetched with the other files, so a gated repo stops the start of the run
         # and not its first sample
         out.append(("sample_model_path", default["path"], default["file"]))
+    if named := _recipe_model_file(cfg, fam):
+        out.append(("sample_model_path", *named))
     if cfg.turbo_lora_2 == "auto" and (turbo := auto_turbo_2(cfg, fam)):
         out.append(("turbo_lora_2", *turbo))
-    if cfg.sample_lora == "auto" and fam in ARCH_SAMPLE_LORA and cfg.samples_on_base_model():
-        out.append(("sample_lora", ARCH_SAMPLE_LORA[fam]["repo"], ARCH_SAMPLE_LORA[fam]["file"]))
+    look = auto_sample_lora(fam, cfg.preview_recipe)
+    if cfg.sample_lora == "auto" and look and cfg.samples_on_base_model():
+        out.append(("sample_lora", look["repo"], look["file"]))
     if cfg.guidance_lora == "auto" and fam in ARCH_GUIDANCE_LORA:
         out.append(("guidance_lora", ARCH_GUIDANCE_LORA[fam]["repo"], ARCH_GUIDANCE_LORA[fam]["file"]))
     if (cfg.training_adapter == "auto" and fam in ARCH_TRAINING_ADAPTER

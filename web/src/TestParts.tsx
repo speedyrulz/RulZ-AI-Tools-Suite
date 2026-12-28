@@ -50,7 +50,7 @@ function InstancePick({ where, id, cid, info, label, slot, note, onUse, onClose 
             <h2 className="cp-panel__title">Pick this file</h2>
             <p className="cp-panel__sub"><span className="cp-swatch" style={{ background: look.token }} aria-hidden />{label}</p>
           </div>
-          <button type="button" className="rz-iconbtn" aria-label="Close" onClick={onClose}><I.X className="rz-icon" aria-hidden /></button>
+          <button type="button" className="rz-iconbtn" aria-label="Close" title="Close" onClick={onClose}><I.X className="rz-icon" aria-hidden /></button>
         </div>
         <div className="cp-panel__body">
           <p className="cp-hint">{note}. The file the test used: {info.file}{info.step != null ? ` (step ${info.step.toLocaleString('en-US')})` : ''}.{info.run_id != null ? ' The run is not renamed.' : ''}</p>
@@ -133,7 +133,7 @@ function PickWaiting({ box, label, error, onClose, onRetry }: { box: RefObject<H
             <h2 className="cp-panel__title">Pick this file</h2>
             <p className="cp-panel__sub">{label}</p>
           </div>
-          <button type="button" className="rz-iconbtn" aria-label="Close" onClick={onClose}><I.X className="rz-icon" aria-hidden /></button>
+          <button type="button" className="rz-iconbtn" aria-label="Close" title="Close" onClick={onClose}><I.X className="rz-icon" aria-hidden /></button>
         </div>
         <div className="cp-panel__body">
           {!error && <p className="cp-note"><I.Info className="rz-icon" aria-hidden />Looking for the file.</p>}

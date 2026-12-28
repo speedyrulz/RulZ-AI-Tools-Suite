@@ -15,6 +15,7 @@ import re
 from pathlib import Path
 from typing import Callable
 
+from rulztrainer.app.rules import classic_recipe
 from rulztrainer.config import TrainConfig
 
 APP_ROOT = Path(__file__).resolve().parents[2]  # apps/RulzTrainer (webui.ROOT)
@@ -252,7 +253,7 @@ def classic_to_draft(classic: dict) -> dict:
     set_up = bool(classic.get("wizard_set_up", False)) and (goal is None or goal in WIZARD_GOALS)
     guide = {"set_up": set_up, "goal": goal,
              "model_auto": classic.get("wizard_model_auto"), "kinds": classic.get("wizard_kinds")}
-    return {"form": dict(classic["form"]), "base": classic.get("base"), "engine": engine, "kept": kept,
+    return {"form": classic_recipe(dict(classic["form"])), "base": classic.get("base"), "engine": engine, "kept": kept,
             "guide": guide}
 
 

@@ -58,7 +58,7 @@ from .config import AUTOMAGIC, KEEL, KEEL_FB, ON_A5, REMOVED_OPTIMIZERS, MUON_ED
     alpha_lr_factor, SELF_SETTING_RATE, _saved_alpha_cfg, parse_prodigyplus_args, PRODIGYPLUS_DEFAULT_ARGS, \
     keel_band_weights, keel_consensus_mode, weight_noise_reason, module_dropout_reason
 from . import schedulefree
-from .config import ARCH_GUIDANCE_LORA, EVERY_KEYS, side_to_mp, training_adapter_in_finetune
+from .config import ARCH_GUIDANCE_LORA, EVERY_KEYS, PREVIEW_SAMPLER_FAMILIES, preview_recipe_for, side_to_mp, training_adapter_in_finetune
 from . import high_noise
 from .dataset import (BucketBatcher, augment_items, cache_latents, cache_text, describe_sides, drop_other_latents,
                       drop_unreadable, dropout_text_path, dropout_texts, ideogram4_caption_warning, items_for_side,
@@ -80,6 +80,8 @@ log = logging.getLogger("rulztrainer")
 _MD_LOCK = threading.Lock()  # (data-parallel threads reach module_dropout's first log line together)
 DP_COMPILE_QUIET_STEPS = 3  # data parallel + compile: serial steps without a new graph before going parallel
 BOARD_STEP_SECONDS = 0.3  # a render's step counter is written to status.json at most this often (_Board.step)
+STATUS_STEP_SECONDS = 0.5  # and the training steps' figures at most this often (Status.update)
+RENDER_PNG_LEVEL = 1  # rendered pictures: the GPU waits while one is packed, and PNG keeps every pixel at any level
 START_CONDITIONS = 8  # encoded I2V start pictures kept in RAM (Trainer._start_condition)
 START_SETTLED_NS = 2_000_000_000  # one is kept only when its file is at least this old
 _START_LOCK = threading.Lock()  # (the GPUs of a round share them)
@@ -111,7 +113,10 @@ def render_frames(trainer, what: str = "still") -> int:
 def render_prompt(trainer, prompt: str, what: str = "still") -> str:
     """The prompt as a sample / probe render reads it and the text cache holds it (a clip's carries its length)."""
     frames = render_frames(trainer, what)
-    return trainer.arch.render_prompt(prompt, frames) if frames > 1 and prompt else prompt
+    prompt = trainer.arch.render_prompt(prompt, frames) if frames > 1 and prompt else prompt
+    if not getattr(getattr(trainer, "cfg", None), "preview_recipe", ""):
+        return prompt
+    return trainer.arch.preview_prompt(trainer.cfg, prompt)
 
 
 def render_negative(trainer, what: str = "still") -> str:
@@ -497,6 +502,7 @@ class Status:
 
         self.path = path
         self.lock = threading.RLock()  # GPU worker threads report progress concurrently
+        self.written = -math.inf  # when the file was last written (time.monotonic)
         self.data = {"stage": "starting", "step": 0, "total": 0, "loss": None, "avg_loss": None,
                      "elapsed": 0.0, "eta": None, "samples": [], "saved": [], "error": None, "done": False,
                      "losses": [], "states": [], "stage_since": time.time(), "stage_frac": None}
@@ -512,11 +518,13 @@ class Status:
                 kw.setdefault("stage_frac", None)
             self.data.update(kw)
 
-    def update(self, **kw):
-        """note() and the write."""
+    def update(self, every: float = 0.0, **kw):
+        """note() and the write. every: write only when the last write is that many seconds ago (the figures of each
+        optimizer step: a write is the whole file, which grows with the run's probes and samples)."""
         with self.lock:
             self.note(**kw)
-            self.write()
+            if every <= 0 or time.monotonic() - self.written >= every:
+                self.write()
 
     def write(self):
         """Atomic replace with retries: on Windows a reader (the WebUI poll) can briefly lock the target."""
@@ -530,11 +538,13 @@ class Status:
             try:
                 tmp.write_text(payload, encoding="utf-8")
                 tmp.replace(self.path)
+                self.written = time.monotonic()
                 return
             except OSError:
                 time.sleep(0.02 * (attempt + 1))
         try:  # last resort: non-atomic write; a torn read is handled by the UI's JSON error check
             self.path.write_text(payload, encoding="utf-8")
+            self.written = time.monotonic()
         except OSError as e:
             log.debug("status write skipped: %s", e)
 
@@ -1660,12 +1670,9 @@ class Trainer(RaceParallelMixin):
         return render_prompt(self, prompt, what)
 
     def negative_prompt(self, what: str = "still") -> str:
-        """The sample / probe negative prompt: the config's, or the architecture's default (FIBO 2.0: the null
-        caption; PAN 2: its structured negative for the render's length)."""
-        if self.cfg.sample_negative:
-            return self.cfg.sample_negative
-        frames = render_frames(self, what)
-        return self.arch.render_negative(frames) if frames > 1 else self.arch.default_negative
+        """The sample / probe negative prompt: the config's, else the preview recipe's, else the architecture's default
+        (FIBO 2.0: the null caption; PAN 2: its structured negative for the render's length)."""
+        return self.arch.preview_negative(self.cfg, render_frames(self, what))
 
     def side_devices(self) -> list[str]:
         """GPUs that side jobs (samples, probes, caching, SAM 3 masks) are split across."""
@@ -2729,6 +2736,8 @@ class Trainer(RaceParallelMixin):
             log.warning("sample_model_path is ignored for a fine-tune: samples and probes render the fine-tuned model "
                         "itself")
             cfg.sample_model_path = ""
+        for m, _, _ in self.replicas:  # (the reward stage renders on them even with a sampling model)
+            self._set_preview_recipe(m)
         if not cfg.sample_model_path:
             for m, _, _ in self.replicas:
                 self._attach_sampling_loras(m)
@@ -3611,7 +3620,8 @@ class Trainer(RaceParallelMixin):
                 id_extra = {**id_extra, **wn_stats}
             if self._lr_resets_total > 0:
                 id_extra = {**id_extra, "lr_resets": self._lr_resets_total}
-            self.status.update(step=compute_done if self.race is not None else step,
+            self.status.update(every=STATUS_STEP_SECONDS if step < cfg.steps else 0.0,  # (the last one always)
+                               step=compute_done if self.race is not None else step,
                                total=self.race.estimate["total"] if self.race is not None else cfg.steps,
                                loss=accum_loss, avg_loss=avg, elapsed=elapsed, eta=eta, lr=lr_now,
                                losses=losses[-2000:],
@@ -6477,9 +6487,17 @@ class Trainer(RaceParallelMixin):
         pair.turbo_lora_attached = True
         self.lightning = dict(files)
 
+    def _set_preview_recipe(self, model) -> None:
+        """Tell a model which preview recipe it renders with (the samplers and arch.sample_sigmas read it, as they read
+        turbo_lora_attached). Nothing is set for the trainer's own recipe ("")."""
+        recipe = getattr(self.cfg, "preview_recipe", "")
+        if recipe and getattr(self.arch, "name", "") in PREVIEW_SAMPLER_FAMILIES:
+            model.preview_recipe = recipe
+
     def _attach_sampling_loras(self, model) -> None:
         """Attach the sampling-only LoRAs (turbo + optional secondary) to a model."""
         cfg = self.cfg
+        self._set_preview_recipe(model)
         if getattr(self, "pair", None) is not None and model is self.pair:
             self._attach_lightning_pair(model)
             if cfg.sample_lora and cfg.sample_lora != "auto":
@@ -6492,9 +6510,13 @@ class Trainer(RaceParallelMixin):
                                       ("Sampling LoRA", cfg.sample_lora, cfg.sample_lora_strength)):
             if path and path != "auto":  # auto: resolve_downloads picks the file (or none) before the model loads
                 self.arch.check_lora_file(path, model=model)
-                n = lora_mod.attach_extra_lora(model, path, strength,
-                                               rename=getattr(self.arch, "lora_module_name", None),
-                                               convert=getattr(self.arch, "extra_lora_converter", None))
+                # a preview recipe applies MiniMax H3's AdaLN layers to a pruned model too, as Fizgig does
+                h3 = getattr(self.arch, "name", "") == "minimax_h3"
+                adaln = {"adaln": True} if h3 and getattr(cfg, "preview_recipe", "") else {}
+                rename = (self.arch.sampling_lora_rename(cfg) if getattr(cfg, "preview_recipe", "")
+                          else getattr(self.arch, "lora_module_name", None))
+                n = lora_mod.attach_extra_lora(model, path, strength, rename=rename,
+                                               convert=getattr(self.arch, "extra_lora_converter", None), **adaln)
                 log.info("%s %s: matched %d modules (strength %g, sampling only)", label, path, n, strength)
                 if not n:  # a LoRA of another model (a Krea 2 turbo LoRA kept after switching to MOSS-Image)
                     raise ValueError(f"The {label} {path} matches no layer of this {self.arch.label} model: pick one "
@@ -6522,7 +6544,10 @@ class Trainer(RaceParallelMixin):
         them, a few steps or no guidance without one leaves them unfinished."""
         cfg = self.cfg
         distilled = bool(cfg.turbo_lora) or cfg.samples_on_distilled_model()
-        steps0, cfg0 = self.arch.default_sample_steps, self.arch.default_sample_cfg
+        recipe = preview_recipe_for(getattr(self.arch, "name", ""), getattr(cfg, "preview_recipe", ""))
+        full = recipe.get("full")  # (its own settings without a turbo LoRA: never warned about)
+        steps0, cfg0 = full or (self.arch.default_sample_steps, self.arch.default_sample_cfg)
+        turbo_cfg = recipe.get("turbo", {}).get("cfg") if cfg.turbo_lora else None  # (MOSS-Image's turbo uses CFG 2)
         grid = getattr(self.arch, "distilled_sample_steps", None)
         sampling = bool(cfg.sample_prompts) or bool(getattr(self, "edit_pairs", None))
         levels = cfg.sample_levels()
@@ -6535,10 +6560,10 @@ class Trainer(RaceParallelMixin):
                 continue
             if grid and steps != grid:
                 log.warning(distilled_steps_message(what, steps, grid, self.arch.label))
-            if distilled and guidance != 1.0:
+            if distilled and guidance != 1.0 and guidance != turbo_cfg:
                 log.warning("%s use CFG %g with a turbo (distilled) sampler, which samples without guidance: set CFG "
                             "1 or the images come out overcooked", what, guidance)
-            elif not distilled and (steps < 12 or guidance <= 1.0):
+            elif not distilled and (steps < 12 or guidance <= 1.0) and (steps, guidance) != full:
                 log.warning("%s render %d steps at CFG %g without a turbo LoRA or turbo sampling model, so they come "
                             "out unfinished; %s samples at %d steps, CFG %g", what, steps, guidance, self.arch.label,
                             steps0, cfg0)
@@ -6702,14 +6727,15 @@ class Trainer(RaceParallelMixin):
                 clips.save_clip(clips.clip_path(job.out_path), frames, self.arch.video_fps)  # first: the gallery
                 if sound is not None:
                     self._save_sound_clip(slot, job, frames, sound)
-                Image.fromarray(frames[clips.still_index(len(frames))]).save(job.out_path)  # watches the stills
+                Image.fromarray(frames[clips.still_index(len(frames))]).save(  # watches the stills
+                    job.out_path, compress_level=RENDER_PNG_LEVEL)
             else:
                 img = self.arch.decode_latents(slot.vae, lat)[0]
                 arr = ((img.permute(1, 2, 0).float().cpu().numpy() + 1) * 127.5).round().clip(0, 255).astype("uint8")
                 # sample_downscale: samples and likeness probes are saved (and scored) at 1/n of the rendered size;
                 # self-training pictures train at the size they render, so they keep it
                 factor = 1 if job.kind == "selftrain" else cfg.sample_downscale
-                reduce_render(Image.fromarray(arr), factor).save(job.out_path)
+                reduce_render(Image.fromarray(arr), factor).save(job.out_path, compress_level=RENDER_PNG_LEVEL)
             board.set(slot.device, f"{job.label} done")
             return str(job.out_path)
 
@@ -8498,6 +8524,8 @@ class Trainer(RaceParallelMixin):
         steps_t = cfg.reward_sample_steps or cfg.probe_steps
         dev = norm_device(self.device)
         skip = [cfg.sample_skip_layer] if self.arch.name == "moss_image" and cfg.sample_skip_layer >= 0 else None
+        if getattr(model, "preview_recipe", "") and getattr(model, "turbo_lora_attached", False):
+            skip = None  # Fizgig's turbo previews skip no layer
         neg_row = load_text_embeds(policy_text_cfg(cfg), self.negative_prompt())  # (the policy is the model that trains)
         out_dir = self.job_dir / "reward"
         out_dir.mkdir(exist_ok=True)
@@ -8557,7 +8585,7 @@ class Trainer(RaceParallelMixin):
                     img = self.arch.decode_latents(vae, xs[-1][k:k + 1])[0]
                     arr = ((img.permute(1, 2, 0).float().cpu().numpy() + 1) * 127.5).round().clip(0, 255)
                     path = out_dir / f"step{step0 + s:06d}_{k}.png"
-                    Image.fromarray(arr.astype("uint8")).save(path)
+                    Image.fromarray(arr.astype("uint8")).save(path, compress_level=RENDER_PNG_LEVEL)
                     rewards.append(self._reward_of(path, prompt, scale))
                 vae = None
                 self._park_vae()

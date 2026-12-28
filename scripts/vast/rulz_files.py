@@ -4,10 +4,10 @@
 Three routes, all ending in models/sent/<sha256[:12]>/<name> (a folder: models/sent/<tree digest12>/<name>/) with a
 record on the instance, so a file that is already there at its size is skipped:
 
-- Straight upload over ssh, resumable: `file-state` says how many bytes of <name>.part are there, the rest goes in 64 MB
-  pieces (Remote.run, a shell command: the agent's program already takes stdin), a dropped connection asks again and
-  goes on, `file-done` checks size and sha256 and renames. Folders: files of 64 MB or more go the same way one by one,
-  the rest by rulz_remote.send (staged), then `file-done --tree`.
+- Straight upload over ssh, resumable: `file-state` says how many bytes of <name>.part are there, the rest goes in one
+  connection (Remote.feed, a shell command: the agent's program already takes stdin), a dropped connection asks again
+  and goes on, `file-done` checks size and sha256 and renames. Folders: files of 64 MB or more go the same way one by
+  one, the rest by rulz_remote.send (staged), then `file-done --tree`.
 - Hugging Face bucket: the PC uploads to the bucket, asks huggingface.co for the signed address WITHOUT following its
   redirect (the token stays on this PC), and gives only that short-lived address to the instance (`file-fetch`, on ssh
   stdin), which downloads it in ranges over 16 connections.
@@ -40,13 +40,13 @@ if str(HERE) not in sys.path:
 
 import rulz_remote as rr  # noqa: E402
 
-PIECE = 64 * 1024 * 1024  # bytes per ssh piece
+BLOCK = 1024 * 1024  # bytes read of a file, and handed to ssh, at a time
+PIECE = 64 * 1024 * 1024  # bytes of a file that must get through before the count of drops starts again
 LARGE = 64 * 1024 * 1024  # files of this size or more of a folder go one by one
 SENT = "models/sent"
 BUCKET_PREFIX = "rulz-trainer"
 FIRST_POLL = 0.5  # seconds before the first look at a download on the instance, doubled each time up to `poll`
 MAX_FAILURES = 10  # consecutive dropped connections before a transfer gives up
-PUT_TIMEOUT = 3600  # seconds one 64 MB piece may take
 BATCH_FILES = 20  # small files per staged send: its shell command must stay short (ssh cuts one at ~8190 characters)
 BATCH_BYTES = 64 * 1024 * 1024
 BUCKET_BATCH_FILES = 16
@@ -244,7 +244,7 @@ def target_for(path, *, home=None, progress=None, cancel=None) -> dict:
 # ---------------------------------------------------------------- talking to the agent on the instance
 
 def put_command(dest: str, offset: int) -> str:
-    """The shell command for one piece (the piece is its stdin): refused (exit 1) unless <dest>.part is exactly `offset`
+    """The shell command for the rest of a file (its stdin): refused (exit 1) unless <dest>.part is exactly `offset`
     bytes long, else appended. In braces, so a failed `cd` of Remote.command never lets it run elsewhere."""
     check_dest(dest)
     return (f"{{ P={shlex.quote(dest + '.part')}; D={shlex.quote(posixpath.dirname(dest))}; "
@@ -279,7 +279,7 @@ def agent_call(remote, *args: str, config: bytes | None = None, timeout=None) ->
 
 class _Retry:
     """The consecutive-failure budget of one transfer: MAX_FAILURES drops in a row end it; ok() starts it again (a
-    file: each piece that gets through; a folder: the first answer, then only fewer files missing than ever before,
+    file: each PIECE that gets through; a folder: the first answer, then only fewer files missing than ever before,
     upload_tree)."""
 
     def __init__(self, sleep, cancel):
@@ -347,26 +347,45 @@ def _tree_state(data, by_rel: dict) -> list[dict]:
 
 
 def _too_much(sent: int, more: int, total: int, piece: int, what: str) -> None:
-    """Refused before `more` bytes go up when that would take the bytes that got through (`sent`) past twice the
-    total and a piece: the instance keeps asking for the same bytes. (Drops are not counted: MAX_FAILURES in a row
-    end the transfer as "ssh". In a file a piece that gets through starts that count again, so an instance that
-    drops pieces on purpose can make at most about MAX_FAILURES times that many bytes go out; in a folder the first
-    answer does, then only fewer files missing than ever before, at most once per file. A large file of a folder
-    counts once here per time it is asked for, and upload_file caps its own pieces the same way.)"""
+    """Refused before `more` bytes go up when that would take what went up already (`sent`) past twice the total and a
+    piece: the instance keeps asking for the same bytes. Twice, because a copy that arrives changed is sent once more.
+    In a file every byte handed to ssh counts, also those of a connection that dropped (a drop costs an honest line
+    the 2 MB or so that were on their way). In a folder the copies that got through count; the drops are counted by
+    _Retry: the first answer starts that count again, then only fewer files missing than ever before, at most once per
+    file. A large file of a folder counts once here per time it is asked for, and upload_file caps its own bytes the
+    same way."""
     if sent + more > 2 * total + piece:
         raise FilesError(f"{what}: the instance keeps asking for the same bytes, so the upload stopped "
-                         f"({sent} bytes got through for {total}).", "remote")
+                         f"({sent} bytes went up for {total}).", "remote")
 
 
 # ---------------------------------------------------------------- straight upload
 
+def _rest(path: Path, have: int, size: int, taken: list[int]):
+    """The bytes of a file from `have` to `size`, a BLOCK at a time; taken[0] is how many of them ssh has taken."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(have)
+            while have < size:
+                data = f.read(min(BLOCK, size - have))
+                if not data:
+                    raise FilesError(f"{path.name} got shorter while it was sent.", "local")
+                yield data
+                have += len(data)
+                taken[0] += len(data)
+    except OSError as e:
+        raise FilesError(f"Cannot read {path.name}: {e.strerror or e}", "local") from e
+
+
 def upload_file(remote, path, dest: str | None = None, *, sha256: str | None = None, progress=None, cancel=None,
                 sleep=time.sleep, home=None, piece: int = PIECE) -> dict:
-    """Put one local file at models/sent/<sha12>/<name> (or `dest`, below models/sent) on the instance, resumable.
-    progress(bytes there, total) after every piece. Returns {"kind": "file", "dest", "size", "sha256", "skipped"}.
-    FilesError: kind "ssh" after MAX_FAILURES drops in a row, "checksum" when the copy there differs twice, "local" when
-    the file can't be read or changes, "remote" when an answer of the instance can't be used or it keeps asking for
-    the same bytes (more than 2 x size + a piece got through), "cancelled"."""
+    """Put one local file at models/sent/<sha12>/<name> (or `dest`, below models/sent) on the instance, resumable: all
+    that is missing goes in one connection, and after a drop the instance is asked how much arrived. progress(bytes
+    gone up, total) about twice a second (after a drop: the bytes there); cancel() is asked as often. Returns {"kind":
+    "file", "dest", "size", "sha256", "skipped"}. FilesError: kind "ssh" after MAX_FAILURES drops without `piece` bytes
+    more than ever before there, "checksum" when the copy there differs twice, "local" when the file can't be read or
+    changes, "remote" when an answer of the instance can't be used or it keeps asking for the same bytes (about 2 x
+    size + a piece go up at most), "cancelled"."""
     p = Path(path)
     if not p.is_file():
         raise FilesError(f"{p.name} was not found.", "local")
@@ -375,7 +394,7 @@ def upload_file(remote, path, dest: str | None = None, *, sha256: str | None = N
     sha = sha256 or digest(p, home=home, cancel=cancel)
     dest = check_dest(dest or sent_dest(sha[:12], p.name))
     retry = _Retry(sleep, cancel)
-    sent = 0  # bytes of the pieces that got through
+    sent = 0  # bytes handed to ssh
 
     def say(done: int) -> None:
         if progress:
@@ -388,32 +407,33 @@ def upload_file(remote, path, dest: str | None = None, *, sha256: str | None = N
             say(size)
             return {"kind": "file", "dest": dest, "size": size, "sha256": sha, "skipped": True}
         say(have)
+        mark = have  # the drops are counted since this many bytes were there
         while have < size:
             _check(cancel)
-            try:
-                with open(p, "rb") as f:
-                    f.seek(have)
-                    data = f.read(min(piece, size - have))
-            except OSError as e:
-                raise FilesError(f"Cannot read {p.name}: {e.strerror or e}", "local") from e
-            if not data:
-                raise FilesError(f"{p.name} got shorter while it was sent.", "local")
-            _too_much(sent, len(data), size, piece, p.name)
-            done = remote.run(put_command(dest, have), data=data, retry=False, timeout=PUT_TIMEOUT)
-            if done.returncode == 0:
-                sent += len(data)
-                have += len(data)
+            _too_much(sent, size - have, size, piece, p.name)
+            taken = [0]
+
+            def tick(at=have, taken=taken):
+                _check(cancel)
+                say(at + taken[0])
+            code = remote.feed(put_command(dest, have), _rest(p, have, size, taken), tick)
+            sent += taken[0]
+            if code == 0 and taken[0] == size - have:
+                have = size
                 retry.ok()
                 say(have)
                 continue
-            retry.failed("a piece did not get through")  # the part there may hold some of it: ask how much
+            retry.failed("the file did not get through")  # the part there may hold some of it: ask how much
             _, state = retry.ask(remote, "file-state", dest, "--size", str(size))
             finished, have = _file_state(state, size)
             if finished:
                 break
+            if have >= mark + piece:
+                retry.ok()
+                mark = have
             say(have)
         while size == 0:  # nothing to send, but file-done needs the (empty) part to exist
-            done = remote.run(put_command(dest, 0), data=b"", retry=False, timeout=PUT_TIMEOUT)
+            done = remote.run(put_command(dest, 0), data=b"", retry=False, timeout=rr.SHORT_CALL_TIMEOUT)
             if done.returncode == 0:
                 break
             retry.failed("the empty part could not be made")

@@ -28,7 +28,7 @@ export function JobBar({ job, label, onCancel, onClear }: { job: Job; label: str
         <span className="rz-muted ds-job__text">{job.kind === 'drive' && job.state === 'done' ? '' : job.text}</span>
         <span className="grow" />
         {running && <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" onClick={onCancel}>Cancel</button>}
-        {!running && <button type="button" className="rz-iconbtn rz-iconbtn--sm" aria-label={`Hide ${label}`} onClick={onClear}><I.X className="rz-icon" aria-hidden /></button>}
+        {!running && <button type="button" className="rz-iconbtn rz-iconbtn--sm" aria-label={`Hide ${label}`} title={`Hide ${label}`} onClick={onClear}><I.X className="rz-icon" aria-hidden /></button>}
       </div>
       {running && (
         <div className="rz-progress" role="progressbar" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={known ? pct : undefined}>

@@ -70,7 +70,7 @@ OTHER = {"trigger_word": "zxq woman", "network_type": "lokr", "lora_rank": 8, "l
          "sample_every": 222, "keep_checkpoints": 7, "flip_augment": True, "enable_buckets": False,
          "gradient_checkpointing": False, "resolutions": [0.5], "weight_decay": 0.05, "timestep_sampling": "content",
          "crop_augment": "face", "sample_steps": 9, "sample_cfg": 2.5, "probe_every": 50, "probe_steps": 9,
-         "probe_cfg": 2.0, "compile_model": False, "block_swap": 3, "checkpoint_keep_blocks": 4, "lora_ema": 0.5,
+         "probe_cfg": 2.5, "compile_model": False, "block_swap": 3, "checkpoint_keep_blocks": 4, "lora_ema": 0.5,
          "transformer_quant": "int8", "text_encoder_quant": "int8", "loss_type": "band", "timestep_buckets": 4,
          "clean_share": "60:7:30:8:3", "dora": True, "isolation": True, "id_loss_weight": 0.2, "attn_localize": True,
          "id_align": True, "body_align": True, "selftrain": True, "reward_steps": 50, "likeness_lr_control": True,

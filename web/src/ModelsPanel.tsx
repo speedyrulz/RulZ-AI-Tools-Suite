@@ -88,7 +88,7 @@ function PickDialog({ list, draft, onDone }: { list: Checklist; draft: { id: str
       {locked && <p className="st-err" role="alert"><I.Warn className="rz-icon" aria-hidden />{locked}</p>}
       <Rows list={list} ticks={result ? new Set() : ticks} onToggle={(id) => setTicks((t) => toggle(t, id))} locked={!!locked || busy || !!result} />
       {result ? <Outcome result={result} labels={labelsOf(list)} /> : <p className="md-total rz-tnum">Ticked: {gbOne(tickedTotal(list.entries, ticks))}</p>}
-      <div className="rz-check"><CheckBox checked={never} onChange={() => setNever(!never)} label="Don't ask again when I change models" /><span className="rz-check__label">Don't ask again when I change models</span></div>
+      <label className="rz-check"><CheckBox checked={never} onChange={() => setNever(!never)} label="Don't ask again when I change models" /><span className="rz-check__label">Don't ask again when I change models</span></label>
     </Dialog>
   )
 }
@@ -212,7 +212,7 @@ export function ModelsCard() {
         <button type="button" className="rz-btn rz-btn--secondary" disabled={busy} onClick={load}><I.RotateCcw className="rz-icon" aria-hidden />Refresh</button>
         <button type="button" className="rz-btn rz-btn--danger" disabled={busy || unread || !ids.length || !!locked} onClick={() => setConfirm(true)}><I.Trash className="rz-icon" aria-hidden />Delete ticked</button>
       </div>
-      <div className="rz-check"><CheckBox checked={list.ask_on_model_change} onChange={setAsk} label="Ask when I change models" /><span className="rz-check__label">Ask when I change models</span></div>
+      <label className="rz-check"><CheckBox checked={list.ask_on_model_change} onChange={setAsk} label="Ask when I change models" /><span className="rz-check__label">Ask when I change models</span></label>
       {confirm && (
         <Dialog
           title="Delete models?"

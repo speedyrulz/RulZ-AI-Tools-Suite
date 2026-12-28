@@ -115,7 +115,7 @@ def test_isolation_fuses_the_text_and_the_text_cache_never_sees_the_flag(tmp_pat
     here.write_bytes(b"")
     monkeypatch.setattr(T, "dropout_text_path", lambda c: here)
     monkeypatch.setattr(T, "text_cache_path", lambda c, text: asked.append(text) or here)
-    tr.cfg, tr.arch = cfg, type("A", (), {"supports_video": False, "default_negative": "bad"})()
+    tr.cfg, tr.arch = cfg, type("A", (), {"supports_video": False, "preview_negative": lambda self, cfg, frames=1: "bad"})()
     tr.status, tr.race_rows = None, None
 
     def stop(_cfg):

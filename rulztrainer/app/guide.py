@@ -15,13 +15,21 @@ from pathlib import Path
 
 from rulztrainer import capabilities
 from rulztrainer import combined as CB
-from rulztrainer.app.rules import LTX_ARCHS, _inside_any, anima_29b, is_wan22_14b_arch
-from rulztrainer.archs import get_arch
+from rulztrainer.app.rules import (LTX_ARCHS, _inside_any, anima_29b, is_wan22_14b_arch, preview_defaults,
+                                   preview_probe_size, preview_sample_model)
 from rulztrainer.config import (ANIMA_TURBO_SAMPLE, ARCH_FULL_SAMPLE, ARCH_SAMPLE_MODEL, ARCH_TURBO, AUTOMAGIC, PRESET_PROBE_PROMPTS,
                                 PRESETS, SCHEDULE_FREE, WAN22_14B_FAMILIES, WAN22_14B_MEMORY_GB, TrainConfig,
-                                is_undistill_adapter)
+                                is_undistill_adapter, preview_recipe_for)
 from rulztrainer.sampleprompts import SLOT
 from rulztrainer.triggers import form_trigger, run_trigger
+
+
+def get_arch(cfg: TrainConfig):
+    """rulztrainer.archs.get_arch, imported at the first call: that module loads PyTorch, which takes longer than the
+    rest of the WebUI together, and the page must not wait for it (webui.load_model_code)."""
+    from rulztrainer.archs import get_arch as real
+
+    return real(cfg)
 
 
 def config_blocks(cfg: TrainConfig) -> int:
@@ -1390,7 +1398,70 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
         r["optimizer"] = ("adamw8bit", "AdamW8bit is ai-toolkit's documented choice for Wan 2.2 A14B. Keel is "
                                        "allowed and keeps a sensitivity reference per expert, but is untested on "
                                        "A14B")
+    preview_recommendations(cfg, r, character, anima_big)
     return r
+
+
+def preview_recommendations(cfg: TrainConfig, r: dict, character: bool, anima_big: bool) -> None:
+    """Under a preview recipe (preview_recipe "fizgig"), the sample and probe values of a family it changes, over the
+    ones above: rules.preview_defaults, which the form's own rules move by, so the two agree. A recommendation that
+    already says the same value keeps its reason."""
+    fam = cfg.arch_name()
+    entry = preview_recipe_for(fam, cfg.preview_recipe)
+    if not entry:
+        return
+
+    def put(key, value, reason):
+        if key not in r or r[key][0] != value:
+            r[key] = (value, reason)
+
+    path = (cfg.sample_model_path or "").strip()
+    model = preview_sample_model(fam, cfg.preview_recipe)
+    # (a fine-tune ignores the sampling model)
+    trained = copy.copy(cfg)
+    if cfg.finetune:
+        trained.sample_model_path = ""
+    distilled = trained.samples_on_distilled_model()
+    turbo = entry.get("turbo", {})
+    own_turbo = cfg.turbo_lora not in ("", "auto")  # a file of the user's: its steps are as recommended above
+    # a Turbo sampling model of the user's in a family without one here (Krea-2-Turbo) keeps its own 8 steps
+    if not (distilled and model is None) and not (own_turbo and turbo):
+        want = preview_defaults(fam, cfg.preview_recipe, cfg.turbo_lora != "", distilled and model is not None)
+        if distilled and model is not None:
+            why = "Fizgig's preview steps and CFG on the distilled model that renders them"
+        elif cfg.turbo_lora and turbo:
+            why = "Fizgig's preview steps and CFG with the model's turbo LoRA"
+        else:
+            why = "Fizgig's preview steps and CFG on the model itself"
+        put("sample_steps", want["sample_steps"], why)
+        put("sample_cfg", want["sample_cfg"], why)
+    if not own_turbo:
+        if entry.get("turbo_off"):
+            r["turbo_mode"] = ("none", "Fizgig previews this model without a turbo LoRA")
+        elif turbo:
+            r["turbo_mode"] = ("auto", "Fizgig previews this model with its turbo LoRA")
+        if "strength" in turbo:
+            r["turbo_lora_strength"] = (turbo["strength"], "the turbo LoRA strength Fizgig previews at")
+    if "sample_lora" in entry and cfg.sample_lora == "auto":
+        r["sample_lora_strength"] = (entry["sample_lora"]["strength"], "the sampling LoRA strength Fizgig previews at")
+    if "model" in entry:
+        wanted = (not path and not distilled and not cfg.finetune and not own_turbo and not anima_big)
+        if wanted or (path == model["path"] and not cfg.finetune):
+            gated = (" (gated: accept its license on huggingface.co/black-forest-labs/flux-3-image-klein first)"
+                     if fam == "flux3_klein" else "")
+            r["sample_model_path"] = (model["path"], f"previews and probes render on {Path(model['path']).name} in "
+                                      f"{model['steps']} steps at CFG {model['cfg']:g}, as Fizgig's do{gated}; your "
+                                      "LoRA, trained on the base model, is copied onto it")
+        elif not anima_big:
+            r.pop("sample_model_path", None)
+    if fam == "moss_image":
+        put("sample_skip_layer", TrainConfig.sample_skip_layer,
+            "Fizgig's preview setting: without the turbo LoRA the pass without the prompt skips layer 22 (with it, "
+            "none is skipped)")
+    if character:
+        for key, source in (("probe_steps", "sample_steps"), ("probe_cfg", "sample_cfg")):
+            r[key] = (r[source][0], "the probes render as the samples do")
+        r["probe_size"] = (preview_probe_size(fam, cfg.preview_recipe), "Fizgig's preview size")
 
 
 def h3image_recommendations(cfg: TrainConfig, r: dict, goal: str | None, gpus: list[dict], vram: float | None,
@@ -2315,9 +2386,19 @@ class Guide:
             finally:
                 self.f.preset_sync = False
         defaults = TrainConfig()
+        probes = self.preview_probes()
         for key in (*PRESETS["identity"], "face_weight", "body_weight"):
             if key in self.w:
-                self.put(key, getattr(defaults, key))
+                self.put(key, probes.get(key, getattr(defaults, key)))
+
+    def preview_probes(self) -> dict:
+        """The probe steps and CFG the form's preview recipe gives its model ({} where the recipe changes nothing)."""
+        engine = getattr(self.f, "rules", None)
+        if engine is None or not preview_recipe_for(engine.effective_family(), engine.recipe()):
+            return {}
+        fam = engine.effective_family()
+        want = preview_defaults(fam, engine.recipe(), engine.turbo_on(), engine.sample_model_on(fam))
+        return {"probe_steps": want["probe_steps"], "probe_cfg": want["probe_cfg"]}
 
     def drop_likeness(self):
         """A style or an object has no likeness probes: the references, probe prompts and every setting that needs the

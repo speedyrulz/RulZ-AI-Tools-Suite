@@ -1780,7 +1780,7 @@
   ]
  },
  "probe_cfg": {
-  "long": "The guidance (CFG) used for the probe renders. Default: 1.0. Step 0.5. It is also used for the reward stage pictures.",
+  "long": "The guidance (CFG) used for the probe renders. A new setup starts with the samples' CFG (the Fizgig preview recipe); otherwise 1.0. Step 0.5. It is also used for the reward stage pictures.",
   "topics": [
    "likeness-probes"
   ]
@@ -1874,14 +1874,14 @@
   ]
  },
  "probe_size": {
-  "long": "The probe picture size in pixels. The face probe is size x size. The body probe is a 2:3 portrait with the same pixel count (1024 gives 832 x 1248), so it fits wherever samples of that size do. Default: 512. Step 64. MiniMax-H3-Image renders badly this small: picking it moves this to 2048 (saved at half size).",
+  "long": "The probe picture size in pixels. The face probe is size x size. The body probe is a 2:3 portrait with the same pixel count (1024 gives 832 x 1248), so it fits wherever samples of that size do. A new setup starts at Fizgig's preview size (1024 for most models, 768 for FLUX.2 Klein 9B and MiniMax H3); a setup saved before 5.32 keeps its own (512 by default). Step 64. MiniMax-H3-Image renders badly this small: picking it moves this to 2048 (saved at half size).",
   "topics": [
    "likeness-probes",
    "minimax-h3-image"
   ]
  },
  "probe_steps": {
-  "long": "The number of denoising steps for each probe render. Default: 8. The reward stage uses it too when its own step count is 0.",
+  "long": "The number of denoising steps for each probe render. A new setup starts with the samples' steps (the Fizgig preview recipe); otherwise 8. The reward stage uses it too when its own step count is 0.",
   "topics": [
    "likeness-probes"
   ]
@@ -2322,7 +2322,7 @@
   ]
  },
  "sample_cfg": {
-  "long": "How strictly previews follow the prompt (classifier-free guidance scale). Default 1.0. With a turbo LoRA, use CFG 1 (the trainer warns when it is not 1; the Wan 2.2 A14B Lightning LoRA pair forces it).",
+  "long": "How strictly previews follow the prompt (classifier-free guidance scale). With a turbo LoRA, use CFG 1, except MOSS-Image under the Fizgig preview recipe, which uses 2 (the trainer warns about another value; the Wan 2.2 A14B Lightning LoRA pair forces it).",
   "topics": [
    "sampling-model",
    "turbo-lora"
@@ -2383,7 +2383,7 @@
   ]
  },
  "sample_lora": {
-  "long": "A second LoRA used only while rendering samples and probes, together with the turbo LoRA. It is never used in training. Auto (default): on MOSS-Image Base, Kijai's SFT LoRA (1.2 GB, SFT minus Base), so previews show the LoRA as it looks on SFT. Nothing for the other models or for a separate sampling model. None means no second LoRA. Or give a `.safetensors` path. Not available for SDXL.",
+  "long": "A second LoRA used only while rendering samples and probes, together with the turbo LoRA. It is never used in training. Auto (default): on MOSS-Image Base, so previews show the LoRA as it looks on SFT, Fizgig's SFT Look LoRA (2.1 GB) under the Fizgig preview recipe, or Kijai's SFT LoRA (1.2 GB, SFT minus Base) under Classic. Nothing for the other models or for a separate sampling model. None means no second LoRA. Or give a `.safetensors` path. Not available for SDXL.",
   "topics": [
    "sampling-model",
    "turbo-lora"
@@ -2417,7 +2417,7 @@
   ]
  },
  "sample_negative": {
-  "long": "A negative prompt for the previews. Optional; empty by default.",
+  "long": "A negative prompt for the previews. Optional; empty by default. Empty under the Fizgig preview recipe: Fizgig's own negative prompt for the model, where it has one.",
   "topics": [
    "getting-started"
   ]
@@ -2460,7 +2460,7 @@
   ]
  },
  "sample_skip_layer": {
-  "long": "MOSS-Image only: the layer skipped in the negative branch (skip-layer guidance). Default 22; -1 turns it off. Other models ignore it. It does nothing at CFG 1, and the MOSS wizard sets -1 because skipping block 22, which the trainer trains, strips that likeness.",
+  "long": "MOSS-Image only: the layer skipped in the negative branch (skip-layer guidance). Default 22; -1 turns it off. Other models ignore it. It does nothing at CFG 1. Under the Classic preview recipe the MOSS wizard sets -1 because skipping block 22, which the trainer trains, strips that likeness; under Fizgig's it keeps 22, which acts without the turbo LoRA only.",
   "topics": [
    "getting-started"
   ]
@@ -2478,7 +2478,7 @@
   ]
  },
  "sample_steps": {
-  "long": "Denoising steps per preview picture. Default 12, which is the MOSS-Image turbo LoRA's count; each model family has its own. With a turbo LoRA keep the model's step count (see the turbo LoRA topic). Not used while **Sample noise levels** (`sample_sigmas`) is filled in.",
+  "long": "Denoising steps per preview picture. Each model family and preview recipe has its own (a new setup starts with 8 for MOSS-Image). With a turbo LoRA keep the model's step count (see the turbo LoRA topic). Not used while **Sample noise levels** (`sample_sigmas`) is filled in.",
   "topics": [
    "turbo-lora",
    "sampling-model"
@@ -2867,8 +2867,15 @@
    "quick-start"
   ]
  },
+ "preview_recipe": {
+  "long": "How previews and likeness probes render. Fizgig (a new setup starts with it): the preview models and LoRAs, strengths, steps, CFG, sampler and default negative prompt of Fizgig's previews, for the models it has; other models render as before. Classic (before 5.32): how this trainer rendered them; a setup saved before 5.32, and a resumed run, keep it. Changing it moves the sample and probe values that are still the other recipe's; values you set yourself stay. Probe scores made under different recipes are not comparable.",
+  "topics": [
+   "turbo-lora",
+   "likeness-probes"
+  ]
+ },
  "turbo_lora": {
-  "long": "A step-distilled LoRA used only to render samples and probes, never in training. Auto (default) downloads the model's own, at CFG 1: MOSS-Image 12 steps; Krea 2, Qwen-Image 2.1, MiniMax H3, SDXL and Ideogram 4 (a new setup starts with none) 8 steps; FIBO 2.0 and Wan 2.2 A14B (the Lightning pair) 4 steps; LTX-2.3 and LTX-2.5 8 steps. The other models have none; Ideogram 4.6 renders in 12 steps at CFG 1 by itself. Or give a `.safetensors` path, or pick none.",
+  "long": "A step-distilled LoRA used only to render samples and probes, never in training. Auto (default) downloads the model's own. Under the Fizgig preview recipe: MOSS-Image 8 steps at CFG 2 (strength 0.6), Krea 2 10 steps at CFG 1 (0.7), MiniMax H3 6 steps at CFG 1 (0.75), and SDXL starts with none. Qwen-Image 2.1 8 steps, Ideogram 4 (a new setup starts with none) 8 steps, FIBO 2.0 and Wan 2.2 A14B (the Lightning pair) 4 steps, LTX-2.3 and LTX-2.5 8 steps, all at CFG 1. The other models have none; Ideogram 4.6 renders in 12 steps at CFG 1 by itself. Or give a `.safetensors` path, or pick none.",
   "topics": [
    "turbo-lora"
   ]
@@ -2880,7 +2887,7 @@
   ]
  },
  "turbo_lora_strength": {
-  "long": "How strong the sampling turbo LoRA is. Default 1.0, step 0.05. Shown when the turbo LoRA is not set to none.",
+  "long": "How strong the sampling turbo LoRA is. Default 1.0 (a new setup: 0.6 on MOSS-Image, 0.7 on Krea 2, 0.75 on MiniMax H3), step 0.05. Shown when the turbo LoRA is not set to none.",
   "topics": [
    "turbo-lora"
   ]

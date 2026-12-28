@@ -530,14 +530,14 @@ class SendManager:
         self.tick()
         return True
 
-    def _check_started(self, sends: dict, rows: dict, done: set) -> None:
+    def _check_started(self, sends: dict, done: set) -> None:
         """An instance a send started (not rented) that the send left billing before it reached it."""
         for send in sends.values():
             iid = send["instance"]
             if (not send.get("started") or send.get("rented") or send.get("joined") or iid is None
                     or send["state"] not in ("cancelled", "failed") or send["after"] == "leave" or send.get("keep_ok")):
                 continue
-            row = rows.get(iid)
+            row = self._rows().get(iid)
             if not row or not row["billing"] or any(o["instance"] == iid and o["state"] not in FINAL
                                                    for o in sends.values() if o["id"] != send["id"]):
                 continue
@@ -552,17 +552,17 @@ class SendManager:
 
     def _check_orphans(self) -> None:
         """A rental of this app that no send owns any more (the send is gone, or ended before it reached the instance)
-        and that vast.ai still bills: one loud alert, and a warning on the send. Nothing is stopped silently."""
+        and that vast.ai still bills: one loud alert, and a warning on the send. Nothing is stopped silently. vast.ai's
+        list is asked for only when there is such a rental to look up in it."""
         sends = {s["id"]: s for s in self._peek()}
-        rows = self._rows()
         done = set(self._shared()["alerted"])
-        self._check_started(sends, rows, done)
+        self._check_started(sends, done)
         for rental in self.market.rentals():
             sid, iid = rental.get("send"), rental["id"]
             if not sid:
                 continue
             if rental.get("destroyed"):
-                if sid in sends or iid not in rows or not rental.get("limits"):
+                if sid in sends or not rental.get("limits") or iid not in self._rows():
                     continue  # (a workflow's send that is still there sees it itself: _flow_listed)
                 self.market.rental_back(iid)  # "gone" was wrong, and its send was dismissed since
                 if str(iid) in done:  # (what was said about it before it was gone is no news of this)
@@ -576,7 +576,7 @@ class SendManager:
                 continue  # left running by choice
             if send is not None and ((send.get("flow") or {}).get("end") or {}).get("state") == "going":
                 continue  # (a workflow's machine that is being ended: _endings)
-            row = rows.get(iid)
+            row = self._rows().get(iid)
             if not row or not row["billing"]:
                 continue
             text = (f"Instance {iid} was rented by this app but no send is using it, and it still bills "
@@ -708,10 +708,13 @@ class SendManager:
 
     @contextmanager
     def _edit(self):
+        """sends.json, read under the lock and written back when the block ends, if the block changed it."""
         with self._locked():
             data = self._read()
+            before = json.dumps(data, default=str)
             yield data
-            self._write_file(data)
+            if json.dumps(data, default=str) != before or not self.path.is_file():
+                self._write_file(data)
 
     def _all(self) -> list[dict]:
         """Every send, as copies the caller may change."""
@@ -1571,7 +1574,10 @@ class SendManager:
             return
         try:
             try:
-                self._rows()
+                saved = self._shared()  # (nothing on its way and nothing to follow: vast.ai is not asked)
+                if any(saved[k] for k in ("stops", "pending_stops", "timer_offs")) or any(
+                        s["state"] not in FINAL for s in saved["sends"]):
+                    self._rows()
                 sends = self._live()
             except SendError as e:  # sends.json cannot be read or locked: nothing is done this round
                 self.errors.append(clean(e))
@@ -3161,6 +3167,14 @@ class SendManager:
                 what = "prompts" if "text" in stage or "prompt" in stage else "pictures"
                 text = f"caching {what} {rec.get('step') or 0} of {rec.get('total') or '?'}"
                 frac = None
+            elif stage and not rec.get("step") and not stage.startswith("training"):
+                # no step is counted yet: what the trainer does meanwhile, such as "Downloading x: 1.02 / 9.35 GB (11%)"
+                text = clean(stage)
+                done = re.search(r"\((\d{1,3})%\)$", text) or re.search(r": (\d+(?:\.\d+)?) / (\d+(?:\.\d+)?) [GM]B$", text)
+                frac = None
+                if done:
+                    of = float(done.group(2)) if done.lastindex == 2 else 100.0
+                    frac = min(1.0, float(done.group(1)) / of) if of else None
             else:
                 text = f"step {rec.get('step') or 0} of {rec.get('total') or '?'}"
                 frac = (rec.get("step") or 0) / rec["total"] if rec.get("total") else None

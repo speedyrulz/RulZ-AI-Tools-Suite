@@ -47,10 +47,6 @@ class RoundFailed(Exception):
     """The pool could not render the round; the message says why (it goes to the instance in error.json)."""
 
 
-class WorkerFailed(Exception):
-    """A worker failed in a way the pool already handled (kept for callers that want to name it)."""
-
-
 # ---------------------------------------------------------------- what needs torch or a process (patched in the tests)
 
 

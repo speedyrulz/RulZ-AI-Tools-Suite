@@ -19,6 +19,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import sys
 import time
 from pathlib import Path
@@ -30,6 +31,8 @@ from .triggers import run_trigger
 KEY_FILE = "rulz-flow.key"  # the start key in the run's folder (webui.recover_after_oom reads this name)
 STOPPED = "stopped.json"  # in .work: the workflow wrote STOP for this key (before STOP was written)
 FIRST_STEP_WAIT = 30.0  # seconds a run that has not reached its first step gets after STOP
+KEEP_WAIT = 60.0  # seconds the copies of the saves may take once a Stop is done
+SO_FAR = "saved-so-far"  # the folder in --out with the saves of a training that was stopped (flowService.ts reads it)
 SAVE_WAIT = 480.0  # seconds a training run gets after STOP to save and end
 FOLLOW = 2.0  # seconds between two looks at a run
 CHILD_WAIT = 10.0  # seconds to find the real Python behind a venv's python.exe after the start
@@ -272,6 +275,22 @@ def stop_seen(run_dir: Path) -> int | None:
         return None
     found = re.findall(r"Stop requested at step (\d+)", text)
     return int(found[-1]) if found else None
+
+
+def copy_until(src: Path, target: Path, until: float) -> bool:
+    """Copies a file as `<name>.part` and renames it. False, with nothing left behind, when `until` (monotonic) passes."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    part = target.with_name(target.name + ".part")
+    try:
+        with open(src, "rb") as a, open(part, "wb") as b:
+            while chunk := a.read(4 * 1024 * 1024):
+                if time.monotonic() >= until:
+                    return False
+                b.write(chunk)
+        os.replace(part, target)
+        return True
+    finally:
+        part.unlink(missing_ok=True)
 
 
 def keep_earlier_logs(job_dir: Path) -> str | None:
@@ -593,10 +612,37 @@ class Train:
             job.done(sid, path.name)
         job.progress("Copying the saves", done=len(found), total=len(found))  # the last line a finished step shows
         sha = job.place("config.yaml", config)
+        shutil.rmtree(job.out / SO_FAR, ignore_errors=True)  # (of an earlier Stop: the finished saves are here now)
         return {"best": "best" if any(sid == "best" for sid, _ in found) else None,
                 "config": {"file": "config.yaml", "sha256": sha}}
 
     # -- the end
+    def keep_so_far(self, run_dir: Path, find) -> None:
+        """After a Stop: the saves made so far (find() lists them as saves() does) into --out/saved-so-far, where the user
+        looks for them. They are no result: a folder of their own, no item, and place_saves removes them once the training
+        has finished. Best effort: the Stop has done its work by now, so nothing here may change how it ends or hold it up."""
+        job, until, kept = self.job, time.monotonic() + KEEP_WAIT, []
+        try:
+            found = find()
+            if not found:
+                return
+            folder = job.out / SO_FAR
+            job.progress("Copying the saves made so far")
+            for _, path in found:
+                if not copy_until(path, folder / path.name, until):
+                    break
+                kept.append(path.name)
+            st = read_status(run_dir)
+            step, total = int(st.get("step") or 0), int(st.get("total") or 0)
+            at = f"The training was stopped at step {step} of {total}." if total else "The training was stopped."
+            if len(kept) == len(found):
+                job.note(f"{at} What it saved is in the folder of this step, under {SO_FAR}: {', '.join(kept)}.", "info")
+            else:
+                job.note(f"{at} Not everything it saved could be copied to the folder of this step. All of it is in {run_dir}.",
+                         "warning")
+        except (Exception, SystemExit) as e:  # noqa: BLE001
+            print(f"train: the saves could not be copied after the Stop: {type(e).__name__}: {e}", file=sys.stderr)
+
     def stopped_marker(self, key: str | None) -> dict | None:
         """{"key", "step"}: this step wrote STOP into its run when the run's status showed `step`, else None."""
         data = jc.read_json(self.job.out / ".work" / STOPPED)
@@ -636,6 +682,7 @@ class Train:
                 time.sleep(0.5)
                 progs = self.programs(run_dir)
         self.ended(run_dir)
+        self.keep_so_far(run_dir, lambda: saves(run_dir))
 
 
 def check(request: dict, source) -> rj.Check:

@@ -73,7 +73,7 @@
 .gv-goals { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 168px), 1fr)); gap: var(--space-3\.5); }
 .gv-goal { position: relative; display: flex; flex-direction: column; padding: 0; overflow: hidden; border: 2px solid var(--border); border-radius: var(--radius-xl); background: var(--panel-2); color: var(--text); font: inherit; text-align: left; cursor: pointer; }
 .gv-goal:hover { border-color: var(--border-strong); }
-.gv-goal[aria-checked="true"] { border-color: var(--accent); }
+.gv-goal[aria-pressed="true"] { border-color: var(--accent); }
 .gv-goal:disabled { opacity: .6; cursor: not-allowed; }
 .gv-goal__pic { display: grid; place-items: center; width: 100%; aspect-ratio: 2 / 1; background: var(--bg); }
 .gv-goal__pic[data-goal="character"] { background: color-mix(in srgb, var(--chart-1) 14%, var(--bg)); }
@@ -84,7 +84,7 @@
 .gv-goal__body { display: flex; flex-direction: column; gap: var(--space-1); padding: var(--space-3\.5) var(--space-4) var(--space-4); }
 .gv-goal__t { font: var(--text-comfortable-label); overflow-wrap: anywhere; }
 .gv-goal__x { font: var(--text-ui); color: var(--muted); overflow-wrap: anywhere; }
-.gv-goal[aria-checked="true"] .gv-goal__x { color: var(--body); }
+.gv-goal[aria-pressed="true"] .gv-goal__x { color: var(--body); }
 .gv-goal__on { position: absolute; top: var(--space-2\.5); right: var(--space-2\.5); display: grid; place-items: center; width: 30px; height: 30px; border-radius: var(--radius-full); background: var(--accent); color: var(--accent-fg); }
 .gv-goal__on .rz-icon { width: 18px; height: 18px; }
 .gv-focus { display: flex; flex-direction: column; gap: var(--space-3); padding-top: var(--space-4); border-top: 1px solid var(--border); }
@@ -92,7 +92,7 @@
 .gv-focus__row { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 104px), 1fr)); gap: var(--space-2\.5); }
 .gv-opt { display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: var(--space-2); min-height: 118px; padding: var(--space-3\.5) var(--space-1\.5) var(--space-3); border: 2px solid var(--border); border-radius: var(--radius-xl); background: var(--panel-2); color: var(--text); font: var(--text-ui); font-weight: 600; text-align: center; cursor: pointer; }
 .gv-opt:hover { border-color: var(--border-strong); }
-.gv-opt[aria-checked="true"] { border-color: var(--accent); background: var(--accent-soft); }
+.gv-opt[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); }
 .gv-opt:disabled { opacity: .6; cursor: not-allowed; }
 .fa { flex: none; width: 52px; height: 65px; }
 .gv-opt > .rz-icon { width: 32px; height: 32px; color: var(--muted); }

@@ -74,17 +74,6 @@ def split_model_path(model_path: str) -> tuple[str, bool]:
     return p, False
 
 
-def is_h3_dir(model_dir: Path) -> bool:
-    for sub in ("transformer", "transformer_ref"):
-        cfg = Path(model_dir) / sub / "config.json"
-        try:
-            if json.loads(cfg.read_text(encoding="utf-8")).get("_class_name") in TRANSFORMER_CLASSES + ORIGINAL_CLASSES:
-                return True
-        except (OSError, ValueError):
-            continue
-    return False
-
-
 def resolve_quant(quant: str, devices, bf16_gb: float, quantized: bool = False) -> str:
     """`auto`: a quantized file keeps its formats; a bf16 source runs in bf16 where the GPUs it runs on hold it with a
     quarter to spare (plus 4 GB), else int8_convrot where that holds half of it, else nvfp4 (a quarter). A model on

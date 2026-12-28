@@ -199,7 +199,7 @@ def test_a_failed_upload_rolled_back_applies_nothing(run):
 
 
 # MOSS-Image's MODEL_WIZARD_AUTO values (for a character)
-MOSS_AUTO = {"timestep_sampling": "reference", "timestep_shift": 1.0, "weight_decay": 1e-4, "sample_skip_layer": -1}
+MOSS_AUTO = {"timestep_sampling": "reference", "timestep_shift": 1.0, "weight_decay": 1e-4, "sample_skip_layer": 22}
 
 
 def test_a_model_picked_after_the_set_up_gets_the_wizard_values_after_the_model_rules(run):
@@ -210,7 +210,7 @@ def test_a_model_picked_after_the_set_up_gets_the_wizard_values_after_the_model_
     ideo, moss = s["model_preset=Ideogram-4"], s["model_preset=MOSS-Image-Base"]
     assert ideo["preview"] == {"turbo_mode": "none", "sample_steps": 20, "sample_cfg": 7.0}, ideo
     assert ideo["turbo_none_by_family"] is True and ideo["model_auto_applied"] == IDEOGRAM_AUTO
-    assert moss["preview"] == {"turbo_mode": "auto", "sample_steps": 12, "sample_cfg": 1.0}, moss
+    assert moss["preview"] == {"turbo_mode": "auto", "sample_steps": 8, "sample_cfg": 2.0}, moss
     assert moss["model_auto_applied"] == MOSS_AUTO
 
 
@@ -220,7 +220,7 @@ def test_known_older_fault_a_typed_model_path_after_the_set_up_keeps_the_previou
     turbo_none_by_family False, because the Wizard's bound path input refreshes (and applies the family values) before
     the form widget's own handlers run. This pins what happens now."""
     s = steps(run, "setup_then_typed_path")["model_path=ideogram-ai/ideogram-4-fp8"]
-    assert s["preview"] == {"turbo_mode": "none", "sample_steps": 12, "sample_cfg": 1.0}, s
+    assert s["preview"] == {"turbo_mode": "none", "sample_steps": 8, "sample_cfg": 2.0}, s
     assert s["turbo_none_by_family"] is False and s["model_auto_applied"] == IDEOGRAM_AUTO
 
 

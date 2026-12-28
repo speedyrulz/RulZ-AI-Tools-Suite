@@ -58,7 +58,7 @@ def _text_setup(tmp_path):
                              get_vae=lambda c, d: VAE(),
                              encode_prompts=lambda te, tok, texts, max_length, images=None: [
                                  torch.full((3, 4), te.value) for _ in texts],
-                             default_negative="bad", snap_frames=lambda n: 1, supports_video=False, latent_tag=""),
+                             default_negative="bad", preview_negative=lambda cfg, frames=1: "bad", snap_frames=lambda n: 1, supports_video=False, latent_tag=""),
         _samples_on=lambda: True, _reward_probes=lambda: False, _person_probe_prompts=lambda: [],
         _trigger_off_prompts=lambda cfg, items: [], negative_prompt=lambda what="still": "bad",
         _setup_reference_images=lambda cfg: [], side_devices=lambda: [],

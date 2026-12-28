@@ -36,6 +36,8 @@ Turbo's LLM adapter is not Base's, and the trainer caches the adapter's output w
 
 Clear the sampling model to preview on Base: 20 steps at CFG 4.5, with the card's negative prompt.
 
+A new setup (the Fizgig [preview recipe](setting:preview_recipe)) starts on Turbo and probes on it too, at 1024 px. A setup saved before 5.32 keeps its own values; probe scores of the two are not comparable.
+
 ## Anima 2.9B
 
 **Anima 2.9B** is Gazingstars123's preview (40 blocks, not affiliated with CircleStone Labs). It is the same family: pick **Anima-2.9B**.

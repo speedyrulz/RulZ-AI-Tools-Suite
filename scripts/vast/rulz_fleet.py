@@ -129,7 +129,6 @@ DRIVE_FILE = ("id", "parent", "name", "size", "mtime", "sha256", "began")  # wha
 # seconds between two sweeps of lent Drive copies: while this program has a lend, and else (contract, section 2)
 LENT_SWEEP_LIVE, LENT_SWEEP_IDLE = 60.0, 600.0
 DISPATCH_STALE = 900.0  # a dispatch that has not reported for this long is taken for dead
-SERIES_KEPT = 400
 # a rebooting instance may be out of reach, or not "running" on vast.ai, this long before that counts as usual
 REBOOT_GRACE = 900.0
 POLL_DEADLINE = 300.0  # seconds one poll_all waits for its looks (a snapshot call times out at 120 s, twice with a retry)
@@ -310,6 +309,17 @@ def folder_bytes(path) -> int:
 def folder_mb(path) -> float:
     """The size of a folder's files in MB (one decimal)."""
     return round(folder_bytes(path) / 1e6, 1)
+
+
+def file_sha256(path: Path, beat=None) -> str:
+    """The SHA-256 of a file, read in blocks. beat(): called after each one."""
+    h = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            h.update(block)
+            if beat:
+                beat()
+    return h.hexdigest()
 
 
 def home_folder() -> Path | None:
@@ -938,6 +948,7 @@ class Fleet:
         self._pulls_arg = Path(pulls) if pulls else None
         self._home_given = home is not None
         self._pull_cache: tuple | None = None
+        self._rental_types: tuple | None = None  # (the stamp of rentals.json, {instance id: type}); see interruptible
         self.key, self.folder, self.now = key, folder, now
         self.connect = connect or self._connect
         self.list_instances = list_instances or remote.list_instances
@@ -1149,19 +1160,30 @@ class Fleet:
 
     @contextmanager
     def edit(self):
-        """The state, read under the lock and written back when the block ends."""
+        """The state, read under the lock and written back when the block ends, if the block changed it or
+        state.json.bak is not the same as state.json (a write of it failed, or it is missing or damaged)."""
         with self.lock:
             data = self._read()
             if self.state_problem:  # never write defaults over a state file that exists but could not be read
                 raise StateDamaged(self.state_problem)
             if self.state_from_bak:  # keep the damaged file (a copy) before anything acts on the restored state
                 self._keep_damaged_state()
+            whole = not self.state_from_bak and self._bak_is_current()
+            before = json.dumps(data, default=str) if whole else None
             yield data
+            if whole and json.dumps(data, default=str) == before:
+                return
             self._write_json(self.state_file, data)
             try:
                 self._write_json(self.bak_file, data)  # the last good copy
             except OSError as e:
                 LOG.warning("could not write %s: %s", self.bak_file, e)
+
+    def _bak_is_current(self) -> bool:
+        try:
+            return self.bak_file.read_bytes() == self.state_file.read_bytes()
+        except OSError:
+            return False
 
     def _keep_damaged_state(self) -> None:
         """Copy the damaged state.json to state.json.corrupt-<timestamp> (never overwriting an earlier one), once per
@@ -2945,14 +2967,40 @@ class Fleet:
                 to != "pc" and not there and not (to == "drive" and here))
 
     def interruptible(self, rec: dict) -> bool:
-        rentals = self._read_json(self.home.parent / "rentals.json", {})
-        for rental in rentals.get("rentals", []) if isinstance(rentals, dict) else []:
-            if isinstance(rental, dict) and str(rental.get("id")) == str(rec.get("instance")):
-                return rental.get("type") == "bid"
-        return False
+        """Whether the run's instance was rented by a bid. A look asks this for every run on record, so rentals.json
+        is read again only when it is another version (_run_stamp)."""
+        path = self.home.parent / "rentals.json"
+        stamp, kept = self._run_stamp(path), self._rental_types
+        if stamp is None or kept is None or kept[0] != stamp:
+            data = self._read_json(path)
+            types: dict[str, object] = {}
+            rentals = data.get("rentals") if isinstance(data, dict) else None
+            for rental in rentals if isinstance(rentals, list) else []:
+                if isinstance(rental, dict):
+                    types.setdefault(str(rental.get("id")), rental.get("type"))
+            kept = (stamp, types)
+            self._rental_types = kept if isinstance(data, dict) else None  # (one that could not be read is no answer)
+        return kept[1].get(str(rec.get("instance"))) == "bid"
+
+    def _state_here(self, rec: dict, state_folder: Path, files: dict[str, dict], beat) -> dict | None:
+        """This training state's entry on the run's record when this PC has it whole already, else None: every listed
+        file is there with its size and SHA-256. The files are read for that: the record and the marker (written before
+        the files are put in place) say nothing of what became of them since. beat(): called while they are read."""
+        try:
+            path = str(state_folder.resolve())
+            had = next((s for s in rec.get("states_pulled") or [] if isinstance(s, dict) and s.get("path") == path), None)
+            marker = self._read_json(state_folder / "pulled.json") if had else None
+            if not isinstance(marker, dict) or marker.get("run") != rec["key"] \
+                    or marker.get("sha256") != {name: f["sha256"] for name, f in files.items()} \
+                    or any((state_folder / name).stat().st_size != f["size"] for name, f in files.items()):
+                return None
+            return had if all(file_sha256(state_folder / name, beat) == f["sha256"] for name, f in files.items()) else None
+        except OSError:
+            return None
 
     def pull_states(self, inst: dict, key: str, final: bool = False) -> dict:
-        """Stage and verify a complete state before publishing it locally."""
+        """Stage and verify a complete state before publishing it locally. One this PC has already is not fetched
+        again (_state_here)."""
         rec = self.load_run(key)
         if not rec or rec.get("state_pull_unsupported"):
             return {}
@@ -3001,49 +3049,50 @@ class Fleet:
             known_steps = [s.get("step") for s in rec.get("states_pulled") or [] if isinstance(s.get("step"), int)]
             if final and known_steps and step < max(known_steps):
                 raise ValueError("the instance listed an older training state")
-            entry.update(files_total=len(files), bytes_total=sum(f["size"] for f in files))
-            self._download_write(entry)
-            folder.parent.mkdir(parents=True, exist_ok=True)
-            with tempfile.TemporaryDirectory(prefix=".rulz-state-", dir=folder.parent) as tmp:
-                stage = Path(tmp)
-                def progress(byte_count, file_count):
-                    entry["bytes_done"] += byte_count
-                    entry["files_done"] += file_count
-                    now = self.now()
-                    if now - entry["updated"] >= 1:
-                        entry.update(updated=now, speed=entry["bytes_done"] / max(now - entry["started"], 0.001))
-                        self._download_write(entry)
-                try:
-                    args = (target, listing["base"], [f["path"] for f in files], stage)
-                    try:
-                        inspect.signature(self.fetch).bind(*args, progress=progress)
-                    except (TypeError, ValueError):
-                        self.fetch(*args)
-                    else:
-                        self.fetch(*args, progress=progress)
-                except (OSError, subprocess.SubprocessError, tarfile.TarError):
-                    soft = True
-                    raise
-                for f, p in zip(files, parts):
-                    h = hashlib.sha256()
-                    with (stage.joinpath(*p)).open("rb") as stream:
-                        for block in iter(lambda: stream.read(1024 * 1024), b""):
-                            h.update(block)
-                    if h.hexdigest() != f["sha256"]:
-                        raise ValueError(f"SHA-256 mismatch for {p[-1]}")
-                state_folder = folder / parts[0][1]
-                if state_folder.is_symlink() or state_folder.resolve().parent != folder.resolve():
-                    raise ValueError("unsafe local training state folder")
-                state_folder.mkdir(parents=True, exist_ok=True)
+            state_folder = folder / parts[0][1]
+
+            def progress(byte_count, file_count):
+                entry["bytes_done"] += byte_count
+                entry["files_done"] += file_count
                 now = self.now()
-                metadata = {"v": 1, "run": key, "instance": self.ids.parse(rec["instance"]),
-                            "job": rec["job"], "step": step,
-                            "sha256": {p[-1]: f["sha256"] for f, p in zip(files, parts)}, "at": now}
-                marker_tmp = stage / "pulled.json"
-                marker_tmp.write_text(json.dumps(metadata), encoding="utf-8")
-                os.replace(marker_tmp, state_folder / "pulled.json")
-                for p in parts:
-                    os.replace(stage.joinpath(*p), state_folder / p[-1])
+                if now - entry["updated"] >= 1:
+                    entry.update(updated=now, speed=entry["bytes_done"] / max(now - entry["started"], 0.001))
+                    self._download_write(entry)
+
+            had = self._state_here(rec, state_folder, {p[-1]: f for f, p in zip(files, parts)}, lambda: progress(0, 0))
+            now = self.now()
+            if had is None:
+                entry.update(files_total=len(files), bytes_total=sum(f["size"] for f in files))
+                self._download_write(entry)
+                folder.parent.mkdir(parents=True, exist_ok=True)
+                with tempfile.TemporaryDirectory(prefix=".rulz-state-", dir=folder.parent) as tmp:
+                    stage = Path(tmp)
+                    try:
+                        args = (target, listing["base"], [f["path"] for f in files], stage)
+                        try:
+                            inspect.signature(self.fetch).bind(*args, progress=progress)
+                        except (TypeError, ValueError):
+                            self.fetch(*args)
+                        else:
+                            self.fetch(*args, progress=progress)
+                    except (OSError, subprocess.SubprocessError, tarfile.TarError):
+                        soft = True
+                        raise
+                    for f, p in zip(files, parts):
+                        if file_sha256(stage.joinpath(*p)) != f["sha256"]:
+                            raise ValueError(f"SHA-256 mismatch for {p[-1]}")
+                    if state_folder.is_symlink() or state_folder.resolve().parent != folder.resolve():
+                        raise ValueError("unsafe local training state folder")
+                    state_folder.mkdir(parents=True, exist_ok=True)
+                    now = self.now()
+                    metadata = {"v": 1, "run": key, "instance": self.ids.parse(rec["instance"]),
+                                "job": rec["job"], "step": step,
+                                "sha256": {p[-1]: f["sha256"] for f, p in zip(files, parts)}, "at": now}
+                    marker_tmp = stage / "pulled.json"
+                    marker_tmp.write_text(json.dumps(metadata), encoding="utf-8")
+                    os.replace(marker_tmp, state_folder / "pulled.json")
+                    for p in parts:
+                        os.replace(stage.joinpath(*p), state_folder / p[-1])
             kept = []
             for old in rec.get("states_pulled") or []:
                 try:
@@ -3070,16 +3119,17 @@ class Fleet:
                         kept.append(old)
                 except (OSError, ValueError, TypeError, KeyError):
                     kept.append(old)
-            kept.append({"path": str(state_folder.resolve()), "step": step, "at": now})
+            kept.append(had or {"path": str(state_folder.resolve()), "step": step, "at": now})
             def success(r):
                 r.update(folder=str(folder), states_pulled=kept, states_pulled_at=now, state_pull_fails=0)
                 r.pop("state_pull_note", None)
                 if final:
                     r["states_final"] = True
             self.update_run(key, success)
-            with self.edit() as st:
-                self.event(st, "state_pulled", instance=self.ids.parse(rec["instance"]), job=rec["job"], run=key,
-                           step=step)
+            if had is None:
+                with self.edit() as st:
+                    self.event(st, "state_pulled", instance=self.ids.parse(rec["instance"]), job=rec["job"], run=key,
+                               step=step)
             result = {"folder": str(state_folder), "step": step}
         except (SystemExit, remote.Unreachable, ValueError, KeyError, OSError, subprocess.SubprocessError,
                 tarfile.TarError) as e:
@@ -3444,7 +3494,7 @@ class Fleet:
 
     def drive_push(self, inst: dict, key: str, kinds: list[str], final: bool = False, *, manual: bool = False) -> dict:
         """Have an instance save a run's files of these kinds (or ["states"]: its newest training state) in Google
-        Drive, one file after the other: {"to": "drive", "sent", "mb", "error"?}. One at a time per run, whichever
+        Drive, small files several at a time: {"to": "drive", "sent", "mb", "error"?}. One of these per run, whichever
         program asks. final: every file is hashed again and asked for at Google; else a file on record at its size and
         time is left. Nothing comes to this PC, also when it fails."""
         result: dict = {"to": "drive", "sent": 0, "mb": 0.0}
@@ -3580,18 +3630,60 @@ class Fleet:
     def _drive_keep(self, key: str, path: str, entry: dict, kinds: list[str], new: bool = True) -> None:
         """A file that Google has confirmed goes on record; the one it replaces is removed there later. new: Google
         took it just now, so nothing waits for Google any more."""
+        self._drive_keep_all(key, {path: entry}, {path: kinds}, new)
+
+    def _drive_keep_all(self, key: str, entries: dict, kinds: dict, new: bool = True) -> None:
+        """_drive_keep() for several files, {path: its record} and {path: its kinds}, in one write of the run's file."""
         def change(r):
             files, pending = r.setdefault("drive_files", {}), r.get("drive_pending") or {}
-            old = files.get(path)
-            files[path] = {**{k: entry.get(k) for k in DRIVE_FILE}, "kinds": list(kinds), "at": entry.get("at")}
-            if (pending.get(path) or {}).get("id") == entry["id"]:
-                pending.pop(path)
-            if drive_entry(old) and old["id"] != entry["id"]:
-                drive_retire(r, [old])
+            for path, entry in entries.items():
+                old = files.get(path)
+                files[path] = {**{k: entry.get(k) for k in DRIVE_FILE}, "kinds": list(kinds[path]), "at": entry.get("at")}
+                if (pending.get(path) or {}).get("id") == entry["id"]:
+                    pending.pop(path)
+                if drive_entry(old) and old["id"] != entry["id"]:
+                    drive_retire(r, [old])
             if new:
                 r.pop("drive_wait", None)
         if self.update_run(key, change) is None:
             raise rulz_drive.DriveError("cancelled", "The run is no longer on record.")
+
+    def _drive_note(self, key: str, records: dict, kinds: dict) -> None:
+        """The records of uploads that begin now, {path: record}: written before any of their addresses leaves this
+        PC."""
+        def change(r):
+            rows = r.setdefault("drive_pending", {})
+            for path, record in records.items():
+                if drive_entry(rows.get(path)) and rows[path]["id"] != record["id"]:
+                    drive_retire(r, [rows[path]])  # (nobody follows that one any more: it is removed if it came through)
+                rows[path] = {**{k: record.get(k) for k in DRIVE_FILE}, "kinds": list(kinds[path])}
+        if self.update_run(key, change) is None:
+            raise rulz_drive.DriveError("cancelled", "The run is no longer on record.")
+
+    def _drive_send_small(self, target, rec: dict, rows: list[dict], kinds: dict, result: dict, write,
+                          done: dict) -> dict:
+        """Several small files to Google Drive in one go (rulz_drive.send_small), on record before their addresses leave
+        this PC, and again those that Google has confirmed. {path: "" when it is saved, or the DriveError it failed
+        with}; a file that is not in it is still to be sent, by _drive_send."""
+        key, last = rec["key"], [0.0]
+
+        def progress(sent):
+            now = self.now()
+            if now - last[0] >= 1:
+                last[0] = now
+                write(files_done=done["files"], bytes_done=done["bytes"] + sent)
+
+        said = rulz_drive.send_small(
+            self.drive, target, str(rec["job"]),
+            [{**row, "to": f"{self.ids.path(rec['instance'])}/{row['path']}",
+              "marks": drive_marks(row, kinds[row["path"]])} for row in rows],
+            pending=lambda records: self._drive_note(key, records, kinds), progress=progress, sleep=self.drive_sleep)
+        saved = {p: e for p, e in said.items() if isinstance(e, dict)}
+        if saved:
+            self._drive_keep_all(key, saved, kinds)
+        result["sent"] += len(saved)
+        result["mb"] += sum(e["size"] for e in saved.values()) / 1e6
+        return {p: "" if p in saved else e for p, e in said.items()}
 
     def _drive_send(self, target, rec: dict, path: str, row: dict, kinds: list[str], result: dict, write,
                     done: dict) -> None:
@@ -3600,13 +3692,7 @@ class Fleet:
         key, job = rec["key"], str(rec["job"])
 
         def pending(record):
-            def note(r):
-                rows = r.setdefault("drive_pending", {})
-                if drive_entry(rows.get(path)) and rows[path]["id"] != record["id"]:
-                    drive_retire(r, [rows[path]])  # (nobody follows that one any more: it is removed if it came through)
-                rows[path] = {**{k: record.get(k) for k in DRIVE_FILE}, "kinds": list(kinds)}
-            if self.update_run(key, note) is None:
-                raise rulz_drive.DriveError("cancelled", "The run is no longer on record.")
+            self._drive_note(key, {path: record}, {path: kinds})
 
         last = [0.0]
 
@@ -3645,6 +3731,22 @@ class Fleet:
             room -= f["size"]
         return out
 
+    @staticmethod
+    def _drive_parts(batch: list[str], small: dict) -> list[list[str]]:
+        """The paths of a batch in parts: small files ({path: size}) together, as many as go in one call, and every
+        other file on its own."""
+        out, group, room = [], [], 0
+        for path in batch:
+            if path not in small:
+                out.append([path])
+                continue
+            if not group or len(group) >= rulz_drive.SMALL_FILES or small[path] > room:
+                group, room = [], rulz_drive.SMALL_BYTES
+                out.append(group)
+            group.append(path)
+            room -= small[path]
+        return out
+
     def _drive_files(self, inst: dict, rec: dict, kinds: list[str], final: bool, manual: bool, result: dict,
                      write) -> None:
         """drive_push() for everything but the training state."""
@@ -3668,31 +3770,47 @@ class Fleet:
                 had = ledger.get(f["path"])
                 return bool(had) and f["path"] not in lost and (had["size"], had.get("mtime")) == (f["size"],
                                                                                                   f.get("mtime"))
+
+            def saved(row):
+                had = ledger.get(row["path"])
+                return bool(had) and row["path"] not in lost and (had["size"], had["sha256"]) == (row["size"],
+                                                                                                 row["sha256"])
             todo = [f for f in files.values() if final or not same(f)]
             write(files_total=len(todo), bytes_total=sum(f["size"] for f in todo))
             trouble, done = None, {"files": 0, "bytes": 0}
             for batch in self._drive_batches(todo):
                 hashed = rulz_drive.hash_files(target, job, batch, sleep=self.drive_sleep)
-                for path in batch:
-                    row, had = hashed["files"].get(path), ledger.get(path)
-                    if path in hashed["changed"]:
-                        trouble = trouble or rulz_drive.DriveError("changed", "A file changes while it is read.")
-                    elif row and had and path not in lost and (had["size"], had["sha256"]) == (row["size"],
-                                                                                              row["sha256"]):
-                        if (had.get("mtime"), had.get("kinds")) != (row["mtime"], files[path]["kinds"]):
-                            self._drive_keep(key, path, {**had, "mtime": row["mtime"]}, files[path]["kinds"], new=False)
-                    elif row:
-                        try:
-                            self._drive_send(target, rec, path, row, files[path]["kinds"], result, write, done)
-                            lost.discard(path)
-                        except rulz_drive.DriveError as e:
-                            if e.waits or e.kind in ("ssh", "cancelled", "local"):
-                                raise
-                            if trouble is None or trouble.kind == "changed":  # (the other files get their turn)
-                                trouble = e
-                    done["files"] += 1
-                    done["bytes"] += files[path]["size"]
-                    write(files_done=done["files"], bytes_done=done["bytes"])
+                began = (self.load_run(key) or {}).get("drive_pending") or {}
+                small = {p: r["size"] for p, r in hashed["files"].items() if r["size"] <= rulz_drive.SMALL_BYTES
+                         and not saved(r) and p not in began}  # (one that may still go on is followed on its own)
+                for part in self._drive_parts(batch, small):
+                    sent = self._drive_send_small(target, rec, [hashed["files"][p] for p in part],
+                                                  {p: files[p]["kinds"] for p in part}, result, write,
+                                                  done) if len(part) > 1 else {}
+                    lost -= {p for p, e in sent.items() if not e}
+                    for path in part:
+                        row, had = hashed["files"].get(path), ledger.get(path)
+                        if path in hashed["changed"]:
+                            trouble = trouble or rulz_drive.DriveError("changed", "A file changes while it is read.")
+                        elif row and path not in sent and saved(row):
+                            if (had.get("mtime"), had.get("kinds")) != (row["mtime"], files[path]["kinds"]):
+                                self._drive_keep(key, path, {**had, "mtime": row["mtime"]}, files[path]["kinds"],
+                                                 new=False)
+                        elif row:
+                            try:
+                                if path not in sent:
+                                    self._drive_send(target, rec, path, row, files[path]["kinds"], result, write, done)
+                                    lost.discard(path)
+                                elif sent[path]:
+                                    raise sent[path]
+                            except rulz_drive.DriveError as e:
+                                if e.waits or e.kind in ("ssh", "cancelled", "local"):
+                                    raise
+                                if trouble is None or trouble.kind == "changed":  # (the other files get their turn)
+                                    trouble = e
+                        done["files"] += 1
+                        done["bytes"] += files[path]["size"]
+                        write(files_done=done["files"], bytes_done=done["bytes"])
             self._drive_drop_old(key)
             if trouble:
                 raise trouble

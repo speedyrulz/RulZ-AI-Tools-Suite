@@ -17,8 +17,11 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
+import threading
 import time
+from collections import OrderedDict
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -148,6 +151,11 @@ def mixed_onnxruntime_hint() -> str:
 
 
 def available() -> tuple[bool, str]:
+    try:  # PyTorch first: onnxruntime finds the CUDA libraries it brings only once it is loaded, else it works on the
+        # CPU without a word, and the WebUI's page answers before PyTorch is there
+        import torch  # noqa: F401
+    except Exception:  # noqa: BLE001  (a PyTorch that does not load ends the WebUI and says why there)
+        pass
     try:
         import insightface  # noqa: F401
         import onnxruntime  # noqa: F401
@@ -238,7 +246,52 @@ def limit_threads(app, threads: int) -> int:
     return done
 
 
+SEEN_PICTURES = 512  # how many pictures' detections a scorer keeps (boxes, landmarks and embeddings: a few KB each)
+
+
+class SeenPictures:
+    """What a scorer found in the last pictures it looked at, so a probe scored for several people, or checked again
+    after its score, is decoded and detected once. By path, change time and size: a file written again under the same
+    name is looked at again. The found things only, never a picture. The shallow copies of a scorer
+    (personlikeness.scorer_copy) share it, as they share the models."""
+
+    def __init__(self, keep: int = SEEN_PICTURES):
+        self.keep = keep
+        self.found: OrderedDict = OrderedDict()
+        self.lock = threading.Lock()
+
+    @staticmethod
+    def key(path) -> tuple | None:
+        """The picture as it is on the disk now, None when that cannot be told (it is then looked at every time)."""
+        try:
+            st = os.stat(path)
+        except (OSError, TypeError, ValueError):
+            return None
+        return str(path), st.st_mtime_ns, st.st_size
+
+    def put(self, key: tuple | None, found):
+        """Keep what a look found; key: key(path) from before the look. Returns `found`."""
+        if key is not None:
+            with self.lock:
+                self.found[key] = found
+                self.found.move_to_end(key)
+                while len(self.found) > self.keep:
+                    self.found.popitem(last=False)
+        return found
+
+    def get(self, path, look):
+        """look(path), or what it returned for this file before. Shared by every caller: not to be changed."""
+        key = self.key(path)
+        with self.lock:
+            if key in self.found:
+                self.found.move_to_end(key)
+                return self.found[key]
+        return self.put(key, look(path))
+
+
 class FaceScorer:
+    seen: SeenPictures | None = None  # (None: a scorer made without __init__, as tests do, looks every time)
+
     def __init__(self, provider: str = "cpu", det_size: int = 640, model_name: str = "buffalo_l", progress=None,
                  device=None):
         """provider "cpu" or "cuda" ("cuda:N" for a GPU other than the first); device: the GPU a plain "cuda" runs
@@ -276,6 +329,7 @@ class FaceScorer:
                 log.info("CPU quota: face scoring uses %d CPU threads (%d onnxruntime session(s), OpenCV)", cap, n)
         self.progress = progress  # (text, fraction): the reference loops below report through it too
         self.model_name = model_name
+        self.seen = SeenPictures()
         self.refs: list[tuple[str, np.ndarray]] = []
         self.ref_self_similarity: float | None = None
         self.ref_kps: list = []  # each reference face's landmarks (source pixels) and whether the frame cuts it off
@@ -332,8 +386,13 @@ class FaceScorer:
                 return found
         return []
 
-    def faces(self, path: str | Path):
-        """All faces in an image, largest first, with .bbox / .kps in *source* pixels, .normed_embedding, .det_score."""
+    def faces(self, path: str | Path) -> list:
+        """All faces in an image, largest first, with .bbox / .kps in *source* pixels, .normed_embedding, .det_score.
+        An image looked at lately is not detected again (SeenPictures): the list is the caller's own, its faces are
+        shared, so they stay as they are."""
+        return list(self._find_faces(path) if self.seen is None else self.seen.get(path, self._find_faces))
+
+    def _find_faces(self, path: str | Path) -> list:
         arr, scale = self._load_bgr(path)
         found = self._detect(arr)
         if scale != 1.0:

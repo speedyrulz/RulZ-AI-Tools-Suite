@@ -251,6 +251,21 @@ export function useGpus(enabled: boolean): GpusData | null {
   return g
 }
 
+/** The reads of run routes that went out in this very moment, by address. */
+const goingOut = new Map<string, Promise<unknown>>()
+
+/** Read a run route. Whoever asks for the same one in the same moment (the run page's menu and its Files tab, which open
+ * together) gets the same answer; a moment later it is a read of its own. */
+function readRoute<T>(url: string): Promise<T> {
+  let read = goingOut.get(url) as Promise<T> | undefined
+  if (!read) {
+    read = getJson<T>(url)
+    goingOut.set(url, read)
+    queueMicrotask(() => goingOut.delete(url))
+  }
+  return read
+}
+
 /** A run route that changes with the run's files (maps, saved files): read when shown, again when `run.images` says so. */
 export function useRunRoute<T>(id: string, rest: string, enabled: boolean, follow = true): Loaded<T> & { reload: () => void } {
   useLiveTopics(enabled && follow ? ['run.images'] : [], enabled && follow ? id : undefined)
@@ -264,7 +279,7 @@ export function useRunRoute<T>(id: string, rest: string, enabled: boolean, follo
   const load = useCallback(() => {
     const n = ++seq.current
     const g = routeKeep.begin(ck)
-    getJson<T>(runPath(id, rest))
+    readRoute<T>(runPath(id, rest))
       .then((d) => {
         routeKeep.put(ck, g, d)
         if (n === seq.current) setSt({ data: d, error: null, loaded: true })

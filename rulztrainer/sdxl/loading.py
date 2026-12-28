@@ -246,10 +246,39 @@ class SdxlTextEncoders(nn.Module):
         return hidden, out_g.text_embeds
 
 
+# a prompt that starts with this is read whole, as several 77-token windows side by side (ComfyUI's and Fizgig's way):
+# the preview recipe's negative (archs.SdxlArch.preview_negative). Part of the string, so of its text cache file's name
+CHUNKED = "<|chunks77|>"
+
+
+def chunked(prompt: str) -> str:
+    return CHUNKED + prompt
+
+
+def _encode_chunked(text_encoder, tokenizer, prompt: str) -> torch.Tensor:
+    """[77 n + 1, 2048]: each 75-token chunk as BOS + chunk + EOS + padding through both encoders, the windows side by
+    side, then the first chunk's pooled embedding (Fizgig sdxl/driver.py)."""
+    ids = [tok(prompt, add_special_tokens=False, truncation=False)["input_ids"]
+           for tok in (tokenizer.tok_l, tokenizer.tok_g)]
+    n = max(1, max((len(i) + 74) // 75 for i in ids))
+    windows = []
+    for tok, i in zip((tokenizer.tok_l, tokenizer.tok_g), ids):
+        parts = [i[k * 75:(k + 1) * 75] for k in range(n)]
+        windows.append(torch.tensor([[tok.bos_token_id, *p, tok.eos_token_id, *[tok.pad_token_id] * (75 - len(p))]
+                                     for p in parts]))
+    dev = text_encoder.input_device
+    hidden, pooled = text_encoder(windows[0].to(dev), windows[1].to(dev))
+    row = F.pad(pooled[0], (0, hidden.shape[-1] - pooled.shape[-1]))
+    return torch.cat([hidden.flatten(0, 1), row[None]]).to(torch.bfloat16).cpu()
+
+
 @torch.no_grad()
 def encode_prompts(text_encoder, tokenizer, prompts: list[str], max_length: int = MAX_TOKENS) -> list[torch.Tensor]:
     """Text features for each prompt: [78, 2048] bf16 on the CPU (rows 0..76 hidden states, row 77 the pooled
-    embedding), in one forward. Empty prompts are encoded like any other."""
+    embedding), in one forward. Empty prompts are encoded like any other. A CHUNKED prompt is [77 n + 1, 2048]."""
+    if any(p.startswith(CHUNKED) for p in prompts):
+        return [_encode_chunked(text_encoder, tokenizer, p[len(CHUNKED):]) if p.startswith(CHUNKED)
+                else encode_prompts(text_encoder, tokenizer, [p], max_length)[0] for p in prompts]
     ids_l, ids_g = tokenizer(list(prompts), max_length)
     dev = text_encoder.input_device
     hidden, pooled = text_encoder(ids_l.to(dev), ids_g.to(dev))
@@ -275,9 +304,10 @@ def prompt_tokens(tokenizer, prompt: str, max_length: int = MAX_TOKENS) -> tuple
 
 
 def pad_embeds(rows: list[torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor]:
-    """[78, 2048] rows -> [B, 78, 2048] and an all-True [B, 78] mask (every row is the full window)."""
+    """[78, 2048] rows -> [B, 78, 2048] and an all-True [B, 78] mask (every row is the full window). A CHUNKED
+    negative has 77 n + 1 rows."""
     for r in rows:
-        if r.shape[0] != TEXT_ROWS:
+        if r.shape[0] < TEXT_ROWS or (r.shape[0] - 1) % (TEXT_ROWS - 1) or r.shape[0] != rows[0].shape[0]:
             raise ValueError(f"an SDXL text row must have {TEXT_ROWS} rows, got {tuple(r.shape)}")
     embeds = torch.stack(list(rows))
     return embeds, torch.ones(embeds.shape[:2], dtype=torch.bool)

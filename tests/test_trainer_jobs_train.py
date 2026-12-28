@@ -380,9 +380,12 @@ def stop_while_training_then_resume(h):
     assert not (run_dir(h) / "rulz-flow.key").exists()
     marker = json.loads((h.out / ".work" / "stopped.json").read_text(encoding="utf-8"))
     assert marker["key"] == h.job()["key"] and isinstance(marker["step"], int) and marker["step"] >= 2, marker
+    so_far = h.out / "saved-so-far"  # what it saved is there to use, but is no result
+    assert list(so_far.glob("*.safetensors")) and not list(h.out.glob("*.safetensors")) and not list(so_far.glob("*.part"))
     (h.out / "STOP").unlink()
     code, events, err = h.run("run", "train", req)
     done_ok(h, code, events, err)
+    assert not so_far.exists()
     starts = [x for x in h.starts() if x.startswith("start")]
     assert len(starts) == 2 and starts[0].endswith(" -") and "state_0000" in starts[1] and "OVERLAP" not in h.starts()
     assert not h.seen(h.n - 1, "note", message="stopped in the Trainer")

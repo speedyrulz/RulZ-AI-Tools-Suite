@@ -11,8 +11,6 @@ import time
 import uuid
 from pathlib import Path
 
-from safetensors.torch import save_file
-
 REPLACE_TRIES = 6  # on Windows a reader (the WebUI's poll, a scan) can briefly lock the target
 
 
@@ -94,6 +92,12 @@ def writing(path):
     finally:
         with contextlib.suppress(OSError):
             tmp.unlink(missing_ok=True)
+
+
+def save_file(tensors: dict, filename, metadata: dict | None = None) -> None:
+    from safetensors.torch import save_file as write  # here, not at the top: it loads PyTorch, and the WebUI answers first
+
+    write(tensors, filename, metadata=metadata)
 
 
 def save_safetensors(tensors: dict, path, metadata: dict | None = None) -> None:

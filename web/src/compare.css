@@ -31,7 +31,9 @@
 .cp-mixed, .cp-measure { margin: var(--space-1) 0 0; }
 .cp-hint { margin: 0 var(--space-3) var(--space-1); color: var(--faint); font: var(--text-caption); }
 /* compareChart.ts: CHART_H is the same */
-.cp-plot { height: 260px; width: 100%; }
+.cp-plot { position: relative; height: 260px; width: 100%; }
+/* the slider's step on a chart (chartMarker.ts puts it in place). A border, not a width: it is whole pixels at every page size */
+.cp-mark { position: absolute; border-left: 1px solid transparent; pointer-events: none; background: repeating-linear-gradient(to top, var(--muted) 0 4px, transparent 4px 6px) border-box; }
 .cp-empty { margin: var(--space-3); color: var(--faint); font: var(--text-ui); }
 .cp-misses { margin: 0; padding: 0 var(--space-3) var(--space-2); list-style: none; color: var(--faint); font: var(--text-caption); }
 .cp-tablewrap { max-height: 260px; overflow: auto; }

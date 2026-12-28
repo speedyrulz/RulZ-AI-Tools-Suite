@@ -226,12 +226,7 @@ def test_notifier_filters_per_channel():
     assert n.post({"kind": "run_stopped", "source": "local"}) == []
     assert len(op.calls) == 3
     assert n.wants("run_finished") and not n.wants("run_stopped")
-    assert n.wants_fleet()
-
-
-def test_notifier_wants_fleet_only_for_fleet_keys():
-    n = N.Notifier(settings_of(chan(events=["run_finished", "queue_empty"])), opener=FakeOpener(), threaded=False)
-    assert not n.wants_fleet()
+    assert n.wants("fleet_run_failed") and not n.wants("fleet_run_done")
 
 
 def test_notifier_keeps_last_error_and_clears_it():

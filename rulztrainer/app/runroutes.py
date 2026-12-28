@@ -14,6 +14,7 @@ from rulztrainer import clarity
 
 from .answers import JSONResponse
 from . import actions, runremove, runview, security, settings
+from .common import as_dict
 from .runs import Run
 from .security import ApiError, is_local_viewer, local_only
 
@@ -100,7 +101,8 @@ def clarity_answer(per_run: dict) -> dict:
     return {"runs": runs, "soft": sets["soft"], "mixed": sets["mixed"]}
 
 
-def register(api, ui, *, json_body, error, send_file, inline_types: dict, file_headers: dict, no_store: dict) -> None:
+def register(api, ui, *, json_body, error, send_file, send_media, inline_types: dict, file_headers: dict,
+             no_store: dict) -> None:
     hooks = ui.hooks
 
     def reply(data, status: int = 200) -> Response:
@@ -110,11 +112,6 @@ def register(api, ui, *, json_body, error, send_file, inline_types: dict, file_h
         """The run, 404; a race configuration's id only where the route opts in (allow_subrun), else 409
         `race_config` (release 4e)."""
         return ui.resolver.get(run_id, allow_subrun=allow_subrun)
-
-    def as_dict(body) -> dict:
-        if not isinstance(body, dict):
-            raise actions.bad("The body must be a JSON object.")
-        return body
 
     def local_route(method: str, path: str) -> None:
         security.register_local_only(method, "/api/v1" + path)
@@ -201,7 +198,9 @@ def register(api, ui, *, json_body, error, send_file, inline_types: dict, file_h
         if f is None:
             return error(404, "run", "No such file kept for this run.")
         media = inline_types.get(Path(f.name).suffix.lower())
-        return send_file(f.path, request, media or "application/octet-stream", file_headers, download=media is None)
+        if media is None:
+            return send_file(f.path, request, "application/octet-stream", file_headers, download=True)
+        return send_media(f.path, request, media, None)  # (kept pictures are small copies already)
 
     def packed(response):
         response.headers["Cache-Control"] = "no-store"

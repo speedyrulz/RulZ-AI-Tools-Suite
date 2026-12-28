@@ -30,6 +30,7 @@ from rulztrainer import storage
 
 from .answers import JSONResponse
 from . import trainroutes
+from .common import PlanStore
 from .runs import Run
 from .security import ApiError, is_local_viewer, local_only, register_local_only
 from .testroutes import ANSWERS_KEPT_FOR, StartKeys, fingerprint
@@ -58,38 +59,15 @@ def _spawn(fn) -> None:
     threading.Thread(target=fn, daemon=True, name="rulz-import-old").start()
 
 
-class FleetPlans:
+class FleetPlans(PlanStore):
     """The Queue again plans made for the Fleet, kept for their confirm: the commit queues exactly these entries.
     Bounded in number and age; a plan is used once."""
 
     def __init__(self, cap: int = PLANS_KEPT, keep_for: float = PLAN_KEEP_FOR, clock=time.time):
-        self._lock = threading.Lock()
-        self._plans: OrderedDict[str, dict] = OrderedDict()
-        self.cap, self.keep_for, self.clock = cap, keep_for, clock
-
-    def _expire(self) -> None:
-        now = self.clock()
-        for pid in [p for p, v in self._plans.items() if now - v["at"] > self.keep_for]:
-            del self._plans[pid]
+        super().__init__(cap, keep_for, clock)
 
     def put(self, runs: list[dict], refused: list[dict]) -> tuple[str, str]:
-        digest = plan_hash(runs)
-        pid = uuid.uuid4().hex[:16]
-        with self._lock:
-            self._expire()
-            self._plans[pid] = {"runs": runs, "refused": refused, "hash": digest, "at": self.clock()}
-            while len(self._plans) > self.cap:
-                self._plans.popitem(last=False)
-        return pid, digest
-
-    def get(self, pid) -> dict | None:
-        with self._lock:
-            self._expire()
-            return self._plans.get(pid) if isinstance(pid, str) else None
-
-    def drop(self, pid) -> None:
-        with self._lock:
-            self._plans.pop(pid, None)
+        return self._keep({"runs": runs, "refused": refused}, plan_hash(runs))
 
 
 def plan_hash(runs: list[dict]) -> str:
