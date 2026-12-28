@@ -385,6 +385,21 @@ test('a pasted page address is stored as the server gives it, also after the fie
   assert.equal(stored(), 'hf:o/r/m.safetensors');
 });
 
+test('spaces and quotes around a pasted address are not kept', async () => {
+  const p = await open('run');
+  const type = (path, value) => p.T.onField({ dataset: { key: path.join('.'), path: JSON.stringify(path), type: 'text' }, type: 'text', value, closest: () => null });
+  const job = () => p.pure.applyChanges(p.T.state.base, p.T.state.changes);
+  type(['model', 'source'], ' hf:o/r/m.safetensors ');
+  type(['workflow'], '"C:/my flows/w.json" ');
+  p.T.ACTS['add-item']('extra_files');
+  type(['extra_files', 0, 'source'], 'hf:o/r/enc.safetensors \n');
+  assert.equal(job().model.source, 'hf:o/r/m.safetensors');
+  assert.equal(job().workflow, 'C:/my flows/w.json');
+  assert.equal(job().extra_files[0].source, 'hf:o/r/enc.safetensors');
+  p.T.onField({ dataset: { key: 'x', plain: 'file:vae/v2.safetensors' }, type: 'text', value: 'hf:o/r/v2.safetensors ', closest: () => null });
+  assert.equal(job().extra_files.find((f) => f.name === 'v2.safetensors').source, 'hf:o/r/v2.safetensors');
+});
+
 test('found files are still added on vast.ai after a missing one was filled in first; a removed one stays out', async () => {
   const p = await open('run');
   p.T.edit(() => { p.T.state.changes = p.pure.setValue(p.T.state.base, p.T.state.changes, ['workflow'], 'C:/w.json'); });

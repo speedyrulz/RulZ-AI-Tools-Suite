@@ -28,7 +28,8 @@ from pathlib import Path
 from .. import blocks as blocks_mod
 from .. import compare, comfy_env, depth, sensitivity, upload, width_layers
 from ..workflow import (LOADER_KEYS, _LOADER_CLASS, _REMOTE_PREFIXES, _is_link, find_model_loader, natural_key,
-                        patch_workflow)
+                        patch_workflow,
+                        tidy_sources)
 from . import jobs as jobs_mod
 from .jobs import PROJECT, Conflict
 
@@ -637,7 +638,7 @@ class _Check:
     """The problems of one job, as it would run from ``base`` (the folder of the file it is saved to)."""
 
     def __init__(self, job: dict, action: str, base: Path, gpus):
-        self.job, self.action, self.base, self.gpus = job, action, base, gpus
+        self.job, self.action, self.base, self.gpus = tidy_sources(job), action, base, gpus  # as the engine reads it
         self.problems: list[dict] = []
         self.compare = job.get("compare") is not None
         self.vast = job.get("target") == "vast" and action == "run"  # everything else runs on this PC

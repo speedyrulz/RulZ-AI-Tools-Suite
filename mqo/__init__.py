@@ -5,5 +5,5 @@ or ``nvfp4`` costs in quality and gains in speed, and writes a mixed-precision `
 file that ComfyUI's stock loader opens. See ``docs/CONTRACTS.md`` and ``docs/LAYOUT.md``.
 """
 
-__version__ = "0.7.1"
+__version__ = "0.7.2"
 SCHEMA = "mqo/1"
