@@ -773,7 +773,7 @@ def test_an_unfinished_upload_starts_again(google, drive, local, small_pieces, m
 
 
 def test_put_refuses_a_file_that_is_not_the_hashed_one(google, drive, local, small_pieces):
-    for data in (BIG[:-1] + bytes([BIG[-1] ^ 1]), BIG[:-1], BIG + b"x", b"y" + BIG[1:]):
+    for data in (BIG[:-1] + bytes([BIG[-1] ^ 1]), BIG[:-1], BIG + b"x", bytes([BIG[0] ^ 1]) + BIG[1:]):
         local.write_bytes(data)
         with pytest.raises(rd.DriveError) as e:
             put(drive, local)

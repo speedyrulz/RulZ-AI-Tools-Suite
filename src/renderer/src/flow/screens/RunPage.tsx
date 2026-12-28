@@ -7,7 +7,7 @@ import type { Result, RunId, RunView, StepReport } from '@shared/flow/window'
 import { useData, useRun, type SetDraft } from '../data'
 import { go } from '../nav'
 import {
-  answerRoute, clock, closeRows, currentStep, duration, elapsedMs, fracOf, rentedBand, rentedTiles, reportText, restsRented, runBadge, stepBadgeIn, stepLook, stepMeta, stepName, stepValue, waitedMs
+  answerRoute, clock, closeRows, currentStep, duration, elapsedMs, fracOf, rentedBand, rentedTiles, reportText, restsRented, runBadge, savedText, stepBadgeIn, stepLook, stepMeta, stepName, stepValue, waitedMs
 } from '../model'
 import { askedOf, leftLine, leftMachines, machineLine, rentedNow, rowMachine, settledSince, unreadText } from '../rent'
 import { stepIcon } from '../icons'
@@ -338,6 +338,7 @@ export function Run({ view, onDraft }: { view: RunView; onDraft: SetDraft }): Re
     else onDraft(r.ok.workflow)
   }
 
+  const saved = view.savedSoFar
   const log = view.log
   const [all, setAll] = useState(false)
   const shown = all ? log : log.slice(0, 12)
@@ -379,6 +380,13 @@ export function Run({ view, onDraft }: { view: RunView; onDraft: SetDraft }): Re
         {left && !known.length && <StatusLine tone={left.tone} button={left.rentals ? openRentals : undefined}>{left.text}</StatusLine>}
         {unread && <StatusLine tone="warn" button={left?.rentals && !known.length ? undefined : openRentals}>{unread}</StatusLine>}
         {view.money?.limitError && <StatusLine tone="warn">{view.money.limitError}</StatusLine>}
+        {saved && (
+          <StatusLine tone="ok" button={
+            <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" onClick={() => void flow.openFolder(view.id, saved.step).then((no) => no && fail(no))}>
+              <I.FolderOpen className="rz-icon" aria-hidden />Open folder<span className="fl-sr"> of the saved LoRA</span>
+            </button>
+          }>{savedText(saved.files)}</StatusLine>
+        )}
         {offers.closeAnyway && unsure?.unsure && (
           <StatusLine tone="warn">
             {unsure.unsure.programs.length} program{unsure.unsure.programs.length === 1 ? '' : 's'} of step {n} may still be running. No other workflow can start until this run is closed.

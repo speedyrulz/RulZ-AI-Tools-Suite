@@ -255,6 +255,7 @@ At startup (if the update check is on) the launcher checks its own latest GitHub
 
 | Version | What changed |
 | --- | --- |
+| 1.63.0 | **Workflows (preview): the LoRA of a stopped training is easy to find.** After a **Stop** the page of the run says how many LoRA files the training saved until then, with **Open folder** next to it. They are in the step's folder, under `saved-so-far`, and are removed once a Resume has finished the training. It needs RulZ AI Trainer 5.33.0 or newer. Before, those of a rented machine were only in the Trainer's downloads folder. Training and testing on a rented vast.ai machine has now been tried on real machines. |
 | 1.62.11 | The description of RulZ Model Merger in the launcher matches its new version. The launcher itself is unchanged. |
 | 1.62.10 | The description of RulZ Image Preparer states the right size of its install: about 160 MB to download and 440 MB on disk. The launcher itself is unchanged. |
 | 1.62.9 | **Speed fixes from an audit.** The page of an app with a long guide shows its beginning at once, while the rest is still being prepared. A link to a section further down works in the meantime too. |

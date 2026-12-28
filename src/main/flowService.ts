@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto'
-import { stat } from 'node:fs/promises'
+import { readdir, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
+import { join } from 'node:path'
 import { withoutCost } from '@shared/flow/approval'
 import { obj, type Obj } from '@shared/flow/contract'
 import { readRequest, readWorkflow, shownStatus, type FlowRequest, type JobStep, type RunState, type Workflow } from '@shared/flow/run'
@@ -92,6 +93,8 @@ const FOLDER_SETTINGS: Record<string, { at: string[]; purpose: FolderPurpose }> 
   'lora-test': { at: ['references', '*'], purpose: 'references' }
 }
 const TOKENS_MAX = 1000
+/** Where `train` puts the saves of a training that was stopped (SO_FAR in the Trainer's jobs_train.py). */
+const SO_FAR = 'saved-so-far'
 /** How long an app's answer to `options` is kept: what is saved in the app later shows after that. */
 export const OPTIONS_KEEP_MS = 60_000
 
@@ -186,11 +189,17 @@ export class FlowService {
     const s = stateOf(run)
     const results: Record<string, StepResult | null> = {}
     const gpus: Record<string, GpuFact | null> = {}
+    const shown = shownStatus(s, alive)
+    let savedSoFar: RunView['savedSoFar']
     const jobs = run.workflow.steps.filter((x): x is JobStep => x.type === 'job')
     const cards = jobs.some((x) => typeof x.where.gpu === 'string') ? await this.d.gpus() : null
     for (const step of jobs) {
       const out = outOf(folder, s, step.id)
       results[step.id] = out && (await insideReal(out, folder)) ? stepResult(await this.results.get(out)) : null
+      if (step.kind === 'train' && out && !results[step.id] && ['stopped', 'failed'].includes(s.steps[step.id].state) && (await insideReal(join(out, SO_FAR), folder))) {
+        const files = await readdir(join(out, SO_FAR), { withFileTypes: true }).then((all) => all.filter((f) => f.isFile() && /\.safetensors$/i.test(f.name)).length, () => 0)
+        if (files > 0) savedSoFar = { step: step.id, files }
+      }
       const gpu = step.where.gpu
       if (typeof gpu === 'string') gpus[gpu] = cards?.find((c) => c.uuid.toLowerCase() === gpu.toLowerCase()) ?? null
     }
@@ -202,8 +211,9 @@ export class FlowService {
         label: folder,
         workflow: run.workflow,
         state: s,
-        shown: shownStatus(s, alive),
+        shown,
         alive,
+        ...(savedSoFar ? { savedSoFar } : {}),
         ...(run.damaged ? { lost: true as const } : {}),
         log: await readLog(folder),
         results,

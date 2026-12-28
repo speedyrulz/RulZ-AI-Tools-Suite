@@ -5,7 +5,8 @@ prepares and captions them, checks the dataset, trains a LoRA and tests it. You 
 the background, also while the launcher is closed. It stops and waits for you where you asked to look.
 
 **This is a preview** (since launcher 1.53.0). Everything can run on this PC. Since launcher 1.62.0 the training and the test
-can also run on a rented vast.ai machine; that part has not been tried on a real machine yet.
+can also run on a rented vast.ai machine; it has been tried on real machines since,
+including a **Stop** and a **Resume** in the middle of a training.
 
 ## Turning it on
 

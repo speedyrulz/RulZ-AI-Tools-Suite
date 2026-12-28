@@ -4,6 +4,11 @@ Written 2026-12-20. Status: stage 0 is done, the owner approved the drawings on 
 runner, is built (launcher 1.51.0) and described in `workflow-runner.md`. Stage 2, the apps' step commands, is built
 (launcher 1.52.0) and described in `workflow-steps.md`; they have run through the runner with pretend models only, no
 real model, GPU or rental yet. Stage 3, the window, is built (launcher 1.53.0, behind the setting **Workflows (preview)**).
+Stage 5, part 1 (training and testing on a rented vast.ai machine) is built (launcher 1.62.0, Trainer 5.26.0) and was tried
+on two rented RTX 4090 on 2026-12-27 and 2026-12-28: one run to the end, and one whose runner was ended by force during the
+training, resumed, then stopped. Both machines were deleted by the workflow, for $1.13 at most together. Not tried on a real
+machine: one that runs out of its hours, and one left stopped because a file is missing. Part 2, captioning on a rented
+machine, is not begun.
 
 The pilot is the first step towards **RulZ AI Studio**, one app that holds every tool as a module. It builds **one
 fixed, fully automated workflow**: collect pictures, prepare them, caption them, train a LoRA on them and test it. You set it up
