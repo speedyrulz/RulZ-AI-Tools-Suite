@@ -2,12 +2,14 @@
 // with the same prompts each time (one per kind of text the model writes), and records the numbers. Several models
 // run as a queue of ordinary runs under one hold of the model gate. Everything it touches is injected so tests can stub it.
 import { randomUUID } from 'node:crypto'
+import { isBasalt } from '@shared/basalt'
 import {
   BENCH_KIND_NAMES,
   BENCH_KIND_SAMPLING,
   BENCH_TEXT_KINDS,
   ESTIMATE_VERSION,
   benchBuildLabels,
+  benchModelProblem,
   benchRequestProblem,
   benchSeriesProblem,
   buildNameFor,
@@ -31,7 +33,8 @@ import {
 } from '@shared/benchmark'
 import type { EngineBuildChoice, GpuStat, LoadConfig, LoadedInstance, MemoryEstimate, ModelEntry, SidecarFile } from '@shared/types'
 import type { ModelGateLike } from '../modelGate'
-import { benchPadding, chatMessages, frameFromTemplate, kindFrame, plainChatFrame, type BenchFrame } from './text'
+import { basaltErrorText, CHAT_REQUEST, chatCounts, ChatReply, MIN_REPLY_TOKENS, type ChatMeasurement, type Measurement } from './basalt'
+import { benchPadding, chatMessages, frameFromTemplate, kindChat, kindFrame, plainChatFrame, promptOpening, type BenchFrame } from './text'
 
 /** Wait after an unload before reading the baseline, so the previous model's memory is released. */
 const SETTLE_MS = 1500
@@ -40,6 +43,8 @@ const REQUEST_TIMEOUT_MS = 10 * 60 * 1000
 const TOKENIZE_TIMEOUT_MS = 60 * 1000
 const STOP_POLL_MS = 200
 const WARMUP_TOKENS = 8
+/** How often a chat prompt is cut and counted again to come closer to the wanted length; two or three are usually enough. */
+const CUT_TRIES = 6
 
 export interface BenchInstances {
   load(modelId: string, config: LoadConfig | null, host?: undefined, refuse?: undefined, opts?: { noDiskCache?: boolean }): Promise<LoadedInstance>
@@ -77,6 +82,11 @@ export interface BenchDeps {
    * only vary the build among these; without it the build cannot be varied and the version of a pinned base build is not known.
    */
   engineBuilds?: () => Promise<EngineBuildChoice[]>
+  /**
+   * The Basalt on this PC, for models that run on it. launch() throws a sentence when it is not set up; prime() lets it work out
+   * what a load needs, which `estimate` then uses.
+   */
+  basalt?: { launch(): Promise<{ version: string | null }>; prime(model: ModelEntry, cfg: LoadConfig): Promise<void> }
   onChange: (run: BenchmarkRun) => void
   /** The benchmark in progress changed: started, on to the next model, or over (null). */
   onActive?: (active: BenchActive | null) => void
@@ -100,12 +110,10 @@ class StopSignal extends Error {
   }
 }
 
-interface Measurement {
-  ttftMs: number
-  promptTps: number
-  genTps: number
-  /** Drafted tokens accepted / drafted in this request; null when it drafted nothing. */
-  acceptance: number | null
+/** The prompts of one loaded model, ready to be sent: one untimed request, then the timed ones. */
+interface Prompts {
+  warmUp: (kind: BenchTextKind) => Promise<void>
+  time: (kind: BenchTextKind) => Promise<Measurement>
 }
 
 /** A kind's text around the padding, as token ids of the loaded model's tokenizer. */
@@ -121,12 +129,32 @@ interface Planned {
   series?: BenchSeries
 }
 
+/** The timings llama-server ends a completion with. */
+interface Timings {
+  prompt_per_second?: number
+  predicted_per_second?: number
+  draft_n?: number
+  draft_n_accepted?: number
+}
+
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e))
+
+const shortPromptError = (kind: BenchTextKind, own: number, count: number): string =>
+  `The prompt length of ${count} tokens is too short for the ${BENCH_KIND_NAMES[kind].toLowerCase()} text, which is ${own} tokens without any padding. Pick a longer prompt.`
 
 /** A build by its folder, for comparing: the same folder may be written in another case or with spaces around it. */
 const buildKey = (dir: string): string => dir.trim().toLowerCase()
 
-const OPTION_LEFT_OUT = /^\[option skipped\]\s+(Automatic GPU cache|Faster repeated text):\s*(.+)$/
+const OPTION_LEFT_OUT = /^\[option skipped\]\s+(Automatic GPU cache|Faster repeated text|--kv|--spec|--max-context):\s*(.+)$/
+
+/** Whether a combination is about the option a log line names: llama.cpp's by the names of the load form, Basalt's as it takes them. */
+const MEASURES: Record<string, (combo: BenchCombo) => boolean> = {
+  'Automatic GPU cache': (c) => c.cpuMoe === 'cache',
+  'Faster repeated text': (c) => c.ngramSuffix === true,
+  '--kv': (c) => c.kvFormat !== undefined,
+  '--spec': (c) => c.draft !== undefined,
+  '--max-context': (c) => typeof c.contextLength === 'number'
+}
 
 /**
  * The options this combination was meant to measure and the load left out (it writes a line for each into the server log), as
@@ -136,8 +164,7 @@ const OPTION_LEFT_OUT = /^\[option skipped\]\s+(Automatic GPU cache|Faster repea
 export function leftOutOptions(log: string[] | undefined, combo: BenchCombo): string {
   const left = (log ?? []).flatMap((l) => {
     const m = OPTION_LEFT_OUT.exec(l.trim())
-    const measured = m && (m[1] === 'Automatic GPU cache' ? combo.cpuMoe === 'cache' : combo.ngramSuffix === true)
-    return measured ? [`${m[1]} was left out (${m[2].trim().replace(/\.$/, '')})`] : []
+    return m && MEASURES[m[1]](combo) ? [`${m[1]} was left out (${m[2].trim().replace(/\.$/, '')})`] : []
   })
   return left.length ? `Skipped: ${left.join(' and ')}, so this combination was not measured as asked.` : ''
 }
@@ -217,8 +244,10 @@ export class BenchmarkRunner {
    * The parts of the prompts, tokenized once per run (one model): every combination loads the same model, so they are the same for
    * all of them, and every combination is measured with exactly the same prompts.
    */
-  private padding: number[] | null = null
+  private padding: { text: string; tokens: number[] } | null = null
   private frames = new Map<BenchTextKind, TokenFrame>()
+  /** The padding of each kind's chat for a Basalt model, as text cut to fit. */
+  private chatPaddings = new Map<BenchTextKind, string>()
   /** Version of each llama.cpp build the run knows (by buildKey; '' = the app's engine); null = the build did not say. */
   private versions = new Map<string, string | null>()
   /** The reason the latest save failed, if any; reported on the run when it ends. */
@@ -287,6 +316,10 @@ export class BenchmarkRunner {
     if (model.remote) throw new Error('A model on a vast.ai rental cannot be benchmarked: the benchmark loads models on this computer and reads its GPUs.')
     if (model.cloud) throw new Error('An OpenRouter model cannot be benchmarked: nothing is loaded on this computer, so there is nothing to measure.')
     if (!model.info) throw new Error('This model has no readable file information, so it cannot be benchmarked.')
+    const unfit = benchModelProblem(req.axes, model)
+    if (unfit) throw new Error(unfit)
+    // The settings that need something from the model below are llama.cpp's; Basalt's were checked just now.
+    if (isBasalt(model)) return model
     for (const axis of req.axes) {
       if (axis.key === 'cpuMoe' && axis.values.some((v) => v !== 'off') && !(model.info.expertCount && model.info.expertCount > 0))
         throw new Error('MoE offload needs a mixture-of-experts model; this model has no experts.')
@@ -307,6 +340,7 @@ export class BenchmarkRunner {
     // Token ids belong to one model's tokenizer, and a failed save to one run.
     this.padding = null
     this.frames = new Map()
+    this.chatPaddings = new Map()
     this.versions = new Map()
     this.saveError = null
     return {
@@ -314,6 +348,7 @@ export class BenchmarkRunner {
       modelId: req.modelId,
       modelName: model.name,
       modelSize: model.sizeBytes,
+      ...(isBasalt(model) ? { engine: 'basalt' as const } : {}),
       label: req.label,
       startedAt: this.now(),
       status: 'running',
@@ -414,23 +449,42 @@ export class BenchmarkRunner {
     await this.emit(run)
   }
 
-  /** Reads the llama.cpp versions for a run, and checks the builds that `plan` varies. */
+  /**
+   * Reads the version of the engine for a run, and checks what `plan` needs of the engines: the llama.cpp builds it varies, and
+   * a Basalt that is set up when one of its models runs on it.
+   */
   private async readBuilds(run: BenchmarkRun, plan: Planned[]): Promise<void> {
+    const onBasalt = plan.find((p) => isBasalt(p.model))
+    const basaltVersion = onBasalt && (await this.basaltVersion(plan.length > 1 ? onBasalt.model.name : null))
     // The version is informational only.
     const appVersion = (await this.deps.engineVersion().catch(() => undefined)) ?? undefined
     const variedIn = (axes: BenchmarkRequest['axes']): string[] | undefined => axes.find((a) => a.key === 'engineDir')?.values as string[] | undefined
-    const pinned = run.base.engineDir?.trim()
+    // A Basalt model ignores the llama.cpp build in its settings.
+    const pinned = run.engine === 'basalt' ? '' : run.base.engineDir?.trim()
     const asked = plan.some((p) => variedIn(p.req.axes)) || pinned
     const builds = asked ? await this.deps.engineBuilds?.().catch(() => undefined) : undefined
     for (const p of plan) {
       const values = variedIn(p.req.axes)
       if (values) this.checkBuilds(values, builds)
     }
+    if (run.engine === 'basalt') {
+      run.engineVersion = basaltVersion
+      return
+    }
     this.versions = new Map([['', appVersion ?? null]])
     for (const b of builds ?? []) this.versions.set(buildKey(b.dir), b.version ?? this.versions.get(buildKey(b.dir)) ?? null)
     // The base settings' build: the app's engine unless they pin one (whose version is only known from the list).
     run.engineVersion = pinned ? (this.versions.get(buildKey(pinned)) ?? undefined) : appVersion
     if (builds && (variedIn(run.axes) || pinned)) run.buildLabels = benchBuildLabels(builds)
+  }
+
+  /** The version of the Basalt that will run the models. Throws its sentence when it cannot; `named`: the model to name in it. */
+  private async basaltVersion(named: string | null): Promise<string | undefined> {
+    try {
+      return (await this.deps.basalt?.launch())?.version ?? undefined
+    } catch (err) {
+      throw named === null ? err : new Error(`${named}: ${errText(err)}`)
+    }
   }
 
   /** A varied build must be one the app offers and that works: the same list the load form's picker shows. */
@@ -523,22 +577,33 @@ export class BenchmarkRunner {
   }
 
   private async runCombo(run: BenchmarkRun, model: ModelEntry, result: BenchResult): Promise<void> {
-    const cfg = comboConfig(run.base, result.combo)
+    const basalt = run.engine === 'basalt'
+    const settleMs = this.deps.settleMs ?? SETTLE_MS
+    const cfg = comboConfig(run.base, result.combo, run.engine)
     // A combination that chose the build ran on that one, not on the run's.
     if (result.combo.engineDir !== undefined) result.engineVersion = this.versions.get(buildKey(cfg.engineDir)) ?? null
+    if (basalt) {
+      // Basalt counts the memory that is free when it is asked, so the combination before this one must be gone by then.
+      await this.sleep(settleMs)
+      this.checkStop()
+      await this.deps.sampleGpus().catch(() => undefined)
+      await this.deps.basalt?.prime(model, cfg)
+      this.checkStop()
+    }
     const est = this.deps.estimate(model, cfg)
     const raw = this.deps.rawEstimate ? this.deps.rawEstimate(model, cfg) : est
-    if (raw)
+    // Without a plan from Basalt only the size of the file is known, which is no estimate to compare a measurement with.
+    if (raw && raw.basalt?.source !== 'file')
       result.estimate = { version: ESTIMATE_VERSION, gpuBytes: raw.gpuBytes, totalBytes: raw.totalBytes, verdict: raw.verdict, cpuExpertBytes: raw.cpuExpertBytes, perGpu: raw.perGpu.map((g) => ({ index: g.index, bytes: g.bytes })), kvBytes: raw.kvBytes, contextLength: raw.contextLength }
     if (run.skipLikelyOom && est?.verdict === 'tight') {
       result.status = 'skipped'
-      result.error = SKIP_ESTIMATE_ERROR
+      result.error = est.basalt?.why ? `${SKIP_ESTIMATE_ERROR} ${est.basalt.why}` : SKIP_ESTIMATE_ERROR
       return
     }
     result.status = 'running'
     await this.emit(run)
 
-    await this.sleep(this.deps.settleMs ?? SETTLE_MS)
+    if (!basalt) await this.sleep(settleMs)
     this.checkStop()
     const meter = new VramMeter(this.deps.sampleGpus, this.deps.sampleIntervalMs ?? SAMPLE_INTERVAL_MS)
     await meter.begin()
@@ -587,13 +652,10 @@ export class BenchmarkRunner {
       const base = this.deps.instances.baseUrl(instance)
       const kinds = BENCH_TEXT_KINDS.filter((k) => run.prompt.kinds?.includes(k))
       // Every prompt is built before anything is timed, so a prompt that cannot be built costs no measuring time.
-      const prompts = new Map<BenchTextKind, number[]>()
-      for (const kind of kinds) {
-        prompts.set(kind, await this.promptFor(run, base, kind, promptTokens))
-        this.checkStop()
-      }
+      const chats: ChatMeasurement[] = []
+      const prompts = basalt ? await this.chatPrompts(run, base, kinds, chats) : await this.tokenPrompts(run, base, kinds)
       // One untimed request first: the first request after a load is slower than the ones that follow.
-      await this.request(base, prompts.get(kinds[0])!, WARMUP_TOKENS, kinds[0])
+      await prompts.warmUp(kinds[0])
       await meter.tick()
       const timed: Measurement[] = []
       const byKind: Partial<Record<BenchTextKind, BenchKindResult>> = {}
@@ -601,7 +663,7 @@ export class BenchmarkRunner {
         const ofKind: Measurement[] = []
         for (let i = 0; i < repeats; i++) {
           this.checkStop()
-          ofKind.push(await this.request(base, prompts.get(kind)!, genTokens, kind))
+          ofKind.push(await prompts.time(kind))
           await meter.tick()
         }
         const summary = kindResult(ofKind.map((m) => m.genTps), ofKind.map((m) => m.acceptance))
@@ -613,6 +675,8 @@ export class BenchmarkRunner {
       result.ttftMs = median(timed.map((m) => m.ttftMs))
       result.promptTps = median(timed.map((m) => m.promptTps))
       result.kinds = byKind
+      const counts = chatCounts(chats)
+      if (counts) result.chat = counts
       const headline = headlineOf(byKind)
       result.genTps = headline.genTps
       result.draftAcceptance = headline.draftAcceptance
@@ -631,6 +695,97 @@ export class BenchmarkRunner {
     }
   }
 
+  /** The prompts of a llama.cpp model: token ids, the same ones for every request of a kind. */
+  private async tokenPrompts(run: BenchmarkRun, base: string, kinds: BenchTextKind[]): Promise<Prompts> {
+    const prompts = new Map<BenchTextKind, number[]>()
+    for (const kind of kinds) {
+      prompts.set(kind, await this.promptFor(run, base, kind, run.prompt.promptTokens))
+      this.checkStop()
+    }
+    return {
+      warmUp: async (kind) => void (await this.request(base, prompts.get(kind)!, WARMUP_TOKENS, kind)),
+      time: (kind) => this.request(base, prompts.get(kind)!, run.prompt.genTokens, kind)
+    }
+  }
+
+  /**
+   * The prompts of a Basalt model: chats, each request with an opening of its own, so that Basalt reads every prompt whole (it
+   * has no cache_prompt). The openings are counted from the load, so every combination asks with the same prompts, up to a reply
+   * that had to be asked for again. `timed` collects what the timed requests measured.
+   */
+  private async chatPrompts(run: BenchmarkRun, base: string, kinds: BenchTextKind[], timed: ChatMeasurement[]): Promise<Prompts> {
+    const { promptTokens, genTokens } = run.prompt
+    const paddings = new Map<BenchTextKind, string>()
+    for (const kind of kinds) {
+      paddings.set(kind, await this.chatPadding(base, kind, promptTokens))
+      this.checkStop()
+    }
+    // Basalt lays every chat out with the model's own template.
+    if (kinds.includes('conversation')) run.chatLayout = 'template'
+    let requests = 0
+    const ask = (kind: BenchTextKind, maxTokens: number): Promise<ChatReply> => this.chat(base, kindChat(kind, promptOpening(requests++), paddings.get(kind)!), maxTokens, kind)
+    const floor = Math.min(genTokens, MIN_REPLY_TOKENS)
+    return {
+      warmUp: async (kind) => void (await ask(kind, WARMUP_TOKENS)),
+      time: async (kind) => {
+        let m = (await ask(kind, genTokens)).measurement()
+        // Another opening is another prompt, so a second try is worth it before the whole combination is given up.
+        if (m.genTokens < floor) m = (await ask(kind, genTokens)).measurement()
+        const name = BENCH_KIND_NAMES[kind]
+        if (m.genTokens < floor)
+          throw new Error(
+            `The model ended the ${name.toLowerCase()} text after ${m.genTokens} tokens, twice, and a speed needs at least ${floor}. ` +
+              `Under Text to write, ${kinds.length > 1 ? `untick ${name} to measure the others` : `tick another kind instead of ${name}`}.`
+          )
+        // Only a conversation cache on the disk outlives a load; the prompts of the combination before are then still in it.
+        if (m.cachedTokens * 10 > m.promptTokens)
+          throw new Error(
+            `Basalt took ${m.cachedTokens} of the ${m.promptTokens} prompt tokens from its conversation cache instead of reading them, so the prompt could not be timed. Take the conversation cache out of the extra arguments and run the benchmark again.`
+          )
+        timed.push(m)
+        return m
+      }
+    }
+  }
+
+  /**
+   * The padding that brings one kind's chat to `count` tokens, or a few below (once per run). A chat can only be sent as text, so
+   * the padding is cut as text, and the whole prompt is counted as Basalt will read it: its chat template, then its tokenizer.
+   */
+  private async chatPadding(base: string, kind: BenchTextKind, count: number): Promise<string> {
+    const known = this.chatPaddings.get(kind)
+    if (known !== undefined) return known
+    const length = async (padding: string): Promise<number> => {
+      const messages = kindChat(kind, promptOpening(0), padding)
+      const { prompt } = await this.post(base, '/apply-template', { messages, ...CHAT_REQUEST }, 'Applying the chat template')
+      if (typeof prompt !== 'string') throw new Error('Applying the chat template failed: Basalt sent no prompt.')
+      return (await this.tokenize(base, prompt)).length
+    }
+    const own = await length('')
+    if (own > count) throw new Error(shortPromptError(kind, own, count))
+    const padding = await this.paddingFor(base, count)
+    const charsPerToken = padding.text.length / padding.tokens.length
+    let best = { text: '', tokens: own }
+    let wanted = count - own
+    for (let i = 0; i < CUT_TRIES && best.tokens < count; i++) {
+      const text = padding.text.slice(0, Math.max(0, Math.round(wanted * charsPerToken)))
+      const tokens = await length(text)
+      if (tokens <= count && tokens > best.tokens) best = { text, tokens }
+      wanted += count - tokens
+    }
+    if (best.tokens < count * 0.95) throw new Error('Could not build a prompt of the wanted length.')
+    this.chatPaddings.set(kind, best.text)
+    return best.text
+  }
+
+  /** One streamed chat request, sampled as its kind of text is. The field names are Basalt's own. */
+  private async chat(base: string, messages: { role: string; content: string }[], maxTokens: number, kind: BenchTextKind): Promise<ChatReply> {
+    const reply = new ChatReply(this.now())
+    const body = { messages, max_tokens: maxTokens, stream: true, ...BENCH_KIND_SAMPLING[kind], ...CHAT_REQUEST }
+    await this.stream(base, '/v1/chat/completions', body, (chunk) => reply.chunk(chunk, this.now()), basaltErrorText)
+    return reply
+  }
+
   /**
    * One kind's prompt as exactly `count` token ids of the loaded model's own tokenizer: the kind's opening, as much
    * padding as brings the prompt to `count`, and the kind's tail. Only the padding is cut, so the tail, which sets up
@@ -639,12 +794,9 @@ export class BenchmarkRunner {
   private async promptFor(run: BenchmarkRun, base: string, kind: BenchTextKind, count: number): Promise<number[]> {
     const frame = await this.frameFor(run, base, kind)
     const own = frame.before.length + frame.after.length
-    if (own > count)
-      throw new Error(
-        `The prompt length of ${count} tokens is too short for the ${BENCH_KIND_NAMES[kind].toLowerCase()} text, which is ${own} tokens without any padding. Pick a longer prompt.`
-      )
-    const padding = await this.paddingTokens(base, count)
-    return [...frame.before, ...padding.slice(0, count - own), ...frame.after]
+    if (own > count) throw new Error(shortPromptError(kind, own, count))
+    const padding = await this.paddingFor(base, count)
+    return [...frame.before, ...padding.tokens.slice(0, count - own), ...frame.after]
   }
 
   /** The text around the padding for one kind, tokenized (once per run). */
@@ -681,15 +833,16 @@ export class BenchmarkRunner {
     }
   }
 
-  /** At least `count` token ids of the padding (once per run; every kind takes its share from the start of it). */
-  private async paddingTokens(base: string, count: number): Promise<number[]> {
-    if (this.padding && this.padding.length >= count) return this.padding
+  /** Padding of at least `count` tokens, as text and as token ids (once per run; every kind takes its share from the start of it). */
+  private async paddingFor(base: string, count: number): Promise<{ text: string; tokens: number[] }> {
+    if (this.padding && this.padding.tokens.length >= count) return this.padding
     let chars = count * 6
     for (let attempt = 0; attempt < 3; attempt++) {
-      const tokens = await this.tokenize(base, benchPadding(chars))
+      const text = benchPadding(chars)
+      const tokens = await this.tokenize(base, text)
       if (tokens.length >= count) {
-        this.padding = tokens
-        return tokens
+        this.padding = { text, tokens }
+        return this.padding
       }
       chars *= 2
     }
@@ -740,6 +893,40 @@ export class BenchmarkRunner {
    * chunk, a timeout or a missing timings block.
    */
   private async request(base: string, tokens: number[], nPredict: number, kind: BenchTextKind): Promise<Measurement> {
+    let ttft: number | null = null
+    let timings: Timings | null = null
+    const body = {
+      prompt: tokens,
+      n_predict: nPredict,
+      cache_prompt: false,
+      stream: true,
+      ...BENCH_KIND_SAMPLING[kind],
+      ignore_eos: true
+    }
+    const sent = this.now()
+    await this.stream(base, '/completion', body, (chunk) => {
+      if (ttft === null && typeof chunk.content === 'string' && chunk.content.length > 0) ttft = this.now() - sent
+      if (chunk.stop && chunk.timings) timings = chunk.timings as Timings
+    })
+    // Set in the callback above, which the type checker does not follow.
+    const t = timings as Timings | null
+    if (!t || typeof t.predicted_per_second !== 'number') throw new Error('The server did not report timings for the request.')
+    if (ttft === null) throw new Error('The model generated no text.')
+    // llama-server leaves both draft counts out of the timings when the request drafted nothing.
+    const drafted = t.draft_n ?? 0
+    return {
+      ttftMs: ttft,
+      promptTps: t.prompt_per_second ?? 0,
+      genTps: t.predicted_per_second,
+      acceptance: drafted > 0 ? (t.draft_n_accepted ?? 0) / drafted : null
+    }
+  }
+
+  /**
+   * Sends one streamed request and hands every chunk of the answer to `onChunk`; throws on an HTTP error, an error chunk or a
+   * timeout. `wordsOf` makes the text of an error from what the server sent (the body, or the error of a chunk).
+   */
+  private async stream(base: string, path: string, body: unknown, onChunk: (chunk: Record<string, unknown>) => void, wordsOf?: (raw: unknown) => string): Promise<void> {
     const f = this.deps.fetch ?? fetch
     const ctrl = new AbortController()
     const onStop = (): void => ctrl.abort()
@@ -751,37 +938,29 @@ export class BenchmarkRunner {
       ctrl.abort()
     }, timeoutMs)
     try {
-      const sent = this.now()
-      const res = await f(`${base}/completion`, {
+      const res = await f(`${base}${path}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          prompt: tokens,
-          n_predict: nPredict,
-          cache_prompt: false,
-          stream: true,
-          ...BENCH_KIND_SAMPLING[kind],
-          ignore_eos: true
-        }),
+        body: JSON.stringify(body),
         signal: ctrl.signal
       })
-      if (!res.ok) throw new Error(`The server answered HTTP ${res.status}: ${(await res.text().catch(() => '')).slice(0, 200)}`)
+      if (!res.ok) {
+        const text = await res.text().catch(() => '')
+        throw new Error(`The server answered HTTP ${res.status}: ${wordsOf ? wordsOf(text) : text.slice(0, 200)}`)
+      }
       if (!res.body) throw new Error('The server sent no response body.')
-      let ttft: number | null = null
-      let timings: { prompt_per_second?: number; predicted_per_second?: number; draft_n?: number; draft_n_accepted?: number } | null = null
       const handle = (line: string): void => {
         if (!line.startsWith('data:')) return
         const payload = line.slice(5).trim()
         if (!payload || payload === '[DONE]') return
-        let chunk: { content?: string; stop?: boolean; error?: unknown; timings?: typeof timings }
+        let chunk: Record<string, unknown>
         try {
           chunk = JSON.parse(payload)
         } catch {
           return
         }
-        if (chunk.error) throw new Error(typeof chunk.error === 'string' ? chunk.error : JSON.stringify(chunk.error))
-        if (ttft === null && typeof chunk.content === 'string' && chunk.content.length > 0) ttft = this.now() - sent
-        if (chunk.stop && chunk.timings) timings = chunk.timings
+        if (chunk.error) throw new Error(wordsOf ? wordsOf(chunk.error) : typeof chunk.error === 'string' ? chunk.error : JSON.stringify(chunk.error))
+        onChunk(chunk)
       }
       const reader = res.body.getReader()
       const decoder = new TextDecoder()
@@ -798,17 +977,6 @@ export class BenchmarkRunner {
       }
       buf += decoder.decode()
       if (buf) handle(buf.replace(/\r$/, ''))
-      const t = timings as { prompt_per_second?: number; predicted_per_second?: number; draft_n?: number; draft_n_accepted?: number } | null
-      if (!t || typeof t.predicted_per_second !== 'number') throw new Error('The server did not report timings for the request.')
-      if (ttft === null) throw new Error('The model generated no text.')
-      // llama-server leaves both draft counts out of the timings when the request drafted nothing.
-      const drafted = t.draft_n ?? 0
-      return {
-        ttftMs: ttft,
-        promptTps: t.prompt_per_second ?? 0,
-        genTps: t.predicted_per_second,
-        acceptance: drafted > 0 ? (t.draft_n_accepted ?? 0) / drafted : null
-      }
     } catch (err) {
       if (this.stopping) throw new StopSignal()
       if (timedOut) throw new Error(`The request took longer than ${Math.round(timeoutMs / 60000)} minutes and was cancelled.`)

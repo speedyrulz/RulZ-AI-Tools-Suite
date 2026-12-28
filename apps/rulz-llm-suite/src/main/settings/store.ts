@@ -102,7 +102,10 @@ export class SettingsStore {
 
   getModelDefaults(modelId: string): { config: LoadConfig; custom: boolean } {
     const custom = Object.prototype.hasOwnProperty.call(this.modelDefaults, modelId) ? this.modelDefaults[modelId] : undefined
-    return custom ? { config: custom, custom: true } : { config: this.settings.defaultLoadConfig, custom: false }
+    if (custom) return { config: custom, custom: true }
+    const config = this.settings.defaultLoadConfig
+    // The app-wide extra arguments are llama-server's: Basalt would refuse to start on them.
+    return { config: config.extraArgs && /\.basalt$/i.test(modelId) ? { ...config, extraArgs: '' } : config, custom: false }
   }
 
   /** One after another, so none is lost; memory only changes when the file was written. */

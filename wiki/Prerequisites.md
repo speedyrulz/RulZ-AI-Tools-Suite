@@ -58,4 +58,5 @@ says so:
 - **A llama.cpp build with `llama-server.exe`**, for [RulZ LLM Suite](LLM-Suite) (set in the app under Settings, Engine).
   [Rulz Training Captioner](Training-Captioner) and [RulZ Image Crawler](Image-Crawler) offer a llama.cpp download as an
   optional part of their install.
+  RulZ LLM Suite can also run models with Basalt on RTX 50-series cards; it [installs that itself](LLM-Suite-Basalt).
 - **Tailscale**, for the phone apps and for RulZ AI Trainer's *Tailscale remote access* launch option.

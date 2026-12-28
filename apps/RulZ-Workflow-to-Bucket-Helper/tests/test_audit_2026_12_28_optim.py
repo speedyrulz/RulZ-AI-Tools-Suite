@@ -98,7 +98,8 @@ def test_the_manager_list_is_fetched_once_and_never_seen_half_read():
 
 
 @pytest.mark.parametrize("data", [None, [], {"models": None}, {"other": 1},
-                                  {"models": [{"filename": NAME, "url": "https://huggingface.co/o/r/resolve/main/x"}, "odd"]}])
+                                  {"models": ["odd", {"filename": NAME}, {"filename": [NAME], "url": "u"}, {"filename": NAME, "url": 1},
+                                              {"filename": NAME, "url": "https://huggingface.co/o/r/resolve/main/x"}, None]}])
 def test_an_odd_manager_list_stops_no_model(data):
     finder = M.CandidateFinder(NS(list_models=lambda **k: []), fetch=lambda *a: data)
     urls = [finder._manager_urls(NAME) for _ in range(2)]

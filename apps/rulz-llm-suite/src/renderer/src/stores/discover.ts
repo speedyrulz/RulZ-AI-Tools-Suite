@@ -2,12 +2,14 @@
 // Downloads live in main; this store only mirrors the list that arrives as discover:changed events.
 import { create } from 'zustand'
 import { toast } from 'sonner'
-import type {
-  DiscoverDownload,
-  DiscoverRepo,
-  DiscoverRepoFiles,
-  DiscoverSort,
-  DiscoverVerdict
+import {
+  choicesOf,
+  type DiscoverDownload,
+  type DiscoverFormat,
+  type DiscoverRepo,
+  type DiscoverRepoFiles,
+  type DiscoverSort,
+  type DiscoverVerdict
 } from '@shared/discover'
 import { errorMessage, invoke, on } from '../lib/api'
 import { once } from '../lib/once'
@@ -23,6 +25,8 @@ export const isActiveDownload = (d: Pick<DiscoverDownload, 'state'>): boolean =>
 interface DiscoverStore {
   // Search
   query: string
+  /** GGUF files or Basalt packs: what is searched for, and which files of the selected repository are shown. */
+  format: DiscoverFormat
   sort: DiscoverSort
   repos: DiscoverRepo[]
   nextCursor: string | null
@@ -45,6 +49,8 @@ interface DiscoverStore {
   init: () => Promise<void>
   setQuery: (query: string) => void
   setSort: (sort: DiscoverSort) => void
+  /** Changes the format and, once a search ran, searches again: the list on screen is of the other format. */
+  setFormat: (format: DiscoverFormat) => void
   /** Runs the search from the first page; with `more` adds the next page to the list. */
   search: (more?: boolean) => Promise<void>
   selectRepo: (repo: string | null) => Promise<void>
@@ -60,11 +66,12 @@ interface DiscoverStore {
 /** Replies that arrive after the user searched or selected something else are dropped. */
 let searchSeq = 0
 /** The search the list on screen came from; its page marker belongs to it, not to text typed since. */
-let listed: { query: string; sort: DiscoverSort } = { query: '', sort: 'downloads' }
+let listed: { query: string; sort: DiscoverSort; format?: DiscoverFormat } = { query: '', sort: 'downloads' }
 let selectSeq = 0
 
 export const useDiscover = create<DiscoverStore>((set, get) => ({
   query: '',
+  format: 'gguf',
   sort: 'downloads',
   repos: [],
   nextCursor: null,
@@ -93,10 +100,19 @@ export const useDiscover = create<DiscoverStore>((set, get) => ({
   setQuery: (query) => set({ query }),
   setSort: (sort) => set({ sort }),
 
+  setFormat: (format) => {
+    const { format: before, files, searched, searching } = get()
+    if (format === before) return
+    set({ format })
+    // The selected repository stays open only when it has files of this format too.
+    if (!files || !choicesOf(files, format).length) void get().selectRepo(null)
+    if (searched || searching) void get().search()
+  },
+
   search: async (more = false) => {
     const { nextCursor } = get()
     if (more && !nextCursor) return
-    if (!more) listed = { query: get().query, sort: get().sort }
+    if (!more) listed = { query: get().query, sort: get().sort, ...(get().format === 'basalt' ? { format: 'basalt' } : {}) }
     const seq = ++searchSeq
     set({ searching: true, searchError: null, ...(more ? {} : { repos: [], nextCursor: null }) })
     try {

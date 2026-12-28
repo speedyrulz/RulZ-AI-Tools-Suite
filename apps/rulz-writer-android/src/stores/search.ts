@@ -10,7 +10,7 @@ import { link } from '../lib/remote'
 import { computerText, findMatches, LazyList, packed, planReplace, snippet, type ReplacePlan, type SearchOptions, type Snippet } from '../lib/search'
 import { draftAt, hasDraftFor, historyLocked, loadDrafts, useEntry, useScene, type EditorStore } from './editor'
 import { currentComputer, linkedComputerId } from './link'
-import { useProject } from './project'
+import { isNews, useProject } from './project'
 import { useUi } from './ui'
 
 // Search the project, and find and replace.
@@ -351,8 +351,6 @@ let projectGen = 0
  * with the connection, and until it has opened it again the folder may hold another one.
  */
 let openedOn = 0
-/** The last project state that came with a change event: that is news of a project, not its being opened again. */
-let announced: unknown = null
 
 interface Lease {
   computerId: string
@@ -1071,9 +1069,8 @@ export const useSearch = create<SearchStore>((set, get) => {
     dropCache()
     look()
   })
-  // (Listened to before the project store is: the state is noted here before it is taken over there.)
   link.on('novel:changed', (c) => {
-    if (c.kind === 'state') return void (announced = c.state)
+    if (c.kind === 'state') return
     const key = fileKey(c.folder, c.path)
     versions.set(key, (versions.get(key) ?? 0) + 1)
     const hit = cache.get(key)
@@ -1081,8 +1078,9 @@ export const useSearch = create<SearchStore>((set, get) => {
   })
   let lastFolder = useProject.getState().state?.folder ?? null
   useProject.subscribe((s, prev) => {
-    // A state the computer answered with (opening it, or a change asked of it), not one from the copy or an announcement.
-    if (s.state && s.state !== prev.state && s.state !== announced && !s.fromCopy) openedOn = linkGen
+    // A state the computer answered with (opening it, or a change asked of it), not one from the copy or an announcement:
+    // that is news of a project, not its being opened again.
+    if (s.state && s.state !== prev.state && !isNews(s.state) && !s.fromCopy) openedOn = linkGen
     look()
     const folder = s.state?.folder ?? null
     if (folder === lastFolder) return

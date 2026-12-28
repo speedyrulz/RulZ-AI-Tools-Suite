@@ -168,6 +168,19 @@ const StepRow = memo(function StepRow({ step }: { step: Step }) {
   useEffect(() => {
     if (open && outRef.current && stick.current) outRef.current.scrollTop = outRef.current.scrollHeight
   }, [open, step.output])
+  const load = useWorkspace((s) => s.loadOutput)
+  const [failed, setFailed] = useState('')
+  const [tries, setTries] = useState(0)
+  // Left out by the computer until the step is opened. A new state (after connecting again) brings a new step, so it is tried again.
+  useEffect(() => {
+    if (!open || !step.outputLeft) return
+    let cancelled = false
+    setFailed('')
+    load(step).catch((e) => !cancelled && setFailed(errorMessage(e)))
+    return () => {
+      cancelled = true
+    }
+  }, [open, step, load, tries])
   const note = step.note ?? STATUS_WORD[step.status]
 
   return (
@@ -198,6 +211,17 @@ const StepRow = memo(function StepRow({ step }: { step: Step }) {
               className="max-h-72 overflow-auto rounded border border-border bg-code px-2 py-1.5 font-mono text-[12px] whitespace-pre-wrap text-muted">
               <TextBlocks text={step.output} />
             </pre>
+          ) : step.outputLeft ? (
+            failed ? (
+              <div>
+                <p className="text-[12px] text-danger-text">Couldn’t get this step’s output from your computer. {failed}</p>
+                <Button size="sm" className="mt-1.5" onClick={() => setTries(tries + 1)}>
+                  Try again
+                </Button>
+              </div>
+            ) : (
+              <p className="text-[12px] text-faint">Loading…</p>
+            )
           ) : (
             step.status === 'running' && <p className="text-[12px] text-faint">No output yet.</p>
           )}

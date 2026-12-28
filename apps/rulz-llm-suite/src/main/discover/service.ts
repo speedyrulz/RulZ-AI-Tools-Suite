@@ -2,6 +2,7 @@
 // index.ts wires to the 'discover:*' channels. No Electron import: index.ts hands in the pieces it needs.
 import { promises as fs } from 'node:fs'
 import { join } from 'node:path'
+import { isBasalt } from '@shared/basalt'
 import type {
   DiscoverDownload,
   DiscoverDownloadRequest,
@@ -14,7 +15,7 @@ import type {
 import type { LoadConfig, MemoryEstimate, ModelEntry } from '@shared/types'
 import { REPO_RE, REVISION_RE, validateSource } from '../remote/models'
 import { groupRepoFiles } from './choices'
-import { DownloadManager, resolveTarget, type EnqueueFile } from './downloads'
+import { DownloadManager, resolveTarget, type DiskRoom, type EnqueueFile } from './downloads'
 import { HubError, listRepoFiles, refusedMessage, repoInfo, searchRepos, type FetchFn, type HubDeps, type RepoFile } from './hub'
 import { ModelUpdates } from './updates'
 import { VerdictService } from './verdict'
@@ -69,6 +70,17 @@ export function cleanRevision(v: unknown): string | null {
   if (v === undefined || v === null || v === '') return null
   if (typeof v !== 'string' || !REVISION_RE.test(v) || v.includes('..')) throw new Error('The revision is not valid.')
   return v
+}
+
+/**
+ * Refuses a path in a repository that is not a plain .basalt path: the checks validateSource makes for a GGUF. That one
+ * also decides what a rental can run, and a rental has no Basalt, so it keeps refusing packs.
+ */
+export function checkPackPath(path: string): void {
+  // eslint-disable-next-line no-control-regex
+  if (/[\\\u0000-\u001f]/.test(path)) throw new Error('The file has characters that are not allowed.')
+  if (path.split('/').some((p) => !p || p === '.' || p === '..')) throw new Error('The file must not contain empty parts or "..".')
+  if (!/\.basalt$/i.test(path)) throw new Error('The file must be a .basalt file.')
 }
 
 export class DiscoverService {
@@ -205,12 +217,20 @@ export class DiscoverService {
     const { l, choice } = await this.choiceOf(req?.repo, req?.revision, req?.choiceId)
     if (!choice.files.length) throw new Error('This choice has no files.')
     if (!choice.complete) {
+      const part = isBasalt(choice) ? 'file' : 'shard'
       return {
         repo: l.repo, revision: l.revision, choiceId: choice.id, state: 'unknown',
-        reason: `Not rated: ${choice.missing.length} shard${choice.missing.length === 1 ? ' is' : 's are'} missing in the repository (${choice.missing.join(', ')}).`,
+        reason: `Not rated: ${choice.missing.length} ${part}${choice.missing.length === 1 ? ' is' : 's are'} missing in the repository (${choice.missing.join(', ')}).`,
         basis: 'fileSize', estimate: null, modelBytes: choice.sizeBytes, freeVramBytes: null, totalVramBytes: null,
         contextLength: null, architecture: null, layers: null, checkedAt: Date.now()
       }
+    }
+    if (isBasalt(choice)) {
+      // Without a usable models folder the room is not known; the download itself says what is wrong with the folder.
+      const room = await this.manager
+        .room(choice.files.map((f) => ({ target: `${l.repo}/${f.path}`, size: f.sizeBytes })))
+        .catch((): DiskRoom => ({ needBytes: choice.sizeBytes, freeBytes: null, enough: true }))
+      return this.verdicts.pack(l.repo, l.revision, choice, room)
     }
     return this.verdicts.verdict(l.repo, l.revision, { ...choice, onDisk: false })
   }
@@ -238,8 +258,9 @@ export class DiscoverService {
     const folder = first.slice(0, first.lastIndexOf('/'))
     const files: EnqueueFile[] = []
     const add = (path: string, target: string, size: number, sha256: string | null, role: EnqueueFile['role']): void => {
+      if (isBasalt(choice)) checkPackPath(path)
       // The same checks the vast.ai page applies to a file path: repository, revision and a .gguf path without "..".
-      validateSource({ kind: 'hf', repo: l.repo, bucket: false, revision: l.revision, file: path })
+      else validateSource({ kind: 'hf', repo: l.repo, bucket: false, revision: l.revision, file: path })
       files.push({ repo: l.repo, revision: l.revision, path, target, size, sha256, role, group: choice.id })
     }
     for (const f of choice.files) add(f.path, `${l.repo}/${f.path}`, f.sizeBytes, f.sha256, 'model')

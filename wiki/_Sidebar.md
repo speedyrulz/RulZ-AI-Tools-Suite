@@ -102,6 +102,7 @@
 - [Building the Engine](LLM-Suite-Building-the-Engine)
 - [Model Library](LLM-Suite-Model-Library)
 - [Loading Models](LLM-Suite-Loading-Models)
+- [Basalt](LLM-Suite-Basalt)
 - [Chat](LLM-Suite-Chat)
 - [Datasets](LLM-Suite-Datasets)
 - [MCP Tools](LLM-Suite-MCP-Tools)

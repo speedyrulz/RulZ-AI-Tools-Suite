@@ -1,6 +1,6 @@
 # RulZ LLM Suite
 
-RulZ LLM Suite is a Windows desktop app for running large language models on your own computer. It keeps a library of your GGUF model files, loads them into **your own [llama.cpp](https://github.com/ggml-org/llama.cpp) build**, and adds a chat interface, MCP tool calling and a local OpenAI- and Anthropic-compatible API on top. It is modelled on LM Studio's feature set and open source under the MIT License.
+RulZ LLM Suite is a Windows desktop app for running large language models on your own computer. It keeps a library of your GGUF model files, loads them into **your own [llama.cpp](https://github.com/ggml-org/llama.cpp) build**, and adds a chat interface, MCP tool calling and a local OpenAI- and Anthropic-compatible API on top. On RTX 50-series cards it can also run models with a second engine, [Basalt](LLM-Suite-Basalt). It is modelled on LM Studio's feature set and open source under the MIT License.
 
 | Dark (default) | Light |
 | --- | --- |
@@ -12,6 +12,7 @@ RulZ LLM Suite is a Windows desktop app for running large language models on you
 
 - **Manage models** — point the app at a folder; it finds every `.gguf`, reads its metadata, and pairs vision projectors and draft heads with the right model. You can give models labels and filter by column, and benchmark load settings to find the fastest for your hardware. → [Model Library](LLM-Suite-Model-Library)
 - **Load models your way** — context length, GPU offload and split, flash attention, KV-cache quantization, speculative decoding, LoRA adapters and more, with a memory estimate before you load. → [Loading Models](LLM-Suite-Loading-Models)
+- **Run models on Basalt** — a second engine for RTX 50-series cards, with its own model files; the app installs it and finds the models. → [Basalt](LLM-Suite-Basalt)
 - **Chat** — streaming replies, reasoning blocks, Markdown and code, image and file attachments, editing and branching, presets, and a context meter. → [Chat](LLM-Suite-Chat)
 - **Pick long chats up quickly** — with Fast resume, long chats are saved to disk when a model is unloaded and continue after the next load without being processed again. → [Loading Models](LLM-Suite-Loading-Models#fast-resume-0680)
 - **Hand off long chats** — when a chat nears the context limit, the model writes a summary and a new chat carries on from it. → [Chat](LLM-Suite-Chat#handoff-to-a-new-chat)
@@ -38,6 +39,8 @@ All pages are listed in the sidebar. [Keyboard Shortcuts](LLM-Suite-Keyboard-Sho
 
 | Version | Highlights |
 | --- | --- |
+| **0.109.0** | **[Basalt](LLM-Suite-Basalt)**, a second engine for models on RTX 50-series cards. Install it in **Settings → Basalt**, download its `.basalt` models in **Discover**, and use them in chats, Writing, the API server and benchmarks like any other model. llama.cpp models work as before. |
+| **0.108.3** | Speed fixes from an audit, for [Writer for Android](Writer-Android-App) 0.24.3. After each save a phone gets only the new word counts: 0.3 KB instead of 61 KB in a story of 120 scenes and 100 story bible entries (measured on a Linux server). The phone's copies of scenes that did not change are not sent again. Finding which story bible entries a scene names is faster in a big story. Fixed: a change in a watched [document folder](LLM-Suite-Chat#document-folders-0800) could be missed when Windows held the index file for a moment. |
 | **0.108.2** | Speed fixes from an audit. A dataset run with thousands of outputs and the Reverse Engineering page with hundreds of sessions open at once: their rows are drawn as you scroll to them. Opening a chat with hundreds of messages takes about a fifth less work, and with many saved chats the app is ready a moment sooner. |
 | **0.108.1** | Speed fixes from an audit. The app opens without waiting for `nvidia-smi`. The [Python tool](LLM-Suite-MCP-Tools#python-0780) answers short code in under half a second from the second call on, instead of 3.6 to 5 s. A long adventure opens without freezing the window. The Developer page, quantizing and llama.cpp updates stay smooth when many lines arrive. Writing on the phone needs far less data while text streams in: 19 KB instead of 958 KB for a scene of 12,000 characters. A big [document folder](LLM-Suite-Chat#document-folders-0800) is written to disk less often. The log of a rented machine stays where you scrolled to. (Times measured on a Linux server's processor.) |
 | **0.108.0** | **[DFlash2 draft heads](LLM-Suite-Loading-Models#speculative-decoding)** are recognised, and the draft length is automatic: 7 tokens for a DFlash head, 2 for the others. The [load-settings benchmark](LLM-Suite-Model-Library#benchmarking-load-settings) can vary the minimum draft confidence and time copied text. |
@@ -51,8 +54,18 @@ All pages are listed in the sidebar. [Keyboard Shortcuts](LLM-Suite-Keyboard-Sho
 | **0.104.0** | **[Project folders](LLM-Suite-Chat#project-folders)**: a chat folder with its own instructions, preset, documents and model. |
 
 <details>
-<summary>Versions 0.90 to 0.108 in full</summary>
+<summary>Versions 0.90 to 0.109 in full</summary>
 
+- **0.109.0** — **[Basalt](LLM-Suite-Basalt), a second engine.** Basalt is an open source engine by another developer that runs a
+  fixed list of models from its own `.basalt` files on RTX 50-series cards.
+  - **Settings → Basalt** installs it (about 0.6 GB), checks for updates and removes it. A build of your own can be used instead.
+  - **Discover** has a switch between **GGUF** and **Basalt**. `.basalt` files in the models folder are listed in **My Models**.
+  - Basalt models have their own load settings, and a memory estimate that comes from Basalt itself.
+  - Chats, Writing, Reverse Engineering, judges and the [API server](LLM-Suite-Local-API-Server#models-that-run-on-basalt) work with both
+    engines. Requests written for llama.cpp are translated, and the request log says what was left out.
+  - The [load-settings benchmark](LLM-Suite-Model-Library#benchmarking-load-settings) can vary the KV format, the draft window and the
+    context of a Basalt model, also in one queue with llama.cpp models.
+  - Not available for Basalt models: embeddings, quantizing, refusal maps, Fast resume and rentals.
 - **0.108.0** — **DFlash2 draft heads, and more to benchmark.**
   - Draft files with `DFlash2` in the name are recognised and run as DFlash. Before, such a file could be taken for a model,
     or be run as an MTP head. A file whose GGUF architecture is a draft head's own counts as one whatever its name.

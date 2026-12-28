@@ -51,6 +51,7 @@ export function validateSource(raw: unknown): RemoteModelSource {
     const id = typeof r.modelId === 'string' ? r.modelId.trim() : ''
     if (!id) throw new Error('Choose a model from the library.')
     if (isRemoteModelId(id)) throw new Error('A remote model cannot be made from another remote model.')
+    if (/\.basalt$/i.test(id)) throw new Error(`${basename(id)} is a Basalt pack, which runs on this PC only. Choose a GGUF model for a rental.`)
     return { kind: 'local', modelId: id }
   }
   if (r.kind === 'hf') {

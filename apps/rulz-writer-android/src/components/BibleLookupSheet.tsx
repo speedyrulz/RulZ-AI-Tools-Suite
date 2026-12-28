@@ -63,7 +63,8 @@ function Lookup({ sceneId }: { sceneId: string }) {
 
   const text = open ? buffer.text : (unsent?.scene ?? null)
   const merged = useMemo(() => withUnsentEntries(state?.bible ?? [], unsent?.entries ?? {}), [state, unsent])
-  const matches = useMemo(() => (scene ? matchScene(merged.entries, scene, text ?? '') : null), [merged, scene, text])
+  // (Not before the unsent text is known: nothing is shown until then, and all of it would be matched again.)
+  const matches = useMemo(() => (scene && unsent ? matchScene(merged.entries, scene, text ?? '') : null), [merged, scene, text, unsent])
   const found = useMemo(() => (matches ? groupMatches(merged.entries, matches, filter) : null), [merged, matches, filter])
   if (!state || !scene || !found || !unsent) return null
 

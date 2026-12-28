@@ -4,6 +4,20 @@ import { cleanPrompts, cleanRun, type BenchPrompt, type BenchRunEntry, type Writ
 import { readJson, writeJsonAtomic } from '../util/jsonFile'
 import { mapLimit } from '../util/mapLimit'
 
+/**
+ * The run as its file holds it: only a Basalt pack's load settings keep their Basalt block. An app version from before
+ * Basalt compares it as one more setting of a llama.cpp model, and would load that model again for every output.
+ * Reading a run fills the block in with its defaults.
+ */
+function toFile(run: WritingBenchRun): unknown {
+  const candidates = run.candidates.map((c) => {
+    if (!c.load || /\.basalt$/i.test(c.modelId)) return c
+    const { basalt: _basalt, ...load } = c.load
+    return { ...c, load }
+  })
+  return { ...run, candidates }
+}
+
 export class WritingBenchStore {
   private readonly runs: string
   private readonly promptFile: string
@@ -37,7 +51,7 @@ export class WritingBenchStore {
   async save(raw: WritingBenchRun): Promise<WritingBenchRun> {
     const result = cleanRun(raw)
     if (!result.ok) throw new Error(result.problem)
-    await writeJsonAtomic(this.path(result.run.id), result.run)
+    await writeJsonAtomic(this.path(result.run.id), toFile(result.run))
     return result.run
   }
   async delete(id: string): Promise<void> { await fs.rm(this.path(id), { force: true }) }

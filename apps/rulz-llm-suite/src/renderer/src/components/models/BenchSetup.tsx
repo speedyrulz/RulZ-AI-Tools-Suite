@@ -1,33 +1,36 @@
 import { Play, TriangleAlert } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
-import { BENCH_AXIS_NAMES, BENCH_KIND_HINTS, BENCH_KIND_NAMES, BENCH_PROMPT_TOKENS, BENCH_TEXT_KINDS, comboCount, type BenchAxisKey } from '@shared/benchmark'
+import { isBasalt, kvFormatsOf } from '@shared/basalt'
+import { axisName, BENCH_KIND_HINTS, BENCH_KIND_NAMES, BENCH_PROMPT_TOKENS, BENCH_TEXT_KINDS, comboCount, MAX_DRAFT_WINDOW, MIN_DRAFT_WINDOW, type BenchAxisKey } from '@shared/benchmark'
 import { benchBuildLabels } from '@shared/benchmark'
 import type { EngineBuildChoice, LoadConfig, ModelEntry } from '@shared/types'
 import {
-  availableAxes,
   AXIS_SPECS,
   axisChoices,
-  baseSummary,
+  BASALT_NOTE,
   benchGpuList,
-  benchHasDraft,
   buildBenchRequest,
   buildQueue,
   defaultBenchForm,
+  modelAxes,
+  modelSummary,
   queueCandidates,
   queueProblem,
   queueSizeNote,
   runSizeNote,
   toggleKind,
+  TWO_ENGINES_NOTE,
+  twoEngines,
   type AxisContext,
   type AxisForm,
   type BenchForm
 } from '../../lib/bench'
 import { toast } from 'sonner'
-import { DEFAULT_LOAD_CONFIG } from '@shared/defaults'
 import { errorMessage, invoke } from '../../lib/api'
 import { useApp } from '../../stores/app'
 import { useModels } from '../../stores/models'
 import { cn } from '../../lib/format'
+import { appLoadConfig } from '../../lib/loadDefaults'
 import { benchActive, useBench } from '../../stores/bench'
 import { Button, Field, Input, NumberInput, Select, Switch } from '../ui'
 import { BenchQueuePicker } from './BenchQueuePicker'
@@ -37,6 +40,7 @@ const HINTS: Record<BenchAxisKey, string> = {
   gpus: 'Which GPUs hold the model. Fill puts whole layers on one card up to its limit, then the rest on the other cards.',
   cpuMoe: 'Keeps expert weights in system RAM; frees VRAM, usually slower. The automatic GPU cache keeps the most used experts in free VRAM.',
   cacheType: 'Precision of the KV cache. Smaller types save VRAM.',
+  kvFormat: 'How exactly Basalt keeps the KV cache. Smaller formats save VRAM.',
   draft: 'Speculative decoding with the model’s draft. It gains most on predictable text, so compare the kinds of text in the results.',
   draftPMin:
     'Stops a draft early once the draft model is less sure than this, so fewer wrong guesses are checked. Matters most with many draft tokens; DFlash2 drafts are often run with 0.35 to 0.45.',
@@ -48,15 +52,21 @@ const HINTS: Record<BenchAxisKey, string> = {
   engineDir: 'The llama.cpp build the model loads with. Builds that lack a setting you vary are skipped for it.'
 }
 
-function AxisCard({ axisKey, form, ctx, onChange }: { axisKey: BenchAxisKey; form: AxisForm; ctx: AxisContext; onChange: (f: AxisForm) => void }) {
+/** What reads differently for a Basalt model. */
+const BASALT_HINTS: Partial<Record<BenchAxisKey, string>> = {
+  draft: 'The most tokens Basalt checks at once with the drafter inside the pack. It gains most on predictable text, so compare the kinds of text in the results.'
+}
+
+function AxisCard({ axisKey, engine, form, ctx, onChange }: { axisKey: BenchAxisKey; engine?: 'basalt'; form: AxisForm; ctx: AxisContext; onChange: (f: AxisForm) => void }) {
   const spec = AXIS_SPECS[axisKey]
   const choices = axisChoices(axisKey, ctx)
+  const name = axisName(axisKey, engine)
   return (
     <div className={cn('rounded-lg border p-3', form.vary ? 'border-accent/40 bg-accent-soft/20' : 'border-border bg-panel-2/40')}>
       <div className="flex items-center justify-between gap-3">
         <div className="min-w-0">
-          <div className="text-[13px] font-medium">{BENCH_AXIS_NAMES[axisKey]}</div>
-          <div className="text-[11px] text-faint">{HINTS[axisKey]}</div>
+          <div className="text-[13px] font-medium">{name}</div>
+          <div className="text-[11px] text-faint">{(engine === 'basalt' && BASALT_HINTS[axisKey]) || HINTS[axisKey]}</div>
         </div>
         <label className="flex shrink-0 items-center gap-1.5 text-[12.5px]">
           <input type="checkbox" checked={form.vary} onChange={(e) => onChange({ ...form, vary: e.target.checked })} /> Vary
@@ -78,9 +88,9 @@ function AxisCard({ axisKey, form, ctx, onChange }: { axisKey: BenchAxisKey; for
             <Input
               className="h-7.5 w-64 text-xs"
               value={form.custom}
-              placeholder={spec.numberHint}
+              placeholder={engine === 'basalt' && axisKey === 'draft' ? `From ${MIN_DRAFT_WINDOW} to ${MAX_DRAFT_WINDOW}, e.g. 4, 8` : spec.numberHint}
               onChange={(e) => onChange({ ...form, custom: e.target.value })}
-              aria-label={`${BENCH_AXIS_NAMES[axisKey]}: numbers to try`}
+              aria-label={`${name}: numbers to try`}
             />
           )}
           {spec.limits && form.picks.some((p) => p.startsWith('fill:')) && (
@@ -113,7 +123,7 @@ export function BenchSetup({ model }: { model: ModelEntry }) {
   const active = useBench(benchActive)
   const [base, setBase] = useState<LoadConfig | null>(null)
   const [custom, setCustom] = useState(false)
-  const [form, setForm] = useState<BenchForm>(defaultBenchForm)
+  const [form, setForm] = useState<BenchForm>(() => defaultBenchForm(model))
   const [builds, setBuilds] = useState<EngineBuildChoice[]>([])
   const engine = useApp((s) => s.engine)
   const hardware = useModels((s) => s.hardware)
@@ -147,7 +157,7 @@ export function BenchSetup({ model }: { model: ModelEntry }) {
         if (!live) return
         // Start from the app defaults instead of leaving the panel waiting for good.
         toast.error(`Could not read this model's load settings: ${errorMessage(e)}`)
-        setBase(useApp.getState().settings?.defaultLoadConfig ?? DEFAULT_LOAD_CONFIG)
+        setBase(appLoadConfig(model.id))
         setCustom(false)
       }
     )
@@ -157,20 +167,16 @@ export function BenchSetup({ model }: { model: ModelEntry }) {
   }, [model.id])
 
   const gpus = useMemo(() => benchGpuList(engine?.devices, hardware?.gpus), [engine?.devices, hardware?.gpus])
-  const axisCtx = useMemo<AxisContext>(() => ({ gpus, builds }), [gpus, builds])
-  const hasDraft = useMemo(() => benchHasDraft(model, base, library), [model, base, library])
-  const buildCount = builds.filter((b) => b.ok).length
-  const available = useMemo(
-    () => availableAxes({ moe: !!model.info?.expertCount, hasDraft, gpuCount: gpus.length, buildCount }),
-    [model, hasDraft, gpus.length, buildCount]
-  )
-  const built = useMemo(() => (base ? buildBenchRequest(form, { modelId: model.id, base, available, ...axisCtx }) : null), [form, base, model.id, available, axisCtx])
+  const axisCtx = useMemo<AxisContext>(() => ({ gpus, builds, kvFormats: kvFormatsOf(model.info?.architecture) }), [gpus, builds, model])
+  const available = useMemo(() => modelAxes(model, base, library, axisCtx), [model, base, library, axisCtx])
+  const built = useMemo(() => (base ? buildBenchRequest(form, { modelId: model.id, base, available, model, ...axisCtx }) : null), [form, base, model, available, axisCtx])
   const count = built ? comboCount(built.request.axes) : 0
   const others = useMemo(() => queueCandidates(library, model.id), [library, model.id])
   const picked = useMemo(() => ticked.filter((id) => others.some((m) => m.id === id)), [ticked, others])
   const queueOf = (from: Record<string, LoadConfig | string | undefined>) =>
     buildQueue(form, [model, ...picked.flatMap((id) => others.filter((m) => m.id === id))], from, available, library, axisCtx)
   const queue = picked.length ? queueOf({ ...bases, [model.id]: base ?? undefined }) : []
+  const inRun = picked.length ? queue.map((q) => q.model) : [model]
   const problem = picked.length ? queueProblem(queue) : (built?.problem ?? null)
   const ready = picked.length ? queue.every((q) => q.request) : !!built
   const toggleModel = (id: string, on: boolean): void => {
@@ -214,7 +220,7 @@ export function BenchSetup({ model }: { model: ModelEntry }) {
         <div className="mb-0.5 text-[13px] font-medium">
           Starts from this model’s saved load settings <span className="font-normal text-faint">({custom ? 'custom' : 'app defaults'})</span>
         </div>
-        <div className="text-muted">{base ? baseSummary(base, benchBuildLabels(builds)) : 'Reading the settings…'}</div>
+        <div className="text-muted">{base ? modelSummary(model, base, benchBuildLabels(builds)) : 'Reading the settings…'}</div>
         <div className="mt-0.5 text-faint">Settings you do not vary keep these values.</div>
       </div>
 
@@ -222,7 +228,7 @@ export function BenchSetup({ model }: { model: ModelEntry }) {
 
       <div className="space-y-2">
         {available.map((k) => (
-          <AxisCard key={k} axisKey={k} form={form.axes[k]} ctx={axisCtx} onChange={(f) => setAxis(k, f)} />
+          <AxisCard key={k} axisKey={k} engine={model.engine} form={form.axes[k]} ctx={axisCtx} onChange={(f) => setAxis(k, f)} />
         ))}
       </div>
 
@@ -273,6 +279,8 @@ export function BenchSetup({ model }: { model: ModelEntry }) {
             copying at temperature 0. Three kinds take about three times as long as one. Copying is the best case for drafts and Faster
             repeated text: tick it to see what they do when the model hands back text it was given. It counts in the mean speed like the others.
           </div>
+          {inRun.some(isBasalt) && <div className="mt-1 text-[11px] text-faint">{BASALT_NOTE}</div>}
+          {twoEngines(inRun) && <div className="mt-1 text-[11px] text-faint">{TWO_ENGINES_NOTE}</div>}
         </div>
         <Field label="Label" hint="Optional, shown in the list of runs">
           <Input className="h-7.5 max-w-80 text-xs" value={form.label} maxLength={80} placeholder="e.g. 5090 layers and cache" onChange={(e) => set('label', e.target.value)} />

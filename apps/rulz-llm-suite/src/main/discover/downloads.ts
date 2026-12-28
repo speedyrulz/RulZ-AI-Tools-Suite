@@ -34,6 +34,16 @@ export interface EnqueueFile {
   replace?: boolean
 }
 
+/** The room some files still need on the disk. */
+export interface DiskRoom {
+  /** 0 = every file is in place. */
+  needBytes: number
+  /** null = cannot be told. */
+  freeBytes: number | null
+  /** False only when the free space is known to be too little. */
+  enough: boolean
+}
+
 /** What a finished download was: Discover keeps it to tell later whether the repository changed. */
 export interface FinishedFile {
   repo: string
@@ -158,6 +168,9 @@ export async function resolveTarget(root: string, rel: string): Promise<string> 
   await assertInsideModels(root, abs)
   return abs
 }
+
+/** Two paths with the same key are the same file. */
+const pathKey = (p: string): string => (process.platform === 'win32' ? p.toLowerCase() : p)
 
 const isStopped = (i: Item): boolean => i.state === 'paused' || i.state === 'failed'
 
@@ -352,6 +365,22 @@ export class DownloadManager {
     return this.saving
   }
 
+  /** The room the files still need: one that is in place needs none, and a listed download only what it has not saved yet. */
+  async room(files: Pick<EnqueueFile, 'target' | 'size'>[]): Promise<DiskRoom> {
+    let dir = this.deps.modelsDir()
+    let needBytes = 0
+    for (const f of files) {
+      const target = await resolveTarget(this.deps.modelsDir(), f.target)
+      dir = dirname(target)
+      const st = await fs.stat(target).catch(() => null)
+      if (st?.isFile() && st.size === f.size) continue
+      const listed = this.items.find((i) => pathKey(i.target) === pathKey(target) && i.size === f.size && i.state !== 'done' && i.state !== 'cancelled')
+      needBytes += f.size - (listed?.chunks.reduce((sum, c) => sum + c.done, 0) ?? 0)
+    }
+    const freeBytes = await (this.deps.freeBytes ?? defaultFreeBytes)(dir)
+    return { needBytes, freeBytes, enough: !needBytes || freeBytes === null || freeBytes >= needBytes + SPACE_MARGIN }
+  }
+
   // ---------- Commands ----------
 
   /**
@@ -369,12 +398,11 @@ export class DownloadManager {
 
   private async enqueueNow(files: EnqueueFile[]): Promise<DiscoverDownload[]> {
     const root = this.deps.modelsDir()
-    const key = (p: string): string => (process.platform === 'win32' ? p.toLowerCase() : p)
     const planned: { f: EnqueueFile; target: string; existing: Item | null; stale: Item | null; onDisk: boolean }[] = []
     for (const f of files) {
       if (!Number.isSafeInteger(f.size) || f.size < 0) throw new Error('The file size is not known.')
       const target = await resolveTarget(root, f.target)
-      const listed = this.items.find((i) => key(i.target) === key(target) && i.state !== 'done' && i.state !== 'cancelled') ?? null
+      const listed = this.items.find((i) => pathKey(i.target) === pathKey(target) && i.state !== 'done' && i.state !== 'cancelled') ?? null
       const stale = listed && isStopped(listed) && !sameContent(listed, f) ? listed : null
       const existing = stale ? null : listed
       let onDisk = false
@@ -387,7 +415,7 @@ export class DownloadManager {
           onDisk = true
         }
       }
-      if (!planned.some((q) => key(q.target) === key(target))) planned.push({ f, target, existing, stale, onDisk })
+      if (!planned.some((q) => pathKey(q.target) === pathKey(target))) planned.push({ f, target, existing, stale, onDisk })
     }
     const fresh = planned.filter((p) => !p.existing && !p.onDisk)
     if (fresh.length) {
@@ -498,8 +526,7 @@ export class DownloadManager {
     // In line with new requests: one for the same file must not start on the partial file that is being moved.
     const run = this.enqueuing.then(async () => {
       // A request that was already under way may have listed the file anew: the partial file is that download's now.
-      const key = (t: string): string => (process.platform === 'win32' ? t.toLowerCase() : t)
-      if (this.items.some((i) => i !== item && key(i.target) === key(item.target) && i.state !== 'done' && i.state !== 'cancelled')) return
+      if (this.items.some((i) => i !== item && pathKey(i.target) === pathKey(item.target) && i.state !== 'done' && i.state !== 'cancelled')) return
       await this.discardPart(item)
     })
     this.enqueuing = run

@@ -23,7 +23,7 @@ import { once } from '../lib/once'
 import { setWbenchRunning } from '../lib/wbenchFlag'
 import { acquireModelLock, heldToken, isCloudModel, type ModelLockHold } from '../lib/modelLock'
 import {
-  adaptersLoaded,
+  adaptersReady,
   applyVote,
   requestAdapters,
   runProgress,
@@ -222,11 +222,11 @@ export const useWbench = create<WbenchState>((set, get) => {
     // so a candidate never inherits an instance an earlier candidate loaded with custom settings.
     const wanted = c.load ?? (await savedLoadConfig(c.modelId))
     const wrongLoad = !!inst && !sameLoadConfig(inst.config, wanted)
-    if (!inst || wrongLoad || !adaptersLoaded(inst.adapters, c.adapters)) {
+    if (!inst || wrongLoad || !adaptersReady(inst, c.adapters)) {
       inst = (await models.load(c.modelId, { ...wanted, adapters: c.adapters }, heldToken('wbench'))) ?? undefined
     }
     if (!inst) return null
-    if (!adaptersLoaded(inst.adapters, c.adapters)) {
+    if (!adaptersReady(inst, c.adapters)) {
       toast.error(`${c.label}: an adapter could not be loaded (missing or moved), so its outputs would not be its own.`)
       return null
     }
