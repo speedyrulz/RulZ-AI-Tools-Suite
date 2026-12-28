@@ -1798,6 +1798,8 @@ async function main(): Promise<void> {
   let discoverDisposed = false
   let modelsClosed = false
   mainWindow = createWindow(settings.get().theme)
+  // The page asks for the chats once it has loaded. Meanwhile there is time to look at the file of each one.
+  void conversations.list().catch(() => undefined)
   mainWindow.on('minimize', () => {
     if (!settings.get().minimizeToTray) return
     ensureTray()
