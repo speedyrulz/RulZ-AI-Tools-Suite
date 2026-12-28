@@ -1,0 +1,26 @@
+# One-off check on a real Windows (see .github/tmp/drive-notice.mjs); removed again before the merge.
+name: Drive notice (one-off)
+on:
+  push:
+    branches: [claude/festive-hawking-janh1u]
+permissions:
+  contents: read
+jobs:
+  drive-notice:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: apps/rulz-file-manager
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build
+      - run: npm install --no-save --no-audit --no-fund playwright@1.63.0
+        working-directory: .github/tmp
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+      - run: node ../../.github/tmp/drive-notice.mjs .
