@@ -37,6 +37,7 @@ import { AppRunner } from './project/runApp'
 import { CopySnapshots, GitSnapshots, gitInstalled, gitUsable, type Snapshotter } from './project/snapshots'
 import { cleanupPractice, insideRoot, removeRunFolders } from './project/practiceCleanup'
 import { ProjectSwitcher } from './project/projectSwitch'
+import { stepOutput, withoutOutputs } from './project/stepOutputs'
 import { projectKey, ProjectStore } from './project/store'
 import { PhoneAccess } from './remote/access'
 import { findServer, normalizeUrl, RulzClient, withPlainErrors } from './rulz/client'
@@ -707,7 +708,7 @@ async function main(): Promise<void> {
   handle('models:reloadMode', (model, mode) => withPlainErrors(() => admin.reloadMode(model, mode)))
 
   handle('projects:recent', async () => (await store.recent()).filter((p) => !insideRoot(practiceRoot, p.path)))
-  handle('projects:current', () => currentState())
+  handle('projects:current', (opts) => withoutOutputs(currentState(), opts))
   handle('projects:create', async (name, parentDir) => {
     const openedHere = currentCaller() === WINDOW_CALLER
     const folder = safeFolderName(name)
@@ -849,6 +850,7 @@ async function main(): Promise<void> {
     assertIdle()
     requireSession(path).fixReview(String(taskId))
   })
+  handle('task:stepOutput', (path, taskId, stepId) => stepOutput(requireSession(path).data.tasks, taskId, stepId))
   handle('files:diff', async (path, taskId, rel) => {
     // Read before any await. The phone sees only files the task changed, and never a sensitive one; the window as before.
     // Errors to the phone are plain sentences, and the answer is dropped when the project was closed or switched meanwhile.

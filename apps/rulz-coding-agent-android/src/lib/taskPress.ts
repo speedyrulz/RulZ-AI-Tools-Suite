@@ -339,7 +339,7 @@ export class Replier {
           p,
           o,
           () => started(t),
-          async (l) => (this.mine(o, startedIn(await l.invoke('projects:current'), path, newest, text)) ? started(t) : null)
+          async (l) => (this.mine(o, startedIn(await l.invoke('projects:current', { outputs: 'none' }), path, newest, text)) ? started(t) : null)
         )
         if ('value' in r) {
           // The computer tells of the new task before it answers, so the newest one is this press's now.

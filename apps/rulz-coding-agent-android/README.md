@@ -306,7 +306,9 @@ Start reverse-engineering and practice tasks, run batches, see the scoreboards.
 The computer app's window talks to its main process through a list of typed requests and events
 (`src/shared/ipc.ts`). With phone access on, the computer also serves those same requests over a WebSocket at
 `ws://<tailscale-ip>:7420/rulz` (`src/main/remote/` in the desktop app). This app sends them over that socket instead,
-so the phone and the computer's window see exactly the same state and events. The messages:
+so the phone and the computer's window see the same state and events. One thing is left out to save data: when the phone
+connects, older tasks come without the longer outputs of their steps, and opening such a step asks for its output. The
+messages:
 
 ```
 phone → computer   { t: 'hello', token, device, protocol }       first, within 10 s

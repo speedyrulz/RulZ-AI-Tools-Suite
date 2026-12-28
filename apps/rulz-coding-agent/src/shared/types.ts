@@ -278,6 +278,8 @@ export interface Step {
   detail?: string
   /** Command output or tool result, shown under "Show details". */
   output?: string
+  /** The step has an output that was left out of this answer (see projects:current): task:stepOutput gives it. Never saved. */
+  outputLeft?: true
   /** Why it was refused or failed, in plain words. */
   note?: string
 }

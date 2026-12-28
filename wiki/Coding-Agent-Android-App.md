@@ -282,6 +282,7 @@ Most of the app works with RulZ Coding Agent 0.6.0 or later; this table says whi
 | A notification when a queue ends (phone app 0.27.0) | RulZ Coding Agent 0.29.0 |
 | A notification when a practice batch ends (phone app 0.27.0) | RulZ Coding Agent 0.22.0 |
 | A reply that goes into the queue when the computer is busy (phone app 0.28.0) | RulZ Coding Agent 0.29.0 |
+| Less data when connecting to a long project; the output of an older step is fetched when you open it (phone app 0.28.3) | RulZ Coding Agent 0.42.6 |
 | **Browse** tab (phone app 0.21.0) | RulZ Coding Agent 0.30.0 |
 | **Coding practice** sheet, read only (phone app 0.22.0) | RulZ Coding Agent 0.31.0 |
 | No **Allow for this task** on questions that are asked every time (phone app 0.23.2) | RulZ Coding Agent 0.31.2 |
