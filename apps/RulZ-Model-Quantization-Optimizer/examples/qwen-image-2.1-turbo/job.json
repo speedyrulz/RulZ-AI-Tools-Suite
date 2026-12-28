@@ -41,6 +41,7 @@
   "measure": {
     "formats": [
       "int8_convrot",
+      "w6a8",
       "nvfp4"
     ],
     "benchmark": true,
