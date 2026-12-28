@@ -109,6 +109,8 @@ export interface RunView {
   /** At most the newest 200. */
   log: LogLine[]
   results: Record<string, StepResult | null>
+  /** The training was stopped or broke off, and this many LoRA files it saved until then are in the step's folder. */
+  savedSoFar?: { step: string; files: number }
   /** The GPU each job step was set to, by its UUID, with its name and number as this PC shows them; null when it is gone. */
   gpus: Record<string, GpuFact | null>
   /** Only for a workflow with a step on vast.ai. */

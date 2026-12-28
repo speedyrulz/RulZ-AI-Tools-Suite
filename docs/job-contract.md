@@ -202,6 +202,8 @@ picture it was made from, or `null`.
 - **What a Stop may leave behind.** Exit 3 after a Stop means that nothing of the step runs any more. A rental or a training run
   that may still be running is never a 3, but `rental-left` or `failed`, with a sentence that says what it is. The one exception
   is a rental that was `held` before the Stop came, or that `train` holds because of the Stop: it runs, and the runner ends it at once.
+- **What `train` saved before a Stop** is copied into `--out` once the training has ended, as far as it is on this PC. It is no
+  result: there is no line in `items.jsonl` and no `result.json`, and a Resume that finishes writes its own files over it.
 - **The rental after a Stop.** The files on a machine can be compared with this PC only while it runs, so one that is stopped can
   never be proven and is not deleted. What the command does before its 3 depends on `then`, after the work was ended and its
   files were fetched:

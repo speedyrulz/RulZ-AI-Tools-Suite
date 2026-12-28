@@ -603,6 +603,12 @@ def test_a_send_to_a_running_instance_goes_through_every_step_and_stops_it_after
     ("caching latents", 3, 62, "caching pictures 3 of 62", None),
     ("caching text embeddings", 5, 40, "caching prompts 5 of 40", None),
     ("caching text embeddings (sampling model)", 1, 2, "caching prompts 1 of 2", None),
+    ("Downloading a.safetensors: 1.02 / 4.08 GB", 0, 0, "Downloading a.safetensors: 1.02 / 4.08 GB", 0.25),
+    ("Downloading a.safetensors: 1.02 / 4.08 GB (26%)", 0, 0, "Downloading a.safetensors: 1.02 / 4.08 GB (26%)", 0.26),
+    ("Downloading a.safetensors: 0.00 / 0.00 GB", 0, 0, "Downloading a.safetensors: 0.00 / 0.00 GB", None),
+    ("model files", 0, 0, "model files", None),
+    ("loading transformer", 0, 100, "step 0 of 100", 0.0),
+    (None, 0, 0, "step 0 of ?", None),
     ("training", 25, 100, "step 25 of 100", 0.25),
     (None, 40, 100, "step 40 of 100", 0.4),
 ])

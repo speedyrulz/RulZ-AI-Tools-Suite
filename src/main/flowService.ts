@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto'
-import { stat } from 'node:fs/promises'
+import { readdir, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { withoutCost } from '@shared/flow/approval'
 import { obj, type Obj } from '@shared/flow/contract'
@@ -186,11 +186,17 @@ export class FlowService {
     const s = stateOf(run)
     const results: Record<string, StepResult | null> = {}
     const gpus: Record<string, GpuFact | null> = {}
+    const shown = shownStatus(s, alive)
+    let savedSoFar: RunView['savedSoFar']
     const jobs = run.workflow.steps.filter((x): x is JobStep => x.type === 'job')
     const cards = jobs.some((x) => typeof x.where.gpu === 'string') ? await this.d.gpus() : null
     for (const step of jobs) {
       const out = outOf(folder, s, step.id)
       results[step.id] = out && (await insideReal(out, folder)) ? stepResult(await this.results.get(out)) : null
+      if (step.kind === 'train' && out && !results[step.id] && shown !== 'working' && shown !== 'checking' && (await insideReal(out, folder))) {
+        const files = await readdir(out, { withFileTypes: true }).then((all) => all.filter((f) => f.isFile() && /\.safetensors$/i.test(f.name)).length, () => 0)
+        if (files > 0) savedSoFar = { step: step.id, files }
+      }
       const gpu = step.where.gpu
       if (typeof gpu === 'string') gpus[gpu] = cards?.find((c) => c.uuid.toLowerCase() === gpu.toLowerCase()) ?? null
     }
@@ -202,8 +208,9 @@ export class FlowService {
         label: folder,
         workflow: run.workflow,
         state: s,
-        shown: shownStatus(s, alive),
+        shown,
         alive,
+        ...(savedSoFar ? { savedSoFar } : {}),
         ...(run.damaged ? { lost: true as const } : {}),
         log: await readLog(folder),
         results,

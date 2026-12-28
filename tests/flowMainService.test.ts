@@ -433,6 +433,33 @@ describe('opening', () => {
     expect(opened).toEqual([run.folder, run.out])
   })
 
+  it('says how many LoRA files a training that did not finish left in its folder', async () => {
+    const w = JSON.parse(readFileSync(join(run.folder, 'workflow.json'), 'utf8')) as { steps: unknown[] }
+    w.steps.push(EIGHT.steps[5], EIGHT.steps[6])
+    writeFileSync(join(run.folder, 'workflow.json'), JSON.stringify(w))
+    const steps = run.state.steps as Record<string, (typeof run.state.steps)[string]>
+    steps['6-check'] = { ...steps['1-collect'], state: 'done' }
+    steps['7-train'] = { ...steps['4-caption'], state: 'stopped', out: 'steps/7-train' }
+    run.state.step = '7-train'
+    run.state.status = 'stopped'
+    run.save()
+    const seen = async (): Promise<unknown> => {
+      const r = await service().run(id())
+      if (!('ok' in r)) throw new Error(r.error)
+      expect(r.ok.state.steps['7-train'].state).toBe('stopped')
+      return r.ok.savedSoFar
+    }
+    expect(await seen()).toBeUndefined() // (its folder is not there)
+    const out = join(run.folder, 'steps', '7-train')
+    mkdirSync(join(out, 'x.safetensors'), { recursive: true })
+    writeFileSync(join(out, 'a.safetensors.part'), 'x')
+    expect(await seen()).toBeUndefined()
+    writeFileSync(join(out, 'a.safetensors'), 'x')
+    writeFileSync(join(out, 'b.safetensors'), 'x')
+    expect(await seen()).toEqual({ step: '7-train', files: 2 })
+    expect(await service().openFolder(id(), '7-train')).toBeNull()
+  })
+
   it('opens the trainer for training and its test only, and only when it is installed', async () => {
     const s = service()
     expect(await s.openInApp(id(), '4-caption')).toBe('Only the training and its test open in an app.')
