@@ -22,7 +22,7 @@ jobs:
           python-version: '3.12'
       - name: Install PyTorch's CUDA build, as install.bat does, and the test requirements
         run: |
-          python -m pip install --quiet torch==2.16.0 torchvision==0.29.2 --index-url https://download.pytorch.org/whl/cu130
+          python -m pip install --quiet torch torchvision --index-url https://download.pytorch.org/whl/cu130
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Get-Content new/apps/RulzTrainer/tests/requirements-ci.txt | Where-Object { $_ -notmatch '^(torch|torchvision)==|^--' } | Set-Content req.txt
           python -m pip install --quiet -r req.txt pystray matplotlib
