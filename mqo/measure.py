@@ -92,11 +92,14 @@ def _quantized_output(x, qw, real: bool, call, amax, n_out: int) -> torch.Tensor
     fn = formats.real_linear if real else formats.emulated_linear
     if qw.fmt != formats.NVFP4 or call is None or amax is None:
         return fn(x, qw).float()
+    # The weight is moved to x's device and unpacked once for all calls: that is most of the work.
+    ready = ({"wq": formats.to_quantized_tensor(qw, x.device, x.dtype)} if real else
+             {"weight": formats.dequantize(qw.to(x.device))})
     call = call.to(x.device)
     out = torch.empty((x.shape[0], n_out), dtype=torch.float32, device=x.device)
     for cid in torch.unique(call).tolist():
         idx = (call == cid).nonzero().flatten()
-        out[idx] = fn(x.index_select(0, idx), qw, act_amax=float(amax[idx[0].item()])).float()
+        out[idx] = fn(x.index_select(0, idx), qw, act_amax=float(amax[idx[0].item()]), **ready).float()
     return out
 
 
