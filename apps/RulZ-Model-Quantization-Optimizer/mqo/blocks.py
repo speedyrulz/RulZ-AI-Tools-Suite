@@ -11,6 +11,7 @@ No torch and no ComfyUI: only the JSON header is parsed and tensors are copied b
 
 Verification is always on: every tensor is hashed while it is copied, then both the source and
 the written file are read again and compared before the ``.partial`` file gets its final name.
+No existing file is ever replaced.
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import shutil
 import struct
 import sys
@@ -32,6 +34,28 @@ from . import __version__
 STACK_NAMES = ("blocks", "layers", "transformer_blocks", "double_blocks", "single_blocks", "joint_blocks",
                "visual_transformer_blocks", "single_transformer_blocks")
 CONTAINERS = ("model.diffusion_model.", "diffusion_model.", "")
+_FIXED = "ComfyUI expects a fixed number of blocks for it, so a file with fewer would not load"
+_NUMBERED = "ComfyUI ties other parts of it to block numbers, so a renumbered file would load but work wrongly"
+#: Models that cannot lose blocks: (name, a tensor name that identifies it, why). From ComfyUI's
+#: ``model_detection.py`` (a depth that is not counted) and the block loops in ``comfy/ldm`` (2026-12-28).
+UNPRUNABLE = tuple((name, re.compile(rx), why) for name, rx, why in (
+    ("Stable Diffusion 3", r"joint_blocks\.\d+\.", "ComfyUI takes its depth from its width, so a file with fewer "
+                                                   "blocks would not load"),
+    ("Mochi", r"t5_yproj\.", _FIXED),
+    ("ACE-Step", r"genre_embedder\.", _FIXED),
+    ("ACE Music Flash", r"embeddings\.hk_music_token_pair_proj\.", _FIXED),
+    ("SeedVR2", r"blocks\.\d+\.mlp\.(?:all|vid)\.", _FIXED),
+    ("HiDream", r"caption_projection\.0\.linear\.", _FIXED),
+    ("OmniGen2", r"time_caption_embed\.timestep_embedder\.", _FIXED),
+    ("SenseNova U1.5", r"patch_embed\.patch_embedding\.", _FIXED),
+    ("TripoSplat", r"repo_layers\.\d+\.", _FIXED),
+    ("Chroma", r"distilled_guidance_layer\.", _NUMBERED),
+    ("Fibo 2", r"perceiver\.latent_queries$", _NUMBERED),
+    ("a model with skip connections between blocks (Hunyuan-DiT, Hunyuan3D 2.1)", r"blocks\.\d+\.skip_linear\.",
+     _NUMBERED),
+    ("a Wan model with extra layers (VACE, S2V, Animate, WanDancer)",
+     r"(?:vace_blocks|audio_injector|music_injector|face_adapter)\.", _NUMBERED),
+))
 DTYPE_BYTES = {
     "F64": 8, "F32": 4, "F16": 2, "BF16": 2, "I64": 8, "I32": 4, "I16": 2, "I8": 1, "U8": 1,
     "U16": 2, "U32": 4, "U64": 8, "BOOL": 1, "F8_E4M3": 1, "F8_E5M2": 1, "F8_E8M0": 1,
@@ -116,6 +140,19 @@ def find_stacks(infos: dict) -> list[dict]:
     return out
 
 
+def cannot_prune(keys, meta: dict) -> str | None:
+    """Why no block can be removed from the model with these tensor names and metadata, or ``None``."""
+    rx = re.compile(rf"^(?:{'|'.join(re.escape(c) for c in CONTAINERS if c)})")
+    names = [rx.sub("", k, count=1) for k in keys]
+    for model, pattern, why in UNPRUNABLE:
+        if any(pattern.match(n) for n in names):
+            return f"blocks of this model cannot be removed. It looks like {model}: {why}"
+    if any("num_visual_blocks" in str(v) for v in meta.values()):
+        return ("blocks of this model cannot be removed. Its metadata fixes num_visual_blocks (the Kandinsky image "
+                "upscaler), so a file with fewer blocks would not load")
+    return None
+
+
 def _check_drop(drop: dict, stacks: list) -> dict[str, list[int]]:
     counts = {s["name"]: s["count"] for s in stacks}
     out = {}
@@ -185,15 +222,31 @@ def read_block_map(path) -> dict | None:
 
 
 # --- verified writer ----------------------------------------------------------------------------
-def _check_out(src: Path, out: Path) -> Path:
-    """Refuse to touch the source or an existing file; returns the ``.partial`` path."""
-    tmp = out.with_name(out.name + ".partial")
-    for p in (out, tmp):
-        if p.resolve() == src.resolve() or (p.exists() and os.path.samefile(p, src)):
-            raise ValueError(f"{p} would overwrite the source file; choose another output name")
+def _check_out(src: Path, out: Path) -> None:
+    """Refuse the source or an existing file as the output."""
+    if out.resolve() == src.resolve() or (out.exists() and os.path.samefile(out, src)):
+        raise ValueError(f"{out} would overwrite the source file; choose another output name")
     if out.exists():
         raise ValueError(f"{out} already exists; choose another output name")
-    return tmp
+
+
+def _publish(tmp: Path, out: Path) -> None:
+    """Give the finished ``tmp`` its final name, never replacing a file that appeared there meanwhile."""
+    try:
+        if os.name == "nt":
+            os.rename(tmp, out)  # on Windows this fails when the name exists
+            return
+        try:
+            os.link(tmp, out)  # so does this; the caller removes the .partial name
+        except FileExistsError:
+            raise
+        except OSError:  # no hard links on this drive: claim the name first, then replace our own empty file
+            with open(out, "xb"):
+                pass
+            os.replace(tmp, out)
+    except FileExistsError:
+        raise ValueError(f"{out} appeared while the file was being written, and was not replaced; choose another "
+                         "output name") from None
 
 
 def _hash_span(f, n: int, *hashes, out=None) -> None:
@@ -232,7 +285,8 @@ def _scan(path: Path, spans: list) -> tuple[list, str]:
 def _write(src: Path, out: Path, items: list, meta: dict, data_start: int, *, sha_meta=None,
            progress=None) -> tuple[str, str]:
     """Write ``items`` (``[(new_key, info)]``) copied from ``src``; returns (source sha256, out sha256)."""
-    tmp = _check_out(src, out)
+    _check_out(src, out)
+    tmp = out.with_name(f"{out.name}.{secrets.token_hex(4)}.partial")  # a name of our own: no file is touched
     # Element size descending keeps every tensor aligned to its dtype without gaps.
     items = sorted(items, key=lambda e: (-DTYPE_BYTES[e[1]["dtype"]], e[1]["offsets"]))
     hdr, offset = {}, 0
@@ -256,7 +310,7 @@ def _write(src: Path, out: Path, items: list, meta: dict, data_start: int, *, sh
     try:
         say(f"[mqo] copying {len(items)} tensors ({offset / 1e9:.2f} GB) to {out.name}")
         copied = []
-        with open(tmp, "wb") as dst, open(src, "rb") as f:
+        with open(tmp, "xb") as dst, open(src, "rb") as f:
             dst.write(first)
             for _, i in items:
                 f.seek(data_start + i["offsets"][0])
@@ -283,8 +337,7 @@ def _write(src: Path, out: Path, items: list, meta: dict, data_start: int, *, sh
         for (key, _), a, b in zip(items, copied, written):
             if a != b:
                 raise RuntimeError(f"verification failed: {key} in {tmp} differs from the source")
-        _check_out(src, out)  # nothing may have appeared under the final name meanwhile
-        os.replace(tmp, out)
+        _publish(tmp, out)
     finally:
         if tmp.exists():
             tmp.unlink()
@@ -355,12 +408,9 @@ def prune_model(model_path, out_path, drop: dict, *, progress=print) -> dict:
     if not stacks:
         raise ValueError(f"{model_path} has no block stack")
     drop = _check_drop(drop, stacks)
-    if "joint_blocks" in drop:
-        raise ValueError("joint_blocks: ComfyUI takes the depth of an SD3 model from its width, not from a block "
-                         "count, so a file with fewer blocks would not load")
-    if "visual_transformer_blocks" in drop and any("num_visual_blocks" in v for v in meta.values()):
-        raise ValueError("visual_transformer_blocks: this file's metadata fixes num_visual_blocks (the Kandinsky image "
-                         "upscaler), so a file with fewer blocks would not load")
+    reason = cannot_prune(infos, meta)
+    if reason:
+        raise ValueError(f"{model_path.name}: {reason}")
     old_map = read_block_map(model_path)
     if old_map is None:
         old_map = {s["name"]: {"original": s["count"], "kept": list(range(s["count"]))} for s in stacks}

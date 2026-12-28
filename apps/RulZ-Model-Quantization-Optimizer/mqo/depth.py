@@ -35,7 +35,7 @@ import time
 from pathlib import Path
 
 from . import sensitivity as S
-from .blocks import STACK_NAMES
+from .blocks import STACK_NAMES, cannot_prune
 
 FILE_NAME = "depth.json"
 RANKINGS = ("balanced", "careful")
@@ -634,7 +634,7 @@ def run_depth(job: dict, job_dir, files: dict, out_dir) -> Path:
     """
     from . import comfy_env
     from .calibrate import Probe, WorkflowRunner, patch_workflow, register_job_files, release_models
-    from .inspect_model import read_json
+    from .inspect_model import read_header, read_json
 
     cfg = command_config(job)
     cal = job.get("calibration") or {}
@@ -642,6 +642,10 @@ def run_depth(job: dict, job_dir, files: dict, out_dir) -> Path:
     seeds = list(cal.get("seeds") or [1])
     total, n_runs = S._calibration_shape(job)
     model_path = Path(files["model"])
+    header = read_header(model_path)[0]
+    reason = cannot_prune((k for k in header if k != "__metadata__"), header.get("__metadata__") or {})
+    if reason:  # before the model is loaded: the test would have no use
+        raise ValueError(f"{model_path.name}: {reason}")
     workflow = read_json(Path(job_dir) / job["workflow"])
     out_dir = Path(out_dir)
     path = out_dir / FILE_NAME
