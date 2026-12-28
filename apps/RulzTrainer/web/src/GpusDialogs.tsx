@@ -60,8 +60,8 @@ export function StopDialog({ inst, onClose, onDone }: DialogProps) {
       desc={`It stops billing for the GPU${disk ? `; its disk stays and costs ${perHour(disk)}` : '; its disk stays'}. A run going there ends without a final save. Start it again later from here.`}
       onClose={onClose}
       foot={<>
-        <button type="button" className="rz-btn rz-btn--secondary" onClick={onClose}>Keep it running</button>
-        <button type="button" className="rz-btn rz-btn--danger" data-autofocus disabled={c.busy} onClick={go}>Stop it</button>
+        <button type="button" className="rz-btn rz-btn--secondary" data-autofocus onClick={onClose}>Keep it running</button>
+        <button type="button" className="rz-btn rz-btn--danger" disabled={c.busy} onClick={go}>Stop it</button>
       </>}
     >
       {inst.fleet?.run?.running && <p className="gp-note"><I.Warn className="rz-icon" aria-hidden />{`"${inst.fleet.run.job}" is running there.`}</p>}
@@ -123,8 +123,8 @@ export function RebootDialog({ inst, onClose, onDone }: DialogProps) {
       desc={ask.text}
       onClose={onClose}
       foot={<>
-        <button type="button" className="rz-btn rz-btn--secondary" onClick={onClose}>Cancel</button>
-        <button type="button" className={`rz-btn ${ask.kind === 'kill' ? 'rz-btn--danger' : 'rz-btn--secondary'}`} data-autofocus disabled={c.busy} onClick={go}>
+        <button type="button" className="rz-btn rz-btn--secondary" data-autofocus onClick={onClose}>Cancel</button>
+        <button type="button" className={`rz-btn ${ask.kind === 'kill' ? 'rz-btn--danger' : 'rz-btn--secondary'}`} disabled={c.busy} onClick={go}>
           {ask.kind === 'kill' ? 'Reboot and end the run' : 'Reboot'}
         </button>
       </>}
@@ -166,8 +166,8 @@ export function UpdateDialog({ inst, onClose, onDone }: DialogProps) {
       desc="The instance fetches the newest code over ssh, installs what changed and restarts its WebUI. The check changes nothing."
       onClose={onClose}
       foot={<>
-        <button type="button" className="rz-btn rz-btn--secondary" onClick={onClose}>{plan?.can_update ? 'Cancel' : 'Close'}</button>
-        {plan?.can_update && <button type="button" className="rz-btn rz-btn--secondary" data-autofocus disabled={c.busy || (needs && !discard)} onClick={go}>Update</button>}
+        <button type="button" className="rz-btn rz-btn--secondary" data-autofocus onClick={onClose}>{plan?.can_update ? 'Cancel' : 'Close'}</button>
+        {plan?.can_update && <button type="button" className="rz-btn rz-btn--secondary" disabled={c.busy || (needs && !discard)} onClick={go}>Update</button>}
       </>}
     >
       {checking && <p className="gp-note" role="status">Checking over ssh ...</p>}
@@ -283,8 +283,8 @@ export function RemoveFleetDialog({ inst, onClose, onDone }: DialogProps) {
         : 'Its runs stay on record and nothing changes on vast.ai: the Fleet just stops using it and looking at it. A run still going on it goes on there, but is listed as stopped here, because nothing watches it any more.'}
       onClose={onClose}
       foot={<>
-        <button type="button" className="rz-btn rz-btn--secondary" onClick={onClose}>Cancel</button>
-        <button type="button" className="rz-btn rz-btn--secondary" data-autofocus disabled={c.busy} onClick={go}>{removeLabel(inst)}</button>
+        <button type="button" className="rz-btn rz-btn--secondary" data-autofocus onClick={onClose}>Cancel</button>
+        <button type="button" className="rz-btn rz-btn--secondary" disabled={c.busy} onClick={go}>{removeLabel(inst)}</button>
       </>}
     >
       <Err text={c.error} />

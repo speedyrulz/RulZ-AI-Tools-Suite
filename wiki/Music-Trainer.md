@@ -1200,6 +1200,11 @@ a LoRA, LoKr or DoRA run goes on from its last checkpoint like this.
 
 ## Recent versions
 
+- **0.33.5:** Fixes from an audit of the screens.
+  - Buttons, tick boxes and switches show when they have the keyboard, and the list of rented machines in the send dialog
+    works with it.
+  - In a narrow window the page links no longer cover each other.
+  - Green and red messages are readable, icon buttons have names, and saving a preset without a name says so.
 - **0.33.4:** Fixes from an audit.
   - Rented machines: a **Stop** that vast.ai accepts but does not carry out is sent again, with an alert. One dropped
     connection in the last check no longer keeps a machine from being destroyed. A machine that arrives late, after slow

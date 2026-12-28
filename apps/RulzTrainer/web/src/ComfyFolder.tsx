@@ -77,8 +77,8 @@ export function ComfyFolderForm({ initial, onCancel, onSaved }: { initial: Comfy
         </span>
       </label>
       {note && <p className="cv-hint" role="status"><I.Info className="rz-icon" aria-hidden /> {note}</p>}
-      <div className="rz-check"><CheckBox checked={subs} onChange={() => setSubs(!subs)} label="Put each model family in its own subfolder" /><span className="rz-check__label">Put each model family in its own subfolder</span></div>
-      <div className="rz-check"><CheckBox checked={card} onChange={() => setCard(!card)} label={COMFY_CARD_LABEL} /><span className="rz-check__label">{COMFY_CARD_LABEL}</span></div>
+      <label className="rz-check"><CheckBox checked={subs} onChange={() => setSubs(!subs)} label="Put each model family in its own subfolder" /><span className="rz-check__label">Put each model family in its own subfolder</span></label>
+      <label className="rz-check"><CheckBox checked={card} onChange={() => setCard(!card)} label={COMFY_CARD_LABEL} /><span className="rz-check__label">{COMFY_CARD_LABEL}</span></label>
       <p className="cv-hint">{COMFY_CARD_HINT}</p>
     </Dialog>
   )

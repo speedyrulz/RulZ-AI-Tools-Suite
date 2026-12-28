@@ -1,6 +1,6 @@
 // The config menu of the Train page (docs/new-ui-contract.md, "Config files"): Load, Upload a YAML, Save, Download,
 // Undo, Reset, and the two moves between this page and the classic one. Each answer is shown as the page's note.
-import { useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import * as I from './icons'
 import { saveRecipe } from './guideCalls'
 import { toast } from './toast'
@@ -59,8 +59,8 @@ export function useUndo(): { ask: () => void; busy: boolean; dialog: ReactNode }
       desc={`You changed settings after "${undo?.what ?? 'the last replacement'}". Undo puts the settings back as they were before it, and those later changes are lost.`}
       onClose={() => setConfirm(false)}
       foot={<>
-        <button type="button" className="rz-btn rz-btn--secondary" onClick={() => setConfirm(false)}>Keep my settings</button>
-        <button type="button" className="rz-btn rz-btn--secondary" data-autofocus onClick={() => void go()}>Undo anyway</button>
+        <button type="button" className="rz-btn rz-btn--secondary" data-autofocus onClick={() => setConfirm(false)}>Keep my settings</button>
+        <button type="button" className="rz-btn rz-btn--secondary" onClick={() => void go()}>Undo anyway</button>
       </>}
     />
   ) : null
@@ -93,7 +93,7 @@ export function NoteBar() {
           <I.RotateCcw className="rz-icon" aria-hidden />Undo
         </button>
       )}
-      <button type="button" className="rz-iconbtn rz-iconbtn--sm" aria-label="Dismiss this message" onClick={dismissNote}><I.X className="rz-icon" aria-hidden /></button>
+      <button type="button" className="rz-iconbtn rz-iconbtn--sm" aria-label="Dismiss this message" title="Dismiss this message" onClick={dismissNote}><I.X className="rz-icon" aria-hidden /></button>
       {undo.dialog}
     </div>
   )
@@ -146,11 +146,23 @@ function LoadDialog({ onClose, label }: { onClose: () => void; label: (k: string
   )
 }
 
+/**
+ * The save dialogs turn into "Replace?" in place, so useModal does not place the focus again: it goes to the button that
+ * keeps what is there (a focused Save would have turned into Replace), and back to the name box after that button.
+ */
+function useReplaceFocus(asking: boolean) {
+  const input = useRef<HTMLInputElement>(null)
+  const keep = useRef<HTMLButtonElement>(null)
+  useEffect(() => { (asking ? keep.current : input.current)?.focus() }, [asking])
+  return { input, keep }
+}
+
 function SaveDialog({ onClose }: { onClose: () => void }) {
   const [path, setPath] = useState('')
   const [err, setErr] = useState<string | null>(null)
   /** The server said the file exists: the question it asked, until the person answers. */
   const [replace, setReplace] = useState<string | null>(null)
+  const { input, keep } = useReplaceFocus(replace !== null)
   const [busy, setBusy] = useState(false)
   const go = async (again: boolean) => {
     if (busy) return
@@ -176,8 +188,8 @@ function SaveDialog({ onClose }: { onClose: () => void }) {
       onClose={onClose}
       foot={replace ? (
         <>
-          <button type="button" className="rz-btn rz-btn--secondary" onClick={() => setReplace(null)}>Keep the file</button>
-          <button type="button" className="rz-btn rz-btn--secondary" data-autofocus disabled={busy} onClick={() => void go(true)}>{busy ? 'Saving...' : 'Replace'}</button>
+          <button ref={keep} type="button" className="rz-btn rz-btn--secondary" onClick={() => setReplace(null)}>Keep the file</button>
+          <button type="button" className="rz-btn rz-btn--secondary" disabled={busy} onClick={() => void go(true)}>{busy ? 'Saving...' : 'Replace'}</button>
         </>
       ) : (
         <>
@@ -190,7 +202,7 @@ function SaveDialog({ onClose }: { onClose: () => void }) {
       {!replace && (
         <div className="tc-dlg">
           <label className="tc-dlg__f"><span>Name</span>
-            <input className="rz-input tf-mono" data-autofocus aria-label="Path of the config file" placeholder="my_run" value={path} onChange={(e) => { setPath(e.target.value); setErr(null) }} onKeyDown={(e) => { if (e.key === 'Enter') void go(false) }} />
+            <input ref={input} className="rz-input tf-mono" data-autofocus aria-label="Path of the config file" placeholder="my_run" value={path} onChange={(e) => { setPath(e.target.value); setErr(null) }} onKeyDown={(e) => { if (e.key === 'Enter') void go(false) }} />
           </label>
           <p className="tc-dlg__where">{path.trim() ? `Saves as ${configSavePath(path)}` : 'Saves as configs/<job name>.yaml'}</p>
           {err && <p className="tc-dlg__err" role="alert"><I.Warn className="rz-icon" aria-hidden />{err}</p>}
@@ -205,6 +217,7 @@ export function RecipeDialog({ onClose }: { onClose: () => void }) {
   const [name, setName] = useState('')
   const [err, setErr] = useState<string | null>(null)
   const [replace, setReplace] = useState<string | null>(null)
+  const { input, keep } = useReplaceFocus(replace !== null)
   const [busy, setBusy] = useState(false)
   const go = async (again: boolean) => {
     const n = name.trim()
@@ -231,8 +244,8 @@ export function RecipeDialog({ onClose }: { onClose: () => void }) {
       onClose={onClose}
       foot={replace ? (
         <>
-          <button type="button" className="rz-btn rz-btn--secondary" onClick={() => setReplace(null)}>Keep the recipe</button>
-          <button type="button" className="rz-btn rz-btn--secondary" data-autofocus disabled={busy} onClick={() => void go(true)}>{busy ? 'Saving...' : 'Replace'}</button>
+          <button ref={keep} type="button" className="rz-btn rz-btn--secondary" onClick={() => setReplace(null)}>Keep the recipe</button>
+          <button type="button" className="rz-btn rz-btn--secondary" disabled={busy} onClick={() => void go(true)}>{busy ? 'Saving...' : 'Replace'}</button>
         </>
       ) : (
         <>
@@ -245,7 +258,7 @@ export function RecipeDialog({ onClose }: { onClose: () => void }) {
       {!replace && (
         <div className="tc-dlg">
           <label className="tc-dlg__f"><span>Name</span>
-            <input className="rz-input" data-autofocus aria-label="Recipe name" placeholder="Character, fast" maxLength={120} value={name} onChange={(e) => { setName(e.target.value); setErr(null) }} onKeyDown={(e) => { if (e.key === 'Enter') void go(false) }} />
+            <input ref={input} className="rz-input" data-autofocus aria-label="Recipe name" placeholder="Character, fast" maxLength={120} value={name} onChange={(e) => { setName(e.target.value); setErr(null) }} onKeyDown={(e) => { if (e.key === 'Enter') void go(false) }} />
           </label>
           {err && <p className="tc-dlg__err" role="alert"><I.Warn className="rz-icon" aria-hidden />{err}</p>}
         </div>
@@ -270,8 +283,8 @@ function ResetDialog({ onClose }: { onClose: () => void }) {
       desc="Config files you saved are not touched."
       onClose={onClose}
       foot={<>
-        <button type="button" className="rz-btn rz-btn--secondary" onClick={onClose}>Keep my settings</button>
-        <button type="button" className="rz-btn rz-btn--secondary" data-autofocus disabled={busy} onClick={() => void go()}>Reset</button>
+        <button type="button" className="rz-btn rz-btn--secondary" data-autofocus onClick={onClose}>Keep my settings</button>
+        <button type="button" className="rz-btn rz-btn--secondary" disabled={busy} onClick={() => void go()}>Reset</button>
       </>}
     />
   )

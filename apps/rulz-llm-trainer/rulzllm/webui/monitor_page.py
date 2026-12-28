@@ -621,6 +621,7 @@ def build() -> None:
                     folder_btn = button("Open run folder", icon="folder_open")
                     reuse_btn = button("Use these settings", icon="content_copy").mark("use-shown-run")
                     continue_btn = button("Continue from this run", icon="forward").mark("continue-shown-run")
+                continue_hint = ui.label("").classes("rz-hint").mark("continue-hint")
                 start_box = ui.column().classes("w-full gap-0").mark("run-start")
                 stop_hint = ui.label("Stop asks the trainer to finish the step, save a checkpoint, export and end. "
                                      "It can be resumed.").classes("rz-hint")
@@ -807,7 +808,8 @@ def build() -> None:
                     ui.label(f"{label}: {rel}").classes("text-sm rulz-mono")
                     if target is not None:
                         ui.button(icon="folder_open", on_click=lambda _e, t=target: open_folder(t), color=None) \
-                            .props("flat round dense").classes("rz-icon-btn").tooltip("Show in the file manager")
+                            .props('flat round dense aria-label="Show in the file manager"').classes("rz-icon-btn") \
+                            .tooltip("Show in the file manager")
 
         def toggle_pin(job_dir: Path, step: int, on: bool) -> None:
             pin_and_say(job_dir, step, on)  # first: the next line removes the button that was clicked
@@ -893,10 +895,13 @@ def build() -> None:
                                 button("Use these settings", icon="content_copy",
                                        on_click=lambda _e=None, p=r["path"]: use_settings(p)) \
                                     .props("no-wrap").classes("shrink-0").mark(f"use-{r['name']}")
-                                cells["continue"] = button(
-                                    "Continue from this run", icon="forward",
-                                    on_click=lambda _e=None, p=r["path"]: use_settings(p, continue_from=True)) \
-                                    .props("no-wrap").classes("shrink-0").mark(f"continue-{r['name']}")
+                                with ui.element("div").classes("shrink-0") as holder:  # a disabled button shows no tooltip
+                                    cells["continue"] = button(
+                                        "Continue from this run", icon="forward",
+                                        on_click=lambda _e=None, p=r["path"]: use_settings(p, continue_from=True)) \
+                                        .props("no-wrap").mark(f"continue-{r['name']}")
+                                with holder:
+                                    cells["why"] = ui.tooltip("No complete checkpoint to continue from")
                                 button("Open", icon="open_in_new",
                                        on_click=lambda _e=None, p=r["path"]: open_run(p)) \
                                     .props("no-wrap").classes("shrink-0")
@@ -919,7 +924,9 @@ def build() -> None:
                 cells["when"].set_text(fmt_when(r["updated"]))
                 if cells.get("at") != (r["step"], r["updated"]):  # a checkpoint comes with a new status
                     cells["at"] = (r["step"], r["updated"])
-                    cells["continue"].set_enabled(start_view.can_continue(path))
+                    can = start_view.can_continue(path)
+                    cells["continue"].set_enabled(can)
+                    cells["why"].props(**{"remove" if not can else "add": "no-parent-event"})
 
         def tick() -> None:
             refresh_queue()
@@ -951,7 +958,11 @@ def build() -> None:
             resume_btn.set_visibility(can_resume(shown, running_job, job_dir))
             resume_btn.set_enabled(not running_job)
             folder_btn.set_visibility(Path(job_dir).is_dir())
-            continue_btn.set_enabled(start_view.can_continue(job_dir))
+            can_continue = start_view.can_continue(job_dir)
+            continue_btn.set_enabled(can_continue)
+            continue_hint.set_visibility(not can_continue)
+            continue_hint.set_text("This run has no complete checkpoint to continue from"
+                                   + (" yet." if running or outside else "."))
             about = tuple(start_view.about(status))
             if view.get("about_key") != about:
                 view["about_key"] = about

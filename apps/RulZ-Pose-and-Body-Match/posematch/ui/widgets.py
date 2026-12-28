@@ -134,6 +134,16 @@ class _Pressable(QAbstractButton):
         super().focusOutEvent(event)
         self.update()
 
+    def keyPressEvent(self, event) -> None:  # noqa: N802
+        # Qt gives Enter to a QPushButton only; these are none.
+        extra = event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and not extra:
+            event.accept()
+            if not event.isAutoRepeat():
+                self.click()  # (this can delete the button: nothing may follow)
+            return
+        super().keyPressEvent(event)
+
     def _hot(self) -> bool:
         return self.isEnabled() and (self.underMouse() or self.isDown())
 

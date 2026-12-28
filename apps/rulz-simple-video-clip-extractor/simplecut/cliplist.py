@@ -20,8 +20,8 @@ from fractions import Fraction
 from operator import is_
 
 import numpy as np
-from PySide6.QtCore import QObject, Qt, Signal
-from PySide6.QtGui import QBrush
+from PySide6.QtCore import QEvent, QItemSelectionModel, QObject, Qt, Signal
+from PySide6.QtGui import QBrush, QContextMenuEvent
 from PySide6.QtWidgets import (QAbstractItemView, QFrame, QHBoxLayout, QHeaderView, QLabel, QMenu,
                                QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout)
 
@@ -792,9 +792,44 @@ class BatchExport(QObject):
 
 
 # ------------------------------------------------------------------ panel
+class _Tree(QTreeWidget):
+    """The rows. The keyboard focus comes with Tab alone, so after a click the single-key shortcuts keep
+    working on the video."""
+    enterPressed = Signal()
+    deletePressed = Signal()
+    menuPressed = Signal()
+
+    KEYS = (Qt.Key_Home, Qt.Key_End, Qt.Key_PageUp, Qt.Key_PageDown)   # window shortcuts elsewhere
+
+    def event(self, ev):
+        if ev.type() == QEvent.ShortcutOverride and ev.key() in self.KEYS and not ev.modifiers() & Qt.ControlModifier:
+            ev.accept()
+            return True
+        if ev.type() == QEvent.ContextMenu and ev.reason() == QContextMenuEvent.Keyboard:
+            self.menuPressed.emit()   # (its position is the middle of the list, not the row)
+            return True
+        return super().event(ev)
+
+    def keyPressEvent(self, ev):
+        if ev.key() in (Qt.Key_Return, Qt.Key_Enter):
+            if not ev.isAutoRepeat():
+                self.enterPressed.emit()
+        elif ev.key() == Qt.Key_Delete:
+            if not ev.isAutoRepeat():
+                self.deletePressed.emit()
+        else:
+            super().keyPressEvent(ev)
+
+    def focusInEvent(self, ev):
+        super().focusInEvent(ev)
+        item = self.currentItem()
+        if item is not None and not self.selectedItems():
+            item.setSelected(True)   # (the row the keys start from is only seen when it is selected)
+
+
 class ClipListPanel(QFrame):
-    """The list beside the video. It never takes keyboard focus, so the single-key shortcuts
-    keep working; everything is done with the mouse and the buttons."""
+    """The list beside the video. A click never gives it the keyboard focus, so the single-key
+    shortcuts keep working; Tab does (Enter goes to the clip, Delete removes, the Menu key opens the menu)."""
     goRequested = Signal(object)        # entry: show this clip
     loadRequested = Signal(object)      # entry: bring its settings back into the window
     replaceRequested = Signal(object)   # entry: put the window's selection in its place
@@ -820,13 +855,17 @@ class ClipListPanel(QFrame):
 
         self.title = QLabel("Clip list")
         self.title.setObjectName("accent")
-        self.tree = QTreeWidget()
+        self.tree = _Tree()
+        self.tree.setAccessibleName("Clip list")
         self.tree.setColumnCount(len(self.COLUMNS))
         self.tree.setHeaderLabels(list(self.COLUMNS))
         self.tree.setRootIsDecorated(False)
         self.tree.setUniformRowHeights(True)
         self.tree.setSelectionMode(QAbstractItemView.ExtendedSelection)
-        self.tree.setFocusPolicy(Qt.NoFocus)
+        self.tree.setFocusPolicy(Qt.TabFocus)
+        self.tree.enterPressed.connect(self._enter)
+        self.tree.deletePressed.connect(lambda: self.b_remove.click())   # (nothing while it is disabled)
+        self.tree.menuPressed.connect(self._key_menu)
         self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self._menu)
         self.tree.itemDoubleClicked.connect(lambda item, _c: self._go(item))
@@ -839,13 +878,11 @@ class ClipListPanel(QFrame):
         def btn(text, tip, signal):
             b = QPushButton(text)
             b.setToolTip(tip)
-            b.setFocusPolicy(Qt.NoFocus)
             b.clicked.connect(signal)
             return b
 
         self.b_export = btn("Export list", "Export every clip in the list that is not saved yet, one after "
                             "another, with the Quick export settings  [Ctrl+Shift+A]", self.exportRequested.emit)
-        self.b_export.setObjectName("primary")
         self.b_remove = btn("Remove", "Remove the selected clips from the list (exported files are kept)",
                             lambda: self.removeRequested.emit(self.selected()))
         self.b_clear = btn("Clear", "Empty the list (exported files are kept)", self.clearRequested.emit)
@@ -869,6 +906,7 @@ class ClipListPanel(QFrame):
         for i, e in enumerate(self._entries):
             if e is entry:
                 item = self.tree.topLevelItem(i)
+                self.tree.setCurrentItem(item, 0, QItemSelectionModel.NoUpdate)
                 item.setSelected(True)
                 self.tree.scrollToItem(item)
 
@@ -879,6 +917,8 @@ class ClipListPanel(QFrame):
             self._show_title()
             return
         keep = {id(e) for e in self.selected()}
+        row = self.tree.currentIndex().row()
+        current = self._entries[row] if 0 <= row < len(self._entries) else None
         self._entries, self._t0 = list(entries), t0
         self.tree.blockSignals(True)
         self.tree.clear()
@@ -891,6 +931,9 @@ class ClipListPanel(QFrame):
             self._show_status(item, e)
             if id(e) in keep:
                 item.setSelected(True)
+        if current is not None and self._entries:   # the arrow keys go on from the same place
+            row = next((i for i, e in enumerate(self._entries) if e is current), min(row, len(self._entries) - 1))
+            self.tree.setCurrentItem(self.tree.topLevelItem(row), 0, QItemSelectionModel.NoUpdate)
         self.tree.blockSignals(False)
         self._shown = [self._state(e) for e in self._entries]
         self._show_title()
@@ -947,6 +990,17 @@ class ClipListPanel(QFrame):
         i = self.tree.indexOfTopLevelItem(item)
         if 0 <= i < len(self._entries):
             self.goRequested.emit(self._entries[i])
+
+    def _enter(self):
+        item = self.tree.currentItem()
+        if item is not None and item.isSelected():
+            self._go(item)
+
+    def _key_menu(self):
+        item = self.tree.currentItem()
+        if item is not None:
+            self.tree.scrollToItem(item)
+            self._menu(self.tree.visualItemRect(item).center())
 
     def _menu(self, pos):
         item = self.tree.itemAt(pos)

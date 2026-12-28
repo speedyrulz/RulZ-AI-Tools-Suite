@@ -369,7 +369,8 @@ class VastDialog(QDialog):
             QMessageBox.warning(self, "Caption on vast.ai", "The Hugging Face token has characters a token can't "
                                 "have (spaces, quotes, backslashes or control characters).")
             return
-        if QMessageBox.question(self, "Rent on vast.ai", self.confirm_text()) != QMessageBox.Yes:
+        if QMessageBox.question(self, "Rent on vast.ai", self.confirm_text(), QMessageBox.Yes | QMessageBox.No,
+                                QMessageBox.No) != QMessageBox.Yes:
             return
         self.accept()
 

@@ -88,8 +88,8 @@ async def _pick(title: str, start: str | Path | None, files: bool, exts: tuple[s
             ui.icon("folder_open", size="sm").classes("rz-ic-dir")
             ui.label(title).classes("text-lg font-semibold")
             ui.space()
-            ui.button(icon="close", on_click=lambda: dialog.submit(None), color=None).props("flat round dense") \
-                .classes("rz-icon-btn")
+            ui.button(icon="close", on_click=lambda: dialog.submit(None), color=None) \
+                .props('flat round dense aria-label="Close"').classes("rz-icon-btn").tooltip("Close")
         ui.separator()
         with ui.row().classes("w-full flex-1 no-wrap gap-0 overflow-hidden items-stretch min-h-0"):
             with ui.column().classes("w-40 p-2 gap-0 overflow-auto gt-xs"):
@@ -101,11 +101,12 @@ async def _pick(title: str, start: str | Path | None, files: bool, exts: tuple[s
             with ui.column().classes("flex-1 p-3 gap-2 overflow-hidden no-wrap min-h-0"):
                 with ui.row().classes("w-full items-center no-wrap gap-1"):
                     ui.button(icon="arrow_upward", on_click=lambda: go(cwd["path"].parent), color=None) \
-                        .props("flat round dense").classes("rz-icon-btn").tooltip("Parent folder")
+                        .props('flat round dense aria-label="Parent folder"').classes("rz-icon-btn") \
+                        .tooltip("Parent folder")
                     path_input = ui.input().props("dense outlined").classes("flex-1 rulz-mono")
                     path_input.on("keydown.enter", lambda: go(Path(path_input.value or "")))
                     ui.button(icon="refresh", on_click=lambda: go(cwd["path"]), color=None) \
-                        .props("flat round dense").classes("rz-icon-btn")
+                        .props('flat round dense aria-label="Refresh"').classes("rz-icon-btn").tooltip("Refresh")
                 listing = ui.scroll_area().classes("w-full flex-1 rz-box min-h-0")
         ui.separator()
         with ui.row().classes("w-full items-center px-4 py-3 gap-2 no-wrap"):

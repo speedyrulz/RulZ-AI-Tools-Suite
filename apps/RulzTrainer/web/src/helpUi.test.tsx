@@ -579,7 +579,7 @@ describe('the first-run guide', () => {
   it('starts with the look, then four steps, and is seen once when finished', async () => {
     await mount(fresh(), '/app/train', wrap(), '')
     expect(q('.rz-dialog__title').textContent).toBe('Choose a look')
-    await click(byText('[role="radio"]', 'Light'))
+    await click(byText('.fr__look', 'Light'))
     expect(localStorage.getItem('rulz.theme')).toBe('light')
     const titles: string[] = []
     for (let i = 0; i < 4; i++) {

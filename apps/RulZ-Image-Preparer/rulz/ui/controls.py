@@ -92,6 +92,9 @@ class AdjustRow(QWidget):
         self.slider.valueChanged.connect(self._moved)
         self.value = ValueBox()
         self.value.valueChanged.connect(self.slider.setValue)
+        name = self.label.text()
+        self.slider.setAccessibleName(name)
+        self.value.setAccessibleName(name)
         lay.addWidget(self.label)
         lay.addWidget(self.slider, 1)
         lay.addWidget(self.value)
@@ -103,6 +106,7 @@ class AdjustRow(QWidget):
             self.reset_btn = QPushButton(theme.icon("reset"), "", clicked=lambda: self.reset.emit(self.key))
             self.reset_btn.setProperty("flat", True)
             self.reset_btn.setToolTip("Use the global value for this image again")
+            self.reset_btn.setAccessibleName(f"Use the global value for {name} again")
             lay.addWidget(self.state)
             lay.addWidget(self.reset_btn)
 

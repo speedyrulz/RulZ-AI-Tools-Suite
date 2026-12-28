@@ -108,7 +108,7 @@ All the options above work the same way when [Distortion Repair](Clip-Extractor-
 
 ## Quick export
 
-**Ctrl+Shift+E**, or the red **Quick export** button.
+**Ctrl+Shift+E**, or the **Quick export** button.
 
 - Exports the current selection, or the **whole video** when nothing is selected.
 - Saves straight to the output folder, no dialog.

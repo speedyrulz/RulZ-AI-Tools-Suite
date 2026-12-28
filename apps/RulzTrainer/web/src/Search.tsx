@@ -85,7 +85,7 @@ export function SearchLauncher() {
 /** The phone's search button (the box is hidden there). */
 export function SearchPhoneButton() {
   return (
-    <button type="button" className="rz-iconbtn rz-phone-only" aria-label="Search" aria-haspopup="dialog" onClick={openSearch}>
+    <button type="button" className="rz-iconbtn rz-phone-only" aria-label="Search" title="Search" aria-haspopup="dialog" onClick={openSearch}>
       <I.Search className="rz-icon" aria-hidden />
     </button>
   )
@@ -195,7 +195,7 @@ function Palette() {
             spellCheck={false}
             autoComplete="off"
           />
-          <button type="button" className="rz-iconbtn" aria-label="Close search" onClick={closeSearch}><I.X className="rz-icon" aria-hidden /></button>
+          <button type="button" className="rz-iconbtn" aria-label="Close search" title="Close search" onClick={closeSearch}><I.X className="rz-icon" aria-hidden /></button>
         </div>
         <div className="sr__list" id={`${uid}-list`} role="listbox" aria-label="Results" ref={list} hidden={flat.length === 0}>
           {groups.map((g) => (

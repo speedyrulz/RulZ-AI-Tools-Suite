@@ -199,13 +199,15 @@ class ModelLibraryPage:
                 self._hash_btn = ui.button('Hash all', icon='fingerprint', on_click=self._on_hash_toggle) \
                     .props('outline dense no-caps color=primary')
 
-                with ui.button(on_click=self.look.toggle, color=None).props('flat round dense').classes('rz-icon-btn'):
+                with ui.button(on_click=self.look.toggle, color=None) \
+                        .props('flat round dense aria-label="Switch between dark and light theme"') \
+                        .classes('rz-icon-btn'):
                     ui.icon('light_mode').classes('rz-dark-only')
                     ui.icon('dark_mode').classes('rz-light-only')
                     ui.tooltip('Switch between dark and light theme')
 
                 with ui.button(icon='settings', on_click=lambda: self._switch_tab('settings'), color=None) \
-                        .props('flat round dense').classes('rz-icon-btn'):
+                        .props('flat round dense aria-label="Settings"').classes('rz-icon-btn'):
                     ui.tooltip('Settings')
 
         # Main container
@@ -794,7 +796,7 @@ class ModelLibraryPage:
                     ui.label('Old deleted files are not removed automatically until the settings are saved again: '
                              'change any setting on the Settings tab, then start the app again.').classes('text-sm')
             ui.button(icon='close', color=None, on_click=lambda _=None: self._close_notice('settings-invalid')) \
-                .props('flat round dense').classes('rz-icon-btn')
+                .props('flat round dense aria-label="Close this message"').classes('rz-icon-btn').tooltip('Close')
 
     def _index_rebuilt_banner(self, n: dict[str, Any]) -> None:
         kept = str(n.get('kept') or '')
@@ -811,7 +813,7 @@ class ModelLibraryPage:
                 if kept_name:
                     ui.label(f'The damaged file was kept as {kept_name}, next to the new one.').classes('text-xs')
             ui.button(icon='close', color=None, on_click=lambda _=None: self._close_notice('index-rebuilt')) \
-                .props('flat round dense').classes('rz-icon-btn')
+                .props('flat round dense aria-label="Close this message"').classes('rz-icon-btn').tooltip('Close')
 
     def _index_replaced_banner(self, n: dict[str, Any]) -> None:
         """After a start that made the new index the user asked for on the Settings tab (not the damaged-index
@@ -830,7 +832,7 @@ class ModelLibraryPage:
                 if kept_name:
                     ui.label(f'The old index was kept as {kept_name}.').classes('text-xs')
             ui.button(icon='close', color=None, on_click=lambda _=None: self._close_notice('index-replaced')) \
-                .props('flat round dense').classes('rz-icon-btn')
+                .props('flat round dense aria-label="Close this message"').classes('rz-icon-btn').tooltip('Close')
 
     def _index_rebuild_failed_banner(self, n: dict[str, Any]) -> None:
         """A rebuild was asked for, but this start could not make it: the old index is in use, nothing changed."""
@@ -840,7 +842,7 @@ class ModelLibraryPage:
             ui.label(f'The index could not be rebuilt: {reason}. Nothing was changed; you can ask again in '
                      'Settings.').classes('text-sm flex-1 min-w-0')
             ui.button(icon='close', color=None, on_click=lambda _=None: self._close_notice('index-rebuild-failed')) \
-                .props('flat round dense').classes('rz-icon-btn')
+                .props('flat round dense aria-label="Close this message"').classes('rz-icon-btn').tooltip('Close')
 
     def _notes_problem_banner(self, n: dict[str, Any]) -> None:
         """notes.json could not be read: notes, tags and favourites are read-only until that is fixed. With a clean
@@ -859,7 +861,7 @@ class ModelLibraryPage:
                               on_click=lambda _=None: self._restore_notes_backup()) \
                         .props('unelevated dense no-caps size=sm color=primary')
             ui.button(icon='close', color=None, on_click=lambda _=None: self._close_notice('notes-problem')) \
-                .props('flat round dense').classes('rz-icon-btn')
+                .props('flat round dense aria-label="Close this message"').classes('rz-icon-btn').tooltip('Close')
 
     async def _restore_notes_backup(self) -> None:
         try:
@@ -890,7 +892,7 @@ class ModelLibraryPage:
                               on_click=lambda _=None: self._restore_overrides_backup()) \
                         .props('unelevated dense no-caps size=sm color=primary')
             ui.button(icon='close', color=None, on_click=lambda _=None: self._close_notice('overrides-problem')) \
-                .props('flat round dense').classes('rz-icon-btn')
+                .props('flat round dense aria-label="Close this message"').classes('rz-icon-btn').tooltip('Close')
 
     async def _restore_overrides_backup(self) -> None:
         try:
@@ -921,7 +923,7 @@ class ModelLibraryPage:
                               on_click=lambda _=None: self._restore_keeps_backup()) \
                         .props('unelevated dense no-caps size=sm color=primary')
             ui.button(icon='close', color=None, on_click=lambda _=None: self._close_notice('keeps-problem')) \
-                .props('flat round dense').classes('rz-icon-btn')
+                .props('flat round dense aria-label="Close this message"').classes('rz-icon-btn').tooltip('Close')
 
     async def _restore_keeps_backup(self) -> None:
         try:
@@ -955,7 +957,7 @@ class ModelLibraryPage:
                     if text:
                         ui.label(str(text)).classes('text-xs').style(WRAP)
             ui.button(icon='close', color=None, on_click=lambda _=None: self._close_notice('repairs-problem')) \
-                .props('flat round dense').classes('rz-icon-btn')
+                .props('flat round dense aria-label="Close this message"').classes('rz-icon-btn').tooltip('Close')
 
     def _open_repair_banner(self, r: dict[str, Any]) -> None:
         """One repair that is not finished. It cannot be closed: it goes when the repair ends or is given up."""

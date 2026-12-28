@@ -155,6 +155,8 @@ class LibraryTab:
         self._source_sig: Any = None
         self._base_sig: Any = None
         self._flags_sig: Any = None
+        self._chips: list[tuple[ui.button, Callable[[], bool]]] = []  # every filter chip, and when it is on
+        self._clear_btn: ui.button | None = None
         self._base_select: Any = None
         self._drawn_rows: list[dict[str, Any]] | None = None
         self._detail_sig: Any = None
@@ -224,6 +226,11 @@ class LibraryTab:
                         'body-cell-fav',
                         '<q-td :props="props" auto-width>'
                         '<q-icon v-if="props.row.fav" name="star" size="xs" class="rz-warn" />'
+                        '</q-td>',
+                    )
+                    self._table.add_slot(  # a button for the keyboard: its click goes on to the row's own (rowClick)
+                        'body-cell-name',
+                        '<q-td :props="props"><button type="button" class="rz-name-btn">{{ props.row.name }}</button>'
                         '</q-td>',
                     )
                     self._table.add_slot(
@@ -301,23 +308,43 @@ class LibraryTab:
     def _toggle_filter(self, attr: str, value: str) -> None:
         current = getattr(self, attr)
         setattr(self, attr, '' if current == value else value)
-        self.refresh()
+        self._filter_pressed()
+
+    def _filter_pressed(self) -> None:
+        """As refresh(), but the chips stay when they can: a new one would take the focus from the one pressed."""
+        self._render_chips()
+        self.refresh_table()
+        self.refresh_detail()
+
+    def _chip(self, text: str, on_click: Callable[..., Any], is_on: Callable[[], bool], icon: str | None = None,
+              ) -> ui.button:
+        """A filter chip. `_mark_chips` shows whether it is on."""
+        btn = ui.button(text, icon=icon, on_click=on_click, color=None).props('flat dense no-caps').classes('rz-chip')
+        self._chips.append((btn, is_on))
+        return btn
+
+    def _mark_chips(self) -> None:
+        self._chips = [(btn, is_on) for btn, is_on in self._chips if not btn.is_deleted]
+        for btn, is_on in self._chips:
+            on = is_on()
+            btn.classes(add='rz-on') if on else btn.classes(remove='rz-on')
+            btn.props(f'aria-pressed={"true" if on else "false"}')
 
     def _toggle_linked(self) -> None:
         self.linked_only = not self.linked_only
-        self.refresh()
+        self._filter_pressed()
 
     def _toggle_favourites(self) -> None:
         self.favourites_only = not self.favourites_only
-        self.refresh()
+        self._filter_pressed()
 
     def _toggle_never_used(self) -> None:
         self.never_used = not self.never_used
-        self.refresh()
+        self._filter_pressed()
 
     def _toggle_update_only(self) -> None:
         self.update_only = not self.update_only
-        self.refresh()
+        self._filter_pressed()
 
     def _filter_args(self) -> dict[str, Any]:
         """The notes filters, only when set (a Library without notes is never asked for them)."""
@@ -376,7 +403,7 @@ class LibraryTab:
             base_counts = {self.base_model: 0, **base_counts}
 
         source_sig = (tuple(sorted(root_counts.items())), tuple(sorted(kind_counts.items())),
-                      tuple(sorted((rid, roots_by_id.get(rid, rid)) for rid in root_counts)), self.root_id, self.kind)
+                      tuple(sorted((rid, roots_by_id.get(rid, rid)) for rid in root_counts)))
         if force or source_sig != self._source_sig:
             self._source_sig = source_sig
             self._source_box.clear()
@@ -385,25 +412,15 @@ class LibraryTab:
                     ui.label('Source').classes('text-xs rulz-muted font-medium')
                     for rid, count in sorted(root_counts.items(), key=lambda x: -x[1]):
                         label = f'{roots_by_id.get(rid, rid)} ({count})'
-                        btn = ui.button(
-                            label,
-                            on_click=lambda _=None, r=rid: self._toggle_filter('root_id', r),
-                            color=None,
-                        ).props('flat dense no-caps').classes('rz-chip')
-                        if self.root_id == rid:
-                            btn.classes('rz-on')
+                        self._chip(label, lambda _=None, r=rid: self._toggle_filter('root_id', r),
+                                   lambda r=rid: self.root_id == r)
 
                 if kind_counts:
                     ui.label('Kind').classes('text-xs rulz-muted font-medium ml-2')
                     for k, count in sorted(kind_counts.items(), key=lambda x: -x[1]):
                         label = f'{kind_label(k)} ({count})'
-                        btn = ui.button(
-                            label,
-                            on_click=lambda _=None, kv=k: self._toggle_filter('kind', kv),
-                            color=None,
-                        ).props('flat dense no-caps').classes('rz-chip')
-                        if self.kind == k:
-                            btn.classes('rz-on')
+                        self._chip(label, lambda _=None, kv=k: self._toggle_filter('kind', kv),
+                                   lambda kv=k: self.kind == kv)
 
         # the base-model select is a part of its own: it is only replaced when its options change (an open list
         # of a select that is replaced closes in the browser); its value follows self.base_model
@@ -472,69 +489,46 @@ class LibraryTab:
             update_count = 0
         if self.update_only and update_count <= 0:
             self.update_only = False  # nothing is left to show (the check was turned off, or the update was downloaded)
-        flags_sig = (tuple(sorted(flag_counts.items())), self.flag, self.linked_only, self._has_filters(),
-                     self.favourites_only, fav_count, never_count, self.never_used, update_count, self.update_only)
+        show_fav = fav_count is not None or self.favourites_only
+        show_never = never_count is not None or self.never_used
+        flags_sig = (tuple(sorted(flag_counts.items())), show_fav, fav_count, show_never, never_count, update_count)
         if force or flags_sig != self._flags_sig:
             self._flags_sig = flags_sig
             self._flags_box.clear()
+            self._clear_btn = None
             with self._flags_box:
                 if flag_counts:
                     ui.label('Flags').classes('text-xs rulz-muted font-medium')
                     for fl, count in sorted(flag_counts.items(), key=lambda x: -x[1]):
                         label = f'{flag_label(fl)} ({count})'
-                        btn = ui.button(
-                            label,
-                            on_click=lambda _=None, fv=fl: self._toggle_filter('flag', fv),
-                            color=None,
-                        ).props('flat dense no-caps').classes('rz-chip')
-                        if self.flag == fl:
-                            btn.classes('rz-on')
+                        self._chip(label, lambda _=None, fv=fl: self._toggle_filter('flag', fv),
+                                   lambda fv=fl: self.flag == fv)
 
-                run_btn = ui.button(
-                    'From a RulZ run',
-                    icon='auto_awesome',
-                    on_click=self._toggle_linked,
-                    color=None,
-                ).props('flat dense no-caps').classes('rz-chip')
-                if self.linked_only:
-                    run_btn.classes('rz-on')
+                self._chip('From a RulZ run', self._toggle_linked, lambda: self.linked_only, icon='auto_awesome')
 
-                if fav_count is not None or self.favourites_only:
-                    fav_btn = ui.button(
-                        f'Favourites ({int(fav_count or 0)})',
-                        icon='star',
-                        on_click=self._toggle_favourites,
-                        color=None,
-                    ).props('flat dense no-caps').classes('rz-chip')
-                    if self.favourites_only:
-                        fav_btn.classes('rz-on')
+                if show_fav:
+                    self._chip(f'Favourites ({int(fav_count or 0)})', self._toggle_favourites,
+                               lambda: self.favourites_only, icon='star')
 
-                if never_count is not None or self.never_used:
-                    never_btn = ui.button(
-                        f'Never used ({int(never_count or 0)})',
-                        icon='block',
-                        on_click=self._toggle_never_used,
-                        color=None,
-                    ).props('flat dense no-caps').classes('rz-chip')
+                if show_never:
+                    never_btn = self._chip(f'Never used ({int(never_count or 0)})', self._toggle_never_used,
+                                           lambda: self.never_used, icon='block')
                     never_btn.tooltip('Files no workflow in your workflow folders names. It only knows the workflow '
                                       'folders listed in Settings, not models named only in prompt text or loaded '
                                       'by custom nodes that use other file names.')
-                    if self.never_used:
-                        never_btn.classes('rz-on')
 
                 if update_count > 0:
-                    update_btn = ui.button(
-                        f'Update available ({update_count})',
-                        icon='system_update_alt',
-                        on_click=self._toggle_update_only,
-                        color=None,
-                    ).props('flat dense no-caps').classes('rz-chip')
+                    update_btn = self._chip(f'Update available ({update_count})', self._toggle_update_only,
+                                            lambda: self.update_only, icon='system_update_alt')
                     update_btn.tooltip('Files Civitai has a newer version of.')
-                    if self.update_only:
-                        update_btn.classes('rz-on')
-
-                if self._has_filters():
-                    ui.button('Clear filters', icon='close', on_click=self._clear_filters, color=None) \
+        self._mark_chips()
+        if self._has_filters() != (self._clear_btn is not None):
+            if self._clear_btn is not None:
+                self._clear_btn.delete()
+                self._clear_btn = None
+            else:
+                with self._flags_box:  # after the chips
+                    self._clear_btn = ui.button('Clear filters', icon='close', on_click=self._clear_filters, color=None) \
                         .props('flat dense no-caps').classes('rz-icon-btn text-xs')
 
     def _set_base_model(self, value: str | None) -> None:
@@ -1143,7 +1137,8 @@ class LibraryTab:
                         ui.label(f"Trigger word: {run_info['trigger_word']}").classes('text-xs rulz-mono')
                         ui.button(icon='content_copy', color=None,
                                   on_click=lambda _=None, t=str(run_info['trigger_word']): copy_text(t, 'Copied.')) \
-                            .props('flat round dense size=xs').classes('rz-icon-btn').tooltip('Copy the trigger word')
+                            .props('flat round dense size=xs aria-label="Copy the trigger word"') \
+                            .classes('rz-icon-btn').tooltip('Copy the trigger word')
                 if run_info.get('arch'):
                     ui.label(f"Architecture: {run_info['arch']}").classes('text-xs rulz-muted')
                 if run_info.get('how'):
@@ -1519,9 +1514,10 @@ class LibraryTab:
             if blurred:
                 # no existing class blurs a picture: this inline style is the one exception to "classes only"
                 img.style('filter: blur(28px)')
-                img.on('click', lambda _=None, k=key: self._set_revealed(k, True))
+                self._pressable(img, 'Show the picture', lambda _=None, k=key: self._set_revealed(k, True))
             else:
-                img.on('click', lambda _=None, k=key, p=main: self._open_big(k, 0, p.get('rev')))
+                self._pressable(img, 'Enlarge the picture',
+                                lambda _=None, k=key, p=main: self._open_big(k, 0, p.get('rev')))
             with ui.row().classes('w-full items-center justify-between gap-2'):
                 ui.label(self._SOURCES.get(main.get('source'), '')).classes('text-xs rulz-faint')
                 if main.get('mature'):
@@ -1531,10 +1527,19 @@ class LibraryTab:
             others = pics[1:]
             if others:
                 with ui.row().classes('w-full items-center flex-wrap gap-1'):
-                    for p in others:
+                    for i, p in enumerate(others, 2):
                         t = ui.image(preview_url(key, p['n'], p.get('rev'))).classes('w-16 h-16 rounded cursor-pointer')
                         t.props('fit=cover')
-                        t.on('click', lambda _=None, k=key, pp=p: self._open_big(k, pp['n'], pp.get('rev')))
+                        self._pressable(t, f'Enlarge picture {i}',
+                                        lambda _=None, k=key, pp=p: self._open_big(k, pp['n'], pp.get('rev')))
+
+    @staticmethod
+    def _pressable(img: ui.image, label: str, on_press: Callable[..., Any]) -> None:
+        """A picture that is a button, for the keyboard and a screen reader too."""
+        img.props('role=button tabindex=0')
+        img.props['aria-label'] = label
+        for event in ('click', 'keydown.enter', 'keydown.space.prevent'):
+            img.on(event, on_press)
 
     def _set_revealed(self, key: str, show: bool) -> None:
         (self._revealed.add if show else self._revealed.discard)(key)
@@ -1582,6 +1587,7 @@ class LibraryTab:
                              on_click=lambda _=None, k=key, f=fav: self._set_notes(k, favourite=not f)) \
                 .props('flat round dense').classes('rz-warn' if fav else 'rz-icon-btn')
             star.tooltip('Remove from favourites' if fav else 'Add to favourites')
+            star.props['aria-label'] = 'Remove from favourites' if fav else 'Add to favourites'
             ui.label('Favourite' if fav else 'Not a favourite').classes('text-xs rulz-muted')
             if read_only:
                 star.disable()

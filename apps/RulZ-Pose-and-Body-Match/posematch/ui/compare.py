@@ -140,7 +140,7 @@ class _ReferenceView(ImageView):
     drag_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
+        super().__init__("Reference picture", parent)
         self._raw_image: QImage | None = None
         self._raw_size: tuple[int, int] | None = None
         self._raw_people: list[Person] = []
@@ -283,7 +283,8 @@ class CompareWindow(QDialog):
         self._row = row
 
         # Input pane
-        self.input_view = ImageView()
+        self.input_view = ImageView("Input picture")
+        self.input_view.pickable = False  # the input person is chosen in the main window
         self.input_view.setCursor(Qt.CursorShape.ArrowCursor)
         self.input_view.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.input_view.customContextMenuRequested.connect(self._on_input_menu)
@@ -412,7 +413,7 @@ class CompareWindow(QDialog):
         pad = int(theme.SPACE["space-3.5"])
         outer.setContentsMargins(pad, pad, 0, pad)
         outer.setSpacing(0)
-        scroll = QScrollArea()
+        scroll = self.side_scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -829,7 +830,8 @@ class CompareWindow(QDialog):
             everyone = self._ctx is not None and self._ctx.everyone
             caption = REPICK_CAPTION_EVERYONE if everyone else REPICK_CAPTION
             self.reference_note.setText(
-                f"{n} people found. Click one to score that person (person {self._pick + 1} of {n}). {caption}"
+                f"{n} people found. Click one to score that person, or press Tab until the picture is outlined and "
+                f"use the Left and Right keys (person {self._pick + 1} of {n}). {caption}"
             )
 
     # -- events -----------------------------------------------------------------------------
@@ -892,6 +894,9 @@ class CompareWindow(QDialog):
 
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
+        if not event.spontaneous():
+            # Each time it is opened the arrow keys scroll the scores, not change the person, and nothing is outlined.
+            self.side_scroll.setFocus()
         if not self._placed:
             self._placed = True
             self._place_beside_parent()
