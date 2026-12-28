@@ -1,5 +1,6 @@
 """The run report decodes the pictures of a page several at once (runreport.Page.read, pictures.on_threads) and draws
 what it drew before. Counted by the thread that opens a picture, never timed."""
+import subprocess
 import sys
 import threading
 from pathlib import Path
@@ -86,3 +87,22 @@ def test_on_threads_is_the_plain_loop(monkeypatch):
         pictures.on_threads(lambda x: 1 // x, [2, 1, 0])
     monkeypatch.setattr(pictures.os, "cpu_count", lambda: None)
     assert pictures.on_threads(lambda x: threading.current_thread() is main, [1, 2]) == [True, True]
+
+
+def test_a_closing_program_does_not_work_off_all_of_them():
+    """The WebUI closed while its thread copies a run's pictures: Python waits for what a pool holds, so only the few
+    that were given out are finished, and the thread that asked for them meets no error."""
+    code = ("import os, sys, threading, time\n"
+            f"sys.path.insert(0, {str(Path(__file__).resolve().parents[1])!r})\n"
+            "from rulztrainer import pictures\n"
+            "pictures.os.cpu_count = lambda: 4\n"
+            "began = threading.Event()\n"
+            "def one(i):\n"
+            "    time.sleep(0.02)\n"
+            "    os.write(1, b'.')\n"
+            "    began.set()\n"
+            "threading.Thread(target=pictures.on_threads, args=(one, range(4000)), daemon=True).start()\n"
+            "assert began.wait(60)\n")
+    got = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=300)
+    assert got.returncode == 0 and got.stderr == ""
+    assert 1 <= got.stdout.count(".") < 2000
