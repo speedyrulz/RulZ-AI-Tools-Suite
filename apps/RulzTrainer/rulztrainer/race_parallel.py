@@ -221,7 +221,8 @@ class RaceParallelMixin:
         places the lanes again before they train."""
         src = {name: dict(ns.adapter_params()) for name, ns in self._rp_view(v).items()}
         tmp = SimpleNamespace(weights=src, names=v.names, kind=v.kind, rank=v.rank, alpha=v.alpha, factor=v.factor,
-                              scale=v.scale, dropout=v.dropout, block=v.block, stages=v.stages, constraint=v.constraint, dora=v.dora)
+                              scale=v.scale, dropout=v.dropout, block=v.block, stages=v.stages, constraint=v.constraint,
+                              dora=v.dora, nora=getattr(v, "nora", False))
         for _, wrappers, _ in self.replicas:
             race_mod.swap_in(tmp, wrappers)
 

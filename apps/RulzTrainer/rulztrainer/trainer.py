@@ -42,6 +42,7 @@ from . import livereq
 from . import lora as lora_mod
 from . import lora_merge
 from . import lrtaper
+from . import nora as nora_mod
 from .lrtaper import automagic_floor
 from .isolation import saved_subjects
 from . import profiling
@@ -2673,6 +2674,7 @@ class Trainer(RaceParallelMixin):
         if cfg.ffn_chunk_rows and self.arch.name in capabilities.FFN_CHUNK_FAMILIES:
             self._setup_ffn_chunks(cfg)
         self._eva_start(cfg, items, injected, model)  # lora_init: eva (eva.py): before the optimizer and any compile
+        self._nora_start(cfg, injected)  # lora_init: nora, nora_init (nora.py): before them too
         if self.ft is not None:
             params, optimizer, scheduler = self._finetune_setup(cfg, items)
         elif self.race_rows is None:
@@ -4200,6 +4202,7 @@ class Trainer(RaceParallelMixin):
             delora_mod.save_native(injected, folder / delora_mod.NATIVE_FILE)
             psoft_mod.save_native(injected, folder / psoft_mod.NATIVE_FILE)
             hra_mod.save_native(injected, folder / hra_mod.NATIVE_FILE)
+            nora_mod.save_native(injected, folder / nora_mod.NATIVE_FILE)  # (NoRA: lora.safetensors holds Norm(A))
             controller = getattr(self, "controller", None)
             align_state = align_opt_state = align_layer = id_loss_state = None
             try:
@@ -4685,6 +4688,8 @@ class Trainer(RaceParallelMixin):
         if n != len(injected):
             raise ValueError(f"State has {n} LoRA modules but the model has {len(injected)}; same rank, targets and "
                              "blocks (lora_targets / lora_blocks)?")
+        if any(getattr(m, "nora", False) for m in (injected.values() if hasattr(injected, "values") else ())):
+            nora_mod.load_native(injected, state_dir / nora_mod.NATIVE_FILE)  # (the raw A, over the file's Norm(A))
         if getattr(self, "dp", None) is not None:
             self.dp.sync_weights()  # Native PSOFT basis must reach replicas before their first forward.
         self._resume_state_cache = None  # (the checks before the load had what they need of it)
@@ -5014,10 +5019,38 @@ class Trainer(RaceParallelMixin):
         self.status.update(expert=want)
 
     def _lora_init_meta(self, cfg=None) -> dict:
-        """rulztrainer_lora_init for a file of an EVA run (eva.metadata); nothing for a default run's."""
-        meta = (eva.metadata(cfg or self.cfg, getattr(self, "eva_result", None))
+        """rulztrainer_lora_init for a file of an EVA or NoRA run (eva.metadata, nora.metadata); nothing for a default
+        run's."""
+        meta = ((eva.metadata(cfg or self.cfg, getattr(self, "eva_result", None)) or nora_mod.metadata(cfg or self.cfg))
                 if getattr(self, "ft", None) is None else None)
         return {"rulztrainer_lora_init": json.dumps(meta)} if meta else {}
+
+    # ------------------------------------------------------------ lora_init: nora, nora_init (nora.py)
+
+    def _nora_start(self, cfg, injected) -> None:
+        """After the usual random start, before the optimizer and any compile: nora turns the flag on in every model
+        copy's layers (on a resume_state too: its raw A is loaded later), nora_init normalises lora_down once (not on a
+        resume: the saved weights carry on). No random number is drawn. A race's rows carry their own
+        (race.swap_in, _race_setup)."""
+        if self.ft is not None or cfg.soup_files or cfg.noise_files:
+            return
+        cfgs = [v for _, v, _ in self.race_rows] if self.race_rows is not None else [cfg]
+        for init in sorted({str(c.lora_init) for c in cfgs if nora_mod.wants_nora(c) or nora_mod.wants_nora_init(c)}):
+            log.warning(nora_mod.LR_WARNING, init)
+        if getattr(self, "pair", None) is not None and any(nora_mod.wants_nora(c) for c in cfgs):
+            # (model_arch auto: validate could not know the family)
+            raise ValueError("lora_init: nora does not work on the Wan 2.2 A14B expert pair yet: set lora_init to "
+                             "nora_init or default")
+        if self.race_rows is not None:
+            return
+        if nora_mod.wants_nora(cfg):
+            for _, inj, _ in self.replicas:
+                for m in inj.values():
+                    m.nora = True
+        elif nora_mod.wants_nora_init(cfg) and not (cfg.resume_from or cfg.resume_state):
+            with torch.no_grad():
+                for m in injected.values():
+                    m.lora_down.weight.copy_(nora_mod.normalize(m.lora_down.weight))
 
     # ------------------------------------------------------------ lora_init: eva (eva.py)
 
@@ -5888,6 +5921,9 @@ class Trainer(RaceParallelMixin):
         for i, ((name, vcfg, over), (_, names)) in enumerate(zip(self.race_rows, self.race_layouts)):
             v = race_mod.Variant(i, name, vcfg, over, names)
             v.init_lora(wrappers, vcfg.seed)  # the run's seed unless the row sets its own
+            if nora_mod.wants_nora_init(vcfg):  # lora_down: the row's own random start, normalised once
+                for parts in v.weights.values():
+                    parts["lora_down"] = nora_mod.normalize(parts["lora_down"])
             if eva.wants_eva(vcfg) and getattr(self, "eva_race", None) is not None:  # lora_down: the data's directions
                 started = eva.init_variant(v, self.eva_race, bool(vcfg.eva_whiten))
                 log.info("Race configuration %s: lora_init eva, %d of %d layers start from the data's directions "

@@ -3165,6 +3165,7 @@ class TrainConfig:
         if self.dora and self.finetune:
             raise ValueError("dora is an adapter option; a fine-tune trains the weights themselves (turn one off)")
         self.validate_eva()
+        self.validate_nora()
         if self.oom_retries < 0:
             raise ValueError("oom_retries must be 0 (off) or the number of automatic tries after running out of memory")
         if self.keep_checkpoints < 0:
@@ -3471,9 +3472,9 @@ class TrainConfig:
                                  "sample_model_path")
 
     def validate_eva(self) -> None:
-        """lora_init: eva (eva.py). The eva_* settings are ignored while lora_init is default."""
-        if self.lora_init not in ("default", "eva"):
-            raise ValueError(f"lora_init must be default or eva, got {self.lora_init!r}")
+        """lora_init: eva (eva.py). The eva_* settings are ignored while lora_init is not eva."""
+        if self.lora_init not in ("default", "eva", "nora_init", "nora"):
+            raise ValueError(f"lora_init must be default or eva, or nora_init or nora, got {self.lora_init!r}")
         # (rows kept in the config while race is off take no part in the run)
         rows = [r for r in (self.race_configs or []) if isinstance(r, dict)] if self.race else []
         uses = self.lora_init == "eva" or any(r.get("lora_init") == "eva" for r in rows)
@@ -3500,6 +3501,36 @@ class TrainConfig:
             raise ValueError("a race with lora_init: eva needs eva_rho: 1.0: the rows share one pass and one rank "
                              "each, so the rank cannot be redistributed between layers (set eva_rho: 1.0; try "
                              "redistribution in separate runs)")
+
+    def validate_nora(self) -> None:
+        """lora_init: nora_init and nora (nora.py). With the race on each row is validated as a run of its own
+        (race.validate), so the settings here, which every row may override, are not judged."""
+        init = self.lora_init
+        if init not in ("nora_init", "nora") or (self.race and self.race_configs):
+            return
+        if self.network_type != "lora":
+            raise ValueError(f"lora_init: {init} normalises a LoRA's lora_down, which network_type "
+                             f"{self.network_type!r} is not (set network_type to lora, or lora_init to default)")
+        if self.finetune:
+            raise ValueError(f"lora_init: {init} is an adapter start; a fine-tune trains the weights themselves "
+                             "(turn one off)")
+        if init == "nora_init":
+            return
+        optimizer = effective_optimizer(self)[0]
+        optimizer = REMOVED_OPTIMIZERS.get(optimizer, optimizer)
+        if optimizer in KEEL or optimizer == "hull":
+            raise ValueError(f"lora_init: nora does not work with optimizer {optimizer}: Keel and Hull count on a "
+                             "rescaled pair of factors giving the same change, which normalising lora_down breaks (use "
+                             "another optimizer, or lora_init nora_init or default)")
+        if self.family() in WAN22_14B_FAMILIES:
+            raise ValueError("lora_init: nora does not work on the Wan 2.2 A14B expert pair yet: set lora_init to "
+                             "nora_init or default")
+        if self.resume_from:
+            raise ValueError("lora_init: nora cannot continue from resume_from, because a finished LoRA file no longer "
+                             "holds the raw lora_down: use resume_state with a state folder")
+        if float(self.weight_noise) > 0 and self.weight_noise_mode == "absolute":
+            raise ValueError("lora_init: nora reads lora_down normalised, so noise of an absolute size on the raw one "
+                             "has no fixed meaning: set weight_noise_mode to relative, or weight_noise to 0")
 
     def validate_wan22_14b(self) -> None:
         """Wan 2.2 A14B (T2V and I2V): which expert(s) train, how often the pair alternates, and the single files (a pair

@@ -111,7 +111,7 @@
   {"key": "dora", "in": "w", "kind": "switch", "ui_kind": "switch", "label": "DoRA", "value": false},
   {"key": "lora_plus_ratio", "in": "w", "kind": "number", "ui_kind": "number", "label": "LoRA+ ratio (0 = off, 16 = paper)", "step": 1, "value": 0.0},
   {"key": "module_dropout", "in": "w", "kind": "number", "ui_kind": "number", "label": "Module dropout (0 = off)", "min": 0, "max": 0.9, "step": 0.05, "value": 0.0},
-  {"key": "lora_init", "in": "w", "kind": "select", "ui_kind": "select", "label": "LoRA start", "value": "default", "option_pairs": [["default", "Default"], ["eva", "EVA"]]},
+  {"key": "lora_init", "in": "w", "kind": "select", "ui_kind": "select", "label": "LoRA start", "value": "default", "option_pairs": [["default", "Default"], ["eva", "EVA"], ["nora_init", "NoRA init"], ["nora", "NoRA"]]},
   {"key": "eva_batches", "in": "w", "kind": "number", "ui_kind": "number", "label": "EVA batches (most)", "min": 2, "max": 512, "value": 32},
   {"key": "eva_rho", "in": "w", "kind": "number", "ui_kind": "number", "label": "EVA rho (1 = no redistribution)", "min": 1, "max": 8, "step": 0.5, "value": 2.0},
   {"key": "eva_tau", "in": "w", "kind": "number", "ui_kind": "number", "label": "EVA settle tau", "min": 0.5, "max": 1, "step": 0.01, "value": 0.99},

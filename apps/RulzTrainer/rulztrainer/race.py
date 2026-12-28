@@ -66,6 +66,7 @@ import torch
 from torch import nn
 
 from . import combined as CB
+from . import nora as nora_mod
 
 # what a race configuration may change, by group (the WebUI lists them); everything else is shared by the race
 RACE_KEYS: dict[str, tuple[str, ...]] = {
@@ -336,6 +337,10 @@ def validate(cfg) -> None:
             raise ValueError(f"race configuration '{name}': optimizer prodigyplus cannot be raced (a race parks and "
                              "swaps each configuration's weights, which would leave its Schedule-Free average behind): "
                              "race the others, then train the winner's settings with prodigyplus")
+    if follow and len({nora_mod.wants_nora(v) for _, v, _ in variant_configs(cfg)}) > 1:
+        raise ValueError("a relay race (race_follow) continues every configuration from the round's winner, and the "
+                         "raw lora_down of lora_init: nora means something else without it: give every row lora_init: "
+                         "nora, or none of them")
     drop_lowest = getattr(cfg, "race_drop_lowest", True) and not follow
     if not drop_lowest and cfg.steps % cfg.probe_every:
         raise ValueError(f"without dropping the lowest every configuration trains to the last step and is probed "
@@ -750,6 +755,7 @@ class Variant:
         self.kind, self.factor = str(getattr(cfg, "network_type", "lora")), int(getattr(cfg, "lokr_factor", 8))
         self.block, self.constraint = int(getattr(cfg, "oft_block_size", 32)), float(getattr(cfg, "oft_constraint", 0))
         self.stages = int(getattr(cfg, "boft_stages", 2))
+        self.nora = nora_mod.wants_nora(cfg)  # lora_init: nora (nora.py): the row's layers compute with Norm(lora_down)
         self.dora = bool(getattr(cfg, "dora", False)) and self.kind not in ("oft", "boft", "hra") + CB.COMBINED_KINDS
         #                                                                          (DoRA: LoRA, LoKr, LoHa and GLoRA only)
         self.weights: dict[str, dict[str, torch.Tensor]] = {}  # {module: {part: CPU fp32 tensor}} while parked
@@ -782,7 +788,7 @@ class Variant:
             extra["base"] = self.wrappers[name].base
         return SimpleNamespace(kind=self.kind, alpha=self.alpha, rank=self.rank, factor=self.factor,
                                block=self.block, stages=self.stages, constraint=self.constraint, dora=self.dora,
-                               trainable=True,
+                               trainable=True, nora=self.nora,
                                adapter_params=lambda parts=parts: parts, **extra)
 
     def init_lora(self, wrappers: dict, seed: int) -> None:
@@ -857,6 +863,7 @@ def swap_in(v: Variant, wrappers: dict) -> None:
             m.rank = v.rank  # (before a kind switch: HRA's fresh vectors are sized by the rank)
             if (m.kind, m.dora, m.block, m.stages) != (v.kind, dora, block, stages):
                 m.set_kind(v.kind, dora=dora, block=block, stages=stages)
+            m.nora = getattr(v, "nora", False)  # (the wrappers are shared: the last row's flag must not stay)
             params = m.adapter_params()
             for part, t in v.weights[name].items():
                 params[part].data = t.detach().to(dev)  # the same storage when already there (race_parallel)
@@ -869,6 +876,7 @@ def swap_in(v: Variant, wrappers: dict) -> None:
             m.trainable = True
         else:
             m.trainable = False
+            m.nora = False
             for p in m.adapter_params().values():
                 p.data = torch.empty((0,) * p.dim() if p.dim() else (0,), device=dev)
 

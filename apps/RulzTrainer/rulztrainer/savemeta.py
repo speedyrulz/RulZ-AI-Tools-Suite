@@ -63,8 +63,10 @@ def public_config(cfg) -> dict:
         out.pop("oftlora_oft_lr_ratio", None)
     if not CB.has_part(out.get("network_type"), "lokr"):  # (the LoKr tensors' lr ratio: a combined kind with a LoKr part)
         out.pop("combined_lokr_lr_ratio", None)
-    if getattr(cfg, "lora_init", "default") == "default":  # the EVA settings do nothing here: a default run's files carry none
-        for key in ("lora_init", "eva_batches", "eva_rho", "eva_tau", "eva_whiten"):
+    if getattr(cfg, "lora_init", "default") == "default":  # a default run's files carry none of it
+        out.pop("lora_init", None)
+    if getattr(cfg, "lora_init", "default") != "eva":  # the EVA settings do nothing for another start
+        for key in ("eva_batches", "eva_rho", "eva_tau", "eva_whiten"):
             out.pop(key, None)
     return out
 
