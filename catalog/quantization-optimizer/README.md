@@ -54,7 +54,8 @@ From a terminal: `python -m mqo app`.
   instance belongs to. **Destroy** removes an instance that was left behind.
 
 Jobs keep running when the window is closed, and show again when you open the app. The app runs in the background
-until you press **Quit** (the power button) or it has been idle for 30 minutes with nothing running. Only this PC
+until you press **Quit** (the power button) or it has been idle for 30 minutes with nothing running. After an update,
+opening the app replaces an older version that still runs, and a window that was open offers **Restart now**. Only this PC
 can reach it, and only your own Windows account can use it: the page's key is handed over in the address the app
 opens, never served. If the page says the token is wrong (the app was restarted), open it again from its shortcut. Its job list, logs and settings are kept in `%LOCALAPPDATA%\RulZ Model Quantization Optimizer`.
 

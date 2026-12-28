@@ -12,6 +12,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
+from unittest import mock
 
 from mqo.app import jobs, server
 
@@ -606,6 +607,99 @@ class ServerTest(unittest.TestCase):
         with socket.socket(s, socket.SOCK_STREAM) as sock:
             with self.assertRaises(OSError):
                 sock.bind(("127.0.0.1", self.port))
+
+
+    def test_state_and_ping_say_the_version(self):
+        from mqo import __version__
+        self.assertEqual(self.call("/api/ping", token=False)["version"], __version__)
+        with mock.patch.object(server, "disk_version", return_value="99.0.0"):
+            state = self.call("/api/state")
+        self.assertEqual((state["version"], state["disk_version"]), (__version__, "99.0.0"))
+
+    def test_restart_needs_the_token_and_opens_the_app_again_on_this_port(self):
+        with mock.patch.object(server, "spawn_launch") as spawn:
+            with self.assertRaises(urllib.error.HTTPError) as e:
+                self.call("/api/restart", {}, token=False)
+            self.assertEqual(e.exception.code, 403)
+            spawn.assert_not_called()
+            self.assertTrue(self.call("/api/restart", {})["ok"])
+        spawn.assert_called_once_with(self.port)
+
+
+class UpdatedWhileRunningTests(unittest.TestCase):
+    """An update replaces the files under a running server; opening the app must not land on the old one."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.data = Path(self.tmp.name)
+        env = mock.patch.dict(os.environ, {"MQO_APP_DATA": self.tmp.name, "RULZ_BACKGROUND": "1"})
+        env.start()
+        self.addCleanup(env.stop)
+        self.addCleanup(self.stop)
+
+    def stop(self):
+        s = server._running(self.data)
+        if s:
+            self.assertTrue(server.quit_server(s))
+
+    def start_old(self, version):
+        """A real server process that says it is `version`; None: from before the ping had one."""
+        code = ("import sys\nfrom pathlib import Path\nfrom mqo.app import server\n"
+                f"server.__version__ = {version!r}\n"
+                "server.serve(18865, open_window=False, data=Path(sys.argv[1]))\n")
+        p = subprocess.Popen([sys.executable, "-c", code, self.tmp.name], cwd=str(server.PROJECT),
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(p.wait, 30)
+        self.addCleanup(self.stop)  # runs before the wait
+        self.assertTrue(wait_for(lambda: server._running(self.data), 20))
+        return server._running(self.data)
+
+    @unittest.skipUnless(os.name == "nt", "elsewhere launch() serves in this process")
+    def test_an_older_server_is_replaced_on_its_port(self):
+        from mqo import __version__
+        for version in ("0.7.0", None):
+            old = self.start_old(version)
+            self.assertEqual(server.launch(), 0)
+            new = server._running(self.data)
+            self.assertNotEqual(new["pid"], old["pid"])
+            self.assertFalse(server.jobs_mod.pid_alive(old["pid"]))
+            self.assertEqual((new["version"], new["port"]), (__version__, old["port"]))
+            self.assertEqual(server.launch(), 0)  # the same version: only another window
+            self.assertEqual(server._running(self.data)["pid"], new["pid"])
+            self.stop()
+
+    def test_a_server_that_is_still_quitting_gets_no_window(self):
+        old = {"port": 1, "pid": os.getpid(), "token": "t", "version": "0.7.0"}
+        with mock.patch.object(server.urllib.request, "urlopen"), self.assertRaises(TimeoutError):
+            server.quit_server(old, wait_s=0)
+        with mock.patch.object(server, "_running", return_value=old), \
+                mock.patch.object(server, "quit_server", side_effect=TimeoutError), \
+                mock.patch.object(server, "open_app_window") as window, \
+                mock.patch.object(server.subprocess, "Popen", side_effect=AssertionError("no second server")):
+            self.assertEqual(server.launch(), 1)
+        window.assert_not_called()
+
+    def test_a_refused_quit_is_told_apart(self):
+        s = self.start_old("0.7.0")
+        self.assertFalse(server.quit_server({**s, "token": "wrong"}))
+
+    def test_a_server_that_does_not_quit_is_opened_as_it_is(self):
+        old = {"port": 1, "pid": 2, "token": "t", "version": "0.7.0"}
+        with mock.patch.object(server, "_running", return_value=old), \
+                mock.patch.object(server, "quit_server", return_value=False), \
+                mock.patch.object(server, "open_app_window") as window, \
+                mock.patch.object(server.subprocess, "Popen", side_effect=AssertionError("no second server")):
+            self.assertEqual(server.launch(), 0)
+        self.assertEqual(window.call_args[0][0], "http://127.0.0.1:1/#t=t")
+
+    def test_disk_version(self):
+        from mqo import __version__
+        p = self.data / "v.py"
+        self.assertEqual(server.disk_version(p), __version__)  # missing for a moment during an update
+        p.write_text('"""doc"""\n__version__ = "9.9.9"\n', encoding="utf-8")
+        self.assertEqual(server.disk_version(p), "9.9.9")
+        self.assertEqual(server.disk_version(), __version__)
 
 
 class BackgroundModeTests(unittest.TestCase):
