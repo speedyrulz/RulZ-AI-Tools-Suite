@@ -1,6 +1,7 @@
 """Command line: ``python -m mqo <command> ...``.
 
-Commands: ``inspect``, ``calibrate``, ``measure``, ``build``, ``verify``, ``run``, ``check-sources``, ``app``.
+Commands: ``inspect``, ``calibrate``, ``measure``, ``build``, ``verify``, ``run``, ``depth``, ``blocks``,
+``check-sources``, ``app``.
 Paths inside a job.json are relative to the job file.
 """
 
@@ -217,6 +218,11 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--dry-run", action="store_true", help="print the plan without loading models")
     s.set_defaults(fn=cmd_run)
 
+    from . import blocks, depth  # neither imports torch
+
+    depth.add_parser(sub)
+    blocks.add_parser(sub)
+
     s = sub.add_parser("app", help="open RulZ Model Quantization Optimizer, the app that launches and tracks jobs")
     s.add_argument("--port", type=int, default=8765, help="first port to try (default 8765)")
     s.add_argument("--no-window", action="store_true", help="do not open a window")
@@ -225,7 +231,7 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
-GUARDED = ("calibrate", "measure", "verify", "build", "run")
+GUARDED = ("calibrate", "measure", "verify", "build", "run", "depth")
 
 
 def _start_ram_guard(args) -> None:
@@ -286,7 +292,7 @@ def main(argv=None) -> int:
         return int(args.fn(args) or 0)
     except KeyboardInterrupt:
         return 130
-    except (ValueError, FileNotFoundError, RuntimeError) as e:
+    except (ValueError, OSError, RuntimeError) as e:
         print(f"mqo: error: {e}", file=sys.stderr)
         return 2
 

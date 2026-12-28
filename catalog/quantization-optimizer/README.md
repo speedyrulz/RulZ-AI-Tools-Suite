@@ -2,7 +2,8 @@
 
 Finds, layer by layer, which Linear layers of a ComfyUI diffusion model can go to
 **nvfp4** (smallest, fastest on RTX 50-series) and which should stay at **int8 convrot**
-(near-lossless) or bf16, then builds the mixed `.safetensors` file ComfyUI's stock loader opens. Part of
+(near-lossless) or bf16, then builds the mixed `.safetensors` file ComfyUI's stock loader opens. It can also find the
+transformer blocks a model can do without and write a smaller, faster copy without them. Part of
 [RulZ AI Tools Suite](https://github.com/speedyrulz/RulZ-AI-Tools-Suite), whose launcher installs it. Guide:
 [the wiki](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Model-Quantization-Optimizer).
 
@@ -34,7 +35,8 @@ From a terminal: `python -m mqo app`.
   and seed, and a swipe to compare the mix with the original.
 - **New job**: pick a job file (recent ones and the examples are listed, or **Browse**), then **Run**, **Dry run**
   (the plan, and for vast.ai the offer and the cost estimate, without renting), **Verify** with a recipe,
-  **Build**, or any other `mqo` command.
+  **Build**, **Block test**, **Remove blocks**, **Fit a LoRA** (see *Removing transformer blocks*), or any other
+  `mqo` command.
 - **Jobs**: every job with its state, step and progress (calibration runs, measured layers, verify images), time,
   and for vast.ai the GPU, instance and cost so far; the live log; and the result files in its run folder.
   Local jobs that use the GPU wait in a queue, one at a time (**Settings** can allow more); dry runs and vast.ai
@@ -89,7 +91,7 @@ Calibration keeps one copy of the model (and text encoder) in RAM for all its ru
 run really execute the sampler, and frees everything before `measure` and `verify`. These stop a
 run that still grows:
 
-- **RAM guard** (in `mqo`, local `calibrate`/`measure`/`verify`/`build`/`run`, on Windows and
+- **RAM guard** (in `mqo`, local `calibrate`/`measure`/`verify`/`build`/`run`/`depth`, on Windows and
   Linux): checks once before loading and then every 0.25 s, and exits with code **86** and one
   line on stderr when
   - mqo's own memory goes over `local.max_ram_gb`. Default: 70 % of total RAM, or 90 % of the
@@ -208,6 +210,65 @@ costs time: its 640 extra evaluations took 33 minutes, so calibration took 44 mi
 Layers the workflow never ran during sampling (a text refiner that runs once per run, for example) are measured
 on made-up inputs (`error_source: "synthetic"`). The dashboard marks them with a dashed outline and `~`, and the
 optimizer keeps them off nvfp4 unless you pin them or turn on "Allow nvfp4 on layers measured on made-up inputs".
+
+## Removing transformer blocks
+
+Quantization keeps every block and stores it smaller. Some models also work with fewer blocks: MiniMax H3-Tiny, for
+example, is MiniMax H3 without 8 of its 50 blocks and without any retraining. Each block that goes makes the file
+smaller and every sampling step shorter. Which blocks a model can spare differs per model, so measure first:
+
+1. **Find the blocks.** `python -m mqo depth job.json` runs the job's workflow and, at a few sampling steps, runs the
+   model again with one block skipped at a time. Then it skips the least important 2, 4, 6 ... blocks together, plus
+   any set you name. Everything is compared with the full model at the same step, on prompts and seeds the
+   single-block runs did not use when the job has enough of them. It prints a table and writes `depth.json`. Nothing
+   is changed on disk. Example job: `examples/minimax-h3-ref2va/depth_job.json`.
+2. **Write the smaller model.** `python -m mqo blocks prune model.safetensors --drop 6-11,13,15 --out smaller.safetensors`
+   copies the file without those blocks and renumbers the rest. Weights are copied byte for byte, so int8, nvfp4 and
+   mixed files work as they are. The source is only read, and an existing output file is never replaced. ComfyUI's
+   stock loader opens the result.
+3. **Fit your LoRAs.** A LoRA made for the full model would land on the wrong blocks. `python -m mqo blocks lora
+   my_lora.safetensors --model smaller.safetensors --out my_lora_smaller.safetensors` renumbers it and leaves out the
+   parts for blocks that are gone. ComfyUI also accepts a LoRA that was not fitted, and only mentions unused keys in its
+   console, so the mistake is easy to miss.
+4. **Look at real renders** before you keep it, for example with a `compare` job (next section); a model's `set` gives
+   it its own fitted LoRA there. The score of the block test says how much one step changes, not how the finished
+   picture, face or sound looks.
+
+In the app these are **Block test**, **Remove blocks** and **Fit a LoRA** on the **New job** page.
+
+`balanced` ranks blocks by their average effect over the model's outputs (video and sound for MiniMax H3), `careful`
+by their worst effect on any one of them. `python -m mqo blocks list model.safetensors` shows the stacks of a model,
+how many blocks each has and their size.
+
+- Blocks are counted from 0 in the file you give. When you prune an already pruned file, use its own numbers.
+- The block test always runs on this PC, also for a job with `"target": "vast"`. It uses the GPU of
+  `local.cuda_device`; without that setting it runs on the CPU, which is far too slow for a real model.
+- The VRAM ComfyUI shows may not drop: it fills a card with as much of the model as fits. A smaller file means less
+  is streamed from RAM.
+- Some models are refused, because ComfyUI expects a fixed number of blocks (Stable Diffusion 3, HiDream, OmniGen2,
+  Mochi and others) or uses block numbers for something else (Chroma, Wan VACE and others).
+
+### MiniMax H3, measured
+
+The int8 reference-to-video file on 2026-12-28, 832x480, 124 frames, on an RTX PRO 6000 (one step of the full model:
+1.98 s), with four scenes: 20 steps with one seed each, and 4 steps with the turbo LoRA fitted to each file and three
+seeds each (one for 16 blocks).
+
+| Removed blocks | File | Speed per step | 20 steps | 4 steps, turbo |
+| --- | --- | --- | --- | --- |
+| none | 20.97 GB | 1.00x | | |
+| 8: `6,8-11,13,15,16` | 17.87 GB | 1.19x | No loss seen | No loss seen in the picture; a quieter background in one scene |
+| 10: `6-11,13,15,16,23` | 17.10 GB | 1.25x | No loss seen | Less camera movement, more smearing in busy scenes |
+| 12: `4,6-11,13,15,16,23,24` | 16.32 GB | 1.31x | The action scene followed the prompt less well | As with 10 |
+| 16: `4,6-11,13,15,16,18,20-24` | 14.77 GB | 1.47x | Prompt not followed in the action scene | Noisy textures and body errors |
+
+So 10 blocks suit 20 steps, and 8 suit the turbo LoRA. This was judged from stills of every clip, a speech recogniser
+(it understood the spoken sentence in all of them; one word differed, once) and measured motion and sound level. With 10
+blocks and turbo, 11 of 12 clips moved less than the full model's, by 11% in the median; with 8 there was no such shift.
+The clips are not copies of the full model's: the same seed gives another take, as a different seed would.
+
+The test picked 7 of the 8 blocks that H3-Tiny leaves out. A finetune of H3 has the same blocks, but it may miss others:
+test it before you rely on this list.
 
 ## Comparing several models on video
 

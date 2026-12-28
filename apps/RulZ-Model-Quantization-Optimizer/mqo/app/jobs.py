@@ -27,7 +27,7 @@ from pathlib import Path
 
 PROJECT = Path(__file__).resolve().parents[2]
 ACTIVE = ("queued", "starting", "running", "stopping")
-HEAVY = ("run", "verify", "calibrate", "measure", "build")
+HEAVY = ("run", "verify", "calibrate", "measure", "build", "depth")
 LOG_TAIL = 256 * 1024
 
 if os.name == "nt":
@@ -142,6 +142,8 @@ _DESTROY_FAILED = re.compile(r"Could not destroy|Destroy failed|Reaper gave up")
 _STEPS = (
     (re.compile(r"\[mqo\] calibration run (\d+)/(\d+)"), "Calibrating"),
     (re.compile(r"\[mqo\] measured (\d+)/(\d+) layers"), "Measuring layers"),
+    (re.compile(r"\[mqo\] block-removal test, single blocks, run (\d+)/(\d+)"), "Testing single blocks"),
+    (re.compile(r"\[mqo\] block-removal test, sets, run (\d+)/(\d+)"), "Testing sets of blocks"),
 )
 _PHASES = (
     (re.compile(r"\[mqo\] model-output test"), "Model-output test"),
@@ -239,8 +241,8 @@ def read_log(path: Path, offset: int = -1) -> dict:
     return {"text": raw.decode("utf-8", errors="replace"), "start": start, "end": start + len(raw), "reset": reset}
 
 
-RESULT_FILES = ("report.json", "verify.json", "compare.json", "remote_run.json", "recipe.json", "plan.json",
-                "remote_progress.log")
+RESULT_FILES = ("report.json", "verify.json", "compare.json", "depth.json", "remote_run.json", "recipe.json",
+                "plan.json", "remote_progress.log")
 
 
 def results(run_dir: Path) -> dict:
@@ -336,9 +338,13 @@ class JobManager:
     # creating
     def submit(self, command: str, args: list[str], *, job_file: str | None = None, label: str | None = None) -> dict:
         """Queue ``mqo <command> <args>``. ``job_file`` (an mqo job.json) gives the name, target and run folder."""
-        if command not in ("run", "verify", "build", "calibrate", "measure", "check-sources", "inspect", "node-packs"):
+        if command not in ("run", "verify", "build", "calibrate", "measure", "depth", "blocks", "check-sources", "inspect",
+                           "node-packs"):
             raise ValueError(f"unknown command: {command}")
-        meta: dict = {"name": label or command, "target": "local", "run_dir": None}
+        name = command
+        if command == "blocks" and len(args) > 1:  # the file it works on
+            name = Path(args[1]).name
+        meta: dict = {"name": label or name, "target": "local", "run_dir": None}
         if job_file:
             path = Path(job_file).expanduser().resolve()
             job = read_json(path)

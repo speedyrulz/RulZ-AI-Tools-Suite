@@ -226,7 +226,8 @@ The engine entry is `mqo/compare.py` (`validate_compare(job)` -> plan, `clip_cou
   "floor_seed": 12,                       // optional int, default seed + 1, must differ from seed
   "lpips_every": 4,                       // LPIPS on every n-th frame (default 4); needs verify.lpips not false
   "models": [ { "tag": "bf16", "label": "Stock bf16", "source": "hf-bucket:owner/bucket/x.safetensors",
-                "name": null, "sha256": "<64 hex, optional>", "required": true } ],   // first = baseline, at least 2
+                "name": null, "sha256": "<64 hex, optional>", "required": true,
+                "set": { "20": { "lora_name": "x.safetensors" } } } ],   // first = baseline, at least 2; set is optional
   "scenes": [ { "id": "fox", "prompt": "...", "set": { "4": { "image": "reference.png" } } } ]
 }
 ```
@@ -239,8 +240,11 @@ The engine entry is `mqo/compare.py` (`validate_compare(job)` -> plan, `clip_cou
 - `tag` and scene `id`: `[A-Za-z0-9_-]{1,40}`, unique ignoring case; `<baseline tag>_repeat` and `<baseline tag>_floor` are reserved. `required`
   defaults to `true`; the baseline is always required. `set` maps a node id to `{input: value}` and is applied to a
   copy of the workflow before the prompt, seed and steps are patched in; an unknown node id is an error before
-  anything downloads. The workflow needs a `SaveVideo`, a `PreviewImage` (every frame, as PNG) and an audio save node;
-  the files are found by extension. `examples/minimax-h3-ref2va/compare_workflow_api.json` is one.
+  anything downloads. A model can have a `set` too: it applies to that model's renders only and wins over the scene's, so
+  a model without some of its blocks can load the LoRA fitted to it (add that file to `extra_files`). Neither `set` can
+  change the prompt, seed, step count or model file: those come from the job and are the same for every model. The
+  workflow needs a `SaveVideo`, a `PreviewImage` (every frame, as PNG) and an audio save node; the files are found by
+  extension. `examples/minimax-h3-ref2va/compare_workflow_api.json` is one.
 - Run: validate; download every model and extra file (4 at a time); check every given `sha256` (a mismatch of a
   required model stops the run before rendering, an optional one is recorded as `failed` and skipped); trial (render
   scene 1 with `trial_steps` per model, full output and metric path, checks: frames exist, one size, not constant,
@@ -273,6 +277,82 @@ The engine entry is `mqo/compare.py` (`validate_compare(job)` -> plan, `clip_cou
   removed when the run ends (only a folder the run created; inside an existing one only its own subfolder).
 - On vast, `compare.json` and the result folders are copied back one model at a time; the large input and frame
   files stay on the instance.
+
+## Block-removal test: `depth` block, `depth.json`
+
+`python -m mqo depth job.json` measures how much a model's output changes when transformer blocks are skipped. The
+entry is `mqo/depth.py` (`validate_config`, `run_depth`; importable without torch). `run` does not start it, and it
+always runs on this PC, whatever `target` says. The job's `depth` block is optional: without one the defaults apply.
+
+```json
+"depth": {
+  "steps": 4,                            // sampled steps per run, spread as for measure.sensitivity (default min(4, calibration.steps))
+  "runs": 1,                             // calibration (prompt, seed) runs for the single blocks (default 1)
+  "set_runs": 1,                         // runs for the sets; 0 = single blocks only (default 1)
+  "max_drop": 16,                        // largest automatic set (default 16)
+  "stacks": null,                        // null = every stack of the model, or a list such as ["single_blocks"]
+  "protect": { "blocks": [0] },          // blocks no automatic set may contain (this is the default)
+  "sets": [ { "name": "my-set", "drop": { "blocks": [6, 7, 8] } } ]   // extra sets to measure (default none)
+}
+```
+
+- `enabled: false` turns the block off (the command then refuses). An unknown key or an invalid value is a
+  `ValueError` before any download. Block numbers are checked against the model once it is loaded.
+- A *stack* is a list of blocks directly in the diffusion model with one of the names in `mqo.blocks.STACK_NAMES`
+  (`blocks`, `layers`, `double_blocks`, `single_blocks`, ...). Nested ones, such as H3's `token_refiner.blocks`, are
+  not tested and not removed.
+- Skipping a block means that it returns its input. At each sampled step, on the conditional pass, the model runs
+  once more unchanged (the noise floor) and once per block or set; the sampler always continues with the normal
+  output. ComfyUI's compiler, its CUDA graphs and Qwen-Image 2.1's prefix cache are off for these extra evaluations
+  only.
+- Phase 1 skips each block alone. Phase 2 skips the 2, 4, 6 ... `max_drop` lowest blocks of each ranking, then the
+  named sets. It uses the calibration runs after those of phase 1; when there are too few it reuses the first ones,
+  with a note. No automatic set empties a stack or takes a protected block; a named set may take a protected one.
+- Rankings: per output part (`video` and `audio` for MiniMax H3) a block's `rel_l2` is divided by the mean over all
+  blocks. `balanced` is the average of those numbers, `careful` the largest. With one output part only `balanced`
+  sets are made.
+- Only the job's model file is tested. A second diffusion model in the workflow is skipped, with a note.
+
+`<run dir>/depth.json`, rewritten after each sampled step:
+
+```json
+{
+  "schema": "mqo/1", "kind": "depth", "complete": true, "created": "...",
+  "model": { "name": "...", "source": "..." },
+  "stacks": { "blocks": 50 }, "parts": ["video", "audio"],
+  "steps": [0, 2, 5, 7], "total_steps": 8,
+  "runs": [ { "run": 0, "seed": 1, "prompt": "...", "phase": "singles" } ],
+  "noise_floor": { "rel_l2": 0.001, "by_step": [], "by_part": [] },   // null when none was finite
+  "eval_ms": 700.0,                       // median time of the unchanged extra evaluation
+  "blocks": [ { "stack": "blocks", "index": 0, "rel_l2": 0.5, "by_step": [], "by_part": [],
+                "balanced": 3.1, "careful": 3.4 } ],                  // null scores: never called, or every try failed
+  "sets": [ { "names": ["balanced-2"], "size": 2, "drop": { "blocks": [7, 9] }, "rel_l2": 0.05,
+              "by_step": [], "by_part": [], "eval_ms": 670.0, "speedup": 1.04 } ],
+  "protected": { "blocks": [0] }, "evaluations": 850, "duration_s": 900.0, "notes": []
+}
+```
+
+(The numbers only show the form.) `rel_l2` is as in `measure.sensitivity`. `speedup` is the unchanged model's time
+divided by the set's, for one model evaluation, not for a whole render. After a failure the file has
+`complete: false`, what was measured so far, and the error in `notes`.
+
+## Pruned models and LoRAs: `mqo blocks`
+
+`blocks prune` writes these safetensors metadata keys, next to the ones the source file had:
+
+- `mqo_version`, `mqo_pruned_from_sha256` (SHA-256 of the source file).
+- `mqo_block_map`: `{"<stack>": {"original": 50, "kept": [0, 1, 2, ...]}}`. `kept[i]` is the number the block now
+  called `i` had in the original model. Pruning a pruned file composes the maps, so it always refers to the original.
+
+`blocks prune` and `depth` refuse models that cannot lose blocks (`mqo.blocks.UNPRUNABLE`): those for which ComfyUI
+expects a fixed number of blocks (Stable Diffusion 3, Mochi, ACE-Step, SeedVR2, HiDream, OmniGen2, ...) and those that
+tie other layers to block numbers (Chroma, Fibo 2, Hunyuan-DiT, Wan VACE, S2V, Animate). The list follows ComfyUI's code
+of 2026-12-28; a newer model of that kind would not be noticed, so load the smaller file and render with it before you
+rely on it. The output is written as `<name>.<random>.partial`, checked, then renamed; an existing file is never
+replaced. A run that is killed can leave the `.partial` file behind.
+
+`blocks lora` reads `mqo_block_map` from the model given with `--model` and renumbers the LoRA's block keys. The LoRA
+must be made for the original, unpruned model.
 
 ## report.json (`kind: "report"`)
 

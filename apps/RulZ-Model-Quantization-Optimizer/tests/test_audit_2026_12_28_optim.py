@@ -425,6 +425,38 @@ class OneCopyTest(unittest.TestCase):
         with patch.dict(sys.modules, {"lpips": None}):
             self.assertEqual(compare.make_lpips(), (None, "lpips not available (ModuleNotFoundError)"))
 
+    def test_lpips_weights_in_the_old_file_format(self):
+        """torch 2.16 refuses the weights file inside the lpips package by default; the score must still work."""
+        import pickle
+        from mqo import verify
+
+        state = {f"lin{i}.model.1.weight": torch.full((1, 2, 1, 1), float(i)) for i in range(5)}
+        loaded, made = [], []
+
+        def lpips_class(net, verbose, pretrained=True):
+            made.append(pretrained)
+            if pretrained:
+                raise pickle.UnpicklingError("not in the zipfile format")
+            m = MagicMock(side_effect=lambda a, b: (a - b).abs())
+            m.eval.return_value = m
+            m.load_state_dict.side_effect = lambda s, strict: loaded.append(sorted(s))
+            return m
+
+        with tempfile.TemporaryDirectory() as d:
+            folder = Path(d) / "weights" / "v0.1"
+            folder.mkdir(parents=True)
+            fake = types.SimpleNamespace(LPIPS=lpips_class, __file__=str(Path(d) / "__init__.py"))
+            for content in (state, {}):
+                torch.save(content, folder / "alex.pth", _use_new_zipfile_serialization=False)
+                with patch.dict(sys.modules, {"lpips": fake}):
+                    f, why = verify.make_lpips()
+                if content:
+                    self.assertEqual((f(torch.zeros(3, 4, 4), torch.ones(3, 4, 4)), why), (2.0, None))
+                else:  # never a score from random weights
+                    self.assertIsNone(f)
+                    self.assertIn("lin0", why)
+        self.assertEqual((loaded, made), ([sorted(state)], [True, False] * 2))
+
     def test_checks_of_sources_and_comparisons_do_not_load_torch(self):
         code = "import sys, mqo.sources, mqo.compare, mqo.app.server; sys.exit('torch' in sys.modules)"
         r = subprocess.run([sys.executable, "-c", code], cwd=H.PROJECT, capture_output=True, text=True, timeout=300)
