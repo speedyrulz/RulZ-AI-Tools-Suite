@@ -15,7 +15,9 @@ the Data page can show (rulzllm.datainspect); what is printed stays the report.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
+import logging
 import sys
 from pathlib import Path
 
@@ -163,12 +165,17 @@ def main(argv: list[str] | None = None) -> int:
     print(json.dumps(report, indent=2), flush=True)  # ASCII escapes: a Windows console's code page cannot print all
     code = 0
     if a.out is not None:  # after the print: a path that cannot be written must not cost the answer
-        from rulzllm.common.atomic import writing
+        from rulzllm.data.cache import _replace, _tmp  # (rulzllm.common.atomic loads torch)
 
+        tmp = _tmp(a.out)
         try:
             a.out.parent.mkdir(parents=True, exist_ok=True)
-            with writing(a.out) as tmp:
-                Path(tmp).write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+            try:
+                tmp.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+                _replace(tmp, a.out)
+            finally:
+                with contextlib.suppress(OSError):
+                    tmp.unlink(missing_ok=True)
         except OSError as e:
             print(f"prepare: could not write {a.out}: {e}", file=sys.stderr)
             code = 1
@@ -180,5 +187,13 @@ def main(argv: list[str] | None = None) -> int:
     return code
 
 
+def _without_torch() -> None:
+    """Make PyTorch look not installed in this process. Nothing here uses it, but transformers loads it wherever it
+    finds it (over a second), also for a tokenizer alone. Its note that only tokenizers will work is left out."""
+    sys.modules.setdefault("torch", None)  # type: ignore[arg-type]
+    logging.getLogger("transformers").addFilter(lambda r: not r.getMessage().startswith("PyTorch was not found"))
+
+
 if __name__ == "__main__":
+    _without_torch()
     raise SystemExit(main())
