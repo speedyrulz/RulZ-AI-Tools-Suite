@@ -238,7 +238,7 @@ describe('the source apps with a Qt window', () => {
       .split(' ')
       .map((name) => `Qt${name}`)
 
-  it.each(['Rulz-Training-Captioner', 'RulZ-Pose-and-Body-Match'])('%s installs PySide6-Essentials, and uses nothing else', (app) => {
+  it.each(['Rulz-Training-Captioner', 'RulZ-Image-Preparer', 'RulZ-Pose-and-Body-Match'])('%s installs PySide6-Essentials, and uses nothing else', (app) => {
     const base = join(root, 'apps', app)
     const asked = readFileSync(join(base, 'requirements.txt'), 'utf8').match(/^PySide6.*$/gm)
     expect(asked).toEqual([expect.stringMatching(/^PySide6-Essentials>=/)])
