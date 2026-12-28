@@ -651,6 +651,7 @@ class UpdatedWhileRunningTests(unittest.TestCase):
         p = subprocess.Popen([sys.executable, "-c", code, self.tmp.name], cwd=str(server.PROJECT),
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.addCleanup(p.wait, 30)
+        self.addCleanup(self.stop)  # runs before the wait
         self.assertTrue(wait_for(lambda: server._running(self.data), 20))
         return server._running(self.data)
 
@@ -667,6 +668,21 @@ class UpdatedWhileRunningTests(unittest.TestCase):
             self.assertEqual(server.launch(), 0)  # the same version: only another window
             self.assertEqual(server._running(self.data)["pid"], new["pid"])
             self.stop()
+
+    def test_a_server_that_is_still_quitting_gets_no_window(self):
+        old = {"port": 1, "pid": os.getpid(), "token": "t", "version": "0.7.0"}
+        with mock.patch.object(server.urllib.request, "urlopen"), self.assertRaises(TimeoutError):
+            server.quit_server(old, wait_s=0)
+        with mock.patch.object(server, "_running", return_value=old), \
+                mock.patch.object(server, "quit_server", side_effect=TimeoutError), \
+                mock.patch.object(server, "open_app_window") as window, \
+                mock.patch.object(server.subprocess, "Popen", side_effect=AssertionError("no second server")):
+            self.assertEqual(server.launch(), 1)
+        window.assert_not_called()
+
+    def test_a_refused_quit_is_told_apart(self):
+        s = self.start_old("0.7.0")
+        self.assertFalse(server.quit_server({**s, "token": "wrong"}))
 
     def test_a_server_that_does_not_quit_is_opened_as_it_is(self):
         old = {"port": 1, "pid": 2, "token": "t", "version": "0.7.0"}
