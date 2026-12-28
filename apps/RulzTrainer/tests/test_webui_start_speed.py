@@ -1,7 +1,8 @@
 """What the WebUI loads and does before its page answers. Nothing here is timed: the tests look at which modules an
-import brought in."""
+import brought in, and how often the garbage collector ran."""
 from __future__ import annotations
 
+import gc
 import json
 import os
 import subprocess
@@ -113,13 +114,15 @@ def loader(monkeypatch):
     monkeypatch.setattr(webui, "LOAD_ERROR", [])
     monkeypatch.setattr(webui, "adapter_extra_gb", lambda cfg: seen["asked"].append((cfg.job_name, compiling.LAZY)))
     monkeypatch.setattr(webui, "app", types.SimpleNamespace(shutdown=lambda: seen.update(ended=seen["ended"] + 1)))
-    return webui, seen
+    yield webui, seen
+    gc.enable()
 
 
-def test_the_loader_counts_without_torch_compile(loader):
+def test_the_loader_counts_without_torch_compile_and_wakes_the_collector(loader):
     webui, seen = loader
+    gc.disable()
     webui.load_model_code()
-    assert seen["ended"] == 0 and webui.LOAD_ERROR == []
+    assert gc.isenabled() and seen["ended"] == 0 and webui.LOAD_ERROR == []
     assert [lazy for _, lazy in seen["asked"]] == [True]
 
 
@@ -127,8 +130,9 @@ def test_a_broken_pytorch_still_ends_the_webui_with_its_error(loader, monkeypatc
     webui, seen = loader
     monkeypatch.setitem(sys.modules, "rulztrainer.compiling", None)  # (importing it raises ImportError)
     monkeypatch.delattr("rulztrainer.compiling", raising=False)
+    gc.disable()
     webui.load_model_code()
-    assert seen["ended"] == 1 and seen["asked"] == []
+    assert gc.isenabled() and seen["ended"] == 1 and seen["asked"] == []
     assert len(webui.LOAD_ERROR) == 1 and isinstance(webui.LOAD_ERROR[0], ImportError)
 
 
@@ -141,3 +145,16 @@ def test_a_module_another_thread_still_imports_is_waited_for(monkeypatch):
     assert latechecks._archs(None) is archs  # (`from . import archs`: the package's own, whole)
     monkeypatch.setitem(sys.modules, "rulztrainer.archs", archs)
     assert latechecks._archs(0) is archs
+
+
+# ---------------------------------------------------------------- the garbage collector
+
+
+def test_no_full_collection_runs_while_the_modules_load(tmp_path):
+    code = ("import gc\n"
+            "full = []\n"
+            "gc.callbacks.append(lambda phase, info: phase == 'start' and full.append(info['generation']))\n"
+            "{before}import webui\n"
+            "print(json.dumps([full.count(2), gc.isenabled()]))\n")
+    assert fresh(code.format(before=""), tmp_path) == [0, True]
+    assert fresh(code.format(before="gc.disable(); "), tmp_path)[1] is False  # (left as it was found)
