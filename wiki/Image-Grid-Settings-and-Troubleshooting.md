@@ -59,6 +59,8 @@ The keys below work the same in both looks.
 | Delete | Remove the selected picture or gap from the grid (not while you're typing in a box) |
 | Ctrl+Z | Undo (in a box you're typing in, it undoes the typing) |
 | Ctrl+Y or Ctrl+Shift+Z | Redo (not while you're typing in a box) |
+| Arrow keys, Home, End | Select a picture, once Tab has brought you to the grid (1.14.2+) |
+| Menu key or Shift+F10 | Open the right-click menu of the selected picture (1.14.2+) |
 | Esc | Cancel a drag |
 | Ctrl + mouse wheel | Zoom |
 | Double-click a header | Edit that row or column label |

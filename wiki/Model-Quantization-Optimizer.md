@@ -8,6 +8,9 @@ from a measurement and compare the result with the original.
 
 ## Recent versions
 
+- **0.4.6**: Fixes from an audit of the screens. **Mix** and **Verify** say "Opened" only when the file could really be
+  opened, and the line goes away when you open something else. Buttons and fields show clearly when they have the
+  keyboard, and the chosen mode is easier to read. (0.4.5 was not released.)
 - **0.4.4**: Fixes from an audit of RulZ Model Merger, which uses the same engine. A rented machine that dies during the job
   is given up and destroyed (within minutes when vast.ai says it stopped, after about 30 minutes when it only does not
   answer), not at the time or spend cap. A model file that is damaged or whose download

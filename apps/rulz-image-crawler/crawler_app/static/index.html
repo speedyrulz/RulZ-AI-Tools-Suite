@@ -213,7 +213,11 @@
       <img class="logo-light" src="logo-light.png" alt="RulZ">
       <h1>Image Crawler</h1>
     </div>
-    <button id="themeBtn" type="button" aria-label="Switch colour theme"></button>
+    <button id="themeBtn" type="button">
+      <svg id="themeSun" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>
+      <svg id="themeMoon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+      <span id="themeText"></span>
+    </button>
   </div>
 </header>
 <main>
@@ -223,7 +227,7 @@
   <div id="engineBanner" class="banner hidden">
     <strong id="engineBannerTitle">The model isn't running.</strong>
     <div id="engineBannerText">Start it, then try again:</div>
-    <code>powershell -ExecutionPolicy Bypass -File image_detection\scripts\start_llama_server.ps1</code>
+    <code id="engineBannerCmd">powershell -ExecutionPolicy Bypass -File image_detection\scripts\start_llama_server.ps1</code>
   </div>
 
   <section class="panel" id="setup">
@@ -350,7 +354,7 @@
         <div id="skipSavedHint" class="hint">Whatever the earlier search was for. A larger copy than the saved one is still checked.</div>
       </div>
       <div class="actions">
-        <button id="startBtn" class="primary">Crawl &amp; Download</button>
+        <button id="startBtn" class="primary">Crawl and download</button>
         <button id="testBtn" type="button" aria-describedby="testHint">Test on 20 pictures</button>
         <button id="queueBtn" type="button">Add to queue</button>
         <span class="hint">Roughly 1–2 seconds per new image for each description; repeats are instant.</span>
@@ -471,7 +475,7 @@
         <option value="small">Smallest first</option>
         <option value="page">Source page</option>
       </select>
-      <a id="zipBtn" class="btn primary" href="#">Download shown as zip</a>
+      <a id="zipBtn" class="btn" href="#">Download shown as zip</a>
       <button id="exportBtnOpen" type="button" class="hidden">Export as training dataset</button>
       <button id="sendBtn" type="button" class="hidden"
               title="Opens every kept picture of this search in RulZ Image Preparer (the confidence slider does not change what is sent). Nothing is moved or copied.">Send to Image Preparer</button>
@@ -697,7 +701,9 @@
 
   function paintThemeBtn() {
     const light = document.documentElement.dataset.theme === "light";
-    $("themeBtn").textContent = light ? "☾ Dark mode" : "☀ Light mode";
+    $("themeText").textContent = light ? "Dark mode" : "Light mode";
+    $("themeSun").classList.toggle("hidden", light);
+    $("themeMoon").classList.toggle("hidden", !light);
   }
   $("themeBtn").addEventListener("click", () => {
     const next = document.documentElement.dataset.theme === "light" ? "dark" : "light";
@@ -745,7 +751,7 @@
     const folder = sourceMode() === "folder";
     document.querySelectorAll(".web-only").forEach(e => show(e, !folder));
     document.querySelectorAll(".folder-only").forEach(e => show(e, folder));
-    $("startBtn").textContent = folder ? "Scan & Copy matches" : "Crawl & Download";
+    $("startBtn").textContent = folder ? "Scan and copy matches" : "Crawl and download";
   }
   document.querySelectorAll('input[name="source"]').forEach(r => r.addEventListener("change", applySourceMode));
   const matches = new Map();  // sha256 -> match entry
@@ -753,6 +759,12 @@
   // ---- helpers -----------------------------------------------------------------------
   function show(el, on) { el.classList.toggle("hidden", !on); }
   function setError(el, text) { el.textContent = text || ""; show(el, !!text); }
+  // Focus for a button, but only when the one that had it was disabled or hidden: never taken from anything else.
+  // The page stays where it is: a search can end while you are reading its pictures further down.
+  function refocus(el) {
+    const now = document.activeElement;
+    if (!now || now === document.body || now.disabled || !now.getClientRects().length) el.focus({ preventScroll: true });
+  }
   async function api(path, opts = {}) {
     const res = await fetch(path, { headers: { "content-type": "application/json" }, ...opts });
     let body = null;
@@ -776,8 +788,9 @@
   }
 
   // ---- engine banner -----------------------------------------------------------------
-  function engineDown(down, title, text) {
+  function engineDown(down, title, text, command = true) {
     show($("engineBanner"), down);
+    show($("engineBannerCmd"), command);  // it starts the model, not this app
     if (down) {
       $("engineBannerTitle").textContent = title || "The model isn't running.";
       $("engineBannerText").textContent = text || "Start it, then try again:";
@@ -798,7 +811,8 @@
       const ready = h.send_to_preparer === true;
       if (ready !== sendReady) { sendReady = ready; setTimeout(updateTabs, 0); }
     } catch {
-      engineDown(true, "Can't reach the app server.", "Is the app still running?");
+      engineDown(true, "Can't reach the app server.", "The app has stopped or is restarting. Start it again with " +
+                 "Start Image Crawler.bat or from the launcher, then reload this page.", false);
     }
   }
   pollHealth();
@@ -858,7 +872,9 @@
     r.saveName.addEventListener("input", () => { r.pendingReplace = null; show(r.replaceForm, false); });  // the question was about the old name
     r.saveName.addEventListener("keydown", (e) => { if (e.key === "Enter") r.saveBtn.click(); });
     r.replaceOk.addEventListener("click", () => { if (r.pendingReplace) saveChecklist(r, true, r.pendingReplace); });
-    r.replaceCancel.addEventListener("click", () => { r.pendingReplace = null; show(r.replaceForm, false); });
+    const cancelReplace = () => { r.pendingReplace = null; show(r.replaceForm, false); r.saveBtn.focus(); };
+    r.replaceCancel.addEventListener("click", cancelReplace);
+    r.replaceForm.addEventListener("keydown", (e) => { if (e.key === "Escape") cancelReplace(); });
     rows.push(r);
     $("descRows").append(wrap);
     $("ruleBlocks").append(block);
@@ -948,6 +964,12 @@
     setError($("savedError"), "");
   }
 
+  // Cancel or Esc: the keyboard goes back to the button that opened the form.
+  function cancelSavedForm(opener) {
+    closeSavedForms();
+    $(opener).focus();
+  }
+
   async function loadSaved(select) {
     try { saved = (await api("/api/checklists")).checklists; } catch { return; }  // the select stays hidden
     const sel = $("savedSelect");
@@ -987,7 +1009,7 @@
     $("renameInput").focus();
     $("renameInput").select();
   });
-  $("renameCancelBtn").addEventListener("click", closeSavedForms);
+  $("renameCancelBtn").addEventListener("click", () => cancelSavedForm("renameSavedBtn"));
   $("renameOkBtn").addEventListener("click", async () => {
     const target = renameTarget, name = $("renameInput").value.trim();
     if (target === null) return;
@@ -1005,8 +1027,8 @@
   });
   $("renameInput").addEventListener("keydown", (e) => {
     if (e.key === "Enter") $("renameOkBtn").click();
-    else if (e.key === "Escape") closeSavedForms();
   });
+  $("renameForm").addEventListener("keydown", (e) => { if (e.key === "Escape") cancelSavedForm("renameSavedBtn"); });
 
   $("deleteSavedBtn").addEventListener("click", () => {
     const c = currentSaved();
@@ -1017,7 +1039,8 @@
     show($("deleteForm"), true);
     $("deleteCancelBtn").focus();
   });
-  $("deleteCancelBtn").addEventListener("click", closeSavedForms);
+  $("deleteCancelBtn").addEventListener("click", () => cancelSavedForm("deleteSavedBtn"));
+  $("deleteForm").addEventListener("keydown", (e) => { if (e.key === "Escape") cancelSavedForm("deleteSavedBtn"); });
   $("deleteOkBtn").addEventListener("click", async () => {
     const target = deleteTarget;
     if (target === null) return;
@@ -1194,7 +1217,11 @@
   // The form as a search, or (`sample`) as a test of 20 pictures.
   async function startSearch(sample) {
     if ($("startBtn").disabled || $("testBtn").disabled) return;
-    const busy = (on) => { $("startBtn").disabled = $("testBtn").disabled = on; };
+    const pressed = [$("startBtn"), $("testBtn")].find(b => b === document.activeElement);
+    const busy = (on) => {
+      $("startBtn").disabled = $("testBtn").disabled = on;
+      if (!on && pressed) refocus(pressed);
+    };
     busy(true);  // at once: a second click while the sign-in check runs starts nothing
     // the "Use my saved sign-in" box must describe the address being started
     const okStart = await signinChecked();
@@ -1205,6 +1232,7 @@
     try {
       const r = await api(sample ? "/api/test" : "/api/runs", { method: "POST", body: JSON.stringify(body) });
       startWatching(r.run_id, sample ? { ...body, sample: true } : body, folderMode ? "folder" : "web");
+      focusRun = !!pressed;
     } catch (e) {
       setError($("startError"), e.message);
       busy(false);
@@ -1356,7 +1384,11 @@
   }
 
   // ---- progress --------------------------------------------------------------------------
+  let focusRun = false;  // a search was started from the keyboard: on to its Pause once that is there
+
   function setStatus(s, message) {
+    const had = focusRun || [$("pauseBtn"), $("resumeBtn"), $("cancelBtn")].includes(document.activeElement);
+    focusRun = false;
     status = s;
     const pill = $("statusPill");
     pill.className = `pill ${s}`;
@@ -1378,6 +1410,8 @@
       if (testRun) enableSetup();  // nothing was saved: the form is ready for the next try, with no New search
       refreshSnapshot();  // pick up the final error list
     }
+    // The button that had the keyboard is gone: on to the one that took its place.
+    if (had) refocus(final ? (testRun ? $("testBtn") : $("newBtn")) : s === "paused" ? $("resumeBtn") : $("pauseBtn"));
   }
 
   async function refreshSnapshot() {
@@ -2248,6 +2282,7 @@
     const sent = (r.sent[tagId] || 0) + 1;
     r.sent[tagId] = sent;
     const buttons = row.querySelectorAll("button");
+    const had = [...buttons].find(b => b === document.activeElement);
     buttons.forEach(b => b.disabled = true);  // one request per picture at a time: the last click wins on the server too
     try {
       const res = await api(`/api/history/${encodeURIComponent(r.name)}/labels`,
@@ -2271,6 +2306,7 @@
       reviewFailed(r, `Couldn't save the mark: ${e.message}`, `Couldn't save a mark in ${r.name}: ${e.message}`);
     } finally {
       buttons.forEach(b => b.disabled = false);
+      if (had && had.isConnected) refocus(had);
     }
   }
 

@@ -254,6 +254,7 @@
   </Style>
 
   <Style TargetType="ComboBox">
+    <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
     <Setter Property="Foreground" Value="{DynamicResource Text}"/>
     <Setter Property="MinHeight" Value="32"/>
     <Setter Property="SnapsToDevicePixels" Value="True"/>
@@ -265,6 +266,8 @@
                           IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}"/>
             <ContentPresenter Margin="8,3,26,3" IsHitTestVisible="False" VerticalAlignment="Center" HorizontalAlignment="Left"
                               Content="{TemplateBinding SelectionBoxItem}" ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"/>
+            <!-- Keyboard focus: a solid 2px accent ring on top of the outline. -->
+            <Border x:Name="ring" CornerRadius="8" BorderThickness="2" BorderBrush="Transparent" IsHitTestVisible="False"/>
             <Popup x:Name="PART_Popup" Placement="Bottom" IsOpen="{TemplateBinding IsDropDownOpen}"
                    AllowsTransparency="True" Focusable="False" PopupAnimation="Fade">
               <Border Background="{DynamicResource Control}" BorderBrush="{DynamicResource Border}" BorderThickness="1"
@@ -277,6 +280,9 @@
             </Popup>
           </Grid>
           <ControlTemplate.Triggers>
+            <Trigger Property="IsKeyboardFocused" Value="True">
+              <Setter TargetName="ring" Property="BorderBrush" Value="{DynamicResource Accent}"/>
+            </Trigger>
             <Trigger Property="IsEnabled" Value="False">
               <Setter Property="Opacity" Value="0.45"/>
             </Trigger>

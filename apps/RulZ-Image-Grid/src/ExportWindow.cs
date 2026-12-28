@@ -7,6 +7,7 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Threading;
@@ -80,6 +81,7 @@ namespace RulZImageGrid
 
             var scaleRow = new DockPanel();
             scaleBox = new TextBox { Width = 64, Padding = new Thickness(3, 2, 3, 2), Text = "100", HorizontalContentAlignment = HorizontalAlignment.Right };
+            AutomationProperties.SetName(scaleBox, "Scale in percent");
             scaleBox.TextChanged += (s, e) =>
             {
                 if (syncing) return;
@@ -102,6 +104,7 @@ namespace RulZImageGrid
                 VerticalAlignment = VerticalAlignment.Center,
                 Margin = new Thickness(0, 0, 10, 0),
             };
+            AutomationProperties.SetName(scaleSlider, "Scale");
             scaleSlider.ValueChanged += (s, e) => { if (!syncing) SetPercent(scaleSlider.Value, fromBox: false); };
             scaleRow.Children.Add(scaleSlider);
             opts.Children.Add(Ui.Row("Scale (% of original)", new Border()));
@@ -152,6 +155,7 @@ namespace RulZImageGrid
             q.Children.Add(qualityText);
             q.Children.Add(new TextBlock { Text = "JPG quality", VerticalAlignment = VerticalAlignment.Center, Width = 80 });
             qualitySlider = new Slider { Minimum = 10, Maximum = 100, Value = 92, TickFrequency = 1, IsSnapToTickEnabled = true, VerticalAlignment = VerticalAlignment.Center };
+            AutomationProperties.SetName(qualitySlider, "JPG quality");
             qualitySlider.ValueChanged += (s, e) => qualityText.Text = ((int)qualitySlider.Value).ToString();
             qualityText.Text = "92";
             q.Children.Add(qualitySlider);

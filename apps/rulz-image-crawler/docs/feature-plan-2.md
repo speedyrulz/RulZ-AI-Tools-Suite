@@ -168,7 +168,7 @@ unchanged; a cancelled export still writes a correct record.
 
 ### Feature 6: test on 20 pictures
 
-**You see:** a **Test on 20 pictures** button beside Crawl & Download. It uses the form as filled in and shows every
+**You see:** a **Test on 20 pictures** button beside Crawl and download. It uses the form as filled in and shows every
 picture with yes/no, confidence and reason, including clear "no" answers. Changing the confidence repaints the results at
 once. Nothing is saved to disk.
 

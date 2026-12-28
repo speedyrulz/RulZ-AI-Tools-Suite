@@ -63,6 +63,7 @@ it, and you can label the rows and columns ("Step 500", "Step 1000", "CFG 4"…)
 
 | Version | Highlights |
 | --- | --- |
+| **1.14.2** | Fixes from an audit of the screens. Pictures can be selected with the arrow keys, Home and End, and the Menu key or Shift+F10 opens their menu. In the old look every toolbar button stays in view in a narrow window, **Remove** is off until a picture is selected, and drop-downs show when they have the keyboard. Fields have names for screen readers. |
 | **1.14.1** | Fixes from an audit: with two windows open, each keeps the options you changed in the other one. **From folders** no longer makes a grid that is too big to save, and says what to choose instead. Large grids with several lines of text react faster. |
 | **1.14.0** | **Mark a detail…** shows the same area of every picture enlarged. |
 | **1.13.0** | Rows that are only as high as their own pictures, and **Crop to shape**. |

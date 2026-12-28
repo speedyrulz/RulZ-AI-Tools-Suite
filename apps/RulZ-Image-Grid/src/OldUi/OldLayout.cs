@@ -17,7 +17,7 @@ namespace RulZImageGrid
         readonly Image hintLogo = new Image { Height = 40, Opacity = 0.9, Margin = new Thickness(0, 0, 0, 18), HorizontalAlignment = HorizontalAlignment.Center };
         readonly TextBlock infoText = Ui.Dim(new TextBlock { TextWrapping = TextWrapping.Wrap, LineHeight = 20 });
         CheckBox lightCheck;
-        Button gridButton, arrangeButton;
+        Button gridButton, arrangeButton, addButton, removeButton;
         FrameworkElement emptyHint;
 
         public OldLayout(MainWindow w) : base(w) { }
@@ -43,8 +43,15 @@ namespace RulZImageGrid
             });
             left.Children.Add(appName);
             left.Children.Add(Ui.Divider());
-            left.Children.Add(Ui.Button("Add Images…", (s, e) => W.BrowseForImages(), true));
-            left.Children.Add(Ui.Button("Remove", (s, e) => W.RemoveSelected()));
+            addButton = Ui.Button("Add Images…", (s, e) => W.BrowseForImages(), true);
+            left.Children.Add(addButton);
+            removeButton = Ui.Button("Remove", (s, e) =>
+            {
+                W.RemoveSelected();
+                if (!removeButton.IsEnabled) addButton.Focus(); // the grid is empty now: the focus would be lost with this button
+            });
+            ToolTipService.SetShowOnDisabled(removeButton, true);
+            left.Children.Add(removeButton);
             left.Children.Add(Ui.Button("Clear All", (s, e) => W.ClearAll()));
             arrangeButton = Ui.Button("Arrange ▾", (s, e) => W.ShowArrangeMenu(arrangeButton));
             arrangeButton.MinWidth = 0;
@@ -78,16 +85,21 @@ namespace RulZImageGrid
             toolbar.Children.Add(right);
             var toolbarBar = Ui.Res(new Border { BorderThickness = new Thickness(0, 0, 0, 1), Child = toolbar }, Border.BackgroundProperty, "Panel");
             toolbarBar.SetResourceReference(Border.BorderBrushProperty, "Border");
-            // Where the buttons still don't all fit, the app's name makes room: the title bar says it too.
+            // Where the buttons still don't all fit, the app's name makes room: the title bar says it too. Where that isn't
+            // enough, the zoom and Light mode go to a second row. Only for a new width: the row changes the height.
             double nameWidth = 0;
             toolbarBar.SizeChanged += (s, e) =>
             {
+                if (!e.WidthChanged) return;
                 if (appName.Visibility == Visibility.Visible) nameWidth = appName.DesiredSize.Width;
                 double rest = 0;
                 foreach (UIElement c in left.Children) if (c != appName) rest += c.DesiredSize.Width;
                 foreach (UIElement c in right.Children) rest += c.DesiredSize.Width;
                 double room = toolbarBar.ActualWidth - toolbar.Margin.Left - toolbar.Margin.Right;
                 appName.Visibility = rest + nameWidth <= room ? Visibility.Visible : Visibility.Collapsed;
+                bool twoRows = rest > room;
+                DockPanel.SetDock(left, twoRows ? Dock.Top : Dock.Left);
+                right.Margin = new Thickness(0, twoRows ? 8 : 0, 0, 0);
             };
             DockPanel.SetDock(toolbarBar, Dock.Top);
             root.Children.Add(toolbarBar);
@@ -159,10 +171,14 @@ namespace RulZImageGrid
 
             p.Children.Add(Ui.Section("Grid"));
             p.Children.Add(Ui.Row("Columns", W.columnsBox));
+            AutomationProperties.SetName(W.columnsBox.Box, "Columns");
             p.Children.Add(W.keepCheck);
             p.Children.Add(Ui.Row("Padding (px)", W.paddingBox));
+            AutomationProperties.SetName(W.paddingBox.Box, "Padding (px)");
             p.Children.Add(Ui.Row("Background", W.bgCombo));
+            AutomationProperties.SetName(W.bgCombo, "Background");
             p.Children.Add(Ui.Row("Text color", W.textColorCombo));
+            AutomationProperties.SetName(W.textColorCombo, "Text color");
             p.Children.Add(W.upscaleCheck);
             p.Children.Add(Ui.Row("Row height", W.rowHeightCombo));
             AutomationProperties.SetName(W.rowHeightCombo, "Row height");
@@ -181,6 +197,7 @@ namespace RulZImageGrid
             p.Children.Add(Ui.Section("File names"));
             p.Children.Add(W.captionsCheck);
             p.Children.Add(Ui.Row("File name size (px)", W.captionFontBox));
+            AutomationProperties.SetName(W.captionFontBox.Box, "File name size (px)");
             p.Children.Add(Ui.Row("Lines of text", W.captionLinesBox));
             AutomationProperties.SetName(W.captionLinesBox.Box, "Lines of text");
             W.captionLinesBox.ToolTip = "Longer text wraps onto up to this many lines, then ends in \"…\".";
@@ -189,10 +206,13 @@ namespace RulZImageGrid
             p.Children.Add(W.colLabelsCheck);
             p.Children.Add(W.rowLabelsCheck);
             p.Children.Add(Ui.Row("Label size (px)", W.labelFontBox));
+            AutomationProperties.SetName(W.labelFontBox.Box, "Label size (px)");
 
             p.Children.Add(new TextBlock { Text = "Column labels (one per line, left → right)", Margin = new Thickness(0, 8, 0, 3) });
+            AutomationProperties.SetName(W.colLabelsBox, "Column labels");
             p.Children.Add(W.colLabelsBox);
             p.Children.Add(new TextBlock { Text = "Row labels (one per line, top → bottom)", Margin = new Thickness(0, 8, 0, 3) });
+            AutomationProperties.SetName(W.rowLabelsBox, "Row labels");
             p.Children.Add(W.rowLabelsBox);
             p.Children.Add(Ui.Dim(new TextBlock
             {
@@ -227,6 +247,13 @@ namespace RulZImageGrid
                 $"{info.Count} image{(info.Count == 1 ? "" : "s")}{(info.Gaps == 0 ? "" : $", {info.Gaps} empty slot{(info.Gaps == 1 ? "" : "s")}")} · {info.Cols} × {info.Rows} grid\n" +
                 $"Tile: {info.Tiles("0")}\n" +
                 $"Full-size output: {Math.Round(info.SavedW):N0} × {Math.Round(info.SavedH):N0} px";
+        }
+
+        public override void OnSelectionChanged(bool any)
+        {
+            if (removeButton == null) return;
+            removeButton.IsEnabled = any;
+            removeButton.ToolTip = any ? "Remove the selected image (Del)" : "Select an image first, then remove it (Del)";
         }
 
         public override void OnThemeChanged()
