@@ -230,8 +230,8 @@ smaller and every sampling step shorter. Which blocks a model can spare differs 
    my_lora.safetensors --model smaller.safetensors --out my_lora_smaller.safetensors` renumbers it and leaves out the
    parts for blocks that are gone.
 4. **Look at real renders** before you keep it, for example with a `compare` job (next section); a model's `set` gives
-   it its own fitted LoRA there. The score of the
-   block test says how much one step changes, not how the finished picture, face or sound looks.
+   it its own fitted LoRA there. The score of the block test says how much one step changes, not how the finished
+   picture, face or sound looks.
 
 In the app these are **Block test**, **Remove blocks** and **Fit a LoRA** on the **New job** page.
 
@@ -246,6 +246,23 @@ how many blocks each has and their size.
   is streamed from RAM.
 - Some models are refused, because ComfyUI expects a fixed number of blocks (Stable Diffusion 3, HiDream, OmniGen2,
   Mochi and others) or uses block numbers for something else (Chroma, Wan VACE and others).
+
+### MiniMax H3, measured
+
+The int8 reference-to-video file on 2026-12-28, 832x480, 124 frames, on an RTX PRO 6000 (one step of the full model:
+1.98 s). Four scenes, one seed each, at 20 steps and at 4 steps with the turbo LoRA fitted to each file:
+
+| Removed blocks | File | Speed per step | The clips |
+| --- | --- | --- | --- |
+| none | 20.97 GB | 1.00x | |
+| 8: `6,8-11,13,15,16` | 17.87 GB | 1.19x | No loss seen |
+| 10: `6-11,13,15,16,23` | 17.10 GB | 1.25x | No loss seen at 20 steps; a little more smearing in a busy scene at 4 steps |
+| 12: `4,6-11,13,15,16,23,24` | 16.32 GB | 1.31x | As with 10, and the action scene followed the prompt less well |
+| 16: `4,6-11,13,15,16,18,20-24` | 14.77 GB | 1.47x | Prompt not followed in the action scene; noisy textures and body errors at 4 steps |
+
+A speech recogniser understood the spoken sentence in all of them (one word differed, once). The clips are not copies of
+the full model's: the same seed gives another take, as a different seed would. The test picked 7 of the 8 blocks that
+H3-Tiny leaves out. A finetune of H3 has the same blocks, but it may miss others: test it before you rely on this list.
 
 ## Comparing several models on video
 
