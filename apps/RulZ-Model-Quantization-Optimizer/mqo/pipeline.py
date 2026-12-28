@@ -48,6 +48,20 @@ def load_job(job_path) -> tuple[dict, Path]:
     return tidy_sources(job), job_path.resolve().parent
 
 
+TARGETS = ("local", "vast", "instance")  # this PC, a vast.ai rental, a vast.ai instance the user already has
+
+
+def target_of(job: dict) -> str:
+    """``job["target"]`` (``"local"`` when it is not set); ``ValueError`` for one mqo does not know, so that a job meant
+    for another machine never runs on this PC instead."""
+    target = job.get("target")
+    if target is None or target == "":
+        return "local"
+    if not isinstance(target, str) or target not in TARGETS:
+        raise ValueError(f"unknown target {target!r} (use one of {list(TARGETS)})")
+    return target
+
+
 def run_dir_for(job: dict, job_dir) -> Path:
     out = (job.get("output") or {}).get("dir") or f"runs/{job.get('name', 'run')}"
     p = Path(out)
