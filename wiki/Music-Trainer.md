@@ -1201,9 +1201,9 @@ a LoRA, LoKr or DoRA run goes on from its last checkpoint like this.
 ## Recent versions
 
 - **0.33.8:** **Speed fixes from an audit, for the graphics card.** **Prepare** finds the BPM on the GPU instead of the
-  processor. For **ACE-Step 1.5** songs are encoded without loading the whole model (in a test with a small stand-in 311 MB
-  of memory instead of 1,415 MB), and the audio decoder is read from disk once per run, not again for every set of samples.
-  Not yet tried on a real graphics card.
+  processor: BPM and key of 11 songs (about 18 minutes of music) took 20 seconds instead of 64 on an RTX 3090, with the
+  same BPM for every song. For **ACE-Step 1.5** songs are encoded without loading the whole model: with the 2B model that
+  part holds 1.1 GB of memory instead of 4.5 GB, and the encodings are the same.
 - **0.33.7:** **Speed fixes from an audit.** In **Try it** the song you are listening to plays on while the next ones
   are rendered. The **Fleet** tab no longer stops the whole WebUI while a slow or unreachable downloads folder answers;
   what a click did shows as soon as it has. A long loss curve in the **Monitor** is redrawn every few seconds instead of

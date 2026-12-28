@@ -568,17 +568,13 @@ class AceStepAcousticStage(Stage):
             self.null_condition = self._condition_model.null_condition_emb.detach().float().cpu().clone()
         return self._condition_model
 
-    def release_encoders(self, keep_codec: bool = False) -> None:
-        """Drop the VAE, text encoder and condition model after caching (the trainable model, if loaded, stays).
-        `keep_codec` (after a render set) moves the VAE to system RAM instead of dropping it, so the next set does not
-        read it from disk again."""
+    def release_encoders(self) -> None:
+        """Drop the VAE, text encoder and condition model after caching (the trainable model, if loaded, stays)."""
         self._text_encoder = self._tokenizer = None
         if self._condition_model is not None and self._condition_model is self.model:
             self.model.encoder.to("cpu")  # the trainable model keeps its condition encoder off the GPU
         self._condition_model = None
-        if keep_codec and hasattr(self.codec, "offload"):
-            self.codec.offload()
-        elif hasattr(self.codec, "release"):
+        if self.codec is not None and hasattr(self.codec, "release"):
             self.codec.release()
         gc.collect()
         if torch.cuda.is_available():
@@ -864,9 +860,8 @@ class AceStepAcousticStage(Stage):
         `prompts` are dicts with `name`, `caption` and `lyrics`. `steps` and `guidance` apply to base and sft; turbo
         uses its own sampler settings. During training only the decoder and `null_condition_emb` are on the device:
         the condition encoder is there only while it runs (once per prompt), and the audio tokenizer / detokenizer, whose
-        output only covers use, do not run. After each render set the text encoder is dropped and the VAE moved to
-        system RAM. The caller puts the nets in eval mode (`rulzmusic.core.loop.eval_mode`). Returns [{"step", "name",
-        "path", "seconds"}].
+        output only covers use, do not run. The text encoder and VAE are freed after each render set. The caller puts the
+        nets in eval mode (`rulzmusic.core.loop.eval_mode`). Returns [{"step", "name", "path", "seconds"}].
         """
 
         import soundfile as sf
@@ -906,7 +901,7 @@ class AceStepAcousticStage(Stage):
                     self._prompt_encodings.popitem(last=False)
                 encoded = [tuple(t.to(device) for t in found[key]) for key in keys]
                 if self._reloadable():
-                    self.release_encoders(keep_codec=True)  # the text encoder is not needed again until the next set
+                    self.release_encoders()  # the text encoder is not needed again until the next render set
                 restore = _on_device_while_running(model.encoder, device)
                 silence = self.silence_latent().to(device, dtype)
                 if silence.shape[1] < length:
@@ -943,4 +938,6 @@ class AceStepAcousticStage(Stage):
             if restore is not None:
                 restore()
             if self._reloadable():
-                self.release_encoders(keep_codec=True)  # the VAE waits in system RAM for the next render set
+                # the text encoder and VAE are freed after each render set. (Kept in system RAM the VAE saved 0.15 s,
+                # but its first decode then reserved 0.8 GB more VRAM: 7.3 instead of 6.5 GB on an RTX 3090.)
+                self.release_encoders()
