@@ -141,15 +141,20 @@ export function speechParts(text: string, max = 280): string[] {
   return parts
 }
 
-/** A 16-bit mono WAV file from float samples in [-1, 1]. */
-export function encodeWav(samples: Float32Array, sampleRate: number): Uint8Array {
-  const buf = new ArrayBuffer(44 + samples.length * 2)
+/** A float sample in [-1, 1] as a 16-bit one (clamped; storing it cuts the fraction and makes NaN 0). */
+export function pcm16(sample: number): number {
+  const s = Math.max(-1, Math.min(1, sample))
+  return s < 0 ? s * 0x8000 : s * 0x7fff
+}
+
+/** Writes the 44-byte header of a 16-bit mono WAV file with `samples` samples at the start of `buf`. */
+export function writeWavHeader(buf: ArrayBuffer, samples: number, sampleRate: number): void {
   const v = new DataView(buf)
   const str = (o: number, s: string): void => {
     for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i))
   }
   str(0, 'RIFF')
-  v.setUint32(4, 36 + samples.length * 2, true)
+  v.setUint32(4, 36 + samples * 2, true)
   str(8, 'WAVE')
   str(12, 'fmt ')
   v.setUint32(16, 16, true)
@@ -160,11 +165,15 @@ export function encodeWav(samples: Float32Array, sampleRate: number): Uint8Array
   v.setUint16(32, 2, true)
   v.setUint16(34, 16, true)
   str(36, 'data')
-  v.setUint32(40, samples.length * 2, true)
-  for (let i = 0; i < samples.length; i++) {
-    const s = Math.max(-1, Math.min(1, samples[i]))
-    v.setInt16(44 + i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true)
-  }
+  v.setUint32(40, samples * 2, true)
+}
+
+/** A 16-bit mono WAV file from float samples in [-1, 1]. */
+export function encodeWav(samples: Float32Array, sampleRate: number): Uint8Array {
+  const buf = new ArrayBuffer(44 + samples.length * 2)
+  writeWavHeader(buf, samples.length, sampleRate)
+  const v = new DataView(buf)
+  for (let i = 0; i < samples.length; i++) v.setInt16(44 + i * 2, pcm16(samples[i]), true)
   return new Uint8Array(buf)
 }
 

@@ -71,7 +71,9 @@ export const useJobWatch = create<JobWatchStore>((set, get) => {
   let unsaid: Watched[] = []
 
   const put = (w: Watched): void => {
-    const jobs = { ...get().jobs, [w.job.id]: w }
+    // Of an ended writing job only its end matters here; its texts can be long, and useJobs has them while they are needed.
+    const kept: Watched = w.kind === 'writing' && w.status !== 'running' ? { ...w, job: { ...w.job, result: null, partial: '' } } : w
+    const jobs = { ...get().jobs, [w.job.id]: kept }
     const ended = Object.values(jobs).filter((x) => x.status !== 'running' && !x.held)
     for (let i = 0; i < ended.length - KEEP_ENDED; i++) delete jobs[ended[i].job.id]
     set({ jobs })

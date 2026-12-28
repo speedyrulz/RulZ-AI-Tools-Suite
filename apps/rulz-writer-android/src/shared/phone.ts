@@ -5,7 +5,7 @@
 // Transport (same shape as RulZ Coding Agent's phone access): a WebSocket on this computer's Tailscale
 // address only, path PHONE_PATH, port setting phonePort (default PHONE_DEFAULT_PORT).
 //
-// Phone → computer:  { t: 'hello', token, device, protocol }   then   { t: 'invoke', id, channel, args }
+// Phone → computer:  { t: 'hello', token, device, protocol, features? }   then   { t: 'invoke', id, channel, args }
 // Computer → phone:  { t: 'welcome', protocol, version, name }  { t: 'result', id, ok, value | error }
 //                    { t: 'event', channel, payload }           { t: 'denied', reason }
 //
@@ -18,6 +18,7 @@ import type {
   NovelAction,
   NovelChange,
   NovelIpcInvoke,
+  NovelProjectState,
   OutlineChaptersReply,
   OutlineScenesReply,
   RewriteVariant,
@@ -33,12 +34,20 @@ export const PHONE_DEFAULT_PORT = 7421
 /** Pairing link scheme: rulzwriter://pair?host=…&port=…&token=…&name=… */
 export const PHONE_LINK_SCHEME = 'rulzwriter'
 
+/**
+ * What a phone can take beyond protocol 1, named in its hello. An older phone names nothing and is sent everything as
+ * before; an older computer does not look at it.
+ *
+ * 'words': the phone takes 'novel:words' (PhoneWordsChange) in place of a whole project state.
+ */
+export const PHONE_FEATURE_WORDS = 'words'
+
 // ---------------------------------------------------------------------------------------------
 // Wire messages
 // ---------------------------------------------------------------------------------------------
 
 export type PhoneToComputer =
-  | { t: 'hello'; token: string; device: string; protocol: number }
+  | { t: 'hello'; token: string; device: string; protocol: number; features?: string[] }
   | { t: 'invoke'; id: string; channel: string; args: unknown[] }
 
 export type ComputerToPhone =
@@ -47,6 +56,27 @@ export type ComputerToPhone =
   | { t: 'result'; id: string; ok: false; error: string }
   | { t: 'event'; channel: PhoneEventChannel; payload: unknown }
   | { t: 'denied'; reason: string }
+
+/** A project state as a phone gets it. */
+export interface PhoneProjectState extends NovelProjectState {
+  /**
+   * Stands for everything in this state but `words`: two states with the same mark differ in nothing else. Only sent to a
+   * phone that named PHONE_FEATURE_WORDS, with every state (in an event or as an answer).
+   */
+  mark?: string
+}
+
+/**
+ * 'novel:words': a project's state changed in nothing but its word counts, as after every save of a scene. Sent in place
+ * of the state to a phone that named PHONE_FEATURE_WORDS and whose last state of the project, on this connection, had the
+ * same mark. The phone looks at the mark too: with another one it asks for the whole state.
+ */
+export interface PhoneWordsChange {
+  folder: string
+  mark: string
+  /** The word counts of all scenes (NovelProjectState.words). */
+  words: Record<string, number>
+}
 
 // ---------------------------------------------------------------------------------------------
 // Status and pairing (computer side, shown in LLM Suite's Settings)
@@ -287,6 +317,8 @@ export const PHONE_INVOKE: ReadonlySet<string> = new Set<string>([
 // S2 (chapter guide): an older phone ignores the two plan events.
 export type PhoneEventChannel =
   | 'novel:changed'
+  // Made by the phone server out of 'novel:changed', only for phones that named PHONE_FEATURE_WORDS.
+  | 'novel:words'
   | 'writing:job'
   | 'adventure:job'
   | 'adventure:changed'
@@ -297,6 +329,7 @@ export type PhoneEventChannel =
   // S3 (scene loop): an older phone has no listener for these and ignores them.
   | 'guided:sceneJob'
   | 'guided:sceneChanged'
+/** The events of this app that phones are sent. ('novel:words' is none: the phone server makes it itself.) */
 export const PHONE_EVENTS: ReadonlySet<string> = new Set<PhoneEventChannel>([
   'novel:changed',
   'writing:job',
@@ -319,6 +352,7 @@ export type PhoneInvokeChannel = keyof PhoneInvoke
 
 export interface PhoneEvents extends AdventureIpcEvents, GuidedIpcEvents {
   'novel:changed': NovelChange
+  'novel:words': PhoneWordsChange
   'writing:job': WritingJob
 }
 

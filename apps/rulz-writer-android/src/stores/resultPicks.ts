@@ -3,18 +3,14 @@ import { create } from 'zustand'
 import type { NovelAction } from '@shared/novel'
 import type { WritingJob } from '@shared/phone'
 import type { PickState } from '../lib/partial'
+import { keptPref, type KeptPref } from '../lib/keptPref'
 import { retryNotes } from '../lib/savedNotes'
-import { loadPref, savePref } from '../lib/native'
 import { link } from '../lib/remote'
 import { useSavedNotes } from './savedNotes'
 
 // What the owner chose from AI results: the parts left out, and text typed over them, per job and alternative. Kept on
 // the phone until the result is accepted or rejected. When the computer forgets the job first (it keeps jobs only while
 // it runs, at most 50), text typed by hand stays as "Your kept text". Nothing is sent anywhere.
-
-const PREF = 'resultPicks'
-const WRITE_PAUSE_MS = 500
-const RETRY_MS = 5000
 
 /** The project and scene a result belongs to, by the names they have now. */
 export interface PickPlace {
@@ -81,13 +77,6 @@ export const pickKey = (computerId: string, jobId: string, alt: number): string 
 /** Text typed by hand that would be lost with the choice. */
 export const typedText = (p: PickState | undefined): string => (p?.edit?.trim() ? p.edit : '')
 
-/** The stored value was read. While it can't be, nothing is written: that would replace choices never seen. */
-let known = false
-let reading: Promise<void> | null = null
-let timer: ReturnType<typeof setTimeout> | null = null
-let changed = false
-let told = false
-let writing: Promise<void> = Promise.resolve()
 /**
  * Jobs accepted or rejected while the stored choices could not be read: those must not come back. True: text typed in
  * them was never on screen, so it is kept.
@@ -106,21 +95,27 @@ function keepText(kept: Record<string, KeptText>, p: ResultPick): void {
   kept[id] = { id, computerId, folder, ...(projectId !== undefined ? { projectId } : {}), jobId, alt, label, sceneId, ...(sceneTitle !== undefined ? { sceneTitle } : {}), text, at }
 }
 
-async function read(): Promise<void> {
-  let failed = false
-  const onTrouble = (why: string): void => {
-    if (why === 'failed') failed = true
-    else toast.error('Some of the text you typed for AI results is damaged and could not be read. It was put aside on the phone, not deleted.')
+const pref: KeptPref = keptPref<Stored>({
+  key: 'resultPicks',
+  pauseMs: 500,
+  check: (v) => sanitizePicks(v),
+  join: (stored) => {
+    if (stored) useResultPicks.setState((now) => merged(stored, now))
+    goneJobs.clear()
+  },
+  value: () => {
+    const { picks, kept } = useResultPicks.getState()
+    return { picks, kept }
+  },
+  onDamaged: () => void toast.error('Some of the text you typed for AI results is damaged and could not be read. It was put aside on the phone, not deleted.'),
+  // The owner is told once, when typed text is at stake.
+  onStuck: () => {
+    const { picks, kept } = useResultPicks.getState()
+    if (!Object.values(picks).some(typedText) && Object.keys(kept).length === 0) return false
+    toast.error('The phone could not keep the text you changed in an AI result. It is tried again. Until then, keep the app open or copy the text.')
+    return true
   }
-  const stored = await loadPref<Stored | null>(PREF, null, onTrouble, (v) => sanitizePicks(v))
-  if (failed) {
-    timer ??= setTimeout(() => void useResultPicks.getState().flush(), RETRY_MS)
-    return
-  }
-  known = true
-  if (stored) useResultPicks.setState((now) => merged(stored, now))
-  goneJobs.clear()
-}
+})
 
 /** What was read from the phone joined with what was done before it could be read. No typed text gets lost in it. */
 function merged(stored: Stored, now: Stored): Stored {
@@ -137,24 +132,8 @@ function merged(stored: Stored, now: Stored): Stored {
     for (let n = 2; id in kept; n++) id = `${k.id}\n${n}`
     kept[id] = { ...k, id }
   }
-  if (Object.keys(kept).length > Object.keys(stored.kept).length || goneJobs.size) note()
+  if (Object.keys(kept).length > Object.keys(stored.kept).length || goneJobs.size) pref.note()
   return { picks: { ...picks, ...now.picks }, kept }
-}
-
-/** Something is to be written. */
-function note(pause = WRITE_PAUSE_MS): void {
-  changed = true
-  timer ??= setTimeout(() => void useResultPicks.getState().flush(), pause)
-}
-
-/** It could not be read or written: tried again, and the owner is told once when typed text is at stake. */
-function trouble(): void {
-  const { picks, kept } = useResultPicks.getState()
-  if (!told && (Object.values(picks).some(typedText) || Object.keys(kept).length > 0)) {
-    told = true
-    toast.error('The phone could not keep the text you changed in an AI result. It is tried again. Until then, keep the app open or copy the text.')
-  }
-  note(RETRY_MS)
 }
 
 export const useResultPicks = create<ResultPicksStore>((set, get) => {
@@ -168,7 +147,7 @@ export const useResultPicks = create<ResultPicksStore>((set, get) => {
       // As the computer made it: there is nothing to remember.
       if (!before) return
       set({ picks: others })
-      return note()
+      return pref.note()
     }
     const { folder, id: jobId, label, request } = job
     const { projectId = before?.projectId, sceneTitle = before?.sceneTitle } = place
@@ -191,7 +170,7 @@ export const useResultPicks = create<ResultPicksStore>((set, get) => {
       at: Date.now()
     }
     set({ picks: { ...others, [key]: next } })
-    note()
+    pref.note()
   }
 
   /** Takes choices away. Typed text stays as kept text where `keep` says so. */
@@ -205,32 +184,15 @@ export const useResultPicks = create<ResultPicksStore>((set, get) => {
       if (keep(p)) keepText(kept, p)
     }
     set({ picks, kept })
-    note(0)
+    pref.note(0)
   }
 
   return {
     picks: {},
     kept: {},
 
-    ready: async () => {
-      if (!known) await (reading ??= read().finally(() => (reading = null)))
-    },
-
-    flush: async () => {
-      if (timer) clearTimeout(timer)
-      timer = null
-      await get().ready()
-      if (!known && changed) trouble()
-      if (!known || !changed) return writing
-      changed = false
-      // One write at a time, so an older one never lands after a newer one.
-      writing = writing.then(async () => {
-        const { picks, kept } = get()
-        if ((await savePref(PREF, { picks, kept })) === false) trouble()
-        else told = false
-      })
-      return writing
-    },
+    ready: pref.ready,
+    flush: pref.flush,
 
     setOff: (job, alt, original, off, of, place) =>
       change(job, alt, original, place, (p) => (p?.edit !== undefined ? p : { off: [...off].sort((a, b) => a - b), of })),
@@ -239,13 +201,13 @@ export const useResultPicks = create<ResultPicksStore>((set, get) => {
 
     drop: (jobId) => {
       const computerId = pickComputer()
-      if (!known && !goneJobs.has(jobKey(computerId, jobId))) goneJobs.set(jobKey(computerId, jobId), false)
+      if (!pref.known && !goneJobs.has(jobKey(computerId, jobId))) goneJobs.set(jobKey(computerId, jobId), false)
       settle((p) => p.computerId === computerId && p.jobId === jobId, () => false)
     },
 
     accepted: (jobId, alt, typed) => {
       const computerId = pickComputer()
-      if (!known) goneJobs.set(jobKey(computerId, jobId), true)
+      if (!pref.known) goneJobs.set(jobKey(computerId, jobId), true)
       settle((p) => p.computerId === computerId && p.jobId === jobId, (p) => p.alt !== alt)
       // The computer forgot the job while its text was being saved: that text is in the scene now. (Any other is not.)
       for (const k of Object.values(get().kept)) if (k.computerId === computerId && k.jobId === jobId && k.alt === alt && k.text === typed) get().deleteKept(k.id)
@@ -267,16 +229,16 @@ export const useResultPicks = create<ResultPicksStore>((set, get) => {
         if (text.trim() && kept[key]?.text !== text) kept[key] = { id: key, computerId, folder, jobId, alt: -1, label: `Note for Retry, ${label}`, sceneId, text, at: Date.now() }
       }
       set({ kept })
-      note(0)
+      pref.note(0)
       await get().flush()
       // Let go only once it is safe under the kept texts; else the next listing tries again.
-      if (known && !changed) for (const n of notes) useSavedNotes.getState().setDraft(n.key, undefined)
+      if (pref.known && !pref.changed) for (const n of notes) useSavedNotes.getState().setDraft(n.key, undefined)
     },
 
     deleteKept: (id) => {
       const { [id]: _deleted, ...kept } = get().kept
       set({ kept })
-      note(0)
+      pref.note(0)
     }
   }
 })
