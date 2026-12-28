@@ -1,0 +1,32 @@
+name: One-off speed checks on Windows
+on:
+  push:
+    branches: ['claude/optimistic-goldberg-ox8bfw']
+    paths: ['.github/tmp/**', '.github/workflows/tmp-speed-windows.yml']
+permissions:
+  contents: read
+jobs:
+  trainer-start:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: new
+      - uses: actions/checkout@v4
+        with:
+          path: old
+          ref: 16852e47f3a7235f2967d9a30822e194e7356b72
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install PyTorch's CUDA build, as install.bat does, and the test requirements
+        run: |
+          python -m pip install --quiet torch==2.16.0 torchvision==0.29.2 --index-url https://download.pytorch.org/whl/cu130
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Get-Content new/apps/RulzTrainer/tests/requirements-ci.txt | Where-Object { $_ -notmatch '^(torch|torchvision)==|^--' } | Set-Content req.txt
+          python -m pip install --quiet -r req.txt pystray matplotlib
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          (Get-CimInstance Win32_Processor | Select-Object -First 1).Name
+          python -c "import torch; print(torch.__version__, torch.version.cuda, torch.cuda.is_available())"
+      - run: python new/.github/tmp/trainer_start.py old new
