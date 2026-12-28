@@ -8,6 +8,12 @@ from a measurement and compare the result with the original.
 
 ## Recent versions
 
+- **0.4.7**: Speed fixes from an audit. The Jobs page no longer reads the log of every finished job again every 1.5
+  seconds: with 200 finished jobs one refresh takes 6 ms instead of 337 ms (measured on a Linux server's processor). The
+  all-int8 reference and further builds of one job copy the layers that were just made instead of computing them again,
+  and int8 needs about a quarter less processor time; the files are the same byte for byte. A second build of the same
+  model does not read the whole file again for its checksum (on the command line: `mqo build --sha-cache FILE`). A
+  Civitai model that is already there is read in full only once for its check.
 - **0.4.6**: Fixes from an audit of the screens. **Mix** and **Verify** say "Opened" only when the file could really be
   opened, and the line goes away when you open something else. Buttons and fields show clearly when they have the
   keyboard, and the chosen mode is easier to read. (0.4.5 was not released.)
