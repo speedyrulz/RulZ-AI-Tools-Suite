@@ -18,7 +18,7 @@ from PySide6.QtGui import QColor, QImage, QImageReader
 
 from captioner import backend, model as model_mod, winjob
 from captioner.model import (ImageModel, caption_clashes, collect_images, decode_caption, load_entries,
-                             natural_key, sort_key)
+                             sort_key)
 
 APP_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -422,9 +422,9 @@ def test_add_paths_dedupes_case_insensitively(tmp_path):
     assert len(m.items) == 1
 
 
-def test_natural_key_handles_any_digits():
+def test_sort_key_handles_any_digits():
     names = ["img10.png", "img2.png", "1²2.png", "img٣.png", "Img1.png"]  # ² is "digit" to isdigit() only
-    assert sorted(names, key=natural_key) == ["1²2.png", "Img1.png", "img2.png", "img٣.png", "img10.png"]
+    assert sorted(names, key=sort_key) == ["1²2.png", "Img1.png", "img2.png", "img٣.png", "img10.png"]
 
 
 def test_sort_key_keeps_folders_together():
