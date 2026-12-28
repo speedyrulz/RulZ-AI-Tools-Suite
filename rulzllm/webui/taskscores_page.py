@@ -682,7 +682,8 @@ def build_section(st: Any, get_run_dir: Callable[[], Path | None]) -> Callable[[
                     .props("outlined dense").classes("flex-1 min-w-0").mark("ts-adapter")
                 scale_in = ui.number("Strength", value=1.0, min=-MAX_SCALE, max=MAX_SCALE) \
                     .props("outlined dense step=any").classes("w-28 rz-num").mark("ts-scale")
-                remove_btn = button(icon="close", kind="ghost").props("round dense").mark("ts-remove")
+                remove_btn = button(icon="close", kind="ghost").props('round dense aria-label="Remove this adapter"') \
+                    .mark("ts-remove")
                 with remove_btn:
                     ui.tooltip("Remove this adapter")
         entry = {"row": row, "adapter": adapter_sel, "scale": scale_in, "remove": remove_btn}
