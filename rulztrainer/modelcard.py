@@ -33,10 +33,28 @@ from . import combined as CB
 from . import runreport
 from .savemeta import _clean, _is_path
 
-try:  # imported here so a test can replace them; the hub is only reached by repo_state() and upload_card()
-    from huggingface_hub import CommitOperationAdd, HfApi
-except Exception:  # noqa: BLE001
-    CommitOperationAdd = HfApi = None
+_HUB = ("CommitOperationAdd", "HfApi")
+
+
+def __getattr__(name: str):
+    """CommitOperationAdd and HfApi, names of this module so a test can replace them (None without huggingface_hub).
+    huggingface_hub is imported when one is first asked for, not with this module: the WebUI imports it at every start,
+    and only repo_state() and upload_card() reach the hub."""
+    if name not in _HUB:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    try:
+        import huggingface_hub
+
+        value = getattr(huggingface_hub, name)
+    except Exception:  # noqa: BLE001
+        value = None
+    return globals().setdefault(name, value)
+
+
+def _hub(name: str):
+    """One of _HUB as this module has it now (__getattr__ is asked for modelcard.X, not for a plain X in here)."""
+    return globals()[name] if name in globals() else __getattr__(name)
+
 
 FORMAT = "rulz-model-card"
 VERSION = 1
@@ -1076,9 +1094,9 @@ def _api(token, api_factory):
     dialog's)."""
     if api_factory is not None:
         return api_factory(token or None)
-    if HfApi is None:
+    if _hub("HfApi") is None:
         raise CardError("huggingface_hub is not installed")
-    return HfApi(token=token or None)
+    return _hub("HfApi")(token=token or None)
 
 
 def repo_state(repo_id: str, token: str | None = None, api_factory=None) -> dict:
@@ -1171,7 +1189,8 @@ def upload_card(card_dir, repo_id: str, token: str | None, private: bool, messag
     (held: the caller holds it). Never retries. A failure after the checks raises UploadFailed with what may be on the
     hub (its .outcome), from the phase it reached: before or in creating the repo, nothing; in the commit, unknown
     unless the hub refused it (a 4xx answer)."""
-    if CommitOperationAdd is None:
+    add = _hub("CommitOperationAdd")
+    if add is None:
         raise CardError("huggingface_hub is not installed")
     if not isinstance(confirmed, dict):
         raise CardError("Not uploaded: there is no confirmation of what would be sent.")
@@ -1192,8 +1211,7 @@ def upload_card(card_dir, repo_id: str, token: str | None, private: bool, messag
         if any(confirmed.get(k) != now[k] for k in ("exists", "private", "create_private")):
             raise CardError("Not uploaded: the repo or its visibility changed after you confirmed. Confirm again.")
         api = _api(token, api_factory)
-        ops = [CommitOperationAdd(path_in_repo=rel, path_or_fileobj=str(card_dir / rel))
-               for rel in manifest["upload"]]
+        ops = [add(path_in_repo=rel, path_or_fileobj=str(card_dir / rel)) for rel in manifest["upload"]]
         created = False
         if not now["exists"]:
             _create_repo(api, repo_id, bool(private), token, api_factory)
