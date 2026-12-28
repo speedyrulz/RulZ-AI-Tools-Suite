@@ -7368,6 +7368,36 @@ slower: 144 seconds for one 3072 x 3072 layer on CPU.
 | `psoft_scales` | `true` | Train the two scale vectors along with the rotation. |
 | `psoft_orthogonal` | `true` | Keep the rotation orthogonal with Cayley. False uses I + rot, a free matrix. |
 
+## NoRA (`lora_init: nora_init` and `nora`, 5.34.0)
+
+NoRA (Normalized Low-Rank Adaptation, arXiv 2608.31036; the authors' code github.com/Joluck/NoRA, MIT) normalises a
+LoRA's `lora_down` (A, `[rank, in]`) so that each input column has length 1 over the rank dimension:
+`Norm(A) = A / (||A||_col + 1e-6)`. The authors measured it on language models only. It is not yet measured in RulZ AI
+Trainer, so race it before relying on it.
+
+- `lora_init: nora_init`: A is normalised once, right after the usual random start. From then on it is an ordinary LoRA.
+- `lora_init: nora`: the raw A stays the trained parameter, and every use of it takes Norm(A), with gradients through
+  it. Every LoRA file holds Norm(A), B and the unchanged alpha: a normal LoRA that loads anywhere.
+
+**Use a much lower learning rate.** Norm(A) is much larger than the usual random A, so the same learning rate changes
+the model far faster: about `sqrt(3 x in / rank)` times, roughly 34 times at rank 16 on a layer with 6,144 inputs. For a
+LoRA that trains at 1e-4, try 3e-6 to 1e-5, with alpha = rank (the authors' advice; nothing enforces it). The run logs
+this once; no learning rate is changed for you.
+
+<details><summary>What is refused, resume and races</summary>
+
+- Both need `network_type: lora` (DoRA is fine) and are refused for a fine-tune.
+- `nora` is also refused with the Keel optimizers and Hull, the Wan 2.2 A14B expert pair, `resume_from` (a finished file
+  no longer holds the raw A: use `resume_state`), `weight_noise_mode: absolute` when weight noise is on, and in a relay
+  race whose rows are not all `nora`.
+- A training state of a `nora` run holds the raw A in `adapter_native.safetensors` and continues only as a `nora` run,
+  whatever `resume_force` says.
+- **Races.** Put `lora_init` in a row ("LoRA start" group). Rows with one seed share the random draw, so `default`,
+  `nora_init` and `nora` rows differ only in what is done with it.
+- The saved file records its start in `rulztrainer_lora_init`, and the model card gets one line.
+
+</details>
+
 ## EVA start (`lora_init: eva`, 4.54.0)
 
 A plain LoRA starts with `lora_down` (A) random and `lora_up` (B) zero. EVA (Explained Variance Adaptation, arXiv
@@ -7381,7 +7411,7 @@ FID 450-500, while EVA only sets A). The PCA is ported from PEFT's EVA (Apache-2
 
 <details><summary>Settings, rank redistribution, cost, races and files</summary>
 
-- **Settings.** `lora_init: default | eva` (LoRA only; refused with every other `network_type` (LoKr, OFT, LoHa,
+- **Settings.** `lora_init: eva` (LoRA only; refused with every other `network_type` (LoKr, OFT, LoHa,
   GLoRA, ...), a fine-tune and the Wan 2.2 A14B expert pair; DoRA is fine).
   - Ignored while `lora_init` is `default`: `eva_batches` (32, the most batches read; the pass stops sooner when every
     layer has settled, and needs at least 2), `eva_rho` (2.0, 1 to 8), `eva_tau` (0.99: a layer has settled when the

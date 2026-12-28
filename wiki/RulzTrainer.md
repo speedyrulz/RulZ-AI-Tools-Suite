@@ -54,7 +54,7 @@ Model details, download sizes and how much graphics memory each needs are in
   kinds are in [Training options](RulzTrainer-Training-options#adapter):
   - BOFT, LoHa, GLoRA, DeLoRA, PSOFT and HRA
   - the combined kinds OFT + LoRA, OFT + LoKr, LoRA + LoKr and OFT + LoRA + LoKr
-  - an EVA start for LoRA
+  - an EVA start for LoRA, and the NoRA starts (`lora_init: nora_init` and `nora`)
 - **Self-tuning optimizers**: Automagic 3 and 5 (ported from ai-toolkit) and Keel (Automagic 5 or 3 tuned for
   character LoRAs) find the learning rate themselves.
 - **Likeness probes**: every few steps it renders a headshot and a full-body image and scores them against your
@@ -82,6 +82,7 @@ The newest versions in short. The boxes under the table hold the details and eve
 
 | Version | What changed |
 | --- | --- |
+| 5.34.0 | NoRA: two new ways to start and train a LoRA, off by default. They need a much lower learning rate. |
 | 5.33.1 | The ComfyUI likeness node keeps its body model on the GPU for a whole batch instead of moving it for each picture. |
 | 5.33.0 | **Workflows and vast.ai: you see what a rented machine downloads.** Before its first step a run on a rented machine shows what it does, such as the model file it downloads and how far that is, instead of "step 0 of ?". When you stop a workflow's training, the LoRA files it saved are copied into the folder of that step, under `saved-so-far`. |
 | 5.32.4 | **Speed fixes from an audit, for vast.ai.** Saving samples to Google Drive at the end of a run is quicker, so a finished rental bills for less time: small files go together, 320 pictures with 7 calls to the rental instead of 320. As before, a rental is only destroyed when Google shows every file. Sending a model uses one connection instead of a new one every 64 MB, goes on where it was after a drop, and **Cancel** works at once. Watching a rental uses about a third of the upload. (Counted with a simulated rental.) |
@@ -138,6 +139,12 @@ The newest versions in short. The boxes under the table hold the details and eve
 
 <details><summary>Details of 5.x and 4.170</summary>
 
+- **5.34.0: NoRA, two new LoRA starts.** Both normalise the LoRA's `lora_down` (arXiv 2608.31036) and are off by default.
+  - `lora_init: nora_init` does it once at the start; `lora_init: nora` does it in every use while training. The files are
+    normal LoRAs.
+  - They need a much lower learning rate: where a LoRA trains at 1e-4, try 3e-6 to 1e-5.
+  - Not yet tested on real weights: race them against the default start. See
+    [Training options](RulzTrainer-Training-options#adapter).
 - **5.32.0: Samples and probes render the way Fizgig renders its previews.**
   - A new setup uses Fizgig's preview models, LoRAs, strengths, steps, CFG and samplers for MOSS-Image, Krea 2, Anima, Z-Image Base, FLUX 3 Klein, MiniMax H3 and SDXL. Likeness probes use the same, at Fizgig's preview size (1024 for most models). The full table is under [Samples](RulzTrainer-Training-options#samples).
   - **Setups you saved and runs you resume do not change.** A new **Preview recipe** choice in the Samples settings switches between *Fizgig* and *Classic*.

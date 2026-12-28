@@ -290,6 +290,26 @@ other kinds are for racing against it.
 
 </details>
 
+<details><summary>NoRA (`lora_init: nora_init` and `nora`)</summary>
+
+- **NoRA** (Normalized Low-Rank Adaptation, arXiv 2608.31036, 5.34.0, LoRA only, DoRA works) normalises `lora_down` so
+  that each input column has length 1 over the rank. In the setup it is under **LoRA start**.
+  - `nora_init` (NoRA init): normalised once, right after the usual random start; from then on an ordinary LoRA.
+  - `nora` (NoRA): normalised in every use while training. The saved file holds the normalised matrix, so it is a normal
+    LoRA that loads anywhere.
+  - **Use a much lower learning rate.** The normalised matrix is much larger than the usual random one, so the same
+    learning rate changes the model far faster: roughly 34 times at rank 16 on a layer with 6,144 inputs. Where a LoRA
+    trains at 1e-4, try 3e-6 to 1e-5, with alpha = rank. The run's log says so; no learning rate is changed for you.
+  - Both are refused with other adapter kinds and with a fine-tune.
+  - `nora` is also refused with the Keel optimizers and Hull, on the Wan 2.2 A14B expert pair, with `resume_from` and
+    with `weight_noise_mode: absolute`.
+  - Continue a `nora` run from its training state (`resume_state`), only as a `nora` run.
+  - In a race, set it per row, each with its own learning rate; in a relay race every row is `nora` or none is.
+  - The evidence is from language models only. It has not been tested on real diffusion weights yet, so race it against
+    the default start.
+
+</details>
+
 <details><summary>EVA start (`lora_init: eva`)</summary>
 
 - **EVA start** (`lora_init: eva`, 4.54.0, LoRA only, DoRA works): instead of a random `lora_down`, a short pass over

@@ -111,6 +111,7 @@ from . import combined as CB
 from . import delora as delora_mod
 from . import hra
 from . import lycoris_kinds as LY
+from . import nora as nora_mod
 from . import psoft as _psoft
 from .atomic import save_safetensors
 from .boft import boft_delta, boft_shape
@@ -608,6 +609,14 @@ class LoRALinear(nn.Module):
         self.fused_lora = False  # fold a plain LoRA into the frozen layer's int8 W8A8 kernels (configure_fused_lora)
         # the same over a native-FP4 nvfp4 layer: its FP4 path, with the stabilizer (configure_nvfp4_fused_lora)
         self.nvfp4_fused_lora = False
+        # lora_init: nora (nora.py): every computing use of lora_down takes Norm(A) (effective_down), while the raw A
+        self.nora = False  # stays the trained parameter
+
+    def effective_down(self) -> torch.Tensor:
+        """The lora_down the layer computes with: the parameter itself, or Norm of it with `nora` on (made anew for
+        each use, never kept: A trains)."""
+        a = self.lora_down.weight
+        return nora_mod.normalize(a) if self.nora else a
 
     # ---- the adapter API (both kinds)
     def adapter_params(self) -> dict[str, nn.Parameter]:
@@ -734,6 +743,8 @@ class LoRALinear(nn.Module):
         if kind not in KINDS:
             raise _unknown_kind(kind)
         self.kind = kind
+        if kind != "lora":
+            self.nora = False
         if block is not None:
             self.block = int(block)
         if stages is not None:
@@ -788,7 +799,7 @@ class LoRALinear(nn.Module):
             return delora_mod.delta(self.delora_A.float(), self.delora_B.float(), self.delora_lambda.float(),
                                     self.delora_w_norm)
         if self.kind == "lora":
-            return (self.lora_up.weight.float() @ self.lora_down.weight.float()) * self.scale
+            return (self.lora_up.weight.float() @ self.effective_down().float()) * self.scale
         if self.kind == "hra":  # what the exported LoRA adds: W (H - I)
             return hra.weight_change(dense_weight(self.base).to(self.hra_u.device), self.hra_u)
         if self.kind in LY.KINDS:
@@ -826,7 +837,7 @@ class LoRALinear(nn.Module):
         kept for the round (keyed on the weights' storage and version as well)."""
         key = None
         if _FROZEN["depth"] and not torch.is_grad_enabled():
-            key = (_FROZEN["round"], *((p.data_ptr(), p._version) for p in self.adapter_params().values()))
+            key = (_FROZEN["round"], *((p.data_ptr(), p._version) for p in self.adapter_params().values()), self.nora)
             cached = getattr(self, "_dora_norm", None)
             if cached is not None and cached[0] == key:
                 return self.dora_scale / cached[1]
@@ -843,7 +854,7 @@ class LoRALinear(nn.Module):
         w_sq = w.norm(dim=0).square()
         s = self.scale
         if self.kind == "lora":
-            up, down = self.lora_up.weight.float(), self.lora_down.weight.float()
+            up, down = self.lora_up.weight.float(), self.effective_down().float()
             cross = ((up.t() @ w) * down).sum(0) * s
             d_sq = (((up.t() @ up) @ down) * down).sum(0) * (s * s)
         elif self.kind in LY.KINDS:  # no cheap column form: the change is built (no gradient; one dense fp32 [out, in])
@@ -888,11 +899,12 @@ class LoRALinear(nn.Module):
         tokens = (self.hull_arm.tokens(h) if self.hull_arm is not None and self.lora_down.weight.requires_grad
                   and not self.rz_text_input else None)  # (gradless: no gains for weights that learn nothing
         # from this batch; a text layer: none either)
+        down = self.effective_down()
         if tokens is not None:
             arm = (self.hull_arm.sink, self.lora_down.weight, self.lora_up.weight, *tokens)
-            u = HullBackward.apply(h, self.lora_down.weight.to(h.dtype), self.lora_up.weight.to(h.dtype), arm)
+            u = HullBackward.apply(h, down.to(h.dtype), self.lora_up.weight.to(h.dtype), arm)
             return u * self.scale if self.scale != 1.0 else u
-        h = nn.functional.linear(h, self.lora_down.weight.to(h.dtype))
+        h = nn.functional.linear(h, down.to(h.dtype))
         u = nn.functional.linear(h, self.lora_up.weight.to(h.dtype))
         if (self.face_sink is not None and u.requires_grad and self.lora_up.weight.requires_grad
                 and not self.rz_text_input):
@@ -1061,10 +1073,10 @@ class LoRALinear(nn.Module):
         dropping = isinstance(self.dropout, nn.Dropout) and self.dropout.training
         if self.fused_lora and self.fusable() and self.base.uses_w8a8(x):
             h = self.dropout(x) if dropping else None
-            return self.base.forward_lora(x, h, self.lora_down.weight, self.lora_up.weight, scale)
+            return self.base.forward_lora(x, h, self.effective_down(), self.lora_up.weight, scale)
         if (self.nvfp4_fused_lora and not (dropping and self.dropout.p > 0) and self.fusable_nvfp4()
                 and self.base.uses_native_fp4(x)):
-            return self.base.forward_lora_nvfp4(x, self.lora_down.weight, self.lora_up.weight, scale)
+            return self.base.forward_lora_nvfp4(x, self.effective_down(), self.lora_up.weight, scale)
         return None
 
     def forward(self, x):
@@ -1297,6 +1309,7 @@ def mirror_lora(src: dict, dst: dict) -> None:
         d.rank = s.rank  # (before a kind switch: HRA's fresh vectors are sized by the rank)
         if (d.kind, d.dora, d.block, d.stages) != (s.kind, dora, block, stages):
             d.set_kind(s.kind, dora=dora, block=block, stages=stages)
+        d.nora = bool(getattr(s, "nora", False))  # (lost, the raw A renders far too weak; wrappers are reused)
         if s.kind == "psoft":  # its settings, rank and basis (copied only when the destination's is another one)
             _psoft.mirror_layout(d, s)
         dps = d.adapter_params()
@@ -1330,6 +1343,8 @@ def lora_state(injected: dict) -> dict:
                     "delora_init": float(getattr(m, "delora_init", delora_mod.DEFAULT_LAMBDA))}
              for name, m in injected.items()}
     for name, m in injected.items():
+        if getattr(m, "nora", False):  # (only when on: other states are what they were)
+            state[name]["nora"] = True
         if m.kind == "psoft":  # the settings and the frozen basis (copied once per basis), so a copy never redoes the SVD
             state[name]["psoft"] = _psoft.snapshot(m)
     return state
@@ -1343,6 +1358,7 @@ class LoraSnapshot:
         self.stages = int(d.get("stages", 2))  # a state saved before BOFT has no stages (only OFT's 3-D blocks)
         self.alpha, self.scale, self.rank, self.factor = d["alpha"], d["scale"], d["rank"], d["factor"]
         self.constraint, self.trainable = d["constraint"], d["trainable"]
+        self.nora = bool(d.get("nora", False))
         self.dropout = nn.Dropout(d["dropout"]) if d["dropout"] > 0 else nn.Identity()
         self.delora_w_norm, self.delora_init = d.get("w_norm"), float(d.get("delora_init", delora_mod.DEFAULT_LAMBDA))
         if d.get("psoft"):
@@ -1641,12 +1657,26 @@ def _hra_view(m) -> SimpleNamespace:
                            trained_as=hra.trained_as(rank))
 
 
+def _nora_view(m) -> SimpleNamespace:
+    """A NoRA module (a wrapper, a snapshot or a race's view) as the plain LoRA module a file holds: Norm(A) for its
+    lora_down, everything else its own. No `nora` flag: the view is not normalised again."""
+    parts = dict(m.adapter_params())
+    parts["lora_down"] = nora_mod.normalize(parts["lora_down"].detach().float())
+    rank, alpha = m.rank, m.alpha
+    scale = getattr(m, "scale", alpha / rank if rank else 1.0)
+    return SimpleNamespace(kind="lora", alpha=alpha, rank=rank, scale=scale,
+                           multiplier=getattr(m, "multiplier", 1.0), factor=getattr(m, "factor", 8),
+                           block=getattr(m, "block", 32), constraint=0.0, dora=getattr(m, "dora", False),
+                           trainable=getattr(m, "trainable", True), adapter_params=lambda parts=parts: parts)
+
+
 def plain_view(injected: dict) -> dict:
     """`injected` with each converted-kind module (DeLoRA, PSOFT, HRA) replaced by the plain LoRA module that holds
-    the same change (export_factors, alpha = rank, scale 1); the rest as they are. The view save_lora and
-    export_state_dict write from."""
+    the same change (export_factors, alpha = rank, scale 1), and each NoRA module by one that holds Norm(A); the rest
+    as they are. The view save_lora and export_state_dict write from."""
     views = {"delora": delora_mod.lora_view, "psoft": _psoft.lora_view, "hra": _hra_view}
-    return {n: views[m.kind](m) if getattr(m, "kind", None) in CONVERTED_KINDS else m for n, m in injected.items()}
+    return {n: views[m.kind](m) if getattr(m, "kind", None) in CONVERTED_KINDS else
+            _nora_view(m) if getattr(m, "nora", False) else m for n, m in injected.items()}
 
 
 def combined_views(injected: dict, kind: str | None = None) -> dict[str, dict]:

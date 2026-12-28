@@ -22,6 +22,7 @@ import time
 import uuid
 from pathlib import Path
 
+from . import nora as nora_mod
 from . import safenames
 
 log = logging.getLogger("rulztrainer")
@@ -179,7 +180,7 @@ def state_to_bytes(state: dict) -> bytes:
     import torch
 
     buf = io.BytesIO()
-    torch.save(state, buf)
+    torch.save(nora_mod.bake_state(state), buf)  # (NoRA: Norm(A) and no flag, so an older helper renders it right)
     return buf.getvalue()
 
 

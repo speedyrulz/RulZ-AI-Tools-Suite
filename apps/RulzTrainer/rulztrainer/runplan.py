@@ -34,6 +34,7 @@ import re
 from pathlib import Path
 
 from . import combined as CB
+from . import nora
 
 
 # what an edit run (a dataset with control_dir) sets for itself before it is checked: the likeness probes and
@@ -517,6 +518,10 @@ def check_state_paths(cfg, must_exist: bool = True) -> None:
             raise ValueError(f"Resume folder {state} has no adapter_native.safetensors: an HRA run resumes from the "
                              "state folder's native file (copy the whole folder), not from lora.safetensors, which "
                              "holds only the converted change.")
+        if nora.wants_nora(cfg) and not (state / nora.NATIVE_FILE).is_file():
+            raise ValueError(f"Resume folder {state} has no {nora.NATIVE_FILE}: a NoRA run resumes from the state "
+                             "folder's native file (copy the whole folder of a NoRA run), not from lora.safetensors, "
+                             "which holds only the normalised lora_down.")
         return
     children = [p for p in state.glob("state_*") if is_state(p)] if state.is_dir() else []
     if children:
@@ -813,6 +818,10 @@ def resume_identity(saved, current, force: bool = False, arch_only: bool = False
         if old_size is not None and new_size is not None and old_size != new_size:
             warnings.append(f"the state was trained on a transformer file of {old_size} bytes, "
                             f"this run's file is {new_size} bytes")
+    nora_refusals = []  # stay refusals whatever resume_force says: the optimizer state belongs to the raw lora_down,
+    if nora.wants_nora(saved_cfg) != nora.wants_nora(current_cfg):  # which only a nora run trains
+        nora_refusals.append(f"the state was trained with lora_init {saved_cfg.lora_init}, this run uses lora_init "
+                             f"{current_cfg.lora_init} (a nora run continues only as a nora run)")
     pair_refusals = _expert_pair_identity(saved_cfg, current_cfg)
     if pair_refusals:
         warnings = [w for w in warnings if not w.startswith("the state was trained on transformer file ")]
@@ -821,7 +830,7 @@ def resume_identity(saved, current, force: bool = False, arch_only: bool = False
         refusals = []
     # Wan 2.2 A14B's experts stay refusals whatever resume_force says: an expert's adapter on another expert's
     # weights (or another switch schedule) trains a mix, not a riskier copy of the same run
-    return refusals + pair_refusals, warnings
+    return refusals + nora_refusals + pair_refusals, warnings
 
 
 def holds_output(folder) -> bool:

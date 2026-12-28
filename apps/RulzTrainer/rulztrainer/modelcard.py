@@ -504,13 +504,17 @@ def _settings_rows(header: dict, cfg: dict) -> list[tuple[str, str]]:
         v = str(header.get(key) or "").strip()
         if v:
             rows.append((label, v))
-    try:  # a LoRA from an EVA start says so (eva.metadata); a default one has no such key
+    try:  # a LoRA from an EVA or NoRA start says so (eva.metadata, nora.metadata); a default one has no such key
         start = json.loads(header.get("rulztrainer_lora_init") or "{}")
     except (TypeError, ValueError):
         start = {}
     if isinstance(start, dict) and start.get("lora_init") == "eva":
         rows.append(("LoRA start", "EVA: A started from the data's principal directions (per-layer ranks when "
                                    f"redistributed, eva_rho {start.get('eva_rho', 1):g})"))
+    elif isinstance(start, dict) and start.get("lora_init") == "nora_init":
+        rows.append(("LoRA start", "NoRA init: A normalised once, after the random start"))
+    elif isinstance(start, dict) and start.get("lora_init") == "nora":
+        rows.append(("LoRA start", "NoRA: trained with A normalised in every use; this file holds the normalised A"))
     return rows
 
 

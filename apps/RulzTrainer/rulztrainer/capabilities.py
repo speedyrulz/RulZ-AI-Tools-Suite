@@ -413,8 +413,9 @@ _MGIT = [
           when=("keel_lookahead", (True,))),
     _only("step_up_holdout", "the resolution step-up would follow the held-out score, " + _MGIT_WATCH_ONLY, False,
           when=("resolution_step_up", (True,))),
-    _only("lora_init", "the EVA start runs the model on noised pictures to pick each LoRA's starting directions, which "
-                       "Ostris MGIT does not have; use default", "default"),
+    _only("lora_init", "only the default LoRA start works with Ostris MGIT here (the EVA start needs a pass on noised "
+                       "pictures that it does not have, and the NoRA starts are not enabled for it); use default",
+          "default"),
     _only("resolution_shift", "Ostris MGIT's hidden share is not an image-size noise level, which no shift moves", False,
           ignored=True),
     _only("train_text_embedder", "Ostris MGIT has no text projection inside its transformer: its prompt is the model's "
