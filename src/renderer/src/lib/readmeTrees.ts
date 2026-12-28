@@ -20,6 +20,10 @@ const LONG_WORK = 300_000
 const LONG_IDLE_MS = 1_000
 /** A long README takes about a second. A worker silent for this long is given up on: "Loading README…" must not stay for good. */
 const ANSWER_MS = 10_000
+/** A README of this many characters is shown in two steps: its beginning at once, all of it when that is parsed too. */
+const TWO_STEPS = 200_000
+/** The beginning ends at the first heading after this many characters. */
+const START = 20_000
 
 // (the browser's own; declared here because the tests' typecheck knows no browser globals)
 declare const Worker: new (url: URL, options: { type: 'module' }) => ReadmeWorker
@@ -35,7 +39,8 @@ interface Job {
 }
 
 const cache = new Map<string, { key: string; tree: Root }>() // least recently used first
-const running = new Map<string, Promise<Root>>() // the parses in progress, so two callers share one
+/** The parses in progress, so two callers share one. `start`: the beginning of a long README. */
+const running = new Map<string, { start: Promise<Root> | null; whole: Promise<Root> }>()
 const jobs = new Map<number, Job>()
 let worker: ReadmeWorker | null = null
 /** How many characters the worker was given to parse. */
@@ -139,8 +144,26 @@ function parse(doc: ReadmeDoc): Promise<Root> {
   })
 }
 
-/** The README's tree. Do not change it: it may be handed out again. */
-export function readmeTree(appId: string, doc: ReadmeDoc): Promise<Root> {
+/** The beginning of a long README, up to a heading outside code blocks. Null for a short one, or without such a heading in its first half. */
+export function readmeStart(markdown: string): string | null {
+  if (markdown.length < TWO_STEPS) return null
+  let fence = ''
+  for (const m of markdown.matchAll(/^ {0,3}(?:(`{3,}|~{3,})(.*)|#{1,6}[ \t])/gm)) {
+    if (m.index > markdown.length / 2) return null
+    if (!m[1]) {
+      if (!fence && m.index >= START) return markdown.slice(0, m.index)
+    } else if (!fence) fence = m[1]
+    // Closed by at least as many of the same character, with nothing after them.
+    else if (m[1].startsWith(fence) && !m[2].trim()) fence = ''
+  }
+  return null
+}
+
+/**
+ * The README's tree. Do not change it: it may be handed out again. `onStart` gets the tree of a long README's beginning
+ * first, while the rest is still parsed; it is not called when the whole tree is there already, or for a short README.
+ */
+export function readmeTree(appId: string, doc: ReadmeDoc, onStart?: (tree: Root) => void): Promise<Root> {
   const key = keyOf(doc)
   const hit = cache.get(appId)
   if (hit && hit.key === key) {
@@ -149,8 +172,18 @@ export function readmeTree(appId: string, doc: ReadmeDoc): Promise<Root> {
     return Promise.resolve(hit.tree)
   }
   const jobKey = appId + '\0' + key
+  const early = (start: Promise<Root> | null): void => void (onStart && start?.then(onStart, () => undefined))
   const shared = running.get(jobKey)
-  if (shared) return shared
+  if (shared) {
+    early(shared.start)
+    return shared.whole
+  }
+  // (Without a worker the page itself parses: the beginning would only make it stand still for longer.)
+  const beginning = getWorker() && readmeStart(doc.markdown)
+  const start = beginning ? parse({ ...doc, markdown: beginning }) : null
+  early(start)
+  // (its error is of no interest: the whole README gives the same one, or none)
+  start?.catch(() => undefined)
   const p = parse(doc).then(
     (tree) => {
       running.delete(jobKey)
@@ -164,7 +197,7 @@ export function readmeTree(appId: string, doc: ReadmeDoc): Promise<Root> {
       throw e
     }
   )
-  running.set(jobKey, p)
+  running.set(jobKey, { start, whole: p })
   return p
 }
 
