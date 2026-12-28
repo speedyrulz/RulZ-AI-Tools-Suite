@@ -241,8 +241,10 @@ The engine entry is `mqo/compare.py` (`validate_compare(job)` -> plan, `clip_cou
   defaults to `true`; the baseline is always required. `set` maps a node id to `{input: value}` and is applied to a
   copy of the workflow before the prompt, seed and steps are patched in; an unknown node id is an error before
   anything downloads. A model can have a `set` too: it applies to that model's renders only and wins over the scene's, so
-  a model without some of its blocks can load the LoRA fitted to it (add that file to `extra_files`). The workflow needs a `SaveVideo`, a `PreviewImage` (every frame, as PNG) and an audio save node;
-  the files are found by extension. `examples/minimax-h3-ref2va/compare_workflow_api.json` is one.
+  a model without some of its blocks can load the LoRA fitted to it (add that file to `extra_files`). Neither `set` can
+  change the prompt, seed, step count or model file: those come from the job and are the same for every model. The
+  workflow needs a `SaveVideo`, a `PreviewImage` (every frame, as PNG) and an audio save node; the files are found by
+  extension. `examples/minimax-h3-ref2va/compare_workflow_api.json` is one.
 - Run: validate; download every model and extra file (4 at a time); check every given `sha256` (a mismatch of a
   required model stops the run before rendering, an optional one is recorded as `failed` and skipped); trial (render
   scene 1 with `trial_steps` per model, full output and metric path, checks: frames exist, one size, not constant,

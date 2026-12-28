@@ -111,7 +111,9 @@ differs per model, so test first. Everything is on the **New job** page:
    file and always uses this PC's graphics card, and it changes no model file. For MiniMax H3 there is an example job.
 2. **Remove blocks**: choose the model, the block numbers (such as `6-11,13,15`) and the name of the new file. The original
    is only read, and an existing file is never replaced. ComfyUI's own loader opens the new file.
-3. **Fit a LoRA**: a LoRA made for the full model does not fit the smaller one. This writes a copy that does.
+3. **Fit a LoRA**: a LoRA made for the full model does not fit the smaller one. This writes a copy that does. Do it for
+   every LoRA you use with the smaller file: ComfyUI also accepts one that was not fitted, but applies it to the wrong
+   blocks.
 4. Render a few of your own scenes with the new file before you rely on it.
 
 Measured with the int8 MiniMax H3 reference-to-video model (832x480, 124 frames, RTX PRO 6000, four scenes with one seed

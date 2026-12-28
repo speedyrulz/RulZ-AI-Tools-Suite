@@ -510,6 +510,20 @@ class TestRunDepth(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(ValueError, "depth.protect"):
             D.run_depth(self._job(protect={"blocks": [7]}), self.dir, {"model": self.path}, self.dir / "bad")
 
+    def test_a_model_that_cannot_lose_blocks_is_refused_before_it_is_loaded(self):
+        from safetensors.torch import save_file
+
+        tensors = {k: v.contiguous() for k, v in Net().state_dict().items()}
+        for extra, meta, text in (({"t5_yproj.weight": torch.zeros(2, 2)}, None, "looks like Mochi"),
+                                  ({}, {"config": json.dumps({"num_visual_blocks": 5})}, "Kandinsky")):
+            with self.subTest(text):
+                save_file({**tensors, **extra}, str(self.path), metadata=meta)
+                out = self.dir / "refused"
+                with contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(ValueError, text):
+                    D.run_depth(self._job(steps=2), self.dir, {"model": self.path}, out)
+                self.assertEqual(self.state["samples"], 0)
+                self.assertFalse((out / "depth.json").exists())
+
     def test_dry_run_command(self):
         (self.dir / "job.json").write_text(json.dumps(self._job()), encoding="utf-8")
         parser = argparse.ArgumentParser()
