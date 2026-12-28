@@ -337,63 +337,30 @@ class _Ticket:
             self._handle = None
 
 
-class SensitivityTest:
-    """State of one model-output test; :class:`mqo.calibrate.Probe` calls :meth:`before` / :meth:`after`.
-
-    ``layers`` are the layers calibration matched to modules (inspect dicts); ``total_steps`` is
-    ``calibration.steps``, used when the sampler gives no ``sample_sigmas``.
+class SampledCalls:
+    """The model calls of a test that re-evaluates the model: at ``cfg["steps"]`` sampled steps of each
+    run, the conditional pass only. :class:`mqo.calibrate.Probe` calls :meth:`before` / :meth:`after`;
+    a subclass measures in ``_measure_step``. Also used by :mod:`mqo.depth`.
     """
 
-    def __init__(self, cfg: dict, layers, total_steps: int, cal_dir=None):
+    def __init__(self, cfg: dict, total_steps: int):
         self.cfg = cfg
-        self.layers = list(layers)
-        self.targets = targets_for(self.layers, cfg["granularity"])
-        self.formats = list(cfg["formats"])
-        self.target_layers = target_layers(self.layers, self.targets, self.formats)
-        self.target_fmts = {t: list(by_fmt) for t, by_fmt in self.target_layers.items()}
         self.total_cfg = int(total_steps)
-        self.cal_dir = Path(cal_dir) if cal_dir is not None else None
         self.total = None
         self.steps = None
-        self.groups = {t: {"name": t, "layers": list(names), "raw": {f: [] for f in self.target_fmts[t]},
-                           "not_called": 0, "errors": 0, "fired": set()} for t, names in self.targets.items()}
         self.notes: list[str] = []
-        self._error_notes = 0
-        self.parts = None
-        self.output_modes: set = set()
-        self.real_kernel: dict = {}
-        self.evaluations = 0
-        self.quantize_s = 0.0
-        self.eval_s = 0.0
-        self.t0 = time.time()
         self.run_info: list[dict] = []
         self.run_index = -1
-        self.measured = 0  # sampled (step, run) pairs measured
-        self.floor_raw: list = []  # [[run, step, [rel per part]]] of the unquantized repeat evaluations
         self.error: BaseException | None = None
-        self.sf = None
-        self.keys: set = set()
         self.calls = 0
         self._done: set = set()
         self._seen_t: list = []
         self._sig_cache = None
-        self._modules = None
-        skipped = [(t, f) for t in self.targets for f in self.formats if f not in self.target_fmts[t]]
-        if skipped:
-            self.note(f"{len(skipped)} (target, format) pairs were skipped because a layer of the target does not "
-                      f"allow the format (first: {skipped[0][0]} / {skipped[0][1]})")
 
     # -- bookkeeping
     def note(self, msg: str) -> None:
         if msg not in self.notes:
             self.notes.append(msg)
-
-    def _error_note(self, msg: str) -> None:
-        self._error_notes += 1
-        if self._error_notes <= _MAX_ERROR_NOTES:
-            self.note(msg)
-        elif self._error_notes == _MAX_ERROR_NOTES + 1:
-            self.note("more target errors were not listed")
 
     def begin_run(self, index: int, seed=None, prompt=None) -> None:
         self.run_index = index
@@ -461,23 +428,6 @@ class SensitivityTest:
             ticket.arm(dm)
         return ticket
 
-    # -- measuring
-    def _module_map(self, dm) -> dict:
-        import torch
-
-        from .calibrate import map_module_names
-
-        if self._modules is not None and self._modules[0]() is dm:
-            return self._modules[1]
-        import weakref
-
-        linear = {n: m for n, m in dm.named_modules()
-                  if n and isinstance(m, torch.nn.Linear) and isinstance(getattr(m, "weight", None), torch.Tensor)}
-        mapping, _ = map_module_names(linear.keys(), [l["name"] for l in self.layers])
-        found = {fname: linear[mn] for mn, fname in mapping.items()}
-        self._modules = (weakref.ref(dm), found)
-        return found
-
     def after(self, model, orig, x, t, args, kwargs, out, ticket) -> None:
         """Measure every target at this step; raises (and keeps the error) on a test-level failure."""
         try:
@@ -511,6 +461,67 @@ class SensitivityTest:
             rows = [p.narrow(0, i * c, c) for i in keep]
             out.append(rows[0] if len(rows) == 1 else torch.cat(rows, dim=0))
         return out
+
+
+class SensitivityTest(SampledCalls):
+    """State of one model-output test; :class:`mqo.calibrate.Probe` calls :meth:`before` / :meth:`after`.
+
+    ``layers`` are the layers calibration matched to modules (inspect dicts); ``total_steps`` is
+    ``calibration.steps``, used when the sampler gives no ``sample_sigmas``.
+    """
+
+    def __init__(self, cfg: dict, layers, total_steps: int, cal_dir=None):
+        super().__init__(cfg, total_steps)
+        self.layers = list(layers)
+        self.targets = targets_for(self.layers, cfg["granularity"])
+        self.formats = list(cfg["formats"])
+        self.target_layers = target_layers(self.layers, self.targets, self.formats)
+        self.target_fmts = {t: list(by_fmt) for t, by_fmt in self.target_layers.items()}
+        self.cal_dir = Path(cal_dir) if cal_dir is not None else None
+        self.groups = {t: {"name": t, "layers": list(names), "raw": {f: [] for f in self.target_fmts[t]},
+                           "not_called": 0, "errors": 0, "fired": set()} for t, names in self.targets.items()}
+        self._error_notes = 0
+        self.parts = None
+        self.output_modes: set = set()
+        self.real_kernel: dict = {}
+        self.evaluations = 0
+        self.quantize_s = 0.0
+        self.eval_s = 0.0
+        self.t0 = time.time()
+        self.measured = 0  # sampled (step, run) pairs measured
+        self.floor_raw: list = []  # [[run, step, [rel per part]]] of the unquantized repeat evaluations
+        self.sf = None
+        self.keys: set = set()
+        self._modules = None
+        skipped = [(t, f) for t in self.targets for f in self.formats if f not in self.target_fmts[t]]
+        if skipped:
+            self.note(f"{len(skipped)} (target, format) pairs were skipped because a layer of the target does not "
+                      f"allow the format (first: {skipped[0][0]} / {skipped[0][1]})")
+
+    # -- bookkeeping
+    def _error_note(self, msg: str) -> None:
+        self._error_notes += 1
+        if self._error_notes <= _MAX_ERROR_NOTES:
+            self.note(msg)
+        elif self._error_notes == _MAX_ERROR_NOTES + 1:
+            self.note("more target errors were not listed")
+
+    # -- measuring
+    def _module_map(self, dm) -> dict:
+        import torch
+
+        from .calibrate import map_module_names
+
+        if self._modules is not None and self._modules[0]() is dm:
+            return self._modules[1]
+        import weakref
+
+        linear = {n: m for n, m in dm.named_modules()
+                  if n and isinstance(m, torch.nn.Linear) and isinstance(getattr(m, "weight", None), torch.Tensor)}
+        mapping, _ = map_module_names(linear.keys(), [l["name"] for l in self.layers])
+        found = {fname: linear[mn] for mn, fname in mapping.items()}
+        self._modules = (weakref.ref(dm), found)
+        return found
 
     def _measure_step(self, model, orig, x, t, args, kwargs, out, ticket) -> None:
         import torch
