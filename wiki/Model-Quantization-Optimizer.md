@@ -8,6 +8,9 @@ from a measurement and compare the result with the original.
 
 ## Recent versions
 
+- **0.7.1**: Opening the app after an update no longer reconnects to the old version that is still running in the
+  background, which made **New job** say "not found". The old one quits and the new one starts; running jobs carry on. A
+  window that was open during the update shows **Restart now**.
 - **0.7.0**: **New job** is now a step-by-step guide, and the separate **Job builder** page is gone.
   - Choose what you want to do; the guide asks for the model, the workflow, the test scenes and where to run, and shows
     what is still missing. **Quick**, **Standard** and **Thorough** set how long it tests. Graphics cards are listed by name.
@@ -81,6 +84,7 @@ from a measurement and compare the result with the original.
 
 The app keeps running in the background while a job runs. **Quit** (the power button at the bottom left) stops it;
 running jobs carry on and show again when you open the app. With nothing running, it quits by itself after 30 minutes.
+After an update, open the app again or press **Restart now** in its window to get the new version.
 
 ## Keys
 

@@ -12,7 +12,8 @@ Host header is not this server's address is refused (DNS rebinding).
 
 On Windows, ``python -m mqo app`` starts the server as its own process with a hidden console, opens the window and
 returns, so closing a terminal stops nothing. Jobs share that hidden console, which is how Stop reaches them
-(CTRL_BREAK). A second ``python -m mqo app`` only opens another window on the running server. The server quits
+(CTRL_BREAK). A second ``python -m mqo app`` only opens another window on the running server, unless that server is
+another version (the app was updated while it ran): then it quits that one and starts its own. The server quits
 after 30 idle minutes with no job running, or from Quit in the app; running jobs carry on either way and are
 tracked again when the app is opened.
 """
@@ -38,6 +39,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from .. import __version__
 from . import jobs as jobs_mod
 from .guide import Guide
 from .jobs import Conflict, JobManager, PROJECT, read_json, write_json
@@ -48,6 +50,7 @@ DASHBOARD = PROJECT / "dashboard" / "index.html"  # the job builder, mix and ver
 READ_LIMITS = {".json": 64 << 20, ".png": 32 << 20}  # what /api/file serves, and its size limit
 SAVE_LIMIT = 16 << 20  # the largest job.json or recipe.json /api/savefile writes
 IDLE_EXIT_S = 30 * 60
+QUIT_WAIT_S = 45  # how long a server that was told to quit may take: a vast.ai cleanup finishes its look first (30 s)
 DEFAULT_PORT = 8765
 GUIDE_LIMIT = 4 << 20  # the largest body of an /api/guide request
 GUIDE_ROUTES = ("info", "open", "workflow", "model", "check", "save", "blocks")
@@ -61,6 +64,16 @@ def data_dir() -> Path:
         base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
         return Path(base) / APP_NAME
     return Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share") / "rulz-mqo"
+
+
+def disk_version(path: Path = PROJECT / "mqo" / "__init__.py") -> str:
+    """The version of the program files as they are now. An update replaces them under a running server, which keeps
+    the code it started with but serves the new page."""
+    try:
+        found = re.search(r'^__version__ = "([^"]+)"', path.read_text(encoding="utf-8"), re.M)
+    except (OSError, ValueError):
+        found = None
+    return found[1] if found else __version__  # halfway through an update: say nothing yet
 
 
 # --- requests the page makes -------------------------------------------------------------------------------------
@@ -402,7 +415,7 @@ def make_handler(app: App):
             url = urllib.parse.urlsplit(self.path)
             if url.path == "/api/ping":  # no token: only says the server is up, for a second launch
                 if self._guard(False):
-                    self._json({"app": APP_NAME, "pid": os.getpid()})
+                    self._json({"app": APP_NAME, "pid": os.getpid(), "version": __version__})
                 return
             api = url.path.startswith("/api/")
             if not self._guard(api):
@@ -414,7 +427,8 @@ def make_handler(app: App):
                 if url.path == "/api/state":
                     m = app.manager
                     return self._json({
-                        "app": APP_NAME, "jobs": m.list(), "settings": m.settings, "secrets": secrets_state(),
+                        "app": APP_NAME, "version": __version__, "disk_version": disk_version(),
+                        "jobs": m.list(), "settings": m.settings, "secrets": secrets_state(),
                         "job_files": find_job_files(m), "project": str(PROJECT), "data": str(app.data),
                     })
                 if url.path.startswith("/api/jobs/"):
@@ -482,6 +496,9 @@ def make_handler(app: App):
                 if url.path == "/api/savefile":
                     return self._json(save_json_file(str(body.get("path") or ""), body.get("text"),
                                                      body.get("overwrite") is True, app.data))
+                if url.path == "/api/restart":  # the new files' own launch tells this server to quit
+                    spawn_launch(app.port)
+                    return self._json({"ok": True})
                 if url.path == "/api/quit":
                     self._json({"ok": True, "running": m.active()})
                     threading.Thread(target=app.httpd.shutdown, daemon=True).start()
@@ -653,26 +670,70 @@ def open_app_window(url: str, data: Path) -> None:
     webbrowser.open(url)
 
 
-def running_server(data: Path) -> str | None:
+def _running(data: Path) -> dict | None:
+    """The server that runs on this data folder: its port, pid, token and version ("" before 0.7.1)."""
     info = read_json(data / "server.json", {}) or {}
     port = info.get("port")
     if not port or not jobs_mod.pid_alive(info.get("pid")):
         return None
     try:
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/ping", timeout=2) as r:
-            if json.loads(r.read()).get("app") == APP_NAME and info.get("token"):
-                return f"http://127.0.0.1:{port}/#t={info['token']}"
+            ping = json.loads(r.read())
     except (OSError, ValueError):
         return None
-    return None
+    if ping.get("app") != APP_NAME or not info.get("token"):
+        return None
+    return {"port": port, "pid": info["pid"], "token": info["token"], "version": str(ping.get("version") or "")}
+
+
+def running_server(data: Path) -> str | None:
+    s = _running(data)
+    return f"http://127.0.0.1:{s['port']}/#t={s['token']}" if s else None
+
+
+def quit_server(server: dict, wait_s: float = QUIT_WAIT_S) -> bool:
+    """Ask a running server to quit, as the power button does, and wait until it is gone. Its jobs carry on."""
+    req = urllib.request.Request(f"http://127.0.0.1:{server['port']}/api/quit", data=b"{}", method="POST",
+                                 headers={"X-RulZ-Token": server["token"], "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=10) as r:
+            r.read()
+    except OSError:  # it may have quit before it answered
+        pass
+    end = time.monotonic() + wait_s
+    while jobs_mod.pid_alive(server["pid"]):
+        if time.monotonic() > end:
+            return False
+        time.sleep(0.2)
+    return True
+
+
+def spawn_launch(port: int) -> None:
+    """Open the app again from the files on disk, in a process of its own that outlives this server."""
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(PROJECT) + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+    extra = ({"creationflags": subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt"
+             else {"start_new_session": True})
+    subprocess.Popen([sys.executable, "-m", "mqo", "app", "--port", str(port)], cwd=str(PROJECT), env=env,
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **extra)
 
 
 def launch(port: int = DEFAULT_PORT, *, open_window: bool = True) -> int:
-    """Open the app: reuse a running server, else start one in the background (Windows) and open its window."""
+    """Open the app: reuse a running server of this version, else start one in the background (Windows) and open its
+    window. A server of another version quits first; the new one takes its port, where the page kept its edits."""
     data = data_dir()
     data.mkdir(parents=True, exist_ok=True)
-    url = running_server(data)
-    if url:
+    old = _running(data)
+    if old and old["version"] != __version__:
+        print(f"{APP_NAME} was updated: restarting it")
+        if quit_server(old):
+            if port == DEFAULT_PORT:
+                port = old["port"]
+            old = None
+        else:
+            print("The earlier version did not quit; opening it instead.", file=sys.stderr)
+    if old:
+        url = f"http://127.0.0.1:{old['port']}/#t={old['token']}"
         if open_window:
             open_app_window(url, data)
         print(f"{APP_NAME} is already running: {url.split('#')[0]}")
