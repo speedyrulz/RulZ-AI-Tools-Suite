@@ -11,9 +11,9 @@ from a measurement and compare the result with the original.
 - **0.5.0**: Removing blocks. Many models are a stack of similar blocks, and some still work with fewer of them, which
   makes the file smaller and every step faster. **New job** has three new choices: **Block test** finds the blocks a model
   can best do without, **Remove blocks** writes the smaller file, and **Fit a LoRA** adapts a LoRA to it. With MiniMax H3,
-  10 of the 50 blocks could go: 17.10 GB instead of 20.97 GB and 1.25 times the speed per step (see
-  [Removing blocks](#removing-blocks)). In a comparison of several models each model can now use its own LoRA. The LPIPS
-  score works again with torch 2.16, where it was missing from **Verify** and from comparisons.
+  8 of the 50 blocks could go without a visible loss in the test clips: 17.87 GB instead of 20.97 GB and 1.19 times the
+  speed per step (see [Removing blocks](#removing-blocks)). In a comparison of several models each model can now use its
+  own LoRA. The LPIPS score works again with torch 2.16, where it was missing from **Verify** and from comparisons.
 - **0.4.8**: Measuring the layers with nvfp4 takes less time, most of all for models with large layers and jobs with many
   prompts. A layer's weights now go to the graphics card and are unpacked once, not again for every model call. On an
   RTX 5060 Ti three very large layers with 64 calls take 0.10 instead of 0.59 seconds, and 1.5 to 0.3 seconds the way
@@ -116,17 +116,20 @@ differs per model, so test first. Everything is on the **New job** page:
    blocks.
 4. Render a few of your own scenes with the new file before you rely on it.
 
-Measured with the int8 MiniMax H3 reference-to-video model (832x480, 124 frames, RTX PRO 6000, four scenes with one seed
-each, 20 steps and 4 steps with the turbo LoRA):
+Measured with the int8 MiniMax H3 reference-to-video model (832x480, 124 frames, RTX PRO 6000) on four scenes: 20 steps
+with one seed each, and 4 steps with the turbo LoRA and three seeds each (one for 16 blocks). Judged from stills, a speech
+recogniser, and measured motion and sound level:
 
-| Removed | File | Speed per step | The clips |
-| --- | --- | --- | --- |
-| none | 20.97 GB | 1.00x | |
-| 8 blocks: `6,8-11,13,15,16` | 17.87 GB | 1.19x | No loss seen |
-| 10 blocks: `6-11,13,15,16,23` | 17.10 GB | 1.25x | No loss seen at 20 steps; a little more smearing in a busy scene at 4 |
-| 12 blocks: `4,6-11,13,15,16,23,24` | 16.32 GB | 1.31x | As with 10, and an action scene followed the prompt less well |
-| 16 blocks: `4,6-11,13,15,16,18,20-24` | 14.77 GB | 1.47x | Prompt not followed in the action scene; noise and body errors at 4 steps |
+| Removed blocks | File | Speed per step | 20 steps | 4 steps, turbo |
+| --- | --- | --- | --- | --- |
+| none | 20.97 GB | 1.00x | | |
+| 8: `6,8-11,13,15,16` | 17.87 GB | 1.19x | No loss seen | No loss seen in the picture; a quieter background in one scene |
+| 10: `6-11,13,15,16,23` | 17.10 GB | 1.25x | No loss seen | Less camera movement, more smearing in busy scenes |
+| 12: `4,6-11,13,15,16,23,24` | 16.32 GB | 1.31x | The action scene followed the prompt less well | As with 10 |
+| 16: `4,6-11,13,15,16,18,20-24` | 14.77 GB | 1.47x | Prompt not followed in the action scene | Noisy textures and body errors |
 
+- For MiniMax H3, remove 10 blocks when you render with 20 steps, and 8 with the turbo LoRA. A finetune may need other
+  blocks: test it first.
 - The same seed gives another take than the full model does, as a different seed would.
 - The VRAM that ComfyUI shows may not drop, because it fills the card with as much of the model as fits. On a card that
   cannot hold the whole model, less has to be fetched from RAM.
