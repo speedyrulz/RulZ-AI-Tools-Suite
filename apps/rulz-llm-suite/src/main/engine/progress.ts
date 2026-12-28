@@ -1,4 +1,5 @@
-// Turns llama-server's (and ninfer-serve's) startup log into a progress value and a human-readable stage.
+// Turns llama-server's (and ninfer-serve's) startup log, and the answers of Basalt's /health, into a progress value and a
+// human-readable stage.
 
 export interface LoadProgress {
   progress: number
@@ -78,6 +79,21 @@ export function nextProgress(current: LoadProgress, line: string): LoadProgress 
     if (re.test(line) && value > current.progress) return { progress: value, stage }
   }
   return current
+}
+
+/**
+ * What Basalt's GET /health says about a load. It listens long before the model is there, so only `loaded` means ready:
+ * first it checks the pack ("status": "starting"), then "percent" counts the bytes of the model placed so far, and after the
+ * last one it still sets up the GPU. `progress` is null when the answer says nothing about it.
+ */
+export function basaltHealth(body: unknown): { loaded: boolean; progress: LoadProgress | null } {
+  const h = (typeof body === 'object' && body !== null ? body : {}) as { status?: unknown; loaded?: unknown; loading?: unknown; percent?: unknown }
+  if (h.loaded === true) return { loaded: true, progress: null }
+  if (h.status === 'starting') return { loaded: false, progress: { progress: 0.04, stage: 'Checking the model' } }
+  if (h.loading !== true) return { loaded: false, progress: null }
+  const percent = typeof h.percent === 'number' && h.percent > 0 ? Math.min(100, h.percent) : 0
+  if (percent >= 100) return { loaded: false, progress: { progress: 0.92, stage: 'Preparing the GPU' } }
+  return { loaded: false, progress: { progress: 0.06 + (0.84 * percent) / 100, stage: percent ? 'Loading weights' : 'Reading model' } }
 }
 
 /**

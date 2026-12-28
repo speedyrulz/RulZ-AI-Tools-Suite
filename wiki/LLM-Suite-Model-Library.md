@@ -1,6 +1,6 @@
 # Model Library
 
-The **My Models** page (Ctrl+2) lists every GGUF model in your models folder.
+The **My Models** page (Ctrl+2) lists every GGUF model in your models folder, and every `.basalt` model with a **Basalt** badge (0.109.0+, see [Basalt](LLM-Suite-Basalt)).
 
 ![My Models page](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/apps/rulz-llm-suite/docs/screenshots/my-models.png)
 
@@ -143,7 +143,7 @@ Open it with **Benchmark** in the details panel, or **Benchmark load settings…
 <details>
 <summary>Setting up a run</summary>
 
-It starts from the model's saved default load settings. For each setting you want to vary, tick **Vary** and choose the values to try. Every combination is run, up to 48.
+It starts from the model's saved default load settings. (For models on Basalt, see [below](#models-on-basalt).) For each setting you want to vary, tick **Vary** and choose the values to try. Every combination is run, up to 48.
 
 | Setting to vary | Shown when |
 | --- | --- |
@@ -237,6 +237,21 @@ The repeats of one kind never give exactly the same speed; the distance between 
 </details>
 
 Not yet tried on a real GPU.
+
+### Models on Basalt
+
+Since 0.109.0 the benchmark also measures models that run on [Basalt](LLM-Suite-Basalt). They have three settings to vary: **KV format**, **Draft window** and **Context length**. llama.cpp and Basalt models can be in one queue; a setting one of them does not have is left out for it.
+
+<details>
+<summary>How Basalt is measured, and how to compare the engines</summary>
+
+- Basalt is asked with streamed chat requests, with thinking off. The kinds of text, the temperature and the seed are the same as for llama.cpp. The prompts are cut to within a few tokens of the chosen length, and each begins with another number, so nothing comes from the prompt cache.
+- Basalt cannot be told to ignore the end of a text, so a reply may stop before the chosen number of tokens. It counts from 64 tokens on, or from the chosen number when that is smaller. A shorter one is asked for once more; if it is short again, the row is marked failed and says what to do.
+- Hover a value under **Gen t/s** to see how many tokens the prompts and replies really had.
+- **Comparing the engines:** llama.cpp continues the text itself and always writes all the tokens, while Basalt is asked for the text in a chat. With drafting on, most Basalt models also copy passages that repeat earlier text, which llama.cpp does only with **Faster repeated text** on. Treat a small difference as a tie.
+- Basalt runs do not change the memory estimates of llama.cpp models.
+
+</details>
 
 ## Update notices (0.71.0)
 
@@ -368,7 +383,7 @@ A model that runs on [NInfer](LLM-Suite-vast-ai#ninfer-models-0910) on a rented 
 
 ## Discover and download
 
-Since 0.65.0 the **Discover** page finds GGUF models on Hugging Face and downloads them into your models folder.
+Since 0.65.0 the **Discover** page finds GGUF models on Hugging Face and downloads them into your models folder. Since 0.109.0 the switch at the top also shows [Basalt models](LLM-Suite-Basalt#get-a-model).
 
 1. **Search** by name, sorted by most downloaded, recently updated or most liked. Gated and private repositories are marked.
 2. **Open a repository** to see one row per quantization, smallest first, with its size. **On disk** marks one you already have.

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import type { NovelBudget, NovelProject, RecordsInfo } from '@shared/novel'
 import { MAX_ADAPTER_SCALE, MIN_ADAPTER_SCALE, adapterBaseMatch } from '@shared/adapters'
+import { isBasalt } from '@shared/basalt'
 import { modeSampling } from '@shared/modes'
 import type { LoadAdapter, SamplingParams } from '@shared/types'
 import { chatAdapters, formatScale, onScale, withChatScale } from '../../lib/adapters'
@@ -14,6 +15,7 @@ import { PausedSave } from '../../lib/pausedSave'
 import { STYLE_PATH, useNovel } from '../../stores/novel'
 import { useApp } from '../../stores/app'
 import { modeDefaultsOf, useModels } from '../../stores/models'
+import { FixedAdapters } from '../chat/AdapterPanel'
 import { SliderRow, VarietyFields } from '../chat/InferencePanel'
 import { Badge, Button, Field, IconButton, NumberInput, Select, Slider, Switch } from '../ui'
 import { BufferBanners } from './Banners'
@@ -106,7 +108,7 @@ export function ProjectPanel() {
   const rows = chatAdapters(loaded, project.adapters)
   const setAdapter = (id: string, scale: number): void => void store.patchProject({ adapters: withChatScale(loaded, project.adapters, id, scale) as LoadAdapter[] })
   const modelEntry = models.find((m) => m.id === modelId)
-  // An OpenRouter model honours only some settings; undefined for any other model.
+  // A model at OpenRouter or on Basalt honours only some settings; undefined for any other model.
   const supports = supportsOf(modelEntry)
   const off = (k: keyof NonNullable<typeof supports>): boolean => !!supports && !supports[k]
   const libraryEntry = (id: string) => adapterLibrary.find((a) => a.id === id)
@@ -216,6 +218,8 @@ export function ProjectPanel() {
           <p className="text-[11px] text-faint">Models at OpenRouter have no adapters.</p>
         ) : loaded.length === 0 ? (
           <p className="text-[11px] text-faint">{inst ? 'This model was loaded without adapters.' : 'The model is not loaded.'} Adapters are chosen when you load the model (Ctrl+L).</p>
+        ) : inst && isBasalt(inst) ? (
+          <FixedAdapters loaded={loaded} />
         ) : (
           <>
             {rows.map((a) => {

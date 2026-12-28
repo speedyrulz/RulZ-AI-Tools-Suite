@@ -10,6 +10,8 @@ Good to know about the list:
 - The filter button next to the search filters the list by architecture, parameters, quantization, context, size, source, tag or vision. Filters stay set until you change them, also after a restart.
 - The window opens on the model selected in the top bar, or else the one you used last (0.83.0+). When the filters hide that model, the first one in the list is picked.
 
+- Models with a **Basalt** badge run on [Basalt](LLM-Suite-Basalt#load-it) and have their own settings. This page is about llama.cpp models.
+
 The same settings appear in **My Models** (as that model's saved defaults) and in **Settings → Default load settings** (for models without their own).
 
 ## Settings

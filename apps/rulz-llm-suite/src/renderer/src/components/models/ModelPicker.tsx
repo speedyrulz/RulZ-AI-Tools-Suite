@@ -1,15 +1,17 @@
 import * as DialogPrimitive from '@radix-ui/react-dialog'
 import { Cloud, Eye, Filter, FilterX, Globe, RotateCcw, Search, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { isBasalt, seesImages } from '@shared/basalt'
 import { DEFAULT_LOAD_CONFIG } from '@shared/defaults'
 import { labelOf } from '@shared/modelLabels'
 import { APP_MODES, leftoverSampling, MODE_LABELS, modeDefaultsEmpty } from '@shared/modes'
 import type { LoadConfig, ModelEntry, SamplingParams } from '@shared/types'
 import { toast } from 'sonner'
 import { errorMessage, invoke } from '../../lib/api'
-import { priceShort } from '../../lib/cloud'
+import { priceShort, supportsOf } from '../../lib/cloud'
 import { cn, formatBytes, formatTokens } from '../../lib/format'
 import { loadLastModelId, pickOpeningModel } from '../../lib/lastModel'
+import { appLoadConfig } from '../../lib/loadDefaults'
 import { activeFilterCount, FILTER_KEYS, filterOptions, matchesSearch, passesFilters, useModelFilters } from '../../lib/modelFilters'
 import { modesFor, pickerScope, scopeFromValue, scopeLoad, scopeValue, startLoad, startScope, withModeLoad, withModeSaves, type PickerScope } from '../../lib/modes'
 import { loadPlan, rentalLabel } from '../../lib/remote'
@@ -19,6 +21,7 @@ import { useChat } from '../../stores/chat'
 import { modeDefaultsOf, useModels } from '../../stores/models'
 import { loadRemoteModel, useRemote } from '../../stores/remote'
 import { Badge, Button, Field, Select, Switch, Tooltip } from '../ui'
+import { BasaltBadge } from './BasaltBadge'
 import { CloudPanel } from './CloudPanel'
 import { EstimateView, FitBadge, useEstimate } from './EstimateView'
 import { LoadSettingsForm } from './LoadSettingsForm'
@@ -220,6 +223,7 @@ function PickerBody({ preselect, onDone }: { preselect: string | null; onDone: (
                       </span>
                     </Tooltip>
                   )}
+                  {isBasalt(m) && <BasaltBadge />}
                   {inst && <Badge tone={inst.status === 'ready' ? 'ok' : 'accent'}>{inst.status === 'ready' ? (m.cloud ? 'Connected' : 'Loaded') : m.cloud ? 'Connecting' : 'Loading'}</Badge>}
                 </div>
                 {label?.name && <div className="truncate text-[11px] text-faint">{m.name}</div>}
@@ -244,8 +248,8 @@ function PickerBody({ preselect, onDone }: { preselect: string | null; onDone: (
                   {m.info?.sizeLabel && <span>{m.info.sizeLabel}</span>}
                   {m.info?.architecture && <span className="text-faint">· {m.info.architecture}</span>}
                   <span className="flex-1" />
-                  {m.mmproj && (
-                    <Tooltip content="Has a vision projector">
+                  {seesImages(m) && (
+                    <Tooltip content={isBasalt(m) ? 'Takes images' : 'Has a vision projector'}>
                       <Eye size={12} className="text-muted" aria-label="Takes images" />
                     </Tooltip>
                   )}
@@ -311,7 +315,7 @@ function LoadPanel({ model, onDone }: { model: ModelEntry; onDone: () => void })
       .catch((e) => {
         // Without this the panel stays blank; fall back to the app defaults.
         toast.error(`Could not read this model's saved settings: ${errorMessage(e)}`)
-        const fallback = useApp.getState().settings?.defaultLoadConfig ?? DEFAULT_LOAD_CONFIG
+        const fallback = appLoadConfig(model.id)
         setBase({ config: fallback, custom: false })
         setConfig(startLoad(fallback, modeDefaultsOf(model.id), scopeRef.current, inst?.config))
       })
@@ -399,6 +403,7 @@ function LoadPanel({ model, onDone }: { model: ModelEntry; onDone: () => void })
             leftover={base ? leftoverSampling(modes?.[scope]?.load, base.config) : null}
             note="Saved for this model when you load it."
             onChange={setSamplingEdit}
+            supports={supportsOf(model)}
           />
         )}
       </div>
@@ -414,9 +419,14 @@ function LoadPanel({ model, onDone }: { model: ModelEntry; onDone: () => void })
               onClick={async () => {
                 // Only the chosen scope's load settings go; a mode keeps its sampling and prompt.
                 const target = scope
+                let fresh: { config: LoadConfig; custom: boolean } | null = null
                 try {
                   if (target) await invoke('models:setModeDefaults', model.id, target, withModeLoad(modeDefaultsOf(model.id)?.[target], null, base?.config.sampling))
-                  else await invoke('models:setDefaults', model.id, null)
+                  else {
+                    await invoke('models:setDefaults', model.id, null)
+                    // Asked again, because the app defaults do not all apply to every model: a Basalt pack takes no extra llama-server arguments.
+                    fresh = await invoke('models:getDefaults', model.id)
+                  }
                 } catch (e) {
                   toast.error(`Could not reset the settings: ${errorMessage(e)}`)
                   return
@@ -426,9 +436,9 @@ function LoadPanel({ model, onDone }: { model: ModelEntry; onDone: () => void })
                 setRemember(false)
                 if (target) {
                   if (base) setConfig(base.config)
-                } else if (settings) {
-                  setBase({ config: settings.defaultLoadConfig, custom: false })
-                  setConfig(settings.defaultLoadConfig)
+                } else if (fresh) {
+                  setBase(fresh)
+                  setConfig(fresh.config)
                 }
               }}
             >

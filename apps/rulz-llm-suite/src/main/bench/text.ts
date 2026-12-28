@@ -281,3 +281,34 @@ export function kindFrame(kind: Exclude<BenchTextKind, 'conversation'>): BenchFr
   if (kind === 'copy') return copyFrame()
   return { before: '', after: kind === 'structured' ? structuredTail() : proseTail() }
 }
+
+// ---- the same texts for an engine that only answers chats (Basalt) ----
+
+const MORE_RECORDS =
+  'The list above stops after four records, but the workshop has 400 items. Write the records that follow, from id 5 on, in exactly the same format. ' +
+  'Write every record out in full, without shortening the list, and write nothing but records.'
+const COPY_NOTES = 'Write the notes above again, copied word for word from the beginning, with nothing left out and nothing changed. Write nothing but the notes.'
+const MORE_STORY = 'The story above stops here. Write how it goes on, in the same style and at length, at least 4000 words. Write nothing but the story.'
+
+/**
+ * The first words of a request: a number no other request to the same server starts with. Basalt goes on from an earlier
+ * prompt when a new one starts with all of it, so a different start makes it read every prompt whole. The numbers are the same
+ * for every combination and all have five digits, so the prompts differ in nothing else and stay equally long.
+ */
+export function promptOpening(request: number): string {
+  // A step that shares no factor with 90,000 reaches every five-digit number once before one comes back.
+  return `${10_000 + ((request * 37_117) % 90_000)}. `
+}
+
+/**
+ * One kind of text as a chat: the same opening, padding and tail that llama.cpp continues as plain text. The story, the
+ * list and the copy are asked for in words, because not every model of Basalt goes on writing a reply that was begun for it.
+ * The story and the list ask for far more than a measurement writes, so that a reply rarely ends before the wanted length.
+ */
+export function kindChat(kind: BenchTextKind, opening: string, padding: string): { role: 'user' | 'assistant'; content: string }[] {
+  if (kind === 'conversation') return chatMessages().map((m, i) => (i === 0 ? { ...m, content: opening + m.content.replace(PADDING_MARK, () => padding) } : m))
+  const { before, after } = kindFrame(kind)
+  // The notes end where the copy would begin: a chat is asked for all of it.
+  if (kind === 'copy') return [{ role: 'user', content: `${opening}${before}${padding}\n\n[end of the notes]\n\n${COPY_NOTES}` }]
+  return [{ role: 'user', content: `${opening}${padding}${after.trimEnd()}\n\n${kind === 'structured' ? MORE_RECORDS : MORE_STORY}` }]
+}

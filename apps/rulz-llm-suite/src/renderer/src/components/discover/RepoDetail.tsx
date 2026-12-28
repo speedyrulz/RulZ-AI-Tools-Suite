@@ -1,6 +1,7 @@
 import { AlertTriangle, Check, Download, HardDrive, Layers, Lock, RefreshCw } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { DiscoverChoice, DiscoverExtra, DiscoverRepoFiles } from '@shared/discover'
+import { isBasalt } from '@shared/basalt'
+import { choicesOf, type DiscoverChoice, type DiscoverExtra, type DiscoverFormat, type DiscoverRepoFiles } from '@shared/discover'
 import { cn, formatBytes } from '../../lib/format'
 import { useDiscover, verdictKey } from '../../stores/discover'
 import { Badge, Button } from '../ui'
@@ -10,6 +11,7 @@ const MAX_CONCURRENT_VERDICTS = 2
 
 export function RepoDetail() {
   const selected = useDiscover((s) => s.selected)
+  const format = useDiscover((s) => s.format)
   const files = useDiscover((s) => s.files)
   const filesLoading = useDiscover((s) => s.filesLoading)
   const filesError = useDiscover((s) => s.filesError)
@@ -17,6 +19,8 @@ export function RepoDetail() {
   const selectRepo = useDiscover((s) => s.selectRepo)
   const loadVerdict = useDiscover((s) => s.loadVerdict)
   const download = useDiscover((s) => s.download)
+
+  const choices = useMemo(() => (files ? choicesOf(files, format) : []), [files, format])
 
   const [selectedChoiceId, setSelectedChoiceId] = useState<string | null>(null)
   const [extrasByChoice, setExtrasByChoice] = useState<Record<string, string[]>>({})
@@ -27,7 +31,7 @@ export function RepoDetail() {
   const rowNodes = useRef<Map<string, HTMLDivElement>>(new Map())
   const observerRef = useRef<IntersectionObserver | null>(null)
 
-  // Reset choice selection and visibility when the loaded repository changes.
+  // Reset choice selection and visibility when the loaded repository or the format changes.
   useEffect(() => {
     if (!files) {
       setSelectedChoiceId(null)
@@ -35,13 +39,13 @@ export function RepoDetail() {
       setVisibleChoices({})
       return
     }
-    const first = files.choices.find((c) => c.complete) ?? files.choices[0] ?? null
+    const first = choices.find((c) => c.complete) ?? choices[0] ?? null
     setSelectedChoiceId(first ? first.id : null)
     const initialExtras: Record<string, string[]> = {}
-    for (const c of files.choices) initialExtras[c.id] = [...c.suggestedExtras]
+    for (const c of choices) initialExtras[c.id] = [...c.suggestedExtras]
     setExtrasByChoice(initialExtras)
     setVisibleChoices({})
-  }, [files?.repo, files?.revision])
+  }, [files?.repo, files?.revision, format])
 
   // Observe which choice rows are scrolled into view so verdicts load lazily.
   useEffect(() => {
@@ -70,7 +74,7 @@ export function RepoDetail() {
       observer.disconnect()
       observerRef.current = null
     }
-  }, [files?.repo, files?.revision])
+  }, [files?.repo, files?.revision, format])
 
   const registerRow = useCallback((choiceId: string, node: HTMLDivElement | null) => {
     const prev = rowNodes.current.get(choiceId)
@@ -87,19 +91,19 @@ export function RepoDetail() {
   useEffect(() => {
     if (!files) return
     let inFlight = 0
-    for (const c of files.choices) {
+    for (const c of choices) {
       if (verdicts[verdictKey(files.repo, files.revision, c.id)]?.status === 'loading') inFlight++
     }
     if (inFlight >= MAX_CONCURRENT_VERDICTS) return
 
-    for (const c of files.choices) {
+    for (const c of choices) {
       if (inFlight >= MAX_CONCURRENT_VERDICTS) break
       if (!visibleChoices[c.id]) continue
       if (verdicts[verdictKey(files.repo, files.revision, c.id)]) continue
       inFlight++
       void loadVerdict(c.id)
     }
-  }, [files, visibleChoices, verdicts, loadVerdict])
+  }, [files, choices, visibleChoices, verdicts, loadVerdict])
 
   const toggleExtra = (choiceId: string, extraPath: string): void => {
     setExtrasByChoice((prev) => {
@@ -124,7 +128,11 @@ export function RepoDetail() {
       <div className="flex min-w-0 flex-1 items-center justify-center p-8 text-center">
         <div className="max-w-sm space-y-1.5">
           <div className="text-sm font-medium text-text">Select a repository</div>
-          <p className="text-xs text-muted">Pick a model from the results to inspect its quantizations, check whether they fit your GPUs, and download into your models folder.</p>
+          <p className="text-xs text-muted">
+            {format === 'basalt'
+              ? 'Pick a repository from the results to see its Basalt packs, check them against this PC, and download into your models folder.'
+              : 'Pick a model from the results to inspect its quantizations, check whether they fit your GPUs, and download into your models folder.'}
+          </p>
         </div>
       </div>
     )
@@ -156,13 +164,13 @@ export function RepoDetail() {
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-      <RepoHeader files={files} />
+      <RepoHeader files={files} format={format} count={choices.length} />
       <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
-        {files.choices.length === 0 ? (
-          <div className="py-12 text-center text-sm text-muted">No GGUF model files found in this repository.</div>
+        {choices.length === 0 ? (
+          <div className="mx-auto max-w-md py-12 text-center text-sm text-muted">{format === 'basalt' ? noPacks(files) : 'No GGUF model files found in this repository.'}</div>
         ) : (
           <div className="space-y-2.5">
-            {files.choices.map((choice) => {
+            {choices.map((choice) => {
               const isSelected = choice.id === selectedChoiceId
               const entry = verdicts[verdictKey(files.repo, files.revision, choice.id)]
               const checkedExtras = extrasByChoice[choice.id] ?? choice.suggestedExtras
@@ -170,7 +178,7 @@ export function RepoDetail() {
                 <ChoiceRow
                   key={choice.id}
                   choice={choice}
-                  extras={files.extras}
+                  extras={isBasalt(choice) ? NO_EXTRAS : files.extras}
                   checkedExtras={checkedExtras}
                   isSelected={isSelected}
                   entry={entry}
@@ -191,7 +199,21 @@ export function RepoDetail() {
   )
 }
 
-function RepoHeader({ files }: { files: DiscoverRepoFiles }) {
+/** Projectors and draft files are for llama.cpp; a pack holds its own. */
+const NO_EXTRAS: DiscoverExtra[] = []
+
+/** For a repository in the Basalt list that has no pack: the list goes by a tag its author chose. */
+const noPacks = (files: DiscoverRepoFiles): string =>
+  `No .basalt files found in this repository, so there is nothing here that Basalt can run. Its author only tagged it "basalt".${
+    choicesOf(files, 'gguf').length ? ' It has GGUF files: choose GGUF above to see them.' : ''
+  }`
+
+const countOf = (n: number, format: DiscoverFormat): string => {
+  const what = format === 'basalt' ? 'pack' : 'quantization'
+  return `${n} ${n === 1 ? what : `${what}s`}`
+}
+
+function RepoHeader({ files, format, count }: { files: DiscoverRepoFiles; format: DiscoverFormat; count: number }) {
   const [author, ...rest] = files.repo.split('/')
   const name = rest.join('/') || files.repo
   return (
@@ -212,9 +234,9 @@ function RepoHeader({ files }: { files: DiscoverRepoFiles }) {
           <span>{author}</span>
           <span className="text-faint">·</span>
           <span className="tabular-nums">
-            {files.choices.length} {files.choices.length === 1 ? 'quantization' : 'quantizations'}
+            {countOf(count, format)}
           </span>
-          {files.extras.length > 0 && (
+          {format === 'gguf' && files.extras.length > 0 && (
             <>
               <span className="text-faint">·</span>
               <span className="tabular-nums">
@@ -282,7 +304,7 @@ function ChoiceRow({
             <span className="text-xs text-muted tabular-nums">{formatBytes(choice.sizeBytes)}</span>
             {choice.files.length > 1 && (
               <Badge tone="neutral">
-                <Layers size={12} /> <span className="tabular-nums">{choice.files.length} shards</span>
+                <Layers size={12} /> <span className="tabular-nums">{choice.files.length} {isBasalt(choice) ? 'files' : 'shards'}</span>
               </Badge>
             )}
             {choice.onDisk && (

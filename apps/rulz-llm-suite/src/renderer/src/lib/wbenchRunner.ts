@@ -2,7 +2,8 @@
 // it is finished. Everything it touches comes in through `WbenchDeps`, so it runs in tests without the
 // app. Also the small pure helpers the store and the views share (adapters for a request, what a vote
 // panel shows, progress).
-import type { GenerationStats, InstanceAdapter, LoadAdapter, LoadConfig, SamplingParams } from '@shared/types'
+import { isBasalt } from '@shared/basalt'
+import type { GenerationStats, InstanceAdapter, LoadAdapter, LoadConfig, LoadedInstance, SamplingParams } from '@shared/types'
 import {
   addPairs,
   benchMessages,
@@ -224,6 +225,16 @@ export function requestAdapters(loaded: InstanceAdapter[], wanted: LoadAdapter[]
 /** Whether a loaded instance already has every adapter the candidate wants (so it need not be loaded again). */
 export function adaptersLoaded(loaded: InstanceAdapter[], wanted: LoadAdapter[]): boolean {
   return wanted.every((w) => loaded.some((a) => a.id === w.id))
+}
+
+/**
+ * Whether an instance can answer with exactly these adapters. llama.cpp takes the strengths per request, so they only have to
+ * be loaded; on Basalt every loaded adapter works at its load strength, so what is on must be the same.
+ */
+export function adaptersReady(inst: Pick<LoadedInstance, 'engine' | 'adapters'>, wanted: LoadAdapter[]): boolean {
+  if (!isBasalt(inst)) return adaptersLoaded(inst.adapters, wanted)
+  const on = (list: LoadAdapter[]): string => JSON.stringify(list.filter((a) => a.scale !== 0).map((a) => [a.id, a.scale]).sort())
+  return on(inst.adapters) === on(wanted)
 }
 
 /** A value with object keys in sorted order, so two configs compare by content, not by key order. */

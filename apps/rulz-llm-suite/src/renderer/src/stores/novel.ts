@@ -33,6 +33,7 @@ import type {
   SummaryReply
 } from '@shared/novel'
 import type { SamplingParams, WireMessage } from '@shared/types'
+import { isBasalt } from '@shared/basalt'
 import { parseEntry } from '@shared/frontMatter'
 import { findingKey, locateQuote } from '@shared/novelChecks'
 import { isOutlineConflict, newId } from '@shared/novelOutline'
@@ -508,10 +509,10 @@ function cardText(p: Pick<Proposal, 'summary' | 'chapters' | 'scenes'>): string 
   return JSON.stringify(p.chapters ?? p.scenes ?? null)
 }
 
-/** The adapters a request goes out with: each loaded adapter at the project's strength. */
+/** The adapters a request goes out with: each loaded adapter at the project's strength (on Basalt as it was loaded). */
 function requestAdapters(instanceId: string, project: NovelProject): { name: string; scale: number }[] {
   const inst = useModels.getState().instances.find((i) => i.instanceId === instanceId)
-  return chatAdapters(inst?.adapters ?? [], project.adapters).map((a) => ({ name: a.name, scale: a.scale }))
+  return chatAdapters(inst?.adapters ?? [], inst && isBasalt(inst) ? null : project.adapters).map((a) => ({ name: a.name, scale: a.scale }))
 }
 
 interface RequestRecord {

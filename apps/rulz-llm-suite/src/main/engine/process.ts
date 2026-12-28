@@ -126,21 +126,25 @@ export function killTree(pid: number | undefined | null, sync = false): void {
   }
 }
 
-/** PIDs of every running llama-server process, from one process listing (used to clean up after a crash). */
-export function llamaServerPids(): Set<number> {
+/** The programs the app starts model servers with. */
+export type ServerProgram = 'llama-server' | 'basalt'
+
+/** PIDs of every running process of a server program, from one process listing (used to clean up after a crash). */
+export function serverPids(program: ServerProgram): Set<number> {
   if (process.platform !== 'win32') return new Set()
-  const r = spawnSync('tasklist', ['/FI', 'IMAGENAME eq llama-server.exe', '/FO', 'CSV', '/NH'], {
+  const r = spawnSync('tasklist', ['/FI', `IMAGENAME eq ${program}.exe`, '/FO', 'CSV', '/NH'], {
     windowsHide: true,
     encoding: 'utf8'
   })
-  return parseTasklistPids(r.stdout ?? '')
+  return parseTasklistPids(r.stdout ?? '', program)
 }
 
-/** Reads the PID column of `tasklist /FO CSV /NH` output for llama-server rows. */
-export function parseTasklistPids(csv: string): Set<number> {
+/** Reads the PID column of `tasklist /FO CSV /NH` output for the rows of a server program. */
+export function parseTasklistPids(csv: string, program: ServerProgram = 'llama-server'): Set<number> {
+  const row = new RegExp(`^"([^"]*${program}[^"]*)","(\\d+)"`, 'i')
   const pids = new Set<number>()
   for (const line of csv.split(/\r?\n/)) {
-    const m = /^"([^"]*llama-server[^"]*)","(\d+)"/i.exec(line.trim())
+    const m = row.exec(line.trim())
     if (m) pids.add(Number(m[2]))
   }
   return pids

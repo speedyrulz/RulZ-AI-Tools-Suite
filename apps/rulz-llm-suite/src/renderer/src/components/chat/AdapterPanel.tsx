@@ -1,11 +1,27 @@
 import { RotateCcw } from 'lucide-react'
 import { MAX_ADAPTER_SCALE, MIN_ADAPTER_SCALE } from '@shared/adapters'
+import { isBasalt } from '@shared/basalt'
 import { isCloudModelId } from '@shared/cloud'
-import type { LoadAdapter } from '@shared/types'
+import type { InstanceAdapter, LoadAdapter } from '@shared/types'
 import { chatAdapters, formatScale, onScale, withChatScale } from '../../lib/adapters'
 import { useChat } from '../../stores/chat'
 import { useModels } from '../../stores/models'
 import { Button, Field, NumberInput, Slider, Switch } from '../ui'
+
+/** The adapters of a Basalt model with the strengths they were loaded at: Basalt cannot change them for one chat. */
+export function FixedAdapters({ loaded }: { loaded: InstanceAdapter[] }) {
+  return (
+    <>
+      {loaded.map((a) => (
+        <div key={a.id} className="flex items-baseline justify-between gap-2 text-[13px]">
+          <span className="break-all">{a.name}</span>
+          <span className="shrink-0 text-xs text-muted tabular-nums">{formatScale(a.scale)}</span>
+        </div>
+      ))}
+      <p className="text-[11px] text-faint">Basalt uses the strengths the model was loaded with. To change one, load the model again (Ctrl+L).</p>
+    </>
+  )
+}
 
 /** Per-chat strengths of the LoRA adapters the running model loaded; changes need no reload. */
 export function AdapterPanel() {
@@ -27,6 +43,8 @@ export function AdapterPanel() {
       </p>
     )
   }
+
+  if (inst && isBasalt(inst)) return <FixedAdapters loaded={loaded} />
 
   const rows = chatAdapters(loaded, own)
   const set = (id: string, scale: number): void => {

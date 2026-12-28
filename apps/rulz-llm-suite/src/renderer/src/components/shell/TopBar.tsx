@@ -1,9 +1,11 @@
 import { ArrowUpFromLine, ChevronDown, Cpu, FileText, LoaderCircle, MemoryStick, Moon, Sun } from 'lucide-react'
+import { isBasalt, isLlamaInstance } from '@shared/basalt'
 import { SAVING_CHATS_STAGE } from '@shared/defaults'
 import type { LoadedInstance } from '@shared/types'
 import { cn, formatBytes } from '../../lib/format'
 import { isDarkTheme, useApp } from '../../stores/app'
 import { useModels } from '../../stores/models'
+import { BasaltBadge } from '../models/BasaltBadge'
 import { CostChip } from '../remote/CostChip'
 import { OpenRouterChip } from '../cloud/CloudChip'
 import { CloudBadge, HostBadge } from '../remote/HostBadge'
@@ -32,6 +34,7 @@ export function TopBar() {
           </span>
           {active?.host && <HostBadge host={active.host} reconnecting={active.reconnecting} compact />}
           {active?.cloud && <CloudBadge compact />}
+          {active && isBasalt(active) && <BasaltBadge compact />}
           <Kbd>Ctrl+L</Kbd>
           <ChevronDown size={14} className="shrink-0 text-faint" />
         </button>
@@ -67,7 +70,7 @@ function InstanceChip({ inst, active }: { inst: LoadedInstance; active: boolean 
   const moeBusy = useModels((s) => s.moeBusy.includes(inst.instanceId))
   const showLog = useApp((s) => s.showLog)
   const loading = inst.status === 'loading'
-  const cache = inst.status === 'ready' && !inst.cloud && !inst.host ? inst.moeCache : undefined
+  const cache = inst.status === 'ready' && isLlamaInstance(inst) ? inst.moeCache : undefined
   const freed = cache?.state === 'released'
 
   return (
@@ -82,6 +85,7 @@ function InstanceChip({ inst, active }: { inst: LoadedInstance; active: boolean 
           <span className="truncate font-medium">{inst.modelName}</span>
           {inst.host && <HostBadge host={inst.host} reconnecting={inst.reconnecting} compact />}
           {inst.cloud && <CloudBadge compact />}
+          {isBasalt(inst) && <BasaltBadge compact />}
         </span>
         {loading ? (
           <span className="flex w-40 items-center gap-1.5 text-[10px] text-muted">

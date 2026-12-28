@@ -1,5 +1,6 @@
 import { Play } from 'lucide-react'
 import { useState } from 'react'
+import { isBasalt } from '@shared/basalt'
 import { adapterCapProblem, type CompareCandidate } from '@shared/compare'
 import { displayName } from '@shared/modelLabels'
 import type { LoadAdapter, ModelEntry, SamplingParams } from '@shared/types'
@@ -87,7 +88,8 @@ function CandidateForm({ title, draft, models, onChange, disabled }: { title: st
       <Field label="System prompt" hint="Optional">
         <Textarea rows={3} disabled={disabled} value={draft.systemPrompt} onChange={(e) => apply({ systemPrompt: e.target.value })} />
       </Field>
-      {model && (
+      {/* The strengths go with each request, and Basalt keeps those the model was loaded with. */}
+      {model && !isBasalt(model) && (
         <div className="space-y-1">
           <AdapterPicker model={model} adapters={draft.adapters} onChange={(a) => apply({ adapters: a })} />
           <p className="text-[11px] text-faint">In a compare a candidate runs with exactly the strengths set here: an adapter you do not tick runs at 0.</p>
