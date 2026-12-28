@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import ast
-import json
 import os
 import re
 import subprocess
@@ -99,9 +98,16 @@ def scan_core_nodes(comfy: str) -> set[str]:
     return keys
 
 
+# custom_nodes folder -> {python file: ((time, size), node names)} of its last scan: every Analyze scans the packs, and
+# reading and parsing all their files again takes about a second.
+_SCANNED: dict[str, dict[str, tuple[tuple[int, int], set[str]]]] = {}
+
+
 def scan_local_packs(comfy: str) -> dict[str, str]:
-    """node class name -> pack folder name for every pack in custom_nodes."""
+    """node class name -> pack folder name for every pack in custom_nodes. Reads only files that are new or changed."""
     cn = Path(comfy) / "custom_nodes"
+    before = _SCANNED.get(str(cn), {})
+    files: dict[str, tuple[tuple[int, int], set[str]]] = {}
     out: dict[str, str] = {}
     if not cn.is_dir():
         return out
@@ -113,12 +119,19 @@ def scan_local_packs(comfy: str) -> dict[str, str]:
             dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS and depth < 3]
             for fn in filenames:
                 if fn.endswith(".py"):
+                    path = os.path.join(dirpath, fn)
                     try:
-                        text = (Path(dirpath) / fn).read_text(encoding="utf-8", errors="replace")
+                        st = os.stat(path)
+                        stamp = (st.st_mtime_ns, st.st_size)
+                        known = before.get(path)
+                        if known is None or known[0] != stamp:
+                            known = (stamp, _mapping_keys(Path(path).read_text(encoding="utf-8", errors="replace")))
                     except OSError:
                         continue
-                    for k in _mapping_keys(text):
+                    files[path] = known
+                    for k in known[1]:
                         out.setdefault(k, pack.name)
+    _SCANNED[str(cn)] = files
     return out
 
 
@@ -305,8 +318,6 @@ def resolve_packs(nodes: list[Node], subgraph_ids: set, rs: Resolver) -> tuple[l
             g["name"] = (g["cnr_ids"] or g["nodes"])[0]
         if local_name:
             g["local_path"] = rs.local_pack_dir(local_name)
-            if linfo is None:
-                linfo = rs.git(g["local_path"])
         g["local_only"] = bool(local_name and not g["repo"])
         if not g["repo"] and not local_name:
             g["warnings"].append("Could not find a git repository or a local copy for this pack.")
