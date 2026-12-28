@@ -146,6 +146,9 @@ def cmd_run(args) -> int:
     job, job_dir = _load(args)
     out_dir = pipeline.run_dir_for(job, job_dir)
     if job.get("target") == "vast" and not args.force_local:
+        if not args.dry_run and os.environ.get("MQO_NO_RENT") == "1":  # the app started this job for this PC
+            raise ValueError("the job file was changed to rent a vast.ai machine after this job was started for this PC, "
+                             "so it was not run. Start it again.")
         from .remote.vast import run_vast  # lazy: only for vast jobs
 
         res = run_vast(Path(args.job).resolve(), job, out_dir, dry_run=args.dry_run)

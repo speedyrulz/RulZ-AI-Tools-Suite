@@ -300,6 +300,8 @@ class SaveTest(Base):
         edit = {"origin": origin, "changes": [set_(["extra_files", 0, "source"], "C:/mine")], "copy": True}
         out = self.guide.save(edit)
         self.assertEqual([(f["name"], f["source"]) for f in out["job"]["extra_files"]], [("a", "C:/mine"), ("b", "C:/b")])
+        path.write_bytes(b"{ half a file")  # not readable any more: the opened version still is
+        self.assertEqual(self.guide.save(edit)["job"]["extra_files"][0]["source"], "C:/mine")
         self.guide._opened.clear()  # as after the app was started again
         files = list((self.data / "job-files").iterdir())
         with self.assertRaises(jobs.Conflict) as e:
@@ -752,6 +754,36 @@ class RentAgainTest(Base):
         popen.assert_not_called()
         self.assertEqual(rec["status"], "failed")
         self.assertIn("vast.ai", rec["error"])
+
+    def test_only_a_job_for_vast_may_rent(self):
+        path = self.own(job(target="local"))
+        with unittest.mock.patch.object(jobs.subprocess, "Popen") as popen, \
+                unittest.mock.patch.object(self.manager, "_save"), unittest.mock.patch.object(jobs, "proc_start"), \
+                unittest.mock.patch.dict(os.environ, {"MQO_NO_RENT": "1"}):
+            for target in ("local", "vast"):
+                rec = {"id": "x" + target, "command": "run", "args": [str(path)], "target": target, "display": "",
+                       "python": "python"}
+                (self.manager._dir(rec["id"])).mkdir(parents=True)
+                self.manager._launch(rec)
+                self.assertEqual(popen.call_args.kwargs["env"].get("MQO_NO_RENT"), "1" if target == "local" else None)
+
+    def test_the_run_itself_refuses_to_rent(self):
+        try:
+            from mqo import cli
+            from mqo.remote import vast
+        except Exception as e:  # noqa: BLE001 - no usable torch here
+            self.skipTest(f"the engine cannot be imported: {e}")
+        path = self.own(job(target="vast"))
+        with unittest.mock.patch.object(vast, "run_vast", return_value="x") as rent:
+            args = unittest.mock.Mock(job=str(path), force_local=False, dry_run=False)
+            with unittest.mock.patch.dict(os.environ, {"MQO_NO_RENT": "1"}):
+                with self.assertRaisesRegex(ValueError, "vast.ai"):
+                    cli.cmd_run(args)
+            rent.assert_not_called()
+            with unittest.mock.patch.dict(os.environ):
+                os.environ.pop("MQO_NO_RENT", None)
+                cli.cmd_run(args)
+            rent.assert_called_once()
 
 
 class SameAsTheEngineTest(unittest.TestCase):
