@@ -226,11 +226,17 @@ function item(n: number, over: Partial<LibraryItem> = {}): LibraryItem {
 describe('library index', () => {
   /** How SQLite finds the rows of a gallery query: the plans of the count and of the page. */
   function plansOf(index: LibraryIndex, file: string, q: GalleryQuery): string[] {
+    const plans = plansFor(file, () => index.query(q))
+    expect(plans).toHaveLength(2)
+    return plans
+  }
+
+  /** The plans of the statements `ask` makes ready. */
+  function plansFor(file: string, ask: () => unknown): string[] {
     const prepare = vi.spyOn(DatabaseSync.prototype, 'prepare')
-    index.query(q)
+    ask()
     const sql = prepare.mock.calls.map((c) => c[0])
     prepare.mockRestore()
-    expect(sql).toHaveLength(2)
     const db = new DatabaseSync(file, { readOnly: true })
     try {
       return sql.map((s) =>
@@ -280,6 +286,20 @@ describe('library index', () => {
       const wide = { kind: 'image', family: 'testfam', minRating: 1 } as const
       for (const narrow of [{ testId: 't1' }, { tag: 'keeper' }, { batchId: 'b3' }])
         for (const plan of plansOf(index, file, { ...wide, ...narrow })) expect(plan, JSON.stringify(narrow)).not.toMatch(/idx_items_(kind|family|rating)/)
+    } finally {
+      index.close()
+    }
+  })
+
+  it('looks up the pictures of a LoRA test by the test and its jobs, not through all pictures', () => {
+    const { index, file } = filled()
+    try {
+      for (const jobs of [[], ['j1'], Array.from({ length: 400 }, (_, i) => `j${i}`)]) {
+        const plans = plansFor(file, () => index.testPictures('t1', jobs))
+        expect(plans).toHaveLength(1)
+        expect(plans[0], `${jobs.length} jobs`).toContain('idx_items_test')
+        expect(plans[0], `${jobs.length} jobs`).not.toContain('idx_items_kind')
+      }
     } finally {
       index.close()
     }

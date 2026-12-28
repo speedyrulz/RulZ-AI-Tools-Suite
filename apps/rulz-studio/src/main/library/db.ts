@@ -245,7 +245,8 @@ export class LibraryIndex {
   /** See Library.testPictures(). */
   testPictures(testId: string, jobIds: string[]): { id: string; jobId: string }[] {
     const own = jobIds.length > 0 ? `(test_id = ? OR job_id IN (${jobIds.map(() => '?').join(', ')}))` : 'test_id = ?'
-    const rows = this.db.prepare(`SELECT id, job_id FROM items WHERE ${own} AND kind = 'image' ORDER BY created_at ASC, id ASC`).all(testId, ...jobIds) as Row[]
+    // The "+" as in query(): the index of kind would walk through every picture of the library, for each test.
+    const rows = this.db.prepare(`SELECT id, job_id FROM items WHERE ${own} AND +kind = 'image' ORDER BY created_at ASC, id ASC`).all(testId, ...jobIds) as Row[]
     return rows.map((r) => ({ id: String(r.id), jobId: String(r.job_id) }))
   }
 
