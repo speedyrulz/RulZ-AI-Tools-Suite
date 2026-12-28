@@ -604,11 +604,9 @@ def create_app(
                 return started
 
             relaunch = launch_chromium
-            try:
-                b = await relaunch()
-            except Exception as e:  # noqa: BLE001 - folder scans, past searches and exports need no browser
-                log.error("Chromium could not be started; the next website search tries again: %s", e)
         app.state.manager = RunManager(settings, svc, b, relaunch=relaunch)
+        # Not waited for: Chromium takes longer to start than all the rest, and the page needs none.
+        first_start = asyncio.create_task(app.state.manager.start_browser()) if relaunch else None
 
         async def model_up() -> bool:
             return (await app.state.manager.svc.health())["server"] == "up"
@@ -629,6 +627,8 @@ def create_app(
             if signin is not None:
                 await close_quietly("sign-in window", signin.aclose)
             await app.state.manager.shutdown()
+            if first_start is not None:  # closed at once after opening: the browser has to be there to be ended
+                await close_quietly("start of Chromium", lambda: first_start)
             if pw is not None:
                 if app.state.manager.browser is not None:  # a hung Chromium must not hold up shutdown
                     await close_quietly("browser", app.state.manager.browser.close)
