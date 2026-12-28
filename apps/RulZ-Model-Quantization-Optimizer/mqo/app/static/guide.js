@@ -1149,6 +1149,10 @@
   // ================================================================ events
   const stepOfElement = (el) => { const c = el.closest('.rz-panelcard'); return (c && c.getAttribute('data-k')) || 'review'; };
 
+  // What a copy and paste leaves around a file or an address: spaces, line ends and quotes. The box keeps the typed text.
+  const tidy = (s) => s.trim().replace(/^"+|"+$/g, '').trim();
+  const isAddress = (path) => path[path.length - 1] === 'source' || samePath(path, ['workflow']) || samePath(path, ['recipe']);
+
   function onField(el) {
     const key = el.dataset.key;
     const value = el.type === 'checkbox' ? el.checked : el.value;
@@ -1190,7 +1194,7 @@
       return edit(() => set(path, value.trim() ? p : undefined));
     }
     edit(() => {
-      if (samePath(path, ['model', 'source']) && G.pasted && value === G.pasted.from) set(path, G.pasted.to);
+      if (samePath(path, ['model', 'source']) && G.pasted && tidy(value) === G.pasted.from) set(path, G.pasted.to);
       else if (samePath(path, ['output', 'dir'])) {
         const dir = value.trim();
         if (dir && !isAbsolute(dir)) G.bad[key] = { step: 'review', text: value, message: 'Give the full path of a folder.' };
@@ -1201,7 +1205,7 @@
       } else if (samePath(path, ['model_node'])) set(path, value.trim() || null);
       else {
         if (FILE_LISTS.includes(path[0])) own(path[0], path[1]);
-        set(path, value);
+        set(path, isAddress(path) ? tidy(value) : value);
       }
     });
   }
@@ -1209,6 +1213,7 @@
   function plainField(name, value) {
     const file = name.match(/^(file|input):(.*)$/s);
     if (file) {
+      value = tidy(value);
       const list = file[1] === 'file' ? 'extra_files' : 'input_files';
       const j = job();
       const items = Array.isArray(j[list]) ? j[list] : [];

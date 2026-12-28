@@ -161,6 +161,21 @@ class TestWindowsPathCheck(unittest.TestCase):
     def test_linux_paths_pass_off_windows(self):
         pipeline.check_local_paths(self.job(local={"comfy_root": "/home/me/ComfyUI"}), windows=False)
 
+    def test_load_job_drops_spaces_and_quotes_around_sources(self):
+        pasted = {"model": {"source": "hf:o/r/m.safetensors "}, "extra_files": [{"source": " hf:o/r/e.safetensors\n", "name": "e"}, 5],
+                  "input_files": [{"source": '"C:/my pics/a.png"', "name": "a.png"}],
+                  "compare": {"models": [{"tag": "a", "source": "\u00a0hf:o/r/c.safetensors"}]}}
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "job.json"
+            p.write_text(json.dumps(self.job(**pasted)), encoding="utf-8")
+            before = p.read_bytes()
+            job, _ = pipeline.load_job(p)
+            self.assertEqual(p.read_bytes(), before)
+        self.assertEqual(job["model"]["source"], "hf:o/r/m.safetensors")
+        self.assertEqual(job["extra_files"], [{"source": "hf:o/r/e.safetensors", "name": "e"}, 5])
+        self.assertEqual(job["input_files"][0]["source"], "C:/my pics/a.png")
+        self.assertEqual(job["compare"]["models"][0]["source"], "hf:o/r/c.safetensors")
+
     def test_load_job_runs_the_check_including_vast_jobs(self):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / "job.json"

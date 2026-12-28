@@ -8,6 +8,8 @@ from a measurement and compare the result with the original.
 
 ## Recent versions
 
+- **0.7.2**: Spaces or quotes picked up when copying a file address no longer make a job fail with "no such file in the
+  repo". They are dropped when you paste and when a job runs, so jobs saved with them work as they are.
 - **0.7.1**: Opening the app after an update no longer reconnects to the old version that is still running in the
   background, which made **New job** say "not found". The old one quits and the new one starts; running jobs carry on. A
   window that was open during the update shows **Restart now**.
