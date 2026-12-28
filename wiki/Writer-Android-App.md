@@ -69,7 +69,7 @@ With a model marked **Rental** or **OpenRouter**, your text is sent to that rent
 <details><summary>Story bible and checks: the details</summary>
 
 - **Story bible**: list, edit, create and delete entries.
-- **Tracked state**: the facts recorded in a scene, ended in it, and true after it; **Update state** proposals you tick and apply; add, end and remove facts.
+- **Tracked state**: the facts recorded in a scene, ended in it, and true after it; **Update state** proposals you tick and apply; add, end and remove facts (removing asks first since 0.24.5).
 - **Consistency check**: findings for a scene. **Show in the text** selects the quote; **Dismiss** hides a finding and **Bring back** shows it again.
 - **Chapter check** (0.18.0): on the Check page, **Check this chapter** runs the scene check for every scene in order and keeps the findings on the phone. Scenes already checked with the same text are skipped. It goes on by itself after a restart or a lost connection, once the project is open again. It pauses when the computer is busy (**Resume** goes on), and gives one summary at the end.
 - **Interview**: talk with a character, and add answers to their voice notes.
@@ -78,7 +78,7 @@ With a model marked **Rental** or **OpenRouter**, your text is sent to that rent
 
 <details><summary>Adventures: the details</summary>
 
-- **Adventures** (0.2.0): the **Adventures** button on the Projects page. Start a new adventure (your own idea or from a Writing project), tap a choice or type what you do, go back to any passage and take another path, **Try again**, **New choices**, **Edit** (text, choices, inventory, stats, facts), change the adventure's settings, and share or copy the story as Markdown. Passages are written on the computer, so one is kept while the phone sleeps. The phone keeps its own place in the story. Deleting an adventure or a branch is done on the computer. Since 0.24.0 each passage has a speaker button and shows what it changed, the map shows previews and where you are, and **Read new passages aloud** in the adventure's Settings reads the passages you start on this phone.
+- **Adventures** (0.2.0): the **Adventures** button on the Projects page. Start a new adventure (your own idea or from a Writing project), tap a choice or type what you do, go back to any passage and take another path, **Try again**, **New choices**, **Edit** (text, choices, inventory, stats, facts), change the adventure's settings, and share or copy the story as Markdown. Passages are written on the computer, so one is kept while the phone sleeps. The phone keeps its own place in the story. Deleting an adventure or a branch is done on the computer. Since 0.24.5 a new adventure you have not started yet keeps what you typed when you leave the page, until the app closes or you use another computer, and a starter idea asks before it replaces text you typed. Since 0.24.0 each passage has a speaker button and shows what it changed, the map shows previews and where you are, and **Read new passages aloud** in the adventure's Settings reads the passages you start on this phone.
 
 </details>
 
@@ -134,6 +134,7 @@ Since 0.19.0 the phone keeps a copy of every project you open while the computer
 
 | Version | Highlights |
 | --- | --- |
+| **0.24.5** (2026-12-28) | Fixes from an audit of the screens: the two changes above, easier to read warnings in the light theme, and names on fields and the open tab for screen readers. |
 | **0.24.4** (2026-12-28) | **Speed fix from an audit.** After a **Replace all** the phone keeps the texts for **Undo the replace** in files of their own. The app's settings file, which Android writes again with every unsent change, stays at 20 KB instead of 1.9 MB after a replace in 120 scenes (calculated). Undo works as before, also for a replace made with an older version. Not yet tried on a phone. |
 | **0.24.3** (2026-12-28) | **Speed fixes from an audit.** With RulZ LLM Suite 0.108.3 each save of a scene brings back 0.3 KB instead of 61 KB, in a story of 120 scenes and 100 story bible entries, and copies for [Working offline](#working-offline) that are still right are not downloaded again: 0.3 MB instead of 4.5 MB in 2.5 hours, before compression. The **story bible** lookup opens faster. While you type, the phone writes to its storage less often; if the app crashes, the last 15 seconds of the cursor's place can be lost, never text. (Measured on a Linux server.) Not yet tried on a phone. |
 | **0.24.0** (2026-12-24) | **Listen, and play better.** Hear a **whole chapter**, with pause, skip and speed; leaving the app pauses the reading instead of ending it, and the screen stays on. **Adventures**: a speaker on each passage, new passages read aloud if you turn it on, what changed in each passage (such as "Health 10 → 8"), and a map with previews, **You are here** and **The end**. An adventure opens at the start of its latest passage. Not yet tried on a phone. |

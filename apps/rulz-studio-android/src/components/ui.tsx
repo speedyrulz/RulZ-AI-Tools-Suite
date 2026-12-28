@@ -181,8 +181,8 @@ export function Badge({ children, tone = 'neutral', className }: { children: Rea
   const tones = {
     neutral: 'bg-subtle text-muted border-subtle-border',
     accent: 'bg-accent-soft text-accent-text border-accent/40',
-    warn: 'bg-warn/10 text-warn border-warn/25',
-    danger: 'bg-danger/10 text-danger border-danger/30',
+    warn: 'bg-warn/10 text-warn-text border-warn/25',
+    danger: 'bg-danger/10 text-danger-text border-danger/30',
     ok: 'bg-ok/10 text-ok border-ok/25'
   }
   return (

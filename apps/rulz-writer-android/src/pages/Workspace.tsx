@@ -224,7 +224,7 @@ export function Workspace() {
         <nav className="pb-safe px-safe shrink-0 border-t border-border bg-panel">
           <div className="grid grid-cols-6">
             {TABS.map((t) => (
-              <button key={t.id} className={cn('flex h-14 flex-col items-center justify-center gap-0.5 text-[11.5px]', tab === t.id ? 'text-accent-text' : 'text-muted active:bg-hover')} onClick={() => setTab(t.id)}>
+              <button key={t.id} aria-current={tab === t.id ? 'page' : undefined} className={cn('flex h-14 flex-col items-center justify-center gap-0.5 text-[11.5px]', tab === t.id ? 'text-accent-text' : 'text-muted active:bg-hover')} onClick={() => setTab(t.id)}>
                 <t.icon size={20} />
                 {t.label}
               </button>

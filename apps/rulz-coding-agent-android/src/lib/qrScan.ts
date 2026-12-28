@@ -30,8 +30,8 @@ export function frameSize(videoWidth: number, videoHeight: number, maxWidth = SC
 /** The words for a camera that would not start. */
 export function cameraProblem(err: unknown): string {
   const name = err instanceof Error ? err.name : typeof err === 'object' && err && 'name' in err ? String((err as { name: unknown }).name) : ''
-  if (name === 'NotFoundError' || name === 'OverconstrainedError' || name === 'DevicesNotFoundError') return 'No camera found. Paste the link below instead.'
-  if (name === 'NotReadableError' || name === 'AbortError') return 'The camera is busy in another app. Close it and try again, or paste the link below.'
-  if (name === 'NotAllowedError' || name === 'SecurityError' || name === 'PermissionDeniedError') return 'Camera access is off. Allow it in Android settings, or paste the link below.'
-  return 'The camera could not start. Paste the link below instead.'
+  if (name === 'NotFoundError' || name === 'OverconstrainedError' || name === 'DevicesNotFoundError') return 'No camera found. Type it in instead.'
+  if (name === 'NotReadableError' || name === 'AbortError') return 'The camera is busy in another app. Close it and try again, or type it in instead.'
+  if (name === 'NotAllowedError' || name === 'SecurityError' || name === 'PermissionDeniedError') return 'Camera access is off. Allow it in Android settings, or type it in instead.'
+  return 'The camera could not start. Type it in instead.'
 }

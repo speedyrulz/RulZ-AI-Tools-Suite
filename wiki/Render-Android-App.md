@@ -52,6 +52,7 @@ While phone access is on, closing RulZ Render's window hides it in the tray, so 
 
 | Version | Highlights |
 | --- | --- |
+| **0.1.8** (2026-12-27) | Fixes from an audit of the screens: **Forget this computer** in Settings asks first and says that the Create and Video settings saved on the phone are deleted too, a line says that a tap turns a trigger word off or on, and warnings are easier to read in the light theme. |
 | **0.1.4** (2026-12-20) | New name, nothing else changes. It installs over the old app and stays paired. |
 | **0.1.3** (2026-12-16) | Kept in step with RulZ Render 0.13.0. A rented card is neither shown nor usable on the phone. |
 | **0.1.2** (2026-12-16) | Kept in step with RulZ Render 0.12.0. Pictures made with a ComfyUI workflow show without their prompt or settings. |

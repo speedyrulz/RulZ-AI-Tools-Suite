@@ -103,7 +103,7 @@ function WaitingRow({ d, connected, onOpened }: { d: WaitingDraft; connected: bo
       <div className="mt-2">
         <StateBadge d={d} />
       </div>
-      {reason && <p className="mt-1.5 text-[13px] text-warn">{reason}</p>}
+      {reason && <p className="mt-1.5 text-[13px] text-warn-text">{reason}</p>}
       {asking ? (
         <div className="mt-2 space-y-2">
           <p className="text-[13px] text-muted">{THROW_AWAY_QUESTION}</p>

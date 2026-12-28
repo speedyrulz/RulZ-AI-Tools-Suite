@@ -28,7 +28,7 @@ function Chip({ on, onClick, children }: { on: boolean; onClick: () => void; chi
 
 /** A snippet with the match marked. */
 function SnippetText({ s, tone = 'accent' }: { s: Snippet; tone?: 'accent' | 'old' | 'new' }) {
-  const mark = tone === 'old' ? 'bg-danger/10 text-danger' : tone === 'new' ? 'bg-ok/15 text-ok' : 'bg-accent-soft text-text'
+  const mark = tone === 'old' ? 'bg-danger/10 text-danger-text' : tone === 'new' ? 'bg-ok/15 text-ok' : 'bg-accent-soft text-text'
   return (
     <span className="text-[14px] leading-relaxed break-words text-muted">
       {s.before}
@@ -273,7 +273,7 @@ export function SearchSheet({ open, onOpenChange }: { open: boolean; onOpenChang
           {outcomes.kind === 'replace' ? `Replaced in ${count(done, 'scene')}.` : `Put back in ${count(done, 'scene')}.`}
           {outcomes.list.length > done ? ` ${count(outcomes.list.length - done, 'scene')} left as they were or not confirmed, see below.` : ''}
         </p>
-        {outcomes.note && <p className="rounded-xl bg-warn/10 px-3 py-2 text-[13.5px] text-warn">{outcomes.note}</p>}
+        {outcomes.note && <p className="rounded-xl bg-warn/10 px-3 py-2 text-[13.5px] text-warn-text">{outcomes.note}</p>}
         <OutcomeList list={outcomes.list} />
         {!s.usable && canUndoOutcomes(s) && <p className="text-[13px] text-muted">Undo needs your computer. It is offered again once it has the project open.</p>}
       </div>
@@ -308,12 +308,12 @@ export function SearchSheet({ open, onOpenChange }: { open: boolean; onOpenChang
             : `With ${preview.replacement ? `“${preview.replacement}”` : 'nothing (the matches are deleted)'}. Check each change; nothing is written until you confirm. Each scene keeps its earlier version on the computer.`}
         </p>
         {s.error && <p className="rounded-xl bg-danger-bg px-3 py-2 text-[13.5px] text-danger-text">{s.error}</p>}
-        {!s.usable && <p className="rounded-xl bg-warn/10 px-3 py-2 text-[13.5px] text-warn">Your computer can’t be used for this project now, so nothing can be replaced.</p>}
+        {!s.usable && <p className="rounded-xl bg-warn/10 px-3 py-2 text-[13.5px] text-warn-text">Your computer can’t be used for this project now, so nothing can be replaced.</p>}
         {offer && preview.scenes.length > 0 && (
-          <p className="rounded-xl bg-warn/10 px-3 py-2 text-[13.5px] text-warn">Once this replace has changed a scene, the last one can no longer be undone here.</p>
+          <p className="rounded-xl bg-warn/10 px-3 py-2 text-[13.5px] text-warn-text">Once this replace has changed a scene, the last one can no longer be undone here.</p>
         )}
         {s.otherRecord && preview.scenes.length > 0 && (
-          <p className="rounded-xl bg-warn/10 px-3 py-2 text-[13.5px] text-warn">Another project was in this folder before. Once this replace has changed a scene, the last replace of that project can no longer be undone.</p>
+          <p className="rounded-xl bg-warn/10 px-3 py-2 text-[13.5px] text-warn-text">Another project was in this folder before. Once this replace has changed a scene, the last replace of that project can no longer be undone.</p>
         )}
         {byChapter(preview.scenes).map((g) => (
           <ChapterGroup key={g.title} title={g.title}>
@@ -359,7 +359,7 @@ export function SearchSheet({ open, onOpenChange }: { open: boolean; onOpenChang
             if (canSearch) void s.search()
           }}
         >
-          {!s.usable && <p className="rounded-xl bg-warn/10 px-3 py-2 text-[13.5px] text-warn">{SEARCH_COPIES_LINE}</p>}
+          {!s.usable && <p className="rounded-xl bg-warn/10 px-3 py-2 text-[13.5px] text-warn-text">{SEARCH_COPIES_LINE}</p>}
           <Input value={s.query} onChange={(e) => s.setQuery(e.target.value)} placeholder="Find in scenes and the story bible" aria-label="Find" enterKeyHint="search" autoCapitalize="none" autoCorrect="off" spellCheck={false} />
           <div className="flex flex-wrap items-center gap-2">
             <Chip on={s.matchCase} onClick={() => s.setMatchCase(!s.matchCase)}>

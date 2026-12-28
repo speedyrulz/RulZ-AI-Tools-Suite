@@ -38,7 +38,7 @@ Turn on **Let my phone connect** in the computer's Settings, then scan the QR co
 2. Settings shows a QR code with the computer's Tailscale address, the port (7420) and a pairing code (the eye button shows the code).
 3. In the app tap **Add computer**, then **Scan QR code** and point the camera at the code (since 0.20.0; the app asks for camera access the first time, and the picture never leaves the phone). The app saves the computer and connects. Or scan it with the phone's own camera app, tap the link, and tap **Connect** when the app asks whether to connect. Since 0.24.6 that question also shows the computer's second address (its Tailscale name), when the code has one.
 
-No camera, or scanning doesn't work? In the app tap **Add computer**, then **No camera? Type it in instead**. Then either:
+No camera, or scanning doesn't work? In the app tap **Add computer**, then **No camera? Type it in instead** (since 0.28.4 the scanner has a **Type it in instead** button too, when the camera cannot be used). Then either:
 
 - Paste the pairing link if you copied it, and tap **Use**.
 - Or type the **Address**, **Port** and **Pairing code** shown on the computer, give it a **Name** if you like, and tap **Connect**.
@@ -119,7 +119,7 @@ The project's name is at the top, with the model in use underneath it. Tap the m
 
 **Notes while a task runs** (0.15.0, needs RulZ Coding Agent 0.11.0): while the agent works, the box becomes **Note for the agent**. **Add note** gives the agent your note before its next step; **Send now** also cuts its current reply short so the note applies at once (commands already running go on). Notes still waiting show above the box, each with **Send now** and an X to take it back. The red square still stops the task. With an older RulZ Coding Agent the box stays as it was.
 
-**Message actions** (0.15.0): the ⋮ button beside a message, or pressing and holding it, opens a sheet. **Copy** puts its text on the phone's clipboard. **Delete** asks first; deleting a request also deletes your notes and the replies to it, and a request that changed files must be undone first. On your latest request, when no task runs, **Run again** and **Edit and run again** first undo that task's file changes, then run it again. Delete, Run again and Edit need RulZ Coding Agent 0.12.0; Copy works with any version. See [Working with messages](Coding-Agent-Projects-and-Tasks#working-with-messages).
+**Message actions** (0.15.0): the ⋮ button beside a message, or pressing and holding it, opens a sheet. **Copy** puts its text on the phone's clipboard. **Delete** asks first; deleting a request also deletes your notes and the replies to it, and a request that changed files must be undone first. On your latest request, when no task runs, **Run again** and **Edit and run again** first undo that task's file changes, then run it again. Since 0.28.4 the back button keeps a request you were editing and goes to the menu. Delete, Run again and Edit need RulZ Coding Agent 0.12.0; Copy works with any version. See [Working with messages](Coding-Agent-Projects-and-Tasks#working-with-messages).
 
 **Quick prompts** (0.15.0): a row of chips above the message box. **Save** keeps what you typed; tap a chip to put its text in the box (on a new line when the box already has text; nothing is sent). Press and hold a chip, or turn on the pencil, to edit or delete it. One list of up to 30, kept on the phone for every project and computer.
 
@@ -152,7 +152,7 @@ Run or share your app, undo the last task, reverse engineering and more.
 - **Reverse engineering** (also on a card on a new project's first screen): the same **Start**, **Practice** and **Done** tabs as [on the computer](Coding-Agent-Extra-Tools-MCP#reverse-engineering-tasks). Type the target's path on the computer, or browse its folders. **Record for training in RulZ LLM Suite** is on by default. Since phone app 0.9.0, **Practice** also has the kit folder, family tiles, **Start next task**, [batch runs](Coding-Agent-Extra-Tools-MCP#practice-tasks-and-batch-runs) with live progress and Stop, and the scoreboard. A batch run keeps going on the computer when the phone disconnects. Since 0.13.0 practice tasks and batch runs have a **Skills** switch, off by default (see [Skills](Coding-Agent-Extra-Tools-MCP#skills)).
 - **Coding practice** (since phone app 0.22.0): the computer's [Coding practice](Coding-Agent-Coding-Practice#on-the-phone) scoreboard and runs, read only. Runs are started and stopped on the computer.
 - **History**: the project's latest 60 tasks, with **Go back to before this**
-- **Notes**: [Things to always remember](Coding-Agent-Notes-and-Instructions) for this project
+- **Notes**: [Things to always remember](Coding-Agent-Notes-and-Instructions) for this project. Since 0.28.4 the back button asks before it drops notes you did not save
 - **Settings**
 
 </details>

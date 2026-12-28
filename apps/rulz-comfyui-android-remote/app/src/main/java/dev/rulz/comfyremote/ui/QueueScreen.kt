@@ -36,7 +36,19 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.rulz.comfy.client.JobRow
 import dev.rulz.comfyremote.AppViewModel
+import dev.rulz.comfyremote.QueueState
 import dev.rulz.comfyremote.Screen
+
+/** Nothing has been listed yet, so the queue cannot be called empty. */
+private val QueueState.firstLoad: Boolean get() = loading && active.isEmpty() && recent.isEmpty()
+
+/** The heading over the jobs that are not finished; none while it is not known whether there are any. */
+internal fun activeHeader(queue: QueueState): String? =
+    when {
+        queue.active.isNotEmpty() -> "Running and waiting (${queue.active.size})"
+        queue.error == null && !queue.firstLoad -> "Nothing running or waiting"
+        else -> null
+    }
 
 /** Running and pending jobs from every client, with cancel; the last few finished ones below. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -45,7 +57,8 @@ fun QueueScreen(vm: AppViewModel) {
     val queue by vm.queue.collectAsStateWithLifecycle()
     val mine = vm.queuedHere()
     val names by vm.workflowIds.collectAsStateWithLifecycle()
-    LaunchedEffect(Unit) { vm.refreshQueue() }
+    val server by vm.server.collectAsStateWithLifecycle()
+    LaunchedEffect(server.connectedTo) { vm.refreshQueue() }
 
     Scaffold(
         topBar = {
@@ -58,13 +71,21 @@ fun QueueScreen(vm: AppViewModel) {
     ) { padding ->
         // The list also reloads by itself as jobs start and end; the spinner is only for a pull, and
         // for a load with nothing to show yet (which would otherwise read as an empty queue).
-        val firstLoad = queue.loading && queue.active.isEmpty() && queue.recent.isEmpty()
-        PullToRefreshBox(isRefreshing = queue.pulled || firstLoad, onRefresh = { vm.refreshQueue(byUser = true) }, modifier = Modifier.fillMaxSize().padding(padding)) {
+        PullToRefreshBox(isRefreshing = queue.pulled || queue.firstLoad, onRefresh = { vm.refreshQueue(byUser = true) }, modifier = Modifier.fillMaxSize().padding(padding)) {
             LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
                 queue.error?.let { error ->
                     item { Text(error, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(16.dp)) }
                 }
-                item { Header(if (queue.active.isEmpty()) "Nothing running or waiting" else "Running and waiting (${queue.active.size})") }
+                if (server.connectedTo == null) {
+                    item {
+                        Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                            Text(if (server.connecting) "Connecting to the server…" else "Not connected to a server.", style = MaterialTheme.typography.bodyLarge)
+                            TextButton(onClick = { vm.open(Screen.Server) }) { Text("Server settings") }
+                        }
+                    }
+                } else {
+                    activeHeader(queue)?.let { header -> item { Header(header) } }
+                }
                 items(queue.active, key = { "a:" + it.id }) { job -> JobItem(vm, job, names[job.workflowId], job.id in mine) }
                 if (queue.recent.isNotEmpty()) {
                     item { Header("Recently finished") }

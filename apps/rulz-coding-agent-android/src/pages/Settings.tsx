@@ -276,7 +276,7 @@ export function Settings() {
                 <div className="mt-3 space-y-4">
                   <Field label="New projects go in">
                     <div className="flex gap-2">
-                      <Input value={settings.projectsDir} readOnly />
+                      <Input aria-label="New projects go in" value={settings.projectsDir} readOnly />
                       <Button onClick={() => setPicker(true)} aria-label="Choose">
                         <FolderOpen size={16} />
                       </Button>
@@ -286,6 +286,7 @@ export function Settings() {
                     <SavedBox saved={settings.maxSteps} save={(maxSteps) => update({ maxSteps })}>
                       {(filled, leave) => (
                         <Input
+                          aria-label="Most steps per task"
                           type="number"
                           inputMode="numeric"
                           className="w-24 text-right"
@@ -305,6 +306,7 @@ export function Settings() {
                     <SavedBox saved={settings.commandTimeoutMin} save={(commandTimeoutMin) => update({ commandTimeoutMin })}>
                       {(filled, leave) => (
                         <Input
+                          aria-label="Time limit for one command (minutes)"
                           type="number"
                           inputMode="numeric"
                           className="w-24 text-right"
@@ -341,7 +343,7 @@ export function Settings() {
               </div>
             </Field>
             <Field label="This phone's name" hint="Shown on the computer when this phone connects">
-              <Input defaultValue={device} onBlur={(e) => e.target.value.trim() !== device && void setDevice(e.target.value)} />
+              <Input aria-label="This phone's name" defaultValue={device} onBlur={(e) => e.target.value.trim() !== device && void setDevice(e.target.value)} />
             </Field>
             <Field label="Computer" hint={computer ? `${computer.host}:${computer.port}` : undefined}>
               <div className="flex flex-wrap gap-2">

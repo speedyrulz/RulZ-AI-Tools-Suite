@@ -118,7 +118,7 @@ computer or to OpenRouter.
 - **Bible**: entries by kind; open one to edit its file (the front matter is part of the text and is saved as it is),
   add one, delete one.
 - **State**: what is true at the current scene; **Update state** lets the AI propose changes to tick and apply; add,
-  end or remove facts by hand.
+  end or remove facts by hand (removing asks first).
 - **Check**: the consistency check of the scene; tap **Show in the text** to select the passage, or dismiss a finding.
 - **Chapter check** (0.18.0): on the Check page, **Check this chapter** runs the scene check for each scene in order and
   keeps the findings on the phone. Scenes already checked with the same text are skipped. It goes on after a restart or
@@ -131,7 +131,8 @@ computer or to OpenRouter.
 
 - **Adventures** lets you play branching stories on your computer's model. Start with an idea or a Writing project,
   choose a path or type an action, and use the map to return to earlier passages. Export shares the current path
-  through Android's share sheet.
+  through Android's share sheet. A new adventure you haven't started yet keeps what you typed when you leave the page,
+  until the app closes or you use another computer. A starter idea asks before it replaces text you typed.
   Since 0.24.0 an adventure opens at the start of its latest passage, each passage shows what it changed ("+ lantern",
   "Health 10 → 8"), and the map shows a preview of every passage, **You are here** and **The end**. Tap the speaker on a
   passage to hear it, or turn on **Read new passages aloud** in the adventure's Settings: only passages you start on this

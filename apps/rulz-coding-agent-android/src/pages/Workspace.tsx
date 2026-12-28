@@ -178,12 +178,17 @@ function ModelLine() {
   else if (model?.rental) dot = <Server size={11} className="shrink-0 text-muted" aria-hidden />
   else if (activity === 'loading') dot = <LoaderCircle size={11} className="shrink-0 animate-spin text-accent" />
   else if (model?.loaded) dot = <span className="size-1.5 shrink-0 rounded-full bg-ok" />
+  // The dot in words, where the text beside it doesn't say it.
+  const state = connection.status !== 'connected' ? 'not connected' : gone || !id || model?.cloud || model?.rental ? '' : activity === 'loading' ? 'loading' : model?.loaded ? 'ready' : 'not loaded'
   const pct = context?.size ? Math.round(Math.min(1, context.used / context.size) * 100) : null
   return (
     <>
-      <button aria-label="Change the AI model" className="flex max-w-full min-w-0 items-center gap-1.5 text-left text-[12px] text-faint" onClick={() => setOpen(true)}>
+      {/* The touch area reaches up over the project name: the bar has no room for a taller line. */}
+      <button className="relative flex max-w-full min-w-0 items-center gap-1.5 text-left text-[12px] text-faint after:absolute after:inset-x-0 after:-top-5 after:-bottom-1.5" onClick={() => setOpen(true)}>
+        <span className="sr-only">Change the AI model: </span>
         {dot}
         <span className="truncate">{id ? modelLabel(id) : 'No model'}</span>
+        {state && <span className="sr-only">, {state} </span>}
         {gone ? (
           <span className="shrink-0">· {model ? 'choose it again' : settings?.modelCloud ? 'not on OpenRouter now' : 'not on a rental now'}</span>
         ) : model?.cloud ? (
@@ -757,7 +762,10 @@ function Composer() {
 
   useEffect(() => {
     const fill = (e: Event): void => {
-      useComposer.getState().setDraft(projectPath, (e as CustomEvent<string>).detail)
+      const idea = (e as CustomEvent<string>).detail
+      const current = draftOf(projectPath)
+      // An idea never replaces what the owner typed, only another idea.
+      useComposer.getState().setDraft(projectPath, EXAMPLES.includes(current) ? idea : withQuickPrompt(current, idea))
       ref.current?.focus()
     }
     window.addEventListener('rulz:fill', fill)
