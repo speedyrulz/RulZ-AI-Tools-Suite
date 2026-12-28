@@ -4,7 +4,7 @@ name: App branches
 # holds just their folder at its root: app/rulz-trainer, app/trainer-optimizer, app/training-captioner,
 # app/rulz-image-crawler, app/image-preparer, app/hf-manager, app/model-library, app/pose-match,
 # app/workflow-to-bucket and app/quantization-optimizer. `git subtree
-# split` rebuilds the branch from main on every change, and because the apps were imported with their history, the branch continues the
+# split` rebuilds the branch from main when the app changed, and because the apps were imported with their history, the branch continues the
 # app's original repository commit for commit, so installs cloned from the old repository update by fast-forward.
 # (quantization-optimizer is the exception: it was imported as one squashed commit, so its branch starts there.)
 #
@@ -88,9 +88,27 @@ jobs:
         # branches up to date, and the branches can never move back to an old tag's commit.
         run: |
           set -e
-          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main '+refs/heads/app/*:refs/remotes/origin/app/*'
+          # A split walks the whole history (about half a minute per app), and for an app that did not change it ends at the
+          # commit that is on the branch already. True only when the folder on main is exactly what the branch holds and
+          # every release has its source tag or is of that same folder, as in the run auto-tag.yml starts after a release:
+          # the next step then finds its commit on the branch. Any other release can be of a commit the branch does not have
+          # yet, one that was undone again before this ran. Anything else, a branch that is not there too, is split.
+          unchanged() {
+            local tree tag
+            tree=$(git rev-parse --verify --quiet "refs/remotes/origin/main:apps/$dir") || return 1
+            [ "$(git rev-parse --verify --quiet "refs/remotes/origin/app/$id^{tree}")" = "$tree" ] || return 1
+            for tag in $(git tag --list "${prefix}[0-9]*"); do
+              git rev-parse --quiet --verify "refs/tags/${prefix%v}src-v${tag#"$prefix"}" > /dev/null \
+                || [ "$(git rev-parse --verify --quiet "$tag^{commit}:apps/$dir")" = "$tree" ] || return 1
+            done
+          }
           for triple in $APPS; do
             IFS=: read -r dir id prefix <<< "$triple"
+            if unchanged; then
+              echo "app/$id: unchanged"
+              continue
+            fi
             # quantization-optimizer was imported as one squashed commit; the squash names a commit of the private
             # repository it came from, which this one does not have, so its split does not follow subtree joins.
             joins=""

@@ -16,8 +16,8 @@ from dataclasses import dataclass, replace
 
 import numpy as np
 
-from .cliplist import ClipEntry, entry_settings, shared_repair
-from .export import (COPYABLE_AUDIO_IN_MP4, FRAMES_OFF_PREFIX, ExportJob, ExportSettings, build_command, copies_sound,
+from .cliplist import ClipEntry, next_settings, shared_repair
+from .export import (FRAMES_OFF_PREFIX, ExportJob, ExportSettings, build_command, copies_sound,
                      count_frames, end_keyframe, ends_with_video, has_extra_frame, lacks_pts, make_export_job)
 from .filesrun import FilesRun, discard, make_partial, rename_new
 from .mp4edit import shown_times
@@ -195,7 +195,8 @@ class DatasetRun(FilesRun):
                 break
             except FileExistsError:   # (another program was faster)
                 continue
-        s = entry_settings(it.info, it.entry, self.base, self.allow_lossless and copies(it.info, it.entry, self.base))
+        s = next_settings(self._repair_reuse, it.info, it.entry, self.base,
+                          self.allow_lossless and copies(it.info, it.entry, self.base))
         return name, self._job_for(it, s)
 
     def _job_for(self, it: DatasetItem, s: ExportSettings):
@@ -216,7 +217,8 @@ class DatasetRun(FilesRun):
 
     def _encode(self, it: DatasetItem, **changes):
         """The job that encodes a clip whose copy came to nothing (ffmpeg writes over the copy)."""
-        return self._job_for(it, entry_settings(it.info, it.entry, replace(self.base, **changes), False))
+        return self._job_for(it, next_settings(self._repair_reuse, it.info, it.entry, replace(self.base, **changes),
+                                               False))
 
     def _instead(self, it: DatasetItem, job):
         if not job.is_copy:

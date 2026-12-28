@@ -7,14 +7,13 @@ arranges the window's controls and gives them back in ``teardown``, so a look sw
 """
 import html
 
-from PySide6.QtCore import QEvent, QObject, QPoint, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, QPoint, QRectF, QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QKeySequence, QPainter, QPen, QShortcut
 from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QButtonGroup, QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel,
                                QMenu, QMenuBar, QProgressBar, QPushButton, QScrollArea, QSizePolicy, QStackedWidget,
                                QStatusBar, QToolButton, QVBoxLayout, QWidget)
 
 from ... import config, theme, vast
-from ...model import ERROR
 from ...settings_dialog import SettingsForm
 from ...wheel import NoWheel
 from . import style
@@ -220,7 +219,6 @@ class _Keys(QObject):
 
 class NewFrame(QObject):
     new = True
-    side_changed = Signal(str)
 
     def __init__(self, window):
         super().__init__(window)  # goes with the window: its timer and key filter too
@@ -753,7 +751,6 @@ class NewFrame(QObject):
         self.side.show()
         self.side.raise_()
         self.side_close.setFocus(Qt.OtherFocusReason)
-        self.side_changed.emit(key)
         return True
 
     def close_side(self):
@@ -764,7 +761,6 @@ class NewFrame(QObject):
             b.setChecked(False)
         self.side_name = ""
         self.w.grid.setFocus(Qt.OtherFocusReason)
-        self.side_changed.emit("")
 
     def toggle_side(self, key):
         if self.side_name == key and not self.side.isHidden():
@@ -814,9 +810,8 @@ class NewFrame(QObject):
     def stats_changed(self):
         w = self.w
         n, c = len(w.model.items), w.model.captioned_count()
-        failed = sum(1 for it in w.model.items if it["status"] == ERROR) if n else 0
-        counts = {"all": n, "missing": n - c, "captioned": c, "review": w.model.review, "failed": failed,
-                  "unchecked": c - w.model.checked_count()}
+        counts = {"all": n, "missing": n - c, "captioned": c, "review": w.model.review,
+                  "failed": w.model.failed_count(), "unchecked": c - w.model.checked_count()}
         for mode, (b, label) in self.chip.items():
             b.setText(f"{label}  {counts[mode]:,}")
             b.setAccessibleName(f"{label}, {counts[mode]}")

@@ -11,6 +11,7 @@ import os
 import shutil
 import subprocess
 import threading
+from collections import OrderedDict
 from dataclasses import dataclass
 
 from .config import VIDEO_EXTS
@@ -226,6 +227,30 @@ def probe(path, timeout=PROBE_TIMEOUT, tag="probe", stamp=None):
         raise RuntimeError(f"ffprobe gave no usable answer for {os.path.basename(str(path))}.")
 
 
+# What the probe said about the clips looked at last. One clip is cut again and again: for its thumbnail, the
+# preview, the caption request and the review.
+PROBES_KEPT = 4096
+_probed = OrderedDict()  # (path, size, time written) -> Info, oldest first
+
+
+def _probe_once(path, tag, stamp):
+    """probe(), run once per clip for as long as its file stays as it is."""
+    try:
+        st = os.stat(path)  # (before the probe: a clip that changes meanwhile is probed again next time)
+    except OSError:
+        return probe(path, tag=tag, stamp=stamp)  # ffprobe says what is wrong with it
+    key = str(path), st.st_size, st.st_mtime_ns
+    with _lock:
+        info = _probed.get(key)
+    if info is None:
+        info = probe(path, tag=tag, stamp=stamp)
+        with _lock:
+            _probed[key] = info
+            while len(_probed) > PROBES_KEPT:
+                _probed.popitem(last=False)
+    return info
+
+
 def frame_times(duration, n):
     """Seconds of `n` evenly spaced frames: the middle of each of n equal parts of the clip (never the very
     end). An unknown or zero duration gives just the first frame."""
@@ -263,7 +288,7 @@ def extract_frames(path, n, max_side, cancel=None, tag="frames"):
     stamp = _stamp(tag)  # a Stop after this point kills whatever is started, even a process still starting
     if _cancelled(cancel):
         raise Cancelled()
-    info = probe(path, tag=tag, stamp=stamp)
+    info = _probe_once(path, tag, stamp)
     frames, seen, last_err = [], set(), ""
     for t in frame_times(info.duration, n):
         if _cancelled(cancel):

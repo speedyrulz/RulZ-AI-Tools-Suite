@@ -202,7 +202,12 @@ lossless export become available when the scan is done.
 <details>
 <summary>Scan time, slow seeks, sync and preview colours</summary>
 
-- The keyframe scan takes about a second per 400 MB.
+- The keyframe scan takes about a second per 400 MB. The result is kept per
+  video in `%LOCALAPPDATA%\SimpleCut\keyframes`, beside the clip lists, so
+  there is no wait when you open the video again, unless the file or ffmpeg has
+  changed. Recordings joined into one file, H.264 or HEVC in AVI, and files that
+  don't say where their picture ends (a recording that was cut off, for example)
+  are scanned every time.
 - On video where an exact seek is slow (typically 4K), dragging along the
   timeline or dragging the fixed-length box shows the nearest earlier keyframe
   while the mouse moves and the exact frame as soon as you let go.
@@ -962,12 +967,13 @@ aspect, 2.00 s) and leaves the output folder and the theme alone.
 
 - **Preferences**: per user in the registry, under
   `HKEY_CURRENT_USER\Software\SimpleCut`.
-- **Clip lists, scene cuts and waveforms**: in `%LOCALAPPDATA%\SimpleCut`.
+- **Clip lists, keyframes, scene cuts and waveforms**: in
+  `%LOCALAPPDATA%\SimpleCut`.
 
 To reset the settings (and get the first-launch prompt again), close the app and
-delete that registry key. To also remove the stored clip lists, scene cuts and
-waveforms, delete the folder `%LOCALAPPDATA%\SimpleCut`. Your videos and
-exported clips are not touched.
+delete that registry key. To also remove the stored clip lists, keyframes, scene
+cuts and waveforms, delete the folder `%LOCALAPPDATA%\SimpleCut`. Your videos
+and exported clips are not touched.
 
 <details>
 <summary>Try the app with a fresh profile (for testing)</summary>
@@ -975,7 +981,8 @@ exported clips are not touched.
 Point the environment variable `SIMPLECUT_SETTINGS_INI` at an .ini file path;
 that file is used instead of the registry, and your own preferences are left
 alone. The first-launch prompt then shows again. Use a folder of its own,
-because the clip lists, scene cuts and waveforms are kept beside that file too:
+because the clip lists, keyframes, scene cuts and waveforms are kept beside that
+file too:
 
 ```
 mkdir %TEMP%\rulz-test
@@ -1184,7 +1191,8 @@ ready for training a video model.
 | `simplecut/joins.py` | Joined recordings: finding the parts of a file and the copy with one continuous clock |
 | `simplecut/scenes.py` | Scene-cut detection: the scan, picking cuts, storage |
 | `simplecut/waveform.py` | The sound waveform: reading the envelope, its storage and the strip under the timeline |
-| `simplecut/npzcache.py` | Per-video result files shared by scene cuts and the waveform (tied to the file's size and date) |
+| `simplecut/keyframes.py` | Storage of a video's keyframe scan |
+| `simplecut/npzcache.py` | Per-video result files shared by scene cuts, the waveform and the keyframes (tied to the file's size and date) |
 | `simplecut/cliplist.py` | The clip list: entries, their per-video storage, the background batch export and the list panel |
 | `simplecut/dataset.py` | Training dataset export: file names, captions, copy or re-encode, and the background run |
 | `simplecut/datasetdialog.py` | The windows for a clip's note and for the dataset export |

@@ -39,7 +39,7 @@ from .export import (FPS_PRESETS, ExportSettings, ExportJob, exact_lossless_ok, 
                      lossless_can_rotate, lossless_end_ok, lossless_start_ok, has_extra_frame, can_hide_frame,
                      bad_name_chars, lacks_pts, made_up_lag)
 from . import joins, theme
-from .cliplist import (BatchExport, ClipEntry, ClipList, ClipListPanel, clean_store, entry_settings,
+from .cliplist import (BatchExport, ClipEntry, ClipList, ClipListPanel, clean_store, next_settings,
                        _file_stamp, _remove as remove_partial, shared_repair, video_key,
                        DONE, FAILED, NO_REPAIR, PENDING, QUEUED, RUNNING)
 from .dataset import DatasetItem, DatasetRun, caption, usable_prefix
@@ -48,6 +48,7 @@ from .filesrun import FilesRun
 from .fill import SKIPS, FillDialog, Planner
 from .framegrid import MODELS, FrameModel, frames_that_fit, model, rate_text, same_rate, seconds, snap, snap_down, valid
 from .frames import (FramesItem, FramesRun, estimate_bytes, fmt_bytes, frame_count, unique_dir)
+from .keyframes import clean_keyframes, load_keyframes, save_keyframes
 from .colormatch import ColorMatchDialog, apply_tables, clean_temp, write_cube_1d
 from .scenes import (DEFAULT_SENSITIVITY, SENSITIVITY, SENSITIVITY_LABELS, SceneScanThread, SceneScores,
                      clean_scores, load_scores, scenes_between)
@@ -157,13 +158,13 @@ def replace_file(src: str, dst: str, tries: int = 5, pause: float = 0.15) -> boo
 
 
 def clean_stale_files():
-    """Start-up clean-up: the clip lists, scene scans and sound envelopes of videos gone for
+    """Start-up clean-up: the clip lists, scene and keyframe scans and sound envelopes of videos gone for
     months. Runs in a background thread: checking whether a video on an unreachable network
     share still exists takes about 21 s per entry. Each one on its own, so one that fails does
     not stop the others; they only delete stale files. (The colour-match temp files are cleaned
     before the window opens instead: they are local, and a LUT taken into use again while a
     background clean-up looked at its old date could be deleted under an export.)"""
-    for clean in (clean_store, clean_scores, clean_envelopes):
+    for clean in (clean_store, clean_scores, clean_envelopes, clean_keyframes):
         try:
             clean()
         except Exception:  # noqa: BLE001
@@ -236,7 +237,8 @@ class _ProcThread(QThread):
 
 class ProbeThread(_ProcThread):
     """Reads the stream info (fast) and reports it, then scans the keyframes (reads the whole
-    file: about a second per 400 MB) and reports those, so the video shows before the scan ends."""
+    file: about a second per 400 MB; or takes what an earlier scan found) and reports those, so
+    the video shows before the scan ends."""
     done = Signal(object, int)                # info, token
     failed = Signal(str, int)                 # message, token
     keyframes = Signal(object, object, int)   # sorted keyframe pts, pts -> dts, token
@@ -248,6 +250,7 @@ class ProbeThread(_ProcThread):
 
     def run(self):
         try:
+            stamp = _file_stamp(self.path)
             info = probe_streams(self.path, self._started)
         except (RuntimeError, ValueError, OSError) as e:   # (what a file that is no usable video gives)
             if self._cancelled:
@@ -261,8 +264,11 @@ class ProbeThread(_ProcThread):
         if self._cancelled:
             return
         try:
-            kfs, dts = scan_keyframes(self.path, self._started, lambda: self._cancelled,
-                                      needs_clock_check(info), avi_reordered(info))
+            stored = load_keyframes(info)
+            kfs, dts = stored or scan_keyframes(self.path, self._started, lambda: self._cancelled,
+                                                needs_clock_check(info), avi_reordered(info))
+            if stored is None and not self._cancelled:     # (a scan that was stopped is not whole)
+                save_keyframes(info, kfs, dts, stamp)
         except Exception as e:  # noqa: BLE001
             if not self._cancelled:
                 self.keyframes_failed.emit(str(e), self.token)
@@ -3355,7 +3361,7 @@ class MainWindow(QMainWindow):
             if id(e) not in chosen:
                 continue
             try:
-                s = entry_settings(self.info, e, ExportSettings(), False)
+                s = next_settings(reuse, self.info, e, ExportSettings(), False)
                 s.repair, reuse = shared_repair(reuse, self.info, e, s.repair)
             except Exception as err:  # noqa: BLE001 - e.g. a repair that needs OpenCV: that clip is left out
                 skipped.append(str(err) or type(err).__name__)

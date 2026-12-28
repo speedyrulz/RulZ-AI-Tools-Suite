@@ -7,6 +7,7 @@ import { _electron as electron, type ElectronApplication, type Page } from 'play
 import { firstWindow, windowArgs } from '../helpers/e2eWindow'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { startMockRulz, type MockRequest, type MockTurn } from '../helpers/mockRulz'
+import { pressUndo } from '../helpers/pressUndo'
 
 const appRoot = resolve(__dirname, '../..')
 const base = mkdtempSync(join(tmpdir(), 'rulz-agent-e2e-queue-'))
@@ -103,12 +104,12 @@ describe('The task queue', () => {
     expect(secondStart).toBeGreaterThan(firstEnd)
     // Two tasks, each with its own Undo: undoing the last takes only b.txt away.
     await page.getByRole('button', { name: 'Undo last task', exact: true }).click()
-    await page.getByRole('dialog').getByRole('button', { name: 'Undo' }).click()
+    await pressUndo(page)
     await page.getByText(/^Undone: "Second request: write b\.txt"/).waitFor()
     expect(existsSync(join(project, 'b.txt'))).toBe(false)
     expect(existsSync(join(project, 'a.txt'))).toBe(true)
     await page.getByRole('button', { name: 'Undo last task', exact: true }).click()
-    await page.getByRole('dialog').getByRole('button', { name: 'Undo' }).click()
+    await pressUndo(page)
     await page.getByText(/^Undone: "First request: write a\.txt"/).waitFor()
     expect(existsSync(join(project, 'a.txt'))).toBe(false)
   })

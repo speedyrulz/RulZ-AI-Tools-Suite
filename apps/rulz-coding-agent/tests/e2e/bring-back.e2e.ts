@@ -10,6 +10,7 @@ import type { RulzApi } from '@shared/ipc'
 import { firstWindow, windowArgs } from '../helpers/e2eWindow'
 import { fakeToolConfig } from '../helpers/fakeTools'
 import { startMockRulz, type MockTurn } from '../helpers/mockRulz'
+import { pressUndo } from '../helpers/pressUndo'
 
 const appRoot = resolve(__dirname, '../..')
 const base = mkdtempSync(join(tmpdir(), 'rulz-agent-back-'))
@@ -43,7 +44,7 @@ const undo = async (): Promise<void> => {
   await expect.poll(() => page.locator('button[aria-busy="true"]').count(), { timeout: 15_000 }).toBe(0)
   const before = (await undone()).filter(Boolean).length
   await page.getByRole('button', { name: 'Undo last task', exact: true }).click()
-  await page.getByRole('dialog').getByRole('button', { name: 'Undo', exact: true }).click()
+  await pressUndo(page)
   await expect.poll(async () => (await undone()).filter(Boolean).length, { timeout: 15_000 }).toBeGreaterThan(before)
   await back().waitFor()
 }

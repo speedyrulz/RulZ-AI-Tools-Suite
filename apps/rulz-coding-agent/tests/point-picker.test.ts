@@ -132,6 +132,68 @@ describe('a pick', () => {
     expect(dbg.count('DOM.resolveNode')).toBe(1)
   })
 
+  it('asks a busy page together what does not depend on each other, and only the place a second time', async () => {
+    // Each answer comes after everything that was asked by then.
+    const asked: string[][] = [[]]
+    const inner = dbg.sendCommand
+    dbg.sendCommand = async (method, params = {}, session) => {
+      const code = String(params.functionDeclaration ?? '')
+      asked.at(-1)!.push(code.startsWith('function (lists)') ? 'check' : code.startsWith('function (came)') ? 'typed' : method === 'Runtime.callFunctionOn' ? (params.returnByValue ? 'read' : 'lift') : method)
+      await new Promise((r) => setTimeout(r, 5))
+      if (asked.at(-1)!.length) asked.push([])
+      return inner(method, params, session)
+    }
+    const image: PickImage = { isEmpty: () => false, getSize: () => ({ width: 100, height: 40 }), resize: () => image, toPNG: () => Buffer.from('x'), toJPEG: () => Buffer.from('x') }
+    make({ readMs: 1000, answerMs: 1000, capture: async () => image })
+    const result = picker.start()
+    await settled()
+    asked.splice(0, asked.length, [])
+    pickNode()
+    expect(await result).toMatchObject({ ok: true, element: { selector: '#buy' }, picture: { width: 100 } })
+    const together = asked.filter((a) => a.includes('read'))
+    expect(together).toEqual([
+      ['read', 'typed', 'DOM.getContentQuads', 'Page.getLayoutMetrics'],
+      ['read', 'typed', 'DOM.getContentQuads', 'Page.getLayoutMetrics']
+    ])
+    expect(asked.flat().filter((a) => a === 'check')).toHaveLength(1)
+  })
+
+  it('does not mind when a page from elsewhere can not say what is typed in it', async () => {
+    const inner = dbg.answers['Runtime.callFunctionOn']!
+    dbg.answers['Runtime.callFunctionOn'] = (p, session) => {
+      if (session && String(p.functionDeclaration).startsWith('function (came)')) throw new Error('no answer')
+      return session && p.returnByValue ? { result: { value: { ...described, foreign: true, top: false } } } : inner(p, session)
+    }
+    make({ capture: async () => Promise.reject(new Error('no picture')) })
+    const result = picker.start()
+    await settled()
+    attach('S1')
+    await vi.waitFor(() => expect(dbg.mode('S1')).toBe('searchForNode'))
+    pickNode('S1')
+    // (afterEach: nothing was left to fail on its own)
+    expect(await result).toMatchObject({ ok: true, element: { selector: '#buy' } })
+  })
+
+  it('asks no further once something typed was found in the frame', async () => {
+    const asked: (string | undefined)[] = []
+    const inner = dbg.answers['Runtime.callFunctionOn']!
+    dbg.answers['Runtime.callFunctionOn'] = (p, session) => {
+      if (!String(p.functionDeclaration).startsWith('function (came)')) return session && p.returnByValue && !String(p.functionDeclaration).startsWith('function (lists)') ? { result: { value: { ...described, top: false } } } : inner(p, session)
+      asked.push(session)
+      if (!session) throw new Error('no answer')
+      return { result: { value: true } }
+    }
+    const pictures: unknown[] = []
+    make({ capture: async (r) => (pictures.push(r), Promise.reject(new Error('no picture'))) })
+    const result = picker.start()
+    await settled()
+    attach('S1')
+    await vi.waitFor(() => expect(dbg.mode('S1')).toBe('searchForNode'))
+    pickNode('S1')
+    expect(await result).toMatchObject({ ok: true, picture: null })
+    expect([asked, pictures]).toEqual([['S1'], []])
+  })
+
   it('takes the picture from where the frame is', async () => {
     const rects: unknown[] = []
     dbg.answers['DOM.getContentQuads'] = () => ({ quads: [[10, 20, 110, 20, 110, 60, 10, 60]] })

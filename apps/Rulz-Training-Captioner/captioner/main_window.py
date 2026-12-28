@@ -381,7 +381,7 @@ class MainWindow(QMainWindow):
                         "without the extension (underscores become spaces), {trigger} the Trigger word below. "
                         "They work in both prompts, the prefix and the suffix. Any other {text} stays as written.")
         v.addWidget(hint)
-        row = self.prompt_buttons = QHBoxLayout()
+        row = QHBoxLayout()
         self.prompt_button = {}
         for text, slot in (("Save", self.save_prompt), ("Save As…", self.save_prompt_as), ("Delete", self.delete_prompt),
                            ("Preview", self.preview_prompt)):
@@ -409,7 +409,7 @@ class MainWindow(QMainWindow):
         v.addLayout(row)
         self._build_second(v)
         v.addWidget(self._section("OUTPUT", "Output"))
-        form = self.prompt_form = QFormLayout()
+        form = QFormLayout()
         self.trigger = QLineEdit(self.s["trigger"])
         self.trigger.setPlaceholderText("e.g. ohwx")
         self.trigger.setToolTip("Fills {trigger} in the prompts, the prefix and suffix, and the required words.")
@@ -989,7 +989,9 @@ class MainWindow(QMainWindow):
         if self._send_checking:
             return None, "The folder is being looked at."
         try:
-            common = os.path.commonpath([os.path.dirname(os.path.abspath(it["path"])) for it in self.model.items])
+            # (one image of each folder: this runs each time the menu opens, and 20,000 images took 0.2 s)
+            one = {os.path.dirname(it["path"]): it["path"] for it in self.model.items}
+            common = os.path.commonpath([os.path.dirname(os.path.abspath(p)) for p in one.values()])
         except ValueError:  # other drives
             common = ""
         if not common or not os.path.splitdrive(common)[1].strip("\\/"):
