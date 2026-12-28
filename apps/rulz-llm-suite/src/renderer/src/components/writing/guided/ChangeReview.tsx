@@ -4,25 +4,14 @@ import { changeCards, changeFits, wordDiff, type ChangeCard } from '../../../lib
 import { cn } from '../../../lib/format'
 import { useGuidedScene, useSceneCan } from '../../../stores/guidedScene'
 import { Button } from '../../ui'
+import { DiffText } from './DiffText'
 import { Section } from './SceneParts'
 
 function Diff({ a, b }: { a: string; b: string }) {
   const runs = useMemo(() => wordDiff(a, b), [a, b])
   return (
     <p className="text-[13px] break-words whitespace-pre-wrap">
-      {runs.map((r, i) =>
-        r.kind === 'same' ? (
-          <span key={i}>{r.text}</span>
-        ) : r.kind === 'del' ? (
-          <del key={i} className="bg-danger-bg text-danger-text">
-            {r.text}
-          </del>
-        ) : (
-          <ins key={i} className="bg-ok/15 no-underline">
-            {r.text}
-          </ins>
-        )
-      )}
+      <DiffText runs={runs} />
     </p>
   )
 }

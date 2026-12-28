@@ -1,11 +1,12 @@
 import { AlertTriangle, CheckCircle2, FolderSearch, Repeat } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { AdapterConverterStatus, AdapterConvertRequest, AdapterConvertResult, AdapterEntry } from '@shared/types'
+import { useJobLog } from '../../hooks/useJobLog'
 import { defaultConvertName } from '../../lib/adapters'
-import { appendCapped } from '../../lib/auditHelpers'
-import { errorMessage, invoke, on } from '../../lib/api'
+import { errorMessage, invoke } from '../../lib/api'
 import { useModels } from '../../stores/models'
 import { Button, Dialog, Field, IconButton, Input, Select } from '../ui'
+import { LogLines } from './LogLines'
 
 const OUT_TYPES: AdapterConvertRequest['outType'][] = ['f16', 'bf16', 'f32', 'q8_0', 'auto']
 
@@ -29,7 +30,7 @@ export function AdapterConvertDialog({ open, onClose }: { open: boolean; onClose
   const [nameEdited, setNameEdited] = useState(false)
   const [running, setRunning] = useState(false)
   const [confirmClose, setConfirmClose] = useState(false)
-  const [lines, setLines] = useState<string[]>([])
+  const [lines, clearLines] = useJobLog('adapters:convertLog', open)
   const [result, setResult] = useState<AdapterConvertResult | null>(null)
   const library = useModels((s) => s.adapters)
   const logRef = useRef<HTMLDivElement>(null)
@@ -39,7 +40,7 @@ export function AdapterConvertDialog({ open, onClose }: { open: boolean; onClose
     if (!open) return
     setStatus(null)
     setResult(null)
-    setLines([])
+    clearLines()
     setConfirmClose(false)
     let alive = true
     invoke('adapters:converterStatus').then(
@@ -49,12 +50,7 @@ export function AdapterConvertDialog({ open, onClose }: { open: boolean; onClose
     return () => {
       alive = false
     }
-  }, [open])
-
-  useEffect(() => {
-    if (!open) return
-    return on('adapters:convertLog', (line) => setLines((l) => appendCapped(l, line, 2000)))
-  }, [open])
+  }, [open, clearLines])
 
   useEffect(() => {
     const el = logRef.current
@@ -76,7 +72,7 @@ export function AdapterConvertDialog({ open, onClose }: { open: boolean; onClose
   const convert = async (): Promise<void> => {
     setRunning(true)
     setResult(null)
-    setLines([])
+    clearLines()
     stick.current = true
     try {
       setResult(await invoke('adapters:convert', { peftDir: peftDir.trim(), baseDir: baseDir.trim(), baseModelId: baseModelId.trim(), outType, outName: outName.trim() }))
@@ -184,11 +180,7 @@ export function AdapterConvertDialog({ open, onClose }: { open: boolean; onClose
                 stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40
               }}
             >
-              {lines.map((l, i) => (
-                <div key={i} className={/error|failed/i.test(l) ? 'text-danger' : /warn/i.test(l) ? 'text-warn' : undefined}>
-                  {l}
-                </div>
-              ))}
+              <LogLines lines={lines} />
             </div>
           )}
           {result &&

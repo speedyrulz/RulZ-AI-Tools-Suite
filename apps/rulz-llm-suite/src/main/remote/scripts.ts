@@ -204,15 +204,6 @@ emit ARMED 0
 `
 }
 
-/** Only the check that the instance can stop itself. */
-export function verifyScript(): string {
-  return bash`
-${PRELUDE}
-${ENV_FN}
-c=$(vapi GET); emit VERIFY "$c"
-`
-}
-
 /**
  * The `onstart` script of a rental made by the app. It runs on every boot (also after a restart from vast's site):
  * writes the limits (the cap counts from this boot; idle minutes and cap hours come from `boot`, which arm and disarm
@@ -331,13 +322,6 @@ export function parseProbe(out: string): ProbeMarkers {
     foreign: marker(out, 'FOREIGN') === '1',
     boot: boot ? { id: boot[1], ageSeconds: Number(boot[2]) } : null
   }
-}
-
-export function freeSpaceScript(): string {
-  return bash`
-${PRELUDE}
-emit DISK_FREE "$(df -PB1 "$R" 2>/dev/null | awk 'NR==2{print $4}')"
-`
 }
 
 // ---------- Engine ----------

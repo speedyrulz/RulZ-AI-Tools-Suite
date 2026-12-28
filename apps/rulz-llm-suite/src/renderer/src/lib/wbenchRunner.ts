@@ -243,11 +243,6 @@ export function sameLoadConfig(a: LoadConfig, b: LoadConfig): boolean {
   return sortedJson(x) === sortedJson(y)
 }
 
-/** The sampling and load settings a candidate is saved with: the edited values, else the select's choice and the model's saved load settings. */
-export function candidateSettings(edited: { sampling: SamplingParams | null; load: LoadConfig | null }, chosenSampling: SamplingParams): { sampling: SamplingParams; load: LoadConfig | null } {
-  return { sampling: edited.sampling ?? chosenSampling, load: edited.load ? { ...edited.load, adapters: [] } : null }
-}
-
 export interface RunProgress {
   /** Outputs that are done or failed. */
   finished: number

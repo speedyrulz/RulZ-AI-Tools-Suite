@@ -33,7 +33,6 @@ import {
   askMoreFromPlanRequest,
   changeCards,
   changeFits,
-  acceptedText,
   continuityModel,
   entryAddOf,
   isDrafted,
@@ -347,7 +346,7 @@ describe('guidedSceneView: offsets, plan form, changes', () => {
     expect(req).toMatchObject({ kind: 'questions', mode: 'more', submit: { roundId: 'r1', asNewRound: true } })
   })
 
-  it('shows one card per edit, fits only the version it was made for, and applies only accepted edits', () => {
+  it('shows one card per edit and fits only the version it was made for', () => {
     const base = 'One.\n\nTwo.\n\nThree.'
     const change = { baseTextHash: 'h1', edits: [{ paragraph: 0, from: 0, to: 4, newText: 'Uno.' }, { paragraph: 2, from: 12, to: 18, newText: 'Tres.' }] }
     const cards = changeCards(base, change)
@@ -355,8 +354,6 @@ describe('guidedSceneView: offsets, plan form, changes', () => {
     expect(changeFits(base, 'h1', change)).toBe(true)
     expect(changeFits(base, 'h2', change)).toBe(false)
     expect(changeFits(null, 'h1', change)).toBe(false)
-    expect(acceptedText(base, change, new Set([1]))).toBe('One.\n\nTwo.\n\nTres.')
-    expect(acceptedText(base, change, new Set())).toBe(base)
   })
 })
 

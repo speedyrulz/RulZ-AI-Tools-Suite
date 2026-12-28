@@ -161,6 +161,7 @@ The code runs in **Pyodide** (Python compiled to WebAssembly, standard library o
 - It sees **no files of your PC**. Files it writes exist only during that call.
 - It **cannot start programs** and has **no network**.
 - Each call starts fresh and is stopped at the **time limit** you set (30 seconds by default, 5 to 300).
+- Since 0.108.1 the app keeps the next such process ready for 5 minutes after a call (about 170 MB of memory), so the next call does not wait for Python to load. A process is never used for two calls.
 
 The model gets what the code printed, the value of its last line, and any error. Each call asks first unless you marked the tool **always allow**; RE auto-approve never covers it, and practice runs never get it.
 

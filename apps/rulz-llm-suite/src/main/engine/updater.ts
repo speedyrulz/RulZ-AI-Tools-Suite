@@ -756,7 +756,6 @@ export class EngineUpdater {
     return { ...(this.deps.env?.() ?? process.env), GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' }
   }
 
-  /** Runs git in the checkout; `logged` steps show their command and output in the log. */
   /** Runs git in the checkout; `logged` steps show their command and output in the log. `timeoutMs: null` = never killed. */
   private async git(cwd: string, args: string[], opts: { logged?: boolean; timeoutMs?: number | null } = {}): Promise<ProcResult> {
     if (opts.logged) this.addLog(`> git ${args.join(' ')}`)

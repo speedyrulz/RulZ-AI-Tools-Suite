@@ -2,6 +2,7 @@ import { CircleAlert, RefreshCw } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { AutoStop, Rental } from '@shared/remote'
 import { invoke, errorMessage } from '../../lib/api'
+import { sameLines } from '../../lib/logLines'
 import { cleanAutoStop, rentalLabel } from '../../lib/remote'
 import { isBusy, useRemote } from '../../stores/remote'
 import { Button, Dialog, Field, NumberInput, Switch } from '../ui'
@@ -79,10 +80,12 @@ export function RentalLogDialog({ rental, onClose }: { rental: Rental; onClose: 
   const [lines, setLines] = useState<string[] | null>(null)
   const [error, setError] = useState('')
   const box = useRef<HTMLPreElement>(null)
+  /** False while the reader has scrolled up from the end. */
+  const stick = useRef(true)
   const load = (): void => {
     invoke('remote:log', rental.id).then(
       (l) => {
-        setLines(l)
+        setLines((cur) => (cur && sameLines(cur, l) ? cur : l))
         setError('')
       },
       (e) => setError(errorMessage(e))
@@ -95,7 +98,7 @@ export function RentalLogDialog({ rental, onClose }: { rental: Rental; onClose: 
   }, [rental.id])
   useEffect(() => {
     const el = box.current
-    if (el) el.scrollTop = el.scrollHeight
+    if (el && stick.current) el.scrollTop = el.scrollHeight
   }, [lines])
   return (
     <Dialog
@@ -117,7 +120,15 @@ export function RentalLogDialog({ rental, onClose }: { rental: Rental; onClose: 
     >
       <div className="p-4">
         {error && <div className="mb-2 text-xs text-danger-text">{error}</div>}
-        <pre ref={box} className="h-[50vh] overflow-auto rounded-lg border border-border bg-code p-3 font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-body" tabIndex={0}>
+        <pre
+          ref={box}
+          className="h-[50vh] overflow-auto rounded-lg border border-border bg-code p-3 font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-body"
+          tabIndex={0}
+          onScroll={(e) => {
+            const el = e.currentTarget
+            stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40
+          }}
+        >
           {lines === null ? 'Reading the log…' : lines.length ? lines.join('\n') : 'The log is empty.'}
         </pre>
         <p className="mt-2 text-[11px] text-faint">Keys and tokens are removed from these lines before they are shown.</p>

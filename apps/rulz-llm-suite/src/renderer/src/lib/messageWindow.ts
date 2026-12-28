@@ -1,6 +1,7 @@
 /**
  * Opening a chat shows its newest messages at once and adds the older ones a few at a time: rendering a long chat's
- * Markdown in one go froze the window for a second or more. These say from which message on the list is rendered.
+ * Markdown in one go froze the window for a second or more. These say from which message on the list is rendered. An
+ * adventure's passages are shown the same way (hooks/useGrowBack.ts does it for both).
  */
 export const NEWEST_FIRST = 8
 

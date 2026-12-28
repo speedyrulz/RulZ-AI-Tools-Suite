@@ -29,11 +29,12 @@ import {
   type QuantizeToolsStatus,
   type TensorType
 } from '@shared/quantize'
-import { appendCapped } from '../../lib/auditHelpers'
+import { useJobLog } from '../../hooks/useJobLog'
 import { errorMessage, invoke, on } from '../../lib/api'
 import { formatBytes } from '../../lib/format'
 import { useModels } from '../../stores/models'
 import { Button, Dialog, Field, IconButton, Input, NumberInput, ProgressBar, Select } from '../ui'
+import { LogLines } from './LogLines'
 
 const STEP_LABEL = {
   convert: 'Converting the Hugging Face folder',
@@ -70,7 +71,7 @@ export function QuantizeDialog({ open, modelId, onClose }: { open: boolean; mode
   const [threads, setThreads] = useState<number | null>(null)
   const [progress, setProgress] = useState<QuantizeProgress | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const [lines, setLines] = useState<string[]>([])
+  const [lines, clearLines] = useJobLog('quantize:log')
   const logRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -93,7 +94,6 @@ export function QuantizeDialog({ open, modelId, onClose }: { open: boolean; mode
   }, [open, modelId])
 
   useEffect(() => on('quantize:progress', setProgress), [])
-  useEffect(() => on('quantize:log', (line) => setLines((l) => appendCapped(l, line, 2000))), [])
   useEffect(() => {
     const el = logRef.current
     if (el) el.scrollTop = el.scrollHeight
@@ -123,7 +123,7 @@ export function QuantizeDialog({ open, modelId, onClose }: { open: boolean; mode
 
   const start = async (): Promise<void> => {
     setError(null)
-    setLines([])
+    clearLines()
     try {
       const r = await invoke('quantize:start', job)
       if (!r.ok) setError(r.error)
@@ -449,11 +449,7 @@ export function QuantizeDialog({ open, modelId, onClose }: { open: boolean; mode
         )}
         {lines.length > 0 && (
           <div ref={logRef} role="log" aria-label="Quantize output" className="h-40 overflow-auto rounded-md border border-border bg-code px-3 py-2 font-mono text-[11.5px] leading-relaxed whitespace-pre text-muted">
-            {lines.map((l, i) => (
-              <div key={i} className={/error|failed/i.test(l) ? 'text-danger' : /warn|note:/i.test(l) ? 'text-warn' : undefined}>
-                {l}
-              </div>
-            ))}
+            <LogLines lines={lines} notes />
           </div>
         )}
       </div>

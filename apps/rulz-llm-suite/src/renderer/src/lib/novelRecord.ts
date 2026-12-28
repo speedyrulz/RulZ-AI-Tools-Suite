@@ -20,12 +20,8 @@ import {
 import type { SamplingParams } from '@shared/types'
 import { invoke } from './api'
 
-/** 16 lowercase hex characters, from the platform's random source. */
-export function recordId(): string {
-  const bytes = new Uint8Array(8)
-  crypto.getRandomValues(bytes)
-  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
-}
+/** The id of a record and the final text of its region, the same as for the records of guided writing. */
+export { locateFinal, newRecordId as recordId } from '@shared/novelRecord'
 
 export const isRecordId = (s: string): boolean => /^[0-9a-f]{16}$/.test(s)
 
@@ -82,18 +78,6 @@ export function outcomeRegion(kind: 'accepted' | 'mixed', geo: Geometry, altDocL
   if (kind === 'accepted') return { start: geo.start, end: geo.end }
   const tail = altDocLength - geo.end
   return { start: geo.start, end: Math.max(geo.start, finalLength - tail) }
-}
-
-/**
- * The region's text after the user's later edits, or null when it cannot be told: the later document must
- * start with accepted[0:start] and end with accepted[end:].
- */
-export function locateFinal(accepted: string, region: RecordRegion, later: string): string | null {
-  const head = accepted.slice(0, region.start)
-  const tail = accepted.slice(region.end)
-  if (later.length < head.length + tail.length) return null
-  if (!later.startsWith(head) || !later.endsWith(tail)) return null
-  return later.slice(head.length, later.length - tail.length)
 }
 
 // ---------------------------------------------------------------------------------------------

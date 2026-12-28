@@ -74,14 +74,17 @@ export function tokenMatches(given: unknown, expected: string): boolean {
 export class PhoneServer {
   private servers: Server[] = []
   /**
-   * Big replies (a whole adventure, a long scene) are compressed for a phone that offers it, about 4 times smaller. On
-   * a slow mobile link the phone's own sign-of-life request waits behind such a reply, and it gives up on the connection
-   * when that takes too long. Streamed text stays under the threshold. `maxPayload` counts the size after unpacking.
+   * What goes to a phone that offers it is compressed: a big reply (a whole adventure, a long scene) about 4 times
+   * smaller. On a slow mobile link the phone's own sign-of-life request waits behind such a reply, and it gives up on
+   * the connection when that takes too long. The compressor keeps its window between messages (about 300 KB of memory
+   * per phone), because text that streams is sent whole about 4 times a second and each time differs from the last by a
+   * few words. serverNoContextTakeover is left out, not false: with false a phone that asks for it would be refused.
+   * The threshold only counts for such a phone. `maxPayload` counts the size after unpacking.
    */
   private readonly wss = new WebSocketServer({
     noServer: true,
     maxPayload: 4 * 1024 * 1024,
-    perMessageDeflate: { threshold: 16 * 1024, zlibDeflateOptions: { level: 3 }, serverNoContextTakeover: true, clientNoContextTakeover: true }
+    perMessageDeflate: { threshold: 1024, zlibDeflateOptions: { level: 3 }, clientNoContextTakeover: true }
   })
   private readonly conns = new Map<string, Conn>()
   /** Connections waiting for their pairing code, and where each comes from. */
