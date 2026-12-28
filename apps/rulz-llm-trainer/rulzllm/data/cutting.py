@@ -27,8 +27,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from .template import (IGNORE, SKIP_TEMPLATE_ERROR, Labelled, Pieces, Renderer, TemplateError, answer_start,
-                       label_turns, refusal_reason)
+from .template import (IGNORE, SKIP_TEMPLATE_ERROR, Labelled, Pieces, Renderer, TemplateError, label_turns,
+                       refusal_reason)
 
 CUT_AT_TURN = "cut_at_turn"
 MIDDLE_DROPPED = "middle_dropped"

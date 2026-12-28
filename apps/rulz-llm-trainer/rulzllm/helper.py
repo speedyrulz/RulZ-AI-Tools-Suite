@@ -66,6 +66,7 @@ from . import config as rcfg
 from . import starting
 from .evals import EvalStop, Evaluator, scan
 from .evals import probes as eprobes
+from .system import create_time_of, process_alive, read_json
 
 log = logging.getLogger("rulzllm")
 
@@ -77,64 +78,6 @@ POLL_SECONDS = 2.0  # how often the helper looks for a new checkpoint
 PARENT_CHECK_SECONDS = 2.0  # how often it checks that the trainer is still there
 HELPER_FINISH_SECONDS = 600.0  # what the trainer waits for a drain before it terminates the helper
 APP_DIR = Path(__file__).resolve().parents[1]  # the folder that holds the rulzllm package (on the child's PYTHONPATH)
-
-
-# ------------------------------------------------------------------------------------------------ processes
-def process_alive(pid: int, create_time: float | None = None) -> bool:
-    """Whether process `pid` exists and, when `create_time` is given, is the process created at that time (a reused pid
-    is another process). A process whose create time cannot be read is not ours: False."""
-    if not isinstance(pid, int) or pid <= 0:
-        return False
-    try:
-        import psutil
-    except ImportError:  # psutil is a requirement; without it only the pid can be checked
-        psutil = None
-    if psutil is not None:
-        try:
-            proc = psutil.Process(pid)
-            if proc.status() == psutil.STATUS_ZOMBIE:
-                return False
-            if create_time is not None and abs(proc.create_time() - float(create_time)) > 2.0:
-                return False
-            return proc.is_running()
-        except (psutil.NoSuchProcess, psutil.AccessDenied):
-            return False
-    if sys.platform == "win32":  # pragma: no cover
-        import ctypes
-
-        handle = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
-        if not handle:
-            return False
-        try:
-            code = ctypes.c_ulong()
-            ctypes.windll.kernel32.GetExitCodeProcess(handle, ctypes.byref(code))
-            return code.value == 259  # STILL_ACTIVE
-        finally:
-            ctypes.windll.kernel32.CloseHandle(handle)
-    try:  # pragma: no cover
-        os.kill(pid, 0)
-        return True
-    except ProcessLookupError:  # pragma: no cover
-        return False
-    except PermissionError:  # pragma: no cover
-        return True
-
-
-def create_time_of(pid: int) -> float | None:
-    try:
-        import psutil
-
-        return psutil.Process(pid).create_time()
-    except Exception:  # noqa: BLE001  (psutil missing, no such process, access denied)
-        return None
-
-
-def read_json(path: Path) -> dict | None:
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    return data if isinstance(data, dict) else None
 
 
 def stop_request(job) -> str | None:

@@ -40,7 +40,7 @@ from torch import nn
 from rulzllm.common.atomic import save_safetensors, writing
 
 from .load import TEXT_CLASSES
-from .lora import (LoraEmbedding, LoraLinear, LoraSet, candidate_modules, head_and_embedding_names, lora_scale,
+from .lora import (LoraEmbedding, LoraSet, candidate_modules, head_and_embedding_names, lora_scale,
                    peft_extra_matches, routing_modules, suffix_match, wrap, _run_device)
 from .quantize import is_linear_like
 from .seam import tied_embeddings

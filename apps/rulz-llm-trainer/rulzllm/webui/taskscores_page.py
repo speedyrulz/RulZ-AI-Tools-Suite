@@ -23,7 +23,7 @@ from rulzllm.suite import MAX_SCALE
 from rulzllm.taskscores import MAX_ATTEMPTS, MAX_MINUTES, MAX_PER_FAMILY, MAX_VARIANTS, clear_stop, stop_marker
 from .export_page import gguf_options
 from .frame import notify_error, notify_ok
-from .jobs import JobError, read_json, tail_lines
+from .jobs import JobError, read_json
 from .theme import button
 from .train_queue import waiting_count
 from .widgets import card
@@ -156,7 +156,7 @@ def list_taskscores(job_dir: str | Path) -> list[dict[str, Any]]:
             if key is not None:
                 _parsed[name] = (key, dict(data))
                 seen.add(name)
-        data.setdefault("_file", name)
+        data["_file"] = name
         data.setdefault("_mtime", mtime)
         out.append(data)
     prefix = str(folder)
@@ -612,6 +612,7 @@ def build_section(st: Any, get_run_dir: Callable[[], Path | None]) -> Callable[[
     variants: list[dict[str, Any]] = []  # the rows of the start card: {row, adapter, scale, remove}
     adapters: dict[str, str] = {}  # the selected run's GGUF files, {path: label}
     opened: set[tuple] = set()  # (comparison id, variant index) of the open detail sections
+    shown: dict[str, dict[str, Any]] = {}  # comparison file -> {box, drawn: what the box shows}
 
     with card("LLM Suite", "hub", "Runs the base model, then base + each adapter, on LLM Suite (one batch at a time)."):
         with ui.row().classes("w-full items-center gap-3"):
@@ -786,15 +787,31 @@ def build_section(st: Any, get_run_dir: Callable[[], Path | None]) -> Callable[[
         if ts_state["sig"] == sig:
             return
         ts_state["sig"] = sig
-        results_box.clear()
+        if not items or not shown:  # (the card of the empty list goes too)
+            results_box.clear()
+            shown.clear()
         if not items:
             with results_box:
                 with card("Scoreboards", "leaderboard"):
                     ui.label("No task score comparisons for this run yet.").classes("rz-hint")
             return
         summaries = [summarize_comparison(raw) for raw in items]
-        for comp in summaries:
-            render_comparison(results_box, comp, trained.get(key), opened)
+        files = [str(raw["_file"]) for raw in items]
+        for file in [f for f in shown if f not in files]:
+            shown.pop(file)["box"].delete()
+        # a job saves its file at every look at LLM Suite: what says the same as before stays as it is on the page
+        for file, comp in zip(files, summaries):
+            if file not in shown:
+                with results_box:
+                    shown[file] = {"box": ui.column().classes("w-full gap-3"), "drawn": None}
+            entry, what = shown[file], (comp, trained.get(key))
+            if entry["drawn"] != what:
+                entry["box"].clear()
+                render_comparison(entry["box"], *what, opened)
+                entry["drawn"] = what
+        for index, file in enumerate(files):  # newest first
+            if results_box.default_slot.children[index] is not shown[file]["box"]:
+                shown[file]["box"].move(target_index=index)
         if job_dir and key not in loading and any(
                 c["comparable"] or any(v["judged"] for v in c["variants"]) for c in summaries):
             loading.add(key)
