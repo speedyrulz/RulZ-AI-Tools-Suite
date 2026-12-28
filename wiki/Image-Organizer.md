@@ -53,7 +53,7 @@ Everything runs on your own PC. Your photos and face data never leave your compu
 
 | Version | What changed |
 | --- | --- |
-| 2.11.3 | **Speed fixes from an audit.** Splitting a person with thousands of faces no longer crawls while another program keeps the processor busy, and exporting a training set takes about half the time. |
+| 2.11.3 | **Speed fixes from an audit.** Splitting a person with thousands of faces takes about a third less time when the PC is not busy with something else, and exporting a training set takes about half the time. |
 | 2.11.2 | **Fixes from an audit of the screens.** In questions with a red button, **Cancel** is now the default, so Enter no longer confirms by accident. |
 | 2.11.1 | **Fixes from an audit.** One file with a broken character in its name no longer stops the scan of every folder: only that file is left out, and the scan names it. **Pause** and closing work at once while faces are grouped, and typing and scrolling hitch less meanwhile. AI tagging stops after 5 photos when the server refuses every one (wrong model name or key, model too big), and shows why. |
 | 2.11.0 | **Import names**: take over the face names that Lightroom, digiKam, Windows Live Photo Gallery and Picasa stored with your photos. RulZ matches them to the faces it found, shows you a list first, and only reads those files. Your own choices are not changed, and **Ctrl+Z** undoes the whole import. As with every update, the undo list is cleared. See [[Exports and Sidecars|Image-Organizer-Exports-and-Sidecars#import-names]]. |
