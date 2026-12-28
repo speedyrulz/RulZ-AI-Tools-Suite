@@ -679,6 +679,8 @@ namespace RulZImageGrid
                 "Ctrl+V", "Add copied image files, or a picture that was copied in another app.",
                 "Ctrl+S", "Save the grid, to go on with it later.",
                 "Ctrl+E", "Export the grid as one image.",
+                "Arrow keys, Home, End", "Select a tile, once Tab has brought you to the grid.",
+                "Menu key or Shift+F10", "Open the right-click menu of the selected tile.",
                 "Delete", "Remove the selected image or gap.",
                 "Ctrl+Z", "Undo the last change to the grid, up to 50 of them. In a box you type in, it undoes the typing.",
                 "Ctrl+Y or Ctrl+Shift+Z", "Redo what was undone.",

@@ -19,9 +19,11 @@ Pick **Krea-2-Raw** as the model. It is the gated `krea/Krea-2-Raw` repo, about 
 
 Raw LoRAs are meant for **Krea-2-Turbo**, the 8-step distill, as Krea's own Krea-2 LoRAs are.
 
-## Previewing on Turbo
+## Previews
 
-Set `krea/Krea-2-Turbo` as the *sampling model* (Saving & samples, Advanced) with 8 steps and CFG 1. This previews the LoRA the way it will be used and is much faster than sampling Raw (28-52 steps with guidance). See [Sampling model](topic:sampling-model).
+A new setup samples and probes as Fizgig does: on the trained Raw model with the Turbo LoRA at strength 0.7, 10 steps at CFG 1, the probes at 1024 px. A setup saved before 5.32 keeps its own (the Turbo LoRA at strength 1, 8 steps, probes at 512 px); scores of the two are not comparable.
+
+You can also set `krea/Krea-2-Turbo` as the *sampling model* (Saving & samples, Advanced) with 8 steps and CFG 1. This previews the LoRA the way it will be used and is much faster than sampling Raw (28-52 steps with guidance). See [Sampling model](topic:sampling-model).
 
 *Sample CFG* ([sample_cfg](setting:sample_cfg)) uses the same convention for every model (1 = off). Krea's own guidance scale g is CFG g + 1 here: Krea's 3.5 for Raw is 4.5.
 

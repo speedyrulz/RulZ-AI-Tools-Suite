@@ -17,7 +17,8 @@ Euler in flow space on this facade is DDIM, and classifier-free guidance on the 
 
 Latents are the trainer's 2x2-patchified layout [B, 16, H/16, W/16]; the 16 features are (channel, dy, dx), the order
 every other family's patchify uses. The text input is [B, 78, D]: rows 0..76 are the two encoders' penultimate hidden
-states (CLIP-L || bigG, D = 2048), row 77 is bigG's pooled (projected) text embedding, zero-padded to D.
+states (CLIP-L || bigG, D = 2048), row 77 is bigG's pooled (projected) text embedding, zero-padded to D. A
+prompt read in 77-token chunks (loading.CHUNKED) has [77 n + 1, D]: the windows, then the pooled row.
 """
 from __future__ import annotations
 
@@ -217,7 +218,7 @@ class SdxlUNet(nn.Module):
             raise ValueError("SDXL cannot skip layers (skip_layer is not supported)")
         if latents.ndim != 4 or latents.shape[1] != self.latent_channels:
             raise ValueError(f"latents must be [B, {self.latent_channels}, H/16, W/16]")
-        if embeds.ndim != 3 or embeds.shape[1] != TEXT_ROWS:
+        if embeds.ndim != 3 or embeds.shape[1] < TEXT_ROWS or (embeds.shape[1] - 1) % POOLED_ROW:
             raise ValueError(f"embeds must be [B, {TEXT_ROWS}, D] (77 text rows + the pooled row), got "
                              f"{tuple(embeds.shape)}")
         batch = latents.shape[0]
@@ -229,10 +230,10 @@ class SdxlUNet(nn.Module):
         k4, a4, b4 = (v.view(-1, 1, 1, 1) for v in (k, a, b))
         x_t = k4 * x_flow
         t = self._timesteps(s).to(dev)  # fp32 throughout
-        pooled = embeds[:, POOLED_ROW, : self.pooled_dim].to(dt)
+        pooled = embeds[:, -1, : self.pooled_dim].to(dt)  # (the last row: after every 77-token window)
         h, w = x_flow.shape[-2] * 8, x_flow.shape[-1] * 8
         ids = torch.tensor([h, w, 0, 0, h, w], dtype=torch.float32, device=dev).expand(batch, 6)
-        out = self.unet(x_t.to(dt), t, encoder_hidden_states=embeds[:, :POOLED_ROW, : self.text_dim].to(dt),
+        out = self.unet(x_t.to(dt), t, encoder_hidden_states=embeds[:, :-1, : self.text_dim].to(dt),
                         added_cond_kwargs={"text_embeds": pooled, "time_ids": ids}, return_dict=False)[0].float()
         if self.prediction_type == "epsilon":
             eps = out

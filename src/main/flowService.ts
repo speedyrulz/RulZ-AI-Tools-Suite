@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto'
-import { stat } from 'node:fs/promises'
+import { readdir, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
+import { join } from 'node:path'
 import { withoutCost } from '@shared/flow/approval'
 import { obj, type Obj } from '@shared/flow/contract'
 import { readRequest, readWorkflow, shownStatus, type FlowRequest, type JobStep, type RunState, type Workflow } from '@shared/flow/run'
@@ -13,6 +14,7 @@ import type { InstalledInfo } from '@shared/types'
 import type { RunnerInfo } from '../runner/lock'
 import { folderOf, insideReal, itemsOf, loadRun, outOf, ResultCache, RunCache, rowOf, runIdOf, readLog, stateOf, STEP_ID, stepReportOf, stepResult } from './flowFiles'
 import type { JobCommand } from './flowOptions'
+import { SETTLED } from './flowNotices'
 import type { FlowSettingsStore } from './flowSettings'
 
 // Everything behind `window.flow` (src/shared/flow/window.ts). Each call checks what the window sent: a RunId is looked
@@ -70,6 +72,8 @@ export interface FlowServiceDeps {
   /** Shows the Rentals page in the launcher's window. */
   openRentals?(): void
   onSettings?(s: FlowSettings): void
+  /** The user asked something of this run. */
+  onSent?(folder: string): void
   /** The user's folder, hidden in reports; this PC's own unless a test says otherwise. */
   home?: string
   log(line: string): void
@@ -89,6 +93,8 @@ const FOLDER_SETTINGS: Record<string, { at: string[]; purpose: FolderPurpose }> 
   'lora-test': { at: ['references', '*'], purpose: 'references' }
 }
 const TOKENS_MAX = 1000
+/** Where `train` puts the saves of a training that was stopped (SO_FAR in the Trainer's jobs_train.py). */
+const SO_FAR = 'saved-so-far'
 /** How long an app's answer to `options` is kept: what is saved in the app later shows after that. */
 export const OPTIONS_KEEP_MS = 60_000
 
@@ -153,17 +159,24 @@ export class FlowService {
   async overview(): Promise<Overview> {
     const folders = await this.folders()
     const { info } = await this.aliveFolder()
-    const live = info && info !== 'unknown' ? (folders.find((f) => runIdOf(f) === runIdOf(info.folder)) ?? null) : null
+    const works = info && info !== 'unknown' ? runIdOf(info.folder) : null
+    const live = folders.some((f) => runIdOf(f) === works) ? works : null
     const runs = []
     // (the newest first)
     for (const f of [...folders].reverse()) {
       // (rowOf only reads the run, which the cache shares)
       const run = await this.loaded.get(f)
       if (!run) continue
-      const alive = live !== null && runIdOf(live) === runIdOf(f)
+      const alive = live === runIdOf(f)
       runs.push(rowOf(run, alive, this.d.flow.machine?.(f, run.workflow, run.state, alive)))
     }
-    return { runs, live: live ? runIdOf(live) : null, unknownRunner: info === 'unknown' || (!!info && !live) }
+    return { runs, live, unknownRunner: info === 'unknown' || (!!info && !live) }
+  }
+
+  /** The run is done or closed and no rented machine of it is left: nothing changes until the user goes on with it. */
+  async settled(folder: string): Promise<boolean> {
+    const run = await this.loaded.get(folder)
+    return !!run?.state && SETTLED.includes(run.state.status) && !this.d.flow.machine?.(folder, run.workflow, run.state, false)
   }
 
   async run(id: unknown): Promise<Result<RunView>> {
@@ -176,11 +189,17 @@ export class FlowService {
     const s = stateOf(run)
     const results: Record<string, StepResult | null> = {}
     const gpus: Record<string, GpuFact | null> = {}
+    const shown = shownStatus(s, alive)
+    let savedSoFar: RunView['savedSoFar']
     const jobs = run.workflow.steps.filter((x): x is JobStep => x.type === 'job')
     const cards = jobs.some((x) => typeof x.where.gpu === 'string') ? await this.d.gpus() : null
     for (const step of jobs) {
       const out = outOf(folder, s, step.id)
       results[step.id] = out && (await insideReal(out, folder)) ? stepResult(await this.results.get(out)) : null
+      if (step.kind === 'train' && out && !results[step.id] && ['stopped', 'failed'].includes(s.steps[step.id].state) && (await insideReal(join(out, SO_FAR), folder))) {
+        const files = await readdir(join(out, SO_FAR), { withFileTypes: true }).then((all) => all.filter((f) => f.isFile() && /\.safetensors$/i.test(f.name)).length, () => 0)
+        if (files > 0) savedSoFar = { step: step.id, files }
+      }
       const gpu = step.where.gpu
       if (typeof gpu === 'string') gpus[gpu] = cards?.find((c) => c.uuid.toLowerCase() === gpu.toLowerCase()) ?? null
     }
@@ -192,8 +211,9 @@ export class FlowService {
         label: folder,
         workflow: run.workflow,
         state: s,
-        shown: shownStatus(s, alive),
+        shown,
         alive,
+        ...(savedSoFar ? { savedSoFar } : {}),
         ...(run.damaged ? { lost: true as const } : {}),
         log: await readLog(folder),
         results,
@@ -400,7 +420,9 @@ export class FlowService {
         throw e
       }
     }
-    return this.d.flow.send(folder, r)
+    const problem = await this.d.flow.send(folder, r)
+    this.d.onSent?.(folder)
+    return problem
   }
 
   async openFolder(id: unknown, step: unknown): Promise<string | null> {

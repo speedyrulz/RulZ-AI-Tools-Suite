@@ -126,9 +126,6 @@ FOLDED_ALPHA_KEY = "rulztrainer_lora_alpha"  # folded files: {module: alpha} the
 FORMAT_META_KEYS = ("rulztrainer_network", "ss_network_module", "ss_network_args", "rulztrainer_dora",
                     "lora_adapter_metadata", FOLDED_ALPHA_KEY, "rulztrainer_alpha", "rulztrainer_trained_as",
                     "rulztrainer_oftlora_layout")
-OFT_PREFIX = CB.PREFIXES["1"]["oft"]  # an OFT + LoRA file's key prefixes (layout 1, see the module docstring): the OFT
-LORA_PREFIX = CB.PREFIXES["1"]["lora"]  # half and the LoRA half; combined.py has every kind's prefixes (layout 2 has "rz2_")
-OFTLORA_LAYOUT = "1"  # rulztrainer_oftlora_layout of an OFT + LoRA file: the version of that layout ("2" for the LoKr kinds)
 # peft 0.21 LoraConfig fields: diffusers rebuilds the adapter config from the file metadata with LoraConfig(**these)
 PEFT_CONFIG_TEMPLATE = {
     "alora_invocation_tokens": None,
@@ -273,33 +270,10 @@ def is_combined_key(key: str) -> bool:
     return CB.is_combined_key(key)
 
 
-is_oftlora_key = is_combined_key  # (its name before the LoKr kinds: an OFT + LoRA file's key, either half's prefix)
-
-
-def combined_file_error(path, keys, meta: dict | None = None) -> str | None:
-    """Why a file's keys are not a well-formed combined file (None when they are, or when it is no such file): an unknown
-    prefix, both layouts' keys, a key without a prefix, a set of parts no kind has, a metadata layout this version does not
-    know (combined.classify)."""
-    return CB.file_error(path, keys, meta)
-
-
-oftlora_file_error = combined_file_error
-
-
 def split_combined(state: dict, path="", meta: dict | None = None):
     """(kind, {part: tensors with that part's prefix stripped}) of a combined file: for each part the keys a plain file of
     it holds. None for a file without the prefixes. Raises ValueError for a malformed one (combined.classify)."""
     return CB.split(state, path, meta)
-
-
-def split_oftlora(state: dict, path="") -> tuple[dict, dict] | None:
-    """(OFT half, LoRA half) of an OFT + LoRA file's tensors, each with its prefix stripped: the keys a plain OFT file and
-    a plain LoRA file hold. None for a file without the prefixes (not a combined file). Raises ValueError for a malformed
-    one (combined.classify). A combined file of another kind gives the halves it has ({} for a missing one)."""
-    got = split_combined(state, path)
-    if got is None:
-        return None
-    return got[1].get("oft", {}), got[1].get("lora", {})
 
 
 def read_metadata_or_none(path) -> dict | None:
@@ -331,10 +305,6 @@ def meta_kind(kind: str) -> str:
     (OFT + LoKr: no rank, no alpha) writes the rotation's block size and constraint, as a plain OFT file does; any other
     kind is its own."""
     return "oft" if CB.is_combined(kind) and not CB.has_part(kind, "lora") else kind
-
-
-def combined_parts(kind) -> tuple:
-    return CB.parts_of(kind)
 
 
 def has_part(kind, part: str) -> bool:
@@ -1709,13 +1679,6 @@ def combined_views(injected: dict, kind: str | None = None) -> dict[str, dict]:
     return views
 
 
-def oftlora_views(injected: dict) -> tuple[dict, dict]:
-    """The two plain modules an OFT + LoRA layer holds, per layer: ({name: an OFT module}, {name: a LoRA module}) (the
-    OFT + LoRA case of combined_views)."""
-    views = combined_views(injected, "oftlora")
-    return views.get("oft", {}), views.get("lora", {})
-
-
 def export_state_dict(injected: dict[str, LoRALinear], dtype=torch.bfloat16, fmt: str = "comfy") -> dict[str, torch.Tensor]:
     if fmt not in LORA_FORMATS:
         raise ValueError(f"LoRA format must be one of {LORA_FORMATS}, got {fmt!r}")
@@ -2532,17 +2495,42 @@ def _set_conv_extras(model: nn.Module, enabled: bool) -> None:
     model.__dict__["_rz_conv_hooks"] = handles
 
 
+def _pruned_adaln(model: nn.Module, target: str, module: nn.Module, entry: tuple, strength: float) -> tuple | None:
+    """An AdaLN entry of the full MiniMax H3 model (down [r, 2688]) on a pruned model, whose AdaLN Linears read 8 values
+    (a file's curve table) or 9 (pruned on load): the entry to attach to the Linear as any other, or None once its rows
+    are on the AdalnProj (h3/model.py). An entry that fits the Linear already, or nothing, is returned as it is."""
+    _, down, up, scale = entry
+    proj = model.get_submodule(target.rsplit(".", 1)[0])
+    if (down.dim() != 2 or down.shape[1] == module.in_features or up.shape[0] != module.out_features
+            or not hasattr(proj, "add_sampling_rows")):
+        return entry
+    basis = getattr(model, "adaln_basis", None)
+    if basis is not None and down.shape[1] == basis.shape[0]:
+        # pruned on load: silu(emb) is the mean plus basis @ c, and the model's time embedding is [c, 1]
+        projection = torch.cat([basis.float().cpu(), model.adaln_mean.float().cpu()[:, None]], dim=1)
+        return "lora", down.float() @ projection, up, scale
+    table = getattr(model, "adaln_t_table", None)
+    if table is not None:
+        from .h3.model import silu_temb_grid
+
+        if down.shape[1] == silu_temb_grid().shape[1]:
+            proj.add_sampling_rows(table, down, up, scale * strength)
+            return None
+    return entry
+
+
 def attach_extra_lora(model: nn.Module, path: str, strength: float = 1.0,
                       rename: Callable[[str], str] | None = None,
                       convert: Callable[[dict], dict] | None = None, report: dict | None = None,
-                      guidance: bool = False) -> int:
+                      guidance: bool = False, adaln: bool = False) -> int:
     """Attach a sampling-only LoRA (e.g. a turbo/step-distill LoRA) to the model, with its diff_b bias offsets and the
     `diff` weight offsets of normalization layers. rename: maps a file's module name that the model does not have to
     the model's own (another trainer's layout, e.g. ComfyUI's Krea 2 names); convert: rewrites the whole file first
     (ComfyUI's fused FIBO 2.0 layout). Returns the modules matched; the unmatched ones are logged.
     report: filled with how much of the file was used: matched (modules), missed (entries no module took), unread
     (keys of kinds this loader cannot apply) and unread_kinds (their names).
-    guidance: see attach_guidance_lora."""
+    guidance: see attach_guidance_lora.
+    adaln: apply MiniMax H3's full-model AdaLN layers to a pruned model too (_pruned_adaln); left out otherwise."""
     state = load_file(str(path))
     refuse_oftlora_file(state, path, "a sampling-only LoRA")
     if guidance and (offsets := [k for k in state if k.endswith((".diff", ".diff_b"))]):
@@ -2582,6 +2570,11 @@ def attach_extra_lora(model: nn.Module, path: str, strength: float = 1.0,
                 missed.append(target)
                 continue
             module = model.get_submodule(target)
+            if adaln and kind == "lora" and value[0] == "lora" and target.endswith(".adaln_proj.linear"):
+                value = _pruned_adaln(model, target, module, value, strength)
+                if value is None:  # its rows are on the AdalnProj: the Linear stays as it is
+                    matched.add(target)
+                    continue
             if kind == "lora" and value[0] == "lora" and value[1].dim() == 4:  # a 1x1 conv file entry on a Linear
                 if value[1].shape[2:] != (1, 1) or value[2].shape[2:] != (1, 1):
                     missed.append(name)
@@ -2713,7 +2706,8 @@ def attach_training_adapter(model: nn.Module, path: str, strength: float = 1.0,
 def extras_active(model: nn.Module) -> bool:
     """Whether a sampling-only LoRA is attached and switched on."""
     return bool(model.__dict__.get("_rz_conv_hooks")) or any(
-        isinstance(m, LoRALinear) and m.extras_enabled and (m.extras or m.extra_biases) for m in model.modules())
+        isinstance(m, LoRALinear) and m.extras_enabled and (m.extras or m.extra_biases)
+        or getattr(m, "sampling_on", False) for m in model.modules())
 
 
 def set_extras_enabled(model: nn.Module, enabled: bool) -> None:
@@ -2721,6 +2715,8 @@ def set_extras_enabled(model: nn.Module, enabled: bool) -> None:
     if swap is not None:  # norm offsets change the streamed weights: no stale prefetched copies
         swap.reset()
     for m in model.modules():
+        if getattr(m, "sampling_rows", ()):  # MiniMax H3's AdaLN rows on a pruned model (h3/model.AdalnProj)
+            m.sampling_on = enabled
         if isinstance(m, LoRALinear):
             m.extras_enabled = enabled
             if enabled and (m.extras or m.extra_biases or m.guidance_extras):

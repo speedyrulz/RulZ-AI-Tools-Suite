@@ -142,16 +142,46 @@ export function NotesSheet({ open, onOpenChange }: { open: boolean; onOpenChange
   const latestPath = useRef(path)
   latestPath.current = path
   const typedFor = useRef(path)
+  const filled = useRef(memory)
+  const [leaving, setLeaving] = useState(false)
   useEffect(() => {
     if (!open) return
+    setLeaving(false)
     setText(latest.current)
+    filled.current = latest.current
     typedFor.current = latestPath.current
   }, [open])
+
+  if (leaving) {
+    return (
+      <Sheet
+        open={open}
+        onOpenChange={(o) => !o && setLeaving(false)}
+        title="Discard your changes?"
+        footer={
+          <>
+            <Button onClick={() => setLeaving(false)}>Keep editing</Button>
+            <Button
+              variant="danger"
+              onClick={() => {
+                setLeaving(false)
+                onOpenChange(false)
+              }}
+            >
+              Discard
+            </Button>
+          </>
+        }
+      >
+        <p className="px-4 pb-4 text-[15px] text-muted">The notes you typed are not saved.</p>
+      </Sheet>
+    )
+  }
 
   return (
     <Sheet
       open={open}
-      onOpenChange={onOpenChange}
+      onOpenChange={(o) => (!o && text !== filled.current ? setLeaving(true) : onOpenChange(o))}
       title="Things to always remember"
       description="Anything I should keep in mind for this project, one per line. I read these before every step."
       footer={

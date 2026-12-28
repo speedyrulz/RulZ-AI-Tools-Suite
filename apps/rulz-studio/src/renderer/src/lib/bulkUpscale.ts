@@ -1,4 +1,5 @@
-import { UPSCALE_MAX_OUTPUT_MP, type BatchRequest, type GpuChoice, type InputInfo, type LibraryItem, type RecipeSummary } from '@shared/types'
+import type { WindowItem } from '@shared/ipc'
+import { UPSCALE_MAX_OUTPUT_MP, type BatchRequest, type GpuChoice, type InputInfo, type RecipeSummary } from '@shared/types'
 import { MAX_BATCH, entryFromPick, randomSeed, toLoraPicks } from './create'
 import {
   buildEditRequest,
@@ -21,13 +22,13 @@ export const TOO_MANY_MESSAGE = (n: number): string => `At most ${BULK_UPSCALE_M
 export interface BulkPicture {
   id: string
   /** null: the picture is not in the library any more. */
-  item: LibraryItem | null
+  item: WindowItem | null
   /** Its prompt is an edit instruction that an upscale carried along (see carriesInstruction). */
   instruction?: boolean
 }
 
 /** True when a picture further back has the same prompt and is an Edit with a prompt: an upscale keeps that text. */
-export async function carriesInstruction(item: LibraryItem, recipes: RecipeSummary[], get: (id: string) => Promise<LibraryItem | null>): Promise<boolean> {
+export async function carriesInstruction(item: WindowItem, recipes: RecipeSummary[], get: (id: string) => Promise<WindowItem | null>): Promise<boolean> {
   const prompt = String(item.settings.values.prompt ?? '').trim()
   let from = prompt ? item.sourceItemId : undefined
   for (let hop = 0; from && hop < 20; hop++) {
@@ -52,8 +53,8 @@ export interface BulkOptions {
 }
 
 export type BulkPlan =
-  | { id: string; ok: true; item: LibraryItem; recipe: RecipeSummary; plain: boolean; setup: EditPlacement & { loras: BatchRequest['settings']['loras'] }; width: number; height: number; label: string }
-  | { id: string; ok: false; item: LibraryItem | null; reason: string }
+  | { id: string; ok: true; item: WindowItem; recipe: RecipeSummary; plain: boolean; setup: EditPlacement & { loras: BatchRequest['settings']['loras'] }; width: number; height: number; label: string }
+  | { id: string; ok: false; item: WindowItem | null; reason: string }
 
 export type ReadyPlan = Extract<BulkPlan, { ok: true }>
 
@@ -62,7 +63,7 @@ export type ReadyPlan = Extract<BulkPlan, { ok: true }>
  * pickRecipe falls back to any candidate, so only the picture's family is offered to it. An instruction ("make the shirt
  * blue") would be applied a second time, and a workflow's picture has no recipe of its own: both are only scaled.
  */
-function chooseRecipe(item: LibraryItem, instruction: boolean, opts: BulkOptions): { recipe?: RecipeSummary; itemRecipe?: RecipeSummary; plain: boolean } {
+function chooseRecipe(item: WindowItem, instruction: boolean, opts: BulkOptions): { recipe?: RecipeSummary; itemRecipe?: RecipeSummary; plain: boolean } {
   const itemRecipe = opts.recipes.find((r) => r.id === item.settings.recipeId)
   if (opts.secondPass && itemRecipe && itemRecipe.task !== 'edit' && !instruction && !item.settings.workflow) {
     const own = recipesForTab(opts.recipes, 'upscale', true).filter((r) => r.family === itemRecipe.family)

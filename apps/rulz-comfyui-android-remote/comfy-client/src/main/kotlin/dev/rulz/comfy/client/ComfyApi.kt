@@ -162,8 +162,6 @@ class ComfyApi(
         }
     }
 
-    suspend fun interrupt() { postJson<JsonElement>("interrupt", JsonObject(emptyMap())) }
-
     /**
      * `POST /free`: asks the server to unload its models, and with [freeMemory] also to drop its
      * cache of node results. The server only sets flags here; its queue worker acts on them once
@@ -180,11 +178,8 @@ class ComfyApi(
      * Uploads a file to the server's input folder (`POST /upload/image`, which takes any image,
      * video or audio file; the server limit is 100 MB). An existing file with the same name is
      * kept and the new one gets a numbered name. Returns the path to put in a combo, `sub/name`.
+     * Streams the file from [open] instead of holding it in memory; [length] may be -1 if unknown.
      */
-    suspend fun uploadInput(bytes: ByteArray, filename: String, mimeType: String?, subfolder: String = ""): String =
-        uploadInput(bytes.toRequestBody((mimeType ?: "application/octet-stream").toMediaType()), filename, subfolder)
-
-    /** Streams the file from [open] instead of holding it in memory; for large videos. [length] may be -1 if unknown. */
     suspend fun uploadInput(filename: String, mimeType: String?, length: Long, subfolder: String = "", open: () -> java.io.InputStream): String {
         val body =
             object : okhttp3.RequestBody() {

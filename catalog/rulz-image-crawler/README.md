@@ -94,8 +94,8 @@ start file or `start_app.ps1`.
    - a **minimum size in megapixels** (0 = any) and the crawl limits,
    - for a website, which links to follow (see [Link patterns](#link-patterns)).
 3. To try the checklist first, press [**Test on 20 pictures**](#test-on-20-pictures).
-   **Crawl & Download** (or **Scan & Copy matches**) starts the search. Matches appear as they're found, each with its
-   size. Pause, Resume and Cancel at any time.
+   **Crawl and download** (or **Scan and copy matches**) starts the search. Matches appear as they're found, each with
+   its size. Pause, Resume and Cancel at any time.
 4. Use the slider to hide less certain matches and **Download shown as zip**, or grab single images.
 5. **Past searches** lists every earlier run (also from before a restart); **View** reopens its matches.
 

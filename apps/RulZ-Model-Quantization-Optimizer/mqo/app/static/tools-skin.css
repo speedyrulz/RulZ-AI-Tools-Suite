@@ -75,6 +75,10 @@
   --err-bar: #b4000a;
 }
 
+/* Red text is the accent's text shade: the accent itself is too dark to read on its own tint. */
+:root[data-mqo] .radio-chip.active { color: #ff6b72; }
+:root[data-mqo][data-theme="light"] .radio-chip.active { color: #c8000b; }
+
 /* The app has its own title, theme switch and page list. */
 :root[data-mqo] .brand-title,
 :root[data-mqo] label[for="theme-select"],

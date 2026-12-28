@@ -379,6 +379,31 @@ export function DialogMark(): null {
   return null
 }
 
+/** What had the focus when the newest dialog opened, then the same for the dialog that one was opened from. */
+let openerTrail: HTMLElement[] = []
+
+/** The onCloseAutoFocus of a dialog: the focus goes back to what opened it. Radix does this only for its own Trigger, which
+ *  no dialog here has. */
+export function useReturnFocus(open: boolean): (e: Event) => void {
+  const wasOpen = useRef(false)
+  const openers = useRef<HTMLElement[]>([])
+  // Read while rendering: a field with autoFocus in the dialog has the focus before any effect runs.
+  if (open && !wasOpen.current && typeof document !== 'undefined') {
+    const from = document.activeElement as HTMLElement | null
+    // `from` can be off or gone by then: next is the dialog it is in, and if that closed too, what opened that one.
+    const inside = from?.closest<HTMLElement>('[role="dialog"]')
+    openerTrail = from ? [from, ...(inside ? [inside, ...openerTrail.filter((el) => el.isConnected)] : [])] : []
+    openers.current = openerTrail
+  }
+  wasOpen.current = open
+  return (e) => {
+    e.preventDefault()
+    // Something else has the focus already, such as a dialog that opened as this one closed.
+    if (document.activeElement && document.activeElement !== document.body) return
+    openers.current.find((el) => el.isConnected && !el.matches(':disabled') && !el.closest('[aria-hidden="true"]'))?.focus({ preventScroll: true })
+  }
+}
+
 export function Dialog({
   open,
   onOpenChange,
@@ -392,11 +417,12 @@ export function Dialog({
   children?: ReactNode
   footer?: ReactNode
 }) {
+  const giveBack = useReturnFocus(open)
   return (
     <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
       <DialogPrimitive.Portal>
         <DialogPrimitive.Overlay className="fixed inset-0 z-40 bg-scrim backdrop-blur-[2px]" />
-        <DialogPrimitive.Content className="fixed top-1/2 left-1/2 z-50 flex max-h-[88vh] w-[min(520px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 flex-col rounded-xl border border-border bg-panel focus:outline-none">
+        <DialogPrimitive.Content onCloseAutoFocus={giveBack} className="fixed top-1/2 left-1/2 z-50 flex max-h-[88vh] w-[min(520px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 flex-col rounded-xl border border-border bg-panel focus:outline-none">
           <DialogMark />
           <div className="flex items-start justify-between gap-4 border-b border-border px-5 py-4">
             <DialogPrimitive.Title className="font-[family-name:var(--font-display)] text-lg font-semibold">{title}</DialogPrimitive.Title>

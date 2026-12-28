@@ -1,5 +1,5 @@
 // Everything behind window.files. The arguments come from the window, so each is checked here before it reaches a module.
-import { PIN_LIMIT, type ConflictChoice, type Drive, type OperationProgress, type OperationResult, type PasteCheck, type Place, type Problem, type Result, type Settings } from '@shared/types'
+import { PIN_LIMIT, type ConflictChoice, type Drive, type Listing, type OperationProgress, type OperationResult, type PasteCheck, type Place, type Problem, type Result, type Settings } from '@shared/types'
 import { win32 } from 'node:path'
 import type { ClipboardFiles, FileClipboard } from './clipboard'
 import { reasonFor, Refused, toResult } from './errors'
@@ -8,7 +8,7 @@ import type { Git } from './git'
 import type { FolderReader } from './listing'
 import type { OperationQueue } from './operationQueue'
 import type { Engine, Reporter } from './operations'
-import { fullPath, isShellSafe, sameText } from './paths'
+import { fullPath, isNetworkPath, isShellSafe, sameText } from './paths'
 import type { Searches } from './search'
 import { movePins, moveViews, withView, type SettingsStore } from './settings'
 import type { Thumbnails } from './thumbnails'
@@ -33,7 +33,7 @@ export interface IpcDeps {
   /** What did not work in an operation whose window is closed: another window shows it. */
   problemsLeft: (problems: Problem[]) => void
   places: () => Place[]
-  drives: () => Promise<Drive[]>
+  drives: (spaceOnly: boolean) => Promise<Drive[]>
   /** The folder a window was opened with. */
   startFolder: (windowId: number) => string
   newWindow: (folder: string) => void
@@ -182,6 +182,15 @@ export function createHandlers(d: IpcDeps): Handlers {
     return { folder: null }
   }
 
+  async function list(windowId: number, path: string, again: boolean): Promise<Listing> {
+    // also for a list that is read whole (F5): the next change builds on what it finds, not on something older
+    const follow = d.watchers.follow(windowId, path)
+    const listing = await d.reader.list(path, again ? follow?.since : null)
+    // a server may keep a change to itself: a network folder, also one with a drive letter, is always read whole
+    if (follow && !isNetworkPath(await d.fs.realpath(listing.path).catch(() => '\\\\'))) follow.shown(listing)
+    return listing
+  }
+
   async function watch(windowId: number, given: unknown, modified: unknown): Promise<void> {
     const folder = given === null ? null : onePath(given)
     d.watchers.set(windowId, folder)
@@ -272,8 +281,8 @@ export function createHandlers(d: IpcDeps): Handlers {
       return next
     },
     places: () => d.places(),
-    drives: () => d.drives(),
-    list: result((_w, path) => d.reader.list(oneText(path))),
+    drives: (_w, spaceOnly) => d.drives(spaceOnly === true),
+    list: result(async (windowId, path, follow) => list(windowId, oneText(path), follow === true)),
     watch,
     open: result((_w, path) => open(path)),
     showInExplorer: (_w, path) => d.showInExplorer(shellPath(path)),

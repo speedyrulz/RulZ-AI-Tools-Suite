@@ -3,14 +3,15 @@ import type { BibleKind, NovelOutline, NovelSaveResult, NovelTextFile } from '@s
 import { draftKey, isDirty, isForeign, mustKeep, type Buffer } from '../lib/autosave'
 import { errorMessage } from '../lib/format'
 import { plannedOnly } from '../lib/manuscript'
-import { loadPref, removePref, savePref } from '../lib/native'
+import { loadPref, savePref } from '../lib/native'
 import { readFileCopy } from '../lib/offlineDb'
 import { entryPath, flatScenes, scenePath } from '../lib/outlineOps'
 import { link } from '../lib/remote'
 import { computerText, findMatches, LazyList, packed, planReplace, snippet, type ReplacePlan, type SearchOptions, type Snippet } from '../lib/search'
+import { loadUndoTexts, removeUndoTexts, saveUndoTexts, tidyUndoTexts } from '../lib/undoTexts'
 import { draftAt, hasDraftFor, historyLocked, loadDrafts, useEntry, useScene, type EditorStore } from './editor'
 import { currentComputer, linkedComputerId } from './link'
-import { useProject } from './project'
+import { isNews, useProject } from './project'
 import { useUi } from './ui'
 
 // Search the project, and find and replace.
@@ -36,10 +37,10 @@ import { useUi } from './ui'
 // - The open scene goes through the editor (applyText: one undo step, the editor's conflict check). Another scene is
 //   read again; only when its hash is still the previewed one is it saved, on that hash (the computer's conflict
 //   check), with a snapshot of the text it replaces and refused when the desktop has unsaved changes.
-// - Before anything is sent for a scene, its texts before and after are written to the phone's Preferences (the undo
-//   record) and that write is awaited; when it fails nothing is sent. A save without an answer (or answered with an
-//   error) is settled by reading the file again: the text after means written, the text before means not written,
-//   anything else could not be confirmed.
+// - Before anything is sent for a scene, its texts before and after are kept on the phone (lib/undoTexts) and then
+//   its entry in the undo record (Preferences), and both writes are awaited; when one fails nothing is sent. A save
+//   without an answer (or answered with an error) is settled by reading the file again: the text after means written,
+//   the text before means not written, anything else could not be confirmed.
 // - Undo the replace puts back the text before in each scene that still holds exactly the text after (the save is
 //   made on that hash, so a scene changed since is never overwritten), through the editor for the open scene.
 // - A file that is not there reads as an empty text with no hash. That is never taken for a scene the replace
@@ -193,8 +194,8 @@ export interface Outcome {
  * One scene of the undo record. `sending`: its texts are kept and a save may have gone out (outcome not known yet);
  * `written`: the computer holds the text after, with hash `hashAfter`; `unknown`: the save got no clear answer;
  * `undone`: the text before is back (or the replace never changed it); `kept`: it changed after the replace, so undo
- * leaves it. The texts are kept under their own key (textsKey), so a record of many scenes is not written whole for
- * every scene.
+ * leaves it. The texts are kept apart, each under its own key (textsKey, see lib/undoTexts), so a record of many scenes is
+ * not written whole for every scene, nor with every draft.
  */
 export interface EntryHead extends SceneRef {
   n: number
@@ -211,7 +212,7 @@ export interface EntryTexts {
   textAfter: string
 }
 
-/** The last replace of a project on a computer (one per project), kept in Preferences. */
+/** The last replace of a project on a computer (one per project), kept in Preferences without its texts. */
 export interface ReplaceRecord {
   id: string
   computerId: string
@@ -351,8 +352,6 @@ let projectGen = 0
  * with the connection, and until it has opened it again the folder may hold another one.
  */
 let openedOn = 0
-/** The last project state that came with a change event: that is news of a project, not its being opened again. */
-let announced: unknown = null
 
 interface Lease {
   computerId: string
@@ -472,11 +471,11 @@ async function phoneText(store: EditorStore, computerId: string, folder: string,
   return copy.hash === '' ? { missing: true } : { text: copy.text }
 }
 
-// ---- the undo record in Preferences ------------------------------------------------------------------------------
+// ---- the undo record on the phone ------------------------------------------------------------------------------
 
 let heads: Record<string, ReplaceRecord> | null = null
 let headsLoading: Promise<Record<string, ReplaceRecord>> | null = null
-/** Every Preferences write of this module, one after the other, so an older one never lands last. */
+/** Everything this module writes on the phone, one after the other, so an older write never lands last. */
 let writing: Promise<unknown> = Promise.resolve()
 
 /**
@@ -486,13 +485,20 @@ let writing: Promise<unknown> = Promise.resolve()
 function loadHeads(): Promise<Record<string, ReplaceRecord>> {
   if (heads) return Promise.resolve(heads)
   let failed = false
-  headsLoading ??= loadPref<Record<string, ReplaceRecord>>(HEADS_KEY, {}, (why) => (failed = why === 'failed')).then((h) => {
+  const none: Record<string, ReplaceRecord> = {}
+  headsLoading ??= loadPref<Record<string, ReplaceRecord>>(HEADS_KEY, none, (why) => (failed = why === 'failed')).then((h) => {
     if (heads) return heads
     if (failed) {
       headsLoading = null
       throw new Error(MESSAGES.recordsUnread)
     }
     heads = h && typeof h === 'object' ? h : {}
+    // Before every other write, so no text of a replace made now is taken for a left over one. A record that is not there
+    // (or is damaged) says nothing about the texts.
+    if (h !== none) {
+      const needed = Object.values(heads).flatMap(neededKeys)
+      void queue(() => tidyUndoTexts(needed).then(() => true))
+    }
     // A record stranded behind one with nothing left to undo (a kill between two writes of an older version).
     let moved = false
     for (const [key, rec] of Object.entries(heads)) {
@@ -508,6 +514,9 @@ function loadHeads(): Promise<Record<string, ReplaceRecord>> {
 /** Kept texts that no head names any more: cleared after the next write of the heads that is kept. */
 let stale: string[] = []
 const textKeys = (rec: ReplaceRecord): string[] => [...rec.entries.map((e) => textsKey(rec.id, e.n)), ...(rec.previous ? textKeys(rec.previous) : [])]
+
+/** The kept texts that Undo can still need. */
+const neededKeys = (rec: ReplaceRecord): string[] => [...leftToUndo(rec).map((e) => textsKey(rec.id, e.n)), ...(rec.previous ? neededKeys(rec.previous) : [])]
 
 /** Takes replaces with nothing left to undo out of a project's chain, and gives its first one (kept if it is alone). */
 function prune(rec: ReplaceRecord): ReplaceRecord {
@@ -531,12 +540,12 @@ async function writeHeads(): Promise<boolean> {
   const keys = stale
   stale = []
   const ok = await queueWrite(HEADS_KEY, heads)
-  if (ok) for (const key of keys) void queue(() => removePref(key))
+  if (ok) for (const key of keys) void queue(() => removeUndoTexts(key))
   else stale.push(...keys)
   return ok
 }
 
-/** Queues a Preferences write; resolves false when it was not kept (only an explicit false is a failure). */
+/** Queues a write on the phone; resolves false when it was not kept (only an explicit false is a failure). */
 const queueWrite = (key: string, value: unknown): Promise<boolean> => queue(() => savePref(key, value))
 function queue(write: () => Promise<boolean>): Promise<boolean> {
   const run = writing.then(write).then(
@@ -648,7 +657,7 @@ export const useSearch = create<SearchStore>((set, get) => {
   }
   /** Keeps a scene's texts, then its head (state sending). True only when both writes were kept. */
   const addEntry = async (rec: ReplaceRecord, head: EntryHead, texts: EntryTexts): Promise<boolean> => {
-    if (!(await queueWrite(textsKey(rec.id, head.n), texts))) return false
+    if (!(await queue(() => saveUndoTexts(textsKey(rec.id, head.n), texts)))) return false
     attach(rec)
     rec.entries.push(head)
     if (await commit(rec)) return true
@@ -1071,9 +1080,8 @@ export const useSearch = create<SearchStore>((set, get) => {
     dropCache()
     look()
   })
-  // (Listened to before the project store is: the state is noted here before it is taken over there.)
   link.on('novel:changed', (c) => {
-    if (c.kind === 'state') return void (announced = c.state)
+    if (c.kind === 'state') return
     const key = fileKey(c.folder, c.path)
     versions.set(key, (versions.get(key) ?? 0) + 1)
     const hit = cache.get(key)
@@ -1081,8 +1089,9 @@ export const useSearch = create<SearchStore>((set, get) => {
   })
   let lastFolder = useProject.getState().state?.folder ?? null
   useProject.subscribe((s, prev) => {
-    // A state the computer answered with (opening it, or a change asked of it), not one from the copy or an announcement.
-    if (s.state && s.state !== prev.state && s.state !== announced && !s.fromCopy) openedOn = linkGen
+    // A state the computer answered with (opening it, or a change asked of it), not one from the copy or an announcement:
+    // that is news of a project, not its being opened again.
+    if (s.state && s.state !== prev.state && !isNews(s.state) && !s.fromCopy) openedOn = linkGen
     look()
     const folder = s.state?.folder ?? null
     if (folder === lastFolder) return
@@ -1460,7 +1469,7 @@ export const useSearch = create<SearchStore>((set, get) => {
             continue
           }
           let unread = false
-          const texts = await loadPref<EntryTexts | null>(textsKey(rec.id, head.n), null, (why) => (unread = why === 'failed'))
+          const texts = await loadUndoTexts<EntryTexts | null>(textsKey(rec.id, head.n), null, (why) => (unread = why === 'failed'))
           if (unread) {
             // The text may still be there: the scene stays to be undone.
             list.push(notUndone(head, MESSAGES.unreadText))

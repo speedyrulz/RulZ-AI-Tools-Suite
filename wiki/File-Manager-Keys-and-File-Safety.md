@@ -23,7 +23,7 @@ The keys are the ones File Explorer uses.
 | Arrows, Home, End, Page Up, Page Down | Move the selection |
 | Typing letters | Jump to the item that starts with them |
 | Shift+click, Ctrl+click | Select a range, or add one item |
-| Esc | Cancel what is open: the search, the address field, a question |
+| Esc | Cancel what is open: the search, the address field, a question, the message about a folder that could not be opened |
 | Mouse back and forward buttons | Back and forward |
 
 Right-click opens a menu for the selection, or for the folder when nothing is selected.

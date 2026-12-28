@@ -10,6 +10,7 @@ import gc
 import hashlib
 import inspect
 import logging
+import sys
 from collections import OrderedDict
 from contextlib import contextmanager, nullcontext
 from dataclasses import replace
@@ -202,19 +203,12 @@ def load_official_model(variant: str, folder: str | Path, dtype: torch.dtype, at
     checkpoint lacks is an error, and so is any checkpoint weight the model does not have. The shards are loaded one
     at a time (an XL checkpoint is about 20 GB: all of it in one state dict would double the memory).
     """
-    import json
-
     from safetensors.torch import load_file
 
     folder = Path(folder)
     cls = model_class(variant)
     config = cls.config_class.from_pretrained(str(folder))
     config._attn_implementation = attn_implementation
-    index = folder / "model.safetensors.index.json"
-    if index.exists():
-        names = sorted(set(json.loads(index.read_text(encoding="utf-8"))["weight_map"].values()))
-    else:
-        names = ["model.safetensors"]
     try:
         from transformers.initialization import no_init_weights
     except ImportError:  # older transformers: random init runs, then the weights overwrite it
@@ -226,14 +220,70 @@ def load_official_model(variant: str, folder: str | Path, dtype: torch.dtype, at
             model = cls(config)
     finally:
         torch.set_default_dtype(previous)
+    _copy_weights(model, folder, lambda path: load_file(str(path)))
+    return _cast(model, dtype).eval()
+
+
+class ConditionModel(torch.nn.Module):
+    """The part of the official model that encodes a song's text and lyrics, under the names it has there."""
+
+    def __init__(self, encoder: torch.nn.Module, hidden_size: int) -> None:
+        super().__init__()
+        self.encoder = encoder
+        self.null_condition_emb = torch.nn.Parameter(torch.empty(1, 1, hidden_size))
+
+
+def load_condition_model(variant: str, folder: str | Path, dtype: torch.dtype, attn_implementation: str = "sdpa"
+                         ) -> ConditionModel:
+    """The condition encoder and `null_condition_emb` of the model in `folder`, exactly as load_official_model gives
+    them, without building and reading the rest (the decoder is most of the checkpoint, and encoding songs does not
+    run it). The CPU random number generator is left as it was."""
+    from safetensors import safe_open
+
+    folder = Path(folder)
+    cls = model_class(variant)
+    config = cls.config_class.from_pretrained(str(folder))
+    config._attn_implementation = attn_implementation
+    if variant.startswith("xl-"):  # its encoder has sizes of its own, as in the official model's __init__
+        config.hidden_size = config.encoder_hidden_size
+        config.intermediate_size = config.encoder_intermediate_size
+        config.num_attention_heads = config.encoder_num_attention_heads
+        config.num_key_value_heads = config.encoder_num_key_value_heads
+
+    def read(path: Path) -> dict[str, torch.Tensor]:
+        with safe_open(str(path), framework="pt") as shard:  # opened also without a wanted weight: a cut file shows
+            return {k: shard.get_tensor(k) for k in shard.keys()
+                    if k.startswith("encoder.") or k == "null_condition_emb"}
+
+    previous = torch.get_default_dtype()
+    torch.set_default_dtype(dtype)
+    try:
+        with unfilled_weights():
+            model = ConditionModel(sys.modules[cls.__module__].AceStepConditionEncoder(config), config.hidden_size)
+    finally:
+        torch.set_default_dtype(previous)
+    _copy_weights(model, folder, read)
+    return _cast(model, dtype).eval()
+
+
+def _copy_weights(model: torch.nn.Module, folder: Path, read: Callable[[Path], dict[str, torch.Tensor]]) -> None:
+    """Copy the checkpoint in `folder` into `model`, one shard at a time; `read(path)` gives the tensors of a shard that
+    the model wants. A weight that is in two shards, that the model lacks or that the shards lack is an error."""
+    import json
+
+    index = folder / "model.safetensors.index.json"
+    if index.exists():
+        names = sorted(set(json.loads(index.read_text(encoding="utf-8"))["weight_map"].values()))
+    else:
+        names = ["model.safetensors"]
     seen: set[str] = set()
     unexpected: list[str] = []
     for name in names:
-        shard = load_file(str(folder / name))
+        shard = read(folder / name)
         twice = sorted(seen.intersection(shard))
         if twice:  # a later shard would silently replace the earlier copy
             raise RuntimeError(f"{folder}: {len(twice)} weights are in more than one shard, for example {twice[:3]}")
-        _, extra = model.load_state_dict(shard, strict=False)  # copies the matching tensors, cast to `dtype`
+        _, extra = model.load_state_dict(shard, strict=False)  # copies the matching tensors, cast to the model's dtype
         seen.update(shard)
         unexpected.extend(extra)
         del shard
@@ -243,9 +293,13 @@ def load_official_model(variant: str, folder: str | Path, dtype: torch.dtype, at
     if unexpected:
         raise RuntimeError(f"{folder} has {len(unexpected)} weights the model does not have, for example "
                            f"{sorted(unexpected)[:3]}")
-    # The official from_pretrained computes the rotary inverse frequencies in float32; keep them there through the cast.
+
+
+def _cast(model: torch.nn.Module, dtype: torch.dtype) -> torch.nn.Module:
+    """The model in `dtype`, but its rotary inverse frequencies in float32, where the official from_pretrained computes
+    them."""
     freqs = {n: b.detach().clone() for n, b in model.named_buffers() if n.rsplit(".", 1)[-1].endswith("inv_freq")}
-    model = model.to(dtype).eval()
+    model = model.to(dtype)
     for name, value in freqs.items():
         owner, _, leaf = name.rpartition(".")
         model.get_submodule(owner)._buffers[leaf] = value
@@ -498,9 +552,17 @@ class AceStepAcousticStage(Stage):
         return text_encoder.embed_tokens(ids).to(dtype), mask
 
     def _condition(self, device: torch.device, dtype: torch.dtype):
-        """The DiT checkpoint whose frozen `encoder` combines text, lyrics and reference audio."""
+        """The model whose frozen `encoder` combines text, lyrics and reference audio: the one that trains when it is
+        loaded, else only that part of the DiT checkpoint."""
         if self._condition_model is None:
-            self._condition_model = self.model if self.model is not None else self._build_model()
+            s = self.settings
+            if self.model is not None:
+                self._condition_model = self.model
+            elif self._model_factory is not None or self.files is None:
+                self._condition_model = self._build_model()
+            else:
+                self._condition_model = load_condition_model(s.variant, self.files.dit_dir, torch_dtype(s.model_dtype),
+                                                             s.attn_implementation)
         self._condition_model.encoder.to(device)  # only the condition encoder runs; the decoder is not needed here
         if self.null_condition is None:
             self.null_condition = self._condition_model.null_condition_emb.detach().float().cpu().clone()
@@ -876,4 +938,6 @@ class AceStepAcousticStage(Stage):
             if restore is not None:
                 restore()
             if self._reloadable():
-                self.release_encoders()  # the text encoder and VAE are freed after each render set
+                # the text encoder and VAE are freed after each render set. (Kept in system RAM the VAE saved 0.15 s,
+                # but its first decode then reserved 0.8 GB more VRAM: 7.3 instead of 6.5 GB on an RTX 3090.)
+                self.release_encoders()

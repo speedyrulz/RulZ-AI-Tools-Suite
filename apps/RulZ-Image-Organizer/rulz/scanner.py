@@ -32,6 +32,8 @@ Progress = Callable[[int, int, str], None]
 BATCH = 1000
 # Seconds between the grouping passes that run during a long scan (stretched when grouping is slow).
 GROUP_EVERY = 20
+GROUP_REST = 5   # after a pass at least so many times as long as it took: no more than about a sixth of the scan
+FULL_REST = 30   # the same for the passes that look at all faces without a person again, not only at the new ones
 # The scan guard: when this many photos of a library folder are gone and they are more than this share of it, or when
 # at least HOLD_ALL are gone and they are more than half of it (or not one is there), the scan keeps them until the
 # user says yes (HeldFolder). A folder that is there but empty, or half filled, is what a drive swap, a restore or a
@@ -1244,6 +1246,35 @@ def _away(db: Database) -> set[int]:
     return {f["id"] for f in db.folders() if not os.path.isdir(f["path"])}
 
 
+class _Grouping:
+    """The grouping passes while a scan runs, so People fills in during it.
+
+    The faces that no pass can place become thousands in a big library, and comparing them all with everyone again is
+    nearly the whole pass. So most passes place only the faces found since the last one. The first one, and one now and
+    then, looks at all: an older face can look like someone only by now, or have lost its person again. (In a small
+    library, where that takes no time, each does.) When the scan ends, full_scan has all of them looked at."""
+
+    def __init__(self, db: Database, every: float):
+        self.db, self.every = db, every
+        self.last = self.full_from = time.monotonic()
+        self.wait = every
+        self.newest = 0  # the newest face the last pass knew
+
+    def due(self) -> bool:
+        return time.monotonic() - self.last > self.wait
+
+    def run(self, should_stop: Callable[[], bool]) -> None:
+        began = time.monotonic()
+        full = began >= self.full_from
+        newest = self.db.one("SELECT MAX(id) FROM faces")[0] or 0
+        clustering.cluster(self.db, should_stop=should_stop, since=None if full else self.newest)
+        self.newest, self.last = newest, time.monotonic()
+        took = self.last - began
+        self.wait = max(self.every, GROUP_REST * took)
+        if full:
+            self.full_from = self.last + FULL_REST * took
+
+
 def process_pending(db: Database, progress: Progress, changed: Callable[[], None],
                     should_stop: Callable[[], bool], engine_factory: Callable[[], FaceEngine] = FaceEngine,
                     rewritten: Rewritten | None = None) -> int:
@@ -1261,8 +1292,8 @@ def process_pending(db: Database, progress: Progress, changed: Callable[[], None
     total = len(pending)
     if not total:
         return 0
-    last_notify = last_group = time.monotonic()
-    group_every = GROUP_EVERY
+    last_notify = time.monotonic()
+    grouping = _Grouping(db, GROUP_EVERY)
     new_photos: list[int] = []
     new_faces: list[int] = []
 
@@ -1318,14 +1349,9 @@ def process_pending(db: Database, progress: Progress, changed: Callable[[], None
                 done += 1
             seen = done + skipped
             progress(seen, total, f"Analyzing photos… {seen:,} of {total:,}")
+            if grouping.due():
+                grouping.run(should_stop)
             now = time.monotonic()
-            if now - last_group > group_every:  # group periodically so People fills in during long scans
-                clustering.cluster(db, should_stop=should_stop)
-                took = time.monotonic() - now
-                # Grouping reads every face, so it slows down as the library grows: never let it take
-                # more than about a fifth of the scan.
-                group_every = max(GROUP_EVERY, 5 * took)
-                last_group = now = time.monotonic()
             if now - last_notify > 1.5:
                 notify()
                 last_notify = now
@@ -1918,7 +1944,7 @@ def process_videos(db: Database, progress: Progress, changed: Callable[[], None]
         return 0
     seconds = [(r["duration_ms"] or 60_000) // 1000 + 1 for r in rows]
     total, before, done = sum(seconds), 0, 0
-    last_group, group_every, ungrouped = time.monotonic(), VIDEO_GROUP_EVERY, False
+    grouping, ungrouped = _Grouping(db, VIDEO_GROUP_EVERY), False
 
     def stop() -> bool:
         return should_stop() or not db.video_faces_on()
@@ -1951,11 +1977,9 @@ def process_videos(db: Database, progress: Progress, changed: Callable[[], None]
                 ungrouped = ungrouped or bool(new_faces)
                 if rewritten is not None and new_faces:
                     rewritten([], new_faces)
-                if ungrouped and time.monotonic() - last_group > group_every:
-                    began = time.monotonic()
-                    clustering.cluster(db, should_stop=should_stop)
-                    last_group, ungrouped = time.monotonic(), False
-                    group_every = max(VIDEO_GROUP_EVERY, 5 * (last_group - began))
+                if ungrouped and grouping.due():
+                    grouping.run(should_stop)
+                    ungrouped = False
                 changed()
             before += seconds[n - 1]
     finally:

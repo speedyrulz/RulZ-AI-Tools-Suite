@@ -65,15 +65,7 @@ namespace RulZImageGrid
             this.replaces = replaces;
             groups = FolderGrid.Groups(found.Folders);
 
-            Theme.Attach(this);
-            Owner = owner;
-            Title = "From folders";
-            SizeToContent = SizeToContent.WidthAndHeight;
-            ResizeMode = ResizeMode.NoResize;
-            WindowStartupLocation = WindowStartupLocation.CenterOwner;
-            ShowInTaskbar = false;
-            ShowActivated = owner.ShowActivated; // opened without taking the focus when the app was
-            MaxHeight = Theme.RoomFor(owner).Height;
+            Ui.DialogSetup(this, owner, "From folders");
             bool newLook = Theme.NewLook;
 
             RadioButton Radio(Panel into, string text, string tip = null)
@@ -110,27 +102,8 @@ namespace RulZImageGrid
             body.Children.Add(choices);
             body.Children.Add(result);
 
-            var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 12, 0, 0) };
-            okButton = Ui.Button("OK", (s, e) => DialogResult = true, true);
-            okButton.IsDefault = true;
-            var cancel = Ui.Button("Cancel", (s, e) => DialogResult = false);
-            cancel.IsCancel = true;
-            cancel.Margin = new Thickness(0);
-            buttons.Children.Add(okButton);
-            buttons.Children.Add(cancel);
-
-            var root = new DockPanel { Margin = new Thickness(newLook ? 24 : 16, newLook ? 20 : 4, newLook ? 24 : 16, newLook ? 24 : 16) };
-            DockPanel.SetDock(buttons, Dock.Bottom);
-            root.Children.Add(buttons);
-            if (newLook)
-            {
-                var title = new TextBlock { Text = "From folders", FontSize = 22, FontWeight = FontWeights.SemiBold };
-                DockPanel.SetDock(title, Dock.Top);
-                root.Children.Add(title);
-            }
             // On a screen too low for all of it the choices scroll and the buttons stay in view.
-            root.Children.Add(new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Focusable = false });
-            Content = root;
+            okButton = Ui.DialogFrame(this, new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Focusable = false });
 
             bool byName = Matrix.KeysMatch(groups);
             (byName ? nameRadio : positionRadio).IsChecked = true;

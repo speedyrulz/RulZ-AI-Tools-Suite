@@ -5,6 +5,7 @@ import * as TooltipPrimitive from '@radix-ui/react-tooltip'
 import { X } from 'lucide-react'
 import { forwardRef, useEffect, useRef, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from 'react'
 import { cn } from '../lib/format'
+import { FOCUS_EVENT } from '../stores/pointed'
 
 type Variant = 'primary' | 'secondary' | 'ghost' | 'danger'
 
@@ -129,7 +130,10 @@ export function Switch({
 export function Tooltip({ content, children, side = 'top' }: { content: ReactNode; children: ReactNode; side?: 'top' | 'right' | 'bottom' | 'left' }) {
   return (
     <TooltipPrimitive.Root delayDuration={350}>
-      <TooltipPrimitive.Trigger asChild>{children}</TooltipPrimitive.Trigger>
+      {/* Not when a closed dialog gives the focus back after a click: only the keyboard asks for the tooltip that way. */}
+      <TooltipPrimitive.Trigger asChild onFocus={(e) => !e.target.matches(':focus-visible') && e.preventDefault()}>
+        {children}
+      </TooltipPrimitive.Trigger>
       <TooltipPrimitive.Portal>
         <TooltipPrimitive.Content
           side={side}
@@ -165,6 +169,21 @@ export function Dialog({
   /** Don't close when something else on the page takes focus (e.g. a field that autofocuses after startup). */
   keepOnFocusOutside?: boolean
 }) {
+  // What had the focus before it opened. Read here: a field in the dialog may take the focus before any effect runs.
+  const opener = useRef<Element | null>(null)
+  const wasOpen = useRef(false)
+  if (open !== wasOpen.current) {
+    wasOpen.current = open
+    if (open) opener.current = document.activeElement
+  }
+  /** Radix only gives the focus back to a trigger of its own, which these dialogs don't have. */
+  const giveFocusBack = (e: Event): void => {
+    e.preventDefault()
+    const free = (): boolean => !document.activeElement || document.activeElement === document.body
+    if (free() && opener.current?.isConnected) (opener.current as HTMLElement).focus()
+    // The opener is gone (a menu item) or can't be pressed now.
+    if (free()) window.dispatchEvent(new Event(FOCUS_EVENT))
+  }
   const change = (o: boolean): void => {
     // Some boxes save when they lose focus. Esc removes the box while it still has focus, and React sends no onBlur
     // for that, so take the focus away first: Esc then saves like the X and a click outside do.
@@ -181,6 +200,7 @@ export function Dialog({
             'fixed top-1/2 left-1/2 z-50 flex max-h-[88vh] w-[min(560px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 flex-col rounded-xl border border-border bg-panel shadow-[0_30px_80px_-20px_var(--shadow)] focus:outline-none',
             className
           )}
+          onCloseAutoFocus={giveFocusBack}
           onFocusOutside={keepOnFocusOutside ? (e) => e.preventDefault() : undefined}
         >
           <div className="flex items-start justify-between gap-4 border-b border-border px-5 py-3.5">
@@ -246,9 +266,9 @@ export function Badge({ children, tone = 'neutral', className }: { children: Rea
   const tones = {
     neutral: 'bg-subtle text-muted border-subtle-border',
     accent: 'bg-accent-soft text-accent-text border-accent/40',
-    warn: 'bg-warn/10 text-warn border-warn/25',
-    danger: 'bg-danger/10 text-danger border-danger/30',
-    ok: 'bg-ok/10 text-ok border-ok/25'
+    warn: 'bg-warn/10 text-warn-text border-warn/25',
+    danger: 'bg-danger/10 text-danger-text border-danger/30',
+    ok: 'bg-ok/10 text-ok-text border-ok/25'
   }
   return (
     <span className={cn('inline-flex h-6 items-center gap-1 rounded-full border px-2.5 text-[11.5px] font-medium whitespace-nowrap', tones[tone], className)}>

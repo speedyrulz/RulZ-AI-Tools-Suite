@@ -79,13 +79,15 @@ body {
   box-shadow: none; padding: 0;
 }
 .rz-header-row { width: 100%; max-width: 1400px; margin: 0 auto; padding: 0 16px; min-height: 48px; height: 48px; }
-.rz-brand { color: inherit; text-decoration: none; }
+.rz-brand { color: inherit; text-decoration: none; flex-shrink: 0; }
 .rz-logo { height: 24px; width: auto; display: block; }
 .rz-wordmark {
   font-family: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
   letter-spacing: .2em; font-weight: 600; font-size: 13px; text-transform: uppercase;
   color: var(--rz-muted); padding-top: 1px; white-space: nowrap;
 }
+/* a narrow window: the page links need the room */
+@media (max-width: 899px) { .rz-wordmark { display: none; } }
 .q-btn.rz-nav-btn { color: var(--rz-muted); font-weight: 500; padding: 4px 12px; }
 .q-btn.rz-nav-btn:hover { color: var(--rz-heading); }
 .q-btn.rz-nav-btn.rz-on { color: var(--rz-heading); background: var(--rz-red-soft); }
@@ -223,6 +225,16 @@ body {
 /* Rules that must beat Quasar's own !important utilities (text-primary and the like). NiceGUI loads those into its
    last cascade layer, and among !important rules the earliest layer wins, so these go into the first one. */
 @layer theme {
+  /* Quasar puts .no-outline (outline: 0 !important, in its own layer) on these controls: the ring has to win here */
+  .q-btn:focus-visible, .q-checkbox:focus-visible, .q-toggle:focus-visible, .q-radio:focus-visible {
+    outline: 2px solid var(--rz-red) !important;
+  }
+  /* on a red fill the ring is white (a red ring would vanish into the button): inside the edge, so it shows on both looks */
+  .q-btn.bg-primary:not(.q-btn--flat):not(.q-btn--outline):focus-visible {
+    outline: 2px solid #fff !important; outline-offset: -4px !important;
+  }
+  /* white (Quasar's text-white) cannot be read on the green or the light red of a message */
+  .q-notification.bg-positive, .q-notification.bg-negative { color: #111114 !important; }
   .rz-light-only { display: none !important; }
   body.body--light .rz-light-only { display: inline-flex !important; }
   body.body--light .rz-dark-only { display: none !important; }
@@ -251,6 +263,7 @@ EXTRA_CSS = r'''
 .q-field--outlined.q-field--dense:not(.q-textarea) .q-field__control { min-height: 36px; height: 36px; }
 .q-field--outlined.q-field--dense:not(.q-textarea) .q-field__marginal { height: 36px; }
 .q-select .q-field__native { min-height: 34px; }
+.q-select.q-field--labeled .q-field__native { min-height: 20px; }
 .rz-btn-lg { min-height: 44px; padding: 0 22px; }
 .q-btn.rz-secondary:not(.q-btn--flat):not(.q-btn--outline) {
   background: var(--rz-surface-2); color: var(--rz-text); border: 1px solid var(--rz-border);

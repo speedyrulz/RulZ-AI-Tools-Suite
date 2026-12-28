@@ -154,8 +154,8 @@ export function CaptureQueue() {
                 </p>
                 <p className="mt-1 line-clamp-4 text-[14px] break-words whitespace-pre-wrap">{n.text.slice(0, SHOWN_CHARS)}</p>
                 {n.error && <p className="mt-1.5 text-[13px] text-danger-text">{n.error}</p>}
-                {unknown && <p className="mt-1.5 text-[13px] text-warn">{unknown}</p>}
-                {!n.error && holds[n.id] && <p className="mt-1.5 text-[13px] text-warn">{holds[n.id].message}</p>}
+                {unknown && <p className="mt-1.5 text-[13px] text-warn-text">{unknown}</p>}
+                {!n.error && holds[n.id] && <p className="mt-1.5 text-[13px] text-warn-text">{holds[n.id].message}</p>}
                 {!n.error && !holds[n.id] && root && (
                   <p className="mt-1.5 text-[13px] text-muted">{root.error ? 'Waits for the refused note above, for the same entry.' : 'Waits for the note above, for the same entry.'}</p>
                 )}

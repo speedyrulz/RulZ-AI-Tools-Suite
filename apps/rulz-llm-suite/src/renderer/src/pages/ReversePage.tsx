@@ -7,7 +7,9 @@ import { OutcomeButtons } from '../components/chat/ReBanner'
 import { ModeReloadBar } from '../components/models/ModeReloadBar'
 import { BatchResults, BatchStart } from '../components/re/BatchRuns'
 import { PracticeSets, readSavedSet, saveSet } from '../components/re/PracticeSets'
+import { ConfirmDialog } from '../components/remote/ConfirmDialog'
 import { Badge, Button, Field, IconButton, Input, NumberInput, Select, Switch, Textarea, Tooltip } from '../components/ui'
+import { useGrowing } from '../hooks/useGrowing'
 import { errorMessage, invoke } from '../lib/api'
 import { openFolder } from '../lib/openFolder'
 import { cn, formatBytes, relativeTime } from '../lib/format'
@@ -138,6 +140,8 @@ function SkillsOptions({ re, setRe }: { re: ReSettings; setRe: <K extends keyof 
             onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
           />
           <Button
+            aria-label="Choose the skills folder"
+            title="Choose the skills folder"
             onClick={async () => {
               const p = await invoke('dialog:pickFolder', { title: 'Your skills folder', defaultPath: re.skillsDir || undefined })
               if (p) setRe('skillsDir', p)
@@ -149,7 +153,7 @@ function SkillsOptions({ re, setRe }: { re: ReSettings; setRe: <K extends keyof 
       </Field>
       <div className="text-xs text-muted">
         {info ? `${info.count} skill${info.count === 1 ? '' : 's'} (${info.bundled} bundled, ${info.user} yours)` : 'Reading skills…'}. The bundled skills come from REAP, REA Investigation Prompts (MIT licence):{' '}
-        <a className="text-accent underline" href="https://github.com/JoasASantos/REA-Prompts" target="_blank" rel="noreferrer">
+        <a className="text-link underline" href="https://github.com/JoasASantos/REA-Prompts" target="_blank" rel="noreferrer">
           github.com/JoasASantos/REA-Prompts
         </a>
       </div>
@@ -233,10 +237,11 @@ function ChipRow({ items, value, onPick }: { items: { label: string; text: strin
       {items.map((g) => (
         <button
           key={g.label}
+          aria-pressed={value === g.text}
           onClick={() => onPick(g.text)}
           className={cn(
             'rounded-md border px-2 py-0.5 text-[11.5px] transition-colors',
-            value === g.text ? 'border-accent/50 bg-accent-soft text-accent' : 'border-border text-muted hover:bg-hover hover:text-text'
+            value === g.text ? 'border-accent/50 bg-accent-soft text-accent-text' : 'border-border text-muted hover:bg-hover hover:text-text'
           )}
         >
           {g.label}
@@ -318,8 +323,9 @@ function NewSession({ re }: { re: ReSettings }) {
         ).map(([value, label, hint]) => (
           <Tooltip key={value} content={hint}>
             <button
+              aria-pressed={mode === value}
               onClick={() => setMode(value)}
-              className={cn('flex-1 rounded-md px-3 py-1 transition-colors', mode === value ? 'bg-accent-soft text-accent' : 'text-muted hover:bg-hover hover:text-text')}
+              className={cn('flex-1 rounded-md px-3 py-1 transition-colors', mode === value ? 'bg-accent-soft text-accent-text' : 'text-muted hover:bg-hover hover:text-text')}
             >
               {label}
             </button>
@@ -507,6 +513,8 @@ function Practice({ re, setRe }: { re: ReSettings; setRe: <K extends keyof ReSet
             onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
           />
           <Button
+            aria-label="Choose the training kit folder"
+            title="Choose the training kit folder"
             onClick={async () => {
               const p = await invoke('dialog:pickFolder', { title: 'RE training kit folder', defaultPath: re.kitDir })
               if (p) setRe('kitDir', p)
@@ -612,6 +620,13 @@ const gradeApi = (id: string, outcome: ReOutcome): void => {
     .catch((e) => toast.error(errorMessage(e)))
 }
 
+interface DeletingSession {
+  id: string
+  title: string
+  /** It is a chat here, which stays. */
+  chat: boolean
+}
+
 /** One session of the list, given only plain values: any saved chat makes a new list, and new trace objects with it. */
 const SessionTr = memo(function SessionTr({
   id,
@@ -624,7 +639,8 @@ const SessionTr = memo(function SessionTr({
   responses,
   toolRounds,
   bytes,
-  trimmed
+  trimmed,
+  onDelete
 }: {
   id: string
   title: string
@@ -640,6 +656,8 @@ const SessionTr = memo(function SessionTr({
   toolRounds: number
   bytes: number
   trimmed: boolean
+  /** Asks first. The same function at every drawing, so the row is not drawn again for it. */
+  onDelete: (s: DeletingSession) => void
 }) {
   return (
     <tr className="border-t border-border/60 hover:bg-hover/40">
@@ -684,10 +702,7 @@ const SessionTr = memo(function SessionTr({
             size="sm"
             label={client === undefined ? 'Delete recorded data (keeps the chat)' : 'Delete this session and its recorded data'}
             disabled={!recorded}
-            onClick={async () => {
-              await invoke('re:deleteTrace', id).catch((e) => toast.error(errorMessage(e)))
-              useReTraces.getState().refresh()
-            }}
+            onClick={() => onDelete({ id, title, chat: client === undefined })}
           >
             <Trash2 size={13} />
           </IconButton>
@@ -707,6 +722,7 @@ function Sessions() {
   const [maxPerTask, setMaxPerTask] = useState(2)
   const [skipModels, setSkipModels] = useState<string[]>([])
   const [exporting, setExporting] = useState(false)
+  const [deleting, setDeleting] = useState<DeletingSession | null>(null)
 
   const refresh = useReTraces((s) => s.refresh)
   // Summaries change as sessions run, so the recorded counts follow them; other apps' sessions
@@ -724,6 +740,8 @@ function Sessions() {
       .map((t) => ({ id: t.conversationId, title: t.api!.title || t.api!.goal || 'Untitled session', target: t.api!.target, updatedAt: t.updatedAt, outcome: t.api!.outcome, trace: t, client: t.api!.client }))
   ]
   const sessions = all.filter((s) => filter === 'all' || s.outcome === filter)
+  // The box shows about ten of them. All rows of some hundred sessions at once held up every visit of the page.
+  const shown = useGrowing(sessions.length, 20, 200)
   const count = (o: ReOutcome): number => all.filter((s) => s.outcome === o).length
   const graded = all.filter((s) => outcomes.includes(s.outcome) && s.trace)
   // The models of the sessions that could be exported, with how many sessions each one replied in.
@@ -767,8 +785,9 @@ function Sessions() {
         {(['all', 'unrated', 'solved', 'partial', 'failed'] as const).map((o) => (
           <button
             key={o}
+            aria-pressed={filter === o}
             onClick={() => setFilter(o)}
-            className={cn('rounded-md border px-2 py-0.5', filter === o ? 'border-accent/50 bg-accent-soft text-accent' : 'border-border text-muted hover:bg-hover')}
+            className={cn('rounded-md border px-2 py-0.5', filter === o ? 'border-accent/50 bg-accent-soft text-accent-text' : 'border-border text-muted hover:bg-hover')}
           >
             {o === 'all' ? `All (${all.length})` : `${OUTCOME_LABEL[o]} (${count(o)})`}
           </button>
@@ -788,7 +807,7 @@ function Sessions() {
               </tr>
             </thead>
             <tbody>
-              {sessions.map((s) => (
+              {sessions.slice(0, shown).map((s) => (
                 <SessionTr
                   key={s.id}
                   id={s.id}
@@ -802,12 +821,32 @@ function Sessions() {
                   toolRounds={s.trace?.toolRounds ?? 0}
                   bytes={s.trace?.bytes ?? 0}
                   trimmed={!!s.trace?.trimmed}
+                  onDelete={setDeleting}
                 />
               ))}
             </tbody>
           </table>
         </div>
       )}
+      <ConfirmDialog
+        open={!!deleting}
+        title={deleting?.chat ? 'Delete the recorded data?' : 'Delete this session?'}
+        lines={[
+          deleting?.chat
+            ? `The training data recorded for “${deleting.title}” is deleted. The chat stays.`
+            : `“${deleting?.title}” and its recorded data are deleted. This app has no chat of it.`,
+          'The data goes to the Recycle Bin. If Windows cannot move it there, it is deleted for good.'
+        ]}
+        confirmLabel="Delete"
+        variant="danger"
+        onCancel={() => setDeleting(null)}
+        onConfirm={async () => {
+          if (!deleting) return
+          setDeleting(null)
+          await invoke('re:deleteTrace', deleting.id).catch((e) => toast.error(errorMessage(e)))
+          refresh()
+        }}
+      />
 
       <div className="rounded-lg border border-border bg-panel-2/50 p-3">
         <div className="mb-2 text-[13px] font-medium">Export for fine-tuning</div>

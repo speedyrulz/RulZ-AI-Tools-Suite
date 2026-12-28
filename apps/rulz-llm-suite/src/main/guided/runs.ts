@@ -21,10 +21,11 @@ import {
 } from '@shared/guided'
 import { buildAssistPrompt, emptyFieldsOf, packStoryContext, parseAssistReply, storyContextParts, takenNames } from '@shared/guidedPrompts'
 import { fieldOf } from '@shared/guidedTemplates'
-import { seedsFor, startGeneration, type GenBackend, type GenInput, type GenResult } from '@shared/novelRun'
+import { seedsFor, startGeneration, type GenInput, type GenResult } from '@shared/novelRun'
 import type { WireMessage } from '@shared/types'
 import type { NovelProject } from '@shared/novel'
 import type { ModelGateLike } from '../modelGate'
+import { chatBackend, JobEvents } from '../writing/jobEvents'
 import type { WritingChat, WritingModels, WritingStore } from '../writing/runs'
 import { loadSlotModel, pickSlot, type GuidedModelSlot } from './twoModels'
 import { JobStopped, preparePlanJob, runPlanJob, type PlanCounters, type PlanCtx, type PlanGuidedStore, type PlanStart } from './planRuns'
@@ -183,13 +184,18 @@ export class GuidedRuns {
   private running = new Set<JobRec>()
   private readonly now: () => number
   private readonly newId: () => string
-  private readonly throttleMs: number
+  private readonly events: JobEvents<JobRec>
   private readonly maxFinished: number
 
   constructor(private readonly deps: GuidedRunsDeps) {
     this.now = deps.now ?? Date.now
     this.newId = deps.newId ?? (() => globalThis.crypto.randomUUID())
-    this.throttleMs = deps.throttleMs ?? 250
+    this.events = new JobEvents({
+      now: this.now,
+      throttleMs: deps.throttleMs ?? 250,
+      has: (rec) => this.jobs.has(rec.job.id),
+      emit: (rec) => this.emit(rec)
+    })
     this.maxFinished = deps.maxFinishedPerFolder ?? DEFAULT_MAX_FINISHED
   }
 
@@ -236,7 +242,7 @@ export class GuidedRuns {
       this.jobs.set(jobId, rec)
       this.running.add(rec)
       started = true
-      this.send(rec)
+      this.events.send(rec)
       void this.execute(rec, req).catch((e) => this.fail(rec, errorMessage(e)))
       return this.snapshot(rec) as GuidedJob
     } finally {
@@ -293,7 +299,7 @@ export class GuidedRuns {
       this.jobs.set(jobId, rec)
       this.running.add(rec)
       started = true
-      this.send(rec)
+      this.events.send(rec)
       void this.executePlan(rec, start, guided).catch((e) => this.fail(rec, errorMessage(e)))
       return this.snapshot(rec) as GuidedPlanJob
     } finally {
@@ -358,10 +364,7 @@ export class GuidedRuns {
     }
   }
 
-  private send(rec: JobRec): void {
-    if (rec.timer) clearTimeout(rec.timer)
-    rec.timer = null
-    rec.lastEmit = this.now()
+  private emit(rec: JobRec): void {
     try {
       if (rec.plan) this.deps.emitPlan?.(this.snapshot(rec) as GuidedPlanJob)
       else this.deps.emit(this.snapshot(rec) as GuidedJob)
@@ -370,30 +373,13 @@ export class GuidedRuns {
     }
   }
 
-  private touch(rec: JobRec, immediate = false): void {
-    if (!this.jobs.has(rec.job.id)) return
-    const wait = this.throttleMs - (this.now() - rec.lastEmit)
-    if (immediate || wait <= 0) return this.send(rec)
-    if (rec.timer) return
-    rec.timer = setTimeout(() => {
-      rec.timer = null
-      if (this.jobs.has(rec.job.id)) this.send(rec)
-    }, wait)
-    rec.timer.unref?.()
-  }
-
-  private setStatus(rec: JobRec, status: GuidedJobStatus, over: Partial<GuidedJob> & Partial<GuidedPlanJob> = {}): void {
-    Object.assign(rec.job, over, { status })
-    this.touch(rec, true)
-  }
-
   /** Ends the job. The reply text is kept (after a reply that did not parse it is the raw reply the screen shows). */
   private finish(rec: JobRec, status: 'done' | 'stopped' | 'error', over: Partial<GuidedJob> & Partial<GuidedPlanJob> = {}): void {
     if (!RUNNING.includes(rec.job.status)) return
     rec.abort = null
     // Back before the last event goes out, so a client that starts the next job on seeing it is not refused.
     rec.release()
-    this.setStatus(rec, status, { endedAt: this.now(), ...over })
+    this.events.setStatus(rec, status, { endedAt: this.now(), ...over })
   }
 
   private fail(rec: JobRec, error: string, over: Partial<GuidedJob> & Partial<GuidedPlanJob> = {}): void {
@@ -457,7 +443,7 @@ export class GuidedRuns {
           if (rec.stopRequested || !this.jobs.has(rec.job.id)) throw new Stopped()
         },
         warn: (text) => this.warn(rec, text),
-        touch: () => this.touch(rec, true),
+        touch: () => this.events.touch(rec, true),
         model: (project) => this.loadModel(rec, project),
         counters: (modelId) => this.counters(modelId).counters,
         generate: (input) => this.generate(rec, input)
@@ -534,29 +520,19 @@ export class GuidedRuns {
     }
   }
 
-  private backend(): GenBackend {
-    const { chat } = this.deps
-    return {
-      start: (r) => chat.start(r),
-      abort: (id) => chat.abort(id),
-      subscribe: (id, handler) => chat.subscribe(id, handler),
-      newId: this.newId
-    }
-  }
-
   private async generate(rec: JobRec, input: Omit<GenInput, 'onDelta' | 'onProgress'>): Promise<GenResult> {
     this.checkStop(rec)
-    this.setStatus(rec, 'waiting', { text: '' })
+    this.events.setStatus(rec, 'waiting', { text: '' })
     const gen = startGeneration(
       {
         ...input,
         onDelta: (text) => {
           rec.job.text = text
-          if (rec.job.status !== 'writing') this.setStatus(rec, 'writing')
-          else this.touch(rec)
+          if (rec.job.status !== 'writing') this.events.setStatus(rec, 'writing')
+          else this.events.touch(rec)
         }
       },
-      this.backend()
+      chatBackend(this.deps.chat, this.newId)
     )
     rec.abort = gen.abort
     // A stop that came in while the request was being set up.

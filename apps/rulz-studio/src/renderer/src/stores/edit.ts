@@ -1,4 +1,5 @@
-import type { GpuChoice, InputInfo, LibraryItem, LoraInfo, ParamKey, RecipeCheck, RecipeSummary, SeedMode } from '@shared/types'
+import type { WindowItem } from '@shared/ipc'
+import type { GpuChoice, InputInfo, LoraInfo, ParamKey, RecipeCheck, RecipeSummary, SeedMode } from '@shared/types'
 import { create } from 'zustand'
 import { MaskBuffer } from '../components/edit/maskBuffer'
 import { maskToPng } from '../components/edit/maskExport'
@@ -104,11 +105,11 @@ interface EditState {
   setSource: (info: InputInfo, opts?: { itemId?: string | null; fromRecipeId?: string | null }) => void
   clearSource: (note?: string | null) => void
   /** Opens a gallery picture as the source of a tab. */
-  openWithItem: (item: LibraryItem, tab: EditTab) => Promise<boolean>
+  openWithItem: (item: WindowItem, tab: EditTab) => Promise<boolean>
   /** Opens a file dialog for the source. */
   openFile: () => Promise<boolean>
   /** Reopens an edit from the gallery: its recipe, settings and stored input pictures. */
-  openEditItem: (item: LibraryItem) => Promise<boolean>
+  openEditItem: (item: WindowItem) => Promise<boolean>
   markMask: () => void
 
   runCheck: () => Promise<RecipeCheck[] | null>

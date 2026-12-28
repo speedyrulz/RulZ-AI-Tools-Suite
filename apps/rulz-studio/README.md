@@ -502,6 +502,7 @@ closing the window quits RulZ Render, as before.
 - Pictures and masks an edit reads: the library folder's `Inputs\` folder, one PNG (named by its content hash) plus a
   `.json` file each. Before an edit runs, RulZ Render uploads them into each server's ComfyUI **input** folder, under
   `rulz-studio\`. RulZ Render never removes them from there: clear that folder yourself when it gets big.
+- Changing the library folder does not move your pictures. They stay in the old folder, and choosing it again shows them.
 - When you change the library folder, RulZ Render **copies** (never moves) the `Inputs\` folder to the new one in the
   background. The copy resumes after a restart, and quitting waits up to 5 seconds for it. If the old folder is gone
   or unreadable (an unplugged drive), its inputs are not copied, and a job that needs one fails with "The picture to

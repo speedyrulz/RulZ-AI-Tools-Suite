@@ -47,6 +47,7 @@ _FLAT = 1e-12  # a grayscale variance under this is a flat picture: nothing to b
 _KIND = re.compile(r"_(face|body)_(\d+)\.[A-Za-z0-9]+$")
 _RACER = re.compile(r"^(?:(?P<name>.+?)_)?step\d{6}_")  # `<name>_stepNNNNNN_...` while a race runs (history._RACE_IMAGE)
 _warned = False
+_warned_lock = threading.Lock()  # (measure_run and the LoRA test measure several pictures at once)
 
 
 def _sig(v: float) -> float:
@@ -81,8 +82,9 @@ def measure(path) -> dict | None:
             return None
         return {"index": _sig(index), "raw": _sig(raw), "contrast": _sig(contrast), "area": int(g.shape[0] * g.shape[1])}
     except Exception as e:  # noqa: BLE001  (a probe must not fail on a picture it cannot read)
-        if not _warned:
-            _warned = True
+        with _warned_lock:
+            first, _warned = not _warned, True
+        if first:
             log.warning("Clarity: could not measure a probe picture (%s: %s); such pictures show '-'. This warning "
                         "shows once", type(e).__name__, e)
         return None
@@ -384,24 +386,39 @@ def run_records(run_dir) -> list:
     return [p for p in probes if isinstance(p, dict)] if isinstance(probes, list) else []
 
 
-def _measure_images(run_dir: Path, images, cache: dict, counts: list) -> dict:
-    """{kind: [measure() | None per picture]} of a record's pictures, found in run_dir/probes by file name (the paths in
-    a record are the machine's that made them). A picture is measured once however many records list it (a
-    per-person run lists each picture in the flat row and in its person's): cache {name: result}, counts [measured,
-    missing] are the caller's."""
+def _pictures(images) -> list:
+    """[(file name, kind)] of a record's face and body pictures."""
+    names = [Path(p.replace("\\", "/")).name for p in images or [] if isinstance(p, str)]
+    return [(name, kind) for name in names if (kind := _picture_kind(name)) is not None]
+
+
+def _people(rec: dict) -> dict:
+    """A record's people, those with a record of their own."""
+    people = rec.get("people")
+    return {k: v for k, v in people.items() if isinstance(v, dict)} if isinstance(people, dict) else {}
+
+
+def _measure_all(run_dir: Path, records) -> dict:
+    """{file name: measure() | None} of every picture the records and their people list, found in run_dir/probes by file
+    name (the paths in a record are the machine's that made them): each measured once however many records list it (a
+    per-person run lists each picture in the flat row and in its person's), several at once."""
+    from .pictures import on_threads
+
+    names = dict.fromkeys(name for rec in records for r in (rec, *_people(rec).values())
+                          for name, _kind in _pictures(r.get("images")))
+
+    def one(name: str):
+        f = run_dir / "probes" / name
+        return measure(f) if f.is_file() else None
+
+    return dict(zip(names, on_threads(one, names)))
+
+
+def _measured(images, results: dict) -> dict:
+    """{kind: [measure() | None per picture]} of a record's pictures, from _measure_all's results."""
     per: dict = {k: [] for k in KINDS}
-    for p in images or []:
-        if not isinstance(p, str):
-            continue
-        name = Path(p.replace("\\", "/")).name
-        kind = _picture_kind(name)
-        if kind is None:
-            continue
-        if name not in cache:
-            f = run_dir / "probes" / name
-            cache[name] = measure(f) if f.is_file() else None
-            counts[0 if cache[name] else 1] += 1
-        per[kind].append(cache[name])
+    for name, kind in _pictures(images):
+        per[kind].append(results[name])
     return per
 
 
@@ -500,26 +517,23 @@ def measure_run(run_dir) -> dict:
     with _lock_of(d):
         rows_out: list = []
         steps = 0
-        counts = [0, 0]
-        cache: dict = {}
         earlier = _earlier_rows(d)
         used: set = set()
         replaced: dict = {}
-        for rec in run_records(d):
-            step = rec.get("step")
-            if not isinstance(step, int) or isinstance(step, bool):
-                continue
+        records = [r for r in run_records(d) if isinstance(r.get("step"), int) and not isinstance(r["step"], bool)]
+        results = _measure_all(d, records)
+        measured = sum(1 for m in results.values() if m)
+        for rec in records:
+            step = rec["step"]
             images = rec.get("images") or []
-            per = _measure_images(d, images, cache, counts)
-            people = rec.get("people") if isinstance(rec.get("people"), dict) else {}
+            per = _measured(images, results)
             own = {}
             got = _looked(per)
-            for key, prec in people.items():
-                if isinstance(prec, dict):
-                    pper = _measure_images(d, prec.get("images") or [], cache, counts)
-                    if any(pper.values()):
-                        own[str(key)] = step_summary(pper)
-                        got = got or _looked(pper)
+            for key, prec in _people(rec).items():
+                pper = _measured(prec.get("images"), results)
+                if any(pper.values()):
+                    own[str(key)] = step_summary(pper)
+                    got = got or _looked(pper)
             if not got:
                 continue  # (an earlier row of it stays as it was)
             row = {"step": step, "racer": racer_of(images), **step_summary(per), "source": "measured",
@@ -540,12 +554,12 @@ def measure_run(run_dir) -> dict:
                 replaced[id(old)] = row
             else:
                 rows_out.append(row)
-        if counts[0]:
+        if measured:
             # an earlier row of a record that is gone (or has no picture left) is kept: re-measuring never loses numbers
             final = [replaced.get(id(r), r) for r in earlier["rows"]] + rows_out
             final.sort(key=lambda r: r["step"])  # (stable: the order of a step's rows stays)
             _write_rows(d, final)
-    return {"steps_measured": steps, "pictures_measured": counts[0], "pictures_missing": counts[1]}
+    return {"steps_measured": steps, "pictures_measured": measured, "pictures_missing": len(results) - measured}
 
 
 def _names(images) -> list:

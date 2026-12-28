@@ -12,6 +12,7 @@ const GOALS = [['character', 'A character or person'], ['style', 'A style'], ['o
 
 export function FirstRun({ theme, onTheme }: { theme: Theme; onTheme: (t: Theme) => void }) {
   const box = useRef<HTMLDivElement>(null)
+  const next = useRef<HTMLButtonElement>(null)
   // the look step shows only when no look was ever chosen in this browser (the classic UI's chooser counts)
   const [withLook] = useState(() => !lookWasChosen())
   const ids = withLook ? [LOOK_STEP, ...STEPS.map((s) => s.id)] : STEPS.map((s) => s.id)
@@ -44,9 +45,9 @@ export function FirstRun({ theme, onTheme }: { theme: Theme; onTheme: (t: Theme)
           {id === LOOK_STEP && (
             <>
               <p className="fr__text">Dark or light. You can switch any time with the sun and moon button beside Help.</p>
-              <div className="fr__looks" role="radiogroup" aria-label="Look">
+              <div className="fr__looks" role="group" aria-label="Look">
                 {(['dark', 'light'] as const).map((t) => (
-                  <button key={t} type="button" role="radio" aria-checked={pick === t} className={`fr__look fr__look--${t}`} onClick={() => choose(t)}>
+                  <button key={t} type="button" aria-pressed={pick === t} className={`fr__look fr__look--${t}`} onClick={() => choose(t)}>
                     {t === 'dark' ? <I.Moon className="rz-icon" aria-hidden /> : <I.Sun className="rz-icon" aria-hidden />}
                     <span>{t === 'dark' ? 'Dark' : 'Light'}</span>
                   </button>
@@ -78,9 +79,9 @@ export function FirstRun({ theme, onTheme }: { theme: Theme; onTheme: (t: Theme)
         <div className="rz-dialog__foot fr__foot">
           <button type="button" className="rz-btn rz-btn--ghost" onClick={finish}>Skip</button>
           <span className="grow" />
-          {at > 0 && <button type="button" className="rz-btn rz-btn--secondary" onClick={() => setAt(at - 1)}>Back</button>}
-          {!last && <button type="button" className="rz-btn rz-btn--primary" data-autofocus onClick={() => setAt(at + 1)}>Next</button>}
-          {last && <button type="button" className="rz-btn rz-btn--primary" data-autofocus onClick={finish}>Done</button>}
+          {at > 0 && <button type="button" className="rz-btn rz-btn--secondary" onClick={() => { if (at === 1) next.current?.focus(); setAt(at - 1) }}>Back</button>}
+          {/* one button for both, so the focus stays on it from step to step */}
+          <button ref={next} type="button" className="rz-btn rz-btn--primary" data-autofocus onClick={last ? finish : () => setAt(at + 1)}>{last ? 'Done' : 'Next'}</button>
         </div>
       </div>
     </div>

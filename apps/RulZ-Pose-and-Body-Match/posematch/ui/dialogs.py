@@ -172,6 +172,7 @@ class LibraryDialog(BaseDialog):
         self.create_button = self.add_button("Add" if name else "Create library", "primary")
         self.cancel_button.clicked.connect(self.reject)
         self.create_button.clicked.connect(self.save)
+        self.name_edit.returnPressed.connect(self.save)
         self.add_folder_button.clicked.connect(self.pick_folder)
         self.add_files_button.clicked.connect(self.pick_files)
         self.remove_button.clicked.connect(self.remove_selected)

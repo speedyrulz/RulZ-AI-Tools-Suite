@@ -1,4 +1,5 @@
-import type { GpuChoice, LibraryItem, SeedMode } from '@shared/types'
+import type { WindowItem } from '@shared/ipc'
+import type { GpuChoice, SeedMode } from '@shared/types'
 import {
   type WorkflowForm,
   type WorkflowLayout,
@@ -86,7 +87,7 @@ interface WorkflowsState {
   submitting: boolean
   batchId: string | null
   /** Pictures that arrived (newest first); the page picks those of its batch. */
-  recent: LibraryItem[]
+  recent: WindowItem[]
 
   /** Keeps the chosen server among the online ones, and lists its workflows when that changed. */
   syncServer: (onlineIds: string[]) => void
@@ -95,7 +96,7 @@ interface WorkflowsState {
   loadList: () => Promise<void>
   openWorkflow: (path: string) => Promise<void>
   /** "Use these settings" on a picture a workflow made. false when it could not be opened (the reason is shown as a notice). */
-  openFromItem: (item: LibraryItem) => Promise<boolean>
+  openFromItem: (item: WindowItem) => Promise<boolean>
   update: () => Promise<void>
   back: () => void
   setValue: (id: string, value: WorkflowValue) => void
@@ -111,7 +112,7 @@ interface WorkflowsState {
   move: (id: string, siblings: string[], delta: -1 | 1) => void
   resetLayout: () => void
   generate: () => Promise<boolean>
-  onLibraryAdded: (items: LibraryItem[]) => void
+  onLibraryAdded: (items: WindowItem[]) => void
 }
 
 // A slow answer that arrives after another choice was made must not replace it.

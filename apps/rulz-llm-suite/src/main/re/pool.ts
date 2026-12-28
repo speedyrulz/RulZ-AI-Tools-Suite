@@ -192,7 +192,6 @@ export class PracticePool {
   private saveTimer: ReturnType<typeof setTimeout> | null = null
   private lastSaveAt = 0
   private saveChain: Promise<void> = Promise.resolve()
-  private hostLabels = ''
   /** The model gate's release while a run with a host on this PC holds it. */
   private gateRelease: (() => void) | null = null
 
@@ -486,7 +485,6 @@ export class PracticePool {
     this.baseCost = baseCost
     const t = this.deps.now()
     this.hostTimes = hosts.map((_h, i) => ({ active: lanes.filter((l) => l.hostIndex === i).length, since: t, accrued: 0, release: releases[i] }))
-    this.hostLabels = hosts.map((h) => h.hostLabel).join(', ')
     this.emit()
     this.saveSoon(true)
     this.finishedPromise = this.runLanes()
@@ -873,10 +871,5 @@ export class PracticePool {
     this.run = { ...run, items, status: 'stopped', finishedAt: this.deps.now(), ...(this.cost() > 0 ? { cost: Math.round(this.cost() * 10000) / 10000 } : {}) }
     this.runEnded = true
     await this.writeRun()
-  }
-
-  /** Labels of the hosts of the run, for messages. */
-  get hosts(): string {
-    return this.hostLabels
   }
 }

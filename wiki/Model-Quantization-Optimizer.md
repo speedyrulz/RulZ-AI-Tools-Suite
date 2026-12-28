@@ -8,12 +8,31 @@ from a measurement and compare the result with the original.
 
 ## Recent versions
 
-- **0.4.5**: Fixes from an audit.
+- **0.5.1**: Fixes from an audit.
   - vast.ai: a job that builds your own recipe gets that recipe on the rented machine. **End at once** also finds a machine
     with a label of your own, goes on looking after a restart of the app, and leaves a new run's machine alone. One slow
     answer from a new machine no longer ends the run, and errors say why.
   - The original model is never overwritten by a result with the same name and folder.
   - A mistake in a job or recipe is reported before the measuring starts. Folder names with any letters work.
+- **0.5.0**: Removing blocks. Many models are a stack of similar blocks, and some still work with fewer of them, which
+  makes the file smaller and every step faster. **New job** has three new choices: **Block test** finds the blocks a model
+  can best do without, **Remove blocks** writes the smaller file, and **Fit a LoRA** adapts a LoRA to it. With MiniMax H3,
+  8 of the 50 blocks could go without a visible loss in the test clips: 17.87 GB instead of 20.97 GB and 1.19 times the
+  speed per step (see [Removing blocks](#removing-blocks)). In a comparison of several models each model can now use its
+  own LoRA. The LPIPS score works again with torch 2.16, where it was missing from **Verify** and from comparisons.
+- **0.4.8**: Measuring the layers with nvfp4 takes less time, most of all for models with large layers and jobs with many
+  prompts. A layer's weights now go to the graphics card and are unpacked once, not again for every model call. On an
+  RTX 5060 Ti three very large layers with 64 calls take 0.10 instead of 0.59 seconds, and 1.5 to 0.3 seconds the way
+  cards without nvfp4 support measure. With small layers the gain is small. The scores are exactly the same.
+- **0.4.7**: Speed fixes from an audit. The Jobs page no longer reads the log of every finished job again every 1.5
+  seconds: with 200 finished jobs one refresh takes 6 ms instead of 337 ms (measured on a Linux server's processor). The
+  all-int8 reference and further builds of one job copy the layers that were just made instead of computing them again,
+  and int8 needs about a quarter less processor time; the files are the same byte for byte. A second build of the same
+  model does not read the whole file again for its checksum (on the command line: `mqo build --sha-cache FILE`). A
+  Civitai model that is already there is read in full only once for its check.
+- **0.4.6**: Fixes from an audit of the screens. **Mix** and **Verify** say "Opened" only when the file could really be
+  opened, and the line goes away when you open something else. Buttons and fields show clearly when they have the
+  keyboard, and the chosen mode is easier to read. (0.4.5 was not released.)
 - **0.4.4**: Fixes from an audit of RulZ Model Merger, which uses the same engine. A rented machine that dies during the job
   is given up and destroyed (within minutes when vast.ai says it stopped, after about 30 minutes when it only does not
   answer), not at the time or spend cap. A model file that is damaged or whose download
@@ -80,12 +99,48 @@ renting says so when a model needs a token the rental would not get.
   compare each image with the original.
 - **New job**: choose a job file (the examples and the ones used before are listed, or **Browse**), then what to do:
   **Run** (measure; build and verify too when the job has a recipe), **Dry run** (the plan, and for vast.ai the offer and
-  the estimated cost, without renting), **Verify**, **Build** or any other `mqo` command.
+  the estimated cost, without renting), **Verify**, **Build** or any other `mqo` command. **Block test**,
+  **Remove blocks** and **Fit a LoRA** are explained under [Removing blocks](#removing-blocks).
 - **Jobs**: every job with its state and step, progress, time, and for vast.ai the GPU, instance and cost so far; the
   live log; the result files in the run folder. Local jobs that use the graphics card wait in a queue, one at a time.
 - **vast.ai**: every instance on your account, the balance and what you spend now, with the job each instance belongs
   to. **Destroy** removes an instance that was left behind.
 - **Settings**: the Python that runs the jobs, how many local GPU jobs may run at once, and the key status.
+
+## Removing blocks
+
+This makes a model smaller and faster without training, at the cost of some quality. How many blocks a model can spare
+differs per model, so test first. Everything is on the **New job** page:
+
+1. **Block test**: runs the job's workflow and skips one block at a time, then the least important ones together. The
+   result lists the blocks from least to most important, with the change and the speed for growing sets. It needs a job
+   file and always uses this PC's graphics card, and it changes no model file. For MiniMax H3 there is an example job.
+2. **Remove blocks**: choose the model, the block numbers (such as `6-11,13,15`) and the name of the new file. The original
+   is only read, and an existing file is never replaced. ComfyUI's own loader opens the new file.
+3. **Fit a LoRA**: a LoRA made for the full model does not fit the smaller one. This writes a copy that does. Do it for
+   every LoRA you use with the smaller file: ComfyUI also accepts one that was not fitted, but applies it to the wrong
+   blocks.
+4. Render a few of your own scenes with the new file before you rely on it.
+
+Measured with the int8 MiniMax H3 reference-to-video model (832x480, 124 frames, RTX PRO 6000) on four scenes: 20 steps
+with one seed each, and 4 steps with the turbo LoRA and three seeds each (one for 16 blocks). Judged from stills, a speech
+recogniser, and measured motion and sound level:
+
+| Removed blocks | File | Speed per step | 20 steps | 4 steps, turbo |
+| --- | --- | --- | --- | --- |
+| none | 20.97 GB | 1.00x | | |
+| 8: `6,8-11,13,15,16` | 17.87 GB | 1.19x | No loss seen | No loss seen in the picture; a quieter background in one scene |
+| 10: `6-11,13,15,16,23` | 17.10 GB | 1.25x | No loss seen | Less camera movement, more smearing in busy scenes |
+| 12: `4,6-11,13,15,16,23,24` | 16.32 GB | 1.31x | The action scene followed the prompt less well | As with 10 |
+| 16: `4,6-11,13,15,16,18,20-24` | 14.77 GB | 1.47x | Prompt not followed in the action scene | Noisy textures and body errors |
+
+- For MiniMax H3, remove 10 blocks when you render with 20 steps, and 8 with the turbo LoRA. A finetune may need other
+  blocks: test it first.
+- The same seed gives another take than the full model does, as a different seed would.
+- The VRAM that ComfyUI shows may not drop, because it fills the card with as much of the model as fits. On a card that
+  cannot hold the whole model, less has to be fetched from RAM.
+- Some models are refused, because ComfyUI expects a fixed number of blocks (Stable Diffusion 3, HiDream, OmniGen2,
+  Mochi and others) or uses the block numbers for something else (Chroma, Wan VACE and others).
 
 ## Stopping a job
 

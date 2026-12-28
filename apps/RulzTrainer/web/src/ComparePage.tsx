@@ -1,6 +1,6 @@
 // The Compare page (phase 4, release 4a): runs ticked on the Runs list side by side. Run chips (each with its colour and
 // dash), a step slider, charts above the pictures, and Pick this file on every run's column.
-import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Chart } from './Chart'
 import { useKept } from './kept'
 import { compareOption, tableData } from './compareChart'
@@ -54,8 +54,6 @@ function ChartCard({ kind, lines, step, maxStep, clarity }: { kind: KindInfo; li
   const missing = lines.filter((l) => !l.data.length && l.missing)
   const td = useMemo(() => (table ? tableData(lines, step, kind.y.decimals ?? 3) : null), [table, lines, step, kind])
   const unit = kind.y.suffix ?? ''
-  // drawing a chart takes longer than the slider's next step: the slider and the pictures go first, the charts' marker follows
-  const markStep = useDeferredValue(step)
   return (
     <section className="rp-card cp-chart" aria-label={kind.title}>
       <div className="rp-card__h">
@@ -65,7 +63,7 @@ function ChartCard({ kind, lines, step, maxStep, clarity }: { kind: KindInfo; li
       </div>
       <p className="cp-hint">{kind.hint}</p>
       {drawn.length > 0 && !table && (
-        <Chart label={`${kind.title} of the compared runs by step`} className="cp-plot" make={(c) => compareOption({ kind, lines, step: markStep, maxStep }, c)} deps={[lines, markStep, maxStep, kind]} />
+        <Chart label={`${kind.title} of the compared runs by step`} className="cp-plot" make={(c) => compareOption({ kind, lines, maxStep }, c)} deps={[lines, maxStep, kind]} marker={step} />
       )}
       {drawn.length > 0 && table && td && (
         <div className="cp-tablewrap">
@@ -339,9 +337,9 @@ export function ComparePage() {
             <label className="cp-slider">
               <span className="cp-slider__t"><b>Step {groupInt(step)}</b> <span className="rz-faint">of {groupInt(max)}</span></span>
               <span className="cp-slider__row">
-                <button type="button" className="rz-iconbtn rz-iconbtn--sm" aria-label="Previous probe step" disabled={neighbourStep(stepRuns, step, -1) === step} onClick={() => setUserStep(neighbourStep(stepRuns, step, -1))}><I.ChevronLeft className="rz-icon" aria-hidden /></button>
+                <button type="button" className="rz-iconbtn rz-iconbtn--sm" aria-label="Previous probe step" title="Previous probe step" disabled={neighbourStep(stepRuns, step, -1) === step} onClick={() => setUserStep(neighbourStep(stepRuns, step, -1))}><I.ChevronLeft className="rz-icon" aria-hidden /></button>
                 <input type="range" min={0} max={Math.max(max, 1)} step={1} value={step} aria-label="Step to compare at" disabled={!allLoaded} onChange={(e) => setUserStep(Number(e.target.value))} />
-                <button type="button" className="rz-iconbtn rz-iconbtn--sm" aria-label="Next probe step" disabled={neighbourStep(stepRuns, step, 1) === step} onClick={() => setUserStep(neighbourStep(stepRuns, step, 1))}><I.ChevronRight className="rz-icon" aria-hidden /></button>
+                <button type="button" className="rz-iconbtn rz-iconbtn--sm" aria-label="Next probe step" title="Next probe step" disabled={neighbourStep(stepRuns, step, 1) === step} onClick={() => setUserStep(neighbourStep(stepRuns, step, 1))}><I.ChevronRight className="rz-icon" aria-hidden /></button>
               </span>
             </label>
             <button type="button" className="rz-chip" aria-pressed={scaleOn} title="Rescore every run's likeness probes on one common scale (the classic Compare on one scale)" onClick={() => setScaleOn(!scaleOn)}>On one scale</button>

@@ -245,11 +245,6 @@ export function laneText(job: GridJob, laneIndex: number): string {
   return `${cardText(lane.card)}: ${what}, ${done} of ${mine.length} images, ${state}.`
 }
 
-/** The card that made Model A alone for a page, or null (kept images of a one-card sweep, or not known). */
-export function referenceCard(render: PureARender | null | undefined, page: number): GridCard | null {
-  return render?.cards?.[page] ?? null
-}
-
 /** A sentence about the cards of the Model A alone images, or null. */
 export function referenceCardsText(render: PureARender | null | undefined): string | null {
   if (!render?.cards || render.cards.length === 0) return null

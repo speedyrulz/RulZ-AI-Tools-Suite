@@ -26,7 +26,7 @@ from typing import Iterable
 import torch
 from torch import nn
 
-from .config import ARCH_DEFAULT_TARGETS, ARCH_FULL_SAMPLE, TrainConfig, is_undistill_adapter
+from .config import ARCH_DEFAULT_TARGETS, ARCH_FULL_SAMPLE, TrainConfig, is_undistill_adapter, preview_recipe_for
 
 log = logging.getLogger("rulztrainer")
 
@@ -211,6 +211,18 @@ class Arch:
         """A prompt as a render (or a training clip) of `frames` frames reads it."""
         return prompt
 
+    def preview_prompt(self, cfg: TrainConfig, prompt: str) -> str:
+        """The prompt of a sample, probe or LoRA test as the text encoder is given it (and the text cache holds it)."""
+        return prompt
+
+    def preview_negative(self, cfg: TrainConfig, frames: int = 1) -> str:
+        """The negative prompt of a sample or probe: the config's (sample_negative), else the preview recipe's, else
+        the family's own (of the render's length)."""
+        text = cfg.sample_negative or preview_recipe_for(self.name, cfg.preview_recipe).get("negative", "")
+        if text:
+            return text
+        return self.render_negative(frames) if frames > 1 else self.default_negative
+
     def render_negative(self, frames: int = 1) -> str:
         return self.default_negative
 
@@ -220,6 +232,10 @@ class Arch:
         the cache holds the LLM adapter's output, and a Turbo sampling model's adapter is not Base's). Captions for
         training always use `cfg`."""
         return cfg
+
+    def sampling_lora_rename(self, cfg: TrainConfig):
+        """The renaming of a sampling-only LoRA's module names (lora.attach_extra_lora), or None."""
+        return getattr(self, "lora_module_name", None)
 
     def check_lora_file(self, path, model=None, cfg: TrainConfig | None = None) -> None:
         """Refuse a LoRA file that cannot belong to this model (a file made for a model with more blocks, a layer the
@@ -437,23 +453,10 @@ class Arch:
     max_text_tokens: int | None = None  # a text encoder that reads this many tokens only (SDXL: 77)
 
 
-class MossArch(Arch):
-    name = "moss_image"
-    label = "MOSS-Image"
-    modelspec = "moss-image"
-    lora_format = "comfy"
-    n_blocks = 42
-    target_groups = {"q": "attention query", "k": "attention key", "v": "attention value", "o": "attention out",
-                     "ffn_up_gate": "feed-forward up/gate", "ffn_down": "feed-forward down"}
-    default_targets = ARCH_DEFAULT_TARGETS["moss_image"]
-    text_prefixes = ("text_embedder.",)
-    supports_single_files = True
-    default_sample_steps, default_sample_cfg = ARCH_FULL_SAMPLE["moss_image"]  # full quality, without a turbo LoRA
-
-    def __init__(self):
-        from .moss import loading
-
-        self._loading = loading
+class LoadingArch(Arch):
+    """A family whose loading module does the loading and the text: these only pass on to it. Every family sets
+    self._loading in its __init__ (the module is imported there, so only the family in use is) and writes itself what it
+    does another way."""
 
     def resolve_for_config(self, cfg):
         return self._loading.resolve_for_config(cfg)
@@ -476,9 +479,58 @@ class MossArch(Arch):
     def pad_embeds(self, rows):
         return self._loading.pad_embeds(rows)
 
+
+class OwnVaeArch(LoadingArch):
+    """A LoadingArch with a VAE of its own, read by its loading module (the others share MOSS-Image's: Arch's own)."""
+
+    def encode_images(self, vae, images):
+        return self._loading.encode_images(vae, images)
+
+    def decode_latents(self, vae, latents):
+        return self._loading.decode_latents(vae, latents)
+
+    def decode_latents_grad(self, vae, latents):
+        return self._loading.decode_latents_grad(vae, latents)
+
+    def grad_vae(self, vae):
+        return self._loading.grad_vae(vae)
+
+
+class MossArch(LoadingArch):
+    name = "moss_image"
+    label = "MOSS-Image"
+    modelspec = "moss-image"
+    lora_format = "comfy"
+    n_blocks = 42
+    target_groups = {"q": "attention query", "k": "attention key", "v": "attention value", "o": "attention out",
+                     "ffn_up_gate": "feed-forward up/gate", "ffn_down": "feed-forward down"}
+    default_targets = ARCH_DEFAULT_TARGETS["moss_image"]
+    text_prefixes = ("text_embedder.",)
+    supports_single_files = True
+    default_sample_steps, default_sample_cfg = ARCH_FULL_SAMPLE["moss_image"]  # full quality, without a turbo LoRA
+
+    def __init__(self):
+        from .moss import loading
+
+        self._loading = loading
+
     def thin_text_len(self, embeds, mask) -> int:
         # the model keeps only the masked text rows (moss/model.py:216)
         return int(mask.sum()) if mask is not None else int(embeds.shape[1])
+
+    def sampling_lora_rename(self, cfg):
+        """Under a preview recipe also a kohya file's text-adapter layers (text_embedder_blocks_0_qkv), which the
+        recipe's look LoRA has."""
+        if not cfg.preview_recipe:
+            return super().sampling_lora_rename(cfg)
+        return lambda name: re.sub(r"^text_embedder_blocks_(\d+)_", r"text_embedder.blocks.\1.", name)
+
+    def sample_sigmas(self, model, steps, height, width, shift):
+        if getattr(model, "preview_recipe", "") == "fizgig":  # ComfyUI's "simple" schedule, as sampler.sample takes
+            from .sampler import simple_sigmas
+
+            return simple_sigmas(steps, shift)
+        return super().sample_sigmas(model, steps, height, width, shift)
 
     def sample(self, model, pos_e, pos_m, neg_e, neg_m, **kw):
         from .sampler import sample
@@ -525,7 +577,7 @@ class MossArch(Arch):
         return torch.where(u < 0.01, torch.rand(n, generator=gen), s)
 
 
-class FiboArch(Arch):
+class FiboArch(LoadingArch):
     def model_kwargs(self, ref_latents):
         return {"context_latents": [ref_latents]} if ref_latents is not None else {}
 
@@ -566,28 +618,13 @@ class FiboArch(Arch):
         self.empty_prompt = prompts.NULL_CAPTION
         self.default_negative = prompts.NULL_CAPTION
 
-    def resolve_for_config(self, cfg):
-        return self._loading.resolve_for_config(cfg)
-
-    def _get_transformer(self, cfg, model_dir, device=None):
-        return self._loading.get_transformer(cfg, model_dir, device)
-
-    def get_vae(self, cfg, model_dir):
-        return self._loading.get_vae(cfg, model_dir)
-
     def get_text_encoder(self, cfg, model_dir):
         return self._loading.get_text_encoder(cfg, model_dir, vision=True) if cfg.has_edit_data() else self._loading.get_text_encoder(cfg, model_dir)
-
-    def load_any_transformer(self, path, device, quant="auto", models_dir="models"):
-        return self._loading.load_any_transformer(path, device, quant, models_dir)
 
     def encode_prompt(self, text_encoder, tokenizer, prompt, max_length, image=None):
         if image is None:
             return self._loading.encode_prompt(text_encoder, tokenizer, prompt, max_length)
         return self._loading.encode_prompt(text_encoder, tokenizer, prompt, max_length, image=image)
-
-    def pad_embeds(self, rows):
-        return self._loading.pad_embeds(rows)
 
     def thin_text_len(self, embeds, mask) -> int:
         # embeds are [B, 6, S, D] (six text bundles, cross-attended): the sequence holds gist tokens, not the text.
@@ -671,7 +708,7 @@ class FiboArch(Arch):
         return torch.where(u < 0.1, torch.rand(n, generator=gen), s)
 
 
-class Krea2Arch(Arch):
+class Krea2Arch(OwnVaeArch):
     name = "krea2"
     label = "Krea 2"
     modelspec = "krea-2"
@@ -705,39 +742,6 @@ class Krea2Arch(Arch):
         from .krea2 import loading
 
         self._loading = loading
-
-    def resolve_for_config(self, cfg):
-        return self._loading.resolve_for_config(cfg)
-
-    def _get_transformer(self, cfg, model_dir, device=None):
-        return self._loading.get_transformer(cfg, model_dir, device)
-
-    def get_vae(self, cfg, model_dir):
-        return self._loading.get_vae(cfg, model_dir)
-
-    def get_text_encoder(self, cfg, model_dir):
-        return self._loading.get_text_encoder(cfg, model_dir)
-
-    def load_any_transformer(self, path, device, quant="auto", models_dir="models"):
-        return self._loading.load_any_transformer(path, device, quant, models_dir)
-
-    def encode_prompt(self, text_encoder, tokenizer, prompt, max_length):
-        return self._loading.encode_prompt(text_encoder, tokenizer, prompt, max_length)
-
-    def pad_embeds(self, rows):
-        return self._loading.pad_embeds(rows)
-
-    def encode_images(self, vae, images):
-        return self._loading.encode_images(vae, images)
-
-    def decode_latents(self, vae, latents):
-        return self._loading.decode_latents(vae, latents)
-
-    def decode_latents_grad(self, vae, latents):
-        return self._loading.decode_latents_grad(vae, latents)
-
-    def grad_vae(self, vae):
-        return self._loading.grad_vae(vae)
 
     def sample(self, model, pos_e, pos_m, neg_e, neg_m, **kw):
         from .krea2.sampler import sample
@@ -791,7 +795,7 @@ class Krea2Arch(Arch):
         return time_shift(calculate_shift(tokens), s).clamp(0.0, 1.0)
 
 
-class QwenImage21Arch(Arch):
+class QwenImage21Arch(OwnVaeArch):
     name = "qwen_image21"
     label = "Qwen-Image 2.1"
     modelspec = "qwen-image-2.1"
@@ -819,39 +823,6 @@ class QwenImage21Arch(Arch):
         from .qwen21 import loading
 
         self._loading = loading
-
-    def resolve_for_config(self, cfg):
-        return self._loading.resolve_for_config(cfg)
-
-    def _get_transformer(self, cfg, model_dir, device=None):
-        return self._loading.get_transformer(cfg, model_dir, device)
-
-    def get_vae(self, cfg, model_dir):
-        return self._loading.get_vae(cfg, model_dir)
-
-    def get_text_encoder(self, cfg, model_dir):
-        return self._loading.get_text_encoder(cfg, model_dir)
-
-    def load_any_transformer(self, path, device, quant="auto", models_dir="models"):
-        return self._loading.load_any_transformer(path, device, quant, models_dir)
-
-    def encode_prompt(self, text_encoder, tokenizer, prompt, max_length):
-        return self._loading.encode_prompt(text_encoder, tokenizer, prompt, max_length)
-
-    def pad_embeds(self, rows):
-        return self._loading.pad_embeds(rows)
-
-    def encode_images(self, vae, images):
-        return self._loading.encode_images(vae, images)
-
-    def decode_latents(self, vae, latents):
-        return self._loading.decode_latents(vae, latents)
-
-    def decode_latents_grad(self, vae, latents):
-        return self._loading.decode_latents_grad(vae, latents)
-
-    def grad_vae(self, vae):
-        return self._loading.grad_vae(vae)
 
     def sample(self, model, pos_e, pos_m, neg_e, neg_m, **kw):
         from .qwen21.sampler import sample
@@ -924,7 +895,7 @@ class QwenImage21Arch(Arch):
         return time_shift(calculate_shift(tokens), s).clamp(0.0, 1.0)
 
 
-class Flux3KleinArch(Arch):
+class Flux3KleinArch(LoadingArch):
     name = "flux3_klein"
     label = "FLUX 3 Klein"
     modelspec = "flux-3-image-klein"
@@ -952,27 +923,6 @@ class Flux3KleinArch(Arch):
         from .flux3 import loading
 
         self._loading = loading
-
-    def resolve_for_config(self, cfg):
-        return self._loading.resolve_for_config(cfg)
-
-    def _get_transformer(self, cfg, model_dir, device=None):
-        return self._loading.get_transformer(cfg, model_dir, device)
-
-    def get_vae(self, cfg, model_dir):
-        return self._loading.get_vae(cfg, model_dir)
-
-    def get_text_encoder(self, cfg, model_dir):
-        return self._loading.get_text_encoder(cfg, model_dir)
-
-    def load_any_transformer(self, path, device, quant="auto", models_dir="models"):
-        return self._loading.load_any_transformer(path, device, quant, models_dir)
-
-    def encode_prompt(self, text_encoder, tokenizer, prompt, max_length):
-        return self._loading.encode_prompt(text_encoder, tokenizer, prompt, max_length)
-
-    def pad_embeds(self, rows):
-        return self._loading.pad_embeds(rows)
 
     def sample(self, model, pos_e, pos_m, neg_e, neg_m, **kw):
         from .flux3.sampler import sample
@@ -1053,7 +1003,7 @@ _ARCHS = {"moss_image": MossArch, "fibo2": FiboArch, "krea2": Krea2Arch, "qwen_i
           "flux3_klein": Flux3KleinArch}
 
 
-class Flux2KleinArch(Arch):
+class Flux2KleinArch(LoadingArch):
     name = "flux2_klein"
     label = "FLUX.2 Klein 9B"
     modelspec = "Flux.2-klein-9b"
@@ -1089,27 +1039,6 @@ class Flux2KleinArch(Arch):
         from .flux2 import loading
 
         self._loading = loading
-
-    def resolve_for_config(self, cfg):
-        return self._loading.resolve_for_config(cfg)
-
-    def _get_transformer(self, cfg, model_dir, device=None):
-        return self._loading.get_transformer(cfg, model_dir, device)
-
-    def get_vae(self, cfg, model_dir):
-        return self._loading.get_vae(cfg, model_dir)
-
-    def get_text_encoder(self, cfg, model_dir):
-        return self._loading.get_text_encoder(cfg, model_dir)
-
-    def load_any_transformer(self, path, device, quant="auto", models_dir="models"):
-        return self._loading.load_any_transformer(path, device, quant, models_dir)
-
-    def encode_prompt(self, text_encoder, tokenizer, prompt, max_length):
-        return self._loading.encode_prompt(text_encoder, tokenizer, prompt, max_length)
-
-    def pad_embeds(self, rows):
-        return self._loading.pad_embeds(rows)
 
     def sample(self, model, pos_e, pos_m, neg_e, neg_m, **kw):
         from .flux2.sampler import sample
@@ -1223,7 +1152,7 @@ class Flux2Klein4bArch(Flux2KleinArch):
 _ARCHS["flux2_klein4b"] = Flux2Klein4bArch
 
 
-class Ideogram4Arch(Arch):
+class Ideogram4Arch(OwnVaeArch):
     name = "ideogram4"
     label = "Ideogram 4"
     modelspec = "ideogram-4"
@@ -1273,39 +1202,6 @@ class Ideogram4Arch(Arch):
         from .ideogram4.single_file import lora_to_fused_rows
 
         return lora_to_fused_rows(state)
-
-    def resolve_for_config(self, cfg):
-        return self._loading.resolve_for_config(cfg)
-
-    def _get_transformer(self, cfg, model_dir, device=None):
-        return self._loading.get_transformer(cfg, model_dir, device)
-
-    def get_vae(self, cfg, model_dir):
-        return self._loading.get_vae(cfg, model_dir)
-
-    def get_text_encoder(self, cfg, model_dir):
-        return self._loading.get_text_encoder(cfg, model_dir)
-
-    def load_any_transformer(self, path, device, quant="auto", models_dir="models"):
-        return self._loading.load_any_transformer(path, device, quant, models_dir)
-
-    def encode_prompt(self, text_encoder, tokenizer, prompt, max_length):
-        return self._loading.encode_prompt(text_encoder, tokenizer, prompt, max_length)
-
-    def pad_embeds(self, rows):
-        return self._loading.pad_embeds(rows)
-
-    def encode_images(self, vae, images):
-        return self._loading.encode_images(vae, images)
-
-    def decode_latents(self, vae, latents):
-        return self._loading.decode_latents(vae, latents)
-
-    def decode_latents_grad(self, vae, latents):
-        return self._loading.decode_latents_grad(vae, latents)
-
-    def grad_vae(self, vae):
-        return self._loading.grad_vae(vae)
 
     def sample(self, model, pos_e, pos_m, neg_e, neg_m, **kw):
         from .ideogram4.sampler import sample
@@ -1455,7 +1351,7 @@ class Ideogram46Arch(Ideogram4Arch):
 _ARCHS["ideogram46"] = Ideogram46Arch
 
 
-class MiniMaxH3Arch(Arch):
+class MiniMaxH3Arch(OwnVaeArch):
     """MiniMax H3, the 33B video + audio model, trained on stills as one-frame videos, on video clips with or without
     their own sound, and on plain sound recordings (rulztrainer.h3): a 16x VAE with 24 channels read unpatched
     [B, 24, H/16, W/16] on a 32 px grid (the model patchifies 2x2), its own latents. The audio stream is shared by
@@ -1560,39 +1456,6 @@ class MiniMaxH3Arch(Arch):
             raise ValueError("reference latents are only supported for FIBO 2.0")
         return {} if audio is None else {"audio_states": audio, "return_audio": True}
 
-    def resolve_for_config(self, cfg):
-        return self._loading.resolve_for_config(cfg)
-
-    def _get_transformer(self, cfg, model_dir, device=None):
-        return self._loading.get_transformer(cfg, model_dir, device)
-
-    def get_vae(self, cfg, model_dir):
-        return self._loading.get_vae(cfg, model_dir)
-
-    def get_text_encoder(self, cfg, model_dir):
-        return self._loading.get_text_encoder(cfg, model_dir)
-
-    def load_any_transformer(self, path, device, quant="auto", models_dir="models"):
-        return self._loading.load_any_transformer(path, device, quant, models_dir)
-
-    def encode_prompt(self, text_encoder, tokenizer, prompt, max_length):
-        return self._loading.encode_prompt(text_encoder, tokenizer, prompt, max_length)
-
-    def pad_embeds(self, rows):
-        return self._loading.pad_embeds(rows)
-
-    def encode_images(self, vae, images):
-        return self._loading.encode_images(vae, images)
-
-    def decode_latents(self, vae, latents):
-        return self._loading.decode_latents(vae, latents)
-
-    def decode_latents_grad(self, vae, latents):
-        return self._loading.decode_latents_grad(vae, latents)
-
-    def grad_vae(self, vae):
-        return self._loading.grad_vae(vae)
-
     def sample(self, model, pos_e, pos_m, neg_e, neg_m, **kw):
         keyframes = kw.pop("keyframes", None)
         refs, pos_tags = kw.pop("refs", None), kw.pop("pos_tags", None)
@@ -1621,6 +1484,10 @@ class MiniMaxH3Arch(Arch):
     def sample_sigmas(self, model, steps, height, width, shift):
         from .h3.sampler import h3_sigmas
 
+        if getattr(model, "preview_recipe", "") == "fizgig":  # ComfyUI's "simple" schedule, as the samplers take
+            from .sampler import simple_sigmas
+
+            return simple_sigmas(steps, getattr(model, "shift_video", 12.0))
         return h3_sigmas(steps, getattr(model, "shift_video", 12.0))
 
     @staticmethod
@@ -1802,7 +1669,7 @@ class MiniMaxH3ImageArch(MiniMaxH3Arch):
 _ARCHS["minimax_h3_image"] = MiniMaxH3ImageArch
 
 
-class Pan2Arch(Arch):
+class Pan2Arch(OwnVaeArch):
     """PAN 2 (IFM), the 29B video model, trained on stills as one-frame videos (rulztrainer.pan2), which is how IFM's
     own trainer feeds images: the Wan 2.2 VAE's 16x latents with 48 channels read unpatched [B, 48, H/16, W/16] on a
     32 px grid (the model patchifies 2x2), its own latents; Qwen3.5-9B's hidden state two layers before the last."""
@@ -1835,39 +1702,6 @@ class Pan2Arch(Arch):
 
         self._loading = loading
         self.default_negative = loading.default_negative(0.0)  # the released structured negative, for a still
-
-    def resolve_for_config(self, cfg):
-        return self._loading.resolve_for_config(cfg)
-
-    def _get_transformer(self, cfg, model_dir, device=None):
-        return self._loading.get_transformer(cfg, model_dir, device)
-
-    def get_vae(self, cfg, model_dir):
-        return self._loading.get_vae(cfg, model_dir)
-
-    def get_text_encoder(self, cfg, model_dir):
-        return self._loading.get_text_encoder(cfg, model_dir)
-
-    def load_any_transformer(self, path, device, quant="auto", models_dir="models"):
-        return self._loading.load_any_transformer(path, device, quant, models_dir)
-
-    def encode_prompt(self, text_encoder, tokenizer, prompt, max_length):
-        return self._loading.encode_prompt(text_encoder, tokenizer, prompt, max_length)
-
-    def pad_embeds(self, rows):
-        return self._loading.pad_embeds(rows)
-
-    def encode_images(self, vae, images):
-        return self._loading.encode_images(vae, images)
-
-    def decode_latents(self, vae, latents):
-        return self._loading.decode_latents(vae, latents)
-
-    def decode_latents_grad(self, vae, latents):
-        return self._loading.decode_latents_grad(vae, latents)
-
-    def grad_vae(self, vae):
-        return self._loading.grad_vae(vae)
 
     def sample(self, model, pos_e, pos_m, neg_e, neg_m, **kw):
         from .pan2.sampler import sample
@@ -2281,7 +2115,7 @@ _ARCHS["wan22_14b"] = Wan22A14BArch
 _ARCHS["wan22_14b_i2v"] = Wan22A14BI2VArch
 
 
-class LtxArch(Arch):
+class LtxArch(OwnVaeArch):
     """LTX-2.3 (Lightricks), the 22B audio-video model (rulztrainer.ltx2): 48 dual-stream blocks (video 32 x 128,
     audio 32 x 64, cross attention between the streams). Its video VAE is 32x spatial and 8x temporal with 128
     channels, read unpatched [B, 128, T, H/32, W/32] on a 32 px grid: the one family whose latent cell is 32 px, so the
@@ -2362,21 +2196,6 @@ class LtxArch(Arch):
         return self.AUDIO_ONLY.search(name) is not None
 
     # ---- loading / encoding
-    def resolve_for_config(self, cfg):
-        return self._loading.resolve_for_config(cfg)
-
-    def _get_transformer(self, cfg, model_dir, device=None):
-        return self._loading.get_transformer(cfg, model_dir, device)
-
-    def get_vae(self, cfg, model_dir):
-        return self._loading.get_vae(cfg, model_dir)
-
-    def get_text_encoder(self, cfg, model_dir):
-        return self._loading.get_text_encoder(cfg, model_dir)
-
-    def load_any_transformer(self, path, device, quant="auto", models_dir="models"):
-        return self._loading.load_any_transformer(path, device, quant, models_dir)
-
     def encode_prompt(self, text_encoder, tokenizer, prompt, max_length):
         return self._loading.encode_prompt(text_encoder, tokenizer, prompt)
 
@@ -2388,27 +2207,12 @@ class LtxArch(Arch):
     def prompt_tokens(self, tokenizer, prompt, max_length=None):
         return self._loading.prompt_tokens(tokenizer, prompt)
 
-    def pad_embeds(self, rows):
-        return self._loading.pad_embeds(rows)
-
     def model_kwargs(self, ref_latents, audio=None):
         """The model call's extra arguments: a batch's noised audio latents [B, t, 128] (the text for the audio stream
         is the second part of the cached features, which the model splits off)."""
         if ref_latents is not None:
             raise ValueError("reference latents are only supported for FIBO 2.0")
         return {} if audio is None else {"audio": audio}
-
-    def encode_images(self, vae, images):
-        return self._loading.encode_images(vae, images)
-
-    def decode_latents(self, vae, latents):
-        return self._loading.decode_latents(vae, latents)
-
-    def decode_latents_grad(self, vae, latents):
-        return self._loading.decode_latents_grad(vae, latents)
-
-    def grad_vae(self, vae):
-        return self._loading.grad_vae(vae)
 
     def encode_video(self, vae, frames):
         return self._loading.encode_video(vae, frames)
@@ -2550,7 +2354,7 @@ class Ltx25Arch(LtxArch):
 _ARCHS["ltx25"] = Ltx25Arch
 
 
-class SdxlArch(Arch):
+class SdxlArch(OwnVaeArch):
     """SDXL (Stability AI): a DDPM UNet with two CLIP text encoders, trained here as a LoRA (rulztrainer.sdxl). The
     trainer's convention (flow matching, velocity target, `model(latents, sigma * 1000, embeds, mask)`, 2x2-patchified
     latents [B, 16, H/16, W/16]) is kept by a facade around the UNet (sdxl.model.SdxlUNet), which converts to and from
@@ -2689,44 +2493,24 @@ class SdxlArch(Arch):
         return out
 
     # ---- loading / encoding (rulztrainer.sdxl.loading)
-    def resolve_for_config(self, cfg):
-        return self._loading.resolve_for_config(cfg)
-
     def _get_transformer(self, cfg, model_dir, device=None):
         return self._loading.get_transformer(cfg, model_dir, device, quant=cfg.transformer_quant)
-
-    def get_vae(self, cfg, model_dir):
-        return self._loading.get_vae(cfg, model_dir)
-
-    def get_text_encoder(self, cfg, model_dir):
-        return self._loading.get_text_encoder(cfg, model_dir)
-
-    def load_any_transformer(self, path, device, quant="auto", models_dir="models"):
-        return self._loading.load_any_transformer(path, device, quant, models_dir)
-
-    def encode_prompt(self, text_encoder, tokenizer, prompt, max_length):
-        return self._loading.encode_prompt(text_encoder, tokenizer, prompt, max_length)
-
-    def pad_embeds(self, rows):
-        return self._loading.pad_embeds(rows)
-
-    def encode_images(self, vae, images):
-        return self._loading.encode_images(vae, images)
-
-    def decode_latents(self, vae, latents):
-        return self._loading.decode_latents(vae, latents)
-
-    def decode_latents_grad(self, vae, latents):
-        return self._loading.decode_latents_grad(vae, latents)
-
-    def grad_vae(self, vae):
-        return self._loading.grad_vae(vae)
 
     def sample(self, model, pos_e, pos_m, neg_e, neg_m, **kw):
         from .sdxl.sampler import sample
 
         kw.pop("skip_layer", None)  # sample_skip_layer is MOSS-Image's (default 22); like the other families, unused
         return sample(model, pos_e, pos_m, neg_e, neg_m, **kw)
+
+    def preview_prompt(self, cfg, prompt):
+        """Read whole under a preview recipe, as preview_negative (a training caption keeps its one 77-token window)."""
+        return self._loading.chunked(prompt) if cfg.preview_recipe == "fizgig" and prompt else prompt
+
+    def preview_negative(self, cfg, frames=1):
+        """Under a preview recipe the negative is read whole, in 77-token chunks, as Fizgig encodes it: the marked text
+        is its own text cache entry, so neither way reads the other's embedding."""
+        text = super().preview_negative(cfg, frames)
+        return self._loading.chunked(text) if cfg.preview_recipe == "fizgig" else text
 
     def sample_sigmas(self, model, steps, height, width, shift):
         from .sdxl.sampler import sdxl_sigmas
@@ -2773,7 +2557,7 @@ class SdxlArch(Arch):
 _ARCHS["sdxl"] = SdxlArch
 
 
-class ZImageArch(Arch):
+class ZImageArch(OwnVaeArch):
     """Z-Image (Tongyi-MAI): the S3-DiT of Z-Image Base and Z-Image-Turbo as one family (rulztrainer.zimage; the
     variant is the loaded checkpoint, model.is_distilled), Qwen3-4B text features (35 layers, hidden_states[-2]) and the
     FLUX.1 VAE read in 2x2 patches [B, 64, H/16, W/16]."""
@@ -2820,39 +2604,6 @@ class ZImageArch(Arch):
         # SEQ_MULTI_OF)
         n = int(mask.sum()) if mask is not None else int(embeds.shape[1])
         return n + (-n) % 32
-
-    def resolve_for_config(self, cfg):
-        return self._loading.resolve_for_config(cfg)
-
-    def _get_transformer(self, cfg, model_dir, device=None):
-        return self._loading.get_transformer(cfg, model_dir, device)
-
-    def get_vae(self, cfg, model_dir):
-        return self._loading.get_vae(cfg, model_dir)
-
-    def get_text_encoder(self, cfg, model_dir):
-        return self._loading.get_text_encoder(cfg, model_dir)
-
-    def load_any_transformer(self, path, device, quant="auto", models_dir="models"):
-        return self._loading.load_any_transformer(path, device, quant, models_dir)
-
-    def encode_prompt(self, text_encoder, tokenizer, prompt, max_length):
-        return self._loading.encode_prompt(text_encoder, tokenizer, prompt, max_length)
-
-    def pad_embeds(self, rows):
-        return self._loading.pad_embeds(rows)
-
-    def encode_images(self, vae, images):
-        return self._loading.encode_images(vae, images)
-
-    def decode_latents(self, vae, latents):
-        return self._loading.decode_latents(vae, latents)
-
-    def decode_latents_grad(self, vae, latents):
-        return self._loading.decode_latents_grad(vae, latents)
-
-    def grad_vae(self, vae):
-        return self._loading.grad_vae(vae)
 
     def sample(self, model, pos_e, pos_m, neg_e, neg_m, **kw):
         from .zimage.sampler import sample
@@ -2909,7 +2660,7 @@ class ZImageArch(Arch):
 _ARCHS["zimage"] = ZImageArch
 
 
-class AnimaArch(Arch):
+class AnimaArch(OwnVaeArch):
     """Anima (CircleStone Labs): a 2B Cosmos-Predict2 DiT with an LLM adapter, Qwen3 0.6B text features and the Qwen-Image
     VAE (rulztrainer.anima). Anima 2.9B (Gazingstars123's 40-block expansion) is this same family: the block count comes
     from the file. The text cache holds the adapter's output context, so it is tagged by the adapter's weights, and the
@@ -2955,39 +2706,6 @@ class AnimaArch(Arch):
     def thin_text_len(self, embeds, mask) -> int:
         # the text is cross-attended only: it is not in the self-attention sequence
         return 0
-
-    def resolve_for_config(self, cfg):
-        return self._loading.resolve_for_config(cfg)
-
-    def _get_transformer(self, cfg, model_dir, device=None):
-        return self._loading.get_transformer(cfg, model_dir, device)
-
-    def get_vae(self, cfg, model_dir):
-        return self._loading.get_vae(cfg, model_dir)
-
-    def get_text_encoder(self, cfg, model_dir):
-        return self._loading.get_text_encoder(cfg, model_dir)
-
-    def load_any_transformer(self, path, device, quant="auto", models_dir="models"):
-        return self._loading.load_any_transformer(path, device, quant, models_dir)
-
-    def encode_prompt(self, text_encoder, tokenizer, prompt, max_length):
-        return self._loading.encode_prompt(text_encoder, tokenizer, prompt, max_length)
-
-    def pad_embeds(self, rows):
-        return self._loading.pad_embeds(rows)
-
-    def encode_images(self, vae, images):
-        return self._loading.encode_images(vae, images)
-
-    def decode_latents(self, vae, latents):
-        return self._loading.decode_latents(vae, latents)
-
-    def decode_latents_grad(self, vae, latents):
-        return self._loading.decode_latents_grad(vae, latents)
-
-    def grad_vae(self, vae):
-        return self._loading.grad_vae(vae)
 
     def sample(self, model, pos_e, pos_m, neg_e, neg_m, **kw):
         from .anima.sampler import sample
@@ -3102,7 +2820,7 @@ class AnimaArch(Arch):
 _ARCHS["anima"] = AnimaArch
 
 
-class MgitArch(Arch):
+class MgitArch(OwnVaeArch):
     """Ostris MGIT (Ostris, Apache-2.0; a preview whose weights will change): a masked generative transformer, 36 Qwen3
     blocks that write a picture as a grid of codes (rulztrainer.mgit). No noise, no timestep, no velocity. The trainer's
     words mean other things here, and these hooks are the whole difference:
@@ -3142,35 +2860,11 @@ class MgitArch(Arch):
         self._loading = loading
 
     # ---- loading / encoding (rulztrainer.mgit.loading)
-    def resolve_for_config(self, cfg):
-        return self._loading.resolve_for_config(cfg)
-
-    def _get_transformer(self, cfg, model_dir, device=None):
-        return self._loading.get_transformer(cfg, model_dir, device)
-
     def get_vae(self, cfg, model_dir):
         # building a network draws random weights from torch's global stream before the file fills them, and the LoRA's
         # starting weights come from that stream: without the fork they depended on whether the caches were there
         with torch.random.fork_rng(devices=[]):
             return self._loading.get_vae(cfg, model_dir)
-
-    def get_text_encoder(self, cfg, model_dir):
-        return self._loading.get_text_encoder(cfg, model_dir)
-
-    def load_any_transformer(self, path, device, quant="auto", models_dir="models"):
-        return self._loading.load_any_transformer(path, device, quant, models_dir)
-
-    def encode_prompt(self, text_encoder, tokenizer, prompt, max_length):
-        return self._loading.encode_prompt(text_encoder, tokenizer, prompt, max_length)
-
-    def pad_embeds(self, rows):
-        return self._loading.pad_embeds(rows)
-
-    def encode_images(self, vae, images):
-        return self._loading.encode_images(vae, images)
-
-    def decode_latents(self, vae, latents):
-        return self._loading.decode_latents(vae, latents)
 
     def decode_latents_grad(self, vae, latents):
         refuse_without_velocity(self, "Decoding a predicted clean picture")  # (the feature loss decodes in loss_map)

@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import sys
 import threading
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -247,6 +248,49 @@ class ThumbLoad(QRunnable):
             item.size = item.fingerprint = item.as_png = None  # what an earlier file had
             result = without_traceback(e)
         emitter.done.emit(item, result)
+
+
+class Unread:
+    """The pictures whose thumbnail is still to be read, in that order. The jobs (NextThumb) take them from here and
+    not each its own, so that the cards being looked at can go before the thousands added earlier."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._items: OrderedDict[int, ImageItem] = OrderedDict()  # by id()
+
+    def add(self, item: ImageItem) -> None:
+        with self._lock:
+            self._items.setdefault(id(item), item)
+
+    def first(self, items) -> None:
+        """Those of `items` that are still waiting go before all others, in the order given."""
+        with self._lock:
+            for item in reversed(items):
+                if id(item) in self._items:
+                    self._items.move_to_end(id(item), last=False)
+
+    def take(self) -> ImageItem | None:
+        with self._lock:
+            return self._items.popitem(last=False)[1] if self._items else None
+
+    def clear(self) -> None:
+        with self._lock:
+            self._items.clear()
+
+
+class NextThumb(ThumbLoad):
+    """Loads the thumbnail of the picture that is the first in line when the job's turn comes."""
+
+    def __init__(self, unread: Unread, emitter: _Emitter, side: int = config.THUMB_MAX_SIDE):
+        super().__init__(None, emitter, side)
+        self.unread = unread
+
+    def run(self):
+        self.item, self.unread = self.unread.take(), None
+        if self.item is None:  # added twice while it waited: the other job read it
+            self.emitter = None
+            return
+        super().run()
 
 
 class FullLoad(QRunnable):

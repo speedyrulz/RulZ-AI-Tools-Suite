@@ -1,6 +1,7 @@
 // Column filters for the model lists (My Models and the Load model picker): each filter keeps the models whose column
 // has the chosen value, and the choices are the values the models have. Also the text search, which reads labels too.
 import { create } from 'zustand'
+import { seesImages } from '@shared/basalt'
 import { labelOf, type AllModelLabels, type LabelColor } from '@shared/modelLabels'
 import type { ModelEntry } from '@shared/types'
 import { formatTokens } from './format'
@@ -63,7 +64,7 @@ export function valuesOf(m: ModelEntry, key: FilterKey, labels: AllModelLabels):
     case 'tag':
       return labelOf(labels, m.id)?.tags.map((t) => t.toLowerCase()) ?? []
     case 'vision':
-      return [m.mmproj || m.cloud?.info.vision ? 'yes' : 'no']
+      return [seesImages(m) || m.cloud?.info.vision ? 'yes' : 'no']
   }
 }
 

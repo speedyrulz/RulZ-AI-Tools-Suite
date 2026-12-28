@@ -31,6 +31,7 @@ from starlette.requests import Request
 from starlette.responses import Response
 
 from .answers import JSONResponse
+from .common import as_dict, need_confirm
 from .runs import contained
 from .security import ApiError, is_local_viewer, local_only, register_local_only
 from .testroutes import PC, redact
@@ -97,15 +98,6 @@ def register(api, ui, *, json_body, send_file=None, no_store: dict) -> None:
         if T is None:
             raise ApiError(503, "tester", NO_TESTER)
         return T
-
-    def as_dict(body) -> dict:
-        if not isinstance(body, dict):
-            raise ApiError(400, "bad_request", "The body must be a JSON object.")
-        return body
-
-    def need_confirm(body: dict, what: str) -> None:
-        if body.get("confirm") is not True:
-            raise ApiError(400, "bad_request", f"Send {{\"confirm\": true}} to {what}.")
 
     def read_json(path: Path) -> dict:
         got = need("lt_read_json")(path)

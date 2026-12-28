@@ -98,7 +98,8 @@ async def pick_local(mode: str = 'any', title: str | None = None, start: str | P
             ui.label(title).classes('text-lg font-semibold')
             ui.label('(this computer)').classes('text-sm rulz-muted')
             ui.space()
-            ui.button(icon='close', on_click=lambda: dialog.submit(None)).props('flat round dense')
+            ui.button(icon='close', on_click=lambda: dialog.submit(None)) \
+                .props('flat round dense aria-label="Close"').tooltip('Close')
         ui.separator()
         # items-stretch: NiceGUI rows align children to the top, which let the file list grow to its
         # full content height (clipped, so nothing could scroll). Stretched, it stays the dialog's height.
@@ -112,10 +113,11 @@ async def pick_local(mode: str = 'any', title: str | None = None, start: str | P
             with ui.column().classes('flex-1 p-3 gap-2 overflow-hidden column no-wrap min-h-0'):
                 with ui.row().classes('w-full items-center no-wrap gap-1'):
                     ui.button(icon='arrow_upward', on_click=lambda: go(state['cwd'].parent)) \
-                        .props('flat round dense').tooltip('Parent folder')
+                        .props('flat round dense aria-label="Parent folder"').tooltip('Parent folder')
                     path_input = ui.input().props('dense outlined').classes('flex-1 rulz-mono')
                     path_input.on('keydown.enter', lambda: go(Path(to_local_path(path_input.value or ''))))
-                    ui.button(icon='refresh', on_click=lambda: go(state['cwd'])).props('flat round dense')
+                    ui.button(icon='refresh', on_click=lambda: go(state['cwd'])) \
+                        .props('flat round dense aria-label="Refresh"').tooltip('Refresh')
                 with ui.row().classes('w-full items-center gap-3'):
                     # debounce: a filter change sends the whole table (up to ROW_LIMIT rows), so not on every key
                     search = ui.input(placeholder='Filter...').props('dense outlined clearable debounce=250') \
@@ -147,6 +149,8 @@ async def pick_local(mode: str = 'any', title: str | None = None, start: str | P
                 table.add_slot('body-cell-name', r'''
                     <q-td :props="props">
                       <div class="row items-center no-wrap q-gutter-x-sm cursor-pointer rulz-name"
+                           role="button" tabindex="0"
+                           @keydown.enter="$event.currentTarget.click()" @keydown.space.prevent="$event.currentTarget.click()"
                            @click="() => { let p = $parent; while (p && !(p.$attrs && p.$attrs.onEnter)) p = p.$parent;
                                            if (p) p.$emit('enter', props.row); }">
                         <q-icon :name="props.row.is_dir ? 'folder' : 'insert_drive_file'" size="20px" :class="props.row.is_dir ? 'rz-ic-dir' : 'rz-ic-file'"/>
@@ -164,11 +168,12 @@ async def pick_local(mode: str = 'any', title: str | None = None, start: str | P
                 select_btn = ui.button('Select', icon='check', on_click=lambda: finish())
 
     def toggle(row: dict) -> None:
-        if any(r['path'] == row['path'] for r in table.selected):
-            table.selected[:] = [r for r in table.selected if r['path'] != row['path']]
-        else:
-            table.selected.append(row)
-        table.update()
+        with table.same_rows():  # both changes of ``selected`` too: each asks for an update of its own
+            if any(r['path'] == row['path'] for r in table.selected):
+                table.selected[:] = [r for r in table.selected if r['path'] != row['path']]
+            else:
+                table.selected.append(row)
+            table.update()
         update_status()
 
     def update_status() -> None:
@@ -275,7 +280,8 @@ async def pick_remote_folder(fs: hub.RemoteFS, start: str = '', title: str = 'Ch
             ui.icon('drive_file_move', size='sm', color='primary')
             ui.label(title).classes('text-lg font-semibold')
             ui.space()
-            ui.button(icon='close', on_click=lambda: dialog.submit(None)).props('flat round dense')
+            ui.button(icon='close', on_click=lambda: dialog.submit(None)) \
+                .props('flat round dense aria-label="Close"').tooltip('Close')
         ui.separator()
         crumbs = ui.row().classes('w-full items-center px-3 py-2 gap-0 rulz-crumb')
         listing = ui.column().classes('w-full flex-1 overflow-auto px-2 gap-0')
@@ -303,7 +309,8 @@ async def pick_remote_folder(fs: hub.RemoteFS, start: str = '', title: str = 'Ch
         choose.disable()
         crumbs.clear()
         with crumbs:
-            ui.button(icon='home', on_click=lambda: show('')).props('flat dense round size=sm')
+            ui.button(icon='home', on_click=lambda: show('')) \
+                .props('flat dense round size=sm aria-label="Top folder"').tooltip('Top folder')
             acc = ''
             for part in [p for p in folder.split('/') if p]:
                 acc = hub.join(acc, part)

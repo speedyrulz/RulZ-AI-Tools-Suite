@@ -264,10 +264,10 @@ def test_an_anima_29b_base_config_previews_on_itself(with_base):
     assert new_warnings(rec, 'anima')
 
 
-def test_zimage_base_does_not_keep_a_turbo_preview_model(with_base):
+def test_zimage_base_previews_on_turbo_at_turbos_steps(with_base):
     cfg = with_base('zimage', {'model_arch': 'zimage', 'model_path': 'Tongyi-MAI/Z-Image',
                                'sample_model_path': 'Tongyi-MAI/Z-Image-Turbo'}, 'base')[1]
-    assert not cfg.get('sample_model_path') and cfg['sample_steps'] == 30
+    assert cfg['sample_model_path'] == 'Tongyi-MAI/Z-Image-Turbo' and cfg['sample_steps'] == 8  # the recipe's own
 
 
 @pytest.mark.parametrize('base, turbo', [

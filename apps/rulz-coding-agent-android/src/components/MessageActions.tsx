@@ -131,7 +131,12 @@ function MessageSheet({ item, onClose }: { item: TimelineItem; onClose: () => vo
     return (
       <Sheet
         open
-        onOpenChange={(o) => !o && onClose()}
+        // Back or a tap outside keeps a changed text, as Cancel does.
+        onOpenChange={(o) => {
+          if (o) return
+          if (item.kind === 'user' && text !== editStartText(item)) setView('menu')
+          else onClose()
+        }}
         title="Edit and run again"
         description={acts.undoesFiles ? `Running it again first undoes what “${task?.title}” changed in your files.` : 'Runs as a new task.'}
         footer={

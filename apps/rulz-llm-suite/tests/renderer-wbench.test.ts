@@ -8,7 +8,6 @@ import { BUILTIN_PROMPTS, newRun, type BenchCandidate, type WritingBenchRun } fr
 import {
   adaptersLoaded,
   applyVote,
-  candidateSettings,
   pairToShow,
   pairView,
   requestAdapters,
@@ -249,15 +248,6 @@ describe('load settings of a candidate', () => {
     const shuffled = Object.fromEntries(Object.entries(DEFAULT_LOAD_CONFIG).reverse()) as typeof DEFAULT_LOAD_CONFIG
     expect(sameLoadConfig(DEFAULT_LOAD_CONFIG, shuffled)).toBe(true)
     expect(sameLoadConfig(DEFAULT_LOAD_CONFIG, { ...DEFAULT_LOAD_CONFIG, sampling: { ...DEFAULT_LOAD_CONFIG.sampling, temperature: 0.5 } })).toBe(false)
-  })
-  it('saves the edited values, else the chosen sampling, and clears adapters from the load config', () => {
-    const chosen = { ...DEFAULT_SAMPLING, temperature: 0.9 }
-    expect(candidateSettings({ sampling: null, load: null }, chosen)).toEqual({ sampling: chosen, load: null })
-    const edited = { ...DEFAULT_SAMPLING, temperature: 1.4 }
-    const load = { ...DEFAULT_LOAD_CONFIG, contextLength: 4096, adapters: [{ id: 'a.gguf', scale: 1 }] }
-    const out = candidateSettings({ sampling: edited, load }, chosen)
-    expect(out.sampling).toBe(edited)
-    expect(out.load).toEqual({ ...load, adapters: [] })
   })
 })
 

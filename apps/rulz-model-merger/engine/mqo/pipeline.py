@@ -41,7 +41,7 @@ def check_local_paths(job: dict, windows: bool | None = None) -> None:
 def load_job(job_path) -> tuple[dict, Path]:
     job_path = Path(job_path)
     job = read_json(job_path)
-    if not isinstance(job, dict) or job.get("kind") != "job":
+    if job.get("kind") != "job":
         raise ValueError(f"{job_path} is not a job.json (kind != 'job')")
     check_local_paths(job)
     return job, job_path.resolve().parent
@@ -51,21 +51,6 @@ def run_dir_for(job: dict, job_dir) -> Path:
     out = (job.get("output") or {}).get("dir") or f"runs/{job.get('name', 'run')}"
     p = Path(out)
     return p if p.is_absolute() else Path(job_dir) / p
-
-
-def require_model(job: dict) -> None:
-    """``ValueError`` when the job does not say which model to use (only a compare job has none)."""
-    model = job.get("model")
-    if not isinstance(model, dict) or not isinstance(model.get("source"), str) or not model["source"]:
-        raise ValueError("job.model is required: {\"source\": \"local\", a file path, hf:, hf-bucket: or civitai:}")
-
-
-def recipe_path_for(job: dict, job_dir) -> Path:
-    """The file of ``job["recipe"]``, relative to the job file; ``FileNotFoundError`` when it is not there."""
-    path = Path(job_dir) / str(job["recipe"])
-    if not path.is_file():
-        raise FileNotFoundError(f"Recipe file not found: {path}")
-    return path
 
 
 def local_settings(job: dict) -> tuple[Path, object]:
@@ -102,7 +87,6 @@ def resolve_files(job: dict, models_root: Path, job_dir=None) -> dict:
     Relative file paths in sources are taken relative to the job file (``job_dir``). Falls back
     to plain local paths when ``mqo.sources`` is not installed.
     """
-    require_model(job)
     if job_dir is not None:
         job = _absolute_sources(job, job_dir)
     try:
@@ -160,27 +144,17 @@ def plan(job: dict, job_dir) -> dict:
             "workflow": wf_info, "compare": {k: v for k, v in info.items() if k != "steps"},
             "steps": info["steps"],
         }
-    require_model(job)
     floor = _floor(job)  # a bad floor setting fails the dry-run too
     from . import sensitivity
 
     sens = sensitivity.validate_config(job)  # so does a bad measure.sensitivity
     sens_plan = _sensitivity_plan(job, job_dir, sens) if sens else None
-    recipe_info = {}
-    if job.get("recipe"):
-        from . import build
-
-        recipe_info = {"recipe": {"path": str(job_dir / str(job["recipe"]))}}
-        try:
-            build.load_recipe(recipe_path_for(job, job_dir))
-        except (ValueError, OSError) as e:
-            recipe_info["recipe"]["error"] = str(e)
     return {
         "name": job.get("name"), "target": job.get("target", "local"),
         "comfy_root": str(root), "device": dev, "run_dir": str(run_dir_for(job, job_dir)),
         "model_source": (job.get("model") or {}).get("source"),
         "extra_files": [ef.get("name") for ef in job.get("extra_files", [])],
-        "workflow": wf_info, **recipe_info,
+        "workflow": wf_info,
         "sensitivity": (sens_plan["count"] or {"targets": None, "evaluations": None}) if sens_plan else None,
         "steps": [
             "resolve model and extra files",
@@ -345,6 +319,7 @@ def run_builds(state, files, out_dir, report_path) -> list[dict]:
     model_sha = file_sha256(files["model"], sha_cache)
     insp = None
     entries, failed = [], []
+    finished = {}  # files of this run that later targets can take layers from
     uploader = state["uploader"]
     for it in state["items"]:
         target, name, path = it["target"], it["name"], it["path"]
@@ -371,14 +346,17 @@ def run_builds(state, files, out_dir, report_path) -> list[dict]:
                 if entry["estimate"].get("bytes", 0) > target["target_gb"] * GB:
                     entry["target_missed"] = True
                     print(f"[mqo] {name}: the mix cannot reach {target['target_gb']} GB", flush=True)
-            if not _up_to_date(path, recipe, model_sha):
-                summary = build.build_model(recipe, files["model"], path, sha_cache=sha_cache)
+            up_to_date = _up_to_date(path, recipe, model_sha)
+            if not up_to_date:
+                summary = build.build_model(recipe, files["model"], path, sha_cache=sha_cache, reuse=finished)
                 print(f"[mqo] wrote {summary['out']} ({summary['bytes']} bytes)", flush=True)
+            finished[path] = _reusable_formats(up_to_date)
             entry.update(bytes=path.stat().st_size, sha256=file_sha256(path), status="built")
             if uploader is not None:
                 entry["remote_path"] = uploader.upload(path, name)  # re-checks the name; verifies the size
                 entry["status"] = "uploaded"
                 path.unlink()  # only after the remote size matched
+                del finished[path]
                 print(f"[mqo] uploaded {entry['remote_path']}", flush=True)
         except Exception as exc:
             entry["status"] = "failed"
@@ -403,15 +381,9 @@ def run_local(job: dict, job_dir) -> Path:
         return compare.run_compare(job, job_dir)
     t0 = time.time()
     job_dir = Path(job_dir)
-    if job.get("recipe"):  # a missing or unreadable recipe fails before any download
-        from . import build
-
-        build.load_recipe(recipe_path_for(job, job_dir))
     files, out_dir = prepare(job, job_dir, init_nodes=True)
     write_json(out_dir / "job.used.json", job)
     builds = prepare_builds(job, job_dir, files, out_dir)  # bucket checks fail before the calibration
-    if job.get("recipe"):
-        check_mix(job, job_dir, files, out_dir)  # so does a recipe that cannot be built from this model
     insp = list_layers(files["model"])
     write_json(out_dir / "inspect.json", {k: v for k, v in insp.items() if k != "metadata"})
     layers = quantizable(insp)
@@ -428,7 +400,8 @@ def run_local(job: dict, job_dir) -> Path:
     if builds is not None:
         run_builds(builds, files, out_dir, report_path)
     if job.get("recipe"):
-        build_and_verify(job, job_dir, files, out_dir, recipe_path_for(job, job_dir), report.get("baseline_step_ms"))
+        recipe_path = job_dir / job["recipe"]
+        build_and_verify(job, job_dir, files, out_dir, recipe_path, report.get("baseline_step_ms"))
     return out_dir
 
 
@@ -455,6 +428,12 @@ def _up_to_date(target: Path, recipe: dict, model_sha: str) -> bool:
         return False
     return (meta.get("mqo_recipe_sha256") == build.recipe_sha256(recipe)
             and meta.get("mqo_model_sha256") == model_sha)
+
+
+def _reusable_formats(built_before: bool) -> tuple:
+    """The formats whose layers another build may copy from a finished file and get the bytes it would compute itself.
+    int8 is always computed on the CPU; a file from before this run may have its nvfp4 from another device."""
+    return ("int8_convrot",) if built_before else ("int8_convrot", "nvfp4")
 
 
 REFERENCE_FORMATS = ("int8_convrot", "nvfp4")
@@ -525,39 +504,15 @@ def plan_references(job, job_dir, files, out_dir, mixed_target: Path, model_sha:
     return plans
 
 
-def build_references(plans, files, sha_cache) -> None:
+def build_references(plans, files, sha_cache, reuse=None) -> None:
+    """Build the planned references that are not there yet. ``reuse``: see :func:`mqo.build.build_model`."""
     from . import build
 
     for p in plans:
         if _up_to_date(p["path"], p["recipe"], p["recipe"]["model"]["sha256"]):
             continue
-        summary = build.build_model(p["recipe"], files["model"], p["path"], sha_cache=sha_cache)
+        summary = build.build_model(p["recipe"], files["model"], p["path"], sha_cache=sha_cache, reuse=reuse)
         print(f"[mqo] wrote {summary['out']} ({summary['bytes']} bytes)", flush=True)
-
-
-def plan_mix(job, job_dir, files, out_dir, recipe_path, *, with_references: bool = True):
-    """``(recipe, path, model_sha, references)`` of the mixed model and its references. Refuses unsafe targets;
-    builds nothing."""
-    from . import build
-
-    recipe = build.load_recipe(recipe_path)
-    target = mixed_output_path(job, recipe, out_dir, job_dir)
-    build.refuse_source(files["model"], target)
-    model_sha = file_sha256(files["model"], Path(out_dir) / "model.sha256.json")
-    refs = plan_references(job, job_dir, files, out_dir, target, model_sha) if with_references else []
-    return recipe, target, model_sha, refs
-
-
-def check_mix(job, job_dir, files, out_dir) -> None:
-    """Run every check of ``job["recipe"]`` that can fail early, before the calibration: the recipe is only built
-    after it, and a wrong one would waste the whole measurement."""
-    from . import build
-
-    recipe, target, model_sha, _ = plan_mix(job, job_dir, files, out_dir, recipe_path_for(job, job_dir),
-                                            with_references=_verify_enabled(job))
-    if not _up_to_date(target, recipe, model_sha):
-        build.check_model(recipe, model_sha, Path(files["model"]).name)
-        build.resolve_assignments(recipe, list_layers(files["model"]))
 
 
 def build_all(job, job_dir, files, out_dir, recipe_path, *, with_references: bool = True):
@@ -568,23 +523,23 @@ def build_all(job, job_dir, files, out_dir, recipe_path, *, with_references: boo
     """
     from . import build
 
-    recipe, target, model_sha, refs = plan_mix(job, job_dir, files, out_dir, recipe_path, with_references=with_references)
+    recipe = build.load_recipe(recipe_path)
+    target = mixed_output_path(job, recipe, out_dir, job_dir)
     sha_cache = Path(out_dir) / "model.sha256.json"
-    if not _up_to_date(target, recipe, model_sha):
+    model_sha = file_sha256(files["model"], sha_cache)
+    refs = plan_references(job, job_dir, files, out_dir, target, model_sha) if with_references else []
+    up_to_date = _up_to_date(target, recipe, model_sha)
+    if not up_to_date:
         summary = build.build_model(recipe, files["model"], target, sha_cache=sha_cache)
         print(f"[mqo] wrote {summary['out']} ({summary['bytes']} bytes)", flush=True)
-    build_references(refs, files, sha_cache)
+    build_references(refs, files, sha_cache, reuse={target: _reusable_formats(up_to_date)})
     return recipe, target, refs
-
-
-def _verify_enabled(job: dict) -> bool:
-    return bool((job.get("verify") or {}).get("enabled", False))
 
 
 def build_and_verify(job, job_dir, files, out_dir, recipe_path, baseline_step_ms=None, *, do_verify=True) -> Path:
     from . import verify
 
-    enabled = bool(do_verify and _verify_enabled(job))
+    enabled = bool(do_verify and (job.get("verify") or {}).get("enabled", False))
     recipe, target, refs = build_all(job, job_dir, files, out_dir, recipe_path, with_references=enabled)
     if enabled:
         verify.run_verify(job, job_dir, files, recipe, target, out_dir, baseline_step_ms=baseline_step_ms,

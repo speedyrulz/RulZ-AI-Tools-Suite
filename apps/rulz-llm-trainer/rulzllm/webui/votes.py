@@ -14,6 +14,8 @@ import time
 import uuid
 from pathlib import Path
 
+from ..keep import replace
+
 VOTES_FILE = "votes.json"
 CHOICES = ("left", "right", "tie")
 WINNERS = ("a", "b", "tie")
@@ -51,14 +53,7 @@ def _atomic_write(path: Path, data: list[dict]) -> None:
     payload = json.dumps(data, indent=2).encode("utf-8")
     try:
         tmp.write_bytes(payload)
-        for attempt in range(15):
-            try:
-                os.replace(tmp, path)
-                return
-            except PermissionError:
-                if attempt == 14:
-                    raise
-                time.sleep(0.02 * (attempt + 1))
+        replace(tmp, path, tries=15, wait=0.02)
     except BaseException:
         try:
             tmp.unlink()

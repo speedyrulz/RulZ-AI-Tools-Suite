@@ -43,7 +43,7 @@ export function CanonRulesScreen() {
           {problem && <p className="text-[14px] text-danger">{problem}</p>}
           {waiting && (
             <div className="space-y-2 rounded-xl border border-border bg-panel-2 p-3">
-              <p className="text-[14px] text-warn">{CANON_CHANGED_ELSEWHERE}</p>
+              <p className="text-[14px] text-warn-text">{CANON_CHANGED_ELSEWHERE}</p>
               <div className="flex gap-2">
                 <Button onClick={takeTheirs}>Use these</Button>
                 <Button onClick={keepMine}>Keep mine</Button>

@@ -196,6 +196,7 @@ import {
   sameIdentity,
   sha256File,
   SHA_CACHE_FILE,
+  readShaCacheText,
   shaCacheText,
   verifyEngineFiles,
   VERIFY_REUSE,
@@ -3698,14 +3699,19 @@ export class QuantService extends EventEmitter {
     const sha = await (this.d.hashFile ?? sha256File)(path, signal)
     const after = await fileIdentity(path)
     const id = before && after && sameIdentity(before, after) ? after : null
-    if (id && (await this.mayKeepHash(path, id, startedAt))) {
-      this.hashes.set(key, { id, sha })
-      for (const k of this.hashes.keys()) {
-        if (this.hashes.size <= HASHES_KEPT) break
-        this.hashes.delete(k)
-      }
-    }
+    if (id) await this.keepHash(path, id, sha, startedAt)
     return { sha, id }
+  }
+
+  private async keepHash(path: string, id: FileIdentity, sha: string, readAt: number): Promise<void> {
+    if (!(await this.mayKeepHash(path, id, readAt))) return
+    const key = win32.resolve(path)
+    this.hashes.delete(key) // a kept one was used just now, so it goes to the end
+    this.hashes.set(key, { id, sha })
+    for (const k of this.hashes.keys()) {
+      if (this.hashes.size <= HASHES_KEPT) break
+      this.hashes.delete(k)
+    }
   }
 
   /** Whether a later write to this file is sure to show in its identity. Not on a network drive (its clock may be coarse). */
@@ -3735,6 +3741,21 @@ export class QuantService extends EventEmitter {
     } catch {
       return null
     }
+  }
+
+  /** Leaves a kept checksum in the run folder of a measurement. Without one nothing is read: the engine makes its own. */
+  private async handKeptHash(runDir: string, source: string): Promise<void> {
+    const kept = this.hashes.get(win32.resolve(source))
+    const now = kept ? await fileIdentity(source) : null
+    if (kept && now && sameIdentity(now, kept.id)) await this.saveSourceHash(runDir, source, kept.sha, now)
+  }
+
+  /** Keeps the checksum the engine made in a run that began at `startedAt`, for the next build or verification. */
+  private async takeEngineHash(runDir: string, source: string, startedAt: number): Promise<void> {
+    const now = await fileIdentity(source)
+    const text = await this.readLocalText(win32.join(runDir, SHA_CACHE_FILE), 64 * 1024).catch(() => null)
+    const made = now && text ? readShaCacheText(text, source, now) : null
+    if (now && made) await this.keepHash(source, now, made, startedAt)
   }
 
   /**
@@ -3926,7 +3947,11 @@ export class QuantService extends EventEmitter {
       this.setStage(a, 'prepare')
       await this.freeOwnServer(a)
       ensureNotCancelled()
+      const source = sourcePathWin(a.modelsAbs, 'diffusion', m.req.source)
+      await this.handKeptHash(runDir, source)
+      ensureNotCancelled()
       const spec = engineSpec(s, { helpersDir: this.helpersDir(), cwd: runDir, args: ['run', 'job.json'], device: m.device ?? { kind: 'cpu' } })
+      const startedAt = Date.now()
       let r: EngineOutcome
       try {
         r = await runEngine(win, this.winCtx(), spec, {
@@ -3958,6 +3983,7 @@ export class QuantService extends EventEmitter {
 
       // The engine is done: from here the run only stores its report, so a cancel no longer applies (as for a move).
       a.moving = true
+      await this.takeEngineHash(runDir, source, startedAt)
       const reportPath = win32.join(runDir, 'report.json')
       let text: string
       try {

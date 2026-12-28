@@ -284,10 +284,12 @@ export interface RequestFixOptions {
   serverBudget: number | null
   effort?: EffortCaps
   /**
-   * The model runs on NInfer: it reads a thinking budget only from an Anthropic request's `thinking` block, and only one of
-   * at least 1024 tokens (it answers a smaller one with 400), so room for the answer is made there alone.
+   * What the model runs on; absent = llama-server. NInfer reads a thinking budget only from an Anthropic request's `thinking`
+   * block, and only one of at least 1024 tokens (it answers a smaller one with 400), so room for the answer is made there
+   * alone. Basalt keeps room for the answer by itself, and there a budget would also change how hard the model thinks (an
+   * Anthropic one stands for an effort level), so it gets none.
    */
-  engine?: 'ninfer'
+  engine?: 'ninfer' | 'basalt'
 }
 
 /** The smallest thinking.budget_tokens NInfer takes (as Anthropic's API). */
@@ -319,7 +321,7 @@ export function fixRequest(path: string, json: Record<string, unknown>, opts: Re
     out = effort.json
     notes.push(effort.used === null ? `effort "${effort.asked}" left out (the model has no such level)` : `effort "${effort.asked}" sent as "${effort.used}" (the model has no "${effort.asked}")`)
   }
-  if (opts.answerRoom && !opts.thinkingOff && opts.serverBudget !== 0) {
+  if (opts.answerRoom && opts.engine !== 'basalt' && !opts.thinkingOff && opts.serverBudget !== 0) {
     const ninfer = opts.engine === 'ninfer'
     const room = ninfer && path !== '/v1/messages' ? null : withAnswerRoom(path, out, opts.serverBudget)
     if (room && !(ninfer && room.budget < NINFER_MIN_THINKING_BUDGET)) {

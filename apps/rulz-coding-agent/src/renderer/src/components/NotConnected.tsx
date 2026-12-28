@@ -12,6 +12,11 @@ export function ConnectionHelp({ compact }: { compact?: boolean }) {
   const setSettingsOpen = useApp((s) => s.setSettingsOpen)
   const [key, setKey] = useState('')
   const checking = connection.status === 'checking'
+  const connect = async (): Promise<void> => {
+    if (!key.trim()) return
+    await updateSettings({ apiKey: key.trim() })
+    await reconnect()
+  }
 
   if (connection.status === 'needs-key') {
     return (
@@ -23,15 +28,15 @@ export function ConnectionHelp({ compact }: { compact?: boolean }) {
           Its server is protected with a key. Copy the key from the <b>Developer</b> page in RulZ LLM Suite and paste it here.
         </p>
         <div className="flex gap-2">
-          <Input type="password" placeholder="API key" value={key} onChange={(e) => setKey(e.target.value)} />
-          <Button
-            variant="primary"
-            disabled={!key.trim()}
-            onClick={async () => {
-              await updateSettings({ apiKey: key.trim() })
-              await reconnect()
-            }}
-          >
+          <Input
+            type="password"
+            aria-label="API key"
+            placeholder="API key"
+            value={key}
+            onChange={(e) => setKey(e.target.value)}
+            onKeyDown={(e) => e.key === 'Enter' && !e.nativeEvent.isComposing && void connect()}
+          />
+          <Button variant="primary" disabled={!key.trim()} onClick={() => void connect()}>
             Connect
           </Button>
         </div>
@@ -66,7 +71,7 @@ export function ConnectionHelp({ compact }: { compact?: boolean }) {
           {checking ? <LoaderCircle size={15} className="animate-spin" /> : <RefreshCw size={15} />}
           Try again
         </Button>
-        <Button variant="ghost" className={compact ? '' : 'h-10'} onClick={() => setSettingsOpen(true)}>
+        <Button variant="ghost" className={compact ? '' : 'h-10'} onClick={() => setSettingsOpen(true, 'address')}>
           <Settings size={15} /> Use a different address
         </Button>
       </div>

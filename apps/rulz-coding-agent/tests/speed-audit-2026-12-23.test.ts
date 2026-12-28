@@ -282,7 +282,7 @@ describe('the built main process', () => {
     const config = readFileSync(resolve(__dirname, '../electron.vite.config.ts'), 'utf8')
     const bundled = /externalizeDeps: \{ exclude: \[([^\]]*)\]/.exec(config)![1]
     expect(bundled).toBe("'zod', 'qrcode'")
-    const built = resolve(__dirname, '../out/main/index.js')
+    const built = resolve(__dirname, '../out/main/agent.js') // index.js only starts it (src/main/boot.ts)
     if (existsSync(built)) expect(readFileSync(built, 'utf8')).toMatch(/require\("ws"\)/)
   })
 })

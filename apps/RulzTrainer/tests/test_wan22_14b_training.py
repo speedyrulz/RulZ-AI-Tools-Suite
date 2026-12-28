@@ -289,8 +289,8 @@ def test_best_files_of_a_pair_are_read_back(rig, tmp_path):
     for e in ("high", "low"):
         L.save_lora(inj, ckptnames.expert_file(job / "x_best.safetensors", e),
                     metadata={"likeness_best": "61.50", "ss_steps": "40"})
-    found = ckptnames.first_existing(job / "x_best.safetensors")
-    assert found is not None and L.read_metadata(found)["likeness_best"] == "61.50"
+    found = ckptnames.existing(job / "x_best.safetensors")
+    assert len(found) == 2 and L.read_metadata(found[0])["likeness_best"] == "61.50"
     # rulz_agent --what best keeps both expert files
     import importlib.util
     spec = importlib.util.spec_from_file_location("rulz_agent_t", checkrun.ROOT / "scripts" / "vast" / "rulz_agent.py")

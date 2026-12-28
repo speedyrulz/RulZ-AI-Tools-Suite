@@ -33,16 +33,20 @@ from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
+# Python's garbage collector rests while the modules below load: they are hundreds of thousands of new objects, all of
+# them kept, and each full collection they set off looks through every one again, for nothing.
+_COLLECTOR_ON = gc.isenabled()
+gc.disable()
+
 from fastapi import Request
 from nicegui import app, background_tasks, run, ui
 from nicegui.binding import BindableProperty
 
-from rulztrainer.archs import get_arch
 from rulztrainer.config import (AUTOMAGIC, EVERY_KEYS, KEEL, ON_A5, KEEL_SWITCH_SAMPLINGS, SCHEDULE_FREE, alpha_differs, alpha_lr_note, effective_optimizer, lr_at_alpha_rank, trained_optimizer, LR_SCHEDULERS, KEEL_FB, KEEL_ON_A5, OPTIMIZERS, ARCH_DEFAULT_TARGETS, ARCH_TURBO, MEGAPIXEL_CHOICES, SAMPLE_MP_CHOICES,
                                 MODEL_PRESETS, ARCH_SAMPLE_LORA, VIDEO_ARCHS, VIDEO_EXTS, AUDIO_EXTS, VIDEO_DATA_PRESETS,
                                 STILL_FFN_TARGETS,
                                 TrainConfig, mp_to_side, quick_yaml, read_config_text, side_to_mp)
-from rulztrainer import (__version__, blockaudit, bodysim, capabilities, ckptnames, datacheck, facesim, history, lookfilter, loratest, machine,
+from rulztrainer import (__version__, blockaudit, capabilities, ckptnames, datacheck, facesim, history, lookfilter, loratest, machine,
                          oom_recovery, promptcheck, safenames, storage, trainclock, votes)
 from rulztrainer.train_queue import StartDeferred, TrainQueue, replace_file
 from rulztrainer.listenport import free_port as _free_port
@@ -60,10 +64,9 @@ from rulztrainer import modelstore  # deleting downloaded models on a rental: ev
 from rulztrainer import scoreruns  # Score sample folders runs: the GPU they hold (4d)
 from rulztrainer import livereq  # Save now and Sample now of a run that trains
 from rulztrainer import clarity as rz_clarity  # the Clarity score (4.106.0): logged only, no decision reads it
-from rulztrainer.dataset import SKIP_DIRS, reg_new_types_warning, skipped as dataset_skipped
 from rulztrainer.caption_text import read_caption_text
-from rulztrainer.pictures import (IMAGE_EXTS, MEDIA_TYPES, ORIGINAL_EXTS, UNREAD_EXTS, left_out_note,
-                                  shared_caption_note, to_rgb, without_originals)
+from rulztrainer.pictures import (IMAGE_EXTS, MEDIA_TYPES, ORIGINAL_EXTS, SKIP_DIRS, UNREAD_EXTS, left_out_note,
+                                  shared_caption_note, skipped as dataset_skipped, to_rgb, without_originals)
 from rulztrainer.triggers import dataset_triggers, form_trigger, run_trigger
 from rulztrainer.losswatch import read_verdicts
 from rulztrainer.regionwatch import describe as region_watch_line
@@ -93,7 +96,7 @@ from rulztrainer.app.rules import (CUSTOM, EXTRA_TARGETS, FILE_SOURCE, HF_SOURCE
                                    single_file_source_allowed, sync_alpha_scale, sync_schedule)
 # read by the moved Wizard logic (guide.py) and still reached as webui.X
 from rulztrainer.app.rules import LTX_ARCHS, anima_29b  # noqa: F401
-from rulztrainer.config import (ANIMA_TURBO_SAMPLE, ARCH_FULL_SAMPLE, ARCH_SAMPLE_MODEL, MGIT_FIELDS, PRESETS,  # noqa: F401
+from rulztrainer.config import (ANIMA_TURBO_SAMPLE, ARCH_FULL_SAMPLE, ARCH_SAMPLE_MODEL, MGIT_FIELDS, PRESETS, preview_recipe_for,  # noqa: F401
                                 WAN22_14B_FAMILIES, WAN22_14B_MEMORY_GB)  # noqa: F401
 # the setup Wizard's value logic and the tables it reads (NiceGUI-free, shared with the new UI's draft)
 from rulztrainer.app.guide import (adapter_extra_gb, ADAPTER_NAMES, adapter_overrides, ADAPTER_PLAN_KEYS,  # noqa: F401
@@ -110,13 +113,15 @@ from rulztrainer.app.guide import (adapter_extra_gb, ADAPTER_NAMES, adapter_over
                                    STYLE_CAME_FAMILIES, STYLE_CAME_LR, suggested_prompts, thinning_extra_gb,  # noqa: F401
                                    turbo_lora_applies, WIZARD_AUTO, WIZARD_BASICS, WIZARD_FOCUS, WIZARD_GOALS,  # noqa: F401
                                    ZIMAGE_FINETUNE_LR, IDEO46_CHARACTER_LR, KLEIN2_FINETUNE_LR, zimage_variant_of,  # noqa: F401
-                                   Guide)  # noqa: F401
+                                   Guide, get_arch)  # noqa: F401
 from rulztrainer.app import guide as wizard_guide
 try:  # renting a vast.ai GPU and sending a run there: a missing or broken module only leaves it out
     from rulztrainer import vastui
 except Exception as _vast_error:  # noqa: BLE001
     print(f"[vast] the Rent GPUs parts are off: {type(_vast_error).__name__}", flush=True)
     vastui = None
+if _COLLECTOR_ON:
+    gc.enable()
 
 ROOT = Path(__file__).resolve().parent
 os.chdir(ROOT)
@@ -217,7 +222,13 @@ SAMPLE_MP_OPTIONS = {mp: f"{mp:g} MP ({mp_to_side(mp)}^2)" for mp in SAMPLE_MP_C
 SAMPLER_OPTIONS = {"euler": "Euler (the model's own)", "lcm": "LCM-style (community report, not measured here)"}
 TURBO_MODES = {"auto": "The model's turbo LoRA (downloaded)", "none": "None: full-quality sampling",
                "file": "A LoRA file"}
-SAMPLE_LORA_MODES = {"auto": "The model's sampling LoRA (downloaded; MOSS-Image Base: the SFT LoRA)", "none": "None",
+PREVIEW_RECIPE_OPTIONS = {"fizgig": "Fizgig", "": "Classic (before 5.32)"}
+PREVIEW_RECIPE_HELP = ("How previews and likeness probes render. Fizgig: the turbo and sampling LoRAs, strengths, "
+                       "steps, CFG, sampler, sampling model and default negative prompt of Fizgig's previews, for the "
+                       "models it has; what a new setup starts with. Classic (before 5.32): how this trainer rendered "
+                       "them; a saved setup keeps it. Changing it moves the values below that are still the other "
+                       "one's. Probe scores made under different recipes are not comparable.")
+SAMPLE_LORA_MODES = {"auto": "The model's sampling LoRA (downloaded; MOSS-Image Base: an SFT LoRA)", "none": "None",
                      "file": "A LoRA file"}
 GUIDANCE_LORA_MODES = {"none": "None: the trained model answers the guidance pass",
                        "auto": "Ostris' unconditional LoRA (downloaded, 109 MB)", "file": "A LoRA file"}
@@ -285,6 +296,7 @@ DRAFT_FILE = ROOT / ".webui_draft.json"  # the new UI's settings draft (rulztrai
 # connection; NiceGUI's default of 3 s then deletes the page and the browser reloads it on return. Only this page's
 # wait is raised, not ui.run's: there it also scales the connection's pings, so a dead link would go unnoticed for ages.
 PAGE_KEEP_SECONDS = 3600.0
+PAGES_KEPT = 3  # and at most this many such pages (each is about 34 MB): the ones that lost their browser last
 QUEUE = TrainQueue()  # runs waiting for the current one (output/_queue.json); queue_loop() starts them in turn
 AUTOSTOP = machine.AutoStop()  # "stop this instance when the runs are done" (a vast.ai rental), queue_loop()
 
@@ -2897,6 +2909,8 @@ def face_preview(paths: list[str], provider: str, det_size: int,
 
 def body_preview(paths: list[str], backend: str = "mediapipe", sam3_model: str = "facebook/sam3",
                  device: str = "cuda:0", body_score: str = "appearance", nlf_model: str = "") -> str:
+    from rulztrainer import bodysim  # (it loads PyTorch)
+
     ok, msg = bodysim.available()
     if not ok:
         return msg
@@ -4950,6 +4964,7 @@ class Form:
             turbo_lora={"auto": "auto", "none": ""}.get(v("turbo_mode"), s("turbo_lora")),
             turbo_lora_2={"auto": "auto", "none": ""}.get(v("turbo_mode"), s("turbo_lora_2")),
             turbo_lora_strength=float(v("turbo_lora_strength")),
+            preview_recipe=v("preview_recipe") or "",
             sample_model_path=s("sample_model_path"), sample_model_quant=v("sample_model_quant"),
             sample_lora={"auto": "auto", "none": ""}.get(v("sample_lora_mode"), s("sample_lora")),
             sample_lora_strength=float(v("sample_lora_strength")),
@@ -6291,7 +6306,6 @@ def parse_ranks(text) -> list[int]:
 def clean_share_hint(form) -> str:
     """What the timestep settings put at the clean end (sigma below 0.5), and what clean_share makes of it."""
     from rulztrainer import clean_share as cs
-    from rulztrainer.archs import get_arch
 
     try:
         cfg = form.to_config()
@@ -8002,9 +8016,12 @@ def removed_run_folders(picked: list[dict], runs: list[dict], root: Path | None 
 
 # ---- Previous Runs: Open in Train tab, Queue again, Compare settings (the parts that need no page)
 
+_TRAIN_CONFIG_KEYS = tuple(fld.name for fld in dataclasses.fields(TrainConfig))
+
+
 def train_config_keys() -> list[str]:
     """Every setting a TrainConfig has: what a record that kept only some of them (history.CONFIG_KEYS) lacks."""
-    return [fld.name for fld in dataclasses.fields(TrainConfig)]
+    return list(_TRAIN_CONFIG_KEYS)
 
 
 def record_config(rec: dict, runs: list[dict]) -> tuple[dict, list[str]]:
@@ -8330,15 +8347,19 @@ def local_states(job_folder, cfg: dict) -> tuple[Path | None, Path | None]:
     from rulztrainer.runplan import carries_on
 
     job = _under_root(job_folder)
-    try:
-        found = [(step, p) for p in job.iterdir() if p.is_dir() and carries_on(job, str(p))
-                 for step in [_state_step(p)] if step is not None]
+    try:  # (the name first: the other folders of a run, its samples and probes, are not resolved for nothing)
+        found = [(step, p) for p in job.iterdir() if (step := _state_step(p)) is not None and p.is_dir()]
     except OSError:
         return None, None
     found.sort(key=lambda item: (item[0], len(item[1].name) == 12, item[1].name), reverse=True)
     kind = str((cfg or {}).get("network_type") or "")
-    newest = next((p for _, p in found if local_state_complete(p, kind)), None)
-    return newest, (found[0][1] if found else None)
+    top = None
+    for _, p in found:  # from the highest step down, until one is complete: the older ones are not looked at
+        if carries_on(job, str(p)):
+            top = p if top is None else top
+            if local_state_complete(p, kind):
+                return p, top
+    return None, top
 
 
 def newest_local_state(job_folder, cfg: dict) -> Path | None:
@@ -8359,8 +8380,10 @@ def local_continue_problem(cfg: dict, folder) -> str | None:
     if cfg.get("finetune") or cfg.get("race"):
         return "A fine-tune or a race keeps no training states, so there is nothing to continue from."
     try:
-        mine = (_under_root(str(out or TrainConfig.output_dir)) / str(cfg.get("job_name") or "")).resolve()
-        there = _under_root(folder).resolve()
+        named = _under_root(str(out or TrainConfig.output_dir)) / str(cfg.get("job_name") or "")
+        mine = named.resolve()
+        there = _under_root(folder)
+        there = mine if str(there) == str(named) else there.resolve()
     except (OSError, RuntimeError, ValueError):
         return "The run's folder could not be worked out from its settings."
     if os.path.normcase(str(mine)) != os.path.normcase(str(there)):
@@ -9221,31 +9244,38 @@ def dataset_edit_pairs(folder, control_dir: str = "", images=None) -> dict | Non
     """Pair training pictures in `folder` with their control pictures using scan_dataset's rule (same relative path
     and file stem, any image extension). Returns None when the dataset has no control folder. `images`: the dataset's
     list_dataset_images(folder, control_dir) when the caller has it already (None: listed here)."""
+    from rulztrainer.app.datasets import rel_name
+
     root = Path(folder)
     if not root.is_dir():
         return None
     control, label = resolve_control_dir(root, control_dir)
     if control is None and not label:
         return None
-    controls: dict[tuple[Path, str], list[Path]] = {}
+
+    def key(rel: str) -> tuple[str, str]:  # (the subfolder is compared as paths are: whatever the case on Windows)
+        where, _, name = rel.rpartition("/")
+        return os.path.normcase(where), os.path.splitext(name)[0]
+
+    controls: dict[tuple[str, str], int] = {}
     if control is not None and control.is_dir():
         for ref in without_originals([p for p in sorted(control.rglob("*")) if p.is_file()
                                       and p.suffix.lower() in IMAGE_EXTS and not dataset_skipped(p, control)]):
-            rel = ref.relative_to(control)
-            controls.setdefault((rel.parent, rel.stem), []).append(ref)
+            k = key(rel_name(ref, control))
+            controls[k] = controls.get(k, 0) + 1
     images = list_dataset_images(str(root), label) if images is None else images
     paired = 0
     missing: list[str] = []
     duplicates: list[str] = []
     for p in images:
-        rel = p.relative_to(root)
-        matches = controls.get((rel.parent, rel.stem), [])
-        if len(matches) == 1:
+        rel = rel_name(p, root)
+        matches = controls.get(key(rel), 0)
+        if matches == 1:
             paired += 1
-        elif len(matches) > 1:
-            duplicates.append(rel.as_posix())
+        elif matches > 1:
+            duplicates.append(rel)
         else:
-            missing.append(rel.as_posix())
+            missing.append(rel)
     return {"control_dir": label, "pairs": paired, "missing": missing, "duplicates": duplicates, "total": len(images)}
 
 
@@ -12317,11 +12347,22 @@ def samples_signature(sd: Path | None) -> list:
     return sig
 
 
-def sample_thumb(png: Path, tdir: Path) -> Path | None:
-    """A copy of a sample picture that fits THUMB_SIZE on its long side (the same proportions: the Samples card shows
+THUMBS_AT_ONCE = threading.BoundedSemaphore(3)  # sample_thumb decodes at most this many pictures at a time
+
+
+def grid_thumbs_dir(folder: Path) -> Path:
+    """Where the small copies of a run's or a LoRA test's pictures are kept: <its folder>/.rulz_cache/thumbs
+    (make_thumbs' place, outside samples/). On a vast.ai instance output/_crops/thumbs: before an instance is deleted
+    every file in its runs' and tests' folders must be on the PC (rulz_proof.py), and _crops is known to hold previews
+    only."""
+    return folder / ".rulz_cache" / "thumbs" if VAST_INSTANCE is None else ROOT / "output" / "_crops" / "thumbs"
+
+
+def sample_thumb(png: Path, tdir: Path, px: int = THUMB_SIZE) -> Path | None:
+    """A copy of a sample picture that fits `px` on its long side (the same proportions: the Samples card shows
     the whole picture), kept in `tdir` by the picture's path, change time and size; None when the picture has no
-    use for one (not larger, not plain RGB or grey, transparent) or cannot be read or the copy written. Runs in a
-    worker thread."""
+    use for one (not larger, not plain RGB or grey, transparent, moving) or cannot be read or the copy written. Runs
+    in a worker thread."""
     import hashlib
     import uuid
 
@@ -12330,15 +12371,19 @@ def sample_thumb(png: Path, tdir: Path) -> Path | None:
 
     try:
         st = png.stat()
-        key = hashlib.sha1(f"{png.resolve()}|{st.st_mtime_ns}|{st.st_size}|fit".encode()).hexdigest()[:16]
+        fit = "fit" if px == THUMB_SIZE else f"fit{px}"
+        key = hashlib.sha1(f"{png.resolve()}|{st.st_mtime_ns}|{st.st_size}|{fit}".encode()).hexdigest()[:16]
         thumb = tdir / f"{key}.jpg"
         if thumb.exists():
             return thumb
-        with Image.open(png) as im:
-            if max(im.size) <= THUMB_SIZE or im.mode not in ("RGB", "L") or has_alpha(im):
+        with THUMBS_AT_ONCE, Image.open(png) as im:  # (a page asks for a whole grid of them at once)
+            if thumb.exists():  # (made for another page while this one waited)
+                return thumb
+            if (max(im.size) <= px or im.mode not in ("RGB", "L") or has_alpha(im)
+                    or getattr(im, "is_animated", False)):
                 return None
             im = to_rgb(ImageOps.exif_transpose(im))
-            im.thumbnail((THUMB_SIZE, THUMB_SIZE), Image.Resampling.LANCZOS)
+            im.thumbnail((px, px), Image.Resampling.LANCZOS)
             tdir.mkdir(parents=True, exist_ok=True)
             tmp = tdir / f"{key}.{os.getpid()}-{uuid.uuid4().hex[:8]}.tmp"  # (whole or not at all: two pages share it)
             try:
@@ -12352,10 +12397,10 @@ def sample_thumb(png: Path, tdir: Path) -> Path | None:
 
 
 def sample_grid_thumbs(pics: list[Path], root: Path) -> dict[Path, Path]:
-    """{still sample picture: its thumbnail} for the pictures the Samples grid draws, thumbnails under
-    <job folder>/.rulz_cache/thumbs (make_thumbs' place, outside samples/); a picture with a clip (.webp) or a video
-    (.mp4) beside it, or none made, is not in it. Runs in a worker thread."""
-    tdir = root / ".rulz_cache" / "thumbs"
+    """{still sample picture: its thumbnail} for the pictures the Samples grid draws, thumbnails in
+    grid_thumbs_dir(job folder); a picture with a clip (.webp) or a video (.mp4) beside it, or none made, is not in
+    it. Runs in a worker thread."""
+    tdir = grid_thumbs_dir(root)
     out = {}
     for p in pics:
         if sample_media(p) == ("image", p):
@@ -13090,7 +13135,8 @@ def extra_review_rows(cfg: TrainConfig) -> list[tuple[str, str]]:
     else:
         turbo = ", plain model"
     if cfg.sample_lora == "auto" and cfg.arch_name() in ARCH_SAMPLE_LORA and cfg.samples_on_base_model():
-        turbo += " + the SFT LoRA (Base previews with SFT's look)"
+        fizgig_look = "sample_lora" in preview_recipe_for(cfg.arch_name(), cfg.preview_recipe)
+        turbo += (" + Fizgig's SFT Look LoRA" if fizgig_look else " + the SFT LoRA (Base previews with SFT's look)")
     elif cfg.sample_lora and cfg.sample_lora != "auto":
         turbo += f" + {Path(cfg.sample_lora).name}"
     if cfg.guidance_lora and cfg.arch_name() == "ideogram4":
@@ -13231,8 +13277,6 @@ def start_warnings(cfg: TrainConfig) -> list[str]:
     learning rate well outside the model's usual range."""
     import re
 
-    from rulztrainer.archs import get_arch
-
     out = []
     from rulztrainer.config import effective_optimizer
 
@@ -13294,6 +13338,8 @@ def start_warnings(cfg: TrainConfig) -> list[str]:
                     doubled_words.add(trigger)
     out += left_out_warnings(cfg)
     if cfg.reg_dir:
+        from rulztrainer.dataset import reg_new_types_warning  # (it loads PyTorch)
+
         others = list_dataset_images(cfg.reg_dir)
         try:
             bare = reg_new_types_warning(cfg, others) if arch is not None else ""
@@ -13486,7 +13532,10 @@ def review_issues(cfg: TrainConfig, goal: str | None, data: dict | None, n_gpus:
                             "Kommunity License on huggingface.co/black-forest-labs/flux-3-image-klein-base and log in "
                             "with hf auth login before the first download. Captions should be full scene captions "
                             "(framing, subject, background, lighting): the trainer does not run BFL's prompt "
-                            "upsampler."))
+                            "upsampler."
+                            + (" The distilled Klein that renders the samples has a page of its own: accept the license "
+                               "on huggingface.co/black-forest-labs/flux-3-image-klein as well."
+                               if cfg.sample_model_path == "black-forest-labs/flux-3-image-klein" else "")))
     elif cfg.arch_name() == "flux2_klein" and get_arch(cfg).distilled_sample_model(cfg.model_path):
         out.append(("warning", "FLUX-2-Klein-9B is the distilled model (4 steps, for samples). Train on "
                                "FLUX-2-Klein-9B-Base and set the distilled one as the sampling model."))
@@ -15163,7 +15212,7 @@ class Wizard(Guide):
                           "Frequent checks pick the best checkpoint more precisely; each takes a few seconds.",
                           when=self.is_character):
             self.every_box("probe_every", "Probe every", 0)
-        adv_keys = ["sample_every", "sample_every_unit", "save_every", "save_every_unit", "probe_every", "probe_every_unit", "sample_model_path", "keep_checkpoints", "turbo_mode",
+        adv_keys = ["sample_every", "sample_every_unit", "save_every", "save_every_unit", "probe_every", "probe_every_unit", "sample_model_path", "keep_checkpoints", "preview_recipe", "turbo_mode",
                     "sample_steps", "sample_cfg", "probe_steps", "probe_cfg", "probe_face_prompt", "probe_body_prompt",
                     "sample_mp", "sample_downscale", "probe_size"]
         with ui.column().classes("w-full") as bar:
@@ -15199,6 +15248,19 @@ class Wizard(Guide):
                           "again with Turbo's own LLM adapter. Empty = preview on Base (20 steps at CFG 4.5). Anima "
                           "2.9B has no Turbo: leave it empty there.", show_if=is_anima, adv=True):
             self.bind(ui.input("Sampling model (repo id, file or folder)"), "sample_model_path").classes("w-full")
+        is_zimage = (self.MODEL_STATE, lambda m: m.family == "zimage")
+        with self.setting("sample_model_path", "Preview with Z-Image Turbo",
+                          "Renders previews and probes on Z-Image Turbo (8 steps, no guidance) carrying your LoRA, "
+                          "while training stays on Base, as Fizgig does. Empty = preview on Base.",
+                          show_if=is_zimage, adv=True):
+            self.bind(ui.input("Sampling model (repo id, file or folder)"), "sample_model_path").classes("w-full")
+        is_klein3 = (self.MODEL_STATE, lambda m: m.family == "flux3_klein")
+        with self.setting("sample_model_path", "Preview with the distilled FLUX 3 Klein",
+                          "Renders previews and probes on the distilled FLUX 3 Klein (16 steps, no guidance) carrying "
+                          "your LoRA, while training stays on Base, as Fizgig does. Gated: accept its license on "
+                          "Hugging Face first. Empty = preview on Base (50 steps at CFG 3.5).",
+                          show_if=is_klein3, adv=True):
+            self.bind(ui.input("Sampling model (repo id, file or folder)"), "sample_model_path").classes("w-full")
         is_klein2 = (self.MODEL_STATE, lambda m: m.family == "flux2_klein")
         with self.setting("sample_model_path", "Preview with the distilled Klein",
                           "Renders previews and probes on the distilled FLUX.2 Klein 9B (4 steps, no guidance) carrying "
@@ -15206,10 +15268,13 @@ class Wizard(Guide):
                           "license page on Hugging Face. Empty = preview on Base (40 steps at CFG 4.5).",
                           show_if=is_klein2, adv=True):
             self.bind(ui.input("Sampling model (repo id, file or folder)"), "sample_model_path").classes("w-full")
+        with self.setting("preview_recipe", "Preview recipe", PREVIEW_RECIPE_HELP, adv=True):
+            self.bind(ui.select(PREVIEW_RECIPE_OPTIONS, label="Preview recipe"), "preview_recipe").classes("w-full")
         with self.setting("turbo_mode", "Turbo LoRA",
                           "A step-distilled LoRA used only while rendering samples and probes, never in training: "
-                          "previews take seconds. The model's own is downloaded, all at CFG 1: MOSS-Image 12 steps; "
-                          "Krea 2, Qwen-Image 2.1, Ideogram 4, MiniMax H3 and SDXL (DMD2) 8; FIBO 2.0 4. "
+                          "previews take seconds. The model's own is downloaded. Under the Fizgig preview recipe: "
+                          "MOSS-Image 8 steps at CFG 2, Krea 2 10, MiniMax H3 6, SDXL none; Qwen-Image 2.1 and "
+                          "Ideogram 4 8, FIBO 2.0 4. "
                           "Ideogram 4.6, FLUX 3 Klein, FLUX.2 Klein, Z-Image, Anima and Ostris MGIT have none (Ideogram 4.6 renders in 12 steps at CFG 1 by itself) (Anima previews on Turbo, set as the sampling model). The steps and guidance "
                           "below follow it. A new Ideogram 4 setup starts with none: community reports say its turbo "
                           "LoRA at CFG 1 wrecks character LoRAs.",
@@ -16212,32 +16277,10 @@ class MapsCache:
 
 
 def read_maps_dir(d: Path) -> dict | None:
-    """trainmaps.read for a maps folder itself (the history's kept copy is not named training_maps): {"probes",
-    "sigmas", "words", "dir", "captures"}, or None without probes.json."""
+    """The maps of a folder (trainmaps.read_dir), or None when it has none."""
     from rulztrainer import trainmaps as TM
 
-    d = Path(d)
-    try:
-        meta = json.loads((d / "probes.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    by = {}
-    number = TM.shared_floats()  # these maps stay in the page's MapsCache
-    try:
-        with open(d / "maps.jsonl", encoding="utf-8") as f:
-            for line in f:
-                try:
-                    row = json.loads(line, parse_float=number)
-                except ValueError:
-                    continue  # a line still being written
-                by[int(row.get("step", 0))] = row
-    except OSError:
-        pass
-    return {"probes": meta.get("probes") or [], "sigmas": meta.get("sigmas") or list(TM.SIGMAS),
-            "words": meta.get("words") or [], "dir": str(d),
-            "captures": [{"step": s, "epoch": by[s].get("epoch"), "maps": by[s].get("maps") or {},
-                          "bleed": by[s].get("bleed")} for s in sorted(by)],
-            **({"sigma_labels": meta["sigma_labels"]} if meta.get("sigma_labels") else {})}
+    return TM.read_dir(d)
 
 
 def maps_steps(entries: list[tuple[str, dict]]) -> list[int]:
@@ -23742,11 +23785,50 @@ def collector_paused():
             gc.enable()
 
 
+_pages_left: dict[str, None] = {}  # the classic pages that lost their browser at some time, by client id, last one last
+
+
+def keep_few_pages(client) -> None:
+    """For a classic page that is being built: once its browser has connected, only the PAGES_KEPT pages that lost
+    theirs last stay for PAGE_KEEP_SECONDS (a page that was closed or loaded again looks the same as one in a suspended
+    tab). A browser that comes back to a page that is gone loads it again; its settings are in FORM_FILE."""
+    cid = client.id
+
+    def left() -> None:
+        _pages_left.pop(cid, None)
+        _pages_left[cid] = None
+
+    def came() -> None:
+        if cid in _pages_left:  # back after a lost connection: the other tabs are on their way back too
+            del _pages_left[cid]
+        else:
+            drop_old_pages()
+
+    client.on_disconnect(left)
+    client.on_delete(lambda: _pages_left.pop(cid, None))
+    client.on_connect(came)
+
+
+def drop_old_pages() -> None:
+    """Deletes the pages without a browser, but for the PAGES_KEPT that lost theirs last."""
+    from nicegui import Client
+
+    def open_somewhere(c) -> bool:
+        # (NiceGUI 3 says a page has no connection when an old one ends after its browser is back: its count is right)
+        return c.has_socket_connection or any(getattr(c, "_num_connections", {}).values())
+
+    away = [c for c in map(Client.instances.get, list(_pages_left)) if c is not None and not open_somewhere(c)]
+    for client in away[:-PAGES_KEPT]:
+        for wait in list(getattr(client, "_delete_tasks", {}).values()):
+            wait.cancel()  # NiceGUI's own, which would delete the page a second time when its hour is over
+        client.delete()
+
+
 def build_page(local: bool = True):
     global _native_dialogs, _page_local
     _native_dialogs = HAS_DISPLAY and local  # read while the widgets are built below
     _page_local = local  # (the same: JobFiles offers Send to RulZ Render to a page on this PC only)
-    d = TrainConfig()
+    d = form_rules.new_setup_config()  # (the fresh page renders its previews as Fizgig's; TrainConfig() does not)
     gpus = _gpus()
     f = Form()
     f.cleanup = ModelCleanup(f)  # the "Free disk space?" dialog on a rental (user picks only)
@@ -24337,6 +24419,7 @@ def build_page(local: bool = True):
                                 zimage_resolved.text = "Trained as: " + zimage_variant_of(
                                     w["zimage_variant"].value, path)
 
+                            f.rules.wire("family_targets", "zimage_variant")  # (Base gets Turbo as its sampling model)
                             for _k in ("zimage_variant", "model_preset", "model_path", "transformer_file",
                                        "model_source"):
                                 w[_k].on_value_change(show_zimage_variant)
@@ -26171,11 +26254,16 @@ def build_page(local: bool = True):
                                 w[key].on_value_change(show_size)
                             show_size()
                         with fields():
+                            w["preview_recipe"] = ui.select(PREVIEW_RECIPE_OPTIONS, value=d.preview_recipe,
+                                                            label="Preview recipe").classes("w-80") \
+                                .tooltip(PREVIEW_RECIPE_HELP)
+                            f.rules.wire("preview_recipe", "preview_recipe")
                             w["turbo_mode"] = ui.select(TURBO_MODES, value="auto", label="Turbo LoRA").classes("w-80") \
                                 .tooltip("A step-distilled LoRA used only to render samples and probes, never in "
-                                         "training. auto downloads the model's own, at CFG 1: MOSS-Image 12 steps; "
-                                         "Krea 2, Qwen-Image 2.1, MiniMax H3, SDXL and Ideogram 4 (a new setup starts "
-                                         "with none) 8 steps; FIBO 2.0 4 steps. The other models "
+                                         "training. auto downloads the model's own. Under the Fizgig preview recipe: "
+                                         "MOSS-Image 8 steps at CFG 2 (strength 0.6), Krea 2 10 steps (0.7), MiniMax "
+                                         "H3 6 steps (0.75); SDXL starts with none. Qwen-Image 2.1 8 steps, FIBO 2.0 4 "
+                                         "and Ideogram 4 (a new setup starts with none) 8, at CFG 1. The other models "
                                          "have none (Ideogram 4.6 renders in 12 steps at CFG 1 by itself).")
                             path_input(f, "turbo_lora", "Turbo / step-distill LoRA file", "file", "", "w-[30rem]")
                             f.w["turbo_lora"].parent_slot.parent.bind_visibility_from(w["turbo_mode"], "value",
@@ -26222,11 +26310,13 @@ def build_page(local: bool = True):
                              "empty negative prompt means the null caption it was trained with. Prompts can be plain "
                              "sentences or VGL JSON captions.").bind_visibility_from(
                             model_view, "state", lambda m: m.family == "fibo2")
-                        hint("Krea 2: with its turbo LoRA samples render 8 steps at CFG 1. Without it, Raw needs "
+                        hint("Krea 2: with its turbo LoRA a new setup samples 10 steps at CFG 1, strength 0.7 (Classic: 8 "
+                             "steps). Without it, Raw needs "
                              "many steps with guidance (Krea's pipeline: 28 steps at their guidance 4.5, CFG 5.5 "
                              "here).").bind_visibility_from(model_view, "state", lambda m: m.family == "krea2")
                         hint("Qwen-Image 2.1: with its turbo LoRA samples render 8 steps at CFG 1 on the Turbo "
-                             "checkpoint's own schedule. Without it, 25 steps at CFG 1 (ComfyUI's template; the model "
+                             "checkpoint's own schedule. Without it, 25 steps at CFG 3, as Fizgig renders (Classic: CFG 1, "
+                             "ComfyUI's template; the model "
                              "is meant to be sampled without guidance).").bind_visibility_from(
                             model_view, "state", lambda m: m.family == "qwen_image21")
                         hint("Ideogram 4: a new setup renders full samples, without a turbo LoRA: Ideogram's "
@@ -26247,8 +26337,9 @@ def build_page(local: bool = True):
                              "style you trained on. Not compared with anything in RulZ AI Trainer yet."
                              ).bind_visibility_from(model_view, "state", lambda m: m.family == "ideogram46")
                         hint("MiniMax H3: samples are single-frame videos on the plain model (the training adapter "
-                             "off): with lightx2v's 8-step turbo LoRA 8 steps at CFG 1, without it 30 steps at CFG 1 "
-                             "(H3 is guidance-distilled). Its shifts are its own (12 video, 3 audio): Shift is "
+                             "off). A new setup: larryvrh's turbo LoRA at strength 0.75, 6 steps at CFG 1, 20 steps "
+                             "without it (as Fizgig renders). Classic: lightx2v's 8-step turbo LoRA, 30 steps without "
+                             "it (H3 is guidance-distilled). Its shifts are its own (12 video, 3 audio): Shift is "
                              "ignored. The turbo LoRA was distilled on video, not checked on stills."
                              ).bind_visibility_from(model_view, "state", lambda m: m.family == "minimax_h3")
                         hint("PAN 2: samples are single-frame videos at the released settings, 50 steps at CFG 2.5 "
@@ -26284,8 +26375,9 @@ def build_page(local: bool = True):
                              "do worse). Suggested starting points (not set automatically): 512 px, samples 768x512 "
                              "with 49 frames, rank 32, lr 1e-4."
                              ).bind_visibility_from(model_view, "state", lambda m: m.family == "ltx25")
-                        hint("SDXL: samples use a DDIM-equivalent sampler, 30 steps at CFG 6, and no sampling LoRA "
-                             "or turbo LoRA applies. An empty negative prompt is the encoded empty text, which is "
+                        hint("SDXL: a new setup samples 30 steps at CFG 3 with DPM++ 2M SDE Karras and no turbo LoRA, "
+                             "as Fizgig renders; Classic uses the DMD2 turbo LoRA (8 steps, CFG 1), or 30 Euler "
+                             "steps at CFG 6 without it. No sampling LoRA applies. An empty negative prompt is the encoded empty text, which is "
                              "what the model was trained against. Prompts are cut at 77 tokens; Shift is ignored."
                              ).bind_visibility_from(model_view, "state", lambda m: m.family == "sdxl")
                         hint("P-H3-Image: samples render on the plain model (the training adapter off) at its own "
@@ -26299,29 +26391,31 @@ def build_page(local: bool = True):
                              "to see the LoRA at the model's real quality (4096 tokens a step, about four times a "
                              "1 MP preview's time).").bind_visibility_from(
                             model_view, "state", lambda m: m.family == "minimax_h3_image")
-                        hint("MOSS-Image: lodestones' turbo LoRA renders 12 steps at CFG 1 on Base. Fizgig found it "
-                             "can understate likeness: judge a run's likeness on full-quality samples (Turbo LoRA: "
-                             "none, 25 steps, CFG 3.5). Training on Base, the samples also carry Kijai's SFT LoRA "
-                             "(Sampling LoRA: auto, under Seeds, negative prompt and sampling models)."
+                        hint("MOSS-Image: lodestones' turbo LoRA renders on Base; a new setup uses it at strength 0.6, 8 "
+                             "steps, CFG 2, with Fizgig's SFT Look LoRA (Sampling LoRA: auto, under Seeds, negative "
+                             "prompt and sampling models). Fizgig found the turbo LoRA can understate likeness: judge a "
+                             "run's likeness on full-quality samples (Turbo LoRA: none, 30 steps, CFG 4). A Classic "
+                             "setup: 12 steps at CFG 1 with Kijai's SFT LoRA; full quality 25 steps at CFG 3.5."
                              ).bind_visibility_from(model_view, "state", lambda m: m.family == "moss_image")
-                        hint("FLUX 3 Klein: no turbo LoRA. Base samples 50 steps at CFG 3.5 (BFL's settings, about 2.5 "
-                             "min per 1 MP preview on a 16 GB card). Faster previews: set the distilled "
-                             "black-forest-labs/flux-3-image-klein (or its -comfy flux3-image-klein-*.safetensors) as "
-                             "the sampling model below and sample 16 steps at CFG 1.").bind_visibility_from(
+                        hint("FLUX 3 Klein: no turbo LoRA. A new setup samples on the distilled "
+                             "black-forest-labs/flux-3-image-klein (gated: accept its license on Hugging Face) as the "
+                             "sampling model below, 16 steps at CFG 1, as Fizgig does. Clear it to sample on Base: 50 "
+                             "steps at CFG 3.5 (BFL's settings, about 2.5 min per 1 MP preview on a 16 GB card).").bind_visibility_from(
                             model_view, "state", lambda m: m.family == "flux3_klein")
                         hint("FLUX.2 Klein 9B: samples render on the distilled Klein, set as the sampling model below, in "
                              "4 steps at CFG 1, as in Fizgig. Clear it to sample on Base: 40 steps at CFG 4.5 with a "
                              "negative prompt. A setup saved before 4.170.3 has 4 steps at CFG 1 and no sampling model: "
                              "set the distilled one, or raise samples and probes to 40 steps, CFG 4.5.").bind_visibility_from(
                             model_view, "state", lambda m: m.family == "flux2_klein")
-                        hint("Z-Image: Turbo samples 8 steps at CFG 1, Base 30 steps at CFG 4 with a negative prompt "
-                             "(the sampler's shift of 3 is built in). No turbo LoRA applies. Which one it is comes "
+                        hint("Z-Image: Turbo samples 8 steps at CFG 1. A new Base setup samples on Turbo too (the "
+                             "sampling model below); clear it to sample on Base: 25 steps at CFG 4 with a negative "
+                             "prompt (30 under Classic; the sampler's shift of 3 is built in). No turbo LoRA applies. Which one it is comes "
                              "from the model name (Z-Image variant, under Model and files); the training adapter is "
                              "on for Turbo only and off in samples."
                              ).bind_visibility_from(model_view, "state", lambda m: m.family == "zimage")
-                        hint("Anima: Base samples 20 steps at CFG 4.5 with the card's negative prompt; Anima Turbo, set as the "
-                             "sampling model below, takes 10 steps at CFG 1 (the sampler's shift of 3 is built in). No "
-                             "turbo LoRA applies."
+                        hint("Anima: a new setup samples on Anima Turbo, set as the sampling model below, in 10 steps at "
+                             "CFG 1; Base samples 20 steps at CFG 4.5 with the card's negative prompt (the sampler's "
+                             "shift of 3 is built in). No turbo LoRA applies."
                              ).bind_visibility_from(model_view, "state", lambda m: m.family == "anima")
                         hint("Ostris MGIT: samples render 30 steps at CFG 3.5 on the model itself (no turbo LoRA or "
                              "sampling LoRA applies), each step filling in more of the picture's hidden codes. The "
@@ -29580,7 +29674,8 @@ def build_page(local: bool = True):
         wizard.racers_loaded = False  # it reads the race rows in again
         if "base" in state:  # the loaded config first, as it was while the form's values were set (Reset: nothing
             f.restore_base(state["base"])  # loaded); a state saved before 4.74.1 has none and leaves it as it is
-        f.restore(state.get("form") or {}, explicit_arch=state.get("explicit_arch"))
+        # (a state saved before 5.32.0 keeps the old way of rendering previews, not the fresh page's)
+        f.restore(form_rules.classic_recipe(state.get("form") or {}), explicit_arch=state.get("explicit_arch"))
         train_adv_switch.value = bool(state.get("advanced"))  # (its handler sets the engine's Advanced state)
         wizard.set_up = bool(state.get("wizard_set_up"))  # false would put the recipe over the form on its first page
         wizard.named = form_trigger(wizard.w)
@@ -30592,8 +30687,9 @@ Ref2VA; circlestone-labs' image adapter before 3.15.0), on while
 your LoRA trains, off for samples and probes, never saved into the file (musubi-tuner saw one-frame LoRAs break up
 within about 50 steps without an adapter). The setup wizard suggests the recipe musubi-tuner and DiffSynth-Studio use:
 rank 16 (32 for styles), alpha = rank, learning rate 1e-4, adamw8bit, H3's own timesteps (*reference*: one base time,
-shift 12 for video), 1 MP buckets on a 32 px grid, EMA. Samples render on the plain model with lightx2v's 8-step turbo
-LoRA (CFG 1), or 30 steps without it.
+shift 12 for video), 1 MP buckets on a 32 px grid, EMA. Samples render on the plain model: a new setup with larryvrh's
+turbo LoRA at strength 0.75 (6 steps, CFG 1; 20 steps without it), a Classic one with lightx2v's 8-step turbo LoRA (30
+steps without it).
 
 Clip samples (*Frames per sample* above 1) on the FL2VA base can start on a picture: **Sample start pictures**
 (`sample_start_images`, one path per sample prompt) and, optionally, end on one: **Sample end pictures**
@@ -31088,6 +31184,7 @@ def new_ui_hooks():
                  history_rows=lambda runs: history_rows(runs), history_label=lambda r: history_label(r),
                  vast_run_costs=lambda: vast_run_costs(), probe_steps=lambda *a: probe_steps(*a),
                  sample_steps=lambda *a: sample_steps(*a), sample_media=lambda p: sample_media(p),
+                 grid_picture=lambda p, folder, px: sample_thumb(Path(p), grid_thumbs_dir(Path(folder)), px),
                  job_loras=lambda d: job_loras(d), group_job_loras=lambda r: group_job_loras(r),
                  job_zip=lambda j, k: _serve_job_zip(j, k), likeness_xlsx=lambda j: _serve_likeness_xlsx(j),
                  history_xlsx=lambda r: _serve_history_xlsx(r),
@@ -31160,6 +31257,37 @@ def new_ui_hooks():
                  key_stores=_key_stores())
 
 
+LOAD_ERROR: list[BaseException] = []  # what stopped PyTorch from loading (load_model_code); the server ends with it
+
+
+def load_model_code() -> None:
+    """Loads PyTorch and what the Train page asks it, in a thread started with the server: PyTorch takes longer to
+    import than everything else here together, so the pages answer meanwhile and only what needs it (the GPU list, a
+    model's family, the memory plan) waits for it. No module this file imports at its top may load it (tests). An
+    install whose PyTorch does not load still stops the WebUI, with the same error: the server is asked to end here,
+    and the main block raises it."""
+    try:
+        from rulztrainer import compiling
+
+        compiling.LAZY = True  # (the count below needs no torch.compile, whose import held up the first page by 1-2 s)
+        from rulztrainer import bodysim, dataset  # noqa: F401  (archs too: what the first questions need)
+    except Exception as e:  # noqa: BLE001
+        LOAD_ERROR.append(e)
+        app.shutdown()
+        return
+    finally:
+        gc.enable()  # (off since the main block's start)
+    # the memory plan's first count builds a model on the meta device, which spends seconds setting torch's meta
+    # kernels up once: done here, off the page, so the wizard's first refresh does not stall
+    adapter_extra_gb(TrainConfig())
+
+
+def start_model_code() -> None:
+    """load_model_code in its thread. Not a daemon thread: Python crashes when it ends while a thread is inside PyTorch,
+    so a WebUI quit in its first seconds lets this one finish first, before PyTorch's own clean-up at the end."""
+    threading.Thread(target=load_model_code, name="rulz-memplan").start()
+
+
 def background_mode(environ=None) -> bool:
     """RULZ_BACKGROUND is 1, true, yes or on (any case): a coding agent is testing the app, so --open opens no browser."""
     env = os.environ if environ is None else environ
@@ -31181,6 +31309,7 @@ if __name__ in {"__main__", "__mp_main__"}:
                          "the next free port: for a WebUI behind a reverse proxy, such as vast.ai's Instance Portal")
     a = ap.parse_args()
     port = _free_port(a.host, a.port, strict=a.strict_port)
+    gc.disable()  # until PyTorch is loaded too (load_model_code), as while the modules above loaded
     setup_theme()
     if a.tailscale:
         try:
@@ -31211,13 +31340,7 @@ if __name__ in {"__main__", "__mp_main__"}:
         SENDTO = SendTo()
         app.on_startup(SENDTO.start)
         app.on_shutdown(SENDTO.stop)
-    # the memory plan's first count builds a model on the meta device, which spends seconds setting torch's meta
-    # kernels up once: done here, off the page, so the wizard's first refresh does not stall
-    from rulztrainer import compiling
-
-    compiling.LAZY = True  # (the count needs no torch.compile, whose import held up the first page by 1-2 s)
-    app.on_startup(lambda: threading.Thread(target=adapter_extra_gb, args=(TrainConfig(),), name="rulz-memplan",
-                                            daemon=True).start())
+    app.on_startup(start_model_code)
     if VAST_INSTANCE is None:  # this computer looks after the vast.ai instances; an instance looks after itself
         app.on_startup(lambda: threading.Thread(target=fleet_loop, name="rulz-fleet", daemon=True).start())
         if vastui is not None:  # the account's credit once a minute, and the sends' beat every 3 s
@@ -31228,6 +31351,7 @@ if __name__ in {"__main__", "__mp_main__"}:
     def index(request: Request):
         # A real page function, not NiceGUI's script mode: script mode re-executes this file for every page load,
         # which reset the job globals, so a reload lost the running job.
+        keep_few_pages(ui.context.client)
         with collector_paused():
             build_page(local=is_local_viewer(request))
 
@@ -31241,3 +31365,5 @@ if __name__ in {"__main__", "__mp_main__"}:
     start_history_import()
     ui.run(host=a.host, port=port, title="RulZ AI Trainer", show=a.open and not background_mode(), reload=False, dark=True,
            favicon=ASSETS / "icon.png")
+    if LOAD_ERROR:
+        raise LOAD_ERROR[0]

@@ -9,6 +9,7 @@ No Qt imports here, so this module can be unit-tested on its own.
 """
 from __future__ import annotations
 
+import functools
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -259,6 +260,12 @@ def builtin_catalog() -> Catalog:
     path = Path(__file__).with_name("builtin_catalog.json")
     data = json.loads(path.read_text(encoding="utf-8"))
     return Catalog.from_data(data, source="built-in list")
+
+
+@functools.lru_cache(maxsize=1)
+def builtin_names() -> frozenset[str]:
+    """The option names of ``builtin_catalog()``, read once: the file ships with the app."""
+    return frozenset(spec.name for spec in builtin_catalog().options)
 
 
 def parse_introspection_output(text: str) -> dict | None:

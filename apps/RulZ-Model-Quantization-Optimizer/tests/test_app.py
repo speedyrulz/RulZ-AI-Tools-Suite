@@ -46,6 +46,12 @@ class ParseLogTest(unittest.TestCase):
         self.assertEqual(info["limit_usd"], 3.0)
         self.assertEqual((info["phase"], info["step"], info["steps"]), ("Measuring layers", 7, 120))
 
+    def test_block_test_progress(self):
+        info = jobs.parse_log("[mqo] block-removal test, single blocks, run 1/2 seed=1\n")
+        self.assertEqual((info["phase"], info["step"], info["steps"]), ("Testing single blocks", 1, 2))
+        info = jobs.parse_log("[mqo] block-removal test: 9 set(s)\n[mqo] block-removal test, sets, run 2/2 seed=4\n")
+        self.assertEqual((info["phase"], info["step"], info["steps"]), ("Testing sets of blocks", 2, 2))
+
     def test_phase_clears_steps_and_errors(self):
         info = jobs.parse_log("[mqo] calibration run 2/4 seed=3\n[mqo] verify mixed seed=1\nmqo: error: boom\n")
         self.assertEqual(info["phase"], "Verifying")
@@ -89,6 +95,26 @@ class CommandTest(unittest.TestCase):
                              ("inspect", ["C:/a b/m.safetensors"], None))
             self.assertEqual(server.build_command({"kind": "custom", "args": f'mqo run "{job}" --dry-run'}),
                              ("run", [str(job), "--dry-run"], str(job)))
+            self.assertEqual(server.build_command({"kind": "depth", "job_file": str(job)}), ("depth", [str(job)], str(job)))
+            self.assertEqual(server.build_command({"kind": "custom", "args": f'depth "{job}"'}),
+                             ("depth", [str(job)], str(job)))
+            self.assertEqual(
+                server.build_command({"kind": "blocks-prune", "model": "C:/m.safetensors", "drop": "6-11,13",
+                                      "out": "C:/o.safetensors"}),
+                ("blocks", ["prune", "C:/m.safetensors", "--drop=6-11,13", "--out", "C:/o.safetensors"], None))
+            self.assertEqual(
+                server.build_command({"kind": "blocks-lora", "lora": "C:/l.safetensors", "model": "C:/o.safetensors",
+                                      "out": "C:/l2.safetensors"}),
+                ("blocks", ["lora", "C:/l.safetensors", "--model", "C:/o.safetensors", "--out", "C:/l2.safetensors"],
+                 None))
+            self.assertEqual(
+                server.build_command({"kind": "blocks-prune", "model": "m", "out": "o",
+                                      "drop": "double_blocks:3, 4; single_blocks:5-9"})[1][2:4],
+                ["--drop=double_blocks:3, 4", "--drop=single_blocks:5-9"])
+            for missing in ({"kind": "blocks-prune", "model": "m", "out": "o"},
+                            {"kind": "blocks-lora", "lora": "l", "model": "m"}):
+                with self.assertRaises(ValueError):
+                    server.build_command(missing)
             with self.assertRaises(ValueError):
                 server.build_command({"kind": "verify", "job_file": str(job)})
             with self.assertRaises(ValueError):

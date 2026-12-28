@@ -1,4 +1,4 @@
-import type { LibraryItem } from '@shared/types'
+import type { WindowItem } from '@shared/ipc'
 import { Download, Images, Maximize2, Send, Tag, Trash2, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { BulkUpscaleDialog } from '../components/gallery/BulkUpscale'
@@ -23,17 +23,19 @@ export function BulkEdit({
   tagMany
 }: {
   selected: string[]
-  items: LibraryItem[]
+  items: WindowItem[]
   tags: string[]
   busy: boolean
   rateMany: (ids: string[], rating: number) => Promise<void>
   tagMany: (ids: string[], tag: string, mode: 'add' | 'remove') => Promise<void>
 }) {
   const [text, setText] = useState('')
+  const [chosen, setChosen] = useState('')
   // The tags the selected pictures carry; every tag when some of them are not on the loaded list, or the list would lie.
   const picked = new Set(selected)
   const loaded = items.filter((i) => picked.has(i.id))
   const removable = loaded.length === selected.length ? [...new Set(loaded.flatMap((i) => i.tags))].sort() : tags
+  const toRemove = removable.includes(chosen) ? chosen : ''
   const add = (): void => {
     const t = text.trim()
     if (!t || busy) return
@@ -67,25 +69,36 @@ export function BulkEdit({
         Add tag
       </Button>
       <Select
-        aria-label="Remove tag"
+        aria-label="Tag to remove from the selected pictures"
         className="h-8 w-36"
-        value=""
+        value={toRemove}
         disabled={removable.length === 0}
-        onChange={(e) => void tagMany(selected, e.target.value, 'remove')}
+        onChange={(e) => setChosen(e.target.value)}
       >
-        <option value="">Remove tag</option>
+        <option value="">Tag to remove</option>
         {removable.map((t) => (
           <option key={t} value={t}>
             {t}
           </option>
         ))}
       </Select>
+      <Button
+        size="sm"
+        disabled={!toRemove}
+        onClick={() => {
+          // Chosen for this once: it must not come back by itself for the next selection.
+          setChosen('')
+          void tagMany(selected, toRemove, 'remove')
+        }}
+      >
+        Remove tag
+      </Button>
     </fieldset>
   )
 }
 
 /** The selected ids as the gallery shows them; those not on the loaded list follow, in the order they were picked. */
-export function inListOrder(selected: string[], items: LibraryItem[]): string[] {
+export function inListOrder(selected: string[], items: WindowItem[]): string[] {
   const picked = new Set(selected)
   const listed = items.filter((i) => picked.has(i.id)).map((i) => i.id)
   const known = new Set(listed)

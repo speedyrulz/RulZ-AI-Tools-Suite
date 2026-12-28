@@ -40,7 +40,7 @@ prerequisite in Settings, on an app's page or in the install dialog, without ins
 Some things winget can't install, such as a GPU driver, or anything on a PC without winget. For those the launcher
 opens a step-by-step guide with a **Check again** button, and the app's install waits until the prerequisite is
 found. The book button next to a missing item opens the same guide at any time. If a prerequisite is still missing
-after the automatic install, the install stops and the guide opens. **Install anyway** in the install dialog lets you
+after the automatic install, the install stops and the guide opens. The checkbox **Install without ...** (it names what is missing) in the install dialog lets you
 go on without a required prerequisite.
 
 Checking again re-reads PATH, so programs installed while the launcher is open are found without restarting it.
@@ -58,4 +58,5 @@ says so:
 - **A llama.cpp build with `llama-server.exe`**, for [RulZ LLM Suite](LLM-Suite) (set in the app under Settings, Engine).
   [Rulz Training Captioner](Training-Captioner) and [RulZ Image Crawler](Image-Crawler) offer a llama.cpp download as an
   optional part of their install.
+  RulZ LLM Suite can also run models with Basalt on RTX 50-series cards; it [installs that itself](LLM-Suite-Basalt).
 - **Tailscale**, for the phone apps and for RulZ AI Trainer's *Tailscale remote access* launch option.

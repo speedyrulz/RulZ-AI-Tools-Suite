@@ -1,4 +1,5 @@
 // Tells a window that its folder changed. A watcher that is gone (folder removed, drive pulled) never ends the app.
+import type { FolderReader, Since } from './listing'
 import { isAtOrInside } from './paths'
 
 export interface WatcherLike {
@@ -7,8 +8,8 @@ export interface WatcherLike {
 }
 
 export interface WatchDeps {
-  /** fs.watch of one folder, not of what is below it. */
-  watch: (folder: string, changed: () => void) => WatcherLike
+  /** fs.watch of one folder, not of what is below it. Without a name anything may have changed. */
+  watch: (folder: string, changed: (event?: string, name?: string | null) => void) => WatcherLike
   /** Tells one window that this folder changed. */
   notify: (owner: number, folder: string) => void
   /** Fails while the folder cannot be reached. Without waiting on the main thread, as opening a watcher does. */
@@ -19,6 +20,8 @@ const QUIET_MS = 250
 /** With changes that never stop the window is told this often. */
 const AT_MOST_MS = 1000
 const RETRY_MS = 3000
+/** With more changed names than this the whole folder is read again. */
+const MOST_NAMES = 200
 
 interface Watched {
   folder: string
@@ -30,6 +33,18 @@ interface Watched {
   retry?: NodeJS.Timeout
   /** `reach` has not answered yet. */
   reaching?: boolean
+  /** The names that changed since `follow` was last called; null when anything may have. */
+  names: Set<string> | null
+  /** The rows of that listing. */
+  shown: Omit<Since, 'changed'> | null
+}
+
+/** One listing of a watched folder. */
+export interface Follow {
+  /** What need not be read again; null when everything must be read. */
+  since: Since | null
+  /** Takes the listing, for the next time. */
+  shown(listing: Awaited<ReturnType<FolderReader['list']>>): void
 }
 
 export class FolderWatchers {
@@ -48,7 +63,7 @@ export class FolderWatchers {
       clearTimeout(old.quiet)
     }
     if (folder === null) return
-    const w: Watched = { folder, watcher: null, held: 0 }
+    const w: Watched = { folder, watcher: null, held: 0, names: null, shown: null }
     this.windows.set(owner, w)
     for (const r of this.released) {
       if (!isAtOrInside(folder, r.folder)) continue
@@ -81,8 +96,28 @@ export class FolderWatchers {
     }
   }
 
+  /** The window is about to read its folder again. Call it before the reading begins: what changes from then on is for the next time. */
+  follow(owner: number, folder: string): Follow | null {
+    const w = this.windows.get(owner)
+    if (!w || w.folder !== folder) return null
+    const since = w.names && w.shown ? { ...w.shown, changed: w.names } : null
+    const names = w.watcher ? new Set<string>() : null
+    const at = Date.now()
+    w.names = names
+    w.shown = null
+    return {
+      since,
+      shown: (listing) => {
+        // not when something unknown happened meanwhile, or another reading has begun
+        if (names && w.names === names) w.shown = { folder: listing.path, id: listing.id, rows: new Map(listing.entries.map((e) => [e.name, e])), at }
+      }
+    }
+  }
+
   private letGo(w: Watched): void {
     clearTimeout(w.retry)
+    w.names = null
+    w.shown = null
     const watcher = w.watcher
     w.watcher = null
     try {
@@ -95,8 +130,8 @@ export class FolderWatchers {
   private take(owner: number, w: Watched): void {
     if (w.held > 0 || w.watcher) return
     try {
-      const watcher = this.deps.watch(w.folder, () => {
-        if (w.watcher === watcher) this.changed(owner, w)
+      const watcher = this.deps.watch(w.folder, (_event, name) => {
+        if (w.watcher === watcher) this.changed(owner, w, name)
       })
       w.watcher = watcher
       watcher.on('error', () => {
@@ -140,8 +175,10 @@ export class FolderWatchers {
     if (w && w.folder === folder) this.changed(owner, w)
   }
 
-  private changed(owner: number, w: Watched): void {
+  /** Without a name anything may have changed. */
+  private changed(owner: number, w: Watched, name?: string | null): void {
     if (this.windows.get(owner) !== w) return
+    if (!name || (w.names && w.names.add(name).size > MOST_NAMES)) w.names = w.shown = null
     const now = Date.now()
     w.firstChange ??= now
     clearTimeout(w.quiet)

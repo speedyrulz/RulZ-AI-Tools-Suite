@@ -39,7 +39,7 @@ from .export import (FPS_PRESETS, ExportSettings, ExportJob, exact_lossless_ok, 
                      lossless_can_rotate, lossless_end_ok, lossless_start_ok, has_extra_frame, can_hide_frame,
                      bad_name_chars, lacks_pts, made_up_lag)
 from . import joins, theme
-from .cliplist import (BatchExport, ClipEntry, ClipList, ClipListPanel, clean_store, entry_settings,
+from .cliplist import (BatchExport, ClipEntry, ClipList, ClipListPanel, clean_store, next_settings,
                        _file_stamp, _remove as remove_partial, shared_repair, video_key,
                        DONE, FAILED, NO_REPAIR, PENDING, QUEUED, RUNNING)
 from .dataset import DatasetItem, DatasetRun, caption, usable_prefix
@@ -48,6 +48,7 @@ from .filesrun import FilesRun
 from .fill import SKIPS, FillDialog, Planner
 from .framegrid import MODELS, FrameModel, frames_that_fit, model, rate_text, same_rate, seconds, snap, snap_down, valid
 from .frames import (FramesItem, FramesRun, estimate_bytes, fmt_bytes, frame_count, unique_dir)
+from .keyframes import clean_keyframes, load_keyframes, save_keyframes
 from .colormatch import ColorMatchDialog, apply_tables, clean_temp, write_cube_1d
 from .scenes import (DEFAULT_SENSITIVITY, SENSITIVITY, SENSITIVITY_LABELS, SceneScanThread, SceneScores,
                      clean_scores, load_scores, scenes_between)
@@ -70,6 +71,15 @@ from .defaults import (EncodeForm, background_mode, ASPECT_PRESETS, settings,
                        MAX_MODEL_FRAMES, load_frame_model, save_frame_model, load_keep_setup, save_keep_setup,
                        load_loop, save_loop, load_dataset, save_dataset)
 from .playlist import DIALOG_FILTER, Place, Playlist, path_key
+
+# The keys that work a control once Tab has reached it, though they are shortcuts of the window
+CONTROL_KEYS = (
+    (QPushButton, {Qt.Key_Space}),
+    (QRadioButton, {Qt.Key_Space, Qt.Key_Left, Qt.Key_Right}),
+    (QSlider, {Qt.Key_Left, Qt.Key_Right, Qt.Key_Home, Qt.Key_End, Qt.Key_PageUp, Qt.Key_PageDown}),
+    (QComboBox, {Qt.Key_Space, Qt.Key_Home, Qt.Key_End}),
+)
+
 
 def output_dir() -> str | None:
     """User-chosen default folder for clips and images, or None for 'next to the source'."""
@@ -148,13 +158,13 @@ def replace_file(src: str, dst: str, tries: int = 5, pause: float = 0.15) -> boo
 
 
 def clean_stale_files():
-    """Start-up clean-up: the clip lists, scene scans and sound envelopes of videos gone for
+    """Start-up clean-up: the clip lists, scene and keyframe scans and sound envelopes of videos gone for
     months. Runs in a background thread: checking whether a video on an unreachable network
     share still exists takes about 21 s per entry. Each one on its own, so one that fails does
     not stop the others; they only delete stale files. (The colour-match temp files are cleaned
     before the window opens instead: they are local, and a LUT taken into use again while a
     background clean-up looked at its old date could be deleted under an export.)"""
-    for clean in (clean_store, clean_scores, clean_envelopes):
+    for clean in (clean_store, clean_scores, clean_envelopes, clean_keyframes):
         try:
             clean()
         except Exception:  # noqa: BLE001
@@ -227,7 +237,8 @@ class _ProcThread(QThread):
 
 class ProbeThread(_ProcThread):
     """Reads the stream info (fast) and reports it, then scans the keyframes (reads the whole
-    file: about a second per 400 MB) and reports those, so the video shows before the scan ends."""
+    file: about a second per 400 MB; or takes what an earlier scan found) and reports those, so
+    the video shows before the scan ends."""
     done = Signal(object, int)                # info, token
     failed = Signal(str, int)                 # message, token
     keyframes = Signal(object, object, int)   # sorted keyframe pts, pts -> dts, token
@@ -239,6 +250,7 @@ class ProbeThread(_ProcThread):
 
     def run(self):
         try:
+            stamp = _file_stamp(self.path)
             info = probe_streams(self.path, self._started)
         except (RuntimeError, ValueError, OSError) as e:   # (what a file that is no usable video gives)
             if self._cancelled:
@@ -252,8 +264,11 @@ class ProbeThread(_ProcThread):
         if self._cancelled:
             return
         try:
-            kfs, dts = scan_keyframes(self.path, self._started, lambda: self._cancelled,
-                                      needs_clock_check(info), avi_reordered(info))
+            stored = load_keyframes(info)
+            kfs, dts = stored or scan_keyframes(self.path, self._started, lambda: self._cancelled,
+                                                needs_clock_check(info), avi_reordered(info))
+            if stored is None and not self._cancelled:     # (a scan that was stopped is not whole)
+                save_keyframes(info, kfs, dts, stamp)
         except Exception as e:  # noqa: BLE001
             if not self._cancelled:
                 self.keyframes_failed.emit(str(e), self.token)
@@ -806,11 +821,12 @@ class MainWindow(QMainWindow):
         self.frame_label = QLabel("")
         self.kf_label = QLabel("")
         self.status = self.statusBar()
+        self._player_icons: dict[QPushButton, QStyle.StandardPixmap] = {}   # drawn again on a theme switch
         self.b_mute = QPushButton()
         self.b_mute.setCheckable(True)
         self.b_mute.setChecked(self.audio_out.isMuted())
         self.b_mute.setToolTip("Mute (M)")
-        self.b_mute.setFocusPolicy(Qt.NoFocus)
+        self.b_mute.setAccessibleName("Mute")
         self.b_mute.toggled.connect(self._set_muted)
         self._update_mute_icon()
         self.b_loop = QPushButton("Loop  [P]")
@@ -818,35 +834,36 @@ class MainWindow(QMainWindow):
         self.b_loop.setChecked(load_loop())
         self.b_loop.setToolTip("Play the clip over and over: the Fixed length clip, else what is marked with In and "
                                "Out, else the whole video")
-        self.b_loop.setFocusPolicy(Qt.NoFocus)
         self.b_loop.toggled.connect(save_loop)
         self.vol_slider = QSlider(Qt.Horizontal)
         self.vol_slider.setRange(0, 100)
         self.vol_slider.setValue(int(round(self.audio_out.volume() * 100)))
         self.vol_slider.setFixedWidth(110)
-        self.vol_slider.setFocusPolicy(Qt.NoFocus)
         self.vol_slider.setToolTip("Volume")
+        self.vol_slider.setAccessibleName("Volume")
         self.vol_slider.valueChanged.connect(self._set_volume)
-
-        st = self.style()
 
         def btn(text, tip, slot, icon=None, checkable=False):
             b = QPushButton(text)
-            if icon is not None:
-                b.setIcon(st.standardIcon(icon))
+            if icon == QStyle.SP_DialogSaveButton:   # (it has colours of its own)
+                b.setIcon(self.style().standardIcon(icon))
+            elif icon is not None:
+                self._set_player_icon(b, icon)
             b.setToolTip(tip)
+            if len(text) < 3:   # an icon or arrows: its name is what the tooltip says, without the key
+                b.setAccessibleName(tip.split(" (")[0])
             b.setCheckable(checkable)
             if checkable:
                 b.toggled.connect(slot)
             else:
                 b.clicked.connect(slot)
-            b.setFocusPolicy(Qt.NoFocus)
             return b
 
         self.b_start = btn("", "Go to start (Home)", self.go_start, QStyle.SP_MediaSkipBackward)
         self.b_prev_kf = btn("◀K", "Previous keyframe (Shift+Left)", self.prev_keyframe)
         self.b_prev = btn("◀", "Previous frame (Left)", self.step_back)
         self.b_play = btn("", "Play / pause (Space)", self.toggle_play, QStyle.SP_MediaPlay)
+        self.b_play.setAccessibleName("Play")
         self.b_next = btn("▶", "Next frame (Right)", self.step_forward)
         self.b_next_kf = btn("K▶", "Next keyframe (Shift+Right)", self.next_keyframe)
         self.b_end = btn("", "Go to end (End)", self.go_end, QStyle.SP_MediaSkipForward)
@@ -871,7 +888,6 @@ class MainWindow(QMainWindow):
                             "Write every frame of the selection as a PNG into a folder of its own in the "
                             "output folder, with the rotation, flip, crop, scale, colour match and "
                             "distortion repair as they are now", self.save_all_frames)
-        self.b_quick.setObjectName("primary")
         self.b_export.setObjectName("primary")
         self.b_add = btn("Add to list  [A]", "Keep this selection, with the rotation, flip, crop, colour match "
                          "and distortion repair as they are now, in the clip list for a batch export",
@@ -903,7 +919,6 @@ class MainWindow(QMainWindow):
         self.qx_progress.setRange(0, 1000)
         self.qx_progress.setFixedWidth(180)
         self.qx_cancel = QPushButton("Cancel")
-        self.qx_cancel.setFocusPolicy(Qt.NoFocus)
         self.qx_cancel.clicked.connect(self._quick_cancel)
         # the scene-cut search has its own progress (it can run beside an export)
         self.sc_label = QLabel("Finding scene cuts")
@@ -912,7 +927,6 @@ class MainWindow(QMainWindow):
         self.sc_progress.setFixedWidth(120)
         self.sc_cancel = QPushButton("Stop")
         self.sc_cancel.setToolTip("Stop finding scene cuts")
-        self.sc_cancel.setFocusPolicy(Qt.NoFocus)
         self.sc_cancel.clicked.connect(self._scene_cancel)
         for wdg in (self.sc_label, self.sc_progress, self.sc_cancel,
                     self.qx_label, self.qx_progress, self.qx_cancel):
@@ -1005,6 +1019,11 @@ class MainWindow(QMainWindow):
         self.model_rate.setToolTip("Frame rate of the exported clip (e.g. 24 or 24000/1001)")
         self.model_rate.setVisible(False)
         self.model_rate.editingFinished.connect(self._custom_rate_entered)
+        for box, name in ((self.aspect_combo, "Aspect"), (self.aspect_edit, "Custom aspect"),
+                          (self.out_w, "Output width"), (self.out_h, "Output height"),
+                          (self.len_sec, "Fixed length in seconds"), (self.len_frames, "Fixed length in frames"),
+                          (self.model_combo, "Frames for"), (self.model_rate, "Frame rate")):
+            box.setAccessibleName(name)
         self.sel_label = QLabel("")
         # move the fixed-length selection box (mirrors the playback buttons)
         self.b_sel_start = btn("", "Move clip to start of video (Ctrl+Home)",
@@ -1272,25 +1291,27 @@ class MainWindow(QMainWindow):
     def _setup_focus(self):
         """Keep keyboard focus on the video so the single-key shortcuts keep working.
 
-        Text/number fields only take focus when clicked, and hand it back as soon
-        as the user finishes editing (Enter, Escape, picking a combo entry).
+        Text/number fields only take focus when clicked or reached with Tab, and hand it back as soon
+        as the user finishes editing (Enter, Escape, picking a combo entry). Buttons, radio buttons and
+        the volume take it from Tab alone; Escape hands it back.
         """
+        self._tabbed = None   # the control the focus is on, when Tab brought it there
         self.view.setFocusPolicy(Qt.StrongFocus)
         self.timeline.setFocusPolicy(Qt.ClickFocus)
         self._inputs = (self.aspect_combo, self.aspect_edit, self.out_w, self.out_h,
                         self.len_sec, self.len_frames, self.model_combo, self.model_rate)
         for wdg in self._inputs:
-            wdg.setFocusPolicy(Qt.ClickFocus)
+            wdg.setFocusPolicy(Qt.ClickFocus | Qt.TabFocus)
             wdg.installEventFilter(self)
-        for rb in (self.rb_native, self.rb_scale):
-            rb.setFocusPolicy(Qt.NoFocus)
         for sb in (self.out_w, self.out_h, self.len_sec, self.len_frames, self.aspect_edit, self.model_rate):
-            sb.editingFinished.connect(self._release_focus)
+            sb.editingFinished.connect(functools.partial(self._edited, sb))
         for combo in (self.aspect_combo, self.model_combo):
-            combo.activated.connect(lambda _: self._release_focus())
-        for b in self.findChildren(QPushButton):  # a click doesn't ring a button; Tab still reaches it
-            if b.focusPolicy() == Qt.StrongFocus:
-                b.setFocusPolicy(Qt.TabFocus)
+            combo.activated.connect(functools.partial(self._picked, combo))
+        # a click doesn't ring a button; Tab still reaches it
+        for w in (*self.findChildren(QPushButton), self.rb_native, self.rb_scale, self.vol_slider):
+            w.setFocusPolicy(Qt.TabFocus)
+            w.installEventFilter(self)
+        self.clip_panel.tree.installEventFilter(self)
         self.view.setFocus()
         # A paused frame is scaled for the view's size: render it again after a resize (maximize),
         # or it stays upscaled and blurry until the next step.
@@ -1301,13 +1322,39 @@ class MainWindow(QMainWindow):
     def _release_focus(self):
         self.view.setFocus()
 
+    def _edited(self, box, *_):
+        """Enter in a field, or the focus left it: not back to the video when it went on to another control."""
+        now = QApplication.focusWidget()
+        if now is None or now is box or now.window() is not self:
+            self._release_focus()
+
+    def _picked(self, combo, *_):
+        """An entry was picked. (The arrow keys pick one with every press: after Tab the focus stays. "Custom…"
+        has already given it to the box for the ratio.)"""
+        if self._tabbed is not combo and not self.aspect_edit.hasFocus():
+            self._release_focus()
+
     def eventFilter(self, obj, ev):
+        if ev.type() == QEvent.ShortcutOverride and not ev.modifiers() & ~Qt.KeypadModifier:
+            # these keys work the control that has the focus; everywhere else they play and step
+            for kind, keys in CONTROL_KEYS:
+                if isinstance(obj, kind) and ev.key() in keys:
+                    ev.accept()
+                    return True
+        if ev.type() == QEvent.FocusIn and ev.reason() not in (Qt.PopupFocusReason, Qt.ActiveWindowFocusReason):
+            self._tabbed = obj if ev.reason() in (Qt.TabFocusReason, Qt.BacktabFocusReason) else None
+        if ev.type() == QEvent.FocusOut and self.isVisible() and not (obj.isVisible() and obj.isEnabled()):
+            QTimer.singleShot(0, self._release_focus)   # (Qt would move on to whatever control comes next)
+        if ev.type() == QEvent.KeyPress and ev.key() in (Qt.Key_Return, Qt.Key_Enter) and isinstance(obj, QPushButton):
+            if not ev.isAutoRepeat():
+                obj.click()
+            return True
         if (ev.type() == QEvent.ShortcutOverride and obj in self._inputs
                 and ev.key() in (Qt.Key_PageUp, Qt.Key_PageDown) and not ev.modifiers() & Qt.ControlModifier):
             # a number box steps by 10 on Page Up/Down; the scene-cut keys wait (with Ctrl: next and previous video)
             ev.accept()
             return True
-        if ev.type() == QEvent.KeyPress and ev.key() == Qt.Key_Escape and obj in self._inputs:
+        if ev.type() == QEvent.KeyPress and ev.key() == Qt.Key_Escape and obj is not self.view:
             self._release_focus()
             return True
         if ev.type() == QEvent.Resize and (obj is self.view or obj is self.end_view):
@@ -1480,6 +1527,8 @@ class MainWindow(QMainWindow):
         if theme.mode() == mode:
             return
         theme.apply_mode(QApplication.instance(), mode)
+        for b, icon in self._player_icons.items():
+            self._set_player_icon(b, icon)
         self.brand_logo.setPixmap(theme.logo_pixmap(22))
         self.timeline.update()
         self.wave.update()
@@ -2069,6 +2118,8 @@ class MainWindow(QMainWindow):
         self._apply_aspect(expand=self._aspect_pick_expands)
 
     def _custom_aspect_entered(self):
+        if not self.aspect_edit.isModified() and QApplication.focusWidget() not in (None, self.aspect_edit):
+            return   # (Tab only passed through: applying the ratio again could move a typed output size)
         try:
             parse_aspect(self.aspect_edit.text())
         except ValueError:
@@ -2685,13 +2736,15 @@ class MainWindow(QMainWindow):
         self._start_clock(self.dec.time)
         # tick at twice the frame rate so frames land close to the audio clock
         self.play_timer.start(max(int(500 / self.info.fps), 4))
-        self.b_play.setIcon(self.style().standardIcon(QStyle.SP_MediaPause))
+        self._set_player_icon(self.b_play, QStyle.SP_MediaPause)
+        self.b_play.setAccessibleName("Pause")
 
     def stop(self):
         self.play_timer.stop()
         if self.player.playbackState() == QMediaPlayer.PlayingState:
             self.player.pause()
-        self.b_play.setIcon(self.style().standardIcon(QStyle.SP_MediaPlay))
+        self._set_player_icon(self.b_play, QStyle.SP_MediaPlay)
+        self.b_play.setAccessibleName("Play")
 
     # --- audio / clock
     def _audio_status(self, st):
@@ -2710,8 +2763,12 @@ class MainWindow(QMainWindow):
         self._update_mute_icon()
 
     def _update_mute_icon(self):
-        icon = QStyle.SP_MediaVolumeMuted if self.b_mute.isChecked() else QStyle.SP_MediaVolume
-        self.b_mute.setIcon(self.style().standardIcon(icon))
+        self._set_player_icon(self.b_mute,
+                              QStyle.SP_MediaVolumeMuted if self.b_mute.isChecked() else QStyle.SP_MediaVolume)
+
+    def _set_player_icon(self, b: QPushButton, icon: QStyle.StandardPixmap):
+        self._player_icons[b] = icon
+        b.setIcon(theme.tinted_icon(self.style().standardIcon(icon)))
 
     def _set_volume(self, v: int):
         self.audio_out.setVolume(v / 100)
@@ -3304,7 +3361,7 @@ class MainWindow(QMainWindow):
             if id(e) not in chosen:
                 continue
             try:
-                s = entry_settings(self.info, e, ExportSettings(), False)
+                s = next_settings(reuse, self.info, e, ExportSettings(), False)
                 s.repair, reuse = shared_repair(reuse, self.info, e, s.repair)
             except Exception as err:  # noqa: BLE001 - e.g. a repair that needs OpenCV: that clip is left out
                 skipped.append(str(err) or type(err).__name__)

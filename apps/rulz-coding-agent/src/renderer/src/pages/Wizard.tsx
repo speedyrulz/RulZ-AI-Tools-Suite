@@ -47,7 +47,7 @@ export function Wizard() {
               <span
                 className={cn(
                   'flex size-6 items-center justify-center rounded-full text-xs font-semibold',
-                  i < step ? 'bg-accent text-accent-fg' : i === step ? 'border-2 border-accent text-accent' : 'border border-border text-faint'
+                  i < step ? 'bg-accent text-accent-fg' : i === step ? 'border-2 border-accent text-accent-text' : 'border border-border text-faint'
                 )}
               >
                 {i + 1}
@@ -87,7 +87,7 @@ export function Wizard() {
                 A coding model works best. Qwen3-Coder is a great choice. Models marked “ready” are already loaded; others load when you start your
                 first task.
               </p>
-              <ModelSelect models={connection.models} value={model} onChange={setModel} />
+              <ModelSelect label="AI model" models={connection.models} value={model} onChange={setModel} />
             </div>
           )}
 
@@ -106,7 +106,7 @@ export function Wizard() {
             <div className="space-y-4">
               <h1 className="font-[family-name:var(--font-display)] text-xl font-semibold">Name your first project</h1>
               <p className="text-sm text-muted">Each project gets its own folder. You can make as many as you like.</p>
-              <Input value={name} onChange={(e) => setName(e.target.value)} className="h-10 text-sm" autoFocus onKeyDown={(e) => e.key === 'Enter' && name.trim() && void finish(true)} />
+              <Input aria-label="Project name" value={name} onChange={(e) => setName(e.target.value)} className="h-10 text-sm" autoFocus onKeyDown={(e) => e.key === 'Enter' && name.trim() && void finish(true)} />
               <div className="flex items-center justify-between gap-3 text-xs text-muted">
                 <span className="truncate">Folder: {folder}</span>
                 <Button

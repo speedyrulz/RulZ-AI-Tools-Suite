@@ -26,6 +26,7 @@
   --link: #ff5961;
   --accent-text: #ff6b72;
   --warn-text: #fcd679;
+  --ok-text: #86efac;
   --danger-text: #ff8a8e;
   --danger-bg: #3a0c0f;
   --danger-border: #6b1418;
@@ -64,6 +65,7 @@
   --link: #d0000b;
   --accent-text: #c8000b;
   --warn-text: #8a5300;
+  --ok-text: #166534;
   --danger-text: #b4000a;
   --danger-bg: #fdecec;
   --danger-border: #f5b8bb;
@@ -103,6 +105,7 @@
   --color-link: var(--link);
   --color-accent-text: var(--accent-text);
   --color-warn-text: var(--warn-text);
+  --color-ok-text: var(--ok-text);
   --color-danger-text: var(--danger-text);
   --color-danger-bg: var(--danger-bg);
   --color-danger-border: var(--danger-border);
@@ -227,6 +230,18 @@ body {
 .md table,
 .md blockquote {
   margin: 0 0 1em;
+}
+/* A README whose blocks are still being laid out a few at a time (lib/readmeLayout.ts): one that is not in view has a
+   guessed height. Only blocks that look the same as boxes of their own: the slash before a heading would be cut off, and
+   the margins inside an open <details> or a <div> would not reach out of it. */
+.md-parts > :is(p, ul, ol, pre, table, blockquote, details:not([open])) {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 60px;
+}
+/* There the end of a list has the list's own margin, not one more from its last item: the two are one in the finished
+   page, and would add up in a box of its own. (Not for good: text may follow a code block that ends an item.) */
+.md-parts li:last-child > :is(p, ul, ol, pre, table, blockquote):last-child {
+  margin-bottom: 0;
 }
 .md h1,
 .md h2,

@@ -7,6 +7,7 @@ import { builtinValues, fillPrompt, promptFields, type PromptField, type SavedPr
 import { errorMessage, invoke } from '../../lib/api'
 import { cn } from '../../lib/format'
 import { usePrompts } from '../../stores/prompts'
+import { ConfirmDialog } from '../remote/ConfirmDialog'
 import { Button, Dialog, Field, Input, Textarea } from '../ui'
 
 /** The list shown while the chat box holds "/something". */
@@ -117,6 +118,9 @@ export function PromptLibraryDialog() {
   const [title, setTitle] = useState('')
   const [text, setText] = useState('')
   const [dirty, setDirty] = useState(false)
+  /** What goes on once you agree to drop the changed text. */
+  const [leaving, setLeaving] = useState<(() => void) | null>(null)
+  const [deleting, setDeleting] = useState<{ id: string; title: string } | null>(null)
   const titleRef = useRef<HTMLInputElement>(null)
 
   const pick = (p: SavedPrompt | null, newText = ''): void => {
@@ -133,6 +137,8 @@ export function PromptLibraryDialog() {
     // Only when the dialog opens.
   }, [open])
 
+  const leave = (go: () => void): void => (dirty ? setLeaving(() => go) : go())
+
   const fields = promptFields(text)
   const doSave = async (): Promise<void> => {
     const saved = await save({ id: selected ?? '', title, text })
@@ -145,7 +151,7 @@ export function PromptLibraryDialog() {
   return (
     <Dialog
       open={open}
-      onOpenChange={(o) => !o && close()}
+      onOpenChange={(o) => !o && leave(close)}
       className="w-[min(880px,calc(100vw-32px))]"
       title={
         <span className="flex items-center gap-2">
@@ -185,7 +191,7 @@ export function PromptLibraryDialog() {
             <Download size={14} /> Export
           </Button>
           <div className="flex-1" />
-          <Button variant="ghost" onClick={close}>
+          <Button variant="ghost" onClick={() => leave(close)}>
             Close
           </Button>
         </>
@@ -193,7 +199,7 @@ export function PromptLibraryDialog() {
     >
       <div className="flex h-[52vh] min-h-72 gap-4">
         <div className="flex w-56 shrink-0 flex-col gap-2">
-          <Button size="sm" onClick={() => pick(null)}>
+          <Button size="sm" onClick={() => leave(() => pick(null))}>
             <Plus size={13} /> New prompt
           </Button>
           <div className="min-h-0 flex-1 overflow-y-auto rounded-md border border-border">
@@ -201,7 +207,7 @@ export function PromptLibraryDialog() {
             {list.map((p) => (
               <button
                 key={p.id}
-                onClick={() => pick(p)}
+                onClick={() => leave(() => pick(p))}
                 aria-current={selected === p.id ? 'true' : undefined}
                 className={cn('block w-full truncate px-3 py-1.5 text-left text-[13px]', selected === p.id ? 'bg-accent-soft/60' : 'hover:bg-hover/60')}
               >
@@ -228,15 +234,7 @@ export function PromptLibraryDialog() {
               {fields.length ? `Fields: ${fields.map((f) => (f.builtin ? `${f.name} (fills itself)` : f.default ? `${f.name} = ${f.default}` : f.name)).join(', ')}` : 'No fields'}
             </span>
             {selected && (
-              <Button
-                size="sm"
-                variant="ghost"
-                onClick={async () => {
-                  const id = selected
-                  await remove(id)
-                  pick(usePrompts.getState().list[0] ?? null)
-                }}
-              >
+              <Button size="sm" variant="ghost" onClick={() => setDeleting({ id: selected, title: list.find((p) => p.id === selected)?.title ?? title })}>
                 <Trash2 size={13} /> Delete
               </Button>
             )}
@@ -246,6 +244,34 @@ export function PromptLibraryDialog() {
           </div>
         </div>
       </div>
+      <ConfirmDialog
+        open={!!leaving}
+        title="Discard your changes?"
+        lines={['The text you changed is not saved. If you go on, it is lost.']}
+        confirmLabel="Discard"
+        variant="danger"
+        onCancel={() => setLeaving(null)}
+        onConfirm={() => {
+          setLeaving(null)
+          leaving?.()
+        }}
+      />
+      <ConfirmDialog
+        open={!!deleting}
+        title="Delete this prompt?"
+        lines={[`“${deleting?.title}” is deleted for good.`]}
+        confirmLabel="Delete"
+        variant="danger"
+        onCancel={() => setDeleting(null)}
+        onConfirm={async () => {
+          if (!deleting) return
+          setDeleting(null)
+          await remove(deleting.id)
+          // Still there: it could not be deleted, and the text on the right stays.
+          const left = usePrompts.getState().list
+          if (!left.some((p) => p.id === deleting.id)) pick(left[0] ?? null)
+        }}
+      />
     </Dialog>
   )
 }

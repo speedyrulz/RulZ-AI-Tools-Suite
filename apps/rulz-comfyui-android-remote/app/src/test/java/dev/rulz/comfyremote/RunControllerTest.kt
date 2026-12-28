@@ -1,15 +1,25 @@
 package dev.rulz.comfyremote
 
 import android.content.ContentResolver
-import dev.rulz.comfy.client.JobProgress
+import dev.rulz.comfy.client.ComfyApi
+import dev.rulz.comfy.client.KjPreview
 import dev.rulz.comfy.client.SocketEvent
 import dev.rulz.comfy.client.jsonObjectOf
-import dev.rulz.comfy.core.workflow.ValueKey
+import dev.rulz.comfy.core.ServerAddress
 import java.io.File
+import java.io.IOException
+import java.nio.file.Files
+import java.util.Base64
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
@@ -22,150 +32,239 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
-import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonPrimitive
+import okhttp3.Interceptor
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 
-/** The real controller of a run screen against a local stand-in server, on one thread that plays the app's main thread. */
+/** The real controller with a stand-in server and one thread in the place of Android's main thread. */
 class RunControllerTest {
-    private val seed = ValueKey(null, "1", "seed")
-    private val text = ValueKey(null, "1", "text")
+    /** Every workflow is one Loader node; its definition lists [models]. */
+    private class FakeServer : Interceptor {
+        val definitionsAsked = CopyOnWriteArrayList<String>()
+        @Volatile var models = listOf("a.safetensors")
+        /** While set, node definitions are asked for but not answered. */
+        @Volatile var hold: CountDownLatch? = null
 
-    private class Phone(val server: FakeComfy, val folder: File, val scope: CoroutineScope) {
-        val events = MutableSharedFlow<SocketEvent>()
-        val session = Session(server.api, "client", events, MutableStateFlow(ServerSettings()))
-
-        suspend fun open(): RunController {
-            val controller = RunController(scope, session, "one.json", OverrideStore(File(folder, "overrides")), LayoutStore(File(folder, "layouts")),
-                PhoneFiles(object : ContentResolver(null) {}), File(folder, "cache")) {}
-            controller.until { !it.loading }
-            assertNull(controller.state.value.loadError)
-            events.subscriptionCount.first { it > 0 }
-            return controller
-        }
-
-        suspend fun event(type: String, data: String) = events.emit(SocketEvent.Message(type, jsonObjectOf(data)))
-    }
-
-    private fun phone(test: suspend Phone.() -> Unit) = runBlocking {
-        val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
-        val folder = kotlin.io.path.createTempDirectory("comfyremote").toFile()
-        val scope = CoroutineScope(SupervisorJob() + main)
-        try {
-            FakeComfy().use { server -> withContext(main) { Phone(server, folder, scope).test() } }
-        } finally {
-            scope.cancel()
-            main.close()
-            folder.deleteRecursively()
+        override fun intercept(chain: Interceptor.Chain): Response {
+            val path = chain.request().url.encodedPath
+            val answer =
+                when {
+                    path.startsWith("/userdata/") -> GRAPH
+                    path.startsWith("/object_info/") -> {
+                        val list = models.joinToString(",") { "\"$it\"" }
+                        definitionsAsked += path.substringAfterLast('/')
+                        if (hold?.await(20, TimeUnit.SECONDS) == false) throw IOException("never answered")
+                        """{"Loader":{"input":{"required":{"name":[[$list]]}},"output":[],"output_node":true,"display_name":"Load"}}"""
+                    }
+                    path == "/prompt" -> """{"prompt_id":"ignored","number":1,"node_errors":{}}"""
+                    else -> "{}"
+                }
+            return Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK").body(answer.toResponseBody()).build()
         }
     }
 
-    /** Presses Run and waits until every run has been sent. */
-    private suspend fun RunController.runAndWait() {
-        run()
-        until { !it.queueing }
-    }
-
-    @Test
-    fun aValueTypedWhileARunIsBeingSentIsKept() = phone {
-        val controller = open()
-        // Typed on the phone while the server is still busy with the request.
-        server.onPrompt = { runBlocking(scope.coroutineContext) { controller.setValue(seed, JsonPrimitive(777)) } }
-        controller.runAndWait()
-        assertEquals<JsonElement?>(JsonPrimitive(777), controller.state.value.values[seed])
-        server.onPrompt = {}
-        controller.runAndWait()
-        assertEquals(listOf(100, 777).map(::JsonPrimitive), server.sent.map { it["seed"] })
-        assertEquals<JsonElement?>(JsonPrimitive(778), controller.state.value.values[seed], "an untouched seed still moves on")
-    }
-
-    @Test
-    fun aPastRunLoadedWhileARunIsBeingSentStaysAsItWas() = phone {
-        val controller = open()
-        val past = jsonObjectOf(
-            """{"nodes":[{"id":1,"type":"Sampler","mode":0,"widgets_values_named":{"seed":100,"control_after_generate":"increment","text":"a dog"}}],"links":[]}""",
+    private val server = FakeServer()
+    private val events = MutableSharedFlow<SocketEvent>(extraBufferCapacity = 64)
+    private val session =
+        Session(
+            ComfyApi(ServerAddress.parse("http://127.0.0.1:1").getOrThrow(), OkHttpClient.Builder().addInterceptor(server).build()),
+            "client", events, MutableStateFlow(ServerSettings()),
         )
-        server.onPrompt = {
-            runBlocking(scope.coroutineContext) {
-                controller.reuse(past, null)
-                controller.until { it.info != null }
-            }
+    private val dir: File = Files.createTempDirectory("controller").toFile()
+    private val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+    private val scope = CoroutineScope(main + SupervisorJob())
+
+    @AfterTest
+    fun stop() {
+        server.hold?.countDown()
+        scope.cancel()
+        main.close()
+        dir.deleteRecursively()
+    }
+
+    /** Opens the workflow [path] and does [then] before anything else can happen, as a tap does. */
+    private suspend fun open(path: String, then: RunController.() -> Unit = {}): RunController =
+        withContext(main) {
+            RunController(
+                scope, session, path, OverrideStore(File(dir, "values")), LayoutStore(File(dir, "layouts")),
+                PhoneFiles(object : ContentResolver(null) {}), File(dir, "previews"),
+            ) {}.also(then)
         }
-        controller.runAndWait()
-        assertEquals<Map<ValueKey, JsonElement>>(mapOf(text to JsonPrimitive("a dog")), controller.state.value.values, "the past run had the same seed, and is to be run again with it")
+
+    /** The screen's state as soon as [ready] holds. */
+    private suspend fun RunController.until(what: String, ready: (RunUiState) -> Boolean): RunUiState =
+        try {
+            withTimeout(15_000) { state.first(ready) }
+        } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
+            throw AssertionError("Never happened: $what. The state is ${state.value}")
+        }
+
+    private suspend fun RunController.loaded(): RunUiState = until("the workflow is loaded") { !it.loading }.also { assertNull(it.loadError) }
+
+    private fun choices(state: RunUiState): List<String> = assertNotNull(state.form).fields.single().choices.map { it.toString().trim('"') }
+
+    /** Everything the main thread had to do by now is done. */
+    private suspend fun settled() = withContext(main) {}
+
+    // region Node definitions
+
+    @Test
+    fun aSecondWorkflowWithTheSameNodesOpensWithoutWaitingForThem() = runBlocking {
+        open("a.json").loaded()
+        val latch = CountDownLatch(1)
+        server.hold = latch
+        server.models = listOf("a.safetensors", "new.safetensors")
+        val second = open("b.json")
+        assertEquals(listOf("a.safetensors"), choices(second.loaded()), "the server has not answered yet")
+        // They are still asked for, so a model added since then shows without a reload.
+        latch.countDown()
+        second.until("the new model is in the list") { "new.safetensors" in choices(it) }
+        assertEquals(listOf("Loader", "Loader"), server.definitionsAsked.toList())
     }
 
     @Test
-    fun runsThatAreNotOverAreNeverForgotten() = phone {
-        val controller = open()
-        controller.setBatchCount(32)
-        controller.runAndWait()
-        assertEquals((32 downTo 1).toList(), controller.state.value.runs.map { it.number })
-        for (id in controller.promptIds()) event("execution_success", """{"prompt_id":"$id"}""")
-        controller.setBatchCount(1)
-        controller.runAndWait()
-        assertEquals((33 downTo 14).toList(), controller.state.value.runs.map { it.number }, "of the finished ones only the newest are kept")
+    fun reusingAPastRunsSettingsDoesNotWaitForTheDefinitionsEither() = runBlocking {
+        fun past(model: String) = jsonObjectOf(GRAPH.replace("a.safetensors", model))
+        fun models(state: RunUiState) = state.values.values.map { it.toString().trim('"') }
+        open("a.json").loaded()
+        val latch = CountDownLatch(1)
+        server.hold = latch
+        // In a workflow that opens for it, and in one that is open.
+        val controller = open("b.json") { reuse(past("one.safetensors"), null) }
+        assertEquals(listOf("one.safetensors"), models(controller.until("the first run's values are in place") { !it.reusing }))
+        withContext(main) { controller.reuse(past("two.safetensors"), null) }
+        assertEquals(listOf("two.safetensors"), models(controller.until("the second run's values are in place") { !it.reusing }))
+        latch.countDown()
     }
 
     @Test
-    fun resultsMadeWhileThePhoneWasAwayAreFilledInWhenTheRunEnds() = phone {
-        val controller = open()
-        controller.runAndWait()
-        val id = controller.promptIds().single()
-        event("execution_start", """{"prompt_id":"$id"}""")
-        // The connection was away while node 8 saved its picture.
-        events.emit(SocketEvent.Opened)
-        // What it asks the server then comes too early to see the results.
-        withTimeout(10_000) { while (server.requests.none { it == "GET /api/jobs/$id" }) delay(10) }
-        event("executed", """{"prompt_id":"$id","node":"9","output":{"images":[{"filename":"late.png"}]}}""")
-        server.history[id] =
-            """{"outputs":{"8":{"images":[{"filename":"early.png"}]},"9":{"images":[{"filename":"late.png"}]}},"status":{"status_str":"success","completed":true,"messages":[]}}"""
-        event("execution_success", """{"prompt_id":"$id"}""")
-        controller.until { it.runs.single().progress.outputs.size == 2 }
-        assertEquals(JobProgress.Phase.SUCCEEDED, controller.state.value.runs.single().progress.phase)
+    fun reloadShowsNothingOlderThanTheTap() = runBlocking {
+        val controller = open("a.json")
+        controller.loaded()
+        server.models = listOf("a.safetensors", "new.safetensors")
+        withContext(main) { controller.reload() }
+        assertEquals(listOf("a.safetensors", "new.safetensors"), choices(controller.loaded()))
+        settled()
+        assertEquals(2, server.definitionsAsked.size, "one request for the opening, one for the reload")
     }
 
     @Test
-    fun aJobWhoseAnswerWasLostIsFollowedEvenIfTheServerListsItLate() = phone {
-        val controller = open()
-        server.dropAnswer = true
-        server.knownAfter = 1
-        controller.runAndWait()
-        assertEquals(1, server.sent.size)
-        assertNull(controller.state.value.queueError)
-        assertTrue(controller.state.value.runs.single().accepted)
+    fun anAnswerThatSaysTheSameLeavesTheScreenAlone() = runBlocking {
+        open("a.json").loaded()
+        val latch = CountDownLatch(1)
+        server.hold = latch
+        val second = open("b.json")
+        val form = second.loaded().form
+        withTimeout(15_000) { while (server.definitionsAsked.size < 2) delay(5) }
+        latch.countDown()
+        repeat(20) {
+            delay(10)
+            settled()
+        }
+        assertSame(form, second.state.value.form)
+    }
+
+    /** The server may have been restarted with other nodes while the socket was closed. */
+    @Test
+    fun afterTheSocketWasClosedTheDefinitionsAreWaitedForAgain() = runBlocking {
+        val signs = listOf(SocketEvent.Opened, SocketEvent.Closed(1001, "restart"), SocketEvent.Failed(IOException("reset"), null))
+        for ((round, event) in signs.withIndex()) {
+            // Every round has its own names, so nothing left over from the one before can pass for an answer.
+            server.models = listOf("old-$round")
+            open("before-$round.json").until("the old list shows") { !it.loading && choices(it) == listOf("old-$round") }
+            events.emit(event)
+            settled()
+            server.models = listOf("new-$round")
+            assertEquals(listOf("new-$round"), choices(open("after-$round.json").loaded()), "after $event")
+        }
+    }
+
+    // endregion
+    // region The live preview
+
+    private suspend fun message(type: String, promptId: String?, data: String = "") {
+        val id = promptId?.let { "\"prompt_id\":\"$it\"" }
+        events.emit(SocketEvent.Message(type, jsonObjectOf("{" + listOfNotNull(id, data.ifEmpty { null }).joinToString(",") + "}")))
+    }
+
+    private suspend fun clip() =
+        message(KjPreview.EVENT, null, """"node_id":"1","mime":"video/mp4","fps":8,"step":1,"total":4,"w":64,"h":32,"image":"${Base64.getEncoder().encodeToString(ByteArray(64) { 7 })}"""")
+
+    /** Queues [count] runs; their prompt ids in the order they were queued. */
+    private suspend fun RunController.queue(count: Int): List<String> {
+        loaded()
+        withContext(main) {
+            setBatchCount(count)
+            run()
+        }
+        return until("$count runs are queued") { s -> !s.queueing && s.runs.size == count }.runs.map { it.progress.promptId }.reversed()
+    }
+
+    private suspend fun RunController.untilPreview(what: String, ready: (PreviewFrame?) -> Boolean): PreviewFrame? =
+        try {
+            withTimeout(15_000) { preview.first(ready) }
+        } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
+            throw AssertionError("Never happened: $what. The preview is of run ${preview.value?.promptId}")
+        }
+
+    @Test
+    fun thePreviewGoesWhenItsRunIsOver() = runBlocking {
+        for (end in listOf("execution_success", "execution_error", "execution_interrupted")) {
+            val controller = open("$end.json")
+            val (id) = controller.queue(1)
+            message("execution_start", id)
+            clip()
+            assertNotNull(controller.untilPreview("the preview shows") { it?.promptId == id }?.clip)
+            message(end, id)
+            controller.untilPreview("the preview is gone after $end") { it == null }
+            withContext(main) { controller.close() }
+        }
     }
 
     @Test
-    fun aValueTypedJustBeforeAReloadIsKept() = phone {
-        val controller = open()
-        controller.setValue(text, JsonPrimitive("a long new prompt"))
-        controller.load()
-        controller.until { !it.loading }
-        assertEquals<JsonElement?>(JsonPrimitive("a long new prompt"), controller.state.value.values[text])
+    fun theNextRunKeepsItsPreviewWhileOthersEnd() = runBlocking {
+        val controller = open("a.json")
+        val (first, second) = controller.queue(2)
+        message("execution_start", first)
+        clip()
+        controller.untilPreview("the first run's preview shows") { it?.promptId == first }
+        message("execution_success", first)
+        message("execution_start", second)
+        clip()
+        controller.untilPreview("the second run's preview shows") { it?.promptId == second }
+        // The first run's end may be told again, and its outputs arrive later.
+        message("execution_success", first)
+        message("status", null, """"status":{"exec_info":{"queue_remaining":1}}""")
+        controller.until("the status has arrived") { it.runs.first().progress.queueRemaining == 1 }
+        settled()
+        assertEquals(second, controller.preview.value?.promptId)
     }
 
     @Test
-    fun aValueTypedJustBeforeLeavingTheServerIsSaved() = phone {
-        val controller = open()
-        controller.setValue(text, JsonPrimitive("typed last"))
-        controller.close()
-        val saved = storeFile(File(folder, "overrides"), session.serverKey, "one.json")
-        withTimeout(10_000) { while (!saved.exists()) delay(20) }
-        assertEquals<JsonElement?>(JsonPrimitive("typed last"), open().state.value.values[text])
+    fun aFrameThatIsReadyOnlyAfterTheEndIsNotKept() = runBlocking {
+        val controller = open("a.json")
+        val (id) = controller.queue(1)
+        // All at once: the clip is still being written when the run's end is handled.
+        withContext(main) {
+            message("execution_start", id)
+            clip()
+            message("execution_success", id)
+        }
+        controller.until("the run is over") { it.runs.single().progress.isFinished }
+        withTimeout(15_000) { while (File(dir, "previews").walk().none { it.name.endsWith(".mp4") }) delay(5) }
+        repeat(20) {
+            delay(10)
+            settled()
+            assertTrue(controller.preview.value == null, "nobody shows it, and nothing would take it away any more")
+        }
     }
 
-    /** Several shared files, one of which cannot be sent: the others that were not sent must stay on offer. */
-    @Test
-    fun anUploadThatFailsHalfwaySaysWhatWasSent() = runBlocking {
-        val result = sendInOrder(listOf("a", "b", "c", "d")) { index, file -> if (index == 2) error("disk full") else "$file.png" }
-        assertEquals(listOf("a", "b"), result.sent)
-        assertEquals(listOf("a.png", "b.png"), result.paths)
-        assertEquals("Upload failed after 2 of 4 files: disk full", result.notice)
-        val whole = sendInOrder(listOf("a")) { _, file -> file }
-        assertEquals(listOf("a"), whole.sent)
-        assertNull(whole.notice)
+    // endregion
+
+    private companion object {
+        const val GRAPH =
+            """{"id":"wf","nodes":[{"id":1,"type":"Loader","mode":0,"inputs":[],"outputs":[],"properties":{},"widgets_values":["a.safetensors"],"widgets_values_named":{"name":"a.safetensors"}}],"links":[]}"""
     }
 }
-
-/** Waits for the screen's state; fails after a while instead of hanging. */
-private suspend fun RunController.until(done: (RunUiState) -> Boolean) = withTimeout(20_000) { state.first(done) }

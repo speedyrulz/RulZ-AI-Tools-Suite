@@ -27,12 +27,14 @@ import json
 import math
 import re
 import signal
+from concurrent.futures import ThreadPoolExecutor
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import extract_lora as x  # noqa: E402  (open_models replaces sys.path[0] with the ComfyUI folder)
 
 # Values per step of sums(): small enough that its float64 buffers stay in the CPU cache, several times faster than large ones.
 CHUNK = 1 << 18
+POOL = None  # the threads of sums()
 SHARED_GRID = 0.02
 # (mantissa bits, smallest exponent) of a stored type, by its safetensors and its torch name; None: wide enough to hold any
 # value of the other types, so no rounding noise.
@@ -165,27 +167,49 @@ def torch_min(a, b):
     return torch.minimum(a, b)
 
 
+def pool():
+    """A few threads for whole chunks, each with one torch thread: when torch splits the small steps of a chunk over its own
+    threads, starting and joining them costs about as much as it saves. Made once per run."""
+    global POOL
+    if POOL is None:
+        import torch
+
+        def alone():
+            # Both only count for the thread that calls them.
+            torch.set_num_threads(1)
+            torch.set_grad_enabled(False)
+
+        POOL = ThreadPoolExecutor(min(6, os.cpu_count() or 1), initializer=alone)
+    return POOL
+
+
 def sums(xt, yt, ga=None, gb=None):
     """(d2, a2, b2, ab, na, nb) of two tensors of one shape, in float64 over chunks; na and nb are the float_noise of each side."""
     import torch
 
     xf, yf = xt.reshape(-1), yt.reshape(-1)
-    d2 = a2 = b2 = ab = na = nb = 0.0
     known = ga is not None and gb is not None and not same_float(ga, gb)
     float_a, float_b = (known and g[0] == "float" and g[2] is not None for g in (ga, gb))
-    for i in range(0, xf.numel(), CHUNK):
+
+    def chunk(i):
         xa = xf[i : i + CHUNK].to(torch.float64)
         ya = yf[i : i + CHUNK].to(torch.float64)
         d = ya - xa
-        d2 += float(torch.dot(d, d))
-        a2 += float(torch.dot(xa, xa))
-        b2 += float(torch.dot(ya, ya))
-        ab += float(torch.dot(xa, ya))
-        if float_a:
-            na += float_noise(ga, xa, ya)
-        if float_b:
-            nb += float_noise(gb, ya, xa)
-    return d2, a2, b2, ab, na, nb
+        return (
+            float(torch.dot(d, d)),
+            float(torch.dot(xa, xa)),
+            float(torch.dot(ya, ya)),
+            float(torch.dot(xa, ya)),
+            float_noise(ga, xa, ya) if float_a else 0.0,
+            float_noise(gb, ya, xa) if float_b else 0.0,
+        )
+
+    starts = range(0, xf.numel(), CHUNK)
+    total = (0.0,) * 6
+    # Added in the order of the chunks, so the result does not depend on the threads.
+    for part in map(chunk, starts) if len(starts) < 2 else pool().map(chunk, starts):
+        total = tuple(t + p for t, p in zip(total, part))
+    return total
 
 
 def compare(a, b, a_dtypes, b_dtypes, layer=lambda row: None, progress=lambda done, total: None):

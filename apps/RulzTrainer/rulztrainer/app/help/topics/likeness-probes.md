@@ -47,7 +47,9 @@ A likeness probe renders a few pictures every so often during training and score
 
 ## How a probe renders
 
-**Probe size** (`probe_size`, 512 px): the face probe is size x size; the body probe is a 2:3 portrait with the same pixel count (1024 gives 832 x 1248). **Probe steps** (`probe_steps`, 8), **Probe CFG** (`probe_cfg`, 1.0), **Probe seed** (`probe_seed`, 1234, the first seed) and **Seeds per probe** (`probe_seeds`, 1; the scores are averaged).
+**Probe size** (`probe_size`): the face probe is size x size; the body probe is a 2:3 portrait with the same pixel count (1024 gives 832 x 1248). **Probe steps** (`probe_steps`), **Probe CFG** (`probe_cfg`), **Probe seed** (`probe_seed`, 1234, the first seed) and **Seeds per probe** (`probe_seeds`, 1; the scores are averaged).
+
+A new setup uses the Fizgig [preview recipe](setting:preview_recipe): the probes render with the samples' model, LoRAs, steps and CFG at Fizgig's preview size (1024 px for most models; 768 px for FLUX.2 Klein 9B and MiniMax H3; 2048 px for MiniMax-H3-Image). The Classic recipe, which a setup saved before 5.32 keeps, renders them at 512 px in 8 steps at CFG 1 unless set otherwise. Probe scores made under different recipes are not comparable.
 
 ## What the scores do
 

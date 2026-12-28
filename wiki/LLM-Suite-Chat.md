@@ -216,7 +216,7 @@ Save prompts you use often and call them up by typing **/** in an empty chat box
 - **↑ ↓** choose, **Enter** or **Tab** uses one, **Esc** closes the list.
 - The text goes into the box, where you can still change it before you send.
 
-The **book** button next to the paperclip opens the library: **New prompt**, edit the title (the `/` command) and text, **Delete**, and **Import** or **Export** the whole list as JSON. **Save as prompt** on any message you wrote opens it with that text.
+The **book** button next to the paperclip opens the library: **New prompt**, edit the title (the `/` command) and text, **Delete**, and **Import** or **Export** the whole list as JSON. **Save as prompt** on any message you wrote opens it with that text. It asks before it deletes a prompt, and before it drops text you changed and did not save (0.107.5+).
 
 <details>
 <summary>Prompts with fields, and where the library is kept</summary>
@@ -325,7 +325,7 @@ Each message then gets the parts of those files most related to it, placed befor
 
 - The embedding model runs in its own `llama-server` on the CPU by default (**GPU layers** 0), so the chat model keeps the GPUs.
 - The index lives in the app's data, and your files are only read.
-- The index updates when files change and, since 0.95.2, when the app starts. **Index again** does it by hand.
+- The index updates when files change and, since 0.95.2, when the app starts. **Index again** does it by hand. In a big folder a change can take up to a minute to be found; a search in the folder shortens that to about 5 seconds (since 0.108.1).
 - Hidden folders, `node_modules`, `.git` and build folders are skipped.
 - A message gets 6 parts by default (**Parts per message**), within a token budget you set (**Most tokens they take**, 3,000 by default).
 - **Try a search** in Settings shows what a message would get.

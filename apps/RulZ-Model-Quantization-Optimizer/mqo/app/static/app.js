@@ -90,7 +90,7 @@ const targetBadge = (j) => (j.target === 'vast'
   ? `<span class="rz-badge">${icon('cloud')}vast.ai</span>`
   : `<span class="rz-badge">${icon('cpu')}This PC</span>`);
 const isActive = (j) => ['queued', 'starting', 'running', 'stopping'].includes(j.status);
-const kindWord = (j) => (j.dry_run ? 'Dry run' : { run: 'Run', verify: 'Verify', build: 'Build', calibrate: 'Calibrate', measure: 'Measure' }[j.command] || j.command);
+const kindWord = (j) => (j.dry_run ? 'Dry run' : { run: 'Run', verify: 'Verify', build: 'Build', calibrate: 'Calibrate', measure: 'Measure', depth: 'Block test', blocks: { prune: 'Remove blocks', lora: 'Fit a LoRA' }[j.args?.[0]] || 'Blocks' }[j.command] || j.command);
 
 function progressBar(j) {
   if (!isActive(j) || j.status === 'queued') return '';
@@ -254,10 +254,11 @@ function renderJobs(v) {
       <div class="jobs-layout"><div class="job-list" id="job-list"></div><div class="detail" id="detail"></div></div></div>`;
     $('#to-new', v).addEventListener('click', () => setPage('new'));
     S.logJob = null;
+    S.listHtml = null;
   }
   if (!S.selected || !jobs.find((j) => j.id === S.selected)) S.selected = jobs[0]?.id || null;
   const list = $('#job-list', v);
-  list.innerHTML = jobs.length ? jobs.map((j) => {
+  const html = jobs.length ? jobs.map((j) => {
     const cost = costOf(j);
     return `<button class="job-row" data-id="${esc(j.id)}" aria-current="${j.id === S.selected}">
       <div class="job-row__top"><span class="job-row__name">${esc(j.name)}</span>${statusBadge(j.status)}</div>
@@ -267,7 +268,10 @@ function renderJobs(v) {
       ${j.started ? `<span class="tabular">${icon('clock', 'rz-icon-sm')}${duration(j.elapsed)}</span>` : ''}
       ${cost ? `<span class="tabular">${esc(cost.value)}</span>` : ''}</div></button>`;
   }).join('') : `<div class="card empty">${icon('layers')}<div>No jobs yet.</div><div class="caption">Start one from <b>New job</b>.</div></div>`;
-  list.querySelectorAll('.job-row').forEach((b) => b.addEventListener('click', () => { S.selected = b.dataset.id; S.logJob = null; renderJobs(v); }));
+  if (html !== S.listHtml) {  // most polls bring nothing new
+    S.listHtml = list.innerHTML = html;
+    list.querySelectorAll('.job-row').forEach((b) => b.addEventListener('click', () => { S.selected = b.dataset.id; S.logJob = null; renderJobs(v); }));
+  }
   renderDetail($('#detail', v));
 }
 
@@ -416,6 +420,9 @@ const KINDS = [
   ['dry-run', 'Dry run', 'Show the plan and, for vast.ai, the offer and cost. Loads nothing.'],
   ['verify', 'Verify', 'Build the mix from a recipe and compare it with the original.'],
   ['build', 'Build', 'Write the mixed model from a recipe, without rendering.'],
+  ['depth', 'Block test', 'Find out which transformer blocks the model can do without. Always runs on this PC.'],
+  ['blocks-prune', 'Remove blocks', 'Write a smaller, faster copy of a model without the blocks you name.'],
+  ['blocks-lora', 'Fit a LoRA', 'Renumber a LoRA so that it works with a model whose blocks were removed.'],
   ['custom', 'Other command', 'Any mqo command, typed as you would after python -m mqo.'],
 ];
 function renderNew(v) {
@@ -461,11 +468,19 @@ function renderNew(v) {
       x.innerHTML = pathField('nj-recipe', 'Recipe', 'The recipe.json exported from the dashboard.', 'json');
     } else if (kind === 'build') {
       x.innerHTML = pathField('nj-recipe', 'Recipe', '', 'json') + pathField('nj-model', 'Model', 'The original .safetensors file.', 'model') + pathField('nj-out', 'Output file', 'Where to write the mixed model.', 'save');
+    } else if (kind === 'blocks-prune') {
+      x.innerHTML = pathField('nj-model', 'Model', 'The .safetensors file to copy. It is only read.', 'model') +
+        `<div class="field"><label for="nj-drop">Blocks to remove</label><input class="input mono" id="nj-drop" placeholder="6-11,13,15" spellcheck="false"><span class="hint">Numbers and ranges from the block test, counted from 0. For a model with two kinds of blocks, name them: <span class="mono">double_blocks:3 single_blocks:5-9</span>.</span></div>` +
+        pathField('nj-out', 'Output file', 'A new file. An existing one is never replaced.', 'save');
+    } else if (kind === 'blocks-lora') {
+      x.innerHTML = pathField('nj-lora', 'LoRA', 'A LoRA made for the full model. It is only read.', 'model') +
+        pathField('nj-model', 'Smaller model', 'The file that <b>Remove blocks</b> wrote.', 'model') +
+        pathField('nj-out', 'Output file', 'A new file. An existing one is never replaced.', 'save');
     } else if (kind === 'custom') {
       x.innerHTML = `<div class="field"><label for="nj-args">Command</label><input class="input mono" id="nj-args" placeholder="inspect C:/models/model.safetensors" spellcheck="false"><span class="hint">Runs with the Python set in Settings. Examples: <span class="mono">inspect model.safetensors</span>, <span class="mono">check-sources hf:owner/repo/file.safetensors</span>.</span></div>`;
     } else x.innerHTML = '';
     x.querySelectorAll('[data-browse]').forEach((b) => b.addEventListener('click', () => pickPath($('#' + b.dataset.browse, v), b.dataset.kind, 'Choose a file')));
-    const needsFile = ['run', 'dry-run', 'verify'].includes(kind);
+    const needsFile = ['run', 'dry-run', 'verify', 'depth'].includes(kind);
     fileInput.closest('section').style.opacity = needsFile ? '' : '.55';
   }
 
@@ -502,6 +517,7 @@ function renderNew(v) {
     const kind = $('input[name="kind"]:checked', v).value;
     const val = (id) => ($('#' + id, v) ? $('#' + id, v).value.trim() : '');
     const body = { kind, job_file: fileInput.value.trim(), recipe: val('nj-recipe'), model: val('nj-model'), out: val('nj-out'),
+      lora: val('nj-lora'), drop: val('nj-drop'),
       args: val('nj-args'), force_local: !!($('#nj-local', v) && $('#nj-local', v).checked) };
     const btn = $('#nj-start', v);
     const go = async () => {
@@ -608,8 +624,10 @@ function renderSettings(v) {
 // ---- polling ----
 let lostSince = 0;
 let asking = 0;
+let askedAt = 0;
 async function refresh() {
   asking++;
+  askedAt = Date.now();
   try {
     S.state = await api('/api/state');
     lostSince = 0;
@@ -623,5 +641,8 @@ async function refresh() {
     if (Date.now() - lostSince > 4000) $('#running-card').innerHTML = '<strong>App not reachable</strong>It may have quit. Start it again from the RulZ launcher.';
   } finally { asking--; }
 }
-setInterval(() => { if (!asking) refresh(); }, 1500);  // never a second question while the app still works on the first
+// Never a second question while the app still works on the first. A hidden window asks once a minute only, so that the
+// app does not quit as unused.
+setInterval(() => { if (!asking && (!document.hidden || Date.now() - askedAt >= 60000)) refresh(); }, 1500);
+document.addEventListener('visibilitychange', () => { if (!document.hidden && !asking) refresh(); });
 refresh();

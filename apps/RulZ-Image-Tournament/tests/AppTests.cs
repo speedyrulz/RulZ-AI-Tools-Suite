@@ -16,7 +16,7 @@ using WpfImaging = System.Windows.Media.Imaging;
 
 // Runs the real window (build.ps1 -Test compiles this with every source file) on its own data folder in %TEMP%, and the
 // .bat files. The window opens in the new UI, whose questions are ordinary forms, so a timer can answer them.
-static class AppTests
+static partial class AppTests
 {
     const BindingFlags Any = BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
     static int _failures;
@@ -61,6 +61,7 @@ static class AppTests
             NothingFoundHint, DragDialogByTitle, HugeImage, HalfAnEmoji, SettingsHeldOpen,
             SameDecodedPixels, LoadedAsBefore, FirstPageOnly, LoadMemory, WicDecoding, PicturesDrawnOnce, DrawnAhead, DrawnAheadInTheWindow, PreloadsWithinBudget, FastDrawing, SavedWhilePlaying, ResumedPairReady, MissingInOrder, NoRepeatedLayout, LogoLoadedOnce, SettingsWrittenOnChange, UndoStopsAtDeleted, OldLookFonts, Recycling, FolderDialog,
             ClosedBeforeShown, DismissedResume, UnpluggedDrive, LoserAlreadyGone, MoveToAnotherDrive, UndoDuringAScan, SendNoteCleared, ChampionFileGone, ExplorerByFullPath, ErrorTexts,
+            ResumeSaysWhatNoDoes, LoserListByKeys, OldLookNames, SubfoldersHint, ChooseLookByKeys, ImageAreaFocus,
             LaunchBat, LaunchBatFailedBuild, UninstallBat, InstallBat, InstallBatOtherAlphabet, BuildInBrackets })
         {
             _errors.Clear();

@@ -112,6 +112,8 @@ export const OPEN_ASK_ABOVE = 10
 /** The main process refuses a longer one. */
 export const MAX_QUERY = 1000
 const REPEATABLE = new Set(['back', 'forward', 'up'])
+/** The actions that keys may still run while a message covers the list: none that works on what can't be seen. */
+const BEHIND_ERROR = new Set(['back', 'forward', 'up', 'refresh', 'find', 'address', 'new-window'])
 const INVALID_NAME = /[\\/:*?"<>|]/
 
 function plural(n: number, one: string, many: string): string {
@@ -179,13 +181,13 @@ export class FileManagerStore {
       const rows = sortEntries(filterHidden(source, next.settings.showHidden), next.settings.sortKey, next.settings.sortDescending)
       const keys = rows.map((r) => r.path)
       this.byPath = new Map(rows.map((r) => [r.path, r]))
-      next = { ...next, rows, keys, sel: S.reconcile(next.sel, keys) }
+      next = { ...next, rows, keys, sel: S.reconcile(next.sel, this.byPath) }
       if (next.renaming && !this.byPath.has(next.renaming.path)) {
         // what was being renamed is gone: without its field the keys belong to the list again
         next = { ...next, renaming: null, focusRequest: { target: 'list', nonce: next.focusRequest.nonce + 1 } }
       }
     } else if (patch.sel !== undefined) {
-      next = { ...next, sel: S.reconcile(next.sel, next.keys) }
+      next = { ...next, sel: S.reconcile(next.sel, this.byPath) }
     }
     this.state = next
     for (const l of [...this.listeners]) l()
@@ -254,9 +256,10 @@ export class FileManagerStore {
     this.unsubscribers = []
   }
 
-  async refreshDrives(): Promise<void> {
+  /** `spaceOnly`: most likely only the free space has changed. */
+  async refreshDrives(spaceOnly = false): Promise<void> {
     try {
-      const drives = await this.api.drives()
+      const drives = await this.api.drives(spaceOnly)
       this.set({ drives })
     } catch {
       /* the drives that were shown stay */
@@ -428,14 +431,14 @@ export class FileManagerStore {
     if (this.state.addressEditing !== on) this.set({ addressEditing: on })
   }
 
-  /** Updates the listing without moving anything: selection and scroll stay. */
-  async refresh(o: { select?: string[]; rename?: string } = {}): Promise<void> {
+  /** Updates the listing without moving anything: selection and scroll stay. `follow`: only because Windows told about a change. */
+  async refresh(o: { select?: string[]; rename?: string; follow?: boolean } = {}): Promise<void> {
     const folder = this.state.folder
     if (folder === null) return
     if (o.select || o.rename) this.wanted = o
     const seq = ++this.refreshSeq
     const nav = this.navToken
-    const result = await this.api.list(folder)
+    const result = await this.api.list(folder, o.follow === true)
     if (seq !== this.refreshSeq || nav !== this.navToken || !samePath(this.state.folder, folder)) return
     const want = this.wanted ?? {}
     this.wanted = null
@@ -475,7 +478,7 @@ export class FileManagerStore {
       while (me.again && this.following === me) {
         me.again = false
         const from = this.clock()
-        await this.refresh()
+        await this.refresh({ follow: true })
         const rest = Math.min(Math.max(this.clock() - from, 0), MOST_REST_MS)
         await new Promise((r) => setTimeout(r, rest))
       }
@@ -572,15 +575,20 @@ export class FileManagerStore {
   /** A key press anywhere in the window. True when an action ran (the caller then prevents the default). */
   handleKey(e: KeyLike): boolean {
     const a = actionForKey(e, this.actionContext())
-    if (!a) return false
+    if (!a || (this.state.error && !BEHIND_ERROR.has(a.id))) return false
     // a key held down moves through folders, but never pastes, opens or creates again and again
     if (e.repeat && !REPEATABLE.has(a.id)) return true
     a.run(this.actionContext())
     return true
   }
 
-  /** Escape outside a field: ends a search. */
+  /** Escape outside a field: closes the message about a folder that could not be opened, else ends a search. */
   handleEscape(): boolean {
+    if (this.state.error && this.state.folder !== null) {
+      this.dismissError()
+      this.requestFocus('list')
+      return true
+    }
     if (this.state.search || this.state.queryText !== '') {
       this.endSearch(true)
       return true
@@ -1022,7 +1030,7 @@ export class FileManagerStore {
     this.set({ search: { ...search, ...meta, entries } })
     if (meta.finished) {
       const n = this.state.rows.length
-      this.set({ announce: n === 0 ? 'No results' : `${n.toLocaleString()} ${n === 1 ? 'result' : 'results'}` })
+      this.set({ announce: n === 0 ? (entries.length > 0 ? 'Only hidden items match' : 'No results') : `${n.toLocaleString()} ${n === 1 ? 'result' : 'results'}` })
     }
   }
 

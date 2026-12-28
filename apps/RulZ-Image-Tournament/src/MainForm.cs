@@ -904,7 +904,8 @@ namespace RulZ.ImageTournament
                 var answer = Ask(new Notice
                 {
                     Title = "Resume your previous tournament?",
-                    Text = "Resume your previous tournament?\n\n" + where,
+                    Text = "Resume your previous tournament?\n\n" + where
+                        + "\n\nNo deletes the saved tournament and starts over. Your images are not touched.",
                     Body = where + "\n\nStarting over deletes the saved tournament. Your images are not touched.\n\n"
                         + "Close this question to decide later: the saved tournament is kept.",
                     Buttons = MessageBoxButtons.YesNo,
@@ -1254,7 +1255,8 @@ namespace RulZ.ImageTournament
             var fresh = found.Where(p => !_t.Contains(p) && !_lostInScan.ContainsKey(p)).ToList();
             if (fresh.Count == 0)
             {
-                string text = found.Count == 0 ? "No images were found there." : "Those images are already in the tournament.";
+                string text = found.Count > 0 ? "Those images are already in the tournament."
+                    : "No images were found there." + (_subfolders ? "" : " To look in the folders inside a folder too, turn on Subfolders in the toolbar.");
                 Ask(new Notice
                 {
                     Title = found.Count == 0 ? "No images were found there" : "Those images are already in the tournament",

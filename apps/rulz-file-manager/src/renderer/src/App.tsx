@@ -15,6 +15,9 @@ import { Menu } from './ui/Menu'
 
 const zoomOf = (z: number): number => z / 100
 
+/** The list, or while a message covers it, the message's first button. */
+const listOrError = (error: unknown): HTMLElement | null => (error ? document.querySelector<HTMLElement>('.fm-error [data-autofocus]') : document.getElementById('fm-list'))
+
 export function App(props: { store: FileManagerStore; thumbs: ThumbLoader }): React.JSX.Element {
   const { store, thumbs } = props
   const s = useSyncExternalStore(store.subscribe, store.getState)
@@ -75,7 +78,7 @@ export function App(props: { store: FileManagerStore; thumbs: ThumbLoader }): Re
 
   // free space of the drives changes while the window is away
   useEffect(() => {
-    const onFocus = (): void => void store.refreshDrives()
+    const onFocus = (): void => void store.refreshDrives(true)
     window.addEventListener('focus', onFocus)
     return () => window.removeEventListener('focus', onFocus)
   }, [store])
@@ -85,17 +88,17 @@ export function App(props: { store: FileManagerStore; thumbs: ThumbLoader }): Re
     if (s.focusRequest.nonce === 0) return
     // a name field or a box that has just opened keeps the focus
     if (s.focusRequest.target === 'list' && (store.getState().renaming || store.getState().dialog || store.getState().settingsOpen)) return
-    const el = document.getElementById(s.focusRequest.target === 'list' ? 'fm-list' : s.focusRequest.target === 'search' ? 'fm-search' : 'fm-address-input') as HTMLElement | null
+    const el = s.focusRequest.target === 'list' ? listOrError(store.getState().error) : document.getElementById(s.focusRequest.target === 'search' ? 'fm-search' : 'fm-address-input')
     el?.focus({ preventScroll: true })
     if (s.focusRequest.target === 'search') (el as HTMLInputElement | null)?.select()
   }, [s.focusRequest, store])
 
   // What had the focus went away with the old folder (the address field, a button of the error note): the keys go to
-  // the list, or to the error's first button.
+  // the list, or to the error's first button. The error also takes them from the list and its column headings, which it covers.
   useEffect(() => {
-    if (!s.ready || (document.activeElement !== null && document.activeElement !== document.body)) return
-    const el = s.error ? document.querySelector<HTMLElement>('.fm-error [data-autofocus]') : document.getElementById('fm-list')
-    el?.focus({ preventScroll: true })
+    const at = document.activeElement
+    if (!s.ready || (at !== null && at !== document.body && !(s.error && at.closest('#fm-list')))) return
+    listOrError(s.error)?.focus({ preventScroll: true })
   }, [s.ready, s.folder, s.error, view])
 
   // the window title follows the folder

@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from . import winlaunch
 from .command import quote_path, tail_args
 from .model import Profile
-from .options import MANAGED_OPTIONS, Catalog, builtin_catalog
+from .options import MANAGED_OPTIONS, Catalog, builtin_names
 
 OUTPUT, INPUT, MODELS, CUSTOM_NODES = "output", "input", "models", "custom_nodes"
 TEMP, USER = "temp", "user"   # not in the menu; the drive check looks at them
@@ -67,7 +67,7 @@ def folder_options(args: list[str], known: set[str]) -> dict[str, str]:
 def folder_rule(profile: Profile, catalog: Catalog, kind: str) -> tuple[str, str]:
     """(path, folder inside it) for one kind of folder. An empty path means the ComfyUI folder. A kind of ""
     gives the base directory itself."""
-    known = {spec.name for spec in catalog.options} | {spec.name for spec in builtin_catalog().options}
+    known = {spec.name for spec in catalog.options} | builtin_names()
     options = folder_options(tail_args(profile, catalog), known | set(MANAGED_OPTIONS))
     own = options.get(_OWN_OPTION.get(kind, ""), "")
     if own:

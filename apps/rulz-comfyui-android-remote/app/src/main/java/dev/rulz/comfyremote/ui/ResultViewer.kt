@@ -197,19 +197,16 @@ fun ResultTile(loader: ImageLoader?, item: ResultItem, maxPx: Int, modifier: Mod
     }
 }
 
+/** The size full-screen images are decoded at. */
+private const val VIEWER_PX = 2048
+
 /** An image result: animated GIF and WebP files play; everything else zooms and pans. */
 @Composable
 private fun ImagePage(loader: ImageLoader?, file: OutputFile) {
     val extension = file.filename.substringAfterLast('.', "").lowercase()
     if (loader != null && (extension == "gif" || extension == "webp")) {
         // Null while loading; then the bytes if they hold an animation, or an empty array if not.
-        val animation by produceState<ByteArray?>(null, file) {
-            val bytes = loader.bytes(loader.fullUrl(file))
-            val animated = bytes != null && withContext(Dispatchers.Default) { decodeDrawable(bytes) is AnimatedImageDrawable }
-            // The zoomable view below shows a still one; without this it would download it again.
-            if (bytes != null && !animated) loader.offer(loader.fullUrl(file), bytes)
-            value = bytes?.takeIf { animated } ?: ByteArray(0)
-        }
+        val animation by produceState<ByteArray?>(null, file) { value = loader.animation(loader.fullUrl(file), VIEWER_PX) ?: ByteArray(0) }
         val bytes = animation
         when {
             bytes == null -> CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 2.dp)
@@ -250,7 +247,7 @@ private fun ZoomableImage(loader: ImageLoader?, file: OutputFile) {
         RemoteImage(
             loader = loader,
             url = loader?.fullUrl(file),
-            maxPx = 2048,
+            maxPx = VIEWER_PX,
             contentDescription = file.filename,
             contentScale = ContentScale.Fit,
             modifier = Modifier.fillMaxSize().graphicsLayer {
@@ -281,9 +278,9 @@ fun CompareView(loader: ImageLoader?, before: OutputFile, after: OutputFile, mod
                 }
             },
     ) {
-        RemoteImage(loader, loader?.fullUrl(after), 2048, after.filename, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+        RemoteImage(loader, loader?.fullUrl(after), VIEWER_PX, after.filename, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
         RemoteImage(
-            loader, loader?.fullUrl(before), 2048, before.filename,
+            loader, loader?.fullUrl(before), VIEWER_PX, before.filename,
             Modifier.fillMaxSize().drawWithContent {
                 clipRect(right = size.width * fraction) { this@drawWithContent.drawContent() }
                 val x = size.width * fraction

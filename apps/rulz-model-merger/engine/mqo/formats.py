@@ -61,7 +61,6 @@ COMFY_LAYOUT = {INT8: "TensorWiseINT8Layout", NVFP4: "TensorCoreNVFP4Layout"}
 
 #: Hadamard block sizes an int8_convrot layer can rotate by (powers of 4), largest first.
 ROTATIONS = (256, 64, 16)
-NVFP4_BLOCK = 16
 SMALLEST = 1e-30
 
 # --- which layers ComfyUI's / WAS's "like Comfy-Org" quantizer leaves alone -----------------
@@ -216,10 +215,6 @@ class QWeight:
     def to(self, device) -> "QWeight":
         return QWeight(self.fmt, self.shape, {k: v.to(device) for k, v in self.tensors.items()}, self.group)
 
-    def state_tensors(self, name: str) -> dict:
-        """``{"<name>.weight": ..., "<name>.weight_scale": ..., "<name>.comfy_quant": ...}``."""
-        return {f"{name}.{k}": v for k, v in self.tensors.items()}
-
     def nbytes(self) -> int:
         return sum(t.numel() * t.element_size() for t in self.tensors.values())
 
@@ -260,10 +255,12 @@ def quantize_weight(weight: torch.Tensor, fmt: str, device=None) -> QWeight:
         group = rotation_for(cols)
         exact = weight.detach().to("cpu", torch.float32)
         h = int8_utils._build_hadamard(group, device="cpu", dtype=torch.float32)
-        exact = int8_utils._rotate_weight(exact, h, group)
-        largest = exact.abs().amax(dim=-1, keepdim=True).clamp(min=SMALLEST)
+        exact = int8_utils._rotate_weight(exact, h, group)  # always a new tensor, so the steps below may write into it
+        # abs and amax of each row's two ends only: the same result, also for NaN, without a copy of the whole weight.
+        ends = torch.cat(exact.aminmax(dim=-1, keepdim=True), dim=-1)
+        largest = ends.abs().amax(dim=-1, keepdim=True).clamp(min=SMALLEST)
         scale = (largest * (1.0 / 127.0)).clamp(min=SMALLEST)
-        codes = torch.round(exact / scale).clamp(-127, 127).to(torch.int8)
+        codes = exact.div_(scale).round_().clamp_(-127, 127).to(torch.int8)
         qw = QWeight(INT8, (rows, cols), {"weight": codes, "weight_scale": scale}, group)
     elif fmt == NVFP4:
         if cols % 16 or rows % 16:
@@ -314,13 +311,14 @@ def activation_scale_nvfp4(x2d: torch.Tensor, amax=None) -> torch.Tensor:
 
 
 def emulated_linear(x: torch.Tensor, qw: QWeight, out_dtype: torch.dtype | None = None,
-                    act_amax=None) -> torch.Tensor:
+                    act_amax=None, weight: torch.Tensor | None = None) -> torch.Tensor:
     """``x @ W_q.T`` with the format's numerics, including activation quantization (any device).
 
     ``x`` is ``[..., in]``; returns ``[..., out]`` in ``out_dtype`` (default ``x.dtype``). No bias.
     ``act_amax`` (nvfp4 only) is the amax of the full activation of the call ``x`` was sampled
     from; the dynamic per-tensor activation scale is derived from it. int8 ignores it (its
-    activation scales are per row).
+    activation scales are per row). ``weight`` (nvfp4 only) is ``dequantize(qw)`` on ``x``'s device,
+    for a caller that multiplies by the same layer more than once.
     """
     eager = _eager()
     out_dtype = out_dtype or x.dtype
@@ -332,13 +330,11 @@ def emulated_linear(x: torch.Tensor, qw: QWeight, out_dtype: torch.dtype | None 
             out = eager.int8_linear(x2, q.qdata, q.tensors["weight_scale"], None, out_dtype,
                                     convrot=True, convrot_groupsize=qw.group)
         elif qw.fmt == NVFP4:
-            q = qw.to(x.device)
             m = x2.shape[0]
             scale = activation_scale_nvfp4(x2, act_amax)
             xq, xbs = eager.quantize_nvfp4(x2, scale, pad_16x=True)
             xd = eager.dequantize_nvfp4(xq, scale, xbs, torch.float32)[:m, : x2.shape[1]]
-            wd = eager.dequantize_nvfp4(q.qdata, q.tensors["weight_scale_2"], q.tensors["weight_scale"],
-                                        torch.float32)[: qw.shape[0], : qw.shape[1]]
+            wd = dequantize(qw.to(x.device)) if weight is None else weight
             out = (xd @ wd.t()).to(out_dtype)
         else:
             raise ValueError(f"no emulated linear for {qw.fmt!r}")

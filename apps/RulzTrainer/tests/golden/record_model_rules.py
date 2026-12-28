@@ -127,7 +127,7 @@ SCENARIOS: list[tuple[str, list[tuple]]] = [
     # variants of one family keep the user's targets and sample steps; another family does not
     ("same_family_variants", [
         ("set", "target_q", False), preset("MOSS-Image-SFT"), preset("Krea-2-Raw"),
-        ("set", "target_text_fusion", False), ("set", "sample_steps", 10), preset("Krea-2-Turbo"), preset("Krea-2-Raw"),
+        ("set", "target_text_fusion", False), ("set", "sample_steps", 11), preset("Krea-2-Turbo"), preset("Krea-2-Raw"),
         preset("Qwen-Image-2.1"), preset("Qwen-Image-2.1-Turbo"), preset("FIBO-2.0-edit-turbo"), preset("FIBO-2.0-dev"),
         preset("FLUX-3-Klein"), preset("FLUX-3-Klein-Base"), preset("FLUX-2-Klein-9B-Base"), preset("FLUX-2-Klein-9B"),
         preset("FLUX-2-Klein-4B-Base"), preset("FLUX-2-Klein-4B"), preset("Z-Image"), preset("Z-Image-Turbo"),
@@ -177,7 +177,7 @@ SCENARIOS: list[tuple[str, list[tuple]]] = [
         *turbo("FLUX-2-Klein-9B", "file", "none"), *turbo("Ideogram-4", "auto", "file"),
         *turbo("Wan 2.2 T2V-A14B", "none", "auto"), *turbo("Wan 2.2 I2V-A14B", "file", "none"),
         *turbo("LTX-2.3", "auto", "file"), *turbo("LTX-2.5", "none", "auto"), *turbo("SDXL-Base-1.0", "file", "none"),
-        *turbo("MOSS-Image-Base", "auto", "file"), ("set", "turbo_lora", KREA_TURBO), preset("Krea-2-Raw"),
+        *turbo("MOSS-Image-Base", "none", "file"), ("set", "turbo_lora", KREA_TURBO), preset("Krea-2-Raw"),
         preset("Qwen-Image-2.1")]),
     # a saved config of each family loaded, then another model picked
     ("loads", [step for load, switch in (

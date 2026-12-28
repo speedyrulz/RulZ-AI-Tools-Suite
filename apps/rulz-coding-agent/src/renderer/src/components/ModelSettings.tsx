@@ -472,6 +472,7 @@ function Loading({ model, mode, readOnly }: { model: string; mode?: AgentMode; r
       <Field label="GPU layers" hint="How much of the model goes on the graphics card" inline>
         <div className="flex items-center gap-1.5">
           <Select
+            aria-label="GPU layers"
             className="h-7.5 w-28 text-[13px]"
             value={gpuMode}
             onChange={(e) => {
@@ -485,6 +486,7 @@ function Loading({ model, mode, readOnly }: { model: string; mode?: AgentMode; r
           </Select>
           {gpuMode === 'number' && (
             <NumberInput
+              label="Number of GPU layers"
               className="w-20"
               value={draft.gpuLayers as number}
               min={0}
@@ -528,7 +530,7 @@ function Loading({ model, mode, readOnly }: { model: string; mode?: AgentMode; r
         </Field>
       )}
       <Field label="Flash attention" hint="Faster and uses less memory on most GPUs" inline>
-        <Select className="h-7.5 w-28 text-[13px]" value={draft.flashAttention} onChange={(e) => change({ flashAttention: e.target.value as LoadSettings['flashAttention'] })}>
+        <Select aria-label="Flash attention" className="h-7.5 w-28 text-[13px]" value={draft.flashAttention} onChange={(e) => change({ flashAttention: e.target.value as LoadSettings['flashAttention'] })}>
           <option value="auto">Auto</option>
           <option value="on">On</option>
           <option value="off">Off</option>

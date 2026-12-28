@@ -89,6 +89,7 @@ namespace RulZ.ImageTournament
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer
                      | ControlStyles.ResizeRedraw | ControlStyles.Selectable, true);
             TabStop = true;
+            AccessibleName = "Images to compare";
             // Draw with a fast filter while zooming/panning, then redraw in high quality once it settles.
             _settle.Tick += delegate { _settle.Stop(); _fast = false; Invalidate(); };
             _spareTimer.Tick += delegate { _spareTimer.Stop(); DrawSpare(); };
@@ -434,6 +435,9 @@ namespace RulZ.ImageTournament
             ZoomAt(e.Location, (float)Math.Pow(1.2, e.Delta / 120.0));
         }
 
+        protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); Invalidate(); }
+        protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); Invalidate(); }
+
         protected override void OnPaint(PaintEventArgs e)
         {
             Graphics g = e.Graphics;
@@ -469,11 +473,20 @@ namespace RulZ.ImageTournament
             if (_note != null) DrawPill(g, _note, _smallBold, Theme.Text, ClientSize.Height - (int)(60 * Dpi));
             if (_loading) DrawPill(g, "Loading…", _bold, Theme.Text, ClientSize.Height / 2);
             if (_dropHint) DrawDropHint(g);
+            if (Focused && ShowFocusCues) DrawFocusFrame(g);
             if (_stillOf != null)
             {
                 DrawAhead();
                 if (IsFlip && !SpareIsReady()) { _spareTimer.Stop(); _spareTimer.Start(); }
             }
+        }
+
+        // Filled strips: DrawStill leaves a half-pixel offset on, and a 1px line would land outside the view.
+        void DrawFocusFrame(Graphics g)
+        {
+            int w = ClientSize.Width, h = ClientSize.Height;
+            using (var b = new SolidBrush(Theme.BorderStrong))
+                g.FillRectangles(b, new[] { new Rectangle(0, 0, w, 1), new Rectangle(0, h - 1, w, 1), new Rectangle(0, 0, 1, h), new Rectangle(w - 1, 0, 1, h) });
         }
 
         // OnPaint covers all of it.

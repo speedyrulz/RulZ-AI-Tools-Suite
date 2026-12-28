@@ -6,7 +6,6 @@ import {
   armScript,
   disarmScript,
   engineInstallScript,
-  freeSpaceScript,
   hfConfigLine,
   hfDownloadScript,
   hfStopScript,
@@ -32,7 +31,6 @@ import {
   uploadDiscardScript,
   uploadFinishScript,
   uploadStateScript,
-  verifyScript,
   WATCHDOG_PROGRAM
 } from '../src/main/remote/scripts'
 import { frameScript, marker, markers, shq } from '../src/main/remote/ssh'
@@ -152,12 +150,10 @@ const builders: Array<[string, string]> = [
   ['probe', probeScript()],
   ['arm', armScript({ idleMinutes: 30, capAt: 1900000000, origin: 'app', capHours: 12 })],
   ['disarm', disarmScript()],
-  ['verify', verifyScript()],
   ['onstart', onstartScript({ idleMinutes: 30, capHours: 12 })],
   ['onstart without cap', onstartScript({ idleMinutes: 0, capHours: null })],
   ['keepalive', keepaliveLoopScript()],
   ['touch', touchScript()],
-  ['free space', freeSpaceScript()],
   [
     'engine',
     engineInstallScript({

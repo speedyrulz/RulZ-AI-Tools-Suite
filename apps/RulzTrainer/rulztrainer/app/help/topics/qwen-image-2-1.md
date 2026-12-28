@@ -38,7 +38,7 @@ Fizgig's recipe, which the setup wizard suggests:
 
 ## Samples
 
-Samples render with Comfy-Org's **Turbo LoRA** (8 steps, CFG 1, the Turbo checkpoint's own schedule). Without it, 25 steps at CFG 1: the model is meant to be sampled without guidance. See [Turbo LoRA](topic:turbo-lora).
+Samples render with Comfy-Org's **Turbo LoRA** (8 steps, CFG 1, the Turbo checkpoint's own schedule). Without it, a new setup (the Fizgig [preview recipe](setting:preview_recipe)) samples 25 steps at CFG 3 with Fizgig's negative prompt, and probes at 1024 px. A setup saved before 5.32 samples 25 steps at CFG 1 and probes at 512 px; probe scores of the two are not comparable. See [Turbo LoRA](topic:turbo-lora).
 
 ## Using the LoRA
 

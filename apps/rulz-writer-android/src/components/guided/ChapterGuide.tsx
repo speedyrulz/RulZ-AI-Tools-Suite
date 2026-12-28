@@ -208,7 +208,7 @@ export function ChapterGuideScreen() {
           {noChapters && <p className="py-4 text-center text-[14px] text-faint">No chapters yet. Plan them with the AI, or add them in the Editor.</p>}
           {grouped ? (
             <>
-              {grouped.outOfOrder && <p className="rounded-xl border border-border bg-panel-2 p-3 text-[13.5px] text-warn">{GUIDED_ACT_ORDER_WARNING}</p>}
+              {grouped.outOfOrder && <p className="rounded-xl border border-border bg-panel-2 p-3 text-[13.5px] text-warn-text">{GUIDED_ACT_ORDER_WARNING}</p>}
               {grouped.headings.map((h) => (
                 <section key={h.other ? 'other' : h.name} className="space-y-3" aria-label={h.name}>
                   <div className="px-1">

@@ -76,11 +76,12 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from . import keepawake, taskstats
+from .keep import replace
 from .suite import (MAX_SCALE, SuiteBusy, SuiteClient, SuiteError, SuiteNotFound, SuiteNotRunning, SuiteTimeout, arm_of,
                     compare, models_dir_hint, suite_connection)
 
 
-REPLACE_TRIES = 6
+REPLACE_TRIES = 6  # on Windows the page that reads the file every 2 s can briefly lock it
 MAX_VARIANTS = 6  # adapters at a strength that one job compares with one base run
 # LLM Suite's own limits (src/main/re/batchApi.ts and generate.ts): checked here before a new task set is generated
 MAX_ATTEMPTS, MAX_MINUTES, MAX_TASKS, MAX_PER_FAMILY = 10, 1440, 100000, 50
@@ -219,15 +220,7 @@ def write_json(path: Path, data: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".part")
     tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
-    for attempt in range(REPLACE_TRIES):
-        try:
-            os.replace(tmp, path)
-            return
-        except PermissionError:
-            # On Windows the page that reads this file every 2 s can briefly lock it.
-            if attempt == REPLACE_TRIES - 1:
-                raise
-            time.sleep(0.05 * (attempt + 1))
+    replace(tmp, path, tries=REPLACE_TRIES)
 
 
 def stop_marker(out: str | Path) -> Path:

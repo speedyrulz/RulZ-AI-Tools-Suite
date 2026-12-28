@@ -127,6 +127,8 @@ def recipe_hash(cfg_dict: dict, files: dict) -> str:
     if arch == "ostris_mgit" or (arch in (None, "", "auto") and family_named_in(
             f"{cfg_dict.get('model_path') or ''} {cfg_dict.get('transformer_file') or ''}") == "ostris_mgit"):
         cfg.update({k: cfg_dict.get(k) for k in MGIT_RECIPE_FIELDS})
+    if cfg_dict.get("preview_recipe"):  # it picks the sampler and the negative (counted only when set, likewise)
+        cfg["preview_recipe"] = cfg_dict.get("preview_recipe")
     if cfg_dict.get("sample_sigmas"):  # the samples' own noise levels (counted only when set, for the same reason)
         cfg["sample_sigmas"] = cfg_dict.get("sample_sigmas")
     if cfg_dict.get("guidance_lora"):  # Ideogram 4's guidance pass (counted only when set, for the same reason)

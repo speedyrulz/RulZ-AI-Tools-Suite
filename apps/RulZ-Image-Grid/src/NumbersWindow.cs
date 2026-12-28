@@ -38,15 +38,7 @@ namespace RulZImageGrid
             this.parts = parts;
             across = parts.StartAcross;
 
-            Theme.Attach(this);
-            Owner = owner;
-            Title = "By numbers in the names";
-            SizeToContent = SizeToContent.WidthAndHeight;
-            ResizeMode = ResizeMode.NoResize;
-            WindowStartupLocation = WindowStartupLocation.CenterOwner;
-            ShowInTaskbar = false;
-            ShowActivated = owner.ShowActivated; // opened without taking the focus when the app was
-            MaxHeight = Theme.RoomFor(owner).Height;
+            Ui.DialogSetup(this, owner, "By numbers in the names");
             bool newLook = Theme.NewLook;
             var gap = new Thickness(0, newLook ? 0 : 4, 0, newLook ? 0 : 4);
 
@@ -82,26 +74,7 @@ namespace RulZImageGrid
             body.Children.Add(new ScrollViewer { Content = choices, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Focusable = false });
             body.Children.Add(result);
 
-            var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 12, 0, 0) };
-            okButton = Ui.Button("OK", (s, e) => DialogResult = true, true);
-            okButton.IsDefault = true;
-            var cancel = Ui.Button("Cancel", (s, e) => DialogResult = false);
-            cancel.IsCancel = true;
-            cancel.Margin = new Thickness(0);
-            buttons.Children.Add(okButton);
-            buttons.Children.Add(cancel);
-
-            var root = new DockPanel { Margin = new Thickness(newLook ? 24 : 16, newLook ? 20 : 4, newLook ? 24 : 16, newLook ? 24 : 16) };
-            DockPanel.SetDock(buttons, Dock.Bottom);
-            root.Children.Add(buttons);
-            if (newLook)
-            {
-                var title = new TextBlock { Text = "By numbers in the names", FontSize = 22, FontWeight = FontWeights.SemiBold };
-                DockPanel.SetDock(title, Dock.Top);
-                root.Children.Add(title);
-            }
-            root.Children.Add(body);
-            Content = root;
+            okButton = Ui.DialogFrame(this, body);
 
             var first = acrossRadios[across < 0 ? acrossRadios.Count - 1 : across];
             first.IsChecked = true;

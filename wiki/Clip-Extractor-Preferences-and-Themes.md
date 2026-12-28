@@ -79,7 +79,7 @@ Preferences are stored per user in the Windows registry under:
 HKEY_CURRENT_USER\Software\SimpleCut
 ```
 
-(The app was originally called SimpleCut, so the key keeps that name.) Clip lists, scene cuts and waveforms are kept in the folder `%LOCALAPPDATA%\SimpleCut`.
+(The app was originally called SimpleCut, so the key keeps that name.) Clip lists, keyframes, scene cuts and waveforms are kept in the folder `%LOCALAPPDATA%\SimpleCut`.
 
 To reset, close the app first, then:
 

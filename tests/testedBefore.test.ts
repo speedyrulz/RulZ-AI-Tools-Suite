@@ -154,6 +154,7 @@ describe('tested_before.py: the fingerprint', () => {
   it('changes for every app with the workflow, a test helper or the shared test cases', () => {
     expect(changedBy({ '.github/workflows/apps.yml': 'name: Apps 2\n' })).toEqual(IDS)
     expect(changedBy({ '.github/scripts/trainer_shard.py': '# other\n' })).toEqual(IDS)
+    expect(changedBy({ '.github/scripts/trainer_shard_seconds.json': '{}\n' })).toEqual(IDS)
     expect(changedBy({ 'tests/fixtures/shared.json': '{"a":1}\n' })).toEqual(IDS)
   })
 
@@ -258,10 +259,10 @@ describe('tested_before.py and this repository', () => {
 
   it('leaves out a job on the app’s own marker only when the build job, which uploads it, waits for that job', () => {
     const name = (job: string) => /^ {2}([a-z-]+):/.exec(job)![1]
-    const needs = /\n {4}needs: \[(.+)\]/.exec(jobs.find((j) => name(j) === 'build')!)![1].split(', ')
+    const needs = /\n {4}needs: \[(.+)\]/.exec(jobs.find((j) => name(j) === 'build-sharded')!)![1].split(', ')
     const onApps = jobs.filter((j) => /\n {4}if: .*needs\.plan\.outputs\.apps\)/.test(j)).map(name)
     expect(onApps.length).toBeGreaterThan(4)
-    expect(onApps.filter((n) => n !== 'build' && !needs.includes(n))).toEqual([])
+    expect(onApps.filter((n) => !needs.includes(n))).toEqual([])
   })
 
   it('knows every app whose tests or build read another app’s folder', () => {

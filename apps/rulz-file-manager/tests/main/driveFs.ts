@@ -54,7 +54,8 @@ export function drives(): Drives {
       chmod: async (p, mode) => real.chmod(at(p), mode),
       utimes: async (p, accessed, modified) => real.utimes(at(p), accessed, modified),
       readFile: async (p) => real.readFile(at(p)),
-      writeFile: async (p, data) => real.writeFile(at(p), data)
+      writeFile: async (p, data) => real.writeFile(at(p), data),
+      space: async (p) => real.space(at(p))
     }
   }
 }

@@ -31,7 +31,8 @@ export function useModal(box: RefObject<HTMLElement | null>, onClose: () => void
     const me = { el }
     modalStack.push(me)
     const back = document.activeElement as HTMLElement | null
-    el?.querySelector<HTMLElement>('[data-autofocus], input, button')?.focus()
+    // The answer first: in one list the Close button would win, as it comes first in the page.
+    ;(el?.querySelector<HTMLElement>('[data-autofocus]') ?? el?.querySelector<HTMLElement>('input, button'))?.focus()
     refreshInert()
     const key = (e: KeyboardEvent): void => {
       if (modalStack[modalStack.length - 1] !== me) return

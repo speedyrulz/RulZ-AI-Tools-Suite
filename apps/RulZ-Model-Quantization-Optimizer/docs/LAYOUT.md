@@ -7,7 +7,7 @@ imports ComfyUI in-process. Run it as `python -m mqo <command> ...` from the pro
 
 | Path | Owner | Purpose |
 | --- | --- | --- |
-| `mqo/__main__.py`, `mqo/cli.py` | core | argparse CLI: `inspect`, `calibrate`, `measure`, `build`, `verify`, `run` |
+| `mqo/__main__.py`, `mqo/cli.py` | core | argparse CLI: `inspect`, `calibrate`, `measure`, `build`, `verify`, `run`, `depth`, `blocks` |
 | `mqo/comfy_env.py` | core | Put ComfyUI on `sys.path`, set args (`--cpu` / `--cuda-device N`) before any comfy import, init nodes |
 | `mqo/formats.py` | core | Quantize/dequantize a weight to `int8_convrot` / `nvfp4` with ComfyUI's own code; byte sizes; allowed-format rules |
 | `mqo/width_layers.py` | core | The layers whose width ComfyUI reads to recognise a model, which never get nvfp4 (no torch; used by `formats`, `optimize`, `build` and `sensitivity`) |
@@ -16,6 +16,8 @@ imports ComfyUI in-process. Run it as `python -m mqo <command> ...` from the pro
 | `mqo/measure.py` | core | Per-layer error + timing per format; writes `report.json` |
 | `mqo/build.py` | core | Apply `recipe.json`, write a ComfyUI-loadable mixed `.safetensors` |
 | `mqo/verify.py` | core | Render bf16 vs mixed with the workflow; SSIM/LPIPS; writes `verify.json` |
+| `mqo/depth.py` | core | The block-removal test: skip blocks at sampled steps, compare with the full model; writes `depth.json` (no torch at import) |
+| `mqo/blocks.py` | core | Remove blocks from a `.safetensors` file and renumber LoRAs to fit (no torch) |
 | `mqo/pipeline.py` | core | `run_local(job: dict, job_dir: Path) -> Path` : resolve files, calibrate, measure, (build+verify if job has `recipe`), return run folder |
 | `mqo/config.py` | remote | Load `.env` / environment secrets (`VAST_API_KEY`, `HF_TOKEN`, `CIVITAI_TOKEN`) |
 | `mqo/sources.py` | remote | `resolve_source(source: str, dest_dir: Path, name: str | None = None, *, models_root: Path | None = None) -> Path` and `resolve_job_files(job: dict, models_root: Path) -> dict` |

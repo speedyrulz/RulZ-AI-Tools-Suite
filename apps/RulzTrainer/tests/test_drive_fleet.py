@@ -72,7 +72,9 @@ class Machine(ts.Machine):
             finally:
                 agent.SENT_CONFIG = ""
         answer = json.loads(out.getvalue()) if code == 0 else None
-        if args[0] in self.lie:
+        if args[0] in self.lie and "files" in sent and answer:  # several files in one call: it is asked about each
+            answer = {"files": [self.lie[args[0]](*row) for row in zip(sent["files"], answer["files"])]}
+        elif args[0] in self.lie:
             answer = self.lie[args[0]](sent or args, answer)
         return code, answer, err.getvalue().encode()
 

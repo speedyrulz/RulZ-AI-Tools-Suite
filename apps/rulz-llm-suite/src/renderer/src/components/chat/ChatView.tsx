@@ -51,7 +51,7 @@ export function ChatView() {
   }, [current?.id])
 
   const dropHint = drag.active && (
-    <div className="pointer-events-none absolute inset-3 flex flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-accent bg-bg/85 text-accent">
+    <div className="pointer-events-none absolute inset-3 flex flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-accent bg-bg/85 text-accent-text">
       <Upload size={28} />
       <div className="text-sm font-medium">Drop images, PDFs, Office or text files to attach</div>
     </div>
@@ -94,7 +94,7 @@ export function ChatView() {
             }}
           />
         ) : (
-          <button className="min-w-0 truncate text-sm font-medium hover:text-accent" onClick={() => setEditingTitle(true)} title="Rename">
+          <button className="min-w-0 truncate text-sm font-medium hover:text-accent-text" onClick={() => setEditingTitle(true)} title="Rename">
             {current.title}
           </button>
         )}

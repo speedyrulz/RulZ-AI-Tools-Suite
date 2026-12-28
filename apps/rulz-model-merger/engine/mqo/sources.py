@@ -1,8 +1,4 @@
 """Resolve model sources without loading model tensors."""
-import contextlib
-import errno
-import hashlib
-import json
 import os
 import re
 import shutil
@@ -16,35 +12,20 @@ import requests
 from .config import load_secrets
 
 
-def _hash(path):
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for block in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(block)
-    return digest.hexdigest()
-
-
 def _reason(exc):
-    """A fixed phrase for a download failure, from the exception type and its codes only (never its text)."""
+    """A fixed phrase for a download failure, from the exception type and status code only (never its text)."""
     names = {c.__name__ for c in type(exc).__mro__}
-    # huggingface_hub's own classes come first: since 1.0 all of them are an OSError, just like a lost connection.
-    for name, text in (("LocalEntryNotFoundError", "network error"),
-                       ("GatedRepoError", "gated repo (accept the licence and send your token)"),
+    if "LocalEntryNotFoundError" in names or isinstance(exc, (requests.ConnectionError, requests.Timeout, OSError)) and not isinstance(exc, requests.HTTPError):
+        return "network error"
+    for name, text in (("GatedRepoError", "gated repo (accept the licence and send your token)"),
                        ("RevisionNotFoundError", "revision not found"),
                        ("EntryNotFoundError", "no such file in the repo"),
-                       ("RepositoryNotFoundError", "repo not found, or private"),
                        ("RepoNotFoundError", "repo not found, or private")):
         if name in names:
             return text
-    if "HfHubHTTPError" in names or isinstance(exc, requests.HTTPError):
-        status = getattr(getattr(exc, "response", None), "status_code", None)
-        return f"HTTP {status}" if isinstance(status, int) else "download error"
-    if getattr(exc, "errno", None) == errno.ENOSPC:
-        return "the disk is full"
-    if isinstance(exc, PermissionError):
-        return "the file cannot be written (no permission, or another program has it open)"
-    if isinstance(exc, OSError) or "TransportError" in names:  # TransportError: httpx, which huggingface_hub 1.0+ uses
-        return "network error"
+    status = getattr(getattr(exc, "response", None), "status_code", None)
+    if ("HfHubHTTPError" in names or isinstance(exc, requests.HTTPError)) and isinstance(status, int):
+        return f"HTTP {status}"
     return "download error"
 
 
@@ -59,8 +40,11 @@ def _download(url, path, token, expected=None, label=None):
                 for chunk in response.iter_content(1024 * 1024):
                     if chunk:
                         stream.write(chunk)
-        if expected and _hash(part).lower() != expected.lower():
-            raise ValueError("Downloaded file SHA256 mismatch")
+        if expected:
+            from .inspect_model import file_sha256  # loads torch, which the checks of sources do without
+
+            if file_sha256(part) != expected.lower():
+                raise ValueError("Downloaded file SHA256 mismatch")
         part.replace(path)
     except ValueError:
         part.unlink(missing_ok=True)
@@ -274,26 +258,6 @@ def parse_bucket_source(source):
     return parts[0] + "/" + parts[1], parts[2]
 
 
-def _bucket_note(target):
-    """A small file about a finished bucket download: buckets have no sha256 to check a file against, only a content hash
-    of their own. It sits in .cache like huggingface_hub's notes about its downloads, so model lists do not show it."""
-    return target.parent / ".cache" / "mqo" / (target.name + ".json")
-
-
-def _note_of(info, target):
-    stat = target.stat()
-    return {"xet_hash": getattr(info, "xet_hash", None), "size": stat.st_size, "mtime_ns": stat.st_mtime_ns}
-
-
-def _is_same_download(info, target):
-    """The bucket still holds what was downloaded to ``target``, and nobody changed the file since."""
-    try:
-        note = json.loads(_bucket_note(target).read_text(encoding="utf-8"))
-        return bool(note["xet_hash"]) and note == _note_of(info, target)
-    except (OSError, ValueError, KeyError, TypeError):
-        return False
-
-
 def _download_bucket(source, dest, name, token):
     bucket_id, remote_path = parse_bucket_source(source)
     filename = name or Path(remote_path).name
@@ -307,17 +271,13 @@ def _download_bucket(source, dest, name, token):
     except (ImportError, AttributeError):
         raise RuntimeError("huggingface_hub is too old for buckets (need 1.5 or newer)") from None
     target = dest / filename
-    try:
-        infos = list(api.get_bucket_paths_info(bucket_id, [remote_path]))
-    except Exception as exc:
-        if target.exists():
-            raise RuntimeError("Hugging Face bucket lookup failed: " + type(exc).__name__) from None
-        infos = []  # nothing to compare with: the download itself says what is wrong
     if target.exists():  # a file of another size is not an earlier copy of this one: leave it alone
-        if [info.size for info in infos] != [target.stat().st_size]:
+        try:
+            sizes = [info.size for info in api.get_bucket_paths_info(bucket_id, [remote_path])]
+        except Exception as exc:
+            raise RuntimeError("Hugging Face bucket lookup failed: " + type(exc).__name__) from None
+        if sizes != [target.stat().st_size]:
             raise FileExistsError(f"{target} exists and differs from the bucket file; move it away")
-        if _is_same_download(infos[0], target):
-            return target
     tmp = dest / (filename + ".mqo-tmp")
     tmp.unlink(missing_ok=True)
     try:
@@ -328,11 +288,6 @@ def _download_bucket(source, dest, name, token):
     except Exception as exc:
         tmp.unlink(missing_ok=True)
         raise RuntimeError("Hugging Face bucket download failed: " + type(exc).__name__) from None
-    if len(infos) == 1 and getattr(infos[0], "xet_hash", None):
-        with contextlib.suppress(OSError):  # without the note the next run only downloads the file again
-            note = _bucket_note(target)
-            note.parent.mkdir(parents=True, exist_ok=True)
-            note.write_text(json.dumps(_note_of(infos[0], target)), encoding="utf-8")
     return target
 
 
@@ -386,9 +341,14 @@ def resolve_source(source, dest_dir, name=None, *, models_root=None):
             raise RuntimeError("Civitai metadata request failed") from None
         dest.mkdir(parents=True, exist_ok=True)
         path = dest / filename
-        if path.is_file() and _hash(path).lower() == expected.lower():
+        from .inspect_model import download_note, file_sha256, keep_sha256
+
+        note = download_note(path)
+        if path.is_file() and file_sha256(path, note) == expected.lower():
             return path
-        return _download(url, path, token, expected)
+        _download(url, path, token, expected)
+        keep_sha256(path, path.stat(), expected.lower(), note)
+        return path
     if source.startswith(BUCKET_PREFIX):
         return _download_bucket(source, dest, name, load_secrets()["HF_TOKEN"])
     if source.startswith("hf:"):

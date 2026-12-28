@@ -1,10 +1,9 @@
 import { describe, expect, it } from 'vitest'
+import { batchAdapters, sameBatchAdapters } from '../src/shared/batch'
 import type { InstanceAdapter } from '../src/shared/types'
 import {
   batchAdapterLabel,
   runAdapterLabel,
-  batchAdapters,
-  sameBatchAdapters,
   chatAdapters,
   defaultConvertName,
   formatScale,

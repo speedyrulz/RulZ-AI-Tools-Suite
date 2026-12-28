@@ -44,7 +44,7 @@ import { WorkflowSettingsRows } from '../workflows/ChangedValues'
 import { Compare } from './Compare'
 import { DETAIL_KEYS_HINT, handleDetailKey } from './keys'
 import { NO_ORIGINAL, useOriginal, type Original } from './original'
-import type { LibraryItem } from '@shared/types'
+import type { WindowItem } from '@shared/ipc'
 
 export function RatingStars({ value, onChange, label = 'Rating' }: { value: number; onChange: (n: number) => void; label?: string }) {
   return (
@@ -66,7 +66,7 @@ export function RatingStars({ value, onChange, label = 'Rating' }: { value: numb
   )
 }
 
-function TagEditor({ item }: { item: LibraryItem }) {
+function TagEditor({ item }: { item: WindowItem }) {
   const suggestions = useGallery((s) => s.tags)
   // one tag at a time, on the newest tags: two quick adds both stay
   const addTag = useGallery((s) => s.addTag)
@@ -123,7 +123,7 @@ function Row({ label, children }: { label: string; children: React.ReactNode }) 
   )
 }
 
-function Settings({ item }: { item: LibraryItem }) {
+function Settings({ item }: { item: WindowItem }) {
   const t = item.timings
   const byWorkflow = isWorkflowItem(item)
   return (
@@ -176,7 +176,7 @@ function Settings({ item }: { item: LibraryItem }) {
 }
 
 /** What a grid picture is: the test it belongs to, its size, and ways to its pictures. */
-export function GridInfo({ item }: { item: LibraryItem }) {
+export function GridInfo({ item }: { item: WindowItem }) {
   const test = useTests((s) => s.tests.find((t) => t.run.id === item.testId))
   const showTest = useGallery((s) => s.showTest)
   const showInTestPage = useTests((s) => s.showInTestPage)
@@ -225,7 +225,7 @@ export async function runOnce(
   }
 }
 
-export function Actions({ item, onClose }: { item: LibraryItem; onClose: () => void }) {
+export function Actions({ item, onClose }: { item: WindowItem; onClose: () => void }) {
   const targets = useApp((s) => s.targets)
   const openWithItem = useTests((s) => s.openWithItem)
   const isGrid = item.kind === 'grid'
@@ -416,7 +416,7 @@ export function Actions({ item, onClose }: { item: LibraryItem; onClose: () => v
 }
 
 /** The question before the first delete from the detail view; it can be told not to come back in this window. */
-function DeleteConfirm({ item }: { item: LibraryItem | null }) {
+function DeleteConfirm({ item }: { item: WindowItem | null }) {
   const id = useGallery((s) => s.confirmDelete)
   const answer = useGallery((s) => s.answerDelete)
   const cancel = useGallery((s) => s.cancelDelete)
@@ -469,7 +469,7 @@ export function OriginalButtons({ original, comparing, onCompare }: { original: 
 }
 
 /** The left column. Keyed by picture, so leaving a picture closes its comparison. */
-function Media({ item }: { item: LibraryItem }) {
+function Media({ item }: { item: WindowItem }) {
   const original = useOriginal(item)
   const [comparing, setComparing] = useState(false)
   const url = api().library.mediaUrl(item.id)

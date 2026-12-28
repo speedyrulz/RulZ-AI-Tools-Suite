@@ -5,7 +5,7 @@ import type { Duplex } from 'node:stream'
 import { WebSocket, WebSocketServer, type RawData } from 'ws'
 import { REMOTE_PROTOCOL } from '@shared/defaults'
 import type { EventChannel } from '@shared/ipc'
-import type { AppSettings, RemoteClient } from '@shared/types'
+import type { AgentEvent, AppSettings, RemoteClient, RunEvent } from '@shared/types'
 
 // The phone app talks to the same handlers as this computer's window, over a WebSocket on the
 // Tailscale address only. Tailscale encrypts the traffic; the pairing code proves it is the owner's phone.
@@ -63,6 +63,13 @@ const HELLO_TIMEOUT_MS = 10_000
 const PING_MS = 25_000
 /** A phone this far behind (slow network) is dropped; it reconnects and reloads. */
 const MAX_BUFFERED = 16 * 1024 * 1024
+/**
+ * Streamed text waits this long for more of the same and goes out as one message: a model writes dozens of pieces a
+ * second, each would be a message of its own, and the phone draws them in larger steps anyway.
+ */
+const MERGE_MS = 100
+/** Text that waits is sent at once when it gets this long (a command that prints a lot). */
+const MERGE_MAX_CHARS = 64 * 1024
 const MAX_FAILURES = 10
 const LOCKOUT_MS = 10 * 60_000
 /** Connections that haven't said hello yet, at most (each is dropped after HELLO_TIMEOUT_MS anyway). */
@@ -89,6 +96,26 @@ export interface RemoteHost {
   version: string
   /** This computer's name, shown on the phone. */
   name: string
+}
+
+/** Text on its way to the phones, still waiting for more of the same. */
+interface HeldText {
+  text: string
+  /** The event with this text in it. */
+  event(text: string): { channel: EventChannel; payload: unknown }
+}
+
+/** For an event that only adds text to something: what it adds to (`key`) and the text. Null for every other event. */
+function addedText(channel: EventChannel, payload: unknown): (HeldText & { key: string }) | null {
+  if (channel === 'run:event') {
+    const e = payload as RunEvent
+    return e.type === 'output' ? { key: `run\0${e.projectPath}`, text: e.chunk, event: (chunk) => ({ channel, payload: { ...e, chunk } }) } : null
+  }
+  if (channel !== 'agent:event') return null
+  const e = payload as AgentEvent
+  if (e.type === 'output') return { key: `output\0${e.projectPath}\0${e.stepId}`, text: e.chunk, event: (chunk) => ({ channel, payload: { ...e, chunk } }) }
+  if (e.type !== 'delta' && e.type !== 'reasoning') return null
+  return { key: `${e.type}\0${e.projectPath}\0${e.itemId}`, text: e.text, event: (text) => ({ channel, payload: { ...e, text } }) }
 }
 
 interface Conn {
@@ -148,6 +175,12 @@ export class RemoteServer {
   private token = ''
   private unsubscribe: (() => void) | null = null
   private pinger: NodeJS.Timeout | null = null
+  /**
+   * Streamed text not sent yet, by what it belongs to. Everything else that is sent (an event, an answer, a welcome)
+   * sends this first, so a phone gets the same things in the same order as without the wait.
+   */
+  private readonly held = new Map<string, HeldText>()
+  private heldTimer: NodeJS.Timeout | null = null
 
   constructor(
     private readonly host: RemoteHost,
@@ -186,6 +219,7 @@ export class RemoteServer {
 
   /** Phones must use the new code from now on; those connected with the old one are disconnected. */
   setToken(token: string): void {
+    this.sendHeld()
     this.token = token
     // A phone that kept trying the old code must not stay locked out with the new one.
     this.failures.clear()
@@ -195,6 +229,7 @@ export class RemoteServer {
   async close(): Promise<void> {
     this.unsubscribe?.()
     this.unsubscribe = null
+    this.sendHeld()
     if (this.pinger) clearInterval(this.pinger)
     this.pinger = null
     for (const c of this.conns.values()) c.ws.terminate()
@@ -317,6 +352,8 @@ export class RemoteServer {
       this.failures.delete(address)
       const device = typeof msg.device === 'string' && msg.device.trim() ? msg.device.trim().slice(0, 60) : 'Phone'
       const conn: Conn = { info: { id: randomUUID(), device, address, since: Date.now() }, ws, alive: true }
+      // Text from before this phone was here is for the others only.
+      this.sendHeld()
       this.conns.set(conn.info.id, conn)
       ws.on('pong', () => (conn.alive = true))
       ws.on('message', (d) => {
@@ -345,11 +382,39 @@ export class RemoteServer {
     } catch (e) {
       reply = { t: 'result', id, ok: false, error: e instanceof Error ? e.message : String(e) }
     }
+    // An answer can hold the text that still waits (the project's state): sent after it, that text would show twice.
+    this.sendHeld()
     if (conn.ws.readyState === WebSocket.OPEN) conn.ws.send(JSON.stringify(reply))
   }
 
   private send(channel: EventChannel, payload: unknown): void {
     if (NOT_SENT.has(channel) || !this.conns.size) return
+    const added = addedText(channel, payload)
+    if (!added) {
+      this.sendHeld()
+      this.sendNow(channel, payload)
+      return
+    }
+    const { key, ...held } = added
+    const text = (this.held.get(key)?.text ?? '') + held.text
+    this.held.set(key, { ...held, text })
+    if (text.length >= MERGE_MAX_CHARS) this.sendHeld()
+    else this.heldTimer ??= setTimeout(() => this.sendHeld(), MERGE_MS)
+  }
+
+  /** Sends the streamed text that waits. Texts for different things don't depend on each other, so only the order within one counts. */
+  private sendHeld(): void {
+    if (this.heldTimer) clearTimeout(this.heldTimer)
+    this.heldTimer = null
+    const waiting = [...this.held.values()]
+    this.held.clear()
+    for (const { text, event } of waiting) {
+      const { channel, payload } = event(text)
+      this.sendNow(channel, payload)
+    }
+  }
+
+  private sendNow(channel: EventChannel, payload: unknown): void {
     const text = JSON.stringify({ t: 'event', channel, payload })
     for (const c of this.conns.values()) {
       if (c.ws.readyState !== WebSocket.OPEN) continue

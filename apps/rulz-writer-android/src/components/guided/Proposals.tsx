@@ -29,7 +29,7 @@ export function Warnings({ list }: { list: string[] }) {
   return (
     <>
       {[...new Set(list)].map((w) => (
-        <p key={w} className="text-[12.5px] text-warn">
+        <p key={w} className="text-[12.5px] text-warn-text">
           {w}
         </p>
       ))}
@@ -55,6 +55,24 @@ function useApplying(id: string): boolean {
   return useGuidedPlan((s) => s.applying === id)
 }
 
+/** Why a plan could not be accepted, and a way to do it all the same where that is allowed. */
+function ConflictBox({ id }: { id: string }) {
+  const conflict = useGuidedPlan((s) => s.conflicts[id])
+  const accept = useGuidedPlan((s) => s.accept)
+  const anyApplying = useGuidedPlan((s) => s.applying !== null)
+  if (!conflict) return null
+  return (
+    <div className="space-y-2 rounded-xl border border-danger-border bg-danger-bg p-2.5">
+      <p className="text-[13.5px] text-danger-text">{conflict.message}</p>
+      {conflict.canForce && (
+        <Button variant="danger" className="w-full" disabled={anyApplying} onClick={() => void accept(id, true)}>
+          Replace anyway
+        </Button>
+      )}
+    </div>
+  )
+}
+
 // ---------------------------------------------------------------------------------------------
 // Plan chapters
 // ---------------------------------------------------------------------------------------------
@@ -66,7 +84,6 @@ export function ChaptersProposalCard({ proposal }: { proposal: GuidedChaptersPro
   const reject = useGuidedPlan((s) => s.reject)
   const anyApplying = useGuidedPlan((s) => s.applying !== null)
   const applying = useApplying(proposal.id)
-  const conflict = useGuidedPlan((s) => s.conflicts[proposal.id])
   const list: GuidedPlannedChapter[] = edit?.kind === 'chapters' ? edit.chapters : proposal.chapters
   const set = (fn: (l: GuidedPlannedChapter[]) => GuidedPlannedChapter[]): void => editChapters(proposal.id, fn)
 
@@ -97,16 +114,7 @@ export function ChaptersProposalCard({ proposal }: { proposal: GuidedChaptersPro
       ))}
       </fieldset>
       {list.length === 0 && <p className="text-[14px] text-muted">Every chapter was removed. Reject the plan, or try again.</p>}
-      {conflict && (
-        <div className="space-y-2 rounded-xl border border-danger-border bg-danger-bg p-2.5">
-          <p className="text-[13.5px] text-danger-text">{conflict.message}</p>
-          {conflict.canForce && (
-            <Button variant="danger" className="w-full" disabled={anyApplying} onClick={() => void accept(proposal.id, true)}>
-              Replace anyway
-            </Button>
-          )}
-        </div>
-      )}
+      <ConflictBox id={proposal.id} />
       <div className="grid grid-cols-2 gap-2">
         <Button variant="primary" className="col-span-2" disabled={anyApplying || list.length === 0} onClick={() => void accept(proposal.id)}>
           {applying && <Spinner />} Add these chapters
@@ -202,7 +210,6 @@ export const ScenesProposalCard = memo(function ScenesProposalCard({ proposal, i
   const bible = useProject((s) => s.state?.bible ?? [])
   const outline = useProject((s) => s.state?.outline)
   const edit = useGuidedPlan((s) => s.edits[proposal.id])
-  const conflict = useGuidedPlan((s) => s.conflicts[proposal.id])
   const editScenes = useGuidedPlan((s) => s.editScenes)
   const accept = useGuidedPlan((s) => s.accept)
   const reject = useGuidedPlan((s) => s.reject)
@@ -220,10 +227,10 @@ export const ScenesProposalCard = memo(function ScenesProposalCard({ proposal, i
   return (
     <CardShell title={`Planned scenes (${list.length})`} note={notes.replaces ?? undefined}>
       <Warnings list={proposal.warnings} />
-      {notes.changed && <p className="text-[12.5px] text-warn">The chapter changed after this list was made.</p>}
+      {notes.changed && <p className="text-[12.5px] text-warn-text">The chapter changed after this list was made.</p>}
       {notes.stale && (
         <div className="space-y-2">
-          <p className="text-[12.5px] text-warn">{notes.stale}</p>
+          <p className="text-[12.5px] text-warn-text">{notes.stale}</p>
           <Button
             disabled={busy || !folder}
             onClick={() => folder && void start(scenesRetryRequest(folder, proposal, sceneRanges, list.length))}
@@ -232,7 +239,7 @@ export const ScenesProposalCard = memo(function ScenesProposalCard({ proposal, i
           </Button>
         </div>
       )}
-      {written && <p className="text-[13px] text-danger">{writtenNote(info)}</p>}
+      {written && <p className="text-[13px] text-danger-text">{writtenNote(info)}</p>}
       {/* No typing while Accept is on its way: what is typed then would be dropped with the card. */}
       <fieldset disabled={applying} className="m-0 min-w-0 space-y-3 border-0 p-0">
         {list.map((s, i) => (
@@ -240,16 +247,7 @@ export const ScenesProposalCard = memo(function ScenesProposalCard({ proposal, i
         ))}
       </fieldset>
       {list.length === 0 && <p className="text-[14px] text-muted">Every scene was removed. Reject the list, or try again.</p>}
-      {conflict && (
-        <div className="space-y-2 rounded-xl border border-danger-border bg-danger-bg p-2.5">
-          <p className="text-[13.5px] text-danger-text">{conflict.message}</p>
-          {conflict.canForce && (
-            <Button variant="danger" className="w-full" disabled={anyApplying} onClick={() => void accept(proposal.id, true)}>
-              Replace anyway
-            </Button>
-          )}
-        </div>
-      )}
+      <ConflictBox id={proposal.id} />
       <div className="grid grid-cols-2 gap-2">
         <Button variant="primary" className="col-span-2" disabled={anyApplying || list.length === 0 || written} onClick={() => void accept(proposal.id)}>
           {applying && <Spinner />} Accept

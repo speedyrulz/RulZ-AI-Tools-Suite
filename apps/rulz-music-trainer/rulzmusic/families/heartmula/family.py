@@ -14,7 +14,6 @@ MODEL_REPO = "HeartMuLa/HeartMuLa-oss-3B-happy-new-year"
 CODEC_REPO = "HeartMuLa/HeartCodec-oss-20260123"
 ENCODER_REPO = "HeartMuLa/HeartCodec-oss-encoder"
 GEN_REPO = "HeartMuLa/HeartMuLaGen"
-LICENSE_NAME = "Apache-2.0"
 # local folder names: heartlib's own ckpt layout (README) and the repo names
 LOCAL = {"model": ("HeartMuLa-oss-3B", "HeartMuLa-oss-3B-happy-new-year"),
          "codec": ("HeartCodec-oss", "HeartCodec-oss-20260123"),
@@ -24,8 +23,6 @@ LOCAL = {"model": ("HeartMuLa-oss-3B", "HeartMuLa-oss-3B-happy-new-year"),
 class HeartMuLaFamily(Family):
     name = "heartmula"
     label = "HeartMuLa"
-    license_note = (f"Model weights and code: {LICENSE_NAME} (github.com/HeartMuLa/heartlib); model and codec code "
-                    "adapted from heartlib.")
     gated = False
     variants = ("3b",)
 

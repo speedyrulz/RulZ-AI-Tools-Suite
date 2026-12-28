@@ -87,7 +87,7 @@ import type {
 } from '@shared/novel'
 import type { SamplingParams } from '@shared/types'
 import { findScene } from '@shared/novelOutline'
-import { dedupeFindings, finishText, fitRequest, makeIpcCounter, resolveSceneRefs, scenePath, seedsFor, startGeneration, templateOverheadWith, wholeSceneProblem, type FitOutcome, type GenBackend, type GenResult, type RunContext } from '@shared/novelRun'
+import { dedupeFindings, finishText, fitRequest, makeIpcCounter, resolveSceneRefs, scenePath, seedsFor, startGeneration, templateOverheadWith, wholeSceneProblem, type FitOutcome, type GenResult, type RunContext } from '@shared/novelRun'
 import { stateBefore } from '@shared/novelState'
 import { wordCount } from '@shared/novelText'
 import type { GuidedEntryUndoSettle } from '@shared/guidedScene'
@@ -95,6 +95,7 @@ import type { WireMessage } from '@shared/types'
 import type { ModelGateLike } from '../modelGate'
 import { decodeBytes, readBytes, sha256 } from '../novel/files'
 import type { GuidedEntryRequest, GuidedEntryResult, SceneFileGuard } from '../novel/store'
+import { chatBackend } from '../writing/jobEvents'
 import type { WritingChat, WritingModels } from '../writing/runs'
 import { loadSlotModel, pickSlot, type GuidedModelSlot } from './twoModels'
 import { runContinuity, type ContinuityEnd } from './continuity'
@@ -882,7 +883,6 @@ export class GuidedSceneRuns {
 
   private async execute(r: SceneJobRec, p: Prep): Promise<void> {
     const folder = r.job.folder
-    const sceneId = r.job.sceneId
     const holder = `job:${r.job.id}`
     let held = false
     let thenJob: NextScene | null = null
@@ -939,7 +939,6 @@ export class GuidedSceneRuns {
       if (thenJob) this.startThen(r, thenJob)
       else this.releaseGateNow(r)
       r.markEnded()
-      void sceneId
     }
   }
 
@@ -1132,11 +1131,6 @@ export class GuidedSceneRuns {
     return { fit, res, sent: { messages, sampling: project.sampling, adapters, seed } }
   }
 
-  private backend(): GenBackend {
-    const { chat } = this.d
-    return { start: (q) => chat.start(q), abort: (id) => chat.abort(id), subscribe: (id, h) => chat.subscribe(id, h), newId: this.newId }
-  }
-
   private async generate(r: SceneJobRec, input: Parameters<typeof startGeneration>[0], onText?: (text: string) => void): Promise<GenResult> {
     this.checkStop(r)
     this.setStatus(r, 'waiting', { chars: 0 })
@@ -1150,7 +1144,7 @@ export class GuidedSceneRuns {
           else this.touch(r)
         }
       },
-      this.backend()
+      chatBackend(this.d.chat, this.newId)
     )
     r.abort = gen.abort
     if (r.stopRequested) gen.abort()

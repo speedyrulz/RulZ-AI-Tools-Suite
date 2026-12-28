@@ -123,6 +123,9 @@ def settings_of(values: dict, fresh: dict, bound: frozenset[str]) -> dict:
     for key, value in values.items():
         if key in bound or key in ONE_OFF or key not in fresh:
             continue
+        if key == "preview_recipe":  # always kept: a recipe without it was saved before it and renders the old way
+            out[key] = value
+            continue
         if json.dumps(value, sort_keys=True, default=str) == json.dumps(fresh[key], sort_keys=True, default=str):
             continue
         if key in PATH_OR_REPO and isinstance(value, str) and value.strip() and not REPO_ID.fullmatch(value.strip()):

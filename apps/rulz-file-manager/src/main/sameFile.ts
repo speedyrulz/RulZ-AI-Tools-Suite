@@ -24,6 +24,19 @@ export async function isSameFolder(fs: FileSystem, a: string, b: string): Promis
 }
 
 /**
+ * `isSameFolder` for one target, asked once per folder: the files of one paste mostly come from the same one, and asking
+ * takes four calls to the disk each time. Not kept beyond one paste. A folder that cannot be read is asked again.
+ */
+export function sameFolderAs(fs: FileSystem, target: string): (folder: string) => Promise<boolean> {
+  const known = new Map<string, boolean>()
+  return async (folder) => {
+    let same = known.get(folder)
+    if (same === undefined) known.set(folder, (same = await isSameFolder(fs, folder, target)))
+    return same
+  }
+}
+
+/**
  * True when `target` is `folder` or lies inside it. By real path, and also by asking every folder above the target who it is:
  * the same place may be reached under another name (\\localhost\C$).
  */

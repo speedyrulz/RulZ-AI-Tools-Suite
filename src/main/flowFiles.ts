@@ -5,7 +5,7 @@ import { obj, type JobItem, type JobResult } from '@shared/flow/contract'
 import { cleanError, cleanLines } from '@shared/flow/redact'
 import { attemptName, newState, nextStep, readState, readWorkflow, shownStatus, type JobStep, type RunState, type Workflow } from '@shared/flow/run'
 import { RUN_ID, type ItemView, type LogLine, type RowMachine, type RunId, type RunRow, type StepReport, type StepResult } from '@shared/flow/window'
-import { runIdOf } from '../runner/files'
+import { runIdOf as idOfFolder } from '../runner/files'
 import { wasBegun } from '../runner/ledger'
 import { insideRoot, readResult } from '../runner/result'
 
@@ -14,7 +14,14 @@ import { insideRoot, readResult } from '../runner/result'
 // a run is found again only among the folders of runs.json, a step's folder only through its state, a picture only
 // through its result.json. No Electron here, so that the tests can load it.
 
-export { runIdOf }
+const ids = new Map<string, RunId>()
+
+/** The RunId of a run folder. Kept: every look at the list of runs asks for all of them, and a folder never leaves it. */
+export function runIdOf(folder: string): RunId {
+  let id = ids.get(folder)
+  if (id === undefined) ids.set(folder, (id = idOfFolder(folder)))
+  return id
+}
 
 /** The folder of a RunId, only among the run folders the launcher made; null for any other. */
 export function folderOf(id: unknown, folders: string[]): string | null {
@@ -356,10 +363,10 @@ function cut(t: string): CaptionText {
   return { text: characters.slice(0, CAPTION_MAX).join(''), cut: characters.length > CAPTION_MAX }
 }
 
-/** The URL of a picture: run, step, attempt and item, behind the token of this launcher session. */
-export function pictureUrl(token: string, id: RunId, step: string, attempt: number, item: JobItem, size: 'thumb' | 'full'): string {
+/** The URL of a picture's small copy: run, step, attempt and item, behind the token of this launcher session. */
+function thumbUrl(token: string, id: RunId, step: string, attempt: number, item: JobItem): string {
   // (?v: a new file under the same name is fetched again; the server never reads it)
-  return `rulz://flow/${token}/${id}/${step}/${attempt}/${item.id}/${size}?v=${item.sha256.slice(0, 12)}`
+  return `rulz://flow/${token}/${id}/${step}/${attempt}/${item.id}/thumb?v=${item.sha256.slice(0, 12)}`
 }
 
 /** What a check found wrong with an item's caption (`caption.problems`, checked by resultOk for the kinds that have it). */
@@ -419,8 +426,7 @@ export async function itemsOf(run: LoadedRun, step: string, token: string, resul
         caption: caption?.text ?? null,
         captionCut: caption?.cut ?? false,
         problems: problemsOf(i),
-        thumb: i.state === 'done' ? pictureUrl(token, id, step, attempt, i, 'thumb') : '',
-        full: i.state === 'done' ? pictureUrl(token, id, step, attempt, i, 'full') : '',
+        thumb: i.state === 'done' ? thumbUrl(token, id, step, attempt, i) : '',
         more
       }
     }

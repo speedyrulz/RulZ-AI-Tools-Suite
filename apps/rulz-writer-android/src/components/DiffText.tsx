@@ -10,7 +10,7 @@ export function DiffText({ parts }: { parts: DiffPart[] }) {
         {p.text}
       </ins>
     ) : (
-      <del key={i} className="rounded bg-danger/10 text-danger">
+      <del key={i} className="rounded bg-danger/10 text-danger-text">
         {p.text}
       </del>
     )

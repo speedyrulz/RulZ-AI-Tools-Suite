@@ -787,7 +787,7 @@ VISIBILITY_SITES = {
         ('turbo_lora_strength',),
     "train tab | hint('FIBO 2.0: with its turbo LoRA (Edit Turb...').bind_visibility_from(model_view, 'state', lambda m: m.family == 'fibo2')":
         (),
-    "train tab | hint('Krea 2: with its turbo LoRA samples rend...').bind_visibility_from(model_view, 'state', lambda m: m.family == 'krea2')":
+    "train tab | hint('Krea 2: with its turbo LoRA a new setup ...').bind_visibility_from(model_view, 'state', lambda m: m.family == 'krea2')":
         (),
     "train tab | hint('Qwen-Image 2.1: with its turbo LoRA samp...').bind_visibility_from(model_view, 'state', lambda m: m.family == 'qwen_image21')":
         (),
@@ -807,7 +807,7 @@ VISIBILITY_SITES = {
         (),
     "train tab | hint('LTX-2.5: with Turbo LoRA on auto, sample...').bind_visibility_from(model_view, 'state', lambda m: m.family == 'ltx25')":
         (),
-    "train tab | hint('SDXL: samples use a DDIM-equivalent samp...').bind_visibility_from(model_view, 'state', lambda m: m.family == 'sdxl')":
+    "train tab | hint('SDXL: a new setup samples 30 steps at CF...').bind_visibility_from(model_view, 'state', lambda m: m.family == 'sdxl')":
         (),
     "train tab | hint('P-H3-Image: samples render on the plain ...').bind_visibility_from(model_view, 'state', lambda m: m.family == 'p_h3_image')":
         (),
@@ -815,13 +815,13 @@ VISIBILITY_SITES = {
         (),
     'train tab | hint("MOSS-Image: lodestones\' turbo LoRA rende...").bind_visibility_from(model_view, \'state\', lambda m: m.family == \'moss_image\')':
         (),
-    "train tab | hint('FLUX 3 Klein: no turbo LoRA. Base sample...').bind_visibility_from(model_view, 'state', lambda m: m.family == 'flux3_klein')":
+    "train tab | hint('FLUX 3 Klein: no turbo LoRA. A new setup...').bind_visibility_from(model_view, 'state', lambda m: m.family == 'flux3_klein')":
         (),
     "train tab | hint('FLUX.2 Klein 9B: samples render on the d...').bind_visibility_from(model_view, 'state', lambda m: m.family == 'flux2_klein')":
         (),
-    "train tab | hint('Z-Image: Turbo samples 8 steps at CFG 1,...').bind_visibility_from(model_view, 'state', lambda m: m.family == 'zimage')":
+    "train tab | hint('Z-Image: Turbo samples 8 steps at CFG 1....').bind_visibility_from(model_view, 'state', lambda m: m.family == 'zimage')":
         (),
-    "train tab | hint('Anima: Base samples 20 steps at CFG 4.5 ...').bind_visibility_from(model_view, 'state', lambda m: m.family == 'anima')":
+    "train tab | hint('Anima: a new setup samples on Anima Turb...').bind_visibility_from(model_view, 'state', lambda m: m.family == 'anima')":
         (),
     "train tab | hint('FLUX.2 Klein 4B: no turbo LoRA exists. B...').bind_visibility_from(model_view, 'state', lambda m: m.family == 'flux2_klein4b')":
         (),
@@ -1300,7 +1300,8 @@ def test_wizard_conditions_read_the_model_only_through_the_model_source():
                         + "\nUse show_if=(self.MODEL_STATE, lambda m: m.family ...): it gets the page's model source "
                           "(ModelShowHide) and re-runs when it changes.")
     model_sites = [text for kind, text, _fn, key in _wizard_conditions(webui_source()) if key == "self.MODEL_STATE"]
-    assert len(model_sites) == 9, model_sites  # the eight family settings of stage 2b B1, and Klein 9B's sampling model
+    # the eight family settings of stage 2b B1, and the sampling models of Klein 9B, Z-Image and FLUX 3 Klein
+    assert len(model_sites) == 11, model_sites
 
 
 def test_the_wizard_condition_check_sees_a_violation():

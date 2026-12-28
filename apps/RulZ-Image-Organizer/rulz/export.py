@@ -18,9 +18,11 @@ import csv
 import math
 import os
 import re
-from collections import Counter
+from collections import Counter, deque
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from typing import Callable
+from functools import partial
+from typing import Callable, Iterator
 
 from PIL import Image
 
@@ -36,6 +38,8 @@ JPEG_QUALITY = 95
 PORTRAIT_SIDE = 1024
 SIZES = (768, 1024, 1536, 0)   # long side in pixels; 0 = the original size
 FULL = 10 ** 6                 # "load at full size" for imaging.load
+READERS = 4                    # so many photos are read at once for a training set
+AHEAD_PIXELS = 100_000_000     # but no more than so many pixels of them (some 600 MB while they are read)
 
 
 @dataclass
@@ -298,7 +302,7 @@ def export_training_set(db: Database, person_id: int, dest_dir: str, opts: Train
     for f in faces:
         by_photo.setdefault(f["photo_id"], []).append(f)
     done = 0
-    for photo_id, group in by_photo.items():
+    for group, read in _reading(list(by_photo.values()), opts):
         if should_stop():
             res.stopped = True
             res.skipped += len(faces) - done
@@ -310,24 +314,17 @@ def export_training_set(db: Database, person_id: int, dest_dir: str, opts: Train
         if progress is not None:
             progress(done, len(faces), f"Exporting training images… {done + 1:,} of {len(faces):,}")
         done += len(group)
-        db_size = (group[0]["width"] or 0, group[0]["height"] or 0)
-        stale = checks.row_reason(group[0])
+        stale, usable, full, images, error = read()
         if stale is not None:  # its faces may not belong to the file on disk
             _skip(res, path, stale[1], stale[0], len(group))
             continue
-        # A face too small on the original is not used; with the size known from the library the photo
-        # isn't even opened when none is big enough.
-        usable = _usable_faces(group, opts.crop, db_size)
         if len(usable) < (1 if opts.crop == "photo" else len(group)):
             _skip(res, path, f"the face is under {MIN_FACE_PX} px", "too small",
                   1 if opts.crop == "photo" else len(group) - len(usable), problem=False)
         if not usable:
             continue
-        try:
-            full, images = render(path, [(f["x"], f["y"], f["w"], f["h"]) for f in usable], opts.crop, opts.size,
-                                  db_size)
-        except Exception as e:  # noqa: BLE001 - this photo is left out, the rest carry on
-            _skip(res, path, f"it can't be read ({transfer._why(e)})", "unreadable", len(usable))
+        if error is not None:  # this photo is left out, the rest carry on
+            _skip(res, path, f"it can't be read ({transfer._why(error)})", "unreadable", len(usable))
             continue
         tags = None
         for f, img in zip(usable, images):
@@ -335,7 +332,7 @@ def export_training_set(db: Database, person_id: int, dest_dir: str, opts: Train
                 _skip(res, path, f"the face is under {MIN_FACE_PX} px", "too small", 1, problem=False)
                 continue
             if opts.write_txt and tags is None:
-                tags = _current_tags(db, photo_id)
+                tags = _current_tags(db, group[0]["photo_id"])
             try:
                 number = _write_one(res, taken, prefix, number, img, trigger, tags if opts.write_txt else None,
                                     opts.write_txt)
@@ -345,6 +342,52 @@ def export_training_set(db: Database, person_id: int, dest_dir: str, opts: Train
     if progress is not None and not res.stopped:
         progress(len(faces), len(faces), f"Exporting training images… {len(faces):,} of {len(faces):,}")
     return res
+
+
+def _read_photo(group: list, opts: TrainingOptions) -> tuple:
+    """What a training set needs of one photo: (why it can't be used, the faces it uses, its full size, their images,
+    what went wrong while reading). Runs on a thread of _reading, so it asks nothing of the library."""
+    db_size = (group[0]["width"] or 0, group[0]["height"] or 0)
+    stale = checks.row_reason(group[0])
+    if stale is not None:
+        return stale, [], None, [], None
+    # A face too small on the original is not used; with the size known from the library the photo
+    # isn't even opened when none is big enough.
+    usable = _usable_faces(group, opts.crop, db_size)
+    if not usable:
+        return None, usable, None, [], None
+    try:
+        full, images = render(group[0]["path"], [(f["x"], f["y"], f["w"], f["h"]) for f in usable], opts.crop,
+                              opts.size, db_size)
+    except Exception as e:  # noqa: BLE001 - told in the photo's turn
+        return None, usable, None, [], e.with_traceback(None)
+    return None, usable, full, images, None
+
+
+def _reading(groups: list[list], opts: TrainingOptions) -> Iterator[tuple[list, Callable[[], tuple]]]:
+    """(a photo's faces, what gives _read_photo of them) for each photo, in order. Reading and shrinking a photo takes
+    ten to twenty times as long as writing its picture, so READERS are read at once while the caller writes. Not at the
+    original size: those pictures are big, so there only one is in memory at a time."""
+    if opts.size <= 0 or len(groups) < 2:
+        for group in groups:
+            yield group, partial(_read_photo, group, opts)
+        return
+    pool = ThreadPoolExecutor(min(READERS, os.cpu_count() or 1), thread_name_prefix="export")
+    left, ahead, pixels = deque(groups), deque(), 0
+    try:
+        while left or ahead:
+            while left and len(ahead) < 2 * READERS and (not ahead or pixels + _pixels(left[0]) <= AHEAD_PIXELS):
+                pixels += _pixels(left[0])
+                ahead.append((left[0], pool.submit(_read_photo, left.popleft(), opts)))
+            group, job = ahead.popleft()
+            yield group, job.result
+            pixels -= _pixels(group)
+    finally:  # also when the caller stops early
+        pool.shutdown(wait=True, cancel_futures=True)
+
+
+def _pixels(group: list) -> int:
+    return (group[0]["width"] or 0) * (group[0]["height"] or 0)
 
 
 def _face_px(f, width: int, height: int) -> float:

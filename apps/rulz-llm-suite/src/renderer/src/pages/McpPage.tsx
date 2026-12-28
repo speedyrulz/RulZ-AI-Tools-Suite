@@ -1,6 +1,6 @@
 import * as Collapsible from '@radix-ui/react-collapsible'
 import { ChevronRight, FileText, FolderOpen, Plus, RefreshCw, ShieldCheck, TriangleAlert } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { toast } from 'sonner'
 import { toolTokens } from '@shared/tools'
 import type { McpServerConfig, McpServerStatus } from '@shared/types'
@@ -31,24 +31,18 @@ export function McpPage() {
   const config = useMcp((s) => s.config)
   const settings = useApp((s) => s.settings)
   const update = useApp((s) => s.updateSettings)
-  const [text, setText] = useState<string | null>(null)
-  const [saved, setSaved] = useState('')
+  const draft = useMcp((s) => s.draft)
+  const setText = useMcp((s) => s.setDraft)
   const [error, setError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   const [reconnecting, setReconnecting] = useState(false)
 
-  // Follow the file as the app reads it (startup, Reconnect all), unless you have unsaved edits.
-  const loadedText = config?.text ?? null
-  useEffect(() => {
-    if (loadedText === null) return
-    setText((cur) => (cur === null || cur === saved ? loadedText : cur))
-    setSaved(loadedText)
-  }, [loadedText])
-
-  if (!settings || !config || text === null) return null
+  if (!settings || !config) return null
+  // Follow the file as the app reads it (startup, Reconnect all, a save), unless you have unsaved edits.
+  const text = draft ?? config.text
   const path = config.path
   const external = servers.filter((s) => s.transport !== 'builtin')
-  const dirty = text !== saved
+  const dirty = text !== config.text
 
   const reconnectAll = async (): Promise<void> => {
     setReconnecting(true)
@@ -74,7 +68,6 @@ export function McpPage() {
     setSaving(true)
     try {
       await invoke('mcp:saveConfig', text)
-      setSaved(text)
       setError(null)
       toast.success('Saved mcp.json and reconnected servers')
     } catch (e) {
@@ -244,6 +237,7 @@ export function McpPage() {
           </IconButton>
         </div>
         <textarea
+          aria-label="mcp.json"
           spellCheck={false}
           value={text}
           onChange={(e) => setText(e.target.value)}
@@ -253,13 +247,13 @@ export function McpPage() {
               void save()
             }
           }}
-          className="min-h-0 flex-1 resize-none bg-code p-4 font-mono text-[12.5px] leading-relaxed focus:outline-none focus-visible:outline-none"
+          className="min-h-0 flex-1 resize-none bg-code p-4 font-mono text-[12.5px] leading-relaxed focus:outline-none focus-visible:ring-1 focus-visible:ring-border-strong focus-visible:ring-inset"
         />
         {error && <div className="border-t border-danger/40 bg-danger/10 px-4 py-2 text-xs whitespace-pre-wrap text-danger">{error}</div>}
         <div className="flex items-center gap-2 border-t border-border px-4 py-3">
           <span className="text-[11px] text-faint">Same format as LM Studio and Cursor. Ctrl+S saves.</span>
           <div className="flex-1" />
-          <Button size="sm" variant="ghost" disabled={!dirty} onClick={() => setText(saved)}>
+          <Button size="sm" variant="ghost" disabled={!dirty} onClick={() => setText(null)}>
             Revert
           </Button>
           <Button size="sm" variant="primary" disabled={saving} onClick={() => void save()}>
@@ -362,7 +356,7 @@ function ServerCard({ server }: { server: McpServerStatus }) {
                   </div>
                   {t.description && <div className="line-clamp-2 text-[11.5px] text-muted">{t.description}</div>}
                 </div>
-                <Switch checked={!disabled.has(t.qualifiedName)} onCheckedChange={(v) => toggleTool(t.qualifiedName, v)} />
+                <Switch aria-label={`Use ${t.name}`} checked={!disabled.has(t.qualifiedName)} onCheckedChange={(v) => toggleTool(t.qualifiedName, v)} />
               </div>
             ))}
           </Collapsible.Content>

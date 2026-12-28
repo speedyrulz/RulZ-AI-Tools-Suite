@@ -774,8 +774,20 @@ Notes on the app's own server: GPU numbers, custom node packs, memory, extra opt
 
 ## Recent versions
 
-- **0.37.2:** The quantize engine has the fixes of Model Quantization Optimizer 0.4.5: recipes on vast.ai, and the original model is
+- **0.37.6:** The quantize engine has the fixes of Model Quantization Optimizer 0.5.1: recipes on vast.ai, and the original model is
   never overwritten.
+- **0.37.5:** Quantize measures the layers with nvfp4 in less time, most of all for models with large layers and with many
+  prompts: the weights of a layer go to the graphics card once and not again for every model call. The scores are exactly
+  the same. The engine is now Model Quantization Optimizer 0.4.8.
+- **0.37.4:** Speed fixes from an audit. Scoring a sweep computes the reference picture once and not again for every
+  picture: 11.6 s instead of 15.7 s of processor time for 8 pictures (measured on a Linux server's processor), with the
+  same scores. Compare models spreads its sums better over the processor's cores. A measurement and the next build or
+  verification share the checksum of the model, so a large model is read in full once instead of twice. The all-int8
+  reference of a verification copies the layers the quantized file already has. The engine is now Model Quantization
+  Optimizer 0.4.7.
+- **0.37.3:** Fixes from an audit of the screens. Closing a window, the full size view or Blind pick puts the keyboard back where
+  you were. When you compare two cells, Space also flips them after you clicked the picture. Screen readers name the
+  fields of the own server, the seeds, and the number boxes beside the sliders.
 - **0.37.1:** Fixes from an audit. When the app or the PC stops during a job, the unfinished files of that job no longer
   stay on the drive: the next start removes them. A finished model that was not moved yet is kept, and the job says where it
   is. The weight and strength fields always show the value that is used.

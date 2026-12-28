@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 import uuid
 import shutil
@@ -114,6 +115,7 @@ NO_CHECK_LINE = "No dataset check yet."
 CHECK_STALE_LINE = "The photos changed since this check."
 CHECK_NO_TRAINER_LINE = "RulZ AI Trainer not found: set its folder in Settings to read or run its dataset check."
 CHECK_READING_LINE = "Reading the trainer's saved dataset check..."
+CHECK_READS = 3  # saved checks read at the same time
 CHECK_CONFIRM = ("It runs on the CPU (no GPU) and can take many minutes. It writes a .rulz_cache folder inside the "
                  "dataset folder, as the trainer's Dataset page does, and may download the face and pose detector "
                  "models the first time.")
@@ -165,19 +167,25 @@ class DatasetCheck:
             self.draw(key)
 
     async def load(self) -> None:
-        """Read the saved report of every folder (off the UI thread), drawing each as it arrives."""
-        for folder in self.folders:
+        """Read the saved report of every folder (off the UI thread), drawing each as it arrives. Each report starts the
+        trainer's Python, so a few are read at the same time."""
+        slots = asyncio.Semaphore(CHECK_READS)
+
+        async def read(folder: Path) -> None:
             key = str(folder)
-            try:
-                res = await common.io(bridge.dataset_check_report, self.trainer, folder)
-            except Exception as e:  # noqa: BLE001
-                res = {"ok": False, "message": f"Could not read the dataset check: {e}"}
-            if not self.live():
-                return
-            if self.running == key or key in self.results:
-                continue  # a check was run meanwhile: its report is newer
+            async with slots:
+                if not self.live():
+                    return
+                try:
+                    res = await common.io(bridge.dataset_check_report, self.trainer, folder)
+                except Exception as e:  # noqa: BLE001
+                    res = {"ok": False, "message": f"Could not read the dataset check: {e}"}
+            if not self.live() or self.running == key or key in self.results:
+                return  # the page changed, or a check was run meanwhile: its report is newer
             self.results[key] = res if isinstance(res, dict) else {"ok": False, "message": "No answer."}
             self.draw(key)
+
+        await asyncio.gather(*(read(folder) for folder in self.folders))
 
     def states(self) -> list[tuple]:
         """(folder name, readiness state, framing view or None) of every folder."""
@@ -789,7 +797,8 @@ def build(state: AppState) -> None:
                             vram_gb=float(vram.value) if vram.value else None,
                             trigger=(trigger_in.value or "").strip() or None,
                             variant=variant_select.value or None,
-                            base_config=settings.expand(base) if base else None)
+                            base_config=settings.expand(base) if base else None,
+                            preview_recipe=bridge.preview_recipe_for(common.get_trainer()))
         return g
 
     def remember_variant(mid: str | None, variant: str | None) -> None:
@@ -835,9 +844,10 @@ def build(state: AppState) -> None:
         if rec is None:
             return
         ev = yours["ev"] if yours["status"] == "ready" else None
+        dataset = (f"{rec.steps} steps for {len(state.scan.images)} images." if state.scan else
+                   f"{rec.steps} steps. No dataset scanned: uses defaults for the dataset size.")
         with result_box:
-            with common.section("Recommended settings", "tune",
-                                f"{rec.steps} steps for {len(state.scan.images) if state.scan else '?'} images."):
+            with common.section("Recommended settings", "tune", dataset):
                 draw_applied()
                 for w in rec.warnings:
                     with ui.row().classes("items-center gap-2 no-wrap"):

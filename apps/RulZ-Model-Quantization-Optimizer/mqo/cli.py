@@ -1,6 +1,7 @@
 """Command line: ``python -m mqo <command> ...``.
 
-Commands: ``inspect``, ``calibrate``, ``measure``, ``build``, ``verify``, ``run``, ``check-sources``, ``app``.
+Commands: ``inspect``, ``calibrate``, ``measure``, ``build``, ``verify``, ``run``, ``depth``, ``blocks``,
+``check-sources``, ``app``.
 Paths inside a job.json are relative to the job file.
 """
 
@@ -116,15 +117,20 @@ def cmd_build(args) -> int:
     from . import build, comfy_env
 
     comfy_env.ensure()
+    sha_cache = args.sha_cache
+    if sha_cache is None and args.report:  # the measurement noted its model's checksum beside the report
+        beside = Path(args.report).parent / "model.sha256.json"
+        sha_cache = beside if beside.is_file() else None
+    known = {} if sha_cache is None else {"sha_cache": sha_cache}  # else left out: Model Merger's mqo_run.py fills it in
     summary = build.build_model(args.recipe, args.model, args.out, allow_unverified=args.allow_unverified,
-                                report_path=args.report,
+                                report_path=args.report, **known,
                                 progress=lambda msg, **k: print(msg, file=sys.stderr, flush=True))
     _print_json(summary)
     return 0
 
 
 def cmd_verify(args) -> int:
-    from . import build, pipeline, verify
+    from . import pipeline, verify
 
     job, job_dir = _load(args)
     files, out_dir = pipeline.prepare(job, job_dir, init_nodes=True)
@@ -197,6 +203,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--allow-unverified", action="store_true",
                    help="build even if the recipe has no model.sha256 (off by default)")
     s.add_argument("--report", default=None, help="report.json to check the recipe's report_sha256 against")
+    s.add_argument("--sha-cache", default=None, metavar="FILE",
+                   help="JSON file that keeps the model's sha256, so an unchanged model is not read again for it")
     s.set_defaults(fn=cmd_build)
 
     s = sub.add_parser("verify", help="render original vs mixed model and compare")
@@ -210,6 +218,11 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--dry-run", action="store_true", help="print the plan without loading models")
     s.set_defaults(fn=cmd_run)
 
+    from . import blocks, depth  # neither imports torch
+
+    depth.add_parser(sub)
+    blocks.add_parser(sub)
+
     s = sub.add_parser("app", help="open RulZ Model Quantization Optimizer, the app that launches and tracks jobs")
     s.add_argument("--port", type=int, default=8765, help="first port to try (default 8765)")
     s.add_argument("--no-window", action="store_true", help="do not open a window")
@@ -218,7 +231,7 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
-GUARDED = ("calibrate", "measure", "verify", "build", "run")
+GUARDED = ("calibrate", "measure", "verify", "build", "run", "depth")
 
 
 def _start_ram_guard(args) -> None:
@@ -279,7 +292,7 @@ def main(argv=None) -> int:
         return int(args.fn(args) or 0)
     except KeyboardInterrupt:
         return 130
-    except (ValueError, FileNotFoundError, RuntimeError) as e:
+    except (ValueError, OSError, RuntimeError) as e:
         reason = getattr(e, "reason", "") if isinstance(e, RuntimeError) else ""  # vast.ai's own words (mqo.remote.vast)
         print(f"mqo: error: {e}" + (f": {reason}" if reason else ""), file=sys.stderr)
         return 2

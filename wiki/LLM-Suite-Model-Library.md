@@ -1,6 +1,6 @@
 # Model Library
 
-The **My Models** page (Ctrl+2) lists every GGUF model in your models folder.
+The **My Models** page (Ctrl+2) lists every GGUF model in your models folder, and every `.basalt` model with a **Basalt** badge (0.109.0+, see [Basalt](LLM-Suite-Basalt)).
 
 ![My Models page](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/apps/rulz-llm-suite/docs/screenshots/my-models.png)
 
@@ -44,7 +44,7 @@ Some models come with extra files. RulZ pairs them with the model automatically 
 | Sidecar | How it is recognised | What it enables |
 | --- | --- | --- |
 | **Vision projector** | The file's architecture is `clip`, or its name contains `mmproj` | Image input. See [Chat](LLM-Suite-Chat#attachments). |
-| **Draft head** | The file name starts with `mtp`, `eagle3`, `dflash` or `dspark`, or has one of these words in it and its architecture ends in `-assistant` | [Speculative decoding](LLM-Suite-Loading-Models#speculative-decoding) |
+| **Draft head** | The file name starts with `mtp`, `eagle3`, `dflash`, `dflash2` or `dspark`, or has one of these words in it and its architecture ends in `-assistant`. A file whose architecture is itself `eagle3`, `dflash`, `dflash2` or `dspark` is one whatever its name (0.108.0+) | [Speculative decoding](LLM-Suite-Loading-Models#speculative-decoding) |
 | **Per-layer embedding table** | The file holds only the tensor `per_layer_token_embd.weight`, and the model has the same architecture and no such table of its own | Loaded with the model and kept in system RAM, as some Qwen4 GGUFs need (0.90.0+) |
 | **Extra shards** | `name-00002-of-00005.gguf` and so on | Joined into one model; only the first shard is listed |
 
@@ -53,7 +53,7 @@ Keeping each model, with its own projector and draft head, **in its own folder**
 - Each sidecar goes to the model whose name it matches (quantization tags and words like `mmproj` aside), so `mmproj-Qwen3.5-9B-F16.gguf` goes to `Qwen3.5-9B-Q4_K_M.gguf`.
 - A sidecar with a generic name such as `mmproj-F16.gguf` is only used when the model name stored inside it matches, or when the folder holds one model or several quantizations of one model.
 
-A model whose name merely contains "MTP" (for example `Some-Model-MTP-Q4_K_M.gguf`) is still treated as a model; draft heads are the small files that *start* with `mtp`.
+A model whose name merely contains "MTP" (for example `Some-Model-MTP-Q4_K_M.gguf`) is still treated as a model; draft heads are the small files that *start* with `mtp`. A DFlash or DFlash2 head can have the word anywhere in its name (`Some-Model-DFlash2-Q8_0.gguf`), because the file itself says what it is.
 
 </details>
 
@@ -143,15 +143,17 @@ Open it with **Benchmark** in the details panel, or **Benchmark load settings…
 <details>
 <summary>Setting up a run</summary>
 
-It starts from the model's saved default load settings. For each setting you want to vary, tick **Vary** and choose the values to try. Every combination is run, up to 48.
+It starts from the model's saved default load settings. (For models on Basalt, see [below](#models-on-basalt).) For each setting you want to vary, tick **Vary** and choose the values to try. Every combination is run, up to 48.
 
 | Setting to vary | Shown when |
 | --- | --- |
 | GPU layers, KV cache type, context length, batch size, micro-batch size, faster repeated text | Always |
 | GPUs: split, one card, or [fill one card first](LLM-Suite-Loading-Models#fill-one-gpu-first-0830) with limits to compare | You have two or more GPUs |
 | MoE offload and the automatic GPU cache | The model is a mixture-of-experts model |
-| Draft tokens | The model has a draft model |
+| Draft tokens, minimum draft confidence (0.108.0) | The model has a draft model |
 | llama.cpp build | More than one is installed |
+
+**Minimum draft confidence** stops a draft early once the draft head is less sure than the value, so fewer wrong guesses are checked. It matters most with many draft tokens, so vary the two together. Combinations with a confidence run with the draft on; **off** under draft tokens is run once, not once per confidence.
 
 Then pick:
 
@@ -179,13 +181,16 @@ One table then compares the models' best results: speed for each kind of text, p
 <details>
 <summary>Text to write and the prompts</summary>
 
-How fast a model writes depends on what it writes. Draft tokens and faster repeated text gain the most on text that is easy to predict, and little on text that is not. So each combination is timed on up to three kinds of text, all ticked to start with (at least one stays ticked):
+How fast a model writes depends on what it writes. Draft tokens and faster repeated text gain the most on text that is easy to predict, and little on text that is not. So each combination is timed on up to four kinds of text. The first three are ticked to start with, and at least one stays ticked:
 
 | Kind | What the model writes | Temperature |
 | --- | --- | --- |
 | **Conversation** | The answer to a practical question, in the model's own chat format | 0.6, fixed seed |
 | **Structured** | More records of a JSON list that already holds a few, which is very predictable | 0 |
 | **Prose** | The next part of a short story | 0.6, fixed seed |
+| **Copying** (0.108.0) | The notes in the prompt again, word for word | 0 |
+
+**Copying** is the best case for draft tokens and faster repeated text. Tick it to see what they do when a model hands back a long text or file it was given, such as code with a small change. It counts in the mean speed like the other kinds, so compare it with runs that also had it ticked. Pick a prompt longer than the text to generate, or the notes run out before the end.
 
 - With the fixed seed, every repeat and every combination draws the same random numbers.
 - If the model's chat template can't be applied, the conversation is laid out as plain "User:" and "Assistant:" lines, and the results say so.
@@ -205,7 +210,7 @@ For each combination, the model is loaded, one untimed warm-up request is sent, 
 | **Load** | The load time |
 | **First token**, **Prompt t/s** | Time to first token and prompt speed (tokens per second), the middle value of all timed requests |
 | **Gen t/s** | Generation speed: the mean of the kinds, so no kind counts for more than another |
-| **Conversation**, **Structured**, **Prose** | The generation speed of each kind, the middle value of its repeats. Hover a value to see the slowest and fastest repeat and the kind's draft acceptance |
+| **Conversation**, **Structured**, **Prose**, **Copying** | The generation speed of each kind, the middle value of its repeats. Hover a value to see the slowest and fastest repeat and the kind's draft acceptance |
 | **Draft hit** | Draft acceptance: the mean of the kinds that drafted |
 | **VRAM**, **Estimate**, **Diff** | Peak VRAM summed over the GPUs, next to the estimate. Read with `nvidia-smi` about every half second, minus what was already in use before loading |
 
@@ -232,6 +237,21 @@ The repeats of one kind never give exactly the same speed; the distance between 
 </details>
 
 Not yet tried on a real GPU.
+
+### Models on Basalt
+
+Since 0.109.0 the benchmark also measures models that run on [Basalt](LLM-Suite-Basalt). They have three settings to vary: **KV format**, **Draft window** and **Context length**. llama.cpp and Basalt models can be in one queue; a setting one of them does not have is left out for it.
+
+<details>
+<summary>How Basalt is measured, and how to compare the engines</summary>
+
+- Basalt is asked with streamed chat requests, with thinking off. The kinds of text, the temperature and the seed are the same as for llama.cpp. The prompts are cut to within a few tokens of the chosen length, and each begins with another number, so nothing comes from the prompt cache.
+- Basalt cannot be told to ignore the end of a text, so a reply may stop before the chosen number of tokens. It counts from 64 tokens on, or from the chosen number when that is smaller. A shorter one is asked for once more; if it is short again, the row is marked failed and says what to do.
+- Hover a value under **Gen t/s** to see how many tokens the prompts and replies really had.
+- **Comparing the engines:** llama.cpp continues the text itself and always writes all the tokens, while Basalt is asked for the text in a chat. With drafting on, most Basalt models also copy passages that repeat earlier text, which llama.cpp does only with **Faster repeated text** on. Treat a small difference as a tie.
+- Basalt runs do not change the memory estimates of llama.cpp models.
+
+</details>
 
 ## Update notices (0.71.0)
 
@@ -363,7 +383,7 @@ A model that runs on [NInfer](LLM-Suite-vast-ai#ninfer-models-0910) on a rented 
 
 ## Discover and download
 
-Since 0.65.0 the **Discover** page finds GGUF models on Hugging Face and downloads them into your models folder.
+Since 0.65.0 the **Discover** page finds GGUF models on Hugging Face and downloads them into your models folder. Since 0.109.0 the switch at the top also shows [Basalt models](LLM-Suite-Basalt#get-a-model).
 
 1. **Search** by name, sorted by most downloaded, recently updated or most liked. Gated and private repositories are marked.
 2. **Open a repository** to see one row per quantization, smallest first, with its size. **On disk** marks one you already have.

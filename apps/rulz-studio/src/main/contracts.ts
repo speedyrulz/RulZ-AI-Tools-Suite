@@ -202,11 +202,16 @@ export interface Library {
   addGrid(r: { run: TestRun; png: Uint8Array; width: number; height: number; server: LibraryItem['server'] }): Promise<LibraryItem>
   /** Any output of the job filed, or (with outputIndex) that one output. */
   has(jobId: string, outputIndex?: number): boolean
+  /** Whether this item is listed, without reading it. */
+  hasItem(id: string): boolean
   /** `hideWorkflowText`: a text search passes over pictures made with a workflow. Their prompts stay on this computer, so
    *  a search from the phone must not tell them by matching. Kept out of LibraryQuery, which comes from outside. */
   /** `jobIds`: with a testId, also the pictures of these jobs (those the test reuses carry another test's id). */
   query(q: GalleryQuery, opts?: { hideWorkflowText?: boolean; jobIds?: string[] }): LibraryPage
   get(id: string): LibraryItem | null
+  /** The pictures (no clips and no grids) a test shows, oldest first: its own and those of `jobIds`, which it may reuse. Only
+   *  their ids, for the state of its cells: the settings of thousands of pictures would take seconds to read. */
+  testPictures(testId: string, jobIds: string[]): { id: string; jobId: string }[]
   setRating(id: string, rating: number): Promise<LibraryItem>
   setTags(id: string, tags: string[]): Promise<LibraryItem>
   trash(ids: string[]): Promise<{ trashed: string[]; failed: { id: string; error: string }[] }>

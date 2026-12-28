@@ -191,12 +191,15 @@ class RunController(
     init {
         load()
         scope.launch { session.events.collect(::onEvent) }
+        // Only a run that is not over shows its preview. Once it is over, or dropped from the list,
+        // the picture would stay in memory for as long as this workflow does.
+        scope.launch { _state.collect { s -> _preview.value?.let { if (!s.follows(it.promptId)) _preview.value = null } } }
         scope.launch {
             for (frame in frames) {
                 val image = withContext(Dispatchers.Default) { ImageLoader.decode(frame.image, 1024) } ?: continue
                 val id = frame.promptId.orEmpty()
                 if (id in kjRuns) continue
-                _preview.value = PreviewFrame(id, frame.displayNodeId ?: frame.nodeId, ++shown, image = image, width = image.width, height = image.height)
+                show(PreviewFrame(id, frame.displayNodeId ?: frame.nodeId, ++shown, image = image, width = image.width, height = image.height))
             }
         }
         scope.launch {
@@ -234,25 +237,43 @@ class RunController(
                     } catch (e: Throwable) {
                         continue // a full disk must not stop the run from being followed
                     }
-                _preview.value = frame
+                show(frame)
             }
         }
+    }
+
+    /** Whether the run [promptId] is on the list and not over. */
+    private fun RunUiState.follows(promptId: String): Boolean = runs.any { it.progress.promptId == promptId && !it.progress.isFinished }
+
+    /** Its run may have ended while [frame] was decoded; then nobody will look at it any more. */
+    private fun show(frame: PreviewFrame) {
+        if (_state.value.follows(frame.promptId)) _preview.value = frame
     }
 
     fun promptIds(): List<String> = _state.value.runs.map { it.progress.promptId }
 
     // region Loading
 
-    fun load() {
+    /** Reads the file and every definition it needs again, for the user who changed something on the desktop. */
+    fun reload() = load(fresh = true)
+
+    /**
+     * Definitions this connection already has are used at once and checked afterwards, so only
+     * classes that are new to it are waited for. With [fresh] nothing is taken from there.
+     */
+    private fun load(fresh: Boolean = false) {
         _state.update { it.copy(loading = true, loadError = null) }
         scope.launch {
             try {
                 val text = session.api.workflowText(path)
                 val workflow = withContext(Dispatchers.Default) { Workflow.parse(text) }
-                val defs = session.api.nodeDefinitions(workflow.nodeTypes())
+                val types = workflow.nodeTypes()
+                val known = if (fresh) NodeDefinitions(emptyMap()) else session.definitions.kept(types)
+                val (old, new) = types.partition { known[it] != null }
+                val fetched = session.definitions.fetch(new)
                 (workflow.source["id"] as? JsonPrimitive)?.content?.let(onWorkflowId)
                 base = workflow
-                definitions = defs
+                definitions = known + fetched
                 // What was typed a moment ago is not in the file yet, and the file is what counts now.
                 // A full disk must not stop the workflow from opening.
                 try { saveNow() } catch (_: java.io.IOException) {}
@@ -265,6 +286,7 @@ class RunController(
                 }
                 check()
                 applyPast()
+                if (old.isNotEmpty()) scope.launch { refresh(workflow, old, fetched) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -272,6 +294,28 @@ class RunController(
                 _state.update { it.copy(loading = false, loadError = friendlyError(e), reusing = false) }
             }
         }
+    }
+
+    /**
+     * Asks again for the definitions that [workflow] was opened with but that were not [fetched] for
+     * it: models and input files may have been added since. The screen changes only when an answer did.
+     */
+    private suspend fun refresh(workflow: Workflow, old: List<String>, fetched: NodeDefinitions) {
+        val now =
+            try {
+                fetched + session.definitions.fetch(old)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                return // The screen works with what it has; the reload button asks again.
+            }
+        val before = definitions
+        val same = withContext(Dispatchers.Default) { now == before }
+        // Loaded again meanwhile: that load has its own definitions.
+        if (same || base !== workflow) return
+        definitions = now
+        rebuildScreen()
+        check()
     }
 
     /** Converts with the current values to find what would stop a run, before the user presses Run. */
@@ -678,9 +722,11 @@ class RunController(
             SocketEvent.Opened -> {
                 opens++
                 _state.update { s -> s.copy(runs = s.runs.map { if (it.progress.isFinished) it else it.copy(missedEvents = true) }) }
+                session.definitions.clear()
                 reconcile()
             }
-            else -> {}
+            // The server may be restarting, and come back with other nodes.
+            is SocketEvent.Closed, is SocketEvent.Failed -> session.definitions.clear()
         }
     }
 

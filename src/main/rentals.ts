@@ -168,7 +168,6 @@ export class Rentals {
     problem: null,
     message: null,
     credit: null,
-    creditAt: null,
     listError: null,
     destroying: [],
     lastDestroy: null
@@ -325,7 +324,7 @@ export class Rentals {
     this.lowest = null
     void this.saveNote(null)
     this.deps.keyDropped?.()
-    this.set({ rentals: null, at: null, credit: null, creditAt: null, problem: null, message: null, lastDestroy: null })
+    this.set({ rentals: null, at: null, credit: null, problem: null, message: null, lastDestroy: null })
   }
 
   private hashOf(key: string | null): string | null {
@@ -520,7 +519,7 @@ export class Rentals {
     // A later read is shown already, or the list went meanwhile.
     if (no < this.creditApplied || this.current.rentals === null) return
     this.creditApplied = no
-    this.set({ credit, creditAt: credit === null ? null : this.deps.now() })
+    this.set({ credit })
     await this.warnCredit(epoch)
   }
 
@@ -577,7 +576,7 @@ export class Rentals {
     this.appliedNo = no
     if (problem === 'unreachable') return this.set({ loading: false, problem, message })
     this.spells.clear()
-    this.set({ loading: false, problem, message, rentals: null, at: null, credit: null, creditAt: null })
+    this.set({ loading: false, problem, message, rentals: null, at: null, credit: null })
   }
 
   /** Shows a complete list read for the current key, unless a later one is shown already. */

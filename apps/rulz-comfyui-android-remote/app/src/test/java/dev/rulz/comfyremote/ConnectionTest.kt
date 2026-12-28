@@ -2,7 +2,6 @@ package dev.rulz.comfyremote
 
 import dev.rulz.comfy.client.ComfyHttpException
 import dev.rulz.comfy.client.JobRow
-import dev.rulz.comfy.client.OutputFile
 import dev.rulz.comfy.client.SocketEvent
 import dev.rulz.comfy.client.jsonObjectOf
 import kotlin.test.Test
@@ -42,19 +41,5 @@ class ConnectionTest {
     fun theQueueListsEachJobOnceInRunningOrder() {
         val rows = listOf(JobRow("c", "pending", 3.0), JobRow("b", "pending", 2.0), JobRow("b", "pending", 4.0), JobRow("a", "in_progress", 1.0))
         assertEquals(listOf("a", "b", "c"), queueOrder(rows).map { it.id })
-    }
-
-    /** The viewer downloads a WebP to see whether it is animated; when it is not, showing it needs no second download. */
-    @Test
-    fun aFileThatWasDownloadedAlreadyIsNotDownloadedAgain() = FakeComfy().use { server ->
-        runBlocking {
-            val loader = ImageLoader(server.api)
-            val url = loader.fullUrl(OutputFile("a.webp"))
-            loader.offer(url, loader.bytes(url)!!)
-            loader.load(url, 2048)
-            assertEquals(1, server.requests.count { it == "GET /view" })
-            loader.load(url, 2048)
-            assertEquals(2, server.requests.count { it == "GET /view" }, "used once, not kept in memory")
-        }
     }
 }

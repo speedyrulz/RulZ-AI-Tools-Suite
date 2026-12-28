@@ -194,10 +194,9 @@ def _assign(report: dict, target_bytes: float, speed_weight: Any, metric: Any = 
                 cands.append({"layer": l, "saved": saved, "err": max(0.0, err_added), "start": start})
 
     # scoreCandidates
-    tot_bytes = tot_err = tot_time = 0.0
+    tot_err = tot_time = 0.0
     missing = 0
     for c in cands:
-        tot_bytes += c["saved"]
         tot_err += c["err"]
         t = c["layer"]["time_ms"]
         if t is None or not _is_num(t.get(c["start"])) or not _is_num(t.get("nvfp4")):

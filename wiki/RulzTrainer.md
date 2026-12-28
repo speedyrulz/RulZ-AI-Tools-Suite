@@ -82,7 +82,13 @@ The newest versions in short. The boxes under the table hold the details and eve
 
 | Version | What changed |
 | --- | --- |
-| 5.31.2 | The ComfyUI likeness node keeps its body model on the GPU for a whole batch instead of moving it for each picture. |
+| 5.33.1 | The ComfyUI likeness node keeps its body model on the GPU for a whole batch instead of moving it for each picture. |
+| 5.33.0 | **Workflows and vast.ai: you see what a rented machine downloads.** Before its first step a run on a rented machine shows what it does, such as the model file it downloads and how far that is, instead of "step 0 of ?". When you stop a workflow's training, the LoRA files it saved are copied into the folder of that step, under `saved-so-far`. |
+| 5.32.4 | **Speed fixes from an audit, for vast.ai.** Saving samples to Google Drive at the end of a run is quicker, so a finished rental bills for less time: small files go together, 320 pictures with 7 calls to the rental instead of 320. As before, a rental is only destroyed when Google shows every file. Sending a model uses one connection instead of a new one every 64 MB, goes on where it was after a drop, and **Cancel** works at once. Watching a rental uses about a third of the upload. (Counted with a simulated rental.) |
+| 5.32.3 | **Speed fixes from an audit.** Picture grids (Pictures, Compare, LoRA test results) load small copies, and the viewer still shows the original: 3 MB instead of 57 MB for the first screen of a run with 1024 px samples, and nothing is downloaded again when you come back (runs on a rental and the newest pictures on Overview still load in full size). Paging through a dataset of 5,000 edit pairs takes 50 ms instead of about 0.6 s of processor time, and the Compare slider moves smoothly. Likeness checks look at each picture once: in a run with 3 people a probe needs half the face and pose detections, with the same scores. Samples are saved faster (their PNG files are larger, about 10 to 15% in a test with made-up pictures, and every pixel is the same), and fast training steps write the status file at most twice a second. A training state on a vast.ai rental is downloaded once instead of again and again, and vast.ai is not asked all the time when nothing is running there. Of the classic pages you left or closed, only the last three are kept in memory. (Times measured on a Linux server's processor, the rental parts in a simulation.) |
+| 5.32.2 | **Speed fixes from an audit.** The page opens about twice as fast: it no longer waits for PyTorch, which loads while you can already look around. The Train page finds out faster which settings do not go together. Pages, caption search and the caption check of a dataset with thousands of pictures, the list of previous runs, the run report, the Clarity score and the grid of a LoRA test are faster too. Quitting in the first seconds ends cleanly. |
+| 5.32.1 | **Fixes from an audit of the screens.** In the new UI, questions that remove, stop or replace something open on their safe button, so Enter no longer does it by accident. **Stop the instance now** asks first. Enter saves the password, a click on a tick box's text ticks it, icon buttons say what they do when you point at them, and the keyboard stays in place after a menu or a question. In **Start it** for a stopped instance, Enter now starts it. |
+| 5.32.0 | **Samples and probes render as Fizgig's previews do** in new setups. Saved setups and resumed runs keep theirs. |
 | 5.31.1 | **Test LoRAs uses the turbo LoRA again** when the run left it on auto. Repeat older tests of such runs: their pictures were made without it. |
 | 5.31.0 | New Ideogram 4 setups use the **Guidance LoRA** for previews. Saved configurations keep their own choice. |
 | 5.30.0 | **Guidance LoRA** for Ideogram 4 previews (off by default): it brings the pass without the prompt closer to Ideogram's second model. |
@@ -132,6 +138,13 @@ The newest versions in short. The boxes under the table hold the details and eve
 
 <details><summary>Details of 5.x and 4.170</summary>
 
+- **5.32.0: Samples and probes render the way Fizgig renders its previews.**
+  - A new setup uses Fizgig's preview models, LoRAs, strengths, steps, CFG and samplers for MOSS-Image, Krea 2, Anima, Z-Image Base, FLUX 3 Klein, MiniMax H3 and SDXL. Likeness probes use the same, at Fizgig's preview size (1024 for most models). The full table is under [Samples](RulzTrainer-Training-options#samples).
+  - **Setups you saved and runs you resume do not change.** A new **Preview recipe** choice in the Samples settings switches between *Fizgig* and *Classic*.
+  - **Slower:** SDXL previews take 30 steps with guidance and no turbo LoRA (8 steps before), and larger probes take longer.
+  - **New downloads at the first preview:** Anima Turbo, Z-Image Turbo or the distilled FLUX 3 Klein (gated: accept its license on Hugging Face once), and new LoRAs for MOSS-Image and MiniMax H3.
+  - Do not compare likeness scores of a run with the new recipe and one without.
+  - Checked against Fizgig's code with small stand-in models, and run on six of the seven real models (not FLUX 3 Klein) on a rented A100. Not yet compared picture for picture with Fizgig, and not tested on 16 GB cards.
 - **5.31.1: Test LoRAs renders with the same model files as training.**
   - When a run left its model files empty and its turbo LoRA on *auto* (the defaults), a test took the whole model repo
     from Hugging Face and left the turbo LoRA out, but still used the few steps and CFG 1 meant for it. Such pictures can look unfinished

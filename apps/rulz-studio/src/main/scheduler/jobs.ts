@@ -1,7 +1,7 @@
 // jobs.json: every job that has not been cleared, the speed table, and the graphs of jobs in flight.
-import { constants as fsConstants, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { dirname } from 'node:path'
+import { constants as fsConstants, copyFileSync, existsSync, readFileSync, renameSync } from 'node:fs'
 import type { ApiGraph, Job } from '@shared/types'
+import { writeAtomicSync } from '../atomicFile'
 
 export interface Speed {
   /** Exponential moving average of seconds per picture. */
@@ -169,19 +169,10 @@ export function loadState(file: string): Persisted {
   }
 }
 
-/** Temp file + rename, so a crash never leaves half a file. */
-export function saveState(file: string, state: Persisted): void {
-  mkdirSync(dirname(file), { recursive: true })
-  const tmp = `${file}.tmp`
-  for (let attempt = 0; ; attempt++) {
-    try {
-      writeFileSync(tmp, JSON.stringify(state))
-      renameSync(tmp, file)
-      return
-    } catch (e) {
-      rmSync(tmp, { force: true })
-      // Windows can refuse a rename for a moment while a virus scanner holds the file
-      if (attempt >= 2) throw e
-    }
-  }
+/** Writes the file and returns its text. `onDisk` is the text it holds already, if known: the same again is not written,
+ *  as the file can be many MB. */
+export function saveState(file: string, state: Persisted, onDisk?: string): string {
+  const text = JSON.stringify(state)
+  if (text !== onDisk) writeAtomicSync(file, text)
+  return text
 }

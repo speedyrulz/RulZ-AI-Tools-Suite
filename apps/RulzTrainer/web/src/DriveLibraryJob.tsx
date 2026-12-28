@@ -68,7 +68,7 @@ export function DriveJobLine({ job, onEnd, onHide }: { job: DriveJob; onEnd: (jo
           {running ? `${now.text} ${pct}%` : now.state === 'done' ? `${what} is done.` : now.state === 'cancelled' ? `${what} was cancelled.` : `${what} failed.`}
         </span>
         {running && <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" aria-label={`Cancel the ${now.kind} of ${now.name}`} disabled={busy} onClick={() => void cancel()}>Cancel</button>}
-        {!running && onHide && <button type="button" className="rz-iconbtn rz-iconbtn--sm" aria-label={`Hide: ${what}`} onClick={onHide}><I.X className="rz-icon" aria-hidden /></button>}
+        {!running && onHide && <button type="button" className="rz-iconbtn rz-iconbtn--sm" aria-label={`Hide: ${what}`} title={`Hide: ${what}`} onClick={onHide}><I.X className="rz-icon" aria-hidden /></button>}
       </div>
       {running && (
         <div className="rz-progress" role="progressbar" aria-label={what} aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}>

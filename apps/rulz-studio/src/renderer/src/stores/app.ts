@@ -1,7 +1,7 @@
 import type { HandoffTargets, StudioSettings } from '@shared/types'
 import { create } from 'zustand'
 import { api } from '../lib/api'
-import { guard } from '../lib/notify'
+import { guard, notifyInfo } from '../lib/notify'
 
 export type Page = 'create' | 'edit' | 'video' | 'workflows' | 'test' | 'rental' | 'queue' | 'gallery' | 'settings'
 
@@ -46,7 +46,11 @@ export const useApp = create<AppState>()((set, get) => ({
     return next
   },
   chooseLibraryDir: async () => {
+    const before = get().settings?.libraryDir
     const next = await guard(() => api().settings.chooseLibraryDir())
-    if (next) set({ settings: next })
+    if (!next) return
+    set({ settings: next })
+    // Cancel gives the same folder back.
+    if (before && next.libraryDir !== before) notifyInfo(`Library folder changed. Your earlier pictures are still in ${before}.`)
   }
 }))

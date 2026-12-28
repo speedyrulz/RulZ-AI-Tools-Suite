@@ -108,7 +108,7 @@ function AddComputer({ onDone }: { onDone: () => void }) {
         <div className="space-y-4">
           <Field label="Pairing link" hint="If you copied the link from the computer, paste it here">
             <div className="flex gap-2">
-              <Input value={linkText} onChange={(e) => setLinkText(e.target.value)} placeholder="rulzwriter://pair?…" autoCapitalize="off" autoCorrect="off" />
+              <Input aria-label="Pairing link" value={linkText} onChange={(e) => setLinkText(e.target.value)} placeholder="rulzwriter://pair?…" autoCapitalize="off" autoCorrect="off" />
               <Button disabled={!linkText.trim()} onClick={fromLink}>
                 Use
               </Button>
@@ -116,16 +116,16 @@ function AddComputer({ onDone }: { onDone: () => void }) {
           </Field>
           <div className="text-center text-[13px] text-faint">or</div>
           <Field label="Address" hint="The Tailscale address shown on the computer">
-            <Input value={host} onChange={(e) => setHost(e.target.value)} placeholder="100.88.114.32" inputMode="url" autoCapitalize="off" autoCorrect="off" />
+            <Input aria-label="Address" value={host} onChange={(e) => setHost(e.target.value)} placeholder="100.88.114.32" inputMode="url" autoCapitalize="off" autoCorrect="off" />
           </Field>
           <Field label="Port">
-            <Input value={port} onChange={(e) => setPort(e.target.value)} inputMode="numeric" />
+            <Input aria-label="Port" value={port} onChange={(e) => setPort(e.target.value)} inputMode="numeric" />
           </Field>
           <Field label="Pairing code">
-            <Input value={token} onChange={(e) => setToken(e.target.value)} autoCapitalize="off" autoCorrect="off" spellCheck={false} />
+            <Input aria-label="Pairing code" value={token} onChange={(e) => setToken(e.target.value)} autoCapitalize="off" autoCorrect="off" spellCheck={false} />
           </Field>
           <Field label="Name" hint="Optional, e.g. Office PC">
-            <Input value={name} onChange={(e) => setName(e.target.value)} />
+            <Input aria-label="Name" value={name} onChange={(e) => setName(e.target.value)} />
           </Field>
           {error && <p className="text-[14px] text-danger">{error}</p>}
           <Button variant="primary" size="lg" className="w-full" onClick={fromFields}>

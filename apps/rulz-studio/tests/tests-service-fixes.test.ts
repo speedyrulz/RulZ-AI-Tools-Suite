@@ -309,13 +309,12 @@ describe('remove cancels what is unfinished', () => {
 })
 
 describe('refresh leaves finished tests alone', () => {
-  const queriesFor = (spy: { mock: { calls: unknown[][] } }, testId: string): number =>
-    spy.mock.calls.filter((c) => (c[0] as { testId?: string }).testId === testId).length
+  const queriesFor = (spy: { mock: { calls: unknown[][] } }, testId: string): number => spy.mock.calls.filter((c) => c[0] === testId).length
 
   it('does not read the library again for a test that has a grid and no live job', async () => {
     const { s, id } = await finishedTest()
     await s.svc.saveGrid(id, makeGridPng(400, 200))
-    const spy = vi.spyOn((h as Harness).library, 'query')
+    const spy = vi.spyOn((h as Harness).library, 'testPictures')
     const before = s.svc.list()
     ;(h as Harness).scheduler.clearFinished() // the jobs are gone: the cells are read from the library
     expect(s.svc.list()[0].cells.map((c) => c.state)).toEqual(['done', 'done'])
@@ -334,7 +333,7 @@ describe('refresh leaves finished tests alone', () => {
   it('reads a test with live jobs once until the library changes, and the answers stay the same', async () => {
     const { svc } = setup()
     const st = await svc.run(spec())
-    const spy = vi.spyOn((h as Harness).library, 'query')
+    const spy = vi.spyOn((h as Harness).library, 'testPictures')
     spy.mockClear()
     const first = svc.list()
     for (let i = 0; i < 3; i++) svc.refresh()

@@ -55,8 +55,9 @@ export function createTestService(deps: TestServiceOptions): TestServiceImpl {
   /** The LoRA list last seen: build() looks LoRA files up in it, and a changed LoRA file takes its trigger words from it. */
   let lastLoras: LoraEntry[] = []
   let lastSig: string | undefined
-  /** What was read from the library per test (its cell pictures by job id), kept until the library changes for that test. */
-  const libMaps = new Map<string, Map<string, LibraryItem>>()
+  /** What was read from the library per test (the ids of its cell pictures by job id), kept until the library changes for
+   *  that test. */
+  const libMaps = new Map<string, Map<string, string>>()
   /** The last status of each test: a test with a grid and no live job is not computed again until it is forgotten. */
   const last = new Map<string, TestStatus>()
 
@@ -79,14 +80,15 @@ export function createTestService(deps: TestServiceOptions): TestServiceImpl {
 
   // ------------------------------------------------------------------ status
 
-  /** The pictures of a test's cells in the library, by job id (oldest first, so the first output of a job is the one kept). */
-  function libMapOf(run: TestRun): Map<string, LibraryItem> {
+  /** The ids of the pictures of a test's cells in the library, by job id (oldest first, so the first output of a job is the
+   *  one kept). */
+  function libMapOf(run: TestRun): Map<string, string> {
     let lib = libMaps.get(run.id)
     if (!lib) {
       lib = new Map()
       // a reused picture carries the id of the test that made it, so it is asked for by its job
-      const page = deps.library.query({ testId: run.id, kind: 'image', sort: 'oldest', limit: 5000 }, { jobIds: run.cells.map((c) => c.jobId) })
-      for (const it of page.items) if (!lib.has(it.jobId)) lib.set(it.jobId, it)
+      const pictures = deps.library.testPictures(run.id, run.cells.map((c) => c.jobId))
+      for (const it of pictures) if (!lib.has(it.jobId)) lib.set(it.jobId, it.id)
       libMaps.set(run.id, lib)
     }
     return lib
@@ -102,7 +104,7 @@ export function createTestService(deps: TestServiceOptions): TestServiceImpl {
   function reconcileGrid(run: TestRun): TestRun {
     let next: TestRun | undefined
     if (run.gridItemId) {
-      if (!deps.library.get(run.gridItemId)) {
+      if (!deps.library.hasItem(run.gridItemId)) {
         next = { ...run }
         delete next.gridItemId
       }
@@ -125,11 +127,11 @@ export function createTestService(deps: TestServiceOptions): TestServiceImpl {
       if (j) {
         const first = j.resultIds[0]
         // the job still names its picture, but the picture may have been trashed since
-        if (first && !deps.library.get(first)) return { state: 'gone' as const }
+        if (first && !deps.library.hasItem(first)) return { state: 'gone' as const }
         return { state: j.state, itemId: first, error: j.error }
       }
-      const item = libMapOf(run).get(c.jobId)
-      return item ? { state: 'done' as const, itemId: item.id } : { state: 'gone' as const }
+      const itemId = libMapOf(run).get(c.jobId)
+      return itemId ? { state: 'done' as const, itemId } : { state: 'gone' as const }
     })
     const allEnded = cells.every((c) => TERMINAL.has(c.state))
     // the grid also waits while the likeness scores it will show are being made (holdGrid is asked only when it has none)

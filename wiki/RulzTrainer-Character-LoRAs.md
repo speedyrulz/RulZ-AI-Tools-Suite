@@ -189,7 +189,8 @@ Set **Probe every N steps** (it is off by default). Use the same references and 
 
 <details><summary>What a probe does, and what the controller can do with it</summary>
 
-Each probe renders a fixed-seed headshot and full-body image with the turbo LoRA (cheap), scores them, smooths the scores
+Each probe renders a fixed-seed headshot and full-body image as the samples render (since 5.32.0 a new setup follows
+[Fizgig's preview recipe](RulzTrainer-Training-options#preview-recipe-fizgig-or-classic-5320)), scores them, smooths the scores
 and records them. The last step is always probed too, so the final LoRA has its own score. The scores never enter the
 loss.
 

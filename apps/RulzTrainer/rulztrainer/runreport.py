@@ -33,7 +33,7 @@ from . import combined as CB
 from .caption_text import read_caption_text
 from .history import kept_probes
 from .history import probe_racer as _probe_racer
-from .pictures import IMAGE_EXTS, to_rgb, without_originals
+from .pictures import IMAGE_EXTS, on_threads, to_rgb, without_originals
 from . import regionsweep, regionwatch
 
 INK, MUTED, FAINT, GRID, SURFACE, CARD = "#1a1a19", "#6b6a63", "#9b9a92", "#e4e3dd", "#f4f3ef", "#ffffff"
@@ -694,6 +694,19 @@ def _mpl():
     return plt
 
 
+def _thumb(path, max_px: int):
+    """A picture file shrunk to max_px, upright and in the colours training sees; None when it cannot be read."""
+    from PIL import Image, ImageOps
+
+    try:
+        with Image.open(path) as im:
+            im = to_rgb(ImageOps.exif_transpose(im))
+            im.thumbnail((max_px, max_px))
+            return im.copy()
+    except Exception:  # noqa: BLE001
+        return None
+
+
 class Page:
     """A figure laid out in inches from its top left corner."""
 
@@ -734,21 +747,19 @@ class Page:
         ax.set_axisbelow(True)
         return ax
 
+    def read(self, paths, max_px=420):
+        """Read the pictures the page is about to draw, several at once: decoding 1024 px renders one by one was nearly
+        half the time of a long run's PDF. picture() reads one that was not named here itself."""
+        todo = {(str(p), max_px): p for p in paths if p is not None and (str(p), max_px) not in self._thumbs}
+        self._thumbs.update(zip(todo, on_threads(lambda p: _thumb(p, max_px), todo.values())))
+
     def picture(self, x, y, w, h, path, edge=None, lw=2.2, max_px=420):
         """An image file fitted into the box (centred, its shape kept), upright and in the colours training sees: the
         dataset's own photos are drawn as well. Returns the box it drew in (x, y, w, h), None when the file cannot be
         read."""
-        from PIL import Image, ImageOps
-
-        try:
-            key = (str(path), max_px)
-            if key not in self._thumbs:
-                with Image.open(path) as im:
-                    im = to_rgb(ImageOps.exif_transpose(im))
-                    im.thumbnail((max_px, max_px))
-                    self._thumbs[key] = im.copy()
-            im = self._thumbs[key]
-        except Exception:  # noqa: BLE001
+        self.read([path], max_px)
+        im = self._thumbs.get((str(path), max_px))
+        if im is None:
             return None
         iw, ih = im.size
         scale = min(w / iw, h / ih)
@@ -1023,6 +1034,13 @@ def audit_note(rows: list, kind: str = "face") -> str:
             "(near 1 the groups keep their order, near 0 the order is noise).")
 
 
+def grid_files(run: Run, steps, kinds, seeds: int, racer: str = "", person: str = "") -> list[Path]:
+    """The probe renders probe_grid draws for these steps, kinds and seeds, those that exist."""
+    images, who = (run.person_images, person) if person else (run.images, racer)
+    return [files[k] for step in steps for kind in kinds for files in [images.get((who, step, kind)) or {}]
+            for k in range(seeds) if k in files]
+
+
 def probe_grid(page: Page, x, y, run: Run, steps, kind: str, seeds: int, cell_h: float, racer: str = "",
                gap: float = 0.06, scores: bool = True, person: str = ""):
     """Rows of probe renders, one row a step. The best checkpoint's row sits on a gold band and the top-scoring
@@ -1030,6 +1048,7 @@ def probe_grid(page: Page, x, y, run: Run, steps, kind: str, seeds: int, cell_h:
     aspect = 1.0 if kind == "face" else 2 / 3
     cell_w = cell_h * aspect
     pitch = cell_h + (0.3 if scores else 0.08)
+    page.read(grid_files(run, steps, (kind,), seeds, racer, person))
     for r, step in enumerate(steps):
         files = (run.person_images.get((person, step, kind)) if person else run.images.get((racer, step, kind))) or {}
         rec = person_record(run, step, person) if person else record_at(run, step, racer)
@@ -1234,6 +1253,7 @@ def summary(run: Run, path: Path, dpi: int = 150) -> Path:
         picks = [run.dataset[round(i * (len(run.dataset) - 1) / max(1, n - 1))] for i in range(n)]
         cols = 6
         cw, ch = (w - (cols - 1) * 0.07) / cols, (h - 0.07) / 2
+        page.read(picks, max_px=300)
         for i, pth in enumerate(picks):
             page.picture(x + (i % cols) * (cw + 0.07), y + (i // cols) * (ch + 0.07), cw, ch, pth, max_px=300)
     else:
@@ -1640,6 +1660,7 @@ def pdf(run: Run, path: Path) -> Path:
             per = 3
             for i in range(0, len(steps), per):
                 page = new("Probe renders" + (f": {racer}" if racer else ""))
+                page.read(grid_files(run, steps[i:i + per], ("face", "body"), 8, racer))  # (the whole page at once)
                 yy = 0.9
                 for step in steps[i:i + per]:
                     rec = record_at(run, step, racer)
@@ -1666,6 +1687,7 @@ def pdf(run: Run, path: Path) -> Path:
             steps = sorted({s_ for (p_, s_, _k) in run.person_images if p_ == person})
             for i in range(0, len(steps), 3):
                 page = new(f"Probe renders: {person}")
+                page.read(grid_files(run, steps[i:i + 3], ("face", "body"), 8, person=person))
                 yy = 0.9
                 for step in steps[i:i + 3]:
                     rec = person_record(run, step, person)
@@ -1696,6 +1718,7 @@ def pdf(run: Run, path: Path) -> Path:
             picks = [run.dataset[round(i * (n_img - 1) / max(1, count - 1))] for i in range(count)]
             cols = 6
             cw, ch = (w - (cols - 1) * 0.06) / cols, (h - 3 * 0.06) / 4
+            page.read(picks, max_px=300)
             for i, pth in enumerate(picks):
                 page.picture(x + (i % cols) * (cw + 0.06), y + (i // cols) * (ch + 0.06), cw, ch, pth, max_px=300)
             x, y, w, h = page.card(0.5, 7.1, W - 1.0, 3.6, "Captions of three of them")

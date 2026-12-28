@@ -296,6 +296,8 @@ Since 0.35.0:
 - Without Git for Windows, Undo says when a task's backup is missing or damaged, and puts none of that task's files back. Before, it could say it had worked.
 - When the disk fills up while the agent writes a file, the file's old content is put back, or the agent is told that the file is incomplete.
 
+Since 0.42.3 the restore points are packed about a minute after the last task, once many new ones have come, so they take far less room. None is given up for it, and packing waits until the disk has enough free room.
+
 Since 0.19.0:
 - The agent won't delete a folder that has a Git repository of its own (its files can still go one by one).
 - A new task can't start while Undo, **Go back to before this** or a redo is putting files back.

@@ -1,6 +1,6 @@
 """What a background read of a video found, kept on disk per video file (scene-cut scores, the
-sound's envelope): one .npz per video, tied to the file's size and date like its clip list, so
-a reopened video shows it at once and another file of that name is read again."""
+sound's envelope, the keyframes): one .npz per video, tied to the file's size and date like its
+clip list, so a reopened video shows it at once and another file of that name is read again."""
 from __future__ import annotations
 
 import hashlib

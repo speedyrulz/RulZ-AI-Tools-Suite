@@ -8,13 +8,15 @@ import {
   useRef,
   useState,
   type ButtonHTMLAttributes,
+  type CSSProperties,
   type InputHTMLAttributes,
-  type MutableRefObject,
+  type KeyboardEvent,
   type ReactNode,
   type SelectHTMLAttributes,
   type TextareaHTMLAttributes
 } from 'react'
 import { cn } from '../lib/format'
+import { radioTarget, tabbableRadio } from '../lib/radio'
 
 type Variant = 'primary' | 'secondary' | 'ghost' | 'danger'
 
@@ -85,78 +87,6 @@ export const Input = forwardRef<HTMLInputElement, InputHTMLAttributes<HTMLInputE
     />
   )
 })
-
-/** Text field that saves after the user stops typing (default 400 ms) and on blur or unmount. */
-export function DebouncedInput({
-  value,
-  onCommit,
-  onDraft,
-  flushRef,
-  delay = 400,
-  mono,
-  ...props
-}: Omit<InputHTMLAttributes<HTMLInputElement>, 'value' | 'onChange'> & {
-  value: string
-  onCommit: (v: string) => void | Promise<void>
-  /** Called with the live text on every keystroke and when an outside value is adopted. */
-  onDraft?: (v: string) => void
-  /** Filled with a function that saves any pending text now and resolves when the save is done. */
-  flushRef?: MutableRefObject<(() => Promise<void>) | null>
-  delay?: number
-  mono?: boolean
-}) {
-  const [draft, setDraft] = useState(value)
-  const dirty = useRef(false)
-  const timer = useRef<number | undefined>(undefined)
-  const inflight = useRef<Promise<void>>(Promise.resolve())
-  const latest = useRef({ draft, onCommit, onDraft })
-  latest.current = { draft, onCommit, onDraft }
-
-  // Adopt outside changes while the user is not typing.
-  useEffect(() => {
-    if (!dirty.current) {
-      setDraft(value)
-      latest.current.onDraft?.(value)
-    }
-  }, [value])
-
-  const flush = (): void => {
-    window.clearTimeout(timer.current)
-    if (!dirty.current) return
-    dirty.current = false
-    inflight.current = Promise.resolve(latest.current.onCommit(latest.current.draft)).catch(() => undefined)
-  }
-  useEffect(() => {
-    if (flushRef) {
-      flushRef.current = async () => {
-        flush()
-        await inflight.current
-      }
-    }
-    return () => {
-      if (flushRef) flushRef.current = null
-      flush()
-    }
-  }, [])
-
-  return (
-    <Input
-      {...props}
-      className={cn(mono && 'font-mono text-xs', props.className)}
-      value={draft}
-      onChange={(e) => {
-        const next = e.target.value
-        latest.current.draft = next
-        setDraft(next)
-        latest.current.onDraft?.(next)
-        dirty.current = true
-        window.clearTimeout(timer.current)
-        timer.current = window.setTimeout(flush, delay)
-      }}
-      onBlur={flush}
-    />
-  )
-}
 
 /** Number field: typing is a draft, applied (clamped) on blur or Enter. */
 export function NumberInput({
@@ -264,12 +194,31 @@ export function Checkbox({
   )
 }
 
+/** Arrow, Home and End keys of a radio group: moves to the radio the key points at, picks it and focuses it. Put it on the
+ *  element with role="radiogroup"; the radios inside carry role="radio" and tabIndex 0 on the checked one only. */
+export function radioGroupKeys(e: KeyboardEvent<HTMLElement>, pick: (index: number) => void): void {
+  const items = Array.from(e.currentTarget.querySelectorAll<HTMLElement>('[role="radio"]'))
+  const at = items.findIndex((el) => el === e.target || el.contains(e.target as Node))
+  if (at < 0) return
+  const to = radioTarget(e.key, at, items.length)
+  if (to === null) return
+  e.preventDefault()
+  pick(to)
+  items[to].focus()
+}
+
+/** The tabIndex of radio `index`: only the checked radio (the first one when none is checked) is reached with Tab. */
+export function radioTabIndex(checked: readonly boolean[], index: number): 0 | -1 {
+  return tabbableRadio(checked) === index ? 0 : -1
+}
+
 export function Segmented<T extends string>({
   value,
   options,
   onChange,
   label,
-  stack = false
+  stack = false,
+  upDownOnly = false
 }: {
   value: T
   options: { value: T; label: string; icon?: ReactNode }[]
@@ -277,15 +226,29 @@ export function Segmented<T extends string>({
   label: string
   /** One below the other, for choices too long for a row. */
   stack?: boolean
+  /** Left and Right are left alone, for a place where they mean something else. */
+  upDownOnly?: boolean
 }) {
   return (
-    <div role="radiogroup" aria-label={label} className={cn('gap-1 rounded-lg border border-border bg-panel p-1', stack ? 'flex flex-col' : 'inline-flex')}>
-      {options.map((o) => (
+    <div
+      role="radiogroup"
+      aria-label={label}
+      className={cn('gap-1 rounded-lg border border-border bg-panel p-1', stack ? 'flex flex-col' : 'inline-flex')}
+      onKeyDown={(e) => {
+        if (upDownOnly && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) return
+        radioGroupKeys(e, (i) => onChange(options[i].value))
+      }}
+    >
+      {options.map((o, i) => (
         <button
           key={o.value}
           type="button"
           role="radio"
           aria-checked={value === o.value}
+          tabIndex={radioTabIndex(
+            options.map((x) => x.value === value),
+            i
+          )}
           onClick={() => onChange(o.value)}
           className={cn(
             'inline-flex h-8 items-center gap-1.5 rounded-md px-4 text-[13px] font-medium transition-colors',
@@ -319,13 +282,39 @@ export function Tooltip({ content, children, side = 'top' }: { content: ReactNod
 
 export const TooltipProvider = TooltipPrimitive.Provider
 
+/** What had the focus when the newest dialog opened, then the same for the dialog that one was opened from. */
+let openerTrail: HTMLElement[] = []
+
+/** The onCloseAutoFocus of a dialog: the focus goes back to what opened it. Radix does this only for its own Trigger, which
+ *  no dialog here has. */
+export function useReturnFocus(open: boolean): (e: Event) => void {
+  const wasOpen = useRef(false)
+  const openers = useRef<HTMLElement[]>([])
+  // Read while rendering: a field with autoFocus in the dialog has the focus before any effect runs.
+  if (open && !wasOpen.current && typeof document !== 'undefined') {
+    const from = document.activeElement as HTMLElement | null
+    // `from` can be off or gone by then: next is the dialog it is in, and if that closed too, what opened that one.
+    const inside = from?.closest<HTMLElement>('[role="dialog"]')
+    openerTrail = from ? [from, ...(inside ? [inside, ...openerTrail.filter((el) => el.isConnected)] : [])] : []
+    openers.current = openerTrail
+  }
+  wasOpen.current = open
+  return (e) => {
+    e.preventDefault()
+    // Something else has the focus already, such as a dialog that opened as this one closed.
+    if (document.activeElement && document.activeElement !== document.body) return
+    openers.current.find((el) => el.isConnected && !el.matches(':disabled') && !el.closest('[aria-hidden="true"]'))?.focus({ preventScroll: true })
+  }
+}
+
 export function Dialog({
   open,
   onOpenChange,
   title,
   children,
   footer,
-  size = 'md'
+  size = 'md',
+  returnFocus = true
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -333,12 +322,16 @@ export function Dialog({
   children?: ReactNode
   footer?: ReactNode
   size?: 'md' | 'xl'
+  /** False for a window that decides itself where the focus goes when it closes. */
+  returnFocus?: boolean
 }) {
+  const giveBack = useReturnFocus(open)
   return (
     <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
       <DialogPrimitive.Portal>
         <DialogPrimitive.Overlay className="fixed inset-0 z-40 bg-scrim backdrop-blur-[2px]" />
         <DialogPrimitive.Content
+          onCloseAutoFocus={returnFocus ? giveBack : undefined}
           // A click on a Send to message (a LoRA arrived while this window is open) must not close this window
           onInteractOutside={(e) => {
             const target = e.target
@@ -402,9 +395,9 @@ export function StatusChip({ tone, label, busy }: { tone: StatusTone; label: str
   )
 }
 
-export function Card({ title, description, actions, children, className }: { title?: ReactNode; description?: ReactNode; actions?: ReactNode; children: ReactNode; className?: string }) {
+export function Card({ title, description, actions, children, className, style }: { title?: ReactNode; description?: ReactNode; actions?: ReactNode; children: ReactNode; className?: string; style?: CSSProperties }) {
   return (
-    <section className={cn('rounded-xl border border-border bg-panel p-5', className)}>
+    <section className={cn('rounded-xl border border-border bg-panel p-5', className)} style={style}>
       {(title || actions) && (
         <div className="mb-4 flex items-start justify-between gap-3">
           <div>

@@ -16,14 +16,6 @@ import requests
 from .config import load_secrets
 
 
-def _hash(path):
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for block in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(block)
-    return digest.hexdigest()
-
-
 def _reason(exc):
     """A fixed phrase for a download failure, from the exception type and its codes only (never its text)."""
     names = {c.__name__ for c in type(exc).__mro__}
@@ -59,8 +51,11 @@ def _download(url, path, token, expected=None, label=None):
                 for chunk in response.iter_content(1024 * 1024):
                     if chunk:
                         stream.write(chunk)
-        if expected and _hash(part).lower() != expected.lower():
-            raise ValueError("Downloaded file SHA256 mismatch")
+        if expected:
+            from .inspect_model import file_sha256  # loads torch, which the checks of sources do without
+
+            if file_sha256(part) != expected.lower():
+                raise ValueError("Downloaded file SHA256 mismatch")
         part.replace(path)
     except ValueError:
         part.unlink(missing_ok=True)
@@ -386,9 +381,14 @@ def resolve_source(source, dest_dir, name=None, *, models_root=None):
             raise RuntimeError("Civitai metadata request failed") from None
         dest.mkdir(parents=True, exist_ok=True)
         path = dest / filename
-        if path.is_file() and _hash(path).lower() == expected.lower():
+        from .inspect_model import download_note, file_sha256, keep_sha256
+
+        note = download_note(path)
+        if path.is_file() and file_sha256(path, note) == expected.lower():
             return path
-        return _download(url, path, token, expected)
+        _download(url, path, token, expected)
+        keep_sha256(path, path.stat(), expected.lower(), note)
+        return path
     if source.startswith(BUCKET_PREFIX):
         return _download_bucket(source, dest, name, load_secrets()["HF_TOKEN"])
     if source.startswith("hf:"):

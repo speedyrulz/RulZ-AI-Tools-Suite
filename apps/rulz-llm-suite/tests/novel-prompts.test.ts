@@ -13,12 +13,10 @@ import {
   isProseAction,
   OUTLINE_CHAPTERS_SCHEMA,
   OUTLINE_SCENES_SCHEMA,
-  parseCheckReply,
   parseCheckReplyResult,
   parseOutlineChapters,
   parseOutlineScenes,
   parseSummary,
-  parseUpdateStateReply,
   parseUpdateStateReplyResult,
   resolveEntryRef,
   sceneText,
@@ -28,6 +26,14 @@ import {
   taskText,
   UPDATE_STATE_SCHEMA
 } from '../src/shared/novelPrompts'
+
+/** The value of a reply that can be read; the parser's error is thrown. */
+const valueOf = <T>(r: { ok: true; value: T } | { ok: false; error: string }): T => {
+  if (!r.ok) throw new Error(r.error)
+  return r.value
+}
+const parseCheckReply = (raw: string) => valueOf(parseCheckReplyResult(raw))
+const parseUpdateStateReply = (raw: string) => valueOf(parseUpdateStateReplyResult(raw))
 
 const ACTIONS: NovelAction[] = [
   'continue', 'rewrite', 'expand', 'condense', 'dialogue', 'draftScene',

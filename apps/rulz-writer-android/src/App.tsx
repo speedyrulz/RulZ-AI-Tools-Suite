@@ -94,6 +94,7 @@ function start(askToPair: (c: Omit<Computer, 'id'>) => void): void {
     void useResultPicks.getState().flush()
     void useSavedNotes.getState().flush()
     void flushGuided()
+    void useOffline.getState().flush()
   }
   if (isNative) void CapacitorApp.addListener('appStateChange', ({ isActive }) => setActive(isActive))
   else document.addEventListener('visibilitychange', () => setActive(document.visibilityState === 'visible'))

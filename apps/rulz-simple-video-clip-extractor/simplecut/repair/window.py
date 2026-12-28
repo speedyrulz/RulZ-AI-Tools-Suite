@@ -223,7 +223,7 @@ class AdjustmentsWindow(QDialog):
             b = QPushButton(text)
             b.setToolTip(tip)
             b.setCheckable(checkable)
-            b.setFocusPolicy(Qt.NoFocus)
+            b.setFocusPolicy(Qt.TabFocus)   # (a click leaves the focus on the picture)
             if slot is not None:
                 (b.toggled if checkable else b.clicked).connect(slot)
             return b
@@ -274,6 +274,7 @@ class AdjustmentsWindow(QDialog):
         self.toggle_dock_btn.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Expanding)
         self.toggle_dock_btn.setText("›")
         self.toggle_dock_btn.setToolTip("Show / hide the correction palette")
+        self.toggle_dock_btn.setAccessibleName("Show or hide the correction palette")
         self.toggle_dock_btn.clicked.connect(lambda: self.dock.setVisible(not self.dock.isVisible()))
         mid.addWidget(self.toggle_dock_btn)
         self.dock = SettingsDock(self)
@@ -300,8 +301,8 @@ class AdjustmentsWindow(QDialog):
         self.status.setWordWrap(True)
         bl.addWidget(self.status, 1)
         self.b_cancel = button("Cancel", "Close without saving (Esc)", self.close_without_saving)
-        self.b_save = button("Save", "Save these adjustments: the preview, frame PNGs and every export use them",
-                             self.save)
+        self.b_save = button("Save", "Save these adjustments: the preview, frame PNGs and every export use them "
+                                     "(Ctrl+S)", self.save)
         self.b_save.setObjectName("primary")
         bl.addWidget(self.b_cancel)
         bl.addWidget(self.b_save)
@@ -344,7 +345,8 @@ class AdjustmentsWindow(QDialog):
         fo.perspIntensity.connect(lambda v: self._warp_attr("persp_intensity", v))
         fo.anamorphChanged.connect(self._warp_anamorph)
 
-        # Enter applies the active canvas tool, so no button may be the dialog's default.
+        # Enter applies the active canvas tool, so no button may be the dialog's default. (It presses a button of
+        # the two bars that Tab has reached: see keyPressEvent.)
         for b in self.findChildren(QPushButton):
             b.setAutoDefault(False)
             b.setDefault(False)
@@ -352,8 +354,9 @@ class AdjustmentsWindow(QDialog):
         self.undo.canRedoChanged.connect(lambda _: self._update_actions())
         # (No single-letter shortcuts: they would take the keys typed into the palette's lists.)
         for seq, slot in (("Ctrl+Z", self.undo.undo), ("Ctrl+Y", self.undo.redo), ("Ctrl+Shift+Z", self.undo.redo),
-                          ("Ctrl+0", self.fit), ("Ctrl+1", self.one_to_one)):
+                          ("Ctrl+0", self.fit), ("Ctrl+1", self.one_to_one), ("Ctrl+S", self.save)):
             QShortcut(QKeySequence(seq), self, activated=slot)
+        self.view.setFocus()
 
     # ------------------------------------------------------------------ status / actions
     def show_status(self, text: str, ms: int = 6000):
@@ -422,9 +425,13 @@ class AdjustmentsWindow(QDialog):
 
     def keyPressEvent(self, e):
         if e.key() in (Qt.Key_Return, Qt.Key_Enter):
-            if self.tool:
-                self.apply_tool()
             e.accept()
+            w = self.focusWidget()
+            if isinstance(w, QPushButton) and w.focusPolicy() == Qt.TabFocus:   # (only Tab gives these the focus)
+                if not e.isAutoRepeat():
+                    w.click()
+            elif self.tool:
+                self.apply_tool()
             return
         super().keyPressEvent(e)   # Esc -> reject()
 

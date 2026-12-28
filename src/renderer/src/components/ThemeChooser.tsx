@@ -20,7 +20,7 @@ export function ThemeChooser() {
   return (
     <Dialog
       open
-      onOpenChange={(o) => !o && save('dark')}
+      onOpenChange={(o) => !o && save(choice)}
       title="Choose your look"
       description="You can change it any time with the sun/moon button in the top bar, or in Settings."
       className="w-[560px]"
@@ -55,6 +55,7 @@ export function ThemeCard({
   return (
     <button
       type="button"
+      aria-pressed={selected}
       onClick={() => onPick(theme)}
       className={cn(
         'relative cursor-pointer overflow-hidden rounded-xl border-2 text-left transition-colors',

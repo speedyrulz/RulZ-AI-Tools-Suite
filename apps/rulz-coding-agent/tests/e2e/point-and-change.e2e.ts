@@ -10,6 +10,7 @@ import type { QueueState } from '@shared/types'
 import { firstWindow, windowArgs } from '../helpers/e2eWindow'
 import { fakeToolConfig } from '../helpers/fakeTools'
 import { startMockRulz, type MockRequest, type MockTurn } from '../helpers/mockRulz'
+import { pressUndo } from '../helpers/pressUndo'
 
 const appRoot = resolve(__dirname, '../..')
 const base = mkdtempSync(join(tmpdir(), 'rulz-agent-point-'))
@@ -297,7 +298,7 @@ it('a part can be the answer to a question', async () => {
   await send().click()
   await page.getByText('Which button do you mean?').waitFor()
   await pickButton()
-  await box().fill('this one')
+  await page.getByLabel('Your answer').fill('this one')
   await shot('answer')
   await page.getByRole('button', { name: 'Answer', exact: true }).click()
   await idle()
@@ -432,7 +433,7 @@ it('ends with the preview, and holds up neither Undo nor leaving the project', a
   await open()
   await point()
   await page.getByRole('button', { name: 'Undo last task', exact: true }).click()
-  await page.getByRole('dialog').getByRole('button', { name: 'Undo' }).click()
+  await pressUndo(page)
   await page.getByText(/^Undone: /).last().waitFor()
   expect(existsSync(join(shop, 'more.txt'))).toBe(false)
   await expect.poll(windows).toBe(1)

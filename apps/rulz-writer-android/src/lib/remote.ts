@@ -1,5 +1,5 @@
 import { BIG_CHANNELS } from './bigChannels'
-import { PHONE_PROTOCOL, type PhoneEventChannel, type PhoneEvents, type PhoneInvoke, type PhoneInvokeChannel } from '@shared/phone'
+import { PHONE_FEATURE_WORDS, PHONE_PROTOCOL, type PhoneEventChannel, type PhoneEvents, type PhoneInvoke, type PhoneInvokeChannel } from '@shared/phone'
 import { socketUrl, type Computer } from './computers'
 
 // The phone's end of the connection to RulZ LLM Suite on the computer (the message format is in
@@ -228,7 +228,7 @@ export class RemoteLink {
     const openTimer = setTimeout(() => ws.close(), OPEN_TIMEOUT_MS)
 
     ws.onopen = () => {
-      ws.send(JSON.stringify({ t: 'hello', token: c.token, device: this.device, protocol: PHONE_PROTOCOL }))
+      ws.send(JSON.stringify({ t: 'hello', token: c.token, device: this.device, protocol: PHONE_PROTOCOL, features: [PHONE_FEATURE_WORDS] }))
     }
     ws.onmessage = (ev) => {
       if (this.ws !== ws) return

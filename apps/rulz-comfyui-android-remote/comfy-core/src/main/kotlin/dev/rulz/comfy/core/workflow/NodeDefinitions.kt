@@ -8,7 +8,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
 /** One input of a node class, from the server's `/object_info`. */
-class InputSpec(
+data class InputSpec(
     val name: String,
     /** `INT`, `IMAGE`, `COMBO`, ... A legacy option list is reported as `COMBO`. */
     val type: String,
@@ -115,7 +115,7 @@ class InputSpec(
 }
 
 /** What the server says about one node class. */
-class NodeDefinition(
+data class NodeDefinition(
     val name: String,
     val displayName: String,
     /** In the order the desktop creates them, which is also the order of positional widget values. */
@@ -175,8 +175,11 @@ class NodeDefinition(
     }
 }
 
-/** Node definitions for the classes a workflow uses. Unknown classes simply are not in it. */
-class NodeDefinitions(
+/**
+ * Node definitions for the classes a workflow uses. Unknown classes simply are not in it. Compared by
+ * content, so a second answer from the server that says the same can be told from a changed one.
+ */
+data class NodeDefinitions(
     private val byClass: Map<String, NodeDefinition>,
     /** Classes the server has but failed to describe, because the node's own code raised an error. */
     val broken: Set<String> = emptySet(),

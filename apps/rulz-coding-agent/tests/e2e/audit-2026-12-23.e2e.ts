@@ -94,7 +94,8 @@ const fake = (): void => {
     pathForFile: () => ''
   }
 }
-const box = (p: Page) => p.getByRole('textbox', { name: 'What should I build or change?' })
+/** The message box; it is called "Your answer" while a question waits. */
+const box = (p: Page) => p.getByRole('textbox', { name: /^(What should I build or change\?|Your answer)$/ })
 const open = async (setup?: () => void, ready = true): Promise<Page> => {
   const next = app.waitForEvent('window')
   await app.evaluate(async (_e, background) => (globalThis as any).__newWindow(background), isBackgroundMode())

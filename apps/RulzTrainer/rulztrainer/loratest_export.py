@@ -449,6 +449,19 @@ def _paginate_slices(items: list, step: int) -> list[list]:
     return [items[i : i + step] for i in range(0, len(items), step)]
 
 
+def _read_tile(path: Path | None, cell: int):
+    """A cell's picture fitted to the grid (_fit_cell_image); None when it is missing or cannot be read."""
+    from PIL import Image
+
+    if path is None or not path.is_file():
+        return None
+    try:
+        with Image.open(path) as raw:
+            return _fit_cell_image(raw, cell)
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _build_grid_page(
     test_dir: Path,
     spec: dict,
@@ -462,6 +475,8 @@ def _build_grid_page(
 ):
     """Build one PIL grid page with top header, left row-label gutter, cells, score bands and winner outline."""
     from PIL import Image, ImageDraw
+
+    from .pictures import on_threads
 
     gutter_w, header_h, score_h, font_px, small_px = _grid_metrics(cell)
     font = _load_font(font_px)
@@ -513,6 +528,12 @@ def _build_grid_page(
         draw.text((x0 + max(2, (cell - w2) // 2), y2), line2, fill=BAND_MUTED_RGB, font=small_font)
         draw.line([(x0, 0), (x0, header_h - 1)], fill=GRID_RGB, width=1)
 
+    # the page's pictures first, several at once: reading them one by one was nearly all of a page's time
+    paths = [_cell_image_path(test_dir, str(c["id"]), strength, prompt_idx, seed,
+                              cells.get((str(c["id"]), _skey(strength), prompt_idx, seed)))
+             for prompt_idx, seed in page_rows for c, strength in page_cols]
+    tiles = iter(on_threads(lambda path: _read_tile(path, cell), paths))
+
     # Rows: left gutter label + cell tiles + score bands
     for row_idx, (prompt_idx, seed) in enumerate(page_rows):
         y0 = header_h + row_idx * (cell + score_h)
@@ -547,16 +568,7 @@ def _build_grid_page(
             x0 = gutter_w + col_idx * cell
             cid = str(c["id"])
             cell_rec = cells.get((cid, _skey(strength), prompt_idx, seed))
-            img_path = _cell_image_path(test_dir, cid, strength, prompt_idx, seed, cell_rec)
-
-            tile = None
-            if img_path is not None and img_path.is_file():
-                try:
-                    with Image.open(img_path) as raw:
-                        tile = _fit_cell_image(raw, cell)
-                except Exception:  # noqa: BLE001
-                    tile = None
-
+            tile = next(tiles)
             if tile is not None:
                 canvas.paste(tile, (x0, y0))
             else:

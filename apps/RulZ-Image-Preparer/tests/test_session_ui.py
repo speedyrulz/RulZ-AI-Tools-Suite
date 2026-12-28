@@ -130,7 +130,8 @@ class _Base(unittest.TestCase):
         _wait(lambda: all(it.absent or it.thumb is not None or it.error for it in w.items))
 
     def saved(self):
-        return json.loads(self.file.read_bytes())["pictures"]
+        # Read as the app does: Windows refuses it for the moment in which a new list takes the file's place.
+        return json.loads(session._read(self.file))["pictures"]
 
     def saved_names(self):
         return [Path(p["path"]).name for p in self.saved()]

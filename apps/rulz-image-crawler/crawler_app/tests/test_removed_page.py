@@ -100,7 +100,9 @@ def test_remove_restore_and_review_on_a_past_search(tmp_path, app, web):  # noqa
     web.click("#tabReview")  # still there, labelled and markable
     web.wait_for_selector("#rvMatches .card")
     gone = web.locator("#rvMatches .card.removed")
-    assert gone.count() == 1 and gone.locator(".pill").inner_text() == "Removed"
+    assert gone.count() == 1
+    # Waited for: a card near the screen is drawn a frame after it is added (content-visibility), and has no inner text before.
+    web.wait_for_function("document.querySelector('#rvMatches .card.removed .pill').innerText === 'Removed'")
     gone.locator(".mark-right").click()
     web.wait_for_selector('#rvMatches .card.removed .mark-right[aria-pressed="true"]')
     assert web.locator("#rvMatches .card").count() == 3

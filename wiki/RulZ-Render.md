@@ -8,6 +8,19 @@ your servers, shows live previews and files every result in a gallery that remem
 
 ## Recent versions
 
+- **0.23.4**: speed fixes from an audit. With a long queue the window gets only the jobs that changed, not the whole list
+  several times a second. The Queue page opens about twice as fast with many batches in the list. The app starts a
+  little faster when you made many LoRA tests.
+- **0.23.3**: speed fixes from an audit. A long queue costs far less: with 400 waiting and 5,000 finished jobs the
+  longest pause of the app fell from 547 to 31 ms, and the queue file is written less often (measured on a Linux
+  server's processor). The open Gallery stays smooth when a new picture arrives, because only new and changed pictures
+  are drawn again. The Grids filter and sorting by rating are much faster in large libraries: 0.4 and 2 ms instead of 49
+  and 58 ms with 20,000 pictures. The first start after the update takes a moment longer, once. Saving settings is tried
+  again when a virus scanner holds the file for a moment.
+- **0.23.2**: fixes from an audit of the screens. In the Gallery you choose a tag and then press **Remove tag**; before,
+  the arrow keys in that list removed tags at once. Wildcard lists, Looks, People and prompt sets ask before they drop
+  changes you did not save. Settings says that changing the library folder leaves your pictures in the old one. Choices
+  such as Fit / 100% work with the arrow keys, and closing a window puts the keyboard back where you were.
 - **0.23.1**: fixes from an audit. After a restart, waiting jobs with a combined LoRA are sent with the right loader again
   (before, only part of the LoRA worked). A finished picture or clip that takes over a minute to download is no longer
   given up while data still arrives. **Cancel all** and **Cancel batch** stop everything at once, also with hundreds of
@@ -385,6 +398,7 @@ your own cards. Imported ComfyUI workflows do not run on a rental.
 - Pictures: the library folder (default `RulZ Render` for a new install; an existing `RulZ Studio` folder stays), one folder per day, each picture
   with a `.json` file holding everything needed to make it again. ComfyUI also keeps its own copy in its output
   folder, under `RulZ Studio`.
+- Changing the library folder does not move your pictures. They stay in the old folder, and choosing it again shows them.
 - Pictures and masks an edit reads: the library folder's `Inputs` folder. Before an edit runs they are uploaded into
   each server's ComfyUI input folder, under `rulz-studio`; RulZ Render never removes them from there, so clear that folder
   yourself now and then. When you change the library folder, `Inputs` is copied (not moved) to the new one.

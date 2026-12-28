@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
+using System.Linq;
 using System.Windows.Forms;
 
 namespace RulZ.ImageTournament
@@ -12,6 +13,10 @@ namespace RulZ.ImageTournament
     sealed class OldLayout : UiLayout
     {
         const string AppName = "RulZ Image Tournament";
+
+        // The Loser list from top to bottom. "Delete permanently" is last: every step of the Down key chooses, so its
+        // question would stand between the keyboard and the choices under it.
+        static readonly int[] LoserOrder = { MainForm.MoveAction, MainForm.RecycleAction, MainForm.KeepAction, MainForm.DeleteAction };
 
         readonly ToolTip _tips = new ToolTip();
         readonly Font _bigFont = Theme.Font(13f, FontStyle.Bold), _statusFont = Theme.Font(10.5f);
@@ -75,8 +80,8 @@ namespace RulZ.ImageTournament
                 Anchor = AnchorStyles.Left,
                 Margin = new Padding(3, 3, 3, 3),
             };
-            _cmbAction.Items.AddRange(MainForm.LoserActionNames);
-            _cmbAction.SelectedIndexChanged += delegate { if (!_syncing) Form.RequestLoserAction(_cmbAction.SelectedIndex); };
+            _cmbAction.Items.AddRange(LoserOrder.Select(i => MainForm.LoserActionNames[i]).ToArray());
+            _cmbAction.SelectedIndexChanged += delegate { if (!_syncing) Form.RequestLoserAction(LoserOrder[_cmbAction.SelectedIndex]); };
             // Like the checkboxes: once a choice is made, the wheel should zoom again, not change the action.
             _cmbAction.DropDownClosed += delegate { Form.BeginInvoke(new Action(Form.FocusView)); };
             _tips.SetToolTip(_cmbAction, "What happens to the image you didn't pick");
@@ -86,6 +91,7 @@ namespace RulZ.ImageTournament
                 Width = 140,
                 BorderStyle = BorderStyle.FixedSingle,
                 Anchor = AnchorStyles.Left,
+                AccessibleName = "Losers folder",
             };
             _txtLosers.HandleCreated += delegate
             {
@@ -133,6 +139,9 @@ namespace RulZ.ImageTournament
                     Size = new Size(20 * logo.Width / logo.Height, 20),
                     Anchor = AnchorStyles.Left,
                     Margin = new Padding(2, 3, 8, 3),
+                    TabStop = false,
+                    AccessibleName = AppName,
+                    AccessibleRole = AccessibleRole.Graphic,
                 });
             _btnMore = MakeButton("More ▾", "Decide later, keep both, quick cull, standings, flip view, hidden names and generation settings");
             _btnMore.Click += delegate { ShowMore(); };
@@ -345,7 +354,7 @@ namespace RulZ.ImageTournament
             _syncing = true;
             try
             {
-                _cmbAction.SelectedIndex = Form.LoserActionIndex;
+                _cmbAction.SelectedIndex = Array.IndexOf(LoserOrder, Form.LoserActionIndex);
                 if (_txtLosers.Text != Form.LosersFolder) _txtLosers.Text = Form.LosersFolder;
                 _chkSubfolders.Checked = Form.Subfolders;
                 _chkShuffle.Checked = Form.Shuffle;

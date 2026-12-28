@@ -158,7 +158,7 @@ export function ScorePanel({ runs, onClose }: { runs: PanelRun[]; onClose: () =>
             <h2 className="cp-panel__title">Score sample folders</h2>
             <p className="cp-panel__sub">Score the pictures of runs and folders against the references. Folders are only read.</p>
           </div>
-          <button type="button" className="rz-iconbtn" aria-label="Close" disabled={working} onClick={closeGuard}><I.X className="rz-icon" aria-hidden /></button>
+          <button type="button" className="rz-iconbtn" aria-label="Close" title="Close" disabled={working} onClick={closeGuard}><I.X className="rz-icon" aria-hidden /></button>
         </div>
         <div className="cp-panel__body tl-body">
           <section className="tl-sec" aria-label="Runs">

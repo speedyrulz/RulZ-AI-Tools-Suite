@@ -4,6 +4,7 @@ import { MAX_SEED } from '@shared/types'
 import { parseSeed } from '../../lib/create'
 import { MAX_TEST_SEEDS, TEST_PROMPTS_ID, newTestSeed, parsePromptLines, promptsFor, promptSetProblem, savedPromptSetId } from '../../lib/test-spec'
 import { useTests } from '../../stores/tests'
+import { useDiscard } from '../DiscardChanges'
 import { Badge, Button, Card, ConfirmDialog, Dialog, Field, Input, Select, Textarea } from '../ui'
 
 /** What typing a seed does: the new list, or a short message that says why nothing was added. */
@@ -36,6 +37,10 @@ function PromptSetDialog({ open, onOpenChange }: { open: boolean; onOpenChange: 
     setProblem(null)
   }
   const prompts = parsePromptLines(text)
+  const kept = sets.find((p) => p.id === id)
+  // Closing keeps the form as it is (it lives outside the window), so only another set asks.
+  const dirty = name.trim() !== (kept?.name ?? '') || prompts.join('\n') !== parsePromptLines((kept?.prompts ?? []).join('\n')).join('\n')
+  const { ask, question } = useDiscard()
 
   return (
     <Dialog
@@ -47,7 +52,7 @@ function PromptSetDialog({ open, onOpenChange }: { open: boolean; onOpenChange: 
     >
       <div className="grid gap-5 md:grid-cols-[220px_1fr]">
         <div className="space-y-2">
-          <Button size="sm" className="w-full" onClick={() => choose('')}>
+          <Button size="sm" className="w-full" onClick={() => ask(dirty, () => choose(''))}>
             <Plus size={14} />
             New set
           </Button>
@@ -57,7 +62,7 @@ function PromptSetDialog({ open, onOpenChange }: { open: boolean; onOpenChange: 
                 <button
                   type="button"
                   aria-current={p.id === id ? 'true' : undefined}
-                  onClick={() => choose(p.id)}
+                  onClick={() => ask(dirty, () => choose(p.id))}
                   className={`flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-[13px] ${p.id === id ? 'bg-panel-2 shadow-[inset_0_0_0_1px_var(--border-strong)]' : 'hover:bg-hover'}`}
                 >
                   <span className="min-w-0 truncate">{p.name}</span>
@@ -127,6 +132,7 @@ function PromptSetDialog({ open, onOpenChange }: { open: boolean; onOpenChange: 
       >
         The set &quot;{name}&quot; is deleted. Tests that already ran keep their pictures.
       </ConfirmDialog>
+      {question}
     </Dialog>
   )
 }

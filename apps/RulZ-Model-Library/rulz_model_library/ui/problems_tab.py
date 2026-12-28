@@ -2,16 +2,25 @@
 
 from __future__ import annotations
 
-import copy
 from collections.abc import Callable
 from typing import Any
 
 from nicegui import run, ui
 
-from .common import (PAGE_SIZE, Pages, copy_path, flag_label, flag_tone, fmt_date, fmt_size, kind_label, notify_error,
-                     notify_ok, page_slot, open_in_explorer)
+from .common import (PAGE_SIZE, LongList, Pages, copy_path, flag_label, flag_tone, fmt_date, fmt_size, kind_label,
+                     notify_error, notify_ok, page_slot, open_in_explorer)
 
 SERIOUS = {'changed on disk': 0, 'hash mismatch': 1, 'unsafe pickle': 1, 'damaged?': 2}  # the order of a long list
+
+
+def shown(rec: dict[str, Any]) -> tuple:
+    """All that the card of a file shows, and nothing else: a record has much more in it."""
+    hf = rec.get('hf') if isinstance(rec.get('hf'), dict) else {}
+    found = rec.get('verify') or {}
+    return (rec['key'], rec.get('name'), rec.get('kind'), rec.get('size'), rec.get('root_label'), rec.get('mtime'),
+            rec.get('path'), rec.get('is_link'), tuple(rec.get('flags') or []), rec.get('header_ok'), rec.get('error'),
+            rec.get('sha256'), hf.get('ok'), hf.get('expected_sha256'), found.get('expected'), found.get('found'),
+            found.get('checked_at'), rec.get('repairable'), rec.get('repair_refusal'), rec.get('repair_blocker'))
 
 
 class ProblemsTab:
@@ -20,6 +29,7 @@ class ProblemsTab:
     def __init__(self, library: Any, on_inspect: Callable[[str], None] | None = None,
                  actions: Any = None) -> None:
         self.library = library
+        self._list = LongList(library)
         self.actions = actions  # ActionDialogs: without it there is no Repair button
         self.on_inspect = on_inspect
         self._summary: Any = None
@@ -55,9 +65,10 @@ class ProblemsTab:
             n = len(items)
             self._summary.set_text(f'{n:,} file with issues' if n == 1 else f'{n:,} files with issues')
 
-        if items == self._drawn_sig:
+        sig = [shown(rec) for rec in items]
+        if sig == self._drawn_sig:
             return  # nothing changed (the page's poll comes every second): the cards stay as they are
-        self._drawn_sig = copy.deepcopy(items)
+        self._drawn_sig = sig
         self._list_box.clear()
         with self._list_box:
             if not items:
@@ -116,7 +127,8 @@ class ProblemsTab:
                 with ui.row().classes('items-center gap-1 flex-wrap rz-problem-actions'):
                     if rec.get('repairable') and self.actions is not None:
                         ui.button('Repair from a healthy copy', icon='healing',
-                                  on_click=lambda _=None, k=key: self.actions.open_repair(k)) \
+                                  on_click=lambda _=None, k=key: self._list.draw(
+                                      lambda: self.actions.open_repair(k))) \
                             .props('outline dense no-caps size=sm')
                     if self.on_inspect is not None:
                         ui.button('Inspect', icon='visibility', on_click=lambda k=key: self.on_inspect(k)) \
@@ -206,5 +218,6 @@ class ProblemsTab:
             notify_error(f'Could not accept the new contents: {exc}')
             return
         notify_ok(str((res or {}).get('message') or 'Done.'))
-        self._drawn_sig = None
-        self.refresh()
+        with await self._list.fresh():
+            self._drawn_sig = None
+            self.refresh()

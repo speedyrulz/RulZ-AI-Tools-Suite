@@ -21,6 +21,7 @@ import { datasetFlags, undecidedRefusals } from '@shared/datasetFlags'
 import { criteriaHash, suggestions } from '@shared/datasetJudge'
 import { DatasetJudgeBar, JudgedLine, judgeFilters } from '../components/dataset/DatasetJudge'
 import { Badge, Button, Dialog, Field, IconButton, Input, NumberInput, ProgressBar, Select, Switch, Textarea } from '../components/ui'
+import { useGrowing } from '../hooks/useGrowing'
 import { usePageTarget } from '../hooks/usePageTarget'
 import { errorMessage, invoke } from '../lib/api'
 import { openFolder } from '../lib/openFolder'
@@ -244,6 +245,8 @@ function RunView({ run }: { run: DatasetRun }) {
     for (const i of shown) m.set(i.input, [...(m.get(i.input) ?? []), i])
     return [...m.entries()].sort((a, b) => a[0] - b[0])
   }, [shown])
+  // The first rows show at once: 200 inputs with several long outputs each held the window for the better part of a second.
+  const rows = useGrowing(Math.min(byInput.length, 200), 10, 100)
   const failed = run.items.filter((i) => i.state === 'error' || i.stopReason === 'length')
 
   return (
@@ -316,7 +319,7 @@ function RunView({ run }: { run: DatasetRun }) {
       {filter === 'flagged' && <p className="mt-1 text-xs text-muted">Duplicates, cut-off outputs and outputs that look like a refusal. Duplicates and cut-off outputs need no verdict: the export writes a repeated text at most once per input as a training row and leaves cut-off outputs out.</p>}
       <div className="mt-3 space-y-4">
         {byInput.length === 0 && <p className="py-8 text-center text-sm text-muted">Nothing here.</p>}
-        {byInput.slice(0, 200).map(([input, items]) => (
+        {byInput.slice(0, rows).map(([input, items]) => (
           <div key={input} className="rounded-lg border border-border">
             <div className="border-b border-border bg-panel-2 px-3 py-2 text-xs whitespace-pre-wrap text-muted">
               <span className="text-faint">#{input + 1} </span>
@@ -375,7 +378,7 @@ const OutputRow = memo(function OutputRow({ item, model, many, duplicate, refusa
         )}
         {editing !== null ? (
           <div className="space-y-1.5">
-            <Textarea rows={6} value={editing} onChange={(e) => setEditing(e.target.value)} autoFocus />
+            <Textarea rows={6} aria-label="Edit reply" value={editing} onChange={(e) => setEditing(e.target.value)} autoFocus />
             <div className="flex justify-end gap-1.5">
               {item.edited !== null && (
                 <Button size="sm" variant="ghost" onClick={() => (void mark(item.id, { edited: null }), setEditing(null))}>

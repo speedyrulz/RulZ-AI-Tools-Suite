@@ -87,9 +87,8 @@ the editor and in exports drawn whole and in bands.
 
 **How**
 
-- `ImageLoader.FindImages` flattens folders today. A second method returns the images per folder; the first stays for
-  normal drops. Subfolders stay skipped, but dropping *one* folder that has only subfolders with images offers the same
-  window for those.
+- `ImageLoader.Find` returns all images in one list, for normal drops, and the images per folder. Subfolders stay
+  skipped, but dropping *one* folder that has only subfolders with images offers the same window for those.
 - Matching ignores the extension and upper/lower case. "Few" means under half of all names are found in at least two
   folders. Two files with the same name but another extension count as two.
 - Building replaces what is on the grid, in one undo step. A file that can't be opened becomes an empty slot, not a shift.

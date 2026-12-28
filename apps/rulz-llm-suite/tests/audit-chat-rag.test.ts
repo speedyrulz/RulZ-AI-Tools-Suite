@@ -2,7 +2,7 @@
 // and folders change, and the headings of parts that start with overlap.
 import type { ChildProcess } from 'node:child_process'
 import { EventEmitter } from 'node:events'
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, promises as fs, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join, parse } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -187,6 +187,68 @@ describe('a watched document folder', () => {
       await s.idle()
       rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
     }
+  })
+})
+
+describe('the files of an index that Windows does not let go of', () => {
+  let root: string
+  beforeEach(() => (root = mkdtempSync(join(tmpdir(), 'rulz-rag-locked-'))))
+  afterEach(() => {
+    vi.restoreAllMocks()
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  })
+  const setup = async (): Promise<{ s: RagService; docs: string; files: () => Promise<string[]> }> => {
+    const docs = join(root, 'docs')
+    mkdirSync(docs)
+    writeFileSync(join(docs, 'a.txt'), 'plain notes')
+    const embedder: Embedder = { name: () => 'one', dispose: () => undefined, embed: async (texts) => texts.map(() => normalize([1, 0])) }
+    const s = new RagService({ dataDir: join(root, 'data'), embedder, onChange: () => undefined })
+    await s.add(docs)
+    await s.idle()
+    return { s, docs, files: async () => (await s.search([s.list()[0].id], 'notes', 9)).map((h) => h.file).sort() }
+  }
+  const locked = (path: unknown): Error => Object.assign(new Error(`EPERM: operation not permitted, rename '${String(path)}'`), { code: 'EPERM' })
+
+  it('are replaced once the lock is gone, also the list of folders', async () => {
+    const { s, docs, files } = await setup()
+    const rename = fs.rename.bind(fs)
+    const refused = new Map<string, number>()
+    vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+      const name = basename(String(to))
+      refused.set(name, (refused.get(name) ?? 0) + 1)
+      if (refused.get(name)! <= 2) throw locked(to)
+      return rename(from, to)
+    })
+    writeFileSync(join(docs, 'b.txt'), 'more notes')
+    s.reindex(s.list()[0].id)
+    await s.idle()
+    expect(s.list()[0].error).toBeUndefined()
+    expect(await files()).toEqual(['a.txt', 'b.txt'])
+    expect(Object.fromEntries(refused)).toEqual({ 'vectors.bin': 3, 'index.json': 3, 'folders.json': 3 })
+    expect(JSON.parse(readFileSync(join(root, 'data', 'folders.json'), 'utf8'))[0].files).toBe(2)
+    expect(readdirSync(join(root, 'data', s.list()[0].id)).sort()).toEqual(['index.json', 'vectors.bin'])
+  })
+
+  it('are not opened by a search while they are replaced, and one that stays locked leaves the old index', async () => {
+    const { s, docs, files } = await setup()
+    const read = vi.spyOn(fs, 'readFile')
+    const reads = (): string[] => read.mock.calls.map((c) => basename(String(c[0]))).filter((n) => n === 'index.json' || n === 'vectors.bin')
+    const during: string[][] = []
+    vi.spyOn(fs, 'rename').mockImplementation(async (_from, to) => {
+      if (!String(to).endsWith('.bin')) return
+      during.push(await files())
+      throw locked(to)
+    })
+    writeFileSync(join(docs, 'b.txt'), 'more notes')
+    s.reindex(s.list()[0].id)
+    await s.idle()
+    expect(during.length).toBeGreaterThan(1)
+    expect(during.every((f) => f.join() === 'a.txt')).toBe(true)
+    expect(reads()).toEqual([])
+    expect(s.list()[0].error).toContain('EPERM')
+    // From the disk, as nothing of the update got there.
+    expect(await files()).toEqual(['a.txt'])
+    expect(reads().sort()).toEqual(['index.json', 'vectors.bin'])
   })
 })
 

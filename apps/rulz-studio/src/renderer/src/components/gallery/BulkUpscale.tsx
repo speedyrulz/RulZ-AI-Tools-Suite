@@ -1,4 +1,5 @@
-import type { GpuChoice, LibraryItem } from '@shared/types'
+import type { WindowItem } from '@shared/ipc'
+import type { GpuChoice } from '@shared/types'
 import { AlertTriangle, Maximize2 } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../../lib/api'
@@ -132,7 +133,7 @@ function BulkUpscale({ ids, onOpenChange }: Omit<Props, 'open'>) {
   useEffect(() => {
     if (tooMany) return
     let live = true
-    const get = (id: string): Promise<LibraryItem | null> => api().library.get(id).catch((): LibraryItem | null => null)
+    const get = (id: string): Promise<WindowItem | null> => api().library.get(id).catch((): WindowItem | null => null)
     const read = async (id: string): Promise<BulkPicture> => {
       const item = await get(id)
       return { id, item, instruction: !!item && (await carriesInstruction(item, useCatalog.getState().recipes, get)) }

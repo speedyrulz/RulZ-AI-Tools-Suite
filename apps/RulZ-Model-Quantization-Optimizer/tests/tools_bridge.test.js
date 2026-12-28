@@ -70,7 +70,7 @@ test('reads a verify.json\'s images from its folder, Windows or POSIX, and nothi
 test('the app page asks for the state again only when the last answer is in', async () => {
   const waiting = [];
   let tick = null;
-  const context = { S: { page: 'none' }, railCard() {}, Date, api: () => new Promise((resolve) => waiting.push(resolve)),
+  const context = { S: { page: 'none' }, railCard() {}, Date, document: { hidden: false, addEventListener() {} }, api: () => new Promise((resolve) => waiting.push(resolve)),
     setInterval: (f) => { tick = f; } };
   vm.createContext(context);
   vm.runInContext(app.slice(app.indexOf('// ---- polling ----')), context);

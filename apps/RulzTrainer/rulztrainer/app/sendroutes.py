@@ -63,6 +63,7 @@ from rulztrainer.train_queue import read_for_write
 from .answers import JSONResponse
 from . import state as app_state
 from . import vastmodel as V
+from .common import as_dict
 from .fleetroutes import scrub
 from .runs import split_id
 from .security import ApiError, is_local_viewer, local_only, register_local_only
@@ -527,11 +528,6 @@ def register(api, ui, *, json_body, no_store: dict, send: SendHooks | None = Non
 
     def reply(data, status: int = 200) -> Response:
         return JSONResponse(data, status_code=status, headers=no_store)
-
-    def as_dict(body) -> dict:
-        if not isinstance(body, dict):
-            raise ApiError(400, "bad_request", "The body must be a JSON object.")
-        return body
 
     def services() -> SendHooks:
         if given is None:

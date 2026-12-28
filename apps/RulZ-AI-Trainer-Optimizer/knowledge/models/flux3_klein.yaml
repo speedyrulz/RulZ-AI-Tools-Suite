@@ -35,7 +35,7 @@ facts:
   - text: "FLUX.2 Klein LoRAs do not load on FLUX.3. A control-image bug (only one control image used) was reported fixed on 2026-10-17/18; verify control pairs if you train edits. Base FLUX.3 refused mild nudity that FLUX.2 learned (one user)."
     confidence: REP
     sources: [f3_neg_2026_10]
-  - text: "RulZ AI Trainer has no turbo LoRA and no training adapter for FLUX.3 Klein: nobody publishes a turbo LoRA that loads without custom nodes, so previews and probes run on Base at full steps (about 2.5 min for a 1 MP preview on a 16 GB card). The trainer's wizard recipe is the vendor's (about 200 epochs of the set, up to 4,000 steps, warm-up 200, save every 250)."
+  - text: "RulZ AI Trainer has no turbo LoRA and no training adapter for FLUX.3 Klein: nobody publishes a turbo LoRA that loads without custom nodes, so previews and probes run on BFL's distilled Klein at 16 steps, as Fizgig previews (on Base at full steps a 1 MP preview took about 2.5 min on a 16 GB card). The trainer's wizard recipe is the vendor's (about 200 epochs of the set, up to 4,000 steps, warm-up 200, save every 250)."
     confidence: DOC
     sources: [doc_trainer_3_28]
   - text: "SimpleTuner's author says a LoRA trained on Klein Base works poorly on the distilled model, while training on the distilled model with an assistant LoRA works well. One report; RulZ AI Trainer trains on Base, so race the two before changing any default. Not measured in RulZ AI Trainer."
@@ -207,8 +207,8 @@ adjust:
     note: "Not run on a card this small here. Under 10 GB the trainer uses int8 for the transformer and NVFP4 below that."
 evaluate:
   strength: "1.0; a 130% LoRA with a heavy negative gave less body-mangling for one user and was still not worth it against other models."
-  sampler: "Base model, not distilled; ComfyUI with the model's own scheduler. Expects LLM-expanded prompts."
-  steps: "50 on Base (the quality path); a distilled or SD LoRA at 0.4 with 16 steps, or at about 0.8 with 20 steps. Trainer probes use 28."
+  sampler: "Trainer previews follow Fizgig: the distilled Klein, 16 steps at CFG 1. For a final look: Base model, not distilled; ComfyUI with the model's own scheduler. Expects LLM-expanded prompts."
+  steps: "50 on Base (the quality path); a distilled or SD LoRA at 0.4 with 16 steps, or at about 0.8 with 20 steps. Trainer samples and probes use 16 on the distilled model."
   cfg: "3.5-4 on Base with a heavy negative; about 3 with a distilled LoRA."
   notes:
     - "Judge at 50 steps and CFG 3.5 before blaming the LoRA; 2 MP and 40-step samples looked horrible."

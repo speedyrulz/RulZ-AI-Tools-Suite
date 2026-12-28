@@ -9,12 +9,9 @@ import { Badge, Button, Field, IconButton, Input, Select, Sheet, Switch, Textare
 import { relativeTime } from '../lib/format'
 import { link } from '../lib/remote'
 import { adventureError, useAdventure } from '../stores/adventure'
+import { changeNewAdventure, formHere, sendNewAdventure, takeStarter, typedOver, useNewAdventure } from '../stores/newAdventure'
 import { useUi } from '../stores/ui'
 
-export const initialSetup: AdventureSetup = {
-  title: '', genre: '', premise: '', character: '', tone: '', length: 'medium', choiceCount: 3,
-  modelId: null, temperature: null
-}
 type Model = PhoneModel
 
 export function SetupFields({ setup, setSetup, models, full = false }: {
@@ -185,13 +182,14 @@ export function AdventureNew() {
     }
   }, [])
   const go = useUi((s) => s.go)
-  const [setup, setSetup] = useState(initialSetup)
+  const form = useNewAdventure(formHere)
+  const { setup, fromProject, busy } = form
+  const [asking, setAsking] = useState<AdventureStarter | null>(null)
   const [starters, setStarters] = useState<AdventureStarter[]>([])
   const [models, setModels] = useState<Model[]>([])
   const [projects, setProjects] = useState<NovelProjectSummary[]>([])
-  const [fromProject, setFromProject] = useState(false)
-  const [folder, setFolder] = useState('')
-  const [busy, setBusy] = useState(false)
+  // The form may be older than this visit: a project that is gone by now is not chosen any more.
+  const folder = projects.some((p) => p.folder === form.folder) ? form.folder : ''
   useEffect(() => {
     void Promise.all([
       link.invoke('adventure:starters'), link.invoke('writing:models'), link.invoke('novel:listProjects')
@@ -202,15 +200,15 @@ export function AdventureNew() {
     }).catch((e) => toast.error(adventureError(e)))
   }, [])
   const start = async (): Promise<void> => {
-    setBusy(true)
+    const answered = sendNewAdventure()
     try {
       const adventure = await link.invoke('adventure:create', setup, fromProject ? folder : null)
+      answered(true)
       if (!enterCreated(adventure, mounted.current)) return
       await useAdventure.getState().play({ adventureId: adventure.id, parentId: null, input: { kind: 'start' } })
     } catch (e) {
+      answered(false)
       toast.error(adventureError(e))
-    } finally {
-      setBusy(false)
     }
   }
   return (
@@ -227,10 +225,7 @@ export function AdventureNew() {
                 {starters.map((starter) => (
                   <Button
                     key={starter.id}
-                    onClick={() => setSetup({
-                      ...setup, title: starter.title, genre: starter.genre, premise: starter.premise,
-                      character: starter.character, tone: starter.tone
-                    })}
+                    onClick={() => (typedOver(form) ? setAsking(starter) : takeStarter(starter))}
                   >
                     {starter.title}
                   </Button>
@@ -239,17 +234,17 @@ export function AdventureNew() {
             </Field>
           )}
           <Field inline label="From a Writing project">
-            <Switch label="From a Writing project" checked={fromProject} onCheckedChange={setFromProject} />
+            <Switch label="From a Writing project" checked={fromProject} onCheckedChange={(value) => changeNewAdventure({ fromProject: value })} />
           </Field>
           {fromProject && (
             <Field label="Project">
-              <Select aria-label="Project" value={folder} onChange={(e) => setFolder(e.target.value)}>
+              <Select aria-label="Project" value={folder} onChange={(e) => changeNewAdventure({ folder: e.target.value })}>
                 <option value="">Choose a project</option>
                 {projects.map((project) => <option key={project.folder} value={project.folder}>{project.title}</option>)}
               </Select>
             </Field>
           )}
-          <SetupFields setup={setup} setSetup={setSetup} models={models} full />
+          <SetupFields setup={setup} setSetup={(value) => changeNewAdventure({ setup: value })} models={models} full />
           <Button
             variant="primary"
             className="w-full"
@@ -260,6 +255,29 @@ export function AdventureNew() {
           </Button>
         </div>
       </div>
+      <Sheet
+        open={!!asking}
+        onOpenChange={(value) => !value && setAsking(null)}
+        title="Replace what you typed?"
+        footer={
+          <>
+            <Button onClick={() => setAsking(null)}>Keep mine</Button>
+            <Button
+              variant="danger"
+              onClick={() => {
+                if (asking) takeStarter(asking)
+                setAsking(null)
+              }}
+            >
+              Replace
+            </Button>
+          </>
+        }
+      >
+        <p className="px-4 pb-4 text-[15px] text-muted">
+          “{asking?.title}” replaces the title, genre, premise, character and tone with its own.
+        </p>
+      </Sheet>
     </div>
   )
 }

@@ -182,6 +182,7 @@ export function ListNote(props: { s: FMState }): React.JSX.Element | null {
   if (s.error || s.rows.length > 0 || s.folder === null) return null
   if (s.search) {
     if (!s.search.finished) return <p className="fm-note" role="status">Searching for “{s.search.query}”…</p>
+    if (s.search.entries.length > 0) return <p className="fm-note" role="status">Only hidden items match “{s.search.query}”. You can show them in Settings.</p>
     return <p className="fm-note" role="status">No results for “{s.search.query}” in this folder or the ones inside it.</p>
   }
   if (s.loading) return null
@@ -259,6 +260,7 @@ export function DetailsView({ s, store }: ListProps): React.JSX.Element {
   return (
     <div
       id="fm-list"
+      inert={s.error !== null}
       ref={sc.ref}
       className="fm-scroll"
       role="grid"
@@ -412,6 +414,7 @@ export function IconView({ s, store, thumbs }: ListProps): React.JSX.Element {
   return (
     <div
       id="fm-list"
+      inert={s.error !== null}
       ref={sc.ref}
       className="fm-scroll fm-scroll--icons"
       role="listbox"

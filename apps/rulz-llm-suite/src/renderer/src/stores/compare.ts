@@ -1,9 +1,10 @@
 // Side-by-side chat compare: the saved sessions (and damaged files), the open session and the turn being answered. The
 // turn itself is lib/compareRunner.ts; this store gives it the model gate, the models, the chat stream and the saved files.
 import { create } from 'zustand'
+import { isBasalt } from '@shared/basalt'
 import type { JudgeVerdict } from '@shared/judge'
 import { toast } from 'sonner'
-import { adaptersLoaded, requestAdapters } from '../lib/wbenchRunner'
+import { adaptersReady, requestAdapters } from '../lib/wbenchRunner'
 import {
   adapterCapProblem,
   allRevealed,
@@ -279,11 +280,11 @@ export async function readyWith(c: CompareCandidate, wanted: LoadAdapter[], toke
       inst = got ?? undefined
     }
     if (!inst) return null
-    if (!adaptersLoaded(inst.adapters, wanted)) {
+    if (!adaptersReady(inst, wanted)) {
       if (inst.host || inst.cloud) return { failed: `${c.modelName} is loaded on a rental or at OpenRouter without the adapters this candidate needs. Set it up there with them first.` }
       // The instance's own adapters stay when they fit with the needed ones; else the reload carries exactly the needed set
       // (main would cut a longer list silently), and a needed set that is itself too long fails this side.
-      let merged = mergeAdapters(inst.adapters.map((a) => ({ id: a.id, scale: a.scale })), wanted)
+      let merged = isBasalt(inst) ? wanted : mergeAdapters(inst.adapters.map((a) => ({ id: a.id, scale: a.scale })), wanted)
       if (merged.length > MAX_LOAD_ADAPTERS) {
         if (wanted.length > MAX_LOAD_ADAPTERS) return { failed: `${c.label} needs ${wanted.length} adapters; a model can load at most ${MAX_LOAD_ADAPTERS}. Use fewer.` }
         merged = wanted
@@ -299,7 +300,7 @@ export async function readyWith(c: CompareCandidate, wanted: LoadAdapter[], toke
   } finally {
     await watch?.finish()
   }
-  if (!adaptersLoaded(inst.adapters, wanted)) return { failed: `An adapter of ${c.label} could not be loaded (missing or moved), so its reply would not be its own.` }
+  if (!adaptersReady(inst, wanted)) return { failed: `An adapter of ${c.label} could not be loaded (missing or moved), so its reply would not be its own.` }
   return inst
 }
 
@@ -319,7 +320,7 @@ export function blindLoadProblem(blind: boolean, a: CompareCandidate, b: Compare
 /** The candidate's model is loaded with every adapter it needs. */
 function candidateReady(c: CompareCandidate): boolean {
   const inst = readyInstance(c.modelId)
-  return !!inst && adaptersLoaded(inst.adapters, adaptersNeeded(c))
+  return !!inst && adaptersReady(inst, adaptersNeeded(c))
 }
 
 /** Adapters of two lists in one, the first list's strengths winning. */
@@ -435,7 +436,7 @@ export const useCompare = create<CompareState>((set, get) => {
       acquire: () => acquireModelLock('compare', { local: !allCloud, signal: ctrl.signal }),
       readyInstanceId: (c) => {
         const inst = readyInstance(c.modelId)
-        return inst && adaptersLoaded(inst.adapters, adaptersToLoad(current, c)) ? inst.instanceId : undefined
+        return inst && adaptersReady(inst, adaptersToLoad(current, c)) ? inst.instanceId : undefined
       },
       prepare: prepare(current),
       startReply: (input) => startCompareReply(input, sessionId),

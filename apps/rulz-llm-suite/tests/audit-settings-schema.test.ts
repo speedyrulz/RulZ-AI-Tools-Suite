@@ -31,6 +31,9 @@ describe('whole-number settings', () => {
   it('keep auto, all, off and null, and still refuse values out of range', () => {
     for (const gpuLayers of ['auto', 'all', 0] as const) expect(parseLoadConfig({ gpuLayers }).gpuLayers).toBe(gpuLayers)
     expect(parseLoadConfig({ cpuMoe: 'off', threads: null, seed: null, draftTokens: null })).toMatchObject({ cpuMoe: 'off', threads: null, seed: null, draftTokens: null })
+    // A saved draft length is never replaced by Auto, also not the 2 that was the default before 0.108.0.
+    for (const draftTokens of [2, 3, 'auto', null]) expect(parseLoadConfig({ draftTokens }).draftTokens).toBe(draftTokens)
+    for (const draftTokens of [undefined, 0, 65, 'two']) expect(parseLoadConfig({ draftTokens }).draftTokens, String(draftTokens)).toBe('auto')
     expect(parseLoadConfig({ gpuLayers: -3, threads: 0.2, parallel: 65, batchSize: Infinity })).toMatchObject({ gpuLayers: DEFAULT_LOAD_CONFIG.gpuLayers, threads: null, parallel: DEFAULT_LOAD_CONFIG.parallel, batchSize: DEFAULT_LOAD_CONFIG.batchSize })
     expect(parseLoadConfig({})).toEqual(DEFAULT_LOAD_CONFIG)
     expect(parseSampling({})).toEqual(DEFAULT_SAMPLING)

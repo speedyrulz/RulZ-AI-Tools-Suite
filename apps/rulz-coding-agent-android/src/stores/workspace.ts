@@ -11,11 +11,13 @@ import type {
   PromptAnswer,
   RunEvent,
   RunState,
+  Step,
   TaskRecord,
   TimelineItem
 } from '@shared/types'
 import { errorMessage, invoke, on } from '../lib/api'
 import { notesAfterEvent } from '../lib/composerLogic'
+import { keepShownOutputs } from '../lib/projectState'
 import { link, UnconfirmedError } from '../lib/remote'
 import { taskClocks } from '../lib/taskProgress'
 import { keepTail } from '../lib/textBlocks'
@@ -97,6 +99,8 @@ interface WorkspaceState {
   setMemory: (text: string, projectPath?: string) => Promise<boolean>
   setRunCommand: (command: string | null) => Promise<void>
   selectTask: (id: string | null) => void
+  /** Gets the output of an older task's step, which the computer leaves out until the step is opened (Step.outputLeft). Throws when it can't be had. */
+  loadOutput: (step: Step) => Promise<void>
 }
 
 const updateTask = (tasks: TaskRecord[], id: string, fn: (t: TaskRecord) => TaskRecord): TaskRecord[] =>
@@ -185,7 +189,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
     set({
       project: state.project,
       timeline: state.timeline,
-      tasks: state.tasks,
+      tasks: same ? keepShownOutputs(state.tasks, get().tasks, get().selectedTaskId) : state.tasks,
       running: state.running,
       prompt: state.prompt,
       notes: state.notes ?? [],
@@ -333,7 +337,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       const computer = link.target?.id
       resyncs++
       try {
-        const state = await invoke('projects:current')
+        const state = await invoke('projects:current', { outputs: 'last' })
         // A project:changed arrived while waiting: it is newer than this answer.
         if (seq === changeSeq) {
           if (state) apply(state, isMine(state.project.path))
@@ -525,7 +529,16 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
         if (isMine(p)) setRun(run, { runCommand: command?.trim() || null })
       }),
 
-    selectTask: (selectedTaskId) => set({ selectedTaskId })
+    selectTask: (selectedTaskId) => set({ selectedTaskId }),
+
+    loadOutput: async (step) => {
+      const project = get().project
+      if (!project) return
+      const output = await invoke('task:stepOutput', project.path, step.taskId, step.id)
+      // Only where it is still missing: a newer state may have brought it meanwhile.
+      const filled = (x: Step): Step => (x.id === step.id && x.outputLeft ? { ...x, output, outputLeft: undefined } : x)
+      set((s) => ({ tasks: updateTask(s.tasks, step.taskId, (t) => ({ ...t, steps: t.steps.map(filled) })) }))
+    }
   }
 })
 

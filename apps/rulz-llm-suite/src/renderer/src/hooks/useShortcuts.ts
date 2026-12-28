@@ -75,6 +75,12 @@ export function useShortcuts(): void {
       }
       if (!e.ctrlKey || e.altKey) return
       const key = e.key.toLowerCase()
+      // Behind an open dialog they would change the page under it, which drops what was typed in it. Ctrl+L still closes the
+      // model picker, a dialog itself.
+      if (document.querySelector('[role="dialog"], [role="alertdialog"]') && !(key === 'l' && app.pickerOpen)) {
+        if (['l', 'n', 'e', 'b'].includes(key) || key in PAGE_KEYS) e.preventDefault()
+        return
+      }
       if (key === 'l') {
         e.preventDefault()
         if (app.pickerOpen) app.closePicker()

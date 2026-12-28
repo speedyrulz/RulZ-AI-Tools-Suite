@@ -3,9 +3,10 @@ import { join } from 'node:path'
 import { shell } from 'electron'
 import { STALE_COPY_TEXT } from '@shared/batch'
 import { type ChatSearchHit, type ChatSearchResult, SEARCH_HITS_PER_CHAT, SEARCH_MAX_CHATS, type SearchPlace, searchPattern, searchPlaces, snippetAt } from '@shared/chatSearch'
-import type { Conversation, ConversationSummary, FolderProject, FolderProjectEntry } from '@shared/types'
+import type { Conversation, ConversationSummary, FolderProject, FolderProjectEntry, ReSession } from '@shared/types'
 import { parseChatAdapters, parseFolderProject, parseFolderSettings, parseSampling } from '../settings/schema'
 import { corruptName, readJson, writeJsonAtomic } from '../util/jsonFile'
+import { mapLimit } from '../util/mapLimit'
 
 const ID_RE = /^[\w-]{1,64}$/
 
@@ -39,6 +40,16 @@ interface SearchText {
   mtimeMs: number
   places: (SearchPlace & { messageId: string })[]
 }
+
+/** What an RE session is about (target, outcome, practice task...), and the state of the chat file it was read from. */
+interface ReEntry {
+  size: number
+  mtimeMs: number
+  re: ReSession | undefined
+}
+
+/** The text of the searched chats stays in memory this long after the last search. */
+const SEARCH_KEEP_MS = 5 * 60_000
 
 // 2: summaries carry the RE session fields.
 const INDEX_VERSION = 2
@@ -76,6 +87,9 @@ export class ConversationStore {
   /** Text of the chats searched so far, without images; only in memory. */
   private searchTexts = new Map<string, SearchText>()
   private searchSeq = 0
+  private searchKeepTimer: ReturnType<typeof setTimeout> | null = null
+  /** The RE sessions of the chats asked for so far; only in memory. */
+  private reSessions = new Map<string, ReEntry>()
   private foldersUnreadable = false
   /** The folders' project settings as they are on disk; null until they are read. A Map, so names like '__proto__' are plain keys. */
   private projects: Map<string, FolderProject> | null = null
@@ -163,9 +177,51 @@ export class ConversationStore {
     return c ? { ...c, sampling: parseSampling(c.sampling), ...(c.adapters === undefined ? {} : { adapters: parseChatAdapters(c.adapters) }) } : null
   }
 
-  /** Finds text inside the chats, newest chat first. The first search reads every chat, later ones only the changed files. null = a newer search took its place. */
+  /**
+   * The RE sessions of these chats, in their order; chats without one or that cannot be read are left out. A chat is read
+   * again only when its file changed. The `re` objects are kept here: do not change them.
+   */
+  async reChats(chats: ConversationSummary[]): Promise<{ id: string; title: string; updatedAt: number; modelId: string | null; re: ReSession }[]> {
+    const sessions = await mapLimit(chats, 8, (s) => this.reSession(s.id))
+    return chats.flatMap((s, i) => {
+      const re = sessions[i]
+      return re ? [{ id: s.id, title: s.title, updatedAt: s.updatedAt, modelId: s.modelId, re }] : []
+    })
+  }
+
+  private async reSession(id: string): Promise<ReSession | undefined> {
+    try {
+      const { size, mtimeMs } = await fs.stat(this.file(id))
+      const known = this.reSessions.get(id)
+      if (known && known.size === size && known.mtimeMs === mtimeMs) return known.re
+      const re = (await this.get(id))?.re
+      if (!this.deleted.has(id)) this.reSessions.set(id, { size, mtimeMs, re })
+      return re
+    } catch {
+      this.reSessions.delete(id)
+      return undefined
+    }
+  }
+
+  /**
+   * Finds text inside the chats, newest chat first. The first search reads every chat, later ones only the changed files,
+   * until SEARCH_KEEP_MS after the last one. null = a newer search took its place.
+   */
   async search(query: string): Promise<ChatSearchResult | null> {
     const seq = ++this.searchSeq
+    // Not while a search runs: it would read the chats a second time.
+    if (this.searchKeepTimer) clearTimeout(this.searchKeepTimer)
+    try {
+      return await this.searchChats(query, seq)
+    } finally {
+      if (seq === this.searchSeq) {
+        this.searchKeepTimer = setTimeout(() => this.searchTexts.clear(), SEARCH_KEEP_MS)
+        this.searchKeepTimer.unref?.()
+      }
+    }
+  }
+
+  private async searchChats(query: string, seq: number): Promise<ChatSearchResult | null> {
     const out: ChatSearchResult = { results: [], truncated: false, unreadable: 0 }
     const pattern = searchPattern(query)
     if (!pattern) return out
@@ -263,6 +319,7 @@ export class ConversationStore {
       throw new DeletedConversationError()
     }
     this.searchTexts.delete(c.id)
+    this.reSessions.delete(c.id)
     const s = summarize(c)
     ;(await this.ensureLoaded()).set(c.id, s)
     const st = await fs.stat(path).catch(() => null)
@@ -287,6 +344,7 @@ export class ConversationStore {
     }
     ;(await this.ensureLoaded()).delete(id)
     this.searchTexts.delete(id)
+    this.reSessions.delete(id)
     delete this.index[`${id}.json`]
     this.saveIndexSoon()
   }

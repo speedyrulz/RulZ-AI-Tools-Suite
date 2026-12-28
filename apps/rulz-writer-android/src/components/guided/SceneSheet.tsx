@@ -79,7 +79,7 @@ export function ConflictNote({ field, keep = 'Keep mine', theirs = 'Use theirs',
   const useTheirs = useGuidedScene((s) => s.useTheirs)
   return (
     <div className="space-y-2 rounded-xl border border-warn/30 bg-warn/10 p-2.5">
-      <p className="text-[13.5px] text-warn">Changed on another screen. What you typed is kept.</p>
+      <p className="text-[13.5px] text-warn-text">Changed on another screen. What you typed is kept.</p>
       <div className="flex flex-wrap gap-2">
         <Button size="sm" onClick={() => keepMine(field, index)}>
           {keep}
@@ -136,7 +136,7 @@ export function Card({ children, className }: { children: ReactNode; className?:
 }
 
 export function Line({ children, tone = 'muted' }: { children: ReactNode; tone?: 'muted' | 'warn' | 'danger' | 'faint' }) {
-  return <p className={cn('text-[14px]', tone === 'muted' && 'text-muted', tone === 'warn' && 'text-warn', tone === 'danger' && 'text-danger', tone === 'faint' && 'text-[12.5px] text-faint')}>{children}</p>
+  return <p className={cn('text-[14px]', tone === 'muted' && 'text-muted', tone === 'warn' && 'text-warn-text', tone === 'danger' && 'text-danger-text', tone === 'faint' && 'text-[12.5px] text-faint')}>{children}</p>
 }
 
 /** Open the scene's file in the Editor (the Write tab) and leave the sheet. */
@@ -362,7 +362,7 @@ function JobBar() {
       )}
       {job.status === 'error' && (
         <div className="space-y-2">
-          <p className="text-[14px] text-danger">{job.error ?? 'That did not work.'}</p>
+          <p className="text-[14px] text-danger-text">{job.error ?? 'That did not work.'}</p>
           <div className="flex flex-wrap gap-2">
             {job.raw && (
               <Button size="sm" onClick={() => setRaw({ title: 'The reply', text: job.raw ?? '' })}>

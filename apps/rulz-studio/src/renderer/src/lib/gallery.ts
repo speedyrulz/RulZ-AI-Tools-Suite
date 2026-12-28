@@ -1,5 +1,6 @@
 import type { GalleryQuery } from '@shared/gallery'
-import type { Family, LibraryItem, LibraryQuery } from '@shared/types'
+import type { WindowItem } from '@shared/ipc'
+import type { Family, LibraryQuery } from '@shared/types'
 
 // Pure logic of the Gallery page.
 
@@ -128,15 +129,10 @@ export function scopeOptions(
 }
 
 /** One short line for a thumbnail's title. */
-export function itemTitle(item: LibraryItem): string {
+export function itemTitle(item: WindowItem): string {
   const p = item.settings.values.prompt
   // The name of the workflow stands in for a prompt it does not have; a raw id is the last resort.
   return typeof p === 'string' && p ? p : (item.settings.workflow?.name ?? item.id)
-}
-
-/** Model files the picture used, for the detail view: the diffusion file first. */
-export function modelEntries(item: LibraryItem): { slot: string; file: string }[] {
-  return Object.entries(item.settings.models).map(([slot, file]) => ({ slot, file }))
 }
 
 export interface DetailRow {
@@ -146,7 +142,7 @@ export interface DetailRow {
 
 /** An extended clip's parts as "0.0 to 5.2 s": the clip it started from, then each added part (item.clip.joins are the frames
  *  the added parts start at). null for a clip that was never extended or whose numbers do not add up. */
-export function clipParts(item: LibraryItem): string[] | null {
+export function clipParts(item: WindowItem): string[] | null {
   const joins = item.clip?.joins
   if (!joins || joins.length === 0 || !item.video) return null
   const edges = [0, ...joins, item.video.frames]
@@ -156,7 +152,7 @@ export function clipParts(item: LibraryItem): string[] | null {
 }
 
 /** The plain settings of a picture, in reading order; models and LoRAs are listed separately by the view. */
-export function detailRows(item: LibraryItem): DetailRow[] {
+export function detailRows(item: WindowItem): DetailRow[] {
   const v = item.settings.values
   const rows: DetailRow[] = []
   const add = (label: string, value: string | number | undefined): void => {

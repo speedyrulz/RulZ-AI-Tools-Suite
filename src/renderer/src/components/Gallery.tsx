@@ -83,6 +83,14 @@ export function Gallery({ images, name }: { images: string[]; name: string }) {
           >
             <RDialog.Title className="sr-only">{name} screenshots</RDialog.Title>
             <RDialog.Description className="sr-only">Use the arrow keys to browse.</RDialog.Description>
+            {/* First, so it has the focus when the viewer opens. */}
+            <RDialog.Close
+              aria-label="Close"
+              title="Close (Esc)"
+              className="absolute top-4 right-4 flex size-10 cursor-pointer items-center justify-center rounded-full bg-white/10 text-white hover:bg-accent"
+            >
+              <X className="size-5" />
+            </RDialog.Close>
             <img src={images[index]} alt="" className="max-h-full max-w-full rounded-lg object-contain" draggable={false} />
             {images.length > 1 && (
               <>
@@ -93,9 +101,6 @@ export function Gallery({ images, name }: { images: string[]; name: string }) {
                 </div>
               </>
             )}
-            <RDialog.Close className="absolute top-4 right-4 flex size-10 cursor-pointer items-center justify-center rounded-full bg-white/10 text-white hover:bg-accent">
-              <X className="size-5" />
-            </RDialog.Close>
           </RDialog.Content>
         </RDialog.Portal>
       </RDialog.Root>
@@ -105,10 +110,13 @@ export function Gallery({ images, name }: { images: string[]; name: string }) {
 
 function NavArrow({ side, onClick, large }: { side: 'left' | 'right'; onClick: () => void; large?: boolean }) {
   const Icon = side === 'left' ? ChevronLeft : ChevronRight
+  const label = side === 'left' ? 'Previous' : 'Next'
+  // The small ones lie on the preview, which is a button itself: a button cannot hold another one.
+  const Tag = large ? 'button' : 'span'
   return (
-    <span
-      role="button"
-      aria-label={side === 'left' ? 'Previous' : 'Next'}
+    <Tag
+      {...(large ? { type: 'button' as const, title: `${label} (${side === 'left' ? 'Left' : 'Right'} arrow)` } : { role: 'button' })}
+      aria-label={label}
       onClick={(e) => {
         e.stopPropagation()
         onClick()
@@ -120,6 +128,6 @@ function NavArrow({ side, onClick, large }: { side: 'left' | 'right'; onClick: (
       )}
     >
       <Icon className={large ? 'size-6' : 'size-5'} />
-    </span>
+    </Tag>
   )
 }

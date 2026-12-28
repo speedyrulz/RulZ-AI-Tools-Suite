@@ -308,15 +308,16 @@ const ChatRow = memo(function ChatRow({
             }}
           />
         ) : (
-          <div className="min-w-0 flex-1">
-            <div className={cn('truncate text-[13px]', active ? 'text-text' : 'text-text/85')}>{summary.title}</div>
-            <div className="flex items-center gap-1 text-[10.5px] text-faint">
+          // The click goes on to the row, which opens the chat.
+          <button type="button" aria-current={active ? 'true' : undefined} className="min-w-0 flex-1 cursor-default rounded text-left">
+            <span className={cn('block truncate text-[13px]', active ? 'text-text' : 'text-text/85')}>{summary.title}</span>
+            <span className="flex items-center gap-1 text-[10.5px] text-faint">
               {generating && <span className="size-1.5 animate-pulse rounded-full bg-accent" />}
               {summary.reOutcome && (
                 <span
                   className={cn(
                     'rounded px-1 font-semibold',
-                    summary.reOutcome === 'solved' ? 'bg-ok/15 text-ok' : summary.reOutcome === 'failed' ? 'bg-danger/15 text-danger' : 'bg-accent-soft text-accent'
+                    summary.reOutcome === 'solved' ? 'bg-ok/15 text-ok' : summary.reOutcome === 'failed' ? 'bg-danger/15 text-danger' : 'text-accent-text ring-1 ring-accent/40 ring-inset'
                   )}
                   title={`Reverse engineering session (${summary.reOutcome})`}
                 >
@@ -324,14 +325,14 @@ const ChatRow = memo(function ChatRow({
                 </span>
               )}
               {age} · {summary.messageCount} msgs
-            </div>
-          </div>
+            </span>
+          </button>
         )}
         <div onClick={(e) => e.stopPropagation()}>
           <DropdownMenu
             trigger={
               <button
-                className={cn('rounded p-1 text-faint hover:bg-panel hover:text-text', active ? 'opacity-100' : 'opacity-0 group-hover:opacity-100')}
+                className={cn('rounded p-1 text-faint hover:bg-panel hover:text-text', active ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100')}
                 aria-label="Chat options"
               >
                 <Ellipsis size={14} />

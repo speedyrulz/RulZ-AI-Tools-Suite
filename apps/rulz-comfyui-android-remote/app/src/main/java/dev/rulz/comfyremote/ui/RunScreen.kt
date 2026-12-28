@@ -101,7 +101,7 @@ fun RunScreen(vm: AppViewModel, path: String) {
                 navigationIcon = { IconButton(onClick = { vm.back() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
                 actions = {
                     if (controller != null) {
-                        IconButton(onClick = controller::load) { Icon(Icons.Filled.Refresh, "Reload from server") }
+                        IconButton(onClick = controller::reload) { Icon(Icons.Filled.Refresh, "Reload from server") }
                         IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "More") }
                         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                             DropdownMenuItem(text = { Text("Reset all values to the server's") }, onClick = {

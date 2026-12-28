@@ -400,15 +400,15 @@ def test_the_sample_resolution_list_reaches_16_mp():
 
 def test_picking_h3_image_moves_the_defaults_and_leaving_moves_them_back():
     f = headless()
-    assert sizes(f) == ("1:1", 1.0, 512, 1)
+    assert sizes(f) == ("1:1", 1.0, 1024, 1)
     f.w["model_preset"].value = H3
     assert sizes(f) == ("1:1", 16.0, 2048, 2)
     cfg = f.to_config()
     assert (cfg.sample_width, cfg.sample_height, cfg.probe_size, cfg.sample_downscale) == (4096, 4096, 2048, 2)
     f.w["model_preset"].value = "Krea-2-Raw"
-    assert sizes(f) == ("1:1", 1.0, 512, 1)
+    assert sizes(f) == ("1:1", 1.0, 1024, 1)
     cfg = f.to_config()
-    assert (cfg.sample_width, cfg.sample_height, cfg.probe_size, cfg.sample_downscale) == (1024, 1024, 512, 1)
+    assert (cfg.sample_width, cfg.sample_height, cfg.probe_size, cfg.sample_downscale) == (1024, 1024, 1024, 1)
 
 
 def test_values_the_user_changed_stay_on_a_family_switch():

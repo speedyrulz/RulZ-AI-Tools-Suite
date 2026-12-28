@@ -2,15 +2,18 @@ import * as Collapsible from '@radix-ui/react-collapsible'
 import { ChevronRight, LoaderCircle, Pencil, Play, Plus, RotateCcw, Trash2, X } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { toast } from 'sonner'
+import { isBasalt } from '@shared/basalt'
 import { DEFAULT_LOAD_CONFIG } from '@shared/defaults'
 import { FICTION_SAMPLING } from '@shared/novelPrompts'
 import type { LoadAdapter, LoadConfig, ModelEntry, SamplingParams } from '@shared/types'
 import { BUILTIN_PROMPTS, randomSeeds, type BenchCandidate, type BenchPrompt } from '@shared/writingBench'
 import { invoke } from '../../lib/api'
+import { supportsOf } from '../../lib/cloud'
 import { uid } from '../../lib/format'
+import { appLoadConfig } from '../../lib/loadDefaults'
 import { useApp } from '../../stores/app'
 import { useChat } from '../../stores/chat'
-import { isCloudModelId } from '@shared/cloud'
+import { isCloudModelId, type SamplerSupport } from '@shared/cloud'
 import { isRemoteModelId } from '@shared/remote'
 import { useModels } from '../../stores/models'
 import { useWbench } from '../../stores/wbench'
@@ -18,6 +21,7 @@ import { VarietyFields } from '../chat/InferencePanel'
 import { AdapterPicker } from '../models/AdapterPicker'
 import { EstimateView, useEstimate } from '../models/EstimateView'
 import { LoadSettingsForm } from '../models/LoadSettingsForm'
+import { ConfirmDialog } from '../remote/ConfirmDialog'
 import { Button, Dialog, Field, IconButton, Input, NumberInput, Select, Slider, Textarea } from '../ui'
 
 const MAX_CANDIDATES = 6
@@ -69,6 +73,13 @@ export function effectiveLoad(saved: LoadConfig, all: Partial<LoadConfig>, own: 
   return roundLoad({ ...saved, ...all, ...own, adapters: [] })
 }
 
+/** The load settings for all candidates as one model takes them: their extra arguments are llama-server's, and Basalt would refuse to start on them. */
+export function sharedLoad(all: Partial<LoadConfig>, modelId: string): Partial<LoadConfig> {
+  if (!/\.basalt$/i.test(modelId)) return all
+  const { extraArgs: _args, ...rest } = all
+  return rest
+}
+
 const sameValue = (a: unknown, b: unknown): boolean => {
   const norm = (v: unknown): unknown =>
     Array.isArray(v) ? v.map(norm) : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, norm((v as Record<string, unknown>)[k])])) : v
@@ -86,7 +97,7 @@ export function diffLoad(next: LoadConfig, shown: LoadConfig): Partial<LoadConfi
   return out as Partial<LoadConfig>
 }
 
-const SETTING_NAMES: Record<string, string> = { sampling: 'model sampling', drySequenceBreakers: 'DRY breakers' }
+const SETTING_NAMES: Record<string, string> = { sampling: 'model sampling', drySequenceBreakers: 'DRY breakers', basalt: 'Basalt settings' }
 
 /** A setting key as words: contextLength -> context length. */
 export function settingName(key: string): string {
@@ -130,7 +141,7 @@ function CandidateLoad({
   adapters: LoadAdapter[]
   onChange: (own: Partial<LoadConfig>, adapters: LoadAdapter[]) => void
 }) {
-  const appDefault = useApp((s) => s.settings?.defaultLoadConfig) ?? DEFAULT_LOAD_CONFIG
+  const appDefault = appLoadConfig(model.id)
   // null until the model's saved settings are read: edits must start from them, not from the app default.
   const [saved, setSaved] = useState<LoadConfig | null>(null)
   // Bumped on "Use the model's saved settings" so the form's uncontrolled fields show the saved values again.
@@ -173,7 +184,7 @@ function CandidateLoad({
           </button>
         )}
       </div>
-      <LoadSettingsForm key={`${resets}|${JSON.stringify(allLoad)}`} model={model} config={config} onChange={change} estimate={estimate} />
+      <LoadSettingsForm key={`${resets}|${JSON.stringify(allLoad)}`} model={model} config={config} onChange={change} estimate={estimate} hideBasaltAdapters />
       <EstimateView estimate={estimate} />
     </div>
   )
@@ -236,8 +247,8 @@ function PromptDialog({ prompt, onClose }: { prompt: BenchPrompt | 'new' | null;
   )
 }
 
-/** The sampling sliders and variety fields, shared by a candidate and the "all candidates" section. */
-function SamplingFields({ sp, onSet }: { sp: SamplingParams; onSet: <K extends keyof SamplingParams>(key: K, value: SamplingParams[K]) => void }) {
+/** The sampling sliders and variety fields, shared by a candidate and the "all candidates" section. `supports`: what the candidate's model honours. */
+function SamplingFields({ sp, onSet, supports }: { sp: SamplingParams; onSet: <K extends keyof SamplingParams>(key: K, value: SamplingParams[K]) => void; supports?: SamplerSupport }) {
   const varietyOn = (sp.dryMultiplier > 0 ? 1 : 0) + (sp.xtcProbability > 0 ? 1 : 0) + (sp.avoidWords.length > 0 ? 1 : 0)
   return (
     <div className="space-y-3">
@@ -252,7 +263,7 @@ function SamplingFields({ sp, onSet }: { sp: SamplingParams; onSet: <K extends k
         Repetition and variety
         {varietyOn > 0 && <span className="font-normal normal-case"> · {varietyOn} on</span>}
       </div>
-      <VarietyFields sampling={sp} onChange={onSet} />
+      <VarietyFields sampling={sp} onChange={onSet} supports={supports} />
     </div>
   )
 }
@@ -379,7 +390,8 @@ function CandidateCard({
       <Field label="Name in the scoreboard" hint="Hidden until you have voted on a pair">
         <Input value={draft.label} maxLength={60} placeholder="e.g. base or lora-v2" onChange={(e) => apply({ label: e.target.value, labelEdited: true })} />
       </Field>
-      {model && <AdapterPicker model={model} adapters={draft.adapters} onChange={(adapters) => apply({ adapters })} />}
+      {/* The strengths go with each request, and Basalt keeps those the model was loaded with. */}
+      {model && !isBasalt(model) && <AdapterPicker model={model} adapters={draft.adapters} onChange={(adapters) => apply({ adapters })} />}
       <Collapsible.Root open={open} onOpenChange={setOpen}>
         <Collapsible.Trigger className="flex w-full items-center gap-1 text-[11px] font-semibold tracking-wide text-faint uppercase hover:text-text">
           <ChevronRight size={14} className={open ? 'rotate-90 transition-transform' : 'transition-transform'} />
@@ -397,12 +409,12 @@ function CandidateCard({
               </button>
             </div>
           )}
-          <SamplingFields sp={sp} onSet={setS} />
+          <SamplingFields sp={sp} onSet={setS} supports={supportsOf(model)} />
           {model && (
             <CandidateLoad
               key={model.id}
               model={model}
-              allLoad={all.load}
+              allLoad={sharedLoad(all.load, model.id)}
               own={draft.own.load}
               adapters={draft.adapters}
               onChange={(load, adapters) => apply({ own: { ...draft.own, load }, adapters })}
@@ -432,6 +444,7 @@ export function SetupForm({ onCancel }: { onCancel: () => void }) {
   const [seedCount, setSeedCount] = useState(2)
   const [maxTokens, setMaxTokens] = useState(DEFAULT_TOKENS)
   const [editing, setEditing] = useState<BenchPrompt | 'new' | null>(null)
+  const [deleting, setDeleting] = useState<BenchPrompt | null>(null)
   const [starting, setStarting] = useState(false)
   const [all, setAll] = useState<SettingsEdit>(EMPTY_EDIT)
 
@@ -468,11 +481,12 @@ export function SetupForm({ onCancel }: { onCancel: () => void }) {
     if (problem || running || starting) return
     setStarting(true)
     try {
-      const appDefault = settings?.defaultLoadConfig ?? DEFAULT_LOAD_CONFIG
       // Everything is settled here: each candidate is stored with its full sampling and, when anyone changed a load setting, its full load settings.
       const candidates: BenchCandidate[] = await Promise.all(
         labelled.map(async (d) => {
-          const needsLoad = Object.keys(all.load).length > 0 || Object.keys(d.own.load).length > 0
+          const shared = sharedLoad(all.load, d.modelId)
+          const appDefault = appLoadConfig(d.modelId)
+          const needsLoad = Object.keys(shared).length > 0 || Object.keys(d.own.load).length > 0
           const saved = needsLoad ? await invoke('models:getDefaults', d.modelId).then((r) => r?.config ?? appDefault).catch(() => appDefault) : appDefault
           return {
             id: d.id,
@@ -481,7 +495,7 @@ export function SetupForm({ onCancel }: { onCancel: () => void }) {
             modelName: models.find((m) => m.id === d.modelId)?.name ?? d.modelId,
             adapters: d.adapters,
             sampling: effectiveSampling(resolveSampling(d.sampling, settings, presets), all.sampling, d.own.sampling),
-            load: effectiveLoad(saved, all.load, d.own.load)
+            load: effectiveLoad(saved, shared, d.own.load)
           }
         })
       )
@@ -524,7 +538,7 @@ export function SetupForm({ onCancel }: { onCancel: () => void }) {
                   <IconButton label={`Edit ${p.title}`} onClick={() => setEditing(p)}>
                     <Pencil size={14} aria-hidden />
                   </IconButton>
-                  <IconButton label={`Delete ${p.title}`} onClick={() => void deletePrompt(p)}>
+                  <IconButton label={`Delete ${p.title}`} onClick={() => setDeleting(p)}>
                     <Trash2 size={14} aria-hidden />
                   </IconButton>
                 </div>
@@ -580,6 +594,18 @@ export function SetupForm({ onCancel }: { onCancel: () => void }) {
         </Button>
       </div>
       <PromptDialog key={editing === 'new' ? 'new' : (editing?.id ?? 'none')} prompt={editing} onClose={() => setEditing(null)} />
+      <ConfirmDialog
+        open={!!deleting}
+        title="Delete this prompt?"
+        lines={[`“${deleting?.title}” is deleted for good.`, 'Runs you already made with it keep their copy.']}
+        confirmLabel="Delete"
+        variant="danger"
+        onCancel={() => setDeleting(null)}
+        onConfirm={() => {
+          if (deleting) void deletePrompt(deleting)
+          setDeleting(null)
+        }}
+      />
     </div>
   )
 }

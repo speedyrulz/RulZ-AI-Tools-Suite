@@ -1,11 +1,14 @@
 // RulZ LLM Suite: the run_python tool's sandbox (0.78.0). Started by the app as
 //   <electron> --permission --allow-fs-read=<this folder> --allow-fs-read=<pyodide folder> runner.cjs <pyodide folder>
-// with ELECTRON_RUN_AS_NODE=1 and an empty environment. Reads {"code": "..."} on stdin, runs it in Pyodide (Python in
-// WebAssembly, in-memory files only), and writes one JSON line {"ok", "stdout", "stderr", "result"} on stdout.
+// with ELECTRON_RUN_AS_NODE=1 and an empty environment. Loads Pyodide (Python in WebAssembly, in-memory files only) and
+// locks itself down, then reads {"code": "..."} on stdin, writes an empty line (it has the code), runs it and writes one
+// JSON line {"ok", "stdout", "stderr", "result"} on stdout. One process runs one piece of code. The slow part comes
+// before stdin is read, so the app can start a process ahead of the next call; when stdin closes without code (the app
+// is gone), the process ends.
 //
 // Layers: Node's permission model (no file writes, no reads outside these folders, no child processes, workers or
 // addons), then, once Pyodide has loaded, no way back to Node from Python: module loading, process bindings, built-in
-// modules, fetch and the like are removed before the code runs. The app kills the process at its time limit.
+// modules, fetch and the like are removed before the code is even read. The app kills the process at its time limit.
 'use strict'
 const MAX_OUT = 200_000
 
@@ -25,14 +28,6 @@ async function main() {
   const connecting = [net.Socket.prototype, net.Server.prototype, require('dgram').Socket.prototype]
   for (const s of [process.stdin, process.stdout, process.stderr]) if (s._handle) connecting.push(Object.getPrototypeOf(s._handle))
   const pyodideDir = process.argv[2]
-  const input = await new Promise((resolve, reject) => {
-    let text = ''
-    process.stdin.setEncoding('utf8')
-    process.stdin.on('data', (c) => (text += c))
-    process.stdin.on('end', () => resolve(text))
-    process.stdin.on('error', reject)
-  })
-  const { code } = JSON.parse(input)
   // Pyodide's file system reads Node's fs constants through process.binding, which the permission model refuses.
   const fsConstants = require('fs').constants
   process.binding = (name) => {
@@ -69,6 +64,18 @@ async function main() {
   for (const k of ['fetch', 'WebSocket', 'XMLHttpRequest', 'EventSource', 'Request', 'Response', 'Headers', 'FormData', 'Worker', 'SharedWorker', 'navigator']) {
     try { delete globalThis[k] } catch { /* fine */ }
   }
+  const input = await new Promise((resolve, reject) => {
+    let text = ''
+    process.stdin.setEncoding('utf8')
+    process.stdin.on('data', (c) => (text += c))
+    process.stdin.on('end', () => resolve(text))
+    process.stdin.on('error', reject)
+  })
+  // Closed without code: the app ended this spare process or is gone itself.
+  if (!input) return
+  const { code } = JSON.parse(input)
+  // Code can end this process without an answer (sys.exit, too much memory): the app then knows that it did run.
+  write('\n')
   let result = null
   let ok = true
   try {

@@ -118,7 +118,7 @@ computer or to OpenRouter.
 - **Bible**: entries by kind; open one to edit its file (the front matter is part of the text and is saved as it is),
   add one, delete one.
 - **State**: what is true at the current scene; **Update state** lets the AI propose changes to tick and apply; add,
-  end or remove facts by hand.
+  end or remove facts by hand (removing asks first).
 - **Check**: the consistency check of the scene; tap **Show in the text** to select the passage, or dismiss a finding.
 - **Chapter check** (0.18.0): on the Check page, **Check this chapter** runs the scene check for each scene in order and
   keeps the findings on the phone. Scenes already checked with the same text are skipped. It goes on after a restart or
@@ -131,7 +131,8 @@ computer or to OpenRouter.
 
 - **Adventures** lets you play branching stories on your computer's model. Start with an idea or a Writing project,
   choose a path or type an action, and use the map to return to earlier passages. Export shares the current path
-  through Android's share sheet.
+  through Android's share sheet. A new adventure you haven't started yet keeps what you typed when you leave the page,
+  until the app closes or you use another computer. A starter idea asks before it replaces text you typed.
   Since 0.24.0 an adventure opens at the start of its latest passage, each passage shows what it changed ("+ lantern",
   "Health 10 → 8"), and the map shows a preview of every passage, **You are here** and **The end**. Tap the speaker on a
   passage to hear it, or turn on **Read new passages aloud** in the adventure's Settings: only passages you start on this
@@ -310,7 +311,8 @@ With phone access on, the computer serves a list of typed requests and events ov
 `ws://<tailscale-ip>:7421/rulz-writer`. This app sends them (`src/lib/remote.ts`). The messages:
 
 ```
-phone → computer   { t: 'hello', token, device, protocol }       first, within a few seconds
+phone → computer   { t: 'hello', token, device, protocol, features }   first, within a few seconds (features: what
+                                                                    this version understands, may be left out)
                    { t: 'invoke', id, channel, args }
 computer → phone   { t: 'welcome', protocol, version, name }  |  { t: 'denied', reason }
                    { t: 'result', id, ok, value | error }
@@ -362,6 +364,7 @@ code then points to it. Push the tag by hand only if that didn't happen.
 npm run dev          # the app in a desktop browser at http://127.0.0.1:5199
 npm test             # unit tests (pairing links, the connection, saving, accepting, jobs, outline and state)
 npm run typecheck
+node scripts/gradle.mjs testDebugUnitTest   # unit tests of the Android part, after npm run android:sync
 ```
 
 In a browser, saved computers go to `localStorage`, and a pairing link can be given as `?pair=<link>`.

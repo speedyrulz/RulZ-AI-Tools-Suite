@@ -359,6 +359,11 @@ dumped as text and reviewed, so rule changes show up as diffs.
   `/settings`, `/history/<id>`, `/api/jobs` typed, `/api/jobs/<id>`, `/api/jobs/<id>/cancel`, and
   `POST /prompt` with a phone-made `prompt_id`. A 400 answer becomes `PromptRejectedException`
   with each node's input problems.
+- `NodeDefinitionCache` keeps the definitions of a connection by class. Opening a workflow and
+  "reuse settings" wait only for classes it does not have; the others are used at once and asked for
+  again in the background, and the screen changes when a list of models or files did. The reload
+  button waits for all of them. A server restarted with other nodes closes the socket, so the cache
+  is emptied when the socket closes and when it opens.
 
 `:app`
 
@@ -373,7 +378,8 @@ dumped as text and reviewed, so rule changes show up as diffs.
   `default` means the server's launch flag, and this server has none, so there would be no frames.
   `extra_pnginfo.workflow` is the converted graph with the phone's values.
 - Preview frames are matched to runs by the prompt id in their metadata, decoded off the main thread
-  (newest frame wins if decoding falls behind), and counted per run.
+  (newest frame wins if decoding falls behind), and counted per run. The last one is dropped when its
+  run ends, as the result takes its place.
 - Phone values (the start of Phase 3's overrides): stored per server and workflow path in app
   storage, each with the server value it replaced. When the desktop has since changed that value,
   the desktop's wins. Numbers compare by value. The batch image node's list, flag and image are
@@ -437,7 +443,11 @@ service and the fuller reconcile in Phase 5 (section 10).
 - Thumbnails still come from `/view?preview=webp`, which re-encodes at full resolution; only what
   is on screen is loaded, and a request is cancelled when its picture scrolls away. Decoded
   pictures are kept in memory up to a quarter of the app's heap limit (32 to 128 MB), counted by
-  size, so the full-size results opened in the viewer cannot pile up.
+  size, so the full-size results opened in the viewer cannot pile up. `PictureStore` holds the
+  rules: views that want one picture in different sizes at the same time share its download (it is
+  cancelled when none of them waits any more), and a smaller size is made from a larger one in
+  memory. The viewer tells an animated WebP or GIF by the file's structure, so a still one is
+  fetched and decoded once.
 
 Not built: deleting jobs from the server's history, a camera button, a notification when a save
 finishes.

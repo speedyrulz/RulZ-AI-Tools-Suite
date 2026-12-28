@@ -294,7 +294,7 @@ export function UseColumn({ status }: { status: TestStatus }) {
         <Columns3 size={14} />
         Use a column
       </Button>
-      <Dialog open={!!target} onOpenChange={(o) => !o && close(true)} title="Use a column">
+      <Dialog open={!!target} onOpenChange={(o) => !o && close(true)} title="Use a column" returnFocus={false}>
         {target && <ColumnForm key={target.seq} status={status} initial={target.col} onDone={() => close()} onCancel={() => close(true)} />}
       </Dialog>
     </>

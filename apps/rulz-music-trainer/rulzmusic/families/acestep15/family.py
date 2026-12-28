@@ -112,7 +112,6 @@ class AceStep15Family(Family):
 
     name = "acestep15"
     label = "ACE-Step 1.5"
-    license_note = "Model weights MIT; model code Apache-2.0 (vendored from the official Hugging Face repositories)."
     gated = False
     variants = VARIANTS
 
