@@ -2020,7 +2020,8 @@
     const c = el("div", { class: "card" });
     c._match = m;
     const thumb = el("a", { class: "thumb", href: fileUrl, target: "_blank", rel: "noopener" });
-    thumb.append(el("img", { src: `${fileUrl}?thumb=1`, alt: m.evidence || m.file, loading: "lazy" }));  // small: a card never shows the full size
+    // "lazy" comes before the address: after it, a picture the page showed before is loaded at once, all thousands of them
+    thumb.append(el("img", { loading: "lazy", src: `${fileUrl}?thumb=1`, alt: m.evidence || m.file }));  // small: a card never shows the full size
     const meta = el("div", { class: "meta" });
     // A chip chosen: that description's confidence and evidence; else the match's own (best or weakest).
     const own = view.chip !== null ? (m.tags || {})[view.chip] : null;
@@ -2121,10 +2122,14 @@
     play: '<polygon points="6 3 20 12 6 21 6 3"/>',
     skipForward: '<polygon points="5 4 15 12 5 20 5 4"/><line x1="19" x2="19" y1="5" y2="19"/>',
   };
+  const drawnIcons = {};  // each is read from its markup once and then copied: Review shows two on every picture
   function icon(name) {  // fixed markup from ICONS above, never page or search text
-    const t = document.createElement("template");
-    t.innerHTML = SVG_OPEN + ICONS[name] + "</svg>";
-    return t.content.firstElementChild;
+    if (!drawnIcons[name]) {
+      const t = document.createElement("template");
+      t.innerHTML = SVG_OPEN + ICONS[name] + "</svg>";
+      drawnIcons[name] = t.content.firstElementChild;
+    }
+    return document.importNode(drawnIcons[name], true);
   }
   function iconButton(name, text, attrs = {}) {
     const b = el("button", { type: "button", ...attrs });
@@ -2244,7 +2249,7 @@
   function reviewCard(kind, key, fileUrl, r, entry, shownUrl = fileUrl) {
     const c = el("div", { class: "card" });
     const thumb = el("a", { class: "thumb", href: fileUrl, target: "_blank", rel: "noopener" });
-    const img = el("img", { src: `${shownUrl}?thumb=1`, alt: r.evidence || "picture", loading: "lazy" });
+    const img = el("img", { loading: "lazy", src: `${shownUrl}?thumb=1`, alt: r.evidence || "picture" });
     // The app forgets a search's own address (a restart, ten newer searches); its folder still has the picture.
     if (shownUrl !== fileUrl) img.addEventListener("error", () => { img.src = `${fileUrl}?thumb=1`; }, { once: true });
     thumb.append(img);
