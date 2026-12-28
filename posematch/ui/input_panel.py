@@ -137,12 +137,21 @@ class _PreviewJobs:
 
 class ImageView(QWidget):
     """The input image scaled to fit, with every person's skeleton: the matched one in
-    ``accent``, the others in ``muted``. A click inside a person's box picks that person."""
+    ``accent``, the others in ``muted``. A click inside a person's box picks that person; so do
+    Left and Right once Tab has reached the picture."""
 
     person_clicked = Signal(int)
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    # A focus that comes back (from a menu, from another window) keeps the ring as it was.
+    _RETURNING = (Qt.FocusReason.PopupFocusReason, Qt.FocusReason.ActiveWindowFocusReason)
+    _KEYBOARD = (Qt.FocusReason.TabFocusReason, Qt.FocusReason.BacktabFocusReason,
+                 Qt.FocusReason.ShortcutFocusReason)
+
+    def __init__(self, name: str = "Input picture", parent: QWidget | None = None) -> None:
         super().__init__(parent)
+        self.pickable = True  # whether a person can be picked here
+        self._name = name
+        self._kbd_focus = False
         self._image: QImage | None = None  # the preview (at most PREVIEW_MAX px on its longer side)
         self._source_size: tuple[int, int] | None = None  # the original size: the joint pixels are in it
         self._people: list[Person] = []
@@ -155,12 +164,14 @@ class ImageView(QWidget):
         self._image = image
         self._source_size = source_size
         self._people, self._selected = [], None
+        self._sync_keyboard()
         self.update()
 
     def setPreview(self, image: QImage, source_size: tuple[int, int]) -> None:  # noqa: N802
         """The preview of the current input arrived: the people already found are kept."""
         self._image = image
         self._source_size = source_size
+        self._sync_keyboard()
         self.update()
 
     def setSourceSize(self, size: tuple[int, int] | None) -> None:  # noqa: N802
@@ -177,10 +188,41 @@ class ImageView(QWidget):
     def setPeople(self, people: list[Person], selected: int | None) -> None:  # noqa: N802
         self._people, self._selected = list(people), selected
         self.setCursor(Qt.CursorShape.PointingHandCursor if len(people) > 1 else Qt.CursorShape.ArrowCursor)
+        self._sync_keyboard()
         self.update()
 
     def setSelected(self, selected: int | None) -> None:  # noqa: N802
         self._selected = selected
+        self._sync_keyboard()
+        self.update()
+
+    def _sync_keyboard(self) -> None:
+        """A Tab stop only where a key does something: several people to pick from, or a picture with a
+        menu (the Menu key opens it)."""
+        several = self.pickable and len(self._people) > 1
+        menu = self.contextMenuPolicy() == Qt.ContextMenuPolicy.CustomContextMenu and self._image is not None
+        self.setFocusPolicy(Qt.FocusPolicy.TabFocus if several or menu else Qt.FocusPolicy.NoFocus)
+        who = f", person {self._selected + 1} of {len(self._people)}" if several and self._selected is not None else ""
+        self.setAccessibleName(self._name + who)
+
+    def keyPressEvent(self, event) -> None:  # noqa: N802
+        step = {Qt.Key.Key_Left: -1, Qt.Key.Key_Right: 1}.get(event.key())
+        if step is None or not self.pickable or len(self._people) < 2:
+            super().keyPressEvent(event)
+            return
+        event.accept()
+        index = 0 if self._selected is None else self._selected + step
+        if 0 <= index < len(self._people):
+            self.person_clicked.emit(index)
+
+    def focusInEvent(self, event) -> None:  # noqa: N802
+        if event.reason() not in self._RETURNING:
+            self._kbd_focus = event.reason() in self._KEYBOARD
+        super().focusInEvent(event)
+        self.update()
+
+    def focusOutEvent(self, event) -> None:  # noqa: N802
+        super().focusOutEvent(event)
         self.update()
 
     def selected(self) -> int | None:
@@ -238,6 +280,10 @@ class ImageView(QWidget):
         for i in order:
             chosen = i == self._selected
             self._draw_person(p, self._people[i], rect, scale, "accent" if chosen else "muted", chosen)
+        if self._kbd_focus and self.hasFocus():
+            p.setPen(QPen(theme.colour("accent"), 2.0))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRect(QRectF(self.rect()).adjusted(1, 1, -1, -1))
         p.end()
 
     @staticmethod
