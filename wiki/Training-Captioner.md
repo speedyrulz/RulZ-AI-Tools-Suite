@@ -45,7 +45,7 @@ Images leave this PC only if you enter the address of a server elsewhere as an e
 
 | Version | What changed |
 | --- | --- |
-| 2.14.3 | **Speed fixes from an audit.** A new install is much smaller: about 83 MB to download instead of 259 MB, and about 225 MB on disk instead of 685 MB. With very many images the File and Export menus open faster and captioning updates the numbers with less work. A video clip is examined once, not again for its thumbnail, preview and caption. |
+| 2.14.3 | **Speed fixes from an audit.** A new install is much smaller: about 83 MB to download instead of 259 MB, and about 225 MB on disk instead of 685 MB; a copy you already have keeps what it has. With very many images the File and Export menus open faster and captioning updates the numbers with less work. A video clip is examined once, not again for its thumbnail, preview and caption. |
 | 2.14.2 | **Fixes from an audit of the screens.** Questions that rent or destroy a machine, delete or replace a prompt, clear captions, drop typed text or quit now have **No** as their default, so Enter no longer does it by accident. |
 | 2.14.1 | **Fixes from an audit.** Caption text you typed that could not be saved yet is no longer lost by a bulk edit, undo or redo. With the app open twice, prompts, folder settings and other settings saved in one window are no longer overwritten by the other. A long undo or redo shows its progress instead of freezing the window. |
 | 2.14.0 | **Check against image.** Your vision model compares captions with their images and lists details that don't match. It only reports: no caption is changed. See [Using the Grid](Training-Captioner-Using-the-Grid#check-against-image-2140). |
