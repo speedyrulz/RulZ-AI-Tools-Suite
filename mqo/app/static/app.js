@@ -55,7 +55,7 @@ async function api(path, body) {
   }
   const r = await fetch(path, opts);
   const data = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
+  if (!r.ok) throw Object.assign(new Error(data.error || `HTTP ${r.status}`), { status: r.status, code: data.code, data });
   return data;
 }
 
@@ -118,6 +118,7 @@ const S = { page: 'jobs', state: null, selected: null, logEnd: -1, logJob: null,
 
 // ---- shell ----
 function setPage(page) {
+  if (page === 'job') page = 'new';  // the Job builder is now the New job page
   S.page = page;
   document.querySelectorAll('.nav').forEach((b) => b.setAttribute('aria-current', b.dataset.page === page ? 'page' : 'false'));
   S.logJob = null;
@@ -126,9 +127,9 @@ function setPage(page) {
   $('#page').scrollTop = 0;
 }
 
-// ---- the tools (the dashboard: job builder, mix, verify) ----
-// One frame for all three pages, made the first time and kept, so a loaded report or a half-written job stays.
-const TOOL_PAGES = ['job', 'mix', 'verify'];
+// ---- the tools (the dashboard: mix, verify) ----
+// One frame for both pages, made the first time and kept, so a loaded report stays.
+const TOOL_PAGES = ['mix', 'verify'];
 const themeName = () => (document.documentElement.dataset.theme === 'light' ? 'light' : 'dark');
 function showTools(page) {
   const on = TOOL_PAGES.includes(page);
@@ -138,7 +139,7 @@ function showTools(page) {
   if (!on) return;
   const f = $('#tools-frame');
   if (!f) {
-    $('#tools-host').innerHTML = `<iframe id="tools-frame" title="Job builder, mix and verify" src="/tools?page=${page}&theme=${themeName()}"></iframe>`;
+    $('#tools-host').innerHTML = `<iframe id="tools-frame" title="Mix and verify" src="/tools?page=${page}&theme=${themeName()}"></iframe>`;
     return;
   }
   try { f.contentWindow.mqoTools.show(page); } catch (e) {}
@@ -158,7 +159,6 @@ async function tools(page) {
 // What the tools page calls.
 window.mqoApp = {
   token: () => TOKEN,
-  runJob(path) { S.newJobPath = path; setPage('new'); },
 };
 document.querySelectorAll('.nav').forEach((b) => b.addEventListener('click', () => setPage(b.dataset.page)));
 
@@ -308,9 +308,13 @@ async function renderDetailNow(el) {
     acts.push(`<button class="rz-btn rz-btn--secondary" data-a="retry">${icon('rotate')}Run again</button>`);
     acts.push(`<button class="rz-btn rz-btn--ghost" data-a="remove" title="Forget this job">${icon('trash')}Remove</button>`);
   }
+  if (d.job_file) acts.push(`<button class="rz-btn rz-btn--secondary" data-a="guide">${icon('file')}Open in New job</button>`);
+  const next = await nextStep(d);
+  if (S.selected !== id || S.page !== 'jobs') return;
+  if (next) acts.push(`<button class="rz-btn rz-btn--secondary" data-a="${next.act}">${icon(next.icon)}${next.label}</button>`);
   if (d.run_dir) acts.push(`<button class="rz-btn rz-btn--secondary" data-a="open">${icon('folder')}Run folder</button>`);
   $('#d-actions', el).innerHTML = acts.join('');
-  $('#d-actions', el).querySelectorAll('button').forEach((b) => b.addEventListener('click', () => jobAction(d, b.dataset.a, b)));
+  $('#d-actions', el).querySelectorAll('button').forEach((b) => b.addEventListener('click', () => (next && b.dataset.a === next.act ? next.go() : jobAction(d, b.dataset.a, b))));
 
   const p = d.progress || {};
   const notices = [];
@@ -364,6 +368,27 @@ async function renderDetailNow(el) {
   }
   S.logEnd = d.log.end;
 }
+// What a finished job leads to: a block test to removing blocks, removing blocks to fitting a LoRA.
+async function nextStep(d) {
+  if (d.status !== 'succeeded' || d.dry_run) return null;
+  if (d.command === 'blocks' && d.args?.[0] === 'prune') {
+    const out = d.args[d.args.indexOf('--out') + 1];
+    return out ? { act: 'fit-lora', icon: 'layers', label: 'Fit a LoRA', go: () => window.Guide.begin('lora', { plain: { smaller: out } }) } : null;
+  }
+  const file = d.command === 'depth' && d.results?.files.find((f) => f.name === 'depth.json');
+  if (!file) return null;
+  const path = `${d.results.dir}/depth.json`;
+  const key = JSON.stringify([path, file.mtime, file.bytes]);
+  if (S.blocksKey !== key) {  // asked once per file, not on every poll
+    let found = null;  // a failure is kept too: not asked again until the file changes
+    try { found = await api('/api/guide/blocks', { path, ...(d.job_file ? { job_file: d.job_file } : {}) }); } catch (e) {}
+    S.blocks = found;
+    S.blocksKey = key;
+  }
+  const b = S.blocks;
+  if (!b || !b.complete) return null;
+  return { act: 'remove-blocks', icon: 'layers', label: 'Remove blocks', go: () => window.Guide.begin('prune', { plain: { model: b.model || '' }, sets: b.sets }) };
+}
 function cleanupNotice(c) {
   const ids = (c && c.destroyed || []).join(', ');
   if (!c) return `<div class="notice notice--warn">${icon('alert')}<div>The job was ended at once. Make sure its instance is gone on the <b>vast.ai</b> page.</div></div>`;
@@ -378,6 +403,7 @@ const tile = (label, value, sub, cls = '') => `<div class="tile ${cls}"><div cla
 function jobAction(d, a, btn) {
   const id = encodeURIComponent(d.id);
   const after = () => refresh();
+  if (a === 'guide') return window.Guide.open(d.job_file);
   if (a === 'open') return api('/api/open', { path: d.run_dir }).catch((e) => toast(e.message));
   if (a === 'retry') {
     const again = () => api(`/api/jobs/${id}/retry`, {}).then((r) => { S.selected = r.id; S.logJob = null; after(); });
@@ -414,128 +440,8 @@ function jobAction(d, a, btn) {
   }
 }
 
-// New job
-const KINDS = [
-  ['run', 'Run', 'Measure the model; build and verify too when the job has a recipe.'],
-  ['dry-run', 'Dry run', 'Show the plan and, for vast.ai, the offer and cost. Loads nothing.'],
-  ['verify', 'Verify', 'Build the mix from a recipe and compare it with the original.'],
-  ['build', 'Build', 'Write the mixed model from a recipe, without rendering.'],
-  ['depth', 'Block test', 'Find out which transformer blocks the model can do without. Always runs on this PC.'],
-  ['blocks-prune', 'Remove blocks', 'Write a smaller, faster copy of a model without the blocks you name.'],
-  ['blocks-lora', 'Fit a LoRA', 'Renumber a LoRA so that it works with a model whose blocks were removed.'],
-  ['custom', 'Other command', 'Any mqo command, typed as you would after python -m mqo.'],
-];
-function renderNew(v) {
-  const files = S.state?.job_files || [];
-  v.innerHTML = `<div class="page-head"><div><h1>New job</h1><p class="lead">Pick a job file and what to do with it. Local jobs that use the GPU wait in a queue; vast.ai jobs start at once.</p></div></div>
-  <div class="two-col"><div class="stack">
-    <section class="card card-pad section">
-      <div class="section-head"><span class="rz-tint rz-tint--blue">${icon('file')}</span><h2>Job file</h2></div>
-      <div class="field"><label for="nj-pick">Recent and example jobs</label>
-        <select class="input" id="nj-pick"><option value="">Choose…</option>${files.map((f) => `<option value="${esc(f.path)}">${esc(f.name)} (${f.from === 'example' ? 'example' : 'recent'}) · ${esc(f.path)}</option>`).join('')}</select></div>
-      <div class="field"><label for="nj-file">Job file</label>
-        <div class="input-row"><input class="input mono" id="nj-file" placeholder="C:/path/to/job.json" spellcheck="false">
-        <button class="rz-btn rz-btn--secondary" id="nj-browse">${icon('folder')}Browse</button></div>
-        <span class="hint">Make one with the dashboard's Job builder, or copy an example. Paths inside it are relative to the file.</span></div>
-    </section>
-    <section class="card card-pad section">
-      <div class="section-head"><span class="rz-tint rz-tint--violet">${icon('play')}</span><h2>What to do</h2></div>
-      <div class="seg" role="radiogroup">${KINDS.map(([k, t, d], i) => `<label><input type="radio" name="kind" value="${k}" ${i === 0 ? 'checked' : ''}><span><b>${t}</b><i>${d}</i></span></label>`).join('')}</div>
-      <div id="nj-extra" style="margin-top:20px"></div>
-    </section>
-    <div class="btn-row"><button class="rz-btn rz-btn--primary rz-btn--lg" id="nj-start">${icon('play')}Start job</button><span class="hint" id="nj-why"></span></div>
-  </div>
-  <aside class="card card-pad" id="nj-summary"><div class="label">About this job</div><p class="hint">Choose a job file to see its target, model and run folder.</p></aside></div>`;
-
-  const fileInput = $('#nj-file', v);
-  $('#nj-pick', v).addEventListener('change', (e) => { if (e.target.value) { fileInput.value = e.target.value; summarize(); } });
-  fileInput.addEventListener('change', summarize);
-  $('#nj-browse', v).addEventListener('click', () => pickPath(fileInput, 'json', 'Choose a job file').then(summarize));
-  v.querySelectorAll('input[name="kind"]').forEach((r) => r.addEventListener('change', extra));
-  $('#nj-start', v).addEventListener('click', start);
-  let loadedJob = null;
-
-  function extra() {
-    const kind = $('input[name="kind"]:checked', v).value;
-    const x = $('#nj-extra', v);
-    const pathField = (id, label, hint, kindOfFile) => `<div class="field"><label for="${id}">${label}</label><div class="input-row">
-      <input class="input mono" id="${id}" spellcheck="false"><button class="rz-btn rz-btn--secondary" data-browse="${id}" data-kind="${kindOfFile}">${icon('folder')}Browse</button></div>${hint ? `<span class="hint">${hint}</span>` : ''}</div>`;
-    if (kind === 'run') {
-      x.innerHTML = loadedJob && loadedJob.job.target === 'vast'
-        ? `<label class="rz-check"><input type="checkbox" id="nj-local"><span class="rz-check__box">${icon('tick')}</span><span><span class="rz-check__label">Run on this PC instead of vast.ai</span><span class="rz-check__hint">Ignores the job's vast.ai settings and waits in the local queue.</span></span></label>`
-        : '';
-    } else if (kind === 'verify') {
-      x.innerHTML = pathField('nj-recipe', 'Recipe', 'The recipe.json exported from the dashboard.', 'json');
-    } else if (kind === 'build') {
-      x.innerHTML = pathField('nj-recipe', 'Recipe', '', 'json') + pathField('nj-model', 'Model', 'The original .safetensors file.', 'model') + pathField('nj-out', 'Output file', 'Where to write the mixed model.', 'save');
-    } else if (kind === 'blocks-prune') {
-      x.innerHTML = pathField('nj-model', 'Model', 'The .safetensors file to copy. It is only read.', 'model') +
-        `<div class="field"><label for="nj-drop">Blocks to remove</label><input class="input mono" id="nj-drop" placeholder="6-11,13,15" spellcheck="false"><span class="hint">Numbers and ranges from the block test, counted from 0. For a model with two kinds of blocks, name them: <span class="mono">double_blocks:3 single_blocks:5-9</span>.</span></div>` +
-        pathField('nj-out', 'Output file', 'A new file. An existing one is never replaced.', 'save');
-    } else if (kind === 'blocks-lora') {
-      x.innerHTML = pathField('nj-lora', 'LoRA', 'A LoRA made for the full model. It is only read.', 'model') +
-        pathField('nj-model', 'Smaller model', 'The file that <b>Remove blocks</b> wrote.', 'model') +
-        pathField('nj-out', 'Output file', 'A new file. An existing one is never replaced.', 'save');
-    } else if (kind === 'custom') {
-      x.innerHTML = `<div class="field"><label for="nj-args">Command</label><input class="input mono" id="nj-args" placeholder="inspect C:/models/model.safetensors" spellcheck="false"><span class="hint">Runs with the Python set in Settings. Examples: <span class="mono">inspect model.safetensors</span>, <span class="mono">check-sources hf:owner/repo/file.safetensors</span>.</span></div>`;
-    } else x.innerHTML = '';
-    x.querySelectorAll('[data-browse]').forEach((b) => b.addEventListener('click', () => pickPath($('#' + b.dataset.browse, v), b.dataset.kind, 'Choose a file')));
-    const needsFile = ['run', 'dry-run', 'verify', 'depth'].includes(kind);
-    fileInput.closest('section').style.opacity = needsFile ? '' : '.55';
-  }
-
-  async function summarize() {
-    const path = fileInput.value.trim();
-    const box = $('#nj-summary', v);
-    loadedJob = null;
-    if (!path) { extra(); return; }
-    try {
-      loadedJob = await api('/api/jobfile?path=' + encodeURIComponent(path));
-      const j = loadedJob.job;
-      const vast = j.vast || {};
-      const model = (j.model && j.model.source) || (j.compare ? 'compare job: several models' : '');
-      box.innerHTML = `<div class="label" style="margin-bottom:12px">${esc(j.name || 'Unnamed job')}</div><dl class="kv">
-        <dt>Runs on</dt><dd>${j.target === 'vast' ? `vast.ai, ${esc((vast.gpu_names || ['RTX 5090']).join(' or '))}` : `this PC${j.local && j.local.cuda_device != null ? `, GPU ${esc(j.local.cuda_device)}` : ''}`}</dd>
-        ${j.target === 'vast' ? `<dt>Limits</dt><dd>${money(vast.max_total_usd)} and ${esc(vast.max_hours ?? 4)} hours</dd>` : ''}
-        <dt>Model</dt><dd class="mono">${esc(model)}</dd>
-        <dt>Recipe</dt><dd>${j.recipe ? `<span class="mono">${esc(j.recipe)}</span> (builds and verifies)` : 'none: measures only'}</dd>
-        <dt>Run folder</dt><dd class="mono">${esc(loadedJob.run_dir)}</dd></dl>
-        ${j.target === 'vast' ? `<p class="hint" style="margin:16px 0 0">Try a dry run first: it shows the offer and the estimated cost without renting.</p>` : ''}`;
-    } catch (e) {
-      box.innerHTML = `<div class="notice notice--danger">${icon('alert')}<div>${esc(e.message)}</div></div>`;
-    }
-    extra();
-  }
-
-  if (S.newJobPath) {  // from Run this job in the job builder
-    fileInput.value = S.newJobPath;
-    S.newJobPath = null;
-    summarize();
-  }
-
-  async function start() {
-    const kind = $('input[name="kind"]:checked', v).value;
-    const val = (id) => ($('#' + id, v) ? $('#' + id, v).value.trim() : '');
-    const body = { kind, job_file: fileInput.value.trim(), recipe: val('nj-recipe'), model: val('nj-model'), out: val('nj-out'),
-      lora: val('nj-lora'), drop: val('nj-drop'),
-      args: val('nj-args'), force_local: !!($('#nj-local', v) && $('#nj-local', v).checked) };
-    const btn = $('#nj-start', v);
-    const go = async () => {
-      const rec = await api('/api/jobs', body);
-      S.selected = rec.id;
-      await refresh();
-      setPage('jobs');
-    };
-    const j = loadedJob && loadedJob.job;
-    if (kind === 'run' && j && j.target === 'vast' && !body.force_local) {
-      const vast = j.vast || {};
-      return confirmDialog({ title: 'Rent a vast.ai GPU?', body: vastRent(vast.max_total_usd, vast.max_hours ?? 4), ok: 'Rent and start', danger: false, action: go });
-    }
-    btn.disabled = true;
-    try { await go(); } catch (e) { $('#nj-why', v).textContent = e.message; btn.disabled = false; }
-  }
-  extra();
-}
+// New job: the guide in guide.js.
+function renderNew(v) { window.Guide.render(v); }
 
 async function pickPath(input, kind, title) {
   try {
@@ -635,7 +541,7 @@ async function refresh() {
     if (S.page === 'jobs') renderJobs($('#view'));
     else if (S.page === 'vast') renderVast($('#view'));
     else if (S.page === 'settings' && !$('#st-py')) renderSettings($('#view'));
-    else if (S.page === 'new' && !$('#nj-file')) renderNew($('#view'));
+    else if (S.page === 'new') { if ($('#guide-root')) window.Guide.poll(); else renderNew($('#view')); }
   } catch (e) {
     if (!lostSince) lostSince = Date.now();
     if (Date.now() - lostSince > 4000) $('#running-card').innerHTML = '<strong>App not reachable</strong>It may have quit. Start it again from the RulZ launcher.';
