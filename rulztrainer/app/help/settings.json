@@ -1434,9 +1434,10 @@
   ]
  },
  "lora_init": {
-  "long": "How the LoRA starts, for the LoRA adapter only. Default: lora_down random, lora_up zero. EVA (Explained Variance Adaptation): a short pass over your pictures finds the main directions each layer's input varies in, and lora_down starts as those. lora_up is still zero, so step 0 is the base model. With **EVA rho** above 1, the rank is also shared out between the layers by how much each explains. EVA has language-model evidence only and is not yet tested on real diffusion weights.",
+  "long": "How the LoRA starts, for the LoRA adapter only. Default: lora_down random, lora_up zero. EVA (Explained Variance Adaptation): a short pass over your pictures finds the main directions each layer's input varies in, and lora_down starts as those. lora_up is still zero, so step 0 is the base model. With **EVA rho** above 1, the rank is also shared out between the layers by how much each explains. EVA has language-model evidence only and is not yet tested on real diffusion weights. NoRA init and NoRA (Normalized Low-Rank Adaptation) normalise lora_down to length 1 per input, once after the random start (NoRA init) or in every use while training (NoRA). Both need a much lower learning rate and alpha = rank: see the NoRA topic.",
   "topics": [
-   "adapters"
+   "adapters",
+   "nora"
   ]
  },
  "lora_plus_ratio": {

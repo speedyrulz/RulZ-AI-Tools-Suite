@@ -8328,12 +8328,13 @@ def _under_root(path) -> Path:
     return ROOT / Path(path)
 
 
-def local_state_complete(folder, network_type: str = "") -> bool:
+def local_state_complete(folder, network_type: str = "", lora_init: str = "") -> bool:
     """Is this state folder complete as the trainer writes it (trainer.save_state: train_state.pt is written last, after
-    lora.safetensors and the native file of a PSOFT, DeLoRA or HRA run, which resume from that file)?"""
+    lora.safetensors and the native file of a PSOFT, DeLoRA, HRA or NoRA (lora_init: nora) run, which resume from that
+    file)?"""
     folder = Path(folder)
     names = ["train_state.pt", "lora.safetensors"]
-    if network_type in LOCAL_NATIVE_TYPES:
+    if network_type in LOCAL_NATIVE_TYPES or lora_init == "nora":
         names.append("adapter_native.safetensors")
     return all((folder / name).is_file() for name in names)
 
@@ -8353,11 +8354,12 @@ def local_states(job_folder, cfg: dict) -> tuple[Path | None, Path | None]:
         return None, None
     found.sort(key=lambda item: (item[0], len(item[1].name) == 12, item[1].name), reverse=True)
     kind = str((cfg or {}).get("network_type") or "")
+    init = str((cfg or {}).get("lora_init") or "")
     top = None
     for _, p in found:  # from the highest step down, until one is complete: the older ones are not looked at
         if carries_on(job, str(p)):
             top = p if top is None else top
-            if local_state_complete(p, kind):
+            if local_state_complete(p, kind, init):
                 return p, top
     return None, top
 
@@ -25255,7 +25257,8 @@ def build_page(local: bool = True):
                             w["module_dropout"] = ui.number("Module dropout (0 = off)", value=d.module_dropout, min=0,
                                                             max=0.9, step=0.05, format="%.2f").classes("w-48") \
                                 .tooltip(MODULE_DROPOUT_TIP)
-                            w["lora_init"] = ui.select({"default": "Default", "eva": "EVA"}, value=d.lora_init,
+                            w["lora_init"] = ui.select({"default": "Default", "eva": "EVA", "nora_init": "NoRA init",
+                                                        "nora": "NoRA"}, value=d.lora_init,
                                                        label="LoRA start").classes("w-32") \
                                 .bind_visibility_from(w["network_type"], "value", lambda x: x == "lora") \
                                 .tooltip("Default: lora_down random, lora_up zero. EVA (Explained Variance "
@@ -25263,7 +25266,12 @@ def build_page(local: bool = True):
                                          "each layer's input varies in, and lora_down starts as those (lora_up still "
                                          "zero, so step 0 is the base model); with EVA rho above 1 the rank is also "
                                          "shared out between the layers by how much each explains. Language-model "
-                                         "evidence only; not yet tested on real diffusion weights.")
+                                         "evidence only; not yet tested on real diffusion weights. NoRA init: A is "
+                                         "normalised once after the random start. NoRA: A is normalised in every use "
+                                         "while training; the file is a normal LoRA. Both make A much larger, so use a "
+                                         "much lower learning rate (where a LoRA takes 1e-4, try 3e-6 to 1e-5) and "
+                                         "alpha = rank. Measured by their authors on language models only, not here: "
+                                         "race them.")
                             w["eva_batches"] = ui.number("EVA batches (most)", value=d.eva_batches, min=2, max=512,
                                                          precision=0).classes("w-36") \
                                 .bind_visibility_from(w["lora_init"], "value", lambda x: x == "eva") \

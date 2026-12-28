@@ -39,7 +39,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
-from . import atomic, promptcheck, testmeasures
+from . import atomic, nora, promptcheck, testmeasures
 
 log = logging.getLogger("rulztrainer")
 
@@ -1297,7 +1297,7 @@ class LocalRunner:
         lora.fit_ranks_to_file(inj, path)  # (an EVA LoRA has a rank per layer; other kinds are left alone)
         if lora.load_lora_weights(inj, path) == 0:
             raise ValueError(f"{path}: none of its layers fit this model (wrong base model or layer names?)")
-        self.payload = _dump(lora.lora_state(inj))
+        self.payload = _dump(nora.bake_state(lora.lora_state(inj)))
         return note
 
     def render(self, jobs: list, strength: float) -> list[str]:

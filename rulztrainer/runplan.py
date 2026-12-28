@@ -34,6 +34,7 @@ import re
 from pathlib import Path
 
 from . import combined as CB
+from . import nora
 
 
 # what an edit run (a dataset with control_dir) sets for itself before it is checked: the likeness probes and
@@ -517,6 +518,10 @@ def check_state_paths(cfg, must_exist: bool = True) -> None:
             raise ValueError(f"Resume folder {state} has no adapter_native.safetensors: an HRA run resumes from the "
                              "state folder's native file (copy the whole folder), not from lora.safetensors, which "
                              "holds only the converted change.")
+        if nora.wants_nora(cfg) and not (state / nora.NATIVE_FILE).is_file():
+            raise ValueError(f"Resume folder {state} has no {nora.NATIVE_FILE}: a NoRA run resumes from the state "
+                             "folder's native file (copy the whole folder of a NoRA run), not from lora.safetensors, "
+                             "which holds only the normalised lora_down.")
         return
     children = [p for p in state.glob("state_*") if is_state(p)] if state.is_dir() else []
     if children:
@@ -790,6 +795,9 @@ def resume_identity(saved, current, force: bool = False, arch_only: bool = False
     if bool(saved_cfg.dora) != bool(current_cfg.dora):
         refusals.append(f"the state was trained with DoRA {'on' if saved_cfg.dora else 'off'}, "
                         f"this run has DoRA {'on' if current_cfg.dora else 'off'}")
+    if nora.wants_nora(saved_cfg) != nora.wants_nora(current_cfg):
+        refusals.append(f"the state was trained with lora_init {saved_cfg.lora_init}, this run uses lora_init "
+                        f"{current_cfg.lora_init} (a nora run continues only as a nora run)")
     if str(current_cfg.network_type) == "psoft":
         for key, label in _RESUME_PSOFT:
             old, new = getattr(saved_cfg, key), getattr(current_cfg, key)
