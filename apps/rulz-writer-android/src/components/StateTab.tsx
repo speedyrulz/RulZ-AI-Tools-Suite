@@ -72,6 +72,9 @@ export function StateTab() {
 const FactSection = memo(function FactSection({ title, empty, facts, sceneId, canEnd }: { title: string; empty: string; facts: StateFact[]; sceneId: string; canEnd: boolean }) {
   const bible = useProject((s) => s.state?.bible ?? NO_ENTRIES)
   const statePatch = useProject((s) => s.statePatch)
+  const [removing, setRemoving] = useState<string | null>(null)
+  // By id: the fact may be gone by now (removed on the computer), and the question with it.
+  const fact = facts.find((f) => f.id === removing)
   return (
     <section className="rounded-2xl border border-border bg-panel p-3">
       <h2 className="mb-1.5 text-[13px] font-medium tracking-wide text-faint uppercase">{title}</h2>
@@ -85,12 +88,38 @@ const FactSection = memo(function FactSection({ title, empty, facts, sceneId, ca
                 End here
               </Button>
             )}
-            <Button size="sm" variant="ghost" aria-label="Remove this fact" className="text-danger" onClick={() => void statePatch(removeFactOps(f.id))}>
+            <Button size="sm" variant="ghost" aria-label="Remove this fact" className="text-danger" onClick={() => setRemoving(f.id)}>
               <Trash2 size={15} />
             </Button>
           </li>
         ))}
       </ul>
+      <Sheet
+        open={!!fact}
+        onOpenChange={(o) => !o && setRemoving(null)}
+        title="Remove this fact?"
+        footer={
+          <>
+            <Button onClick={() => setRemoving(null)}>Cancel</Button>
+            <Button
+              variant="danger"
+              onClick={() => {
+                if (fact) void statePatch(removeFactOps(fact.id))
+                setRemoving(null)
+              }}
+            >
+              <Trash2 size={15} /> Remove
+            </Button>
+          </>
+        }
+      >
+        {fact && (
+          <div className="space-y-3 px-4 pb-4 text-[15px]">
+            <p className="break-words">{factLine(fact, bible)}</p>
+            <p className="text-muted">It is removed from every scene.{canEnd && ' To keep it for the earlier scenes, use End here instead.'}</p>
+          </div>
+        )}
+      </Sheet>
     </section>
   )
 })

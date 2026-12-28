@@ -108,12 +108,15 @@ export function LoraStack({
                   <NumberInput ariaLabel={`Strength number of ${name}`} className="w-20" value={e.strength} min={STRENGTH_MIN} max={STRENGTH_MAX} step={STRENGTH_STEP} onCommit={(v) => onStrength(e.file, v)} />
                 </div>
                 {e.candidates.length > 0 && (
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {e.candidates.map((w) => (
-                      <Chip key={w} active={on.has(w.toLowerCase())} onClick={() => onToggle(e.file, w)} title="Tap to switch this trigger word off or on">
-                        {w}
-                      </Chip>
-                    ))}
+                  <div className="space-y-1.5">
+                    <p className="text-[12px] text-muted">Tap a trigger word to turn it off or on.</p>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {e.candidates.map((w) => (
+                        <Chip key={w} toggle active={on.has(w.toLowerCase())} onClick={() => onToggle(e.file, w)}>
+                          {w}
+                        </Chip>
+                      ))}
+                    </div>
                   </div>
                 )}
               </li>

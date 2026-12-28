@@ -1497,11 +1497,13 @@ Most of the app was run on rented RTX 5090s. **Not yet checked:**
 | Render on this PC | Real rounds rendered on a Windows PC, and several GPUs at once |
 | 0.11 | A message sent to a real ntfy topic or webhook, a watch firing on a real run, the sleep or shutdown actually happening, a real sleep and wake during a countdown, a bucket synced on a real instance |
 | 0.19.0 | Weight average, Try it, strength sweep, section crops and Publish with real models on a GPU, the Try it page in a browser, a real upload to Hugging Face, and whether the weight average or section crops train better LoRAs |
-| 0.25 to 0.33 | Everything these versions add: tests on the CPU only, not yet a real model or a GPU, and not on Windows (list below) |
+| 0.25 to 0.33 | Everything these versions add, except the speed fixes of 0.33.8: tests on the CPU only, not yet a real model or a GPU, and not on Windows (list below) |
 
 <details>
 <summary>What 0.25 to 0.33 were checked with</summary>
 
+- 0.33.8 finds the BPM on the GPU and loads less of ACE-Step to encode songs, checked on a rented RTX 3090 with the real
+  ACE-Step 1.5 2B model. The XL models were checked with tests on small stand-ins only.
 - 0.33.0 adds the [Time and cost estimate](#time-and-cost-estimate), checked with tests on the CPU only, on made-up times. It has
   not been compared with how long a real run takes, and not been tried on a GPU, on vast.ai or on Windows yet.
 - 0.32.0 adds the [Held-out loss](#held-out-loss) chart, checked with tests on the CPU only: with small stand-in models of all

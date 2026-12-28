@@ -189,9 +189,11 @@ Walks a config (a race's per-configuration settings included) and returns, witho
 right size and a `.ok` record is skipped.
 - Model link (section 12): `fetch_from_link(remote, source, dest)` = `fetch_signed` with each address from
   `rulztrainer.modellink.signed_address(source)` on this PC.
-- Straight upload: `file-state` says how many bytes of `<name>.part` are there; the rest is appended over ssh stdin in
-  64 MB pieces through `file-put --at OFFSET` (refused when the part is not exactly that long); a dropped connection
-  asks again and goes on; `file-done` checks size and sha256, then renames. Progress callback (bytes done, total).
+- Straight upload: `file-state` says how many bytes of `<name>.part` are there; all the rest is appended over the stdin
+  of one ssh connection (`put_command`: refused when the part is not exactly that long); a dropped connection asks again
+  and goes on; `file-done` checks size and sha256, then renames. Progress callback (bytes handed to ssh, total) and
+  cancel twice a second. Ended: ten drops without 64 MB more there, 15 minutes in which ssh takes nothing, or twice the
+  file and 64 MB sent.
 - Bucket route: `huggingface_hub` (guarded import, >= 1.0 with bucket support; a clear message otherwise).
   - `bucket_state(id)`, `buckets()`, `create_bucket(id, private=True)`, `upload(bucket, path, dest)` to
     `rulz-trainer/<sha256[:12]>/<name>`, skipped when the same size is there.

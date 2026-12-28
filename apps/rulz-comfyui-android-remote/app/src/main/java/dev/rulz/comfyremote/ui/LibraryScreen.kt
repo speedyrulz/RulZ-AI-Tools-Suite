@@ -38,8 +38,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.rulz.comfyremote.AppViewModel
+import dev.rulz.comfyremote.LibraryState
 import dev.rulz.comfyremote.Screen
 import dev.rulz.comfyremote.SocketState
+
+/** Whether an empty list may be explained. After a failed first load nothing is known about what the server has. */
+internal fun listIsKnown(library: LibraryState): Boolean = !library.loading && (library.error == null || library.files.isNotEmpty())
 
 /** The workflows saved on the server, newest first, with search. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -108,7 +112,7 @@ fun LibraryScreen(vm: AppViewModel) {
             }
             PullToRefreshBox(isRefreshing = library.loading, onRefresh = vm::refreshLibrary, modifier = Modifier.fillMaxSize()) {
                 LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
-                    if (files.isEmpty() && !library.loading && server.connectedTo != null) {
+                    if (files.isEmpty() && listIsKnown(library) && server.connectedTo != null) {
                         item {
                             Text(
                                 if (query.isEmpty()) "No saved workflows on this server." else "Nothing matches \"$query\".",

@@ -656,7 +656,7 @@ function AssistSheet() {
             {job.status === 'stopped' && <p className="text-[14px] text-muted">Stopped.</p>}
             {job.status === 'error' && (
               <div className="space-y-2">
-                <p className="text-[14px] text-danger">{job.error ?? 'The AI help did not work.'}</p>
+                <p className="text-[14px] text-danger-text">{job.error ?? 'The AI help did not work.'}</p>
                 <Button disabled={running} onClick={() => void retry()}>
                   Retry
                 </Button>
