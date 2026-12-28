@@ -19,6 +19,7 @@ tracked again when the app is opened.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import mimetypes
 import os
@@ -61,8 +62,14 @@ def data_dir() -> Path:
 
 # --- requests the page makes -------------------------------------------------------------------------------------
 
-def build_command(body: dict) -> tuple[str, list[str], str | None]:
-    """``(command, args, job_file)`` from the New job form."""
+def sha_cache_file(data: Path, model: str) -> Path:
+    """Where the app keeps the checksum of a model it built from: one small file per model path."""
+    return data / "checksums" / (hashlib.sha256(os.path.abspath(model).encode("utf-8")).hexdigest() + ".json")
+
+
+def build_command(body: dict, data: Path | None = None) -> tuple[str, list[str], str | None]:
+    """``(command, args, job_file)`` from the New job form. With ``data``, the app's data folder, a build keeps the
+    model's checksum there, so the next one does not read the whole model for it."""
     kind = body.get("kind")
     job_file = (body.get("job_file") or "").strip() or None
     if kind in ("run", "dry-run", "verify", "calibrate", "measure"):
@@ -87,7 +94,8 @@ def build_command(body: dict) -> tuple[str, list[str], str | None]:
         recipe, model, out = (str(body.get(k) or "").strip() for k in ("recipe", "model", "out"))
         if not (recipe and model and out):
             raise ValueError("a build needs a recipe, a model and an output file")
-        return "build", [recipe, "--model", model, "--out", out], None
+        kept = ["--sha-cache", str(sha_cache_file(data, model))] if data else []
+        return "build", [recipe, "--model", model, "--out", out, *kept], None
     if kind == "custom":
         parts = shlex.split(str(body.get("args") or ""), posix=False)
         parts = [p[1:-1] if len(p) > 1 and p[0] == p[-1] == '"' else p for p in parts]
@@ -418,7 +426,7 @@ def make_handler(app: App):
                 parts = url.path.strip("/").split("/")
                 m = app.manager
                 if url.path == "/api/jobs":
-                    command, args, job_file = build_command(body)
+                    command, args, job_file = build_command(body, app.data)
                     return self._json(m.submit(command, args, job_file=job_file))
                 if len(parts) == 4 and parts[:2] == ["api", "jobs"]:
                     job_id, action = parts[2], parts[3]

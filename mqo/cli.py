@@ -116,15 +116,20 @@ def cmd_build(args) -> int:
     from . import build, comfy_env
 
     comfy_env.ensure()
+    sha_cache = args.sha_cache
+    if sha_cache is None and args.report:  # the measurement noted its model's checksum beside the report
+        beside = Path(args.report).parent / "model.sha256.json"
+        sha_cache = beside if beside.is_file() else None
+    known = {} if sha_cache is None else {"sha_cache": sha_cache}  # else left out: Model Merger's mqo_run.py fills it in
     summary = build.build_model(args.recipe, args.model, args.out, allow_unverified=args.allow_unverified,
-                                report_path=args.report,
+                                report_path=args.report, **known,
                                 progress=lambda msg, **k: print(msg, file=sys.stderr, flush=True))
     _print_json(summary)
     return 0
 
 
 def cmd_verify(args) -> int:
-    from . import build, pipeline, verify
+    from . import pipeline, verify
 
     job, job_dir = _load(args)
     files, out_dir = pipeline.prepare(job, job_dir, init_nodes=True)
@@ -197,6 +202,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--allow-unverified", action="store_true",
                    help="build even if the recipe has no model.sha256 (off by default)")
     s.add_argument("--report", default=None, help="report.json to check the recipe's report_sha256 against")
+    s.add_argument("--sha-cache", default=None, metavar="FILE",
+                   help="JSON file that keeps the model's sha256, so an unchanged model is not read again for it")
     s.set_defaults(fn=cmd_build)
 
     s = sub.add_parser("verify", help="render original vs mixed model and compare")
