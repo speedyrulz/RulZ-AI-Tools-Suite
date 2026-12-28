@@ -37,5 +37,5 @@ try:
     runs = runs[1:]
     an.pop('workflow_bytes')
     print(json.dumps({'id': 'wf2b-analyze', 'metric': 'wall s of one Analyze (6 models, 15 packs)', 'value': round(statistics.median(runs), 3), 'runs': [round(x, 3) for x in runs],
-        'cpu': round(statistics.median(cpu), 3), 'requests': len(asked), 'most_at_once': now[1], 'check': hashlib.sha256(json.dumps(an, sort_keys=True).replace(str(tmp), '').encode()).hexdigest()[:16]}))
+        'cpu': round(statistics.median(cpu), 3), 'requests': len(asked), 'most_at_once': now[1], 'check': hashlib.sha256(json.dumps(an, sort_keys=True).replace(json.dumps(str(tmp))[1:-1], '').replace(json.dumps(str(tmp.resolve()))[1:-1], '').encode()).hexdigest()[:16]}))
 finally: shutil.rmtree(tmp)

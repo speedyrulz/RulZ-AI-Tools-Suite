@@ -11,20 +11,6 @@ defaults:
 env:
   OLD: 16852e47f3a7235f2967d9a30822e194e7356b72
 jobs:
-  trainer:
-    runs-on: windows-latest
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@v4
-        with: { path: new }
-      - uses: actions/checkout@v4
-        with: { path: old, ref: '${{ env.OLD }}' }
-      - uses: actions/setup-python@v5
-        with: { python-version: '3.12' }
-      - run: python -m pip install --quiet -r new/apps/RulzTrainer/tests/requirements-ci.txt matplotlib
-      - run: |
-          powershell -c "(Get-CimInstance Win32_Processor | Select-Object -First 1).Name"
-          for b in rt-report-pictures rt-clarity-pictures rt-loratest-grid rt-history-pictures rt-history-first-list rt-history-import-yaml; do python new/.github/tmp-a/ab.py old new $b.py; done
   images:
     runs-on: windows-latest
     timeout-minutes: 30
@@ -38,4 +24,4 @@ jobs:
       - run: python -m pip install --quiet -r new/apps/RulZ-Image-Organizer/requirements.txt -r new/apps/RulZ-Workflow-to-Bucket-Helper/requirements.txt scipy
       - run: |
           powershell -c "(Get-CimInstance Win32_Processor | Select-Object -First 1).Name"
-          for b in organizer-export-training-set.py organizer-split-person-busy.py "organizer-split-person-busy.py idle" preparer-thumbs-on-screen-first.py wf2b-analyze.py; do python new/.github/tmp-a/ab.py old new $b; done
+          for b in wf2b-analyze.py; do python new/.github/tmp-a/ab.py old new $b; done
