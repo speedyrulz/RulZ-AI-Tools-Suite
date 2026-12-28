@@ -8015,9 +8015,12 @@ def removed_run_folders(picked: list[dict], runs: list[dict], root: Path | None 
 
 # ---- Previous Runs: Open in Train tab, Queue again, Compare settings (the parts that need no page)
 
+_TRAIN_CONFIG_KEYS = tuple(fld.name for fld in dataclasses.fields(TrainConfig))
+
+
 def train_config_keys() -> list[str]:
     """Every setting a TrainConfig has: what a record that kept only some of them (history.CONFIG_KEYS) lacks."""
-    return [fld.name for fld in dataclasses.fields(TrainConfig)]
+    return list(_TRAIN_CONFIG_KEYS)
 
 
 def record_config(rec: dict, runs: list[dict]) -> tuple[dict, list[str]]:
@@ -8343,15 +8346,19 @@ def local_states(job_folder, cfg: dict) -> tuple[Path | None, Path | None]:
     from rulztrainer.runplan import carries_on
 
     job = _under_root(job_folder)
-    try:
-        found = [(step, p) for p in job.iterdir() if p.is_dir() and carries_on(job, str(p))
-                 for step in [_state_step(p)] if step is not None]
+    try:  # (the name first: the other folders of a run, its samples and probes, are not resolved for nothing)
+        found = [(step, p) for p in job.iterdir() if (step := _state_step(p)) is not None and p.is_dir()]
     except OSError:
         return None, None
     found.sort(key=lambda item: (item[0], len(item[1].name) == 12, item[1].name), reverse=True)
     kind = str((cfg or {}).get("network_type") or "")
-    newest = next((p for _, p in found if local_state_complete(p, kind)), None)
-    return newest, (found[0][1] if found else None)
+    top = None
+    for _, p in found:  # from the highest step down, until one is complete: the older ones are not looked at
+        if carries_on(job, str(p)):
+            top = p if top is None else top
+            if local_state_complete(p, kind):
+                return p, top
+    return None, top
 
 
 def newest_local_state(job_folder, cfg: dict) -> Path | None:
@@ -8372,8 +8379,10 @@ def local_continue_problem(cfg: dict, folder) -> str | None:
     if cfg.get("finetune") or cfg.get("race"):
         return "A fine-tune or a race keeps no training states, so there is nothing to continue from."
     try:
-        mine = (_under_root(str(out or TrainConfig.output_dir)) / str(cfg.get("job_name") or "")).resolve()
-        there = _under_root(folder).resolve()
+        named = _under_root(str(out or TrainConfig.output_dir)) / str(cfg.get("job_name") or "")
+        mine = named.resolve()
+        there = _under_root(folder)
+        there = mine if str(there) == str(named) else there.resolve()
     except (OSError, RuntimeError, ValueError):
         return "The run's folder could not be worked out from its settings."
     if os.path.normcase(str(mine)) != os.path.normcase(str(there)):
