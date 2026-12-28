@@ -13,6 +13,8 @@ It runs on Windows and you use it in your browser. A ComfyUI inside WSL works to
 
 ## Recent versions
 
+- **0.2.5**: one unreadable entry in the model list of ComfyUI-Manager is passed over. Since 0.2.3 the entries after it were
+  missed too.
 - **0.2.4**: speed fixes from an audit. **Analyze** takes a third to half less time, because it looks up the custom-node packs
   while it searches for the models.
 - **0.2.3**: speed fixes from an audit. **Analyze** finds the downloads of missing models faster, because the searches

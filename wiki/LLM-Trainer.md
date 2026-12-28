@@ -961,8 +961,9 @@ never touches the adapter the trainer wrote to `<run folder>/export`.
 - **0.15.5:** **Speed fixes from an audit.** Your data is prepared once: after a data check, a fit check or a run, the
   next fit check or run on the same data and settings takes the [prepared data](LLM-Trainer#prepared-data) from one
   shared folder. Loading 6.4 million tokens takes 1.6 s instead of 10.3 s of processor time. A file of conversations of
-  8 MB or more is prepared by several processes at once: a 20 MB file took 13.5 s instead of 29 s. The results of **Task
-  scores** are redrawn only where something changed. (Times measured on a Linux server's processor with 4 cores.)
+  8 MB or more is prepared by several processes at once: a 20 MB file took 13.5 s instead of 29 s with
+  longer sessions split into parts, and about 6 s instead of 9 s with the default. Data of runs you already have is
+  prepared once more after the update. The results of **Task scores** are redrawn only where something changed. (Times measured on a Linux server's processor with 4 cores.)
 - **0.15.4:** Speed fixes from an audit. **Check data** answers a second or more sooner, ordinary chats of a few turns are
   prepared about a quarter faster, and the app starts a little faster. Data that was prepared before is prepared once more.
 - **0.15.3:** Fixes from an audit of the screens. When **Continue from this run** is off, the page says why. Buttons, tick

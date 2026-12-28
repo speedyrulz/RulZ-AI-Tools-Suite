@@ -145,6 +145,10 @@ let openOn: Set<string>
 let log: { pc: string; channel: string; args: unknown[] }[]
 /** Texts a computer kept because a save asked for a snapshot. */
 let snapshots: string[]
+/** The computer is from before it could tell a phone that a file is still the one it has: it always sends the text. */
+let olderComputer: boolean
+/** The files whose text was sent to the phone. */
+let textsSent: string[]
 let hold: ((channel: string, args: unknown[]) => boolean) | null
 let held: Held[]
 
@@ -239,6 +243,8 @@ function run(pc: string, channel: string, args: unknown[]): unknown {
   if (!p || !openOn.has(folder)) throw new Refused('That project is not open on this phone.')
   if (channel === 'novel:readFile') {
     const f = p.files.get(String(args[1]))
+    if (!olderComputer && f?.hash && args[2] === f.hash) return { path: args[1], hash: f.hash, same: true }
+    textsSent.push(String(args[1]))
     return { path: args[1], text: f?.text ?? '', hash: f?.hash ?? '', meta: { bom: false, eol: 'lf' }, readOnly: f?.readOnly ?? false, journal: null }
   }
   if (channel === 'novel:saveFile') {
@@ -419,6 +425,8 @@ beforeEach(async () => {
   openOn = new Set()
   log = []
   snapshots = []
+  olderComputer = false
+  textsSent = []
   hold = null
   held = []
   const { memoryDb } = await import('../src/lib/offlineDb')
@@ -636,6 +644,137 @@ describe('the copy, and opening without the computer', () => {
       desktopWrites(F, B, 'Beta six.')
       await wait(3000)
       expect(reads().sort()).toEqual([M, B].sort())
+    })
+  })
+
+  describe('a text the phone has already (its hash goes along with the read)', () => {
+    const reads = (): unknown[][] => log.filter((l) => l.channel === 'novel:readFile').map((l) => l.args)
+    const copyOf = async (path: string) => (await import('../src/lib/offlineDb')).readFileCopy('pc1', F, path)
+    /** The project is open, every file was read, and that is over 30 minutes ago. */
+    const copiedLongAgo = async (): Promise<void> => {
+      await connect()
+      await app.project.getState().open(F)
+      await wait(3000)
+      expect(textsSent.sort()).toEqual([M, A, B].sort())
+      await wait(31 * 60_000)
+      log = []
+      textsSent = []
+    }
+    /** All files are looked at again, set off by a change of B with the same number of words. */
+    const lookAgain = async (): Promise<void> => {
+      desktopWrites(F, B, 'Beta six.')
+      await wait(3000)
+      expect(reads().map((r) => r[1]).sort()).toEqual([M, A, B].sort())
+    }
+
+    it('is asked for after 30 minutes, but not sent again; one that changed is', async () => {
+      await copiedLongAgo()
+      await lookAgain()
+      expect(textsSent).toEqual([B])
+      expect(await copyOf(A)).toMatchObject({ text: 'Alpha one.', hash: hashOf('Alpha one.') })
+      expect(await copyOf(M)).toMatchObject({ text: MARA, hash: hashOf(MARA) })
+      expect(await copyOf(B)).toMatchObject({ text: 'Beta six.', hash: hashOf('Beta six.') })
+      // And they count as read: the next change brings only its own file.
+      log = []
+      desktopWrites(F, B, 'Beta ten.')
+      await wait(3000)
+      expect(reads().map((r) => r[1])).toEqual([B])
+    })
+
+    it('is not sent after a restart of the app either', async () => {
+      await copiedLongAgo()
+      await disconnect()
+      app = await start()
+      await connect()
+      await app.project.getState().open(F)
+      await wait(3000)
+      expect(reads()).toHaveLength(3)
+      expect(textsSent).toEqual([])
+      expect(await copyOf(A)).toMatchObject({ text: 'Alpha one.' })
+    })
+
+    it('comes whole from an older computer, which does not know the question', async () => {
+      olderComputer = true
+      await copiedLongAgo()
+      await lookAgain()
+      expect(textsSent.sort()).toEqual([M, A, B].sort())
+      expect(await copyOf(A)).toMatchObject({ text: 'Alpha one.', hash: hashOf('Alpha one.') })
+      expect(await copyOf(B)).toMatchObject({ text: 'Beta six.', hash: hashOf('Beta six.') })
+    })
+
+    it('is asked for whole when the phone lost its copy, though it was read in this run', async () => {
+      await copiedLongAgo()
+      const { fileKey } = await import('../src/lib/offlineDb')
+      await db.delete(fileKey('pc1', F, A))
+      await lookAgain()
+      expect(textsSent.sort()).toEqual([A, B].sort())
+      expect(await copyOf(A)).toMatchObject({ text: 'Alpha one.' })
+    })
+
+    it('a scene without a file and one that was emptied are sent as they are', async () => {
+      const C = 'manuscript/c.md'
+      pcs.pc1.get(F)!.scenes.push({ id: 'c', title: 'Scene C' })
+      await connect()
+      await app.project.getState().open(F)
+      await wait(3000)
+      expect(await copyOf(C)).toMatchObject({ text: '', hash: '' })
+      await wait(31 * 60_000)
+      log = []
+      textsSent = []
+      desktopWrites(F, A, '')
+      await wait(3000)
+      expect(textsSent.sort()).toEqual([A, C].sort())
+      expect(await copyOf(A)).toMatchObject({ text: '', hash: hashOf('') })
+      expect(await copyOf(B)).toMatchObject({ text: 'Beta two.' })
+      expect(reads().find((r) => r[1] === C)).toHaveLength(2)
+    })
+
+    it('a text kept from the phone’s own save is read whole once, as the computer has it', async () => {
+      await connect()
+      await app.project.getState().open(F)
+      await wait(3000)
+      await write(A, 'Alpha one, two and three.')
+      await wait(3000)
+      expect(await app.scene.getState().leave()).toBe(true)
+      await wait(31 * 60_000)
+      textsSent = []
+      desktopWrites(F, B, 'Beta six.')
+      await wait(3000)
+      expect(textsSent.sort()).toEqual([A, B].sort())
+      textsSent = []
+      await wait(31 * 60_000)
+      desktopWrites(F, B, 'Beta ten.')
+      await wait(3000)
+      expect(textsSent).toEqual([B])
+      expect(await copyOf(A)).toMatchObject({ text: 'Alpha one, two and three.' })
+    })
+
+    it('an answer without a text for another hash than the one sent changes no copy', async () => {
+      await copiedLongAgo()
+      const invoke = h.invoke
+      h.invoke = (channel, args) => (channel === 'novel:readFile' && args[1] === A ? Promise.resolve({ path: A, hash: 'other', same: true }) : invoke(channel, args))
+      desktopWrites(F, B, 'Beta six.')
+      await wait(3000)
+      expect(await copyOf(A)).toMatchObject({ text: 'Alpha one.', hash: hashOf('Alpha one.') })
+    })
+
+    it('another computer chosen while the phone’s copy is looked up: nothing is asked of it or kept', async () => {
+      await copiedLongAgo()
+      let go = (): void => undefined
+      const slow = new Promise<void>((r) => (go = r))
+      const get = db.get
+      db.get = async <T>(key: string) => {
+        if (key.startsWith('file')) await slow
+        return get<T>(key)
+      }
+      desktopWrites(F, B, 'Beta six.')
+      await wait(3000)
+      await choose('pc2')
+      h.connected = true
+      go()
+      await wait(3000)
+      expect(reads()).toEqual([])
+      expect((await db.keys('file')).filter((k) => k.includes('pc2'))).toEqual([])
     })
   })
 

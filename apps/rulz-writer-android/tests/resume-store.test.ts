@@ -57,7 +57,9 @@ describe('where was I', () => {
     store.getState().setPlace('k', place)
     store.getState().setPlace('k', { ...place, scrollTop: 5 })
     expect(h.writes).toBe(0)
-    await vi.advanceTimersByTimeAsync(600)
+    await vi.advanceTimersByTimeAsync(14_000)
+    expect(h.writes).toBe(0)
+    await vi.advanceTimersByTimeAsync(1100)
     expect(h.writes).toBe(1)
   })
 

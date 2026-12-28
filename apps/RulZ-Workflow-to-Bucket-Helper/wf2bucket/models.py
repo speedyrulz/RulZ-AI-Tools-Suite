@@ -178,13 +178,12 @@ class CandidateFinder:
         with self._manager_lock:   # one thread reads the list, the others wait until all of it is there
             if self._manager is None:
                 data = self.fetch(MANAGER_MODELS_URL, 86400, 60) or {}
+                models = data.get("models") if isinstance(data, dict) else None
                 urls: dict[str, list[str]] = {}
-                try:
-                    for m in data["models"]:
-                        if m.get("filename") and m.get("url"):
-                            urls.setdefault(m["filename"], []).append(m["url"])
-                except (AttributeError, KeyError, TypeError):
-                    pass   # not the list we know: go on with what was read
+                for m in models if isinstance(models, list) else []:
+                    name, url = (m.get("filename"), m.get("url")) if isinstance(m, dict) else (None, None)
+                    if name and url and isinstance(name, str) and isinstance(url, str):   # (else not an entry we know)
+                        urls.setdefault(name, []).append(url)
                 self._manager = urls
         return self._manager.get(base, [])
 

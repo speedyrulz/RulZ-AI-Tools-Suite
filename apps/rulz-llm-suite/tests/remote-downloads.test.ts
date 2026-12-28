@@ -91,7 +91,9 @@ ${this.sh('tail -n 20 $T/bg*.out 2>&1; ls -la $T $RZ_ROOT/models/*/ 2>&1; cat $T
  * Plays Hugging Face and its storage: serves $T/srv/<name>. A resolve (a ranged request for byte 0 that prints the final
  * address) answers 206 and a numbered signed address; a ranged request with the newest number gets its bytes. Switches:
  * FAKE_NORANGE (200 to a range), FAKE_403_AT=n (the nth ranged request revokes every address so far), FAKE_SHORT (the
- * first chunk is one byte short), FAKE_FLAKY (the first three requests of every chunk fail), FAKE_SLEEP (each request takes that long), FAKE_CODE (every request fails with it).
+ * first chunk is one byte short), FAKE_FLAKY (the first three requests of every chunk fail, counted once the bytes before
+ * it are in the part file: a chunk asked for early is dropped again when the one before it fails, sooner or later), FAKE_SLEEP
+ * (each request takes that long), FAKE_CODE (every request fails with it).
  */
 const FAKE_CURL = bash`
 #!/bin/bash
@@ -123,7 +125,7 @@ if [ -n "$range" ]; then
   if [ -n "$FAKE_NORANGE" ]; then code 200; exit 63; fi
   if [ -n "$FAKE_RANGE_FAIL" ]; then code 503; exit 22; fi
   a=@{range%-*}; b=@{range#*-}
-  if [ -n "$FAKE_FLAKY" ]; then echo x >>"$T/try.$a"; [ "$(wc -l <"$T/try.$a")" -le 3 ] && { code 503; exit 22; }; fi
+  if [ -n "$FAKE_FLAKY" ]; then touch "$T/try.$a"; [ "$(stat -c%s "$RZ_ROOT/models/m1/$name.part")" = "$a" ] && echo x >>"$T/try.$a"; [ "$(wc -l <"$T/try.$a")" -le 3 ] && { code 503; exit 22; }; fi
   mkdir -p "$T/act.$$"; ls -d "$T"/act.* | wc -l >>"$T/par.log"
   echo "$a" >>"$T/offsets.log"
   len=$((b-a+1)); [ -n "$FAKE_SHORT" ] && [ ! -f "$T/short" ] && { touch "$T/short"; len=$((len-1)); }

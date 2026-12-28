@@ -92,8 +92,12 @@ export interface IpcInvoke {
   'models:reloadMode': (model: string, mode: AgentMode) => ModelModes
 
   'projects:recent': () => ProjectInfo[]
-  /** The project open right now, if any (the phone picks up where the computer is). */
-  'projects:current': () => ProjectState | null
+  /**
+   * The project open right now, if any (the phone picks up where the computer is). `outputs` leaves out the output of steps,
+   * most of a long project's size: 'last' keeps only the newest task's, 'none' keeps none. Step.outputLeft marks where one is
+   * missing, and task:stepOutput gives it. Older computers ignore `outputs` and send everything.
+   */
+  'projects:current': (opts?: { outputs?: 'last' | 'none' }) => ProjectState | null
   'projects:create': (name: string, parentDir: string | null) => ProjectState
   'projects:open': (path: string) => ProjectState
   'projects:forget': (path: string) => ProjectInfo[]
@@ -146,6 +150,8 @@ export interface IpcInvoke {
   'review:stop': (projectPath: string) => void
   /** "Fix these" under a report: a normal task built from its problem lines (this computer only). */
   'review:fix': (projectPath: string, taskId: string) => void
+  /** The output of a step that came without it (Step.outputLeft). */
+  'task:stepOutput': (projectPath: string, taskId: string, stepId: string) => string
   'files:diff': (projectPath: string, taskId: string, path: string) => FileDiff
   /** The open project's files, read-only (phone Files tab). `dir` is relative to the project ("" = its folder). */
   'files:list': (projectPath: string, dir: string) => ProjectFileListing

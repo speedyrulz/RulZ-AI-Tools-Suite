@@ -15,6 +15,7 @@ import {
   type RagHit
 } from '@shared/rag'
 import { cutAt } from '@shared/tools'
+import { retryTransient } from '../novel/files'
 import type { OfficeText } from '../pdf/office'
 import { readJson } from '../util/jsonFile'
 import { htmlToText } from '../web/html'
@@ -310,7 +311,7 @@ export class RagService {
       await fs.mkdir(this.deps.dataDir, { recursive: true })
       const tmp = `${this.listPath}.${randomBytes(3).toString('hex')}.tmp`
       await fs.writeFile(tmp, text)
-      await fs.rename(tmp, this.listPath)
+      await retryTransient(() => fs.rename(tmp, this.listPath))
     }).catch(() => undefined)
     return this.saving
   }
@@ -670,11 +671,17 @@ export class RagService {
         await writeVectors(join(this.dir(id), `vectors.bin.${tmp}`), vecs, next.dim)
         const flat = flatten(vecs, next.dim)
         await writeIndex(join(this.dir(id), `index.json.${tmp}`), next)
-        // Should a rename fail, the next use reads what is on the disk.
-        this.unload(id)
         this.replacing(id)
-        await fs.rename(join(this.dir(id), `vectors.bin.${tmp}`), join(this.dir(id), 'vectors.bin'))
-        await fs.rename(join(this.dir(id), `index.json.${tmp}`), join(this.dir(id), 'index.json'))
+        try {
+          // Searches use the old index in memory meanwhile: Windows refuses to replace a file that one is reading.
+          for (const name of ['vectors.bin', 'index.json']) {
+            await retryTransient(() => fs.rename(join(this.dir(id), `${name}.${tmp}`), join(this.dir(id), name)))
+          }
+        } catch (e) {
+          // The next use reads what is on the disk.
+          this.unload(id)
+          throw e
+        }
         this.replacing(id)
         this.restUntil.set(id, Date.now() + (Date.now() - from) * CHECKPOINT_WAIT_FACTOR)
         this.damaged.delete(id)

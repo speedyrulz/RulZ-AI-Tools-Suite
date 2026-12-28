@@ -325,7 +325,7 @@ Each message then gets the parts of those files most related to it, placed befor
 
 - The embedding model runs in its own `llama-server` on the CPU by default (**GPU layers** 0), so the chat model keeps the GPUs.
 - The index lives in the app's data, and your files are only read.
-- The index updates when files change and, since 0.95.2, when the app starts. **Index again** does it by hand. In a big folder a change can take up to a minute to be found, unless you search the folder (since 0.108.1).
+- The index updates when files change and, since 0.95.2, when the app starts. **Index again** does it by hand. In a big folder a change can take up to a minute to be found; a search in the folder shortens that to about 5 seconds (since 0.108.1).
 - Hidden folders, `node_modules`, `.git` and build folders are skipped.
 - A message gets 6 parts by default (**Parts per message**), within a token budget you set (**Most tokens they take**, 3,000 by default).
 - **Try a search** in Settings shows what a message would get.

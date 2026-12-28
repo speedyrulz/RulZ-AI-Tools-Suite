@@ -99,7 +99,7 @@ describe('RemoteLink', () => {
     link.connect(computer, 'Pixel 9')
     expect(last().url).toBe('ws://100.88.114.32:7421/rulz-writer')
     last().open()
-    expect(last().sent).toEqual([{ t: 'hello', token: 'secret', device: 'Pixel 9', protocol: PHONE_PROTOCOL }])
+    expect(last().sent).toEqual([{ t: 'hello', token: 'secret', device: 'Pixel 9', protocol: PHONE_PROTOCOL, features: ['words'] }])
     last().reply({ t: 'welcome', protocol: PHONE_PROTOCOL, version: '0.26.0', name: 'jeff-ai' })
     expect(link.state).toEqual({ kind: 'connected', name: 'jeff-ai', version: '0.26.0' })
   })
