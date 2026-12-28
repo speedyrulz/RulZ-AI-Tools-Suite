@@ -1,10 +1,10 @@
-// The local ServerHandle: a llama-server child process on this PC, plus the pid file and orphan cleanup that only
+// The local ServerHandle: a llama-server (or Basalt) child process on this PC, plus the pid file and orphan cleanup that only
 // make sense for processes of this PC (docs/vast-design.md, section 7).
 import { spawn, type ChildProcess } from 'node:child_process'
 import { dirname } from 'node:path'
 import { readJson, writeJsonAtomic } from '../util/jsonFile'
 import { sendCtrlBreak } from './ctrlBreak'
-import { engineEnv, isPidAlive, killTree, llamaServerPids } from './process'
+import { engineEnv, isPidAlive, killTree, serverPids } from './process'
 import type { NormalClose, ServerExit, ServerHandle } from './serverHandle'
 
 /** How long stop() waits for llama-server to exit after the first kill, and again after a forced one. */
@@ -21,8 +21,12 @@ export interface LocalServerOptions {
   exe: string
   args: string[]
   port: number
-  /** Starts llama-server; injectable for tests. */
-  spawnServer?: (exe: string, args: string[]) => ChildProcess
+  /** The folder it runs in; its own when left out. */
+  cwd?: string
+  /** engineEnv() when left out. */
+  env?: NodeJS.ProcessEnv
+  /** Starts the server; injectable for tests. */
+  spawnServer?: (exe: string, args: string[], where: { cwd: string; env: NodeJS.ProcessEnv }) => ChildProcess
   /** Kills a server's process tree (`force` = synchronous); injectable for tests. */
   killProcess?: (proc: ChildProcess, force: boolean) => void
   /** Overrides the stop waits [first, after forcing] in ms; for tests. */
@@ -33,16 +37,10 @@ export interface LocalServerOptions {
   closeWaitMs?: [number, number]
 }
 
-/** Starts llama-server as a child process of the app. */
+/** Starts a model's server as a child process of the app. */
 export function startLocalServer(opts: LocalServerOptions): ServerHandle {
-  const proc = opts.spawnServer
-    ? opts.spawnServer(opts.exe, opts.args)
-    : spawn(opts.exe, opts.args, {
-        cwd: dirname(opts.exe),
-        env: engineEnv(),
-        windowsHide: true,
-        stdio: ['ignore', 'pipe', 'pipe']
-      })
+  const where = { cwd: opts.cwd ?? dirname(opts.exe), env: opts.env ?? engineEnv() }
+  const proc = opts.spawnServer ? opts.spawnServer(opts.exe, opts.args, where) : spawn(opts.exe, opts.args, { ...where, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
   return new LocalServerHandle(proc, opts.port, opts)
 }
 
@@ -216,17 +214,17 @@ async function askToClose(proc: ChildProcess): Promise<boolean> {
   return proc.kill('SIGTERM')
 }
 
-/** Writes the pids of the app's own llama-server processes, so a crash can be cleaned up after. Never throws. */
+/** Writes the pids of the app's own server processes, so a crash can be cleaned up after. Never throws. */
 export function savePidFile(path: string, pids: number[]): Promise<void> {
   return writeJsonAtomic(path, pids).catch(() => undefined)
 }
 
-/** Kills llama-server processes left behind if the app crashed last time. */
+/** Kills the servers (of llama.cpp and of Basalt) left behind if the app crashed last time. */
 export async function killOrphanProcesses(path: string): Promise<void> {
   // A locked PID file mustn't stop the app from starting; orphans then wait for the next start.
   const pids = await readJson<number[]>(path, []).catch(() => [] as number[])
   if (!pids.length) return
-  // One process listing for all of them; only PIDs still belonging to llama-server are killed.
-  const live = llamaServerPids()
+  // One process listing per program for all of them; only PIDs that still belong to one of the two are killed.
+  const live = new Set([...serverPids('llama-server'), ...serverPids('basalt')])
   for (const pid of pids) if (live.has(pid)) killTree(pid, true)
 }

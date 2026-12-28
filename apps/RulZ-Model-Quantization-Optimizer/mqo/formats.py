@@ -311,13 +311,14 @@ def activation_scale_nvfp4(x2d: torch.Tensor, amax=None) -> torch.Tensor:
 
 
 def emulated_linear(x: torch.Tensor, qw: QWeight, out_dtype: torch.dtype | None = None,
-                    act_amax=None) -> torch.Tensor:
+                    act_amax=None, weight: torch.Tensor | None = None) -> torch.Tensor:
     """``x @ W_q.T`` with the format's numerics, including activation quantization (any device).
 
     ``x`` is ``[..., in]``; returns ``[..., out]`` in ``out_dtype`` (default ``x.dtype``). No bias.
     ``act_amax`` (nvfp4 only) is the amax of the full activation of the call ``x`` was sampled
     from; the dynamic per-tensor activation scale is derived from it. int8 ignores it (its
-    activation scales are per row).
+    activation scales are per row). ``weight`` (nvfp4 only) is ``dequantize(qw)`` on ``x``'s device,
+    for a caller that multiplies by the same layer more than once.
     """
     eager = _eager()
     out_dtype = out_dtype or x.dtype
@@ -329,13 +330,11 @@ def emulated_linear(x: torch.Tensor, qw: QWeight, out_dtype: torch.dtype | None 
             out = eager.int8_linear(x2, q.qdata, q.tensors["weight_scale"], None, out_dtype,
                                     convrot=True, convrot_groupsize=qw.group)
         elif qw.fmt == NVFP4:
-            q = qw.to(x.device)
             m = x2.shape[0]
             scale = activation_scale_nvfp4(x2, act_amax)
             xq, xbs = eager.quantize_nvfp4(x2, scale, pad_16x=True)
             xd = eager.dequantize_nvfp4(xq, scale, xbs, torch.float32)[:m, : x2.shape[1]]
-            wd = eager.dequantize_nvfp4(q.qdata, q.tensors["weight_scale_2"], q.tensors["weight_scale"],
-                                        torch.float32)[: qw.shape[0], : qw.shape[1]]
+            wd = dequantize(qw.to(x.device)) if weight is None else weight
             out = (xd @ wd.t()).to(out_dtype)
         else:
             raise ValueError(f"no emulated linear for {qw.fmt!r}")

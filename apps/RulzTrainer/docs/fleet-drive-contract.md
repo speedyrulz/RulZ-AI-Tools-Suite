@@ -52,6 +52,9 @@ A rented machine belongs to a stranger. It gets no reusable credential, and noth
   dropped connection are waited out, then asked with `bytes */size`. 404 or 410: `expired`. 401 or 403: `refused`, with
   Google's reason word only.
 - No progress for 30 minutes ends it as `stalled`, so it cannot keep a rental awake.
+- Several small files in one call: `drive-put` takes `{"files": [...]}` and `drive-state` `{"paths": [...]}`, and both
+  answer `{"files": [...]}`, one state per file. One detached program sends the list, 4 files at a time; every state
+  file names it before the first upload. When one of the files is refused, none is started.
 - Allowed address: https, host `www.googleapis.com`, path under `/upload/drive/v3/files`. No redirect is followed.
 - Paths: the checks of `files` (below the job's folder, no symlink).
 - The snapshot reports `drive_running`.
@@ -59,7 +62,12 @@ A rented machine belongs to a stranger. It gets no reusable credential, and noth
 ## 4. The Fleet
 
 - The caller splits a run's kinds by destination. `pull()` keeps its meaning (to this PC). `drive_push(inst, key, kinds)`
-  is the Drive part, in its own lane `drive`, one file after the other, with an exclusion that holds across programs.
+  is the Drive part, in its own lane `drive`, with an exclusion that holds across programs.
+- Small files go together (`rulz_drive.send_small`: up to 50 files and 64 MB), all others one after the other. One call
+  asks Google for the ids; all records are written before the one `drive-put` that has the addresses; only the files that
+  `confirm` then shows are on record as saved. A file that is not simply done there (still missing, changed, no checksum
+  yet, a full Drive, an answer that cannot be used), and one whose upload was going when a program ended, goes the
+  single way (`send_file`), which asks Google about it first.
 - The run's record, all written by this PC:
   - `drive_pending: {path: {id, parent, name, kinds, size, mtime, sha256, began}}`, written before the address is sent.
     After a restart these are asked about first.

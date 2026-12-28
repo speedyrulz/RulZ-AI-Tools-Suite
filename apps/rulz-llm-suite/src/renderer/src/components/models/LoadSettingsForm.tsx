@@ -1,13 +1,11 @@
-import * as Collapsible from '@radix-ui/react-collapsible'
-import { ChevronRight, FolderSearch } from 'lucide-react'
-import { useState } from 'react'
+import { FolderSearch } from 'lucide-react'
+import { isBasalt } from '@shared/basalt'
 import { AUTO_DRAFT_TOKENS, draftFiles, draftTokensFor, fileName, resolveDraft } from '@shared/draft'
 import { splitArgs } from '@shared/engineOptions'
 import { isQuantizedKv } from '@shared/kv'
-import { breakersToText, textToBreakers } from '@shared/variety'
 import { parseTensorSplit, rebalanceSplit, toPercents } from '@shared/split'
 import type { AppMode } from '@shared/modes'
-import { KV_CACHE_TYPES, REASONING_EFFORTS, type DraftKind, type KvCacheType, type LoadConfig, type MemoryEstimate, type ModelEntry, type ModelSampling, type ReasoningEffort, type SidecarFile } from '@shared/types'
+import { KV_CACHE_TYPES, type DraftKind, type KvCacheType, type LoadConfig, type MemoryEstimate, type ModelEntry, type SidecarFile } from '@shared/types'
 import { invoke } from '../../lib/api'
 import { moeCacheAdvice, moeCacheKeepState, decensorState, moeCacheState, ngramSuffixState, NO_SUCH_OPTION } from '../../lib/engineOptions'
 import { useEngineOptions } from '../../lib/useEngineOptions'
@@ -16,12 +14,11 @@ import { ninferArtifactOfEntry, ninferCapacityNote } from '../../lib/remote'
 import { useApp } from '../../stores/app'
 import { useModels } from '../../stores/models'
 import { Field, IconButton, Input, NumberInput, Select, Slider, Switch, Textarea } from '../ui'
-import { EFFORT_LABELS } from '../chat/InferencePanel'
 import { AdapterPicker } from './AdapterPicker'
+import { BasaltLoadForm } from './BasaltLoadForm'
 import { EngineBuildPicker } from './EngineBuildPicker'
+import { AdvancedSection, ApiSampling, ContextLengthField, PresetChip, ThinkingSettings } from './loadFormParts'
 
-const MODE_NAMES = { writing: 'Writing', adventure: 'Adventure' } as const
-const CTX_PRESETS = [4096, 8192, 16384, 32768, 65536, 131072, 262144]
 const DRAFT_LABELS: Record<DraftKind, string> = { mtp: 'MTP', eagle3: 'EAGLE-3', dflash: 'DFlash', dspark: 'DSpark' }
 
 function draftLabel(d: SidecarFile): string {
@@ -32,15 +29,7 @@ function folderOf(path: string): string {
   return path.split(/[\\/]/).slice(-2, -1)[0] ?? ''
 }
 
-export function LoadSettingsForm({
-  model,
-  config,
-  onChange,
-  estimate,
-  remote,
-  hideApiSampling,
-  mode
-}: {
+interface LoadSettingsProps {
   /** The mode these settings are for, when the form knows it. */
   mode?: AppMode
   model: ModelEntry | null
@@ -52,7 +41,17 @@ export function LoadSettingsForm({
   estimate?: MemoryEstimate | null
   /** A model that runs on a vast.ai rental: the settings that name this PC's GPUs, threads, memory lock and template file are left out. */
   remote?: boolean
-}) {
+  /** Leaves the adapters of a Basalt model out: for runs that set a strength per request, which Basalt cannot do. */
+  hideBasaltAdapters?: boolean
+}
+
+/** The load settings of a model, or of all of them (no model): what the engine that runs it uses. */
+export function LoadSettingsForm(props: LoadSettingsProps) {
+  const { model } = props
+  return model && isBasalt(model) ? <BasaltLoadForm {...props} model={model} /> : <LlamaLoadForm {...props} />
+}
+
+function LlamaLoadForm({ model, config, onChange, estimate, remote, hideApiSampling, mode }: LoadSettingsProps) {
   const engine = useApp((s) => s.engine)
   const support = useEngineOptions()
   const cache = moeCacheState(config, support)
@@ -61,11 +60,6 @@ export function LoadSettingsForm({
   const decensor = decensorState(config, support)
   const hardware = useModels((s) => s.hardware)
   const library = useModels((s) => s.models)
-  const [advanced, setAdvanced] = useState(false)
-  const [samplingOpen, setSamplingOpen] = useState(false)
-  const setSampling = <K extends keyof ModelSampling>(key: K, value: ModelSampling[K]): void =>
-    set('sampling', { ...config.sampling, [key]: value })
-  const samplingSet = SAMPLING_FIELDS.filter((f) => config.sampling[f.key] !== null).length + (config.sampling.drySequenceBreakers !== null ? 1 : 0)
   const set = <K extends keyof LoadConfig>(key: K, value: LoadConfig[K]): void => onChange({ ...config, [key]: value })
   const kvAll = (t: KvCacheType): boolean =>
     config.cacheTypeK === t && config.cacheTypeV === t && config.draftCacheTypeK === t && config.draftCacheTypeV === t
@@ -92,40 +86,15 @@ export function LoadSettingsForm({
 
   return (
     <div className="space-y-4">
-      <Field
-        label="Context length"
+      <ContextLengthField
+        value={config.contextLength}
+        max={maxCtx}
         hint={model?.info?.contextLength || ninfer ? `Model supports ${formatTokens(maxCtx)} tokens` : undefined}
+        autoLabel="Auto (fit)"
+        onChange={(v) => set('contextLength', v)}
       >
-        <div className="flex items-center gap-3">
-          <Slider
-            value={config.contextLength ?? maxCtx}
-            min={512}
-            max={maxCtx}
-            step={512}
-            disabled={config.contextLength === null}
-            onChange={(v) => set('contextLength', v)}
-          />
-          <NumberInput
-            value={config.contextLength}
-            placeholder="Auto"
-            min={512}
-            max={maxCtx}
-            step={512}
-            onChange={(v) => set('contextLength', v === null ? null : Math.min(maxCtx, Math.max(512, Math.round(v))))}
-          />
-        </div>
-        <div className="flex flex-wrap gap-1">
-          <PresetChip active={config.contextLength === null} onClick={() => set('contextLength', null)}>
-            Auto (fit)
-          </PresetChip>
-          {CTX_PRESETS.filter((p) => p <= maxCtx).map((p) => (
-            <PresetChip key={p} active={config.contextLength === p} onClick={() => set('contextLength', p)}>
-              {formatTokens(p)}
-            </PresetChip>
-          ))}
-        </div>
         {room && <p className={cn('text-[11px]', room.warn ? 'text-warn' : 'text-faint')}>{room.text}</p>}
-      </Field>
+      </ContextLengthField>
 
       <Field label="GPU offload" hint={layers ? `${layers} layers` : undefined}>
         <div className="flex items-center gap-2">
@@ -511,198 +480,93 @@ export function LoadSettingsForm({
         </div>
       )}
 
-      <div className="space-y-2">
-        <Field
-          inline
-          label="Thinking"
-          hint="The model's default for requests that leave thinking on Auto, including chats and programs using the API server. A chat's own Thinking setting wins."
-        >
-          <Select className="w-28" value={config.thinking} onChange={(e) => set('thinking', e.target.value as LoadConfig['thinking'])}>
-            <option value="auto">Auto</option>
-            <option value="on">On</option>
-            <option value="off">Off</option>
-          </Select>
-        </Field>
-        {config.thinking !== 'off' && (
-          <>
-            <Field
-              inline
-              label="Reasoning effort"
-              hint="The model's chat template must accept the level, or every request fails (Qwen4, for example, takes low, high and xhigh)."
-            >
-              <Select className="w-40" value={config.reasoningEffort} onChange={(e) => set('reasoningEffort', e.target.value as ReasoningEffort)}>
-                {REASONING_EFFORTS.map((r) => (
-                  <option key={r} value={r}>
-                    {EFFORT_LABELS[r]}
-                  </option>
-                ))}
-              </Select>
-            </Field>
-            <Field inline label="Thinking budget" hint="Tokens of thinking before the answer is forced; empty = no limit">
-              <NumberInput
-                value={config.thinkingBudget}
-                placeholder="None"
-                min={0}
-                max={1_000_000}
-                step={256}
-                onChange={(v) => set('thinkingBudget', v === null ? null : Math.max(0, Math.min(1_000_000, Math.round(v))))}
-              />
-            </Field>
-          </>
-        )}
-        {(mode === 'writing' || mode === 'adventure') && (
-          <p className="text-[11px] text-faint">
-            {MODE_NAMES[mode]} sends every request with thinking off, so these settings only affect other programs that use this model.
-          </p>
-        )}
-      </div>
+      <ThinkingSettings
+        config={config}
+        onChange={onChange}
+        mode={mode}
+        effortHint="The model's chat template must accept the level, or every request fails (Qwen4, for example, takes low, high and xhigh)."
+      />
 
       {model && <AdapterPicker model={model} adapters={config.adapters ?? []} onChange={(a) => set('adapters', a)} remote={remote} />}
 
-      {!hideApiSampling && (
-        <Collapsible.Root open={samplingOpen} onOpenChange={setSamplingOpen}>
-          <Collapsible.Trigger className="flex items-center gap-1 text-xs font-medium text-muted hover:text-text">
-            <ChevronRight size={14} className={samplingOpen ? 'rotate-90 transition-transform' : 'transition-transform'} />
-            API server sampling{samplingSet > 0 && <span className="text-faint"> · {samplingSet} set{config.sampling.override ? ', override' : ''}</span>}
-          </Collapsible.Trigger>
-          <Collapsible.Content className="mt-3 space-y-1">
-            <p className="pb-1 text-[11px] text-faint">
-              Used by programs that reach this model through the API server, when a request leaves a value out. Empty = llama.cpp's
-              default. Chats and the app's modes use their own sampling settings, not these.
-            </p>
-            {SAMPLING_FIELDS.map((f) => (
-              <Field key={f.key} inline label={f.label} hint={f.hint}>
-                <NumberInput
-                  value={config.sampling[f.key]}
-                  placeholder={f.placeholder}
-                  min={f.min}
-                  max={f.max}
-                  step={f.step}
-                  onChange={(v) => setSampling(f.key, v === null ? null : Math.max(f.min, Math.min(f.max, f.integer ? Math.round(v) : v)))}
-                />
-              </Field>
-            ))}
-            <Field label="DRY sequence breakers" hint="One per line; empty = llama.cpp's own. Names added here are never penalised by DRY. Write a newline as \n">
-              <Textarea
-                rows={2}
-                className="font-mono text-xs"
-                placeholder={'\\n\n:\n"\n*'}
-                defaultValue={breakersToText(config.sampling.drySequenceBreakers ?? [])}
-                onBlur={(e) => {
-                  const list = textToBreakers(e.target.value)
-                  setSampling('drySequenceBreakers', list.length ? list : null)
-                }}
-              />
-            </Field>
-            <Field
-              inline
-              label="Override what programs send"
-              hint="Use the values above even when a request sets its own, e.g. Claude Code's temperature. Empty values still keep the request's"
-            >
-              <Switch checked={config.sampling.override} onCheckedChange={(v) => setSampling('override', v)} />
-            </Field>
-          </Collapsible.Content>
-        </Collapsible.Root>
-      )}
+      {!hideApiSampling && <ApiSampling sampling={config.sampling} onChange={(v) => set('sampling', v)} />}
 
-      <Collapsible.Root open={advanced} onOpenChange={setAdvanced}>
-        <Collapsible.Trigger className="flex items-center gap-1 text-xs font-medium text-muted hover:text-text">
-          <ChevronRight size={14} className={advanced ? 'rotate-90 transition-transform' : 'transition-transform'} />
-          Advanced
-        </Collapsible.Trigger>
-        <Collapsible.Content className="mt-3 space-y-1">
+      <AdvancedSection>
+        {!remote && (
+          <Field inline label="CPU threads" hint="Empty = automatic">
+            <NumberInput value={config.threads} placeholder="Auto" min={1} onChange={(v) => set('threads', v)} />
+          </Field>
+        )}
+        <Field inline label="Batch size" hint="Logical batch for prompt processing">
+          <NumberInput value={config.batchSize} placeholder="2048" min={1} onChange={(v) => set('batchSize', v)} />
+        </Field>
+        <Field inline label="Micro-batch size">
+          <NumberInput value={config.ubatchSize} placeholder="512" min={1} onChange={(v) => set('ubatchSize', v)} />
+        </Field>
+        <Field inline label="Parallel slots" hint="Concurrent requests sharing the context">
+          <NumberInput value={config.parallel} min={1} max={64} onChange={(v) => set('parallel', Math.max(1, Math.min(64, Math.round(v ?? 1))))} />
+        </Field>
+        <Field inline label="Seed" hint="Empty = random">
+          <NumberInput value={config.seed} placeholder="Random" onChange={(v) => set('seed', v === null ? null : Math.round(v))} />
+        </Field>
+        <Field inline label="Memory-map the model file (mmap)">
+          <Switch checked={config.useMmap} onCheckedChange={(v) => set('useMmap', v)} />
+        </Field>
+        {!remote && (
+          <Field inline label="Keep model in RAM (mlock)">
+            <Switch checked={config.useMlock} onCheckedChange={(v) => set('useMlock', v)} />
+          </Field>
+        )}
+        <div className="space-y-3 pt-2">
+          {!remote && model && <EngineBuildPicker value={config.engineDir ?? ''} onChange={(d) => set('engineDir', d)} />}
           {!remote && (
-            <Field inline label="CPU threads" hint="Empty = automatic">
-              <NumberInput value={config.threads} placeholder="Auto" min={1} onChange={(v) => set('threads', v)} />
+            <Field label="Chat template override" hint="Jinja file; empty = model's own template">
+              <div className="flex gap-1.5">
+                <Input value={config.chatTemplateFile} placeholder="None" onChange={(e) => set('chatTemplateFile', e.target.value)} />
+                <IconButton
+                  label="Browse"
+                  onClick={async () => {
+                    const p = await invoke('dialog:pickFile', {
+                      title: 'Choose a Jinja chat template',
+                      filters: [{ name: 'Jinja templates', extensions: ['jinja', 'j2', 'txt'] }]
+                    })
+                    if (p) set('chatTemplateFile', p)
+                  }}
+                >
+                  <FolderSearch size={15} />
+                </IconButton>
+              </div>
             </Field>
           )}
-          <Field inline label="Batch size" hint="Logical batch for prompt processing">
-            <NumberInput value={config.batchSize} placeholder="2048" min={1} onChange={(v) => set('batchSize', v)} />
+          <Field
+            label="Tensor overrides"
+            hint={
+              estimate?.cpuOverrideBytes && estimate.cpuOverrideBytes > (estimate.cpuTableBytes ?? 0)
+                ? `${formatBytes(estimate.cpuOverrideBytes - (estimate.cpuTableBytes ?? 0))} kept in RAM by these rules`
+                : '--override-tensor; one pattern=buffer rule per line, e.g. blk\\.(3[0-9])\\.ffn_.*_exps=CPU'
+            }
+          >
+            <Textarea
+              className="font-mono text-xs"
+              rows={2}
+              placeholder="exps=CPU"
+              value={config.overrideTensors}
+              onChange={(e) => set('overrideTensors', e.target.value)}
+            />
           </Field>
-          <Field inline label="Micro-batch size">
-            <NumberInput value={config.ubatchSize} placeholder="512" min={1} onChange={(v) => set('ubatchSize', v)} />
+          <Field label="Extra llama-server arguments">
+            <Input
+              className="font-mono text-xs"
+              placeholder="--no-warmup"
+              value={config.extraArgs}
+              onChange={(e) => set('extraArgs', e.target.value)}
+            />
           </Field>
-          <Field inline label="Parallel slots" hint="Concurrent requests sharing the context">
-            <NumberInput value={config.parallel} min={1} max={64} onChange={(v) => set('parallel', Math.max(1, Math.min(64, Math.round(v ?? 1))))} />
-          </Field>
-          <Field inline label="Seed" hint="Empty = random">
-            <NumberInput value={config.seed} placeholder="Random" onChange={(v) => set('seed', v === null ? null : Math.round(v))} />
-          </Field>
-          <Field inline label="Memory-map the model file (mmap)">
-            <Switch checked={config.useMmap} onCheckedChange={(v) => set('useMmap', v)} />
-          </Field>
-          {!remote && (
-            <Field inline label="Keep model in RAM (mlock)">
-              <Switch checked={config.useMlock} onCheckedChange={(v) => set('useMlock', v)} />
-            </Field>
-          )}
-          <div className="space-y-3 pt-2">
-            {!remote && model && <EngineBuildPicker value={config.engineDir ?? ''} onChange={(d) => set('engineDir', d)} />}
-            {!remote && (
-              <Field label="Chat template override" hint="Jinja file; empty = model's own template">
-                <div className="flex gap-1.5">
-                  <Input value={config.chatTemplateFile} placeholder="None" onChange={(e) => set('chatTemplateFile', e.target.value)} />
-                  <IconButton
-                    label="Browse"
-                    onClick={async () => {
-                      const p = await invoke('dialog:pickFile', {
-                        title: 'Choose a Jinja chat template',
-                        filters: [{ name: 'Jinja templates', extensions: ['jinja', 'j2', 'txt'] }]
-                      })
-                      if (p) set('chatTemplateFile', p)
-                    }}
-                  >
-                    <FolderSearch size={15} />
-                  </IconButton>
-                </div>
-              </Field>
-            )}
-            <Field
-              label="Tensor overrides"
-              hint={
-                estimate?.cpuOverrideBytes && estimate.cpuOverrideBytes > (estimate.cpuTableBytes ?? 0)
-                  ? `${formatBytes(estimate.cpuOverrideBytes - (estimate.cpuTableBytes ?? 0))} kept in RAM by these rules`
-                  : '--override-tensor; one pattern=buffer rule per line, e.g. blk\\.(3[0-9])\\.ffn_.*_exps=CPU'
-              }
-            >
-              <Textarea
-                className="font-mono text-xs"
-                rows={2}
-                placeholder="exps=CPU"
-                value={config.overrideTensors}
-                onChange={(e) => set('overrideTensors', e.target.value)}
-              />
-            </Field>
-            <Field label="Extra llama-server arguments">
-              <Input
-                className="font-mono text-xs"
-                placeholder="--no-warmup"
-                value={config.extraArgs}
-                onChange={(e) => set('extraArgs', e.target.value)}
-              />
-            </Field>
-          </div>
-        </Collapsible.Content>
-      </Collapsible.Root>
+        </div>
+      </AdvancedSection>
     </div>
   )
 }
-
-type SamplingKey = Exclude<keyof ModelSampling, 'override' | 'drySequenceBreakers'>
-const SAMPLING_FIELDS: { key: SamplingKey; label: string; hint: string; placeholder: string; min: number; max: number; step: number; integer?: boolean }[] = [
-  { key: 'temperature', label: 'Temperature', hint: 'Higher = more varied, lower = more predictable', placeholder: '0.8', min: 0, max: 5, step: 0.05 },
-  { key: 'topK', label: 'Top K', hint: 'Pick only from this many likeliest tokens; 0 = off', placeholder: '40', min: 0, max: 1000, step: 1, integer: true },
-  { key: 'topP', label: 'Top P', hint: 'Pick from the likeliest tokens that add up to this share', placeholder: '0.95', min: 0, max: 1, step: 0.01 },
-  { key: 'minP', label: 'Min P', hint: 'Drop tokens far less likely than the top one', placeholder: '0.05', min: 0, max: 1, step: 0.01 },
-  { key: 'repeatPenalty', label: 'Repeat penalty', hint: '1 = off; higher discourages repeating recent text', placeholder: '1.0', min: 0, max: 5, step: 0.05 },
-  { key: 'presencePenalty', label: 'Presence penalty', hint: 'Above 0 nudges toward new topics', placeholder: '0', min: -2, max: 2, step: 0.1 },
-  { key: 'dryMultiplier', label: 'DRY multiplier', hint: '0 = off; around 0.8 stops the model repeating earlier phrases', placeholder: '0', min: 0, max: 5, step: 0.1 },
-  { key: 'dryBase', label: 'DRY base', hint: 'How fast the penalty grows with the length of the repeat', placeholder: '1.75', min: 1, max: 10, step: 0.05 },
-  { key: 'dryAllowedLength', label: 'DRY allowed length', hint: 'Repeats up to this many tokens are not penalised', placeholder: '2', min: 1, max: 1000, step: 1, integer: true },
-  { key: 'dryPenaltyLastN', label: 'DRY look-back', hint: 'Tokens to look back over; -1 = the whole context', placeholder: '-1', min: -1, max: 1000000, step: 1, integer: true },
-  { key: 'xtcProbability', label: 'XTC probability', hint: '0 = off; around 0.5 now and then skips the likeliest tokens for fresher wording', placeholder: '0', min: 0, max: 1, step: 0.05 },
-  { key: 'xtcThreshold', label: 'XTC threshold', hint: 'Only tokens above this chance can be skipped; above 0.5 turns XTC off', placeholder: '0.1', min: 0, max: 1, step: 0.01 }
-]
 
 /** Extra arguments that set what "Fill one GPU first" works out; they win over it. */
 const FILL_FLAGS = new Set(['--tensor-split', '-ts', '--n-gpu-layers', '-ngl', '--gpu-layers', '--ctx-size', '-c', '--split-mode', '-sm', '--device', '-dev', '--main-gpu', '-mg'])
@@ -825,22 +689,5 @@ function KvSelect({ value, onChange }: { value: KvCacheType; onChange: (v: KvCac
         </option>
       ))}
     </Select>
-  )
-}
-
-function PresetChip({ active, onClick, children }: { active: boolean; onClick: () => void; children: React.ReactNode }) {
-  return (
-    <button
-      type="button"
-      aria-pressed={active}
-      onClick={onClick}
-      className={
-        active
-          ? 'rounded border border-accent/50 bg-accent-soft px-1.5 py-px text-[11px] text-accent-text'
-          : 'rounded border border-border px-1.5 py-px text-[11px] text-muted hover:bg-hover hover:text-text'
-      }
-    >
-      {children}
-    </button>
   )
 }

@@ -75,6 +75,7 @@ Version 1.14.0 brings a preview of the new RulZ look. Click **Try the new UI** a
 
 | Version | Highlights |
 | --- | --- |
+| **1.26.4** | **Speed fix from an audit.** Watching a [transfer to vast.ai](HF-Manager-Sending-to-vast.ai) uses about 30 MB of upload an hour instead of 77 (calculated). |
 | **1.26.3** | **Speed fixes from an audit.** Ticking a file in the file picker is faster in folders with thousands of files. |
 | **1.26.2** | **Fixes from an audit of the screens.** Files and folders open with the keyboard in the file browser and the pickers, and buttons, tick boxes and switches show when they have it. Icon buttons and the tick boxes of rows have names for screen readers. |
 | **1.26.1** | **Fixes from an audit.** A zip made with **Through the browser** no longer gets lost when you leave the page or the connection drops: press **Save** on its card in Activity. In **Send to vast.ai**, looking at the Hugging Face cache layout and going back no longer leaves your files going into the cache folder. Downloads with very long folder and file names no longer end in red on Windows. Sending a repo plus one of its folders downloads the shared files once. |

@@ -23,6 +23,10 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
 import dev.rulz.comfyremote.ImageLoader
 
+/** What stands in the place of a picture that is not there: the file's type, or why there is none. */
+internal fun missingImageText(name: String?, failed: Boolean): String =
+    name.orEmpty().substringAfterLast('.', "").uppercase().take(5).ifEmpty { if (failed) "Could not load" else "—" }
+
 /** An image from the server, scaled to at most [maxPx] while decoding. A spinner until it arrives. */
 @Composable
 fun RemoteImage(
@@ -50,7 +54,7 @@ fun RemoteImage(
         Box(modifier.background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
             if (done || url == null) {
                 Text(
-                    contentDescription?.substringAfterLast('.')?.uppercase()?.take(5) ?: "—",
+                    missingImageText(contentDescription, failed = done),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

@@ -28,7 +28,7 @@ export function modelKey(nameOrId: string): string {
   if (isCloudModelId(nameOrId)) return nameOrId.toLowerCase()
   return (nameOrId.split(/[\\/]/).at(-1) ?? '')
     .toLowerCase()
-    .replace(/\.gguf$/, '')
+    .replace(/\.gguf$|(?:-01)?\.basalt$/, '')
     .replace(/-\d{5}-of-\d{5}$/, '')
     .replace(/[^a-z0-9._-]+/g, '-')
 }

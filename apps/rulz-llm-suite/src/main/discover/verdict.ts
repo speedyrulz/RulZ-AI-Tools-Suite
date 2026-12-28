@@ -1,9 +1,15 @@
 // The fit verdict: the start of a remote GGUF is read with HTTP Range requests, parsed with the same GGUF code My Models
-// uses, and rated with estimateMemory against the free GPU memory. No download, no Electron.
+// uses, and rated with estimateMemory against the free GPU memory. A Basalt pack is not rated that way, because only Basalt
+// can work out what it needs, and only once the file is here: its verdict says what its header and this PC tell already.
+// No download, no Electron.
+import { isBlackwellName } from '@shared/basalt'
+import { DEFAULT_LOAD_CONFIG } from '@shared/defaults'
 import type { DiscoverChoice, DiscoverVerdict, DiscoverFit } from '@shared/discover'
-import type { GgufInfo, LoadConfig, MemoryEstimate, ModelEntry } from '@shared/types'
+import type { GgufInfo, GpuEstimate, LoadConfig, MemoryEstimate, ModelEntry } from '@shared/types'
+import { BASALT_HEAD_BYTES, parseBasaltHeader, type BasaltHeader } from '../basalt/pack'
 import { infoFromHeaders, NeedMoreBytes, parseGgufBuffer, type GgufHeader } from '../models/gguf'
 import { displayName } from '../models/library'
+import type { DiskRoom } from './downloads'
 import { hubFailure, hubGet, resolveUrl, type HubDeps } from './hub'
 
 const MiB = 1024 * 1024
@@ -104,6 +110,62 @@ export function rate(estimate: MemoryEstimate, basis: 'header' | 'fileSize'): { 
   }
 }
 
+// ---------- Basalt packs ----------
+
+/** A card as the memory estimate lists it. */
+type Card = Pick<GpuEstimate, 'name' | 'freeBytes'>
+
+const shortName = (name: string): string => name.replace(/^NVIDIA\s+(?:GeForce\s+)?/i, '')
+
+type Rating = { state: DiscoverFit; reason: string }
+
+/** The rating of any pack on a PC whose `cards` do not include one that Basalt runs on. */
+const noCard = (cards: Card[]): Rating => ({
+  state: 'cannotRun',
+  reason: `Basalt needs an RTX 50-series card, and ${cards.length ? `this PC has none (${cards.map((c) => shortName(c.name)).join(', ')})` : 'no NVIDIA card was found on this PC'}.`
+})
+
+/** What the disk alone says about a pack; null = nothing speaks against it. */
+function rateRoom(room: DiskRoom): Rating | null {
+  if (!room.needBytes) return { state: 'unknown', reason: 'This pack is on this PC already. Its load settings in My Models show how well it fits.' }
+  if (room.enough) return null
+  return { state: 'wontFit', reason: `Not enough free disk space: ${gib(room.needBytes)} to download, ${gib(room.freeBytes ?? 0)} free on the drive of the models folder.` }
+}
+
+/**
+ * What the pack's section table says about this PC. It gives the size of the expert weights, which can stay in RAM, but not
+ * how much of the rest goes to the card: some tables are read from the disk. So this never says that a pack fits. Pure;
+ * unit-tested.
+ */
+export function ratePack(header: BasaltHeader, files: number, card: Card, freeRamBytes: number): Rating {
+  if (header.part) return { state: 'unknown', reason: `Not rated: this is file ${header.part + 1} of a split pack, and its first file is not in the repository.` }
+  if (header.extraParts + 1 !== files) {
+    return { state: 'unknown', reason: `Not rated: the pack says it has ${header.extraParts + 1} file${header.extraParts ? 's' : ''}, but the repository has ${files} with its name.` }
+  }
+  const name = shortName(card.name)
+  const experts = header.sections.reduce((sum, s) => sum + (s.name === 'experts' ? s.bytes : 0), 0)
+  if (!experts) {
+    return {
+      state: 'afterDownload',
+      reason: `Basalt runs on your ${name}. This model has no expert weights that could stay in RAM, so nearly all of it must fit in GPU memory (${gib(card.freeBytes)} free).`
+    }
+  }
+  // Basalt reads the experts that fit nowhere from the disk (2.8 tokens a second for DeepSeek in its documentation); Inkling 2 refuses to start.
+  if (experts > card.freeBytes + freeRamBytes) {
+    return {
+      state: 'wontFit',
+      reason: `Its expert weights alone (${gib(experts)}) are more than the free memory of your ${name} and the free RAM together (${gib(card.freeBytes + freeRamBytes)}). The rest would be read from the disk, which is very slow, and some models do not start that way.`
+    }
+  }
+  return {
+    state: 'afterDownload',
+    reason: `Basalt runs on your ${name}. Of the ${gib(experts)} of expert weights, what does not fit on the card (${gib(card.freeBytes)} free) stays in RAM (${gib(freeRamBytes)} free), which is slower.`
+  }
+}
+
+/** A model of no size: an estimate of it tells which cards this PC has and what is free, and nothing else. */
+const NOTHING: ModelEntry = { id: 'discover:pc', name: '', folder: '', path: '', files: [], sizeBytes: 0, info: null, modifiedAt: 0 }
+
 export interface VerdictDeps {
   hub: HubDeps
   /** The user's default load settings. */
@@ -118,8 +180,38 @@ const CACHE_MAX = 128
 
 export class VerdictService {
   private infos = new Map<string, GgufInfo>()
+  private packs = new Map<string, BasaltHeader>()
 
   constructor(private readonly deps: VerdictDeps) {}
+
+  /** What can be said about a Basalt pack before it is downloaded. Its header is read only when it can change the answer. */
+  async pack(repo: string, revision: string, choice: Pick<DiscoverChoice, 'id' | 'files' | 'sizeBytes'>, room: DiskRoom): Promise<DiscoverVerdict> {
+    // Every card, whatever the default load settings say about them: Basalt picks its own.
+    const pc = this.deps.fit(NOTHING, DEFAULT_LOAD_CONFIG)
+    const card = pc.perGpu.find((g) => isBlackwellName(g.name)) ?? null
+    const say = ({ state, reason }: Rating): DiscoverVerdict => ({
+      repo, revision, choiceId: choice.id, state, reason, basis: 'header', estimate: null, modelBytes: choice.sizeBytes,
+      freeVramBytes: card?.freeBytes ?? null, totalVramBytes: card?.totalBytes ?? null, contextLength: null, architecture: null, layers: null,
+      checkedAt: (this.deps.now ?? Date.now)()
+    })
+    if (!card) return say(noCard(pc.perGpu))
+    const disk = rateRoom(room)
+    if (disk) return say(disk)
+    const key = `${repo}@${revision}:${choice.id}`
+    let header = this.packs.get(key)
+    if (!header) {
+      try {
+        // The first file lists the sections of every file of a split pack.
+        header = parseBasaltHeader(await fetchPrefix(this.deps.hub, repo, revision, choice.files[0].path, BASALT_HEAD_BYTES))
+      } catch (err) {
+        const why = err instanceof Error ? err.message : String(err)
+        return say({ state: 'unknown', reason: `Not rated, because the pack's header could not be read. ${/^fetch failed$/i.test(why) ? 'The connection to Hugging Face failed.' : why}` })
+      }
+      if (this.packs.size >= CACHE_MAX) this.packs.delete(this.packs.keys().next().value as string)
+      this.packs.set(key, header)
+    }
+    return say(ratePack(header, choice.files.length, card, pc.freeRamBytes))
+  }
 
   async verdict(repo: string, revision: string, choice: DiscoverChoice): Promise<DiscoverVerdict> {
     const key = `${repo}@${revision}:${choice.id}`

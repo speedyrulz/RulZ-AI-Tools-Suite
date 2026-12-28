@@ -39,7 +39,8 @@ def sha(data: bytes) -> str:
 
 
 class FakeRemote:
-    """Plays Remote: agent() runs rulz_agent here in the install folder, run() understands rulz_files' put command."""
+    """Plays Remote: agent() runs rulz_agent here in the install folder, feed() understands rulz_files' put command (and
+    run(), for an empty file)."""
 
     def __init__(self, root: Path):
         self.root = root
@@ -67,23 +68,32 @@ class FakeRemote:
         return subprocess_result(code, out.getvalue().encode(), err.getvalue().encode())
 
     def run(self, shell, data=None, in_folder=True, retry=True, timeout=None):
-        assert retry is False, "a piece must not be retried by Remote.run: the offset would no longer match"
+        assert retry is False, "a put must not be retried by Remote.run: the offset would no longer match"
+        return subprocess_result(self.feed(shell, iter([data]), lambda: None), b"", b"")
+
+    def feed(self, shell, blocks, tick, stall=None):
         m = re.match(r"\{ P=(.+?); D=", shell)
         part = shlex.split(m.group(1))[0]
         offset = int(re.search(r'\)" = (\d+) \]', shell).group(1))
-        n = len(self.puts) + 1
-        self.puts.append((part, offset, len(data)))
+        self.puts.append((part, offset))
+        n = len(self.puts)
         path = self.root / part
         path.parent.mkdir(parents=True, exist_ok=True)
         path.touch(exist_ok=True)
         if path.stat().st_size != offset:
-            return subprocess_result(1, b"", b"")
-        if self.corrupt_puts and n <= self.corrupt_puts:
-            data = bytes([data[0] ^ 1]) + data[1:]
-        keep = self.put_faults.get(n)
-        with open(path, "ab") as f:
-            f.write(data if keep is None else data[:keep])
-        return subprocess_result(0 if keep is None else 255, b"", b"")
+            return 1
+        room, damage = self.put_faults.get(n), n <= self.corrupt_puts
+        with open(path, "ab", buffering=0) as f:
+            for data in blocks:
+                if damage:
+                    data, damage = bytes([data[0] ^ 1]) + data[1:], False
+                if room is not None and len(data) >= room:
+                    f.write(data[:room])
+                    return 255
+                f.write(data)
+                room = None if room is None else room - len(data)
+                tick()
+        return 0
 
 
 def subprocess_result(code, out, err):
@@ -97,6 +107,7 @@ def inst(tmp_path, monkeypatch):
     (tmp_path / "local dir").mkdir()  # a space in the local path
     monkeypatch.chdir(root)
     monkeypatch.setattr(rr, "STATE", tmp_path / "state")
+    monkeypatch.setattr(files, "BLOCK", 500)
     return root
 
 
@@ -163,46 +174,47 @@ def test_tree_digest_changes_with_content_and_ignores_hidden_files(local, inst):
 # ---------------------------------------------------------------- straight upload
 
 
-def test_a_file_goes_up_in_pieces_and_is_verified_and_skipped_next_time(inst, local):
+def test_a_file_goes_up_in_one_connection_and_is_verified_and_skipped_next_time(inst, local):
     path, payload = data_file(local)
     remote, seen = FakeRemote(inst), []
     out = files.upload_file(remote, path, progress=lambda d, t: seen.append((d, t)), piece=1000)
     dest = f"models/sent/{sha(payload)[:12]}/my_model_v2_.safetensors"
     assert out == {"kind": "file", "dest": dest, "size": 5500, "sha256": sha(payload), "skipped": False}
     assert (inst / dest).read_bytes() == payload and not (inst / (dest + ".part")).exists()
-    assert len(remote.puts) == 6 and [p[1] for p in remote.puts] == [0, 1000, 2000, 3000, 4000, 5000]
+    assert [p[1] for p in remote.puts] == [0]
     assert seen[-1] == (5500, 5500) and [d for d, _ in seen] == sorted(d for d, _ in seen)
+    assert len({d for d, _ in seen}) > 10  # said while it goes, not once at its end
     again = files.upload_file(remote, path, piece=1000)
-    assert again["skipped"] is True and len(remote.puts) == 6  # nothing sent: the record and the size agree
+    assert again["skipped"] is True and len(remote.puts) == 1  # nothing sent: the record and the size agree
 
 
 def test_a_dropped_connection_asks_how_much_arrived_and_goes_on(inst, local):
     path, payload = data_file(local)
     remote, sleeps = FakeRemote(inst), Sleeps()
-    remote.put_faults = {3: 400}  # the third piece drops after 400 of its 1000 bytes
+    remote.put_faults = {1: 2400}  # the connection drops after 2400 of the 5500 bytes
     out = files.upload_file(remote, path, piece=1000, sleep=sleeps)
     assert (inst / out["dest"]).read_bytes() == payload
-    assert [p[1] for p in remote.puts] == [0, 1000, 2000, 2400, 3400, 4400, 5400]  # went on from byte 2400, no resend
+    assert [p[1] for p in remote.puts] == [0, 2400]  # went on from byte 2400, no resend
     assert sleeps == [2]
     asked = [c for c in remote.agent_calls if c[0] == "file-state"]
     assert len(asked) == 2  # at the start and after the drop
 
 
-def test_a_piece_refused_for_its_offset_is_asked_about_again(inst, local):
+def test_a_put_refused_for_its_offset_is_asked_about_again(inst, local):
     path, payload = data_file(local, size=3000)
     remote, sleeps = FakeRemote(inst), Sleeps()
     (inst / "models" / "sent").mkdir(parents=True)
-    real_run = remote.run
+    real_feed = remote.feed
     state = {"first": True}
 
-    def run(shell, data=None, **kw):
+    def feed(shell, *args):
         if state.pop("first", False):  # a late write from an earlier dropped connection lands first
             part = f"models/sent/{sha(payload)[:12]}/my_model_v2_.safetensors.part"
             (inst / part).parent.mkdir(parents=True, exist_ok=True)
             (inst / part).write_bytes(payload[:500])
-        return real_run(shell, data, **kw)
+        return real_feed(shell, *args)
 
-    remote.run = run
+    remote.feed = feed
     out = files.upload_file(remote, path, piece=1000, sleep=sleeps)
     assert (inst / out["dest"]).read_bytes() == payload and sleeps  # exit 1 counted as a failure, state asked again
 
@@ -227,7 +239,7 @@ def test_a_dropped_agent_call_is_asked_again(inst, local):
 def test_a_copy_that_arrives_changed_is_sent_again_once_then_refused(inst, local):
     path, payload = data_file(local, size=1500)
     remote = FakeRemote(inst)
-    remote.corrupt_puts = 1  # the first piece of the first try is damaged
+    remote.corrupt_puts = 1  # the first try is damaged on its way
     out = files.upload_file(remote, path, piece=1000)
     assert (inst / out["dest"]).read_bytes() == payload  # file-done removed the bad part; the second try was whole
     remote2 = FakeRemote(inst)
@@ -238,18 +250,17 @@ def test_a_copy_that_arrives_changed_is_sent_again_once_then_refused(inst, local
     assert e.value.kind == "checksum"
 
 
-def test_cancel_stops_between_pieces_and_keeps_the_part(inst, local):
+def test_cancel_stops_in_the_middle_and_keeps_the_part(inst, local):
     path, payload = data_file(local)
-    remote, count = FakeRemote(inst), {"n": 0}
+    dest = f"models/sent/{sha(payload)[:12]}/my_model_v2_.safetensors"
+    part = inst / (dest + ".part")
 
     def cancel():
-        count["n"] += 1
-        return len(remote.puts) >= 2
+        return part.exists() and part.stat().st_size >= 2000
 
     with pytest.raises(files.Cancelled):
-        files.upload_file(remote, path, piece=1000, cancel=cancel)
-    dest = f"models/sent/{sha(payload)[:12]}/my_model_v2_.safetensors"
-    assert (inst / (dest + ".part")).stat().st_size == 2000
+        files.upload_file(FakeRemote(inst), path, piece=1000, cancel=cancel)
+    assert part.stat().st_size == 2000
     out = files.upload_file(FakeRemote(inst), path, piece=1000)  # a later send continues from 2000
     assert (inst / out["dest"]).read_bytes() == payload
 
@@ -257,14 +268,14 @@ def test_cancel_stops_between_pieces_and_keeps_the_part(inst, local):
 def test_a_local_file_that_changes_while_it_is_sent_is_refused(inst, local):
     path, _ = data_file(local, size=3000)
     remote = FakeRemote(inst)
-    real = remote.run
+    real = remote.feed
 
-    def run(shell, data=None, **kw):
-        out = real(shell, data, **kw)
+    def feed(*args):
+        out = real(*args)
         path.write_bytes(b"z" * 3000)
         return out
 
-    remote.run = run
+    remote.feed = feed
     with pytest.raises(files.FilesError) as e:
         files.upload_file(remote, path, piece=1000)
     assert e.value.kind == "local"

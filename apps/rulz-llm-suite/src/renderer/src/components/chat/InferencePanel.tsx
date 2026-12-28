@@ -12,7 +12,7 @@ import { useChat } from '../../stores/chat'
 import { modeDefaultsOf, useModels } from '../../stores/models'
 import { effectiveToolMode, findTool, tokensOf, useMcp } from '../../stores/mcp'
 import { useRag } from '../../stores/rag'
-import { NOT_SUPPORTED, supportsOf } from '../../lib/cloud'
+import { noDryText, NOT_SUPPORTED, onBasalt, supportsOf } from '../../lib/cloud'
 import { textToStops } from '../../lib/auditHelpers'
 import { formatCompact } from '../../lib/format'
 import { ConfirmDialog } from '../remote/ConfirmDialog'
@@ -36,15 +36,15 @@ export function SliderRow({
   max: number
   step: number
   onChange: (v: number) => void
-  /** The model does not honour this setting: shown but disabled. */
-  off?: boolean
+  /** The model does not honour this setting: shown but disabled, with the reason when it is more than "not supported". */
+  off?: boolean | string
 }) {
   return (
-    <Field label={label} hint={off ? NOT_SUPPORTED : hint}>
+    <Field label={label} hint={off ? (off === true ? NOT_SUPPORTED : off) : hint}>
       <div className="flex items-center gap-2.5">
-        <Slider value={value} min={min} max={max} step={step} onChange={onChange} disabled={off} />
+        <Slider value={value} min={min} max={max} step={step} onChange={onChange} disabled={!!off} />
         {/* Typed values keep to the slider's range: a repeat penalty of 0, say, wrecks the output. */}
-        <NumberInput className="w-18" value={value} min={min} max={max} step={step} disabled={off} onChange={(v) => onChange(Math.min(max, Math.max(min, v ?? min)))} />
+        <NumberInput className="w-18" value={value} min={min} max={max} step={step} disabled={!!off} onChange={(v) => onChange(Math.min(max, Math.max(min, v ?? min)))} />
       </div>
     </Field>
   )
@@ -64,8 +64,8 @@ function Section({ title, children, action }: { title: string; children: ReactNo
 
 /**
  * The core sampling controls of the chat panel; also used for a model's per-mode defaults. `limits` = max tokens, seed
- * and stop strings, which the Adventure and Writing modes set themselves. `supports` (an OpenRouter model) disables what the model
- * does not honour; undefined = every control is live.
+ * and stop strings, which the Adventure and Writing modes set themselves. `supports` (a model at OpenRouter or on Basalt) disables
+ * what the model does not honour; undefined = every control is live.
  */
 export function SamplingFields({
   sampling: s,
@@ -160,7 +160,8 @@ export function ThinkingFields({
               onChange={(v) => onChange('thinkingBudget', v === null ? null : Math.max(0, Math.round(v)))}
             />
           </Field>
-          {s.thinkingBudget !== null && (
+          {/* Basalt closes the thinking without a message of the user's. */}
+          {s.thinkingBudget !== null && !onBasalt(supports) && (
             <Field label="Budget message" hint="Added when the budget runs out">
               <Input
                 placeholder="Okay, time to give the answer."
@@ -231,7 +232,7 @@ export function VarietyFields({
   return (
     <>
       <SliderRow
-        off={noDry}
+        off={noDry && noDryText(supports)}
         label="DRY multiplier"
         hint="0 = off. Penalises text that would repeat an earlier passage; around 0.8 is typical"
         value={s.dryMultiplier}
@@ -257,7 +258,7 @@ export function VarietyFields({
       <SliderRow
         off={noXtc}
         label="XTC probability"
-        hint="0 = off. How often the likeliest tokens are skipped for fresher wording; around 0.5 is typical"
+        hint={`0 = off. How often the likeliest tokens are skipped for fresher wording; around 0.5 is typical${onBasalt(supports) ? '. Basalt then chooses among the 64 likeliest tokens' : ''}`}
         value={s.xtcProbability}
         min={0}
         max={1}
@@ -313,7 +314,7 @@ function TokenProbsSection() {
       >
         <Switch disabled={!hasChat} checked={on} onCheckedChange={(v) => mutate((c) => ({ ...c, tokenProbs: v || undefined }))} />
       </Field>
-      {on && toolsOn && <div className="text-[11px] text-warn-text">Tools are on: a reply that offers the model tools keeps no probabilities (llama-server sends none with tools).</div>}
+      {on && toolsOn && <div className="text-[11px] text-warn-text">Tools are on: a reply that offers the model tools keeps no probabilities.</div>}
     </Section>
   )
 }
@@ -442,7 +443,7 @@ export function InferencePanel() {
   const [presetName, setPresetName] = useState('')
   const [deleting, setDeleting] = useState<{ id: string; name: string } | null>(null)
   const [varietyOpen, setVarietyOpen] = useState(false)
-  // An OpenRouter model honours only some settings; the rest are greyed. Undefined for local and rented models.
+  // A model at OpenRouter or on Basalt honours only some settings; the rest are greyed. Undefined for the others.
   // The entry is picked from the store and the rest worked out here: a selector that makes a new object each time renders forever.
   // With no active model, the chat's own one is connected by the next message.
   const activeEntry = useModels((st) => st.models.find((m) => m.id === (st.activeModelId ?? current?.modelId)))

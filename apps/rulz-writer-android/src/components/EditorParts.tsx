@@ -125,7 +125,7 @@ function RemovedBanner({ store }: { store: EditorStore }) {
 function Banner({ icon, title, tone, children }: { icon: ReactNode; title: string; tone: 'warn'; children: ReactNode }) {
   return (
     <div className={cn('rounded-xl border p-3 text-[13.5px]', tone === 'warn' && 'border-warn/40 bg-warn/10 text-body')}>
-      <div className="mb-1 flex items-center gap-1.5 font-medium text-warn">
+      <div className="mb-1 flex items-center gap-1.5 font-medium text-warn-text">
         {icon} {title}
       </div>
       {children}

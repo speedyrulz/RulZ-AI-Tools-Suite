@@ -61,6 +61,8 @@ export function embedServerArgs(model: string, port: number, gpuLayers: number, 
 const TOO_LONG = /exceed_context_size|context size|too large to process/i
 class TooLongError extends Error {}
 
+const modelName = (path: string): string => basename(path).replace(/\.(?:gguf|basalt)$/i, '')
+
 export class ServerEmbedder implements Embedder {
   private proc: ChildProcess | null = null
   private running: { key: string; ready: Promise<string> } | null = null
@@ -74,7 +76,7 @@ export class ServerEmbedder implements Embedder {
 
   name(): string | null {
     const m = this.deps.model()
-    return m ? basename(m.path).replace(/\.gguf$/i, '') : null
+    return m ? modelName(m.path) : null
   }
 
   private start(model: EmbeddingModel): Promise<string> {
@@ -137,6 +139,8 @@ export class ServerEmbedder implements Embedder {
   async embed(texts: string[], signal?: AbortSignal): Promise<Float32Array[]> {
     const model = this.deps.model()
     if (!model) throw new Error('Choose an embedding model in Settings ▸ Document folders first.')
+    // Basalt makes no embeddings, and llama-server cannot open its files.
+    if (/\.basalt$/i.test(model.path)) throw new Error(`${modelName(model.path)} is a Basalt pack; document folders need a GGUF model. Choose another embedding model in Settings ▸ Document folders.`)
     this.busy++
     if (this.idle) clearTimeout(this.idle)
     try {

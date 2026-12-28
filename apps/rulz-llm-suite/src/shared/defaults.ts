@@ -67,7 +67,20 @@ export const DEFAULT_LOAD_CONFIG: LoadConfig = {
     xtcThreshold: null,
     override: false
   },
-  adapters: []
+  adapters: [],
+  basalt: {
+    gpu: null,
+    moreGpus: [],
+    gpuMode: 'peer',
+    kv: 'auto',
+    drafter: 'auto',
+    draftWindow: null,
+    vision: 'dynamic',
+    vramReserveMiB: null,
+    ramReserveMiB: null,
+    expertRamGiB: null,
+    conversationCacheMiB: 0
+  }
 }
 
 export const DEFAULT_SAMPLING: SamplingParams = {
@@ -147,6 +160,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     answerRoom: true,
     modelMap: []
   },
+  basalt: { folder: '', repo: 'jesdga95/basalt' },
   promptCache: { enabled: true, maxGB: 50 },
   re: DEFAULT_RE_SETTINGS,
   engineBuilds: [],

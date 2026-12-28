@@ -1,5 +1,6 @@
 import { ArrowLeft } from 'lucide-react'
-import { useEffect, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
+import { ForgetComputerSheet } from '../components/ForgetComputer'
 import { Button, Field, IconButton, Input, Switch, TopBar } from '../components/ui'
 import { cn, relativeTime } from '../lib/format'
 import { isNative } from '../lib/native'
@@ -50,7 +51,7 @@ function Notifications() {
         </Field>
       )}
       {prefs.finished && (permission === 'denied' || problem) && (
-        <div className="space-y-2 rounded-lg border border-warn/40 bg-warn/10 p-3 text-[14px] text-warn">
+        <div className="space-y-2 rounded-lg border border-warn/40 bg-warn/10 p-3 text-[14px] text-warn-text">
           <p>{problem || "Notifications are turned off for RulZ Render in Android's settings."}</p>
           {isNative && (
             <Button size="sm" onClick={openNotificationSettings}>
@@ -94,7 +95,7 @@ export function Settings() {
   const device = useLink((s) => s.device)
   const setDevice = useLink((s) => s.setDevice)
   const select = useLink((s) => s.select)
-  const remove = useLink((s) => s.remove)
+  const [forgetting, setForgetting] = useState(false)
 
   return (
     <div className="flex h-full flex-col">
@@ -119,13 +120,13 @@ export function Settings() {
               </div>
             </Field>
             <Field label="This phone's name" hint="Shown on the computer when this phone connects">
-              <Input defaultValue={device} onBlur={(e) => e.target.value.trim() !== device && void setDevice(e.target.value)} />
+              <Input aria-label="This phone's name" defaultValue={device} onBlur={(e) => e.target.value.trim() !== device && void setDevice(e.target.value)} />
             </Field>
             <Field label="Computer" hint={computer ? `${computer.name}, ${computer.host}:${computer.port}` : undefined}>
               <div className="flex flex-wrap gap-2">
                 <Button onClick={() => select(null)}>Switch computer</Button>
                 {computer && (
-                  <Button variant="ghost" className="text-danger" onClick={() => void remove(computer.id)}>
+                  <Button variant="ghost" className="text-danger" onClick={() => setForgetting(true)}>
                     Forget this computer
                   </Button>
                 )}
@@ -135,6 +136,7 @@ export function Settings() {
           </Section>
         </div>
       </div>
+      <ForgetComputerSheet computer={forgetting && computer ? computer : null} onClose={() => setForgetting(false)} />
     </div>
   )
 }

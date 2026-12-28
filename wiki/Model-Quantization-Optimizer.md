@@ -14,6 +14,10 @@ from a measurement and compare the result with the original.
   10 of the 50 blocks could go: 17.10 GB instead of 20.97 GB and 1.25 times the speed per step (see
   [Removing blocks](#removing-blocks)). In a comparison of several models each model can now use its own LoRA. The LPIPS
   score works again with torch 2.16, where it was missing from **Verify** and from comparisons.
+- **0.4.8**: Measuring the layers with nvfp4 takes less time, most of all for models with large layers and jobs with many
+  prompts. A layer's weights now go to the graphics card and are unpacked once, not again for every model call. On an
+  RTX 5060 Ti three very large layers with 64 calls take 0.10 instead of 0.59 seconds, and 1.5 to 0.3 seconds the way
+  cards without nvfp4 support measure. With small layers the gain is small. The scores are exactly the same.
 - **0.4.7**: Speed fixes from an audit. The Jobs page no longer reads the log of every finished job again every 1.5
   seconds: with 200 finished jobs one refresh takes 6 ms instead of 337 ms (measured on a Linux server's processor). The
   all-int8 reference and further builds of one job copy the layers that were just made instead of computing them again,

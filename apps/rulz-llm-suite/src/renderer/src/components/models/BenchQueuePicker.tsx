@@ -1,7 +1,7 @@
 import { useState } from 'react'
-import { BENCH_AXIS_NAMES, MAX_BENCH_RUNS, MAX_BENCH_SERIES } from '@shared/benchmark'
+import { axisName, MAX_BENCH_RUNS, MAX_BENCH_SERIES } from '@shared/benchmark'
 import type { ModelEntry } from '@shared/types'
-import { baseSummary, type QueueEntry } from '../../lib/bench'
+import { modelSummary, type QueueEntry } from '../../lib/bench'
 import { formatBytes } from '../../lib/format'
 import { Input } from '../ui'
 
@@ -55,8 +55,8 @@ export function BenchQueuePicker({
               </label>
               {entry && (
                 <div className="ml-5 text-[11px] text-faint">
-                  {entry.problem ? <span className="text-danger">{entry.problem}</span> : entry.base ? baseSummary(entry.base, buildLabels) : 'Reading the settings…'}
-                  {entry.leftOut.length > 0 && <div className="text-warn">Not varied for this model, which cannot use it: {entry.leftOut.map((k) => BENCH_AXIS_NAMES[k]).join(', ')}.</div>}
+                  {entry.problem ? <span className="text-danger">{entry.problem}</span> : entry.base ? modelSummary(entry.model, entry.base, buildLabels) : 'Reading the settings…'}
+                  {entry.leftOut.length > 0 && <div className="text-warn">Not varied for this model, which cannot use it: {entry.leftOut.map((k) => axisName(k, page.engine)).join(', ')}.</div>}
                 </div>
               )}
             </div>

@@ -1,8 +1,9 @@
 import { ChevronDown, Laptop, Plus, QrCode, Trash2 } from 'lucide-react'
 import { useState } from 'react'
+import { ForgetComputerSheet } from '../components/ForgetComputer'
 import { linkProblem } from '../components/LinkStatus'
 import { LogoWordmark } from '../components/Logo'
-import { Button, Field, IconButton, Input, Sheet, Spinner } from '../components/ui'
+import { Button, Field, IconButton, Input, Spinner } from '../components/ui'
 import { cleanHost, DEFAULT_PORT, parsePairingLink, validHost, validPort, type Computer } from '../lib/computers'
 import { cn } from '../lib/format'
 import { link } from '../lib/remote'
@@ -12,7 +13,6 @@ import { useLink } from '../stores/link'
 export function Computers() {
   const computers = useLink((s) => s.computers)
   const select = useLink((s) => s.select)
-  const remove = useLink((s) => s.remove)
   const [adding, setAdding] = useState(computers.length === 0)
   const [forget, setForget] = useState<Computer | null>(null)
 
@@ -55,27 +55,7 @@ export function Computers() {
         )}
       </div>
 
-      <Sheet
-        open={!!forget}
-        onOpenChange={(o) => !o && setForget(null)}
-        title={`Forget ${forget?.name}?`}
-        footer={
-          <>
-            <Button onClick={() => setForget(null)}>Cancel</Button>
-            <Button
-              variant="danger"
-              onClick={() => {
-                void remove(forget!.id)
-                setForget(null)
-              }}
-            >
-              Forget
-            </Button>
-          </>
-        }
-      >
-        <p className="px-4 pb-4 text-[15px] text-muted">To connect again later, scan the QR code in RulZ Render's Settings, Phone access, on the computer.</p>
-      </Sheet>
+      <ForgetComputerSheet computer={forget} onClose={() => setForget(null)} />
     </div>
   )
 }
@@ -127,7 +107,7 @@ function AddComputer({ onDone }: { onDone: () => void }) {
         <div className="space-y-4">
           <Field label="Pairing link" hint="If you copied the link from the computer, paste it here">
             <div className="flex gap-2">
-              <Input value={linkText} onChange={(e) => setLinkText(e.target.value)} placeholder="rulzstudio://pair?…" autoCapitalize="off" autoCorrect="off" />
+              <Input aria-label="Pairing link" value={linkText} onChange={(e) => setLinkText(e.target.value)} placeholder="rulzstudio://pair?…" autoCapitalize="off" autoCorrect="off" />
               <Button disabled={!linkText.trim()} onClick={fromLink}>
                 Use
               </Button>
@@ -135,16 +115,16 @@ function AddComputer({ onDone }: { onDone: () => void }) {
           </Field>
           <div className="text-center text-[13px] text-faint">or</div>
           <Field label="Address" hint="The Tailscale address shown on the computer">
-            <Input value={host} onChange={(e) => setHost(e.target.value)} placeholder="100.88.114.32" inputMode="url" autoCapitalize="off" autoCorrect="off" />
+            <Input aria-label="Address" value={host} onChange={(e) => setHost(e.target.value)} placeholder="100.88.114.32" inputMode="url" autoCapitalize="off" autoCorrect="off" />
           </Field>
           <Field label="Port">
-            <Input value={port} onChange={(e) => setPort(e.target.value)} inputMode="numeric" />
+            <Input aria-label="Port" value={port} onChange={(e) => setPort(e.target.value)} inputMode="numeric" />
           </Field>
           <Field label="Pairing code">
-            <Input value={token} onChange={(e) => setToken(e.target.value)} autoCapitalize="off" autoCorrect="off" spellCheck={false} />
+            <Input aria-label="Pairing code" value={token} onChange={(e) => setToken(e.target.value)} autoCapitalize="off" autoCorrect="off" spellCheck={false} />
           </Field>
           <Field label="Name" hint="Optional, e.g. Office PC">
-            <Input value={name} onChange={(e) => setName(e.target.value)} />
+            <Input aria-label="Name" value={name} onChange={(e) => setName(e.target.value)} />
           </Field>
           {error && <p className="text-[14px] text-danger">{error}</p>}
           <Button variant="primary" size="lg" className="w-full" onClick={fromFields}>

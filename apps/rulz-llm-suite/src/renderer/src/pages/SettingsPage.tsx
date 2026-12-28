@@ -4,14 +4,16 @@ import type { LoadConfig, SamplingParams } from '@shared/types'
 import { ThinkingFields, VarietyFields } from '../components/chat/InferencePanel'
 import { LoadSettingsForm } from '../components/models/LoadSettingsForm'
 import { IgnoredMachinesSection } from '../components/remote/IgnoredMachines'
+import { BasaltSection } from '../components/settings/BasaltSection'
 import { EngineUpdateSection } from '../components/settings/EngineUpdateSection'
 import { FastResumeSection } from '../components/settings/FastResumeSection'
+import { PathInput } from '../components/settings/PathInput'
 import { PhoneAccessSection } from '../components/settings/PhoneAccessSection'
 import { WebToolsSection } from '../components/settings/WebToolsSection'
 import { PythonToolSection } from '../components/settings/PythonToolSection'
 import { RagSection } from '../components/settings/RagSection'
 import { VoiceSection } from '../components/settings/VoiceSection'
-import { Button, Field, Input, Kbd, NumberInput, Select, Switch, Textarea } from '../components/ui'
+import { Button, Field, Kbd, NumberInput, Select, Switch, Textarea } from '../components/ui'
 import { usePageTarget } from '../hooks/usePageTarget'
 import { SHORTCUTS } from '../hooks/useShortcuts'
 import { invoke } from '../lib/api'
@@ -21,6 +23,7 @@ import { useApp } from '../stores/app'
 /** The page's sections in order, for the "On this page" links; each Card's id is its entry here. */
 const SECTIONS = [
   ['engine', 'Engine'],
+  ['basalt', 'Basalt'],
   ['models', 'Models'],
   ['load', 'Default load settings'],
   ['chats', 'New chats'],
@@ -50,24 +53,6 @@ function Card({ id, title, description, children }: { id: SectionId; title: stri
   )
 }
 
-/** Text input that saves on blur/Enter instead of on every keystroke. */
-function PathInput({ value, placeholder, onCommit }: { value: string; placeholder?: string; onCommit: (v: string) => void }) {
-  const [draft, setDraft] = useState(value)
-  useEffect(() => {
-    setDraft(value)
-  }, [value])
-  return (
-    <Input
-      className="font-mono text-xs"
-      value={draft}
-      placeholder={placeholder}
-      onChange={(e) => setDraft(e.target.value)}
-      onBlur={() => draft !== value && onCommit(draft.trim())}
-      onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
-    />
-  )
-}
-
 export function SettingsPage() {
   const settings = useApp((s) => s.settings)
   const engine = useApp((s) => s.engine)
@@ -94,7 +79,7 @@ export function SettingsPage() {
   }
   // Leaving the page saves what is still waiting.
   useEffect(() => () => flushLoad(), [])
-  usePageTarget('settings', (t) => t.view === 'engine' && document.getElementById('settings-engine')?.scrollIntoView({ block: 'start' }))
+  usePageTarget('settings', (t) => t.view === 'engine' && document.getElementById(t.id === 'basalt' ? 'settings-basalt' : 'settings-engine')?.scrollIntoView({ block: 'start' }))
 
   if (!settings) return null
 
@@ -175,7 +160,11 @@ export function SettingsPage() {
           )}
         </Card>
 
-        <Card id="models" title="Models" description="Folder scanned (recursively) for .gguf files. Changes are picked up automatically.">
+        <Card id="basalt" title="Basalt" description="A second engine for models on this PC. Your .gguf models go on running with llama.cpp.">
+          <BasaltSection />
+        </Card>
+
+        <Card id="models" title="Models" description="Folder scanned (recursively) for .gguf and .basalt files. Changes are picked up automatically.">
           <Field label="Models folder">
             <div className="flex gap-2">
               <PathInput value={settings.modelsDir} onCommit={(v) => v && void update({ modelsDir: v })} />

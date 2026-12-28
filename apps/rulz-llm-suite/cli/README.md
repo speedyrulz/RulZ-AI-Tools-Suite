@@ -21,7 +21,7 @@ rulz-llm chat MODEL [--system TEXT] [--mode coding|re] [--max-tokens N] [--tempe
 
 - **list** also shows cloud (OpenRouter) models as loaded, because they are available on demand.
 - **load** sends a one-token request to start the model and waits for it, up to `--timeout` (600 seconds by default).
-- **load --ctx / --gpu-layers** save the chat/default settings. They cannot be combined with `--mode coding` or `--mode re`, and mode-specific settings may override those defaults.
+- **load --ctx / --gpu-layers** save the chat/default settings. They cannot be combined with `--mode coding` or `--mode re`, and mode-specific settings may override those defaults. `--gpu-layers` is refused for a Basalt model.
 - **unload --all** targets loaded local models, not cloud and rental models.
 - **chat** reads a whole piped prompt, or runs an interactive conversation with `/clear` and `/exit`. Thinking is left out unless you add `--show-thinking`; it then goes to stderr.
 
