@@ -686,7 +686,14 @@ async function main(): Promise<void> {
     show: (note) => toaster.show(note)
   })
   const notificationHandlers = createNotificationHandlers(settings, toaster)
-  registerIpc(ipcMain, { ...handlers, ...phoneWindowHandlers(access), ...sendHandlers, ...likenessHandlers, ...presetHandlers, ...workflowHandlers, ...rentalHandlers, ...notificationHandlers }, (e) =>
+  // The window's own read of the job list restarts its notices. The phone calls `handlers`, and its notices are its own.
+  const windowQueue = {
+    'queue.list': () => {
+      jobsFeed.restart()
+      return handlers['queue.list']()
+    }
+  }
+  registerIpc(ipcMain, { ...handlers, ...windowQueue, ...phoneWindowHandlers(access), ...sendHandlers, ...likenessHandlers, ...presetHandlers, ...workflowHandlers, ...rentalHandlers, ...notificationHandlers }, (e) =>
     !!mainWindow && isTrustedSender(e as SenderEventLike, mainWindow.webContents.mainFrame, trustedPage())
   )
   registerMediaScheme(lib, inputs)

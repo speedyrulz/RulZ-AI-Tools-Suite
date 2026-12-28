@@ -35,6 +35,17 @@ describe('createJobsFeed', () => {
     expect(feed([])).toBeUndefined()
   })
 
+  it('names every job again once the window has read the whole list', () => {
+    const feed = createJobsFeed()
+    const list = [ended('a'), job('b')]
+    feed(list)
+    feed.restart()
+    expect(feed(list)).toEqual({ ids: ['a', 'b'], changed: list })
+    expect(feed(list)).toBeUndefined()
+    feed.restart()
+    expect(feed([])).toEqual({ ids: [], changed: [] }) // the window may have read jobs that are gone now
+  })
+
   it('a job that comes back after it left is sent again', () => {
     const feed = createJobsFeed()
     const a = ended('a')
@@ -113,6 +124,28 @@ describe('the job store', () => {
     h.fake.fake.sendJobs({ changed: [over(state.jobs[0])] })
     await vi.waitFor(() => expect(useJobs.getState().jobs).toEqual(state.jobs))
     expect(list).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not go on showing what it read between two notices when that is over again', async () => {
+    const h = await boot()
+    stop = startEvents()
+    const { state } = h.fake.fake
+    const feed = createJobsFeed()
+    const tell = (): void => {
+      const change = feed(over(state.jobs))
+      if (change) h.fake.fake.sendJobs(over(change))
+    }
+    // as the main process answers the window (index.ts)
+    vi.spyOn(h.fake.queue, 'list').mockImplementation(async () => (feed.restart(), over(state.jobs)))
+    const first = state.jobs[0]
+    state.jobs[0] = { ...first, waitReason: 'one is busy' }
+    tell()
+    state.jobs[0] = { ...first, waitReason: 'one is offline' }
+    await useJobs.getState().load() // after a retry, or a reload of the page
+    expect(useJobs.getState().jobs[0].waitReason).toBe('one is offline')
+    state.jobs[0] = { ...first, waitReason: 'one is busy' }
+    tell()
+    expect(useJobs.getState().jobs).toEqual(state.jobs)
   })
 
   it('a notice that overtakes the answer of queue.list is not lost', async () => {

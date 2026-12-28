@@ -9,11 +9,19 @@ export interface JobsChange {
   changed: Job[]
 }
 
-/** Makes the notices from the full lists the scheduler gives. Undefined when nothing changed since the last one. */
-export function createJobsFeed(): (jobs: Job[]) => JobsChange | undefined {
+export interface JobsFeed {
+  /** The notice about this list. Undefined when nothing changed since the last one. */
+  (jobs: Job[]): JobsChange | undefined
+  /** The window reads the whole list: the next notice names every job. What it reads may be over again before that notice,
+   *  which would otherwise see no change since the last one, and the window would go on showing it. */
+  restart(): void
+}
+
+/** Makes the notices from the full lists the scheduler gives. */
+export function createJobsFeed(): JobsFeed {
   let sent = new Map<string, Job | string>()
-  let order: string[] = []
-  return (jobs) => {
+  let order: string[] | undefined
+  const notice = (jobs: Job[]): JobsChange | undefined => {
     const marks = new Map<string, Job | string>()
     const changed: Job[] = []
     for (const job of jobs) {
@@ -23,12 +31,18 @@ export function createJobsFeed(): (jobs: Job[]) => JobsChange | undefined {
       marks.set(job.id, mark)
     }
     const ids = jobs.map((j) => j.id)
-    const same = ids.length === order.length && ids.every((id, i) => id === order[i])
+    const before = order
+    const same = ids.length === before?.length && ids.every((id, i) => id === before[i])
     sent = marks
     order = ids
     if (same && changed.length === 0) return undefined
     return same ? { changed } : { ids, changed }
   }
+  const restart = (): void => {
+    sent = new Map()
+    order = undefined
+  }
+  return Object.assign(notice, { restart })
 }
 
 /** The list after a notice: jobs that did not change stay the same objects. Null when the notice is about a job this list
