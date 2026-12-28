@@ -33,7 +33,7 @@ import { KV_CACHE_TYPES, type EngineBuildChoice, type LoadConfig, type ModelEntr
 /** Result of reading a typed list of whole numbers. */
 export interface NumberList {
   numbers: number[]
-  /** Entries that are not whole numbers in range, as typed. */
+  /** Entries that are not numbers of the wanted kind in range, as typed. */
   bad: string[]
 }
 
@@ -53,6 +53,19 @@ export function parseNumberList(text: string, min = 1): NumberList {
       continue
     }
     if (!numbers.includes(n)) numbers.push(n)
+  }
+  return { numbers, bad }
+}
+
+/** Reads "0.35, 0.45": decimal numbers from min to max, with commas, semicolons or spaces between them. Duplicates are dropped. */
+export function parseDecimalList(text: string, min: number, max: number): NumberList {
+  const numbers: number[] = []
+  const bad: string[] = []
+  for (const raw of text.split(/[\s,;]+/)) {
+    if (!raw) continue
+    const n = /^(\d+(\.\d+)?|\.\d+)$/.test(raw) ? Number(raw) : NaN
+    if (!(n >= min && n <= max)) bad.push(raw)
+    else if (!numbers.includes(n)) numbers.push(n)
   }
   return { numbers, bad }
 }
@@ -84,6 +97,8 @@ export interface AxisSpec {
   /** Whether typed numbers are allowed, with the smallest accepted one. */
   numbers: boolean
   min: number
+  /** Typed numbers may have decimals, up to this one; absent = whole numbers. */
+  decimalMax?: number
   numberHint: string
   /** Typed limits in GB for the ticked "Fill GPU n first" choices (see parseLimitList). */
   limits?: boolean
@@ -133,6 +148,14 @@ export const AXIS_SPECS: Record<BenchAxisKey, AxisSpec> = {
     numbers: true,
     min: 1,
     numberHint: 'Tokens drafted per step, e.g. 2, 3'
+  },
+  draftPMin: {
+    key: 'draftPMin',
+    choices: [{ id: 'default', label: 'Default' }],
+    numbers: true,
+    min: 0,
+    decimalMax: 1,
+    numberHint: '0 to 1, e.g. 0.35, 0.45'
   },
   ngramSuffix: {
     key: 'ngramSuffix',
@@ -245,6 +268,7 @@ export function defaultBenchForm(): BenchForm {
       cpuMoe: a(['off', 'all']),
       cacheType: a(['f16', 'q8_0']),
       draft: a(['off'], '2, 3'),
+      draftPMin: a(['default'], '0.35, 0.45'),
       ngramSuffix: a(['off', 'on']),
       contextLength: a(['auto'], '8192, 32768'),
       batchSize: a(['default'], '512, 2048'),
@@ -262,12 +286,12 @@ export function defaultBenchForm(): BenchForm {
 }
 
 /**
- * The settings this model can vary: MoE offload only for expert models, draft tokens only with a draft, the GPU spread only with
+ * The settings this model can vary: MoE offload only for expert models, the draft settings only with a draft, the GPU spread only with
  * two or more GPUs, and the llama.cpp build only when the app offers more than one working build.
  */
 export function availableAxes(model: { moe: boolean; hasDraft: boolean; gpuCount?: number; buildCount?: number }): BenchAxisKey[] {
   return BENCH_AXIS_KEYS.filter((k) =>
-    k === 'cpuMoe' ? model.moe : k === 'draft' ? model.hasDraft : k === 'gpus' ? (model.gpuCount ?? 0) >= 2 : k === 'engineDir' ? (model.buildCount ?? 0) >= 2 : true
+    k === 'cpuMoe' ? model.moe : k === 'draft' || k === 'draftPMin' ? model.hasDraft : k === 'gpus' ? (model.gpuCount ?? 0) >= 2 : k === 'engineDir' ? (model.buildCount ?? 0) >= 2 : true
   )
 }
 
@@ -285,6 +309,7 @@ export function pickValues(key: BenchAxisKey, id: string, custom = ''): unknown[
     case 'contextLength':
     case 'batchSize':
     case 'ubatchSize':
+    case 'draftPMin':
       return [null] // auto / default
     case 'ngramSuffix':
       return [id === 'on']
@@ -310,7 +335,7 @@ export function axisValues(key: BenchAxisKey, f: AxisForm, ctx: AxisContext = {}
   // Limits only count while a Fill choice is ticked.
   if (spec.limits && f.picks.some((p) => p.startsWith('fill:'))) bad = parseLimitList(f.custom).bad
   if (spec.numbers) {
-    const list = parseNumberList(f.custom, spec.min)
+    const list = spec.decimalMax === undefined ? parseNumberList(f.custom, spec.min) : parseDecimalList(f.custom, spec.min, spec.decimalMax)
     values.push(...list.numbers)
     bad = list.bad
   }
@@ -494,7 +519,7 @@ export function baseSummary(c: LoadConfig, buildLabels?: Record<string, string>)
     `context ${c.contextLength ? c.contextLength : 'auto'}`,
     c.cacheTypeK === c.cacheTypeV ? `KV cache ${c.cacheTypeK}` : `KV cache ${c.cacheTypeK}/${c.cacheTypeV}`,
     `flash attention ${c.flashAttention}`,
-    c.useDraft ? `draft ${c.draftTokens ?? 'default'}` : 'no draft',
+    c.useDraft ? `draft ${c.draftTokens ?? 'default'}${c.draftPMin != null ? ` (minimum confidence ${c.draftPMin})` : ''}` : 'no draft',
     `batch ${c.batchSize ?? 'default'}/${c.ubatchSize ?? 'default'}`,
     c.engineDir?.trim() ? `llama.cpp ${buildNameFor(c.engineDir.trim(), buildLabels)}` : null
   ]

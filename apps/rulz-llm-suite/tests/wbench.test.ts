@@ -56,6 +56,12 @@ describe('writing benchmark', () => {
     const auto = { ...run, candidates: [{ ...run.candidates[0], load: { ...load, contextLength: null, draftTokens: null } }, run.candidates[1]] }
     expect(cleanRun(auto).ok).toBe(true)
   })
+  it('still reads runs saved while the default draft length was a number', () => {
+    const run = fixture()
+    const saved = (draftTokens: unknown) => ({ ...run, candidates: [{ ...run.candidates[0], load: { ...DEFAULT_LOAD_CONFIG, draftTokens } }, run.candidates[1]] })
+    for (const ok of [2, 7, null, 'auto']) expect(cleanRun(saved(ok)), String(ok)).toEqual({ ok: true, run: saved(ok) })
+    for (const bad of ['two', true, NaN]) expect(cleanRun(saved(bad)).ok, String(bad)).toBe(false)
+  })
   it('reads an old output without speed fields as null and rejects a bad speed', () => {
     const run = fixture()
     const old = { ...run, outputs: run.outputs.map(({ tokensPerSecond: _a, promptTokensPerSecond: _b, tokens: _c, ...rest }) => rest) }

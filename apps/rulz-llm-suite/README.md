@@ -143,9 +143,13 @@ The next features are planned in [docs/feature-plan-2-2026-12.md](docs/feature-p
 
   <details><summary>Which draft is used</summary>
 
-  - A draft file next to the model (`mtp-*.gguf`, or eagle3/dflash/dspark) is passed as `--spec-type draft-<kind>`.
+  - A draft file next to the model (`mtp-*.gguf`, or eagle3/dflash/dspark) is passed as `--spec-type draft-<kind>`. DFlash2
+    files run as `dflash`; llama.cpp picks the right driver from the head in the file. A file whose GGUF architecture is a
+    draft head's own is recognised whatever its name.
   - MTP layers built into the model file (Qwen3.5+ "MTP" GGUFs) are detected too and preferred.
   - A **Draft model** picker can choose built-in layers or any draft file in the models folder instead.
+  - The draft length is automatic by default: 7 tokens per step for a DFlash head, 2 for the others. The 2 was measured with
+    an MTP head; the 7 is how DFlash heads are commonly run and has not been measured with this app. A number you set is kept.
 
   </details>
 - **LoRA adapters** — tick one or more adapter GGUFs in the load form, each with a default strength.
@@ -222,19 +226,21 @@ The next features are planned in [docs/feature-plan-2-2026-12.md](docs/feature-p
 
   <details><summary>Settings you can vary and what is written</summary>
 
-  - **Settings:** GPU layers, GPU split, MoE offload and the automatic GPU cache, KV cache type, draft tokens, faster
-    repeated text, llama.cpp build, context length, batch and micro-batch sizes.
-  - Since 0.87.0 each combination is timed on up to three kinds of text the model writes:
+  - **Settings:** GPU layers, GPU split, MoE offload and the automatic GPU cache, KV cache type, draft tokens, minimum
+    draft confidence, faster repeated text, llama.cpp build, context length, batch and micro-batch sizes.
+  - Since 0.87.0 each combination is timed on up to four kinds of text the model writes:
     - **conversation:** a chat answer to a practical question, in the model's own chat template, or as plain
       "User: … Assistant:" lines when the template cannot be applied;
     - **structured:** more records of a JSON list;
-    - **prose:** the next part of a short story.
+    - **prose:** the next part of a short story;
+    - **copying** (0.108.0, not ticked to start with): the notes in the prompt again, word for word. The best case for draft
+      tokens and faster repeated text.
   - Each prompt is 512, 2048 or 8192 tokens: made-up notes in which no passage repeats, cut with the model's own
     tokenizer, then a tail of a few hundred tokens that sets up what to write.
   - A prompt made of one repeated sentence, as older runs used, is the best case for draft tokens and faster repeated
     text and overstates both.
-  - Conversation and prose are sampled at temperature 0.6 with a fixed seed, structured text at temperature 0;
-    end-of-text is ignored.
+  - Conversation and prose are sampled at temperature 0.6 with a fixed seed, structured text and copying at
+    temperature 0; end-of-text is ignored.
 
   </details>
 

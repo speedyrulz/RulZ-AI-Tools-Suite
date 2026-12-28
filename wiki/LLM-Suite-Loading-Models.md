@@ -330,12 +330,14 @@ A small draft model guesses several words ahead and the main model checks them i
 <details>
 <summary>More details</summary>
 
-Some models ship with a small **draft head** file next to them (`mtp-*.gguf` is the common kind; EAGLE-3, DFlash and DSpark heads are recognised too). When a model has one, RulZ passes it to llama.cpp, which uses it to guess several tokens ahead and verifies the guesses in one step.
+Some models ship with a small **draft head** file next to them (`mtp-*.gguf` is the common kind; EAGLE-3, DFlash, DFlash2 and DSpark heads are recognised too). When a model has one, RulZ passes it to llama.cpp, which uses it to guess several tokens ahead and verifies the guesses in one step.
 
 **The output is identical; it is only faster** when the guesses are right often enough.
 
 - It is **on by default** when a draft head is found. Turn it off per model with the switch in the load panel.
-- **Draft tokens per step** defaults to 2. In testing on a Gemma 4 26B-A4B model with its MTP head, 2 beat llama.cpp's default of 3. Roughly 60 to 70 percent of the drafted tokens were accepted, for around 45 percent more tokens per second on a single GPU.
+- **Draft tokens per step** is **Auto** by default (0.108.0+): 7 for a DFlash or DFlash2 head, 2 for every other kind.
+- The 2 comes from testing on a Gemma 4 26B-A4B model with its MTP head: 2 beat llama.cpp's default of 3. Roughly 60 to 70 percent of the drafted tokens were accepted, for around 45 percent more tokens per second on a single GPU.
+- The 7 is how DFlash heads are commonly run. It has not been measured with this app, so it may not be the fastest for your model. The [load-settings benchmark](LLM-Suite-Model-Library#benchmarking-load-settings) can compare draft lengths and minimum confidences on your own computer.
 - The draft head adds a little VRAM (about 0.2 GB in that case).
 - Your results depend on the model, your GPUs and the kind of text. Compare tokens per second in the chat stats with the switch on and off.
 
@@ -381,18 +383,18 @@ The choice is saved with the model's settings and the memory estimate follows it
 
 ### Draft head settings
 
-Fine-tuning for speculative decoding. A box left empty or on **Auto** is left to llama.cpp.
+Fine-tuning for speculative decoding. A box left empty is left to llama.cpp.
 
 <details>
 <summary>More details</summary>
 
-With speculative decoding on, a box of settings appears below the switch. A box left empty or on **Auto** isn't passed to llama.cpp, so its own default applies. The same settings are under **Settings → Default load settings** for models that have a draft head.
+With speculative decoding on, a box of settings appears below the switch. A box left empty isn't passed to llama.cpp, so its own default applies. **Auto** does the same, except for **Draft tokens per step**, where the app picks the number. The same settings are under **Settings → Default load settings** for models that have a draft head.
 
 | Setting | What it does | llama-server flag |
 | --- | --- | --- |
-| **Draft tokens per step** | Most tokens drafted at once. Default 2; empty uses llama.cpp's 3. | `--spec-draft-n-max` |
+| **Draft tokens per step** | Most tokens drafted at once. **Auto** (the default, 0.108.0+) is 7 for a DFlash head and 2 for the others; empty uses llama.cpp's 3. A number you typed, or saved before 0.108.0, is kept until you press **Auto**. | `--spec-draft-n-max` |
 | **Minimum draft tokens** | Skip drafting when fewer tokens would be proposed. Empty = 0. | `--spec-draft-n-min` |
-| **Minimum draft confidence** | Stop a draft early once the draft head's confidence drops below this (0–1). Empty = 0. | `--spec-draft-p-min` |
+| **Minimum draft confidence** | Stop a draft early once the draft head's confidence drops below this (0–1). Empty = 0. DFlash2 heads are often run with 0.35 to 0.45. | `--spec-draft-p-min` |
 | **Draft sampling** | **Greedy** takes the draft head's top pick; **Probabilistic** samples it and checks it by rejection sampling. **Auto** leaves it to llama.cpp. | `--spec-draft-sampling` |
 | **Draft head placement** | **GPU**, **CPU** or **Auto**. CPU frees its VRAM (and removes it from the estimate) but drafts more slowly. | `--spec-draft-ngl` |
 | **Draft K cache / V cache** | Numeric type of the draft head's own KV cache. Default `Q8_0`. | `--spec-draft-type-k` / `-v` |
