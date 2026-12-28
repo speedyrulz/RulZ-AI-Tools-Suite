@@ -236,11 +236,12 @@ def check_4(tmp):
     stage = ace.AceStepAcousticStage(ace.AceStepSettings(variant="base", device=DEV), files, codec=codec,
                                      silence_latent=torch.zeros(1, 750, 64))
     stage._tokenizer_and_text_encoder = lambda device, dtype: (None, None)
-    stage._encode_text = stage._encode_lyrics = lambda *a: (torch.zeros(1, 4, 8), torch.ones(1, 4))
+    stage._encode_text = stage._encode_lyrics = lambda *a, **k: (torch.zeros(1, 4, 8), torch.ones(1, 4))
     during = []
 
     class Model:
         null_condition_emb = torch.zeros(1, 1, 8, device=DEV)
+        encoder = torch.nn.Identity()
 
         def generate_audio(self, src_latents=None, seed=0, **kwargs):
             during.append(mem()["allocated"])
@@ -724,7 +725,7 @@ def check_ace(tmp):
     g = torch.Generator().manual_seed(1)
     text = torch.randn(1, 64, config.text_hidden_dim, generator=g)
     stage._tokenizer_and_text_encoder = lambda device, dtype: (None, None)
-    stage._encode_text = stage._encode_lyrics = lambda *a: (text.to(torch.bfloat16), torch.ones(1, 64))
+    stage._encode_text = stage._encode_lyrics = lambda *a, **k: (text.to(torch.bfloat16), torch.ones(1, 64))
     prompts = [{"name": "a", "caption": "x"}, {"name": "b", "caption": "y"}]
     songs, numbers = measured(lambda: stage.render_all(nets, prompts, 1.0 if CPU else 30.0, 7, 4, 5.0, tmp / "songs", 0))
     out = {"sha": [file_sha(s["path"]) for s in songs], "encoder_mb_left_on_gpu": tensors_mb(model.encoder, "cuda"),

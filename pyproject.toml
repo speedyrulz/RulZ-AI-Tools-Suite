@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "rulzmusic"
-version = "0.33.7"
+version = "0.33.8"
 description = "RulZ Music Trainer: LoRA trainer for music and audio models."
 requires-python = ">=3.10"
 dependencies = [
@@ -14,7 +14,7 @@ dependencies = [
   "Send2Trash>=1.8",
   # 4-bit (nf4) loading of the ACE-Step captioner and transcriber on cards under 24 GB
   "bitsandbytes>=0.45",
-  # CQT key detection and the CPU beat tracker (downloads its checkpoint on first use)
+  # CQT key detection and the beat tracker (downloads its checkpoint on first use)
   "librosa>=0.10", "beat-this",
   # the system tray icon of rulz_tray.py (run_webui.bat)
   "pystray>=0.19; sys_platform == 'win32'", "Pillow>=10; sys_platform == 'win32'",

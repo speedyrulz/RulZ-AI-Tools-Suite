@@ -46,6 +46,7 @@ class AceStepCodec:
         self.vae_dir = None if vae_dir is None else Path(vae_dir)
         self.dtype_name, self.device_name = dtype, device
         self._vae = vae
+        self._offloaded = False  # the VAE is in system RAM
 
     @property
     def vae(self) -> torch.nn.Module:
@@ -55,11 +56,33 @@ class AceStepCodec:
             from diffusers import AutoencoderOobleck
 
             self._vae = AutoencoderOobleck.from_pretrained(str(self.vae_dir), torch_dtype=torch_dtype(self.dtype_name))
-            self._vae.to(resolve_device(self.device_name)).eval()
+            self._vae.eval()
+            self._offloaded = True
+        if self._offloaded:  # just read, or kept in system RAM by offload()
+            self._vae.to(resolve_device(self.device_name))
+            self._offloaded = False  # only now: a move that ran out of VRAM half way is done again the next time
         return self._vae
 
     def release(self) -> None:
         self._vae = None if self.vae_dir is not None else self._vae
+        self._offloaded = False
+
+    def offload(self) -> None:
+        """Move the VAE to system RAM, freeing its VRAM, without dropping it: the next encode or decode moves it back
+        instead of reading it from disk again (render sets during training). A VAE passed in stays where it is."""
+        if self.vae_dir is None or self._vae is None:
+            return
+        try:
+            self._vae.to("cpu")
+        except RuntimeError:  # no system RAM left for it: read from disk again the next time
+            self.release()
+            return
+        for module in self._vae.modules():
+            # weight_norm leaves the weight of the last forward in a plain attribute, which to() does not move: it
+            # would keep a second copy of the VAE's weights in VRAM. It is computed again before every forward.
+            if "weight_g" in module._parameters:
+                vars(module).pop("weight", None)
+        self._offloaded = True
 
     @torch.no_grad()
     def encode(self, wave: torch.Tensor, chunk_seconds: float = CHUNK_SECONDS, overlap: int = OVERLAP_SAMPLES,
