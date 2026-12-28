@@ -292,7 +292,7 @@ def main(argv=None) -> int:
         return int(args.fn(args) or 0)
     except KeyboardInterrupt:
         return 130
-    except (ValueError, FileNotFoundError, RuntimeError) as e:
+    except (ValueError, OSError, RuntimeError) as e:
         print(f"mqo: error: {e}", file=sys.stderr)
         return 2
 

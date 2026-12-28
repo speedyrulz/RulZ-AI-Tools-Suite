@@ -340,9 +340,12 @@ divided by the set's, for one model evaluation, not for a whole render. After a 
 - `mqo_block_map`: `{"<stack>": {"original": 50, "kept": [0, 1, 2, ...]}}`. `kept[i]` is the number the block now
   called `i` had in the original model. Pruning a pruned file composes the maps, so it always refers to the original.
 
-It refuses `joint_blocks` (Stable Diffusion 3) and files whose metadata fixes `num_visual_blocks` (the Kandinsky image
-upscaler), because ComfyUI does not count those blocks. The output is written as `<name>.partial`, checked, then
-renamed; an existing file is refused.
+`blocks prune` and `depth` refuse models that cannot lose blocks (`mqo.blocks.UNPRUNABLE`): those for which ComfyUI
+expects a fixed number of blocks (Stable Diffusion 3, Mochi, ACE-Step, SeedVR2, HiDream, OmniGen2, ...) and those that
+tie other layers to block numbers (Chroma, Fibo 2, Hunyuan-DiT, Wan VACE, S2V, Animate). The list follows ComfyUI's code
+of 2026-12-28; a newer model of that kind would not be noticed, so load the smaller file and render with it before you
+rely on it. The output is written as `<name>.<random>.partial`, checked, then renamed; an existing file is never
+replaced. A run that is killed can leave the `.partial` file behind.
 
 `blocks lora` reads `mqo_block_map` from the model given with `--model` and renumbers the LoRA's block keys. The LoRA
 must be made for the original, unpruned model.

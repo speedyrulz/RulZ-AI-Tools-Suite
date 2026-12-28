@@ -243,7 +243,8 @@ how many blocks each has and their size.
   `local.cuda_device`; without that setting it runs on the CPU, which is far too slow for a real model.
 - The VRAM ComfyUI shows may not drop: it fills a card with as much of the model as fits. A smaller file means less
   is streamed from RAM.
-- Stable Diffusion 3 models and the Kandinsky image upscaler are refused, because ComfyUI does not count their blocks.
+- Some models are refused, because ComfyUI expects a fixed number of blocks (Stable Diffusion 3, HiDream, OmniGen2,
+  Mochi and others) or uses block numbers for something else (Chroma, Wan VACE and others).
 
 ## Comparing several models on video
 

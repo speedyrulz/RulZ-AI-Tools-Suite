@@ -166,10 +166,6 @@ class TestPrune(Base):
         for out in (src, link, other, self.dir / "x" / ".." / "m.safetensors"):
             with self.subTest(out=out), self.assertRaises(ValueError):
                 blocks.prune_model(src, out, {"blocks": [0]}, progress=None)
-        part = self.save(model_tensors(3), "p.safetensors.partial")
-        with self.assertRaisesRegex(ValueError, "overwrite the source"):
-            blocks.prune_model(part, self.dir / "p.safetensors", {"blocks": [0]}, progress=None)
-        self.assertTrue(part.exists())
         for drop in ({}, {"blocks": []}, {"blocks": [3]}, {"blocks": [0, 1, 2]}, {"layers": [0]}):
             with self.subTest(drop=drop), self.assertRaises(ValueError):
                 self.prune(src, drop)
@@ -183,9 +179,56 @@ class TestPrune(Base):
         with self.assertRaisesRegex(ValueError, "incomplete"):
             self.prune(cut, {"blocks": [0]})
 
+    def test_no_file_is_replaced(self):
+        src = self.save(model_tensors(3))
+        part = self.dir / "out.safetensors.partial"  # someone's file with the name a temporary file might have
+        part.write_bytes(b"mine")
+        real = blocks._scan
+
+        def scan(path, spans):  # another program writes the output name while the copy is being checked
+            if path != src:
+                (self.dir / "out.safetensors").write_bytes(b"theirs")
+            return real(path, spans)
+
+        with mock.patch.object(blocks, "_scan", scan), self.assertRaisesRegex(ValueError, "appeared while"):
+            self.prune(src, {"blocks": [0]})
+        self.assertEqual((self.dir / "out.safetensors").read_bytes(), b"theirs")
+        self.assertEqual(part.read_bytes(), b"mine")
+        self.assertEqual(len(list(self.dir.iterdir())), 3)
+        self.prune(src, {"blocks": [0]}, "out2.safetensors")
+        self.assertEqual(len(list(self.dir.iterdir())), 4)
+
+    def test_publish_without_windows_rename(self):
+        """The branches for Linux, and for a drive without hard links."""
+        for n, link in enumerate((os.link, mock.Mock(side_effect=OSError("no hard links")))):
+            tmp, out = self.dir / f"t{n}", self.dir / f"o{n}"
+            tmp.write_bytes(b"new")
+            with self.subTest(n=n), mock.patch.object(blocks, "os", mock.Mock(link=link, replace=os.replace)):
+                blocks.os.name = "posix"
+                blocks._publish(tmp, out)
+                self.assertEqual(out.read_bytes(), b"new")
+                tmp.write_bytes(b"newer") if not tmp.exists() else None
+                with self.assertRaisesRegex(ValueError, "appeared while"):
+                    blocks._publish(tmp, out)
+                self.assertEqual(out.read_bytes(), b"new")
+
+    def test_unprunable_models_refused(self):
+        extra = {"Mochi": "t5_yproj.weight", "OmniGen2": "time_caption_embed.timestep_embedder.linear_1.bias",
+                 "Chroma": "distilled_guidance_layer.norms.0.scale", "SeedVR2": "blocks.1.mlp.all.proj_in_gate.weight",
+                 "Fibo 2": "perceiver.latent_queries", "skip connections": "blocks.2.skip_linear.weight",
+                 "VACE": "vace_blocks.0.after_proj.weight", "HiDream": "caption_projection.0.linear.weight"}
+        for prefix in ("", "model.diffusion_model."):
+            for name, key in extra.items():
+                src = self.save({**model_tensors(4, prefix), prefix + key: torch.ones(2)}, "u.safetensors")
+                with self.subTest(name=name, prefix=prefix), self.assertRaisesRegex(ValueError, name):
+                    self.prune(src, {"blocks": [1]})
+        self.assertEqual([p.name for p in self.dir.iterdir()], ["u.safetensors"])
+        # the same words deeper in a name mean nothing
+        self.assertIsNone(blocks.cannot_prune(["blocks.0.vace_blocks.x", "blocks.0.mlp.fc.weight"], {}))
+
     def test_fixed_depth_models_refused(self):
         src = self.save(model_tensors(4, stack="joint_blocks"), "sd3.safetensors")
-        with self.assertRaisesRegex(ValueError, "SD3"):
+        with self.assertRaisesRegex(ValueError, "Stable Diffusion 3"):
             self.prune(src, {"joint_blocks": [1]}, "sd3_out.safetensors")
         tensors = model_tensors(4, stack="visual_transformer_blocks")
         meta = {"kandinsky-imagesr.transformer_config": json.dumps({"num_visual_blocks": 4})}
@@ -216,13 +259,13 @@ class TestPrune(Base):
 
     def test_corruption_detected(self):
         """A byte that changes on disk between the copy and the check, in the output or the source."""
-        for target in ("out.safetensors.partial", "m.safetensors"):
+        for target in ("*.partial", "m.safetensors"):
             with self.subTest(target=target):
                 src = self.save(model_tensors(3))
                 real = blocks._scan if target == "m.safetensors" else os.fsync
 
                 def flip():
-                    path = self.dir / target
+                    (path,) = self.dir.glob(target)
                     data = bytearray(path.read_bytes())
                     data[-1] ^= 1
                     with open(path, "r+b") as f:
@@ -242,7 +285,7 @@ class TestPrune(Base):
                 with patch, self.assertRaisesRegex(RuntimeError, "verification failed"):
                     self.prune(src, {"blocks": [0]})
                 self.assertFalse((self.dir / "out.safetensors").exists())
-                self.assertFalse((self.dir / "out.safetensors.partial").exists())
+                self.assertEqual(list(self.dir.glob("*.partial")), [])
 
     def test_no_torch_import(self):
         code = "import sys, mqo.blocks; sys.exit('torch' in sys.modules or 'comfy' in sys.modules)"

@@ -341,7 +341,10 @@ class JobManager:
         if command not in ("run", "verify", "build", "calibrate", "measure", "depth", "blocks", "check-sources", "inspect",
                            "node-packs"):
             raise ValueError(f"unknown command: {command}")
-        meta: dict = {"name": label or command, "target": "local", "run_dir": None}
+        name = command
+        if command == "blocks" and len(args) > 1:  # the file it works on
+            name = Path(args[1]).name
+        meta: dict = {"name": label or name, "target": "local", "run_dir": None}
         if job_file:
             path = Path(job_file).expanduser().resolve()
             job = read_json(path)

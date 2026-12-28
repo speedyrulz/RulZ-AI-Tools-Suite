@@ -90,7 +90,7 @@ const targetBadge = (j) => (j.target === 'vast'
   ? `<span class="rz-badge">${icon('cloud')}vast.ai</span>`
   : `<span class="rz-badge">${icon('cpu')}This PC</span>`);
 const isActive = (j) => ['queued', 'starting', 'running', 'stopping'].includes(j.status);
-const kindWord = (j) => (j.dry_run ? 'Dry run' : { run: 'Run', verify: 'Verify', build: 'Build', calibrate: 'Calibrate', measure: 'Measure', depth: 'Block test', blocks: 'Blocks' }[j.command] || j.command);
+const kindWord = (j) => (j.dry_run ? 'Dry run' : { run: 'Run', verify: 'Verify', build: 'Build', calibrate: 'Calibrate', measure: 'Measure', depth: 'Block test', blocks: { prune: 'Remove blocks', lora: 'Fit a LoRA' }[j.args?.[0]] || 'Blocks' }[j.command] || j.command);
 
 function progressBar(j) {
   if (!isActive(j) || j.status === 'queued') return '';
