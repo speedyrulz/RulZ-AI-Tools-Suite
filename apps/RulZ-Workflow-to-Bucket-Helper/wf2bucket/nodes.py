@@ -6,6 +6,8 @@ import os
 import re
 import subprocess
 import warnings
+from bisect import bisect_left
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from .config import cache_get, cache_put, fetch_json
@@ -42,6 +44,27 @@ def looks_like_commit(ver: str | None) -> bool:
 
 # ---------- scanning the local ComfyUI ----------
 
+def _walk_near(tree: ast.AST, text: str, word: str):
+    """ast.walk without the statements and expressions that do not hold `word` in their lines: only a few of the
+    thousands of nodes in a file of node classes are about its mappings."""
+    lines, line, at = [], 1, 0   # the lines with the word, in order (read as text: every line ends in \n)
+    while (found := text.find(word, at)) >= 0:
+        line += text.count("\n", at, found)
+        lines.append(line)
+        at = found + 1
+    todo = [tree]
+    while todo:
+        n = todo.pop()
+        yield n
+        for c in ast.iter_child_nodes(n):
+            first = getattr(c, "lineno", None)   # a comprehension or an argument list has no lines of its own
+            if first is not None:
+                i = bisect_left(lines, min([first, *(d.lineno for d in getattr(c, "decorator_list", ()))]))
+                if i == len(lines) or lines[i] > c.end_lineno:
+                    continue
+            todo.append(c)
+
+
 def _mapping_keys(text: str) -> set[str]:
     """Keys of NODE_CLASS_MAPPINGS assignments/updates plus new-schema node_id= values."""
     keys = set(re.findall(r"""node_id\s*=\s*["']([^"']+)["']""", text))
@@ -57,7 +80,7 @@ def _mapping_keys(text: str) -> set[str]:
     def is_map(t):
         return isinstance(t, ast.Name) and t.id == "NODE_CLASS_MAPPINGS"
 
-    for n in ast.walk(tree):
+    for n in _walk_near(tree, text, "NODE_CLASS_MAPPINGS"):
         d = None
         if isinstance(n, (ast.Assign, ast.AnnAssign)):
             targets = n.targets if isinstance(n, ast.Assign) else [n.target]
@@ -213,6 +236,15 @@ def git_info(pack_dir: str) -> dict:
     return {"remote": norm_repo(run("remote", "get-url", "origin")), "head": run("rev-parse", "HEAD")}
 
 
+def _is_core(n: Node, subgraph_ids: set, core: set[str]) -> bool:
+    return (n.type in subgraph_ids or n.type in FRONTEND_NODES or n.type.startswith("workflow>")
+            or n.cnr_id == "comfy-core" or n.type in core)
+
+
+def _aux_repo(n: Node) -> str | None:
+    return f"https://github.com/{n.aux_id}" if n.aux_id and re.fullmatch(r"[\w.-]+/[\w.-]+", n.aux_id) else None
+
+
 class Resolver:
     """Everything that touches the outside world, injectable for tests."""
 
@@ -243,6 +275,16 @@ class Resolver:
             self._git_info[pack_dir] = self._git(pack_dir)
         return self._git_info[pack_dir]
 
+    def ask_ahead(self, nodes: list[Node]) -> None:
+        """What resolve_packs will ask about these nodes for certain, several at a time: one after the other, a workflow
+        with 15 packs waited for 15 answers of the registry and 45 starts of git."""
+        ids = {n.cnr_id: None for n in nodes if n.cnr_id and not _aux_repo(n)}
+        dirs = {self.local_pack_dir(p): None for n in nodes if (p := self.local_index().get(n.type))}
+        with ThreadPoolExecutor(max_workers=8) as ex:
+            for _ in ex.map(lambda ask: ask[0](ask[1]),
+                            [(self.registry_repo, i) for i in ids] + [(self.git, d) for d in dirs]):
+                pass
+
     def manager_repo(self, node_type: str) -> str | None:
         if self._mgr is None:
             data = self.fetch(MANAGER_MAP_URL, 86400, 60) or {}
@@ -267,14 +309,12 @@ def resolve_packs(nodes: list[Node], subgraph_ids: set, rs: Resolver) -> tuple[l
     core = rs.core_names()
     groups: dict[str, dict] = {}
     warnings: list[str] = []
+    nodes = [n for n in nodes if not _is_core(n, subgraph_ids, core)]
+    if nodes:
+        rs.ask_ahead(nodes)
     for n in nodes:
-        if (n.type in subgraph_ids or n.type in FRONTEND_NODES or n.type.startswith("workflow>")
-                or n.cnr_id == "comfy-core" or n.type in core):
-            continue
-        repo, by = None, None
+        repo, by = _aux_repo(n), "aux_id"
         local_name = rs.local_index().get(n.type)
-        if n.aux_id and re.fullmatch(r"[\w.-]+/[\w.-]+", n.aux_id):
-            repo, by = f"https://github.com/{n.aux_id}", "aux_id"
         if not repo and n.cnr_id:
             repo = rs.registry_repo(n.cnr_id)
             by = "registry" if repo else None
