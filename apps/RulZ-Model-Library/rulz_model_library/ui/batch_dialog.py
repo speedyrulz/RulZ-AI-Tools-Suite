@@ -90,7 +90,14 @@ def result_lists(last: dict[str, Any]) -> tuple[list[Any], list[Any]]:
 
 
 class BatchDialog:
-    """Plan, confirm, progress and result of one batch, in one dialog."""
+    """Plan, confirm, progress and result of one batch, in one dialog. The Inbox and Backup dialogs are this one with
+    another plan, other words and another call of the Library."""
+
+    op = 'batch'  # what the Library calls this kind of action
+    start_text, start_icon = 'Move to Holding', 'inventory'
+    start_error = 'Could not start the batch'
+    stop_tip = 'Stops after the file that is being moved now.'
+    stopping_text = 'Cancelling. The batch stops after the file that is being moved now.'
 
     def __init__(self, library: Any, keys: list[str], keep: dict[str, str] | None = None,
                  title: str = 'Move to Holding', intro: list[str] | None = None,
@@ -237,10 +244,10 @@ class BatchDialog:
                 ui.button('Close', on_click=self.dialog.close, color=None).props('unelevated dense no-caps color=primary')
             elif self.stage == 'running':
                 ui.button('Cancel', icon='close', on_click=self._cancel_batch, color=None) \
-                    .props('outline dense no-caps').tooltip('Stops after the file that is being moved now.')
+                    .props('outline dense no-caps').tooltip(self.stop_tip)
             else:
                 ui.button('Cancel', on_click=self.dialog.close, color=None).props('flat dense no-caps')
-                self.move_btn = ui.button('Move to Holding', icon='inventory', on_click=self._start, color=None) \
+                self.move_btn = ui.button(self.start_text, icon=self.start_icon, on_click=self._start, color=None) \
                     .props('unelevated dense no-caps color=primary')
                 self.move_btn.disable()
 
@@ -402,13 +409,12 @@ class BatchDialog:
         try:
             before = self.library.action_status() or {}
             self._base_time = (before.get('last') or {}).get('time') if isinstance(before.get('last'), dict) else None
-            await run.io_bound(self.library.delete_many, list(self.keys), self.keep, sorted(self.include_no_space),
-                               fingerprint)
+            await self._run_batch(fingerprint)
         except ValueError as exc:
             self._starting = False
             if self.closed:
                 return
-            if getattr(exc, 'code', '') == 'changed':
+            if getattr(exc, 'code', '') == 'changed':  # PlanChanged
                 self.notice = CHANGED_TEXT
                 await self.replan()  # show what is there now; the user confirms again
             else:
@@ -418,12 +424,13 @@ class BatchDialog:
         except Exception as exc:
             self._starting = False
             with in_slot(self.page):  # the dialog may be closed, and deleted, by now
-                notify_error(f'Could not start the batch: {exc}')
+                notify_error(f'{self.start_error}: {exc}')
             if not self.closed:
                 self.refusal = 'Something went wrong, so this list cannot be used. Close this window and open it again.'
                 self._render()
             return
         self._starting = False
+        self._on_started()
         if self.closed:  # Cancel was pressed while the plan was made again
             self._cancel_late()
             return
@@ -432,6 +439,14 @@ class BatchDialog:
         with self.dialog:
             self.timer = ui.timer(POLL_SECONDS, self._poll)
         self._poll()
+
+    async def _run_batch(self, fingerprint: Any) -> None:
+        """Start the plan with this fingerprint. ValueError: refused, with a sentence for the user."""
+        await run.io_bound(self.library.delete_many, list(self.keys), self.keep, sorted(self.include_no_space),
+                           fingerprint)
+
+    def _on_started(self) -> None:
+        """The Library has started it. The dialog may be closed by now."""
 
     def _cancel_late(self) -> None:
         """The dialog was closed with Cancel before the start had answered: the run that did start is stopped."""
@@ -450,25 +465,38 @@ class BatchDialog:
             return
         if st.get('running'):
             if self.stage == 'running' and self._progress_label is not None:
-                done, total = int(st.get('done') or 0), int(st.get('total') or 0)
-                name = str(st.get('name') or '')
-                self._progress_label.set_text(f'Moving {name}'.strip() if name else 'Moving files to Holding')
-                self._progress_sub.set_text(f'{done:,} of {total:,} files' if total else '')
-                if total > 0:
-                    self._progress_bar.props(remove='indeterminate')
-                    self._progress_bar.set_value(min(max(done / total, 0.0), 1.0))
-                else:
-                    self._progress_bar.props('indeterminate')
+                self._show_progress(st)
             return
         last = st.get('last') if isinstance(st.get('last'), dict) else None
-        if last and last.get('op') == 'batch' and last.get('time') != self._base_time:
+        if last and last.get('op') == self.op and last.get('time') != self._base_time:
             self.last = dict(last)
             self.stage = 'result'
             if self.timer is not None:
                 self.timer.deactivate()
             self._render()
-            if self.on_done is not None:
-                self.on_done()
+            self._on_ended()
+
+    def _show_progress(self, st: dict[str, Any]) -> None:
+        self._show_file_count(st, st.get('done'), st.get('total'), 'Moving files to Holding')
+
+    def _show_file_count(self, st: dict[str, Any], done: Any, total: Any, no_name: str) -> None:
+        done, total = int(done or 0), int(total or 0)
+        name = str(st.get('name') or '')
+        self._progress_label.set_text(f'Moving {name}'.strip() if name else no_name)
+        self._progress_sub.set_text(f'{done:,} of {total:,} files' if total else '')
+        self._set_bar(done, total)
+
+    def _set_bar(self, done: int, total: int) -> None:
+        if total > 0:
+            self._progress_bar.props(remove='indeterminate')
+            self._progress_bar.set_value(min(max(done / total, 0.0), 1.0))
+        else:
+            self._progress_bar.props('indeterminate')
+
+    def _on_ended(self) -> None:
+        """The result is drawn."""
+        if self.on_done is not None:
+            self.on_done()
 
     def _cancel_batch(self) -> None:
         try:
@@ -476,4 +504,4 @@ class BatchDialog:
         except Exception as exc:
             notify_error(f'Could not cancel: {exc}')
             return
-        ui.notify('Cancelling. The batch stops after the file that is being moved now.', type='info')
+        ui.notify(self.stopping_text, type='info')

@@ -1,4 +1,4 @@
-import { AlertCircle, AlertTriangle, CheckCircle2, HelpCircle, Loader2, RefreshCw, XCircle } from 'lucide-react'
+import { AlertCircle, AlertTriangle, Ban, CheckCircle2, Download, HelpCircle, Loader2, RefreshCw, XCircle } from 'lucide-react'
 import type { DiscoverFit } from '@shared/discover'
 import type { VerdictEntry } from '../../stores/discover'
 import { Badge, Button, IconButton } from '../ui'
@@ -7,7 +7,9 @@ const FIT_META: Record<DiscoverFit, { label: string; tone: 'ok' | 'warn' | 'dang
   fits: { label: 'Fits', tone: 'ok', icon: CheckCircle2 },
   partial: { label: 'Partly on CPU', tone: 'warn', icon: AlertTriangle },
   wontFit: { label: "Won't fit", tone: 'danger', icon: XCircle },
-  unknown: { label: 'Unknown', tone: 'neutral', icon: HelpCircle }
+  unknown: { label: 'Unknown', tone: 'neutral', icon: HelpCircle },
+  afterDownload: { label: 'Fit known after download', tone: 'neutral', icon: Download },
+  cannotRun: { label: "Can't run here", tone: 'danger', icon: Ban }
 }
 
 export function VerdictBadge({

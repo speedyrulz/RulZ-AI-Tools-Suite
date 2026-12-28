@@ -31,7 +31,7 @@ from pathlib import Path
 WORKFLOW = ".github/workflows/apps.yml"
 SHIP = ".claude/ship.json"
 # What decides how tests run, for every app.
-COMMON = [WORKFLOW, ".github/scripts/trainer_*.py", ".github/scripts/tested_before.py", ".gitattributes", ".gitignore"]
+COMMON = [WORKFLOW, ".github/scripts/trainer_*", ".github/scripts/tested_before.py", ".gitattributes", ".gitignore"]
 # The shared cases several apps' tests read from the repository root.
 SHARED = "tests/fixtures"
 # Apps whose tests (or build) read another app's folder. A change there must test them again.

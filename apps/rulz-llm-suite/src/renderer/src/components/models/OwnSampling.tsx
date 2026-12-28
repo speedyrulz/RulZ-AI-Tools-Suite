@@ -64,7 +64,7 @@ export function OwnSampling({
   /** An extra sentence under the fields, e.g. when the values are saved. */
   note?: string
   onChange: (next: { on: boolean; sampling: SamplingParams | null }) => void
-  /** An OpenRouter model: the controls it does not honour are disabled. Undefined = all live. */
+  /** A model at OpenRouter or on Basalt: the controls it does not honour are disabled. Undefined = all live. */
   supports?: SamplerSupport
 }) {
   const [varietyOpen, setVarietyOpen] = useState(false)

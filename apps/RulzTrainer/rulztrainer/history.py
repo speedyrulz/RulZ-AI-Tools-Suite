@@ -180,6 +180,22 @@ def _source(path: str, base: Path | None = None) -> Path:
     return p if p.is_absolute() else ROOT / p
 
 
+def _keep_picture(src: Path, dest: Path) -> bool:
+    """A probe picture copied as a JPEG of at most PROBE_THUMB_PX; False for a damaged or huge one."""
+    from PIL import Image
+    from .pictures import to_rgb
+
+    try:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        with Image.open(src) as im:
+            im = to_rgb(im)
+            im.thumbnail((PROBE_THUMB_PX, PROBE_THUMB_PX))
+            im.save(dest, quality=90)
+    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
+        return False
+    return True
+
+
 def keep_probe_images(run_id: str, status: dict, root: Path | None = None, base: Path | None = None) -> list[dict]:
     """Copy the run's probe images into root/<run id>/ (JPEG, at most PROBE_THUMB_PX; already copied ones are kept)
     and return their entries: {"step", "kind", "seed", "racer", "file" (relative to root), "face", "body",
@@ -188,6 +204,8 @@ def keep_probe_images(run_id: str, status: dict, root: Path | None = None, base:
     root = history_dir() if root is None else root
     names = race_names(status)
     out = []
+    found = []  # each picture with its record; src: the picture when its copy is still to be made
+    todo: dict[Path, Path] = {}  # {copy: picture}
     for rec in status.get("probes") or []:
         racer = probe_racer(rec, names) if names else ""
         norm = rec.get("face_norm") is not None or rec.get("body_norm") is not None
@@ -203,31 +221,34 @@ def keep_probe_images(run_id: str, status: dict, root: Path | None = None, base:
             dest = root / run_id / name
             if not dest.is_file():
                 src = _source(img, base)
-                if not src.is_file():
+                if not src.is_file() and dest not in todo:  # (the copy a picture before it makes is this one's too)
                     continue
-                from PIL import Image
-                from .pictures import to_rgb
+                todo.setdefault(dest, src)
+            else:
+                src = None
+            found.append((rec, racer, scores, img, m, person, name, dest, src))
+    kept: dict[Path, bool] = {}
+    if todo:  # several at once: a run downloaded from vast.ai brings hundreds of pictures
+        from .pictures import on_threads
 
-                try:
-                    dest.parent.mkdir(parents=True, exist_ok=True)
-                    with Image.open(src) as im:
-                        im = to_rgb(im)
-                        im.thumbnail((PROBE_THUMB_PX, PROBE_THUMB_PX))
-                        im.save(dest, quality=90)
-                except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):  # a damaged or huge picture
-                    continue
-            entry = {"step": int(rec.get("step", m["step"])), "kind": m["kind"], "seed": int(m["seed"]),
-                     "racer": racer, "file": f"{run_id}/{name}", **scores}
-            sharp = clarity.picture_named((rec.get("people") or {}).get(person) if person else rec, Path(img).name)
-            if sharp is not None:  # clarity.py: this picture's index and the area it was measured at
-                entry["clarity"], entry["clarity_area"] = sharp
-            if person:  # per-person likeness: the render is that person's, with that person's scores
-                own = (rec.get("people") or {}).get(person) or {}
-                own_norm = own.get("face_norm") is not None or own.get("body_norm") is not None
-                entry.update(person=person, face=own.get("face_norm") if own_norm else own.get("face"),
-                             body=own.get("body_norm") if own_norm else own.get("body"),
-                             combined=own.get("combined"))
-            out.append(entry)
+        kept = dict(zip(todo, on_threads(lambda dest: _keep_picture(todo[dest], dest), todo)))
+    for rec, racer, scores, img, m, person, name, dest, src in found:
+        if src is not None and not kept[dest]:
+            if src == todo[dest] or not _keep_picture(src, dest):  # (else another picture under the same name)
+                continue
+            kept[dest] = True
+        entry = {"step": int(rec.get("step", m["step"])), "kind": m["kind"], "seed": int(m["seed"]),
+                 "racer": racer, "file": f"{run_id}/{name}", **scores}
+        sharp = clarity.picture_named((rec.get("people") or {}).get(person) if person else rec, Path(img).name)
+        if sharp is not None:  # clarity.py: this picture's index and the area it was measured at
+            entry["clarity"], entry["clarity_area"] = sharp
+        if person:  # per-person likeness: the render is that person's, with that person's scores
+            own = (rec.get("people") or {}).get(person) or {}
+            own_norm = own.get("face_norm") is not None or own.get("body_norm") is not None
+            entry.update(person=person, face=own.get("face_norm") if own_norm else own.get("face"),
+                         body=own.get("body_norm") if own_norm else own.get("body"),
+                         combined=own.get("combined"))
+        out.append(entry)
     return out
 
 
@@ -566,7 +587,16 @@ def save_run(cfg, run_id: str, started: float, status: dict, state: str = "runni
     return path
 
 
-_NOT_FINITE = re.compile(r"NaN|Infinity|[eE]\+?\d{3}|\d{200}")  # what a number too large for a float can look like
+_BIG_EXPONENT = re.compile(r"[eE]\+?\d{3}")
+_LONG_NUMBER, _LONG_NUMBER_10TH = re.compile(r"\d{200}"), re.compile(r"\d{20}")
+
+
+def _not_finite(text: str) -> bool:
+    """True when a record's text holds NaN, Infinity or what a number too large for a float can look like (an exponent
+    of three digits, 200 digits in a row). One pattern for all of it took several times as long as parsing the record.
+    200 digits in a row are 20 in every 10th character, which is what is looked for first."""
+    return ("NaN" in text or "Infinity" in text or _BIG_EXPONENT.search(text) is not None
+            or (_LONG_NUMBER_10TH.search(text[::10]) is not None and _LONG_NUMBER.search(text) is not None))
 
 
 def _finite(x):
@@ -616,7 +646,7 @@ def _read_run(path: Path) -> dict | None:
     try:
         rec = json.loads(text)
         if isinstance(rec, dict) and rec.get("id") and "identity" in rec and "probes" in rec:
-            return _healed(rec) if _NOT_FINITE.search(text) else rec
+            return _healed(rec) if _not_finite(text) else rec
     except ValueError:
         pass
     return None
@@ -1078,6 +1108,8 @@ def import_jobs(output: Path | None = None, root: Path | None = None) -> int:
     root = history_dir() if root is None else root
     import yaml
 
+    from .config import quick_yaml
+
     if not _can_write(root):
         return 0
     output = output or ROOT / "output"
@@ -1099,7 +1131,7 @@ def import_jobs(output: Path | None = None, root: Path | None = None) -> int:
         cfg_path = job_dir / "config.yaml"
         try:
             status = json.loads(status_path.read_text(encoding="utf-8"))
-            cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8")) or {}
+            cfg = quick_yaml(cfg_path.read_text(encoding="utf-8")) or {}
         except (OSError, ValueError, yaml.YAMLError):
             return None
         if not isinstance(status, dict) or not isinstance(cfg, dict):

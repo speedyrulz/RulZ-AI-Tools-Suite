@@ -39,8 +39,10 @@ export default defineConfig({
       // an empty object, and the first message from a phone would then crash the app.
       externalizeDeps: { exclude: ['zod', 'qrcode'] },
       rollupOptions: {
+        // boot.ts is started (package.json main) and loads the app, out/main/agent.js. It is built as index.js, the name the
+        // app itself had: run.bat starts what is there, and a build from before boot.ts must still start.
         // The PDF worker thread is a main-process file of its own (out/main/pdfWorker.js), so it also works from inside app.asar.
-        input: { index: resolve(__dirname, 'src/main/index.ts'), pdfWorker: resolve(__dirname, 'src/main/pdf/worker.ts') }
+        input: { index: resolve(__dirname, 'src/main/boot.ts'), agent: resolve(__dirname, 'src/main/index.ts'), pdfWorker: resolve(__dirname, 'src/main/pdf/worker.ts') }
       }
     }
   },
@@ -54,6 +56,8 @@ export default defineConfig({
         '@renderer': resolve(__dirname, 'src/renderer/src')
       }
     },
-    plugins: [react(), tailwindcss(), productionCsp()]
+    plugins: [react(), tailwindcss(), productionCsp()],
+    // Half the script to read and parse at each start (electron-vite leaves it off).
+    build: { minify: 'esbuild' }
   }
 })

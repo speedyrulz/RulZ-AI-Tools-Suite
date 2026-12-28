@@ -625,6 +625,7 @@ class ResultsPanel(QFrame):
         self.grid.customContextMenuRequested.connect(self._on_context_menu)
 
         self.group_table = QTableWidget(0, 3)
+        self.group_table.setTabKeyNavigation(False)  # Tab leaves the table; the arrow keys move in it
         self.group_table.setHorizontalHeaderLabels(["File", "Folder", "Detail"])
         self.group_table.horizontalHeader().setStretchLastSection(True)
         self.group_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)

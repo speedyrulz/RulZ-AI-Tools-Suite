@@ -167,7 +167,8 @@ order, remove runs, pause the queue or press **Start anyway** when only the free
 ### Continuing from an earlier run
 
 **Continue from this run** on the Monitor page fills the form with that run's settings and starts the new run with its LoRA
-instead of from the base model. Use it when you have new data and do not want to train everything from the start.
+instead of from the base model. Use it when you have new data and do not want to train everything from the start. The run
+needs a complete checkpoint: without one the button is off, and the Run card says so.
 
 - **Starting point** on the Train page shows the run and its checkpoint. The one with the lowest held-out loss is chosen; you
   can take another. **Start from the base model instead** undoes it.
@@ -775,7 +776,7 @@ A run lives in a folder named after it in the output folder (set in **Settings**
 | `export/` | The trainer's own export: `peft/` (a PEFT adapter folder), `<name>-stepN-lora-f32.gguf` (a GGUF adapter) and the logits check results |
 | `exports/step-N-<time>/` | The same, for each export you start on the Export page and for the best checkpoint. Each export gets a new folder, so nothing is overwritten |
 | `pins.json` | The checkpoints you pinned |
-| `data_cache/` | The built dataset, so a resume does not read the files again |
+| `data_cache/` | The built dataset, so a resume does not read the files again. A copy is kept [for other runs](#prepared-data) too |
 | `probes/` | `step-N.jsonl` with the answers to the probes (`step-0.jsonl` is the base model) and `prompts.jsonl`, a copy of what each probe asked |
 | `preference/` | `step-N.json` with the preference accuracy and the numbers for each pair |
 | `helper.json`, `helper.log` | The evaluation helper's state and log (Train + helper only) |
@@ -832,6 +833,21 @@ Export page shows its size and has a **Clear GGUF cache** button (off while an e
 
 </details>
 
+### Prepared data
+
+Reading and tokenizing your data can take minutes. The result is kept in one folder, so after a data check, a fit check
+or a run, the next fit check or run on the same data with the same model and data settings does not do that work again.
+Only **Check data** always reads the files, because it also notes details of every row. On Windows the folder is
+`%LOCALAPPDATA%\RulZ LLM Trainer\prepared-data`, on Linux `~/.cache/RulZ LLM Trainer/prepared-data`. Set the environment
+variable `RULZ_LLM_TRAINER_CACHE` to another folder to move it.
+
+It holds the text of your data as tokens and stays small by itself: at most 8 datasets and 2 GB (a larger dataset is not
+kept there), and a dataset that was not used for 14 days is deleted the next time data is prepared. Deleting a run or your
+data files does not delete it. You can delete the folder at any time; the data is then prepared again when it is needed.
+
+A file of conversations of 8 MB or more is prepared by up to 6 processes at once, as far as the PC has the cores and the
+free RAM (1 GB for each).
+
 ## Settings
 
 The **Settings** page holds:
@@ -851,7 +867,7 @@ The **Settings** page holds:
 
 | Variable | What it does |
 | --- | --- |
-| `RULZ_LLM_TRAINER_CACHE` | The folder for the base GGUF cache (in `gguf-base` inside it). Set it to move the cache to another drive |
+| `RULZ_LLM_TRAINER_CACHE` | The folder for the base GGUF cache (in `gguf-base` inside it) and the [prepared data](#prepared-data) (in `prepared-data`). Set it to move both to another drive |
 | `RULZ_LLAMA_PERPLEXITY` | The full path of the `llama-perplexity` program for the logits check |
 | `RULZLLM_ALLOWED_HOSTS` | Extra host names the WebUI answers to while it listens on this PC only, separated by commas (for a reverse proxy or a hosts-file name). `*` turns the check off |
 | `RULZLLM_EVAL_BATCH_PAIRS` | `0` scores the two answers of a preference pair one at a time |
@@ -935,12 +951,24 @@ never touches the adapter the trainer wrote to `<run folder>/export`.
 - To stop a run from outside the WebUI, create an empty file named `STOP` in the run folder. The trainer finishes the
   step, saves, exports and ends.
 - The built dataset is cached in the run folder (`data_cache\`), so a resume starts without reading and tokenizing the
-  files again, which takes minutes for a large export.
+  files again, which takes minutes for a large export. A copy for other runs on the same data is kept in one folder: see
+  [Prepared data](#prepared-data).
 
 </details>
 
 ## Recent versions
 
+- **0.15.5:** **Speed fixes from an audit.** Your data is prepared once: after a data check, a fit check or a run, the
+  next fit check or run on the same data and settings takes the [prepared data](LLM-Trainer#prepared-data) from one
+  shared folder. Loading 6.4 million tokens takes 1.6 s instead of 10.3 s of processor time. A file of conversations of
+  8 MB or more is prepared by several processes at once: a 20 MB file took 13.5 s instead of 29 s with
+  longer sessions split into parts, and about 6 s instead of 9 s with the default. Data of runs you already have is
+  prepared once more after the update. The results of **Task scores** are redrawn only where something changed. (Times measured on a Linux server's processor with 4 cores.)
+- **0.15.4:** Speed fixes from an audit. **Check data** answers a second or more sooner, ordinary chats of a few turns are
+  prepared about a quarter faster, and the app starts a little faster. Data that was prepared before is prepared once more.
+- **0.15.3:** Fixes from an audit of the screens. When **Continue from this run** is off, the page says why. Buttons, tick
+  boxes and switches show when they have the keyboard, green and red messages are readable, icon buttons have names, and
+  Enter saves a preset.
 - **0.15.2:** Fixes from an audit. Long agent sessions are prepared faster and with about half the memory. On Windows, a virus
   scanner that still reads a new file no longer costs you the finished GGUF or the prepared model: the app waits for it, and
   keeps the older one if the new one can't be put in place.

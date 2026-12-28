@@ -300,7 +300,7 @@ Multi-part artifacts and the 3.7 items come after.
   | parallel | `--max-concurrency` (at least 1) |
   | KV cache K/V | f16/bf16/f32 both → `bf16`; q8_0 both → `fp8`; anything else is refused with a sentence |
   | vision on | `--vision`, else `--no-vision` |
-  | draft on | `--spec <model's backend> --draft-tokens <model's, 7> --proposal-head <model's>`; off → `--spec none`. The draft length of the load settings is llama.cpp's (2 by default) and is not used (section 5.4) |
+  | draft on | `--spec <model's backend> --draft-tokens <model's, 7> --proposal-head <model's>`; off → `--spec none`. The draft length of the load settings is llama.cpp's (automatic by default, 2 or 7 by the kind of draft head) and is not used (section 5.4) |
   | thinking on/off, budget | `--thinking` / `--no-thinking`, `--thinking-budget` (not with thinking off) |
   | seed | `--seed` when 0 or more |
   | extra arguments | appended last; `--host`, `--port`, `--model-id`, `--api-key`, `--config`, `--chat-template`, `--request-log-jsonl` and paths on this PC are refused |

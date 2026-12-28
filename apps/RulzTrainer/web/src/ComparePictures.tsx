@@ -5,6 +5,7 @@ import * as I from './icons'
 import { cellAt, DASH_SVG, pictureKey, pictureRows, promptNote, scoreLine, slotLook, StepRun } from './compareModel'
 import { groupInt } from './format'
 import type { Pictures, StatusAnswer } from './runTypes'
+import { TileImg } from './TileImg'
 import { Viewer, ViewerItem } from './Viewer'
 
 export interface PicRun {
@@ -52,9 +53,9 @@ export function PictureGrid({ runs, step, phone, onPick }: { runs: PicRun[]; ste
         <h2>Pictures at step {groupInt(step)}</h2>
         {phone && runs.length > 2 && (
           <div className="cp-phonenav">
-            <button type="button" className="rz-iconbtn rz-iconbtn--sm" aria-label="Show the previous run" disabled={first <= 0} onClick={() => setStart(first - 1)}><I.ChevronLeft className="rz-icon" aria-hidden /></button>
+            <button type="button" className="rz-iconbtn rz-iconbtn--sm" aria-label="Show the previous run" title="Show the previous run" disabled={first <= 0} onClick={() => setStart(first - 1)}><I.ChevronLeft className="rz-icon" aria-hidden /></button>
             <span className="rz-faint rp-small">{first + 1}-{first + cols} of {runs.length}</span>
-            <button type="button" className="rz-iconbtn rz-iconbtn--sm" aria-label="Show the next run" disabled={first + 2 >= runs.length} onClick={() => setStart(first + 1)}><I.ChevronRight className="rz-icon" aria-hidden /></button>
+            <button type="button" className="rz-iconbtn rz-iconbtn--sm" aria-label="Show the next run" title="Show the next run" disabled={first + 2 >= runs.length} onClick={() => setStart(first + 1)}><I.ChevronRight className="rz-icon" aria-hidden /></button>
           </div>
         )}
       </div>
@@ -102,8 +103,8 @@ export function PictureGrid({ runs, step, phone, onPick }: { runs: PicRun[]; ste
                         {c.image && at != null ? (
                           <button type="button" className="cp-img" aria-label={`Open ${r.name}, ${row.label}, step ${groupInt(c.shown ?? 0)}`} onClick={() => setOpenKey(at)}>
                             {c.image.media === 'video' || c.image.media === 'clip'
-                              ? <img src={c.image.poster ?? ''} alt="" loading="lazy" />
-                              : <img src={c.image.url} alt={`${r.name}, ${row.label}`} loading="lazy" />}
+                              ? <TileImg url={c.image.poster ?? ''} />
+                              : <TileImg url={c.image.url} alt={`${r.name}, ${row.label}`} />}
                           </button>
                         ) : <div className="cp-none">{r.refused || c.note}</div>}
                         <div className="cp-cap rz-tnum">

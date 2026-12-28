@@ -6,7 +6,7 @@ import sqlite3
 import threading
 from typing import Callable
 
-from PySide6.QtCore import QObject, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QObject, QPoint, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (QAbstractButton, QApplication, QCheckBox, QDialog, QFileDialog, QFrame, QHBoxLayout,
                                QLabel, QLineEdit, QListWidget, QListWidgetItem, QScrollArea, QVBoxLayout, QWidget)
@@ -43,12 +43,14 @@ class _Base(QDialog):
         cancel = button(cancel_text)
         cancel.clicked.connect(self.reject)
         ok = button(ok_text, primary=not danger, danger=danger)
-        ok.setDefault(True)
+        (cancel if danger else ok).setDefault(True)  # Enter must not carry out what can't be taken back
         ok.clicked.connect(self.accept)
         row.addWidget(cancel)
         row.addWidget(ok)
         self.lay.addSpacing(6)
         self.lay.addLayout(row)
+        if danger:
+            cancel.setFocus()  # (once it is in the dialog: before, the focus would be lost)
         return ok
 
 
@@ -520,37 +522,28 @@ def ask_family_export(parent, db: Database, person: Person) -> str | None:
     return dlg.result_value if run(dlg) else None
 
 
-class PersonPicker(_Base):
-    """Pick an existing person or type a new name. ``result_value`` is ('person', id) or ('new', name)."""
+class _ListPicker(_Base):
+    """Pick a row of a list, or type a name in the box above it. ``result_value`` is what was picked: (what, value).
 
-    NEW = -1
+    The dialogs fill the list in ``_fill``, each row with an id, and say what a row stands for in ``_result``."""
 
-    def __init__(self, parent, db: Database, title: str = "Who is this?", exclude: set[int] | None = None,
-                 allow_new: bool = True, hint: str = ""):
+    NEW = -1  # the id of the row that makes what was typed
+
+    def __init__(self, parent, db: Database, title: str, hint: str, placeholder: str, height: int):
         super().__init__(parent, title, 440)
         self.db = db
-        self.allow_new = allow_new
         self.result_value = None
         if hint:
             lb = label(hint, wrap=True)
             lb.setProperty("muted", True)
             self.lay.addWidget(lb)
         self.search = QLineEdit()
-        self.search.setPlaceholderText("Type a name…" if allow_new else "Search people…")
+        self.search.setPlaceholderText(placeholder)
         self.search.setProperty("plain", True)
         self.lay.addWidget(self.search)
         self.list = QListWidget()
-        self.list.setIconSize(QSize(36, 36))
-        self.list.setMinimumHeight(360)
+        self.list.setMinimumHeight(height)
         self.lay.addWidget(self.list)
-        self.people = [p for p in db.people(include_hidden=True) if p.id not in (exclude or set())]
-        self._icons: dict[int, QIcon] = {}
-        # Avatars are painted a few at a time after the list shows: hundreds of groups made the dialog take
-        # seconds to open.
-        self._placeholder = QIcon(circle_pixmap(None, 36))
-        self._icon_rows: list[tuple[int, Person]] = []
-        self._icon_timer = QTimer(self, interval=0)
-        self._icon_timer.timeout.connect(self._icon_step)
         self.search.textChanged.connect(self._fill)
         self.search.returnPressed.connect(self._enter)
         self.list.itemActivated.connect(self._choose)
@@ -562,50 +555,17 @@ class PersonPicker(_Base):
         cancel.clicked.connect(self.reject)
         row.addWidget(cancel)
         self.lay.addLayout(row)
-        self._fill("")
         self.search.setFocus()
 
-    def _icon(self, p: Person) -> QIcon:
-        if p.id not in self._icons:
-            self._icons[p.id] = QIcon(circle_pixmap(face_image(p.cover_face_id), 36))
-        return self._icons[p.id]
-
-    def _icon_step(self):
-        for _ in range(16):
-            if not self._icon_rows:
-                self._icon_timer.stop()
-                return
-            row, p = self._icon_rows.pop(0)
-            it = self.list.item(row)
-            if it is not None and it.data(Qt.UserRole) == p.id:  # still the same row after a new search
-                it.setIcon(self._icon(p))
-
     def _fill(self, text: str):
-        self.list.clear()
-        self._icon_rows = []
-        q = text.strip().lower()
-        if self.allow_new and q and not any((p.name or "").lower() == q for p in self.people):
-            it = QListWidgetItem(theme.icon("add_person", theme.C["accent"], 22), f'Add new person "{text.strip()}"')
-            it.setData(Qt.UserRole, self.NEW)
-            self.list.addItem(it)
-        elif self.allow_new and not q:
-            it = QListWidgetItem(theme.icon("add_person", theme.C["accent"], 22), "New person (type a name above)")
-            it.setData(Qt.UserRole, self.NEW)
-            it.setFlags(it.flags() & ~Qt.ItemIsEnabled)
-            self.list.addItem(it)
-        for p in self.people:
-            if q and q not in (p.name or "").lower():
-                continue
-            label = p.name or "Unnamed person"
-            icon = self._icons.get(p.id)
-            it = QListWidgetItem(icon or self._placeholder, f"{label}   ·   {plural(p.photo_count, 'photo')}"
-                                 + ("   (hidden)" if p.hidden else ""))
-            it.setData(Qt.UserRole, p.id)
-            self.list.addItem(it)
-            if icon is None:
-                self._icon_rows.append((self.list.count() - 1, p))
-        if self._icon_rows:
-            self._icon_timer.start()
+        """The rows that go with what was typed."""
+        raise NotImplementedError
+
+    def _result(self, row_id: int):
+        """What picking the row with this id gives, None for nothing."""
+        raise NotImplementedError
+
+    def _current_first(self):
         for i in range(self.list.count()):
             if self.list.item(i).flags() & Qt.ItemIsEnabled:
                 self.list.setCurrentRow(i)
@@ -619,16 +579,79 @@ class PersonPicker(_Base):
     def _choose(self, item: QListWidgetItem):
         if not item.flags() & Qt.ItemIsEnabled:
             return
-        pid = item.data(Qt.UserRole)
-        if pid == self.NEW:
-            name = self.search.text().strip()
-            if not name:
-                return
-            existing = self.db.person_by_name(name)
-            self.result_value = ("person", existing.id) if existing else ("new", name)
-        else:
-            self.result_value = ("person", pid)
-        self.accept()
+        result = self._result(item.data(Qt.UserRole))
+        if result is not None:
+            self.result_value = result
+            self.accept()
+
+
+class PersonPicker(_ListPicker):
+    """Pick an existing person or type a new name. ``result_value`` is ('person', id) or ('new', name)."""
+
+    def __init__(self, parent, db: Database, title: str = "Who is this?", exclude: set[int] | None = None,
+                 allow_new: bool = True, hint: str = ""):
+        super().__init__(parent, db, title, hint, "Type a name…" if allow_new else "Search people…", 360)
+        self.allow_new = allow_new
+        self.list.setIconSize(QSize(36, 36))
+        self.people = [p for p in db.people(include_hidden=True) if p.id not in (exclude or set())]
+        self._covers = {p.id: p.cover_face_id for p in self.people}
+        self._icons: dict[int, QIcon] = {}
+        # Only the pictures of the rows in view are made, once the list shows: a big library has thousands of groups,
+        # and with all their pictures the dialog was slow for seconds each time it opened.
+        self._placeholder = QIcon(circle_pixmap(None, 36))
+        self._icon_timer = QTimer(self, interval=0, singleShot=True)
+        self._icon_timer.timeout.connect(self._show_icons)
+        self.list.verticalScrollBar().valueChanged.connect(lambda _: self._icon_timer.start())
+        self._fill("")
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._icon_timer.start()  # a higher list has more rows in view
+
+    def _show_icons(self):
+        """The pictures of the rows in view that don't have theirs yet."""
+        items, row, height = [], self.list.indexAt(QPoint(0, 0)).row(), self.list.viewport().height()
+        while (it := self.list.item(row)) is not None and self.list.visualItemRect(it).top() < height:
+            items.append(it)
+            row += 1
+        for it in items:
+            pid = it.data(Qt.UserRole)
+            if pid in self._covers and pid not in self._icons:
+                self._icons[pid] = QIcon(circle_pixmap(face_image(self._covers[pid]), 36))
+                it.setIcon(self._icons[pid])
+
+    def _fill(self, text: str):
+        self.list.clear()
+        q = text.strip().lower()
+        if self.allow_new and q and not any((p.name or "").lower() == q for p in self.people):
+            it = QListWidgetItem(theme.icon("add_person", theme.C["accent"], 22), f'Add new person "{text.strip()}"')
+            it.setData(Qt.UserRole, self.NEW)
+            self.list.addItem(it)
+        elif self.allow_new and not q:
+            it = QListWidgetItem(theme.icon("add_person", theme.C["accent"], 22), "New person (type a name above)")
+            it.setData(Qt.UserRole, self.NEW)
+            it.setFlags(it.flags() & ~Qt.ItemIsEnabled)
+            self.list.addItem(it)
+        for p in self.people:
+            if q and q not in (p.name or "").lower():
+                continue
+            name = p.name or "Unnamed person"
+            it = QListWidgetItem(self._icons.get(p.id, self._placeholder),
+                                 f"{name}   ·   {plural(p.photo_count, 'photo')}"
+                                 + ("   (hidden)" if p.hidden else ""))
+            it.setData(Qt.UserRole, p.id)
+            self.list.addItem(it)
+        self._icon_timer.start()
+        self._current_first()
+
+    def _result(self, row_id: int):
+        if row_id != self.NEW:
+            return "person", row_id
+        name = self.search.text().strip()
+        if not name:
+            return None
+        existing = self.db.person_by_name(name)
+        return ("person", existing.id) if existing else ("new", name)
 
 
 def pick_person(parent, db: Database, **kw) -> int | None:
@@ -768,41 +791,16 @@ def merge_into(parent, db: Database, person_id: int) -> int | None:
     return kept if merge_asking(parent, db, [source], kept, f"Merge “{a}” and “{b}”") else None
 
 
-class AlbumPicker(_Base):
+class AlbumPicker(_ListPicker):
     """Pick an album, or type a name to make a new one. ``result_value`` is ('album', id) or ('new', name)."""
 
-    NEW = -1
-
     def __init__(self, parent, db: Database, count: int, title: str = "Add to album"):
-        super().__init__(parent, title, 440)
-        self.db = db
-        self.result_value = None
-        lb = QLabel(f"Add {plural(count, 'photo')} to an album, or type a name to make a new album. "
-                    "A photo that is already in the album stays as it is.")
-        lb.setWordWrap(True)
-        lb.setProperty("muted", True)
-        self.lay.addWidget(lb)
-        self.search = QLineEdit()
-        self.search.setPlaceholderText("Filter albums, or type a new name…")
-        self.search.setProperty("plain", True)
-        self.lay.addWidget(self.search)
-        self.list = QListWidget()
-        self.list.setMinimumHeight(280)
-        self.lay.addWidget(self.list)
+        super().__init__(parent, db, title,
+                         f"Add {plural(count, 'photo')} to an album, or type a name to make a new album. "
+                         "A photo that is already in the album stays as it is.",
+                         "Filter albums, or type a new name…", 280)
         self.albums = db.albums()
-        self.search.textChanged.connect(self._fill)
-        self.search.returnPressed.connect(self._enter)
-        self.list.itemActivated.connect(self._choose)
-        self.list.itemClicked.connect(self._choose)
-        row = QHBoxLayout()
-        row.addStretch(1)
-        cancel = button("Cancel")
-        cancel.setAutoDefault(False)  # Enter with nothing to choose must not press it
-        cancel.clicked.connect(self.reject)
-        row.addWidget(cancel)
-        self.lay.addLayout(row)
         self._fill("")
-        self.search.setFocus()
 
     def _fill(self, text: str):
         self.list.clear()
@@ -823,25 +821,10 @@ class AlbumPicker(_Base):
             it = QListWidgetItem("No albums yet. Type a name above to make one.")
             it.setFlags(it.flags() & ~Qt.ItemIsEnabled)
             self.list.addItem(it)
-        for i in range(self.list.count()):
-            if self.list.item(i).flags() & Qt.ItemIsEnabled:
-                self.list.setCurrentRow(i)
-                break
+        self._current_first()
 
-    def _enter(self):
-        it = self.list.currentItem()
-        if it is not None:
-            self._choose(it)
-
-    def _choose(self, item: QListWidgetItem):
-        if not item.flags() & Qt.ItemIsEnabled:
-            return
-        album_id = item.data(Qt.UserRole)
-        if album_id == self.NEW:
-            self.result_value = ("new", self.db.album_name(self.search.text()))
-        else:
-            self.result_value = ("album", album_id)
-        self.accept()
+    def _result(self, row_id: int):
+        return ("new", self.db.album_name(self.search.text())) if row_id == self.NEW else ("album", row_id)
 
 
 def pick_album(parent, db: Database, count: int) -> int | None:

@@ -23,7 +23,7 @@ if %errorlevel%==2 (
     echo Installing what RulZ Image Preparer needs...
     ".venv\Scripts\python.exe" -m pip install --quiet -r requirements.txt || (
         echo Trying without what opens HEIC and AVIF pictures...
-        ".venv\Scripts\python.exe" -m pip install --quiet "PySide6>=6.7" "opencv-python>=4.8.1.78" "numpy>=1.26" || goto :failed
+        ".venv\Scripts\python.exe" -m pip install --quiet "PySide6-Essentials>=6.7" "opencv-python>=4.8.1.78" "numpy>=1.26" || goto :failed
     )
 )
 start "" ".venv\Scripts\pythonw.exe" run.py

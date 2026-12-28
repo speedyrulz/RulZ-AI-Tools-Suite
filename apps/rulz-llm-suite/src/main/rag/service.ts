@@ -15,6 +15,7 @@ import {
   type RagHit
 } from '@shared/rag'
 import { cutAt } from '@shared/tools'
+import { retryTransient } from '../novel/files'
 import type { OfficeText } from '../pdf/office'
 import { readJson } from '../util/jsonFile'
 import { htmlToText } from '../web/html'
@@ -41,6 +42,11 @@ const STAT_AT_ONCE = 16
 /** While a folder is indexed, what is done so far is kept this often (less often when that takes long). */
 const CHECKPOINT_MS = 120_000
 const CHECKPOINT_WAIT_FACTOR = 20
+/**
+ * One changed file writes the whole index again (55 MB for 2,000 notes), so after a write that took long the next
+ * update of a watched folder waits CHECKPOINT_WAIT_FACTOR times as long, at most this.
+ */
+const WATCH_REST_MAX_MS = 60_000
 
 const LIST_FILE = 'folders.json'
 
@@ -214,6 +220,8 @@ export class RagService {
   private ctrl: AbortController | null = null
   private watchers = new Map<string, FSWatcher>()
   private timers = new Map<string, NodeJS.Timeout>()
+  /** When the next update of a watched folder may start, after the last write of its index. */
+  private restUntil = new Map<string, number>()
   private saving: Promise<void> = Promise.resolve()
   private disposed = false
   /** Why folders.json could not be read. Until it is, nothing is written over it. */
@@ -303,7 +311,7 @@ export class RagService {
       await fs.mkdir(this.deps.dataDir, { recursive: true })
       const tmp = `${this.listPath}.${randomBytes(3).toString('hex')}.tmp`
       await fs.writeFile(tmp, text)
-      await fs.rename(tmp, this.listPath)
+      await retryTransient(() => fs.rename(tmp, this.listPath))
     }).catch(() => undefined)
     return this.saving
   }
@@ -337,6 +345,7 @@ export class RagService {
     if (this.runningId === id) this.ctrl?.abort()
     this.watchers.get(id)?.close()
     this.watchers.delete(id)
+    this.restUntil.delete(id)
     this.folders.splice(i, 1)
     this.unload(id)
     await this.save()
@@ -347,6 +356,9 @@ export class RagService {
   /** Queues an index update (changed files only, or all with `full`). */
   reindex(id: string, full = false): void {
     if (!this.folders.some((f) => f.id === id)) return
+    // This update also takes in the changes that wait for theirs.
+    clearTimeout(this.timers.get(id))
+    this.timers.delete(id)
     const q = this.queue.find((x) => x.id === id)
     if (q) q.full ||= full
     else this.queue.push({ id, full })
@@ -655,15 +667,23 @@ export class RagService {
       if (!same || !reuse!.stamped || reuse!.index.reading !== TEXT_READING || Object.keys(next.files).length !== Object.keys(reuse!.index.files).length) {
         await fs.mkdir(this.dir(id), { recursive: true })
         const tmp = randomBytes(3).toString('hex')
+        const from = Date.now()
         await writeVectors(join(this.dir(id), `vectors.bin.${tmp}`), vecs, next.dim)
         const flat = flatten(vecs, next.dim)
         await writeIndex(join(this.dir(id), `index.json.${tmp}`), next)
-        // Should a rename fail, the next use reads what is on the disk.
-        this.unload(id)
         this.replacing(id)
-        await fs.rename(join(this.dir(id), `vectors.bin.${tmp}`), join(this.dir(id), 'vectors.bin'))
-        await fs.rename(join(this.dir(id), `index.json.${tmp}`), join(this.dir(id), 'index.json'))
+        try {
+          // Searches use the old index in memory meanwhile: Windows refuses to replace a file that one is reading.
+          for (const name of ['vectors.bin', 'index.json']) {
+            await retryTransient(() => fs.rename(join(this.dir(id), `${name}.${tmp}`), join(this.dir(id), name)))
+          }
+        } catch (e) {
+          // The next use reads what is on the disk.
+          this.unload(id)
+          throw e
+        }
         this.replacing(id)
+        this.restUntil.set(id, Date.now() + (Date.now() - from) * CHECKPOINT_WAIT_FACTOR)
         this.damaged.delete(id)
         // The next search or update uses it as it is, without reading it back.
         this.keep(id, { index: next, order: orderOf(next), vectors: flat, searched: false, stamped: true })
@@ -677,10 +697,15 @@ export class RagService {
     await this.save()
   }
 
+  /** The upper limit also holds when the clock was set back. */
+  private restLeft(id: string): number {
+    return Math.min(WATCH_REST_MAX_MS, (this.restUntil.get(id) ?? 0) - Date.now())
+  }
+
   private reindexSoon(id: string): void {
     if (this.disposed || !this.watchers.has(id)) return
     clearTimeout(this.timers.get(id))
-    const t = setTimeout(() => this.reindex(id), WATCH_DELAY_MS)
+    const t = setTimeout(() => this.reindex(id), Math.max(WATCH_DELAY_MS, this.restLeft(id)))
     t.unref?.()
     this.timers.set(id, t)
   }
@@ -723,6 +748,11 @@ export class RagService {
     const sets: { rec: FolderRecord; l: Loaded }[] = []
     for (const id of folderIds) {
       const rec = this.folders.find((f) => f.id === id)
+      // A folder that is searched does not keep its changes waiting for longer than usual.
+      if (rec && this.timers.has(id) && this.restLeft(id) > WATCH_DELAY_MS) {
+        this.restUntil.delete(id)
+        this.reindexSoon(id)
+      }
       const l = rec ? await this.load(id) : null
       if (l) l.searched = true
       // Damaged files (a power cut): made again rather than finding nothing from now on.

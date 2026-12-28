@@ -15,6 +15,7 @@ vi.mock('../src/renderer/src/lib/api', () => ({
 
 interface SetupFormApi {
   effectiveSampling: (base: SamplingParams, all: Partial<SamplingParams>, own: Partial<SamplingParams>) => SamplingParams
+  sharedLoad: (all: Partial<LoadConfig>, modelId: string) => Partial<LoadConfig>
   effectiveLoad: (saved: LoadConfig, all: Partial<LoadConfig>, own: Partial<LoadConfig>) => LoadConfig | null
   diffLoad: (next: LoadConfig, shown: LoadConfig) => Partial<LoadConfig>
   roundLoad: (config: LoadConfig) => LoadConfig
@@ -28,7 +29,7 @@ interface SetupFormApi {
 
 // Loaded by a computed path: the node tsconfig has no JSX setting, so it cannot type-check a .tsx import.
 const setupFormPath = '../src/renderer/src/components/wbench/SetupForm.tsx'
-const { diffLoad, effectiveLoad, effectiveSampling, ownNames, roundLoad, settingName } = (await import(/* @vite-ignore */ setupFormPath)) as SetupFormApi
+const { diffLoad, effectiveLoad, effectiveSampling, ownNames, roundLoad, settingName, sharedLoad } = (await import(/* @vite-ignore */ setupFormPath)) as SetupFormApi
 
 const saved = { ...DEFAULT_LOAD_CONFIG, contextLength: 8192, threads: 8 }
 
@@ -44,6 +45,14 @@ describe('effectiveSampling', () => {
     expect(s.temperature).toBe(1.2)
     expect(s.topK).toBe(10)
     expect(s.minP).toBe(FICTION_SAMPLING.minP)
+  })
+})
+
+describe('sharedLoad', () => {
+  it('leaves the extra llama-server arguments out for a Basalt pack only', () => {
+    const all = { contextLength: 4096, extraArgs: '--no-warmup' }
+    expect(sharedLoad(all, 'm/a.gguf')).toEqual(all)
+    expect(sharedLoad(all, 'm/a.basalt')).toEqual({ contextLength: 4096 })
   })
 })
 

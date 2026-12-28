@@ -432,7 +432,7 @@ def test_the_keyframe_scan_keeps_the_model(window, shades):
 def test_the_new_boxes_follow_the_windows_focus_rules(window, shades):
     w = window
     boxes = (w.model_combo, w.model_rate)
-    assert all(b.focusPolicy() == Qt.ClickFocus and not b.isEnabled() for b in boxes)
+    assert all(b.focusPolicy() == Qt.ClickFocus | Qt.TabFocus and not b.isEnabled() for b in boxes)
     _open(w, shades("mp4", 30, 90))
     assert all(b.isEnabled() for b in boxes)
     w.show()

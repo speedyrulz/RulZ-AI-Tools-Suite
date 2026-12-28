@@ -39,6 +39,7 @@ import { WorksWithList } from '../components/WorksWith'
 import { Badge, Button, IconButton, Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger, Switch } from '../components/ui'
 import { invoke } from '../lib/api'
 import { cn, formatBytes, formatDate, formatVersion } from '../lib/format'
+import { scrollToId } from '../lib/readmeLayout'
 import { act, isActive, openLink, useApps } from '../stores/apps'
 
 /** The app's launch switches (catalog launch.options), saved in the launcher's settings. */
@@ -113,6 +114,11 @@ function GpuNote({ appId }: { appId: string }) {
   return <div className="relative border-t border-border px-7 py-2 text-xs text-warn-text">{note}</div>
 }
 
+/** The newest line of the setup's log. Its own component: lines come many times a second, and only this text follows them. */
+function LastLogLine({ appId, fallback }: { appId: string; fallback: string }) {
+  return useApps((s) => s.logs[appId]?.at(-1)) || fallback
+}
+
 /** Another app's page, one step away (the Previous / Next buttons). */
 interface Neighbor {
   name: string
@@ -151,7 +157,6 @@ export function AppPage({
   const [logOpen, setLogOpen] = useState(false)
   const [confirmRemove, setConfirmRemove] = useState(false)
   const [versionsOpen, setVersionsOpen] = useState(false)
-  const lastLine = useApps((s) => s.logs[app.id]?.at(-1) ?? '')
   const busy = isActive(job)
   const apps = useApps((s) => s.apps)
   const related = worksWithRows(app, apps)
@@ -206,9 +211,13 @@ export function AppPage({
       if (!frame) frame = requestAnimationFrame(update)
     }
     scroller.addEventListener('scroll', onScroll, { passive: true })
+    // The README grows while the rest of it is laid out (readmeLayout.ts): sections then pass the line without a scroll.
+    const grown = new ResizeObserver(onScroll)
+    if (readme.current) grown.observe(readme.current)
     update()
     return () => {
       scroller.removeEventListener('scroll', onScroll)
+      grown.disconnect()
       if (frame) cancelAnimationFrame(frame)
     }
   }, [headings])
@@ -225,8 +234,7 @@ export function AppPage({
   }, [reading])
 
   const toTop = (): void => header.current?.closest('[data-scroller]')?.scrollTo({ top: 0, behavior: 'smooth' })
-  const toSection = (id: string): void =>
-    readme.current?.querySelector(`.md [id="${CSS.escape(id)}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  const toSection = (id: string): void => void scrollToId(readme.current, id)
 
   return (
     <>
@@ -385,7 +393,9 @@ export function AppPage({
         )}
         {busy && job.phase === 'setup' && (
           <div className="relative flex items-center gap-3 border-t border-border bg-sunken px-7 py-2 text-xs text-muted">
-            <span className="min-w-0 flex-1 truncate font-mono">{lastLine || jobDetail(job)}</span>
+            <span className="min-w-0 flex-1 truncate font-mono">
+              <LastLogLine appId={app.id} fallback={jobDetail(job)} />
+            </span>
             <button className="cursor-pointer text-link hover:underline" onClick={() => setLogOpen(true)}>
               Show log
             </button>

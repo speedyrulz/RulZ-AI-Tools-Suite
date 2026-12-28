@@ -386,6 +386,13 @@ class KeySelectTable(ui.table):
     # reads it. For a page that has to know here which rows the browser shows (see search_view.py).
     row_filter: Callable[[str], str] | None = None
 
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        # Quasar names every row's checkbox "Select row". The rest is its own checkbox, unchanged.
+        self.add_slot('body-selection', r'''
+            <q-checkbox v-model="props.selected" :dense="props.dense" :color="props.color" :dark="props.dark"
+                        :aria-label="'Tick ' + (props.row.name || props.row.id || props.key)"/>''')
+
     @contextmanager
     def same_rows(self) -> Iterator[None]:
         before, self._same_rows = self._same_rows, True
@@ -829,7 +836,8 @@ def old_frame(active: str = '') -> Iterator[PageLook]:
             ui.space()
             ui.button('Clear finished', on_click=manager.clear_finished, color=None) \
                 .props('flat dense no-caps size=sm').classes('rz-icon-btn')
-            ui.button(icon='close', on_click=drawer.hide, color=None).props('flat round dense').classes('rz-icon-btn')
+            ui.button(icon='close', on_click=drawer.hide, color=None) \
+                .props('flat round dense aria-label="Close the activity list"').classes('rz-icon-btn').tooltip('Close')
         # Empty until the drawer is first opened (tick sets the shape then): up to 60 cards nobody sees went out with
         # every page.
         jobs_view = ui.refreshable(lambda refs: _job_list(refs) if state['shape'] is not None else None)
@@ -860,12 +868,13 @@ def old_frame(active: str = '') -> Iterator[PageLook]:
                 .props('flat dense no-caps').classes('rz-icon-btn rz-try-new gt-xs') \
                 .tooltip('A preview of the new RulZ look. Settings in it has "Back to the old UI".')
             with ui.button(icon='pending_actions', on_click=drawer.toggle, color=None) \
-                    .props('flat round').classes('rz-icon-btn'):
+                    .props('flat round aria-label="Activity"').classes('rz-icon-btn'):
                 badge = ui.badge('', color='primary').props('floating rounded')
                 ui.tooltip('Activity (uploads, downloads, moves...)')
             # The sun shows in the dark look (switch to light), the moon in the light look. CSS picks the icon,
             # so it is right from the first paint.
-            with ui.button(on_click=look.toggle, color=None).props('flat round').classes('rz-icon-btn'):
+            with ui.button(on_click=look.toggle, color=None) \
+                    .props('flat round aria-label="Switch between the dark and the light look"').classes('rz-icon-btn'):
                 ui.icon('light_mode').classes('rz-dark-only')
                 ui.icon('dark_mode').classes('rz-light-only')
                 ui.tooltip('Switch between the dark and the light look')
@@ -904,7 +913,7 @@ def old_frame(active: str = '') -> Iterator[PageLook]:
         avatar_slot.clear()
         with avatar_slot:
             if ident:
-                with ui.button(color=None).props('flat round dense').classes('rz-icon-btn'):
+                with ui.button(color=None).props('flat round dense aria-label="Account"').classes('rz-icon-btn'):
                     if ident.avatar:
                         ui.image(ident.avatar).classes('w-8 h-8 rounded-full')
                     else:

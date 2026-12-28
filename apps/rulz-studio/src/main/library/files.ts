@@ -1,6 +1,6 @@
-// File naming, atomic writes and picture header reading for the library.
+// File naming, writes that never replace a file, and picture header reading for the library.
 import { constants, existsSync } from 'node:fs'
-import { copyFile, link, mkdir, rename, rm, writeFile } from 'node:fs/promises'
+import { copyFile, link, mkdir, rm, writeFile } from 'node:fs/promises'
 import { dirname, join, relative, resolve, isAbsolute } from 'node:path'
 
 /** The files the library keeps next to a settings file: pictures, and (M4) videos. */
@@ -23,6 +23,8 @@ export function insideDir(dir: string, child: string): string | null {
   if (!rel || rel.startsWith('..') || isAbsolute(rel)) return null
   return full
 }
+
+let tmpCounter = 0
 
 const errCode = (e: unknown): string | undefined => (e as { code?: string } | null)?.code
 
@@ -80,31 +82,12 @@ export function uniqueStem(dir: string, base: string): string {
   for (let n = 2; ; n++) if (!taken(`${base}_${n}`)) return `${base}_${n}`
 }
 
-let tmpCounter = 0
-
-/** Writes to a temp file next to the target, then renames over it. */
-export async function writeAtomic(path: string, data: Uint8Array | string): Promise<void> {
-  await mkdir(dirname(path), { recursive: true })
-  const tmp = `${path}.${process.pid}.${++tmpCounter}.tmp`
-  try {
-    await writeFile(tmp, data)
-    await rename(tmp, path)
-  } catch (e) {
-    await rm(tmp, { force: true }).catch(() => undefined)
-    throw e
-  }
-}
-
 /** The picture that sits next to a settings file (same stem), preferring the extension the file recorded. */
 export function pictureForSidecar(sidecarPath: string, preferredExt?: string): string | null {
   const stem = sidecarPath.replace(/\.json$/i, '')
   const exts = preferredExt ? [preferredExt, ...PICTURE_EXTS.filter((e) => e !== preferredExt)] : [...PICTURE_EXTS]
   for (const e of exts) if (existsSync(`${stem}.${e}`)) return `${stem}.${e}`
   return null
-}
-
-export function sidecarForPicture(picturePath: string): string {
-  return picturePath.replace(/\.[^./\\]+$/, '') + '.json'
 }
 
 export function extOf(path: string): string {

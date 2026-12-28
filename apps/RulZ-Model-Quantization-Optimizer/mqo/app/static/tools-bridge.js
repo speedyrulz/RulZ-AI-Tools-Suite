@@ -60,27 +60,56 @@
     return out;
   }
 
+  // The parsed text, or an error for a file the dashboard would refuse at once: what is open then stays as it is.
+  function check(text, kind) {
+    let obj = null;
+    try { obj = JSON.parse(text); } catch (e) {}
+    if (!obj || obj.schema !== 'mqo/1' || obj.kind !== kind || (kind === 'report' && !Array.isArray(obj.layers))) {
+      throw new Error('This file is not a ' + kind + '.json written by this app, so it was not opened. Choose the ' + kind + '.json of a run.');
+    }
+    return obj;
+  }
+
+  // Whether the dashboard takes the file it is given next. It reads files later, then either hides its error banner
+  // (taken) or says there what is wrong. A file given after this one replaces it: then the answer is no.
+  let answer = null;
+  function taken() {
+    if (answer) answer(false);
+    return new Promise((resolve) => {
+      const banner = document.getElementById('error-banner');
+      const watch = new MutationObserver(() => answer(banner.hidden));
+      answer = (yes) => { answer = null; watch.disconnect(); resolve(yes); };
+      watch.observe(banner, { attributes: true, childList: true, characterData: true, subtree: true });
+    });
+  }
+
+  let feeding = false;  // the dashboard's input changes because of feed()
+
   // Hand files to the dashboard as if they were picked in its own file input.
   function feed(inputId, files) {
     const input = document.getElementById(inputId);
     const dt = new DataTransfer();
     files.forEach((f) => dt.items.add(f));
     input.files = dt.files;
-    input.dispatchEvent(new Event('change', { bubbles: true }));
+    const done = taken();
+    feeding = true;
+    try { input.dispatchEvent(new Event('change', { bubbles: true })); } finally { feeding = false; }
+    return done;
   }
 
   const last = { report: '', verify: '' };
 
   async function openReport(path) {
     const blob = await (await readFile(path)).blob();
+    check(await blob.text(), 'report');
+    if (!await feed('report-file-input', [new File([blob], baseOf(path), { type: 'application/json' })])) return;
     last.report = path;
-    feed('report-file-input', [new File([blob], baseOf(path), { type: 'application/json' })]);
     note('mqo-report-note', 'Opened ' + path, 'good');
   }
 
   async function openVerify(path) {
     const text = await (await readFile(path)).text();
-    const parsed = JSON.parse(text);
+    const parsed = check(text, 'verify');
     const files = [new File([text], baseOf(path), { type: 'application/json' })];
     const missing = [];
     for (const rel of pngPaths(parsed).slice(0, 400)) {
@@ -92,11 +121,30 @@
         missing.push(rel);
       }
     }
+    if (!await feed('verify-files-input', files)) return;
     last.verify = path;
-    feed('verify-files-input', files);
     note('mqo-verify-note', 'Opened ' + path + (files.length > 1 ? ' with ' + (files.length - 1) + ' image' + (files.length > 2 ? 's' : '') : '') +
       (missing.length ? '; not found: ' + missing.length + ' (' + missing.slice(0, 3).join(', ') + (missing.length > 3 ? ', …' : '') + ')' : ''),
       missing.length ? 'bad' : 'good');
+  }
+
+  // The dashboard's own picker, drop zones and Load Example open files without the bridge: once such a file is on
+  // screen, the note and the folder for Save recipe.json no longer belong to it.
+  function forgetWhenReplaced() {
+    const watch = (id, type, filesOf, forget) => {
+      const el = document.getElementById(id);
+      if (el) el.addEventListener(type, async (ev) => { if (!feeding && filesOf(ev) && await taken()) forget(); }, true);
+    };
+    const report = () => { last.report = ''; note('mqo-report-note', ''); };
+    const verify = () => note('mqo-verify-note', '');
+    const some = (files) => !!files && files.length > 0;
+    // Images alone are added to the verify.json that is open.
+    const json = (files) => Array.from(files || []).some((f) => /\.json$/i.test(f.name));
+    watch('btn-load-example', 'click', () => true, report);
+    watch('report-file-input', 'change', (ev) => some(ev.target.files), report);
+    watch('report-drop-zone', 'drop', (ev) => some(ev.dataTransfer && ev.dataTransfer.files), report);
+    watch('verify-files-input', 'change', (ev) => json(ev.target.files), verify);
+    watch('verify-drop-zone', 'drop', (ev) => json(ev.dataTransfer && ev.dataTransfer.files), verify);
   }
 
   // Save a .json the dashboard made: the app's Save dialog, then ask before replacing a file.
@@ -181,6 +229,7 @@
 
   // After it has started (its script runs before DOMContentLoaded): the app's buttons.
   document.addEventListener('DOMContentLoaded', function () {
+    forgetWhenReplaced();
     // The app's Open buttons lead; the dashboard's own file pickers stay, as secondary ones.
     document.querySelectorAll('#report-drop-zone label.btn-primary, #verify-drop-zone label.btn-primary')
       .forEach((l) => l.classList.remove('btn-primary'));
@@ -204,7 +253,7 @@
     }
     const recipeBtn = document.getElementById('btn-copy-recipe');
     if (recipeBtn) {
-      recipeBtn.parentNode.insertBefore(button('Save recipe.json…', true, async () => {
+      recipeBtn.parentNode.insertBefore(button('Save recipe.json…', false, async () => {
         const warn = document.getElementById('recipe-example-warning');
         if (warn && !warn.hidden && !window.confirm('This recipe is for the example report, not a model of yours. Save it anyway?')) return;
         await save(document.getElementById('recipe-json-textarea').value,

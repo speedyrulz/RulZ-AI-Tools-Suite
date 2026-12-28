@@ -267,9 +267,9 @@ def test_push_summary_counts_what_the_push_sends(tmp_path):
     job = make_job(tmp_path)
     (job / '.git').mkdir()
     (job / '.git' / 'HEAD').write_text('ref')
-    count, size = hub.push_file_summary(job)
+    files, size, _digest = hub.push_state(job)
     # the LoRA, README.md, my_lora.safetensors, images/sample_01.png: not card.json, civitai.txt or .git
-    assert count == 4 and size == len(b'lora') + 3
+    assert len(files) == 4 and size == len(b'lora') + 3
 
 
 def test_push_confirm_text_names_folder_count_and_destination(tmp_path):

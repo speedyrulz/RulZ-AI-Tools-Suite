@@ -445,6 +445,8 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
 
   /** Why the last writeNow failed (when it returned false). */
   let lastSaveError = ''
+  /** What jobs.json holds since the last write that worked. Undefined: not known. */
+  let savedText: string | undefined
 
   /** Writes jobs.json now. True when it is on disk; false when the write failed (logged, and the reason is kept). */
   function writeNow(): boolean {
@@ -459,9 +461,10 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
     if (progressTimer) clearTimeout(progressTimer)
     progressTimer = undefined
     try {
-      saveState(jobsFile, persistedState())
+      savedText = saveState(jobsFile, persistedState(), savedText)
       return true
     } catch (e) {
+      savedText = undefined
       lastSaveError = errMsg(e)
       console.warn(`RulZ Render: could not save jobs.json: ${lastSaveError}`)
       return false
@@ -513,8 +516,9 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
     emitJobs()
   }
 
-  /** Progress (job.progress, job.sampling) is transient: the file is written at most every 2 s for it, while the
-   *  window still gets its notices as before. Any other write (touch, writeNow) takes the pending one over. */
+  /** The sampling of a job began or ended (job.sampling, which the time-left estimate needs after a restart): the file
+   *  follows within 2 s. The steps between are not saved, as the next event replaces their number; a write for any other
+   *  reason (touch, writeNow) takes them along, and the pending one over. */
   function touchProgress(): void {
     if (!saveTimer && !progressTimer) progressTimer = unref(setTimeout(writeNow, 2000))
     emitJobs()
@@ -882,7 +886,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
         if (e.node === null) toCollecting(job)
         else markRunning(job, rt)
         break
-      case 'progress':
+      case 'progress': {
         rt.lastPromptId = e.promptId
         markRunning(job, rt)
         {
@@ -894,13 +898,17 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
             requestPoll()
           }
         }
+        const began = !job.progress || !job.sampling
         job.progress = { value: e.value, max: e.max, node: e.node }
         // for the time-left estimate: when sampling began and ended (a video then decodes for about a minute in silence)
         if (!job.sampling) job.sampling = { startedAt: now() }
         // a workflow can have several samplers: the end of one says nothing about the job
-        if (e.max > 0 && e.value >= e.max && job.sampling.doneAt === undefined && !isWorkflowJob(job.settings)) job.sampling.doneAt = now()
-        touchProgress()
+        const ended = e.max > 0 && e.value >= e.max && job.sampling.doneAt === undefined && !isWorkflowJob(job.settings)
+        if (ended) job.sampling.doneAt = now()
+        if (began || ended) touchProgress()
+        else emitJobs()
         break
+      }
       case 'execution_success':
         toCollecting(job)
         break
@@ -1647,6 +1655,18 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
 
   // ------------------------------------------------------------------ dispatching
 
+  /** The jobs that may be on a server: those queued or running when the pass began to hand out jobs, and those it sent
+   *  since (only claim() makes a job queued). A pass asks about them for every waiting job and server, and the whole
+   *  list can hold thousands of ended ones. One that has ended meanwhile is told by its state. */
+  let sent: Job[] = []
+
+  /** The job takes rt's feed slot. */
+  function claim(job: Job, rt: ServerRt): void {
+    job.state = 'queued'
+    job.serverId = rt.handle.config.id
+    sent.push(job)
+  }
+
   /** RAM still set aside on rt's machine, in all and per server that holds it. Counted by the machine key kept with
    *  each reservation, so a server switched off or removed from the list still counts. */
   function reservations(rt: ServerRt): { gib: number; by: Map<string, { gib: number; name: string }> } {
@@ -1660,7 +1680,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
     }
     for (const [jobId, r] of reserve) {
       if (!liveReserve(r)) continue
-      const j = find(jobId)
+      const j = sent.find((x) => x.id === jobId)
       if (!j || (j.state !== 'queued' && j.state !== 'running')) continue
       add(r.serverId, r.machine, r.name, r.gib)
     }
@@ -1771,7 +1791,9 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
   function setWait(job: Job, reason: string): void {
     if (job.waitReason === reason) return
     job.waitReason = reason
-    touch()
+    // for display only, and made anew by the first pass after a restart: it can hold the free RAM, which changes at
+    // almost every look, so the file is not written for it
+    emitJobs()
   }
 
   /** What a workflow job meets on rt. */
@@ -1800,7 +1822,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
     const machine = machineOf(rt.handle.config)
     const here = (m: string | undefined): boolean => m === undefined || m === ANY_MACHINE || m === machine
     const answers = (serverId: string): boolean => rts.get(serverId)?.online === true
-    const others = jobs.filter(
+    const others = sent.filter(
       (j) => j !== job && j.serverId !== undefined && (j.state === 'queued' || j.state === 'running') && here(reserve.get(j.id)?.machine ?? serverInfo(j.serverId).machine)
     )
     const stopping = stops.filter((st) => here(st.machine) && holds(st))
@@ -1869,7 +1891,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
   function idle(rt: ServerRt): boolean {
     const q = rt.queue
     if (!rt.online || !q || q.running.length > 0 || q.pending.length > 0) return false
-    return !jobs.some((j) => j.serverId === rt.handle.config.id && (j.state === 'queued' || j.state === 'running'))
+    return !sent.some((j) => j.serverId === rt.handle.config.id && (j.state === 'queued' || j.state === 'running'))
   }
 
   /** Lacks RAM on a server of the user's own that could otherwise take the job now. */
@@ -2062,7 +2084,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
     const fits = new Map<string, WorkflowFit>()
     for (const rt of pool) {
       const id = rt.handle.config.id
-      const feedBusy = jobs.some((j) => j.serverId === id && j.state === 'queued')
+      const feedBusy = sent.some((j) => j.serverId === id && j.state === 'queued')
       // the proof costs two requests: only for a server that could take the job now
       const holds = !plan.workflow && rt.online && !feedBusy && (await provenHeld(rt, built))
       if (holds) proofs.set(id, { heldPrompt: rt.heldPrompt, epoch: rt.heldEpoch })
@@ -2082,7 +2104,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
         reservedGiB: reservedGiB(rt),
         ramNeedGiB: ramNeed,
         gpuName: cleanGpuName(rt.stats?.gpuName),
-        studioJobs: jobs.filter((j) => j.serverId === id && (j.state === 'queued' || j.state === 'running')).length,
+        studioJobs: sent.filter((j) => j.serverId === id && (j.state === 'queued' || j.state === 'running')).length,
         secondsPerJob: speeds[speedKey(job, id)]?.s
       })
     }
@@ -2149,7 +2171,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
       const fresh: PickCandidate = {
         ...chosen,
         online: rt.online,
-        feedBusy: jobs.some((j) => j.serverId === pick.id && j.state === 'queued'),
+        feedBusy: sent.some((j) => j.serverId === pick.id && j.state === 'queued'),
         ramFreeGiB: rt.stats?.ramFreeGiB,
         vramFreeMiB: rt.stats?.vramFreeMiB,
         reservedGiB: reservedGiB(rt),
@@ -2216,8 +2238,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
    * and a cancel ends it without anything to take back.
    */
   async function send(job: Job, rt: ServerRt, built: Built, plan: Plan, cand: PickCandidate): Promise<void> {
-    job.state = 'queued'
-    job.serverId = rt.handle.config.id
+    claim(job, rt)
     job.promptId = undefined
     job.queuedAt = now()
     job.waitReason = undefined
@@ -2479,6 +2500,8 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
     else if (jobs.some((j) => j.state === 'waiting')) await freshStats(servers)
     heldFree.clear()
     nextOffers = new Map()
+    // after the awaits above, in one step with the list of waiting jobs: no job is in both
+    sent = jobs.filter((j) => j.state === 'queued' || j.state === 'running')
     for (const job of jobs.filter((j) => j.state === 'waiting')) {
       if (job.state !== 'waiting' || stopped) continue
       try {

@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import math
 import os
 import re
 import threading
@@ -15,6 +14,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import jobs
+from .common import num as _num
 from .runs import Resolver, fleet_settled, state_of, status_run_id
 from .runview import file_stamp, history_state
 from .state import Hooks
@@ -25,14 +25,6 @@ VAST_ID = "vast-"  # (history.VAST_PREFIX: a downloaded vast.ai run's record id)
 LOCAL_ROWS_KEEP = 5000  # rows of job folders without a record kept at once (a few hundred bytes each)
 FLEET_ROWS_MAX = 500  # Fleet runs listed at most (the newest)
 STOP_GRACE_NOTE = "minutes after the last run ends with nothing left in the queue, the instance stops itself"
-
-
-def _num(v):
-    try:
-        ok = isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
-    except OverflowError:  # an integer too large for a float
-        ok = False
-    return v if ok else None
 
 
 def _int(v) -> int | None:

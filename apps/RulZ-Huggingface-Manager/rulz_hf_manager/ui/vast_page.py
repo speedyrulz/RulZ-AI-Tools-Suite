@@ -261,8 +261,9 @@ class TransferCards:
                             .props('flat dense no-caps size=sm') \
                             .tooltip('This transfer ran without your Hugging Face token. Resume it with the token, '
                                      'for a private or gated repo.')
-                    ui.button(icon='delete_outline', on_click=lambda: forget(st)) \
+                    button = ui.button(icon='delete_outline', on_click=lambda: forget(st)) \
                         .props('flat round dense size=sm').tooltip('Remove from this list (files stay)')
+                    button.props['aria-label'] = f'Remove {st.get("title") or st.get("id")} from the list'
             if total and s not in {'done'}:
                 ref['bar'] = ui.linear_progress(value=transfer_progress(st), show_value=False) \
                     .props('rounded size=6px')
@@ -444,11 +445,12 @@ async def pick_vast_folder(start: str = '/workspace', title: str = 'Choose a fol
             ui.icon('dns', size='sm', color='primary')
             ui.label(title).classes('text-lg font-semibold')
             ui.space()
-            ui.button(icon='close', on_click=lambda: dialog.submit(None)).props('flat round dense')
+            ui.button(icon='close', on_click=lambda: dialog.submit(None)) \
+                .props('flat round dense aria-label="Close"').tooltip('Close')
         ui.separator()
         with ui.row().classes('w-full items-center px-3 py-2 gap-1 no-wrap'):
             up_btn = ui.button(icon='arrow_upward', on_click=lambda: go(posixpath.dirname(state['path']) or '/')) \
-                .props('flat round dense').tooltip('Up one folder')
+                .props('flat round dense aria-label="Up one folder"').tooltip('Up one folder')
             path_input = ui.input(value=state['path']).props('dense outlined').classes('flex-1 rulz-mono')
             path_input.on('keydown.enter', lambda: go(path_input.value or '/'))
             ui.checkbox('Hidden', on_change=lambda e: on_hidden(e)) \
@@ -731,7 +733,8 @@ async def send_dialog(sources: list[vast.Source], on_started=None, kit: kits.Kit
             ui.icon('cloud_upload', size='sm', color='primary')
             ui.label('Send to vast.ai').classes('text-lg font-semibold')
             ui.space()
-            ui.button(icon='close', on_click=lambda: dialog.submit(None)).props('flat round dense')
+            ui.button(icon='close', on_click=lambda: dialog.submit(None)) \
+                .props('flat round dense aria-label="Close"').tooltip('Close')
 
         with ui.column().classes('w-full gap-1 rz-box p-3'):
             if kit is not None:
@@ -1409,16 +1412,17 @@ async def pick_vast_items(conn: vast.Conn) -> tuple[list[str], bool] | None:
             ui.label('Pick what to save').classes('text-lg font-semibold whitespace-nowrap')
             ui.label(conn.title).classes('text-sm rulz-muted ellipsis min-w-0')
             ui.space()
-            ui.button(icon='close', on_click=lambda: dialog.submit(None)).props('flat round dense')
+            ui.button(icon='close', on_click=lambda: dialog.submit(None)) \
+                .props('flat round dense aria-label="Close"').tooltip('Close')
         ui.separator()
         with ui.column().classes('w-full flex-1 p-3 gap-2 overflow-hidden no-wrap min-h-0'):
             with ui.row().classes('w-full items-center no-wrap gap-1'):
                 up_btn = ui.button(icon='arrow_upward', on_click=lambda: go(posixpath.dirname(state['path']) or '/')) \
-                    .props('flat round dense').tooltip('Up one folder')
+                    .props('flat round dense aria-label="Up one folder"').tooltip('Up one folder')
                 path_input = ui.input().props('dense outlined').classes('flex-1 rulz-mono')
                 path_input.on('keydown.enter', lambda: go(path_input.value or '/'))
-                ui.button(icon='refresh', on_click=lambda: go(state['path'])).props('flat round dense') \
-                    .tooltip('Read this folder again')
+                ui.button(icon='refresh', on_click=lambda: go(state['path'])) \
+                    .props('flat round dense aria-label="Read this folder again"').tooltip('Read this folder again')
             with ui.row().classes('w-full items-center gap-3'):
                 search = ui.input(placeholder='Filter...').props('dense outlined clearable debounce=250') \
                     .classes('w-60')
@@ -1442,6 +1446,8 @@ async def pick_vast_items(conn: vast.Conn) -> tuple[list[str], bool] | None:
             table.add_slot('body-cell-name', r'''
                 <q-td :props="props">
                   <div class="row items-center no-wrap q-gutter-x-sm cursor-pointer rulz-name"
+                       role="button" tabindex="0"
+                       @keydown.enter="$event.currentTarget.click()" @keydown.space.prevent="$event.currentTarget.click()"
                        @click="() => { let p = $parent; while (p && !(p.$attrs && p.$attrs.onEnter)) p = p.$parent;
                                        if (p) p.$emit('enter', props.row); }">
                     <q-icon :name="props.row.is_dir ? 'folder' : 'insert_drive_file'" size="20px" :class="props.row.is_dir ? 'rz-ic-dir' : 'rz-ic-file'"/>
@@ -1628,7 +1634,8 @@ async def save_dialog(conn: vast.Conn, paths: list[str], hidden: bool = False, o
             ui.icon('upload', size='sm', color='primary')
             ui.label('Save to Hugging Face').classes('text-lg font-semibold')
             ui.space()
-            ui.button(icon='close', on_click=lambda: dialog.submit(None)).props('flat round dense')
+            ui.button(icon='close', on_click=lambda: dialog.submit(None)) \
+                .props('flat round dense aria-label="Close"').tooltip('Close')
         ui.separator()
         # The middle scrolls: Save, and what it waits for, stay in view.
         with ui.column().classes('w-full flex-auto min-h-0 overflow-auto no-wrap px-4 py-3 gap-3'):
@@ -1805,8 +1812,8 @@ async def save_dialog(conn: vast.Conn, paths: list[str], hidden: bool = False, o
                     ui.icon(icon)
                     ui.label(word)
             ui.space()
-            ui.button(icon='refresh', on_click=lambda: choose(kind, repo_id)).props('flat round dense size=sm') \
-                .tooltip('Look it up again')
+            ui.button(icon='refresh', on_click=lambda: choose(kind, repo_id)) \
+                .props('flat round dense size=sm aria-label="Look it up again"').tooltip('Look it up again')
 
     def typed_folder() -> str:
         return (folder.value or '').strip().strip('/')
@@ -2100,8 +2107,8 @@ async def vast_page() -> None:
                 ui.icon('dns').classes('rz-sec-icon')
                 ui.label('Instance').classes('rz-title')
                 ui.space()
-                ui.button(icon='refresh', on_click=lambda: load_instances()).props('flat round') \
-                    .tooltip('Refresh the list from vast.ai')
+                ui.button(icon='refresh', on_click=lambda: load_instances()) \
+                    .props('flat round aria-label="Refresh the list from vast.ai"').tooltip('Refresh the list from vast.ai')
             attached_box = ui.column().classes('w-full gap-2')
             instances_box = ui.column().classes('w-full gap-2')
             with ui.expansion('Connect with an ssh command instead', icon='terminal').classes('w-full rz-box') \
@@ -2121,7 +2128,8 @@ async def vast_page() -> None:
                         .props('outlined dense stack-label').classes('flex-1 rulz-mono')
                     ui.button('Save', icon='save', on_click=lambda: save_keys())
                     forget_key_btn = ui.button(icon='key_off', on_click=lambda: forget_key()) \
-                        .props('flat round').tooltip('Forget the key saved in this app')
+                        .props('flat round aria-label="Forget the key saved in this app"') \
+                        .tooltip('Forget the key saved in this app')
                     ui.button('Get a key', icon='open_in_new',
                               on_click=lambda: ui.navigate.to('https://cloud.vast.ai/manage-keys/', new_tab=True)) \
                         .props('flat no-caps')
@@ -2229,7 +2237,8 @@ async def vast_page() -> None:
                 ui.icon('downloading').classes('rz-sec-icon')
                 ui.label('Transfers on the instance').classes('rz-title')
                 ui.space()
-                ui.button(icon='refresh', on_click=lambda: load_jobs()).props('flat round').tooltip('Refresh')
+                ui.button(icon='refresh', on_click=lambda: load_jobs()) \
+                    .props('flat round aria-label="Refresh the transfers"').tooltip('Refresh')
             jobs_box = ui.column().classes('w-full gap-2')
             # Every card acts on the instance its list was loaded from (state['jobs_conn']), not on whatever is
             # attached when a button is pressed.
@@ -2574,11 +2583,13 @@ async def vast_page() -> None:
                     if getattr(r, 'likes', None):
                         bits.append(f'{r.likes} likes')
                     ui.label(' / '.join(bits)).classes('text-xs rulz-muted whitespace-nowrap')
-                    ui.button(icon='folder_open', on_click=lambda r=r: ui.navigate.to(browse_url(kind, r.id))) \
+                    button = ui.button(icon='folder_open', on_click=lambda r=r: ui.navigate.to(browse_url(kind, r.id))) \
                         .props('flat round dense size=sm').tooltip('Browse files (pick single files there)')
-                    ui.button(icon='add', on_click=lambda r=r: (add_to_basket([vast.Source(kind, r.id)]),
-                                                                 render_basket())) \
+                    button.props['aria-label'] = f'Browse files of {r.id}'
+                    button = ui.button(icon='add', on_click=lambda r=r: (add_to_basket([vast.Source(kind, r.id)]),
+                                                                          render_basket())) \
                         .props('flat round dense size=sm').tooltip('Add the whole repo to the transfer list')
+                    button.props['aria-label'] = f'Add {r.id} to the transfer list'
 
     # ======================================================================== basket
     def render_basket() -> None:
@@ -2594,10 +2605,13 @@ async def vast_page() -> None:
                     ui.label(s.label).classes('rulz-mono text-sm ellipsis flex-1')
                     if s.revision:
                         ui.badge(s.revision).classes('rz-badge')
-                    ui.button(icon='folder_open', on_click=lambda s=s: ui.navigate.to(
-                        browse_url(s.kind, s.repo_id, rev=s.revision))).props('flat round dense size=sm')
-                    ui.button(icon='close', on_click=lambda s=s: (remove_from_basket(s), render_basket())) \
+                    button = ui.button(icon='folder_open', on_click=lambda s=s: ui.navigate.to(
+                        browse_url(s.kind, s.repo_id, rev=s.revision))) \
+                        .props('flat round dense size=sm').tooltip('Browse files')
+                    button.props['aria-label'] = f'Browse files of {s.repo_id}'
+                    button = ui.button(icon='close', on_click=lambda s=s: (remove_from_basket(s), render_basket())) \
                         .props('flat round dense size=sm').tooltip('Remove')
+                    button.props['aria-label'] = f'Remove {s.label} from the transfer list'
 
     async def send_basket() -> None:
         sent = list(BASKET)
@@ -2646,10 +2660,12 @@ async def vast_page() -> None:
                 def pressed(what: str, action):  # one at a time: the second click of a double click does nothing
                     return in_page(lambda: once.run((what, name), lambda: action(name), grace=0))
                 ui.button('Send', icon='send', on_click=pressed('kit', send_kit))
-                ui.button(icon='edit', on_click=pressed('rename', rename_kit)) \
+                button = ui.button(icon='edit', on_click=pressed('rename', rename_kit)) \
                     .props('flat round dense size=sm').tooltip('Rename')
-                ui.button(icon='delete_outline', on_click=pressed('delete', delete_kit)) \
+                button.props['aria-label'] = f'Rename {name}'
+                button = ui.button(icon='delete_outline', on_click=pressed('delete', delete_kit)) \
                     .props('flat round dense size=sm').tooltip('Delete this kit')
+                button.props['aria-label'] = f'Delete {name}'
 
     async def send_kit(name: str) -> None:
         kit = kits.get(name)  # as it is stored now: another tab may have changed it

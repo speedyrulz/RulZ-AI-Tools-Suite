@@ -613,11 +613,16 @@ def build() -> None:
         async def save_as() -> None:
             with ui.dialog() as dialog, ui.card().classes("rulz-card w-[520px] max-w-[95vw] gap-3 p-5"):
                 ui.label("Save as a preset").classes("text-lg font-semibold")
-                name_in = ui.input("Preset name", value=preset_sel.value or "").props("outlined dense") \
+                name_in = ui.input("Preset name", value=preset_sel.value or "").props("outlined dense autofocus") \
                     .classes("w-full").mark("preset-name")
+
+                def submit() -> None:
+                    dialog.submit(name_in.value or "")
+
+                name_in.on("keydown.enter", submit)
                 with ui.row().classes("w-full justify-end gap-2"):
                     button("Cancel", on_click=lambda: dialog.submit(None))
-                    button("Save", on_click=lambda: dialog.submit(name_in.value or ""), kind="primary") \
+                    button("Save", on_click=submit, kind="primary") \
                         .mark("preset-save-ok")
             answer = await dialog
             if answer is None:

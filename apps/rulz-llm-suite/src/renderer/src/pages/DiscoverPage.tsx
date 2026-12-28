@@ -1,6 +1,7 @@
 import { Clock, Download, Heart, Loader2, Lock, RefreshCw, Search } from 'lucide-react'
 import { useEffect } from 'react'
-import type { DiscoverRepo, DiscoverSort } from '@shared/discover'
+import type { DiscoverFormat, DiscoverRepo, DiscoverSort } from '@shared/discover'
+import { Segmented } from '../components/adventure/parts'
 import { DownloadsPanel } from '../components/discover/DownloadsPanel'
 import { RepoDetail } from '../components/discover/RepoDetail'
 import { Badge, Button, Input, Select } from '../components/ui'
@@ -13,8 +14,28 @@ const SORT_OPTIONS: { value: DiscoverSort; label: string }[] = [
   { value: 'likes', label: 'Most liked' }
 ]
 
+const FORMAT_OPTIONS: { value: DiscoverFormat; label: string }[] = [
+  { value: 'gguf', label: 'GGUF' },
+  { value: 'basalt', label: 'Basalt' }
+]
+
+const TEXTS: Record<DiscoverFormat, { note?: string; search: string; intro: string; none: string }> = {
+  gguf: {
+    search: 'Search Hugging Face GGUF models',
+    intro: 'Search Hugging Face for GGUF models, or browse the most popular repositories.',
+    none: 'No GGUF models found.'
+  },
+  basalt: {
+    note: 'Packs run on the Basalt engine, which is set up in Settings and needs an RTX 50-series card.',
+    search: 'Search Hugging Face Basalt packs',
+    intro: 'Search Hugging Face for Basalt packs, or browse the most popular repositories.',
+    none: 'No Basalt packs found.'
+  }
+}
+
 export function DiscoverPage() {
   const query = useDiscover((s) => s.query)
+  const format = useDiscover((s) => s.format)
   const sort = useDiscover((s) => s.sort)
   const repos = useDiscover((s) => s.repos)
   const nextCursor = useDiscover((s) => s.nextCursor)
@@ -26,6 +47,7 @@ export function DiscoverPage() {
   const init = useDiscover((s) => s.init)
   const setQuery = useDiscover((s) => s.setQuery)
   const setSort = useDiscover((s) => s.setSort)
+  const setFormat = useDiscover((s) => s.setFormat)
   const search = useDiscover((s) => s.search)
   const selectRepo = useDiscover((s) => s.selectRepo)
 
@@ -38,6 +60,8 @@ export function DiscoverPage() {
     if (searched) void search(false)
   }
 
+  const texts = TEXTS[format]
+
   return (
     <div className="flex h-full flex-col">
       <header className="shrink-0 border-b border-border px-6 py-4">
@@ -48,12 +72,14 @@ export function DiscoverPage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <Segmented label="Model format" value={format} options={FORMAT_OPTIONS} onChange={setFormat} />
+
             <div className="relative w-72">
               <Search size={14} className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-faint" />
               <Input
                 className="h-8 pl-8"
-                placeholder="Search Hugging Face GGUF models"
-                aria-label="Search Hugging Face GGUF models"
+                placeholder={texts.search}
+                aria-label={texts.search}
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 onKeyDown={(e) => {
@@ -85,6 +111,7 @@ export function DiscoverPage() {
 
       <div className="flex min-h-0 flex-1">
         <aside className="flex w-[360px] shrink-0 flex-col border-r border-border lg:w-[410px]">
+          {texts.note && <p className="shrink-0 border-b border-border px-4 py-2 text-xs text-muted">{texts.note}</p>}
           <div className="min-h-0 flex-1 overflow-y-auto">
             {searchError && (
               <div className="m-4 space-y-2.5 rounded-lg border border-danger/30 bg-danger/10 p-3 text-xs text-danger">
@@ -97,7 +124,7 @@ export function DiscoverPage() {
 
             {!searched && !searching && !searchError && (
               <div className="flex h-full flex-col items-center justify-center gap-3 px-6 py-12 text-center">
-                <p className="text-sm text-muted">Search Hugging Face for GGUF models, or browse the most popular repositories.</p>
+                <p className="text-sm text-muted">{texts.intro}</p>
                 <Button size="sm" variant="secondary" onClick={() => void search(false)}>
                   Browse popular models
                 </Button>
@@ -111,7 +138,7 @@ export function DiscoverPage() {
             )}
 
             {searched && !searching && !searchError && repos.length === 0 && (
-              <div className="px-6 py-16 text-center text-sm text-muted">No GGUF models found.</div>
+              <div className="px-6 py-16 text-center text-sm text-muted">{texts.none}</div>
             )}
 
             {repos.length > 0 && (

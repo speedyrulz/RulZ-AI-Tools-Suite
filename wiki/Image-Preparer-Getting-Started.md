@@ -24,8 +24,8 @@ The [Remove brush](Image-Preparer-Remove-Brush) has a small setup of its own, wh
 - downloads the app,
 - makes a private Python environment for it (a `.venv` folder inside the app's folder), so it doesn't
   interfere with anything else on your PC,
-- installs the parts the app needs (PySide6, OpenCV, NumPy, Pillow and pillow-heif: about 200 MB to download,
-  about 500 MB on disk).
+- installs the parts the app needs (PySide6, OpenCV, NumPy, Pillow and pillow-heif: about 160 MB to download,
+  about 440 MB on disk).
 
 **Updates** show up as an **Update** button on the app's card. The AI parts you set up are kept.
 

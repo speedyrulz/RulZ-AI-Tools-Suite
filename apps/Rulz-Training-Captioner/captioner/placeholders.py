@@ -24,13 +24,6 @@ def has_previous(text):
     return bool(text) and PREVIOUS in text
 
 
-def fill_previous(text, reply):
-    """`text` with {previous} replaced by `reply`, in one pass: a reply that holds "{previous}" stays as written.
-    For a text whose other placeholders are still to be filled, use fill(..., previous=reply): filled one after the
-    other, a "{trigger}" in the reply or a folder named "{previous}" would be replaced again."""
-    return text.replace(PREVIOUS, reply) if text else text
-
-
 def _words(name):
     """A folder or file name as words: "red_dress" -> "red dress"."""
     return " ".join(name.replace("_", " ").split())

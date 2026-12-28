@@ -152,7 +152,7 @@ function FiltersPanel(props: { schema: FiltersAnswer; values: FilterValues; onCh
       <div className="gp-filters__h">
         <b>Filters</b>{n > 0 && <span className="rz-badge rz-badge--sm">{n} changed</span>}
         <span className="grow" />
-        <button type="button" className="rz-iconbtn gp-filters__x" aria-label="Close the filters" onClick={props.onClose}><I.X className="rz-icon" aria-hidden /></button>
+        <button type="button" className="rz-iconbtn gp-filters__x" aria-label="Close the filters" title="Close the filters" onClick={props.onClose}><I.X className="rz-icon" aria-hidden /></button>
       </div>
       {props.disabled && <p className="gp-note"><I.Info className="rz-icon" aria-hidden />With Fits this run, the run's needs and your saved search decide. Change the saved search here under All offers.</p>}
       <div className="gp-filters__body">
@@ -376,8 +376,8 @@ export function RentDialog({ offer, onClose, onRented, onSearchAgain, onChanged 
       onClose={() => { if (!busy) onClose() }}
       foot={<>
         {note?.stale && <button type="button" className="rz-btn rz-btn--secondary" onClick={onSearchAgain}>Search again</button>}
-        <button type="button" className="rz-btn rz-btn--secondary" disabled={busy} onClick={onClose}>{final ? 'Close' : 'Cancel'}</button>
-        {!final && <button type="button" className="rz-btn rz-btn--primary" data-autofocus disabled={!canGo} title={!localOk ? 'Only from a browser on this PC.' : undefined} onClick={go}>
+        <button type="button" className="rz-btn rz-btn--secondary" data-autofocus disabled={busy} onClick={onClose}>{final ? 'Close' : 'Cancel'}</button>
+        {!final && <button type="button" className="rz-btn rz-btn--primary" disabled={!canGo} title={!localOk ? 'Only from a browser on this PC.' : undefined} onClick={go}>
           {note && !note.stale && note.tone === 'warn' ? 'Press again (the same press)' : `Rent for ${perHour(p?.price_per_hour)}`}
         </button>}
       </>}

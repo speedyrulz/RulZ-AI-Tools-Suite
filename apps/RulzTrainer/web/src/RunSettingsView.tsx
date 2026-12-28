@@ -90,7 +90,7 @@ export function RunSettingsView({ id, state }: { id: string; state: string }) {
       <div className="rs-bar">
         <span className="rz-muted rp-small">{all ? `All ${rows.length} settings` : `${shown.length} of ${rows.length} settings differ from the defaults`}</span>
         <span className="grow" />
-        <div className="rz-check"><CheckBox checked={all} onChange={() => setAll(!all)} label="Show all settings" /><span className="rz-check__label">Show all settings</span></div>
+        <label className="rz-check"><CheckBox checked={all} onChange={() => setAll(!all)} label="Show all settings" /><span className="rz-check__label">Show all settings</span></label>
       </div>
       {cfg.data.missing.length > 0 && <p className="cv-hint"><I.Info className="rz-icon" aria-hidden /> The record did not keep {cfg.data.missing.length} {cfg.data.missing.length === 1 ? 'setting' : 'settings'}; they are not listed.</p>}
       {!shown.length && <div className="rp-empty"><I.Info className="rz-icon" aria-hidden /><span>Every setting of this run is the default.</span></div>}

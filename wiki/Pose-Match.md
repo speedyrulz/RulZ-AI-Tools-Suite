@@ -16,6 +16,13 @@ dragged straight onto ComfyUI's page.
 
 ## Recent versions
 
+**0.9.3**: a new install downloads about 175 MB less and takes about 460 MB less disk space, because parts of Qt that the
+app never used are left out. A copy you already have keeps what it has.
+
+**0.9.2**: fixes from an audit of the screens. The input picture and the pictures in the compare view work with the
+keyboard: Tab to the picture, then Left and Right choose the person, and the Menu key opens the right-click menu in the
+compare view. Enter presses the button you are on, and Tab no longer gets stuck in lists.
+
 **0.9.1**: fixes from an audit.
 
 - The **Batch** window stays fast with long lists, and matching against a big library does less work for the same matches.
@@ -232,7 +239,7 @@ You need **Python 3.12, 3.13 or 3.14** (3.15 does not work yet) and, for the def
 1. **Make a library:** in the Library panel click **New**, name it and add reference folders or single files.
 2. **Analyse** it. The first run takes a while.
 3. **Give an input image:** **Browse**, **Paste** or drop an image. If several people are found, click the one to
-   match.
+   match, or press Tab until the picture is outlined and use the Left and Right keys.
 4. **Review the results:** the best matches come first.
 5. **Use a match:** double-click it for the compare view, or drag it onto ComfyUI.
 

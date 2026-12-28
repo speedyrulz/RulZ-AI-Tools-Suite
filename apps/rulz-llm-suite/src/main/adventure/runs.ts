@@ -17,9 +17,10 @@ import {
 } from '@shared/adventure'
 import { choosingFinal, choosingSchema, cleanPassage, fitStory, parseChoosing, passageFinal, systemMessage, type StoryFit } from '@shared/adventurePrompts'
 import { modePromptExtra, modeSampling, withPromptExtra, type ModelModeDefaults } from '@shared/modes'
-import { startGeneration, type GenBackend, type GenInput, type GenResult } from '@shared/novelRun'
+import { startGeneration, type GenInput, type GenResult } from '@shared/novelRun'
 import type { WireMessage } from '@shared/types'
 import type { ModelGateLike } from '../modelGate'
+import { chatBackend, JobEvents } from '../writing/jobEvents'
 import type { WritingChat, WritingModels } from '../writing/runs'
 import { checkAdventureId, type AdventureStore } from './store'
 
@@ -87,14 +88,19 @@ export class AdventureRuns {
   private readonly now: () => number
   private readonly newId: () => string
   private readonly seed: () => number
-  private readonly throttleMs: number
+  private readonly events: JobEvents<JobRec>
   private readonly maxFinished: number
 
   constructor(private readonly deps: AdventureRunsDeps) {
     this.now = deps.now ?? Date.now
     this.newId = deps.newId ?? (() => globalThis.crypto.randomUUID())
     this.seed = deps.seed ?? (() => Math.floor(Math.random() * 2_000_000_000))
-    this.throttleMs = deps.throttleMs ?? 250
+    this.events = new JobEvents({
+      now: this.now,
+      throttleMs: deps.throttleMs ?? 250,
+      has: (rec) => this.jobs.has(rec.job.id),
+      emit: (rec) => deps.emit(this.snapshot(rec))
+    })
     this.maxFinished = deps.maxFinishedPerAdventure ?? DEFAULT_MAX_FINISHED
   }
 
@@ -232,7 +238,7 @@ export class AdventureRuns {
       this.jobs.set(jobId, rec)
       this.running.add(rec)
       started = true
-      this.send(rec)
+      this.events.send(rec)
       void this.execute(rec, p).catch((e) => this.fail(rec, errorMessage(e)))
       return this.snapshot(rec)
     } finally {
@@ -258,31 +264,6 @@ export class AdventureRuns {
     }
   }
 
-  private send(rec: JobRec): void {
-    if (rec.timer) clearTimeout(rec.timer)
-    rec.timer = null
-    rec.lastEmit = this.now()
-    this.deps.emit(this.snapshot(rec))
-  }
-
-  /** A status change goes out at once; streaming text and progress at most once per throttle gap. */
-  private touch(rec: JobRec, immediate = false): void {
-    if (!this.jobs.has(rec.job.id)) return
-    const wait = this.throttleMs - (this.now() - rec.lastEmit)
-    if (immediate || wait <= 0) return this.send(rec)
-    if (rec.timer) return
-    rec.timer = setTimeout(() => {
-      rec.timer = null
-      if (this.jobs.has(rec.job.id)) this.send(rec)
-    }, wait)
-    rec.timer.unref?.()
-  }
-
-  private setStatus(rec: JobRec, status: AdventureJobStatus, over: Partial<AdventureJob> = {}): void {
-    Object.assign(rec.job, over, { status })
-    this.touch(rec, true)
-  }
-
   private finish(rec: JobRec, status: 'done' | 'stopped' | 'error', over: Partial<AdventureJob> = {}): void {
     if (!RUNNING.includes(rec.job.status)) return
     rec.abort = null
@@ -291,7 +272,7 @@ export class AdventureRuns {
     this.running.delete(rec)
     // A passage that was never saved is not kept as text: it would look like one that was.
     const text = status !== 'done' && !rec.job.resultNodeId ? '' : rec.job.text
-    this.setStatus(rec, status, { progress: null, text, endedAt: this.now(), ...over })
+    this.events.setStatus(rec, status, { progress: null, text, endedAt: this.now(), ...over })
   }
 
   private fail(rec: JobRec, error: string): void {
@@ -338,24 +319,14 @@ export class AdventureRuns {
     return { modelId: inst.modelId, instanceId: inst.instanceId, contextLength: inst.contextLength ?? 8192 }
   }
 
-  private backend(): GenBackend {
-    const { chat } = this.deps
-    return {
-      start: (req) => chat.start(req),
-      abort: (id) => chat.abort(id),
-      subscribe: (id, handler) => chat.subscribe(id, handler),
-      newId: this.newId
-    }
-  }
-
   /**
    * One request, wired to the job. A passage goes waiting (prompt progress), then writing (the text streams into the
    * job). The choices request keeps the status 'choosing': only its progress shows.
    */
   private async generate(rec: JobRec, input: Omit<GenInput, 'onDelta' | 'onProgress'>, passage: boolean): Promise<GenResult> {
     this.checkStop(rec)
-    if (passage) this.setStatus(rec, 'waiting', { progress: null, text: '' })
-    else if (rec.job.status !== 'choosing') this.setStatus(rec, 'choosing', { progress: null })
+    if (passage) this.events.setStatus(rec, 'waiting', { progress: null, text: '' })
+    else if (rec.job.status !== 'choosing') this.events.setStatus(rec, 'choosing', { progress: null })
     const waitingStatus = passage ? 'waiting' : 'choosing'
     const gen = startGeneration(
       {
@@ -363,7 +334,7 @@ export class AdventureRuns {
         onProgress: (p) => {
           if (rec.job.status !== waitingStatus) return
           rec.job.progress = p
-          this.touch(rec)
+          this.events.touch(rec)
         },
         onDelta: (text) => {
           if (!passage) {
@@ -371,11 +342,11 @@ export class AdventureRuns {
             return
           }
           rec.job.text = text
-          if (rec.job.status !== 'writing') this.setStatus(rec, 'writing', { progress: null })
-          else this.touch(rec)
+          if (rec.job.status !== 'writing') this.events.setStatus(rec, 'writing', { progress: null })
+          else this.events.touch(rec)
         }
       },
-      this.backend()
+      chatBackend(this.deps.chat, this.newId)
     )
     rec.abort = gen.abort
     try {
@@ -434,10 +405,10 @@ export class AdventureRuns {
       // Saved at once, with no choices: a stop or a failure while the choices are written keeps the passage.
       const saved = await store.addNode(adv.id, { parentId: plan.parentId, input, text })
       nodeId = saved.node.id
-      this.setStatus(rec, 'choosing', { progress: null, text, resultNodeId: nodeId })
+      this.events.setStatus(rec, 'choosing', { progress: null, text, resultNodeId: nodeId })
     } else {
       nodeId = plan.nodeId as string
-      this.setStatus(rec, 'choosing', { progress: null, resultNodeId: nodeId })
+      this.events.setStatus(rec, 'choosing', { progress: null, resultNodeId: nodeId })
     }
 
     // ---- Choosing: a short structured request about the passage that is now saved

@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import unquote, urlparse
@@ -13,6 +14,7 @@ from .parser import ModelRef, safe_rel
 
 MANAGER_MODELS_URL = "https://raw.githubusercontent.com/ltdrdata/ComfyUI-Manager/main/model-list.json"
 KNOWN_ORGS = ["Comfy-Org"]
+LOOKUPS = 8   # requests to Hugging Face at the same time, for all models together
 _NOISE = re.compile(r"fp\d+|bf16|e\dm\d\w*|scaled|comfyui|comfy|pruned|ema|q\d\w*|nvfp4|int8|int4", re.I)
 
 
@@ -136,8 +138,10 @@ class CandidateFinder:
         self.api = api
         self.fetch = fetch
         self.max_hits = max_search_hits
+        self.map = map   # runs the look-ups of one model; find_all puts a thread pool's map here
         self._cache: dict = {}
         self._manager = None
+        self._manager_lock = threading.Lock()
         self._meta: dict = {}
 
     # -- helpers
@@ -171,31 +175,37 @@ class CandidateFinder:
                 "xet": xet, "downloads": meta["downloads"], "gated": meta["gated"], "source": source}
 
     def _manager_urls(self, base: str) -> list[str]:
-        if self._manager is None:
-            data = self.fetch(MANAGER_MODELS_URL, 86400, 60) or {}
-            self._manager = {}
-            for m in data.get("models", []) if isinstance(data, dict) else []:
-                if m.get("filename") and m.get("url"):
-                    self._manager.setdefault(m["filename"], []).append(m["url"])
+        with self._manager_lock:   # one thread reads the list, the others wait until all of it is there
+            if self._manager is None:
+                data = self.fetch(MANAGER_MODELS_URL, 86400, 60) or {}
+                models = data.get("models") if isinstance(data, dict) else None
+                urls: dict[str, list[str]] = {}
+                for m in models if isinstance(models, list) else []:
+                    name, url = (m.get("filename"), m.get("url")) if isinstance(m, dict) else (None, None)
+                    if name and url and isinstance(name, str) and isinstance(url, str):   # (else not an entry we know)
+                        urls.setdefault(name, []).append(url)
+                self._manager = urls
         return self._manager.get(base, [])
 
-    def _search(self, name: str, base: str, folder: str | None) -> list[dict]:
+    def _search(self, name: str, base: str) -> list[dict]:
+        def ask(query: dict) -> list:
+            try:
+                return list(self.api.list_models(sort="downloads", limit=20,
+                                                 expand=["siblings", "downloads", "gated"], **query))
+            except Exception:
+                return []
+
         hits: dict = {}
         queries = [dict(search=t) for t in search_terms(name)]
         queries += [dict(search=t, author=o) for o in KNOWN_ORGS for t in search_terms(name)[:2]]
-        for q in queries:
-            try:
-                models = list(self.api.list_models(sort="downloads", limit=20,
-                                                   expand=["siblings", "downloads", "gated"], **q))
-            except Exception:
-                continue
+        for models in self.map(ask, queries):   # the answers come in the order of the queries
             for m in models:
                 for s in m.siblings or []:
                     if s.rfilename.rsplit("/", 1)[-1] == base:
                         hits.setdefault((m.id, s.rfilename), {"downloads": m.downloads or 0, "gated": _gated(m.gated)})
         ranked = sorted(hits.items(), key=lambda kv: -kv[1]["downloads"])[: self.max_hits]
-        return [c for (repo, path), meta in ranked
-                if (c := self._candidate("model", repo, None, path, "search", meta))]
+        found = self.map(lambda hit: self._candidate("model", hit[0][0], None, hit[0][1], "search", hit[1]), ranked)
+        return [c for c in found if c]
 
     # -- public
     def find(self, ref: ModelRef, local_size: int | None) -> list[dict]:
@@ -218,7 +228,7 @@ class CandidateFinder:
                 add(self._candidate(p[0], p[1], p[2], p[3], "manager"))
         add_search = not any(c["path"].rsplit("/", 1)[-1] == base and c["source"] == "workflow-url" for c in cands)
         if add_search:
-            for c in self._search(ref.name, base, ref.folder):
+            for c in self._search(ref.name, base):
                 add(c)
         for c in cands:
             c["exact"] = c["path"].rsplit("/", 1)[-1] == base
@@ -253,5 +263,10 @@ def find_all(finder: CandidateFinder, refs: list[ModelRef], local: LocalModels, 
             err = None
         return {"local_path": str(p) if p else None, "local_size": lsize, "candidates": cands, "error": err}
 
-    with ThreadPoolExecutor(max_workers=workers) as ex:
-        return list(ex.map(one, refs))
+    # Two pools: a model that waits for its look-ups must not take the threads that do them.
+    with ThreadPoolExecutor(max_workers=workers) as ex, ThreadPoolExecutor(max_workers=LOOKUPS) as lookups:
+        finder.map = lookups.map
+        try:
+            return list(ex.map(one, refs))
+        finally:
+            finder.map = map

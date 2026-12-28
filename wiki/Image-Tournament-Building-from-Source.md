@@ -50,6 +50,7 @@ What each source file does.
 | `tests\GenerationInfoTests.cs` | Tests for reading and comparing generation settings, on made-up PNG files. |
 | `tests\AppTests.cs` | Tests that run the window itself (new look), on a temporary data folder, and the `.bat` files. |
 | `tests\WindowTests.cs` | Tests for the standings and quick cull windows and their grid, in both looks. |
+| `tests\audit-2026-12-27-uiux.cs` | Tests for keyboard use and screen reader names, part of the window tests. |
 | `tools\make_logo.py` | Builds the logo files from `assets\logo-source.webp` (needs Pillow). |
 | `tools\shortcuts.ps1` | Adds and removes the shortcuts, for `install.bat` and `uninstall.bat`. |
 | `build.ps1` | Builds the `.exe`; with `-Test` it also runs the tests. |

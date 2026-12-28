@@ -11,7 +11,6 @@ stretch without sound is silence, so what follows it stays in its place.
 from __future__ import annotations
 
 import itertools
-import math
 import os
 import struct
 import threading

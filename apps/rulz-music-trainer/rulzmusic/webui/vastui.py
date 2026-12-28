@@ -1250,6 +1250,7 @@ RENT_SLOT = """
   <q-btn v-if="props.row.machine_id" dense flat round size="sm" class="q-ml-xs"
          :class="props.row.favorite ? 'rz-fav-on' : ''"
          :icon="props.row.favorite ? 'star' : 'star_border'" :color="props.row.favorite ? 'primary' : undefined"
+         :aria-label="props.row.favorite ? 'Remove favorite' : 'Favorite'"
          @click="() => $parent.$emit('favorite', props.row.id)">
     <q-tooltip>{{ props.row.favorite ? 'Remove favorite' : 'Favorite' }}</q-tooltip>
   </q-btn>
@@ -2965,7 +2966,8 @@ class SendDialog:
             self.blocker_box = ui.column().classes("w-full gap-1")
             # 1. where
             self.section("1. Where to run", "cloud")
-            self.where_box = ui.column().classes("w-full gap-2")
+            self.where_box = ui.column().classes("w-full gap-2") \
+                .props('role=radiogroup aria-label="Where to run"')  # MT: the rows work from the keyboard
             with ui.row().classes("items-center gap-2"):
                 self.rent_btn = self.vast.local_only(ui.button("Rent a new one", icon="add_shopping_cart",
                                                                on_click=self.rent_new, color=None)
@@ -3058,6 +3060,7 @@ class SendDialog:
 
     def paint_where(self) -> None:
         self.where_box.clear()
+        self.chosen_row = None
         with self.where_box:
             if self.target and self.target["kind"] == "rent":
                 p = self.target["pick"]
@@ -3088,8 +3091,15 @@ class SendDialog:
                             why = why or f"Stopped: starting it bills {per_hour(row.get('dph_total'))}."
                         if why:
                             ui.label(why).classes("rz-hint")
+                el.props(f"role=radio aria-checked={'true' if on else 'false'}")
+                if on:
+                    self.chosen_row = el
                 if ok:
-                    el.on("click", lambda _, r=row: self.pick_instance(r))
+                    el.props("tabindex=0")
+                    for event in ("click", "keydown.enter", "keydown.space.prevent"):
+                        el.on(event, lambda _, r=row: self.pick_instance(r))
+                else:
+                    el.props("aria-disabled=true")
             if not self.instances and not self.target:
                 ui.label("No instance of yours can take this run yet. Rent a new one.").classes("rz-hint")
 
@@ -3105,6 +3115,8 @@ class SendDialog:
         if row.get("rt"):  # MT: whatever was chosen before, the other app's instance is left running
             self.after = "leave"
         self.paint_where()
+        if self.chosen_row is not None:  # the row that had the focus was painted again
+            self.chosen_row.run_method("focus")
         self.paint_after()
         self.refresh()
 

@@ -25,8 +25,8 @@ def result(code=0, out=b"", err=b""):
 
 
 class Scripted:
-    """A remote whose agent answers come from answer(args, call number) -> (exit status, JSON value) and whose pieces
-    get through or not as put(put number) -> exit status says."""
+    """A remote whose agent answers come from answer(args, call number) -> (exit status, JSON value). It takes every byte
+    of a put and then says put(put number) -> exit status."""
 
     def __init__(self, answer, put=lambda n: 0):
         self.answer, self.put = answer, put
@@ -37,9 +37,9 @@ class Scripted:
         code, data = self.answer(args, len(self.calls))
         return result(code, json.dumps(data).encode())
 
-    def run(self, shell, data=None, in_folder=True, retry=True, timeout=None):
-        self.puts.append(len(data or b""))
-        return result(self.put(len(self.puts)))
+    def feed(self, shell, blocks, tick, stall=None):
+        self.puts.append(sum(map(len, blocks)))
+        return self.put(len(self.puts))
 
 
 @pytest.fixture
@@ -69,23 +69,35 @@ def test_a_file_state_answer_that_is_not_one_ends_the_upload_before_a_byte_goes(
     assert e.value.kind == "remote" and remote.puts == []
 
 
-def test_a_file_state_after_a_dropped_piece_is_checked_too(model):
+def test_a_file_state_after_a_drop_is_checked_too(model):
     answers = iter([{"done": False, "have": 0, "size": None}, {"done": False, "have": SIZE * 2, "size": None}])
     remote = Scripted(lambda args, n: (0, next(answers)), put=lambda n: 1)
     with pytest.raises(files.FilesError) as e:
         upload(remote, model)
-    assert e.value.kind == "remote" and remote.puts == [PIECE]
+    assert e.value.kind == "remote" and remote.puts == [SIZE]
 
 
 def test_an_instance_that_keeps_asking_for_the_same_bytes_is_stopped_after_twice_the_file(model):
-    """Every other piece "gets through" and then the part is said to be empty again: each success clears the drop
-    count, so without a cap this would go on for ever. Stopped once twice the file and a piece got through."""
-    remote = Scripted(lambda args, n: (0, {"done": False, "have": 0, "size": None}), put=lambda n: n % 2 == 0)
+    """It takes the whole file each time, and then the part is said to be empty again. Stopped once twice the file and
+    a piece went up, long before the drops run out."""
+    remote = Scripted(lambda args, n: (0, {"done": False, "have": 0, "size": None}), put=lambda n: 1)
     with pytest.raises(files.FilesError, match="keeps asking for the same bytes") as e:
         upload(remote, model)
-    assert e.value.kind == "remote"
-    through = sum(b for n, b in enumerate(remote.puts, 1) if n % 2)
-    assert 2 * SIZE <= through <= 2 * SIZE + PIECE
+    assert e.value.kind == "remote" and 2 * SIZE <= sum(remote.puts) <= 2 * SIZE + PIECE
+
+
+def test_an_instance_that_says_a_piece_more_is_there_after_every_drop_is_stopped_too(model):
+    """Each PIECE more starts the count of drops again, so an instance could have the rest of the file sent for each one
+    it admits: about size / PIECE times the file. The same cap ends it."""
+    asked = []
+
+    def answer(args, n):
+        asked.append(n)
+        return 0, {"done": False, "have": (len(asked) - 1) * PIECE, "size": None}
+    remote = Scripted(answer, put=lambda n: 1)
+    with pytest.raises(files.FilesError, match="keeps asking for the same bytes") as e:
+        upload(remote, model)
+    assert e.value.kind == "remote" and SIZE < sum(remote.puts) <= 2 * SIZE + PIECE
 
 
 @pytest.mark.parametrize("answer", [[], "done", {"state": ["done"]}], ids=repr)

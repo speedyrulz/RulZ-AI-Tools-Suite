@@ -1200,6 +1200,23 @@ a LoRA, LoKr or DoRA run goes on from its last checkpoint like this.
 
 ## Recent versions
 
+- **0.33.8:** **Speed fixes from an audit, for the graphics card.** **Prepare** finds the BPM on the GPU instead of the
+  processor: BPM and key of 11 songs (about 18 minutes of music) took 20 seconds instead of 64 on an RTX 3090, with the
+  same BPM for every song. For **ACE-Step 1.5** songs are encoded without loading the whole model: with the 2B model that
+  part holds 1.1 GB of memory instead of 4.5 GB, and the encodings are the same.
+- **0.33.7:** **Speed fixes from an audit.** In **Try it** the song you are listening to plays on while the next ones
+  are rendered. The **Fleet** tab no longer stops the whole WebUI while a slow or unreachable downloads folder answers;
+  what a click did shows as soon as it has. A long loss curve in the **Monitor** is redrawn every few seconds instead of
+  every second, which sends about a sixth of the data for a run of 3,000 steps.
+- **0.33.6:** Speed fixes from an audit.
+  - **Check songs** takes about a third less time.
+  - On a rented machine that runs both trainers, a RulZ AI Trainer you started by hand with `run_webui.sh` counts as busy
+    too, so no music training starts beside its runs.
+- **0.33.5:** Fixes from an audit of the screens.
+  - Buttons, tick boxes and switches show when they have the keyboard, and the list of rented machines in the send dialog
+    works with it.
+  - In a narrow window the page links no longer cover each other.
+  - Green and red messages are readable, icon buttons have names, and saving a preset without a name says so.
 - **0.33.4:** Fixes from an audit.
   - Rented machines: a **Stop** that vast.ai accepts but does not carry out is sent again, with an alert. One dropped
     connection in the last check no longer keeps a machine from being destroyed. A machine that arrives late, after slow

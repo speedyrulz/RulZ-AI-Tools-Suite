@@ -427,7 +427,7 @@ function Sheet({ st, a, onClose, onPart }: { st: SummaryState; a: Actions; onClo
     <div className="tp-sheet" role="dialog" aria-modal="true" aria-label="Summary" ref={box}>
       <div className="tp-sheet__head">
         <h2 className="tp-sheet__t">Your run</h2>
-        <button type="button" className="rz-iconbtn" aria-label="Close the summary" onClick={onClose}><I.X className="rz-icon" aria-hidden /></button>
+        <button type="button" className="rz-iconbtn" aria-label="Close the summary" title="Close the summary" onClick={onClose}><I.X className="rz-icon" aria-hidden /></button>
       </div>
       <SummaryPanel st={st} a={a} onPart={onPart} />
     </div>

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_LOAD_CONFIG } from '@shared/defaults'
-import type { ModelEntry } from '@shared/types'
+import type { DraftKind, LoadConfig, ModelEntry } from '@shared/types'
 import { buildServerArgs } from '../src/main/engine/args'
 import { parseLoadConfig } from '../src/main/settings/schema'
 import { parseDevices, parseVersion } from '../src/main/engine/engine'
@@ -274,6 +274,28 @@ describe('draft head arguments', () => {
     const plain = buildServerArgs({ model: withDraft, config: DEFAULT_LOAD_CONFIG, port: 1, alias: 'q' }).join(' ')
     expect(plain).not.toMatch(/--spec-draft-(n-min|p-min|sampling|ngl)/)
   })
+  it('runs a DFlash2 head as draft-dflash', () => {
+    const path = 'D:\\elsewhere\\Qwen4-35B-DFlash2-Q8_0.gguf'
+    const config = { ...DEFAULT_LOAD_CONFIG, draftFile: path }
+    const args = buildServerArgs({ model: { ...model, draft: resolveDraft(model, config, []) }, config, port: 1, alias: 'q' }).join(' ')
+    expect(args).toContain(`--spec-type draft-dflash --spec-draft-model ${path} --spec-draft-n-max 7`)
+    expect(args).not.toContain('--spec-draft-p-min')
+  })
+  it('picks the draft length by the kind of draft on Auto, and keeps what the user set', () => {
+    const nMax = (kind: DraftKind, draftTokens: LoadConfig['draftTokens']): string | undefined => {
+      const args = buildServerArgs({ model: { ...withDraft, draft: { ...withDraft.draft!, kind } }, config: { ...DEFAULT_LOAD_CONFIG, draftTokens }, port: 1, alias: 'q' })
+      const at = args.indexOf('--spec-draft-n-max')
+      return at < 0 ? undefined : args[at + 1]
+    }
+    expect(DEFAULT_LOAD_CONFIG.draftTokens).toBe('auto')
+    expect({ mtp: nMax('mtp', 'auto'), eagle3: nMax('eagle3', 'auto'), dflash: nMax('dflash', 'auto'), dspark: nMax('dspark', 'auto') }).toEqual({ mtp: '2', eagle3: '2', dflash: '7', dspark: '2' })
+    for (const kind of ['mtp', 'dflash'] as const) {
+      expect(nMax(kind, 2)).toBe('2')
+      expect(nMax(kind, 5)).toBe('5')
+      // An emptied box still means llama.cpp's own default.
+      expect(nMax(kind, null)).toBeUndefined()
+    }
+  })
   it('uses built-in MTP layers without a draft file or offload flag', () => {
     const builtIn: ModelEntry = { ...model, draft: { path: model.path, sizeBytes: 0, kind: 'mtp', builtIn: true } }
     const args = buildServerArgs({ model: builtIn, config: { ...DEFAULT_LOAD_CONFIG, draftGpu: 'cpu' }, port: 1, alias: 'q' }).join(' ')
@@ -293,6 +315,7 @@ describe('draft head arguments', () => {
     expect(pick(q5, 'builtin')).toBeUndefined()
     expect(pick(q6, head.path)).toBe(head)
     expect(pick(q6, 'D:\\elsewhere\\x-eagle3.gguf')).toMatchObject({ kind: 'eagle3', sizeBytes: 0 })
+    expect(pick(q6, 'D:\\elsewhere\\Qwen4-35B-DFlash2-Q8_0.gguf')).toMatchObject({ kind: 'dflash', sizeBytes: 0 })
     expect(draftFiles(library)).toEqual([head])
   })
   it('skips it when disabled or when the sidecar kind is unknown', () => {

@@ -14,6 +14,7 @@ import base64
 import codecs
 import copy
 import fnmatch
+import functools
 import json
 import os
 import posixpath
@@ -53,7 +54,7 @@ def vast_root() -> str:
 
 
 AGENT = Path(__file__).with_name('remote_agent.py')
-PAYLOAD_SLOT = "PAYLOAD = ''"
+PAYLOAD_SLOT = "PAYLOAD = ''"  # remote_agent.py without a call; agent_program says the call's before the program
 # The instance's Python: vast's own venv when there is one (it has pip), else the system python3.
 REMOTE_PYTHON = ('P=/venv/main/bin/python; test -x "$P" || P="$(command -v python3 || command -v python)"; '
                  'exec "$P" -')
@@ -169,10 +170,7 @@ class Instance:
     num_gpus: int = 1
     dollars_per_hour: float | None = None
     disk_gb: float | None = None
-    disk_used_gb: float | None = None
     image: str = ''
-    template: str = ''
-    status_msg: str = ''
     routes: list[dict] = field(default_factory=list)
 
     @property
@@ -205,9 +203,7 @@ def to_instance(raw: dict) -> Instance:
     return Instance(id=int(raw['id']), label=raw.get('label') or '', status=raw.get('actual_status') or '',
                     gpu=raw.get('gpu_name') or '', num_gpus=int(raw.get('num_gpus') or 1),
                     dollars_per_hour=num(raw.get('dph_total')), disk_gb=num(raw.get('disk_space')),
-                    disk_used_gb=num(raw.get('disk_usage')), image=raw.get('image_uuid') or '',
-                    template=raw.get('template_name') or '', status_msg=(raw.get('status_msg') or '').strip(),
-                    routes=routes(raw))
+                    image=raw.get('image_uuid') or '', routes=routes(raw))
 
 
 def _api_get(path: str, key: str) -> Any:
@@ -447,14 +443,24 @@ def _ssh_error(stderr: bytes | str, conn: Conn) -> str:
     return str(ssh_failure(stderr, conn))
 
 
-def agent_program(payload: dict) -> bytes:
-    """remote_agent.py as it goes down the pipe, the call's arguments written into it (compressed: the list of a
-    2,000 file transfer is 0.8 MB, which took half a second to send at 10 Mbit/s)."""
-    source = AGENT.read_text(encoding='utf-8')
-    encoded = base64.b64encode(zlib.compress(json.dumps(payload).encode('utf-8'), 6)).decode('ascii')
+@functools.lru_cache(maxsize=1)
+def _packed_agent(path: Path, stamp: tuple[int, int]) -> str:
+    """remote_agent.py without its PAYLOAD_SLOT, compressed and as base64: kept while the file is the same (stamp)."""
+    source = path.read_text(encoding='utf-8')
     if PAYLOAD_SLOT not in source:
         raise RuntimeError('remote_agent.py has no payload slot')
-    return source.replace(PAYLOAD_SLOT, f"PAYLOAD = '{encoded}'", 1).encode('utf-8')
+    return base64.b64encode(zlib.compress(source.replace(PAYLOAD_SLOT, '', 1).encode('utf-8'), 9)).decode('ascii')
+
+
+def agent_program(payload: dict) -> bytes:
+    """remote_agent.py as it goes down the pipe into ``python -``, with the call's arguments: a short program that
+    unpacks both and runs the helper in its own place. Compressed, because it goes along with every call: 41 KB
+    instead of 107 every 5 seconds while a transfer is watched, and the list of a 2,000 file transfer is 0.8 MB."""
+    encoded = base64.b64encode(zlib.compress(json.dumps(payload).encode('utf-8'), 6)).decode('ascii')
+    st = AGENT.stat()
+    packed = _packed_agent(AGENT, (st.st_mtime_ns, st.st_size))
+    return (f"import base64,zlib\nPAYLOAD = '{encoded}'\n"
+            f"exec(zlib.decompress(base64.b64decode('{packed}')))\n").encode('ascii')
 
 
 def runner_source() -> str:
@@ -1150,10 +1156,6 @@ def _relative_to(source: Source) -> Callable[[str], str]:
     return relative
 
 
-def _relative(path: str, source: Source) -> str:
-    return _relative_to(source)(path)
-
-
 def matches(path: str, patterns: list[str]) -> bool:
     """Whether a pattern matches the file's path or name, in any letter case on every system (fnmatch alone ignores
     case on Windows only, so the same filter picked different files in WSL)."""
@@ -1400,7 +1402,7 @@ def _new_job_id() -> str:
 def start_transfer(plan: Plan, dest: str, layout: str, title: str, conn: Conn, send_token: bool,
                    workers: int | None = None) -> dict:
     """Hand the plan to the instance ``conn`` reaches (the one the Send dialog showed). The Hugging Face token goes
-    along only when ``send_token`` is True (``token_needed``). Returns the job's first status (with its id)."""
+    along only when ``send_token`` is True (see ``token_check``). Returns the job's first status (with its id)."""
     if not plan.items:
         raise VastError('Nothing to send: no file matches.')
     dest = dest.strip()
@@ -1439,7 +1441,8 @@ def forget_transfer(job_id: str, conn: Conn) -> dict:
 def token_check(sources: list[Source]) -> tuple[bool | None, str | None]:
     """Whether the Hugging Face token must go to the instance: (True when any repo or bucket is private or gated, False
     when all are public, None when a lookup failed; the first repo whose lookup failed). One lookup per repo. A
-    known private or gated repo beats a failed lookup: the token goes anyway."""
+    known private or gated repo beats a failed lookup: the token goes anyway. Not known: no token (it fails closed: a
+    public transfer never needs it, and Retry with token is there if a private one fails)."""
     repos = list(dict.fromkeys((s.kind, s.repo_id) for s in sources))
     if not repos:
         return False, None
@@ -1457,12 +1460,6 @@ def token_check(sources: list[Source]) -> tuple[bool | None, str | None]:
         return True, None
     failed = next((repo_id for (_, repo_id), a in zip(repos, answers) if a is None), None)
     return (None, failed) if failed else (False, None)
-
-
-def token_needed(sources: list[Source]) -> bool | None:
-    """True: a private or gated source, the token goes. False: all public, no token. None: unknown, so no token (it
-    fails closed: a public transfer never needs it, and Retry with token is there if a private one fails)."""
-    return token_check(sources)[0]
 
 
 def token_note(needed: bool | None, failed_repo: str | None = None, have_token: bool = True) -> str:

@@ -1304,16 +1304,10 @@ def push_ignore_patterns(folder: Path) -> list[str]:
     return [*RepoFS._PUSH_IGNORE, *card_helper_patterns(folder)]
 
 
-def push_file_summary(folder: Path) -> tuple[int, int]:
-    """(number of files, total bytes) of ``folder``, counted with the same ignore rules the push uses. Files added
-    or changed after the count are not in it (the push looks for model-card helper files again before it uploads)."""
-    files, total, _digest = push_state(folder)
-    return len(files), total
-
-
 def push_state(folder: Path) -> tuple[list[str], int, str]:
-    """(files, total bytes, digest) of ``folder``, as ``push_file_summary``. The digest is of every file's name, size
-    and time: another one means that something changed."""
+    """(files, total bytes, digest) of ``folder``, counted with the same ignore rules the push uses. Files added or
+    changed after the count are not in it (the push looks for model-card helper files again before it uploads). The
+    digest is of every file's name, size and time: another one means that something changed."""
     folder = Path(folder)
     files = sorted(local_relative_files(folder, push_ignore_patterns(folder)))
     total, digest = 0, hashlib.sha256()

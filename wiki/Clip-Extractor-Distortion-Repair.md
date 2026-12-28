@@ -42,6 +42,7 @@ The perspective lines, horizon line, reshape grid, crop and miniature band are d
 | Start the drawing over | Reset |
 | See the result while drawing perspective or horizon lines | Preview (click **Edit** to go back to the lines); for perspective, tick **Automatic preview** to see it each time you finish a line |
 | Undo / redo | Ctrl+Z / Ctrl+Y (or Ctrl+Shift+Z), or Undo / Redo |
+| Save the adjustments and close | Ctrl+S (1.19.3+), or Save |
 | Fit the picture / view at 100% | Ctrl+0 / Ctrl+1, or Fit / 1:1 |
 | Compare with the original | **Show original** (click again to go back) |
 | Grid overlay | Grid |

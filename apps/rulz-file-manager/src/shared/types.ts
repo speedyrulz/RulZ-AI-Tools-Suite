@@ -164,10 +164,15 @@ export interface FileManagerApi {
   setSettings(change: Partial<Settings>): Promise<Settings>
 
   places(): Promise<Place[]>
-  drives(): Promise<Drive[]>
+  /** `spaceOnly`: the list may be up to a minute old, and only the free space of the PC's own drives is looked up. */
+  drives(spaceOnly?: boolean): Promise<Drive[]>
 
-  /** Lists a folder. Accepts what a user types in the address bar: quotes, %USERPROFILE%, "D:", "/" as "\\". */
-  list(path: string): Promise<Result<Listing>>
+  /**
+   * Lists a folder. Accepts what a user types in the address bar: quotes, %USERPROFILE%, "D:", "/" as "\\".
+   * `follow`: asked because of onFolderChanged. The answer is the whole list all the same, but files that did not change are
+   * not read again.
+   */
+  list(path: string, follow?: boolean): Promise<Result<Listing>>
   /**
    * Watches one folder for this window (null stops). A change calls onFolderChanged with the folder's path, and so does one
    * since `modified` (from the listing that is shown).

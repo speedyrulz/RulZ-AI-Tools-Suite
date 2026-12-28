@@ -1,7 +1,8 @@
 # RulZ LLM Suite
 
 A Windows desktop app for running local LLMs, modelled on LM Studio's feature set. Models run in your own
-llama.cpp build (`llama-server.exe`), one process per loaded model, bound to `127.0.0.1`.
+llama.cpp build (`llama-server.exe`), one process per loaded model, bound to `127.0.0.1`. On RTX 50-series cards it can
+also run models with a second engine, [Basalt](#basalt).
 
 **Documentation:** setup, guides and troubleshooting are in the [wiki](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/LLM-Suite).
 The plan behind the December 2026 features, document folders (RAG) and voice among them, is in [docs/feature-plan-2026-12.md](docs/feature-plan-2026-12.md); all nine have shipped.
@@ -23,9 +24,9 @@ The next features are planned in [docs/feature-plan-2-2026-12.md](docs/feature-p
 
 ### Models
 
-- **My Models** — scans a folder (default `C:\LLM`) for `.gguf` files and watches it for changes. It reads the GGUF
-  metadata (architecture, parameters, quantization, trained context, layers), pairs vision projectors (`mmproj`) and MTP
-  draft files with their model, and joins split shards.
+- **My Models** — scans a folder (default `C:\LLM`) for `.gguf` files (and [Basalt](#basalt)'s `.basalt` files) and watches it
+  for changes. It reads the GGUF metadata (architecture, parameters, quantization, trained context, layers), pairs vision
+  projectors (`mmproj`) and MTP draft files with their model, and joins split shards.
 - **Discover** — searches Hugging Face for GGUF models, says whether each quantization fits your GPUs before you
   download it, and downloads into the models folder.
 
@@ -143,9 +144,13 @@ The next features are planned in [docs/feature-plan-2-2026-12.md](docs/feature-p
 
   <details><summary>Which draft is used</summary>
 
-  - A draft file next to the model (`mtp-*.gguf`, or eagle3/dflash/dspark) is passed as `--spec-type draft-<kind>`.
+  - A draft file next to the model (`mtp-*.gguf`, or eagle3/dflash/dspark) is passed as `--spec-type draft-<kind>`. DFlash2
+    files run as `dflash`; llama.cpp picks the right driver from the head in the file. A file whose GGUF architecture is a
+    draft head's own is recognised whatever its name.
   - MTP layers built into the model file (Qwen3.5+ "MTP" GGUFs) are detected too and preferred.
   - A **Draft model** picker can choose built-in layers or any draft file in the models folder instead.
+  - The draft length is automatic by default: 7 tokens per step for a DFlash head, 2 for the others. The 2 was measured with
+    an MTP head; the 7 is how DFlash heads are commonly run and has not been measured with this app. A number you set is kept.
 
   </details>
 - **LoRA adapters** — tick one or more adapter GGUFs in the load form, each with a default strength.
@@ -222,19 +227,21 @@ The next features are planned in [docs/feature-plan-2-2026-12.md](docs/feature-p
 
   <details><summary>Settings you can vary and what is written</summary>
 
-  - **Settings:** GPU layers, GPU split, MoE offload and the automatic GPU cache, KV cache type, draft tokens, faster
-    repeated text, llama.cpp build, context length, batch and micro-batch sizes.
-  - Since 0.87.0 each combination is timed on up to three kinds of text the model writes:
+  - **Settings:** GPU layers, GPU split, MoE offload and the automatic GPU cache, KV cache type, draft tokens, minimum
+    draft confidence, faster repeated text, llama.cpp build, context length, batch and micro-batch sizes.
+  - Since 0.87.0 each combination is timed on up to four kinds of text the model writes:
     - **conversation:** a chat answer to a practical question, in the model's own chat template, or as plain
       "User: … Assistant:" lines when the template cannot be applied;
     - **structured:** more records of a JSON list;
-    - **prose:** the next part of a short story.
+    - **prose:** the next part of a short story;
+    - **copying** (0.108.0, not ticked to start with): the notes in the prompt again, word for word. The best case for draft
+      tokens and faster repeated text.
   - Each prompt is 512, 2048 or 8192 tokens: made-up notes in which no passage repeats, cut with the model's own
     tokenizer, then a tail of a few hundred tokens that sets up what to write.
   - A prompt made of one repeated sentence, as older runs used, is the best case for draft tokens and faster repeated
     text and overstates both.
-  - Conversation and prose are sampled at temperature 0.6 with a fixed seed, structured text at temperature 0;
-    end-of-text is ignored.
+  - Conversation and prose are sampled at temperature 0.6 with a fixed seed, structured text and copying at
+    temperature 0; end-of-text is ignored.
 
   </details>
 
@@ -616,6 +623,8 @@ The next features are planned in [docs/feature-plan-2-2026-12.md](docs/feature-p
   - It sees no files of this PC (only its own in-memory ones, gone after the call), cannot start programs and has no
     network.
   - Each call starts fresh and is stopped at the time limit you set (30 s by default).
+  - After a call the app keeps the next such process ready for 5 minutes (about 170 MB of memory), so the next call
+    does not wait for Python to load. A process is never used for two calls.
   - RE auto-approve never covers it, and practice runs never get it.
 
   </details>
@@ -1103,7 +1112,7 @@ The next features are planned in [docs/feature-plan-2-2026-12.md](docs/feature-p
   - Each task has its own REA process on this PC (about 1.3 GB of RAM each) and stays on one model server.
   - Rows show the hosts and, for rentals, the cost and the cost per solved task.
   - **Context per session** starts from the context saved in the model's Reverse engineering load settings, shared out
-    over the tasks at once (0.34.1).
+    over the tasks at once (0.34.1). With a [Basalt](#basalt) model each task gets the whole context.
   - **Stop the rentals when the run ends** is an option.
   - A task cut off by a lost connection goes back to the queue instead of counting as failed.
 
@@ -1291,6 +1300,35 @@ the next rental installs.
 - **Switch now** moves the app to the new build. Models must be unloaded first; the dialog offers to do it.
 - **Switch back** returns to the previous build in one click.
 - **Clean up old builds** sends older updater builds to the Recycle Bin after you confirm.
+
+</details>
+
+## Basalt
+
+[Basalt](https://github.com/jesdga95/basalt) (MIT) is a second engine for models on this PC (0.109.0). It runs a fixed list of
+models, Qwen4-35B-A3B among them, from its own `.basalt` files on RTX 50-series cards with driver 580 or newer. A `.gguf` model
+runs on llama.cpp and a `.basalt` model on Basalt; both can be loaded at once.
+
+- **Settings ▸ Basalt** installs it into the app's data folder (about 0.6 GB: Basalt, a Python of its own and NVIDIA's cuBLAS),
+  updates it when you ask, and removes it. Or point it at a build of your own.
+- **Discover** has a switch between **GGUF** and **Basalt**.
+- Chats, tools, Writing, Reverse Engineering, judges, the API server and the load-settings benchmark work with both engines.
+
+<details><summary>Load settings, memory and what is not available</summary>
+
+- A Basalt model has its own load settings: context length, GPU, KV cache format, drafter and draft window, reading images,
+  parallel requests, thinking, sampling defaults, the VRAM and RAM to leave free, and extra arguments.
+- The memory estimate comes from Basalt's own planner. **Partly in RAM** is normal for mixture-of-experts models: the experts
+  that do not fit on the card stay in RAM, and more of them move there as a long chat takes their room.
+- Releases of `jesdga95/basalt` are checked against a signature key built into the app, and every download against its sha256.
+  Another repository (a fork) can be named under **Advanced**; its releases have the checksums only.
+- Requests written for llama-server are translated. The request log says what was left out, such as DRY. Pictures and files
+  must be in the request itself: Basalt is started so that it opens no files or web addresses named in one.
+- Not available for Basalt models: embeddings, quantizing, quality measurements, refusal maps, custom chat templates, Fast
+  resume and rentals. LoRA adapters need a newer Basalt than 0.11.0.
+- Going back to 0.108.0: if you run or delete a benchmark there, it deletes the saved Basalt runs that compare KV formats.
+- How it is built: [docs/basalt-design.md](docs/basalt-design.md). The guide is in the
+  [wiki](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/LLM-Suite-Basalt).
 
 </details>
 

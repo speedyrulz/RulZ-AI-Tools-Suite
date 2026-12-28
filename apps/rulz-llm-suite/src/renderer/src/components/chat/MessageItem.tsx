@@ -269,8 +269,10 @@ export const MessageItem = memo(function MessageItem({
   }
 
   const waiting = streaming && !content && !reasoning && !message.toolCalls?.length
+  // No margin above its first part, and no empty text before a tool call: that margin merges with the gap between two messages,
+  // but not while each message is a box of its own (MessageList), and the chat would move when that ends.
   return (
-    <div className="group">
+    <div className="group [&>:first-child]:mt-0">
       {reasoning && (
         <ThinkingBlock
           key={shown.id}
@@ -298,7 +300,7 @@ export const MessageItem = memo(function MessageItem({
       {showProbs && !streaming && !other && message.tokenProbs?.length ? (
         <TokenProbsView message={message} />
       ) : (
-        content && (
+        /\S/.test(content) && (
           <JumpContext value={reveal?.field === 'content' ? reveal : null}>
             <Markdown text={content} live={streaming} find={other ? undefined : 'content'} />
           </JumpContext>

@@ -47,7 +47,7 @@ if ($Test) {
         "/resource:assets\mark-light.png,RulZ.ImageTournament.mark-light.png" `
         /r:System.dll /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll `
         "/r:$wpf\PresentationCore.dll" "/r:$wpf\WindowsBase.dll" /r:System.Xaml.dll `
-        /recurse:src\*.cs tests\AppTests.cs tests\WindowTests.cs
+        /recurse:src\*.cs tests\AppTests.cs tests\WindowTests.cs tests\audit-2026-12-27-uiux.cs
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     & .\bin\AppTests.exe | Out-Host
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

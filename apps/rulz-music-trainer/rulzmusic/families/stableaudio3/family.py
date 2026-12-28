@@ -147,8 +147,6 @@ class StableAudio3Family(Family):
 
     name = "stableaudio3"
     label = "Stable Audio 3"
-    license_note = (f"Model weights: {LICENSE_NAME} ({LICENSE_URL}); text encoder: Gemma Terms of Use ({GEMMA_URL}); "
-                    "model code MIT (vendored from github.com/Stability-AI/stable-audio-3). " + POWERED_BY + ".")
     gated = False
     variants = VARIANTS
     LICENSE_NAME = LICENSE_NAME

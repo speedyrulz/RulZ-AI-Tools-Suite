@@ -129,8 +129,8 @@ export function StopRunDialog(props: { id: string; job: string; instance: number
       desc="The trainer saves the LoRA after the current step, then ends the run."
       onClose={props.onClose}
       foot={<>
-        <button type="button" className="rz-btn rz-btn--secondary" onClick={props.onClose}>Keep running</button>
-        <button type="button" className="rz-btn rz-btn--danger" data-autofocus disabled={busy || props.instance == null} onClick={go}>Stop run</button>
+        <button type="button" className="rz-btn rz-btn--secondary" data-autofocus onClick={props.onClose}>Keep running</button>
+        <button type="button" className="rz-btn rz-btn--danger" disabled={busy || props.instance == null} onClick={go}>Stop run</button>
       </>}
     >
       {error && <p className="tc-dlg__err" role="alert">{error}</p>}

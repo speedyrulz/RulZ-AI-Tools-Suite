@@ -549,7 +549,7 @@ def test_relative_paths_are_what_they_were():
             source = vast.Source('model', 'u/m', None, order, dirs)
             for path in ('a/b/c.txt', 'a/b/d/e', 'a/k', 'x/y/z.txt', 'x/y/w', 'q/r', 'top.txt', 'none/f', 'ab/c', 'm/n',
                          'm/n/o'):
-                assert vast._relative(path, source) == relative_before(path, source), (path, order, dirs)
+                assert vast._relative_to(source)(path) == relative_before(path, source), (path, order, dirs)
 
 
 @pytest.mark.parametrize('have, add', [(0, 5), (8, 1), (8, 5), (10, 1), (10, 7), (10, 30), (3, 0)])

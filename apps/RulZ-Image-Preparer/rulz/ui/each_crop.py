@@ -17,7 +17,6 @@ from .receive import plural
 from .saving import confirm_replace
 from .workers import _TAKES_NAME, ImageItem, path_key, source_keys
 
-TITLE = "Auto crop"
 NAMED = 5  # files of an earlier run that are named in the question
 
 

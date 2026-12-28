@@ -105,7 +105,8 @@ export function setUpWorkflows(o: WorkflowsOptions): Workflows {
     userData: o.userData,
     runs: () => o.flow.runs(),
     alive: () => o.flow.alive(),
-    emit: (change) => live()?.webContents.send(FLOW_CHANNELS.changed, change)
+    emit: (change) => live()?.webContents.send(FLOW_CHANNELS.changed, change),
+    settled: (folder) => service.settled(folder)
   })
 
   const service = new FlowService({
@@ -130,6 +131,7 @@ export function setUpWorkflows(o: WorkflowsOptions): Workflows {
     launch: o.launch,
     openRentals: o.openRentals,
     onSettings: (s) => live()?.setBackgroundColor(BACKGROUND[s.theme]),
+    onSent: (folder) => watch.wake(folder),
     log: o.log
   })
 

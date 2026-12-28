@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import * as I from './icons'
 import { ApiError } from './api'
-import { Dialog, CheckBox } from './ui'
+import { Dialog, CheckBox, useStepFocus } from './ui'
 import { toast } from './toast'
 import { draftRef } from './SendDialog'
 import { KeyHolder } from './remoteModel'
@@ -47,8 +47,8 @@ export function ClearFleetQueueDialog({ seen, onClose, onChanged, onDone }: { se
       desc="Runs already sent to an instance keep going."
       onClose={onClose}
       foot={<>
-        <button type="button" className="rz-btn rz-btn--secondary" onClick={onClose}>Keep them</button>
-        <button type="button" className="rz-btn rz-btn--danger" data-autofocus disabled={busy} onClick={go}>Remove them</button>
+        <button type="button" className="rz-btn rz-btn--secondary" data-autofocus onClick={onClose}>Keep them</button>
+        <button type="button" className="rz-btn rz-btn--danger" disabled={busy} onClick={go}>Remove them</button>
       </>}
     >
       {error && <p className="tc-dlg__err" role="alert">{error}</p>}
@@ -140,6 +140,7 @@ export function AddFleetDialog(props: { queue: FleetQueue | null; pastKey?: stri
       setBusy(false)
     }
   }
+  const stepBtn = useStepFocus(!!plan)
   const canAdd = !!plan && !busy && (!plan.needs_confirm || okUploads)
   const entryText = useMemo(() => (plan ? planSummary(plan) : ''), [plan])
   return (
@@ -151,13 +152,13 @@ export function AddFleetDialog(props: { queue: FleetQueue | null; pastKey?: stri
         <>
           {uncertain
             ? <button type="button" className="rz-btn rz-btn--secondary" disabled={busy} onClick={() => { props.onRefresh?.(); props.onClose() }}>Close and check the queue</button>
-            : <button type="button" className="rz-btn rz-btn--secondary" disabled={busy} onClick={() => { setPlan(null); setError('') }}>Back</button>}
-          <button type="button" className="rz-btn rz-btn--primary" data-autofocus disabled={!canAdd} onClick={add}><I.ListPlus className="rz-icon" aria-hidden />Add to Fleet queue</button>
+            : <button ref={stepBtn} type="button" className="rz-btn rz-btn--secondary" disabled={busy} onClick={() => { setPlan(null); setError('') }}>Back</button>}
+          <button type="button" className="rz-btn rz-btn--primary" disabled={!canAdd} onClick={add}><I.ListPlus className="rz-icon" aria-hidden />Add to Fleet queue</button>
         </>
       ) : (
         <>
           <button type="button" className="rz-btn rz-btn--secondary" onClick={props.onClose}>Cancel</button>
-          <button type="button" className="rz-btn rz-btn--primary" data-autofocus disabled={busy} onClick={makePlan}>Plan</button>
+          <button ref={stepBtn} type="button" className="rz-btn rz-btn--primary" data-autofocus disabled={busy} onClick={makePlan}>Plan</button>
         </>
       )}
     >
@@ -264,8 +265,8 @@ export function ForgetRunDialog({ keyName, name, onClose, onDone }: { keyName: s
       desc="The Fleet stops keeping this run's record. Files already downloaded to this PC are not touched."
       onClose={onClose}
       foot={<>
-        <button type="button" className="rz-btn rz-btn--secondary" onClick={onClose}>Cancel</button>
-        <button type="button" className="rz-btn rz-btn--danger" data-autofocus disabled={busy} onClick={go}>Forget it</button>
+        <button type="button" className="rz-btn rz-btn--secondary" data-autofocus onClick={onClose}>Cancel</button>
+        <button type="button" className="rz-btn rz-btn--danger" disabled={busy} onClick={go}>Forget it</button>
       </>}
     />
   )
@@ -315,8 +316,8 @@ export function RemoveFleetRunsDialog({ runKeys, onClose, onDone }: { runKeys: s
       desc="The record goes and the downloaded folder moves to the Recycle Bin. Nothing on the instance is touched."
       onClose={onClose}
       foot={<>
-        <button type="button" className="rz-btn rz-btn--secondary" onClick={onClose}>Cancel</button>
-        <button type="button" className="rz-btn rz-btn--danger" data-autofocus disabled={busy || !sum || sum.removable.length === 0} onClick={go}>Remove</button>
+        <button type="button" className="rz-btn rz-btn--secondary" data-autofocus onClick={onClose}>Cancel</button>
+        <button type="button" className="rz-btn rz-btn--danger" disabled={busy || !sum || sum.removable.length === 0} onClick={go}>Remove</button>
       </>}
     >
       <div className="tc-dlg">

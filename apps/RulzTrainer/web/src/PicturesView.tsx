@@ -4,6 +4,8 @@ import { useKept } from './kept'
 import { FoldCard } from './FoldCard'
 import { Viewer, ViewerItem } from './Viewer'
 import { RemoteImg } from './RemoteFile'
+import { TileImg } from './TileImg'
+import { isFleetFileUrl } from './remoteModel'
 import { groupInt, whenText } from './format'
 import { pictureClarityText } from './clarityModel'
 import type { PictureImage, PictureStep, Pictures } from './runTypes'
@@ -34,6 +36,11 @@ export function scoreText(i: PictureImage): string {
   if (i.body != null) parts.push(`body ${i.body.toFixed(0)}%`)
   if (!parts.length && i.score != null) parts.push(`${i.score.toFixed(1)}%`)
   return parts.join(' | ')
+}
+
+/** A grid's picture: a file of a run on an instance is waited for, any other is drawn from its small copy. */
+function Tile({ url }: { url: string }) {
+  return isFleetFileUrl(url) ? <RemoteImg url={url} /> : <TileImg url={url} />
 }
 
 function label(i: PictureImage, n: number, kind: 'sample' | 'probe'): string {
@@ -81,11 +88,11 @@ function Gallery(props: { title: string; kind: 'sample' | 'probe'; steps: Pictur
         <span className="grow" />
         {steps.length > 0 && (
           <div className="pv-nav">
-            <button type="button" className="rz-iconbtn rz-iconbtn--sm" aria-label="Previous step" disabled={idx <= 0} onClick={() => go(idx - 1)}><I.ChevronLeft className="rz-icon" aria-hidden /></button>
+            <button type="button" className="rz-iconbtn rz-iconbtn--sm" aria-label="Previous step" title="Previous step" disabled={idx <= 0} onClick={() => go(idx - 1)}><I.ChevronLeft className="rz-icon" aria-hidden /></button>
             <select className="rz-select pv-step" aria-label={`${props.title}: step`} value={idx} onChange={(e) => go(Number(e.target.value))}>
               {steps.map((s, n) => <option key={s.step} value={n}>{`Step ${groupInt(s.step)}${n === newest ? ' (newest)' : ''}`}</option>)}
             </select>
-            <button type="button" className="rz-iconbtn rz-iconbtn--sm" aria-label="Next step" disabled={idx >= newest} onClick={() => go(idx + 1)}><I.ChevronRight className="rz-icon" aria-hidden /></button>
+            <button type="button" className="rz-iconbtn rz-iconbtn--sm" aria-label="Next step" title="Next step" disabled={idx >= newest} onClick={() => go(idx + 1)}><I.ChevronRight className="rz-icon" aria-hidden /></button>
             <button type="button" className="rz-chip" aria-pressed={follow && idx === newest} title="Show the newest step and follow new ones" onClick={() => { setFollow(true); setPick(null) }}>Newest</button>
           </div>
         )}
@@ -104,7 +111,7 @@ function Gallery(props: { title: string; kind: 'sample' | 'probe'; steps: Pictur
                 {g.images.map(({ image, n }) => (
                   <figure key={image.url} className="pv-fig">
                     <button type="button" className="rp-pic" aria-label={`${label(image, n, kind)}${image.media === 'video' || image.media === 'clip' ? ` (${image.media})` : ''}, step ${cur.step}`} onClick={() => setAt(n)}>
-                      <RemoteImg url={image.poster ?? image.url} />
+                      <Tile url={image.poster ?? image.url} />
                       {(image.media === 'video' || image.media === 'clip') && <span className="rp-pic__cap">{image.media}</span>}
                     </button>
                     <figcaption className="pv-cap">
@@ -163,7 +170,7 @@ export function PicturesView({ pictures, state, sampleEvery, id }: { pictures: L
             {newest.map((n) => (
               <figure key={n.url} className="pv-fig">
                 <button type="button" className="rp-pic" aria-label={n.name} onClick={() => setAtUrl(n.url)}>
-                  <RemoteImg url={n.poster ?? n.url} />
+                  <Tile url={n.poster ?? n.url} />
                   {(n.media === 'video' || n.media === 'clip') && <span className="rp-pic__cap">{n.media}</span>}
                 </button>
                 <figcaption className="pv-cap"><span>{n.name}</span><span className="rz-faint">{whenText(n.modified)}{n.score != null ? ` | ${n.score.toFixed(1)}%` : ''}</span></figcaption>

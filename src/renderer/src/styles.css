@@ -231,6 +231,18 @@ body {
 .md blockquote {
   margin: 0 0 1em;
 }
+/* A README whose blocks are still being laid out a few at a time (lib/readmeLayout.ts): one that is not in view has a
+   guessed height. Only blocks that look the same as boxes of their own: the slash before a heading would be cut off, and
+   the margins inside an open <details> or a <div> would not reach out of it. */
+.md-parts > :is(p, ul, ol, pre, table, blockquote, details:not([open])) {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 60px;
+}
+/* There the end of a list has the list's own margin, not one more from its last item: the two are one in the finished
+   page, and would add up in a box of its own. (Not for good: text may follow a code block that ends an item.) */
+.md-parts li:last-child > :is(p, ul, ol, pre, table, blockquote):last-child {
+  margin-bottom: 0;
+}
 .md h1,
 .md h2,
 .md h3,

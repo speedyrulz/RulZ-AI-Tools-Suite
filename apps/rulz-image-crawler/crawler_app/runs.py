@@ -2096,7 +2096,7 @@ class RunManager:
         self,
         settings: AppSettings,
         service: DetectionService,
-        browser: Browser | None,  # None: Chromium did not start; ensure_browser tries again
+        browser: Browser | None,  # None: Chromium is not there yet (start_browser) or did not start
         relaunch: Callable[[], Awaitable[Browser]] | None = None,
     ):
         self.s = settings
@@ -2106,6 +2106,15 @@ class RunManager:
         self._tests: set[str] = set()  # the ids of the ones that are tests (RunOptions.sample)
         self._relaunch = relaunch
         self._relaunch_lock = asyncio.Lock()
+
+    async def start_browser(self) -> None:
+        """The first start of Chromium, while the page already answers. A website search that comes meanwhile waits for
+        it in ensure_browser, and tries again if it failed."""
+        async with self._relaunch_lock:
+            try:
+                self.browser = await self._relaunch()
+            except Exception as e:  # noqa: BLE001 - folder scans, past searches and exports need no browser
+                log.error("Chromium could not be started; the next website search tries again: %s", e)
 
     async def ensure_browser(self) -> None:
         """Starts Chromium again if it has stopped (crashed, or closed by hand) or never started, so the next run

@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import type { NovelProjectState } from '@shared/novel'
+import type { BibleEntry, NovelProjectState, NovelTextFile } from '@shared/novel'
 import { guidedTextHash } from '@shared/guidedScene'
 import { wordCount } from '@shared/novelText'
 import { isForeign, mustKeep } from '../lib/autosave'
@@ -25,6 +25,8 @@ const FULL_PASS_MS = 30 * 60_000
 /** A pause before files are read: a change often comes with others, and opening a project reads a scene first. */
 const PASS_DELAY_MS = 1000
 const AT_ONCE = 2
+/** New word counts alone wait this long to be written: they change with every pause in typing, and the state is big. */
+const WORDS_DELAY_MS = 30_000
 
 interface OfflineStore {
   loaded: boolean
@@ -37,6 +39,8 @@ interface OfflineStore {
   init: () => Promise<void>
   setEnabled: (enabled: boolean) => Promise<void>
   measure: () => Promise<number>
+  /** Writes now what still waits to be written (the app goes to the background). */
+  flush: () => Promise<void>
   /** Deletes every copy on this phone, of all computers; throws when that failed. Unsent text is not a copy and stays. */
   deleteCopies: () => Promise<void>
 }
@@ -69,6 +73,31 @@ const projectId = (computerId: string, folder: string): string => `${computerId}
 const knownFiles = (computerId: string, folder: string): Map<string, Known> | null => (known?.key === projectId(computerId, folder) ? known.files : null)
 /** Counts writes per file, so a read that was under way during a newer one is not written over it. */
 const writes = new Map<string, number>()
+
+/** The project's state that is stored or being stored, as far as this run wrote it. */
+let stored: { key: string; state: NovelProjectState } | null = null
+/** A project's state that waits to be written, since only its word counts are new. */
+let waiting: { key: string; timer: ReturnType<typeof setTimeout>; write: () => Promise<void> } | null = null
+/** Writes the state that waits, if one does. */
+async function writeWaiting(): Promise<void> {
+  const write = waiting?.write
+  dropWaiting()
+  await write?.()
+}
+function dropWaiting(): void {
+  if (waiting) clearTimeout(waiting.timer)
+  waiting = null
+}
+/** The state copies of the computer's projects (or of all) are gone, or are going: none is written later on. */
+function forgetStored(computerId = ''): void {
+  if (stored?.key.startsWith(computerId)) stored = null
+  if (waiting?.key.startsWith(computerId)) dropWaiting()
+}
+/** Whether two states differ in no part but the word counts. (The project store keeps the object of a part that is the same.) */
+function onlyWords(a: NovelProjectState, b: NovelProjectState): boolean {
+  const keys = Object.keys(b) as (keyof NovelProjectState)[]
+  return keys.length === Object.keys(a).length && keys.every((k) => k === 'words' || a[k] === b[k])
+}
 
 function writeFile(computerId: string, folder: string, copy: FileCopy, readAt?: number): void {
   const key = fileKey(computerId, folder, copy.path)
@@ -113,6 +142,7 @@ function own(computerId: string, { folder, project }: NovelProjectState): Owner 
     const old = before ? before.id : await storedProjectId(computerId, folder)
     if (!isForeign({ projectId: old }, project?.id)) return (owner.settled = true)
     if (known?.key === key) known = null
+    if (stored?.key === key) stored = null
     const db = offlineDb()
     const [cleared] = await Promise.all([db.clear(filesPrefix(computerId, folder)), db.delete(passKey(computerId, folder))])
     // (Not before its files are gone: they would belong to nobody then.)
@@ -150,6 +180,14 @@ export function keepFile(computerId: string, folder: string, file: { path: strin
   })()
 }
 
+/** Made once for an entry: the project store keeps the object of one that has not changed. */
+const entryMarks = new WeakMap<BibleEntry, string>()
+function entryMark(entry: BibleEntry): string {
+  let mark = entryMarks.get(entry)
+  if (mark === undefined) entryMarks.set(entry, (mark = `e${guidedTextHash(JSON.stringify(entry))}`))
+  return mark
+}
+
 /**
  * The project's scenes and entries, each with what its state says about it (the word count, or a key made of the whole
  * entry): another value later means the file changed.
@@ -161,7 +199,7 @@ function filesOf(state: NovelProjectState): Map<string, { mark: string; words?: 
     const words = state.words?.[path]
     files.set(path, { mark: `w${words ?? ''}`, words })
   }
-  for (const entry of state.bible) files.set(entryPath(entry.id), { mark: `e${guidedTextHash(JSON.stringify(entry))}` })
+  for (const entry of state.bible) files.set(entryPath(entry.id), { mark: entryMark(entry) })
   return files
 }
 
@@ -196,6 +234,26 @@ async function runPass(): Promise<void> {
     passing = false
     if (passAgain) schedulePass()
   }
+}
+
+/** The computer has the very text the phone named: there is none in this answer. */
+interface SameFile {
+  path: string
+  hash: string
+  same: true
+}
+
+/**
+ * Reads a file for its copy. The hash of the copy there is (`kept`) goes along as a third argument, and a computer that
+ * still has that text answers without it (phone/novelHandlers.ts of RulZ LLM Suite). An older computer does not know the
+ * argument and sends the file.
+ */
+async function readForCopy(folder: string, path: string, kept: FileCopy | null): Promise<FileCopy> {
+  const args = kept ? [folder, path, kept.hash] : [folder, path]
+  const file = (await link.invoke('novel:readFile', ...(args as [string, string]))) as NovelTextFile | SameFile
+  if ('text' in file) return { path, text: file.text, hash: file.hash, readOnly: file.readOnly }
+  if (file.hash !== kept?.hash) throw new Error('The computer left out a text that is not on this phone.')
+  return { path, text: kept.text, hash: kept.hash, readOnly: kept.readOnly }
 }
 
 /** Brings the copies of the open project up to date: reads what is new, changed or named, and drops what is gone. */
@@ -264,11 +322,15 @@ async function pass(): Promise<void> {
         if (change && !named.has(key)) named.set(key, change)
       }
       try {
-        const file = await link.invoke('novel:readFile', folder, path)
+        const stored = have.has(path) ? await db.get<FileCopy>(key).catch(() => null) : null
+        if (!valid()) return missed()
+        // Only a text that was read from the computer (it has a mark): one kept from an editor is as it was sent, and the
+        // computer may have written it a little differently.
+        const file = await readForCopy(folder, path, stored?.hash && stored.mark !== undefined ? stored : null)
         if (!valid()) return missed()
         // Written meanwhile (a save answered during this read): that one is newer.
         if (writes.get(key) !== before) continue
-        const copy: FileCopy = { path, text: file.text, hash: file.hash, readOnly: file.readOnly, mark }
+        const copy: FileCopy = { ...file, mark }
         if (isCopy(copy)) writeFile(computerId, folder, copy, Date.now())
         else deleteFile(computerId, folder, path)
       } catch {
@@ -293,6 +355,7 @@ async function refreshProjects(): Promise<void> {
 
 async function deleteComputer(id: string): Promise<void> {
   const db = offlineDb()
+  forgetStored(`${id}\n`)
   await db.delete(listKey(id))
   await Promise.all([projectsPrefix(id), passKey(id, ''), filesPrefix(id, '').slice(0, -1)].map((prefix) => db.clear(prefix)))
 }
@@ -317,11 +380,22 @@ function keepProject(state: NovelProjectState): void {
   if (!id) return
   const owner = own(id, state)
   const del = deletions
-  void owner.ready.then(async (ready) => {
-    if (!ready || deletions !== del || owners.get(projectId(id, state.folder)) !== owner || !useOffline.getState().enabled) return
+  const key = projectId(id, state.folder)
+  const write = async (): Promise<void> => {
+    const ready = await owner.ready
+    if (!ready || deletions !== del || owners.get(key) !== owner || !useOffline.getState().enabled) return
+    // (Noted before it is there: a state that comes meanwhile is compared with this one, not with the one it replaces.)
+    const now = (stored = { key, state })
     const kept = await offlineDb().put(projectKey(id, state.folder), { state } satisfies ProjectCopy)
+    if (!kept && stored === now) stored = null
     if (kept && !useOffline.getState().projects.includes(state.folder)) void refreshProjects()
-  })
+  }
+  if (stored?.key !== key || !onlyWords(stored.state, state)) {
+    dropWaiting()
+    void write()
+  } else if (stored.state.words !== state.words) {
+    waiting = { key, write, timer: waiting?.timer ?? setTimeout(() => void writeWaiting(), WORDS_DELAY_MS) }
+  }
   schedulePass()
 }
 /** The project that is open on the computer now, if any: what was missed while nothing was copied. */
@@ -345,7 +419,10 @@ function wire(): void {
       const id = liveId()
       if (id) void offlineDb().put(listKey(id), { projects: s.projects } satisfies ListCopy)
     }
-    if (s.state?.folder !== prev.state?.folder && s.state) paused = false
+    if (s.state?.folder !== prev.state?.folder) {
+      void writeWaiting()
+      if (s.state) paused = false
+    }
     if (s.state && !s.fromCopy && (s.state !== prev.state || prev.fromCopy)) keepProject(s.state)
   })
   watchEditor(useScene)
@@ -397,11 +474,14 @@ export const useOffline = create<OfflineStore>((set, get) => ({
     return bytes
   },
 
+  flush: writeWaiting,
+
   deleteCopies: async () => {
     const was = paused
     deletions++
     paused = true
     known = null
+    forgetStored()
     named.clear()
     const deleted = await offlineDb()
       .clear('')

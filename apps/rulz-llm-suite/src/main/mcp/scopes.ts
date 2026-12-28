@@ -86,11 +86,6 @@ export class McpScope {
 
   constructor(private readonly deps: ScopeDeps) {}
 
-  /** The scope has been closed; its calls fail. */
-  get isClosed(): boolean {
-    return this.closed
-  }
-
   /** A new task starts: the next call that needs a private server starts a fresh one. */
   beginTask(): void {
     const old = [...this.procs.values()]

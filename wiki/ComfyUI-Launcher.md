@@ -84,6 +84,15 @@ in one window.
 
 ## What's new
 
+### 2.9.3
+
+**Speed fix from an audit.** The drive check before a start does less work when you have several configurations.
+
+### 2.9.2
+
+**Fixes from an audit of the screens.** Tab leaves the table of environment variables, and tick boxes, arrows and settings
+fields have names for screen readers.
+
 ### 2.9.1
 
 **Fixes from an audit.**

@@ -41,7 +41,7 @@ function rentalServerKey(s: RentalState | null): string {
 export function startEvents(): () => void {
   const on = api().on
   const offs = [
-    on.jobs((jobs) => useJobs.getState().setJobs(jobs)),
+    on.jobs((change) => useJobs.getState().applyChange(change)),
     on.preview((frame) => useJobs.getState().setPreview(frame)),
     on.servers((statuses) => {
       const before = new Set(useServers.getState().statuses.filter((s) => s.online).map((s) => s.id))

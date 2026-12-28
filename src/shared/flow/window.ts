@@ -226,9 +226,8 @@ export interface ItemView {
   captionCut: boolean
   /** What a check found wrong with its caption (`caption.problems` of the item, short sentences); empty when nothing. */
   problems: string[]
-  /** A picture at most 512 pixels on its longer side, and the picture itself. Only PNG, JPEG, WebP, GIF and BMP. */
+  /** A picture at most 512 pixels on its longer side. Only PNG, JPEG, WebP, GIF and BMP. */
   thumb: string
-  full: string
   /** What the step said of it besides: for `lora-test` `save`, `strength`, `prompt` and, when scored, `face`, `body`, `combined`. */
   more: Record<string, unknown>
 }

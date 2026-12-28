@@ -2,6 +2,8 @@
 
 Every action also has an on-screen button or a menu item. The key is on the button in [brackets], in its tooltip, or beside the menu item.
 
+Since 1.19.3, **Tab** moves from the video through the buttons, the boxes and the clip list. **Space** or **Enter** then presses the button you are on, the arrow keys change the volume or a choice, and **Esc** goes back to the video. In the clip list, **Enter** goes to the clip, **Delete** removes it and the **Menu key** opens its menu.
+
 ## Playback
 
 | Action | Key |

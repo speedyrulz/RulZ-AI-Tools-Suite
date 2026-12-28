@@ -267,17 +267,9 @@ namespace RulZImageGrid
 
         /// <summary>
         /// The image files among dropped or picked paths. A folder adds its own images (not subfolders') in name order,
-        /// img2 before img10. A folder or file that can't be read is listed in <c>failed</c> instead of stopping the rest.
+        /// img2 before img10. A folder or file that can't be read is listed in <c>Failed</c> instead of stopping the rest.
         /// Can be slow on big or network folders, so the window calls it off the UI thread.
-        /// </summary>
-        public static (List<string> files, List<string> failed) FindImages(IEnumerable<string> paths)
-        {
-            var found = Find(paths);
-            return (found.Files, found.Failed);
-        }
-
-        /// <summary>
-        /// The same images, and the folders that can be lined up in rows or columns: two or more folders without loose
+        /// Also the folders that can be lined up in rows or columns: two or more folders without loose
         /// images among them, or the subfolders of a single folder that holds no images itself.
         /// </summary>
         /// <param name="foldersAsked">Folders were asked for: the subfolders of a single folder count even beside images of its own.</param>

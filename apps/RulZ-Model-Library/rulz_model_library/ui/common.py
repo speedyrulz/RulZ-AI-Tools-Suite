@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 from collections.abc import Callable
@@ -9,7 +10,7 @@ from datetime import datetime
 from urllib.parse import quote
 from typing import Any
 
-from nicegui import run, ui
+from nicegui import background_tasks, run, ui
 
 try:
     from .. import APP_NAME, __version__
@@ -69,15 +70,17 @@ FLAG_TONES: dict[str, str] = {
 
 
 PAGE_SIZE = 100  # entries of a long list drawn at first, and added by each Show more
+DEBOUNCE_SECONDS = 0.35  # typing stops for this long: then a search is applied, or a dialog plans again
 
 
 class Pages:
     """Draws a long list PAGE_SIZE entries at a time, with a Show more button under them: a list of thousands would
     freeze the page and send the browser tens of thousands of elements. The next entries are added below the drawn ones,
-    so nothing scrolls away. Keep one per list: a redraw then shows as many entries as before."""
+    so nothing scrolls away. Keep one per list: a redraw then shows as many entries as before. `size`: another number of
+    entries at a time, for big ones."""
 
-    def __init__(self) -> None:
-        self.shown = PAGE_SIZE
+    def __init__(self, size: int = PAGE_SIZE) -> None:
+        self.size = self.shown = size
 
     def draw(self, items: list[Any], draw_one: Callable[[Any], None]) -> None:
         """The first entries, drawn in the element that is open now."""
@@ -93,7 +96,7 @@ class Pages:
 
         def more() -> None:
             at = self.shown
-            self.shown += PAGE_SIZE
+            self.shown += self.size
             btn.delete()
             with box:
                 for item in items[at:self.shown]:
@@ -102,6 +105,122 @@ class Pages:
 
         btn = ui.button(f'Show more ({rest:,} not shown)', icon='expand_more', on_click=more, color=None) \
             .props('outline dense no-caps').classes('self-center')
+
+
+class TypedSearch:
+    """A search box: what is typed is applied once the user stopped typing for DEBOUNCE_SECONDS (each keystroke starts
+    the wait again, on the server). Enter and an emptied box apply at once."""
+
+    def __init__(self, apply: Callable[[str], None]) -> None:
+        self._apply = apply
+        self._handle: Any = None  # the wait
+        self.client: Any = None  # the page, for what is applied after the wait
+
+    def typed(self, value: str | None) -> None:
+        """The box changed."""
+        self.cancel()
+        text = (value or '').strip()
+        if text:
+            try:
+                self._handle = asyncio.get_running_loop().call_later(DEBOUNCE_SECONDS, self._waited, text)
+                return
+            except RuntimeError:  # no event loop to wait on
+                pass
+        self._apply(text)
+
+    def cancel(self) -> None:
+        if self._handle is not None:
+            self._handle.cancel()
+            self._handle = None
+
+    def _waited(self, text: str) -> None:
+        self._handle = None
+        with in_slot(self.client):
+            self._apply(text)
+
+    def enter(self, box: Any) -> None:
+        """Enter in the box: apply what is typed without waiting."""
+        self.cancel()
+        self._apply(((box.value if box is not None else '') or '').strip())
+
+
+class LongList:
+    """Answers a click from the list of a big library without reading it on the event loop. While files are hashed,
+    scanned or moved the list is out of date all the time, and the next look at it reads every record again: 1 to 2 s
+    for 20,000 files, in which the whole app would stand still. A short list, or one that is up to date, is looked at
+    right away. Never await inside the `with` of now(), recent() or fresh(): it is for all that runs on the event loop.
+    (The status poll reads the list by itself: ModelLibraryPage._read_then_draw.)"""
+
+    def __init__(self, library: Any) -> None:
+        self.library = library
+        self._waiting: list[Callable[[], Any]] = []  # what draw() draws when the read that runs is done
+
+    def at_once(self) -> Any:
+        """The `with` for the list as it is now. None: it is a long one that must be read first."""
+        if not callable(getattr(self.library, 'records_to_read', None)):
+            return contextlib.nullcontext()
+        return None if self.library.records_to_read() else self.library.shown_from(self.library.read_records())
+
+    def now(self) -> Any:
+        """The `with` for what may be a moment old: the list as it was read last. None: a thread is reading it."""
+        here = self.at_once()
+        if here is None and (last := self.library.last_records()) is not None:
+            here = self.library.shown_from(last)
+        return here
+
+    async def recent(self) -> Any:
+        """`with await ...recent():` is now(), after the read that runs."""
+        here = self.now()
+        return here if here is not None else self.library.shown_from(await run.io_bound(self.library.recent_records))
+
+    async def fresh(self) -> Any:
+        """`with await ...fresh():` has the list as it is now: after the user's own change, and before an action."""
+        here = self.at_once()
+        return here if here is not None else self.library.shown_from(await run.io_bound(self.library.read_records))
+
+    def draw(self, *parts: Callable[[], Any]) -> None:
+        """Run what draws the answer to a click, from the list as it was read last (the poll draws what is new). While a
+        thread reads the list the parts wait for that, those of a later click with them."""
+        here = None if self._waiting else self.now()
+        if here is None:
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:  # no event loop (a plain call): nothing to hold up
+                here = contextlib.nullcontext()
+        if here is not None:
+            with here:
+                for part in parts:
+                    part()
+            return
+        first = not self._waiting
+        self._waiting += [part for part in parts if part not in self._waiting]
+        if first:
+            background_tasks.create(self._draw_waiting(ui.context.client), name='draw-after-read')
+
+    async def _draw_waiting(self, client: Any) -> None:
+        try:
+            here = await self.recent()
+        finally:
+            parts, self._waiting = self._waiting, []
+        if client.is_deleted:
+            return  # the page was closed meanwhile
+        with client, here:
+            for part in parts:
+                part()
+
+    def act(self, do: Callable[[], Any]) -> Any:
+        """`do` acts on the list: it runs with the list as it is now. When that must be read first the answer is a
+        coroutine, for the button that was pressed to wait for."""
+        here = self.at_once()
+        if here is not None:
+            with here:
+                return do()
+
+        async def later() -> None:
+            with await self.fresh():
+                do()
+
+        return later()
 
 
 def fmt_size(n: int | float | None) -> str:

@@ -18,9 +18,8 @@ from typing import Any
 from nicegui import background_tasks, run, ui
 
 from .actions import BUSY_TEXT, ActionDialogs
-from .batch_dialog import (CHANGED_TEXT, POLL_SECONDS, BatchDialog, ref_name, ref_path, result_lists,
-                           stopped_by_user)
-from .common import fmt_size, hash_state_label, hash_state_tone, in_slot, kind_label, notify_error
+from .batch_dialog import BatchDialog, ref_name, ref_path, result_lists, stopped_by_user, worst_first
+from .common import LongList, fmt_size, hash_state_label, hash_state_tone, in_slot, kind_label, notify_error
 
 REFRESH_SECONDS = 5.0  # the tab asks the Library no more often than this
 TABULAR = 'font-variant-numeric: tabular-nums'
@@ -48,6 +47,10 @@ def plural(n: int, one: str, many: str | None = None) -> str:
 class InboxMoveDialog(BatchDialog):
     """Plan, confirm, progress and result of one inbox move, in the 0.9.0 batch dialog's frame."""
 
+    op = OP
+    start_text, start_icon = 'Move files', 'drive_file_move'
+    start_error = 'Could not start the move'
+
     def __init__(self, library: Any, items: list[dict[str, Any]], on_done: Any = None) -> None:
         super().__init__(library, [], None, title='Move from Downloads',
                          intro=['Nothing moves until you confirm. Files already moved stay moved if the batch '
@@ -57,7 +60,15 @@ class InboxMoveDialog(BatchDialog):
 
     @property
     def included(self) -> list[dict[str, Any]]:  # type: ignore[override]
-        return [i for i in self.plan.get('items') or [] if i.get('included', not i.get('refusal'))]
+        return [i for i in self.plan.get('items') or [] if self._takes(i)]
+
+    @property
+    def refused(self) -> list[dict[str, Any]]:
+        return [i for i in self.plan.get('items') or [] if not self._takes(i)]
+
+    @staticmethod
+    def _takes(item: dict[str, Any]) -> bool:
+        return bool(item.get('included', not item.get('refusal')))
 
     # ---- planning
 
@@ -66,21 +77,6 @@ class InboxMoveDialog(BatchDialog):
         return self.library.inbox_plan_moves([dict(i) for i in self.items]), {}
 
     # ---- drawing
-
-    def _render_footer(self) -> None:
-        self.footer.clear()
-        self.move_btn = None
-        with self.footer:
-            if self.stage == 'result':
-                ui.button('Close', on_click=self.dialog.close, color=None).props('unelevated dense no-caps color=primary')
-            elif self.stage == 'running':
-                ui.button('Cancel', icon='close', on_click=self._cancel_batch, color=None) \
-                    .props('outline dense no-caps').tooltip('Stops after the file that is being moved now.')
-            else:
-                ui.button('Cancel', on_click=self.dialog.close, color=None).props('flat dense no-caps')
-                self.move_btn = ui.button('Move files', icon='drive_file_move', on_click=self._start, color=None) \
-                    .props('unelevated dense no-caps color=primary')
-                self.move_btn.disable()
 
     def _render_plan(self) -> None:
         if self.notice:
@@ -92,9 +88,7 @@ class InboxMoveDialog(BatchDialog):
                 ui.icon('block')
                 ui.label(self.refusal).classes('text-sm')
             return
-        items = list(self.plan.get('items') or [])
-        included = self.included
-        refused = [i for i in items if i not in included]
+        included, refused = self.included, self.refused
         total = self.plan.get('total_bytes')
         if total is None:
             total = sum(int(i.get('size') or 0) for i in included)
@@ -106,17 +100,19 @@ class InboxMoveDialog(BatchDialog):
                 ui.label(str(w)).classes('text-sm')
         if included:
             with ui.column().classes('w-full rz-box p-2 gap-0 max-h-72 overflow-auto'):
-                for item in included:
-                    self._render_item(item)
+                self._pages['included'].draw(worst_first(included), self._render_item)
         if refused:
             with ui.column().classes('w-full gap-1 rz-banner info'):
                 ui.label(f'Left in Downloads ({len(refused)})').classes('text-sm font-semibold')
-                for item in refused:
-                    with ui.column().classes('w-full gap-0 refused-item'):
-                        ui.label(str(item.get('name') or '')).classes('text-xs font-medium break-all')
-                        ui.label(str(item.get('refusal') or 'Not moved.')).classes('text-xs rz-warn')
+                self._pages['refused'].draw(refused, self._refused_item)
         if not included and not self.pending:
             ui.label('Nothing is left to move.').classes('text-sm rulz-muted')
+
+    @staticmethod
+    def _refused_item(item: dict[str, Any]) -> None:
+        with ui.column().classes('w-full gap-0 refused-item'):
+            ui.label(str(item.get('name') or '')).classes('text-xs font-medium break-all')
+            ui.label(str(item.get('refusal') or 'Not moved.')).classes('text-xs rz-warn')
 
     def _render_item(self, item: dict[str, Any]) -> None:
         with ui.column().classes('w-full gap-0 rz-file-row plan-item'):
@@ -162,100 +158,41 @@ class InboxMoveDialog(BatchDialog):
         ui.label(f'Moved ({len(done)})').classes('text-xs font-semibold rulz-muted uppercase')
         with ui.column().classes('w-full rz-box p-2 gap-0 max-h-48 overflow-auto'):
             if done:
-                for ref in done:
-                    to = str(ref.get('to') or '') if isinstance(ref, dict) else ''
-                    self._file_line(ref_name(ref), ref_path(ref), None, f'to {to}' if to else '')
+                self._pages['done'].draw(done, self._done_line)
             else:
                 ui.label('No file was moved.').classes('text-xs rulz-muted')
         if self.refused_in_plan:
             ui.label(f'Not moved: refused in the plan ({len(self.refused_in_plan)})') \
                 .classes('text-xs font-semibold rulz-muted uppercase refused-in-plan')
             with ui.column().classes('w-full rz-box p-2 gap-0 max-h-48 overflow-auto'):
-                for item in self.refused_in_plan:
-                    self._file_line(str(item.get('name') or ''), str(item.get('path') or ''), None,
-                                    str(item.get('refusal') or 'Not moved.'))
+                self._pages['refused_in_plan'].draw(self.refused_in_plan, lambda item: self._file_line(
+                    str(item.get('name') or ''), str(item.get('path') or ''), None,
+                    str(item.get('refusal') or 'Not moved.')))
         ui.label(f'Not moved: the batch stopped ({len(not_done)})') \
             .classes('text-xs font-semibold rulz-muted uppercase batch-stopped')
         with ui.column().classes('w-full rz-box p-2 gap-0 max-h-48 overflow-auto'):
             if not_done:
-                for ref in not_done:
-                    why = str(ref.get('why') or '') if isinstance(ref, dict) else ''
-                    self._file_line(ref_name(ref), ref_path(ref), None, why or message)
+                self._pages['not_done'].draw(not_done, lambda ref: self._file_line(
+                    ref_name(ref), ref_path(ref), None,
+                    (str(ref.get('why') or '') if isinstance(ref, dict) else '') or message))
                 ui.label('They are still in Downloads.').classes('text-xs rulz-muted')
             else:
                 ui.label('No file stopped during the run.').classes('text-xs rulz-muted')
 
+    def _done_line(self, ref: Any) -> None:
+        to = str(ref.get('to') or '') if isinstance(ref, dict) else ''
+        self._file_line(ref_name(ref), ref_path(ref), None, f'to {to}' if to else '')
+
     # ---- running
 
-    async def _start(self) -> None:
-        if self._starting or self.pending or self.closed or self.stage != 'plan' or not self.included:
-            return
-        self._starting = True
-        self._set_move_enabled()
-        fingerprint = self.plan.get('fingerprint')
-        refused = [dict(i) for i in self.plan.get('items') or [] if i not in self.included]
-        try:
-            before = self.library.action_status() or {}
-            self._base_time = (before.get('last') or {}).get('time') if isinstance(before.get('last'), dict) else None
-            await run.io_bound(self.library.inbox_move_many, [dict(i) for i in self.items], fingerprint)
-        except ValueError as exc:
-            self._starting = False
-            if self.closed:
-                return
-            if getattr(exc, 'code', '') == 'changed':  # PlanChanged: show the new plan, the user confirms again
-                self.notice = CHANGED_TEXT
-                await self.replan()
-            else:
-                notify_error(str(exc))
-                self._set_move_enabled()
-            return
-        except Exception as exc:
-            self._starting = False
-            with in_slot(self.page):  # the dialog may be closed, and deleted, by now
-                notify_error(f'Could not start the move: {exc}')
-            if not self.closed:
-                self.refusal = 'Something went wrong, so this list cannot be used. Close this window and open it again.'
-                self._render()
-            return
-        self._starting = False
+    async def _run_batch(self, fingerprint: Any) -> None:
+        refused = [dict(i) for i in self.refused]
+        await run.io_bound(self.library.inbox_move_many, [dict(i) for i in self.items], fingerprint)
         self.refused_in_plan = refused  # shown in the result apart from files that stopped during the run
-        if self.closed:  # Cancel was pressed while the plan was made again
-            self._cancel_late()
-            return
-        self.stage = 'running'
-        self._render()
-        with self.dialog:
-            self.timer = ui.timer(POLL_SECONDS, self._poll)
-        self._poll()
 
-    def _poll(self) -> None:
-        if self.closed:
-            return
-        try:
-            st = self.library.action_status() or {}
-        except Exception:
-            return
-        if st.get('running'):
-            if self.stage == 'running' and self._progress_label is not None and st.get('op') == OP:
-                done, total = int(st.get('batch_done') or 0), int(st.get('batch_total') or 0)
-                name = str(st.get('name') or '')
-                self._progress_label.set_text(f'Moving {name}'.strip() if name else 'Moving files')
-                self._progress_sub.set_text(f'{done:,} of {total:,} files' if total else '')
-                if total > 0:
-                    self._progress_bar.props(remove='indeterminate')
-                    self._progress_bar.set_value(min(max(done / total, 0.0), 1.0))
-                else:
-                    self._progress_bar.props('indeterminate')
-            return
-        last = st.get('last') if isinstance(st.get('last'), dict) else None
-        if last and last.get('op') == OP and last.get('time') != self._base_time:
-            self.last = dict(last)
-            self.stage = 'result'
-            if self.timer is not None:
-                self.timer.deactivate()
-            self._render()
-            if self.on_done is not None:
-                self.on_done()
+    def _show_progress(self, st: dict[str, Any]) -> None:
+        if st.get('op') == self.op:  # `done` and `total` are the current copy's bytes here
+            self._show_file_count(st, st.get('batch_done'), st.get('batch_total'), 'Moving files')
 
 
 # ------------------------------------------------------------------ the tab
@@ -266,6 +203,7 @@ class InboxTab:
     def __init__(self, library: Any, actions: ActionDialogs, on_goto: Any = None, on_count: Any = None) -> None:
         self.library = library
         self.actions = actions
+        self._list = LongList(library)
         self.on_goto = on_goto
         self.on_count = on_count  # called with the number of ready files (the tab's badge)
         self.info: dict[str, Any] = {}  # inbox_settings()
@@ -566,7 +504,7 @@ class InboxTab:
             if len(have) > 1:
                 ui.label(f'and {len(have) - 1:,} more').classes('text-xs rulz-muted')
             ui.button('Move to Holding', icon='inventory', color=None,
-                      on_click=lambda _=None, k=r['key']: self.actions.open_delete(k)) \
+                      on_click=lambda _=None, k=r['key']: self._list.draw(lambda: self.actions.open_delete(k))) \
                 .props('outline dense no-caps size=sm').classes('have-holding')
 
     def _render_destination(self, r: dict[str, Any], key: str, options: dict[str, str],

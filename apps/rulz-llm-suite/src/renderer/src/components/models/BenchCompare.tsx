@@ -1,7 +1,7 @@
 import { ArrowDown, ArrowUp, ChevronRight, Play } from 'lucide-react'
 import { Fragment, useMemo, useState } from 'react'
 import { BENCH_KIND_HINTS, BENCH_KIND_NAMES, BENCH_TEXT_KINDS, comboLabel, compareRows, rowStatus, unfinishedModels, type BenchActive, type BenchCompareRow, type BenchmarkRun, type BenchRowStatus } from '@shared/benchmark'
-import { fmtGbFromBytes, fmtMiB, fmtMs, fmtTps, nextCompareSort, queueCandidates, sortCompareRows, type CompareKey, type CompareSort } from '../../lib/bench'
+import { fmtGbFromBytes, fmtMiB, fmtMs, fmtTps, nextCompareSort, queueCandidates, sortCompareRows, TWO_ENGINES_NOTE, twoEngines, type CompareKey, type CompareSort } from '../../lib/bench'
 import { cn, formatNumber, relativeTime } from '../../lib/format'
 import { benchActive, useBench } from '../../stores/bench'
 import { useModels } from '../../stores/models'
@@ -12,7 +12,7 @@ const STATUS: Record<BenchRowStatus, { label: string; tone: 'neutral' | 'accent'
   running: { label: 'Running', tone: 'accent', hint: 'Being measured now.' },
   done: { label: 'Done', tone: 'ok', hint: 'Measured.' },
   failed: { label: 'Failed', tone: 'danger', hint: 'The model could not be measured.' },
-  skipped: { label: 'Skipped', tone: 'warn', hint: 'No combination was measured: the memory estimate said none would fit, or the llama.cpp build left out a setting.' },
+  skipped: { label: 'Skipped', tone: 'warn', hint: 'No combination was measured: the memory estimate said none would fit, or the engine left out a setting.' },
   stopped: { label: 'Stopped', tone: 'neutral', hint: 'The benchmark was stopped before this model was finished.' },
   none: { label: 'No result', tone: 'neutral', hint: 'This model was not started, or its run was deleted or is no longer kept.' }
 }
@@ -40,7 +40,7 @@ export function BenchCompareTable({ rows, seriesId, active, nameOf }: { rows: Be
     { key: 'prompt', label: 'Prompt t/s', hint: 'Prompt processing speed, tokens per second.' },
     { key: 'ttft', label: 'First token', hint: 'Time to first token, median.' },
     { key: 'vram', label: 'Peak VRAM', hint: 'Highest GPU memory the model added while loaded, summed over the GPUs, in GB.' },
-    { key: 'context', label: 'Context (tokens)', hint: 'Context one request can use, in tokens: the loaded context divided by the model’s Parallel slots.' },
+    { key: 'context', label: 'Context (tokens)', hint: 'Context one request can use, in tokens. With llama.cpp this is the loaded context divided by the model’s Parallel slots; with Basalt each request can use all of it.' },
     { key: 'load', label: 'Load time', hint: 'From starting the server until the model was ready.' }
   ]
   return (
@@ -72,7 +72,14 @@ export function BenchCompareTable({ rows, seriesId, active, nameOf }: { rows: Be
             return (
               <Fragment key={r.modelId}>
                 <tr className="border-t border-border/60 hover:bg-hover/40">
-                  <td className="py-1 pr-2 pl-3">{name(r)}</td>
+                  <td className="py-1 pr-2 pl-3">
+                    {name(r)}
+                    {r.run?.engine === 'basalt' && (
+                      <span className="ml-1.5">
+                        <Badge>Basalt</Badge>
+                      </span>
+                    )}
+                  </td>
                   <td className="px-2 py-1">
                     <Tooltip content={st.hint}>
                       <span>
@@ -92,7 +99,7 @@ export function BenchCompareTable({ rows, seriesId, active, nameOf }: { rows: Be
                   <td className={td}>{fmtMiB(b?.peakVramMiB)}</td>
                   <td className={td}>{b?.contextLength ? formatNumber(b.contextLength) : '—'}</td>
                   <td className={td}>{fmtMs(b?.loadMs)}</td>
-                  <td className="px-2 py-1 text-muted">{b && r.run ? comboLabel(b.combo, r.run.buildLabels) : '—'}</td>
+                  <td className="px-2 py-1 text-muted">{b && r.run ? comboLabel(b.combo, r.run.buildLabels, r.run.engine) : '—'}</td>
                 </tr>
                 {error && (
                   <tr>
@@ -143,6 +150,7 @@ export function BenchCompare({ seriesId }: { seriesId: string }) {
         Every figure in a row comes from that model’s fastest combination. The context is what one request can use. It can differ between models when it
         is set to Auto, or when their Parallel slots differ. Speed says nothing about how good the answers are. All combinations of a model are on its own benchmark page.
       </div>
+      {twoEngines(rows.flatMap((r) => (r.run ? [r.run] : []))) && <div className="text-[11px] text-faint">{TWO_ENGINES_NOTE}</div>}
     </div>
   )
 }

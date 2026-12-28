@@ -39,7 +39,8 @@ async def dashboard_page() -> None:
                                           listed_at=lambda: getattr(state['rows'], 'read_at', None),
                                           reload=lambda: reload_after_change())
                 ui.space()
-                refresh_btn = ui.button(icon='refresh', on_click=lambda: load()).props('flat round').tooltip('Refresh')
+                refresh_btn = ui.button(icon='refresh', on_click=lambda: load()).props('flat round aria-label="Refresh"') \
+                    .tooltip('Refresh')
                 with ui.button('To vast.ai', icon='cloud_upload').props('flat no-caps') as vast_btn:
                     with ui.menu().props('auto-close'):
                         ui.menu_item('Send the ticked repos to my vast.ai instance...',
@@ -111,11 +112,14 @@ async def dashboard_page() -> None:
             <q-td :props="props"><span :title="props.row.updated">{{ props.row.updated_ago }}</span></q-td>''')
         table.add_slot('body-cell-actions', r'''
             <q-td :props="props" auto-width>
-              <q-btn flat dense round size="sm" icon="folder_open" @click.stop="$parent.$emit('browse', props.row)">
+              <q-btn flat dense round size="sm" icon="folder_open" :aria-label="'Browse files of ' + props.row.id"
+                     @click.stop="$parent.$emit('browse', props.row)">
                 <q-tooltip>Browse files</q-tooltip></q-btn>
-              <q-btn flat dense round size="sm" icon="open_in_new" @click.stop="$parent.$emit('web', props.row)">
+              <q-btn flat dense round size="sm" icon="open_in_new" :aria-label="'Open ' + props.row.id + ' on huggingface.co'"
+                     @click.stop="$parent.$emit('web', props.row)">
                 <q-tooltip>Open on huggingface.co</q-tooltip></q-btn>
-              <q-btn flat dense round size="sm" icon="more_vert" @click.stop>
+              <q-btn flat dense round size="sm" icon="more_vert" :aria-label="'More actions for ' + props.row.id" @click.stop>
+                <q-tooltip>More actions</q-tooltip>
                 <q-menu auto-close>
                   <q-list dense style="min-width: 210px">
                     <q-item clickable @click="$parent.$emit('act', {action: 'favorite', row: props.row})">

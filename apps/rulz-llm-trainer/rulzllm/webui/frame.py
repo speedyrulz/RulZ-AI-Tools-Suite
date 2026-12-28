@@ -122,7 +122,8 @@ def frame(active: str = "") -> Iterator[PageLook]:
     ui.page_title(APP_NAME)
     with ui.header().classes("rz-header"):
         with ui.row().classes("rz-header-row items-center gap-2 no-wrap"):
-            with ui.link(target="/").classes("rz-brand row items-center gap-3 no-wrap"):
+            with ui.link(target="/").props(f'aria-label="{APP_NAME}"') \
+                    .classes("rz-brand row items-center gap-3 no-wrap"):
                 ui.element("img").props(f'src="{LOGO_DARK}" alt="RulZ"').classes("rz-logo rz-dark-only")
                 ui.element("img").props(f'src="{LOGO_LIGHT}" alt="RulZ"').classes("rz-logo rz-light-only")
                 ui.label("LLM TRAINER").classes("rz-wordmark gt-xs")
@@ -145,7 +146,8 @@ def frame(active: str = "") -> Iterator[PageLook]:
             refresh_badge()
             ui.timer(2.0, refresh_badge)
             toggle = ui.button(icon="light_mode", on_click=lambda: look.toggle(), color=None) \
-                .props("flat round dense").classes("rz-icon-btn")
+                .props('flat round dense aria-label="Switch between the dark and the light look"') \
+                .classes("rz-icon-btn")
             toggle.tooltip("Switch between the dark and the light look")
 
             def sync_icon(light: bool) -> None:

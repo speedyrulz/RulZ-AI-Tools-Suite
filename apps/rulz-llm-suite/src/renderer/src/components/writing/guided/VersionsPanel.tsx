@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { versionDetails, versionReadable, versionTitle, wordDiff } from '../../../lib/guidedSceneView'
 import { useGuidedScene, useSceneCan } from '../../../stores/guidedScene'
 import { Badge, Button } from '../../ui'
+import { DiffText } from './DiffText'
 import { Section } from './SceneParts'
 
 function CompareView({ otherId, activeId }: { otherId: string; activeId: string }) {
@@ -20,19 +21,7 @@ function CompareView({ otherId, activeId }: { otherId: string; activeId: string 
   if (texts === null) return <p className="text-[13px] text-danger-text">One of the versions could not be read.</p>
   return (
     <p className="max-h-72 overflow-auto rounded-lg border border-border p-3 text-[13px] break-words whitespace-pre-wrap">
-      {runs.map((r, i) =>
-        r.kind === 'same' ? (
-          <span key={i}>{r.text}</span>
-        ) : r.kind === 'del' ? (
-          <del key={i} className="bg-danger-bg text-danger-text">
-            {r.text}
-          </del>
-        ) : (
-          <ins key={i} className="bg-ok/15 no-underline">
-            {r.text}
-          </ins>
-        )
-      )}
+      <DiffText runs={runs} />
     </p>
   )
 }

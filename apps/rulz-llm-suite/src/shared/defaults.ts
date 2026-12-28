@@ -30,8 +30,9 @@ export const DEFAULT_LOAD_CONFIG: LoadConfig = {
   mmprojOnCpu: false,
   useDraft: true,
   draftFile: null,
-  // 2 beat llama.cpp's default of 3 in every matched run on a 26B-A4B MoE with its MTP head.
-  draftTokens: 2,
+  // By the kind of draft (AUTO_DRAFT_TOKENS). Settings saved before 0.108.0 hold the old default, 2: it cannot be told
+  // from a 2 the user typed, so it stays.
+  draftTokens: 'auto',
   draftMinTokens: null,
   draftPMin: null,
   draftSampling: 'auto',
@@ -66,7 +67,20 @@ export const DEFAULT_LOAD_CONFIG: LoadConfig = {
     xtcThreshold: null,
     override: false
   },
-  adapters: []
+  adapters: [],
+  basalt: {
+    gpu: null,
+    moreGpus: [],
+    gpuMode: 'peer',
+    kv: 'auto',
+    drafter: 'auto',
+    draftWindow: null,
+    vision: 'dynamic',
+    vramReserveMiB: null,
+    ramReserveMiB: null,
+    expertRamGiB: null,
+    conversationCacheMiB: 0
+  }
 }
 
 export const DEFAULT_SAMPLING: SamplingParams = {
@@ -146,6 +160,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     answerRoom: true,
     modelMap: []
   },
+  basalt: { folder: '', repo: 'jesdga95/basalt' },
   promptCache: { enabled: true, maxGB: 50 },
   re: DEFAULT_RE_SETTINGS,
   engineBuilds: [],

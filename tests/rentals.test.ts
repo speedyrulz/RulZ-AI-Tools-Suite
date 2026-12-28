@@ -1594,11 +1594,11 @@ describe('the credit', () => {
     const slow = later<number | null>()
     w.credit = () => slow.promise
     const s = await rentals.refresh()
-    expect(s).toMatchObject({ credit: null, creditAt: null, loading: false })
+    expect(s).toMatchObject({ credit: null, loading: false })
     expect(s.rentals).toHaveLength(1)
     slow.resolve(12.4)
     await vi.advanceTimersByTimeAsync(0)
-    expect(rentals.state()).toMatchObject({ credit: 12.4, creditAt: START })
+    expect(rentals.state()).toMatchObject({ credit: 12.4 })
   })
 
   it('a failed credit read leaves no amount and no problem', async () => {
@@ -1609,7 +1609,7 @@ describe('the credit', () => {
     for (const kind of ['network', 'unreadable', 'auth'] as const) {
       w.credit = fails(kind)
       await reads(rentals)
-      expect(rentals.state(), kind).toMatchObject({ credit: null, creditAt: null, problem: null })
+      expect(rentals.state(), kind).toMatchObject({ credit: null, problem: null })
       expect(rentals.state().rentals).toHaveLength(1)
     }
   })
@@ -1640,7 +1640,7 @@ describe('the credit', () => {
       if (how === 'settings') rentals.keyChanged()
       slow.resolve(0.1)
       await vi.advanceTimersByTimeAsync(0)
-      expect(rentals.state(), how).toMatchObject({ rentals: null, credit: null, creditAt: null })
+      expect(rentals.state(), how).toMatchObject({ rentals: null, credit: null })
       expect(w.notes).toEqual([])
       rentals.dispose()
     }

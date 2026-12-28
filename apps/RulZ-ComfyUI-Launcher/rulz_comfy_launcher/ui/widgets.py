@@ -799,6 +799,7 @@ class EnvTable(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(6)
         self.table = QTableWidget(0, 2)
+        self.table.setTabKeyNavigation(False)   # Tab leaves the table; the arrow keys move between cells
         self.table.setHorizontalHeaderLabels(["Name", "Value"])
         self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
         self.table.horizontalHeader().setStretchLastSection(True)

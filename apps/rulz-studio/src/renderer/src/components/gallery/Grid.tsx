@@ -1,4 +1,4 @@
-import type { LibraryItem } from '@shared/types'
+import type { WindowItem } from '@shared/ipc'
 import { Check, Film } from 'lucide-react'
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../../lib/api'
@@ -17,7 +17,7 @@ export function inViewAfter(entries: ReadonlyArray<{ isIntersecting: boolean }>,
  * the first frame, only while it is in view (it is unmounted again when it scrolls out, so hundreds of clips do not keep
  * hundreds of media elements alive), with a film badge and the length.
  */
-export function VideoTile({ item }: { item: LibraryItem }) {
+export function VideoTile({ item }: { item: WindowItem }) {
   const ref = useRef<HTMLDivElement>(null)
   const [visible, setVisible] = useState(typeof IntersectionObserver === 'undefined')
   useEffect(() => {
@@ -43,7 +43,7 @@ export function VideoTile({ item }: { item: LibraryItem }) {
 type ClickFn = (id: string, mods: { ctrl: boolean; shift: boolean }) => void
 
 /** One picture tile. Memoised: a click that changes the selection re-renders only the tiles whose isSelected flipped. */
-export const Tile = memo(function Tile({ item, isSelected, click }: { item: LibraryItem; isSelected: boolean; click: ClickFn }) {
+export const Tile = memo(function Tile({ item, isSelected, click }: { item: WindowItem; isSelected: boolean; click: ClickFn }) {
   return (
     <li>
       <button

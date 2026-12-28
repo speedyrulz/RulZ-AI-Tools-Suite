@@ -13,6 +13,7 @@ import { isBackgroundMode } from '../../src/main/backgroundMode'
 import { firstWindow, windowArgs } from '../helpers/e2eWindow'
 import { fakeToolConfig } from '../helpers/fakeTools'
 import { startMockRulz, type MockRequest, type MockTurn } from '../helpers/mockRulz'
+import { pressUndo } from '../helpers/pressUndo'
 
 const appRoot = resolve(__dirname, '../..')
 const base = mkdtempSync(join(tmpdir(), 'rulz-agent-preview-run-'))
@@ -202,7 +203,7 @@ it('closed by hand: the panel says so', async () => {
 it('closes with Undo, Run again, Check my app, Share my app, a batch run and leaving the project', async () => {
   await open()
   await page.getByRole('button', { name: 'Undo last task', exact: true }).click()
-  await page.getByRole('dialog').getByRole('button', { name: 'Undo' }).click()
+  await pressUndo(page)
   await page.getByText(/^Undone: /).last().waitFor()
   await closed()
 

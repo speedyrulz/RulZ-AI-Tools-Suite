@@ -85,6 +85,7 @@ describe('axes of a model', () => {
     const all = availableAxes({ moe: true, hasDraft: true })
     expect(all).toContain('cpuMoe')
     expect(all).toContain('draft')
+    expect(all).toContain('draftPMin')
   })
   it('turns ticked choices and typed numbers into values in try order', () => {
     const f = defaultBenchForm()
@@ -92,6 +93,8 @@ describe('axes of a model', () => {
     expect(axisValues('contextLength', f.axes.contextLength).values).toEqual([null, 8192, 32768])
     expect(axisValues('batchSize', f.axes.batchSize).values).toEqual([null, 512, 2048])
     expect(axisValues('draft', f.axes.draft).values).toEqual(['off', 2, 3])
+    expect(axisValues('draftPMin', f.axes.draftPMin)).toEqual({ values: [null, 0.35, 0.45], bad: [] })
+    expect(axisValues('draftPMin', { vary: true, picks: [], custom: '0; .5 1 0.50 1.2 -0.1 40% x' })).toEqual({ values: [0, 0.5, 1], bad: ['1.2', '-0.1', '40%', 'x'] })
     expect(axisValues('cacheType', f.axes.cacheType)).toEqual({ values: ['f16', 'q8_0'], bad: [] })
   })
 })
@@ -150,6 +153,8 @@ describe('buildBenchRequest', () => {
   })
   it('summarizes the base settings', () => {
     expect(baseSummary(base)).toBe('GPU layers auto · context auto · KV cache f16 · flash attention auto · no draft · batch default/default')
+    expect(baseSummary({ ...base, useDraft: true, draftTokens: 'auto' })).toContain('· draft auto ·')
+    expect(baseSummary({ ...base, useDraft: true, draftTokens: 7, draftPMin: 0.4 })).toContain('· draft 7 (minimum confidence 0.4) ·')
   })
 })
 
@@ -493,6 +498,7 @@ describe('kinds of text', () => {
       expect(toggleKind(['conversation', 'prose'], 'conversation', false)).toEqual(['prose'])
       expect(toggleKind(['prose'], 'prose', false)).toEqual(['prose'])
       expect(toggleKind(['prose'], 'conversation', true)).toEqual(['conversation', 'prose'])
+      expect(toggleKind(['copy'], 'prose', true)).toEqual(['prose', 'copy'])
       expect(toggleKind(['prose'], 'prose', true)).toEqual(['prose'])
     })
     it('cannot start without a kind, if a form ever had none', () => {
@@ -652,15 +658,16 @@ describe('kinds of text', () => {
       expect(fresh).toContain('|38.0| t/s best')
     })
 
-    it('offers the three kinds, all ticked, and says how each is sampled and what a run costs', async () => {
+    it('offers the kinds, all but copying ticked, and says how each is sampled and what a run costs', async () => {
       const { BenchSetup } = await load<{ BenchSetup: ComponentType<{ model: ModelEntry }> }>(paths.setup)
       const model = { id: 'm', name: 'model', folder: '', path: 'm', files: [], sizeBytes: 1, modifiedAt: 1, info: { architecture: 'llama', hasChatTemplate: true } } as ModelEntry
       const html = await page(createElement(BenchSetup, { model }))
       const form = html.split('Text to write')[1].split('Label')[0]
-      expect([...form.matchAll(/<input type="checkbox"[^>]*>/g)].map((m) => /checked=""/.test(m[0]) && !/disabled/.test(m[0]))).toEqual([true, true, true])
+      expect([...form.matchAll(/<input type="checkbox"[^>]*>/g)].map((m) => /checked=""/.test(m[0]) && !/disabled/.test(m[0]))).toEqual([true, true, true, false])
       const text = form.replace(/<[^>]+>/g, '')
-      expect(text).toContain('Conversation (a chat answer to a practical question)Structured (more records of a JSON list)Prose (the next part of a short story)')
-      expect(text).toContain('Conversation and prose are written at temperature 0.6 with a fixed seed, structured text at temperature 0.')
+      expect(text).toContain('Conversation (a chat answer to a practical question)Structured (more records of a JSON list)Prose (the next part of a short story)Copying (the notes in the prompt again, word for word)')
+      expect(text).toContain('Conversation and prose are written at temperature 0.6 with a fixed seed, structured text and copying at temperature 0.')
+      expect(text).toContain('Copying is the best case for drafts and Faster repeated text')
       expect(text).toContain('Three kinds take about three times as long as one.')
       // Beside Start: the timed requests of a combination, for the kinds ticked.
       expect(html).toContain('each 6 timed requests (2 for each of the 3 kinds of text) after a warm-up')

@@ -37,10 +37,9 @@ def test_parse_single_and_expert_files():
 
 def test_files_group_and_complete(tmp_path):
     base = tmp_path / "job_best.safetensors"
-    assert C.checkpoint_files(base) == [base]
-    assert [p.name for p in C.checkpoint_files(base, ("high", "low"))] == ["job_best_high_noise.safetensors",
-                                                                          "job_best_low_noise.safetensors"]
-    assert C.existing(base) == [] and C.first_existing(base) is None
+    assert [C.expert_file(base, e).name for e in ("high", "low")] == ["job_best_high_noise.safetensors",
+                                                                      "job_best_low_noise.safetensors"]
+    assert C.existing(base) == []
     stamped(tmp_path / "job_best_low_noise.safetensors", "a", "40")
     assert [p.name for p in C.existing(base)] == ["job_best_low_noise.safetensors"]
     assert not C.complete(base) and C.complete(base, ("low",)) and not C.complete(base, ("high", "low"))
@@ -49,7 +48,7 @@ def test_files_group_and_complete(tmp_path):
     assert C.checkpoint_metadata(base, ("high", "low")) is None
     stamped(tmp_path / "job_best_high_noise.safetensors", "a", "40")
     assert C.complete(base) and C.complete(base, ("high", "low"))
-    assert C.first_existing(base).name == "job_best_high_noise.safetensors"
+    assert C.existing(base)[0].name == "job_best_high_noise.safetensors"
     assert C.checkpoint_metadata(base, ("high", "low"))["rz_pair_step"] == "40"
     touch(tmp_path, "job_best_high_noise.safetensors")  # unreadable
     assert not C.complete(base)

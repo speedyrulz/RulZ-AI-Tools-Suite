@@ -120,15 +120,11 @@ class CompareView(QWidget):
         self._mouse: QPointF | None = None
 
     # ---- content ---------------------------------------------------------
-    def set_images(self, orig: QPixmap | None, proc: QPixmap | None, keep_view: bool = False):
-        same_size = (
-            self._orig is not None and orig is not None and self._orig.size() == orig.size()
-        )
+    def set_images(self, orig: QPixmap | None, proc: QPixmap | None):
         self._orig, self._proc = orig, proc
-        if not (keep_view and same_size):
-            self._zoom = None
-            if orig is not None:
-                self._center = QPointF(orig.width() / 2, orig.height() / 2)
+        self._zoom = None
+        if orig is not None:
+            self._center = QPointF(orig.width() / 2, orig.height() / 2)
         self._draw_tints()  # they follow the new picture size
         self._emit_zoom()
         self.update()

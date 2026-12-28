@@ -344,12 +344,15 @@ def test_another_persons_suggestions_open_without_a_selection(qapp, window, tmp_
     window.navigate(window.PEOPLE)
     people, detail = window.people, window.people.detail
     people.open_person(1, detail.TAB_SUGGEST)
+    _wait(qapp, lambda: detail.suggest.flat)  # (they are worked out on a pool thread)
     _select(detail.suggest, {902})
     window.data_changed()
     people.refresh()
+    _wait(qapp, lambda: detail._sug_asked is None)
     assert detail.suggest.selected == {902}  # a refresh keeps it
     people.back()
     people.open_person(2, detail.TAB_SUGGEST)
+    _wait(qapp, lambda: detail._sug_asked is None)
     assert [t.key for t in detail.suggest.flat] == [902]
     assert not detail.suggest.selected and not detail.sug_bar.isVisible()
 

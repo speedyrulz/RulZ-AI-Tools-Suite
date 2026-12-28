@@ -73,8 +73,6 @@ export interface RentalsState {
   message: string | null
   /** The account's credit in dollars, read after the list; null = not known (never shown as $0). */
   credit: number | null
-  /** Epoch ms of that reading; null = none. */
-  creditAt: number | null
   /** Why the favorite / ignored lists could not be read; null = fine. */
   listError: string | null
   /** Ids a Destroy is under way for. */

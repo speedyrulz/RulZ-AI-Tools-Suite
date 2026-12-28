@@ -400,9 +400,9 @@ def choose_look(look: PageLook) -> None:
         ui.label('You can change it any time with the sun / moon button at the top right.') \
             .classes('text-sm rulz-muted')
         cards = {}
-        with ui.element('div').classes('rz-look-grid'):
+        with ui.element('div').classes('rz-look-grid').props('role=radiogroup aria-label="Look"'):
             for light, name, note in ((False, 'Dark', 'Black and red (default)'), (True, 'Light', 'White and red')):
-                with ui.column().classes('rz-look') as card:
+                with ui.column().classes('rz-look').props('role=radio tabindex=0') as card:
                     with ui.element('div').classes('rz-mini ' + ('light' if light else 'dark')):
                         ui.element('img').props(f'src="{LOGO_LIGHT if light else LOGO_DARK}" alt=""')
                         with ui.element('div').classes('panel'):
@@ -416,12 +416,17 @@ def choose_look(look: PageLook) -> None:
                         ui.space()
                         ui.icon('check_circle').classes('rz-check')
                 cards[light] = card
-                card.on('click', lambda _, lt=light: pick(lt))
+                for event in ('click', 'keydown.enter', 'keydown.space.prevent'):
+                    card.on(event, lambda _, lt=light: pick(lt))
+
+        def show_picked(light: bool) -> None:
+            for lt, c in cards.items():
+                c.classes(add='selected') if lt == light else c.classes(remove='selected')
+                c.props(f'aria-checked={"true" if lt == light else "false"}')
 
         def pick(light: bool) -> None:
             picked['light'] = light
-            for lt, c in cards.items():
-                c.classes(add='selected') if lt == light else c.classes(remove='selected')
+            show_picked(light)
             look.set(light, save=False)  # a live preview; saved on Continue
 
         def done() -> None:
@@ -436,7 +441,7 @@ def choose_look(look: PageLook) -> None:
         with ui.row().classes('w-full justify-end'):
             ui.button('Continue', on_click=done, color=None).props('unelevated no-caps').classes('rz-primary')
         dialog.on('hide', closed)
-    cards[False].classes(add='selected')
+    show_picked(False)
     look.set(False, save=False)
     config.get().look_chosen = True  # asked once: it does not come back on the next page load, Dark stays saved
     config.save_quietly()

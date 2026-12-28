@@ -1,15 +1,27 @@
-// Discover and download (docs/feature-plan-2026-12.md, feature 1): search Hugging Face for GGUF models, list a
-// repository's quantizations with a fit verdict for this PC, and download the chosen files into the models folder.
+// Discover and download (docs/feature-plan-2026-12.md, feature 1): search Hugging Face for GGUF models or Basalt packs,
+// list a repository's quantizations with a fit verdict for this PC, and download the chosen files into the models folder.
 // The shapes below are the contract between the Discover page, its store and src/main/discover/.
+import { isBasalt } from './basalt'
 import type { MemoryEstimate } from './types'
+
+// ---------- Formats ----------
+
+/** What the page looks for: GGUF files, which run on llama.cpp, or .basalt packs, which run on Basalt. */
+export type DiscoverFormat = 'gguf' | 'basalt'
+
+/** The choices of one format. A repository can hold both, and the page shows only those it searched for. */
+export const choicesOf = (files: Pick<DiscoverRepoFiles, 'choices'>, format: DiscoverFormat): DiscoverChoice[] =>
+  files.choices.filter((c) => isBasalt(c) === (format === 'basalt'))
 
 // ---------- Search ----------
 
 export type DiscoverSort = 'downloads' | 'lastModified' | 'likes'
 
 export interface DiscoverSearchRequest {
-  /** Free text; '' lists the most popular GGUF repositories. At most 200 characters. */
+  /** Free text; '' lists the most popular repositories of the format. At most 200 characters. */
   query: string
+  /** Absent = 'gguf'. */
+  format?: DiscoverFormat
   sort: DiscoverSort
   /** 1 to 100, default 30. */
   limit?: number
@@ -59,13 +71,15 @@ export interface DiscoverExtra extends DiscoverFile {
   folder: string
 }
 
-/** One way to get the model: one quantization, as one file or as all the shards of a split file. */
+/** One way to get the model: one quantization, as one file or as all the shards of a split file; or one Basalt pack with all its files. */
 export interface DiscoverChoice {
   /** The repository path of its first file; unique within the repository. Pass it back as `choiceId`. */
   id: string
-  /** What to show: the quantization ("Q4_K_M", "UD-Q4_K_M"), or the file name when the name has none. */
+  /** A Basalt pack; absent = GGUF. */
+  engine?: 'basalt'
+  /** What to show: the quantization ("Q4_K_M", "UD-Q4_K_M"), or the file name when the name has none. A pack always shows its name, because one repository can hold packs of several models. */
   label: string
-  /** The quantization read from the file name, or null. */
+  /** The quantization read from the file name, or null (always null for a pack, whose label is its name). */
   quantization: string | null
   /** Folder inside the repository ('' = the top). */
   folder: string
@@ -77,7 +91,7 @@ export interface DiscoverChoice {
   complete: boolean
   /** Repository paths of the missing shards. */
   missing: string[]
-  /** Paths (in `DiscoverRepoFiles.extras`) that are in the same folder as the choice or at the top: the projector and draft heads that probably go with it. */
+  /** Paths (in `DiscoverRepoFiles.extras`) that are in the same folder as the choice or at the top: the projector and draft heads that probably go with it. Empty for a pack, which holds its own. */
   suggestedExtras: string[]
   /** Every file of this choice is already in the models folder with the right size. */
   onDisk: boolean
@@ -89,7 +103,7 @@ export interface DiscoverRepoFiles {
   revision: string
   gated: boolean
   private: boolean
-  /** Smallest first. */
+  /** Of both formats (see `choicesOf`), smallest first. */
   choices: DiscoverChoice[]
   /** Every projector (`mmproj*.gguf`) and draft head (MTP and the like) in the repository. */
   extras: DiscoverExtra[]
@@ -105,22 +119,26 @@ export interface DiscoverVerdictRequest {
   choiceId: string
 }
 
-export type DiscoverFit = 'fits' | 'partial' | 'wontFit' | 'unknown'
+export type DiscoverFit = 'fits' | 'partial' | 'wontFit' | 'unknown' | 'afterDownload' | 'cannotRun'
 
 export interface DiscoverVerdict {
   repo: string
   revision: string
   choiceId: string
-  /** fits: all on the GPUs. partial: some layers on the CPU. wontFit: more than this PC has free. unknown: see `reason`. */
+  /**
+   * fits: all on the GPUs. partial: some layers on the CPU. wontFit: more than this PC has free. unknown: see `reason`.
+   * A Basalt pack never gets the first two before it is downloaded, because only Basalt can work out what it needs:
+   * afterDownload = nothing speaks against it; cannotRun = this PC has no card Basalt runs on.
+   */
   state: DiscoverFit
   /** One or two short sentences for the user, with the numbers. */
   reason: string
-  /** 'header' = worked out from the GGUF header; 'fileSize' = the header could not be read, so only the file size was used. */
+  /** 'header' = worked out from the file's header; 'fileSize' = the header could not be read, so only the file size was used (never for a pack, which is not rated by its size). */
   basis: 'header' | 'fileSize'
-  /** The estimate behind the verdict (the user's default load settings, free memory now); null when none could be made. */
+  /** The estimate behind the verdict (the user's default load settings, free memory now); null when none could be made, and for a pack. */
   estimate: MemoryEstimate | null
   modelBytes: number
-  /** Free GPU memory used, summed over the GPUs the default settings use; null = no GPU known. */
+  /** Free GPU memory used, summed over the GPUs the default settings use (a pack: of the one card it would run on); null = no GPU known. */
   freeVramBytes: number | null
   /** Total memory of those GPUs; null = no GPU known. */
   totalVramBytes: number | null
@@ -239,9 +257,9 @@ export interface ModelUpdateReport {
 export interface DiscoverIpcInvoke {
   /** Rejects with a short sentence when the Hub cannot be reached. */
   'discover:search': (req: DiscoverSearchRequest) => DiscoverSearchResult
-  /** Lists the GGUF files of "owner/name" (the newest commit unless `revision` is given). */
+  /** Lists the GGUF files and Basalt packs of "owner/name" (the newest commit unless `revision` is given). */
   'discover:repo': (repo: string, revision?: string) => DiscoverRepoFiles
-  /** Reads the start of the choice's first file over HTTP and rates it against this PC's free GPU memory. No download. */
+  /** Reads the start of the choice's first file over HTTP and rates it against this PC (its free GPU memory; for a pack its card, disk and memory). No download. */
   'discover:verdict': (req: DiscoverVerdictRequest) => DiscoverVerdict
   /** Every download, queue order. Changes arrive as discover:changed events. */
   'discover:downloads': () => DiscoverDownload[]

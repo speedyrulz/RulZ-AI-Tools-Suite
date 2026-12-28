@@ -15,10 +15,9 @@ from typing import Any
 from nicegui import background_tasks, run, ui
 
 from .batch_dialog import BatchDialog
-from .common import fmt_size, in_slot, notify_error, page_slot
+from .common import DEBOUNCE_SECONDS, fmt_size, in_slot, notify_error, page_slot
 from .keep_one_dialog import KeepOneDialog
 
-DEBOUNCE_SECONDS = 0.35
 BUSY_TEXT = 'Another file action or a scan is running: wait for it to finish.'
 
 OP_LABELS: dict[str, str] = {

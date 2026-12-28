@@ -18,24 +18,31 @@ export function splitParagraphs(text: string): string[] {
     .filter((block) => block.length > 0)
 }
 
-// Key stored in NovelChapter.summaryOf: a stable 53-bit hash (cyrb53) of the scene hashes. It is not
-// secure and not meant to be; it only has to change when a scene hash does. No node:crypto, so it
-// runs in the renderer as well. An empty list gives '' (= "no summary yet" in the outline).
-export function sceneHashKey(hashes: string[]): string {
-  if (hashes.length === 0) return ''
-  // JSON keeps ['a,b'] and ['a', 'b'] apart, which a plain join would not.
-  const text = JSON.stringify(hashes)
+// A fast 53-bit string hash (cyrb53); not secure and not meant to be. No node:crypto, so it runs in the renderer and on
+// the phone too. Written in base 36 (hashText, guidedTextHash) or as 14 hex digits, its values are saved in project
+// files (outline.json, checks.json, the guided files): they must stay the same bit for bit.
+export function cyrb53(text: string): number {
   let h1 = 0xdeadbeef
   let h2 = 0x41c6ce57
   for (let i = 0; i < text.length; i++) {
-    const code = text.charCodeAt(i)
-    h1 = Math.imul(h1 ^ code, 2654435761)
-    h2 = Math.imul(h2 ^ code, 1597334677)
+    const c = text.charCodeAt(i)
+    h1 = Math.imul(h1 ^ c, 2654435761)
+    h2 = Math.imul(h2 ^ c, 1597334677)
   }
-  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507)
-  h1 ^= Math.imul(h2 ^ (h2 >>> 13), 3266489909)
-  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507)
-  h2 ^= Math.imul(h1 ^ (h1 >>> 13), 3266489909)
-  const value = 4294967296 * (2097151 & h2) + (h1 >>> 0)
-  return value.toString(16).padStart(14, '0')
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909)
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909)
+  return 4294967296 * (2097151 & h2) + (h1 >>> 0)
+}
+
+// cyrb53 as 14 hex digits.
+export function hash53(text: string): string {
+  return cyrb53(text).toString(16).padStart(14, '0')
+}
+
+// Key stored in NovelChapter.summaryOf: a stable hash of the scene hashes; it only has to change when a
+// scene hash does. An empty list gives '' (= "no summary yet" in the outline).
+export function sceneHashKey(hashes: string[]): string {
+  if (hashes.length === 0) return ''
+  // JSON keeps ['a,b'] and ['a', 'b'] apart, which a plain join would not.
+  return hash53(JSON.stringify(hashes))
 }

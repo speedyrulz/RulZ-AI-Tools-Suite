@@ -1,4 +1,5 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react'
+import { useResume } from '../stores/resume'
 import { Button } from './ui'
 
 /** Shows a plain message with a Reload button when a screen throws, instead of leaving the app blank. */
@@ -11,6 +12,8 @@ export class ErrorBoundary extends Component<{ children: ReactNode }, { failed: 
 
   componentDidCatch(error: Error, info: ErrorInfo): void {
     console.error(error, info.componentStack)
+    // Reload does not send the app to the background, where the place in the scene is written otherwise.
+    void useResume.getState().flush()
   }
 
   render(): ReactNode {

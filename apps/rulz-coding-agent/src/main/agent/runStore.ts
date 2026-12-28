@@ -9,6 +9,8 @@ export abstract class RunStore<T extends { id: string; createdAt: number }> {
   protected runs: T[] = []
   private loaded: Promise<void> | null = null
   private queue: Promise<unknown> = Promise.resolve()
+  /** The save that has not begun yet: it writes the runs as they are when it begins, so newer changes need none of their own. */
+  private waiting: Promise<void> | null = null
 
   constructor(
     private readonly path: string,
@@ -59,7 +61,14 @@ export abstract class RunStore<T extends { id: string; createdAt: number }> {
   }
 
   protected write(): Promise<void> {
-    const next = this.queue.catch(() => undefined).then(() => writeJsonAtomic(this.path, this.content()))
+    if (this.waiting) return this.waiting
+    const next = this.queue
+      .catch(() => undefined)
+      .then(() => {
+        this.waiting = null
+        return writeJsonAtomic(this.path, this.content(), { compact: true })
+      })
+    this.waiting = next
     this.queue = next
     return next
   }

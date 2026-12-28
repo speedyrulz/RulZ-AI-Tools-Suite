@@ -22,7 +22,7 @@ import { createFileSize } from './integrations/wslFiles'
 import { createHandoff } from './integrations/handoff'
 import { createLoraCatalog } from './integrations/loras'
 import { modelLibraryIndexPath } from './integrations/modelLibrary'
-import { createHandlers, registerIpc } from './ipc'
+import { createHandlers, forWindow, registerIpc } from './ipc'
 import { createModelService } from './models'
 import { createModelsCheck } from './modelsCheck'
 import { loadManifest, type Manifest } from './rental/manifest'
@@ -37,6 +37,7 @@ import { createLooksStore, createWildcardStore } from './presets/store'
 import { createLikenessService, type LikenessService } from './likeness/service'
 import type { ChildLike } from './likeness/runner'
 import { createPromptHelper } from './promptHelper'
+import { createJobsFeed } from '@shared/jobsFeed'
 import type { RentalApi } from '@shared/rental'
 import { createLocalLoras } from './localLoras'
 import type { RentalService } from './rental/contract'
@@ -409,6 +410,7 @@ async function main(): Promise<void> {
   inputStore = inputs
   // the snapshots live beside the library, so a moved or shared library keeps what its pictures were made with
   const snapshots = createSnapshotStore({ libraryDir: () => settings.get().libraryDir })
+  const jobsFeed = createJobsFeed()
   const sched = createScheduler({
     workflows: createWorkflowRunner(snapshots),
     appDataDir: userData,
@@ -423,7 +425,8 @@ async function main(): Promise<void> {
     readLoras: (serverId) => models.loras(serverId),
     hasTest: (testId) => tests?.list().some((t) => t.run.id === testId) ?? true,
     onJobs: (jobs) => {
-      send('jobs', jobs)
+      const change = jobsFeed(jobs)
+      if (change) send('jobs', change)
       phoneHost?.jobsChanged(jobs)
       tests?.refresh()
     },
@@ -440,7 +443,7 @@ async function main(): Promise<void> {
       phoneHost?.serversChanged(status)
     },
     onLibraryAdded: (items) => {
-      send('libraryAdded', items)
+      send('libraryAdded', items.map(forWindow))
       phoneHost?.libraryAdded(items)
       tests?.libraryChanged(
         items.map((i) => i.testId).filter((t): t is string => !!t),
@@ -514,7 +517,7 @@ async function main(): Promise<void> {
       likenessService.testsChanged(list)
     },
     onLibraryAdded: (items) => {
-      send('libraryAdded', items)
+      send('libraryAdded', items.map(forWindow))
       phoneHost?.libraryAdded(items)
     }
   })
@@ -683,7 +686,14 @@ async function main(): Promise<void> {
     show: (note) => toaster.show(note)
   })
   const notificationHandlers = createNotificationHandlers(settings, toaster)
-  registerIpc(ipcMain, { ...handlers, ...phoneWindowHandlers(access), ...sendHandlers, ...likenessHandlers, ...presetHandlers, ...workflowHandlers, ...rentalHandlers, ...notificationHandlers }, (e) =>
+  // The window's own read of the job list restarts its notices. The phone calls `handlers`, and its notices are its own.
+  const windowQueue = {
+    'queue.list': () => {
+      jobsFeed.restart()
+      return handlers['queue.list']()
+    }
+  }
+  registerIpc(ipcMain, { ...handlers, ...windowQueue, ...phoneWindowHandlers(access), ...sendHandlers, ...likenessHandlers, ...presetHandlers, ...workflowHandlers, ...rentalHandlers, ...notificationHandlers }, (e) =>
     !!mainWindow && isTrustedSender(e as SenderEventLike, mainWindow.webContents.mainFrame, trustedPage())
   )
   registerMediaScheme(lib, inputs)

@@ -47,7 +47,6 @@ import {
   stateOpsFor,
   templateOverheadWith,
   wholeSceneProblem,
-  type GenBackend,
   type GenInput,
   type GenResult,
   type RunContext,
@@ -56,6 +55,7 @@ import {
 import type { ChatRequest, StreamEvent, WireMessage } from '@shared/types'
 import type { PhoneModel, WritingAlt, WritingJob, WritingJobStatus, WritingResult, WritingRunRequest, WritingStateItem } from '@shared/phone'
 import type { ModelGateLike } from '../modelGate'
+import { chatBackend, JobEvents } from './jobEvents'
 
 // ---------------------------------------------------------------------------------------------
 // What the service needs from its surroundings
@@ -176,14 +176,19 @@ export class WritingRuns {
   private current: JobRec | null = null
   private readonly now: () => number
   private readonly newId: () => string
-  private readonly throttleMs: number
+  private readonly events: JobEvents<JobRec>
   private readonly maxJobs: number
   private readonly countText: ReturnType<typeof makeIpcCounter>
 
   constructor(private readonly deps: WritingRunsDeps) {
     this.now = deps.now ?? Date.now
     this.newId = deps.newId ?? (() => globalThis.crypto.randomUUID())
-    this.throttleMs = deps.throttleMs ?? 250
+    this.events = new JobEvents({
+      now: this.now,
+      throttleMs: deps.throttleMs ?? 250,
+      has: (rec) => this.jobs.has(rec.job.id),
+      emit: (rec) => deps.emit(this.snapshot(rec))
+    })
     this.maxJobs = deps.maxJobsPerFolder ?? DEFAULT_MAX_JOBS
     this.countText = makeIpcCounter((modelId, text) => deps.chat.countText(modelId, text))
   }
@@ -236,7 +241,7 @@ export class WritingRuns {
     this.trim(req.folder)
     this.jobs.set(rec.job.id, rec)
     this.current = rec
-    this.send(rec)
+    this.events.send(rec)
     void this.execute(rec, req, of).catch((e) => this.fail(rec, errorMessage(e)))
     return this.snapshot(rec)
   }
@@ -361,35 +366,10 @@ export class WritingRuns {
     }
   }
 
-  private send(rec: JobRec): void {
-    if (rec.timer) clearTimeout(rec.timer)
-    rec.timer = null
-    rec.lastEmit = this.now()
-    this.deps.emit(this.snapshot(rec))
-  }
-
-  /** A status change goes out at once; streaming text and progress at most once per throttle gap. */
-  private touch(rec: JobRec, immediate = false): void {
-    if (!this.jobs.has(rec.job.id)) return
-    const wait = this.throttleMs - (this.now() - rec.lastEmit)
-    if (immediate || wait <= 0) return this.send(rec)
-    if (rec.timer) return
-    rec.timer = setTimeout(() => {
-      rec.timer = null
-      if (this.jobs.has(rec.job.id)) this.send(rec)
-    }, wait)
-    rec.timer.unref?.()
-  }
-
-  private setStatus(rec: JobRec, status: WritingJobStatus, over: Partial<WritingJob> = {}): void {
-    Object.assign(rec.job, over, { status })
-    this.touch(rec, true)
-  }
-
   private finish(rec: JobRec, status: 'done' | 'stopped' | 'error', over: Partial<WritingJob>): void {
     rec.abort = null
     if (this.current === rec && !rec.dismissed) this.current = null
-    this.setStatus(rec, status, { progress: null, partial: '', endedAt: this.now(), ...over })
+    this.events.setStatus(rec, status, { progress: null, partial: '', endedAt: this.now(), ...over })
   }
 
   private fail(rec: JobRec, error: string): void {
@@ -451,35 +431,25 @@ export class WritingRuns {
     return ''
   }
 
-  private backend(): GenBackend {
-    const { chat } = this.deps
-    return {
-      start: (req) => chat.start(req),
-      abort: (id) => chat.abort(id),
-      subscribe: (id, handler) => chat.subscribe(id, handler),
-      newId: this.newId
-    }
-  }
-
   /** One generation, wired to the job: progress and streamed text go to its status. */
   private async generate(rec: JobRec, input: Omit<GenInput, 'onDelta' | 'onProgress'>): Promise<GenResult> {
     this.checkStop(rec)
-    this.setStatus(rec, 'waiting', { progress: null, partial: '' })
+    this.events.setStatus(rec, 'waiting', { progress: null, partial: '' })
     const gen = startGeneration(
       {
         ...input,
         onProgress: (p) => {
           if (rec.job.status !== 'waiting') return
           rec.job.progress = p
-          this.touch(rec)
+          this.events.touch(rec)
         },
         onDelta: (text) => {
           rec.job.partial = text
-          if (rec.job.status !== 'writing') this.setStatus(rec, 'writing', { progress: null })
-          else this.touch(rec)
+          if (rec.job.status !== 'writing') this.events.setStatus(rec, 'writing', { progress: null })
+          else this.events.touch(rec)
         }
       },
-      this.backend()
+      chatBackend(this.deps.chat, this.newId)
     )
     rec.abort = gen.abort
     try {

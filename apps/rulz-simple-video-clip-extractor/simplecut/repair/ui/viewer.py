@@ -1,11 +1,11 @@
-"""Image view: zoom/pan, grid overlay, guides, loupe and tool overlays.
+"""Image view: zoom/pan, grid overlay, loupe and tool overlays.
 
-From RulZ Image Distortion Repair; the background follows the Clip Extractor theme.
+From RulZ Image Distortion Repair, without its guides; the background follows the Clip Extractor theme.
 """
 from __future__ import annotations
 
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QCursor, QImage, QPainter, QPainterPath, QPen, QPixmap, QTransform
+from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen, QPixmap, QTransform
 from PySide6.QtWidgets import QGraphicsPixmapItem, QGraphicsScene, QGraphicsView, QLabel
 
 import numpy as np
@@ -24,9 +24,6 @@ def to_qimage(rgba: np.ndarray) -> QImage:
 
 class ImageView(QGraphicsView):
     zoomChanged = Signal(float, bool)      # factor (screen px per image px), is_fit
-    guidesChanged = Signal()
-
-    GUIDE_GRAB = 6
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -49,12 +46,6 @@ class ImageView(QGraphicsView):
         self.bg = QColor(theme.BG)
         self.show_grid = False
         self.grid_size = 50
-        self.guides_v: list[float] = []
-        self.guides_h: list[float] = []
-        self.guides_visible = True
-        self.guide_edit: str | None = None    # "v" | "h" | None
-        self.guide_color = QColor("#ff3b44")
-        self._drag_guide = None
         self._pan_from = None
         self.overlay = None
         self.loupe_pos: QPointF | None = None
@@ -144,44 +135,12 @@ class ImageView(QGraphicsView):
         k = 1.0015 ** e.angleDelta().y()
         self.zoom_by(k, e.position().toPoint())
 
-    # -- mouse: guides and panning (overlay items get first chance through the scene) --
-    def _norm(self, scene_pt: QPointF):
-        r = self.image_rect
-        return (scene_pt.x() - r.x()) / r.width(), (scene_pt.y() - r.y()) / r.height()
-
-    def _guide_at(self, view_pt):
-        r = self.image_rect
-        for i, x in enumerate(self.guides_v):
-            vx = self.mapFromScene(QPointF(r.x() + x * r.width(), 0)).x()
-            if abs(vx - view_pt.x()) <= self.GUIDE_GRAB:
-                return ("v", i)
-        for i, y in enumerate(self.guides_h):
-            vy = self.mapFromScene(QPointF(0, r.y() + y * r.height())).y()
-            if abs(vy - view_pt.y()) <= self.GUIDE_GRAB:
-                return ("h", i)
-        return None
-
+    # -- mouse: panning (overlay items get first chance through the scene) --
     def mousePressEvent(self, e):
         if e.button() == Qt.MiddleButton or (e.button() == Qt.LeftButton and e.modifiers() & Qt.AltModifier):
             self._pan_from = e.position()
             self.viewport().setCursor(Qt.ClosedHandCursor)
             return
-        if e.button() == Qt.LeftButton and self.guide_edit and not self.image_rect.isEmpty():
-            hit = self._guide_at(e.position())
-            sp = self.mapToScene(e.position().toPoint())
-            if hit is None and self.image_rect.contains(sp):
-                u, v = self._norm(sp)
-                if self.guide_edit == "v":
-                    self.guides_v.append(u)
-                    hit = ("v", len(self.guides_v) - 1)
-                else:
-                    self.guides_h.append(v)
-                    hit = ("h", len(self.guides_h) - 1)
-            if hit:
-                self._drag_guide = hit
-                self.guidesChanged.emit()
-                self.viewport().update()
-                return
         if e.button() == Qt.LeftButton and \
                 (self.overlay is None or not self.overlay.wants_press(self.mapToScene(e.position().toPoint()))):
             self._pan_from = e.position()
@@ -195,34 +154,12 @@ class ImageView(QGraphicsView):
             self._pan_from = e.position()
             self._shift(QPointF(-d.x() / self.factor, -d.y() / self.factor))
             return
-        if self._drag_guide is not None:
-            kind, i = self._drag_guide
-            u, v = self._norm(self.mapToScene(e.position().toPoint()))
-            if kind == "v":
-                self.guides_v[i] = u
-            else:
-                self.guides_h[i] = v
-            self.viewport().update()
-            return
-        if self.guide_edit:
-            hit = self._guide_at(e.position())
-            self.viewport().setCursor(Qt.SplitHCursor if hit and hit[0] == "v" else
-                                      Qt.SplitVCursor if hit else Qt.CrossCursor)
         super().mouseMoveEvent(e)
 
     def mouseReleaseEvent(self, e):
         if self._pan_from is not None:
             self._pan_from = None
             self.viewport().unsetCursor()
-            return
-        if self._drag_guide is not None:
-            kind, i = self._drag_guide
-            vals = self.guides_v if kind == "v" else self.guides_h
-            if not 0.0 <= vals[i] <= 1.0:          # dragged off the image → delete
-                vals.pop(i)
-            self._drag_guide = None
-            self.guidesChanged.emit()
-            self.viewport().update()
             return
         super().mouseReleaseEvent(e)
 
@@ -264,14 +201,6 @@ class ImageView(QGraphicsView):
             while y < vr.bottom():
                 p.drawLine(vr.left(), y, vr.right(), y)
                 y += step
-        if self.guides_visible or self.guide_edit:
-            p.setPen(QPen(self.guide_color, 1))
-            for x in self.guides_v:
-                vx = self.mapFromScene(QPointF(r.x() + x * r.width(), 0)).x()
-                p.drawLine(vx, vr.top(), vx, vr.bottom())
-            for y in self.guides_h:
-                vy = self.mapFromScene(QPointF(0, r.y() + y * r.height())).y()
-                p.drawLine(vr.left(), vy, vr.right(), vy)
         if self.loupe_pos is not None and not self.pix.pixmap().isNull():
             self._draw_loupe(p)
         p.restore()

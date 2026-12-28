@@ -11,7 +11,7 @@ export function Toasts() {
           {t.tone === 'error' ? <I.Warn className="rz-icon" aria-hidden /> : t.tone === 'info' ? <I.Info className="rz-icon" aria-hidden /> : <I.Check className="rz-icon" aria-hidden />}
           <span>{t.text}</span>
           {t.action && <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" onClick={() => { dismiss(t.id); t.action?.run() }}>{t.action.label}</button>}
-          <button type="button" className="rz-iconbtn rz-iconbtn--sm" aria-label="Dismiss" onClick={() => dismiss(t.id)}><I.X className="rz-icon" aria-hidden /></button>
+          <button type="button" className="rz-iconbtn rz-iconbtn--sm" aria-label="Dismiss" title="Dismiss" onClick={() => dismiss(t.id)}><I.X className="rz-icon" aria-hidden /></button>
         </div>
       ))}
     </div>

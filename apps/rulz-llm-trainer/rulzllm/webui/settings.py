@@ -18,6 +18,8 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from ..keep import replace
+
 log = logging.getLogger(__name__)
 
 SETTINGS_FILE = ".webui_settings.json"
@@ -128,14 +130,7 @@ def load(folder: Path | None = None, *, strict: bool = False) -> Settings:
 
 def _replace_retrying(tmp: Path, path: Path) -> None:
     """`os.replace`, tried again a few times: on Windows another process (a scanner, a reader) can hold the target."""
-    for attempt in range(15):
-        try:
-            os.replace(tmp, path)
-            return
-        except PermissionError:
-            if attempt == 14:
-                raise
-            time.sleep(0.02 * (attempt + 1))
+    replace(tmp, path, tries=15, wait=0.02)
 
 
 def _stored_output_dir(text: str) -> str:

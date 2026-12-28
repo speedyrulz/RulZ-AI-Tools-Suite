@@ -114,11 +114,6 @@ class Intake(QObject):
                 if started in self._looks:
                     self._looks.remove(started)
 
-    @property
-    def looking(self) -> int:
-        with self._lock:
-            return len(self._looks)
-
     # -- listing ----------------------------------------------------------------------------------------
     def _submit(self, arrivals):
         with self._lock:

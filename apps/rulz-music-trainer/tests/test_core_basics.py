@@ -82,12 +82,6 @@ def test_window_policies():
         pick_window(rng, 100, 32, 8, "middle")
 
 
-def test_window_seconds_round_trip():
-    w = Window.from_seconds(2.0, 30.0, 180.0, frame_rate=25.0)
-    assert w == Window(50, 750, 4500)
-    assert w.to_seconds(25.0) == (2.0, 30.0)
-
-
 # --- manifest ------------------------------------------------------------------------------------
 
 def _manifest(**over):

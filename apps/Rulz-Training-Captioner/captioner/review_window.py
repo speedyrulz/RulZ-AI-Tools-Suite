@@ -680,7 +680,8 @@ class ReviewWindow(QDialog):
                 # The save failed: stay open with the text. Closing again with nothing new typed asks first.
                 if not again or QMessageBox.question(
                         self, "Discard the typed caption?",
-                        "The caption you typed could not be saved. Close without saving it?") != QMessageBox.Yes:
+                        "The caption you typed could not be saved. Close without saving it?",
+                        QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
                     return
             self._finished = True
             self.now.document().setModified(False)

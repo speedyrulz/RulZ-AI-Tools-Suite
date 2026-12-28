@@ -1,12 +1,15 @@
 // Load-settings benchmark, renderer side: the setup form's state, turning it into a request, and
 // formatting results. Pure (no DOM, no IPC), so it is unit-tested; the contract is shared/benchmark.ts.
+import { BASALT_DRAFTERS, isBasalt, kvFormatsOf, kvOf } from '@shared/basalt'
 import {
+  axisName,
+  BASALT_AXIS_KEYS,
   BENCH_AXIS_KEYS,
-  BENCH_AXIS_NAMES,
   BENCH_KIND_NAMES,
   BENCH_PROMPT_DEFAULTS,
   BENCH_TEXT_KINDS,
   benchBuildLabels,
+  benchModelProblem,
   benchRequestProblem,
   comboCount,
   buildNameFor,
@@ -16,8 +19,10 @@ import {
   MIN_FILL_LIMIT_GB,
   noisyKinds,
   NOISY_SPREAD,
+  packCanDraft,
   type BenchAxis,
   type BenchAxisKey,
+  type BenchChatCounts,
   type BenchCompareRow,
   type BenchGpuChoice,
   type BenchKindResult,
@@ -33,7 +38,7 @@ import { KV_CACHE_TYPES, type EngineBuildChoice, type LoadConfig, type ModelEntr
 /** Result of reading a typed list of whole numbers. */
 export interface NumberList {
   numbers: number[]
-  /** Entries that are not whole numbers in range, as typed. */
+  /** Entries that are not numbers of the wanted kind in range, as typed. */
   bad: string[]
 }
 
@@ -53,6 +58,19 @@ export function parseNumberList(text: string, min = 1): NumberList {
       continue
     }
     if (!numbers.includes(n)) numbers.push(n)
+  }
+  return { numbers, bad }
+}
+
+/** Reads "0.35, 0.45": decimal numbers from min to max, with commas, semicolons or spaces between them. Duplicates are dropped. */
+export function parseDecimalList(text: string, min: number, max: number): NumberList {
+  const numbers: number[] = []
+  const bad: string[] = []
+  for (const raw of text.split(/[\s,;]+/)) {
+    if (!raw) continue
+    const n = /^(\d+(\.\d+)?|\.\d+)$/.test(raw) ? Number(raw) : NaN
+    if (!(n >= min && n <= max)) bad.push(raw)
+    else if (!numbers.includes(n)) numbers.push(n)
   }
   return { numbers, bad }
 }
@@ -84,6 +102,8 @@ export interface AxisSpec {
   /** Whether typed numbers are allowed, with the smallest accepted one. */
   numbers: boolean
   min: number
+  /** Typed numbers may have decimals, up to this one; absent = whole numbers. */
+  decimalMax?: number
   numberHint: string
   /** Typed limits in GB for the ticked "Fill GPU n first" choices (see parseLimitList). */
   limits?: boolean
@@ -127,12 +147,28 @@ export const AXIS_SPECS: Record<BenchAxisKey, AxisSpec> = {
     min: 0,
     numberHint: ''
   },
+  kvFormat: {
+    key: 'kvFormat',
+    // The formats of the model: see axisChoices.
+    choices: [],
+    numbers: false,
+    min: 0,
+    numberHint: ''
+  },
   draft: {
     key: 'draft',
     choices: [{ id: 'off', label: 'Off' }],
     numbers: true,
     min: 1,
     numberHint: 'Tokens drafted per step, e.g. 2, 3'
+  },
+  draftPMin: {
+    key: 'draftPMin',
+    choices: [{ id: 'default', label: 'Default' }],
+    numbers: true,
+    min: 0,
+    decimalMax: 1,
+    numberHint: '0 to 1, e.g. 0.35, 0.45'
   },
   ngramSuffix: {
     key: 'ngramSuffix',
@@ -175,10 +211,12 @@ export const AXIS_SPECS: Record<BenchAxisKey, AxisSpec> = {
   }
 }
 
-/** What the form needs to know about this PC to list the GPU and build choices. */
+/** What the form needs to know about this PC and the page's model to list the GPU, build and KV format choices. */
 export interface AxisContext {
   gpus?: { index: number; name: string }[]
   builds?: EngineBuildChoice[]
+  /** The KV formats of a Basalt model. */
+  kvFormats?: readonly string[]
 }
 
 /** The ticked choices of a setting, in the order they are tried. */
@@ -196,6 +234,7 @@ export function axisChoices(key: BenchAxisKey, ctx: AxisContext = {}): { id: str
     const labels = benchBuildLabels(builds)
     return builds.map((b) => ({ id: b.dir, label: labels[b.dir] }))
   }
+  if (key === 'kvFormat') return (ctx.kvFormats ?? []).map((f) => ({ id: f, label: f }))
   return AXIS_SPECS[key].choices
 }
 
@@ -235,8 +274,11 @@ export function parseLimitList(text: string): LimitList {
   return { limits, bad }
 }
 
+/** The KV formats ticked at first where the model has them: full precision and the 8-bit ones. */
+const FIRST_KV_FORMATS: readonly string[] = ['fp16', 'fp8', 'int8']
+
 /** The form a model starts with: nothing varied, sensible values preselected for when a setting is. */
-export function defaultBenchForm(): BenchForm {
+export function defaultBenchForm(model?: Pick<ModelEntry, 'engine' | 'info'>): BenchForm {
   const a = (picks: string[], custom = ''): AxisForm => ({ vary: false, picks, custom })
   return {
     axes: {
@@ -244,7 +286,9 @@ export function defaultBenchForm(): BenchForm {
       gpus: a(['auto', 'single:0', 'single:1']),
       cpuMoe: a(['off', 'all']),
       cacheType: a(['f16', 'q8_0']),
-      draft: a(['off'], '2, 3'),
+      kvFormat: a(kvFormatsOf(model?.info?.architecture).filter((f) => FIRST_KV_FORMATS.includes(f))),
+      draft: a(['off'], model && isBasalt(model) ? '4, 8' : '2, 3'),
+      draftPMin: a(['default'], '0.35, 0.45'),
       ngramSuffix: a(['off', 'on']),
       contextLength: a(['auto'], '8192, 32768'),
       batchSize: a(['default'], '512, 2048'),
@@ -262,20 +306,36 @@ export function defaultBenchForm(): BenchForm {
 }
 
 /**
- * The settings this model can vary: MoE offload only for expert models, draft tokens only with a draft, the GPU spread only with
- * two or more GPUs, and the llama.cpp build only when the app offers more than one working build.
+ * The settings this model can vary: MoE offload only for expert models, the draft settings only with a draft, the GPU spread only with
+ * two or more GPUs, and the llama.cpp build only when the app offers more than one working build. A Basalt model has settings of its
+ * own: the KV format when it can be chosen (`kvFormatCount`), the draft window with a drafter, and the context.
  */
-export function availableAxes(model: { moe: boolean; hasDraft: boolean; gpuCount?: number; buildCount?: number }): BenchAxisKey[] {
+export function availableAxes(model: { moe: boolean; hasDraft: boolean; gpuCount?: number; buildCount?: number; engine?: 'basalt'; kvFormatCount?: number }): BenchAxisKey[] {
+  if (isBasalt(model)) return BASALT_AXIS_KEYS.filter((k) => (k === 'draft' ? model.hasDraft : k === 'kvFormat' ? (model.kvFormatCount ?? 0) >= 2 : true))
   return BENCH_AXIS_KEYS.filter((k) =>
-    k === 'cpuMoe' ? model.moe : k === 'draft' ? model.hasDraft : k === 'gpus' ? (model.gpuCount ?? 0) >= 2 : k === 'engineDir' ? (model.buildCount ?? 0) >= 2 : true
+    k === 'cpuMoe' ? model.moe : k === 'draft' || k === 'draftPMin' ? model.hasDraft : k === 'gpus' ? (model.gpuCount ?? 0) >= 2 : k === 'engineDir' ? (model.buildCount ?? 0) >= 2 : true
   )
+}
+
+/** availableAxes of a model on this PC. `base`: its load settings, null while they are read. */
+export function modelAxes(model: ModelEntry, base: LoadConfig | null, library: ModelEntry[], ctx: AxisContext): BenchAxisKey[] {
+  return availableAxes({
+    moe: !!model.info?.expertCount,
+    hasDraft: benchHasDraft(model, base, library),
+    gpuCount: ctx.gpus?.length,
+    buildCount: ctx.builds?.filter((b) => b.ok).length,
+    engine: model.engine,
+    kvFormatCount: kvFormatsOf(model.info?.architecture).length
+  })
 }
 
 /**
  * Whether the draft can be varied: the draft a load with the saved settings would use exists (the model's own MTP layers, the draft
- * file found with it, or the file the saved settings chose). Before the settings are read, the model's own draft decides.
+ * file found with it, or the file the saved settings chose). Before the settings are read, the model's own draft decides. A Basalt
+ * model drafts with what is inside its pack.
  */
 export function benchHasDraft(model: ModelEntry, base: LoadConfig | null, library: ModelEntry[]): boolean {
+  if (isBasalt(model)) return packCanDraft(model)
   return base ? !!resolveDraft(model, base, library) : !!model.draft?.kind
 }
 
@@ -285,6 +345,7 @@ export function pickValues(key: BenchAxisKey, id: string, custom = ''): unknown[
     case 'contextLength':
     case 'batchSize':
     case 'ubatchSize':
+    case 'draftPMin':
       return [null] // auto / default
     case 'ngramSuffix':
       return [id === 'on']
@@ -310,7 +371,7 @@ export function axisValues(key: BenchAxisKey, f: AxisForm, ctx: AxisContext = {}
   // Limits only count while a Fill choice is ticked.
   if (spec.limits && f.picks.some((p) => p.startsWith('fill:'))) bad = parseLimitList(f.custom).bad
   if (spec.numbers) {
-    const list = parseNumberList(f.custom, spec.min)
+    const list = spec.decimalMax === undefined ? parseNumberList(f.custom, spec.min) : parseDecimalList(f.custom, spec.min, spec.decimalMax)
     values.push(...list.numbers)
     bad = list.bad
   }
@@ -319,14 +380,14 @@ export function axisValues(key: BenchAxisKey, f: AxisForm, ctx: AxisContext = {}
 
 export interface BuiltBench {
   request: BenchmarkRequest
-  /** Why it cannot start (unreadable entries first, then benchRequestProblem), or null. */
+  /** Why it cannot start (unreadable entries first, then benchRequestProblem and what the model cannot do), or null. */
   problem: string | null
 }
 
 /** Builds the request from the form. Settings the model cannot vary are left out whatever the form says. */
 export function buildBenchRequest(
   form: BenchForm,
-  ctx: { modelId: string; base: LoadConfig; available: BenchAxisKey[] } & AxisContext
+  ctx: { modelId: string; base: LoadConfig; available: BenchAxisKey[]; model?: ModelEntry } & AxisContext
 ): BuiltBench {
   const axes: BenchAxis[] = []
   let parseProblem: string | null = null
@@ -334,7 +395,7 @@ export function buildBenchRequest(
     const f = form.axes[key]
     if (!f.vary) continue
     const { values, bad } = axisValues(key, f, ctx)
-    if (bad.length && !parseProblem) parseProblem = `${BENCH_AXIS_NAMES[key]}: cannot use ${bad.map((b) => `"${b}"`).join(', ')}.`
+    if (bad.length && !parseProblem) parseProblem = `${axisName(key, ctx.model?.engine)}: cannot use ${bad.map((b) => `"${b}"`).join(', ')}.`
     axes.push({ key, values } as BenchAxis)
   }
   const request: BenchmarkRequest = {
@@ -345,7 +406,7 @@ export function buildBenchRequest(
     skipLikelyOom: form.skipLikelyOom,
     label: form.label.trim()
   }
-  return { request, problem: parseProblem ?? benchRequestProblem(request) }
+  return { request, problem: parseProblem ?? benchRequestProblem(request) ?? (ctx.model ? benchModelProblem(axes, ctx.model) : null) }
 }
 
 // ---- several models ----
@@ -376,8 +437,8 @@ export function buildQueue(form: BenchForm, models: ModelEntry[], bases: Record<
     const base = bases[model.id]
     if (base === undefined) return { model, base: null, request: null, problem: null, leftOut: [] }
     if (typeof base === 'string') return { model, base: null, request: null, problem: `Could not read its load settings: ${base}`, leftOut: [] }
-    const own = availableAxes({ moe: !!model.info?.expertCount, hasDraft: benchHasDraft(model, base, library), gpuCount: ctx.gpus?.length, buildCount: ctx.builds?.filter((b) => b.ok).length })
-    const { request, problem } = buildBenchRequest(form, { modelId: model.id, base, available: offered.filter((k) => own.includes(k)), ...ctx })
+    const own = modelAxes(model, base, library, ctx)
+    const { request, problem } = buildBenchRequest(form, { modelId: model.id, base, available: offered.filter((k) => own.includes(k)), model, ...ctx })
     return { model, base, request, problem, leftOut: offered.filter((k) => form.axes[k].vary && !own.includes(k)) }
   })
 }
@@ -494,11 +555,59 @@ export function baseSummary(c: LoadConfig, buildLabels?: Record<string, string>)
     `context ${c.contextLength ? c.contextLength : 'auto'}`,
     c.cacheTypeK === c.cacheTypeV ? `KV cache ${c.cacheTypeK}` : `KV cache ${c.cacheTypeK}/${c.cacheTypeV}`,
     `flash attention ${c.flashAttention}`,
-    c.useDraft ? `draft ${c.draftTokens ?? 'default'}` : 'no draft',
+    c.useDraft ? `draft ${c.draftTokens ?? 'default'}${c.draftPMin != null ? ` (minimum confidence ${c.draftPMin})` : ''}` : 'no draft',
     `batch ${c.batchSize ?? 'default'}/${c.ubatchSize ?? 'default'}`,
     c.engineDir?.trim() ? `llama.cpp ${buildNameFor(c.engineDir.trim(), buildLabels)}` : null
   ]
   return parts.filter(Boolean).join(' · ')
+}
+
+/** baseSummary for a Basalt model: the settings Basalt reads. */
+export function basaltSummary(c: LoadConfig, model: Pick<ModelEntry, 'info' | 'basalt'>): string {
+  const b = c.basalt
+  const kv = kvOf(model.info?.architecture, b.kv)
+  const others = b.moreGpus.filter((g) => g !== b.gpu)
+  const parts = [
+    b.gpu === null ? 'GPU auto' : `GPU ${b.gpu}`,
+    others.length ? `with GPU ${others.join(', ')}` : null,
+    `context ${c.contextLength ? c.contextLength : 'auto'}`,
+    kv ? `KV format ${kv}` : null,
+    b.drafter === 'off' || !packCanDraft(model) ? 'no draft' : `draft window ${b.draftWindow ?? 'default'}${b.drafter === 'auto' ? '' : ` (${BASALT_DRAFTERS[b.drafter]})`}`
+  ]
+  return parts.filter(Boolean).join(' · ')
+}
+
+/** The settings line of a model, in the words of its engine. */
+export function modelSummary(model: Pick<ModelEntry, 'engine' | 'info' | 'basalt'>, c: LoadConfig, buildLabels?: Record<string, string>): string {
+  return isBasalt(model) ? basaltSummary(c, model) : baseSummary(c, buildLabels)
+}
+
+// ---- two engines ----
+
+/** How a Basalt model is measured, for the form. */
+export const BASALT_NOTE =
+  'Basalt is measured with streamed chat requests, with thinking off. The prompts are cut to the prompt length as closely as text allows, usually to within a few tokens. Each begins with another number, so none is taken from the prompt cache. Basalt cannot be told to ignore the end of a text, so a reply may stop before the generated tokens are reached. It counts from 64 tokens on, or from the generated tokens when you ask for fewer.'
+
+/** What to know when the two engines stand side by side. */
+export const TWO_ENGINES_NOTE =
+  'The two engines are not measured in quite the same way. llama.cpp continues the text itself and always writes all the generated tokens; Basalt is asked for the same text in a chat and may stop earlier. The kinds of text and the sampling are the same, and the prompts are about equally long. With drafting on, most Basalt models also copy passages that repeat earlier text, which llama.cpp does only with Faster repeated text on. Treat a small difference between the engines as a tie.'
+
+/** Whether models of both engines are among these (a model, or the run of one). */
+export const twoEngines = (list: { engine?: 'basalt' }[]): boolean => list.some((m) => isBasalt(m)) && list.some((m) => !isBasalt(m))
+
+const countRange = (r: { min: number; max: number }): string => (r.min === r.max ? r.min.toLocaleString() : `${r.min.toLocaleString()} to ${r.max.toLocaleString()}`)
+
+/** What the chat requests of a combination came to, for the tooltip on its speed; '' for a llama.cpp run. */
+export function chatDetail(chat: BenchChatCounts | undefined): string {
+  if (!chat) return ''
+  return `Prompts of ${countRange(chat.promptTokens)} tokens, replies of ${countRange(chat.genTokens)}.${chat.byClock ? ' Basalt left out its own timings, so the speeds are from the app’s clock.' : ''}`
+}
+
+/** The engine a run was made with, for its line in the list: " · llama.cpp b1234", or '' when not known. */
+export function engineNote(run: Pick<BenchmarkRun, 'engine' | 'axes' | 'engineVersion'>): string {
+  if (isBasalt(run)) return ` · Basalt${run.engineVersion ? ` ${run.engineVersion}` : ''}`
+  if (run.axes.some((a) => a.key === 'engineDir')) return ' · several llama.cpp builds'
+  return run.engineVersion ? ` · llama.cpp ${run.engineVersion}` : ''
 }
 
 // ---- formatting ----

@@ -311,7 +311,8 @@ With phone access on, the computer serves a list of typed requests and events ov
 `ws://<tailscale-ip>:7421/rulz-writer`. This app sends them (`src/lib/remote.ts`). The messages:
 
 ```
-phone → computer   { t: 'hello', token, device, protocol }       first, within a few seconds
+phone → computer   { t: 'hello', token, device, protocol, features }   first, within a few seconds (features: what
+                                                                    this version understands, may be left out)
                    { t: 'invoke', id, channel, args }
 computer → phone   { t: 'welcome', protocol, version, name }  |  { t: 'denied', reason }
                    { t: 'result', id, ok, value | error }
@@ -363,6 +364,7 @@ code then points to it. Push the tag by hand only if that didn't happen.
 npm run dev          # the app in a desktop browser at http://127.0.0.1:5199
 npm test             # unit tests (pairing links, the connection, saving, accepting, jobs, outline and state)
 npm run typecheck
+node scripts/gradle.mjs testDebugUnitTest   # unit tests of the Android part, after npm run android:sync
 ```
 
 In a browser, saved computers go to `localStorage`, and a pairing link can be given as `?pair=<link>`.

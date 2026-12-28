@@ -5,6 +5,7 @@ import type { AdventureDesktopInvoke, AdventureIpcEvents, AdventureIpcInvoke } f
 import type { BatchOptions, BatchRun, BatchSplit } from './batch'
 import type { BenchActive, BenchmarkRequest, BenchmarkRun, BenchSeriesRequest } from './benchmark'
 import type { ChatSearchResult } from './chatSearch'
+import type { BasaltIpcEvents, BasaltIpcInvoke } from './basalt'
 import type { CloudIpcEvents, CloudIpcInvoke } from './cloud'
 import type { EngineUpdateIpcEvents, EngineUpdateIpcInvoke } from './engineUpdate'
 import type { DiscoverIpcEvents, DiscoverIpcInvoke } from './discover'
@@ -122,7 +123,7 @@ export interface AppInfo {
 }
 
 /** Request/response channels (ipcRenderer.invoke ↔ ipcMain.handle). */
-export interface IpcInvoke extends NovelIpcInvoke, NotifyIpcInvoke, WritingBenchIpcInvoke, CompareIpcInvoke, PhoneIpcInvoke, WritingIpcInvoke, AdventureIpcInvoke, AdventureDesktopInvoke, RemoteIpcInvoke, CloudIpcInvoke, GuidedIpcInvoke, EngineUpdateIpcInvoke, DiscoverIpcInvoke, PromptsIpcInvoke, DatasetIpcInvoke, JudgeIpcInvoke, WebIpcInvoke, QuantizeIpcInvoke, RagIpcInvoke, VoiceIpcInvoke, PreviewIpcInvoke {
+export interface IpcInvoke extends NovelIpcInvoke, NotifyIpcInvoke, WritingBenchIpcInvoke, CompareIpcInvoke, PhoneIpcInvoke, WritingIpcInvoke, AdventureIpcInvoke, AdventureDesktopInvoke, RemoteIpcInvoke, CloudIpcInvoke, GuidedIpcInvoke, EngineUpdateIpcInvoke, BasaltIpcInvoke, DiscoverIpcInvoke, PromptsIpcInvoke, DatasetIpcInvoke, JudgeIpcInvoke, WebIpcInvoke, QuantizeIpcInvoke, RagIpcInvoke, VoiceIpcInvoke, PreviewIpcInvoke {
   'app:info': () => AppInfo
   'settings:get': () => AppSettings
   'settings:update': (patch: Partial<AppSettings>) => AppSettings
@@ -309,7 +310,7 @@ export interface IpcInvoke extends NovelIpcInvoke, NotifyIpcInvoke, WritingBench
 }
 
 /** Push channels (webContents.send → ipcRenderer.on). */
-export interface IpcEvents extends NovelIpcEvents, NotifyIpcEvents, PhoneIpcEvents, WritingIpcEvents, AdventureIpcEvents, RemoteIpcEvents, CloudIpcEvents, GuidedIpcEvents, EngineUpdateIpcEvents, DiscoverIpcEvents, DatasetIpcEvents, JudgeIpcEvents, QuantizeIpcEvents, RagIpcEvents, VoiceIpcEvents, PreviewIpcEvents {
+export interface IpcEvents extends NovelIpcEvents, NotifyIpcEvents, PhoneIpcEvents, WritingIpcEvents, AdventureIpcEvents, RemoteIpcEvents, CloudIpcEvents, GuidedIpcEvents, EngineUpdateIpcEvents, BasaltIpcEvents, DiscoverIpcEvents, DatasetIpcEvents, JudgeIpcEvents, QuantizeIpcEvents, RagIpcEvents, VoiceIpcEvents, PreviewIpcEvents {
   'models:changed': ModelEntry[]
   'models:modeDefaults': AllModeDefaults
   'models:labels': AllModelLabels

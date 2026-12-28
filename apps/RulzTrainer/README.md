@@ -695,7 +695,7 @@ lists the same:
   WebUI does not stop it, and the page reconnects to the running job (it opens on *Monitor* and loads the job's
   settings into the form). *Stop* (saves the LoRA) and *Kill* work on a reconnected job too.
 - Switching to another tab and back does not reload the page: it stays as you left it for up to an hour away, then
-  catches up.
+  catches up. (Of the classic pages that were left or closed, only the last three are kept.)
 
 </details>
 
@@ -6052,7 +6052,7 @@ with a switch off that job runs on the training GPU as before.
   uses one: *Loading models*, the job it is on (*Likeness probe*, *Samples*, *Region sweep*, *Training maps*) with the
   step whose weights it reads and how long it has run, the next job queued, and how many of each it has done; then
   *Waiting for work*, and at the end *Stopped*, or *Failed* when everything went back to the training GPU.
-  - It is written to `status.json` as `second_gpu` and refreshed every training step.
+  - It is written to `status.json` as `second_gpu` and refreshed as the run trains (at most twice a second).
 - **The weights each job reads.** At the step a job is due, the trainer takes the LoRA as it stands (the `lora_ema`
   average if on) and keeps it with the job; the process reads exactly that state, and the schedule moves on at once,
   so the next job is due one interval later, not again at once.
@@ -6350,7 +6350,8 @@ has an *Off-prompt now* column.
 **What each probe should show** (`probe_face_expect`, `probe_body_expect`; Train tab, under the probe prompts): empty
 guesses from the prompt's words (full-body, head to toe, waist-up, headshot, close-up...), `none` switches the check
 off for that probe, or name the frame. A prompt whose frame is not known is not read and costs nothing. The check adds
-a face detection and a pose detection per body render: about 0.3 s a render on a CPU, less on a GPU.
+a face detection per body render, and a pose detection where the body score has not found the pose already: at most about
+0.3 s a render on a CPU, less on a GPU.
 
 <details><summary>Preset prompts for a character LoRA</summary>
 

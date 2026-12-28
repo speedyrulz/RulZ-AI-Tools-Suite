@@ -9,7 +9,7 @@ logo:
 
 - `assets/icon.png`
 - `assets/icon.ico`
-- `posematch/ui/assets/` (the logo and mark pictures)
+- `posematch/ui/assets/` (the mark pictures and the app icon)
 - `docs/images/`
 
 They are included only so the app can display its own branding. You may not

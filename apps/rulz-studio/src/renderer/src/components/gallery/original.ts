@@ -1,4 +1,5 @@
-import type { LibraryItem, RecipeSummary, RecipeTask } from '@shared/types'
+import type { WindowItem } from '@shared/ipc'
+import type { RecipeSummary, RecipeTask } from '@shared/types'
 import { useEffect, useState } from 'react'
 import { api } from '../../lib/api'
 import { useCatalog } from '../../stores/catalog'
@@ -16,13 +17,13 @@ export interface Original {
 
 /** Whether a picture was made from another one that it makes sense to compare with. Clips keep a source too, but there is
  *  nothing to compare there. Once its recipe is gone, the tag the queue gave an edit still says what it was. */
-export function hasOriginal(item: LibraryItem, recipes: RecipeSummary[]): boolean {
+export function hasOriginal(item: WindowItem, recipes: RecipeSummary[]): boolean {
   if (item.kind !== 'image') return false
   const recipe = recipes.find((r) => r.id === item.settings.recipeId)
   return recipe ? EDIT_TASKS.includes(recipe.task) : item.tags.includes('edit')
 }
 
-export async function findOriginal(item: LibraryItem): Promise<Original> {
+export async function findOriginal(item: WindowItem): Promise<Original> {
   const ref = item.settings.values.image
   // A lookup that fails counts as gone: the buttons then say so instead of raising a toast for every picture opened.
   const [source, stored] = await Promise.all([
@@ -34,7 +35,7 @@ export async function findOriginal(item: LibraryItem): Promise<Original> {
 }
 
 /** null for a picture with nothing to compare, and while the two are being looked up. */
-export function useOriginal(item: LibraryItem): Original | null {
+export function useOriginal(item: WindowItem): Original | null {
   const eligible = useCatalog((s) => hasOriginal(item, s.recipes))
   const [found, setFound] = useState<{ id: string; original: Original } | null>(null)
   useEffect(() => {

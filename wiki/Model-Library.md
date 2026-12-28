@@ -794,6 +794,14 @@ The app tells you in these cases, mostly with a message at the top of the page.
 
 ## Recent versions
 
+- **0.21.4:** **Speed fixes from an audit.** With 20,000 files, ticking a file takes about 0.14 s instead of 0.9 s, and
+  turning a page about 0.1 s instead of 0.6 s. Clicking a file while others are being hashed shows its details in about
+  0.1 s instead of 1 to 3 s. The **Runs** tab opens much faster with many sample pictures and shows 20 runs at a time,
+  and the **Backup** and **Downloads** dialogs show 100 files at a time, both with **Show more** (an action still covers
+  all files). (Times measured on a Linux server's processor.)
+- **0.21.3:** **Speed fixes from an audit.** The first scan of a folder with many LoRAs takes about a fifth less time.
+- **0.21.2:** **Fixes from an audit of the screens.** File names in the Library, the biggest files on the Space tab and the preview
+  pictures open with the keyboard. Pressing a filter keeps the keyboard on it, and buttons show when they have it.
 - **0.21.1:** **Fixes from an audit.** With thousands of files the page no longer freezes for seconds after each change, and
   the Duplicates, Problems and Holding tabs and the move dialogs show 100 entries at a time with **Show more** (totals and
   actions still cover the whole list). When a file is renamed, moved or deleted, links to it are marked broken at once, so

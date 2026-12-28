@@ -139,19 +139,19 @@ function NotifyDialog({ onClose, onSaved }: { onClose: () => void; onSaved: () =
                 <input className="rz-input" type="url" aria-label="Address" placeholder={c.has_url ? `${c.url_masked} (saved)` : 'https://...'} value={c.url ?? ''} onChange={(e) => patch(i, { url: e.target.value })} />
               </div>
               <div className="st-ch__row">
-                <div className="rz-check"><CheckBox checked={c.enabled} onChange={() => patch(i, { enabled: !c.enabled })} label="On" /><span className="rz-check__label">On</span></div>
+                <label className="rz-check"><CheckBox checked={c.enabled} onChange={() => patch(i, { enabled: !c.enabled })} label="On" /><span className="rz-check__label">On</span></label>
                 <span className="grow" />
                 <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" disabled={busy || (!c.url && !c.has_url)} onClick={() => test(c)}><I.Send className="rz-icon" aria-hidden />Send a test</button>
                 <button type="button" className="rz-btn rz-btn--ghost rz-btn--sm" onClick={() => setChannels((l) => l.filter((_, n) => n !== i))}><I.Trash className="rz-icon" aria-hidden />Remove</button>
               </div>
-              <div className="rz-check">
+              <label className="rz-check">
                 <CheckBox checked={c.send_pictures} onChange={() => patch(i, { send_pictures: !c.send_pictures })} label="Send pictures" />
                 <span><span className="rz-check__label">Send pictures</span><span className="rz-check__hint">{PICTURES_HINT}</span></span>
-              </div>
-              <div className="rz-check">
+              </label>
+              <label className="rz-check">
                 <CheckBox checked={c.link} onChange={() => patch(i, { link: !c.link })} label="Link to the run" />
                 <span><span className="rz-check__label">Link to the run</span><span className="rz-check__hint">{LINK_HINT}</span></span>
-              </div>
+              </label>
               {data.errors[c.id] && <p className="st-err"><I.Warn className="rz-icon" aria-hidden />Last problem: {data.errors[c.id]}</p>}
               <details className="st-ev">
                 <summary>Tell it about ({c.events.length})</summary>
@@ -159,7 +159,7 @@ function NotifyDialog({ onClose, onSaved }: { onClose: () => void; onSaved: () =
                   <div key={title} className="st-evg">
                     <b>{title}</b>
                     {Object.entries(evs).map(([k, l]) => (
-                      <div key={k} className="rz-check"><CheckBox checked={c.events.includes(k)} onChange={() => toggleEvent(i, k)} label={l} /><span className="rz-check__label">{l}</span></div>
+                      <label key={k} className="rz-check"><CheckBox checked={c.events.includes(k)} onChange={() => toggleEvent(i, k)} label={l} /><span className="rz-check__label">{l}</span></label>
                     ))}
                   </div>
                 ))}
@@ -245,6 +245,8 @@ export function SettingsPage() {
   const folderNow = useRef(folder)
   folderNow.current = folder
   const [busy, setBusy] = useState(false)
+  /** "Stop the instance now" was pressed: the question is open. */
+  const [stopAsk, setStopAsk] = useState(false)
   useLiveTopics(['queue'])
   const loadComfy = useCallback(() => {
     const g = comfyKeep.begin('c')
@@ -351,6 +353,7 @@ export function SettingsPage() {
   const stopNow = () => guard(async () => {
     const r = await sendJson<{ ok: boolean; message: string }>('POST', '/api/v1/settings/autostop/stop-now')
     toast(r.message || (r.ok ? 'Stopping the instance.' : 'The instance did not stop.'), r.ok ? 'ok' : 'error')
+    setStopAsk(false)
   })
   const a = data.after
   const stop = data.autostop
@@ -395,23 +398,23 @@ export function SettingsPage() {
         )}
         {stop && (
           <Card title="This vast.ai instance" icon="Cloud" note="The instance can stop itself when the runs are done, so it stops costing money.">
-            <div className="rz-check"><CheckBox checked={stop.armed} onChange={() => autostop(!stop.armed)} label="Stop the instance when the runs are done" /><span className="rz-check__label">Stop the instance when the runs are done</span></div>
+            <label className="rz-check"><CheckBox checked={stop.armed} onChange={() => autostop(!stop.armed)} label="Stop the instance when the runs are done" /><span className="rz-check__label">Stop the instance when the runs are done</span></label>
             {stop.text && <p className="cv-hint">{stop.text}</p>}
             {stop.armed && stop.seconds_left != null && <p className="cv-sum rz-tnum">Stopping in {stop.seconds_left} s.</p>}
-            <button type="button" className="rz-btn rz-btn--danger" disabled={busy || stop.can_stop === false} onClick={stopNow}><I.Power className="rz-icon" aria-hidden />Stop the instance now</button>
+            <button type="button" className="rz-btn rz-btn--danger" disabled={busy || stop.can_stop === false} onClick={() => setStopAsk(true)}><I.Power className="rz-icon" aria-hidden />Stop the instance now</button>
           </Card>
         )}
         {pc && (
           <Card title="This PC" icon="Pc" off={!local}>
             {pc.windows && (
               <>
-                <div className="rz-check"><CheckBox checked={pc.keep_awake} onChange={() => { if (local && !busy) keepAwake(!pc.keep_awake) }} label="Keep this PC awake while it works" /><span className="rz-check__label">Keep this PC awake while it works</span></div>
+                <label className="rz-check"><CheckBox checked={pc.keep_awake} onChange={() => { if (local && !busy) keepAwake(!pc.keep_awake) }} label="Keep this PC awake while it works" /><span className="rz-check__label">Keep this PC awake while it works</span></label>
                 <p className="cv-hint">Windows does not go to sleep by itself during a training run, a queue that is not paused, a LoRA test or vast.ai work, or while Render on this PC is switched on. The screen can still turn off.</p>
               </>
             )}
             {pc.auto_test != null && (
               <>
-                <div className="rz-check"><CheckBox checked={pc.auto_test} onChange={() => { if (local && !busy) autoTest(!pc.auto_test) }} label="Test the LoRAs when a run ends" /><span className="rz-check__label">Test the LoRAs when a run ends</span></div>
+                <label className="rz-check"><CheckBox checked={pc.auto_test} onChange={() => { if (local && !busy) autoTest(!pc.auto_test) }} label="Test the LoRAs when a run ends" /><span className="rz-check__label">Test the LoRAs when a run ends</span></label>
                 <p className="cv-hint">When a run on this PC finishes, its best, final and 2 newest saves are tested at strengths 0.8, 1.0 and 1.2, and once without a LoRA, before the next queued run starts (up to 52 pictures, about 17 to 52 min). Sleep or shutdown waits for it.</p>
                 <p className="cv-hint">Not tested: runs you stopped, failed runs, video, races, fine-tunes, LoRA Isolation and per-person runs, and runs with block swap but no Sampling model. For a message with the winner, tick the two automatic test events under Notifications.</p>
                 {pc.auto_test_last?.note && <p className="st-note" role="status"><AutoTestIcon className="rz-icon" aria-hidden />{pc.auto_test_last.note}</p>}
@@ -464,6 +467,17 @@ export function SettingsPage() {
       </div>
       {comfyEdit && comfy && <ComfyFolderForm initial={comfy} onCancel={() => setComfyEdit(false)} onSaved={() => { setComfyEdit(false); loadComfy() }} />}
       {notify && <NotifyDialog onClose={() => setNotify(false)} onSaved={load} />}
+      {stopAsk && stop && (
+        <Dialog
+          title="Stop this instance now?"
+          desc="It stops billing for the GPU; its disk stays and still costs money. A run going now ends without a final save, and this page goes away with the instance. Start on vast.ai brings it back with every file."
+          onClose={() => setStopAsk(false)}
+          foot={<>
+            <button type="button" className="rz-btn rz-btn--secondary" data-autofocus onClick={() => setStopAsk(false)}>Keep it running</button>
+            <button type="button" className="rz-btn rz-btn--danger" disabled={busy || stop.can_stop === false} onClick={stopNow}>Stop it</button>
+          </>}
+        />
+      )}
     </div>
   )
 }

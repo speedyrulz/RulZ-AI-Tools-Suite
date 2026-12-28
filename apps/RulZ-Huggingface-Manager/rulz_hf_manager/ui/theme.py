@@ -275,6 +275,21 @@ body {
 }
 '''
 
+# Quasar's .no-outline (buttons, tick boxes, switches) has outline: 0 !important, so the ring of CSS never showed on
+# them. Among !important rules the earliest cascade layer wins: 'theme', as at the end of CSS. A sheet of its own because
+# CSS stays the one the old look had. --rz-zoom is the page size of the new look.
+FOCUS_CSS = r'''
+@layer theme {
+  .no-outline:focus-visible {
+    outline: calc(2px / var(--rz-zoom, 1)) solid var(--rz-red) !important;
+    outline-offset: calc(2px / var(--rz-zoom, 1)) !important;
+  }
+  .q-btn.bg-primary:not(.q-btn--flat):not(.q-btn--outline):focus-visible {
+    outline-color: #FFFFFF !important; outline-offset: calc(-4px / var(--rz-zoom, 1)) !important;
+  }
+}
+'''
+
 
 def setup() -> None:
     """Once per process, before the first page: the logo files, the brand colors and the stylesheet."""
@@ -282,6 +297,7 @@ def setup() -> None:
     app.colors(primary=RED, secondary='#141417', accent=RED_BRIGHT, dark='#0c0c0e', dark_page='#050505',
                positive='#4ade80', negative='#ff5a5f', info='#3F3F46', warning='#fbbf24')
     ui.add_css(CSS, shared=True)
+    ui.add_css(FOCUS_CSS, shared=True)
 
 
 def saved_dark() -> bool | None:
@@ -333,9 +349,9 @@ def choose_look(look: PageLook) -> None:
         ui.label('You can change it any time with the sun / moon button at the top right, or in Settings.') \
             .classes('text-sm rulz-muted')
         cards = {}
-        with ui.element('div').classes('rz-look-grid'):
+        with ui.element('div').classes('rz-look-grid').props('role=radiogroup aria-label="Look"'):
             for light, name, note in ((False, 'Dark', 'Black and red (default)'), (True, 'Light', 'White and red')):
-                with ui.column().classes('rz-look') as card:
+                with ui.column().classes('rz-look').props('role=radio tabindex=0') as card:
                     with ui.element('div').classes('rz-mini ' + ('light' if light else 'dark')):
                         ui.element('img').props(f'src="{LOGO_LIGHT if light else LOGO_DARK}" alt=""')
                         with ui.element('div').classes('panel'):
@@ -349,12 +365,17 @@ def choose_look(look: PageLook) -> None:
                         ui.space()
                         ui.icon('check_circle').classes('rz-check')
                 cards[light] = card
-                card.on('click', lambda _, lt=light: pick(lt))
+                for event in ('click', 'keydown.enter', 'keydown.space.prevent'):
+                    card.on(event, lambda _, lt=light: pick(lt))
+
+        def show_picked(light: bool) -> None:
+            for lt, c in cards.items():
+                c.classes(add='selected') if lt == light else c.classes(remove='selected')
+                c.props(f'aria-checked={"true" if lt == light else "false"}')
 
         def pick(light: bool) -> None:
             picked['light'] = light
-            for lt, c in cards.items():
-                c.classes(add='selected') if lt == light else c.classes(remove='selected')
+            show_picked(light)
             look.set(light, save=False)  # a live preview; saved on Continue
 
         def done() -> None:
@@ -370,6 +391,6 @@ def choose_look(look: PageLook) -> None:
             ui.button('Continue', on_click=done).props('unelevated color=primary')
         dialog.on('hide', closed)
         delete_when_hidden(dialog)  # closing only hides it
-    cards[False].classes(add='selected')
+    show_picked(False)
     look.set(False, save=False)
     dialog.open()

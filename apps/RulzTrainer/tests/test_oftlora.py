@@ -170,10 +170,12 @@ def test_key_sniffing(tmp_path):
         kind, block, stages = loratest.rotation_layout(path)
         assert (kind, block, stages) == ("oftlora", BLOCK, 0)
     state = load_file(str(tmp_path / "comfy.safetensors"))
-    oft, lora = L.split_oftlora(state, "p")
+    kind, halves = L.split_combined(state, "p")
+    oft, lora = halves["oft"], halves["lora"]
+    assert kind == "oftlora" and set(halves) == {"oft", "lora"}
     assert set(oft) == {"diffusion_model.blk.oft_blocks"} or all("oft_blocks" in k or k.endswith("alpha") for k in oft)
     assert any("lora_down" in k for k in lora)
-    assert L.split_oftlora(lora) is None  # a plain file is no OFT + LoRA file
+    assert L.split_combined(lora) is None  # a plain file is no OFT + LoRA file
 
 
 # ------------------------------------------------------------------ loading refusals

@@ -67,7 +67,14 @@ wait. Closing the last window during an operation asks first; when another windo
 - **Hidden files:** Node does not know the Hidden attribute. `cmd.exe /d /u /c dir /a:h /b` runs with the folder as its working
   directory (no path in the command) and gives the names. Skipped for network paths, where cmd cannot work.
   A search asks this way for the first 16 folders with results, and for all others together with one PowerShell call at a time.
-- **Drives:** `System.IO.DriveInfo` through PowerShell, with a time limit.
+- **Drives:** `System.IO.DriveInfo` through PowerShell, with a time limit. When a window comes back to the front, only the free
+  space of the fixed and removable drives is looked up (`statfs`, no program). PowerShell makes the list again when it is over a
+  minute old, when Windows told about a new or removed device (`WM_DEVICECHANGE`), or when a drive is gone or has another size.
+- **Changes in the open folder:** `fs.watch` tells the names. The names in the folder and the hidden ones are read each time, but
+  files that did not change are not looked at again. Everything is read when that is not certain: no name, a name that is in
+  neither list (it may be a short 8.3 name), more than 200 names, a watcher that was away, another folder at the same path, a
+  network folder. Files written to in the hour before, folders and links are always read again. So are all files after F5 and
+  after an operation.
 - **Thumbnails:** `nativeImage.createThumbnailFromPath`, the thumbnails Windows makes itself. At most 4 at a time, only for
   tiles in view, kept in memory (limited). Asked for in three sizes (128, 256, 512), whatever the size slider says, so that moving
   it needs few new ones. They come in the picture's own shape, and are drawn so.

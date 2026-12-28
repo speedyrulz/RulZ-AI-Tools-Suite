@@ -1,6 +1,7 @@
 """Right-hand settings dock: one collapsible panel per correction module.
 
-Copied from RulZ Image Distortion Repair (package viewpointer); only the custom crop ratio differs.
+Copied from RulZ Image Distortion Repair (package viewpointer); only the custom crop ratio and the names for
+screen readers differ.
 """
 from __future__ import annotations
 
@@ -58,6 +59,7 @@ class BasePanel(CollapsiblePanel):
 
     def slider(self, text, lo, hi, default, attr, scale=1.0, decimals=0, cast=int):
         s = BubbleSlider(text, lo, hi, default, scale, decimals)
+        s.slider.setAccessibleName(f"{self.title.text()}: {text}")   # (several corrections have an Intensity)
 
         def changed(v, commit):
             setattr(self.p, attr, cast(v))
@@ -82,6 +84,7 @@ class DistortionPanel(BasePanel):
         trash.setIconSize(QSize(13, 13))
         trash.setEnabled(False)
         trash.setToolTip("Delete current lens profile")
+        trash.setAccessibleName("Delete current lens profile")
         self.extra.addWidget(trash)
         self.auto = text_button("Auto", tip="Automatic correction with a lens profile")
         self.auto.setEnabled(False)
@@ -94,6 +97,7 @@ class DistortionPanel(BasePanel):
         self.manual.setIconSize(QSize(18, 18))
         self.manual.setMinimumSize(40, 26)
         self.manual.setToolTip("Manual distortion correction")
+        self.manual.setAccessibleName("Manual distortion correction")
         self.add(row(self.auto, self.manual, None))
 
         self.info = QWidget()
@@ -207,6 +211,7 @@ class PerspectivePanel(BasePanel):
     def __init__(self, ctl):
         super().__init__(ctl, "Perspective", has_more=True)
         self.auto = text_button("Auto", tip="Automatic perspective correction")
+        self.auto.setAccessibleName("Auto perspective")
         self.auto.clicked.connect(self._auto)
         self.tools = SegmentedButtons([("verticals", "persp_verticals", "", "Force vertical parallel (2 lines)"),
                                        ("horizontals", "persp_horizontals", "", "Force horizontal parallel (2 lines)"),
@@ -217,6 +222,7 @@ class PerspectivePanel(BasePanel):
         self.intensity = self.slider("Intensity", 0, 100, 100, "intensity")
         self.add(self.intensity)
         self.mode_combo = QComboBox()
+        self.mode_combo.setAccessibleName("Auto correct")
         for key, text in AUTO_MODES:
             self.mode_combo.addItem(text, key)
         self.mode_combo.currentIndexChanged.connect(self._auto_mode)
@@ -292,6 +298,9 @@ class WarpPanel(BasePanel):
         self.link.setChecked(True)
         self.link.setText("⛓")
         self.link.setToolTip("Link rows and columns")
+        self.rows.setAccessibleName("Grid rows")
+        self.cols.setAccessibleName("Grid columns")
+        self.link.setAccessibleName("Link rows and columns")
         lbl = label("Rows & Columns")
         al.addLayout(row(lbl, None, self.rows, self.link, self.cols))
         self.subdivide = text_button("Subdivide", checkable=False, tip="Double the grid density")
@@ -343,6 +352,7 @@ class HorizonPanel(BasePanel):
     def __init__(self, ctl):
         super().__init__(ctl, "Horizon", has_more=False)
         self.auto = text_button("Auto", checkable=False, tip="Automatic horizon correction")
+        self.auto.setAccessibleName("Auto horizon")
         self.auto.clicked.connect(ctl.run_auto_horizon)
         self.tools = SegmentedButtons([("h", "horizon_h", "", "Draw a line that should be horizontal"),
                                        ("v", "horizon_v", "", "Draw a line that should be vertical")],
@@ -368,6 +378,7 @@ class CropPanel(BasePanel):
     def __init__(self, ctl):
         super().__init__(ctl, "Crop", has_more=False)
         self.auto = text_button("Auto", tip="Automatically crop to the largest valid area")
+        self.auto.setAccessibleName("Auto crop")
         self.auto.clicked.connect(self._auto)
         self.tool = QToolButton()
         self.tool.setCheckable(True)
@@ -378,9 +389,11 @@ class CropPanel(BasePanel):
         self.tool.setIconSize(QSize(18, 18))
         self.tool.setMinimumSize(40, 26)
         self.tool.setToolTip("Crop (C)")
+        self.tool.setAccessibleName("Draw the crop by hand")
         self.tool.toggled.connect(lambda on: ctl.toggle_tool("crop", "manual" if on else None))
         self.add(row(self.auto, 6, self.tool, None))
         self.aspect = QComboBox()
+        self.aspect.setAccessibleName("Aspect ratio")
         for key, text in ASPECTS:
             self.aspect.addItem(text, key)
         self.aspect.insertSeparator(self.aspect.count())
@@ -471,11 +484,13 @@ class TiltShiftPanel(BasePanel):
         self.tool.setIconSize(QSize(18, 18))
         self.tool.setMinimumSize(40, 26)
         self.tool.setToolTip("Edit the miniature effect on the image")
+        self.tool.setAccessibleName("Edit the miniature effect on the image")
         self.tool.toggled.connect(lambda on: ctl.toggle_tool("tiltshift", "edit" if on else None))
         self.add(row(self.tool, None))
         self.intensity = self.slider("Blur intensity", 0, 100, 50, "intensity")
         self.add(self.intensity)
         self.shape = QComboBox()
+        self.shape.setAccessibleName("Blur shape")
         for key, text in BLUR_SHAPES.items():
             self.shape.addItem(text, key)
         self.shape.currentIndexChanged.connect(self._shape)

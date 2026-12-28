@@ -68,12 +68,6 @@ export function softBelow(values: Record<string, number | null | undefined>, are
   return out
 }
 
-/** {key: true where softer} for every key of `values` (clarity.soft_flags). */
-export function softFlags(values: Record<string, number | null | undefined>, areas: Record<string, number | null | undefined>): Record<string, boolean> {
-  const below = softBelow(values, areas)
-  return Object.fromEntries(Object.keys(values).map((k) => [k, k in below]))
-}
-
 /** A clarity value as text: one decimal, "-" when missing. */
 export function clarityText(v: unknown): string {
   return finite(v) ? v.toFixed(1) : '-'
@@ -254,13 +248,6 @@ export function clarityNow(st: RunStatusData | null, record: RunRecord | null): 
   const [face, fs] = pick('face')
   const [body, bs] = pick('body')
   return { has: face != null || body != null, face, body, step: Math.max(fs ?? -1, bs ?? -1) >= 0 ? Math.max(fs ?? -1, bs ?? -1) : null }
-}
-
-// ---------- per-person table ----------
-
-/** The clarity of one person's latest probe record, as table text ("-" when missing). */
-export function personClarity(rec: ProbeRec | undefined): { face: string; body: string } {
-  return { face: clarityText(rec?.face_clarity), body: clarityText(rec?.body_clarity) }
 }
 
 // ---------- pictures ----------

@@ -20,14 +20,6 @@ class Window:
     def end(self) -> int:
         return self.start + self.length
 
-    def to_seconds(self, frame_rate: float) -> tuple[float, float]:
-        """(start, length) in seconds."""
-        return self.start / frame_rate, self.length / frame_rate
-
-    @classmethod
-    def from_seconds(cls, start: float, length: float, song_seconds: float, frame_rate: float) -> "Window":
-        return cls(round(start * frame_rate), round(length * frame_rate), round(song_seconds * frame_rate))
-
 
 def pick_window(rng: np.random.Generator, song_length: int, max_length: int, multiple: int = 1,
                 policy: str = "random") -> Window:

@@ -2018,7 +2018,7 @@ class ViewerPage(QWidget):
         finally:
             if pid is not None or added:
                 self.changed = True
-                self.ctx.data_changed(quiet=True)
+                self.ctx.data_changed(quiet=True, photos=False)
             self._load_faces()
         if unnamed:
             dialogs.info(self, "Face not named", "The face was added but not named."

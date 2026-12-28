@@ -1,3 +1,5 @@
+import { isBasalt } from '@shared/basalt'
+import { draftTokensFor } from '@shared/draft'
 import { effectiveKvTypes } from '@shared/kv'
 import { planLoopSplit } from '@shared/loopSplit'
 import type { LoadConfig, ModelEntry } from '@shared/types'
@@ -41,6 +43,8 @@ export interface ServerArgsInput {
 
 /** Turns a LoadConfig into llama-server arguments. Unset values are left to llama.cpp (incl. --fit). */
 export function buildServerArgs({ model, config, port, alias, adapters = [], gpus, cacheDisk, engineOptions, fillPlan, moeCacheFile, loadMode = 'mode' }: ServerArgsInput): string[] {
+  // llama-server must never be handed a .basalt pack: those go through buildBasaltArgs.
+  if (isBasalt(model)) throw new Error('This model runs on Basalt, not llama-server.')
   // A fill plan is passed as the equivalent custom split, so the arguments are exactly what the plan's estimate rated.
   const c = config.splitMode === 'fill' ? (fillPlan ? explicitConfig(config, fillPlan) : { ...config, splitMode: 'auto' as const }) : config
   const args = [
@@ -98,7 +102,8 @@ export function buildServerArgs({ model, config, port, alias, adapters = [], gpu
     // A second --spec-type would replace the first, so the types go in one comma-separated list.
     args.push('--spec-type', engineOptions?.ngramSuffix ? `draft-${model.draft.kind},ngram-suffix` : `draft-${model.draft.kind}`)
     if (!model.draft.builtIn) args.push('--spec-draft-model', model.draft.path)
-    if (c.draftTokens !== null) args.push('--spec-draft-n-max', String(c.draftTokens))
+    const draftTokens = draftTokensFor(c, model.draft.kind)
+    if (draftTokens !== null) args.push('--spec-draft-n-max', String(draftTokens))
     if (c.draftMinTokens !== null) args.push('--spec-draft-n-min', String(c.draftMinTokens))
     if (c.draftPMin !== null) args.push('--spec-draft-p-min', String(c.draftPMin))
     if (c.draftSampling !== 'auto') args.push('--spec-draft-sampling', c.draftSampling)

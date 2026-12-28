@@ -1,9 +1,10 @@
 import { promises as fs, watch, type FSWatcher } from 'node:fs'
 import { basename, dirname, join, relative, sep } from 'node:path'
-import type { AdapterEntry, GgufInfo, ModelEntry, SidecarFile } from '@shared/types'
-import { draftKind } from '@shared/draft'
+import type { AdapterEntry, BasaltPack, GgufInfo, ModelEntry, SidecarFile } from '@shared/types'
+import { DRAFT_PREFIX, draftKind, draftKindOfArchitecture } from '@shared/draft'
 import { PLE_TENSOR } from '@shared/ple'
 export { draftKind, PLE_TENSOR }
+import { basaltPartPath, readBasaltHeader, readBasaltPack } from '../basalt/pack'
 import { readJson, writeJsonAtomic } from '../util/jsonFile'
 import { withoutTensorSizes } from './catalog'
 import { type GgufHeader, infoFromHeaders, QUANT_TAGS, readGgufHeaderAsync } from './gguf'
@@ -14,6 +15,18 @@ export interface ScannedFile {
   mtimeMs: number
   info: GgufInfo | null
   error?: string
+  /** Only for a .basalt file. */
+  basalt?: PackFile
+}
+
+/** What a .basalt file is in its pack. */
+export interface PackFile {
+  /** 0 = the first (or only) file. */
+  part: number
+  /** How many files the pack is split into; 1 when the header cannot be read. */
+  parts: number
+  /** Only for the first file, and only when the whole pack can be read. */
+  pack?: BasaltPack
 }
 
 export type FileKind = 'model' | 'mmproj' | 'draft' | 'adapter' | 'shard' | 'ple'
@@ -26,19 +39,25 @@ export function isPleOnly(info: GgufInfo | null): boolean {
 
 const SHARD_RE = /-(\d{5})-of-(\d{5})\.gguf$/i
 
+/** A Basalt pack, whichever of its files. */
+const isPackFile = (path: string): boolean => /\.basalt$/i.test(path)
+
 export function classifyFile(fileName: string, info: GgufInfo | null): FileKind {
   const shard = fileName.match(SHARD_RE)
   if (shard && Number(shard[1]) !== 1) return 'shard'
   if (info?.architecture === 'clip' || info?.type === 'mmproj' || /mmproj/i.test(fileName)) return 'mmproj'
+  // An architecture only draft heads have settles it, whatever the file is called.
+  if (draftKindOfArchitecture(info?.architecture)) return 'draft'
   // A draft head is tiny next to its model; a full model with "MTP" in its name stays a model.
-  if (draftKind(fileName) && (/^(mtp|eagle3|dflash|dspark)[-_. ]/i.test(fileName) || info?.architecture?.endsWith('-assistant'))) return 'draft'
+  if (draftKind(fileName) && (DRAFT_PREFIX.test(fileName) || info?.architecture?.endsWith('-assistant'))) return 'draft'
   if (info?.type === 'adapter') return 'adapter'
   if (isPleOnly(info)) return 'ple'
   return 'model'
 }
 
+/** The file name without its extension and part number. The files of a split pack are NAME-01.basalt, NAME-02.basalt, ... */
 export function displayName(fileName: string): string {
-  return fileName.replace(SHARD_RE, '').replace(/\.gguf$/i, '')
+  return fileName.replace(SHARD_RE, '').replace(/\.gguf$|(?:-01)?\.basalt$/i, '')
 }
 
 function toId(root: string, path: string): string {
@@ -46,7 +65,7 @@ function toId(root: string, path: string): string {
 }
 
 /** Words that name a file's role or precision rather than the model it belongs to. */
-const NOT_MODEL_WORDS = new Set(['mmproj', 'mtp', 'eagle3', 'dflash', 'dspark', 'draft', 'ple', 'model', 'i1', 'f16', 'f32', 'bf16', 'fp16', 'fp32', 'fp8'])
+const NOT_MODEL_WORDS = new Set(['mmproj', 'draft', 'ple', 'model', 'i1', 'f16', 'f32', 'bf16', 'fp16', 'fp32', 'fp8'])
 
 /**
  * The model a file belongs to, as name tokens: "mmproj-gemma-3-12b-it-f16" and
@@ -57,7 +76,7 @@ export function modelTokens(fileName: string): string[] {
     .replace(/\s*\(\d+\)$/, '') // "(1)" left by a repeated download
     .replace(QUANT_TAGS, '')
     .toLowerCase()
-  return base.split(/[^a-z0-9]+/).filter((t) => t && !NOT_MODEL_WORDS.has(t))
+  return base.split(/[^a-z0-9]+/).filter((t) => t && !NOT_MODEL_WORDS.has(t) && !draftKind(t))
 }
 
 const isPrefix = (a: string[], b: string[]): boolean => a.length <= b.length && a.every((t, i) => t === b[i])
@@ -81,8 +100,46 @@ function oneModelFamily(models: ScannedFile[], tokensOf: TokensOf): boolean {
   return bases.every((b, i) => i === 0 || isPrefix(bases[i - 1], b))
 }
 
-/** Groups scanned files into models with their shards and same-folder sidecars. Pure; unit-tested. */
-export function groupModels(root: string, files: ScannedFile[]): ModelEntry[] {
+/**
+ * The Basalt packs among the scanned files, one entry per pack. A pack holds its drafter and its vision encoder itself, so
+ * it has no sidecars.
+ */
+function groupPacks(root: string, packs: ScannedFile[]): ModelEntry[] {
+  const byPath = new Map(packs.map((f) => [f.path.toLowerCase(), f]))
+  const firsts = packs
+    .filter((f) => !f.basalt?.part)
+    .map((first) => {
+      const later = Array.from({ length: (first.basalt?.parts ?? 1) - 1 }, (_, i) => byPath.get(basaltPartPath(first.path, i + 1)?.toLowerCase() ?? ''))
+      // A whole pack of its own that only has such a name stays a model: deleting this one must not delete it.
+      return { first, later: later.filter((f) => f !== undefined && !f.basalt?.pack) as ScannedFile[] }
+    })
+  // A later file whose own header cannot be read is not a model of its own either: its pack says what is wrong with it.
+  const claimed = new Set(firsts.flatMap((p) => p.later))
+  return firsts
+    .filter((p) => !claimed.has(p.first))
+    .map(({ first, later }): ModelEntry => {
+      const files = [first, ...later]
+      const folder = toId(root, dirname(first.path))
+      return {
+        id: toId(root, first.path),
+        name: displayName(basename(first.path)),
+        folder: folder === '.' ? '' : folder,
+        path: first.path,
+        files: files.map((f) => f.path),
+        sizeBytes: files.reduce((sum, f) => sum + f.sizeBytes, 0),
+        info: first.info,
+        error: first.error,
+        modifiedAt: Math.max(...files.map((f) => f.mtimeMs)),
+        engine: 'basalt',
+        ...(first.basalt?.pack ? { basalt: first.basalt.pack } : {})
+      }
+    })
+}
+
+/** Groups scanned files into models: GGUF files with their shards and same-folder sidecars, and Basalt packs. Pure; unit-tested. */
+export function groupModels(root: string, scanned: ScannedFile[]): ModelEntry[] {
+  // Packs are kept out of everything below: next to one, a GGUF model keeps the projector and the draft it has without it.
+  const files = scanned.filter((f) => !isPackFile(f.path))
   const byDir = new Map<string, ScannedFile[]>()
   for (const f of files) {
     const d = dirname(f.path)
@@ -101,7 +158,7 @@ export function groupModels(root: string, files: ScannedFile[]): ModelEntry[] {
   // A draft can sit in a folder of its own, or next to one that fits the model better: it is still a choice.
   const drafts = files
     .filter((f) => classifyFile(basename(f.path), f.info) === 'draft')
-    .map((f): SidecarFile => ({ path: f.path, sizeBytes: f.sizeBytes, kind: draftKind(basename(f.path)) }))
+    .map((f): SidecarFile => ({ path: f.path, sizeBytes: f.sizeBytes, kind: draftKind(basename(f.path), f.info?.architecture) }))
 
   const models: ModelEntry[] = []
   for (const [dir, dirFiles] of byDir) {
@@ -121,7 +178,7 @@ export function groupModels(root: string, files: ScannedFile[]): ModelEntry[] {
       }
       if (!best || (best.fit < 2 && !anyFits)) return undefined
       const out: SidecarFile = { path: best.f.path, sizeBytes: best.f.sizeBytes }
-      if (kind === 'draft') out.kind = draftKind(basename(best.f.path))
+      if (kind === 'draft') out.kind = draftKind(basename(best.f.path), best.f.info?.architecture)
       return out
     }
     // A PLE table only goes with a model of its architecture that does not hold the table itself.
@@ -169,13 +226,14 @@ export function groupModels(root: string, files: ScannedFile[]): ModelEntry[] {
       })
     }
   }
+  models.push(...groupPacks(root, scanned.filter((f) => isPackFile(f.path))))
   return models.sort((a, b) => a.id.localeCompare(b.id))
 }
 
 /** The LoRA adapter files among the scanned ones (never listed as models). Pure; unit-tested. */
 export function groupAdapters(root: string, files: ScannedFile[]): AdapterEntry[] {
   return files
-    .filter((f) => classifyFile(basename(f.path), f.info) === 'adapter')
+    .filter((f) => !isPackFile(f.path) && classifyFile(basename(f.path), f.info) === 'adapter')
     .map((f) => ({
       id: toId(root, f.path),
       name: displayName(basename(f.path)),
@@ -209,7 +267,7 @@ async function walk(dir: string, depth: number, out: { path: string; size: numbe
     }
     // Some folders are themselves named "*.gguf", so the isFile check matters.
     if (isDir) await walk(full, depth + 1, out)
-    else if (isFile && /\.gguf$/i.test(e.name)) {
+    else if (isFile && (/\.gguf$/i.test(e.name) || isPackFile(e.name))) {
       const st = await fs.stat(full).catch(() => null)
       if (st) out.push({ path: full, size: st.size, mtimeMs: st.mtimeMs })
     }
@@ -218,6 +276,8 @@ async function walk(dir: string, depth: number, out: { path: string; size: numbe
 
 /** Bump when GgufInfo gains fields or its derivation changes, so cached metadata is re-read. */
 const CACHE_VERSION = 9
+/** The same for what is read from .basalt files, so that a change there does not read every GGUF again. */
+const PACK_CACHE_VERSION = 1
 
 interface CacheEntry {
   v?: number
@@ -227,6 +287,8 @@ interface CacheEntry {
   error?: string
   /** For a split model's first shard: sizes and dates of the other shards when it was read. */
   shards?: string
+  /** For a .basalt file. */
+  basalt?: PackFile
 }
 
 interface FoundFile {
@@ -245,6 +307,14 @@ export function otherShards<T extends { path: string }>(path: string, found: T[]
   return found
     .filter((o) => o.path !== path && o.path.startsWith(prefix) && SHARD_TAIL.exec(o.path.slice(prefix.length))?.[2] === m[2])
     .sort((a, b) => a.path.localeCompare(b.path))
+}
+
+/** The other files beside the first one of a split pack. */
+function otherPackFiles<T extends { path: string }>(path: string, found: T[]): T[] {
+  const first = /-01\.basalt$/.exec(path)
+  if (!first) return []
+  const prefix = path.slice(0, first.index).toLowerCase()
+  return found.filter((o) => o.path !== path && o.path.toLowerCase().startsWith(prefix) && /^-\d\d\.basalt$/i.test(o.path.slice(prefix.length)))
 }
 
 /** Split shards only hold a short header and their tensor list, so a small first read covers them. */
@@ -269,6 +339,20 @@ async function ggufInfo(path: string, shards: string[]): Promise<{ info: GgufInf
   return { info: infoFromHeaders(header, others, basename(path)), unread }
 }
 
+/** What a .basalt file is. Its description is megabytes of JSON, so it is only read for the first file, and once per change. */
+async function packInfo(path: string): Promise<Pick<CacheEntry, 'info' | 'error' | 'basalt'> & { unread: boolean }> {
+  let basalt: PackFile = { part: 0, parts: 1 }
+  try {
+    const { header } = await readBasaltHeader(path)
+    basalt = { part: header.part, parts: header.extraParts + 1 }
+    if (header.part) return { info: null, basalt, unread: false }
+    const { info, pack } = await readBasaltPack(path)
+    return { info, basalt: { ...basalt, pack }, unread: false }
+  } catch (err) {
+    return { info: null, error: (err as Error).message, basalt, unread: isFsError(err) }
+  }
+}
+
 /** Files that downloaders and editors write before or while saving the real one. */
 const TEMP_FILE = /(\.(part|partial|tmp|temp|crdownload|download|incomplete|aria2)|~)$/i
 
@@ -279,7 +363,7 @@ const TEMP_FILE = /(\.(part|partial|tmp|temp|crdownload|download|incomplete|aria
 const signature = (root: string, list: { info: GgufInfo | null }[]): string =>
   JSON.stringify([root, list.map((e) => !!e.info?.tensorSizes), withoutTensorSizes(list)])
 
-/** Scans the models folder, caches GGUF metadata, and watches for changes. */
+/** Scans the models folder, caches the files' metadata, and watches for changes. */
 export class ModelLibrary {
   private models: ModelEntry[] = []
   private adapters: AdapterEntry[] = []
@@ -364,18 +448,24 @@ export class ModelLibrary {
     for (const f of found) {
       seen.add(f.path)
       let entry = this.cache[f.path]
-      const shards = otherShards(f.path, found)
+      const isPack = isPackFile(f.path)
+      const version = isPack ? PACK_CACHE_VERSION : CACHE_VERSION
+      const shards = isPack ? otherPackFiles(f.path, found) : otherShards(f.path, found)
       const shardSig = shards.length ? shards.map((s) => `${s.size}:${s.mtimeMs}`).join(',') : undefined
       if (
         !entry ||
-        entry.v !== CACHE_VERSION ||
+        entry.v !== version ||
         entry.size !== f.size ||
         entry.mtimeMs !== f.mtimeMs ||
         entry.shards !== shardSig
       ) {
         const shard = basename(f.path).match(SHARD_RE)
         let unread = false
-        if (shard && Number(shard[1]) !== 1) {
+        if (isPack) {
+          const got = await packInfo(f.path)
+          unread = got.unread
+          entry = { v: version, size: f.size, mtimeMs: f.mtimeMs, shards: shardSig, info: got.info, error: got.error, basalt: got.basalt }
+        } else if (shard && Number(shard[1]) !== 1) {
           entry = { v: CACHE_VERSION, size: f.size, mtimeMs: f.mtimeMs, info: null }
         } else {
           const base = { v: CACHE_VERSION, size: f.size, mtimeMs: f.mtimeMs, shards: shardSig }
@@ -395,7 +485,7 @@ export class ModelLibrary {
         }
         await new Promise((r) => setImmediate(r))
       }
-      files.push({ path: f.path, sizeBytes: f.size, mtimeMs: f.mtimeMs, info: entry.info, error: entry.error })
+      files.push({ path: f.path, sizeBytes: f.size, mtimeMs: f.mtimeMs, info: entry.info, error: entry.error, ...(entry.basalt ? { basalt: entry.basalt } : {}) })
     }
     // Only this folder's entries: a plain prefix would also drop a sibling's, like C:\LLM2 for C:\LLM.
     const under = root.endsWith(sep) ? root : root + sep

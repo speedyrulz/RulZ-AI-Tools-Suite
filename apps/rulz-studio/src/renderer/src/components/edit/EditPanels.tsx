@@ -1,6 +1,6 @@
-import type { LoraInfo, ParamKey, RecipeParam } from '@shared/types'
+import type { LoraInfo, RecipeParam } from '@shared/types'
 import { MAX_SEED } from '@shared/types'
-import { AlertTriangle, ChevronDown, Dices, Plus, X } from 'lucide-react'
+import { AlertTriangle, Dices, Plus, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   MAX_BATCH,
@@ -8,31 +8,31 @@ import {
   STRENGTH_MAX,
   STRENGTH_MIN,
   STRENGTH_STEP,
-  choicesFor,
   enabledTriggers,
   familyLabel,
   findVariant,
   groupAnyRecipes,
   loraNote,
   promptTriggers,
-  slotFiles,
-  snapToStep,
   visibleParams,
   type LoraEntry
 } from '../../lib/create'
 import { recipesForTab } from '../../lib/edit'
-import { cn, splitFile } from '../../lib/format'
+import { splitFile } from '../../lib/format'
 import { useCardView } from '../../stores/cards'
 import { useCatalog } from '../../stores/catalog'
 import { useEdit } from '../../stores/edit'
 import { seedCommit } from '../create/SeedBatchGpu'
 import { LoraPicker } from '../LoraPicker'
+import { ModelPickerView } from '../ModelPickerView'
+import { MoreSettingsView, ParamField } from '../MoreSettingsView'
 import { RentalCardLine } from '../rental/CardLine'
 import { RescanButton } from '../RescanButton'
-import { Badge, Button, Card, Chip, Field, IconButton, Input, NumberInput, Segmented, Select, Textarea } from '../ui'
+import { Badge, Button, Card, Chip, Field, IconButton, Input, NumberInput, Segmented, Textarea } from '../ui'
 
-// The Edit page's own versions of the Create page's settings cards. The Create cards read the Create store directly, so
-// they cannot be given another store; these use the same logic (lib/create.ts) and the same controls (ui.tsx).
+// The Edit page's settings cards. The model and the "More settings" card share their looks with the Create page
+// (ModelPickerView, MoreSettingsView). The others are versions of their own: the Create cards read the Create store
+// directly, so these only use the same logic (lib/create.ts) and the same controls (ui.tsx).
 
 export function useEditRecipe() {
   const recipeId = useEdit((s) => s.recipeId)
@@ -61,7 +61,6 @@ export function EditModelPicker() {
   const tab = useEdit((s) => s.tab)
   const secondPass = useEdit((s) => s.secondPass)
   const recipes = useCatalog((s) => s.recipes)
-  const files = useCatalog((s) => s.files)
   const models = useEdit((s) => s.models)
   const selectRecipe = useEdit((s) => s.selectRecipe)
   const selectVariant = useEdit((s) => s.selectVariant)
@@ -70,7 +69,6 @@ export function EditModelPicker() {
 
   if (!cur) return <Card title="Model">No recipe is installed for this tab.</Card>
   const { recipe, variant } = cur
-  const group = groups.find((g) => g.family === recipe.family)
   const noModel = recipe.modelSlots.length === 0 && recipe.variants.length <= 1
 
   return (
@@ -84,64 +82,20 @@ export function EditModelPicker() {
       }
     >
       <div className="space-y-4">
-        {groups.length > 1 ? (
-          <Field label="Family">
-            <Select
-              aria-label="Family"
-              value={recipe.family}
-              onChange={(e) => {
-                const g = groups.find((x) => x.family === e.target.value)
-                if (g) selectRecipe(g.recipes[0].id)
-              }}
-            >
-              {groups.map((g) => (
-                <option key={g.family} value={g.family}>
-                  {g.label}
-                </option>
-              ))}
-            </Select>
-          </Field>
-        ) : (
-          <p className="text-[13px] text-muted">
-            Uses <span className="text-text">{familyLabel(recipe.family)}</span>
-          </p>
-        )}
-        {group && group.recipes.length > 1 && (
-          <div role="radiogroup" aria-label="Recipe" className="flex flex-wrap gap-2">
-            {group.recipes.map((r) => (
-              <Chip key={r.id} active={r.id === recipe.id} onClick={() => selectRecipe(r.id)}>
-                {r.label}
-              </Chip>
-            ))}
-          </div>
-        )}
-        {recipe.variants.length > 1 && (
-          <Field label="Variant">
-            <Select aria-label="Variant" value={variant.id} onChange={(e) => selectVariant(e.target.value)}>
-              {recipe.variants.map((v) => (
-                <option key={v.id} value={v.id}>
-                  {v.label}
-                </option>
-              ))}
-            </Select>
-          </Field>
-        )}
-        {recipe.modelSlots.map((slot) => {
-          const current = models[slot.slot] ?? variant.models[slot.slot]
-          const list = slotFiles(files[slot.folder] ?? [], slot.filter, current)
-          return (
-            <Field key={slot.slot} label={slot.label}>
-              <Select aria-label={slot.label} value={current} onChange={(e) => setModel(slot.slot, e.target.value)}>
-                {list.map((f) => (
-                  <option key={f} value={f}>
-                    {splitFile(f).name}
-                    {splitFile(f).dir ? `  (${splitFile(f).dir.slice(0, -1)})` : ''}
-                  </option>
-                ))}
-              </Select>
-            </Field>
-          )
-        })}
+        <ModelPickerView
+          groups={groups}
+          recipe={recipe}
+          variant={variant}
+          models={models}
+          selectRecipe={selectRecipe}
+          selectVariant={selectVariant}
+          setModel={setModel}
+          oneFamily={
+            <p className="text-[13px] text-muted">
+              Uses <span className="text-text">{familyLabel(recipe.family)}</span>
+            </p>
+          }
+        />
         {noModel && <p className="text-xs text-faint">{recipe.label} needs no diffusion model.</p>}
       </div>
     </Card>
@@ -393,72 +347,12 @@ export function EditSeedBatchGpu() {
 // ---------------------------------------------------------------------------------------------
 // More settings (steps, guidance, sampler ...)
 // ---------------------------------------------------------------------------------------------
-const SHOWN: ParamKey[] = ['steps', 'guidance', 'sampler', 'scheduler', 'shift']
-
-function ParamField({ p }: { p: RecipeParam }) {
+function Param({ p }: { p: RecipeParam }) {
   const value = useEdit((s) => s.values[p.key])
   const setValue = useEdit((s) => s.setValue)
-  const current = value ?? p.default
-  if (p.kind === 'choice') {
-    const list = choicesFor(p)
-    if (list.length === 0) {
-      return (
-        <Field label={p.label}>
-          <Input aria-label={p.label} value={String(current)} onChange={(e) => setValue(p.key, e.target.value)} />
-        </Field>
-      )
-    }
-    const options = list.includes(String(current)) ? list : [String(current), ...list]
-    return (
-      <Field label={p.label}>
-        <Select aria-label={p.label} value={String(current)} onChange={(e) => setValue(p.key, e.target.value)}>
-          {options.map((c) => (
-            <option key={c} value={c}>
-              {c}
-            </option>
-          ))}
-        </Select>
-      </Field>
-    )
-  }
-  return (
-    <Field label={p.label}>
-      <NumberInput
-        ariaLabel={p.label}
-        value={Number(current)}
-        min={p.min ?? 0}
-        max={p.max ?? 1000}
-        step={p.step}
-        onCommit={(v) => setValue(p.key, snapToStep(v, p))}
-      />
-    </Field>
-  )
+  return <ParamField p={p} value={value} onChange={(v) => setValue(p.key, v)} />
 }
 
 export function EditMoreSettings() {
-  const cur = useEditRecipe()
-  const [open, setOpen] = useState(false)
-  if (!cur) return null
-  const params = cur.params.filter((p) => SHOWN.includes(p.key))
-  if (params.length === 0) return null
-  return (
-    <Card>
-      <button
-        type="button"
-        aria-expanded={open}
-        onClick={() => setOpen((o) => !o)}
-        className="flex w-full items-center justify-between font-[family-name:var(--font-display)] text-[15px] font-semibold"
-      >
-        More settings
-        <ChevronDown size={16} className={cn('text-muted transition-transform', open && 'rotate-180')} />
-      </button>
-      {open && (
-        <div className="mt-4 grid grid-cols-2 gap-3">
-          {params.map((p) => (
-            <ParamField key={p.key} p={p} />
-          ))}
-        </div>
-      )}
-    </Card>
-  )
+  return <MoreSettingsView params={useEditRecipe()?.params} Param={Param} />
 }

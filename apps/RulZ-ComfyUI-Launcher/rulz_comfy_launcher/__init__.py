@@ -1,6 +1,6 @@
 """RulZ ComfyUI Launcher: start and manage ComfyUI instances that run inside WSL or on Windows."""
 
-__version__ = "2.9.1"
+__version__ = "2.9.3"
 APP_NAME = "RulZ ComfyUI Launcher"
 
 

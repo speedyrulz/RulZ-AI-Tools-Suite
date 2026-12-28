@@ -18,7 +18,7 @@ from test_library import old_run, sha
 from test_neardup import encode, photo
 
 import crawler_app.runs as runs_mod
-from crawler_app import library
+from crawler_app import library, storage
 from crawler_app.review import recheck_items
 from crawler_app.runs import ByteBudget, Run, RunOptions
 from crawler_app.seen import load_seen
@@ -264,10 +264,14 @@ def test_damaged_newer_and_unwritable_fingerprints_never_stop_a_search(tmp_path,
     assert path.read_text(encoding="utf-8") == '{"version": 9, "prints": {}}'
     path.unlink()
 
-    def refuse(tmp, target):
-        raise PermissionError(13, "Permission denied")
+    real = storage.replace_retrying
 
-    monkeypatch.setattr(library, "replace_retrying", refuse)
+    def refuse(tmp, target):
+        if target == path:  # the search's own files are written the same way
+            raise PermissionError(13, "Permission denied")
+        real(tmp, target)
+
+    monkeypatch.setattr(storage, "replace_retrying", refuse)
     run = scan(tmp_path, src, skip_saved=True)
     assert run.stats["already_saved"] == 1 and any("could not be kept" in e for e in run.errors)
     assert not path.exists() and not list(tmp_path.glob("*.part"))

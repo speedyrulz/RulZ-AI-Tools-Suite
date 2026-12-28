@@ -71,6 +71,7 @@ const READ_MS = 5_000
 const CAPTURE_MS = 2_000
 /** The mark on the element is still in the picture for a moment. */
 const SETTLE_MS = 120
+const SCROLL_MS = 40
 /** Frames in processes of their own that are listened to; a page can make them without end. */
 const MAX_SESSIONS = 30
 const WORLD = 'rulz-point'
@@ -308,11 +309,11 @@ export class PointPicker {
           () => true,
           () => false
         )
-        const look = (): ReturnType<typeof this.read> => within(this.read(node, session), this.options.readMs ?? READ_MS)
-        const { element, rect } = await look()
+        const look = (again: boolean): ReturnType<typeof this.read> => within(this.read(node, session, again), this.options.readMs ?? READ_MS)
+        const { element, rect } = await look(false)
         // With the mark on it the picture would show the wrong colours.
         const clean = await Promise.race([hushed, sleep(ANSWER_MS).then(() => false)])
-        return { ok: true, element, picture: rect && clean ? await this.picture(rect, look) : null }
+        return { ok: true, element, picture: rect && clean ? await this.picture(rect, () => look(true)) : null }
       }
       this.end(pick, await Promise.race([work(), pick.over]))
     } catch {
@@ -324,13 +325,19 @@ export class PointPicker {
     if (!this.options.capture) return null
     await sleep(SETTLE_MS)
     const picture = await capturePointed(this.options.capture, rect)
-    // The page may have scrolled in the meantime, and something typed with it.
-    const now = picture && (await look().catch(() => null))?.rect
+    if (!picture) return null
+    // The page may have scrolled in the meantime, and something typed with it. It hears of that a frame or two after the
+    // window has shown it.
+    await sleep(SCROLL_MS)
+    const now = (await look().catch(() => null))?.rect
     return now && now.x === rect.x && now.y === rect.y && now.width === rect.width && now.height === rect.height ? picture : null
   }
 
-  /** From the frame that was clicked outwards, until the page itself: one more round for each frame of another origin. */
-  private async read(node: number, session: string | undefined): Promise<{ element: PointedElement; rect: PickRect | null }> {
+  /**
+   * From the frame that was clicked outwards, until the page itself: one more round for each frame of another origin.
+   * again: only for the place, the element was read before.
+   */
+  private async read(node: number, session: string | undefined, again: boolean): Promise<{ element: PointedElement; rect: PickRect | null }> {
     const top = frameOf(await this.send('Page.getFrameTree'))
     const origin = originOf(top.url)
     const offset = { x: 0, y: 0, known: true }
@@ -342,22 +349,31 @@ export class PointPicker {
       const child = at.session === undefined ? undefined : this.children.get(at.session)
       if (at.session !== undefined && !child) throw new Error('the frame is gone')
       let owner: number | null = null
+      let view: Promise<unknown> | undefined
       const object = await this.resolve(at.node, child?.frame ?? top.id, at.session)
       try {
         // The frame of a page from elsewhere stands for all of it: what is in it is not the project's to change.
         const el = objectOf(await this.call(LIFT, object, [origin, round === 0], at.session, false))
-        const data = rec(await this.call(READ, el, [origin, top.url], at.session, true))
+        // Asked together: a busy page answers only between two pieces of its own work, and here every question would wait
+        // for its own turn. The page still answers them in this order.
+        const reading = this.call(READ, el, [origin, top.url], at.session, true)
+        const typing = this.options.capture && !typed ? this.call(TYPED, el, [found !== null], at.session, true) : Promise.resolve(false)
+        const boxing: Promise<PickRect | null> | null = found ? null : this.boxOf(el, at.session)
+        if (at.session === undefined) view = this.send('Page.getLayoutMetrics').catch(() => null)
+        // For when the element can't be read or is not the project's: then nobody waits for this one.
+        typing.catch(() => undefined)
+        const data = rec(await reading)
         if (data.foreign === true) {
           found = null
           typed = false
           roots.length = 0
         } else {
-          if (this.options.capture) typed ||= (await this.call(TYPED, el, [found !== null], at.session, true)) !== false
+          if ((await typing) !== false) typed = true
           const levels = rootsOf(data.roots)
-          const picks = await this.call(CHECK, el, [levels.map((r) => r.tries)], at.session, true)
+          const picks = again ? null : await this.call(CHECK, el, [levels.map((r) => r.tries)], at.session, true)
           levels.forEach((r, i) => roots.push({ ...r, pick: Array.isArray(picks) ? picks[i] : undefined }))
           if (!found) {
-            found = { data, box: await this.boxOf(el, at.session) }
+            found = { data, box: await boxing }
             offset.x = offset.y = 0
             offset.known = true
           }
@@ -372,7 +388,7 @@ export class PointPicker {
       }
       if (!child) {
         if (!found) break
-        const rect = typed || !found.box || !offset.known ? null : await this.inWindow({ ...found.box, x: found.box.x + offset.x, y: found.box.y + offset.y })
+        const rect = typed || !found.box || !offset.known ? null : this.inWindow({ ...found.box, x: found.box.x + offset.x, y: found.box.y + offset.y }, await view)
         return { element: this.element(found.data, roots, top.url), rect }
       }
       owner = numberOf(rec(await this.send('DOM.getFrameOwner', { frameId: child.frame }, child.parent)).backendNodeId)
@@ -453,8 +469,8 @@ export class PointPicker {
   }
 
   /** From the page's pixels to the window's, without what is scrolled out of it. */
-  private async inWindow(box: PickRect): Promise<PickRect | null> {
-    const view = rec(rec(await this.send('Page.getLayoutMetrics').catch(() => null)).cssVisualViewport)
+  private inWindow(box: PickRect, metrics: unknown): PickRect | null {
+    const view = rec(rec(metrics).cssVisualViewport)
     const zoom = Number(view.zoom)
     const width = Number(view.clientWidth)
     const height = Number(view.clientHeight)

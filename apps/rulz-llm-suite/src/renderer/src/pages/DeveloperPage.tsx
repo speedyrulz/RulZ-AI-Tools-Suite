@@ -1,8 +1,10 @@
 import { ArrowUp, Check, CodeXml, Copy, Eraser, LoaderCircle, Play, Plus, RefreshCw, Square, Trash2 } from 'lucide-react'
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { isBasalt } from '@shared/basalt'
 import { isLocalModel } from '@shared/cloud'
 import { MAX_MODEL_RULES, MAX_RULE_PATTERN, type ModelNameRule } from '@shared/modelRules'
 import type { ApiRequestLog, ApiServerSettings, ModelEntry } from '@shared/types'
+import { BasaltBadge } from '../components/models/BasaltBadge'
 import { Badge, Button, Field, IconButton, Input, NumberInput, Select, Switch, Tooltip } from '../components/ui'
 import { cn, formatDuration, relativeTime } from '../lib/format'
 import { useApp } from '../stores/app'
@@ -201,7 +203,9 @@ export function DeveloperPage() {
   const update = useApp((s) => s.updateSettings)
   const models = useModels((s) => s.models)
   const instances = useModels((s) => s.instances)
-  const { status, log, busy, start, stop, clearLog } = useServer()
+  const status = useServer((s) => s.status)
+  const busy = useServer((s) => s.busy)
+  const { start, stop } = useServer.getState()
   const [draftPort, setDraftPort] = useState<number | null>(settings?.apiServer.port ?? 1234)
 
   useEffect(() => {
@@ -335,7 +339,7 @@ export function DeveloperPage() {
             <Field
               inline
               label="Leave room for the answer"
-              hint="A model that thinks can use a reply's whole token limit for thinking and never answer. On: thinking stops while a quarter of the limit (at least 512 tokens, at most half) is left for the answer. A request that sets a smaller thinking budget itself keeps it"
+              hint="A model that thinks can use a reply's whole token limit for thinking and never answer. On: thinking stops while a quarter of the limit (at least 512 tokens, at most half) is left for the answer. A request that sets a smaller thinking budget itself keeps it. Basalt models always keep this room, whatever is chosen here"
             >
               <Switch checked={s.answerRoom !== false} onCheckedChange={(v) => set('answerRoom', v)} />
             </Field>
@@ -365,6 +369,7 @@ export function DeveloperPage() {
                     return (
                       <div key={i.instanceId} className="flex items-center gap-2 text-xs">
                         <span className="truncate font-medium">{i.modelName}</span>
+                        {isBasalt(i) && <BasaltBadge />}
                         <Badge tone={i.status === 'ready' ? 'ok' : 'accent'}>{i.status === 'ready' ? 'Ready' : i.status === 'loading' ? 'Loading' : 'Stopping'}</Badge>
                         {serverLoaded.has(i.instanceId) ? (
                           <Tooltip content="Loaded by an API request; unloads when idle">
@@ -395,19 +400,56 @@ export function DeveloperPage() {
             <div className="text-[11px] text-faint">
               Endpoints: /v1/models, /v1/chat/completions, /v1/completions, /v1/embeddings, /v1/responses, /v1/messages, plus llama.cpp's /tokenize, /detokenize,
               /apply-template and /props. The model id is the name shown in My Models.
+              {models.some(isBasalt) && ' A Basalt model answers all of them except /v1/embeddings.'}
             </div>
           </div>
         </Card>
       </div>
 
-      <RequestLog log={log} onClear={() => void clearLog()} />
+      <RequestLog />
     </div>
   )
 }
 
-function RequestLog({ log, onClear }: { log: ApiRequestLog[]; onClear: () => void }) {
+/** One request of the log. Only the ones that changed are drawn again: the log is kept at 300 and changes with every request. */
+const RequestRow = memo(function RequestRow({ e, clock, open, onPick }: { e: ApiRequestLog; clock: Intl.DateTimeFormat; open: boolean; onPick: (id: string) => void }) {
+  return (
+    <button
+      aria-expanded={open}
+      aria-controls="request-detail"
+      onClick={() => onPick(e.id)}
+      className={cn('flex w-full items-center gap-2 border-b border-border/60 px-3 py-1.5 text-left hover:bg-hover/50', open && 'bg-hover')}
+    >
+      <span className="w-14 shrink-0 text-faint">{clock.format(e.at)}</span>
+      <span
+        className={cn(
+          'w-8 shrink-0',
+          e.phase !== 'done' ? 'text-accent-text' : (e.status ?? 0) >= 400 ? 'text-danger-text' : 'text-ok'
+        )}
+      >
+        {e.phase === 'loading' ? 'load' : e.phase === 'running' ? '…' : e.status}
+      </span>
+      <span className="min-w-0 flex-1 truncate">
+        {e.method} {e.path}
+        {e.model && <span className="text-faint"> · {e.model}</span>}
+      </span>
+      <span className="shrink-0 text-faint">
+        {e.completionTokens !== undefined && `${e.completionTokens} tok `}
+        {e.tokensPerSecond !== undefined && `${e.tokensPerSecond.toFixed(1)}/s `}
+        {e.durationMs !== undefined && formatDuration(e.durationMs)}
+      </span>
+    </button>
+  )
+})
+
+/** The only part of the page that follows the log. */
+function RequestLog() {
+  const log = useServer((s) => s.log)
   const bottom = useRef<HTMLDivElement>(null)
   const [selected, setSelected] = useState<string | null>(null)
+  const pick = useCallback((id: string) => setSelected((cur) => (cur === id ? null : id)), [])
+  // toLocaleTimeString makes a new formatter for each call, which was most of the time a row took.
+  const clock = useMemo(() => new Intl.DateTimeFormat([], { hour: 'numeric', minute: 'numeric', second: 'numeric', hour12: false }), [])
   // Keyed on the newest entry: the log is capped, so its length stops changing once it is full.
   // Block body: scrollIntoView returns a Promise in current Chromium, which React would treat as a cleanup.
   const newest = log.at(-1)?.id
@@ -421,39 +463,14 @@ function RequestLog({ log, onClear }: { log: ApiRequestLog[]; onClear: () => voi
         <span className="text-sm font-medium">Requests</span>
         <span className="text-xs text-faint">{log.length}</span>
         <div className="flex-1" />
-        <IconButton size="sm" label="Clear" onClick={onClear}>
+        <IconButton size="sm" label="Clear" onClick={() => void useServer.getState().clearLog()}>
           <Eraser size={14} />
         </IconButton>
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto font-mono text-[11px]">
         {log.length === 0 && <div className="p-4 text-faint">No requests yet.</div>}
         {log.map((e) => (
-          <button
-            key={e.id}
-            aria-expanded={selected === e.id}
-            aria-controls="request-detail"
-            onClick={() => setSelected(e.id === selected ? null : e.id)}
-            className={cn('flex w-full items-center gap-2 border-b border-border/60 px-3 py-1.5 text-left hover:bg-hover/50', selected === e.id && 'bg-hover')}
-          >
-            <span className="w-14 shrink-0 text-faint">{new Date(e.at).toLocaleTimeString([], { hour12: false })}</span>
-            <span
-              className={cn(
-                'w-8 shrink-0',
-                e.phase !== 'done' ? 'text-accent-text' : (e.status ?? 0) >= 400 ? 'text-danger-text' : 'text-ok'
-              )}
-            >
-              {e.phase === 'loading' ? 'load' : e.phase === 'running' ? '…' : e.status}
-            </span>
-            <span className="min-w-0 flex-1 truncate">
-              {e.method} {e.path}
-              {e.model && <span className="text-faint"> · {e.model}</span>}
-            </span>
-            <span className="shrink-0 text-faint">
-              {e.completionTokens !== undefined && `${e.completionTokens} tok `}
-              {e.tokensPerSecond !== undefined && `${e.tokensPerSecond.toFixed(1)}/s `}
-              {e.durationMs !== undefined && formatDuration(e.durationMs)}
-            </span>
-          </button>
+          <RequestRow key={e.id} e={e} clock={clock} open={selected === e.id} onPick={pick} />
         ))}
         <div ref={bottom} />
       </div>

@@ -9,6 +9,9 @@ export interface TriggerCandidate {
 }
 
 const regexCache = new Map<string, RegExp | null>()
+// One request looks for every name, alias and trigger word of the story bible, so a cache with room for fewer is emptied
+// in the middle of each one and saves nothing. (Each of these small patterns takes about 4 KB.)
+const REGEX_CACHE_MAX = 5000
 
 // Chinese and Japanese are written without spaces, and Korean puts its particles right after a word, so a letter of
 // these scripts beside a name does not make it another word.
@@ -47,7 +50,7 @@ function phraseRegex(phrase: string): RegExp | null {
     const letters = [...words.join('')]
     regex = new RegExp(`${notBefore(letters[0])}${body}${notAfter(letters[letters.length - 1])}`, 'iu')
   }
-  if (regexCache.size > 500) regexCache.clear()
+  if (regexCache.size >= REGEX_CACHE_MAX) regexCache.clear()
   regexCache.set(phrase, regex)
   return regex
 }
@@ -73,10 +76,12 @@ function byOrder(a: TriggerCandidate, b: TriggerCandidate): number {
   return a.entry.name.localeCompare(b.entry.name, 'en') || a.entry.id.localeCompare(b.entry.id, 'en')
 }
 
+/** `links` false: without pass 2, for a caller that has no use for the "via:" entries. It is the slow part. */
 export function matchEntries(
   entries: BibleEntry[],
   scanText: string,
-  scene: NovelScene | null
+  scene: NovelScene | null,
+  links = true
 ): TriggerCandidate[] {
   const found = new Map<string, TriggerCandidate>()
 
@@ -100,7 +105,7 @@ export function matchEntries(
 
   // Pass 2, depth 1: names and aliases in the bodies of the keyword-matched and sticky entries pull in more
   // entries at half priority. Fixed entries are not scanned, and links are not followed further.
-  const sources = [...found.values()].filter((candidate) => !candidate.fixed)
+  const sources = links ? [...found.values()].filter((candidate) => !candidate.fixed) : []
   for (const source of sources) {
     for (const entry of entries) {
       if (found.has(entry.id)) continue

@@ -201,7 +201,8 @@ export class Watcher {
     const seq = this.changeSeq
     this.resyncing++
     try {
-      const state = await this.link.invoke('projects:current')
+      // Nothing here shows a step's output, and it can be megabytes.
+      const state = await this.link.invoke('projects:current', { outputs: 'none' })
       if (!this.stopped && seq === this.changeSeq) this.apply(state)
     } catch {
       // Not connected any more: the next connection asks again.

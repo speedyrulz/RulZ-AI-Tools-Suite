@@ -23,10 +23,10 @@ export type Match = ReturnType<typeof matchEntries>[number]
 
 /**
  * The entries in the scene. `text` is the whole scene; its beats are looked at too. Links between entries ("via:") are left
- * out. The slow part of a lookup, so it is kept apart from the filter.
+ * out (not even looked for). The slow part of a lookup, so it is kept apart from the filter.
  */
 export function matchScene(entries: BibleEntry[], scene: NovelScene, text: string): Match[] {
-  return matchEntries(entries, `${scene.beats}\n${text}`, scene).filter((m) => !m.reason.startsWith('via:'))
+  return matchEntries(entries, `${scene.beats}\n${text}`, scene, false)
 }
 
 /** The matches by group, narrowed to a name. */

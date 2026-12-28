@@ -844,7 +844,6 @@ def test_detection_caches_buckets_and_downloads(tmp_path):
         mdir.mkdir(parents=True)
         (mdir / "config.json").write_text(json.dumps({"_class_name": cls}))
         assert archs.detect_arch(TrainConfig(model_path=str(mdir.parent)), mdir.parent).name == "minimax_h3"
-        assert HL.is_h3_dir(mdir.parent)
     data = tmp_path / "data"
     data.mkdir()
     Image.new("RGB", (900, 600)).save(data / "a.png")

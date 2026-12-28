@@ -145,8 +145,9 @@ def read_pins(job) -> set[int]:
     raise AssertionError("not reached")
 
 
-def replace(src, dst, *, tries: int = TRIES) -> None:
-    """os.replace, trying again for a moment while another program has one of the files open (Windows)."""
+def replace(src, dst, *, tries: int = TRIES, wait: float = WAIT_SECONDS) -> None:
+    """os.replace, trying again for a moment while another program has one of the files open (Windows): after `wait`
+    seconds, then after twice as long, three times, ..."""
     for attempt in range(tries):
         try:
             os.replace(src, dst)
@@ -154,7 +155,7 @@ def replace(src, dst, *, tries: int = TRIES) -> None:
         except PermissionError:
             if attempt == tries - 1:
                 raise
-            time.sleep(WAIT_SECONDS * (attempt + 1))
+            time.sleep(wait * (attempt + 1))
 
 
 def _write(job, steps: set[int]) -> None:

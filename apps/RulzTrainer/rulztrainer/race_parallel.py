@@ -450,7 +450,7 @@ class RaceParallelMixin:
         self._rp_log(lanes, by_lane, current_lr)
 
     def _rp_log(self, lanes, by_lane, current_lr) -> None:
-        from .trainer import LR_READ_EVERY, RateHistory, format_grad_norm, round_norms
+        from .trainer import LR_READ_EVERY, STATUS_STEP_SECONDS, RateHistory, format_grad_norm, round_norms
 
         elapsed = time.time() - self.rp_t0
         total = self.race.estimate["total"]
@@ -474,7 +474,8 @@ class RaceParallelMixin:
                          format_grad_norm(st["grad_norms"][-1], v.cfg.clip_norm), where,
                          elapsed / max(1, len(self.rp_times)), len(last), sum(last) / len(last))
             if k == 0:  # the Monitor's loss chart follows the first lane
-                self.status.update(step=self.rp_done, total=total, loss=by_lane[v.idx], avg_loss=avg, elapsed=elapsed,
+                self.status.update(every=STATUS_STEP_SECONDS if st["step"] < v.cfg.steps else 0.0,
+                                   step=self.rp_done, total=total, loss=by_lane[v.idx], avg_loss=avg, elapsed=elapsed,
                                    eta=eta, lr=lr_now, losses=losses[-2000:], grad_norm=st["grad_norms"][-1],
                                    grad_norms=round_norms(st["grad_norms"][-2000:]), grad_clip=v.cfg.clip_norm,
                                    step_times=[round(t, 3) for t in self.rp_times[-2000:]], race=self._race_status(),

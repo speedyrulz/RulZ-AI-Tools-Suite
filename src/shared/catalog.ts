@@ -641,7 +641,7 @@ export const CATALOG: CatalogApp[] = [
     receives: { file: 'rulz-receive.json', kinds: ['folder', 'pictures'] },
     jobs: { file: 'rulz-jobs.json', module: 'rulz.jobs', python: '.venv\\Scripts\\python.exe', kinds: ['prepare'] },
     notes: [
-      'Setup installs the app’s Python packages (about 250 MB).',
+      'Setup installs the app’s Python packages (about 160 MB to download, 440 MB on disk).',
       'Best quality JPEG mode is optional: the first time you pick it, the app offers to install CUDA PyTorch ' +
         '(about 3 GB) and download the FBCNN model (288 MB) into %LOCALAPPDATA%\\RulZ\\Image Preparer.',
       'Auto crop is optional too: the first time you use it, the app offers to install CUDA PyTorch (shared with ' +

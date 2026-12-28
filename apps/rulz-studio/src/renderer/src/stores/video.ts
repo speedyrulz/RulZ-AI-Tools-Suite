@@ -1,4 +1,5 @@
-import { MAX_SEED, type BatchRequest, type ClipInfo, type GpuChoice, type InputInfo, type JobSettings, type LibraryItem, type LoraInfo, type ParamKey, type RecipeCheck, type RecipeSummary } from '@shared/types'
+import type { WindowItem } from '@shared/ipc'
+import { MAX_SEED, type BatchRequest, type ClipInfo, type GpuChoice, type InputInfo, type JobSettings, type LoraInfo, type ParamKey, type RecipeCheck, type RecipeSummary } from '@shared/types'
 import { EXTEND_DEFAULT_FRAMES, EXTEND_MIN_FRAMES, VIDEO_DEFAULT_SECONDS, extendMaxLength, extendProblem, framesToSeconds, videoFrames } from '@shared/video'
 import { create } from 'zustand'
 import { api } from '../lib/api'
@@ -77,7 +78,7 @@ interface VideoState {
   /** The batch is the prompt helper's variations: its clips are told apart by prompt, not by seed. */
   byPrompt: boolean
   /** The clips of `batchId` as the library has them now, oldest first. */
-  batchClips: LibraryItem[]
+  batchClips: WindowItem[]
   /** Clips of this batch were filed and none is left: they were deleted. */
   batchGone: boolean
   keeping: boolean
@@ -106,9 +107,9 @@ interface VideoState {
   setLoraTriggers: (file: string, words: string[]) => Promise<void>
   setReference: (info: InputInfo, itemId?: string | null) => void
   pickFile: () => Promise<boolean>
-  openWithPicture: (item: LibraryItem) => Promise<boolean>
+  openWithPicture: (item: WindowItem) => Promise<boolean>
   /** Gallery "Extend": copies the clip into the input store and opens extend mode with it and the clip's settings. */
-  openWithClip: (item: LibraryItem) => Promise<boolean>
+  openWithClip: (item: WindowItem) => Promise<boolean>
   runCheck: () => Promise<RecipeCheck[] | null>
   buildSettings: (seed: number) => JobSettings | null
   /** Why Generate is off, or null. */
@@ -116,8 +117,8 @@ interface VideoState {
   generate: () => Promise<boolean>
   /** M5: one clip per prompt (the prompt helper's variations), as one batch. */
   generateVariations: (prompts: string[]) => Promise<boolean>
-  applyItem: (item: LibraryItem) => Promise<void>
-  sameWithNewSeed: (item: LibraryItem) => Promise<boolean>
+  applyItem: (item: WindowItem) => Promise<void>
+  sameWithNewSeed: (item: WindowItem) => Promise<boolean>
 }
 
 function defaultsOf(recipe: RecipeSummary | undefined): { width: number; height: number; knots: string } {

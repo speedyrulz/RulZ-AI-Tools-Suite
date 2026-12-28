@@ -58,9 +58,7 @@ packages: `licenses\_bundled-distributions.txt` in the built folder lists the pa
 | psutil | 7.2.2 | BSD-3-Clause | `licenses\psutil\` | |
 | Pygments | 2.20.0 | BSD-2-Clause | `licenses\Pygments\` | |
 | pyinstaller | 6.22.3 | GPL-2.0-or-later WITH Bootloader-exception | `licenses\pyinstaller\` | Bootloader is embedded in both `RulZ Pose and Body Match.exe` and `posematch.exe`. The Bootloader Exception allows distributing built executables without GPL restriction on the combined program; run-time hooks and additional run-time modules are Apache-2.0. |
-| PySide6 | 6.12.0 | LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only | `licenses\PySide6\` | Python bindings for Qt 6 (used under LGPL-3.0). The wheel only ships `LicenseRef-Qt-Commercial.txt`, so the LGPL-3.0 text itself is not in the folder yet; it must be added before the folder is given to anyone else. |
-| PySide6_Addons | 6.12.0 | LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only | `licenses\PySide6_Addons\` | Qt 6 add-on modules (LGPL-3.0); see `licenses\PySide6_Addons\`. |
-| PySide6_Essentials | 6.12.0 | LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only | `licenses\PySide6_Essentials\` | Qt 6 core libraries (`Qt6Core.dll`, `Qt6Gui.dll`, `Qt6Widgets.dll`, `Qt6Quick.dll`, `Qt6Qml.dll`, LGPL-3.0); also bundles `opengl32sw.dll` (license not settled in copied files; see `licenses\PySide6_Essentials\`). |
+| PySide6_Essentials | 6.12.0 | LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only | `licenses\PySide6_Essentials\` | Python bindings for Qt 6 (used under LGPL-3.0) and Qt 6 core libraries (`Qt6Core.dll`, `Qt6Gui.dll`, `Qt6Widgets.dll`, `Qt6Quick.dll`, `Qt6Qml.dll`, LGPL-3.0); also bundles `opengl32sw.dll` (license not settled in copied files; see `licenses\PySide6_Essentials\`). The wheel only ships `LicenseRef-Qt-Commercial.txt`, so the LGPL-3.0 text itself is not in the folder yet; it must be added before the folder is given to anyone else. |
 | PyYAML | 6.0.3 | MIT | `licenses\PyYAML\` | |
 | requests | 2.34.2 | Apache-2.0 | `licenses\requests\` | |
 | rich | 15.0.0 | MIT | `licenses\rich\` | |

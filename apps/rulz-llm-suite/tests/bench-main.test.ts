@@ -5,13 +5,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   aboutAsFast,
   axisValueLabel,
+  BENCH_PROMPT_DEFAULTS,
   BENCH_SEED,
   BENCH_TEXT_KINDS,
   benchBuildLabels,
   benchRequestProblem,
   bestResult,
   comboConfig,
+  comboCount,
   comboLabel,
+  expandCombos,
   headlineOf,
   headlineSpread,
   isNoisy,
@@ -640,6 +643,7 @@ describe('BenchmarkRunner', () => {
       const withDraft = harness({ draftFor: () => ({ path: 'd.gguf', sizeBytes: 1 }) })
       await expect(withDraft.runner.start(request([{ key: 'draft', values: ['off', 3] }]))).resolves.toBeTruthy()
       await withDraft.runner.stop()
+      await expect(harness().runner.start(request([{ key: 'draftPMin', values: [null, 0.4] }]))).rejects.toThrow('The minimum draft confidence needs a draft for this model, and there is none.')
     })
   })
 
@@ -1035,6 +1039,35 @@ function repeatedPassages(words: string[], n: number): number {
   return repeats
 }
 
+describe('draft length and minimum confidence together', () => {
+  const draft: BenchAxis = { key: 'draft', values: ['off', 2, 7] }
+  const pMin: BenchAxis = { key: 'draftPMin', values: [null, 0.35, 0.45] }
+
+  it('measures "off" once, whichever of the two comes first', () => {
+    const want = [{ draft: 'off' }, ...[2, 7].flatMap((d) => pMin.values.map((p) => ({ draft: d, draftPMin: p })))]
+    expect(expandCombos([draft, pMin])).toEqual(want)
+    const other = expandCombos([pMin, draft])
+    expect(other).toHaveLength(want.length)
+    expect(other).toEqual(expect.arrayContaining(want))
+  })
+  it('counts the combinations it makes', () => {
+    const cache: BenchAxis = { key: 'cacheType', values: ['f16', 'q8_0'] }
+    const lists: BenchAxis[][] = [[], [draft], [pMin], [draft, pMin], [cache, pMin, draft], [{ key: 'draft', values: ['off'] }, pMin, cache], [{ key: 'draft', values: [2, 7] }, pMin], [draft, { key: 'draftPMin', values: [] }]]
+    for (const axes of lists) expect(comboCount(axes), JSON.stringify(axes)).toBe(expandCombos(axes).length)
+    expect(comboCount([cache, draft, pMin])).toBe(14)
+  })
+  it('loads each one with its own values', async () => {
+    const h = harness({ draftFor: () => ({ path: 'd.gguf', sizeBytes: 1, kind: 'dflash' }) })
+    await h.runner.start(request([draft, pMin]))
+    await finish(h)
+    expect(h.loads.map((c) => [c.useDraft, c.useDraft ? c.draftTokens : null, c.useDraft ? c.draftPMin : null])).toEqual([
+      [false, null, null],
+      [true, 2, null], [true, 2, 0.35], [true, 2, 0.45],
+      [true, 7, null], [true, 7, 0.35], [true, 7, 0.45]
+    ]) // prettier-ignore
+  })
+})
+
 describe('the text of the prompts', () => {
   describe('the padding', () => {
     it('is the same text every time, and a longer padding starts with the shorter one', () => {
@@ -1108,14 +1141,14 @@ describe('the text of the prompts', () => {
     })
     it('keeps each tail to a few hundred tokens, so it fits the shortest prompt', () => {
       // About four characters to a token; the shortest prompt is 512 tokens.
-      for (const text of [kindFrame('structured').after, kindFrame('prose').after, plainChatFrame().before + plainChatFrame().after, chatMl(chatMessages())])
+      for (const text of [kindFrame('structured').after, kindFrame('prose').after, kindFrame('copy').before + kindFrame('copy').after, plainChatFrame().before + plainChatFrame().after, chatMl(chatMessages())])
         expect(text.length / 4).toBeLessThan(400)
     })
   })
 })
 
 describe('kinds of text in a run', () => {
-  const all = (extra: Partial<BenchmarkRequest['prompt']> = {}): BenchmarkRequest['prompt'] => ({ promptTokens: 512, genTokens: 24, repeats: 2, kinds: [...BENCH_TEXT_KINDS], ...extra })
+  const all = (extra: Partial<BenchmarkRequest['prompt']> = {}): BenchmarkRequest['prompt'] => ({ promptTokens: 512, genTokens: 24, repeats: 2, kinds: [...BENCH_PROMPT_DEFAULTS.kinds], ...extra })
   /** The timed requests (everything after the warm-up) with the kind each one wrote, by its sampling and order. */
   const timedOf = (h: Harness): Array<Record<string, unknown>> => h.completions.slice(1)
 
@@ -1146,6 +1179,34 @@ describe('kinds of text in a run', () => {
     expect(h.templateBodies).toHaveLength(0)
     expect(Object.keys(last(h).results[0].kinds ?? {})).toEqual(['structured', 'prose'])
     expect(last(h).chatLayout).toBeUndefined()
+  })
+
+  it('copying: measured only when asked for, last and at temperature 0, with the notes to copy in the prompt', async () => {
+    // It is the best case for drafting, so it does not lift the headline speed of a run nobody asked it for.
+    expect(BENCH_PROMPT_DEFAULTS.kinds).toEqual(['conversation', 'structured', 'prose'])
+    expect(BENCH_TEXT_KINDS).toEqual([...BENCH_PROMPT_DEFAULTS.kinds, 'copy'])
+    for (const promptTokens of [512, 2048]) {
+      const h = harness()
+      await h.runner.start(request([], { prompt: all({ promptTokens, repeats: 1, kinds: ['copy', 'prose'] }) }))
+      await finish(h)
+      const [prose, copy] = timedOf(h)
+      expect(prose).toMatchObject({ temperature: 0.6, seed: BENCH_SEED })
+      expect(copy.temperature).toBe(0)
+      expect('seed' in copy).toBe(false)
+      expect(Object.keys(last(h).results[0].kinds ?? {})).toEqual(['prose', 'copy'])
+      expect(copy.prompt).toHaveLength(promptTokens)
+      const text = h.detok(copy.prompt)
+      const { before, after } = kindFrame('copy')
+      expect(text.startsWith(before)).toBe(true)
+      expect(text.endsWith(after)).toBe(true)
+      const notes = text.slice(before.length, text.length - after.length)
+      expect(benchPadding(promptTokens * 6).startsWith(notes)).toBe(true)
+      // The copy has begun with the notes' first sentence, and most of the prompt is left to copy.
+      const begun = after.slice(after.lastIndexOf('\n\n') + 2)
+      expect(begun).toMatch(/^[A-Z].*\.$/)
+      expect(notes.startsWith(begun)).toBe(true)
+      expect(notes.length - begun.length).toBeGreaterThan(text.length / 2)
+    }
   })
 
   it('cuts only the padding: every prompt has exactly the wanted length and its tail whole', async () => {
@@ -1614,6 +1675,10 @@ describe('the newer load settings in a benchmark', () => {
     })
     it('sets faster repeated text and the llama.cpp build', () => {
       expect(comboConfig(DEFAULT_LOAD_CONFIG, { ngramSuffix: true }).ngramSuffix).toBe(true)
+      // A varied confidence is measured with the draft on; its length stays what the base settings say.
+      expect(comboConfig({ ...DEFAULT_LOAD_CONFIG, useDraft: false }, { draftPMin: 0.4 })).toMatchObject({ useDraft: true, draftPMin: 0.4, draftTokens: 'auto' })
+      expect(comboConfig({ ...DEFAULT_LOAD_CONFIG, draftPMin: 0.6 }, { draft: 7, draftPMin: null })).toMatchObject({ useDraft: true, draftPMin: null, draftTokens: 7 })
+      expect(comboConfig(DEFAULT_LOAD_CONFIG, { draft: 'off', draftPMin: 0.4 }).useDraft).toBe(false)
       expect(comboConfig({ ...DEFAULT_LOAD_CONFIG, ngramSuffix: true }, { ngramSuffix: false }).ngramSuffix).toBe(false)
       expect(comboConfig(DEFAULT_LOAD_CONFIG, { engineDir: 'C:/engines/b13500' }).engineDir).toBe('C:/engines/b13500')
       expect(comboConfig({ ...DEFAULT_LOAD_CONFIG, engineDir: 'C:/engines/b13500' }, { engineDir: '' }).engineDir).toBe('')
@@ -1631,6 +1696,7 @@ describe('the newer load settings in a benchmark', () => {
       expect(validAxisValue('cpuMoe', 'cache')).toBe(true)
       expect(validAxisValue('ngramSuffix', true)).toBe(true)
       expect(validAxisValue('ngramSuffix', false)).toBe(true)
+      for (const v of [null, 0, 0.35, 1]) expect(validAxisValue('draftPMin', v), String(v)).toBe(true)
       expect(validAxisValue('engineDir', '')).toBe(true)
       expect(validAxisValue('engineDir', 'C:/engines/b13500')).toBe(true)
       expect(validAxisValue('gpus', { mode: 'auto' })).toBe(true)
@@ -1642,6 +1708,7 @@ describe('the newer load settings in a benchmark', () => {
       expect(validAxisValue('cpuMoe', 'cacheish')).toBe(false)
       expect(validAxisValue('ngramSuffix', 'on')).toBe(false)
       expect(validAxisValue('ngramSuffix', 1)).toBe(false)
+      for (const v of [-0.1, 1.01, NaN, '0.4', 'off', undefined]) expect(validAxisValue('draftPMin', v), String(v)).toBe(false)
       expect(validAxisValue('engineDir', 3)).toBe(false)
       expect(validAxisValue('engineDir', null)).toBe(false)
       expect(validAxisValue('engineDir', 'x'.repeat(1001))).toBe(false)
@@ -1693,6 +1760,8 @@ describe('the newer load settings in a benchmark', () => {
   describe('how results are named', () => {
     it('names a GPU spread, the cache, repeated text and a build', () => {
       expect(axisValueLabel('gpus', { mode: 'auto' })).toBe('all GPUs')
+      expect(comboLabel({ draft: 7, draftPMin: 0.35 })).toBe('Draft tokens 7 · Minimum draft confidence 0.35')
+      expect(comboLabel({ draftPMin: null })).toBe('Minimum draft confidence default')
       expect(axisValueLabel('gpus', { mode: 'single', gpu: 1 })).toBe('only GPU 1')
       expect(axisValueLabel('gpus', { mode: 'fill', gpu: 1, limitGb: 12.5 })).toBe('fill GPU 1 to 12.5 GB')
       expect(axisValueLabel('gpus', { mode: 'fill', gpu: 0, limitGb: null })).toBe('fill GPU 0 (auto limit)')

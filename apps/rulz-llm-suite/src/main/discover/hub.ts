@@ -1,7 +1,7 @@
 // Hugging Face Hub requests for the Discover page: search, a repository's file list, and one request function that
 // follows redirects by hand so the token is only ever sent to huggingface.co. No Electron here; `fetch` is injected.
 import { BAD_HF_TOKEN, isSendable } from '../remote/secrets'
-import type { DiscoverRepo, DiscoverSearchRequest, DiscoverSearchResult, DiscoverSort } from '@shared/discover'
+import type { DiscoverFormat, DiscoverRepo, DiscoverSearchRequest, DiscoverSearchResult, DiscoverSort } from '@shared/discover'
 
 export type FetchFn = typeof fetch
 
@@ -136,20 +136,30 @@ const SORTS: readonly DiscoverSort[] = ['downloads', 'lastModified', 'likes']
 const CURSOR_RE = /^[A-Za-z0-9%_=+/.~-]{1,4000}$/
 export const MAX_QUERY = 200
 
-export function cleanSearch(raw: unknown): { query: string; sort: DiscoverSort; limit: number; cursor: string | null } {
+export interface CleanSearch {
+  query: string
+  format: DiscoverFormat
+  sort: DiscoverSort
+  limit: number
+  cursor: string | null
+}
+
+export function cleanSearch(raw: unknown): CleanSearch {
   const r = (raw ?? {}) as Partial<DiscoverSearchRequest>
   const query = typeof r.query === 'string' ? r.query.trim() : ''
   if (query.length > MAX_QUERY) throw new Error('The search text is too long.')
+  const format: DiscoverFormat = r.format === 'basalt' ? 'basalt' : 'gguf'
   const sort = SORTS.includes(r.sort as DiscoverSort) ? (r.sort as DiscoverSort) : 'downloads'
   const limit = typeof r.limit === 'number' && Number.isFinite(r.limit) ? Math.min(100, Math.max(1, Math.floor(r.limit))) : 30
   const cursor = typeof r.cursor === 'string' && r.cursor ? r.cursor : null
   if (cursor && !CURSOR_RE.test(cursor)) throw new Error('The page marker is not valid.')
-  return { query, sort, limit, cursor }
+  return { query, format, sort, limit, cursor }
 }
 
-export function searchUrl(req: { query: string; sort: DiscoverSort; limit: number; cursor: string | null }): string {
+export function searchUrl(req: CleanSearch): string {
   const p = new URLSearchParams()
-  p.set('filter', 'gguf')
+  // The Hub's tag for the format. It sets "gguf" itself; "basalt" comes from the authors, so a few of those hold no pack.
+  p.set('filter', req.format)
   if (req.query) p.set('search', req.query)
   p.set('sort', req.sort)
   p.set('direction', '-1')

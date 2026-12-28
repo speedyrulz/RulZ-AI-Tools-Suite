@@ -5,13 +5,21 @@ click, keep it up to date and start it, all from one window.
 
 ![The launcher's home page](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/docs/screenshots/home-dark.png)
 
-**Latest version: 1.62.3**, with fixes from an audit of its screens. Since 1.62.1 the health check also reads the CUDA version of newer NVIDIA drivers. Since 1.62.0 Workflows (preview) can train and test on a rented vast.ai machine, within a spending limit you type. It needs RulZ AI Trainer 5.26.0. 1.61.0 can update an app that is open, install the apps of a settings backup, warn about vast.ai credit and keep the PC awake during jobs.
+**Latest version: 1.62.11**. Since 1.62.6 it has speed fixes from an audit. Since 1.62.3 it has fixes from an audit of its screens. Since 1.62.1 the health check also reads the CUDA version of newer NVIDIA drivers. Since 1.62.0 Workflows (preview) can train and test on a rented vast.ai machine, within a spending limit you type. It needs RulZ AI Trainer 5.26.0. 1.61.0 can update an app that is open, install the apps of a settings backup, warn about vast.ai credit and keep the PC awake during jobs.
 
 What changed in every version is in the [release history](Settings-and-Launcher-Updates#release-history).
 
 <details>
 <summary>What changed in recent launcher versions</summary>
 
+- **1.62.11**: updated description of RulZ Model Merger.
+- **1.62.10**: corrected install size of RulZ Image Preparer.
+- **1.62.9**: speed fixes from an audit: the page of an app with a long guide shows its beginning at once.
+- **1.62.8**: updated descriptions of RulZ AI Trainer and RulZ LLM Trainer.
+- **1.62.7**: updated description of RulZ Simple Video Clip Extractor.
+- **1.62.6**: speed fixes from an audit: app pages with a long guide open with a shorter pause, and installs and Workflows (preview) take less work in the background.
+- **1.62.5**: updated descriptions of three apps.
+- **1.62.4**: updated descriptions of RulZ Image Grid and RulZ Image Crawler.
 - **1.62.3**: fixes from an audit of the screens: **Close** in Workflows (preview) asks first, and the install dialog names what is missing.
 - **1.62.2**: fixes from an audit: installs and updates no longer hang on a full drive, and a settings backup no longer freezes the window.
 - **1.62.1**: the health check also reads the CUDA version of newer NVIDIA drivers, so it can compare the installed PyTorch with it.
@@ -178,7 +186,7 @@ Click an app's name for its guide. The sidebar on the right lists every page of 
 | [RulZ Image Grid](Image-Grid) | Images | Lays pictures out in a labelled grid and saves it as one image |
 | [RulZ Pose and Body Match](Pose-Match) | Images | Ranks reference images by how closely the body pose matches an input image |
 | [RulZ Simple Video Clip Extractor](Clip-Extractor) | Video | Cuts frame-accurate clips, losslessly or with NVENC, and repairs lens distortion |
-| [RulZ LLM Suite](LLM-Suite) | LLM | Runs local language models with llama.cpp: chat, tools, writing, reverse engineering, an API server and models on rented GPUs |
+| [RulZ LLM Suite](LLM-Suite) | LLM | Runs local language models with llama.cpp or Basalt: chat, tools, writing, reverse engineering, an API server and models on rented GPUs |
 | [RulZ Coding Agent](Coding-Agent) | LLM | Describe an app in plain English and a local model builds it |
 | [RulZ ComfyUI Launcher](ComfyUI-Launcher) | ComfyUI | Starts and stops ComfyUI servers in WSL or on Windows |
 | [RulZ Model Merger](Model-Merger) | ComfyUI | Merges, bakes and quantizes models through ComfyUI and compares the results in sample grids |

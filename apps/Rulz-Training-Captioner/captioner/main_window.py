@@ -381,7 +381,7 @@ class MainWindow(QMainWindow):
                         "without the extension (underscores become spaces), {trigger} the Trigger word below. "
                         "They work in both prompts, the prefix and the suffix. Any other {text} stays as written.")
         v.addWidget(hint)
-        row = self.prompt_buttons = QHBoxLayout()
+        row = QHBoxLayout()
         self.prompt_button = {}
         for text, slot in (("Save", self.save_prompt), ("Save As…", self.save_prompt_as), ("Delete", self.delete_prompt),
                            ("Preview", self.preview_prompt)):
@@ -409,7 +409,7 @@ class MainWindow(QMainWindow):
         v.addLayout(row)
         self._build_second(v)
         v.addWidget(self._section("OUTPUT", "Output"))
-        form = self.prompt_form = QFormLayout()
+        form = QFormLayout()
         self.trigger = QLineEdit(self.s["trigger"])
         self.trigger.setPlaceholderText("e.g. ohwx")
         self.trigger.setToolTip("Fills {trigger} in the prompts, the prefix and suffix, and the required words.")
@@ -782,7 +782,8 @@ class MainWindow(QMainWindow):
             return
         # the prompt that is selected may be saved over, as with Save; another one only after a question
         if name != current and any(p["name"] == name for p in self.prompts) and QMessageBox.question(
-                self, "Save prompt", f"Replace the saved prompt '{name}'?") != QMessageBox.Yes:
+                self, "Save prompt", f"Replace the saved prompt '{name}'? This cannot be undone.",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
             return
         entry = {"name": name, "system": self.sys_edit.toPlainText(), "user": self.user_edit.toPlainText().strip()}
         if remember:
@@ -800,7 +801,9 @@ class MainWindow(QMainWindow):
 
     def delete_prompt(self):
         i = self.prompt_combo.currentIndex()
-        if i < 0 or QMessageBox.question(self, "Delete prompt", f"Delete '{self.prompts[i]['name']}'?") != QMessageBox.Yes:
+        if i < 0 or QMessageBox.question(
+                self, "Delete prompt", f"Delete '{self.prompts[i]['name']}'? This cannot be undone.",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
             return
         del self.prompts[i]
         self._save_prompts()
@@ -986,7 +989,9 @@ class MainWindow(QMainWindow):
         if self._send_checking:
             return None, "The folder is being looked at."
         try:
-            common = os.path.commonpath([os.path.dirname(os.path.abspath(it["path"])) for it in self.model.items])
+            # (one image of each folder: this runs each time the menu opens, and 20,000 images took 0.2 s)
+            one = {os.path.dirname(it["path"]): it["path"] for it in self.model.items}
+            common = os.path.commonpath([os.path.dirname(os.path.abspath(p)) for p in one.values()])
         except ValueError:  # other drives
             common = ""
         if not common or not os.path.splitdrive(common)[1].strip("\\/"):
@@ -1092,7 +1097,7 @@ class MainWindow(QMainWindow):
     def _ask_drop(self, title, ask, left):
         names = "\n".join(os.path.basename(p) for p in left[:5]) + ("\n…" if len(left) > 5 else "")
         return QMessageBox.question(self, title, f"{len(left)} caption(s) you typed could not be saved:\n\n{names}"
-                                    f"\n\n{ask}") == QMessageBox.Yes
+                                    f"\n\n{ask}", QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes
 
     def send_folder_to_trainer(self):
         """File > Send folder to RulZ AI Trainer: the folder the listed images lie in. The Trainer reads the whole
@@ -1232,7 +1237,9 @@ class MainWindow(QMainWindow):
                 self.terms_panel.clear_filter()  # nothing is left with that tag
 
     def clear_list(self):
-        if (self.model.items or self.adding) and QMessageBox.question(self, "Clear list", "Remove all images from the list?\n(Files on disk are not touched.)") == QMessageBox.Yes:
+        if (self.model.items or self.adding) and QMessageBox.question(
+                self, "Clear list", "Remove all images from the list?\n(Files on disk are not touched.)",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes:
             if not self._save_open_editors():  # the text typed there would go with the list
                 self.statusBar().showMessage("The list was not cleared: a caption could not be saved", 8000)
                 return
@@ -1428,7 +1435,9 @@ class MainWindow(QMainWindow):
         rows = self._selected_rows()
         if self._edit_refused():
             return
-        if not rows or QMessageBox.question(self, "Clear captions", f"Empty the caption of {len(rows)} image(s)?") != QMessageBox.Yes:
+        if not rows or QMessageBox.question(
+                self, "Clear captions", f"Empty the caption of {len(rows)} image(s)?",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
             return
         result = self._apply_changes([(r, "") for r in rows], "clear captions")
         if result is None:
@@ -2071,8 +2080,8 @@ class MainWindow(QMainWindow):
         if self.engine.active and self.run_managed:
             if QMessageBox.question(self, "Stop servers", (
                     "Captions are being checked against the image on these servers. Stop the check and the servers?"
-                    if self.check_run else "Captioning is running on these servers. Stop captioning and the servers?")
-                    ) != QMessageBox.Yes:
+                    if self.check_run else "Captioning is running on these servers. Stop captioning and the servers?"),
+                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
                 return
             self._no_job_note()
             self.engine.cancel()  # first, so the dropped connections count as stopped, not failed
@@ -2994,7 +3003,8 @@ class MainWindow(QMainWindow):
         # also while the model still loads for a job that waits for it
         if (self.engine.active or self.pending_job) and QMessageBox.question(
                 self, "Quit", "Captions are being checked against the image. Quit anyway? What was found so far is "
-                "kept." if self.check_run else "Captioning is in progress. Quit anyway?") != QMessageBox.Yes:
+                "kept." if self.check_run else "Captioning is in progress. Quit anyway?",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
             e.ignore()
             return
         if self.vast.active:
@@ -3003,7 +3013,8 @@ class MainWindow(QMainWindow):
                     f"captioning, then stops itself {vast.IDLE_MINUTES} minutes after the last contact from this "
                     "app (its disk, with the captions, keeps billing until you destroy it). Next time the app "
                     "starts it offers to download the captions. If the instance is still starting, it is "
-                    "destroyed instead (nothing of yours is on it yet).") != QMessageBox.Yes:
+                    "destroyed instead (nothing of yours is on it yet).",
+                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
                 e.ignore()
                 return
         if not self._typed_done():  # before anything is stopped
@@ -3222,7 +3233,8 @@ class MainWindow(QMainWindow):
                                 "you paste one).")
             return
         if clicked is destroy and QMessageBox.question(
-                self, "Destroy instance", "Destroy the instance? Captions not yet on this PC are lost.") != QMessageBox.Yes:
+                self, "Destroy instance", "Destroy the instance? Captions not yet on this PC are lost.",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
             return
         self._recover_vast(run, key, "destroy" if clicked is destroy else "download")
 
@@ -3319,7 +3331,8 @@ class MainWindow(QMainWindow):
         if clicked is forget:
             if QMessageBox.question(
                     self, "Forget this run", f"Have you checked the vast.ai console for an instance labelled "
-                    f"{run['label']} and destroyed it if it was there? The app will not look for it again.") \
+                    f"{run['label']} and destroyed it if it was there? The app will not look for it again.",
+                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No) \
                     == QMessageBox.Yes:
                 vast.forget_run(run)
                 self._log(f"vast.ai: run {run['label']} forgotten (checked in the vast.ai console by you)")

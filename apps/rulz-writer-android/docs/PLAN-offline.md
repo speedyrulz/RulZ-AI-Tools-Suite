@@ -41,10 +41,14 @@ Rule A: a copy record's text and hash always come from one answer of the compute
 ## 2. Keeping the copy up to date (`src/stores/offline.ts`)
 
 - On by default, for every project opened on this phone. Settings has a switch and "Delete the copies" (drafts stay).
-- Project state: written each time the project store gets one from the computer. Project list: written with each list.
+- Project state: written when the project store gets one from the computer that differs from the record. One that only has
+  other word counts (as after every save of a scene) is written up to 30 seconds later, or when the project or the app is
+  left. Project list: written with each list.
 - Files: after opening a project or reconnecting, in the background, two at a time: files with no record, files whose
   word count differs from the record's, files a change event named; all files when the last full pass is over 30 minutes
   old. Files gone from the project are removed from the copy. A pass stops when the connection or project changes.
+  The read names the hash of the copy, and a computer that still has that text answers without it (one with an older
+  RulZ LLM Suite sends the file).
 - The editors are watched through a store subscription (as goals does): a buffer that holds nothing unconfirmed puts its
   saved text and hash in the copy.
 - A stale copy costs a conflict question later, never text.

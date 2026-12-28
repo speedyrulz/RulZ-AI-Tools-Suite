@@ -270,7 +270,7 @@ def publish_preview(run_dir: str | Path, lora: str, repo: str, samples: bool, ri
 
 def build() -> None:
     st = state.get()
-    view: dict[str, Any] = {"runs": [], "job": None, "painted": None, "rows": []}
+    view: dict[str, Any] = {"runs": [], "job": None, "painted": None, "grid": None, "rows": []}
     with frame("tryit"):
         page_title("Try it", "Render your own prompts with a checkpoint of a run or a LoRA file, at one or several "
                              "strengths, next to the base model. Runs on this PC's GPU, one job at a time with training.")
@@ -389,7 +389,8 @@ def build() -> None:
                         view["rows"].remove(r)
                         prompt_box.remove(e)
 
-                    button("", icon="close", on_click=remove).props("dense flat")
+                    button("", icon="close", on_click=remove).props('dense flat aria-label="Remove this prompt"') \
+                        .tooltip("Remove this prompt")
             view["rows"].append(row)
 
         add_btn.on_click(lambda: prompt_row())
@@ -490,12 +491,31 @@ def build() -> None:
                 jobs_sel.set_value(jobs[0]["path"])
             elif not jobs:
                 results.clear()
-                view["painted"] = None
-                view["paint"] = view.get("paint", 0) + 1
+                view["painted"] = view["grid"] = None
+
+        def new_grid(job: str, workflows: bool) -> dict[str, Any]:
+            """An empty Results card for a job: the lines above the songs, the songs and the workflow buttons. paint
+            fills it."""
+            results.clear()
+            with results:
+                lines = {"error": ui.label("").classes("rz-err text-sm"),
+                         "loras": ui.label("").classes("text-sm rulz-muted"),
+                         "step": ui.label("").classes("text-sm rulz-muted")}
+                songs = ui.column().classes("w-full gap-3")
+                tools = ui.row().classes("gap-2 items-center flex-wrap")
+            for el in (*lines.values(), songs, tools):
+                el.set_visibility(False)
+            return {"job": job, "workflows": workflows, "renders": [], "lines": lines, "songs": songs, "tools": tools,
+                    "strengths": {},  # {label: strength} in the order of the columns
+                    "rows": {},       # {prompt name: its row}
+                    "cells": {},      # {(prompt name, label): its column}
+                    "filled": {},     # {(prompt name, label): its player, or the label that says why there is none}
+                    "buttons": []}    # [(prompt name, strength, button)]
 
         async def paint(job: str | None, status: dict | None = None) -> None:
-            """The renders of a job as a grid: one row per prompt, one player per strength. `status`: the job's, when
-            the caller has just read it."""
+            """The renders of a job as a grid: one row per prompt, one player per strength. A new song of the job on
+            show is added to it; the players that are there stay, so the one you listen to plays on. `status`: the
+            job's, when the caller has just read it."""
             if not job:
                 return
             if status is None:
@@ -503,58 +523,94 @@ def build() -> None:
             if job != jobs_sel.value:  # another job was chosen while reading
                 return
             renders = [r for r in status.get("renders") or [] if isinstance(r, dict)]
-            key = (job, len(renders), status.get("state"))
+            key = (job, renders, status.get("state"))
             if key == view["painted"]:
                 return
             view["painted"] = key
-            view["paint"] = mine = view.get("paint", 0) + 1  # a newer call replaces this one while its players load
-            results.clear()
             run_dir = str(Path(job).parent.parent)
             audio.ROOTS.add(run_dir)
-            family = view.get("family")
-            labels: list[str] = []
-            strengths_of: dict[str, float | None] = {}
+            workflows = bool(status.get("step")) and (status.get("family") or view.get("family")) in WORKFLOW_FAMILIES
+            grid = view["grid"]
+            if grid is None or (grid["job"], grid["workflows"]) != (job, workflows) \
+                    or renders[:len(grid["renders"])] != grid["renders"]:  # another job, or a song on show has changed
+                grid = view["grid"] = new_grid(job, workflows)
+            new = renders[len(grid["renders"]):]
+            grid["renders"] = renders
+
+            loras = [x for x in status.get("loras") or [] if isinstance(x, dict)]
+            for line, text in (
+                    ("error", str(status.get("error") or "")),
+                    ("loras", " + ".join([str(loras[0].get("name"))] + [f"{x.get('name')} at {x.get('strength')}"
+                                                                        for x in loras[1:]]) if loras else ""),
+                    ("step", f"Checkpoint {status['step']}" + (" (weight average)" if status.get("ema") else "")
+                     if status.get("step") else "")):
+                grid["lines"][line].set_text(text)
+                grid["lines"][line].set_visibility(bool(text))
+
+            for r in new:
+                grid["strengths"].setdefault(r["label"], r.get("strength"))
+                if r["name"] not in grid["rows"]:
+                    with grid["songs"]:
+                        ui.label(r["name"]).classes("text-sm rulz-mono")
+                        grid["rows"][r["name"]] = ui.row().classes("w-full gap-3 no-wrap items-start")
+            grid["songs"].set_visibility(bool(grid["rows"]))
+            for name, row in grid["rows"].items():
+                for label, s in grid["strengths"].items():
+                    if (name, label) in grid["cells"]:
+                        continue
+                    with row, ui.column().classes("flex-1 gap-1 min-w-0").mark(f"tryit-{name}-{label}") as cell:
+                        ui.label("Base model" if s is None else f"Strength {s:g}").classes("text-sm")
+                    grid["cells"][name, label] = cell
+            if workflows:
+                add_workflow_buttons(grid, new)
+
+            await load_players(grid, run_dir)
+
+        async def load_players(grid: dict[str, Any], run_dir: str) -> None:
+            """A player in every cell that has a song and none yet."""
+            made = {(r["name"], r["label"]): r for r in reversed(grid["renders"])}  # (two of one place: the first)
+            for place, cell in list(grid["cells"].items()):
+                rel = made[place].get("path") if place in made else None
+                there = grid["filled"].get(place)
+                if rel is None or (there is not None and not isinstance(there, ui.label)):
+                    continue
+                if there is not None:  # a file that could not be read is tried again
+                    cell.remove(there)
+                shown = None
+                grid["filled"][place] = "loading"
+                try:
+                    with cell:
+                        if isinstance(rel, str) and safe_relative(rel):
+                            shown = await audio_player(run_dir, Path(grid["job"]) / rel)
+                        else:  # checked first: status.json may come from a rented machine
+                            shown = ui.label("This render names a file outside the run.").classes("rz-hint")
+                finally:
+                    grid["filled"][place] = shown
+                if view["grid"] is not grid:  # another job was painted while the player loaded
+                    return
+
+        def add_workflow_buttons(grid: dict[str, Any], renders: list[dict]) -> None:
+            """One button per prompt and strength that was rendered, the prompts in the order of the rows."""
+            names = list(grid["rows"])
+
+            def text(name: str, s: float) -> str:  # the prompt is named when there is more than one
+                return "ComfyUI workflow" + (f" at {s:g}" if len(names) == 1 else f": {name} at {s:g}")
+
             for r in renders:
-                if r["label"] not in labels:
-                    labels.append(r["label"])
-                    strengths_of[r["label"]] = r.get("strength")
-            names = list(dict.fromkeys(r["name"] for r in renders))
-            with results:
-                if status.get("error"):
-                    ui.label(status["error"]).classes("rz-err text-sm")
-                loras = [x for x in status.get("loras") or [] if isinstance(x, dict)]
-                if loras:
-                    ui.label(" + ".join([str(loras[0].get("name"))] + [f"{x.get('name')} at {x.get('strength')}"
-                                                                       for x in loras[1:]])).classes("text-sm rulz-muted")
-                if status.get("step"):
-                    ui.label(f"Checkpoint {status['step']}" + (" (weight average)" if status.get("ema") else "")) \
-                        .classes("text-sm rulz-muted")
-                for name in names:
-                    ui.label(name).classes("text-sm rulz-mono")
-                    with ui.row().classes("w-full gap-3 no-wrap items-start"):
-                        for label in labels:
-                            r = next((x for x in renders if x["name"] == name and x["label"] == label), None)
-                            with ui.column().classes("flex-1 gap-1 min-w-0").mark(f"tryit-{name}-{label}"):
-                                s = strengths_of[label]
-                                ui.label("Base model" if s is None else f"Strength {s:g}").classes("text-sm")
-                                rel = r.get("path") if r is not None else None
-                                if rel is not None and not (isinstance(rel, str) and safe_relative(rel)):
-                                    ui.label("This render names a file outside the run.").classes("rz-hint")
-                                elif rel is not None:  # checked first: status.json may come from a rented machine
-                                    await audio_player(run_dir, Path(job) / rel)
-                                    if view["paint"] != mine:
-                                        return
-                if status.get("step") and (status.get("family") or family) in WORKFLOW_FAMILIES:
-                    with ui.row().classes("gap-2 items-center flex-wrap"):
-                        for name in names:  # one button per prompt and strength that was rendered
-                            for r in renders:
-                                s = r.get("strength")
-                                if r["name"] != name or s is None:
-                                    continue
-                                which = f" at {s:g}" if len(names) == 1 else f": {name} at {s:g}"
-                                btn = button("ComfyUI workflow" + which, icon="download").props("dense") \
-                                    .mark(f"tryit-workflow-{name}-{r['label']}")
-                                btn.on_click(lambda _=None, b=btn, v=s, n=name: save_workflow(b, job, v, n))
+                name, s = r["name"], r.get("strength")
+                if s is None:
+                    continue
+                at = sum(names.index(n) <= names.index(name) for n, _, _ in grid["buttons"])
+                with grid["tools"]:
+                    btn = button(text(name, s), icon="download").props("dense") \
+                        .mark(f"tryit-workflow-{name}-{r['label']}")
+                btn.on_click(lambda _=None, b=btn, v=s, n=name: save_workflow(b, grid["job"], v, n))
+                if at < len(grid["buttons"]):
+                    btn.move(target_index=at)
+                grid["buttons"].insert(at, (name, s, btn))
+            for name, s, btn in grid["buttons"]:
+                btn.set_text(text(name, s))
+            grid["tools"].set_visibility(bool(grid["buttons"]))
 
         async def save_workflow(btn: ui.button, job: str, value: float, name: str) -> None:
             btn.disable()
@@ -567,7 +623,7 @@ def build() -> None:
             else:
                 say, text = notify_ok, (f"Saved {path.name} next to the LoRA {lora.name}: copy that LoRA into "
                                         "ComfyUI/models/loras.")
-            # a repaint (the next song, another job) may have deleted the button meanwhile, and its slot with it:
+            # a repaint (another job) may have deleted the button meanwhile, and its slot with it:
             # the message goes through the results box, which stays
             if results.is_deleted:  # the page is gone
                 return
@@ -702,13 +758,14 @@ def build() -> None:
                 return
             where = "a private" if pub_private.value else "a PUBLIC"
             with ui.dialog() as dialog, ui.card():
+                ui.label("Upload to Hugging Face?").classes("text-lg")
                 ui.label(f"Upload {len(got['files'])} files to {where} repository {pub_args()[2]}? A new repository "
                          "is made " + ("private" if pub_private.value else "public") + "; an existing one keeps its "
                          "visibility.")
-                with ui.row():
+                with ui.row().classes("w-full justify-end gap-2"):
+                    button("Cancel", on_click=lambda: dialog.submit(False))
                     button("Upload", icon="cloud_upload", kind="primary", on_click=lambda: dialog.submit(True)) \
                         .mark("publish-confirm")
-                    button("Cancel", on_click=lambda: dialog.submit(False))
             if not await ask(dialog):
                 return
             pub_btn.set_enabled(False)

@@ -1,6 +1,7 @@
 import { CircleAlert, Trash2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
+import { isBasalt } from '@shared/basalt'
 import type { PromptCacheStatus } from '@shared/types'
 import { errorMessage, invoke } from '../../lib/api'
 import { useApp } from '../../stores/app'
@@ -25,6 +26,7 @@ export function FastResumeSection() {
   const update = useApp((s) => s.updateSettings)
   // Files are written when a model goes, so the numbers are read again then.
   const loaded = useModels((s) => s.instances.length)
+  const hasBasalt = useModels((s) => s.models.some(isBasalt))
   const [status, setStatus] = useState<PromptCacheStatus | null>(null)
   const [confirmClear, setConfirmClear] = useState(false)
 
@@ -61,6 +63,7 @@ export function FastResumeSection() {
       >
         <Switch checked={cache.enabled} onCheckedChange={(v) => void update({ promptCache: { ...cache, enabled: v } })} />
       </Field>
+      {hasBasalt && <p className="text-xs text-muted">This is for models that run on llama.cpp. Chats with a Basalt model are not saved.</p>}
       <p className="text-xs text-muted">
         The files hold the text of your chats, unencrypted. Prompts that other apps send through the API server are saved too. Deleting a chat or a Writing project also deletes every file that may hold its text. That can include the saved files of other chats that used the same model; those chats stay and are only processed again.
       </p>

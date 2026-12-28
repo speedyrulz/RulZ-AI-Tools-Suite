@@ -8,7 +8,7 @@ import { findJobApp } from '../../src/runner/apps'
 import { cappedLines, commandEnv } from '../../src/runner/command'
 import { hashFile, logFile, namesIn, readJson, realDisk } from '../../src/runner/files'
 import { cardAnswer, parseCards } from '../../src/runner/gpu'
-import { checkResult, mayHaveJob, readJob, type ResultQuestion } from '../../src/runner/result'
+import { checkResult, readJob, type ResultQuestion } from '../../src/runner/result'
 
 let dir: string
 beforeEach(() => void (dir = mkdtempSync(join(tmpdir(), 'rulz-flow-files-'))))
@@ -116,16 +116,17 @@ describe('the result of a step', () => {
     expect(await check({ out })).toMatch(/is missing/)
   })
 
-  it('a long job that cannot be read counts as one that is open', () => {
+  it('a long job that cannot be read is damaged, not none', () => {
     const job = { contract: 1, key: 'rulz-flow-9f3a51c27be04d18', state: 'started', programs: [{ pid: 4, startedAt: 1_797_780_000_000, exe: 'x.exe' }], rentals: [] }
-    expect([readJob(dir), mayHaveJob(readJob(dir))]).toEqual(['none', false])
+    expect(readJob(dir)).toBe('none')
     const states = ['asked', 'started', 'ended'].map((state) => {
       writeFileSync(join(dir, 'job.json'), JSON.stringify({ ...job, state, programs: state === 'asked' ? [] : job.programs }))
-      return mayHaveJob(readJob(dir))
+      const read = readJob(dir)
+      return typeof read === 'string' ? read : read.state
     })
-    expect(states).toEqual([true, true, false])
+    expect(states).toEqual(['asked', 'started', 'ended'])
     writeFileSync(join(dir, 'job.json'), '{"contract":1')
-    expect([readJob(dir), mayHaveJob(readJob(dir))]).toEqual(['damaged', true])
+    expect(readJob(dir)).toBe('damaged')
   })
 })
 
