@@ -61,8 +61,8 @@ export interface LoadConfig {
   /** Which draft to use: null = the one found with the model, 'builtin' = the model's own MTP layers,
    *  or the path of a draft file anywhere in the models folder. */
   draftFile: string | null
-  /** Tokens to draft per step (--spec-draft-n-max); null = llama.cpp's default. */
-  draftTokens: number | null
+  /** Tokens to draft per step (--spec-draft-n-max); 'auto' = by the kind of draft (AUTO_DRAFT_TOKENS), null = llama.cpp's default. */
+  draftTokens: number | 'auto' | null
   /** Fewest tokens worth drafting (--spec-draft-n-min); null = llama.cpp's default (0). */
   draftMinTokens: number | null
   /** Stop drafting once the draft's confidence falls below this (--spec-draft-p-min); null = default. */

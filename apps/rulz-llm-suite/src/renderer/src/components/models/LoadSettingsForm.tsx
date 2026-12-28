@@ -1,7 +1,7 @@
 import * as Collapsible from '@radix-ui/react-collapsible'
 import { ChevronRight, FolderSearch } from 'lucide-react'
 import { useState } from 'react'
-import { draftFiles, fileName, resolveDraft } from '@shared/draft'
+import { AUTO_DRAFT_TOKENS, draftFiles, draftTokensFor, fileName, resolveDraft } from '@shared/draft'
 import { splitArgs } from '@shared/engineOptions'
 import { isQuantizedKv } from '@shared/kv'
 import { breakersToText, textToBreakers } from '@shared/variety'
@@ -373,8 +373,24 @@ export function LoadSettingsForm({
                   </Select>
                 </Field>
               )}
-              <Field inline label="Draft tokens per step" hint="Most tokens drafted at once; 2 is a good default, empty = llama.cpp's 3">
-                <NumberInput value={config.draftTokens} placeholder="3" min={1} max={64} onChange={(v) => set('draftTokens', v === null ? null : Math.max(1, Math.min(64, Math.round(v))))} />
+              <Field
+                inline
+                label="Draft tokens per step"
+                hint={`Most tokens drafted at once. Auto = ${AUTO_DRAFT_TOKENS.mtp}, or ${AUTO_DRAFT_TOKENS.dflash} for a DFlash draft head; empty = llama.cpp's 3`}
+              >
+                <span className="flex items-center gap-1.5">
+                  <PresetChip active={config.draftTokens === 'auto'} onClick={() => set('draftTokens', 'auto')}>
+                    Auto
+                  </PresetChip>
+                  {/* On Auto the box shows the number this draft gets; without a model there is no draft to know it from. */}
+                  <NumberInput
+                    value={draft?.kind ? draftTokensFor(config, draft.kind) : config.draftTokens === 'auto' ? null : config.draftTokens}
+                    placeholder={config.draftTokens === 'auto' ? 'Auto' : '3'}
+                    min={1}
+                    max={64}
+                    onChange={(v) => set('draftTokens', v === null ? null : Math.max(1, Math.min(64, Math.round(v))))}
+                  />
+                </span>
               </Field>
               <Field inline label="Minimum draft tokens" hint="Skip drafting when fewer would be proposed; empty = 0">
                 <NumberInput value={config.draftMinTokens} placeholder="0" min={0} max={64} onChange={(v) => set('draftMinTokens', v === null ? null : Math.max(0, Math.min(64, Math.round(v))))} />

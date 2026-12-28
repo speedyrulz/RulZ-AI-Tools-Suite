@@ -38,8 +38,10 @@ const HINTS: Record<BenchAxisKey, string> = {
   cpuMoe: 'Keeps expert weights in system RAM; frees VRAM, usually slower. The automatic GPU cache keeps the most used experts in free VRAM.',
   cacheType: 'Precision of the KV cache. Smaller types save VRAM.',
   draft: 'Speculative decoding with the model’s draft. It gains most on predictable text, so compare the kinds of text in the results.',
+  draftPMin:
+    'Stops a draft early once the draft model is less sure than this, so fewer wrong guesses are checked. Matters most with many draft tokens; DFlash2 drafts are often run with 0.35 to 0.45.',
   ngramSuffix:
-    'Copies passages that repeat earlier text. It helps on the structured text, which repeats itself; conversation and prose show what it does to ordinary writing.',
+    'Copies passages that repeat earlier text. It helps on the structured text, which repeats itself, and on copying; conversation and prose show what it does to ordinary writing.',
   contextLength: 'Context size to load with.',
   batchSize: 'Tokens processed per batch.',
   ubatchSize: 'Tokens processed per micro-batch.',
@@ -267,8 +269,9 @@ export function BenchSetup({ model }: { model: ModelEntry }) {
           </div>
           <div className="mt-1 text-[11px] text-faint">
             Each kind is timed on its own. Its prompt is filled to the prompt length with made-up notes in which no passage repeats, and ends
-            with the start of what to write. Conversation and prose are written at temperature 0.6 with a fixed seed, structured text at
-            temperature 0. Three kinds take about three times as long as one.
+            with the start of what to write. Conversation and prose are written at temperature 0.6 with a fixed seed, structured text and
+            copying at temperature 0. Three kinds take about three times as long as one. Copying is the best case for drafts and Faster
+            repeated text: tick it to see what they do when the model hands back text it was given. It counts in the mean speed like the others.
           </div>
         </div>
         <Field label="Label" hint="Optional, shown in the list of runs">

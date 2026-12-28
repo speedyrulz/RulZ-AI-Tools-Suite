@@ -1,9 +1,11 @@
 // The text of the load-settings benchmark's prompts. A prompt is a long padding that brings it to the chosen length,
 // between a short opening and a hand-written tail that sets up what the model writes: a chat answer, more records of a
-// JSON list, or the next part of a story. Pure, so the same prompt is built on every run and tests can read it.
+// JSON list, the next part of a story, or the padding again. Pure, so the same prompt is built on every run and tests can
+// read it.
 //
 // The padding is generated, not one sentence repeated: a prompt that repeats itself lets the model repeat it back, which
-// is the best case for speculative decoding and for Faster repeated text and so overstates both.
+// is the best case for speculative decoding and for Faster repeated text and so overstates both. The one kind that does
+// measure this best case, copying, says so by its name.
 import type { BenchTextKind } from '@shared/benchmark'
 
 /** What a kind's prompt is built from: the padding goes between the two. */
@@ -262,7 +264,20 @@ function proseTail(): string {
   return `\n\n* * *\n\n${STORY.join('\n\n')}\n\n`
 }
 
+/**
+ * The padding as notes to be written out again, ending after their first sentence, so the model goes on with the second.
+ * What it copies is the padding itself: it is as long as the prompt allows, and as it is random text, hard to guess in any
+ * other way than by copying.
+ */
+function copyFrame(): BenchFrame {
+  return {
+    before: 'The notes from the workshop journal, as they were first written down:\n\n',
+    after: `\n\n[end of the notes]\n\nThe same notes again, copied word for word from the beginning, with nothing left out and nothing changed:\n\n${benchPadding(1)}`
+  }
+}
+
 /** The text around the padding for the kinds that need no chat template. */
 export function kindFrame(kind: Exclude<BenchTextKind, 'conversation'>): BenchFrame {
+  if (kind === 'copy') return copyFrame()
   return { before: '', after: kind === 'structured' ? structuredTail() : proseTail() }
 }
