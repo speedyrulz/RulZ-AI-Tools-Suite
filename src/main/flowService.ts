@@ -92,6 +92,8 @@ const FOLDER_SETTINGS: Record<string, { at: string[]; purpose: FolderPurpose }> 
   'lora-test': { at: ['references', '*'], purpose: 'references' }
 }
 const TOKENS_MAX = 1000
+/** Where `train` puts the saves of a training that was stopped (SO_FAR in the Trainer's jobs_train.py). */
+const SO_FAR = 'saved-so-far'
 /** How long an app's answer to `options` is kept: what is saved in the app later shows after that. */
 export const OPTIONS_KEEP_MS = 60_000
 
@@ -193,8 +195,8 @@ export class FlowService {
     for (const step of jobs) {
       const out = outOf(folder, s, step.id)
       results[step.id] = out && (await insideReal(out, folder)) ? stepResult(await this.results.get(out)) : null
-      if (step.kind === 'train' && out && !results[step.id] && shown !== 'working' && shown !== 'checking' && (await insideReal(out, folder))) {
-        const files = await readdir(out, { withFileTypes: true }).then((all) => all.filter((f) => f.isFile() && /\.safetensors$/i.test(f.name)).length, () => 0)
+      if (step.kind === 'train' && out && !results[step.id] && ['stopped', 'failed'].includes(s.steps[step.id].state) && (await insideReal(join(out, SO_FAR), folder))) {
+        const files = await readdir(join(out, SO_FAR), { withFileTypes: true }).then((all) => all.filter((f) => f.isFile() && /\.safetensors$/i.test(f.name)).length, () => 0)
         if (files > 0) savedSoFar = { step: step.id, files }
       }
       const gpu = step.where.gpu

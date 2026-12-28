@@ -450,7 +450,7 @@ describe('opening', () => {
       return r.ok.savedSoFar
     }
     expect(await seen()).toBeUndefined() // (its folder is not there)
-    const out = join(run.folder, 'steps', '7-train')
+    const out = join(run.folder, 'steps', '7-train', 'saved-so-far')
     mkdirSync(join(out, 'x.safetensors'), { recursive: true })
     writeFileSync(join(out, 'a.safetensors.part'), 'x')
     expect(await seen()).toBeUndefined()
@@ -458,6 +458,10 @@ describe('opening', () => {
     writeFileSync(join(out, 'b.safetensors'), 'x')
     expect(await seen()).toEqual({ step: '7-train', files: 2 })
     expect(await service().openFolder(id(), '7-train')).toBeNull()
+    steps['7-train'].state = 'working' // (the runner is gone, the training may still go on)
+    run.save()
+    const r = await service().run(id())
+    expect('ok' in r && r.ok.savedSoFar).toBeUndefined()
   })
 
   it('opens the trainer for training and its test only, and only when it is installed', async () => {

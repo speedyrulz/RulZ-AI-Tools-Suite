@@ -12,7 +12,7 @@ What changed in every version is in the [release history](Settings-and-Launcher-
 <details>
 <summary>What changed in recent launcher versions</summary>
 
-- **1.63.0**: when a workflow's training was stopped or broke off, its page says how many LoRA files it saved until then, with a button that opens their folder.
+- **1.63.0**: when you stopped a workflow's training, its page says how many LoRA files it saved until then, with a button that opens their folder.
 - **1.62.10**: corrected install size of RulZ Image Preparer.
 - **1.62.9**: speed fixes from an audit: the page of an app with a long guide shows its beginning at once.
 - **1.62.8**: updated descriptions of RulZ AI Trainer and RulZ LLM Trainer.

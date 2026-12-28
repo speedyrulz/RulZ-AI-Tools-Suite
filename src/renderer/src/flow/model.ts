@@ -20,7 +20,7 @@ export function itemsKey(view: RunView | null, step: string | null): string | nu
 
 /** What a training that was stopped or broke off left in its folder. It is no result: the LoRA test did not try it. */
 export const savedText = (files: number): string =>
-  `The training did not finish, but ${files === 1 ? 'the LoRA it saved until then is' : `the ${files} LoRA files it saved until then are`} in its folder.`
+  `The training did not finish, but ${files === 1 ? 'the LoRA it saved until then is' : `the ${files} LoRA files it saved until then are`} in its folder, under saved-so-far.`
 
 export type Tone = 'neutral' | 'ok' | 'warn' | 'danger'
 export type IconKey = 'globe' | 'eye' | 'wand' | 'captions' | 'shield' | 'dumbbell' | 'flask' | 'flag'
