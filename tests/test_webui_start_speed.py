@@ -1,0 +1,143 @@
+"""What the WebUI loads and does before its page answers. Nothing here is timed: the tests look at which modules an
+import brought in."""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import types
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def fresh(code: str, cwd, **env) -> dict:
+    """What `code` prints as its last line (JSON), in a Python process of its own."""
+    done = subprocess.run([sys.executable, "-c", f"import json, sys; sys.path.insert(0, {str(ROOT)!r})\n" + code],
+                          cwd=str(cwd), capture_output=True, text=True, timeout=300,
+                          env={**os.environ, "CUDA_VISIBLE_DEVICES": "-1", "PYTHONUTF8": "1", **env})
+    assert done.returncode == 0, done.stderr[-3000:]
+    return json.loads(done.stdout.strip().splitlines()[-1])
+
+
+# ---------------------------------------------------------------- PyTorch: loaded while the page already answers
+
+
+def test_the_webui_and_its_routes_load_no_pytorch(tmp_path):
+    out = fresh("import webui\n"
+                "from nicegui import app\n"
+                "from rulztrainer.app import api\n"
+                "api.mount(app, webui.new_ui_hooks(), classic='/classic')\n"
+                "heavy = [m for m in ('torch', 'safetensors.torch') if m in sys.modules]\n"
+                "from rulztrainer.config import TrainConfig\n"
+                "arch = webui.get_arch(TrainConfig())\n"
+                "from rulztrainer import archs\n"
+                "same = arch is archs.get_arch(TrainConfig()) and webui.wizard_guide.get_arch is webui.get_arch\n"
+                "print(json.dumps({'heavy': heavy, 'same': same, 'after': 'torch' in sys.modules}))\n", tmp_path)
+    assert out == {"heavy": [], "same": True, "after": True}
+
+
+def test_the_runs_list_needs_no_pytorch(tmp_path):
+    """The records of every family, listed (and their live revision) in a process that has not loaded it."""
+    history = tmp_path / "history"
+    history.mkdir()
+    from rulztrainer.archs import ARCH_NAMES, arch_by_name
+
+    for i, family in enumerate([*ARCH_NAMES, ""]):
+        record = {"version": 1, "id": f"run{i}-2026", "job": f"run{i}", "arch": family, "state": "finished", "step": 5,
+                  "total": 5, "started": 1.0 + i, "updated": 9.0, "config": {}, "identity": {}, "probes": {},
+                  "job_dir": str(tmp_path / f"run{i}")}
+        (history / f"run{i}-2026.json").write_text(json.dumps(record), encoding="utf-8")
+    out = fresh("from pathlib import Path\n"
+                "import webui\n"
+                "from fastapi import FastAPI\n"
+                "from fastapi.testclient import TestClient\n"
+                "from rulztrainer.app import api\n"
+                "h = webui.new_ui_hooks()\n"
+                f"h.history_root = lambda: Path({str(history)!r})\n"
+                "h.runs_folders = lambda: []\n"
+                "app = FastAPI()\n"
+                "ui = api.mount(app, h, names={'testserver'})\n"
+                "rows = TestClient(app).get('/api/v1/runs').json()['runs']\n"
+                "rev = ui.cache.compute['runs']()['rev']\n"
+                "print(json.dumps({'models': {r['job']: r['model'] for r in rows}, 'rev': bool(rev),\n"
+                "                  'torch': 'torch' in sys.modules}))\n", tmp_path)
+    assert out["torch"] is False and out["rev"]
+    for i, family in enumerate(ARCH_NAMES):
+        assert out["models"][f"run{i}"] == arch_by_name(family).label
+
+
+def test_every_familys_name_is_its_models_label():
+    from rulztrainer import capabilities
+    from rulztrainer.archs import ARCH_NAMES, arch_by_name
+
+    assert capabilities._NAMES == {f: arch_by_name(f).label for f in ARCH_NAMES}
+    assert capabilities.display_name("no_such_family") == "no_such_family" and capabilities.display_name("") == ""
+
+
+def test_the_moved_names_are_the_same_ones():
+    import webui
+
+    from rulztrainer import dataset, pictures
+
+    assert webui.dataset_skipped is dataset.skipped is pictures.skipped
+    assert webui.SKIP_DIRS is dataset.SKIP_DIRS
+
+
+def test_saved_tensors_are_written_as_before(tmp_path):
+    import torch
+    from safetensors.torch import load_file, save_file
+
+    from rulztrainer import atomic
+
+    tensors = {"a": torch.arange(6.0).reshape(2, 3), "ü": torch.ones(1, dtype=torch.int8)}
+    atomic.save_safetensors(tensors, tmp_path / "new.safetensors", {"name": "Zoë"})
+    save_file(tensors, str(tmp_path / "plain.safetensors"), metadata={"name": "Zoë"})
+    assert set(load_file(str(tmp_path / "new.safetensors"))) == set(tensors)
+    # (the header lists the tensors in no fixed order)
+    assert (tmp_path / "new.safetensors").stat().st_size == (tmp_path / "plain.safetensors").stat().st_size
+    atomic.save_safetensors({}, tmp_path / "empty.safetensors")
+    assert load_file(str(tmp_path / "empty.safetensors")) == {}
+
+
+@pytest.fixture
+def loader(monkeypatch):
+    import webui
+    from rulztrainer import compiling
+
+    seen = {"asked": [], "ended": 0, "LAZY": compiling.LAZY}
+    monkeypatch.setattr(compiling, "LAZY", False)
+    monkeypatch.setattr(webui, "LOAD_ERROR", [])
+    monkeypatch.setattr(webui, "adapter_extra_gb", lambda cfg: seen["asked"].append((cfg.job_name, compiling.LAZY)))
+    monkeypatch.setattr(webui, "app", types.SimpleNamespace(shutdown=lambda: seen.update(ended=seen["ended"] + 1)))
+    return webui, seen
+
+
+def test_the_loader_counts_without_torch_compile(loader):
+    webui, seen = loader
+    webui.load_model_code()
+    assert seen["ended"] == 0 and webui.LOAD_ERROR == []
+    assert [lazy for _, lazy in seen["asked"]] == [True]
+
+
+def test_a_broken_pytorch_still_ends_the_webui_with_its_error(loader, monkeypatch):
+    webui, seen = loader
+    monkeypatch.setitem(sys.modules, "rulztrainer.compiling", None)  # (importing it raises ImportError)
+    monkeypatch.delattr("rulztrainer.compiling", raising=False)
+    webui.load_model_code()
+    assert seen["ended"] == 1 and seen["asked"] == []
+    assert len(webui.LOAD_ERROR) == 1 and isinstance(webui.LOAD_ERROR[0], ImportError)
+
+
+def test_a_module_another_thread_still_imports_is_waited_for(monkeypatch):
+    from rulztrainer import archs, latechecks
+
+    half = types.ModuleType("rulztrainer.archs")
+    half.__spec__ = types.SimpleNamespace(_initializing=True)
+    monkeypatch.setitem(sys.modules, "rulztrainer.archs", half)
+    assert latechecks._archs(None) is archs  # (`from . import archs`: the package's own, whole)
+    monkeypatch.setitem(sys.modules, "rulztrainer.archs", archs)
+    assert latechecks._archs(0) is archs

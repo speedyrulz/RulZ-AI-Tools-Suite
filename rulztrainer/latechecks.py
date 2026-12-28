@@ -117,7 +117,8 @@ def _result(key, fn, wait):
 def _archs(wait):
     """rulztrainer.archs (torch: about 4 s the first time in a process)."""
     mod = sys.modules.get(f"{__package__}.archs")
-    if mod is not None:
+    # (one another thread is still importing, as the WebUI does while it starts, has not all its names yet)
+    if mod is not None and not getattr(getattr(mod, "__spec__", None), "_initializing", False):
         return mod
     if wait is None:
         from . import archs

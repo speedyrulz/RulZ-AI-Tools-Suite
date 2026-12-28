@@ -65,7 +65,15 @@ def trains_recordings(family: str) -> bool:
     """True when the model family trains on plain sound recordings (wav, mp3, ...) in the dataset folder."""
     return family in RECORDING_FAMILIES
 
-_NAMES = {"sdxl": "SDXL", "ostris_mgit": "Ostris MGIT"}
+# every family's Arch.label (a test compares them): the Runs list names each run's model before PyTorch is loaded, which
+# rulztrainer.archs needs
+_NAMES = {"moss_image": "MOSS-Image", "fibo2": "FIBO 2.0 (Bria)", "krea2": "Krea 2", "qwen_image21": "Qwen-Image 2.1",
+          "flux3_klein": "FLUX 3 Klein", "flux2_klein": "FLUX.2 Klein 9B", "flux2_klein4b": "FLUX.2 Klein 4B",
+          "ideogram4": "Ideogram 4", "ideogram46": "Ideogram 4.6", "minimax_h3": "MiniMax H3",
+          "p_h3_image": "P-H3-Image", "minimax_h3_image": "MiniMax-H3-Image", "pan2": "PAN 2",
+          "wan22_5b": "Wan 2.2 TI2V-5B", "wan22_14b": "Wan 2.2 T2V-A14B", "wan22_14b_i2v": "Wan 2.2 I2V-A14B",
+          "ltx2": "LTX-2.3", "ltx25": "LTX-2.5", "sdxl": "SDXL", "zimage": "Z-Image", "anima": "Anima",
+          "ostris_mgit": "Ostris MGIT"}
 
 
 def display_name(family: str) -> str:

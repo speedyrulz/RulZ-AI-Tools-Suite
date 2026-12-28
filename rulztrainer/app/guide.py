@@ -17,12 +17,19 @@ from rulztrainer import capabilities
 from rulztrainer import combined as CB
 from rulztrainer.app.rules import (LTX_ARCHS, _inside_any, anima_29b, is_wan22_14b_arch, preview_defaults,
                                    preview_probe_size, preview_sample_model)
-from rulztrainer.archs import get_arch
 from rulztrainer.config import (ANIMA_TURBO_SAMPLE, ARCH_FULL_SAMPLE, ARCH_SAMPLE_MODEL, ARCH_TURBO, AUTOMAGIC, PRESET_PROBE_PROMPTS,
                                 PRESETS, SCHEDULE_FREE, WAN22_14B_FAMILIES, WAN22_14B_MEMORY_GB, TrainConfig,
                                 is_undistill_adapter, preview_recipe_for)
 from rulztrainer.sampleprompts import SLOT
 from rulztrainer.triggers import form_trigger, run_trigger
+
+
+def get_arch(cfg: TrainConfig):
+    """rulztrainer.archs.get_arch, imported at the first call: that module loads PyTorch, which takes longer than the
+    rest of the WebUI together, and the page must not wait for it (webui.load_model_code)."""
+    from rulztrainer.archs import get_arch as real
+
+    return real(cfg)
 
 
 def config_blocks(cfg: TrainConfig) -> int:
