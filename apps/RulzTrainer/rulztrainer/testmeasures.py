@@ -68,9 +68,10 @@ def add_clarity(test_dir, cells: list[dict], columns: list[dict], full: int) -> 
     """Each picture's clarity, each column's mean and its "soft" mark: below clarity.SOFT_RATIO of the crispest LoRA
     column. Only complete columns (`full` pictures) above strength 0 are compared: the base model is often crisper
     than every LoRA, and a part-rendered column has another mix of prompts."""
+    from .pictures import on_threads
+
     areas: dict = {}
-    for c in cells:
-        got = clarity.measure(Path(test_dir) / c["image"])
+    for c, got in zip(cells, on_threads(lambda c: clarity.measure(Path(test_dir) / c["image"]), cells)):
         c["clarity"] = None if got is None else got["index"]
         if got is not None:
             areas[_key(c)] = got["area"]
