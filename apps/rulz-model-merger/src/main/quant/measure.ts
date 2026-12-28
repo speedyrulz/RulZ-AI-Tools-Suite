@@ -382,7 +382,7 @@ export function buildJobJson(req: QuantMeasureRequest, p: MeasureJobParts, loadC
       max_tokens_per_layer: req.maxTokensPerLayer,
       timestep_samples: req.timestepSamples
     },
-    measure: { formats: ['int8_convrot', 'nvfp4'], benchmark: req.benchmark, bench_iters: 20 },
+    measure: { formats: ['int8_convrot', 'w6a8', 'nvfp4'], benchmark: req.benchmark, bench_iters: 20 },
     verify: { enabled: false },
     output: { dir: p.runDir },
     ...(remote ? vastJobBlocks(req, ignoreMachines, favoriteMachines, p.vastLabel ?? null) : { local })

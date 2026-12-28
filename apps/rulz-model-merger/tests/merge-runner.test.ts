@@ -474,6 +474,16 @@ describe('verify: buffers', () => {
     await waitFor(() => f.runner.jobs()[0].status === 'done')
     expect(f.runner.jobs()[0].output!.verify).toMatchObject({ ok: false, missingKeys: 1 })
   })
+  it('counts the tables of a w6a8 weight as data that must be saved, not as buffers', async () => {
+    const f = setup()
+    files.set(A_PATH, hdr(['diffusion_model.l.weight', 'diffusion_model.l.weight_s_rel', 'diffusion_model.l.weight_s_channel']))
+    await f.runner.start(recipe)
+    files.set(OUT_PATH, outHdr(['diffusion_model.l.weight']))
+    f.outputs = ['merged_00001_.safetensors']
+    f.client.handlers!.onSuccess!('p1')
+    await waitFor(() => f.runner.jobs()[0].status === 'done')
+    expect(f.runner.jobs()[0].output!.verify).toMatchObject({ ok: false, missingKeys: 2 })
+  })
 })
 
 describe('start: URL server', () => {

@@ -1,7 +1,7 @@
 import { ChevronDown, ChevronRight, Loader2, RefreshCw } from 'lucide-react'
 import { useState } from 'react'
 import type { QuantSourceInfo } from '@shared/quant'
-import { estimateText, formatBytes, formatParams } from '../../lib/quant'
+import { estimateText, formatBytes, formatParams, unfitText } from '../../lib/quant'
 import { useQuant } from '../../stores/quant'
 import { ModelSelect } from '../merge/controls'
 import { Card, Field, IconButton } from '../ui'
@@ -64,10 +64,12 @@ function Info({ info }: { info: QuantSourceInfo }) {
       {est && (
         <p className="text-[13px] tabular-nums">
           Estimated size: <span className="font-medium">{estimateText(info.sizeBytes, est.int8_convrot)}</span> as int8,{' '}
+          <span className="font-medium">{estimateText(info.sizeBytes, est.w6a8)}</span> as w6a8,{' '}
           <span className="font-medium">{estimateText(info.sizeBytes, est.nvfp4)}</span> as nvfp4.
         </p>
       )}
       <KeptLayers kept={info.keptLayers} />
+      {unfitText(info.unfitLayers) && <p className="text-[13px] text-muted">{unfitText(info.unfitLayers)}</p>}
       {info.problems.map((p) => (
         <p key={p} className="rounded-lg border border-danger-border bg-danger-bg px-3 py-2 text-[13px] break-words text-danger-text">
           {p}

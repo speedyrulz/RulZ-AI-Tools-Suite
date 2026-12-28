@@ -57,6 +57,16 @@ export function keptLayers(insp: QuantInspect): Array<{ name: string; reason: st
   return insp.layers.filter((l) => l.allowed.length <= 1).map((l) => ({ name: l.name, reason: l.protected || 'no format fits' }))
 }
 
+/** How many quantizable layers each quick format cannot take (they stay as stored); formats that take all are left out. */
+export function unfitLayers(insp: QuantInspect): Partial<Record<QuickQuantFormat, number>> {
+  const out: Partial<Record<QuickQuantFormat, number>> = {}
+  for (const f of QUICK_QUANT_FORMATS) {
+    const n = quantizableLayers(insp).filter((l) => !l.allowed.includes(f)).length
+    if (n) out[f] = n
+  }
+  return out
+}
+
 /** non_quantizable_bytes + each quantizable layer in `fmt` when allowed, else its bf16 bytes. */
 export function estimateBytes(insp: QuantInspect, fmt: QuickQuantFormat): number {
   let total = insp.non_quantizable_bytes
@@ -94,7 +104,7 @@ export function analyzeSource(name: string, sizeBytes: number | null, insp: Quan
     return { name, sizeBytes, inspect: null, quantizableLayers: 0, keptLayers: [], estimates: null, problems, warnings }
   }
   const quantizable = quantizableLayers(insp).length
-  const estimates = { int8_convrot: estimateBytes(insp, 'int8_convrot'), nvfp4: estimateBytes(insp, 'nvfp4') } as Record<QuickQuantFormat, number>
+  const estimates: Record<QuickQuantFormat, number> = { int8_convrot: estimateBytes(insp, 'int8_convrot'), w6a8: estimateBytes(insp, 'w6a8'), nvfp4: estimateBytes(insp, 'nvfp4') }
   if (insp.already_quantized) problems.push(ALREADY_QUANTIZED_PROBLEM)
   else if (isConvertedDiffusers(insp.layers.map((l) => l.name))) problems.push(DIFFUSERS_PROBLEM)
   else if (quantizable === 0) problems.push('This file has no layers that can be quantized.')
@@ -102,11 +112,11 @@ export function analyzeSource(name: string, sizeBytes: number | null, insp: Quan
     warnings.push(`The file is stored as ${insp.orig_dtype}. Quantizing a model that was already reduced to 8 bits loses more quality than quantizing its bf16 or fp16 original.`)
   }
   if (freeBytes !== null) {
-    const need = Math.max(estimates.int8_convrot, estimates.nvfp4)
+    const need = Math.max(...Object.values(estimates))
     if (freeBytes < need) warnings.push(`The models folder has ${gib(freeBytes)} free; the result needs about ${gib(need)}.`)
   }
   for (const n of insp.notes ?? []) if (n && !warnings.includes(n)) warnings.push(n)
-  return { name, sizeBytes, inspect: insp, quantizableLayers: quantizable, keptLayers: keptLayers(insp), estimates, problems, warnings }
+  return { name, sizeBytes, inspect: insp, quantizableLayers: quantizable, keptLayers: keptLayers(insp), unfitLayers: unfitLayers(insp), estimates, problems, warnings }
 }
 
 /** The JSON object an mqo command printed on stdout: from the first line that starts with "{" to the end. */

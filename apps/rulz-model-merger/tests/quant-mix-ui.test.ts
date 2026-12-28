@@ -93,7 +93,9 @@ const small = report([
 
 describe('heatmap', () => {
   it('labels cells with the bits of the format and styles them with the chosen tokens only', () => {
-    expect(FORMAT_BITS).toEqual({ bf16: '16', int8_convrot: '8', nvfp4: '4' })
+    expect(FORMAT_BITS).toEqual({ bf16: '16', int8_convrot: '8', w6a8: '6', nvfp4: '4' })
+    expect(FORMAT_CELL_CLASS.w6a8).toContain('border-chart-1')
+    expect(FORMAT_CELL_CLASS.w6a8).toContain('text-text')
     expect(FORMAT_CELL_CLASS.bf16).toContain('bg-panel-2')
     expect(FORMAT_CELL_CLASS.int8_convrot).toContain('bg-border-strong')
     expect(FORMAT_CELL_CLASS.nvfp4).toContain('bg-accent-soft')

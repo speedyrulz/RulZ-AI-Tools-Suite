@@ -48,7 +48,7 @@ describe('QuantService read-only calls', () => {
     expect(info.problems).toEqual([])
     expect(info.sizeBytes).toBe(4000)
     expect(info.quantizableLayers).toBe(2)
-    expect(info.estimates).toEqual({ int8_convrot: 128 + 140 + 0, nvfp4: 128 + 80 })
+    expect(info.estimates).toEqual({ int8_convrot: 128 + 140 + 0, w6a8: 128 + 256, nvfp4: 128 + 80 })
     expect(info.inspect).not.toHaveProperty('metadata')
     const spec = f.specs.find((s) => s.target[2] === 'inspect')!
     // Old: the WSL script held 'inspect' '<MODELS>/diffusion_models/x.safetensors' '--json' and CUDA_VISIBLE_DEVICES=.
@@ -179,7 +179,7 @@ describe('QuantService quick quantize', () => {
 
   it('refuses invalid recipes, blocked sources and a second run', async () => {
     const f = setup()
-    await expect(f.svc.start({ ...recipe, format: 'bf16' as never })).rejects.toThrow(/int8_convrot or nvfp4/)
+    await expect(f.svc.start({ ...recipe, format: 'bf16' as never })).rejects.toThrow(/int8_convrot, w6a8 or nvfp4/)
     await expect(f.svc.start({ ...recipe, source: '../x.safetensors' })).rejects.toThrow(/not a name inside/)
     f.inspectJson = JSON.stringify(inspectData({ already_quantized: true }))
     await expect(f.svc.start(recipe)).rejects.toThrow(/already quantized/)

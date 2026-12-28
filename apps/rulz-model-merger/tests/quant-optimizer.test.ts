@@ -166,3 +166,105 @@ describe('quantOptimizer: defaults', () => {
     expect(JSON.stringify(report)).toBe(before)
   })
 })
+
+// w6a8-golden.json (tools/quant-golden/gen_w6a8_golden.cjs): three-format reports, among them the shared vectors of the
+// mix search (v1 to v5), run through the dashboard's script and, for vram_target without pins, mqo/optimize.py.
+describe('quantOptimizer: w6a8', () => {
+  interface W6a8Golden {
+    reports: Record<string, unknown>
+    cases: { name: string; reportKey: string; settings: QuantOptimizerSettings }[]
+    expected: (Omit<Expected, 'normalize' | 'estimate'> & { estimate: Expected['estimate'] & { slowerW6a8Layers: number } })[]
+    python: { name: string; reportKey: string; targetGb: number; speedWeight: number; recipe: Record<string, unknown> }[]
+  }
+  const w = fixture<W6a8Golden>('w6a8-golden.json')
+  // The dashboard and optimize.py also write which score ranked the mix; the app's recipe leaves that out.
+  const appParams = (params: unknown): Record<string, unknown> => {
+    const { metric: _metric, allow_synthetic_nvfp4: _allow, ...rest } = params as Record<string, unknown>
+    return rest
+  }
+  // The app adds its own sentence about held layers (the dashboard shows that beside its controls).
+  const dashboardNotes = (notes: string[]): string[] => notes.filter((n) => !n.includes('not considered for'))
+
+  w.cases.forEach((c, i) => {
+    it(`dashboard: ${c.name}`, () => {
+      const exp = w.expected[i]
+      const report = normalizeReport(w.reports[c.reportKey])
+      const a = computeAssignments(report, c.settings)
+      expect(a.assignments).toEqual(exp.assignments)
+      expect(dashboardNotes(a.notes)).toEqual(exp.notes)
+      expect(a.effectiveSpeedWeight).toBe(exp.effectiveSpeedWeight)
+      const est = computeEstimates(report, a.assignments)
+      expect({ ...est.counts, w6a8: est.counts.w6a8 ?? 0 }).toEqual(Object.assign({ w6a8: 0 }, exp.estimate.counts))
+      expect([est.bytes, est.bf16Bytes, est.stepMs, est.sumRelMse, est.slowerLayers, est.slowerW6a8Layers ?? 0]).toEqual([
+        exp.estimate.bytes,
+        exp.estimate.bf16Bytes,
+        exp.estimate.stepMs,
+        exp.estimate.sumRelMse,
+        exp.estimate.slowerLayers,
+        exp.estimate.slowerW6a8Layers
+      ])
+      const recipe = makeRecipe(report, 'a'.repeat(64), c.settings, a, 'my_mix')
+      expect(recipe).toEqual({ ...exp.recipe, params: appParams(exp.recipe.params) })
+    })
+  })
+
+  w.python.forEach((p) => {
+    it(`optimize.py: ${p.name}`, () => {
+      const report = normalizeReport(w.reports[p.reportKey])
+      const settings: QuantOptimizerSettings = { ...DEFAULT_OPTIMIZER_SETTINGS, mode: 'vram_target', targetGb: p.targetGb, speedWeight: p.speedWeight }
+      const a = computeAssignments(report, settings)
+      expect(a.assignments).toEqual(p.recipe.layers)
+      const recipe = makeRecipe(report, 'a'.repeat(64), settings, a, 'my_mix')
+      expect(recipe.params).toEqual(appParams(p.recipe.params))
+      expect(recipe.estimate).toEqual(p.recipe.estimate)
+    })
+  })
+
+  const byName = (name: string): Record<string, QuantFormat> => w.expected[w.cases.findIndex((c) => c.name === name)].assignments
+
+  it('the shared vectors give the mixes worked out by hand', () => {
+    expect(byName('v1 2400')).toEqual({ A: 'w6a8', B: 'nvfp4', C: 'int8_convrot' })
+    // The guard: a mix with w6a8 that is worse than nvfp4 alone is not used.
+    expect(byName('v2 1900')).toEqual({ A: 'nvfp4', B: 'int8_convrot' })
+    expect(byName('v3 3300')).toEqual({ A: 'int8_convrot', B: 'nvfp4', C: 'nvfp4', D: 'int8_convrot' })
+    expect(byName('v4 2700')).toEqual({ T: 'nvfp4', B: 'w6a8', C: 'nvfp4' })
+    expect(byName('v5 budget 8')).toEqual({ A: 'w6a8', B: 'nvfp4', C: 'int8_convrot' })
+  })
+
+  it('never w6a8 or nvfp4 on a width layer; a list with nothing else is kept', () => {
+    const name = 'blocks.0.norm1.linear'
+    expect(loadableFormats(name, ['bf16', 'int8_convrot', 'w6a8', 'nvfp4'])).toEqual(['bf16', 'int8_convrot'])
+    expect(loadableFormats(name, ['w6a8', 'nvfp4'])).toEqual(['w6a8', 'nvfp4'])
+    expect(loadableFormats('blocks.1.attn', ['bf16', 'w6a8'])).toEqual(['bf16', 'w6a8'])
+  })
+
+  const lay = (name: string, over: Record<string, unknown> = {}) => ({
+    name,
+    allowed: ['bf16', 'int8_convrot', 'w6a8', 'nvfp4'],
+    bytes: { bf16: 2000, int8_convrot: 1000, w6a8: 800, nvfp4: 600 },
+    error: { int8_convrot: { rel_mse: 0 }, w6a8: { rel_mse: 0.001 }, nvfp4: { rel_mse: 0.002 } },
+    ...over
+  })
+  const notesOf = (layers: unknown[], mode: 'error_budget' | 'vram_target'): string =>
+    computeAssignments(normalizeReport({ schema: 'mqo/1', kind: 'report', layers }), { ...DEFAULT_OPTIMIZER_SETTINGS, mode, targetGb: 1e-9, budget: 100 }).notes.join(' ')
+
+  it('the notes name w6a8 only for a report that has it', () => {
+    for (const mode of ['error_budget', 'vram_target'] as const) {
+      expect(notesOf([lay('a', { error_source: 'synthetic' })], mode)).toContain('1 layer was not considered for w6a8 or nvfp4')
+      const old = notesOf([lay('a', { error_source: 'synthetic', allowed: ['bf16', 'int8_convrot', 'nvfp4'] })], mode)
+      expect(old).toContain('not considered for nvfp4')
+      expect(old).not.toContain('w6a8')
+    }
+  })
+
+  it('a w6a8 without a measured size or error is never chosen, but can be pinned', () => {
+    const report = normalizeReport({
+      schema: 'mqo/1',
+      kind: 'report',
+      layers: [lay('a', { bytes: { bf16: 2000, int8_convrot: 1000, nvfp4: 600 } }), lay('b', { error: { int8_convrot: { rel_mse: 0 }, nvfp4: { rel_mse: 0.002 } } })]
+    })
+    const settings: QuantOptimizerSettings = { ...DEFAULT_OPTIMIZER_SETTINGS, budget: 100 }
+    expect(computeAssignments(report, settings).assignments).toEqual({ a: 'nvfp4', b: 'nvfp4' })
+    expect(computeAssignments(report, { ...settings, pins: { b: 'w6a8' } }).assignments.b).toBe('w6a8')
+  })
+})

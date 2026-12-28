@@ -14,6 +14,7 @@ import {
   parseProbe,
   parseProgressLine
 } from '../src/main/quant/logic'
+import { unfitText } from '../src/renderer/src/lib/quant'
 import { isWinRunDir, manifestDigest, parseManifest } from '../src/main/quant/scripts'
 
 const layer = (name: string, over: Partial<QuantLayer> = {}): QuantLayer => ({
@@ -118,8 +119,13 @@ describe('recipe, estimates and source check', () => {
       { name: 'c', reason: 'embedding' },
       { name: 'd', reason: 'no format fits' }
     ])
-    expect(info.estimates).toEqual({ int8_convrot: 9400, nvfp4: 11492 })
+    expect(info.estimates).toEqual({ int8_convrot: 9400, w6a8: 17384, nvfp4: 11492 })
     expect(info.warnings).toEqual([])
+    // Counted per format: a quick quantize to that format leaves these as stored, though another format takes them.
+    expect(info.unfitLayers).toEqual({ w6a8: 2, nvfp4: 1 })
+    expect(unfitText(info.unfitLayers)).toBe('Quantizable layers that stay as stored because their shape does not fit: 2 as w6a8, 1 as nvfp4.')
+    expect(unfitText({})).toBe('')
+    expect(unfitText(undefined)).toBe('')
   })
 
   it('blocks an inspect failure, an already quantized file, and a file with nothing to quantize', () => {

@@ -1,7 +1,7 @@
 import { AlertTriangle, CheckCircle2, Loader2, Plus, RefreshCw, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import type { QuantMeasureJob, QuantRemoteBuildTarget, QuantVastOptions } from '@shared/quant'
-import { formatBytes } from '../../lib/quant'
+import type { QuantMeasureJob, QuantRemoteBuildTarget, QuantVastOptions, QuickQuantFormat } from '@shared/quant'
+import { QUICK_FORMAT_LABEL, formatBytes } from '../../lib/quant'
 import { buildMeasureRequest, checkKey } from '../../lib/quantMeasure'
 import {
   UPLOAD_WARN_BYTES,
@@ -217,7 +217,7 @@ function BuildEditor() {
   const patchForm = useMeasure((s) => s.patchForm)
   const targets = form.buildTargets
   const setTargets = (next: QuantRemoteBuildTarget[]): void => patchForm({ buildTargets: next })
-  const has = (format: 'int8_convrot' | 'nvfp4'): boolean => targets.some((t) => t.kind === 'all' && t.format === format)
+  const has = (format: QuickQuantFormat): boolean => targets.some((t) => t.kind === 'all' && t.format === format)
   const bucketErr = form.buildUpload.trim() ? bucketUploadError(form.buildUpload) : null
   return (
     <div className="space-y-3">
@@ -239,6 +239,9 @@ function BuildEditor() {
             <Button size="sm" disabled={has('int8_convrot') || targets.length >= 8} onClick={() => setTargets([...targets, { kind: 'all', format: 'int8_convrot' }])}>
               All int8
             </Button>
+            <Button size="sm" disabled={has('w6a8') || targets.length >= 8} onClick={() => setTargets([...targets, { kind: 'all', format: 'w6a8' }])}>
+              All w6a8
+            </Button>
             <Button size="sm" disabled={has('nvfp4') || targets.length >= 8} onClick={() => setTargets([...targets, { kind: 'all', format: 'nvfp4' }])}>
               All nvfp4
             </Button>
@@ -255,7 +258,7 @@ function BuildEditor() {
             {targets.map((t, i) => (
               <li key={i} className="rounded-lg border border-border bg-panel-2 p-3">
                 <div className="mb-2 flex items-center justify-between gap-2">
-                  <span className="text-[13px] font-medium">{t.kind === 'all' ? (t.format === 'int8_convrot' ? 'All int8' : 'All nvfp4') : 'Size target'}</span>
+                  <span className="text-[13px] font-medium">{t.kind === 'all' ? `All ${QUICK_FORMAT_LABEL[t.format]}` : 'Size target'}</span>
                   <Button size="sm" variant="ghost" onClick={() => setTargets(targets.filter((_, k) => k !== i))}>
                     <X size={14} />
                     Remove

@@ -9,12 +9,17 @@ No torch, no third-party imports.
 Two rules from docs/CONTRACTS.md ("Optimizer rules") are mirrored from the dashboard:
 
 * The error score (``metric``): "layer" uses ``error[fmt].rel_mse``, "model" uses ``error[fmt].model_mse``,
-  "auto" (default) means "model" when any layer has a model_mse, else "layer". Under "model" a layer without a
-  model_mse for nvfp4 or for its starting format (bf16 needs none: it is 0) is never moved to nvfp4 by the
-  optimizer; it keeps its starting format. An explicit "model" on a report with no model_mse at all therefore
+  "auto" (default) means "model" when any layer has a model_mse, else "layer". Under "model" a layer is only
+  moved to w6a8 or nvfp4 when that format and the starting format have a model_mse (bf16 needs none: it is 0);
+  else it keeps its starting format. An explicit "model" on a report with no model_mse at all therefore
   moves nothing.
-* Made-up inputs: a layer whose ``error_source`` is "synthetic" is never moved to nvfp4 unless
+* Made-up inputs: a layer whose ``error_source`` is "synthetic" is never moved to w6a8 or nvfp4 unless
   ``allow_synthetic_nvfp4`` is true.
+
+A layer can move to two smaller formats, w6a8 and nvfp4. Its path is one step (start to one of them) or two
+(start to w6a8, later w6a8 to nvfp4, only when both are on the lower convex hull of cost against bytes saved).
+w6a8 is only used where the report measured it (bytes and the active score). When a path uses w6a8, the search
+also runs without it and the better mix is kept, so w6a8 never makes a mix worse than nvfp4 alone would.
 
 A report made before 0.4.1 can list nvfp4 as allowed for a layer whose width ComfyUI reads to recognise the model.
 It is taken out when the report is read (:mod:`mqo.width_layers`), as the dashboard's normalizeReport does.
@@ -29,7 +34,9 @@ from typing import Any
 
 from .width_layers import loadable_formats
 
-KNOWN_FORMATS = ("bf16", "int8_convrot", "nvfp4")
+KNOWN_FORMATS = ("bf16", "int8_convrot", "w6a8", "nvfp4")
+#: The formats the optimizer moves layers to, the larger first (the order of a layer's two steps).
+_TARGETS = ("w6a8", "nvfp4")
 
 __all__ = ["make_recipe", "assign", "estimate"]
 
@@ -168,6 +175,107 @@ def _validate_target(target_bytes: Any) -> float:
     return float(target_bytes)
 
 
+def _path(c: dict) -> list[str]:
+    """The formats one layer goes through, in order (one or two of its targets)."""
+    fmts = list(c["saved"])
+    if len(fmts) == 1:
+        return fmts
+    a, b = fmts
+    saved, cost = c["saved"], c["cost"]
+    if saved[a] >= saved[b]:  # w6a8 is not larger than nvfp4 here: only the cheaper one (tie: nvfp4)
+        return [a] if cost[a] < cost[b] else [b]
+    s1 = cost[a] / saved[a]
+    s2 = (cost[b] - cost[a]) / (_bytes(c["layer"], a) - _bytes(c["layer"], b))
+    return [a, b] if s1 < s2 else [b]
+
+
+def _steps(cands: list[dict], paths: list[list[str]]) -> list[dict]:
+    """The paths as steps, in (layer order, step order)."""
+    out: list[dict] = []
+    for c, path in zip(cands, paths):
+        prev = None
+        for f in path:
+            if prev is None:
+                saved, cost = c["saved"][f], c["cost"][f]
+            else:
+                saved = _bytes(c["layer"], prev["to"]) - _bytes(c["layer"], f)
+                cost = c["cost"][f] - c["cost"][prev["to"]]
+            step = {"cand": c, "to": f, "saved": saved, "cost": cost, "score": cost / saved,
+                    "before": prev, "after": None, "taken": False, "pos": 0}
+            if prev is not None:
+                prev["after"] = step
+            out.append(step)
+            prev = step
+    return out
+
+
+def _search(cands: list[dict], steps: list[dict], current: float, target: float,
+            weight: float) -> tuple[dict, float, float]:
+    """Takes the best-ranked steps until the size fits.
+
+    Returns (format per moved layer, size in bytes, J = the summed cost of those formats).
+    """
+    if weight == 0:
+        steps.sort(key=lambda s: s["score"])
+    else:
+        def order(a: dict, b: dict) -> int:
+            if (a["cost"] <= 0) != (b["cost"] <= 0):
+                return -1 if a["cost"] <= 0 else 1
+            return _cmp(a["cost"] - b["cost"]) if a["cost"] <= 0 else _cmp(a["score"] - b["score"])
+        steps.sort(key=functools.cmp_to_key(order))
+    for i, s in enumerate(steps):
+        s["pos"] = i
+
+    # Always the first step in the list that is not taken and whose earlier step is. A second step can rank ahead
+    # of its first one; it is then taken right after it.
+    for s in steps:
+        if current <= target:
+            break
+        if s["before"] is not None and not s["before"]["taken"]:
+            continue
+        s["taken"] = True
+        current -= s["saved"]
+        n = s["after"]
+        if n is not None and n["pos"] < s["pos"] and current > target:
+            n["taken"] = True
+            current -= n["saved"]
+
+    if weight > 0:
+        # Give back, the most costly first, each layer's last step while the size still fits. Giving back a second
+        # step makes the first one the layer's last, so it joins the queue. A step that does not fit never will
+        # (the size only grows).
+        def key(s: dict) -> tuple:
+            return (-s["cost"], s["pos"])
+
+        queue = sorted((s for s in steps if s["taken"] and s["cost"] > 0
+                        and not (s["after"] is not None and s["after"]["taken"])), key=key)
+        i = 0
+        while i < len(queue):
+            s = queue[i]
+            i += 1
+            if not current + s["saved"] <= target:
+                continue
+            s["taken"] = False
+            current += s["saved"]
+            p = s["before"]
+            if p is not None and p["cost"] > 0:
+                j = i
+                while j < len(queue) and key(queue[j]) < key(p):
+                    j += 1
+                queue.insert(j, p)
+
+    moved: dict[str, str] = {}
+    for s in steps:
+        if s["taken"] and not (s["after"] is not None and s["after"]["taken"]):
+            moved[s["cand"]["layer"]["name"]] = s["to"]
+    total = 0.0
+    for c in cands:
+        name = c["layer"]["name"]
+        if name in moved:
+            total += c["cost"][moved[name]]
+    return moved, current, total
+
+
 def _assign(report: dict, target_bytes: float, speed_weight: Any, metric: Any = "auto",
             allow_synthetic_nvfp4: Any = False) -> tuple[dict, float, str]:
     layers = _norm_layers(report)
@@ -183,60 +291,50 @@ def _assign(report: dict, target_bytes: float, speed_weight: Any, metric: Any = 
         assignments[l["name"]] = start
         start_bytes = _bytes(l, start)
         current += start_bytes
-        if start != "nvfp4" and "nvfp4" in l["allowed"]:
-            saved = start_bytes - _bytes(l, "nvfp4")
-            err_added = _err(l, "nvfp4", used) - _err(l, start, used)
-            if saved > 0:
-                if l["synthetic"] and not allow_synth:
-                    continue
-                if used == "model" and not (_has_score(l, "nvfp4", used) and _has_score(l, start, used)):
-                    continue
-                cands.append({"layer": l, "saved": saved, "err": max(0.0, err_added), "start": start})
+        fmts = [f for f in _TARGETS
+                if f != start and f in l["allowed"] and start_bytes - _bytes(l, f) > 0
+                # w6a8 needs real measurements: a missing size or score would make it look free
+                and (f != "w6a8" or (_is_num(l["bytes"].get(f)) and _has_score(l, f, used)))]
+        if not fmts or (l["synthetic"] and not allow_synth):
+            continue
+        if used == "model":
+            fmts = [f for f in fmts if _has_score(l, f, used) and _has_score(l, start, used)]
+            if not fmts:
+                continue
+        cands.append({"layer": l, "start": start,
+                      "saved": {f: start_bytes - _bytes(l, f) for f in fmts},
+                      "err": {f: max(0.0, _err(l, f, used) - _err(l, start, used)) for f in fmts}})
 
     # scoreCandidates
     tot_err = tot_time = 0.0
     missing = 0
     for c in cands:
-        tot_err += c["err"]
+        tot_err += max(c["err"].values())
         t = c["layer"]["time_ms"]
-        if t is None or not _is_num(t.get(c["start"])) or not _is_num(t.get("nvfp4")):
+        if t is None or not _is_num(t.get(c["start"])) or not all(_is_num(t.get(f)) for f in c["saved"]):
             missing += 1
-            c["time_saved"] = 0.0
+            c["time_saved"] = {f: 0.0 for f in c["saved"]}
         else:
-            c["time_saved"] = c["layer"]["calls"] * (float(t[c["start"]]) - float(t["nvfp4"]))
-            tot_time += abs(c["time_saved"])
+            c["time_saved"] = {f: c["layer"]["calls"] * (float(t[c["start"]]) - float(t[f])) for f in c["saved"]}
+            tot_time += max(abs(v) for v in c["time_saved"].values())
     sw = max(0.0, min(0.9, float(speed_weight))) if _is_num(speed_weight) else 0.0
     weight = 0.0 if (missing or not tot_time) else sw
     for c in cands:
         if weight == 0:
-            c["score"] = c["err"] / c["saved"]
+            c["cost"] = dict(c["err"])
         else:
-            cost = (1 - weight) * (c["err"] / tot_err if tot_err else 0.0) \
-                - weight * (c["time_saved"] / tot_time if tot_time else 0.0)
-            c["cost"] = cost
-            c["score"] = cost / c["saved"]
-    if weight == 0:
-        cands.sort(key=lambda c: c["score"])
-    else:
-        def order(a: dict, b: dict) -> int:
-            if (a["cost"] <= 0) != (b["cost"] <= 0):
-                return -1 if a["cost"] <= 0 else 1
-            return _cmp(a["cost"] - b["cost"]) if a["cost"] <= 0 else _cmp(a["score"] - b["score"])
-        cands.sort(key=functools.cmp_to_key(order))
+            c["cost"] = {f: (1 - weight) * (c["err"][f] / tot_err if tot_err else 0.0)
+                         - weight * (c["time_saved"][f] / tot_time if tot_time else 0.0) for f in c["saved"]}
 
-    for c in cands:
-        if current <= target:
-            break
-        assignments[c["layer"]["name"]] = "nvfp4"
-        current -= c["saved"]
-
-    if weight > 0:
-        moved = [c for c in cands if assignments[c["layer"]["name"]] == "nvfp4"]
-        moved.sort(key=functools.cmp_to_key(lambda a, b: _cmp(b["cost"] - a["cost"])))
-        for c in moved:
-            if c["cost"] > 0 and current + c["saved"] <= target:
-                assignments[c["layer"]["name"]] = c["start"]
-                current += c["saved"]
+    paths = [_path(c) for c in cands]
+    moved, size, cost = _search(cands, _steps(cands, paths), current, target, weight)
+    if any("w6a8" in p for p in paths):
+        # Keep w6a8 only if it beats the mix without it (the two-format search, same costs).
+        plain = [c for c in cands if "nvfp4" in c["saved"]]
+        moved2, size2, cost2 = _search(plain, _steps(plain, [["nvfp4"]] * len(plain)), current, target, weight)
+        if size2 <= target and (size > target or cost2 <= cost):
+            moved = moved2
+    assignments.update(moved)
 
     return assignments, weight, used
 

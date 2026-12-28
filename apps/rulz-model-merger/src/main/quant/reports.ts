@@ -15,7 +15,7 @@ export interface QuantReportStoreDeps {
 
 export const MAX_MIXES = 50
 
-const FORMATS: QuantFormat[] = ['bf16', 'int8_convrot', 'nvfp4']
+const FORMATS: QuantFormat[] = ['bf16', 'int8_convrot', 'w6a8', 'nvfp4']
 const MODES: QuantMixMode[] = ['error_budget', 'vram_target']
 const ORIGINS = ['measured', 'imported'] as const
 const ID_RULE = /^[A-Za-z0-9-]{1,64}$/
