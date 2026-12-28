@@ -181,9 +181,11 @@ def test_has_and_fill_previous():
     assert placeholders.PREVIOUS == "{previous}"
     assert placeholders.has_previous("x {previous}") and not placeholders.has_previous("{Previous} {trigger}")
     assert not placeholders.has_previous("") and not placeholders.has_previous(None)
-    assert placeholders.fill_previous("a {previous} b {previous}", "[{previous}]") == "a [{previous}] b [{previous}]"
-    assert placeholders.fill_previous("{trigger} {previous}", r"\1 {trigger}") == r"{trigger} \1 {trigger}"
-    assert placeholders.fill_previous("", "x") == "" and placeholders.fill_previous(None, "x") is None
+    def fill(text, reply):
+        return placeholders.fill(text, "C:/d/a.png", "ohwx", previous=reply)
+    assert fill("a {previous} b {previous}", "[{previous}]") == "a [{previous}] b [{previous}]"
+    assert fill("{trigger} {previous}", r"\1 {trigger}") == r"ohwx \1 {trigger}"
+    assert fill("", "x") == "" and fill(None, "x") is None
 
 
 @pytest.mark.parametrize("path,trigger,template,want", [

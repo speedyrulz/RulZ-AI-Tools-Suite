@@ -47,7 +47,6 @@ CACHE_BYTES = 192 * 1024 * 1024
 
 # the orders the grid can be sorted in (FilterProxy.apply_order)
 ADDED, NAME, LENGTH, PROBLEM = "added", "name", "length", "problem"
-ORDERS = (ADDED, NAME, LENGTH, PROBLEM)
 
 # status values
 IDLE, QUEUED, BUSY, ERROR = "idle", "queued", "busy", "error"
@@ -57,11 +56,6 @@ def _natural(s):
     # re.split with a group alternates text and digit runs, so odd positions are always digits.
     # str.isdigit() isn't a safe test: it is true for "²", which int() rejects.
     return [int(t) if i % 2 else t.lower() for i, t in enumerate(re.split(r"(\d+)", s))]
-
-
-def natural_key(p):
-    """Sort key for a file name: img2 before img10."""
-    return _natural(os.path.basename(p))
 
 
 @functools.lru_cache(maxsize=4096)
@@ -465,6 +459,7 @@ class ImageModel(QAbstractListModel):
         self.failed = 0          # images whose status was ERROR at the last recheck
         self.problems = {}       # check code -> how many images show it, in check.CODES order, only those that occur
         self._checked = 0        # images whose caption is marked as checked, kept up to date
+        self._failed = 0         # images whose status is ERROR now, kept up to date (see _put_status)
         self._next_rank = 0      # for the next image added: after all others, whatever the order
         self._store_marks = store or marks.Marks()
         self._marks_thread = ThreadPoolExecutor(1, "marks")  # Python waits for it at exit: no mark is lost
@@ -638,6 +633,7 @@ class ImageModel(QAbstractListModel):
             self._next_rank += 1
             self.captioned += _has_text(e["caption"])
             self.clips += video.is_video(e["path"])
+            self._failed += e["status"] == ERROR
         self.endInsertRows()
         self._read_marks([(e["path"], e["caption"]) for e in entries])
         self._stale()
@@ -663,6 +659,7 @@ class ImageModel(QAbstractListModel):
                 self.captioned -= _has_text(it["caption"])
                 self._checked -= "ok" in it
                 self.clips -= video.is_video(it["path"])
+                self._failed -= it["status"] == ERROR
             del self.items[lo:hi + 1]
             self.endRemoveRows()
             k += 1
@@ -673,7 +670,7 @@ class ImageModel(QAbstractListModel):
     def clear(self):
         self.beginResetModel()
         self.items, self.index_of, self.captioned, self.review, self.failed = [], {}, 0, 0, 0
-        self.clips = self._checked = self._next_rank = 0
+        self.clips = self._checked = self._failed = self._next_rank = 0
         self.problems = {}
         self.cache.clear()
         self.cache_bytes = 0
@@ -696,14 +693,14 @@ class ImageModel(QAbstractListModel):
         try:
             write_caption(it["path"], text)
         except OSError as e:
-            it["status"] = ERROR
+            self._put_status(it, ERROR)
             self._changed(row)
             raise WriteFailed(f"Could not write {caption_path(it['path'])}: {e}")
         before, had_file = it["caption"], it["has_file"]
         self._store(it, text)
         it["stamp"] = _stamp(it["path"])
         if it["status"] in (BUSY, QUEUED, ERROR):
-            it["status"] = IDLE
+            self._put_status(it, IDLE)
         self._changed(row)
         if self._recording and (tidy(before) != text or not had_file):
             if self.history.record(group, (it["path"], before, had_file, text, True)):
@@ -804,7 +801,7 @@ class ImageModel(QAbstractListModel):
         self._fit_mark(it)
         self._fit_finding(it)
         if it["status"] == ERROR:
-            it["status"] = IDLE
+            self._put_status(it, IDLE)
         self._changed(row)
         self._stale()
 
@@ -883,7 +880,7 @@ class ImageModel(QAbstractListModel):
         it = self.items[row]
         self._store(it, text)
         it["has_file"] = has_file
-        it["status"] = IDLE
+        self._put_status(it, IDLE)
         self._changed(row)
         self.stats_changed.emit()
 
@@ -896,10 +893,15 @@ class ImageModel(QAbstractListModel):
         self._fit_finding(it)
         self._stale()
 
+    def _put_status(self, it, status):
+        """The one way a listed image's status changes, so that the count of failed images stays right."""
+        self._failed += (status == ERROR) - (it["status"] == ERROR)
+        it["status"] = status
+
     def set_status(self, path, status):
         row = self.index_of.get(path)
         if row is not None and self.items[row]["status"] != status:
-            self.items[row]["status"] = status
+            self._put_status(self.items[row], status)
             self._changed(row)
             self._stale()  # a failed image is one to review
 
@@ -1317,7 +1319,7 @@ class ImageModel(QAbstractListModel):
         for row in rows:
             it = self.items[row]
             if it["status"] != status and (only is None or it["status"] in only):
-                it["status"] = status
+                self._put_status(it, status)
                 changed.append(row)
         self._tell(changed, [StatusRole])
         if changed:
@@ -1339,6 +1341,10 @@ class ImageModel(QAbstractListModel):
     def captioned_count(self):
         return self.captioned
 
+    def failed_count(self):
+        """The images that failed, now. (`failed` is that number at the last recheck.)"""
+        return self._failed
+
 
 class FilterProxy(QSortFilterProxyModel):
     def __init__(self):
@@ -1346,7 +1352,7 @@ class FilterProxy(QSortFilterProxyModel):
         self.mode, self.text = "all", ""
         self.reason = ""  # in mode "review": a check code, to show only the images with that problem
         self.order, self.reverse = ADDED, False
-        self.term, self.term_mode, self._term_match = "", terms.TAGS, None  # a tag or word the caption must have
+        self.term, self._term_match = "", None  # a tag or word the caption must have
         # images whose caption box is open: kept in the grid even when the filter would drop them now
         # (a recheck after another caption changed), because Qt throws a hidden row's editor away
         # unsaved. They go when the box closes.
@@ -1375,8 +1381,8 @@ class FilterProxy(QSortFilterProxyModel):
 
     # -- order
     def apply_order(self, order, reverse=False):
-        """Sort the grid (see ORDERS), once: cards don't move when captions change afterwards, and images added later
-        go to the end. The same order again sorts anew. The rows of the model never change."""
+        """Sort the grid by ADDED, NAME, LENGTH or PROBLEM, once: cards don't move when captions change afterwards, and
+        images added later go to the end. The same order again sorts anew. The rows of the model never change."""
         self.sourceModel().rank(order, reverse)
         self.order, self.reverse = order, bool(reverse and order == LENGTH)
         if order == ADDED:
@@ -1423,7 +1429,7 @@ class FilterProxy(QSortFilterProxyModel):
 
     def set_term(self, term, mode=terms.TAGS):
         """Show only the images whose caption has this tag (or word); "" shows all again."""
-        self.term, self.term_mode = term, mode
+        self.term = term
         self._term_match = terms.make_matcher(term, mode) if term.strip() else None  # built once, not per row
         self.invalidateFilter()
 
