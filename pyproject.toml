@@ -4,12 +4,12 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "rulz-pose-and-body-match"
-version = "0.9.2"
+version = "0.9.3"
 description = "RulZ Pose and Body Match: a desktop app that ranks reference images by how closely their body pose and facing direction match an input image."
 readme = "README.md"
 requires-python = ">=3.12,<3.15"
 dependencies = [
-    "PySide6>=6.12",
+    "PySide6-Essentials>=6.12",
     "numpy>=2.4",
     "opencv-python-headless>=4.13",
     "Pillow>=12.2",
