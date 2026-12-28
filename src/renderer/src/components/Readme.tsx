@@ -1,5 +1,5 @@
 import { Github, Loader2 } from 'lucide-react'
-import { memo, useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react'
 import { toJsxRuntime } from 'hast-util-to-jsx-runtime'
 import type { Root } from 'hast'
 import { Fragment, jsx, jsxs } from 'react/jsx-runtime'
@@ -31,9 +31,17 @@ export const Readme = memo(function Readme({
   const [loaded, setLoaded] = useState<{ doc: ReadmeDoc; tree: Root; whole: boolean } | null>(null)
   const [error, setError] = useState<string | null>(null)
   const root = useRef<HTMLDivElement>(null)
+  /** A section that is not there yet: its link was clicked while only the beginning of a long README was. */
+  const wanted = useRef<string | null>(null)
+  const goTo = useCallback((id: string): void => {
+    const section = root.current?.querySelector(`[id="${CSS.escape(id)}"]`)
+    section?.scrollIntoView({ behavior: 'smooth' })
+    wanted.current = section ? null : id
+  }, [])
 
   useEffect(() => {
     let alive = true
+    wanted.current = null
     setLoaded(null)
     setError(null)
     invoke('apps:readme', appId)
@@ -54,7 +62,7 @@ export const Readme = memo(function Readme({
     const onLink = (href: string | undefined): void => {
       if (!href) return
       if (href.startsWith('#')) {
-        root.current?.querySelector(`[id="${CSS.escape(decodeURIComponent(href.slice(1)))}"]`)?.scrollIntoView({ behavior: 'smooth' })
+        goTo(decodeURIComponent(href.slice(1)))
         return
       }
       const url = /^https?:\/\//i.test(href) ? href : doc?.linkBase ? resolveReadmeUrl(href, doc.linkBase) : null
@@ -76,7 +84,7 @@ export const Readme = memo(function Readme({
         <img src={typeof src === 'string' ? src : undefined} alt={alt ?? ''} width={width} height={height} loading="lazy" />
       )
     }
-  }, [doc])
+  }, [doc, goTo])
   const content = useMemo(
     () =>
       loaded &&
@@ -98,6 +106,10 @@ export const Readme = memo(function Readme({
     const found = [...(root.current?.querySelectorAll('.md h2[id]') ?? [])]
     onHeadings(found.map((h) => ({ id: h.id, text: h.textContent?.trim() ?? '' })).filter((h) => h.id && h.text))
   }, [doc, whole, onHeadings])
+
+  useEffect(() => {
+    if (whole && wanted.current !== null) goTo(wanted.current)
+  }, [whole, goTo])
 
   if (error) return <p className="text-sm text-danger">Couldn't load the README: {error}</p>
   const loading = (
