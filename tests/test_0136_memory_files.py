@@ -218,13 +218,14 @@ def test_a_budget_below_the_first_read_still_cuts_the_data(tmp_path, monkeypatch
 
 # ------------------------------------------------------------------ the Library table
 
-def test_the_table_and_the_tab_share_one_copy_of_the_rows():
+def test_the_table_holds_one_page_of_the_rows_the_tab_holds():
     async def _run() -> None:
         async with user_simulation() as user:
             h = await _page(user, FakeLibrary())
             tab = h['page'].library_tab
+            tab._pager['rowsPerPage'] = 2
             tab.refresh_table()
-            assert tab._table.rows and tab._drawn_rows is tab._table.rows
+            assert len(tab._drawn_rows) == 3 and len(tab._table.rows) == 2
             sent = []
             tab._table.update = lambda: sent.append(1)
             tab.refresh_table(force=False)

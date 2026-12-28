@@ -1333,12 +1333,6 @@ class SettingsTab:
             self._target_saving = True  # set now, so a second selection before the task starts does not start another
             background_tasks.create(self._target_loop(), name='inbox-target')
 
-    async def _save_inbox_target(self, root_id: str) -> None:
-        self._target_wanted = root_id
-        if not self._target_saving:  # else the running loop saves it
-            self._target_saving = True
-            await self._target_loop()
-
     async def _target_loop(self) -> None:
         """One save at a time: when the selection changed while one ran, save the newest, then stop."""
         try:

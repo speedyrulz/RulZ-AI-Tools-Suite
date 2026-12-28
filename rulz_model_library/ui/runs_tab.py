@@ -23,13 +23,14 @@ from nicegui import app, background_tasks, run, ui
 
 from .. import previews
 from .actions import BUSY_TEXT, ActionDialogs
-from .common import fmt_date, fmt_size, in_slot, notify_error
+from .common import Pages, fmt_date, fmt_size, in_slot, notify_error
 
 log = logging.getLogger(__name__)
 
 PICTURE_EXTS = ('.png', '.jpg', '.jpeg', '.webp')
 PICTURE_MEDIA = ('image/png', 'image/jpeg', 'image/webp')
 MAX_PICTURE = 32 * 1024 * 1024
+RUNS_DRAWN = 20  # runs drawn at first, and added by each Show more: a run can have hundreds of files and pictures
 TABULAR = 'font-variant-numeric: tabular-nums'
 
 
@@ -71,6 +72,14 @@ RUN_PICTURES = RunPictures()
 
 def picture_url(path: str) -> str:
     return f'/run-picture?path={quote(path, safe="")}'
+
+
+def picture(path: str, classes: str) -> None:
+    """A small picture. A plain <img>, not ui.image: Quasar's changes its classes a few times while it loads, and the
+    page's Tailwind looks through the whole page after each of them (28 s for 480 pictures)."""
+    img = ui.element('img').classes(f'{classes} rounded object-cover').props('loading=lazy decoding=async alt=""')
+    img.props['src'] = picture_url(path)  # after loading=lazy, or the browser fetches it at once
+    img.on('error', js_handler='(e) => { e.target.style.visibility = "hidden"; }')  # gone: an empty place
 
 
 def picture_response(pictures: RunPictures, path: str) -> Response:
@@ -164,6 +173,7 @@ class RunsTab:
         self._tips: dict[str, Any] = {}  # run id -> the tooltip of its button
         self._token = 0
         self._drawn = False
+        self._pages = Pages(RUNS_DRAWN)
         self._reading = False
         self._again: bool | None = None  # asked again during a read (True: with force)
 
@@ -263,8 +273,7 @@ class RunsTab:
                 return
             if any(f.get('likeness') for r in self.runs for f in r.get('files') or []):
                 ui.label(LIKENESS_HELP).classes('text-xs rulz-muted likeness-help')
-            for r in self.runs:
-                self._render_run(r)
+            self._pages.draw(self.runs, self._render_run)
 
     def _render_run(self, r: dict[str, Any]) -> None:
         rid = r['run_id']
@@ -328,9 +337,9 @@ class RunsTab:
                 if samples:
                     with ui.row().classes('items-center gap-1 flex-wrap'):
                         for p in samples:
-                            ui.image(picture_url(p)).classes('w-12 h-12 rounded sample-pic')
+                            picture(p, 'w-12 h-12 sample-pic')
             if f.get('preview'):
-                ui.image(picture_url(f['preview'])).classes('w-20 h-20 rounded preview-pic')
+                picture(f['preview'], 'w-20 h-20 preview-pic')
 
     def _on_extra(self, rid: str, key: str, value: bool) -> None:
         extra = self.extra.setdefault(rid, set())

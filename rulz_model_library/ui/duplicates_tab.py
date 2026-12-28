@@ -3,14 +3,14 @@ is listed apart, in a section that starts closed. Keeping or not keeping a group
 
 from __future__ import annotations
 
-import copy
 from collections.abc import Callable
 from typing import Any
 
 from nicegui import run, ui
 
 from .actions import BUSY_TEXT, ActionDialogs, action_block_reason
-from .common import Pages, copy_path, fmt_date, fmt_size, in_slot, notify_error, notify_ok, open_in_explorer
+from .common import (LongList, Pages, copy_path, fmt_date, fmt_size, in_slot, notify_error, notify_ok,
+                     open_in_explorer)
 
 
 class DuplicatesTab:
@@ -21,6 +21,7 @@ class DuplicatesTab:
         self.library = library
         self.on_inspect = on_inspect
         self.actions = actions or ActionDialogs(library)
+        self._list = LongList(library)
         self.busy = False
         self._summary: Any = None
         self._keep_btn: Any = None
@@ -83,9 +84,7 @@ class DuplicatesTab:
         extra = [g for g in groups if not g.get('kept')]
         kept = [g for g in groups if g.get('kept')]
         locked = self._keep_locked() if self._can_keep() else ''
-        sig = (groups, locked,
-               [action_block_reason(self.library, rec) for g in groups if len(g.get('files') or []) > 1
-                for rec in g.get('files') or []])
+        sig = (locked, [self._shown(g) for g in groups])
         total_wasted = sum(int(g.get('wasted') or 0) for g in extra)
         total_copies = sum(int(g.get('count') or len(g.get('files') or [])) for g in extra)
 
@@ -100,7 +99,7 @@ class DuplicatesTab:
 
         if sig == self._drawn_sig:
             return  # nothing changed (the page's poll comes every second): the cards stay as they are
-        self._drawn_sig = copy.deepcopy(sig)
+        self._drawn_sig = sig
         self._del_btns = []
         self._list_box.clear()
         with self._list_box:
@@ -129,6 +128,13 @@ class DuplicatesTab:
                         ui.label('These groups do not count as duplicates. A copy in a new place, also a moved '
                                  'or renamed one, brings the whole group back.').classes('text-xs rulz-muted')
                         self._kept_pages.draw(kept, lambda group: self._group_card(group, locked))
+
+    def _shown(self, group: dict[str, Any]) -> tuple:
+        """All that the card of a group shows, and nothing else: a record has much more in it."""
+        files = group.get('files') or []
+        return (group.get('sha256'), group.get('size'), group.get('wasted'), group.get('count'), group.get('kept'),
+                [(f['key'], f.get('name'), f.get('root_label'), f.get('is_link'), f.get('mtime'), f.get('path'),
+                  action_block_reason(self.library, f) if len(files) > 1 else '') for f in files])
 
     def _group_card(self, group: dict[str, Any], locked: str) -> None:
         files = group.get('files') or []
@@ -201,8 +207,8 @@ class DuplicatesTab:
         else:
             with in_slot(self._list_box):
                 notify_ok(done)
-        self._drawn_sig = None  # also after a refusal: the button of an unchanged card is on again
-        with in_slot(self._list_box):
+        with await self._list.fresh(), in_slot(self._list_box):
+            self._drawn_sig = None  # also after a refusal: the button of an unchanged card is on again
             self.refresh()
 
     def _file_row(self, rec: dict[str, Any], copies: int) -> None:
@@ -231,7 +237,7 @@ class DuplicatesTab:
                 if copies > 1:  # never offered on the last remaining copy of a group
                     reason = action_block_reason(self.library, rec)
                     del_btn = ui.button('Delete this copy', icon='delete_outline',
-                                        on_click=lambda k=key: self.actions.open_delete(k),
+                                        on_click=lambda k=key: self._list.draw(lambda: self.actions.open_delete(k)),
                                         color=None) \
                         .props('unelevated dense no-caps size=sm').classes('rz-danger-btn')
                     if reason:

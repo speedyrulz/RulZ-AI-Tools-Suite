@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import copy
 from collections.abc import Callable
 from typing import Any
@@ -10,8 +9,8 @@ from typing import Any
 from nicegui import background_tasks, run, ui
 
 from ..space import not_checked
-from .actions import DEBOUNCE_SECONDS, REASON_LABELS, ActionDialogs, holding_days
-from .common import Pages, fmt_date, fmt_size, in_slot, notify_error
+from .actions import REASON_LABELS, ActionDialogs, holding_days
+from .common import Pages, TypedSearch, fmt_date, fmt_size, in_slot, notify_error
 
 HISTORY_COLUMNS: list[dict[str, Any]] = [
     {'name': 'when', 'label': 'When', 'field': 'when', 'align': 'left'},
@@ -102,8 +101,7 @@ class HoldingTab:
         self.problems: list[str] = []  # the sides the last read could not list, with the reason
         self.search = ''  # the applied filter of the list (name or original path)
         self._search_input: Any = None
-        self._search_handle: Any = None  # the wait before a typed search is applied
-        self._client: Any = None
+        self._typing = TypedSearch(self._apply_search)
         self._free_label: Any = None
         self._history_btn: Any = None
         self._history_dialog: Any = None
@@ -111,7 +109,7 @@ class HoldingTab:
         self._pages = Pages()
 
     def build(self) -> None:
-        self._client = ui.context.client
+        self._typing.client = ui.context.client
         with ui.column().classes('w-full gap-3'):
             with ui.row().classes('w-full items-start gap-2 rz-banner info no-wrap'):
                 ui.icon('info')
@@ -132,7 +130,7 @@ class HoldingTab:
                     self._empty_all_btn.set_visibility(False)
             self._search_input = ui.input(placeholder='Search held files by name or original path...') \
                 .props('dense outlined clearable').classes('w-full max-w-[520px]')
-            self._search_input.on_value_change(lambda e: self._on_search(e.value))
+            self._search_input.on_value_change(lambda e: self._typing.typed(e.value))
             self._search_input.on('keydown.enter', lambda _=None: self._search_now())
             self._list_box = ui.column().classes('w-full gap-3')
 
@@ -299,40 +297,10 @@ class HoldingTab:
                             for btn in usable:
                                 btn.disable()
 
-    # ---- search (the same wait as the Library tab's search)
-
-    def _on_search(self, value: str | None) -> None:
-        """Typing waits until the user stops for DEBOUNCE_SECONDS; emptying the box, or no event loop to wait on,
-        applies at once."""
-        self._cancel_pending_search()
-        text = (value or '').strip()
-        if not text:
-            self._apply_search(text)
-            return
-        try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            self._apply_search(text)
-            return
-        self._search_handle = loop.call_later(DEBOUNCE_SECONDS, self._apply_pending_search, text)
-
-    def _cancel_pending_search(self) -> None:
-        if self._search_handle is not None:
-            self._search_handle.cancel()
-            self._search_handle = None
-
-    def _apply_pending_search(self, text: str) -> None:
-        self._search_handle = None
-        if self._client is not None:
-            with self._client:
-                self._apply_search(text)
-        else:
-            self._apply_search(text)
+    # ---- search
 
     def _search_now(self) -> None:
-        """Enter in the search box: apply what is typed without waiting."""
-        self._cancel_pending_search()
-        self._apply_search(((self._search_input.value if self._search_input is not None else '') or '').strip())
+        self._typing.enter(self._search_input)
 
     def _apply_search(self, text: str) -> None:
         if text == self.search:

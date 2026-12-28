@@ -10,7 +10,7 @@ from nicegui import ui
 from nicegui.testing import user_simulation
 
 from rulz_model_library.service import PlanChanged
-from rulz_model_library.ui import app_page, inbox_tab
+from rulz_model_library.ui import app_page, batch_dialog, inbox_tab
 from test_060_ui import find_button
 from test_090_ui import until
 from test_ui_actions import _page, texts
@@ -383,7 +383,7 @@ def test_a_changed_plan_shows_the_new_plan_and_asks_again() -> None:
             await until(lambda: not bd.pending)
             await bd._start()
             assert lib.starts[-1][1] == 'fp-1' and bd.stage == 'plan'  # nothing ran
-            assert inbox_tab.CHANGED_TEXT in '\n'.join(texts(bd.dialog))
+            assert batch_dialog.CHANGED_TEXT in '\n'.join(texts(bd.dialog))
             assert len(lib.plans) == 2 and bd.plan['fingerprint'] == 'fp-2'
             assert find_button(bd.dialog, 'Move files').enabled
             await bd._start()
@@ -581,7 +581,8 @@ def test_put_models_into_saves_the_choice_and_explains_when_automatic_cannot_pic
             assert tab._inbox_why.visible and 'Choose the ComfyUI folder' in tab._inbox_why.text
             sel = tab._inbox_target_select
             assert list(sel.options)[0] == '' and COMFY in sel.options
-            await tab._save_inbox_target(COMFY2)
+            tab._target_wanted = COMFY2
+            await tab._target_loop()
             assert lib.target_calls == [COMFY2] and lib.target_root == COMFY2
             assert not tab._inbox_why.visible  # a chosen folder is a pick
             tab.refresh()  # showing what the Library has writes nothing
