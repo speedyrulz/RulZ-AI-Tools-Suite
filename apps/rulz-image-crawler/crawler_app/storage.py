@@ -81,6 +81,19 @@ def replace_retrying(tmp: Path, target: Path) -> None:
             time.sleep(0.05)
 
 
+def write_atomic(path: Path, data: bytes) -> None:
+    """Puts `data` in place as `path`, whole or not at all: written to <name>.part beside it, which then replaces it
+    (retried while a reader holds the old one). Nothing is left of the .part when anything fails. The caller sees to it
+    that no two writes of the same file run at once: they would share the .part."""
+    tmp = path.with_name(path.name + ".part")
+    try:
+        tmp.write_bytes(data)
+        replace_retrying(tmp, path)
+    except BaseException:
+        _unlink_quietly(tmp)
+        raise
+
+
 def move_aside(path: Path) -> Path:
     """Renames a damaged file to <name>.bad-<time>, never over another one; its new path. OSError when it can't."""
     stamp = time.strftime("%Y%m%d-%H%M%S")

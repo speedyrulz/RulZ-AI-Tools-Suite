@@ -1847,9 +1847,12 @@
     if (tab === "review" && review.name === view.name) renderReview();
   }
 
-  // A card's Removed state and its button; true when the picture is removed.
+  // A card's Removed state and its button; true when the picture is removed. Written only when it changed: every step
+  // of the slider asks for every card, and a new text on each button makes the browser lay all of them out again.
   function paintRemoved(c) {
     const file = c._match.file, gone = view.removed.has(file), word = gone ? "Restore" : "Remove";
+    if (c._gone === gone) return gone;
+    c._gone = gone;
     c.classList.toggle("removed", gone);
     const b = c.querySelector(".remove-btn");
     b.textContent = word;
@@ -2225,8 +2228,12 @@
     const same = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
     const d = review.drawn;
     if (!d || d.tag !== tag.id || !same(d.matches, matchList) || !same(d.near, nearList)) {
-      $("rvMatches").replaceChildren(...matchList.map(m =>
-        reviewCard("match", m.file, `${base}/files/${encodeURIComponent(m.file)}`, m.tags[tag.id], m)));
+      // The thumbnails at the address the Matches cards have them from: the browser shows those again, while another
+      // address would have the server make each one a second time.
+      $("rvMatches").replaceChildren(...matchList.map(m => {
+        const file = `files/${encodeURIComponent(m.file)}`;
+        return reviewCard("match", m.file, `${base}/${file}`, m.tags[tag.id], m, `${view.base}/${file}`);
+      }));
       $("rvNear").replaceChildren(...nearList.map(n =>
         reviewCard("near", n.key, `${base}/near-miss/${n.sha256}`, n.tags[tag.id], n)));
       review.drawn = { tag: tag.id, matches: matchList, near: nearList };
@@ -2234,10 +2241,13 @@
     updateTeach();
   }
 
-  function reviewCard(kind, key, fileUrl, r, entry) {
+  function reviewCard(kind, key, fileUrl, r, entry, shownUrl = fileUrl) {
     const c = el("div", { class: "card" });
     const thumb = el("a", { class: "thumb", href: fileUrl, target: "_blank", rel: "noopener" });
-    thumb.append(el("img", { src: `${fileUrl}?thumb=1`, alt: r.evidence || "picture", loading: "lazy" }));
+    const img = el("img", { src: `${shownUrl}?thumb=1`, alt: r.evidence || "picture", loading: "lazy" });
+    // The app forgets a search's own address (a restart, ten newer searches); its folder still has the picture.
+    if (shownUrl !== fileUrl) img.addEventListener("error", () => { img.src = `${fileUrl}?thumb=1`; }, { once: true });
+    thumb.append(img);
     const meta = el("div", { class: "meta" });
     const conf = Math.round(Number(r.confidence) * 100);
     meta.append(el("span", { class: "conf" }, kind === "match" ? `${conf}% confident` : `Said ${r.match ? "yes" : "no"}, ${conf}% sure`),
