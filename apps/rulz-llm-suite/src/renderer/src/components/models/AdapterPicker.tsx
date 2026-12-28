@@ -2,6 +2,7 @@ import * as Collapsible from '@radix-ui/react-collapsible'
 import { AlertTriangle, ChevronRight } from 'lucide-react'
 import { useState } from 'react'
 import { adapterBaseMatch, adapterChoices, adapterPathUsable, clampScale, MAX_ADAPTER_SCALE, MIN_ADAPTER_SCALE } from '@shared/adapters'
+import { BASALT_ADAPTER_ARCHS, isBasalt } from '@shared/basalt'
 import type { AdapterEntry, LoadAdapter, ModelEntry } from '@shared/types'
 import { setLoadAdapterScale, toggleLoadAdapter } from '../../lib/adapters'
 import { cn, formatBytes } from '../../lib/format'
@@ -25,6 +26,7 @@ export function AdapterPicker({
   const choices = adapterChoices(model, all)
   const [open, setOpen] = useState(adapters.length > 0)
   const ticked = adapters.filter((a) => choices.some((c) => c.id === a.id)).length
+  const basalt = isBasalt(model)
   return (
     <Collapsible.Root open={open} onOpenChange={setOpen}>
       <Collapsible.Trigger className="flex items-center gap-1 text-xs font-medium text-muted hover:text-text">
@@ -36,13 +38,16 @@ export function AdapterPicker({
           <p className="text-[11px] text-faint">
             {remote && !model.info && !model.remoteArch
               ? 'The architecture of this model is not known yet, so no adapters can be matched.'
-              : 'No adapters for this architecture in the models folder.'}
+              : basalt && !BASALT_ADAPTER_ARCHS.includes(model.info?.architecture ?? '')
+                ? 'Basalt cannot load adapters with this model.'
+                : 'No adapters for this architecture in the models folder.'}
           </p>
         ) : (
           <>
             <p className="pb-1 text-[11px] text-faint">
-              LoRA adapters are loaded with the model. The strength is the default for chats and the API server; each chat can change it
-              while the model stays loaded.
+              {basalt
+                ? 'LoRA adapters are loaded with the model, and Basalt keeps each at the strength set here until the model is loaded again. An older Basalt cannot load them and says so.'
+                : 'LoRA adapters are loaded with the model. The strength is the default for chats and the API server; each chat can change it while the model stays loaded.'}
             </p>
             {remote && (
               <p className="pb-1 text-[11px] text-faint">

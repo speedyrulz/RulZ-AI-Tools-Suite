@@ -2,11 +2,13 @@ import { ArrowUpCircle, Cloud, Ellipsis, Eye, FilterX, FolderOpen, FolderSearch,
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { adapterChoices } from '@shared/adapters'
+import { isBasalt, isLlamaModel, seesImages } from '@shared/basalt'
 import { DEFAULT_LOAD_CONFIG } from '@shared/defaults'
 import { displayName, labelOf } from '@shared/modelLabels'
 import { qualityLine, type QualityMeasurement } from '@shared/quality'
 import type { AdapterEntry, LoadConfig, ModelEntry } from '@shared/types'
 import { AdapterConvertDialog } from '../components/models/AdapterConvertDialog'
+import { BasaltBadge } from '../components/models/BasaltBadge'
 import { BenchmarkView } from '../components/models/BenchmarkView'
 import { QuantizeDialog } from '../components/models/QuantizeDialog'
 import { EstimateView, useEstimate } from '../components/models/EstimateView'
@@ -17,6 +19,7 @@ import { Badge, Button, Dialog, DropdownMenu, IconButton, Input, type MenuItem }
 import { usePageTarget } from '../hooks/usePageTarget'
 import { errorMessage, invoke, on } from '../lib/api'
 import { openFolder } from '../lib/openFolder'
+import { packRows } from '../lib/basaltModels'
 import { badgesFor, priceLine, priceShort } from '../lib/cloud'
 import { cn, formatBytes, formatTokens, relativeTime } from '../lib/format'
 import { activeFilterCount, filterOptions, matchesSearch, passesFilters, useModelFilters } from '../lib/modelFilters'
@@ -163,7 +166,7 @@ export function ModelsPage() {
           {!scanned ? (
             <div className="py-16 text-center text-sm text-muted">Scanning models…</div>
           ) : models.length === 0 ? (
-            <div className="py-16 text-center text-sm text-muted">No .gguf models found in this folder.</div>
+            <div className="py-16 text-center text-sm text-muted">No .gguf or .basalt models found in this folder.</div>
           ) : (
             <table className="w-full table-fixed border-separate border-spacing-0 text-[13px]">
               <thead className="sticky top-0 z-10 bg-bg text-left text-xs text-faint">
@@ -264,7 +267,7 @@ export function ModelsPage() {
                             {label?.name || m.name}
                           </span>
                           <TagBadges label={label} max={3} />
-                          {(m.mmproj || m.cloud?.info.vision) && <Eye size={12} className="shrink-0 text-muted" aria-label="Takes images" />}
+                          {(seesImages(m) || m.cloud?.info.vision) && <Eye size={12} className="shrink-0 text-muted" aria-label="Takes images" />}
                           {m.cloud && (
                             <Badge>
                               <Globe size={11} /> OpenRouter
@@ -275,6 +278,7 @@ export function ModelsPage() {
                               <Cloud size={11} /> vast.ai
                             </Badge>
                           )}
+                          {isBasalt(m) && <BasaltBadge />}
                           {inst && <Badge tone={inst.status === 'ready' ? 'ok' : 'accent'}>{inst.status === 'ready' ? (m.cloud ? 'Connected' : 'Loaded') : m.cloud ? 'Connecting' : 'Loading'}</Badge>}
                           {m.error && <Badge tone="danger">Unreadable</Badge>}
                           {updateOf(m.id)?.state === 'updated' && (
@@ -328,7 +332,7 @@ export function ModelsPage() {
                               ...(!m.remote && !m.cloud
                                 ? ([
                                     { label: 'Benchmark load settings…', icon: <Gauge size={13} />, onSelect: () => setBenchId(m.id), disabled: !!m.error },
-                                    { label: 'Quantize…', icon: <Minimize2 size={13} />, onSelect: () => setQuantize({ modelId: m.id }), disabled: !!m.error },
+                                    ...(isLlamaModel(m) ? [{ label: 'Quantize…', icon: <Minimize2 size={13} />, onSelect: () => setQuantize({ modelId: m.id }), disabled: !!m.error }] : []),
                                     { label: 'Show in Explorer', icon: <FolderOpen size={13} />, onSelect: () => void invoke('shell:showItem', m.path) },
                                     'sep',
                                     { label: 'Move to Recycle Bin…', icon: <Trash2 size={13} />, onSelect: () => setTrashTarget(m), danger: true }
@@ -511,10 +515,10 @@ function ModelDetails({ model, focusLabel, onClose, onBenchmark }: { model: Mode
 
   // Quality numbers measured after quantizing (kept by path, size and modified time, so a replaced file shows none).
   const [quality, setQuality] = useState<QualityMeasurement | null>(null)
-  const notAFile = !!model.cloud || !!model.remote
+  const measurable = isLlamaModel(model)
   useEffect(() => {
     setQuality(null)
-    if (notAFile) return
+    if (!measurable) return
     let alive = true
     const load = (): void => void invoke('quantize:quality', model.path).then((q) => alive && setQuality(q), () => undefined)
     load()
@@ -531,10 +535,18 @@ function ModelDetails({ model, focusLabel, onClose, onBenchmark }: { model: Mode
       alive = false
       off()
     }
-  }, [model.path, model.sizeBytes, model.modifiedAt, notAFile])
+  }, [model.path, model.sizeBytes, model.modifiedAt, measurable])
 
   const i = model.info
   const cloud = model.cloud
+  // What only a .gguf file has; a Basalt pack has rows of its own (packRows).
+  const ggufRows: [string, string | undefined][] = [
+    ['Chat template', i ? (i.hasChatTemplate ? 'Included' : 'Missing') : undefined],
+    ['Vision projector', model.mmproj ? `${model.mmproj.path.split(/[\\/]/).pop()} (${formatBytes(model.mmproj.sizeBytes)})` : undefined],
+    ['Built-in MTP layers', model.info?.mtpLayers ? String(model.info.mtpLayers) : undefined],
+    ['Draft / MTP file', model.draftSidecar ? `${model.draftSidecar.path.split(/[\\/]/).pop()} (${formatBytes(model.draftSidecar.sizeBytes)})` : undefined],
+    ['Files', model.files.length > 1 ? `${model.files.length} shards` : undefined]
+  ]
   const rows: [string, string | undefined][] = cloud
     ? [
         ['Provider', 'OpenRouter'],
@@ -546,6 +558,7 @@ function ModelDetails({ model, focusLabel, onClose, onBenchmark }: { model: Mode
         ['Other apps', cloud.allowApps ? 'May use it' : 'May not use it']
       ]
     : [
+    ['Engine', isBasalt(model) ? 'Basalt' : undefined],
     ['Architecture', i?.architecture],
     ['Name in file', i?.name],
     ['Parameters', i?.sizeLabel],
@@ -557,11 +570,7 @@ function ModelDetails({ model, focusLabel, onClose, onBenchmark }: { model: Mode
     ['Attention heads', i?.headCount !== undefined ? `${i.headCount} (KV ${Math.round((i.headCountKv ?? 0) * 10) / 10})` : undefined],
     ['Experts', i?.expertCount ? `${i.expertUsedCount ?? '?'} of ${i.expertCount} active` : undefined],
     ['Sliding window', i?.slidingWindow?.toLocaleString()],
-    ['Chat template', i ? (i.hasChatTemplate ? 'Included' : 'Missing') : undefined],
-    ['Vision projector', model.mmproj ? `${model.mmproj.path.split(/[\\/]/).pop()} (${formatBytes(model.mmproj.sizeBytes)})` : undefined],
-    ['Built-in MTP layers', model.info?.mtpLayers ? String(model.info.mtpLayers) : undefined],
-    ['Draft / MTP file', model.draftSidecar ? `${model.draftSidecar.path.split(/[\\/]/).pop()} (${formatBytes(model.draftSidecar.sizeBytes)})` : undefined],
-    ['Files', model.files.length > 1 ? `${model.files.length} shards` : undefined]
+    ...(isBasalt(model) ? packRows(model) : ggufRows)
   ]
 
   return (

@@ -33,6 +33,7 @@ import { COMPARE_BUSY, compareRunning } from '../lib/compareFlag'
 import { WBENCH_BUSY, wbenchRunning } from '../lib/wbenchFlag'
 import { acquireModelLock, isCloudModel, ModelLockCancelled, type ModelLockHold } from '../lib/modelLock'
 import { buildWire } from '../lib/wire'
+import { isBasalt } from '@shared/basalt'
 import { isCloudModelId } from '@shared/cloud'
 import { isRemoteModelId } from '@shared/remote'
 import { useApp } from './app'
@@ -964,7 +965,7 @@ export const useChat = create<ChatState>((set, get) => {
       )
     }
     const hasImages = history.some((m) => m.attachments?.some((a) => a.kind === 'image'))
-    if (hasImages && !inst.hasVision) toast.warning(`${inst.modelName} has no vision projector loaded; images are ignored.`)
+    if (hasImages && !inst.hasVision) toast.warning(`${inst.modelName} ${isBasalt(inst) ? 'was loaded without reading images' : 'has no vision projector loaded'}; images are ignored.`)
 
     // Save the user's message (and new title) now so the chat list is current during long replies.
     // The empty new reply is left out, so the replies it replaces are saved as pending: a crash during the reply keeps them.

@@ -1,3 +1,4 @@
+import { isBasalt } from '@shared/basalt'
 import { effectiveKvTypes } from '@shared/kv'
 import { planLoopSplit } from '@shared/loopSplit'
 import type { LoadConfig, ModelEntry } from '@shared/types'
@@ -41,6 +42,8 @@ export interface ServerArgsInput {
 
 /** Turns a LoadConfig into llama-server arguments. Unset values are left to llama.cpp (incl. --fit). */
 export function buildServerArgs({ model, config, port, alias, adapters = [], gpus, cacheDisk, engineOptions, fillPlan, moeCacheFile, loadMode = 'mode' }: ServerArgsInput): string[] {
+  // llama-server must never be handed a .basalt pack: those go through buildBasaltArgs.
+  if (isBasalt(model)) throw new Error('This model runs on Basalt, not llama-server.')
   // A fill plan is passed as the equivalent custom split, so the arguments are exactly what the plan's estimate rated.
   const c = config.splitMode === 'fill' ? (fillPlan ? explicitConfig(config, fillPlan) : { ...config, splitMode: 'auto' as const }) : config
   const args = [

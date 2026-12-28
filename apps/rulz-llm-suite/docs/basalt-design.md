@@ -29,10 +29,14 @@ files, never assumed.
 | `src/shared/basalt.ts` | Status and channels, facts about models (KV formats, samplers), `isBasalt`, `isLlamaModel` |
 | `src/main/basalt/runtime.ts` | The types between the parts: `BasaltLaunch`, `BasaltPlan`, `BasaltRuntime` |
 | `src/main/basalt/service.ts` | Finds, installs, updates and checks Basalt |
-| `src/main/basalt/planner.ts` | Runs `--gpu-plan` and makes the memory estimate |
+| `src/main/basalt/install.ts`, `minisign.ts`, `run.ts` | The release and its signature, the pinned downloads, the environments; running the programs |
+| `src/main/basalt/doctor.ts`, `flags.ts` | What `basalt doctor --json` and `data/flags.toml` say |
+| `src/main/basalt/planner.ts` | Runs `--gpu-plan` and remembers the answers |
+| `src/main/basalt/estimate.ts` | Reads the plan and makes the memory estimate from it (pure functions) |
 | `src/main/basalt/launch.ts` | Turns load settings into arguments; reads its errors |
 | `src/main/basalt/api.ts` | Fits requests written for llama-server |
 | `src/main/basalt/pack.ts` | Reads `.basalt` headers for the library and Discover |
+| `src/main/bench/basalt.ts` | Measures a Basalt model through chat requests |
 
 `InstanceManager` (`src/main/engine/instances.ts`) starts, watches and stops both engines: one queue, one list of loaded
 models, one auto-unload.
@@ -43,7 +47,7 @@ maps, LoRA conversion, embeddings, uploads to a rental, llama.cpp build choice, 
 
 ## 3. Installing
 
-Under `<userData>\basalt`, one folder per version, so an update never touches the files of a loaded model:
+Under `<userData>\basalt`, one folder per build (`<version>-<start of the zip's sha256>`), so an update never touches the files of a loaded model:
 
 1. `release.json` of the newest release (`schema` 1). For `jesdga95/basalt` its minisign signature is checked with the
    key built into the app; another repository (a fork) has no known key, so its file is taken as GitHub serves it.
@@ -76,7 +80,7 @@ is open and again right before a load. Of a mixture-of-experts model it keeps as
 rest in RAM, so the estimate says: base (weights, whole KV, work space) plus the experts that fit. It is
 
 - "fits" when all experts are on the GPU,
-- "partly on CPU" when some stay in RAM,
+- "partly in RAM" when some stay in RAM,
 - "likely out of memory" when the base does not fit.
 
 Without a plan (Basalt not installed, a model it has no plan for) the verdict is "unknown". The app does not guess from
@@ -89,17 +93,29 @@ the file size: a pack also holds tables that are read from the disk.
 | Sent for llama-server | To Basalt |
 | --- | --- |
 | `repeat_penalty`, `repeat_last_n` | `repetition_penalty`, `penalty_last_n` (0 to 4096) |
-| `seed: -1`, `top_p: 0`, empty `grammar`, `reasoning_effort: "auto"` | left out |
-| `logit_bias` with words | token ids, through `/tokenize` |
+| `seed: -1`, empty `grammar`, `reasoning_effort: "auto"` | left out |
+| `top_p: 0` | 0.000001: only the likeliest token, as in llama-server |
+| a token limit of 0 | 1: Basalt reads 0 as no limit |
+| effort `minimal` | `low` |
+| `logit_bias` with words | token ids, through `/tokenize`; several biases of one token add up, as in llama-server |
 | XTC with `top_k` 0 or over 64 | `top_k` 64: Basalt's XTC looks at 64 tokens |
 | `thinking_budget_tokens: 0` | thinking off |
-| more than 4 stop strings | the first 4 |
-| DRY, adapter strengths per request, `reasoning_budget_message` | left out, said in the log |
+| a trailing assistant message (Continue) | thinking off for that request |
+| more than 4 stop strings | `stop_sequences`, which has no limit; on `/v1/completions` the first 4 |
+| `n` above 1 | one reply |
+| DRY, Mirostat, `top_n_sigma`, `adaptive_target`, adapter strengths per request, `reasoning_budget_message` | left out, said in the log |
 
 What Basalt has no answer for (`/completion`, `/infill`, `/v1/embeddings`) gets a sentence that names the engine and the
 path to use instead.
 
-## 7. Not done
+## 7. Benchmarks
+
+Basalt has no `/completion` and no `ignore_eos`, so the load-settings benchmark measures it through streamed
+`/v1/chat/completions` with thinking off. The prompt is cut to the wanted length by counting tokens, each request starts
+with another number so that nothing comes from the prompt cache, and a reply counts from 64 tokens on. Its three
+settings are KV format, draft window and context length. Its runs never feed the llama.cpp memory corrections.
+
+## 8. Not done
 
 - Nothing here was measured by the app's own tests on a GPU: they use a fake server, and Basalt's `--mock-engine` server.
 - Decensoring, custom chat templates, tensor rules and GPU layer counts are llama.cpp features and have no counterpart.

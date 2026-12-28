@@ -635,6 +635,7 @@ async function main(): Promise<void> {
     estimate,
     rawEstimate,
     draftFor,
+    basalt: basaltPlanner,
     sampleGpus: async () => (await hardware.refresh()).gpus,
     engineVersion: async () => (calibrationBuild = (await engine.getInfo()).version),
     onChange: (run) => broadcast('bench:changed', run),
@@ -1975,6 +1976,7 @@ async function main(): Promise<void> {
     rag.dispose()
     embedder.dispose(true)
     voice.dispose()
+    basaltPlanner.disposeSync()
     basalt.disposeSync()
     // A running llama.cpp build (cmake and MSBuild) would otherwise outlive the app.
     updater.disposeSync()

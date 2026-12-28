@@ -25,6 +25,8 @@ export interface VramSample {
 export function samplesFromRuns(runs: BenchmarkRun[]): Map<string, VramSample[]> {
   const index = new Map<string, VramSample[]>()
   for (const run of runs) for (const result of run.results) {
+    // Basalt plans its own memory: its measurements say nothing about a llama.cpp estimate.
+    if (run.engine === 'basalt') continue
     if (result.status !== 'ok' || result.peakVramMiB == null || !result.estimate || !result.perGpu?.length) continue
     const sample: VramSample = { modelId: run.modelId, modelSize: run.modelSize, 
       // A benchmark that varied the llama.cpp build says per result which one it ran on (null = the build did not say).

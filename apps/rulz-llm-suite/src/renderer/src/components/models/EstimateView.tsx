@@ -3,8 +3,10 @@ import { isRemoteModelId } from '@shared/remote'
 import type { GpuEstimate, LoadConfig, MemoryEstimate } from '@shared/types'
 import { invoke } from '../../lib/api'
 import { isCloudId } from '../../lib/cloud'
+import { BASALT_VERDICT, isPlanned, noPlanText, planNotes } from '../../lib/basaltModels'
 import { cn, formatBytes } from '../../lib/format'
 import { calibrationNote } from '../../lib/bench'
+import { useBasalt } from '../../stores/basalt'
 import { useModels } from '../../stores/models'
 import { Badge } from '../ui'
 
@@ -58,9 +60,10 @@ function ramNote(e: MemoryEstimate): string | undefined {
  */
 export function FitBadge({ estimate }: { estimate: MemoryEstimate | null }) {
   if (!estimate) return null
-  const v = VERDICT[estimate.verdict]
+  const v = (estimate.basalt ? BASALT_VERDICT : VERDICT)[estimate.verdict]
+  const numbers = !estimate.basalt || isPlanned(estimate)
   return (
-    <span title={`Estimated ${formatBytes(estimate.gpuBytes)} on the GPU`}>
+    <span title={numbers ? `Estimated ${formatBytes(estimate.gpuBytes)} on the GPU` : undefined}>
       <Badge tone={v.tone}>{v.text}</Badge>
     </span>
   )
@@ -68,6 +71,7 @@ export function FitBadge({ estimate }: { estimate: MemoryEstimate | null }) {
 
 export function EstimateView({ estimate }: { estimate: MemoryEstimate | null }) {
   if (!estimate) return null
+  if (estimate.basalt) return <BasaltEstimateView estimate={estimate} />
   const v = VERDICT[estimate.verdict]
   return (
     <div className="rounded-lg border border-border bg-panel-2 p-3">
@@ -124,6 +128,59 @@ export function EstimateView({ estimate }: { estimate: MemoryEstimate | null }) 
             ? ` Micro-batch ${estimate.scratch.suggestedUbatch} would.`
             : ' No smaller micro-batch would help.'}
         </p>
+      )}
+    </div>
+  )
+}
+
+/** What Basalt itself worked out for a .basalt pack; without its plan there are no numbers to show, only the reason. */
+function BasaltEstimateView({ estimate: e }: { estimate: MemoryEstimate }) {
+  const ready = useBasalt((s) => !!s.status?.ready)
+  useEffect(() => void useBasalt.getState().load(), [])
+  const v = BASALT_VERDICT[e.verdict]
+  const b = e.basalt!
+  return (
+    <div className="rounded-lg border border-border bg-panel-2 p-3">
+      <div className="mb-2 flex items-center justify-between">
+        <span className="text-xs font-medium text-muted">Estimated memory</span>
+        <Badge tone={v.tone}>{v.text}</Badge>
+      </div>
+      {!isPlanned(e) ? (
+        <p className="text-xs text-faint">{noPlanText(e, ready)}</p>
+      ) : (
+        <>
+          <div className="grid grid-cols-3 gap-2 text-xs">
+            <Stat label="GPU" value={formatBytes(e.gpuBytes)} sub={e.freeVramBytes !== null ? `${formatBytes(e.freeVramBytes)} free` : undefined} />
+            {b.expertBytes > 0 && e.verdict !== 'unknown' ? (
+              <Stat label="Experts on the GPU" value={formatBytes(b.expertGpuBytes)} sub={`of ${formatBytes(b.expertBytes)}`} />
+            ) : (
+              <Stat label="Weights" value={formatBytes(e.weightsBytes)} />
+            )}
+            <Stat
+              label={`KV cache${b.kv ? ` (${b.kv})` : ''}`}
+              value={e.kvBytes !== null ? formatBytes(e.kvBytes) : 'auto'}
+              sub={e.contextLength ? `${e.contextLength.toLocaleString()} tokens` : undefined}
+            />
+          </div>
+          {planNotes(e).map((note) => (
+            <p key={note} className="mt-2 text-xs text-faint">
+              {note}
+            </p>
+          ))}
+          {e.adapterBytes > 0 && (
+            <div className="mt-2 flex items-baseline justify-between text-xs">
+              <span className="text-faint">Adapters</span>
+              <span className="font-medium tabular-nums">{formatBytes(e.adapterBytes)}</span>
+            </div>
+          )}
+          {e.perGpu.length > 0 && (
+            <div className="mt-3 space-y-2 border-t border-border pt-2.5">
+              {e.perGpu.map((g) => (
+                <GpuRow key={g.index} gpu={g} />
+              ))}
+            </div>
+          )}
+        </>
       )}
     </div>
   )

@@ -146,7 +146,10 @@ export interface BasaltPack {
   expertBytes: number
   visionBytes: number
   drafterBytes: number
-  /** The drafters inside the pack. */
+  /**
+   * The drafters the load settings can choose between. Empty does not mean that there is none: the other kinds (DSpark,
+   * DFly2, a drafter among the model's own weights) only count in drafterBytes.
+   */
   drafters: BasaltDrafter[]
   /** The pack has a vision encoder. */
   vision: boolean

@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { requestLora } from '@shared/adapters'
+import { isBasalt } from '@shared/basalt'
 import { isFatalCloudError, isLocalInstance } from '@shared/cloud'
 import { describedTools } from '@shared/tools'
 import {
@@ -848,8 +849,9 @@ export class ChatService {
           }
           if (c.finishReason) finishReason = c.finishReason
           if (c.timings) stats = statsFromTimings(c.timings, stats)
-          // Only OpenRouter's usage is read: a llama-server's own timings are what its stats come from.
-          if (c.usage && inst.cloud) usage = c.usage
+          // OpenRouter's usage is read, and Basalt's when its engine measured no times: a local server's own timings are
+          // what its stats come from, and Basalt sends both in the same chunk.
+          if (c.usage && (inst.cloud || (isBasalt(inst) && !c.timings))) usage = c.usage
         }
       }
       // A stream that just stops, with no finish reason and no [DONE], is a tunnel that broke mid-answer. On this PC

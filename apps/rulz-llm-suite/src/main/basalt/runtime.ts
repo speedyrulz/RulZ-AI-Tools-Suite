@@ -62,4 +62,6 @@ export interface BasaltRuntime {
    * a failed run): the load then goes ahead and Basalt itself refuses what does not fit. Never throws.
    */
   plan(launch: BasaltLaunch, model: ModelEntry, config: LoadConfig): Promise<BasaltPlan | null>
+  /** Has the plan ready that the memory estimate of these settings is made from. Never throws, and waits for a limited time only. */
+  prime?(model: ModelEntry, config: LoadConfig): Promise<void>
 }

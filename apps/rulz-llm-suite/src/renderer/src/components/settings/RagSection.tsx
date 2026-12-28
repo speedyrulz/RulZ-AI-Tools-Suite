@@ -1,6 +1,6 @@
 import { FolderPlus, RefreshCw, Search, Trash2 } from 'lucide-react'
 import { useMemo, useState } from 'react'
-import { isLocalModel } from '@shared/cloud'
+import { isLlamaModel } from '@shared/basalt'
 import { RAG_BUDGET_MAX, RAG_BUDGET_MIN, RAG_TOPK_MAX, sourceLabel, type RagHit, type RagSettings } from '@shared/rag'
 import { errorMessage, invoke } from '../../lib/api'
 import { relativeTime } from '../../lib/format'
@@ -21,7 +21,7 @@ export function RagSection() {
   const [query, setQuery] = useState('')
   const [hits, setHits] = useState<RagHit[] | null>(null)
   const [searching, setSearching] = useState(false)
-  const local = useMemo(() => models.filter((m) => isLocalModel(m) && !m.error), [models])
+  const local = useMemo(() => models.filter((m) => isLlamaModel(m) && !m.error), [models])
   const likely = local.filter((m) => EMBED_NAME.test(m.name) || EMBED_NAME.test(m.info?.architecture ?? ''))
   const others = local.filter((m) => !likely.includes(m))
   if (!settings) return null

@@ -1,6 +1,6 @@
 import { AlertTriangle, CheckCircle2, FolderSearch, Minimize2 } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { isLocalModel } from '@shared/cloud'
+import { isLlamaModel } from '@shared/basalt'
 import {
   DEFAULT_MEASURE_CHUNKS,
   formatKld,
@@ -46,7 +46,7 @@ const STEP_LABEL = {
 /** Makes smaller GGUF files from a model of the library or a Hugging Face folder (0.79.0). */
 export function QuantizeDialog({ open, modelId, onClose }: { open: boolean; modelId: string | null; onClose: () => void }) {
   const models = useModels((s) => s.models)
-  const local = useMemo(() => models.filter((m) => isLocalModel(m) && !m.error), [models])
+  const local = useMemo(() => models.filter((m) => isLlamaModel(m) && !m.error), [models])
   const [status, setStatus] = useState<QuantizeToolsStatus | null>(null)
   const [kind, setKind] = useState<'gguf' | 'hf'>('gguf')
   const [sourceId, setSourceId] = useState('')

@@ -3,9 +3,9 @@ import { Fragment, useEffect, useMemo, useState } from 'react'
 import { toast } from 'sonner'
 import {
   aboutAsFast,
+  axisName,
   axisValueLabel,
   bestResult,
-  BENCH_AXIS_NAMES,
   BENCH_KIND_HINTS,
   BENCH_KIND_NAMES,
   BENCH_KIND_SAMPLING,
@@ -20,6 +20,7 @@ import {
 } from '@shared/benchmark'
 import {
   aboutAsFastNote,
+  chatDetail,
   draftDetail,
   etaMs,
   fmtGbFromBytes,
@@ -102,7 +103,7 @@ export function BenchProgress({ run, queue, onStop }: { run: BenchmarkRun; queue
             Model {queue.at} of {queue.total}
           </span>
         )}
-        <span>{current ? `Now: ${comboLabel(current.combo, run.buildLabels)}` : 'Starting the next combination…'}</span>
+        <span>{current ? `Now: ${comboLabel(current.combo, run.buildLabels, run.engine)}` : 'Starting the next combination…'}</span>
         <span>{eta === null ? 'Time left: after the first combination' : `About ${fmtMs(Math.round(eta / 1000) * 1000)} left${queue ? ' for this model' : ''}`}</span>
       </div>
     </div>
@@ -136,7 +137,7 @@ export function BenchTable({ run }: { run: BenchmarkRun }) {
     setSaveTarget(null)
     if (!r) return
     try {
-      await invoke('models:setDefaults', run.modelId, comboConfig(run.base, r.combo))
+      await invoke('models:setDefaults', run.modelId, comboConfig(run.base, r.combo, run.engine))
       toast.success(
         loaded
           ? `Saved as the default load settings of ${run.modelName}. They apply the next time it loads.`
@@ -155,6 +156,12 @@ export function BenchTable({ run }: { run: BenchmarkRun }) {
           This model’s chat template could not be applied, so the conversation was laid out as plain “User:” and “Assistant:” lines.
         </div>
       )}
+      {run.engine === 'basalt' && (
+        <div className="text-[11px] text-faint">
+          Measured on Basalt with chat requests. The prompts are close to {run.prompt.promptTokens.toLocaleString()} tokens, not always exactly that many, and a
+          reply can end before {run.prompt.genTokens.toLocaleString()} tokens. Hover a value under Gen t/s for the real counts.
+        </div>
+      )}
       <div className="overflow-x-auto rounded-lg border border-border">
         <table className={cn('w-full text-[12px]', kinds.length ? 'min-w-[1180px]' : 'min-w-[960px]')}>
           <thead className="bg-panel-2 text-[11px] text-faint">
@@ -164,7 +171,7 @@ export function BenchTable({ run }: { run: BenchmarkRun }) {
               ) : (
                 cols.map((k) => (
                   <th key={k} className="px-2 py-1.5 text-left font-medium first:pl-3">
-                    {BENCH_AXIS_NAMES[k]}
+                    {axisName(k, run.engine)}
                   </th>
                 ))
               )}
@@ -225,11 +232,12 @@ export function BenchTable({ run }: { run: BenchmarkRun }) {
               const noisy = r.status === 'ok' ? noisyNote(r) : ''
               const close = aboutAsFast(r, best) && best ? aboutAsFastNote(best) : ''
               const drafts = draftDetail(r)
+              const counts = chatDetail(r.chat)
               return (
                 <Fragment key={n}>
                   <tr className={cn('border-t border-border/60', isBest ? 'bg-ok/10' : 'hover:bg-hover/40')}>
                     {cols.length === 0 ? (
-                      <td className="px-3 py-1">{comboLabel(r.combo, run.buildLabels)}</td>
+                      <td className="px-3 py-1">{comboLabel(r.combo, run.buildLabels, run.engine)}</td>
                     ) : (
                       cols.map((k) => (
                         <td key={k} className="px-2 py-1 whitespace-nowrap first:pl-3">
@@ -264,7 +272,15 @@ export function BenchTable({ run }: { run: BenchmarkRun }) {
                     <td className={td}>{fmtMs(r.loadMs)}</td>
                     <td className={td}>{fmtMs(r.ttftMs)}</td>
                     <td className={td}>{fmtTps(r.promptTps)}</td>
-                    <td className={cn(td, isBest && 'font-medium text-text')}>{fmtTps(r.genTps)}</td>
+                    <td className={cn(td, isBest && 'font-medium text-text')}>
+                      {counts ? (
+                        <Tooltip content={counts}>
+                          <span>{fmtTps(r.genTps)}</span>
+                        </Tooltip>
+                      ) : (
+                        fmtTps(r.genTps)
+                      )}
+                    </td>
                     {kinds.map((k) => {
                       const one = r.kinds?.[k]
                       return (
@@ -317,7 +333,7 @@ export function BenchTable({ run }: { run: BenchmarkRun }) {
         open={!!saveTarget}
         onOpenChange={(o) => !o && setSaveTarget(null)}
         title="Save as default load settings?"
-        description={saveTarget ? `${run.modelName}: ${comboLabel(saveTarget.combo, run.buildLabels)}` : undefined}
+        description={saveTarget ? `${run.modelName}: ${comboLabel(saveTarget.combo, run.buildLabels, run.engine)}` : undefined}
         footer={
           <>
             <Button variant="ghost" onClick={() => setSaveTarget(null)}>

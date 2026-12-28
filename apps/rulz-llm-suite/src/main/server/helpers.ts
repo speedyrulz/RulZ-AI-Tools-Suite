@@ -4,6 +4,7 @@ import { sep } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { z } from 'zod'
 import { adapterBaseMatch, adapterChoices, clampScale } from '@shared/adapters'
+import { isBasalt } from '@shared/basalt'
 import { isCloudModelId, isLocalModel } from '@shared/cloud'
 import { draftFiles, fileName } from '@shared/draft'
 import { MAX_RULE_NAME, matchesModelPattern, type ModelNameRule } from '@shared/modelRules'
@@ -29,18 +30,23 @@ export function publicModelIds(all: ModelEntry[]): Map<ModelEntry, string> {
 /** `sameName`: how many models that are not OpenRouter's have the model's name, itself included. */
 const publicIdOf = (model: ModelEntry, sameName: number): string => (model.cloud || sameName > 1 ? model.id : model.name)
 
+/** A model's name, id or file name in small letters, without the extension of a model file. */
+const withoutExtension = (s: string): string => s.toLowerCase().replace(/\.(?:gguf|basalt)$/, '')
+
 /**
  * Finds the model a request asked for. Accepts the public id, the library path, the file name
- * (with or without .gguf), any of those case-insensitively, and finally a unique substring match.
+ * (with or without .gguf or .basalt), any of those case-insensitively, and finally a unique substring match.
  */
 export function resolveModel(allModels: ModelEntry[], requested: string | undefined | null): ModelEntry | undefined {
   const q = (requested ?? '').trim()
   if (!q) return undefined
   // An OpenRouter model is found by its exact id only: a fuzzy match could send text to a paid cloud model by accident.
   if (isCloudModelId(q)) return allModels.find((m) => !!m.cloud && m.id === q)
-  const models = allModels.filter((m) => !m.cloud)
   const lower = q.toLowerCase()
-  const strip = (s: string): string => s.toLowerCase().replace(/\.gguf$/, '')
+  // A name with an extension says which engine's file it means: "x.gguf" is never answered by x.basalt.
+  const ext = /\.(gguf|basalt)$/.exec(lower)?.[1]
+  const models = allModels.filter((m) => !m.cloud && (!ext || isBasalt(m) === (ext === 'basalt')))
+  const strip = withoutExtension
   const unique = (hits: ModelEntry[]): ModelEntry | undefined => (hits.length === 1 ? hits[0] : undefined)
   // The library path is unique; a name is only accepted when exactly one model carries it.
   return (
@@ -54,7 +60,7 @@ export function resolveModel(allModels: ModelEntry[], requested: string | undefi
 
 /** Whether any model, of whatever kind, goes by exactly this id, name or file name (in any letter case). */
 function isModelName(library: ModelEntry[], name: string): boolean {
-  const strip = (s: string): string => s.toLowerCase().replace(/\.gguf$/, '')
+  const strip = withoutExtension
   const q = strip(name)
   return library.some((m) => strip(m.id) === q || strip(m.name) === q || strip(m.path.split(/[\\/]/).pop() ?? '') === q)
 }
@@ -428,8 +434,12 @@ export interface DraftChoice {
   built_in: boolean
 }
 
-/** The drafts a client may pick for `model`: its built-in MTP layers, then every draft file in the library. */
+/**
+ * The drafts a client may pick for `model`: its built-in MTP layers, then every draft file in the library. None for a Basalt
+ * pack: the files are GGUFs, and a pack brings its own drafter.
+ */
 export function draftChoices(model: ModelEntry, models: ModelEntry[]): DraftChoice[] {
+  if (isBasalt(model)) return []
   const root = model.path.slice(0, model.path.length - model.id.length)
   const out: DraftChoice[] = []
   if (model.info?.mtpLayers) out.push({ id: 'builtin', name: 'Built-in MTP layers', folder: '', kind: 'mtp', built_in: true })

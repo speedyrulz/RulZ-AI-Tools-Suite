@@ -21,18 +21,18 @@ export const seesImages = (m: Pick<ModelEntry, 'mmproj' | 'basalt'>): boolean =>
 
 // ---------- What a model takes ----------
 
-/** The KV cache formats per architecture (`general.architecture` of the pack), Basalt's own default first. */
+/** The KV cache formats of v0.11.0 per architecture (`general.architecture` of the pack), its own default first. */
 const KV: Record<string, readonly string[]> = {
   qwen4exp: ['fp16', 'int8', 'nvfp4', 'k8v4', 'k8v5'],
   qwen35: ['fp16', 'int8', 'nvfp4', 'k8v5'],
   qwen35moe: ['fp16', 'int8', 'nvfp4', 'k8v5'],
   deepseek41: ['fp8', 'fp16'],
   ernie55: ['fp8', 'fp16'],
-  hy_v4_flash: ['fp16', 'fp8', 'int8', 'nvfp4', 'f32'],
-  hy4flash: ['fp16', 'fp8', 'int8', 'nvfp4', 'f32'],
+  hy_v4_flash: ['fp16', 'fp8', 'f32'],
+  hy4flash: ['fp16', 'fp8', 'f32'],
   inkling2: ['fp16', 'fp8', 'int8', 'nvfp4'],
   museglimmer: ['fp16', 'fp8', 'int8', 'nvfp4'],
-  gemma4: ['fp16', 'fp8', 'nvfp4'],
+  gemma4: ['fp16', 'fp8'],
   mistral5: ['fp8', 'int8']
 }
 

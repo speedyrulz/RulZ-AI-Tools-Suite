@@ -3,11 +3,13 @@ import { stat } from 'node:fs/promises'
 import http, { type IncomingMessage, type ServerResponse } from 'node:http'
 import { isAbsolute } from 'node:path'
 import type { AdapterEntry, ApiReSession, ReOverview, RePracticeInfo, ApiRequestLog, ApiServerSettings, ApiServerStatus, GpuStat, LoadConfig, LoadedInstance, MemoryEstimate, ModelEntry, MoeCacheResult } from '@shared/types'
+import { isBasalt } from '@shared/basalt'
 import { isCloudModelId, isLocalInstance } from '@shared/cloud'
 import { fileName } from '@shared/draft'
 import { modeLoad, modePromptExtra, reloadFor, type AppMode, type ModelModeDefaults } from '@shared/modes'
 import { API_RE_ID, RE_OUTCOMES, RE_SESSION_HEADER } from '@shared/re'
 import { SKILL_NAME, unknownSkillText, type Skill } from '@shared/skills'
+import { basaltContext, basaltMissing, basaltPath, fitBasaltRequest, startsWithXtc } from '../basalt/api'
 import { samplingRequestFields, type RecordedRound } from '../chat/service'
 import { BatchApiError, type ReBatchApi } from '../re/batchApi'
 import { LoadNeedsUnloadError, type InstanceManager } from '../engine/instances'
@@ -795,6 +797,10 @@ export class ApiServer {
         if (denyRental) return fail(409, `${model.name} is an OpenRouter model, and this request says it must not use a rental or another computer.`, 'invalid_request_error')
       }
 
+      // Said before the model is loaded for it. Basalt's own answer to these is only "not found".
+      const missing = isBasalt(model) ? basaltMissing(method, path) : null
+      if (missing) return fail(404, missing, 'not_found_error')
+
       stopWaiting = this.waitFor(model.id)
       let inst = this.deps.instances.readyFor(model.id)
       if (!inst && model.remote) return fail(409, remoteRefusal(model, 'load it'), 'invalid_request_error')
@@ -866,7 +872,7 @@ export class ApiServer {
           thinkingOff: inst.config.thinking === 'off',
           serverBudget: inst.config.thinkingBudget,
           effort: inst.effort,
-          ...(inst.remoteEngine ? { engine: inst.remoteEngine } : {})
+          ...(inst.remoteEngine ? { engine: inst.remoteEngine } : isBasalt(inst) ? { engine: 'basalt' } : {})
         })
         if (fixed) {
           json = fixed.json
@@ -894,6 +900,23 @@ export class ApiServer {
           json = fixed
           rewritten = true
         }
+      }
+      // Basalt has other names for some of llama-server's fields and refuses values llama-server takes. Last, so that it
+      // sees what the steps above wrote. This request goes to the port itself, not through InstanceManager.fetch, which
+      // fits the app's own requests.
+      if (json && isBasalt(inst)) {
+        const stop = new AbortController()
+        onClientGone = () => stop.abort()
+        const ctx = basaltContext(this.deps.instances.baseUrl(inst), { signal: stop.signal, xtcByDefault: startsWithXtc(inst.config.sampling) })
+        const fitted = await fitBasaltRequest(path, json, ctx)
+        onClientGone = null
+        if (clientGone) return
+        if (fitted) {
+          json = fitted.body
+          for (const line of fitted.notes) note(line)
+        }
+        // Written anew also when nothing changed: Basalt refuses a whole number written as 512.0, which this makes 512.
+        rewritten = true
       }
       if (json && rewritten) body = Buffer.from(JSON.stringify(json), 'utf8')
 
@@ -939,7 +962,8 @@ export class ApiServer {
           const ended = method === 'POST' && !NO_PROMPT_POST.has(path) ? await this.deps.instances.trackPrompt?.(inst.instanceId, 'api') : undefined
           try {
             // A client that left meanwhile: nothing is sent to the model.
-            if (!clientGone) await this.proxy(req, res, inst, path + url.search, body, entry, finish, (abort) => (onClientGone = abort), capture, entry.model ?? inst.modelName)
+            const target = path + url.search
+            if (!clientGone) await this.proxy(req, res, inst, isBasalt(inst) ? basaltPath(target) : target, body, entry, finish, (abort) => (onClientGone = abort), capture, entry.model ?? inst.modelName)
           } finally {
             // The Messages API counts only the tokens that were not cached, so the size of the prompt is not known there.
             const known = path !== '/v1/messages' && entry.promptTokens !== undefined

@@ -88,7 +88,7 @@ function Editor({ modelId, model, remote, rentalId, scope, onScope, allView }: P
       .catch(() => seq === baseSeq.current && setBase(useApp.getState().settings?.defaultLoadConfig ?? DEFAULT_LOAD_CONFIG))
   }, [modelId, scope])
 
-  // An OpenRouter model has no load settings (nothing is loaded here), and honours only some sampling settings.
+  // An OpenRouter model has no load settings (nothing is loaded here). It honours only some sampling settings, as a Basalt model does.
   const cloud = !!model?.cloud
   const supports = supportsOf(model)
   const mode: AppMode | null = scope === 'all' ? null : scope

@@ -1,8 +1,10 @@
 import { ArrowUp, Check, CodeXml, Copy, Eraser, LoaderCircle, Play, Plus, RefreshCw, Square, Trash2 } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { isBasalt } from '@shared/basalt'
 import { isLocalModel } from '@shared/cloud'
 import { MAX_MODEL_RULES, MAX_RULE_PATTERN, type ModelNameRule } from '@shared/modelRules'
 import type { ApiRequestLog, ApiServerSettings, ModelEntry } from '@shared/types'
+import { BasaltBadge } from '../components/models/BasaltBadge'
 import { Badge, Button, Field, IconButton, Input, NumberInput, Select, Switch, Tooltip } from '../components/ui'
 import { cn, formatDuration, relativeTime } from '../lib/format'
 import { useApp } from '../stores/app'
@@ -365,6 +367,7 @@ export function DeveloperPage() {
                     return (
                       <div key={i.instanceId} className="flex items-center gap-2 text-xs">
                         <span className="truncate font-medium">{i.modelName}</span>
+                        {isBasalt(i) && <BasaltBadge />}
                         <Badge tone={i.status === 'ready' ? 'ok' : 'accent'}>{i.status === 'ready' ? 'Ready' : i.status === 'loading' ? 'Loading' : 'Stopping'}</Badge>
                         {serverLoaded.has(i.instanceId) ? (
                           <Tooltip content="Loaded by an API request; unloads when idle">
@@ -395,6 +398,7 @@ export function DeveloperPage() {
             <div className="text-[11px] text-faint">
               Endpoints: /v1/models, /v1/chat/completions, /v1/completions, /v1/embeddings, /v1/responses, /v1/messages, plus llama.cpp's /tokenize, /detokenize,
               /apply-template and /props. The model id is the name shown in My Models.
+              {models.some(isBasalt) && ' A Basalt model answers all of them except /v1/embeddings.'}
             </div>
           </div>
         </Card>

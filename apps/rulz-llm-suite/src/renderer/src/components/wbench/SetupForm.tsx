@@ -2,15 +2,17 @@ import * as Collapsible from '@radix-ui/react-collapsible'
 import { ChevronRight, LoaderCircle, Pencil, Play, Plus, RotateCcw, Trash2, X } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { toast } from 'sonner'
+import { isBasalt } from '@shared/basalt'
 import { DEFAULT_LOAD_CONFIG } from '@shared/defaults'
 import { FICTION_SAMPLING } from '@shared/novelPrompts'
 import type { LoadAdapter, LoadConfig, ModelEntry, SamplingParams } from '@shared/types'
 import { BUILTIN_PROMPTS, randomSeeds, type BenchCandidate, type BenchPrompt } from '@shared/writingBench'
 import { invoke } from '../../lib/api'
+import { supportsOf } from '../../lib/cloud'
 import { uid } from '../../lib/format'
 import { useApp } from '../../stores/app'
 import { useChat } from '../../stores/chat'
-import { isCloudModelId } from '@shared/cloud'
+import { isCloudModelId, type SamplerSupport } from '@shared/cloud'
 import { isRemoteModelId } from '@shared/remote'
 import { useModels } from '../../stores/models'
 import { useWbench } from '../../stores/wbench'
@@ -87,7 +89,7 @@ export function diffLoad(next: LoadConfig, shown: LoadConfig): Partial<LoadConfi
   return out as Partial<LoadConfig>
 }
 
-const SETTING_NAMES: Record<string, string> = { sampling: 'model sampling', drySequenceBreakers: 'DRY breakers' }
+const SETTING_NAMES: Record<string, string> = { sampling: 'model sampling', drySequenceBreakers: 'DRY breakers', basalt: 'Basalt settings' }
 
 /** A setting key as words: contextLength -> context length. */
 export function settingName(key: string): string {
@@ -174,7 +176,7 @@ function CandidateLoad({
           </button>
         )}
       </div>
-      <LoadSettingsForm key={`${resets}|${JSON.stringify(allLoad)}`} model={model} config={config} onChange={change} estimate={estimate} />
+      <LoadSettingsForm key={`${resets}|${JSON.stringify(allLoad)}`} model={model} config={config} onChange={change} estimate={estimate} hideBasaltAdapters />
       <EstimateView estimate={estimate} />
     </div>
   )
@@ -237,8 +239,8 @@ function PromptDialog({ prompt, onClose }: { prompt: BenchPrompt | 'new' | null;
   )
 }
 
-/** The sampling sliders and variety fields, shared by a candidate and the "all candidates" section. */
-function SamplingFields({ sp, onSet }: { sp: SamplingParams; onSet: <K extends keyof SamplingParams>(key: K, value: SamplingParams[K]) => void }) {
+/** The sampling sliders and variety fields, shared by a candidate and the "all candidates" section. `supports`: what the candidate's model honours. */
+function SamplingFields({ sp, onSet, supports }: { sp: SamplingParams; onSet: <K extends keyof SamplingParams>(key: K, value: SamplingParams[K]) => void; supports?: SamplerSupport }) {
   const varietyOn = (sp.dryMultiplier > 0 ? 1 : 0) + (sp.xtcProbability > 0 ? 1 : 0) + (sp.avoidWords.length > 0 ? 1 : 0)
   return (
     <div className="space-y-3">
@@ -253,7 +255,7 @@ function SamplingFields({ sp, onSet }: { sp: SamplingParams; onSet: <K extends k
         Repetition and variety
         {varietyOn > 0 && <span className="font-normal normal-case"> · {varietyOn} on</span>}
       </div>
-      <VarietyFields sampling={sp} onChange={onSet} />
+      <VarietyFields sampling={sp} onChange={onSet} supports={supports} />
     </div>
   )
 }
@@ -380,7 +382,8 @@ function CandidateCard({
       <Field label="Name in the scoreboard" hint="Hidden until you have voted on a pair">
         <Input value={draft.label} maxLength={60} placeholder="e.g. base or lora-v2" onChange={(e) => apply({ label: e.target.value, labelEdited: true })} />
       </Field>
-      {model && <AdapterPicker model={model} adapters={draft.adapters} onChange={(adapters) => apply({ adapters })} />}
+      {/* The strengths go with each request, and Basalt keeps those the model was loaded with. */}
+      {model && !isBasalt(model) && <AdapterPicker model={model} adapters={draft.adapters} onChange={(adapters) => apply({ adapters })} />}
       <Collapsible.Root open={open} onOpenChange={setOpen}>
         <Collapsible.Trigger className="flex w-full items-center gap-1 text-[11px] font-semibold tracking-wide text-faint uppercase hover:text-text">
           <ChevronRight size={14} className={open ? 'rotate-90 transition-transform' : 'transition-transform'} />
@@ -398,7 +401,7 @@ function CandidateCard({
               </button>
             </div>
           )}
-          <SamplingFields sp={sp} onSet={setS} />
+          <SamplingFields sp={sp} onSet={setS} supports={supportsOf(model)} />
           {model && (
             <CandidateLoad
               key={model.id}

@@ -1,13 +1,14 @@
 import * as DialogPrimitive from '@radix-ui/react-dialog'
 import { Cloud, Eye, Filter, FilterX, Globe, RotateCcw, Search, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { isBasalt, seesImages } from '@shared/basalt'
 import { DEFAULT_LOAD_CONFIG } from '@shared/defaults'
 import { labelOf } from '@shared/modelLabels'
 import { APP_MODES, leftoverSampling, MODE_LABELS, modeDefaultsEmpty } from '@shared/modes'
 import type { LoadConfig, ModelEntry, SamplingParams } from '@shared/types'
 import { toast } from 'sonner'
 import { errorMessage, invoke } from '../../lib/api'
-import { priceShort } from '../../lib/cloud'
+import { priceShort, supportsOf } from '../../lib/cloud'
 import { cn, formatBytes, formatTokens } from '../../lib/format'
 import { loadLastModelId, pickOpeningModel } from '../../lib/lastModel'
 import { activeFilterCount, FILTER_KEYS, filterOptions, matchesSearch, passesFilters, useModelFilters } from '../../lib/modelFilters'
@@ -19,6 +20,7 @@ import { useChat } from '../../stores/chat'
 import { modeDefaultsOf, useModels } from '../../stores/models'
 import { loadRemoteModel, useRemote } from '../../stores/remote'
 import { Badge, Button, Field, Select, Switch, Tooltip } from '../ui'
+import { BasaltBadge } from './BasaltBadge'
 import { CloudPanel } from './CloudPanel'
 import { EstimateView, FitBadge, useEstimate } from './EstimateView'
 import { LoadSettingsForm } from './LoadSettingsForm'
@@ -220,6 +222,7 @@ function PickerBody({ preselect, onDone }: { preselect: string | null; onDone: (
                       </span>
                     </Tooltip>
                   )}
+                  {isBasalt(m) && <BasaltBadge />}
                   {inst && <Badge tone={inst.status === 'ready' ? 'ok' : 'accent'}>{inst.status === 'ready' ? (m.cloud ? 'Connected' : 'Loaded') : m.cloud ? 'Connecting' : 'Loading'}</Badge>}
                 </div>
                 {label?.name && <div className="truncate text-[11px] text-faint">{m.name}</div>}
@@ -244,8 +247,8 @@ function PickerBody({ preselect, onDone }: { preselect: string | null; onDone: (
                   {m.info?.sizeLabel && <span>{m.info.sizeLabel}</span>}
                   {m.info?.architecture && <span className="text-faint">· {m.info.architecture}</span>}
                   <span className="flex-1" />
-                  {m.mmproj && (
-                    <Tooltip content="Has a vision projector">
+                  {seesImages(m) && (
+                    <Tooltip content={isBasalt(m) ? 'Takes images' : 'Has a vision projector'}>
                       <Eye size={12} className="text-muted" aria-label="Takes images" />
                     </Tooltip>
                   )}
@@ -399,6 +402,7 @@ function LoadPanel({ model, onDone }: { model: ModelEntry; onDone: () => void })
             leftover={base ? leftoverSampling(modes?.[scope]?.load, base.config) : null}
             note="Saved for this model when you load it."
             onChange={setSamplingEdit}
+            supports={supportsOf(model)}
           />
         )}
       </div>

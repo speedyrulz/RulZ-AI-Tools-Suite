@@ -15,6 +15,7 @@ import {
   type CloudState,
   type SamplerSupport
 } from '@shared/cloud'
+import { BASALT_SAMPLERS, isBasalt } from '@shared/basalt'
 import type { LoadedInstance } from '@shared/types'
 
 export const OPENROUTER_KEYS_URL = 'https://openrouter.ai/keys'
@@ -59,8 +60,15 @@ export function badgesFor(info: Pick<CloudModelInfo, 'free' | 'vision' | 'tools'
 /** Hint under a control the model does not honour. */
 export const NOT_SUPPORTED = 'Not supported by this model'
 
-/** The sampling support of an OpenRouter model's entry; undefined for any other model (every control stays live). */
-export const supportsOf = (m: { cloud?: { info: CloudModelInfo } } | null | undefined): SamplerSupport | undefined => (m?.cloud ? samplerSupport(m.cloud.info) : undefined)
+/** The sampling support of a model at OpenRouter or on Basalt; undefined for any other model (every control stays live). */
+export const supportsOf = (m: { engine?: 'basalt'; cloud?: { info: CloudModelInfo } } | null | undefined): SamplerSupport | undefined =>
+  m?.cloud ? samplerSupport(m.cloud.info) : m && isBasalt(m) ? BASALT_SAMPLERS : undefined
+
+/** The support is that of a Basalt model, which differs from llama.cpp in a few words of the hints. */
+export const onBasalt = (supports: SamplerSupport | undefined): boolean => supports === BASALT_SAMPLERS
+
+/** Hint under the DRY controls when the model does not honour them. */
+export const noDryText = (supports: SamplerSupport | undefined): string => (onBasalt(supports) ? 'Basalt has no DRY' : NOT_SUPPORTED)
 
 // ---------- Spending ----------
 
