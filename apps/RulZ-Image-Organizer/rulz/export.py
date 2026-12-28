@@ -39,7 +39,7 @@ PORTRAIT_SIDE = 1024
 SIZES = (768, 1024, 1536, 0)   # long side in pixels; 0 = the original size
 FULL = 10 ** 6                 # "load at full size" for imaging.load
 READERS = 4                    # so many photos are read at once for a training set
-AHEAD_PIXELS = 100_000_000     # but no more than so many pixels of them (300 MB), whatever the camera
+AHEAD_PIXELS = 100_000_000     # but no more than so many pixels of them (some 600 MB while they are read)
 
 
 @dataclass
