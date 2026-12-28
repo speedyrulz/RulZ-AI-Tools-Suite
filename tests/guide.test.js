@@ -297,7 +297,8 @@ test('unsaved edits of a list item are only offered for the file they were made 
   const job = (files) => ({ ...plain(TEMPLATE), extra_files: files });
   const a = { comfy_folder: 'vae', name: 'a', source: 'C:/a' }, b = { ...a, name: 'b' };
   for (const [now, change, lost] of [[[b, a], { path: ['extra_files', 0, 'source'], value: 'C:/x' }, true],
-    [[a], { path: ['extra_files', 0, 'source'], value: 'C:/x' }, false], [[b, a], { path: ['name'], value: 'x' }, false]]) {
+    [[a], { path: ['extra_files', 0, 'source'], value: 'C:/x' }, false], [[b, a], { path: ['name'], value: 'x' }, false],
+    [[b, a], { path: ['extra_files'], value: [a, b] }, true], [[a], { path: ['extra_files'], value: [a, b] }, false]]) {
     const kept = { goal: 'open', origin: { kind: 'file', path: 'D:/j/a.json', rev: 'r1' }, base: job([a]), changes: [change], plain: {} };
     const p = load({ storage: { mqo_guide: JSON.stringify(kept) } });
     p.context.api = async (route, body) => (route === '/api/guide/open'
@@ -307,6 +308,26 @@ test('unsaved edits of a list item are only offered for the file they were made 
     await p.T.resume();
     assert.equal(!!p.T.state.offer.lost, lost);
     assert.equal(/Apply my edits/.test(p.T.view().offer), !lost);
+  }
+});
+
+test('a file that changes again before the edits are applied is checked again', async () => {
+  const a = { comfy_folder: 'vae', name: 'a', source: 'C:/a' };
+  const job = (files) => ({ ...plain(TEMPLATE), extra_files: files });
+  const kept = { goal: 'open', origin: { kind: 'file', path: 'D:/j/a.json', rev: 'r1' }, base: job([a]), changes: [{ path: ['extra_files', 0, 'source'], value: 'C:/x' }], plain: {} };
+  for (const [last, files] of [['r3', [{ ...a, name: 'b' }, a]], ['r2', [a]]]) {
+    const p = load({ storage: { mqo_guide: JSON.stringify(kept) } });
+    let now = ['r2', [a]];
+    p.context.api = async (route, body) => (route === '/api/guide/open'
+      ? { origin: { ...kept.origin, rev: now[0] }, job: job(now[1]), bigints: [], in_place: true, why_copy: null, run_dir: 'D:/r', actions: ['run'] } : p.api(route, body));
+    p.T.fresh();
+    await p.T.loadInfo();
+    await p.T.resume();
+    assert.match(p.T.view().offer, /Apply my edits/);
+    now = [last, files];
+    await p.T.resume();
+    if (last === 'r3') assert.equal(p.T.state.offer.lost, true);
+    else { assert.equal(p.T.state.offer, null); assert.equal(p.T.state.changes.length, 1); }
   }
 });
 

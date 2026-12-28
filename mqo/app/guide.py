@@ -1154,18 +1154,21 @@ class Guide:
         origin = body.get("origin")
         as_copy = body.get("copy") is True
         with self.manager.lock:  # shared with JobManager.submit: a file is not changed while a job is made from it
-            original, path, raw = self._origin(origin)
-            if path is not None and not as_copy:
-                if not isinstance(origin.get("rev"), str):
+            if _obj(origin).get("kind") == "file":
+                path = self._job_path(origin.get("path"))
+                raw = opened = _read_bytes(path)
+                if as_copy:  # the changes belong to the file as it was opened, not as it is now
+                    opened = self._as_opened(origin, path, raw)
+                    if opened is None:
+                        raise Conflict("changed", "The job file was changed since it was opened, and the version you opened "
+                                                  "is gone. Reload the file and make your changes again.")
+                elif not isinstance(origin.get("rev"), str):
                     raise ValueError("open the job file again")
-                if hashlib.sha256(raw).hexdigest() != origin["rev"]:
+                elif hashlib.sha256(raw).hexdigest() != origin["rev"]:
                     raise Conflict("changed", "The job file was changed by something else since it was opened.")
-            if path is not None and as_copy:  # the changes belong to the file as it was opened, not as it is now
-                opened = self._as_opened(origin, path, raw)
-                if opened is None:
-                    raise Conflict("changed", "The job file was changed since it was opened, and the version you opened is "
-                                              "gone. Reload the file and make your changes again.")
                 original = _read_job(opened, path)
+            else:
+                original, path, raw = self._origin(origin)
             changes = body.get("changes") or []
             job = apply_changes(original, changes)
             if path is not None and not as_copy and not self._is_example(path):

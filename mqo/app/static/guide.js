@@ -566,10 +566,14 @@
     return unlessEdited(go);
   }
 
-  // Edits of list items go by position: they fit another version of the file only when those lists are the same.
+  // Edits of list items go by position, and an edit of a whole list or group replaces it: they fit another version of
+  // the file only when those parts are the same.
   const fits = (kept, base) => kept.changes.every((c) => {
     const at = c.path.findIndex((k) => typeof k === 'number');
-    return at < 0 || (!!kept.base && equal(get(kept.base, c.path.slice(0, at)), get(base, c.path.slice(0, at))));
+    const path = at < 0 ? c.path : c.path.slice(0, at);
+    const was = get(kept.base, path), now = get(base, path);
+    const whole = [c.value, was, now].some((v) => v !== null && typeof v === 'object');
+    return (at < 0 && !whole) || (!!kept.base && equal(was, now));
   });
 
   async function resume() {
@@ -580,7 +584,10 @@
       G.offer = offer;
       const r = await openFile(kept.origin.path, true);
       if (!r) { G.offer = { ...offer, gone: true }; return draw(); }
-      if (r.origin.rev !== kept.origin.rev && !offer.changedFile) { G.offer = { ...offer, changedFile: true, lost: !fits(kept, G.base) }; return draw(); }
+      if (r.origin.rev !== (offer.rev || kept.origin.rev)) {  // again when it changed since the question on the page
+        G.offer = { ...offer, changedFile: true, rev: r.origin.rev, lost: !fits(kept, G.base) };
+        return draw();
+      }
     } else reset(kept.goal);
     G.offer = null;
     for (const k of ['goal', 'mix', 'action', 'changes', 'own', 'nameTouched', 'outTouched']) if (kept[k] !== undefined) G[k] = kept[k];

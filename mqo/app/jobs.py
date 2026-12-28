@@ -496,6 +496,9 @@ class JobManager:
                rec["command"], *rec["args"]]
         env = dict(os.environ, PYTHONUNBUFFERED="1", PYTHONIOENCODING="utf-8")
         env["PYTHONPATH"] = str(PROJECT) + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+        env.pop("MQO_NO_RENT", None)
+        if rec.get("target") != "vast":  # the job reads its file itself, a moment after the check above
+            env["MQO_NO_RENT"] = "1"
         kwargs: dict = dict(stdin=subprocess.DEVNULL, stderr=subprocess.STDOUT, cwd=str(PROJECT), env=env)
         if os.name == "nt":
             kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
