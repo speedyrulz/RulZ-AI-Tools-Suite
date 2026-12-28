@@ -18,7 +18,9 @@ import argparse
 import contextlib
 import json
 import logging
+import re
 import sys
+import time
 from pathlib import Path
 
 
@@ -170,6 +172,7 @@ def main(argv: list[str] | None = None) -> int:
         tmp = _tmp(a.out)
         try:
             a.out.parent.mkdir(parents=True, exist_ok=True)
+            _sweep(a.out)
             try:
                 tmp.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
                 _replace(tmp, a.out)
@@ -187,6 +190,18 @@ def main(argv: list[str] | None = None) -> int:
     return code
 
 
+def _sweep(out: Path) -> None:
+    """Delete the temporary files that killed checks left beside `out` (as rulzllm.common.atomic does)."""
+    name = re.compile(re.escape(out.name) + r"(\.\d+-[0-9a-f]{8})?\.tmp")
+    found = []
+    with contextlib.suppress(OSError):  # the folder cannot be listed: the report can still be written
+        found = [p for p in out.parent.iterdir() if name.fullmatch(p.name)]
+    for old in found:
+        with contextlib.suppress(OSError):  # another check deleted it first, or another program has it open
+            if time.time() - old.stat().st_mtime > 600:
+                old.unlink()
+
+
 def _without_torch() -> None:
     """Make PyTorch look not installed in this process. Nothing here uses it, but transformers loads it wherever it
     finds it (over a second), also for a tokenizer alone. Its note that only tokenizers will work is left out."""
@@ -194,6 +209,19 @@ def _without_torch() -> None:
     logging.getLogger("transformers").addFilter(lambda r: not r.getMessage().startswith("PyTorch was not found"))
 
 
-if __name__ == "__main__":
+def _command() -> int:
+    """main() without PyTorch. A tokenizer with code of its own can ask for it: then the check runs again, with it."""
     _without_torch()
-    raise SystemExit(main())
+    try:
+        return main()
+    except ImportError:
+        if sys.modules.get("torch") is not None:
+            raise
+    import subprocess
+
+    again = "from rulzllm.prepare import main; raise SystemExit(main())"
+    return subprocess.run([sys.executable, "-c", again, *sys.argv[1:]]).returncode
+
+
+if __name__ == "__main__":
+    raise SystemExit(_command())
