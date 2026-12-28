@@ -148,6 +148,27 @@ def test_a_module_another_thread_still_imports_is_waited_for(monkeypatch):
     assert latechecks._archs(0) is archs
 
 
+@pytest.mark.parametrize("provider, torch_first", [("cuda", True), ("cuda:1", True), ("cpu", False)])
+def test_the_face_model_on_a_gpu_waits_for_pytorch(tmp_path, provider, torch_first):
+    """onnxruntime's CUDA provider needs the CUDA libraries PyTorch loads, also for a preview pressed while the WebUI
+    still loads it (stand-ins for insightface and onnxruntime)."""
+    out = fresh("import types\n"
+                "seen = []\n"
+                "class FaceAnalysis:\n"
+                "    def __init__(self, name, providers, allowed_modules): seen.append('torch' in sys.modules)\n"
+                "    def prepare(self, ctx_id, det_size): pass\n"
+                "for name in ('insightface', 'insightface.app', 'onnxruntime'):\n"
+                "    sys.modules[name] = types.ModuleType(name)\n"
+                "sys.modules['insightface'].app = sys.modules['insightface.app']\n"
+                "sys.modules['insightface.app'].FaceAnalysis = FaceAnalysis\n"
+                "from rulztrainer import downloads, facesim\n"
+                "downloads.ensure_insightface_pack = lambda *a, **k: None\n"
+                "before = 'torch' in sys.modules\n"
+                f"facesim.FaceScorer({provider!r})\n"
+                "print(json.dumps([before, seen]))\n", tmp_path)
+    assert out == [False, [torch_first]]
+
+
 # ---------------------------------------------------------------- the garbage collector
 
 

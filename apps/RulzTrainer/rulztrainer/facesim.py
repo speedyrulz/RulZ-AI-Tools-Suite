@@ -260,6 +260,10 @@ class FaceScorer:
         if progress:
             progress(f"Loading face model {model_name}...", None)
         index = cuda_index(provider, device)
+        if index is not None:
+            # onnxruntime finds the CUDA libraries PyTorch brings only once it is loaded, else it works on the CPU: the
+            # WebUI's page answers before that
+            import torch  # noqa: F401
         providers = ([("CUDAExecutionProvider", {"device_id": index}), "CPUExecutionProvider"] if index is not None
                      else ["CPUExecutionProvider"])
         self.app = FaceAnalysis(name=model_name, providers=providers,
