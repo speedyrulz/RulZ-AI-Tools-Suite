@@ -263,7 +263,14 @@ def check_name(folder: str, name, allow_excluded: bool = False) -> Path:
 
 
 def rel_name(path: Path, folder: str) -> str:
-    return Path(path).relative_to(folder).as_posix()
+    """The path inside `folder`, with forward slashes; ValueError when it is not below it. A dataset's files are asked
+    one by one, for every page of pictures: the folder's own text at the start of a path answers at once (relative_to
+    builds every parent of the path to compare them, some thirty times longer)."""
+    path = Path(path)
+    text, head = str(path), str(folder) + os.sep
+    if len(head) > 3 and text.startswith(head):  # (not for "", "/" or a bare "C:")
+        return text[len(head):].replace(os.sep, "/")
+    return path.relative_to(folder).as_posix()
 
 
 def utf8_path(path: Path) -> bool:
