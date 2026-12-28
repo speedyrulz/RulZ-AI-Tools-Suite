@@ -224,7 +224,7 @@ class SaveTest(Base):
         saved = json.loads(path.read_bytes())
         self.assertEqual(saved["output"]["dir"], (self.data / "runs" / "My- job-").as_posix())
         self.assertEqual(saved["local"], {"comfy_root": self.comfy.as_posix(), "cuda_device": None})
-        self.assertEqual(saved["measure"]["formats"], ["int8_convrot", "nvfp4"])
+        self.assertEqual(saved["measure"]["formats"], ["int8_convrot", "w6a8", "nvfp4"])
 
     def test_two_copies_never_share_a_folder(self):
         path = self.own()
