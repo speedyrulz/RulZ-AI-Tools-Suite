@@ -15,7 +15,6 @@ CHECKPOINT_FILE = "checkpoints/yue2_3b_bf16.safetensors"
 HEAD_REPO = "Mothersuperior/yue2-mothersuperior-realaudio-tokenizer-v4"
 MERT_REPO = "m-a-p/MERT-v2-FullSong"
 LICENSE_NAME = "CC BY-NC 4.0"
-LICENSE_URL = "https://huggingface.co/m-a-p/YuE2-3B"
 
 
 class LicenseNotAccepted(PermissionError):
@@ -25,9 +24,6 @@ class LicenseNotAccepted(PermissionError):
 class YuE2Family(Family):
     name = "yue2"
     label = "YuE2"
-    license_note = (f"Model weights: {LICENSE_NAME}, non-commercial ({LICENSE_URL}); model code MIT, vendored from "
-                    "ai-toolkit (github.com/ostris/ai-toolkit); training tokens from the community tokenizer head "
-                    f"{HEAD_REPO} and {MERT_REPO}.")
     gated = False
     variants = ("3b",)
 

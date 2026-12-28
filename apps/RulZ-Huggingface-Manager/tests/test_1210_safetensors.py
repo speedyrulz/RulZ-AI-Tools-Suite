@@ -395,8 +395,11 @@ def test_a_private_repo_file_in_a_folder_named_buckets(server):
 def test_large_headers_and_an_enormous_index_are_not_read(server, monkeypatch):
     fake = server(model(4))
     monkeypatch.setattr(si, 'MAX_TOTAL_HEADER', 200)
+    lengths, add = [], si.Summary.add
+    monkeypatch.setattr(si.Summary, 'add', lambda self, header: (lengths.append(header.length), add(self, header))[1])
     s = read(fake, 'model.safetensors.index.json', whole=True)
-    assert 0 < s.parts_read < 4 and s.parts_read + len(s.unread) == 4 and s.header_bytes <= 200
+    assert 0 < s.parts_read < 4 and s.parts_read + len(s.unread) == 4
+    assert len(lengths) == s.parts_read and sum(lengths) <= 200
     monkeypatch.setattr(si, 'MAX_INDEX', 50)
     with pytest.raises(si.HeaderError, match='larger than 25 MB'):
         read(fake, 'model.safetensors.index.json', whole=True)

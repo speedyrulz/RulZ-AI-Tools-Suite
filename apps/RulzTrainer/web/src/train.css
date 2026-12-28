@@ -91,7 +91,6 @@
 .tf-mono { font: var(--text-code); }
 .tf-unit { position: relative; }
 .tf-unit .rz-input { padding-right: 56px; }
-.tf-unit__s { font: var(--text-caption); position: absolute; right: var(--space-3); top: 50%; transform: translateY(-50%); pointer-events: none; color: var(--faint); }
 .tf-multi { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 180px), 1fr)); gap: 0 var(--space-4); }
 .tf-multi__row { font: var(--text-ui); display: flex; align-items: center; gap: var(--space-2\.5); min-height: 32px; color: var(--text); cursor: pointer; min-width: 0; }
 .tf-multi__row > span { min-width: 0; overflow-wrap: anywhere; }
@@ -127,11 +126,6 @@
 .tf-race__row { width: 100%; }
 .tf-race__line { display: flex; gap: var(--space-2); align-items: center; }
 .tf-race__line .tf-race__name { flex: 0 0 11rem; width: 11rem; }
-.tf-race__may { font: var(--text-caption); width: 100%; color: var(--muted); }
-.tf-race__may summary { cursor: pointer; padding: var(--space-1) 0; }
-.tf-race__may dl { margin: var(--space-2) 0 0; display: grid; gap: var(--space-2); }
-.tf-race__may dt { font-weight: 600; color: var(--text); }
-.tf-race__may dd { margin: 2px 0 0; display: flex; flex-wrap: wrap; gap: var(--space-1); }
 .tf-merge__item { width: 100%; }
 .tf-merge__row { display: flex; gap: var(--space-2); align-items: center; width: 100%; }
 .tf-merge__row .tf-merge__path { flex: 1 1 auto; min-width: 0; }
@@ -185,7 +179,6 @@
   .tf-switch::before { content: ""; position: absolute; left: -8px; right: -8px; top: 50%; height: var(--control-lg); transform: translateY(-50%); }
   .tf__jump::before { content: ""; position: absolute; left: -8px; right: -8px; top: 50%; height: var(--control-lg); transform: translateY(-50%); }
   .tf-tick::before { content: ""; position: absolute; left: 50%; top: 50%; width: var(--control-lg); height: var(--control-lg); transform: translate(-50%, -50%); }
-  .tf-race__may summary { box-sizing: border-box; min-height: var(--control-lg); padding: calc((var(--control-lg) - 20px) / 2) 0; line-height: 20px; }
   .tf-reset { height: var(--control-lg); }
   .tf-reset--icon { width: var(--control-lg); }
   .tf-ds__fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }

@@ -550,18 +550,7 @@ def violations(family: str, values, keys=None, ignore_when: bool = False) -> dic
     return out
 
 
-def unsupported_keys(family: str) -> list[str]:
-    """The settings the family restricts (the WebUI greys out or filters each)."""
-    return list(rules_for(family))
-
-
 def reason(family: str, key: str) -> str | None:
     """"Not available for <model>: <reason>" for the WebUI, None when the family has no rule for the setting."""
     rule = rules_for(family).get(key)
     return None if rule is None else f"Not available for {display_name(family)}: {rule.reason}"
-
-
-def allowed_values(family: str, key: str, options):
-    """`options` without the values the family refuses (all of them when it has no rule for the setting)."""
-    rule = rules_for(family).get(key)
-    return list(options) if rule is None else [o for o in options if rule.allows(o)]

@@ -18,6 +18,8 @@ from pathlib import Path
 import numpy as np
 import torch
 
+from .facesim import SeenPictures
+
 log = logging.getLogger("rulztrainer")
 
 POSE_MODEL_URL = ("https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/"
@@ -311,6 +313,10 @@ def ratio_similarity(sample: dict[str, float], profile: dict[str, float], sigma:
 
 
 class BodyScorer:
+    # (facesim.SeenPictures: the landmarks and the ratios of the last pictures; None: made without __init__, in tests)
+    seen: SeenPictures | None = None
+    seen_ratios: SeenPictures | None = None
+
     def __init__(self, models_dir: str | Path = "models", min_visibility: float = 0.5,
                  silhouette: "SilhouetteScorer | None" = None, progress=None, segment: bool = False):
         """segment: the pose model also returns its person mask (pose_and_mask), for the body window."""
@@ -328,6 +334,7 @@ class BodyScorer:
                                             min_pose_detection_confidence=0.5, output_segmentation_masks=segment)
         self._mp = mp
         self.landmarker = vision.PoseLandmarker.create_from_options(opts)
+        self.seen, self.seen_ratios = SeenPictures(), SeenPictures()
         self.min_visibility = min_visibility
         self.silhouette = silhouette
         self.pad_to = mask_width_multiple() if segment else 1
@@ -374,7 +381,11 @@ class BodyScorer:
         return pts, vis, mask
 
     def landmarks(self, path: str | Path):
-        """Returns (pts [33,2] pixels, vis [33]) or None if no person found."""
+        """Returns (pts [33,2] pixels, vis [33]) or None if no person found. An image whose pose was found lately (here
+        or by pose_and_mask) is not detected again."""
+        return self._find_landmarks(path) if self.seen is None else self.seen.get(path, self._find_landmarks)
+
+    def _find_landmarks(self, path: str | Path):
         found = self._detect(self._image(path))
         return None if found is None else (found[0], found[1])
 
@@ -395,12 +406,20 @@ class BodyScorer:
     def pose_and_mask(self, path: str | Path):
         """(image, pts, vis, person mask) at the landmark size; pts, vis and mask None without a person. The mask
         needs segment=True."""
+        key = None if self.seen is None else self.seen.key(path)
         im = self._image(path)
         found = self._detect(im)
+        if self.seen is not None:  # for landmarks(): the prompt check reads the body probe that was just scored
+            self.seen.put(key, None if found is None else (found[0], found[1]))
         return (im, None, None, None) if found is None else (im, *found)
 
     def ratios(self, path: str | Path) -> dict[str, float] | None:
-        """Skeleton ratios (MediaPipe) plus, when SAM 3 is enabled, silhouette ratios. None if nothing usable."""
+        """Skeleton ratios (MediaPipe) plus, when SAM 3 is enabled, silhouette ratios. None if nothing usable. An image
+        measured lately (a person's reference that is one of the run's) is not measured again."""
+        found = self._find_ratios(path) if self.seen_ratios is None else self.seen_ratios.get(path, self._find_ratios)
+        return dict(found) if found else None
+
+    def _find_ratios(self, path: str | Path) -> dict[str, float]:
         lm = self.landmarks(path)
         out: dict[str, float] = {}
         if lm is not None:
@@ -417,7 +436,7 @@ class BodyScorer:
                 if mask is not None:
                     pts, vis = (None, None) if lm is None else lm
                     out.update(SilhouetteScorer.features(mask, pts, vis, self.min_visibility))
-        return out or None
+        return out
 
     def set_references(self, paths: list[str | Path]) -> list[dict]:
         from .facesim import expand_refs

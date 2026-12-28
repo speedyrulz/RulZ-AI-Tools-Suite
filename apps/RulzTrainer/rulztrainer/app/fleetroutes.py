@@ -31,7 +31,6 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
-import math
 import re
 import sys
 import threading
@@ -48,6 +47,7 @@ from rulztrainer import hfzip, storage
 
 from .answers import JSONResponse
 from . import state
+from .common import PlanStore, as_dict, num as number_or_none
 from .fleet import ROOT
 from .remoterun import pull_outcome
 from .security import ApiError, is_local_viewer
@@ -101,12 +101,6 @@ def bad(message: str) -> ApiError:
     return ApiError(400, "bad_request", message)
 
 
-def as_dict(body) -> dict:
-    if not isinstance(body, dict):
-        raise bad("The body must be a JSON object.")
-    return body
-
-
 def only(body: dict, allowed: set) -> None:
     extra = sorted(set(body) - allowed)
     if extra:
@@ -144,50 +138,20 @@ def finite(value, what: str) -> float:
     return float(value)
 
 
-def number_or_none(value):
-    try:
-        ok = isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
-    except OverflowError:  # an integer too large for a float
-        ok = False
-    return value if ok else None
-
-
 # ---------------------------------------------------------------- planned adds and background jobs
 
 
-class Plans:
+class Plans(PlanStore):
     """The entries a plan made, kept for the confirm: add queues exactly these. Bounded in number and age."""
 
     def __init__(self, cap: int = PLAN_KEPT, keep_for: float = PLAN_KEEP_FOR, clock=time.time):
-        self._lock = threading.Lock()
-        self._plans: OrderedDict[str, dict] = OrderedDict()
-        self.cap, self.keep_for, self.clock = cap, keep_for, clock
-
-    def _expire(self) -> None:
-        now = self.clock()
-        for pid in [p for p, v in self._plans.items() if now - v["at"] > self.keep_for]:
-            del self._plans[pid]
+        super().__init__(cap, keep_for, clock)
 
     def put(self, entries: list[dict], uploads: list[dict]) -> tuple[str, str]:
-        pid = uuid.uuid4().hex[:16]
         digest = hashlib.sha256(json.dumps([[e.get("id"), e.get("job")] for e in entries]
                                            + [[u["path"], u["size"], u["kind"]] for u in uploads],
                                            sort_keys=True).encode("utf-8", "replace")).hexdigest()
-        with self._lock:
-            self._expire()
-            self._plans[pid] = {"entries": entries, "uploads": uploads, "hash": digest, "at": self.clock()}
-            while len(self._plans) > self.cap:
-                self._plans.popitem(last=False)
-        return pid, digest
-
-    def get(self, pid) -> dict | None:
-        with self._lock:
-            self._expire()
-            return self._plans.get(pid) if isinstance(pid, str) else None
-
-    def drop(self, pid) -> None:
-        with self._lock:
-            self._plans.pop(pid, None)
+        return self._keep({"entries": entries, "uploads": uploads}, digest)
 
 
 class Jobs:

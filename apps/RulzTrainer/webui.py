@@ -296,6 +296,7 @@ DRAFT_FILE = ROOT / ".webui_draft.json"  # the new UI's settings draft (rulztrai
 # connection; NiceGUI's default of 3 s then deletes the page and the browser reloads it on return. Only this page's
 # wait is raised, not ui.run's: there it also scales the connection's pings, so a dead link would go unnoticed for ages.
 PAGE_KEEP_SECONDS = 3600.0
+PAGES_KEPT = 3  # and at most this many such pages (each is about 34 MB): the ones that lost their browser last
 QUEUE = TrainQueue()  # runs waiting for the current one (output/_queue.json); queue_loop() starts them in turn
 AUTOSTOP = machine.AutoStop()  # "stop this instance when the runs are done" (a vast.ai rental), queue_loop()
 
@@ -9243,31 +9244,38 @@ def dataset_edit_pairs(folder, control_dir: str = "", images=None) -> dict | Non
     """Pair training pictures in `folder` with their control pictures using scan_dataset's rule (same relative path
     and file stem, any image extension). Returns None when the dataset has no control folder. `images`: the dataset's
     list_dataset_images(folder, control_dir) when the caller has it already (None: listed here)."""
+    from rulztrainer.app.datasets import rel_name
+
     root = Path(folder)
     if not root.is_dir():
         return None
     control, label = resolve_control_dir(root, control_dir)
     if control is None and not label:
         return None
-    controls: dict[tuple[Path, str], list[Path]] = {}
+
+    def key(rel: str) -> tuple[str, str]:  # (the subfolder is compared as paths are: whatever the case on Windows)
+        where, _, name = rel.rpartition("/")
+        return os.path.normcase(where), os.path.splitext(name)[0]
+
+    controls: dict[tuple[str, str], int] = {}
     if control is not None and control.is_dir():
         for ref in without_originals([p for p in sorted(control.rglob("*")) if p.is_file()
                                       and p.suffix.lower() in IMAGE_EXTS and not dataset_skipped(p, control)]):
-            rel = ref.relative_to(control)
-            controls.setdefault((rel.parent, rel.stem), []).append(ref)
+            k = key(rel_name(ref, control))
+            controls[k] = controls.get(k, 0) + 1
     images = list_dataset_images(str(root), label) if images is None else images
     paired = 0
     missing: list[str] = []
     duplicates: list[str] = []
     for p in images:
-        rel = p.relative_to(root)
-        matches = controls.get((rel.parent, rel.stem), [])
-        if len(matches) == 1:
+        rel = rel_name(p, root)
+        matches = controls.get(key(rel), 0)
+        if matches == 1:
             paired += 1
-        elif len(matches) > 1:
-            duplicates.append(rel.as_posix())
+        elif matches > 1:
+            duplicates.append(rel)
         else:
-            missing.append(rel.as_posix())
+            missing.append(rel)
     return {"control_dir": label, "pairs": paired, "missing": missing, "duplicates": duplicates, "total": len(images)}
 
 
@@ -12339,11 +12347,22 @@ def samples_signature(sd: Path | None) -> list:
     return sig
 
 
-def sample_thumb(png: Path, tdir: Path) -> Path | None:
-    """A copy of a sample picture that fits THUMB_SIZE on its long side (the same proportions: the Samples card shows
+THUMBS_AT_ONCE = threading.BoundedSemaphore(3)  # sample_thumb decodes at most this many pictures at a time
+
+
+def grid_thumbs_dir(folder: Path) -> Path:
+    """Where the small copies of a run's or a LoRA test's pictures are kept: <its folder>/.rulz_cache/thumbs
+    (make_thumbs' place, outside samples/). On a vast.ai instance output/_crops/thumbs: before an instance is deleted
+    every file in its runs' and tests' folders must be on the PC (rulz_proof.py), and _crops is known to hold previews
+    only."""
+    return folder / ".rulz_cache" / "thumbs" if VAST_INSTANCE is None else ROOT / "output" / "_crops" / "thumbs"
+
+
+def sample_thumb(png: Path, tdir: Path, px: int = THUMB_SIZE) -> Path | None:
+    """A copy of a sample picture that fits `px` on its long side (the same proportions: the Samples card shows
     the whole picture), kept in `tdir` by the picture's path, change time and size; None when the picture has no
-    use for one (not larger, not plain RGB or grey, transparent) or cannot be read or the copy written. Runs in a
-    worker thread."""
+    use for one (not larger, not plain RGB or grey, transparent, moving) or cannot be read or the copy written. Runs
+    in a worker thread."""
     import hashlib
     import uuid
 
@@ -12352,15 +12371,19 @@ def sample_thumb(png: Path, tdir: Path) -> Path | None:
 
     try:
         st = png.stat()
-        key = hashlib.sha1(f"{png.resolve()}|{st.st_mtime_ns}|{st.st_size}|fit".encode()).hexdigest()[:16]
+        fit = "fit" if px == THUMB_SIZE else f"fit{px}"
+        key = hashlib.sha1(f"{png.resolve()}|{st.st_mtime_ns}|{st.st_size}|{fit}".encode()).hexdigest()[:16]
         thumb = tdir / f"{key}.jpg"
         if thumb.exists():
             return thumb
-        with Image.open(png) as im:
-            if max(im.size) <= THUMB_SIZE or im.mode not in ("RGB", "L") or has_alpha(im):
+        with THUMBS_AT_ONCE, Image.open(png) as im:  # (a page asks for a whole grid of them at once)
+            if thumb.exists():  # (made for another page while this one waited)
+                return thumb
+            if (max(im.size) <= px or im.mode not in ("RGB", "L") or has_alpha(im)
+                    or getattr(im, "is_animated", False)):
                 return None
             im = to_rgb(ImageOps.exif_transpose(im))
-            im.thumbnail((THUMB_SIZE, THUMB_SIZE), Image.Resampling.LANCZOS)
+            im.thumbnail((px, px), Image.Resampling.LANCZOS)
             tdir.mkdir(parents=True, exist_ok=True)
             tmp = tdir / f"{key}.{os.getpid()}-{uuid.uuid4().hex[:8]}.tmp"  # (whole or not at all: two pages share it)
             try:
@@ -12374,10 +12397,10 @@ def sample_thumb(png: Path, tdir: Path) -> Path | None:
 
 
 def sample_grid_thumbs(pics: list[Path], root: Path) -> dict[Path, Path]:
-    """{still sample picture: its thumbnail} for the pictures the Samples grid draws, thumbnails under
-    <job folder>/.rulz_cache/thumbs (make_thumbs' place, outside samples/); a picture with a clip (.webp) or a video
-    (.mp4) beside it, or none made, is not in it. Runs in a worker thread."""
-    tdir = root / ".rulz_cache" / "thumbs"
+    """{still sample picture: its thumbnail} for the pictures the Samples grid draws, thumbnails in
+    grid_thumbs_dir(job folder); a picture with a clip (.webp) or a video (.mp4) beside it, or none made, is not in
+    it. Runs in a worker thread."""
+    tdir = grid_thumbs_dir(root)
     out = {}
     for p in pics:
         if sample_media(p) == ("image", p):
@@ -16254,32 +16277,10 @@ class MapsCache:
 
 
 def read_maps_dir(d: Path) -> dict | None:
-    """trainmaps.read for a maps folder itself (the history's kept copy is not named training_maps): {"probes",
-    "sigmas", "words", "dir", "captures"}, or None without probes.json."""
+    """The maps of a folder (trainmaps.read_dir), or None when it has none."""
     from rulztrainer import trainmaps as TM
 
-    d = Path(d)
-    try:
-        meta = json.loads((d / "probes.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    by = {}
-    number = TM.shared_floats()  # these maps stay in the page's MapsCache
-    try:
-        with open(d / "maps.jsonl", encoding="utf-8") as f:
-            for line in f:
-                try:
-                    row = json.loads(line, parse_float=number)
-                except ValueError:
-                    continue  # a line still being written
-                by[int(row.get("step", 0))] = row
-    except OSError:
-        pass
-    return {"probes": meta.get("probes") or [], "sigmas": meta.get("sigmas") or list(TM.SIGMAS),
-            "words": meta.get("words") or [], "dir": str(d),
-            "captures": [{"step": s, "epoch": by[s].get("epoch"), "maps": by[s].get("maps") or {},
-                          "bleed": by[s].get("bleed")} for s in sorted(by)],
-            **({"sigma_labels": meta["sigma_labels"]} if meta.get("sigma_labels") else {})}
+    return TM.read_dir(d)
 
 
 def maps_steps(entries: list[tuple[str, dict]]) -> list[int]:
@@ -23784,6 +23785,45 @@ def collector_paused():
             gc.enable()
 
 
+_pages_left: dict[str, None] = {}  # the classic pages that lost their browser at some time, by client id, last one last
+
+
+def keep_few_pages(client) -> None:
+    """For a classic page that is being built: once its browser has connected, only the PAGES_KEPT pages that lost
+    theirs last stay for PAGE_KEEP_SECONDS (a page that was closed or loaded again looks the same as one in a suspended
+    tab). A browser that comes back to a page that is gone loads it again; its settings are in FORM_FILE."""
+    cid = client.id
+
+    def left() -> None:
+        _pages_left.pop(cid, None)
+        _pages_left[cid] = None
+
+    def came() -> None:
+        if cid in _pages_left:  # back after a lost connection: the other tabs are on their way back too
+            del _pages_left[cid]
+        else:
+            drop_old_pages()
+
+    client.on_disconnect(left)
+    client.on_delete(lambda: _pages_left.pop(cid, None))
+    client.on_connect(came)
+
+
+def drop_old_pages() -> None:
+    """Deletes the pages without a browser, but for the PAGES_KEPT that lost theirs last."""
+    from nicegui import Client
+
+    def open_somewhere(c) -> bool:
+        # (NiceGUI 3 says a page has no connection when an old one ends after its browser is back: its count is right)
+        return c.has_socket_connection or any(getattr(c, "_num_connections", {}).values())
+
+    away = [c for c in map(Client.instances.get, list(_pages_left)) if c is not None and not open_somewhere(c)]
+    for client in away[:-PAGES_KEPT]:
+        for wait in list(getattr(client, "_delete_tasks", {}).values()):
+            wait.cancel()  # NiceGUI's own, which would delete the page a second time when its hour is over
+        client.delete()
+
+
 def build_page(local: bool = True):
     global _native_dialogs, _page_local
     _native_dialogs = HAS_DISPLAY and local  # read while the widgets are built below
@@ -31144,6 +31184,7 @@ def new_ui_hooks():
                  history_rows=lambda runs: history_rows(runs), history_label=lambda r: history_label(r),
                  vast_run_costs=lambda: vast_run_costs(), probe_steps=lambda *a: probe_steps(*a),
                  sample_steps=lambda *a: sample_steps(*a), sample_media=lambda p: sample_media(p),
+                 grid_picture=lambda p, folder, px: sample_thumb(Path(p), grid_thumbs_dir(Path(folder)), px),
                  job_loras=lambda d: job_loras(d), group_job_loras=lambda r: group_job_loras(r),
                  job_zip=lambda j, k: _serve_job_zip(j, k), likeness_xlsx=lambda j: _serve_likeness_xlsx(j),
                  history_xlsx=lambda r: _serve_history_xlsx(r),
@@ -31310,6 +31351,7 @@ if __name__ in {"__main__", "__mp_main__"}:
     def index(request: Request):
         # A real page function, not NiceGUI's script mode: script mode re-executes this file for every page load,
         # which reset the job globals, so a reload lost the running job.
+        keep_few_pages(ui.context.client)
         with collector_paused():
             build_page(local=is_local_viewer(request))
 

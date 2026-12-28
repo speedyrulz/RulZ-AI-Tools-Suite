@@ -58,7 +58,7 @@ uploaded.
 
 - Windows 10 or 11
 - Python 3.10 or newer: the launcher installs it for you if it's missing
-- About 600 MB of disk space for the app (about 200 MB to download)
+- About 440 MB of disk space for the app (about 160 MB to download)
 - **Only for Best quality (AI) mode and Auto crop's search** (cropping to boxes you draw needs none of this): an NVIDIA graphics card (GeForce 20-series or newer, RTX 50-series included)
   with an up-to-date driver, and a few GB more for the AI parts (about 3 GB to download, plus 1.7 GB for Auto
   crop's model). Without a supported card the AI features still run, but very slowly.
@@ -80,6 +80,7 @@ uploaded.
 
 | Version | Highlights |
 | --- | --- |
+| **0.19.4** | **Smaller install.** A new install downloads about 160 MB instead of 330 MB. A copy you already have keeps what it has. |
 | **0.19.3** | **Speed fixes from an audit.** With many pictures in the list, the thumbnails of the cards you see are read first, also after you scroll, instead of after all the ones above them. |
 | **0.19.2** | **Fixes from an audit of the screens.** **Clear list** and **Replace files?** have **No** as their default. Left and Right on a switch such as **Balanced / Best quality** choose there instead of opening the next picture. Sliders and boxes have names for screen readers. |
 | **0.19.1** | **Fixes from an audit.** A PNG or WebP with see-through parts that is named `.jpg` keeps them: it is saved as `.png`. CMYK pictures keep their right colors. The Adobe RGB mark of camera photos and the color profile of gray PNGs are kept. Crop uses the picture as it is now, also after you turned it elsewhere. Saving WebP and adding many pictures are faster, and closing no longer hangs when a drive went away. |

@@ -85,6 +85,7 @@ It runs on your own computer and listens only to your own computer by default.
 
 | Version | Highlights |
 | --- | --- |
+| **0.48.2** | **Speed fix from an audit.** The **Recommend** tab reads the saved dataset checks of several folders at the same time and shows each one when it is there. |
 | **0.48.1** | **Fixes from an audit of the screens.** Without a scanned dataset the recommendation says that it uses defaults for the dataset size. The first question about dark or light works with the keyboard. |
 | **0.48.0** | **Recommends Fizgig's preview recipe** when your RulZ AI Trainer is 5.32.0 or newer: samples and likeness probes render with the models, LoRAs, steps and CFG of Fizgig's previews. An older Trainer gets the recommendations it had. A run's own next settings keep that run's recipe. See [Recommendations](Trainer-Optimizer-Recommendations) |
 | **0.47.1** | **Fixes from an audit.** A run that was resumed, or restarted after a GPU memory error, is read with its earlier logs. RulZ AI Trainer's own best LoRA is offered under best checkpoints. **Propose fixes** no longer offers changes the Trainer would refuse with the run's other settings. Race runs and the time estimate open faster, and the app starts faster on Windows. |

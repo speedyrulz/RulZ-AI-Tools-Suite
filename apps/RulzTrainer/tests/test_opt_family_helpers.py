@@ -276,6 +276,11 @@ REMOVED = {
     "ltx2.model": ["LTXTransformer"], "h3.audio": ["VIDEO_CHANNELS"], "sdxl.loading": ["SCALING_FACTOR"],
     "delora": ["init_tensors"], "lycoris_kinds": ["is_kind"], "elementboost": ["DEFAULT_WEIGHT", "DEFAULT_AREAS"],
     "config": ["WAN22_14B_BOUNDARY", "WAN22_14B_FULL_SHIFT"],
+    "lora": ["OFT_PREFIX", "LORA_PREFIX", "OFTLORA_LAYOUT", "is_oftlora_key", "oftlora_file_error", "split_oftlora",
+             "combined_parts", "oftlora_views"],
+    "renderpool": ["WorkerFailed"], "capabilities": ["unsupported_keys", "allowed_values"],
+    "ckptnames": ["checkpoint_files", "first_existing"], "h3.loading": ["is_h3_dir"], "quant": ["stabilizer_bytes"],
+    "regions": ["_stale", "_parts_stale"],
 }
 
 

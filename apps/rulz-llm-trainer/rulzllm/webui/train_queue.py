@@ -29,7 +29,6 @@ changes the queue through run.io_bound; `peek`, `reserved_names` and `QueueRunne
 from __future__ import annotations
 
 import contextlib
-import errno
 import json
 import logging
 import os

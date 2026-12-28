@@ -73,7 +73,7 @@ def test_b14_the_picture_list_is_off_the_loop_and_not_repeated_by_polls() -> Non
             assert len(images(page)) == 1  # the answer redrew the panel
             for _ in range(3):  # the status poll
                 page.library_tab.refresh_detail(force=False)
-                page.library_tab.refresh_changed()
+                page.library_tab.refresh(force=False)
             await settle()
             assert len(lib.listed) == 1
             lib.rev += 1  # the Library says something changed

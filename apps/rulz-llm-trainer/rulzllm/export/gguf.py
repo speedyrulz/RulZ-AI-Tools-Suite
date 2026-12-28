@@ -25,7 +25,7 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from rulzllm import keep
+from rulzllm import keep, system
 
 FALLBACK_LLAMA_CPP = Path(r"C:\coding\llama.cpp")
 # install.bat / install.sh clone llama.cpp's converter scripts (pinned commit) here; module-level so tests can repoint it
@@ -336,11 +336,7 @@ def to_gguf(peft_dir, base_path, out_path, *, llama_cpp_dir=None, appdata=None, 
 
 def default_cache_dir() -> Path:
     """Where converted base GGUFs are kept: env RULZ_LLM_TRAINER_CACHE, else %LOCALAPPDATA%/RulZ LLM Trainer."""
-    env = os.environ.get("RULZ_LLM_TRAINER_CACHE")
-    if env:
-        return Path(env) / "gguf-base"
-    root = os.environ.get("LOCALAPPDATA") or str(Path.home() / ".cache")
-    return Path(root) / "RulZ LLM Trainer" / "gguf-base"
+    return system.cache_dir("gguf-base")
 
 
 def weight_files(base_path: Path) -> list[Path]:

@@ -75,6 +75,7 @@ Version 1.14.0 brings a preview of the new RulZ look. Click **Try the new UI** a
 
 | Version | Highlights |
 | --- | --- |
+| **1.26.3** | **Speed fixes from an audit.** Ticking a file in the file picker is faster in folders with thousands of files. |
 | **1.26.2** | **Fixes from an audit of the screens.** Files and folders open with the keyboard in the file browser and the pickers, and buttons, tick boxes and switches show when they have it. Icon buttons and the tick boxes of rows have names for screen readers. |
 | **1.26.1** | **Fixes from an audit.** A zip made with **Through the browser** no longer gets lost when you leave the page or the connection drops: press **Save** on its card in Activity. In **Send to vast.ai**, looking at the Hugging Face cache layout and going back no longer leaves your files going into the cache folder. Downloads with very long folder and file names no longer end in red on Windows. Sending a repo plus one of its folders downloads the shared files once. |
 | **1.26.0** | **Delete old files for good.** In the storage report, tick large files that no branch, tag or pull request uses any more, and delete them from the Hub to free the space. The app checks everything again right before, stops when anything has changed, and shows afterwards what is gone. Commit IDs, branches and tags stay as they are. This cannot be undone. See [My Hub](HF-Manager-My-Hub#delete-old-files-for-good). |

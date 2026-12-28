@@ -439,7 +439,7 @@ def test_what_anima_refuses(tmp_path):
     cfg = files_cfg(tmp_path, dit)
     cfg.validate()  # a plain LoRA run passes
     assert {"finetune", "train_text_embedder", "text_encoder_quant", "network_type", "dora"} <= set(
-        caps.unsupported_keys("anima"))
+        caps.rules_for("anima"))
     for key, value, text in (("finetune", True, "not yet supported for Anima"),
                              ("network_type", "lokr", "plain lora_down / lora_up"),
                              ("dora", True, "keep DoRA off"),

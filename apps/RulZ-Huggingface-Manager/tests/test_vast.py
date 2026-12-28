@@ -100,10 +100,10 @@ def test_cache_layout_refuses_buckets():
 
 def test_relative_to_selection():
     src = vast.Source('model', 'a/b', None, ['transformer', 'loras/x/style.safetensors'], ['transformer'])
-    assert vast._relative('transformer/config.json', src) == 'transformer/config.json'
-    assert vast._relative('loras/x/style.safetensors', src) == 'style.safetensors'
+    assert vast._relative_to(src)('transformer/config.json') == 'transformer/config.json'
+    assert vast._relative_to(src)('loras/x/style.safetensors') == 'style.safetensors'
     nested = vast.Source('model', 'a/b', None, ['split/transformer'], ['split/transformer'])
-    assert vast._relative('split/transformer/a/b.json', nested) == 'transformer/a/b.json'
+    assert vast._relative_to(nested)('split/transformer/a/b.json') == 'transformer/a/b.json'
 
 
 def test_source_labels():

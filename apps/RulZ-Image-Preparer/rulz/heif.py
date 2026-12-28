@@ -262,15 +262,6 @@ def has_alpha(src) -> bool:
         return False
 
 
-def is_transparent(data) -> bool:
-    """True when the picture really has see-through parts. Only one whose header speaks of transparency is decoded for
-    it: such a channel is often solid all over, and the picture can then be a JPEG."""
-    if not has_alpha(data):
-        return False
-    img = decode(data)
-    return img.ndim == 3 and img.shape[2] == 4
-
-
 # ---- color -----------------------------------------------------------------------------------------------------
 # Numbers of ITU-T H.273, which an "nclx" color box holds: primaries, transfer (the brightness curve), matrix.
 _PRIMARIES = {  # x, y of red, green, blue and white

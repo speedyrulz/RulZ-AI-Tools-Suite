@@ -1,6 +1,7 @@
 // The Compare charts: several runs in one chart, each in its slot's colour (the guide's --chart-N tokens) and dash
-// pattern, its name at the end of its line when the line ends are apart, and a marker at the slider's step. Built on the
-// run page's buildOption, so the axes, tooltip and fonts are the same.
+// pattern, its name at the end of its line when the line ends are apart. The marker at the slider's step is not in here
+// (chartMarker.ts): the option is the same at every step. Built on the run page's buildOption, so the axes, tooltip and
+// fonts are the same.
 import type { EChartsCoreOption } from 'echarts/core'
 import type { ChartColors } from './chartColors'
 import { buildOption } from './chartOptions'
@@ -64,8 +65,6 @@ export function labelFlags(lines: RunLine[], box: LabelBox = LABEL_BOX): boolean
 export interface CompareChartInput {
   kind: KindInfo
   lines: RunLine[]
-  /** The slider's step (the marker). */
-  step: number
   /** The right end of every chart's x axis: the largest step of all runs. */
   maxStep: number
 }
@@ -85,8 +84,7 @@ export function compareOption(i: CompareChartInput, c: ChartColors): EChartsCore
   const opt = buildOption({ specs, mode: 'step', y: i.kind.y, xFromZero: true }, c) as Record<string, unknown>
   const series = (opt.series as Record<string, unknown>[]).map((s, n) => ({
     ...s,
-    ...(flags[n] ? { endLabel: { show: true, formatter: truncate(drawn[n].name), color: c.muted, fontSize: c.textSize, fontFamily: c.font, distance: 6 } } : {}),
-    ...(n === 0 ? { markLine: { silent: true, symbol: 'none', animation: false, label: { show: false }, lineStyle: { color: c.muted, width: 1, type: 'dashed' }, data: [{ xAxis: i.step }] } } : {})
+    ...(flags[n] ? { endLabel: { show: true, formatter: truncate(drawn[n].name), color: c.muted, fontSize: c.textSize, fontFamily: c.font, distance: 6 } } : {})
   }))
   return {
     ...opt,

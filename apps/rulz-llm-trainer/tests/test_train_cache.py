@@ -8,6 +8,7 @@ import shutil
 import pytest
 
 from rulzllm import train
+from rulzllm.data.cache import shared_folder
 from test_train_support import make_cfg, status, stop_at, write_cfg
 
 
@@ -49,6 +50,7 @@ def test_a_run_writes_the_cache_and_a_resume_loads_it(tmp_path, tiny_model_dir, 
 def test_a_resume_without_its_cache_writes_it_once_the_checks_passed(tmp_path, tiny_model_dir, re_jsonl):
     job, cfg = _stopped(tmp_path, tiny_model_dir, re_jsonl)
     shutil.rmtree(job / train.DATA_CACHE)
+    shutil.rmtree(shared_folder())
     res = train.run(cfg, resume=True)
     assert res["state"] == "done" and status(job)["data"]["cache"] == "miss"
     assert sorted(p.suffix for p in (job / train.DATA_CACHE).iterdir()) == [".json", ".safetensors"]
@@ -95,4 +97,4 @@ def test_check_reads_the_cache_and_writes_nothing(tmp_path, tiny_model_dir, re_j
     other = tmp_path / "fresh-job"
     assert train.main([str(path), "--check", "--job-dir", str(other)]) == 0
     ans = json.loads(capsys.readouterr().out.strip())
-    assert ans["data"]["cache"] == "miss" and not other.exists()
+    assert ans["data"]["cache"] == "shared" and not other.exists()  # the run's, from the folder all runs share

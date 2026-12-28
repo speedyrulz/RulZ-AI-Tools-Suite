@@ -141,6 +141,7 @@ class Index:
         self._revision = 0
         self._closed = False
         self._parsed: dict = {}  # all_files(): digest of a JSON text -> its value, of the latest call
+        self._answers: dict = {}  # civitai_map(): sha256 -> ((digest of the JSON text, checked_at), its value)
         self.rebuilt: dict | None = None  # set when a damaged index was moved aside and a new one made
         self.replaced: dict | None = None  # set when a rebuild the user asked for was done at this open
         self.rebuild_failed = ''  # why a rebuild the user asked for was not done ('' = it was, or none was asked)
@@ -1302,13 +1303,22 @@ class Index:
         return cur.rowcount
 
     def civitai_map(self) -> dict[str, dict]:
+        """sha256 -> Civitai's stored answer. The answers are shared between calls (read only), like all_files()'s."""
+        before, now = self._answers, {}
         out = {}
-        for row in self._conn().execute('SELECT sha256, json, checked_at FROM civitai'):
-            try:
-                data = json.loads(row['json'])
-            except ValueError:
-                continue
-            if isinstance(data, dict):
-                data.setdefault('checked_at', row['checked_at'])
-                out[row['sha256']] = data
+        for sha, raw, checked_at in self._conn().execute('SELECT sha256, json, checked_at FROM civitai'):
+            key = (_parsed_key(raw), checked_at)
+            known = before.get(sha)
+            if known is None or known[0] != key:
+                try:
+                    data = json.loads(raw)
+                except ValueError:
+                    data = None
+                if isinstance(data, dict):
+                    data.setdefault('checked_at', checked_at)
+                known = (key, data)
+            now[sha] = known
+            if isinstance(known[1], dict):
+                out[sha] = known[1]
+        self._answers = now
         return out

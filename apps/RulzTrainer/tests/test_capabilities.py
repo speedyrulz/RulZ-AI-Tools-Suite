@@ -104,9 +104,10 @@ def test_sdxl_quant_int8_and_convrot_pass_and_nvfp4_does_not():
         sdxl(transformer_quant=quant).validate()
     with pytest.raises(ValueError, match="nvfp4"):
         sdxl(transformer_quant="nvfp4").validate()
-    assert caps.allowed_values("sdxl", "transformer_quant", ["auto", "none", "int8", "int8_convrot", "nvfp4"]) == [
+    rule = caps.rules_for("sdxl")["transformer_quant"]
+    assert [q for q in ("auto", "none", "int8", "int8_convrot", "nvfp4") if rule.allows(q)] == [
         "auto", "none", "int8", "int8_convrot"]
-    assert caps.allowed_values("krea2", "transformer_quant", ["nvfp4"]) == ["nvfp4"]  # another family: no rule
+    assert "transformer_quant" not in caps.rules_for("krea2")  # another family: no rule
     sdxl(transformer_quant="INT8").validate()  # any case, as the loader takes it
     for bad in ("fp8", "w4a8"):  # anything unknown stops at the start, not at loading
         with pytest.raises(ValueError, match="transformer_quant"):

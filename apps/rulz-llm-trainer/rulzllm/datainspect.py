@@ -23,6 +23,7 @@ import re
 import uuid
 import zlib
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 
 from .data import cache, cutting
@@ -140,15 +141,16 @@ def _is_array(file) -> bool:
         return next((s for s in map(str.lstrip, f) if s), "").startswith("[")
 
 
-def collect(cfg, tokenizer, *, start=None):
-    """(DatasetBuild, Collector) of a RunConfig: the build training makes, never from a cache. `start` as in
-    prepare.build_data."""
+def collect(cfg, tokenizer, *, start=None, shared_dir=None):
+    """(DatasetBuild, Collector) of a RunConfig: the build training makes, never from a cache; with `shared_dir` it is
+    stored there for the next run on this data. `start` and `shared_dir` as in prepare.build_data."""
     from . import starting
     from .data import _build
 
     seen = Collector()
-    return _build(cfg.data, tokenizer, max_tokens=int(cfg.data.max_tokens), collector=seen,
-                  **starting.data_args(cfg, start or starting.of(cfg, cfg.output_dir))), seen
+    return cache.cached_build(partial(_build, collector=seen), cfg.data, tokenizer,
+                              max_tokens=int(cfg.data.max_tokens), cache_dir=None, shared_dir=shared_dir, read=False,
+                              **starting.data_args(cfg, start or starting.of(cfg, cfg.output_dir))), seen
 
 
 # ------------------------------------------------------------------------------------------------ writing

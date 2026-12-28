@@ -85,6 +85,3 @@ export async function pickNative(kind: PathKind, initial: string): Promise<Nativ
 }
 
 export const errorText = (e: unknown): string => (e instanceof Error ? e.message : 'The server could not be reached.')
-
-/** The Browse button's kind for a control kind of the settings model (`file` or `folder`). */
-export const pathKindOf = (control: string): PathKind | null => (control === 'file' ? 'file' : control === 'folder' ? 'dir' : null)

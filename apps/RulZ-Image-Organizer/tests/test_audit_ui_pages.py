@@ -156,6 +156,7 @@ def test_u6_suggestions_are_kept_while_a_scan_runs(qapp, data_dir, db, monkeypat
     page = PersonPage(ctx, SimpleNamespace(back=lambda: None))
     page.person_id = 5
     page._show_suggestions()
+    _wait(qapp, lambda: page._sug_asked is None)  # (they are worked out on a pool thread)
     assert len(calls) == 1
     ctx.scanner.running = True
     for v in (2, 3, 4):  # the scan changes the data every few seconds
@@ -165,6 +166,7 @@ def test_u6_suggestions_are_kept_while_a_scan_runs(qapp, data_dir, db, monkeypat
     ctx.scanner.running = False  # scan over: worked out again
     ctx.data_version = 5
     page._show_suggestions()
+    _wait(qapp, lambda: page._sug_asked is None)
     assert len(calls) == 2
 
 
