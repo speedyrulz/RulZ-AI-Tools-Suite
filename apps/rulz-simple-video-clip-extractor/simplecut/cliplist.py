@@ -104,11 +104,7 @@ class ClipEntry:
                 or self.color_tables is not None or self.repair is not None or self.repair_data is not None)
 
     def _repair_dict(self) -> dict | None:
-        if self.repair is not None:
-            s = self.repair
-            return {"corrections": s.corrections.to_dict(), "base_rotation": s.base_rotation,
-                    "base_flip": s.base_flip}
-        return self.repair_data
+        return self.repair.stored if self.repair is not None else self.repair_data
 
     def same_frames(self, other: "ClipEntry", near: float = 1e-4) -> bool:
         """The same range, to `near` seconds, and the same exact frame count and rate, if any."""
@@ -162,8 +158,9 @@ class ClipEntry:
         }
 
     @classmethod
-    def from_dict(cls, d: dict, colors: dict | None = None) -> "ClipEntry":
-        """colors: the list's colour tables by number (see to_dict).
+    def from_dict(cls, d: dict, colors: dict | None = None, repairs: dict | None = None) -> "ClipEntry":
+        """colors: the list's colour tables by number (see to_dict). repairs: the repairs of the clips read before
+        this one, by their text; this one's is added. Most clips of a list share one, and checking it renders a picture.
 
         Raises for anything that is not a usable entry: ValueError, TypeError or KeyError,
         and OverflowError for a number JSON allows but a frame can't have (Infinity). Callers
@@ -211,9 +208,14 @@ class ClipEntry:
             e.repair_data = {"corrections": rep["corrections"], "base_rotation": base_rotation,
                              "base_flip": base_flip}
             if RepairSettings is not None:
-                # (checked the way a preset file is: nothing unusable reaches an export)
-                c = corrections_from_json(json.dumps({"kind": PRESET_KIND, "corrections": rep["corrections"]}))
-                e.repair = RepairSettings(c, base_rotation, e.repair_data["base_flip"])
+                text = json.dumps(e.repair_data)
+                e.repair = (repairs or {}).get(text)
+                if e.repair is None:
+                    # (checked the way a preset file is: nothing unusable reaches an export)
+                    c = corrections_from_json(json.dumps({"kind": PRESET_KIND, "corrections": rep["corrections"]}))
+                    e.repair = RepairSettings(c, base_rotation, base_flip)
+                    if repairs is not None:
+                        repairs[text] = e.repair
         out_fps, out_frames = d.get("out_fps"), d.get("out_frames")   # (not in lists from before 1.15)
         if out_fps is not None or out_frames is not None:
             if not isinstance(out_fps, str) or not isinstance(out_frames, int) or isinstance(out_frames, bool):
@@ -391,9 +393,10 @@ class ClipList:
             return
         colors = d.get("colors")
         colors = dict(enumerate(map(_color_table, colors))) if isinstance(colors, list) else {}
+        repairs: dict[str, RepairSettings] = {}
         for c in d["clips"]:
             try:
-                self.entries.append(ClipEntry.from_dict(c, colors))
+                self.entries.append(ClipEntry.from_dict(c, colors, repairs))
             except Exception:  # noqa: BLE001 - one unusable entry must not cost the others
                 self.dropped += 1
         self._keep_old = self.dropped > 0
@@ -542,9 +545,16 @@ def clean_store(now: float | None = None):
 
 
 # ------------------------------------------------------------------ one entry's export
-def entry_settings(info: VideoInfo, e: ClipEntry, base: ExportSettings, allow_lossless: bool) -> ExportSettings:
+def _repair_key(info: VideoInfo, e: ClipEntry) -> tuple:
+    """Clips with the same one are repaired alike (their own rotation and flip aside)."""
+    return json.dumps(e._repair_dict(), sort_keys=True), info.width, info.height, info.rotation
+
+
+def entry_settings(info: VideoInfo, e: ClipEntry, base: ExportSettings, allow_lossless: bool,
+                   known: RepairExport | None = None) -> ExportSettings:
     """The export settings of one entry: the encode options of `base` (Quick export's) with the
     entry's own picture settings and frame count. Lossless when allowed and the clip can be cut that way.
+    known: another clip's export of the same repair, which is then not worked out again (see next_settings).
     Raises ValueError when the entry can't be exported."""
     if e.repair_data is not None and (e.repair is None or RepairExport is None):
         raise ValueError(NO_REPAIR)
@@ -560,10 +570,21 @@ def entry_settings(info: VideoInfo, e: ClipEntry, base: ExportSettings, allow_lo
     if e.color_tables is not None:
         s.lut_path = write_cube_1d(e.color_tables)
     if e.repair is not None:
+        if known is not None:
+            s.repair = known.alike(e.rotation, e.hflip)
+            return s
         state = RepairState.build(e.repair, info.width, info.height, info.rotation)
         if not state.pipeline.changes_nothing:
             s.repair = RepairExport(state, e.rotation, e.hflip, info.rotation, (info.width, info.height))
     return s
+
+
+def next_settings(prev, info: VideoInfo, e: ClipEntry, base: ExportSettings, allow_lossless: bool) -> ExportSettings:
+    """entry_settings() of a clip that comes after others. prev: what shared_repair() gave for the one before; the
+    same repair isn't worked out again."""
+    if prev is not None and e.repair is not None and prev[0] == _repair_key(info, e):
+        return entry_settings(info, e, base, allow_lossless, prev[1])
+    return entry_settings(info, e, base, allow_lossless)
 
 
 def shared_repair(prev, info: VideoInfo, e: ClipEntry, rx):
@@ -572,7 +593,7 @@ def shared_repair(prev, info: VideoInfo, e: ClipEntry, rx):
     clip's own rotation or flip differs. Either way its remap tables are built only once."""
     if rx is None:
         return None, None
-    key = (json.dumps(e._repair_dict(), sort_keys=True), info.width, info.height, info.rotation)
+    key = _repair_key(info, e)
     if prev is not None and prev[0] == key:
         old = prev[1]
         if (old.rotation, old.flip) == (rx.rotation, rx.flip):
@@ -710,7 +731,7 @@ class BatchExport(QObject):
                 if problem:
                     gone[it.clips] = problem
                     raise ValueError(problem)
-                s = entry_settings(it.info, e, it.base, it.allow_lossless)
+                s = next_settings(self._repair_reuse, it.info, e, it.base, it.allow_lossless)
                 s.repair, self._repair_reuse = shared_repair(self._repair_reuse, it.info, e, s.repair)
                 out = entry_output_path(it.info, e, s, it.out_dir)
                 self._job = make_export_job(it.info, e.start, e.end, out, s, self)

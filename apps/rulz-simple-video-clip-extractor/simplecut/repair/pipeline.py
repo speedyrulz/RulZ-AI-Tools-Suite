@@ -12,6 +12,7 @@ D is one of the eight 90-degree rotations/mirrors, usually the identity.
 """
 from __future__ import annotations
 
+import functools
 import json
 import math
 import threading
@@ -72,7 +73,8 @@ def oriented_size(w: int, h: int, rot_cw: int) -> tuple[int, int]:
 # ------------------------------------------------------------------ settings
 @dataclass
 class RepairSettings:
-    """What the window saves: the corrections and the orientation they were drawn in."""
+    """What the window saves: the corrections and the orientation they were drawn in. A listed clip's is never
+    changed, only replaced: the clips of a list that was read share it, and `stored` is made once."""
     corrections: Corrections = field(default_factory=Corrections)
     base_rotation: int = 0       # the app's clockwise rotation (on top of the source flag) at the time
     base_flip: bool = False
@@ -80,6 +82,12 @@ class RepairSettings:
     def __post_init__(self):
         self.corrections = self.corrections.copy()
         self.corrections.orientation = Orientation()   # orientation lives in base_* instead
+
+    @functools.cached_property
+    def stored(self) -> dict:
+        """As a clip list stores it. Only to be read: it is kept, because every save asks for it for each clip."""
+        return {"corrections": self.corrections.to_dict(), "base_rotation": self.base_rotation,
+                "base_flip": self.base_flip}
 
 
 def describe(c: Corrections) -> str:
