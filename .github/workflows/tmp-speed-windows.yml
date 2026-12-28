@@ -51,5 +51,5 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
       - run: |
-          for r in old new; do (cd $r/apps/rulz-coding-agent && npm ci --no-audit --no-fund) & done; wait
+          for r in old new; do (cd $r/apps/rulz-coding-agent && npm ci --no-audit --no-fund && node node_modules/electron/install.js) & done; wait
           node new/.github/tmp/ca-start.mjs old new 10

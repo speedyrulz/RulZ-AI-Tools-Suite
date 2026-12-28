@@ -18,6 +18,7 @@ const one = (k) => {
   const exe = join(app[k], 'node_modules/electron/dist', win ? 'electron.exe' : 'electron')
   const args = ['--no-sandbox', `--user-data-dir=${join(prof[k], 'p')}`, join(here, 'wrap')]
   const r = win ? spawnSync(exe, args, { encoding: 'utf8', env }) : spawnSync('xvfb-run', ['-a', exe, ...args], { encoding: 'utf8', env })
+  if (r.error) throw r.error
   const line = r.stdout.split('\n').find((l) => l.includes('"ev"'))
   if (!line) throw new Error('no start: ' + r.stdout + r.stderr)
   const o = JSON.parse(line), at = (n) => o.ev.find((e) => e[0] === n)?.[1]
