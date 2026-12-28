@@ -237,7 +237,7 @@ class TestBuild(unittest.TestCase):
             build.resolve_assignments(make_recipe(src, {width[1]: "bf16", width[2]: "int8_convrot"}, default="nvfp4"), insp)
         # int8 and bf16 are fine, and so is nvfp4 for the layer next to them
         layers = {width[0]: "int8_convrot", width[1]: "int8_convrot", width[2]: "bf16", other: "nvfp4"}
-        self.assertEqual(build.resolve_assignments(make_recipe(src, layers), insp)[0], layers)
+        self.assertEqual(build.resolve_assignments(make_recipe(src, layers), insp), layers)
         # the all-nvfp4 reference leaves them as stored
         ref = pipeline.reference_recipe("nvfp4", insp, src, I.file_sha256(src))
         self.assertEqual(ref["layers"], {other: "nvfp4"})
@@ -294,7 +294,7 @@ class TestBuild(unittest.TestCase):
     def test_estimate_matches_actual_size(self):
         insp = I.list_layers(self.src)
         by = {l["name"]: l for l in insp["layers"]}
-        assign, _ = build.resolve_assignments(self.recipe, insp)
+        assign = build.resolve_assignments(self.recipe, insp)
         est = insp["non_quantizable_bytes"] + sum(by[n]["bytes"][f] for n, f in assign.items())
         data = self.summary["bytes"] - self.start
         self.assertEqual(est, data)

@@ -66,25 +66,51 @@ def natural_key(name: str):
     return [int(p) if p.isdigit() else p for p in re.split(r"(\d+)", name)]
 
 
-def file_sha256(path, cache_file=None) -> str:
-    """sha256 of a file, streamed. ``cache_file`` (JSON) is reused while size and mtime match."""
+def download_note(path) -> Path:
+    """Where the checksum of a downloaded model is kept: in .cache beside it, like huggingface_hub's own notes, so lists
+    of models do not show it."""
     path = Path(path)
-    st = path.stat()
-    if cache_file is not None and Path(cache_file).is_file():
-        try:
-            c = read_json(cache_file)
-            if c.get("size") == st.st_size and c.get("mtime_ns") == st.st_mtime_ns and c.get("path") == str(path):
-                return c["sha256"]
-        except Exception:
-            pass
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(8 << 20), b""):
-            h.update(chunk)
-    digest = h.hexdigest()
-    if cache_file is not None:
+    return path.parent / ".cache" / "mqo" / (path.name + ".sha256.json")
+
+
+def keep_sha256(path, st, digest: str, cache_file) -> None:
+    """Note in ``cache_file`` that ``path``, with the size and mtime of ``st``, has this checksum."""
+    try:
         write_json(cache_file, {"path": str(path), "size": st.st_size, "mtime_ns": st.st_mtime_ns,
                                 "sha256": digest})
+    except OSError:
+        pass  # without the note the file is only read again
+
+
+def _kept_sha256(path, st, cache_file) -> str | None:
+    try:
+        c = read_json(cache_file)
+        if c.get("size") == st.st_size and c.get("mtime_ns") == st.st_mtime_ns and c.get("path") == str(path):
+            return c["sha256"]
+    except Exception:
+        pass
+    return None
+
+
+def file_sha256(path, cache_file=None) -> str:
+    """sha256 of a file, streamed. ``cache_file`` (JSON), or else the note of its download, is used while path, size and
+    mtime match."""
+    path = Path(path)
+    st = path.stat()
+    digest = None
+    if cache_file is not None:
+        kept = _kept_sha256(path, st, cache_file)
+        if kept:
+            return kept
+        digest = _kept_sha256(path, st, download_note(path))
+    if digest is None:
+        h = hashlib.sha256()
+        with open(path, "rb") as f:
+            for chunk in iter(lambda: f.read(8 << 20), b""):
+                h.update(chunk)
+        digest = h.hexdigest()
+    if cache_file is not None:
+        keep_sha256(path, st, digest, cache_file)
     return digest
 
 

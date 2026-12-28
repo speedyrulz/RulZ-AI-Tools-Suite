@@ -19,6 +19,7 @@ tracked again when the app is opened.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import mimetypes
 import os
@@ -61,11 +62,17 @@ def data_dir() -> Path:
 
 # --- requests the page makes -------------------------------------------------------------------------------------
 
-def build_command(body: dict) -> tuple[str, list[str], str | None]:
-    """``(command, args, job_file)`` from the New job form."""
+def sha_cache_file(data: Path, model: str) -> Path:
+    """Where the app keeps the checksum of a model it built from: one small file per model path."""
+    return data / "checksums" / (hashlib.sha256(os.path.abspath(model).encode("utf-8")).hexdigest() + ".json")
+
+
+def build_command(body: dict, data: Path | None = None) -> tuple[str, list[str], str | None]:
+    """``(command, args, job_file)`` from the New job form. With ``data``, the app's data folder, a build keeps the
+    model's checksum there, so the next one does not read the whole model for it."""
     kind = body.get("kind")
     job_file = (body.get("job_file") or "").strip() or None
-    if kind in ("run", "dry-run", "verify", "calibrate", "measure"):
+    if kind in ("run", "dry-run", "verify", "calibrate", "measure", "depth"):
         if not job_file:
             raise ValueError("choose a job file")
         if not Path(job_file).is_file():
@@ -75,7 +82,7 @@ def build_command(body: dict) -> tuple[str, list[str], str | None]:
             if not recipe:
                 raise ValueError("choose a recipe file")
             return "verify", [job_file, "--recipe", recipe], job_file
-        if kind in ("calibrate", "measure"):
+        if kind in ("calibrate", "measure", "depth"):
             return kind, [job_file], job_file
         args = [job_file]
         if kind == "dry-run":
@@ -87,7 +94,20 @@ def build_command(body: dict) -> tuple[str, list[str], str | None]:
         recipe, model, out = (str(body.get(k) or "").strip() for k in ("recipe", "model", "out"))
         if not (recipe and model and out):
             raise ValueError("a build needs a recipe, a model and an output file")
-        return "build", [recipe, "--model", model, "--out", out], None
+        kept = ["--sha-cache", str(sha_cache_file(data, model))] if data else []
+        return "build", [recipe, "--model", model, "--out", out, *kept], None
+    if kind == "blocks-prune":
+        model, drop, out = (str(body.get(k) or "").strip() for k in ("model", "drop", "out"))
+        if not (model and drop and out):
+            raise ValueError("removing blocks needs a model, the blocks to remove and an output file")
+        # one field may name several stacks: "double_blocks:3 single_blocks:5-9"
+        specs = [s.strip(" ;,") for s in re.split(r"[ ;,]+(?=[A-Za-z_]+:)", drop)]
+        return "blocks", ["prune", model, *(f"--drop={s}" for s in specs), "--out", out], None
+    if kind == "blocks-lora":
+        lora, model, out = (str(body.get(k) or "").strip() for k in ("lora", "model", "out"))
+        if not (lora and model and out):
+            raise ValueError("fitting a LoRA needs the LoRA, the smaller model and an output file")
+        return "blocks", ["lora", lora, "--model", model, "--out", out], None
     if kind == "custom":
         parts = shlex.split(str(body.get("args") or ""), posix=False)
         parts = [p[1:-1] if len(p) > 1 and p[0] == p[-1] == '"' else p for p in parts]
@@ -97,9 +117,10 @@ def build_command(body: dict) -> tuple[str, list[str], str | None]:
             parts = parts[1:]
         if not parts:
             raise ValueError("type a command")
-        # mqo run/calibrate/measure/verify <job.json>: track it as that job (its target, run folder and queue).
+        # mqo run/calibrate/measure/verify/depth <job.json>: track it as that job (its target, run folder and queue).
         job_file = None
-        if parts[0] in ("run", "calibrate", "measure", "verify") and len(parts) > 1 and parts[1].lower().endswith(".json"):
+        if (parts[0] in ("run", "calibrate", "measure", "verify", "depth") and len(parts) > 1
+                and parts[1].lower().endswith(".json")):
             if not Path(parts[1]).is_file():
                 raise ValueError(f"no such job file: {parts[1]}")
             job_file = parts[1]
@@ -419,7 +440,7 @@ def make_handler(app: App):
                 parts = url.path.strip("/").split("/")
                 m = app.manager
                 if url.path == "/api/jobs":
-                    command, args, job_file = build_command(body)
+                    command, args, job_file = build_command(body, app.data)
                     return self._json(m.submit(command, args, job_file=job_file))
                 if len(parts) == 4 and parts[:2] == ["api", "jobs"]:
                     job_id, action = parts[2], parts[3]

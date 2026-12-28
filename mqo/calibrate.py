@@ -502,7 +502,6 @@ class LayerStats:
         self.name = name
         self.in_features = in_features
         self.calls = 0
-        self.tokens_sum = 0
         self.token_samples: list[int] = []
         self.buckets: dict[int, Reservoir] = {}
 
@@ -546,7 +545,6 @@ class Collector:
         self._seen: dict[int, object] = {}  # id -> weakref
         self._bucket = 0
         self.ignored_models = 0
-        self.unmapped_hits = 0
         self.mapped_prefix = None
         # timing / grouping state
         self.run_index = -1
@@ -633,7 +631,6 @@ class Collector:
                 return None
             n = x.numel() // st.in_features
             st.calls += 1
-            st.tokens_sum += n
             if len(st.token_samples) < 64:
                 st.token_samples.append(n)
             if not self.capturing or n == 0:

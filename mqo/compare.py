@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import copy
 import gc
-import hashlib
 import json
 import math
 import os
@@ -65,12 +64,29 @@ def _plain_name(v, what: str) -> str:
     return v
 
 
+def _sets(sets, what: str) -> dict:
+    """A checked copy of a ``set`` object: node id -> {input name: value}."""
+    if sets is None:
+        return {}
+    if not isinstance(sets, dict):
+        raise ValueError(f"{what}: set must be an object of node id -> inputs")
+    for nid, ins in sets.items():
+        if not isinstance(nid, str) or not nid or not isinstance(ins, dict) or not all(
+                isinstance(k, str) and k for k in ins):
+            raise ValueError(f"{what}: set[{nid!r}] must be an object of input name -> value")
+        try:
+            json.dumps(ins)
+        except (TypeError, ValueError):
+            raise ValueError(f"{what}: set[{nid!r}] holds a value that is not JSON") from None
+    return copy.deepcopy(sets)
+
+
 def validate_compare(job: dict) -> dict:
     """The normalised plan of ``job["compare"]``; raises ``ValueError`` for anything wrong.
 
     Plan keys: steps, seed, trial_steps, repeat_baseline_scene (or None), floor_scene (or None), floor_seed
     (an int; ``seed + 1`` unless given), lpips_every, models
-    (tag, label, source, name, sha256, required) and scenes (id, prompt, set).
+    (tag, label, source, name, sha256, required, set) and scenes (id, prompt, set).
     """
     c = job.get("compare")
     if not isinstance(c, dict):
@@ -110,7 +126,8 @@ def validate_compare(job: dict) -> dict:
         if not isinstance(required, bool):
             raise ValueError(f"model {tag}: required must be true or false")
         models.append({"tag": tag, "label": label, "source": source, "name": name,
-                       "sha256": sha.lower() if sha else None, "required": True if i == 0 else required})
+                       "sha256": sha.lower() if sha else None, "required": True if i == 0 else required,
+                       "set": _sets(m.get("set"), f"model {tag}")})
     reserved = (models[0]["tag"] + "_repeat").casefold()
     if reserved in seen:
         raise ValueError(f"model tag {reserved!r} is reserved for the baseline repeat")
@@ -132,20 +149,7 @@ def validate_compare(job: dict) -> dict:
         prompt = s.get("prompt")
         if not isinstance(prompt, str) or not prompt.strip():
             raise ValueError(f"scene {sid}: prompt must be a non-empty string")
-        sets = s.get("set", {})
-        if sets is None:
-            sets = {}
-        if not isinstance(sets, dict):
-            raise ValueError(f"scene {sid}: set must be an object of node id -> inputs")
-        for nid, ins in sets.items():
-            if not isinstance(nid, str) or not nid or not isinstance(ins, dict) or not all(
-                    isinstance(k, str) and k for k in ins):
-                raise ValueError(f"scene {sid}: set[{nid!r}] must be an object of input name -> value")
-            try:
-                json.dumps(ins)
-            except (TypeError, ValueError):
-                raise ValueError(f"scene {sid}: set[{nid!r}] holds a value that is not JSON") from None
-        scenes.append({"id": sid, "prompt": prompt, "set": copy.deepcopy(sets)})
+        scenes.append({"id": sid, "prompt": prompt, "set": _sets(s.get("set"), f"scene {sid}")})
 
     repeat = c.get("repeat_baseline_scene")
     if repeat is not None:
@@ -227,14 +231,28 @@ def apply_scene_set(workflow: dict, scene: dict) -> dict:
     return workflow
 
 
+def model_scene(model: dict, scene: dict) -> dict:
+    """``scene`` as ``model`` renders it: the model's own ``set`` inputs win over the scene's."""
+    if not model.get("set"):
+        return scene
+    sets = copy.deepcopy(scene["set"])
+    for nid, ins in model["set"].items():
+        sets.setdefault(nid, {}).update(copy.deepcopy(ins))
+    return {**scene, "set": sets}
+
+
 def check_workflow(plan: dict, workflow: dict, model_node=None) -> None:
     """Raise ``ValueError`` when a scene cannot be patched into ``workflow`` (before anything downloads)."""
     from . import calibrate
 
-    for s in plan["scenes"]:
-        wf = apply_scene_set(copy.deepcopy(workflow), s)
-        calibrate.patch_workflow(wf, prompt=s["prompt"], seed=plan["seed"], steps=plan["steps"],
-                                 model_name="model.safetensors", model_node=model_node)
+    for m in plan["models"]:
+        for nid in m["set"]:
+            if nid not in workflow:
+                raise ValueError(f"model {m['tag']}: set refers to node {nid!r}, which is not in the workflow")
+        for s in plan["scenes"]:
+            wf = apply_scene_set(copy.deepcopy(workflow), model_scene(m, s))
+            calibrate.patch_workflow(wf, prompt=s["prompt"], seed=plan["seed"], steps=plan["steps"],
+                                     model_name="model.safetensors", model_node=model_node)
 
 
 # --- metrics (pure functions on tensors) -------------------------------------------------------------
@@ -447,26 +465,10 @@ def mean_metrics(per_scene: list[dict]) -> dict:
 
 
 def make_lpips(device=None):
-    """An LPIPS callable ``f(a, b) -> float`` on ``[3, H, W]`` images in [0, 1], or ``(None, reason)``."""
-    try:
-        import lpips  # type: ignore
-        import torch
-    except Exception as e:
-        return None, f"lpips not available ({type(e).__name__})"
-    try:
-        net = lpips.LPIPS(net="alex", verbose=False).eval()
-        if device is not None:
-            net = net.to(device)
-    except Exception as e:
-        return None, f"lpips could not be initialised ({type(e).__name__}: {e})"
+    """:func:`mqo.verify.make_lpips`, which needs torch, so it is imported here."""
+    from . import verify
 
-    def f(a, b):
-        with torch.no_grad():
-            if device is not None:
-                a, b = a.to(device), b.to(device)
-            return float(net(a[None] * 2 - 1, b[None] * 2 - 1).mean())
-
-    return f, None
+    return verify.make_lpips(device)
 
 
 # --- one clip's outputs ----------------------------------------------------------------------------------
@@ -585,14 +587,6 @@ def _save_clip(clip: dict, dest_dir: Path, scene_id: str, hold_dir: Path) -> dic
 
 
 # --- downloading and checking files ------------------------------------------------------------------------
-def _sha256_file(path, block: int = 8 * 1024 * 1024) -> str:
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(block), b""):
-            h.update(chunk)
-    return h.hexdigest()
-
-
 def resolve_compare_files(job: dict, plan: dict, models_root, job_dir=None) -> dict:
     """Download every model and extra file (4 at a time) and hash the models that name a sha256.
 
@@ -600,6 +594,7 @@ def resolve_compare_files(job: dict, plan: dict, models_root, job_dir=None) -> d
     that failed is reported in its entry (the caller decides what that means), an extra file raises.
     """
     from . import pipeline, sources
+    from .inspect_model import file_sha256
 
     root = Path(models_root)
     fixed = pipeline._absolute_sources(job, job_dir) if job_dir is not None else job
@@ -625,7 +620,7 @@ def resolve_compare_files(job: dict, plan: dict, models_root, job_dir=None) -> d
     def task(w):
         _kind, _key, folder, source, name, sha = w
         path = Path(sources.resolve_source(source, root / folder, name, models_root=root))
-        return path, _sha256_file(path).lower() if sha else None
+        return path, file_sha256(path) if sha else None
 
     results = {}
     with ThreadPoolExecutor(min(4, len(wanted))) as pool:
@@ -935,7 +930,8 @@ class _Run:
                     self.say(f"{tag} {scene['id']} trial ({steps} steps)")
                     path = self.prep["models"][tag]["path"]
                     stats = self.renderer.render(
-                        path, f"{tag} trial", [{"key": tag, "scene": scene, "steps": steps, "seed": plan["seed"]}],
+                        path, f"{tag} trial",
+                        [{"key": tag, "scene": model_scene(m, scene), "steps": steps, "seed": plan["seed"]}],
                         lambda job, clip, wall: saved.append(
                             _save_clip(clip, root / tag, scene["id"], root / tag / "frames")))
                     rec.update(step_ms=stats.get("step_ms"), peak_vram_bytes=stats.get("peak_vram_bytes"),
@@ -986,8 +982,9 @@ class _Run:
         is_base = tag == self.base_tag
         rtag = repeat_tag(plan)
         ftag = floor_tag(plan)
-        jobs = [{"key": s["id"], "scene": s, "steps": plan["steps"], "seed": plan["seed"]} for s in plan["scenes"]]
-        scene_by_id = {s["id"]: s for s in plan["scenes"]}
+        scenes = [model_scene(m, s) for s in plan["scenes"]]
+        jobs = [{"key": s["id"], "scene": s, "steps": plan["steps"], "seed": plan["seed"]} for s in scenes]
+        scene_by_id = {s["id"]: s for s in scenes}
         if is_base and plan["repeat_baseline_scene"]:
             jobs.append({"key": rtag, "scene": scene_by_id[plan["repeat_baseline_scene"]], "steps": plan["steps"],
                          "seed": plan["seed"]})
@@ -1023,7 +1020,6 @@ class _Run:
         for key, saved in clips.items():
             if key in (rtag, ftag):
                 continue
-            scene = scene_by_id[key]
             rec = {"files": {k: self.rel(tag, saved[k]) for k in ("video", "audio")}, "wall_s": saved["wall_s"]}
             rec["files"]["stills"] = [self.rel(tag, s) for s in saved["stills"]]
             if is_base:

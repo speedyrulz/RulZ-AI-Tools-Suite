@@ -91,7 +91,8 @@ class TestValidate(unittest.TestCase):
         for field, value, text in (("tag", "a b", "tag"), ("tag", "x" * 41, "tag"), ("tag", "BF16", "duplicate"),
                                    ("tag", "bf16_REPEAT", "reserved"), ("source", "", "source"),
                                    ("sha256", "abc", "sha256"), ("required", "yes", "required"),
-                                   ("name", "a/b.safetensors", "name")):
+                                   ("name", "a/b.safetensors", "name"), ("set", [], "set"),
+                                   ("set", {"4": "x"}, "set"), ("set", {"4": {"x": object()}}, "JSON")):
             j = good_job()
             j["compare"]["models"][1][field] = value
             bad(j, text)
@@ -150,6 +151,24 @@ class TestValidate(unittest.TestCase):
             C.check_workflow(C.validate_compare(j), wf, "1")
         self.assertIn("99", str(cm.exception))
         C.check_workflow(C.validate_compare(good_job()), wf, "1")
+
+
+    def test_model_set(self):
+        """A model's own inputs (its fitted LoRA, say) reach only its renders and win over the scene's."""
+        wf = json.loads((EXAMPLES / "compare_workflow_api.json").read_text(encoding="utf-8"))
+        j = good_job()
+        j["compare"]["models"][1]["set"] = {"4": {"image": "mine.png"}, "7": {"sampler_name": "euler"}}
+        p = C.validate_compare(j)
+        C.check_workflow(p, wf, "1")
+        scene = p["scenes"][0]
+        self.assertIs(C.model_scene(p["models"][0], scene), scene)
+        got = C.model_scene(p["models"][1], scene)
+        self.assertEqual(got["set"], {"4": {"image": "mine.png"}, "7": {"sampler_name": "euler"}})
+        self.assertEqual((got["id"], got["prompt"]), (scene["id"], scene["prompt"]))
+        self.assertEqual(scene["set"], {"4": {"image": "a.png"}})  # untouched
+        j["compare"]["models"][1]["set"] = {"98": {"x": 1}}
+        with self.assertRaisesRegex(ValueError, "model a.*98"):
+            C.check_workflow(C.validate_compare(j), wf, "1")
 
 
 # --- metrics -------------------------------------------------------------------------------------------
@@ -379,6 +398,7 @@ class FakeRenderer:
             kind = "trial" if jobs[0]["steps"] == b.trial_steps else "full"
             b.events.append((kind, tag, [j["key"] for j in jobs]))
             b.seeds.append((kind, tag, [j["seed"] for j in jobs]))
+            b.sets.append((kind, tag, [j["scene"]["set"] for j in jobs]))
             if tag in b.fail[kind]:
                 raise (C.ReleaseFailed if tag in b.stuck[kind] else RuntimeError)("boom " + tag)
             for j in jobs:
@@ -419,6 +439,7 @@ class FakeBackend:
         self.renderers = []
         self.base_seed = plan["seed"]
         self.seeds = []
+        self.sets = []
 
     def prepare(self, job, job_dir, plan):
         self.out_dir.mkdir(parents=True, exist_ok=True)
@@ -473,6 +494,17 @@ class RunBase(unittest.TestCase):
 
     def kinds(self, kind):
         return [e for e in self.be.events if e[0] == kind]
+
+    def test_a_models_own_inputs_reach_its_renders_only(self):
+        lora = {"7": {"sampler_name": "euler"}}
+        self.job["compare"]["models"][1]["set"] = lora
+        self.run_it()
+        image = {"4": {"image": "a.png"}}
+        for kind, tag, sets in self.be.sets:
+            own = lora if tag == "a" else {}
+            want = [{**image, **own}] if kind == "trial" else [{**image, **own}, own] + ([image] if tag == "bf16" else [])
+            self.assertEqual(sets, want, (kind, tag))
+        self.assertEqual(len(self.be.sets), 6)
 
 
 class TestRunFlow(RunBase):
