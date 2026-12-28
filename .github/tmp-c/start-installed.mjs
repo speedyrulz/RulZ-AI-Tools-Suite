@@ -28,12 +28,17 @@ for (let i = 1; i <= +n; i++) {
   await new Promise((r) => setTimeout(r, 6000))
   const alive = code === null
   const win = spawnSync('powershell', ['-c', `(Get-Process -Id ${p.pid} -ErrorAction SilentlyContinue).MainWindowTitle`], { encoding: 'utf8' }).stdout.trim()
-  spawnSync('taskkill', ['/pid', String(p.pid), '/T'], { encoding: 'utf8' }); await new Promise((r) => setTimeout(r, 3000))
+  try { // the app's own way out, as Quit in its menu
+    const v = await (await fetch(`http://127.0.0.1:${port}/json/version`)).json(), ws = new WebSocket(v.webSocketDebuggerUrl)
+    ws.onerror = () => {}; ws.onopen = () => ws.send(JSON.stringify({ id: 1, method: 'Browser.close' }))
+  } catch (e) { console.log('RESULT close', e.message) }
+  for (let k = 0; k < 100 && code === null; k++) await new Promise((r) => setTimeout(r, 100))
+  const ended = code
   if (code === null) spawnSync('taskkill', ['/pid', String(p.pid), '/T', '/F'])
   await new Promise((r) => setTimeout(r, 1500))
   const cache = files(join(data, 'compile-cache')), ok = text >= 200 && alive
   if (!ok) bad++
-  console.log(`RESULT start ${i}: ${ok ? 'ok' : 'FAILED'} page text ${text} characters after ${ms} ms, title "${title}", window "${win}", still running ${alive}, cache files ${cache.length}, ${Math.round(cache.reduce((a, f) => a + statSync(f).size, 0) / 1024)} KB`)
+  console.log(`RESULT start ${i}: ${ok ? 'ok' : 'FAILED'} page text ${text} characters after ${ms} ms, title "${title}", window "${win}", still running ${alive}, ended by itself with ${ended}, cache files ${cache.length}, ${Math.round(cache.reduce((a, f) => a + statSync(f).size, 0) / 1024)} KB`)
   if (!ok) console.log('RESULT output', out.slice(-1500))
 }
 process.exit(bad ? 1 : 0)
