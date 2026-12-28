@@ -290,7 +290,9 @@ def test_clicking_the_other_person_scores_again(qapp, tmp_path, ready):
     window.host.ranked.connect(lambda token, result: got.append(token))
     search(qapp, window, make_fake_image(tmp_path / "two.png", 30, second_person=True))
     pump(qapp, lambda: got, what="the first ranking")
-    assert window.input_panel.status.text() == "2 people found; click one to match"
+    assert window.input_panel.status.text() == (
+        "2 people found; click one to match, or press Tab until the picture is outlined and use the Left and Right "
+        "keys")
     assert window._person == 0
     view = window.input_panel.image_view
     pump(qapp, view.hasImage, what="the preview")

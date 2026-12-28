@@ -556,7 +556,8 @@ def build() -> None:
                 ui.label(f"{label}: {path}").classes("text-sm rulz-mono")
                 if target_dir is not None:
                     ui.button(icon="folder_open", on_click=lambda _e, t=target_dir: open_folder(t), color=None) \
-                        .props("flat round dense").classes("rz-icon-btn").tooltip("Show in the file manager")
+                        .props('flat round dense aria-label="Show in the file manager"').classes("rz-icon-btn") \
+                        .tooltip("Show in the file manager")
 
         run_sel.on_value_change(lambda e: (form.__setitem__("run", e.value), fill_steps()))
 

@@ -208,7 +208,9 @@ class SpaceTab:
                     with ui.column().classes('gap-0 min-w-0 flex-1'):
                         with ui.row().classes('items-center gap-2 no-wrap'):
                             link = ui.label(e.get('name') or '').classes('text-sm font-medium rz-link cursor-pointer truncate')
-                            link.on('click', lambda _=None, k=key: self.on_inspect(k) if self.on_inspect else None)
+                            link.props('role=link tabindex=0')
+                            for event in ('click', 'keydown.enter'):
+                                link.on(event, lambda _=None, k=key: self.on_inspect(k) if self.on_inspect else None)
                             ui.label(kind_label(e.get('kind') or '')).classes('rz-badge rz-muted')
                         ui.label(e.get('path') or '').classes('text-xs rulz-mono rulz-muted truncate')
                     ui.label(fmt_size(e.get('size') or 0)).classes(COUNT + ' w-[84px]')

@@ -115,7 +115,8 @@ Click **Launch** in the launcher, or double-click `start-windows.bat` (source in
    reference folders or single files (**Add files**).
 2. **Analyse it:** click **Analyse**. You can click **Stop** at any time.
 3. **Give an input image:** click **Browse**, click **Paste**, or drop an image onto the Input
-   panel. If several people are found, click the person you want to match.
+   panel. If several people are found, click the person you want to match, or press Tab until the
+   picture is outlined and use the Left and Right keys.
 4. **Review the results:** matches appear best first. Double-click one to compare, or drag it
    into ComfyUI.
 
@@ -272,8 +273,9 @@ pose model.*
 
 - The scores, each limb's agreement, and which way each body faces.
 - It opens on the person the list matched, and follows when a slider makes another person win. In a
-  reference with several people, a click on another person scores that person instead and keeps them
-  until you open another result. This is for the compare view only; the list does not change.
+  reference with several people, a click on another person (or Left and Right, once Tab has reached
+  the picture) scores that person instead and keeps them until you open another result. This is for
+  the compare view only; the list does not change.
 - A mirrored match is shown flipped (the **Show flipped** switch).
 
 </details>
@@ -287,8 +289,9 @@ file.
 <details>
 <summary>Right-click actions, flipped copies and file names</summary>
 
-- Right-click offers **Copy image**, **Copy path**, **Open folder** and **Save copy** to a folder
-  (remembered). For a mirrored match there are also **Copy flipped image** and **Save flipped copy**.
+- Right-click (in the compare view also the Menu key, once Tab has reached the picture) offers
+  **Copy image**, **Copy path**, **Open folder** and **Save copy** to a folder (remembered).
+  For a mirrored match there are also **Copy flipped image** and **Save flipped copy**.
 - **Pose skeleton** in that menu copies or saves the OpenPose picture that ControlNet reads, of the
   matched person only (in the compare view, the person you picked there), as `<name>-pose.png`. A
   mirrored match also offers it flipped. In the compare view a right-click on the input offers the

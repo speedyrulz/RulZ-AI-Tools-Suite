@@ -1,5 +1,5 @@
 // Small shared parts of the Runs pages: state badge, check box, popup menu, dialog.
-import { KeyboardEvent as RKeyboardEvent, ReactNode, RefObject, useEffect, useRef, useState } from 'react'
+import { KeyboardEvent as RKeyboardEvent, ReactNode, RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import * as I from './icons'
 import { navigate } from './nav'
 import type { StateLook } from './runsModel'
@@ -50,8 +50,8 @@ export function menuRows(items: MenuItem[]): MenuItem[] {
   return items.flatMap((it) => (it.sep && it.label ? [{ sep: true, label: '' }, { ...it, sep: false }] : [it]))
 }
 
-/** A button that opens a menu (ARIA menu pattern: arrows, Home/End, Escape returns focus to the button). */
-export function PopMenu(props: { label: string; icon: keyof typeof I; items: MenuItem[]; align?: 'left' | 'right'; small?: boolean; className?: string; /** A button with this text instead of the icon button. */ text?: string; /** The menu opens above its button. */ up?: boolean; /** Called when the menu is opened. */ onOpen?: () => void; /** The button is off (it opens nothing). */ disabled?: boolean; /** The focus goes back to the button after an item was chosen. */ refocus?: boolean }) {
+/** A button that opens a menu (ARIA menu pattern: arrows, Home/End; Escape and a chosen item return focus to the button). */
+export function PopMenu(props: { label: string; icon: keyof typeof I; items: MenuItem[]; align?: 'left' | 'right'; small?: boolean; className?: string; /** A button with this text instead of the icon button. */ text?: string; /** The menu opens above its button. */ up?: boolean; /** Called when the menu is opened. */ onOpen?: () => void; /** The button is off (it opens nothing). */ disabled?: boolean }) {
   const [open, setOpen] = useState(false)
   const root = useRef<HTMLDivElement>(null)
   const btn = useRef<HTMLButtonElement>(null)
@@ -122,6 +122,7 @@ export function PopMenu(props: { label: string; icon: keyof typeof I; items: Men
               return (
                 <a key={n} className={cls} role="menuitem" tabIndex={-1} href={it.href} download={it.download || undefined} onClick={(e) => {
                   setOpen(false)
+                  if (it.download) btn.current?.focus()
                   if (!it.external && !it.download && e.button === 0 && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
                     e.preventDefault()
                     navigate(it.href!)
@@ -133,8 +134,9 @@ export function PopMenu(props: { label: string; icon: keyof typeof I; items: Men
               <button key={n} type="button" className={cls} role="menuitem" tabIndex={-1} title={it.title} aria-disabled={it.disabled || undefined} onClick={() => {
                 if (it.disabled) return
                 setOpen(false)
+                // before the item acts: a dialog it opens gives the focus back to where it was, and the item is gone by then
+                btn.current?.focus()
                 it.onClick?.()
-                if (props.refocus) btn.current?.focus()
               }}>{inner}</button>
             )
           })}
@@ -197,9 +199,9 @@ function refreshInert(): void {
 }
 
 /**
- * What a modal box needs: focus moves into it when it opens (the `data-autofocus` element, else the first button), Escape
- * closes it, Tab stays inside, the page behind is inert, and the focus goes back to where it was when it closes (when
- * that element is still there).
+ * What a modal box needs: focus moves into it when it opens (the `data-autofocus` element, else the first button that
+ * is on), Escape closes it, Tab stays inside, the page behind is inert, and the focus goes back to where it was when it
+ * closes (when that element is still there).
  */
 export function useModal(box: RefObject<HTMLElement | null>, onClose: () => void): void {
   const close = useRef(onClose)
@@ -209,7 +211,9 @@ export function useModal(box: RefObject<HTMLElement | null>, onClose: () => void
     const me = { el }
     modalStack.push(me)
     const back = document.activeElement as HTMLElement | null
-    el?.querySelector<HTMLElement>('[data-autofocus], button')?.focus()
+    // (focus() on a button that is off does nothing, so a marked button that is still off is passed over)
+    const first = el?.querySelector<HTMLElement>('[data-autofocus]:not(:disabled)') ?? el?.querySelector<HTMLElement>('button:not(:disabled)')
+    first?.focus()
     refreshInert()
     const key = (e: KeyboardEvent) => {
       if (modalStack[modalStack.length - 1] !== me) return // only the modal on top answers
@@ -244,7 +248,26 @@ export function useModal(box: RefObject<HTMLElement | null>, onClose: () => void
   }, [box])
 }
 
-/** A modal dialog in the guide's Dialog look. Escape and the scrim close it; focus goes to the first button and returns. */
+/**
+ * For a dialog whose step changes in place (a plan, then its confirm): the focus goes to the element that holds this ref
+ * when `step` changes. Without it the pressed button is gone, or React has turned it into the next step's action, which a
+ * second Enter would then press unread.
+ */
+export function useStepFocus(step: unknown): RefObject<HTMLButtonElement | null> {
+  const to = useRef<HTMLButtonElement>(null)
+  const was = useRef(step)
+  useLayoutEffect(() => {
+    if (was.current === step) return
+    was.current = step
+    to.current?.focus()
+  }, [step])
+  return to
+}
+
+/**
+ * A modal dialog in the guide's Dialog look. Escape and the scrim close it; for the focus see useModal. `data-autofocus`
+ * never goes on a button that removes, stops, replaces or rents something: Enter would do it at once.
+ */
 export function Dialog(props: { title: string; desc?: string; children?: ReactNode; foot: ReactNode; onClose: () => void }) {
   const box = useRef<HTMLDivElement>(null)
   useModal(box, props.onClose)

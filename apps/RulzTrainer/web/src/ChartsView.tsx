@@ -111,9 +111,9 @@ export function DataTable(props: { label: string; columns: Column[]; rows: Table
       </table>
       {p.pages > 1 && (
         <div className="cv-pager">
-          <button type="button" className="rz-iconbtn rz-iconbtn--sm" aria-label="Previous page" disabled={p.page <= 0} onClick={() => setPage(p.page - 1)}><I.ChevronLeft className="rz-icon" aria-hidden /></button>
+          <button type="button" className="rz-iconbtn rz-iconbtn--sm" aria-label="Previous page" title="Previous page" disabled={p.page <= 0} onClick={() => setPage(p.page - 1)}><I.ChevronLeft className="rz-icon" aria-hidden /></button>
           <span className="rz-muted rp-small">Page {p.page + 1} of {p.pages} ({props.rows.length} rows)</span>
-          <button type="button" className="rz-iconbtn rz-iconbtn--sm" aria-label="Next page" disabled={p.page >= p.pages - 1} onClick={() => setPage(p.page + 1)}><I.ChevronRight className="rz-icon" aria-hidden /></button>
+          <button type="button" className="rz-iconbtn rz-iconbtn--sm" aria-label="Next page" title="Next page" disabled={p.page >= p.pages - 1} onClick={() => setPage(p.page + 1)}><I.ChevronRight className="rz-icon" aria-hidden /></button>
         </div>
       )}
     </ScrollBox>

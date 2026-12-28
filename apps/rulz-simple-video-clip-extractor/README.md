@@ -109,6 +109,10 @@ python -m venv .venv
 The key is also shown on the button in [brackets], in its tooltip, or beside
 the menu item.
 
+Tab moves from the video through the buttons, the boxes and the clip list. Space
+or Enter then presses the button you are on, the arrow keys change the volume or a
+choice, and Esc goes back to the video.
+
 **Playback**
 
 | Action | Button | Key |
@@ -489,6 +493,7 @@ miniature band) show their options along the bottom.
 | Ctrl+Z | Undo |
 | Ctrl+Y or Ctrl+Shift+Z | Redo |
 | Ctrl+0 / Ctrl+1 | Fit / 1:1 view |
+| Ctrl+S, or Save | Save the adjustments and close |
 | Grid | Show a grid, to help you look closely |
 | Show original | Compare with the uncorrected picture |
 | Double-click a slider | Restore its default |
@@ -668,6 +673,8 @@ each export before marking the next.
 - The list shows each clip's In, Out and length, what is applied to it
   ("81f" for a video model's frame count, "turned", "crop", "colour", "repair";
   hover a row for the details) and its status.
+- With the keyboard: Tab to the list, choose a clip with the arrow keys, then
+  Enter goes to it, Delete removes it and the Menu key opens its menu.
 - A strip above the timeline bar shows where the clips are: solid red while a
   clip waits, outlined once it is saved.
 

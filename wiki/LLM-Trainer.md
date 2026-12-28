@@ -167,7 +167,8 @@ order, remove runs, pause the queue or press **Start anyway** when only the free
 ### Continuing from an earlier run
 
 **Continue from this run** on the Monitor page fills the form with that run's settings and starts the new run with its LoRA
-instead of from the base model. Use it when you have new data and do not want to train everything from the start.
+instead of from the base model. Use it when you have new data and do not want to train everything from the start. The run
+needs a complete checkpoint: without one the button is off, and the Run card says so.
 
 - **Starting point** on the Train page shows the run and its checkpoint. The one with the lowest held-out loss is chosen; you
   can take another. **Start from the base model instead** undoes it.
@@ -941,6 +942,9 @@ never touches the adapter the trainer wrote to `<run folder>/export`.
 
 ## Recent versions
 
+- **0.15.3:** Fixes from an audit of the screens. When **Continue from this run** is off, the page says why. Buttons, tick
+  boxes and switches show when they have the keyboard, green and red messages are readable, icon buttons have names, and
+  Enter saves a preset.
 - **0.15.2:** Fixes from an audit. Long agent sessions are prepared faster and with about half the memory. On Windows, a virus
   scanner that still reads a new file no longer costs you the finished GGUF or the prepared model: the app waits for it, and
   keeps the older one if the new one can't be put in place.

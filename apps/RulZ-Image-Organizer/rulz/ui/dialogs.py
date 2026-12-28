@@ -43,12 +43,14 @@ class _Base(QDialog):
         cancel = button(cancel_text)
         cancel.clicked.connect(self.reject)
         ok = button(ok_text, primary=not danger, danger=danger)
-        ok.setDefault(True)
+        (cancel if danger else ok).setDefault(True)  # Enter must not carry out what can't be taken back
         ok.clicked.connect(self.accept)
         row.addWidget(cancel)
         row.addWidget(ok)
         self.lay.addSpacing(6)
         self.lay.addLayout(row)
+        if danger:
+            cancel.setFocus()  # (once it is in the dialog: before, the focus would be lost)
         return ok
 
 

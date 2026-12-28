@@ -422,7 +422,8 @@ class SettingsTab:
                     ui.icon('info')
                     ui.label(text).classes('text-sm flex-1 min-w-0')
                     ui.button(icon='close', color=None, on_click=lambda _=None: self._close_note('duplicate-roots')) \
-                        .props('flat round dense').classes('rz-icon-btn')
+                        .props('flat round dense aria-label="Close this message"').classes('rz-icon-btn') \
+                        .tooltip('Close')
 
     def _close_note(self, notice_id: str) -> None:
         dismiss = getattr(self.library, 'dismiss_notice', None)

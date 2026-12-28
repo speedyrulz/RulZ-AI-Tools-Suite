@@ -207,6 +207,9 @@ class ProfileEditor(QWidget):
         grid.addWidget(self.user, 3, 3)
         grid.addWidget(self.python_label, 4, 0)
         grid.addWidget(self.python, 4, 1)
+        for r, c in ((0, 0), (1, 0), (1, 2), (2, 0), (2, 2), (3, 2), (4, 0)):
+            grid.itemAtPosition(r, c).widget().setBuddy(grid.itemAtPosition(r, c + 1).widget())
+        self.comfy_dir.setAccessibleName(self.folder_label.text())   # in a box with Browse: no buddy reaches it
         grid.addWidget(self.python_found, 5, 1, 1, 3)
         grid.addWidget(self.auto_open, 6, 0, 1, 4)
         grid.addWidget(self.open_rulzflow, 7, 0, 1, 4)

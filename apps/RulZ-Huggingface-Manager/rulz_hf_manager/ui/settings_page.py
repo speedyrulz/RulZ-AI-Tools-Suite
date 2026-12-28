@@ -174,7 +174,8 @@ async def settings_page() -> None:
                 # Like the token above: the saved one never goes to the browser.
                 upload_input = ui.input('Upload token', password=True, password_toggle_button=True) \
                     .props('outlined stack-label').classes('flex-1 rulz-mono')
-                ui.button('Save & test', icon='save', on_click=lambda: save_upload_token())
+                ui.button('Save & test', icon='save', on_click=lambda: save_upload_token()) \
+                    .props('outline no-caps')
             with ui.row().classes('gap-2'):
                 remove_upload_btn = ui.button('Remove upload token', icon='delete',
                                               on_click=lambda: remove_upload_token()) \
@@ -263,8 +264,8 @@ async def settings_page() -> None:
                     if picked:
                         dl_input.value = picked[0]
                         save_dl()
-                ui.button(icon='folder_open', on_click=browse).props('flat round').tooltip('Browse')
-                ui.button(icon='launch', on_click=lambda: open_dl()).props('flat round').tooltip('Open folder')
+                ui.button(icon='folder_open', on_click=browse).props('flat round aria-label="Browse"').tooltip('Browse')
+                ui.button(icon='launch', on_click=lambda: open_dl()).props('flat round aria-label="Open folder"').tooltip('Open folder')
 
             def save_dl() -> None:
                 typed = (dl_input.value or '').strip().strip('"').strip("'").strip()

@@ -41,13 +41,13 @@ export function Viewer({ items, index, onIndex, onClose }: { items: ViewerItem[]
         {it.score && <span className="rz-muted rz-tnum">{it.score}</span>}
         <span className="grow" />
         <span className="rz-faint rz-tnum">{index + 1} of {items.length}</span>
-        <button type="button" className="rz-iconbtn" aria-label="Close the viewer" data-autofocus onClick={onClose}><I.X className="rz-icon" aria-hidden /></button>
+        <button type="button" className="rz-iconbtn" aria-label="Close the viewer" title="Close the viewer" data-autofocus onClick={onClose}><I.X className="rz-icon" aria-hidden /></button>
       </div>
       <div className="rp-view__stage" onClick={(e) => { if (e.target === e.currentTarget) onClose() }}>
-        {index > 0 && <button type="button" className="rz-iconbtn rp-view__nav rp-view__nav--l" aria-label="Previous picture" onClick={() => onIndex(index - 1)}><I.ChevronLeft className="rz-icon" aria-hidden /></button>}
+        {index > 0 && <button type="button" className="rz-iconbtn rp-view__nav rp-view__nav--l" aria-label="Previous picture" title="Previous picture" onClick={() => onIndex(index - 1)}><I.ChevronLeft className="rz-icon" aria-hidden /></button>}
         {/* A clip is an animated WebP: a picture, as on the classic Samples tab; only a video (an mp4 with sound) needs the player. */}
         <RemoteWait url={it.url}>{media}</RemoteWait>
-        {index < items.length - 1 && <button type="button" className="rz-iconbtn rp-view__nav rp-view__nav--r" aria-label="Next picture" onClick={() => onIndex(index + 1)}><I.ChevronRight className="rz-icon" aria-hidden /></button>}
+        {index < items.length - 1 && <button type="button" className="rz-iconbtn rp-view__nav rp-view__nav--r" aria-label="Next picture" title="Next picture" onClick={() => onIndex(index + 1)}><I.ChevronRight className="rz-icon" aria-hidden /></button>}
       </div>
     </div>
   )

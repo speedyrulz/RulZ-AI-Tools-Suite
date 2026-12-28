@@ -794,6 +794,8 @@ The app tells you in these cases, mostly with a message at the top of the page.
 
 ## Recent versions
 
+- **0.21.2:** **Fixes from an audit of the screens.** File names in the Library, the biggest files on the Space tab and the preview
+  pictures open with the keyboard. Pressing a filter keeps the keyboard on it, and buttons show when they have it.
 - **0.21.1:** **Fixes from an audit.** With thousands of files the page no longer freezes for seconds after each change, and
   the Duplicates, Problems and Holding tabs and the move dialogs show 100 entries at a time with **Show more** (totals and
   actions still cover the whole list). When a file is renamed, moved or deleted, links to it are marked broken at once, so
