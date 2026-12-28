@@ -50,7 +50,7 @@ def cmd_node_packs(args) -> int:
 def cmd_check_sources(args) -> int:
     from . import sources  # nothing heavy: this command must start fast
 
-    results = sources.probe_sources(args.sources, use_tokens=args.tokens)
+    results = sources.probe_sources([s.strip() for s in args.sources], use_tokens=args.tokens)
     _print_json({"schema": "mqo/1", "kind": "source-check", "sources": results})
     return 0
 

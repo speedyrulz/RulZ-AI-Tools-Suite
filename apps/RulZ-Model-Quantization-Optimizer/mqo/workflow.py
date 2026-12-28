@@ -9,6 +9,30 @@ import re
 # Sources that are not a path on this PC (used by :mod:`mqo.pipeline`).
 _REMOTE_PREFIXES = ("hf:", "hf-bucket:", "civitai:", "http://", "https://")
 
+
+def tidy_source(value):
+    """A file or download address without what a copy and paste leaves around it: spaces, line ends and quotes."""
+    return value.strip().strip('"').strip() if isinstance(value, str) else value
+
+
+def tidy_sources(job: dict) -> dict:
+    """A copy of the job with every ``source`` in it (model, extra and input files, compared models) tidied."""
+    def item(x):
+        return dict(x, source=tidy_source(x["source"])) if isinstance(x, dict) and "source" in x else x
+
+    def items(x):
+        return [item(i) for i in x] if isinstance(x, list) else x
+
+    out = dict(job)
+    if "model" in out:
+        out["model"] = item(out["model"])
+    for key in ("extra_files", "input_files"):
+        if key in out:
+            out[key] = items(out[key])
+    if isinstance(out.get("compare"), dict) and "models" in out["compare"]:
+        out["compare"] = dict(out["compare"], models=items(out["compare"]["models"]))
+    return out
+
 TEXT_KEYS = ("text", "prompt", "text_g", "text_l",  # below: Flux, SD3, HiDream, Kandinsky 5, HunyuanDiT, Lumina 2
              "clip_l", "clip_g", "t5xxl", "llama", "qwen25_7b", "bert", "mt5xl", "user_prompt")
 # Inputs the walk to the prompt text never follows: they lead to a model file, not to a prompt.
