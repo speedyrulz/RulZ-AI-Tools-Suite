@@ -209,6 +209,9 @@ export interface Library {
   /** `jobIds`: with a testId, also the pictures of these jobs (those the test reuses carry another test's id). */
   query(q: GalleryQuery, opts?: { hideWorkflowText?: boolean; jobIds?: string[] }): LibraryPage
   get(id: string): LibraryItem | null
+  /** The pictures (no clips and no grids) a test shows, oldest first: its own and those of `jobIds`, which it may reuse. Only
+   *  their ids, for the state of its cells: the settings of thousands of pictures would take seconds to read. */
+  testPictures(testId: string, jobIds: string[]): { id: string; jobId: string }[]
   setRating(id: string, rating: number): Promise<LibraryItem>
   setTags(id: string, tags: string[]): Promise<LibraryItem>
   trash(ids: string[]): Promise<{ trashed: string[]; failed: { id: string; error: string }[] }>

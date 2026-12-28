@@ -255,6 +255,7 @@ At startup (if the update check is on) the launcher checks its own latest GitHub
 
 | Version | What changed |
 | --- | --- |
+| 1.62.9 | **Speed fixes from an audit.** The page of an app with a long guide shows its beginning at once, while the rest is still being prepared. A link to a section further down works in the meantime too. |
 | 1.62.8 | The descriptions of RulZ AI Trainer and RulZ LLM Trainer in the launcher match their new versions. The launcher itself is unchanged. |
 | 1.62.7 | The description of RulZ Simple Video Clip Extractor in the launcher matches its new version. The launcher itself is unchanged. |
 | 1.62.6 | **Speed fixes from an audit.** The page of an app with a long guide opens with a much shorter pause: about 77 ms instead of 185 ms for RulZ AI Trainer (measured on a Linux server's processor). While an app installs, its page takes far less work to draw. [Workflows (preview)](Workflows) does much less in the background when there are many finished runs. The descriptions of RulZ LLM Suite, RulZ Model Merger and RulZ Image Grid match their new versions. |

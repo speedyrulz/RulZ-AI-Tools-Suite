@@ -234,7 +234,7 @@ export function AppPage({
   }, [reading])
 
   const toTop = (): void => header.current?.closest('[data-scroller]')?.scrollTo({ top: 0, behavior: 'smooth' })
-  const toSection = (id: string): void => scrollToId(readme.current, id)
+  const toSection = (id: string): void => void scrollToId(readme.current, id)
 
   return (
     <>

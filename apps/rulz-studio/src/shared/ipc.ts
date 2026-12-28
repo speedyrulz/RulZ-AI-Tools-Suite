@@ -5,6 +5,7 @@ import type { GalleryQuery, TournamentFolder } from './gallery'
 import type { LikenessApi, LikenessRecord } from './likeness'
 import type { Look, LookInput } from './looks'
 import type { DatasetsApi } from './datasetExport'
+import type { JobsChange } from './jobsFeed'
 import type { LoraEntry } from './loraFiles'
 import type { ComfyFolderResult, ModelsCheckApi } from './modelsCheck'
 import type { NotificationPage, NotificationsApi } from './notifications'
@@ -237,7 +238,8 @@ export interface StudioApi {
   notifications: NotificationsApi
   datasets: DatasetsApi
   on: {
-    jobs(cb: (jobs: Job[]) => void): () => void // full list, throttled to at most 5 per second
+    /** What changed in the job list since the notice before, throttled to at most 5 per second. */
+    jobs(cb: (change: JobsChange) => void): () => void
     preview(cb: (frame: PreviewFrame) => void): () => void
     servers(cb: (status: ServerStatus[]) => void): () => void
     libraryAdded(cb: (items: WindowItem[]) => void): () => void

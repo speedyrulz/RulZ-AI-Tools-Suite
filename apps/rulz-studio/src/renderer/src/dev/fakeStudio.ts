@@ -1,4 +1,5 @@
 import type { StudioApi } from '@shared/ipc'
+import type { JobsChange } from '@shared/jobsFeed'
 import { PHONE_DEFAULT_PORT, PHONE_LINK_SCHEME, type PhonePairing, type PhoneStatus } from '@shared/phone'
 import type { LikenessRecord, Person, ScorerState } from '@shared/likeness'
 import type { RentalState } from '@shared/rental'
@@ -632,7 +633,10 @@ export interface FakeControls {
   openPage(page: NotificationPage): void
   setOnline(serverId: string, online: boolean): void
   setMissing(serverId: string, files: { folder: string; file: string }[]): void
+  /** A notice about all jobs. */
   emitJobs(): void
+  /** Just this notice. */
+  sendJobs(change: JobsChange): void
   emitPreview(frame: PreviewFrame): void
   emitServers(): void
   /** The main process says that something may be waiting in sendTo.pending. */
@@ -1081,7 +1085,7 @@ export function createFakeStudio(opts: { withVideo?: boolean; withExtended?: boo
   const openPageCbs = new Set<(page: NotificationPage) => void>()
   const notifications: NotificationSettings = { rental: true }
   rentalFake.subscribe((s) => rentalCbs.forEach((cb) => cb(s)))
-  const jobsCbs = new Set<Listener<Job[]>>()
+  const jobsCbs = new Set<Listener<JobsChange>>()
   const previewCbs = new Set<Listener<PreviewFrame>>()
   const serverCbs = new Set<Listener<ServerStatus[]>>()
   const addedCbs = new Set<Listener<LibraryItem[]>>()
@@ -1095,7 +1099,8 @@ export function createFakeStudio(opts: { withVideo?: boolean; withExtended?: boo
   const call = (name: string): void => {
     state.calls.push(name)
   }
-  const emitJobs = (): void => jobsCbs.forEach((cb) => cb(structuredClone(state.jobs)))
+  const sendJobs = (change: JobsChange): void => jobsCbs.forEach((cb) => cb(change))
+  const emitJobs = (): void => sendJobs({ ids: state.jobs.map((j) => j.id), changed: structuredClone(state.jobs) })
   const emitServers = (): void => serverCbs.forEach((cb) => cb(structuredClone(state.statuses)))
   function emitServersLater(): void {
     // the first sync runs while the fake is being built, before emitServers exists
@@ -2120,6 +2125,7 @@ export function createFakeStudio(opts: { withVideo?: boolean; withExtended?: boo
       state.missing[serverId] = files
     },
     emitJobs,
+    sendJobs,
     emitPreview(frame) {
       previewCbs.forEach((cb) => cb(frame))
     },

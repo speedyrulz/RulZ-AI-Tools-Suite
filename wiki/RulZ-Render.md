@@ -8,6 +8,9 @@ your servers, shows live previews and files every result in a gallery that remem
 
 ## Recent versions
 
+- **0.23.4**: speed fixes from an audit. With a long queue the window gets only the jobs that changed, not the whole list
+  several times a second. The Queue page opens about twice as fast with many batches in the list. The app starts a
+  little faster when you made many LoRA tests.
 - **0.23.3**: speed fixes from an audit. A long queue costs far less: with 400 waiting and 5,000 finished jobs the
   longest pause of the app fell from 547 to 31 ms, and the queue file is written less often (measured on a Linux
   server's processor). The open Gallery stays smooth when a new picture arrives, because only new and changed pictures

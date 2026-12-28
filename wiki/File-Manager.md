@@ -8,6 +8,8 @@ yourself.
 
 ## Recent versions
 
+- **0.7.5**: speed fixes from an audit. Pasting many small files takes about a quarter less time: the app asks once
+  whether their folder is the one you paste into, not again for every file (`RulZ-File-Manager-Setup-0.7.5.exe`).
 - **0.7.4**: speed fixes from an audit. The Details view reacts faster when you scroll, hold an arrow key or type in the
   search field: 3 ms instead of 20 ms for a letter with 20,000 files (measured on a Linux server's processor). A folder
   that keeps changing is much less work to keep up to date: after one change only that file is looked at again, not all
