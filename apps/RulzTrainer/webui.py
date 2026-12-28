@@ -31241,6 +31241,12 @@ def load_model_code() -> None:
     adapter_extra_gb(TrainConfig())
 
 
+def start_model_code() -> None:
+    """load_model_code in its thread. Not a daemon thread: Python crashes when it ends while a thread is inside PyTorch,
+    so a WebUI quit in its first seconds lets this one finish first, before PyTorch's own clean-up at the end."""
+    threading.Thread(target=load_model_code, name="rulz-memplan").start()
+
+
 def background_mode(environ=None) -> bool:
     """RULZ_BACKGROUND is 1, true, yes or on (any case): a coding agent is testing the app, so --open opens no browser."""
     env = os.environ if environ is None else environ
@@ -31293,7 +31299,7 @@ if __name__ in {"__main__", "__mp_main__"}:
         SENDTO = SendTo()
         app.on_startup(SENDTO.start)
         app.on_shutdown(SENDTO.stop)
-    app.on_startup(lambda: threading.Thread(target=load_model_code, name="rulz-memplan", daemon=True).start())
+    app.on_startup(start_model_code)
     if VAST_INSTANCE is None:  # this computer looks after the vast.ai instances; an instance looks after itself
         app.on_startup(lambda: threading.Thread(target=fleet_loop, name="rulz-fleet", daemon=True).start())
         if vastui is not None:  # the account's credit once a minute, and the sends' beat every 3 s
