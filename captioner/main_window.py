@@ -30,8 +30,8 @@ from .review_window import ReviewWindow
 from .rules_dialog import RemoveBannedDialog
 from .gridview import CaptionEditor, ImageGrid
 from .model import (ADDED, BUSY, ERROR, IDLE, LENGTH, NAME, PROBLEM, QUEUED, FilterProxy, ImageModel, PathRole,
-                    WriteFailed, caption_clashes, _runs, caption_path, collect_images, load_entries, read_caption, tidy, unique_new,
-                    write_caption)
+                    SaveAhead, WriteFailed, caption_clashes, _runs, caption_path, collect_images, load_entries, read_caption,
+                    save_file, tidy, unique_new, write_caption)
 from .settings_dialog import SettingsDialog
 from .terms_panel import TermsPanel
 from .vast_dialog import VastDialog
@@ -48,7 +48,7 @@ OLD_CAPTION_KEPT = ". The file may be empty or cut short now: Restore points has
 MORE_RUNS = "\n\n{} more open run(s): Leave it shows the next one, Leave all asks again next time."
 BIG_SELECTION = 500   # more selected images than this are put back by hand after a new filter (see _refilter)
 PROGRESS_FROM = 500   # more captions than this written at once get a progress dialog
-PROGRESS_EVERY = 25   # ...which is updated, and events let in, after this many
+PROGRESS_EVERY = 25   # ...which is updated, and events let in, after this many; they are begun together (SaveAhead)
 ETA_TICK_MS = 5000    # during a run the time left is worked out again this often, also when no caption arrives
 FILTERS = [("all", "All"), ("missing", "Missing captions"), ("captioned", "Captioned"),
            ("review", "Needs review"), ("failed", "Failed"), ("unchecked", "Not checked")]
@@ -1481,15 +1481,19 @@ class MainWindow(QMainWindow):
             return None
         skip = point.skip if point else lambda path: None  # for each one that is not written after all
         group = self.model.history.group(label)
-        progress = None
+        progress, ahead = None, SaveAhead()
         self.writing = True
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
             if len(todo) > PROGRESS_FROM:
                 progress = self._saving_box(len(todo), label)
             for n, (path, text, planned_from, had_file) in enumerate(todo):
-                if progress and n % PROGRESS_EVERY == 0:
-                    progress.setValue(n)
+                if n % PROGRESS_EVERY == 0:
+                    if progress:
+                        progress.setValue(n)
+                    ahead.start([(p, self._edit_work(p, new, old))
+                                 for p, new, old, _ in todo[n:n + PROGRESS_EVERY]])
+                saved = ahead.result(path)
                 row = self.model.index_of.get(path)
                 if row is None:  # taken off the list meanwhile
                     skip(path)
@@ -1507,7 +1511,7 @@ class MainWindow(QMainWindow):
                     self._log(f"{name} got a new caption while the edit was saving, so it was left as it is")
                     continue
                 try:
-                    disk = self.model.changed_on_disk(row)
+                    disk = self.model.changed_on_disk(row) if saved is None else None
                     if disk is not None:
                         name = os.path.basename(caption_path(path))
                         self.model.show_caption(row, disk, os.path.exists(caption_path(path)))
@@ -1515,7 +1519,7 @@ class MainWindow(QMainWindow):
                         skipped.append(name)
                         self._log(f"{name} was changed by another program since it was loaded, so it was left as it is")
                         continue
-                    if self.model.set_caption(row, text, stats=False, group=group):
+                    if self.model.set_caption(row, text, stats=False, group=group, saved=saved):
                         changed += 1
                     else:
                         skip(path)  # it was so already
@@ -1528,6 +1532,7 @@ class MainWindow(QMainWindow):
                     failed.append(why)
                     self._log(why)
         finally:
+            ahead.close()
             if point:
                 point.close()
             if progress:
@@ -1538,6 +1543,13 @@ class MainWindow(QMainWindow):
         self.model.stats_changed.emit()
         self._update_undo()  # "Undo find and replace (12)": the count, now that the step is whole
         return changed, failed, skipped
+
+    def _edit_work(self, path, text, planned_from):
+        """For SaveAhead: the write of one caption of a bulk edit, or None when that is for its turn to find out."""
+        row = self.model.index_of.get(path)
+        if row is None or self.model.items[row]["caption"] != planned_from:
+            return None
+        return self.model.save_work(path, text, lambda row: self.model.changed_on_disk(row) is None)
 
     def _saving_box(self, n, title):
         """The progress of saving `n` captions."""
@@ -1635,7 +1647,7 @@ class MainWindow(QMainWindow):
         try:
             if n > PROGRESS_FROM:  # as in _apply_changes: a job of thousands of captions takes many seconds
                 progress = self._saving_box(n, f"{verb} {steps[-1]['label']}")
-            result = step((lambda i: i % PROGRESS_EVERY or progress.setValue(i)) if progress else None)
+            result = step(progress.setValue if progress else None, PROGRESS_EVERY)
         finally:
             if progress:
                 progress.close()
@@ -1878,16 +1890,18 @@ class MainWindow(QMainWindow):
         if not go:
             return None
         group = self.model.history.group(label)
-        done, problems, progress = 0, [], None
+        done, problems, progress, ahead = 0, [], None, SaveAhead()
         self.writing = True
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
             if len(items) > PROGRESS_FROM:
                 progress = self._saving_box(len(items), label)
             for n, (path, *change) in enumerate(items):
-                if progress and n % PROGRESS_EVERY == 0:
-                    progress.setValue(n)
-                why, tried = self._put_one(path, *change, group)
+                if n % PROGRESS_EVERY == 0:
+                    if progress:
+                        progress.setValue(n)
+                    ahead.start([(it[0], self._put_work(*it)) for it in items[n:n + PROGRESS_EVERY]])
+                why, tried = self._put_one(path, *change, group, ahead.result(path))
                 if why:
                     if tried:
                         why += self._write_failed(point, path, *change[2:])
@@ -1898,6 +1912,7 @@ class MainWindow(QMainWindow):
                 else:
                     done += 1
         finally:
+            ahead.close()
             if point:
                 point.close()
             if progress:
@@ -1916,24 +1931,38 @@ class MainWindow(QMainWindow):
             return f"Nothing was changed: {self._doing(True)}. Wait for it or stop it first"
         return "Nothing was changed: other captions are being saved" if self.writing else ""
 
-    def _put_one(self, path, text, has_file, expect, expect_file, group):
-        """Returns ("" when done, else why not; whether it failed while writing, not before)."""
+    def _put_work(self, path, text, has_file, expect, expect_file):
+        """For SaveAhead: what _put_one() does to the file, or None when that is for its turn to find out."""
         row = self._row_of(path)
         if row is not None:
-            why = self.model.check_put_back(row, expect, expect_file)
+            return self.model.put_back_work(self.model.items[row]["path"], text, has_file, expect, expect_file)
+        change = restore.Change(path, expect, expect_file, text, has_file)
+        return lambda: save_file(path, lambda: restore.put_file(path, text, has_file),
+                                 lambda: restore.state(change)[0] == restore.SAME)
+
+    def _put_one(self, path, text, has_file, expect, expect_file, group, saved=None):
+        """Returns ("" when done, else why not; whether it failed while writing, not before). `saved`: what became of
+        _put_work(), if anything."""
+        row = self._row_of(path)
+        if row is not None:
+            why = "" if saved is not None else self.model.check_put_back(row, expect, expect_file)
             if why:
                 return why, False
-            why = self.model.put_back(row, text, has_file, expect, expect_file, group, checked=True)
+            why = self.model.put_back(row, text, has_file, expect, expect_file, group, checked=True, saved=saved)
             return why, bool(why)
         # not in the list: straight to its file, when that still holds `expect` (as the "before" of a change: SAME)
         name = os.path.basename(caption_path(path))
-        state = restore.state(restore.Change(path, expect, expect_file, text, has_file))[0]
-        if state != restore.SAME:
-            return f"{name} was left as it is: " + {
-                restore.GONE: "its image is no longer there",
-                restore.UNREADABLE: "it couldn't be read"}.get(state, "its caption was changed since"), False
+        if saved is None:
+            state = restore.state(restore.Change(path, expect, expect_file, text, has_file))[0]
+            if state != restore.SAME:
+                return f"{name} was left as it is: " + {
+                    restore.GONE: "its image is no longer there",
+                    restore.UNREADABLE: "it couldn't be read"}.get(state, "its caption was changed since"), False
         try:
-            restore.put_file(path, text, has_file)
+            if saved is None:
+                restore.put_file(path, text, has_file)
+            elif saved.error is not None:
+                raise saved.error
         except OSError as e:
             return f"{name} couldn't be written: {e}", True
         return "", False
