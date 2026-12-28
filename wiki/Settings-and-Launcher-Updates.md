@@ -255,7 +255,8 @@ At startup (if the update check is on) the launcher checks its own latest GitHub
 
 | Version | What changed |
 | --- | --- |
-| 1.63.2 | **Updated description of RulZ Model Quantization Optimizer**, whose **New job** page is now a step-by-step guide. |
+| 1.63.3 | **Updated description of RulZ Model Quantization Optimizer**, whose **New job** page is now a step-by-step guide. |
+| 1.63.2 | **Updated description of RulZ Model Merger**, which now also quantizes to w6a8 and mixes it with int8 and nvfp4. |
 | 1.63.1 | **Updated description of RulZ Model Quantization Optimizer**, which now also measures and mixes w6a8. |
 | 1.63.0 | **Workflows (preview): the LoRA of a stopped training is easy to find.** After a **Stop** the page of the run says how many LoRA files the training saved until then, with **Open folder** next to it. They are in the step's folder, under `saved-so-far`, and are removed once a Resume has finished the training. It needs RulZ AI Trainer 5.33.0 or newer. Before, those of a rented machine were only in the Trainer's downloads folder. Training and testing on a rented vast.ai machine has now been tried on real machines. |
 | 1.62.11 | The description of RulZ Model Merger in the launcher matches its new version. The launcher itself is unchanged. |

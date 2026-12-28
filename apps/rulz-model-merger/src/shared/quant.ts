@@ -1,11 +1,11 @@
 // Quantizing (plan Q0 + Q1): the app runs the bundled Model Quantization Optimizer ("mqo", engine/mqo) with the
 // ComfyUI venv's Python on Windows (through engine/win/mqo_run.py). mqo writes files ComfyUI's stock UNETLoader opens.
-// Format names are mqo's (docs/CONTRACTS.md): "bf16" = leave the layer as stored, "int8_convrot", "nvfp4".
+// Format names are mqo's (docs/CONTRACTS.md): "bf16" = leave the layer as stored, "int8_convrot", "w6a8", "nvfp4".
 
-export type QuantFormat = 'bf16' | 'int8_convrot' | 'nvfp4'
+export type QuantFormat = 'bf16' | 'int8_convrot' | 'w6a8' | 'nvfp4'
 /** Formats a quick quantize can put every quantizable layer in. */
-export type QuickQuantFormat = 'int8_convrot' | 'nvfp4'
-export const QUICK_QUANT_FORMATS: QuickQuantFormat[] = ['int8_convrot', 'nvfp4']
+export type QuickQuantFormat = 'int8_convrot' | 'w6a8' | 'nvfp4'
+export const QUICK_QUANT_FORMATS: QuickQuantFormat[] = ['int8_convrot', 'w6a8', 'nvfp4']
 
 /** One Linear layer as `python -m mqo inspect <model> --json` lists it. */
 export interface QuantLayer {
@@ -49,6 +49,9 @@ export interface QuantSourceInfo {
   quantizableLayers: number
   /** Layers mqo leaves as stored, with the reason (protection rule or "no format fits"). */
   keptLayers: Array<{ name: string; reason: string }>
+  /** Quantizable layers whose shape does not fit a quick format: a quick quantize to it leaves them as stored. Only
+   *  formats with such layers are listed. */
+  unfitLayers?: Partial<Record<QuickQuantFormat, number>>
   /** Estimated file size per quick format: non_quantizable_bytes + each quantizable layer in that format when
    *  allowed, else its bf16 bytes. null when inspect failed. */
   estimates: Record<QuickQuantFormat, number> | null

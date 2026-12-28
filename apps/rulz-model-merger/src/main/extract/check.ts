@@ -1,7 +1,7 @@
 // Pure checks for "Extract a LoRA": can B - A be saved as a LoRA, how big can the file get, and how much memory it takes.
 import { EXTRACT_RANK_MAX, EXTRACT_RANK_MIN, extractMemoryProblem, type ExtractCheck } from '@shared/extract'
 import type { MergeSourceKind, ModelFileInfo } from '@shared/merge'
-import { comparableKeys, comparePair, QUANT_META_KEY } from '../merge/inspect'
+import { comparableKeys, comparePair, isW6a8Weight, QUANT_META_KEY } from '../merge/inspect'
 import type { SafetensorsHeader, SafetensorsTensor } from '../models/safetensors'
 
 const GIB = 1024 ** 3
@@ -26,6 +26,7 @@ export const PACKING_KEY = /(^|\.)(weight_s_rel|weight_s_channel|weight_codebook
  *  formats of 3 to 6 bits (known by their weight_s_rel) up to 8 / 3. */
 function unpackFactor(key: string, t: SafetensorsTensor, keys: Map<string, SafetensorsTensor>): number {
   if (t.dtype === 'U8' || t.dtype === 'U4' || t.dtype === 'F4') return 2
+  if (isW6a8Weight(key, t, keys)) return 4 / 3
   if (t.dtype === 'I8' && keys.has(key.replace(/\.weight$/, '.weight_s_rel'))) return 8 / 3
   return 1
 }

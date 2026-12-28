@@ -8,7 +8,9 @@ const root = process.argv[2]
 const outDir = process.argv[3]
 if (!root || !outDir) throw new Error('usage: node gen_dashboard_golden.cjs <mqo checkout> <outDir>')
 const html = fs.readFileSync(path.join(root, 'dashboard/index.html'), 'utf8')
-const script = html.match(/<script>([\s\S]*?)<\/script>/)[1].replace('  init();\n})();', '  globalThis.api = { state, computeAssignments, computeEstimates, normalizeReport, updateSummaryAndRecipe };\n})();')
+const source = html.match(/<script>([\s\S]*?)<\/script>/)[1].replace(/\r\n/g, '\n')
+if (!source.includes('  init();\n})();')) throw new Error('the dashboard script does not end with init() any more')
+const script = source.replace('  init();\n})();', '  globalThis.api = { state, computeAssignments, computeEstimates, normalizeReport, updateSummaryAndRecipe };\n})();')
 const elements = {}
 const document = { getElementById(id) { return elements[id] ||= { value: '', textContent: '', hidden: false, listeners: {}, addEventListener() {}, classList: { toggle() {} } } }, querySelectorAll() { return [] } }
 const context = { document, window: { addEventListener() {} }, setTimeout() {}, console }
