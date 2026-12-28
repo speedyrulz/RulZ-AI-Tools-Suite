@@ -1,6 +1,6 @@
 """Optimization audit of 28 December 2026, the part that is about the GPU: a fresh ACE-Step run reads its whole
-checkpoint once, the VAE is read from disk once for all render sets of a run, and Prepare finds the BPM on the device of
-its other models. Tiny random models and stand-ins on the CPU, no weights."""
+checkpoint once, and Prepare finds the BPM on the device of its other models. Tiny random models and stand-ins on the
+CPU, no weights."""
 import importlib.util
 import logging
 import sys
@@ -200,149 +200,33 @@ def test_with_the_model_loaded_its_own_encoder_is_used(tmp_path, monkeypatch):
 
 # ---------------------------------------------------------------- the VAE between render sets
 
-
-@pytest.fixture
-def vae_folder(tmp_path):
+def test_a_render_set_frees_the_vae(tmp_path):
+    """It is read from disk again for the next set. Kept in system RAM it saved 0.15 s, but its first decode then
+    reserved 0.8 GB more VRAM (measured on an RTX 3090)."""
     from diffusers import AutoencoderOobleck
 
     torch.manual_seed(0)
     vae = AutoencoderOobleck(encoder_hidden_size=8, downsampling_ratios=[2, 2], channel_multiples=[1, 2],
                              decoder_channels=8, decoder_input_channels=64, audio_channels=2, sampling_rate=48000)
     vae.save_pretrained(tmp_path / "vae")
-    return tmp_path / "vae"
-
-
-@pytest.fixture
-def vae_reads(monkeypatch):
-    from diffusers import AutoencoderOobleck
-
-    real, reads = AutoencoderOobleck.from_pretrained, []
-    monkeypatch.setattr(AutoencoderOobleck, "from_pretrained",
-                        staticmethod(lambda *a, **k: (reads.append(1), real(*a, **k))[1]))
-    return reads
-
-
-def kept_weights(vae) -> list[torch.nn.Module]:
-    """The weight-normalised layers that still hold the weight of their last forward, which .to() does not move."""
-    return [m for m in vae.modules() if "weight_g" in m._parameters and "weight" in vars(m)]
-
-
-def render_sets(folder, out, drop: bool) -> tuple[AceStepAcousticStage, dict[str, bytes]]:
-    """Two render sets of three seeds each. `drop`: forget the VAE after every set, as a reference."""
     stage = ace.tiny_stage()
     nets = stage.load_trainable(None)
     nets["dit"].eval()
     dim = nets["dit"].config.text_hidden_dim
     stage._tokenizer_and_text_encoder = lambda device, dtype: (None, None)
-    stage._encode_text = lambda *a, **k: (torch.zeros(1, 6, dim), torch.ones(1, 6))
-    stage._encode_lyrics = lambda *a, **k: (torch.zeros(1, 6, dim), torch.ones(1, 6))
+    stage._encode_text = stage._encode_lyrics = lambda *a, **k: (torch.zeros(1, 6, dim), torch.ones(1, 6))
     stage._silence = torch.zeros(1, 40, 64)
-    stage.files = types.SimpleNamespace(text_encoder_dir="unused", vae_dir=folder)
-    stage.codec = AceStepCodec(folder, device="cpu")
-    prompts = [{"name": f"p{i}", "caption": "x", "lyrics": "la"} for i in range(2)]
-    written = {}
-    for step in (0, 250):
-        for seed in (1, 2, 3):
-            for item in stage.render_all(nets, prompts, 0.4, seed, 2, 1.0, out / str(seed), step):
-                written[f"{step}/{seed}/{item['name']}"] = open(item["path"], "rb").read()
-            if drop:
-                stage.codec.release()
-    return stage, written
-
-
-def test_the_vae_is_read_once_for_all_render_sets(tmp_path, vae_folder, vae_reads):
-    stage, written = render_sets(vae_folder, tmp_path / "out", drop=False)
-    assert len(vae_reads) == 1
-    codec = stage.codec
-    assert codec._vae is not None and kept_weights(codec._vae) == []  # nothing of it stays behind on the device
-    codec.decode(torch.zeros(1, 4, 64))
-    assert kept_weights(codec._vae)  # (else the line above proves nothing)
-
-    _, reference = render_sets(vae_folder, tmp_path / "reference", drop=True)
-    assert len(vae_reads) == 1 + 6
-    assert written.keys() == reference.keys() and len(written) == 12
-    assert written == reference  # the same files
-    audio, rate = sf.read(str(tmp_path / "out" / "1" / "step-000000" / "p0.wav"))
-    assert rate == 48000 and np.isfinite(audio).all()
-
-    stage.release_encoders()  # after encoding the songs and on a stop the VAE is dropped, as before
-    assert codec._vae is None
-    codec.decode(torch.zeros(1, 4, 64))
-    assert len(vae_reads) == 1 + 6 + 1
-
-
-def test_the_offloaded_vae_goes_back_to_the_device(vae_folder, monkeypatch):
-    codec = AceStepCodec(vae_folder, device="cpu")
-    vae, moves = codec.vae, []
-    monkeypatch.setattr(vae, "to", lambda target: (moves.append(str(target)), vae)[1])
-    codec.offload()
-    codec.device_name = "meta"  # stands for the GPU
-    assert moves == ["cpu"] and codec.vae is vae and moves == ["cpu", "meta"]
-    assert codec.vae is vae and len(moves) == 2  # moved once
-    codec.offload(), codec.release()
-    assert codec._vae is None and codec._offloaded is False
-
-
-def test_a_vae_that_was_passed_in_is_left_where_it_is():
-    class Vae(torch.nn.Module):
-        def to(self, *args, **kwargs):
-            raise AssertionError("moved")
-
-    vae = Vae()
-    codec = AceStepCodec(vae=vae, device="cpu")
-    codec.offload()
-    assert codec._vae is vae and codec._offloaded is False
-    AceStepCodec("not-loaded-yet", device="cpu").offload()  # nothing to do, and nothing is read
-
-
-def test_a_move_of_the_vae_that_fails_half_way_does_not_spoil_the_next_render(vae_folder, vae_reads, monkeypatch):
-    from diffusers import AutoencoderOobleck
-
-    real, moves, full = AutoencoderOobleck.to, [], []
-
-    def move(self, target, *args, **kwargs):
-        moves.append(str(target))
-        if str(target) in full:  # (no memory left there)
-            raise RuntimeError(f"out of memory on {target}")
-        return real(self, "cpu")
-
-    monkeypatch.setattr(AutoencoderOobleck, "to", move)
-    codec = AceStepCodec(vae_folder, device="meta")  # stands for the GPU
-    full[:] = ["meta"]
-    for _ in range(2):  # the GPU is full: tried again, not used with a part of it in system RAM
-        with pytest.raises(RuntimeError):
-            codec.vae  # noqa: B018
-    assert moves == ["meta"] * 2 and len(vae_reads) == 1
-    full.clear()
-    vae = codec.vae
-    assert moves == ["meta"] * 3 and codec.vae is vae and not vae.training
-
-    full[:] = ["cpu"]
-    codec.offload()  # system RAM is full: dropped, as before there was an offload
-    assert codec._vae is None and codec._offloaded is False
-    assert codec.vae is not vae and len(vae_reads) == 2
-
-
-@pytest.mark.parametrize("how", ["stop", "error"])
-def test_a_render_that_ends_early_leaves_no_vae_on_the_gpu(tmp_path, vae_folder, monkeypatch, how):
-    stage, _ = render_sets(vae_folder, tmp_path / "out", drop=False)
-    codec, nets = stage.codec, {"dit": stage.model}
-    songs = stage.render(nets, [{"name": "a"}, {"name": "b"}], 0.4, 1, 2, 1.0, tmp_path / "early", 0)
+    stage.files = types.SimpleNamespace(text_encoder_dir="unused", vae_dir=tmp_path / "vae")
+    stage.codec = AceStepCodec(tmp_path / "vae", device="cpu")
+    prompts = [{"name": "a", "caption": "x", "lyrics": "la"}, {"name": "b", "caption": "y"}]
+    songs = stage.render(nets, prompts, 0.4, 1, 2, 1.0, tmp_path / "out", 0)
     next(songs)
-    assert not codec._offloaded  # on the device between two prompts
-    if how == "stop":
-        songs.close()
-    else:
-        def fail(*args, **kwargs):
-            raise torch.cuda.OutOfMemoryError("CUDA out of memory")
-
-        monkeypatch.setattr(codec._vae, "decode", fail)
-        with pytest.raises(torch.cuda.OutOfMemoryError):
-            next(songs)
-    assert codec._offloaded and kept_weights(codec._vae) == []
+    assert stage.codec._vae is not None  # (one read for all the songs of a set)
+    list(songs)
+    assert stage.codec._vae is None
 
 
-def test_the_gpu_check_script_of_the_vae_runs(tmp_path, vae_reads, monkeypatch):
+def test_the_gpu_check_script_of_the_vae_runs(tmp_path, monkeypatch):
     """tools/gpu_memory_check.py is what shows the VAE's VRAM on a real card."""
     spec = importlib.util.spec_from_file_location("gpu_memory_check", APP / "tools" / "gpu_memory_check.py")
     tool = importlib.util.module_from_spec(spec)
@@ -352,7 +236,7 @@ def test_the_gpu_check_script_of_the_vae_runs(tmp_path, vae_reads, monkeypatch):
     for name in ("vae", "render"):
         (tmp_path / name).mkdir()
     result = tool.check_4(tmp_path / "vae")
-    assert result["vae_loads"] == 1 and result["last_equals_first"] and result["vae_mb_kept_in_ram"] > 0
+    assert result["last_equals_first"] and len(result["sets"]) == 4
     assert len(tool.check_ace(tmp_path / "render")["sha"]) == 2
 
 
