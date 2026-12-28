@@ -358,9 +358,12 @@ def layer_family(tensors: dict, lora=None) -> str:
     return _lora_family(tensors) if lora else _model_family(tensors)
 
 
+_INT = frozenset((int,))
+
+
 def _shape(info) -> tuple:
     shape = info.get('shape') if isinstance(info, dict) else None
-    return tuple(shape) if isinstance(shape, list) and all(type(d) is int for d in shape) else ()
+    return tuple(shape) if isinstance(shape, list) and _INT.issuperset(map(type, shape)) else ()
 
 
 def _model_family(tensors: dict) -> str:
@@ -461,7 +464,7 @@ def _model_family(tensors: dict) -> str:
 
 
 _LORA_NAME = re.compile(r'(?:base_model\.model\.|model\.diffusion_model\.|diffusion_model\.|transformer\.|unet\.'
-                        r'|lora_unet_|lycoris_)?(.+?)'
+                        r'|lora_unet_|lycoris_)?(.+)'  # greedy: no ending is part of another one, and it is at the end
                         r'\.(?:(lora_down|lora_A(?:\.default)?|lora\.down)|(lora_up|lora_B(?:\.default)?|lora\.up)'
                         r')\.weight$')
 _LORA_HEAD = re.compile(r'(?:base_model\.model\.|model\.diffusion_model\.|diffusion_model\.|transformer\.|unet\.'
@@ -476,6 +479,7 @@ def _lora_family(tensors: dict) -> str:
     """LoRA files. Each name is reduced once to its module with '_' for '.', the prefix gone and '#' for the block
     numbers, so every spelling and every block gives the same few modules to look at."""
     ins, outs, top = {}, {}, {}  # module -> its input widths, its output widths; block list -> its highest number
+    seen = {}  # the module as the file writes it -> its two sets of widths: a LoRA names each one two or more times
     for name, info in tensors.items():
         if name.startswith(_LORA_TEXT) or name.endswith('.alpha'):
             continue
@@ -485,16 +489,19 @@ def _lora_family(tensors: dict) -> str:
         else:  # DoRA scales, LoKr, plain weights: only the module's name says something
             head = _LORA_HEAD.match(name)
             module, down = name[head.end() if head else 0:].rsplit('.', 1)[0], None
-        module = module.replace('.', '_')
-        for block in _TOP_BLOCKS:
-            if module.startswith(block):
-                number = module[len(block):].split('_', 1)[0]
-                if number.isdigit() and len(number) < 5:
-                    top[block] = max(top.get(block, -1), int(number))
-        module = _BLOCK_NO.sub(r'\1#', module)
-        into, out = ins.setdefault(module, set()), outs.setdefault(module, set())
-        if len(ins) > LORA_SHAPES_MAX:
-            return ''
+        widths_of = seen.get(module)
+        if widths_of is None:
+            written, module = module, module.replace('.', '_')
+            for block in _TOP_BLOCKS:
+                if module.startswith(block):
+                    number = module[len(block):].split('_', 1)[0]
+                    if number.isdigit() and len(number) < 5:
+                        top[block] = max(top.get(block, -1), int(number))
+            module = _BLOCK_NO.sub(r'\1#', module)
+            widths_of = seen[written] = ins.setdefault(module, set()), outs.setdefault(module, set())
+            if len(ins) > LORA_SHAPES_MAX:
+                return ''
+        into, out = widths_of
         shape = _shape(info) if m else ()
         if down and len(shape) > 1:
             into.add(shape[1])
