@@ -8,6 +8,7 @@ import {
   useRef,
   useState,
   type ButtonHTMLAttributes,
+  type CSSProperties,
   type InputHTMLAttributes,
   type KeyboardEvent,
   type ReactNode,
@@ -394,9 +395,9 @@ export function StatusChip({ tone, label, busy }: { tone: StatusTone; label: str
   )
 }
 
-export function Card({ title, description, actions, children, className }: { title?: ReactNode; description?: ReactNode; actions?: ReactNode; children: ReactNode; className?: string }) {
+export function Card({ title, description, actions, children, className, style }: { title?: ReactNode; description?: ReactNode; actions?: ReactNode; children: ReactNode; className?: string; style?: CSSProperties }) {
   return (
-    <section className={cn('rounded-xl border border-border bg-panel p-5', className)}>
+    <section className={cn('rounded-xl border border-border bg-panel p-5', className)} style={style}>
       {(title || actions) && (
         <div className="mb-4 flex items-start justify-between gap-3">
           <div>
