@@ -28,6 +28,8 @@ export interface FileSystem {
   utimes(path: string, accessed: number, modified: number): Promise<void>
   readFile(path: string): Promise<Buffer>
   writeFile(path: string, data: Uint8Array): Promise<void>
+  /** The size of the drive that a path is on, and what is free on it for this user, in bytes. */
+  space(path: string): Promise<{ total: number; free: number }>
 }
 
 export function nodeFileSystem(fs: typeof nodeFs = nodeFs): FileSystem {
@@ -47,7 +49,11 @@ export function nodeFileSystem(fs: typeof nodeFs = nodeFs): FileSystem {
     chmod: (path, mode) => p.chmod(path, mode),
     utimes: (path, accessed, modified) => p.utimes(path, accessed, modified),
     readFile: (path) => p.readFile(path),
-    writeFile: (path, data) => p.writeFile(path, data)
+    writeFile: (path, data) => p.writeFile(path, data),
+    space: async (path) => {
+      const s = await p.statfs(path, { bigint: true })
+      return { total: Number(s.blocks * s.bsize), free: Number(s.bavail * s.bsize) }
+    }
   }
 }
 
