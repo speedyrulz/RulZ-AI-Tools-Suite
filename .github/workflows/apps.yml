@@ -65,10 +65,13 @@ jobs:
   plan:
     runs-on: ubuntu-latest
     outputs:
-      # apps: what this run builds. picked: what changed. skip: what already passed its tests (apps and side jobs).
+      # apps: what this run builds, dealt over the two build jobs: apps_plain and apps_sharded (the apps whose tests run
+      # in jobs of their own). picked: what changed. skip: what already passed its tests (apps and side jobs).
       # markers: the artifact name a job that passes its tests uploads. cross: apps that did not change, but whose tests
       # read a file that did.
       apps: ${{ steps.tested.outputs.apps }}
+      apps_plain: ${{ steps.tested.outputs.apps_plain }}
+      apps_sharded: ${{ steps.tested.outputs.apps_sharded }}
       picked: ${{ steps.pick.outputs.picked }}
       skip: ${{ steps.tested.outputs.skip }}
       markers: ${{ steps.tested.outputs.markers }}
@@ -95,7 +98,8 @@ jobs:
       - id: shards
         shell: bash
         run: |
-          n=4
+          # RulZ AI Trainer (about two hours in one process): six shards, dealt by what each test file costs.
+          n=6
           echo "count=$n" >> "$GITHUB_OUTPUT"
           echo "list=[$(seq -s, 1 "$n")]" >> "$GITHUB_OUTPUT"
           # Music Trainer (about 11 minutes in one process) and LLM Trainer (about 9): three shards each.
@@ -158,7 +162,7 @@ jobs:
           changed=$(git diff --name-only --no-renames "$base" HEAD)
           picked=()
           for id in "${!DIRS[@]}"; do
-            # The Trainer's CI helpers (.github/scripts/trainer_*.py) decide which tests run: a change to them runs the
+            # The Trainer's CI helpers (.github/scripts/trainer_*) decide which tests run: a change to them runs the
             # Trainer's tests too. trainer_shard.py also deals out the test files of the Music Trainer, the LLM Trainer and
             # the Clip Extractor, so a change to it runs those as well (trainer_already_tested.py only concerns the Trainer).
             if grep -q "^\.github/workflows/apps\.yml$" <<< "$changed" || grep -q "^apps/${DIRS[$id]}/" <<< "$changed" \
@@ -194,8 +198,15 @@ jobs:
           apps=$PICKED
           # A tag still builds and publishes an app that needs no tests; any other run leaves it out altogether.
           if [[ "$GITHUB_REF" != refs/tags/* ]]; then apps=$(jq -cn --argjson p "$PICKED" --argjson s "$skip" '$p - $s'); fi
+          # The apps with a test job of their own (trainer-tests and so on) are built by build-sharded, which waits for
+          # those jobs, and every other app by build, which does not. An app is always in exactly one of the two lists.
+          sharded='["rulz-trainer","music-trainer","llm-trainer","llm-suite","clip-extractor"]'
+          apps_plain=$(jq -cn --argjson a "$apps" --argjson s "$sharded" '$a - $s')
+          apps_sharded=$(jq -cn --argjson a "$apps" --argjson p "$apps_plain" '$a - $p')
           {
             echo "apps=$apps"
+            echo "apps_plain=$apps_plain"
+            echo "apps_sharded=$apps_sharded"
             echo "skip=$skip"
             echo "markers=$markers"
           } >> "$GITHUB_OUTPUT"
@@ -403,11 +414,11 @@ jobs:
             echo "Skipping the Trainer tests: $GITHUB_SHA already passed all $SHARDS shards in run $(sed -n 's/^run_id=//p' <<< "$result") ($run_url)." | tee -a "$GITHUB_STEP_SUMMARY"
           fi
 
-  # RulZ AI Trainer's tests (about 9,400, 50 minutes in one process) split over parallel Windows jobs. The helper deals
-  # the test files out round-robin by name, so the slow alphabetical clusters (test_app_*, test_race_*, test_vast_*,
-  # test_wizard_*) spread out. A pull request shows one check per shard (trainer-tests (1) ...). The build job below
-  # does not publish a Trainer release unless every shard passed, or the tag-run lookup above found the same commit
-  # already passed them on main. They run on the CPU without model weights.
+  # RulZ AI Trainer's tests (about 9,400, two hours in one process) split over parallel Windows jobs. The helper deals
+  # the test files out by what they cost (.github/scripts/trainer_shard_seconds.json), so that every shard takes about as
+  # long: the run waits for the slowest. A pull request shows one check per shard (trainer-tests (1) ...). The build-sharded
+  # job below does not publish a Trainer release unless every shard passed, or the tag-run lookup above found the same
+  # commit already passed them on main. They run on the CPU without model weights.
   # !cancelled() instead of success(): trainer-already-tested is skipped on every run except a tag run, and a skipped
   # need would otherwise skip this job too.
   trainer-tests:
@@ -435,7 +446,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       # Some hosted runners crash inside PyTorch's CPU kernels with "Windows fatal exception: code 0xc000001d"
       # (illegal instruction; seen in test_adafactor_backward.py and test_anima_model.py::test_bf16_forward, and the
-      # same code passed on the next run). With four shards a run meets four machines, so log which CPU each one got
+      # same code passed on the next run). Every shard of a run meets another machine, so log which CPU each one got
       # and the instruction set PyTorch picked: a crash can then be matched to a CPU model.
       - name: Show the runner's CPU
         run: |
@@ -649,28 +660,30 @@ jobs:
           $skipped = @($log | Where-Object { $_ -match '^SKIPPED .*ffmpeg' })
           if ($skipped) { throw "Tests were skipped because of ffmpeg:`n$($skipped -join "`n")" }
 
+  # The apps that run their tests in the build itself. `needs` counts for a whole job: in one job with the apps of
+  # build-sharded, each of these would wait for the slowest test shard of another app (20 minutes and more for the
+  # Trainer). build-sharded, at the end of this file, runs the same steps (a YAML anchor, &build_steps).
   build:
-    needs: [plan, trainer-already-tested, trainer-tests, music-tests, llm-tests, llm-suite-tests, clip-tests]
-    # !cancelled(), not success(): trainer-tests, music-tests, llm-tests, llm-suite-tests and clip-tests are skipped for every app but their own, and
-    # a skipped need would skip this job. Each app's own gate is the first step below, so a failed shard stops only
-    # that app's build.
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.apps != '[]' }}
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.apps_plain != '[]' }}
     runs-on: windows-latest
     strategy:
       fail-fast: false
       matrix:
-        app: ${{ fromJSON(needs.plan.outputs.apps) }}
+        app: ${{ fromJSON(needs.plan.outputs.apps_plain) }}
     defaults:
       run:
         shell: pwsh
-    env:
+    env: &build_env
       APP: ${{ matrix.app }}
       TAG: ${{ needs.plan.outputs.tag }}
       TAG_VERSION: ${{ needs.plan.outputs.version }}
       # 'true' only on a release tag whose app already passed (other runs do not build such an app): its tests are
       # skipped below, in this job and in the shards, and it is still built and published.
       TESTED_BEFORE: ${{ contains(fromJSON(needs.plan.outputs.skip), matrix.app) && 'true' || 'false' }}
-    steps:
+    steps: &build_steps
+      # The gates of the apps whose tests run in shards. Those apps are built by build-sharded: here, without the shard
+      # jobs in `needs`, their results are empty and every gate would stop the build.
       # No Trainer release (and no Trainer build) unless every test shard passed. Skipped is only fine when the tag-run
       # lookup said the same commit already passed them on main, or plan found that this code already passed
       # (TESTED_BEFORE); a skip for any other reason stops here.
@@ -953,9 +966,9 @@ jobs:
         env:
           CUDA_VISIBLE_DEVICES: '-1'
         run: |
-          python -m unittest -v tests.test_app
+          python -m unittest -v tests.test_app tests.test_audit_2026_12_28_optim_app
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          node --test tests/tools_bridge.test.js tests/dashboard_verify.test.js tests/dashboard_optimizer.test.js tests/audit_2026_12_27_uiux.test.js
+          node --test tests/tools_bridge.test.js tests/dashboard_verify.test.js tests/dashboard_optimizer.test.js tests/audit_2026_12_27_uiux.test.js tests/audit_2026_12_28_optim.test.js
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       # Trainer Optimizer's tests need no GPU, network or real AI CLI.
       - if: env.APP == 'trainer-optimizer' && env.TESTED_BEFORE != 'true'
@@ -1100,3 +1113,21 @@ jobs:
           files: out/*
           fail_on_unmatched_files: false
           make_latest: false
+
+  # The apps whose tests run in jobs of their own (apps_sharded in plan): the same build, after those jobs.
+  build-sharded:
+    needs: [plan, trainer-already-tested, trainer-tests, music-tests, llm-tests, llm-suite-tests, clip-tests]
+    # !cancelled(), not success(): trainer-tests, music-tests, llm-tests, llm-suite-tests and clip-tests are skipped for
+    # every app but their own, and a skipped need would skip this job. Each app's own gate is the first of the steps, so a
+    # failed shard stops only that app's build.
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.apps_sharded != '[]' }}
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        app: ${{ fromJSON(needs.plan.outputs.apps_sharded) }}
+    defaults:
+      run:
+        shell: pwsh
+    env: *build_env
+    steps: *build_steps
