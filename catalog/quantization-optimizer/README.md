@@ -16,7 +16,7 @@ transformer blocks a model can do without and write a smaller, faster copy witho
   rented vast.ai GPU. It runs your own ComfyUI workflow to capture real layer inputs, measures each
   layer's error and speed in each format, builds the mix, and checks it with SSIM/LPIPS.
 - **Dashboard** (`dashboard/index.html`): load `report.json`, pick the mix by error budget or VRAM target,
-  export `recipe.json`, view `verify.json`, and build `job.json` files. The app shows it as its **Job builder**,
+  export `recipe.json`, view `verify.json`, and build `job.json` files. The app shows it as its
   **Mix** and **Verify** pages; it also works on its own as a claude.ai artifact.
 
 File formats: [docs/CONTRACTS.md](docs/CONTRACTS.md). Module layout: [docs/LAYOUT.md](docs/LAYOUT.md).
@@ -27,16 +27,19 @@ Double-click **start-windows.bat** (or start it from the RulZ AI Tools Suite lau
 window; jobs run with the Python of your ComfyUI venv (`C:\ai\ComfyUI\venv`, changeable in **Settings**).
 From a terminal: `python -m mqo app`.
 
-- **Job builder**: fill in the job (model, workflow, extra files, calibration, measure and verify settings, local or
-  vast.ai), **Save job.json** where you like, then **Run this job** opens it in **New job**.
+- **New job**: a guide that builds the job step by step. Choose the goal (make a model smaller, find removable blocks,
+  remove blocks, fit a LoRA, build or verify a mix, or open an existing job), then the model, the ComfyUI workflow, the
+  test scenes with **Quick**, **Standard** or **Thorough**, and where it runs. It reads the workflow, says which files it
+  found, and names what is still missing. **Check the plan** shows the plan (for vast.ai the offer and the cost estimate,
+  without renting); **Start** runs it. **Advanced** in each step has every other setting, and any other `mqo` command.
+  - Job files are saved in `job-files` in the app's data folder (another folder can be chosen under **Advanced**). An
+    example, or a file a job is using, is saved as a copy. Before a file is replaced, a backup goes to `job-backups`.
+    Settings the page does not show are kept.
+  - A finished block test offers **Remove blocks**, and that offers **Fit a LoRA**, with the fields filled in.
 - **Mix**: open a run's `report.json` (or **Choose the mix** on its job) and pick the mix by error budget or VRAM
   target, layer by layer in **Layers** if you like; **Save recipe.json** puts it next to the report.
 - **Verify**: open a `verify.json` (or **Compare images** on its job); its images are found from it. Scores per model
   and seed, and a swipe to compare the mix with the original.
-- **New job**: pick a job file (recent ones and the examples are listed, or **Browse**), then **Run**, **Dry run**
-  (the plan, and for vast.ai the offer and the cost estimate, without renting), **Verify** with a recipe,
-  **Build**, **Block test**, **Remove blocks**, **Fit a LoRA** (see *Removing transformer blocks*), or any other
-  `mqo` command.
 - **Jobs**: every job with its state, step and progress (calibration runs, measured layers, verify images), time,
   and for vast.ai the GPU, instance and cost so far; the live log; and the result files in its run folder.
   Local jobs that use the GPU wait in a queue, one at a time (**Settings** can allow more); dry runs and vast.ai
@@ -57,7 +60,7 @@ opens, never served. If the page says the token is wrong (the app was restarted)
 
 | New job | Light theme |
 | --- | --- |
-| ![The New job page with a vast.ai job file chosen](docs/screenshots/02-new-job.png) | ![The Jobs page in the light theme](docs/screenshots/03-jobs-light.png) |
+| ![The New job page: the steps, the goals and the summary of the job](docs/screenshots/02-new-job.png) | ![The Jobs page in the light theme](docs/screenshots/03-jobs-light.png) |
 
 ![The Mix page: a report loaded, the size, speed and error of the mix, and the error budget](docs/screenshots/04-mix.png)
 
@@ -66,7 +69,7 @@ opens, never served. If the page says the token is wrong (the app was restarted)
 1. **Make a calibration workflow.** In ComfyUI, build a normal text-to-image workflow for the
    model (loader, text encoder, sampler, VAE decode, SaveImage) and export it with
    *Save (API format)*. mqo swaps in the job's prompts, seeds and steps.
-2. **Write a job.** Use the app's **Job builder** (or the dashboard's *Job builder* tab), or copy the example in
+2. **Write a job.** Use the app's **New job** page (or the *Job builder* tab of the dashboard on its own), or copy the example in
    CONTRACTS.md. The model source can be a local file, `hf:owner/repo/path/file.safetensors`,
    `civitai:<modelVersionId>` or a civitai.com model URL.
 3. **Run the measurement** (PowerShell, with the Python of the ComfyUI venv).
@@ -169,8 +172,8 @@ Each pack is limited to 400 MiB and all packs to 800 MiB. On the rental,
 requirements are installed and the workflow's node types are checked before model downloads.
 Vast jobs always load custom nodes, matching the preflight. Local jobs ignore `custom_node_packs` and use `local.load_custom_nodes` instead.
 
-`verify.references: ["int8_convrot"]` (the example job has it, the Job Builder box "Also compare with all-int8
-convrot" writes it) makes `mqo verify` and `mqo run` also build a model with every layer in that format
+`verify.references: ["int8_convrot"]` (the example job has it, the box "Also compare with a model that is all int8"
+writes it) makes `mqo verify` and `mqo run` also build a model with every layer in that format
 (`<model>_mqo_all_int8_convrot.safetensors` next to the mixed model) and render it with the same seeds. The
 Verify tab then compares original, all-int8 and your mix: file size, step time, speed, sampling VRAM, SSIM and
 LPIPS against the original, with a Left/Right picker on every sample. Cost: disk about the size of the int8
@@ -179,7 +182,7 @@ VRAM while sampling (weights plus working memory), because the whole workflow pe
 
 ### Reading SSIM: the different-seed floor
 
-`verify.seed_floor: true` (the Job Builder box "Also render the original with other seeds", on by default) makes the
+`verify.seed_floor: true` (the box "Also render the original with other seeds", on by default) makes the
 original model also render every verify prompt at `seed + 1000` (`verify.floor_seed_offset`), in the same loaded
 session. That image is scored against the original image of the first seed: the score of a completely different but
 valid picture. The Verify tab shows it as the row "Original, other seed (floor)" and as "(floor x)" next to the means.
@@ -197,7 +200,7 @@ optimizer uses it only where the report measured it, and drops it when the mix w
 A layer can use w6a8 when its input width is a multiple of 256 and at most 17408, and it has at least 64 rows.
 
 New jobs measure it by default. With three formats the model-output test takes about 50% longer than with two. To
-switch it off, untick w6a8 in the Job Builder, or leave `"w6a8"` out of `measure.formats`. A job without
+switch it off, untick w6a8 on the **New job** page (**Test scenes**, **Advanced**), or leave `"w6a8"` out of `measure.formats`. A job without
 `measure.formats` measures int8 and nvfp4 only.
 
 Measured with FLUX.2 klein 4B (1024x1024, 4 steps, RTX PRO 6000, 6 prompts, 12 images each). SSIM and LPIPS compare
@@ -271,7 +274,7 @@ smaller and every sampling step shorter. Which blocks a model can spare differs 
    it its own fitted LoRA there. The score of the block test says how much one step changes, not how the finished
    picture, face or sound looks.
 
-In the app these are **Block test**, **Remove blocks** and **Fit a LoRA** on the **New job** page.
+In the app these are the goals **Find removable blocks**, **Remove blocks** and **Fit a LoRA** on the **New job** page.
 
 `balanced` ranks blocks by their average effect over the model's outputs (video and sound for MiniMax H3), `careful`
 by their worst effect on any one of them. `python -m mqo blocks list model.safetensors` shows the stacks of a model,
