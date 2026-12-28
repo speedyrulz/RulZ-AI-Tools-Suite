@@ -37,11 +37,24 @@ CAUSE_TRIES = 60  # the most other settings tried as the cause of one refusal
 PEEL = 3  # the most refusals of the draft's own taken away for the tries (Finder.peel)
 SKIP_CAUSE = frozenset({"datasets", "race_configs", "merge_loras"})  # (rows: no value to give back)
 SWITCHES = ("switch", "checkbox")
+PLAIN = (str, int, float, bool, type(None))  # value types a copy can share
 _WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
 def _no_datasets() -> None:
     """Stands in for TrainConfig.validate_datasets on a trial (see the module's text)."""
+
+
+def copied(cfg):
+    """copy.deepcopy of a config, made hundreds of times for one answer: the plain values are taken over as they are
+    (a config has some 370 fields, nearly all numbers, texts and switches), the rest is copied by deepcopy, with one
+    memo for all of them, so what two fields share stays shared."""
+    out = copy.copy(cfg)
+    memo = {id(cfg): out}
+    for key, value in vars(cfg).items():
+        if type(value) not in PLAIN:
+            out.__dict__[key] = copy.deepcopy(value, memo)
+    return out
 
 
 def _link_families() -> tuple:
@@ -70,7 +83,7 @@ def _link_later(cfg) -> bool:
     if not guessed_family(cfg):
         return False
     for family in _link_families():
-        trial = copy.deepcopy(cfg)
+        trial = copied(cfg)
         trial.model_arch = family
         trial.validate_datasets = _no_datasets
         try:
@@ -87,7 +100,7 @@ def refusal(cfg, own: bool = False) -> str | None:
     refusal without the model link's carve-out. A check that broke is no refusal: it never blocks."""
     from rulztrainer import runplan
 
-    trial = cfg if own else copy.deepcopy(cfg)
+    trial = cfg if own else copied(cfg)
     trial.validate_datasets = _no_datasets
     try:
         runplan.first_checks(trial, wait=WAIT)  # (a build still running after that is skipped: latechecks.watch)
@@ -309,7 +322,7 @@ class Finder:
         A way to leave out most of the slow tries on the form, never to decide: what it cannot rule out is tried there."""
         if not all(key in self.direct for key, _ in changes):
             return False, None
-        trial = copy.deepcopy(self.base)
+        trial = copied(self.base)
         for key, value in changes:
             setattr(trial, key, value)
         return True, refusal(trial, own=True)

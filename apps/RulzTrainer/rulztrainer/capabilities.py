@@ -11,6 +11,7 @@ Settings that are rewritten and not refused (SDXL's max_token_length and timeste
 from __future__ import annotations
 
 import dataclasses
+import functools
 from dataclasses import dataclass
 
 # families that train on video clips (train_frames) and render samples and probes as clips (sample_frames,
@@ -501,6 +502,12 @@ _ONLY_READ_BY: list[tuple[list[Rule], tuple]] = [
 def rules_for(family: str) -> dict[str, Rule]:
     """The family's rules by TrainConfig field, in the order the run-start check reports them. Every family that
     is not a video model also holds the three frame settings at 1."""
+    return dict(_family_rules(family))
+
+
+@functools.lru_cache(maxsize=64)
+def _family_rules(family: str) -> dict[str, Rule]:
+    """rules_for's table, put together once a family (the Train page asks for it thousands of times a change)."""
     rules = {r.key: r for r in _TABLES.get(family, ())}
     for group, readers in _ONLY_READ_BY:
         if family not in readers:
