@@ -92,12 +92,19 @@ describe('the build', () => {
     }
     const input = config.main.build.rollupOptions.input
     expect(Object.entries(input).map(([out, file]) => [out, basename(file)])).toEqual([
-      ['boot', 'boot.ts'],
-      ['index', 'index.ts'],
+      ['index', 'boot.ts'],
+      ['agent', 'index.ts'],
       ['pdfWorker', 'worker.ts']
     ])
-    expect(JSON.parse(readFileSync(join(app, 'package.json'), 'utf8')).main).toBe('./out/main/boot.js')
+    expect(JSON.parse(readFileSync(join(app, 'package.json'), 'utf8')).main).toBe('./out/main/index.js')
     // The page's script is half as big, and read at every start.
     expect(config.renderer.build?.minify).toBe('esbuild')
+  })
+
+  it('run.bat builds the app when the file it starts is not there', () => {
+    // Updated from source with an older build still in out/: a start file under a new name is not in it, and run.bat, which
+    // looked for the old name, went on to "Unable to find Electron app".
+    const main = (JSON.parse(readFileSync(join(app, 'package.json'), 'utf8')).main as string).replace('./', '').replaceAll('/', '\\')
+    expect(readFileSync(join(app, 'run.bat'), 'utf8')).toContain(`if not exist "${main}" goto :build`)
   })
 })
