@@ -36,9 +36,10 @@ test('opens on the page and theme the app asks for, dark by default', () => {
   assert.equal(r.attrs['data-theme'], 'light');
   assert.equal(r.attrs['data-mqo'], '');
   assert.deepEqual(r.replaced, ['/tools?page=verify&theme=light#verify']);
-  r = load('?page=job');
+  r = load('?page=job');  // the Job builder is gone from the app
   assert.equal(r.attrs['data-theme'], 'dark');
-  assert.equal(r.replaced[0].endsWith('#job'), true);
+  assert.equal(r.attrs['data-mqo-page'], 'mix');
+  assert.equal(r.replaced[0].endsWith('#optimize'), true);
   r = load('?page=nonsense&theme=x');
   assert.equal(r.attrs['data-mqo-page'], 'mix');
   assert.equal(r.attrs['data-theme'], 'dark');

@@ -39,7 +39,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from . import jobs as jobs_mod
-from .jobs import JobManager, PROJECT, read_json, write_json
+from .guide import Guide
+from .jobs import Conflict, JobManager, PROJECT, read_json, write_json
 
 APP_NAME = "RulZ Model Quantization Optimizer"
 STATIC = Path(__file__).resolve().parent / "static"
@@ -48,6 +49,8 @@ READ_LIMITS = {".json": 64 << 20, ".png": 32 << 20}  # what /api/file serves, an
 SAVE_LIMIT = 16 << 20  # the largest job.json or recipe.json /api/savefile writes
 IDLE_EXIT_S = 30 * 60
 DEFAULT_PORT = 8765
+GUIDE_LIMIT = 4 << 20  # the largest body of an /api/guide request
+GUIDE_ROUTES = ("info", "open", "workflow", "model", "check", "save", "blocks")
 
 
 def data_dir() -> Path:
@@ -72,7 +75,7 @@ def build_command(body: dict, data: Path | None = None) -> tuple[str, list[str],
     model's checksum there, so the next one does not read the whole model for it."""
     kind = body.get("kind")
     job_file = (body.get("job_file") or "").strip() or None
-    if kind in ("run", "dry-run", "verify", "calibrate", "measure", "depth"):
+    if kind in ("run", "dry-run", "verify", "calibrate", "measure", "depth", "depth-dry-run"):
         if not job_file:
             raise ValueError("choose a job file")
         if not Path(job_file).is_file():
@@ -84,6 +87,8 @@ def build_command(body: dict, data: Path | None = None) -> tuple[str, list[str],
             return "verify", [job_file, "--recipe", recipe], job_file
         if kind in ("calibrate", "measure", "depth"):
             return kind, [job_file], job_file
+        if kind == "depth-dry-run":
+            return "depth", [job_file, "--dry-run"], job_file
         args = [job_file]
         if kind == "dry-run":
             args.append("--dry-run")
@@ -311,6 +316,7 @@ class App:
         self.port = port
         self.token = secrets.token_urlsafe(24)
         self.manager = JobManager(data, entry=os.environ.get("MQO_APP_ENTRY") or "mqo.cli:main")  # tests swap in a fake
+        self.guide = Guide(self.manager, data)
         self.last_request = time.monotonic()
         self.httpd: ThreadingHTTPServer | None = None
 
@@ -365,7 +371,9 @@ def make_handler(app: App):
 
         def _body(self) -> dict:
             n = int(self.headers.get("Content-Length") or 0)
-            if n < 0 or n > (SAVE_LIMIT * 2 if self.path.startswith("/api/savefile") else 1_000_000):
+            limit = (SAVE_LIMIT * 2 if self.path.startswith("/api/savefile")
+                     else GUIDE_LIMIT if self.path.startswith("/api/guide/") else 1_000_000)
+            if n < 0 or n > limit:
                 raise ValueError("request too large")
             raw = self.rfile.read(n) if n else b"{}"
             data = json.loads(raw or b"{}")
@@ -441,7 +449,11 @@ def make_handler(app: App):
                 m = app.manager
                 if url.path == "/api/jobs":
                     command, args, job_file = build_command(body, app.data)
-                    return self._json(m.submit(command, args, job_file=job_file))
+                    rev = body.get("rev")
+                    return self._json(m.submit(command, args, job_file=job_file, rev=None if rev is None else str(rev),
+                                               rent_ok=body.get("rent_ok") is True))
+                if len(parts) == 3 and parts[:2] == ["api", "guide"] and parts[2] in GUIDE_ROUTES:
+                    return self._guide(parts[2], body)
                 if len(parts) == 4 and parts[:2] == ["api", "jobs"]:
                     job_id, action = parts[2], parts[3]
                     if action == "stop":
@@ -449,7 +461,7 @@ def make_handler(app: App):
                     if action == "kill":
                         return self._json(m.kill(job_id))
                     if action == "retry":
-                        return self._json(m.retry(job_id))
+                        return self._json(m.retry(job_id, rent_ok=body.get("rent_ok") is True))
                     if action == "remove":
                         m.remove(job_id)
                         return self._json({"ok": True})
@@ -477,12 +489,25 @@ def make_handler(app: App):
                 return self._error(404, "not found")
             except KeyError:
                 return self._error(404, "no such job")
+            except Conflict as e:
+                return self._json({"error": str(e), "code": e.code, **e.extra}, 409)
             except FileExistsError as e:
                 return self._json({"error": "the file exists", "exists": str(e)}, 409)
             except subprocess.TimeoutExpired:
                 return self._error(408, "the dialog was open too long")
             except (ValueError, OSError, RuntimeError) as e:
                 return self._error(400, str(e))
+
+        def _guide(self, route: str, body: dict) -> None:
+            try:
+                out = getattr(app.guide, route)(body)
+            except Conflict:
+                raise
+            except (ValueError, OSError) as e:
+                return self._error(400, str(e))
+            except Exception as e:  # noqa: BLE001 - a job file may hold any kind of value
+                return self._error(400, f"the job could not be read: {type(e).__name__}: {e}")
+            return self._json(out)
 
         def _static(self, path: str) -> None:
             if path == "/tools":

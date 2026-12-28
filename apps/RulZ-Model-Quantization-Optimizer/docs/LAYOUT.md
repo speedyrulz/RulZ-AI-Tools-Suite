@@ -25,14 +25,16 @@ imports ComfyUI in-process. Run it as `python -m mqo <command> ...` from the pro
 | `mqo/remote/bootstrap.sh` | remote | Runs on the instance: clone ComfyUI fork, install deps, run `python -m mqo run job.json --force-local`, watchdog |
 | `mqo/app/server.py` | app | `python -m mqo app`: the local server (127.0.0.1, token per start), the Edge app window, single instance |
 | `mqo/app/jobs.py` | app | Job records, the local queue, launch, stop (CTRL_BREAK / SIGINT and a stop file), log parsing for step and cost |
+| `mqo/app/guide.py` | app | The guided **New job** page's `/api/guide/*`: reads workflows and models, checks a job, applies the page's changes and saves the file (no torch) |
+| `mqo/workflow.py` | core | Finding the model loader of an API workflow and patching it; used by the engine and the app (no torch) |
 | `mqo/app/child.py` | app | Entry point of each job: runs `mqo.cli.main`, turns a stop into `KeyboardInterrupt`, writes `pid` and `exit_code` |
 | `mqo/app/vastacct.py` | app | The vast.ai account for the app: instances, balance, destroy (standard library only) |
 | `mqo/app/static/` | app | The page: RulZ design system, comfortable density, no build step |
-| `dashboard/index.html` | dashboard | The tools page (job builder, mix, verify): the app's **Job builder**, **Mix** and **Verify** pages, and a claude.ai Artifact on its own |
+| `dashboard/index.html` | dashboard | The tools page (job builder, mix, verify): the app's **Mix** and **Verify** pages, and a claude.ai Artifact on its own (only there with its job builder) |
 | `mqo/app/static/tools-*.{js,css}` | app | The app's look for the tools page and its bridge to the app (open, save, run) |
 | `tests/test_core_*.py` | core | unittest, CPU-only |
 | `tests/test_sources.py`, `tests/test_vast.py` | remote | unittest, network mocked |
-| `tests/test_app.py`, `tests/app_fake.py` | app | unittest; jobs run a stand-in for `mqo.cli.main` |
+| `tests/test_app.py`, `tests/test_guide.py`, `tests/app_fake.py` | app | unittest; jobs run a stand-in for `mqo.cli.main` |
 
 `cli.py run job.json` calls `mqo.remote.vast.run_vast` when `job["target"] == "vast"` (unless
 `--force-local`), otherwise `mqo.pipeline.run_local`. `pipeline.run_local` calls

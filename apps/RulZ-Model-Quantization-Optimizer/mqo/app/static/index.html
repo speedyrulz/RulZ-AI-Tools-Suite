@@ -6,6 +6,7 @@
 <title>RulZ Model Quantization Optimizer</title>
 <link rel="icon" href="icon.png">
 <link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="guide.css">
 <script>
   // Theme before first paint: dark is the default, the choice is remembered.
   try { if (localStorage.getItem('rulz-mqo-theme') === 'light') document.documentElement.dataset.theme = 'light'; } catch (e) {}
@@ -20,7 +21,6 @@
     </div>
     <button class="nav" data-page="jobs" aria-current="page" title="Jobs"><svg class="rz-icon" viewBox="0 0 24 24"><path d="M3 12h.01"/><path d="M3 18h.01"/><path d="M3 6h.01"/><path d="M8 12h13"/><path d="M8 18h13"/><path d="M8 6h13"/></svg><span class="nav-label">Jobs</span><span class="count" id="count-jobs" hidden></span></button>
     <button class="nav" data-page="new" title="New job"><svg class="rz-icon" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="M12 5v14"/></svg><span class="nav-label">New job</span></button>
-    <button class="nav" data-page="job" title="Job builder: write a job.json"><svg class="rz-icon" viewBox="0 0 24 24"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg><span class="nav-label">Job builder</span></button>
     <button class="nav" data-page="mix" title="Mix: choose the formats from report.json"><svg class="rz-icon" viewBox="0 0 24 24"><line x1="21" x2="14" y1="4" y2="4"/><line x1="10" x2="3" y1="4" y2="4"/><line x1="21" x2="12" y1="12" y2="12"/><line x1="8" x2="3" y1="12" y2="12"/><line x1="21" x2="16" y1="20" y2="20"/><line x1="12" x2="3" y1="20" y2="20"/><line x1="14" x2="14" y1="2" y2="6"/><line x1="8" x2="8" y1="10" y2="14"/><line x1="16" x2="16" y1="18" y2="22"/></svg><span class="nav-label">Mix</span></button>
     <button class="nav" data-page="verify" title="Verify: compare the mix with the original"><svg class="rz-icon" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg><span class="nav-label">Verify</span></button>
     <button class="nav" data-page="vast" title="vast.ai"><svg class="rz-icon" viewBox="0 0 24 24"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></svg><span class="nav-label">vast.ai</span><span class="count" id="count-vast" hidden></span></button>
@@ -35,6 +35,7 @@
   <main class="page" id="page"><div class="page-inner" id="view"></div><div class="tools-host" id="tools-host" hidden></div></main>
 </div>
 <div id="overlay"></div>
+<script src="guide.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

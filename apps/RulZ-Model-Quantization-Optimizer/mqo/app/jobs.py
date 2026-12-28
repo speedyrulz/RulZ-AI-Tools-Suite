@@ -13,6 +13,7 @@ the RAM, so they wait in a queue: at most ``max_local`` run at once. vast.ai run
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -282,6 +283,52 @@ def describe(command: str, args: list[str]) -> str:
     return "mqo " + " ".join(shlex.quote(a) for a in [command, *args])
 
 
+class Conflict(Exception):
+    """A request that must not go ahead as it is: the job file is not what the page opened (``changed``), a job is
+    using it (``in_use``), or it would rent a machine nobody said yes to (``rents``). ``extra`` goes into the reply."""
+
+    def __init__(self, code: str, message: str, **extra):
+        super().__init__(message)
+        self.code, self.extra = code, extra
+
+
+def rented_job(args: list[str]) -> Path | None:
+    """The job file that ``mqo run <args>`` would rent a vast.ai machine for, if its target is vast: read with the
+    engine's own argument parser. ``None`` for a dry run, a forced local run and arguments the engine refuses."""
+    from mqo.cli import build_parser
+
+    try:
+        ns = build_parser().parse_args(["run", *args])
+    except SystemExit:
+        return None
+    if ns.dry_run or ns.force_local:
+        return None
+    path = Path(ns.job)
+    return path if path.is_absolute() else PROJECT / path  # jobs run in the program folder
+
+
+def rent_refusal(job: dict) -> Conflict:
+    vast = job.get("vast") if isinstance(job.get("vast"), dict) else {}
+    total, hours = (vast.get(k) if type(vast.get(k)) in (int, float) else None for k in ("max_total_usd", "max_hours"))
+    return Conflict("rents", "This rents a machine on vast.ai, which costs money. Confirm it first.",
+                    max_total_usd=total, max_hours=hours)
+
+
+def checked_folder(value: str, data: Path) -> str:
+    """A folder for the guided New job's files or results: on this PC, and not one that must not be written to."""
+    p = Path(value)
+    if value[:2] in ("\\\\", "//", "\\/", "/\\") or not p.is_absolute():
+        raise ValueError("give the folder's full path on this PC (not a network path)")
+    p = p.resolve()
+    for bad in (PROJECT / "examples", data / "jobs"):
+        bad = bad.resolve()
+        if p == bad or bad in p.parents:
+            raise ValueError(f"the folder {bad} is not for your own files")
+    if p.is_file():
+        raise ValueError(f"not a folder: {p}")
+    return str(p)
+
+
 class JobManager:
     def __init__(self, data_dir: Path, *, entry: str = "mqo.cli:main", poll_s: float = 1.0):
         self.data = Path(data_dir)
@@ -321,6 +368,13 @@ class JobManager:
                 if not 1 <= n <= 8:
                     raise ValueError("max_local must be 1 to 8")
                 self.settings["max_local"] = n
+            for key in ("job_dir", "runs_dir"):
+                if key in changes:
+                    value = str(changes[key] or "").strip()
+                    if value:
+                        self.settings[key] = checked_folder(value, self.data)
+                    else:
+                        self.settings.pop(key, None)
             write_json(self.data / "settings.json", self.settings)
             return dict(self.settings)
 
@@ -355,22 +409,49 @@ class JobManager:
             return self.jobs[job_id]
 
     # creating
-    def submit(self, command: str, args: list[str], *, job_file: str | None = None, label: str | None = None) -> dict:
-        """Queue ``mqo <command> <args>``. ``job_file`` (an mqo job.json) gives the name, target and run folder."""
+    def submit(self, command: str, args: list[str], *, job_file: str | None = None, label: str | None = None,
+               rev: str | None = None, rent_ok: bool | None = None) -> dict:
+        """Queue ``mqo <command> <args>``. ``job_file`` (an mqo job.json) gives the name, target and run folder.
+        With ``rev``, the SHA-256 the job file must still have, the file is read, compared and the job recorded
+        without a save of the guided New job in between (:class:`Conflict` when it changed). ``rent_ok`` False refuses
+        a run that would rent a vast.ai machine; the server passes what the request says, ``None`` asks nothing."""
+        if rev is None and rent_ok is None:
+            return self._submit(command, args, job_file, label, None, None)
+        with self.lock:  # one read of the job file decides everything, and nothing saves it meanwhile
+            return self._submit(command, args, job_file, label, rev, rent_ok)
+
+    def _submit(self, command: str, args: list[str], job_file: str | None, label: str | None, rev, rent_ok) -> dict:
         if command not in ("run", "verify", "build", "calibrate", "measure", "depth", "blocks", "check-sources", "inspect",
                            "node-packs"):
             raise ValueError(f"unknown command: {command}")
         name = command
         if command == "blocks" and len(args) > 1:  # the file it works on
             name = Path(args[1]).name
+        rented = rented_job(args) if command == "run" and rent_ok is not None else None
+        found = None if rented is None or job_file else read_json(rented)
+        if rented is not None and (job_file or isinstance(found, dict) and found.get("target") == "vast"):
+            job_file = str(rented)  # the file the engine will read, also for a typed command
         meta: dict = {"name": label or name, "target": "local", "run_dir": None}
+        if rev is not None and not job_file:
+            raise ValueError("choose a job file")
         if job_file:
             path = Path(job_file).expanduser().resolve()
-            job = read_json(path)
+            if rev is None:
+                job = read_json(path)
+            else:
+                data = path.read_bytes()
+                if hashlib.sha256(data).hexdigest() != rev:
+                    raise Conflict("changed", "The job file was changed by something else since it was saved.")
+                try:
+                    job = json.loads(data.decode("utf-8-sig"))
+                except ValueError:
+                    job = None
             if not isinstance(job, dict):
                 raise ValueError(f"cannot read the job file {path}")
             meta.update(name=label or str(job.get("name") or path.stem), job_file=str(path),
                         target=str(job.get("target") or "local"), run_dir=str(run_dir_for(job, path)))
+        if rented is not None and job_file and job.get("target") == "vast" and not rent_ok:
+            raise rent_refusal(job)
         dry = "--dry-run" in args
         local = meta["target"] != "vast" or "--force-local" in args or command != "run"
         if command == "run" and "--force-local" in args:
@@ -403,10 +484,21 @@ class JobManager:
 
     def _launch(self, rec: dict) -> None:
         d = self._dir(rec["id"])
+        if rec["command"] == "run" and rec.get("target") != "vast":  # its file may have changed while it waited
+            rented = rented_job(rec["args"])
+            job = None if rented is None else read_json(rented)
+            if isinstance(job, dict) and job.get("target") == "vast":
+                rec.update(status="failed", ended=time.time(), error="The job file was changed to rent a vast.ai machine "
+                           "after this job was started for this PC, so it was not run. Start it again.")
+                self._save(rec)
+                return
         cmd = [rec["python"], "-m", "mqo.app.child", "--job-dir", str(d), "--entry", self.entry, "--",
                rec["command"], *rec["args"]]
         env = dict(os.environ, PYTHONUNBUFFERED="1", PYTHONIOENCODING="utf-8")
         env["PYTHONPATH"] = str(PROJECT) + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+        env.pop("MQO_NO_RENT", None)
+        if rec.get("target") != "vast":  # the job reads its file itself, a moment after the check above
+            env["MQO_NO_RENT"] = "1"
         kwargs: dict = dict(stdin=subprocess.DEVNULL, stderr=subprocess.STDOUT, cwd=str(PROJECT), env=env)
         if os.name == "nt":
             kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
@@ -586,10 +678,11 @@ class JobManager:
             self.procs.pop(job_id, None)
             shutil.rmtree(self._dir(job_id), ignore_errors=True)
 
-    def retry(self, job_id: str) -> dict:
+    def retry(self, job_id: str, *, rent_ok: bool | None = None) -> dict:
+        """The same command again. ``rent_ok``: see :meth:`submit`; the job file may ask for vast.ai by now."""
         rec = self.get(job_id)
         return self.submit(rec["command"], rec["args"], job_file=rec.get("job_file"),
-                           label=rec["name"] if not rec.get("job_file") else None)
+                           label=rec["name"] if not rec.get("job_file") else None, rent_ok=rent_ok)
 
     # tracking
     def refresh(self) -> None:

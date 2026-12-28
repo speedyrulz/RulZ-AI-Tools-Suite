@@ -1,11 +1,12 @@
 // The dashboard (dashboard/index.html) inside the app: the app's Open and Save dialogs, files read from and saved
-// to the PC through the app's API, and the link back to the app (Run this job). The server adds this script before
-// the dashboard's own; the dashboard itself is unchanged and still works as the standalone claude.ai artifact.
+// to the PC through the app's API. Its Job builder tab is not offered here (the app's New job page does that). The
+// server adds this script before the dashboard's own; the dashboard itself is unchanged and still works as the
+// standalone claude.ai artifact.
 // It runs in the app's own frame (same origin), which gives it the API token.
 'use strict';
 
 (function () {
-  const PAGES = { mix: 'optimize', verify: 'verify', job: 'job' };
+  const PAGES = { mix: 'optimize', verify: 'verify' };
   const root = document.documentElement;
   const params = new URLSearchParams(location.search);
 
@@ -218,6 +219,21 @@
     if (tab !== want) location.hash = want;
   }
 
+  // The dashboard still has its Job builder tab: an address or a key that would lead there stays on this page.
+  const here = () => PAGES[root.getAttribute && root.getAttribute('data-mqo-page')] || PAGES.mix;
+  function guardJobTab() {
+    if (!window.addEventListener) return;
+    window.addEventListener('hashchange', () => { if (location.hash === '#job') location.hash = here(); });
+    document.addEventListener('keydown', (ev) => {
+      const tab = ev.target && ev.target.getAttribute && ev.target.getAttribute('data-tab');
+      // End, or ArrowRight from the tab before it, would open the builder.
+      if ((tab && ev.key === 'End') || (tab === 'verify' && ev.key === 'ArrowRight') || (tab === 'optimize' && ev.key === 'ArrowLeft')) {
+        ev.preventDefault();
+        ev.stopPropagation();
+      }
+    }, true);
+  }
+
   // Before the dashboard starts: the app's look, and the tab it opens on (it reads the address).
   root.setAttribute('data-mqo', '');
   setTheme(params.get('theme'));
@@ -230,6 +246,7 @@
   // After it has started (its script runs before DOMContentLoaded): the app's buttons.
   document.addEventListener('DOMContentLoaded', function () {
     forgetWhenReplaced();
+    guardJobTab();
     // The app's Open buttons lead; the dashboard's own file pickers stay, as secondary ones.
     document.querySelectorAll('#report-drop-zone label.btn-primary, #verify-drop-zone label.btn-primary')
       .forEach((l) => l.classList.remove('btn-primary'));
@@ -261,35 +278,6 @@
       }), recipeBtn);
       recipeBtn.className = 'btn btn-sm';
       row(recipeBtn.closest('.code-toolbar'), 'mqo-recipe-note', []);
-    }
-    const jobBtn = document.getElementById('btn-copy-job');
-    if (jobBtn) {
-      let saved = '';
-      let savedText = '';
-      const text = () => document.getElementById('job-json-textarea').value;
-      const run = button('Run this job…', false, async () => {
-        // The builder may have changed since the save: run only what is in the file.
-        if (text() !== savedText) {
-          run.hidden = true;
-          return note('mqo-job-note', 'The job has changed since it was saved: save it again to run it.', 'bad');
-        }
-        window.parent.mqoApp.runJob(saved);
-      });
-      run.hidden = true;
-      jobBtn.parentNode.insertBefore(button('Save job.json…', true, async () => {
-        let dir = '';
-        try { dir = localStorage.getItem('rulz-mqo-job-dir') || ''; } catch (e) {}
-        const name = (document.getElementById('job-name').value.trim() || 'job').replace(/[^A-Za-z0-9._-]+/g, '-');
-        const current = text();
-        const path = await save(current, dir ? dir + sep(dir) + name + '.json' : name + '.json', 'mqo-job-note');
-        if (!path) return;
-        saved = path;
-        savedText = current;
-        try { localStorage.setItem('rulz-mqo-job-dir', dirOf(path)); } catch (e) {}
-        run.hidden = !(window.parent && window.parent.mqoApp);
-      }), jobBtn);
-      jobBtn.className = 'btn btn-sm';
-      row(jobBtn.closest('.code-toolbar'), 'mqo-job-note', [run]);
     }
   });
 
