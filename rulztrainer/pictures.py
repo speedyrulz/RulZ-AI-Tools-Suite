@@ -15,6 +15,7 @@ import io
 import logging
 import os
 import threading
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from functools import lru_cache
@@ -291,8 +292,28 @@ def on_threads(fn, items) -> list:
     n = min(READ_THREADS, len(items), os.cpu_count() or 1)
     if n < 2:
         return [fn(item) for item in items]
+    # a few are given out at a time, never all of them: Python works off what a pool holds before it ends, so closing
+    # the WebUI would wait for a whole run's pictures
+    out, going = [], deque()
     with ThreadPoolExecutor(n, thread_name_prefix="pictures") as pool:
-        return list(pool.map(fn, items))
+        try:
+            for item in items:
+                if len(going) == 2 * n:
+                    out.append(going.popleft().result())
+                try:
+                    going.append(pool.submit(fn, item))
+                except RuntimeError as e:
+                    if "interpreter shutdown" not in str(e):
+                        raise
+                    out += [f.result() for f in going]  # Python is ending: this thread goes on alone, as a plain loop
+                    going.clear()
+                    out.append(fn(item))
+            while going:
+                out.append(going.popleft().result())
+        finally:
+            for f in going:
+                f.cancel()
+    return out
 
 
 def upright(path: str | Path) -> Image.Image:
