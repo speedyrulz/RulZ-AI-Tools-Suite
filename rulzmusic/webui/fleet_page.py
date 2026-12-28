@@ -1389,7 +1389,8 @@ def build_fleet_page(kit: Any = None, services: Any = None) -> None:
                              "a GPU that fails is left out while the others go on.")
                 w["render_refresh"] = ui.button(icon="refresh", color=None,
                                                 on_click=lambda _, i=iid: list_render_gpus(i)) \
-                    .props("flat dense round").mark(f"fleet-render-refresh-{iid}") \
+                    .props('flat dense round aria-label="List this PC\'s GPUs again"') \
+                    .mark(f"fleet-render-refresh-{iid}") \
                     .tooltip("List this PC's GPUs again")
             with ui.row().classes("w-full items-center gap-2 no-wrap text-sm"):
                 # the page's own status look (theme.py .rz-status + tone), as on the card's state line
@@ -1995,17 +1996,18 @@ def build_fleet_page(kit: Any = None, services: Any = None) -> None:
                         icon="arrow_upward",
                         kind="ghost",
                         on_click=lambda _, k=eid: act(fl.queue_edit, "move", k, -1),
-                    ).props("dense round").tooltip("Earlier").mark(f"fleet-queue-up-{eid}")
+                    ).props('dense round aria-label="Earlier"').tooltip("Earlier").mark(f"fleet-queue-up-{eid}")
                     button(
                         icon="arrow_downward",
                         kind="ghost",
                         on_click=lambda _, k=eid: act(fl.queue_edit, "move", k, 1),
-                    ).props("dense round").tooltip("Later").mark(f"fleet-queue-down-{eid}")
+                    ).props('dense round aria-label="Later"').tooltip("Later").mark(f"fleet-queue-down-{eid}")
                     button(
                         icon="close",
                         kind="ghost",
                         on_click=lambda _, k=eid, j=str(e.get("job") or ""): remove_entry(k, j),
-                    ).props("dense round").tooltip("Remove from the queue").mark(f"fleet-queue-remove-{eid}")
+                    ).props('dense round aria-label="Remove from the queue"') \
+                        .tooltip("Remove from the queue").mark(f"fleet-queue-remove-{eid}")
             for r in recent[:5]:
                 when = time.strftime("%b %d %H:%M", time.localtime(r.get("time") or 0)) if r.get("time") else ""
                 if r.get("error"):
