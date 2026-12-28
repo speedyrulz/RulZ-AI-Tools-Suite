@@ -21,7 +21,7 @@ nvfp4 about 0.56). Like int8 it runs on RTX 20-series (compute capability 7.5) a
   "schema": "mqo/1",
   "kind": "job",
   "name": "flux2-klein-9b-mix",
-  "target": "local",                    // "local" | "vast"
+  "target": "local",                    // "local" | "vast" | "instance" (your own vast.ai instance, below)
   "model": { "source": "hf:black-forest-labs/FLUX.2-klein-9B/flux-2-klein-9b.safetensors" },
   "workflow": "workflows/flux2klein_calib.json",   // ComfyUI API-format workflow, path relative to job file
   "extra_files": [                      // other model files the workflow loads (text encoders, VAE, LoRAs)
@@ -216,6 +216,52 @@ root, then the files RulZ AI Tools Suite's launcher saves (`mqo/config.py` lists
 (with `vast.send_tokens`, default true) only when they come from the environment or `.env`: a token only the launcher
 holds stays on this PC, the source check before renting runs without it, and `build.upload` is refused before renting
 when that is the only Hugging Face token.
+
+## Your own vast.ai instance: target `instance`
+
+The job runs on an instance you already rent. Nothing on this path rents, stops or destroys a machine, and it only
+reads from the vast.ai account. An unknown target is refused; it never falls back to `local`.
+
+`job.vast.instance_id` (positive int, not a bool) names the instance. Also used from `job.vast`: `max_total_usd` and
+`max_hours` (they stop the job, not the machine; both count from the job's start at the instance's price per hour),
+`send_tokens`, `comfy_repo` and `comfy_ref`. The offer keys (`gpu_names`, `max_dph`, `disk_gb`, `image`, `label`, ...)
+are ignored. `--force-local` works as for `vast`; `depth` and the other commands run on this PC.
+
+Set by the app for the run:
+
+- `MQO_NO_RENT=1`: nothing may rent. A run on your own instance still starts.
+- `MQO_EXPECT_INSTANCE=<id>`: only a run on this instance may start; another target or id is refused.
+- `MQO_OWN_STATE=<file>`: where the run records itself, written before the first write on the machine and updated
+  after. Without it the file is `.mqo-<run_id>.own.json` in the run folder.
+
+```json
+{ "schema": "mqo/1", "kind": "own_run", "instance_id": 12345, "host": "ssh5.vast.ai", "port": 12345,
+  "run_id": "0123abcd", "state": "active" }   // "ended" only once the job on the instance is known to have stopped
+```
+
+`python -m mqo own-stop --state <file>` makes one ssh attempt (90 s at most) to stop that run on the machine. Exit 0:
+stopped, or already ended; exit 1: could not be confirmed. It never uses the vast.ai API or key.
+
+Log lines the app reads:
+
+```
+Your instance <id>: <gpu>, $<rate>/hour; estimate <hours> hours, $<cost> (limit $<limit>)
+Run folder on your instance: /root/mqo-own/<run_id>
+Remote run reached its time or spend limit
+Your instance <id> was left running; it keeps costing money until you stop it on vast.ai
+Could not confirm that the job on your instance <id> has stopped
+```
+
+On the machine everything is in `/root/mqo-own/<run_id>`; the instance's own `/root/ComfyUI`, `/root/mqo-venv` and
+`/root/mqo-work` are not touched. One run at a time per instance; a supervisor there ends the job at its time limit
+even when this PC is off. The run's folder is deleted only after all results are on this PC; after a failure it stays
+and its path is printed.
+
+In the app, such a job starts at once (it uses no local GPU) and there is one active job per instance. When the runner
+ended without `"ended"` in the state file (**End at once**, or a crash), the app runs `own-stop` up to 3 times and
+shows the answer on the job. The app's own destroy step refuses every instance a job has named as your own, and its
+search for a rental's leftover instance leaves any instance without a start time unless the job logged its id.
+**Destroy** on the vast.ai page stays yours, and says when you picked that instance for a job.
 
 ## Compare jobs: `compare` block, `compare.json`, `result.json`
 

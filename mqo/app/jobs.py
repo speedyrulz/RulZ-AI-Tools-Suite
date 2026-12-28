@@ -9,6 +9,10 @@ running, and is tracked again, when the app is closed and opened.
 
 Local jobs that load models (a local ``run``, ``verify``, ``calibrate``, ``measure``, ``build``) share one GPU and
 the RAM, so they wait in a queue: at most ``max_local`` run at once. vast.ai runs and dry runs start at once.
+
+A run with target ``instance`` uses a machine the user rents. The app never destroys or stops it: no record of such a
+job gets a rental's label, :meth:`JobManager._vast_destroy` refuses its id, and when the runner is gone while the job
+may still run there, ``mqo own-stop`` ends the job (not the machine) over ssh.
 """
 
 from __future__ import annotations
@@ -30,6 +34,10 @@ PROJECT = Path(__file__).resolve().parents[2]
 ACTIVE = ("queued", "starting", "running", "stopping")
 HEAVY = ("run", "verify", "calibrate", "measure", "build", "depth")
 LOG_TAIL = 256 * 1024
+OWN_STATE = "own_state.json"  # in the job's folder: what mqo keeps about a run on the user's own instance
+OWN_STOP_TRIES = 3
+OWN_STOP_WAIT_S = 30
+OWN_STOP_TIMEOUT_S = 150  # ``mqo own-stop`` bounds its one attempt to 90 s
 
 if os.name == "nt":
     import ctypes
@@ -127,6 +135,18 @@ def vast_label_prefix(job: dict) -> str:
     return f"mqo-{name}-"
 
 
+def own_instance_id(job) -> int | None:
+    """``vast.instance_id`` of a job file: a positive whole number, else ``None``."""
+    vast = job.get("vast") if isinstance(job, dict) else None
+    value = vast.get("instance_id") if isinstance(vast, dict) else None
+    return value if type(value) is int and value > 0 else None
+
+
+def own_run(rec: dict) -> bool:
+    """A job record that runs on the user's own instance (not a dry run, not forced to this PC)."""
+    return rec.get("command") == "run" and rec.get("target") == "instance" and not rec.get("dry_run")
+
+
 def run_dir_for(job: dict, job_path: Path) -> Path:
     """Same rule as mqo.pipeline.run_dir_for (not imported: it pulls in the engine)."""
     out = (job.get("output") or {}).get("dir") or f"runs/{job.get('name', 'run')}"
@@ -140,6 +160,11 @@ _OFFER = re.compile(r"^Offer (\S+): (.+?), \$([\d.]+)/hour; estimate ([\d.]+) ho
 _CREATED = re.compile(r"^Vast instance (\d+) created \((\S+)\)")
 _RATE = re.compile(r"^Instance rate \$([\d.]+)/hour")
 _DESTROY_FAILED = re.compile(r"Could not destroy|Destroy failed|Reaper gave up")
+# A run on the user's own instance. Its id is "own_instance", never a rental's "instance".
+_OWN = re.compile(r"^Your instance (\d+): (.+?), \$([\d.]+)/hour; estimate ([\d.]+) hours, \$([\d.]+) \(limit \$([\d.]+)\)")
+_OWN_FOLDER = re.compile(r"^Run folder on your instance: (/root/mqo-own/[0-9a-f]{8})$")
+_OWN_LEFT = re.compile(r"^Your instance (\d+) was left running")
+_OWN_UNSURE = re.compile(r"^Could not confirm that the job on your instance (\d+) has stopped")
 _STEPS = (
     (re.compile(r"\[mqo\] calibration run (\d+)/(\d+)"), "Calibrating"),
     (re.compile(r"\[mqo\] measured (\d+)/(\d+) layers"), "Measuring layers"),
@@ -175,6 +200,21 @@ def parse_log(text: str) -> dict:
                         estimate_hours=float(m.group(4)), estimate_usd=float(m.group(5)), limit_usd=float(m.group(6)))
             info["phase"] = "Offer found"
             continue
+        m = _OWN.match(line)
+        if m:
+            info.update(own_instance=int(m.group(1)), gpu=m.group(2), rate=float(m.group(3)),
+                        estimate_hours=float(m.group(4)), estimate_usd=float(m.group(5)), limit_usd=float(m.group(6)))
+            info["phase"] = "Instance checked"
+            continue
+        m = _OWN_FOLDER.match(line)
+        if m:
+            info.update(run_folder=m.group(1), phase="Instance setting up")
+            continue
+        for rx, key in ((_OWN_LEFT, "own_left"), (_OWN_UNSURE, "own_unconfirmed")):
+            m = rx.match(line)
+            if m:
+                info["own_instance"] = int(m.group(1))
+                info[key] = True
         m = _CREATED.match(line)
         if m:
             info.update(instance=int(m.group(1)), label=m.group(2))
@@ -345,6 +385,7 @@ class JobManager:
         self.settings = self._load_settings()
         self._stop = threading.Event()
         self._cleanups: dict[str, threading.Thread] = {}
+        self._own_stops: dict[str, threading.Thread] = {}
         self._parsed: dict[str, tuple] = {}
         self._thread = threading.Thread(target=self._loop, args=(poll_s,), daemon=True, name="mqo-app-jobs")
         self.refresh()
@@ -384,16 +425,46 @@ class JobManager:
             for job_id, rec in self.jobs.items():  # a check for a rental that ended with the app goes on
                 if rec.get("vast_label_prefix") and (rec.get("cleanup") or {}).get("state") in ("checking", "cut short"):
                     self._start_cleanup(job_id)
+                if (rec.get("own_stop") or {}).get("state") in ("checking", "cut short"):
+                    self._start_own_stop(job_id)
 
     def close(self) -> None:
         self._stop.set()
-        for t in list(self._cleanups.values()):  # a vast.ai cleanup finishes its current look before the app quits
+        # A vast.ai cleanup finishes its current look, and an own-stop its current try, before the app quits.
+        for t in [*self._cleanups.values(), *self._own_stops.values()]:
             t.join(30)
 
     def _start_cleanup(self, job_id: str) -> None:
         t = threading.Thread(target=self._vast_cleanup, args=(job_id,), daemon=True)
         self._cleanups[job_id] = t
         t.start()
+
+    def _start_own_stop(self, job_id: str) -> None:
+        running = self._own_stops.get(job_id)
+        if running is not None and running.is_alive():
+            return
+        t = threading.Thread(target=self._own_stop, args=(job_id,), daemon=True)
+        self._own_stops[job_id] = t
+        t.start()
+
+    # the user's own instances
+    def own_instances(self) -> set[int]:
+        """Every instance a job here names as the user's own, from the records, their logs and their state files.
+        The app never destroys one."""
+        with self.lock:
+            found = [x for rec in self.jobs.values()
+                     for x in (rec.get("own_instance"), (rec.get("vast") or {}).get("own_instance"))]
+        for path in self.jobs_dir.glob(f"*/{OWN_STATE}"):
+            state = read_json(path)
+            if isinstance(state, dict):
+                found.append(state.get("instance_id"))
+        return {x for x in found if type(x) is int}
+
+    def claimed_instances(self) -> set[int]:
+        """The user's own instances that a job here is using now: one job per instance."""
+        with self.lock:
+            return {rec["own_instance"] for rec in self.jobs.values()
+                    if rec["status"] in ACTIVE and own_run(rec) and rec.get("own_instance")}
 
     # records
     def _save(self, rec: dict) -> None:
@@ -429,7 +500,7 @@ class JobManager:
             name = Path(args[1]).name
         rented = rented_job(args) if command == "run" and rent_ok is not None else None
         found = None if rented is None or job_file else read_json(rented)
-        if rented is not None and (job_file or isinstance(found, dict) and found.get("target") == "vast"):
+        if rented is not None and (job_file or isinstance(found, dict) and found.get("target") in ("vast", "instance")):
             job_file = str(rented)  # the file the engine will read, also for a typed command
         meta: dict = {"name": label or name, "target": "local", "run_dir": None}
         if rev is not None and not job_file:
@@ -450,11 +521,17 @@ class JobManager:
                 raise ValueError(f"cannot read the job file {path}")
             meta.update(name=label or str(job.get("name") or path.stem), job_file=str(path),
                         target=str(job.get("target") or "local"), run_dir=str(run_dir_for(job, path)))
+            if meta["target"] == "instance":
+                own = own_instance_id(job)
+                if own is not None:  # also for a command that runs on this PC: the app never destroys it
+                    meta["own_instance"] = own
+                elif command == "run" and "--force-local" not in args:
+                    raise ValueError("the job does not say which instance to use: choose it under Where")
         if rented is not None and job_file and job.get("target") == "vast" and not rent_ok:
             raise rent_refusal(job)
         dry = "--dry-run" in args
-        local = meta["target"] != "vast" or "--force-local" in args or command != "run"
-        if command == "run" and "--force-local" in args:
+        local = meta["target"] not in ("vast", "instance") or "--force-local" in args or command != "run"
+        if command == "run" and "--force-local" in args or command != "run" and meta["target"] == "instance":
             meta["target"] = "local"
         wanted = same_args(args, meta.get("job_file"))
         with self.lock:
@@ -463,6 +540,15 @@ class JobManager:
                         and other.get("job_file") == meta.get("job_file")
                         and same_args(other["args"], other.get("job_file")) == wanted):
                     raise ValueError(f"the same job is already {other['status']} ({other['id']})")
+                if (command == "run" and meta["target"] == "instance" and not dry and other["status"] in ACTIVE
+                        and own_run(other) and other.get("own_instance") == meta["own_instance"]):
+                    raise ValueError(f"a job on your instance {meta['own_instance']} is already {other['status']} "
+                                     f"({other['id']})")
+            return self._record(command, args, job_file, meta, job if job_file else None, dry, local)
+
+    def _record(self, command: str, args: list[str], job_file: str | None, meta: dict, job: dict | None, dry: bool,
+                local: bool) -> dict:
+        """Write the new job's record. The caller holds the lock."""
         job_id = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:4]
         rec = {"id": job_id, **meta, "command": command, "args": list(args), "dry_run": dry,
                "heavy": command in HEAVY and local and not dry, "status": "queued", "created": time.time(),
@@ -475,30 +561,56 @@ class JobManager:
             fixed = (job.get("vast") or {}).get("label")
             if isinstance(fixed, str) and fixed:  # the job names its rental itself
                 rec["vast_label"] = fixed
-        with self.lock:
-            self._dir(job_id).mkdir(parents=True)
-            self.jobs[job_id] = rec
-            self._save(rec)
+        self._dir(job_id).mkdir(parents=True)
+        self.jobs[job_id] = rec
+        self._save(rec)
         self.refresh()
         return rec
 
+    def _changed_since_submit(self, rec: dict) -> str | None:
+        """Why a run whose job file says something else by now must not start, else ``None``."""
+        path = rented_job(rec["args"])
+        if rec.get("target") == "instance":
+            job = read_json(path or Path(rec["job_file"]))
+            if (not isinstance(job, dict) or job.get("target") != "instance"
+                    or own_instance_id(job) != rec.get("own_instance")):
+                return ("The job file no longer names the instance this job was started for, so it was not run. "
+                        "Start it again.")
+            return None
+        job = None if path is None else read_json(path)
+        target = job.get("target") if isinstance(job, dict) else None
+        if target == "instance":
+            return ("The job file was changed to use your own vast.ai instance after this job was started, so it was "
+                    "not run. Start it again.")
+        if target == "vast" and rec.get("target") != "vast":
+            return ("The job file was changed to rent a vast.ai machine after this job was started for this PC, so it "
+                    "was not run. Start it again.")
+        return None
+
+    def _env(self) -> dict:
+        """The environment of a command the app starts."""
+        env = dict(os.environ, PYTHONUNBUFFERED="1", PYTHONIOENCODING="utf-8")
+        env["PYTHONPATH"] = str(PROJECT) + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+        for key in ("MQO_NO_RENT", "MQO_EXPECT_INSTANCE", "MQO_OWN_STATE"):
+            env.pop(key, None)
+        return env
+
     def _launch(self, rec: dict) -> None:
         d = self._dir(rec["id"])
-        if rec["command"] == "run" and rec.get("target") != "vast":  # its file may have changed while it waited
-            rented = rented_job(rec["args"])
-            job = None if rented is None else read_json(rented)
-            if isinstance(job, dict) and job.get("target") == "vast":
-                rec.update(status="failed", ended=time.time(), error="The job file was changed to rent a vast.ai machine "
-                           "after this job was started for this PC, so it was not run. Start it again.")
+        if rec["command"] == "run":  # its file may have changed while it waited
+            changed = self._changed_since_submit(rec)
+            if changed:
+                rec.update(status="failed", ended=time.time(), error=changed)
                 self._save(rec)
                 return
         cmd = [rec["python"], "-m", "mqo.app.child", "--job-dir", str(d), "--entry", self.entry, "--",
                rec["command"], *rec["args"]]
-        env = dict(os.environ, PYTHONUNBUFFERED="1", PYTHONIOENCODING="utf-8")
-        env["PYTHONPATH"] = str(PROJECT) + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
-        env.pop("MQO_NO_RENT", None)
+        env = self._env()
         if rec.get("target") != "vast":  # the job reads its file itself, a moment after the check above
             env["MQO_NO_RENT"] = "1"
+        if rec["command"] == "run" and rec.get("target") == "instance":
+            env["MQO_EXPECT_INSTANCE"] = str(rec["own_instance"])
+            env["MQO_OWN_STATE"] = str((d / OWN_STATE).resolve())
         kwargs: dict = dict(stdin=subprocess.DEVNULL, stderr=subprocess.STDOUT, cwd=str(PROJECT), env=env)
         if os.name == "nt":
             kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
@@ -520,7 +632,8 @@ class JobManager:
 
     # stopping
     def stop(self, job_id: str) -> dict:
-        """Ask the job to stop as Ctrl+C would: a vast.ai run destroys its instance before it exits."""
+        """Ask the job to stop as Ctrl+C would: a vast.ai run destroys its instance before it exits, and a run on the
+        user's own instance ends its job there and leaves the instance on."""
         with self.lock:
             rec = self.get(job_id)
             if rec["status"] == "queued":
@@ -545,7 +658,8 @@ class JobManager:
 
     def kill(self, job_id: str) -> dict:
         """End the job's process at once. Only that process: a vast.ai run's detached reaper must live on, and it
-        destroys the instance when it sees the process gone."""
+        destroys the instance when it sees the process gone. A job on the user's own instance is stopped there once its
+        process is gone (:meth:`refresh`)."""
         with self.lock:
             rec = self.get(job_id)
             if rec["status"] == "queued":
@@ -597,7 +711,7 @@ class JobManager:
         from mqo.app import vastacct
 
         rec = self.jobs.get(job_id)
-        if not rec:
+        if not rec or rec.get("target") == "instance" or not rec.get("vast_label_prefix"):
             return
         prefix, fixed = rec["vast_label_prefix"], rec.get("vast_label")
         started = rec.get("started") or rec["created"]
@@ -629,17 +743,23 @@ class JobManager:
                 unlogged = min((o["started"] or o["created"] for o in others if o.get("vast_label_prefix") == prefix
                                 and not o["progress"].get("label")), default=None)
                 last = (rec.get("ended") or time.time()) + 600  # a later run of the job, in a terminal, is not this one
+                own = self.own_instances()
                 for inst in instances:
-                    if inst.get("id") in destroyed:
+                    if inst.get("id") in destroyed or inst.get("id") in own:
                         continue
                     if inst.get("id") != known:
                         label = str(inst.get("label") or "")
-                        began = inst.get("start_date") or started
+                        began = inst.get("start_date")
                         named = label == fixed if fixed else (
                             label.startswith(prefix) and re.fullmatch(r"[0-9a-f]{8}", label[len(prefix):]) is not None)
-                        if not named or inst.get("id") in claimed or not started - 120 <= began <= last:
+                        if not named or inst.get("id") in claimed:
                             continue
-                        if unlogged is not None and (inst.get("start_date") or unlogged) >= unlogged - 120:
+                        if not isinstance(began, (int, float)):  # its age is unknown: left alone, and said so
+                            held = True
+                            continue
+                        if not started - 120 <= began <= last:
+                            continue
+                        if unlogged is not None and began >= unlogged - 120:
                             held = True  # looked at again in the next round
                             continue
                     self._vast_destroy(vastacct, int(inst["id"]))
@@ -658,9 +778,65 @@ class JobManager:
     def _vast_instances(vastacct) -> list[dict]:
         return vastacct.instances()
 
-    @staticmethod
-    def _vast_destroy(vastacct, instance_id: int) -> None:
-        vastacct.destroy(instance_id)
+    def _vast_destroy(self, vastacct, instance_id: int) -> None:
+        """The one way the app destroys an instance by itself. Never one the user rents and picked for a job."""
+        if int(instance_id) in self.own_instances():
+            raise ValueError(f"instance {instance_id} is your own (a job here names it), so it is not destroyed")
+        vastacct.destroy(int(instance_id))
+
+    # stopping a job left running on the user's own instance
+    def _own_stop(self, job_id: str) -> None:
+        """End the job on the user's instance after its runner is gone (the instance itself is left alone). The result
+        is on the record; a run the end of the app cut short is tried again when the app starts (:meth:`start`)."""
+        rec = self.jobs.get(job_id)
+        if not rec:
+            return
+        state_file = (self._dir(job_id) / OWN_STATE).resolve()
+
+        def note(state: str, done: int, error: str | None) -> None:
+            with self.lock:
+                rec["own_stop"] = {"state": state, "tries": done, "error": error}
+                try:
+                    self._save(rec)
+                except OSError as e:
+                    print(f"[mqo-app] could not save {job_id}: {e}", file=sys.stderr, flush=True)
+
+        tries = OWN_STOP_TRIES
+        for n in range(1, tries + 1):
+            found = read_json(state_file)
+            if isinstance(found, dict) and found.get("state") == "ended":
+                note("stopped", n - 1, None)
+                return
+            try:
+                error = self._run_own_stop(rec, state_file)
+            except Exception as e:  # noqa: BLE001 - reported on the job, then tried again
+                error = str(e)
+            if error is None:
+                note("stopped", n, None)
+                return
+            note("checking" if n < tries else "failed", n, error)
+            if n < tries and self._stop.wait(OWN_STOP_WAIT_S):
+                note("cut short", n, error)
+                return
+
+    def _run_own_stop(self, rec: dict, state_file: Path) -> str | None:
+        """One ``mqo own-stop``: ``None`` when the job there is stopped or had ended, else why that is not known. What
+        it says goes to the job's log, marked so that it is not read as the job's own lines."""
+        env = self._env()
+        env["MQO_NO_RENT"] = "1"
+        kwargs = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+        r = subprocess.run([rec["python"], "-m", "mqo", "own-stop", "--state", str(state_file)],
+                           stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8", errors="replace",
+                           cwd=str(PROJECT), env=env, timeout=OWN_STOP_TIMEOUT_S, **kwargs)
+        lines = [line for line in f"{r.stdout}\n{r.stderr}".splitlines() if line.strip()]
+        try:
+            with open(self._dir(rec["id"]) / "log.txt", "a", encoding="utf-8") as log:
+                log.writelines(f"[mqo-app] own-stop: {line}\n" for line in lines)
+        except OSError:
+            pass
+        if r.returncode == 0:
+            return None
+        return lines[-1] if lines else f"mqo own-stop ended with exit code {r.returncode}"
 
     def remove(self, job_id: str) -> None:
         import shutil
@@ -672,7 +848,11 @@ class JobManager:
             cleanup = self._cleanups.get(job_id)
             if cleanup is not None and cleanup.is_alive():  # it needs the job's record, and a rental costs money
                 raise ValueError("the app is still looking for this job's vast.ai instance; remove it in a few minutes")
+            stopping = self._own_stops.get(job_id)
+            if stopping is not None and stopping.is_alive():  # it needs the job's state file
+                raise ValueError("the app is still stopping the job on your instance; remove it in a few minutes")
             self._cleanups.pop(job_id, None)
+            self._own_stops.pop(job_id, None)
             self._parsed.pop(job_id, None)
             self.jobs.pop(job_id)
             self.procs.pop(job_id, None)
@@ -705,7 +885,8 @@ class JobManager:
                 rec.update(exit_code=code, ended=time.time())
                 if rec.get("killed"):
                     rec["status"] = "killed"
-                elif code == 0 and rec.get("vast_label_prefix") and self._progress(rec).get("capped"):
+                elif (code == 0 and (rec.get("vast_label_prefix") or rec.get("target") == "instance")
+                        and self._progress(rec).get("capped")):
                     rec.update(status="failed", error="Stopped at its time or spend limit before it was finished")
                 elif code == 0:
                     rec["status"] = "succeeded"
@@ -717,7 +898,17 @@ class JobManager:
                     rec.update(status="lost", error="the process ended without an exit code")
                 else:
                     rec["status"] = "failed"
+                # The runner is gone, and its state file does not say the job on the user's instance has ended.
+                state_file = self._dir(job_id) / OWN_STATE
+                left = own_run(rec) and state_file.is_file()
+                if left:
+                    state = read_json(state_file)
+                    left = not (isinstance(state, dict) and state.get("state") == "ended")
+                if left:
+                    rec["own_stop"] = {"state": "checking", "tries": 0, "error": None}
                 self._save(rec)
+                if left:
+                    self._start_own_stop(job_id)
             heavy_running = sum(1 for r in self.jobs.values()
                                 if r["heavy"] and r["status"] in ("starting", "running", "stopping"))
             for rec in sorted(self.jobs.values(), key=lambda r: r["created"]):
@@ -764,7 +955,8 @@ class JobManager:
         out = dict(rec)
         out["progress"] = progress = self._progress(rec)
         # A long job's log scrolls the offer and instance lines out of the tail: keep them on the record.
-        seen = {k: progress[k] for k in ("instance", "label", "rate", "gpu", "limit_usd") if k in progress}
+        seen = {k: progress[k] for k in ("instance", "label", "rate", "gpu", "limit_usd", "own_instance", "run_folder")
+                if k in progress}
         if seen and any(rec.get("vast", {}).get(k) != v for k, v in seen.items()):
             rec["vast"] = {**rec.get("vast", {}), **seen}
             self._save(rec)
@@ -773,11 +965,13 @@ class JobManager:
         now = rec.get("ended") or time.time()
         out["elapsed"] = (now - rec["started"]) if rec.get("started") else 0
         rate = out["progress"].get("rate")
-        if rate and out["progress"].get("instance") and not rec["dry_run"]:
+        # On the user's own instance the cost counts once something was started there (its run folder is logged).
+        own = out["progress"].get("own_instance") if out["progress"].get("run_folder") else None
+        if rate and (out["progress"].get("instance") or own) and not rec["dry_run"]:
             out["cost_so_far"] = rate * out["elapsed"] / 3600  # an upper bound: the instance came a bit later
         if rec.get("run_dir"):
             remote = read_json(Path(rec["run_dir"]) / "remote_run.json")
-            if (isinstance(remote, dict) and remote.get("instance_id") == out["progress"].get("instance")
+            if (isinstance(remote, dict) and remote.get("instance_id") == (own or out["progress"].get("instance"))
                     and remote.get("cost_usd") is not None):
                 out["cost_final"] = remote["cost_usd"]
         if rec["status"] == "queued":
