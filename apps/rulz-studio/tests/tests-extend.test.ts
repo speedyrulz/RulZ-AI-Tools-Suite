@@ -250,10 +250,10 @@ describe('extend', () => {
     expect(get(svc, st.run.id).cells.map((c) => c.state)).toEqual(['gone', 'done'])
     expect(get(svc, old.run.id).cells.map((c) => c.state)).toEqual(['gone', 'done'])
     // an added picture of that job is seen as well: only its job id is known to the new test
-    const query = vi.spyOn(h!.library, 'query')
+    const read = vi.spyOn(h!.library, 'testPictures')
     svc.libraryChanged([], [jobIds(old)[0]])
     svc.list()
-    expect(query.mock.calls.map((c) => c[0].testId)).toContain(st.run.id)
+    expect(read.mock.calls.map((c) => c[0])).toContain(st.run.id)
   })
 
   it('a queue that refuses leaves no test, and reused pictures stay where they are', async () => {

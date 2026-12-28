@@ -699,6 +699,7 @@ export function createLibrary(opts: LibraryOptions): Library {
     hasItem: (id) => index.has(id),
     query: (q: GalleryQuery, o): LibraryPage => index.query(q, o),
     get: (id) => index.get(id),
+    testPictures: (testId, jobIds) => index.testPictures(testId, jobIds),
     setRating(id, rating) {
       if (!Number.isInteger(rating) || rating < 0 || rating > 5) {
         return Promise.reject(new Error('Rating must be a whole number from 0 to 5'))

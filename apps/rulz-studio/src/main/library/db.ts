@@ -242,6 +242,13 @@ export class LibraryIndex {
     return this.anyItem.get(id) !== undefined
   }
 
+  /** See Library.testPictures(). */
+  testPictures(testId: string, jobIds: string[]): { id: string; jobId: string }[] {
+    const own = jobIds.length > 0 ? `(test_id = ? OR job_id IN (${jobIds.map(() => '?').join(', ')}))` : 'test_id = ?'
+    const rows = this.db.prepare(`SELECT id, job_id FROM items WHERE ${own} AND kind = 'image' ORDER BY created_at ASC, id ASC`).all(testId, ...jobIds) as Row[]
+    return rows.map((r) => ({ id: String(r.id), jobId: String(r.job_id) }))
+  }
+
   hasJob(jobId: string): boolean {
     return this.db.prepare('SELECT 1 AS x FROM items WHERE job_id = ? LIMIT 1').get(jobId) !== undefined
   }
