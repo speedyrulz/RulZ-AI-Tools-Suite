@@ -33,6 +33,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from http import HTTPStatus
@@ -50,7 +51,7 @@ DASHBOARD = PROJECT / "dashboard" / "index.html"  # the job builder, mix and ver
 READ_LIMITS = {".json": 64 << 20, ".png": 32 << 20}  # what /api/file serves, and its size limit
 SAVE_LIMIT = 16 << 20  # the largest job.json or recipe.json /api/savefile writes
 IDLE_EXIT_S = 30 * 60
-QUIT_WAIT_S = 45  # how long a server that was told to quit may take: a vast.ai cleanup finishes its look first (30 s)
+QUIT_WAIT_S = 180  # how long a server that was told to quit may take: each vast.ai cleanup finishes its look first (30 s)
 DEFAULT_PORT = 8765
 GUIDE_LIMIT = 4 << 20  # the largest body of an /api/guide request
 GUIDE_ROUTES = ("info", "open", "workflow", "model", "check", "save", "blocks")
@@ -692,18 +693,21 @@ def running_server(data: Path) -> str | None:
 
 
 def quit_server(server: dict, wait_s: float = QUIT_WAIT_S) -> bool:
-    """Ask a running server to quit, as the power button does, and wait until it is gone. Its jobs carry on."""
+    """Ask a running server to quit, as the power button does, and wait until it is gone. Its jobs carry on.
+    False: it refused and goes on. TimeoutError: it is quitting, but not gone after `wait_s`."""
     req = urllib.request.Request(f"http://127.0.0.1:{server['port']}/api/quit", data=b"{}", method="POST",
                                  headers={"X-RulZ-Token": server["token"], "Content-Type": "application/json"})
     try:
         with urllib.request.urlopen(req, timeout=10) as r:
             r.read()
+    except urllib.error.HTTPError:
+        return False
     except OSError:  # it may have quit before it answered
         pass
     end = time.monotonic() + wait_s
     while jobs_mod.pid_alive(server["pid"]):
         if time.monotonic() > end:
-            return False
+            raise TimeoutError("the earlier version is still quitting")
         time.sleep(0.2)
     return True
 
@@ -726,7 +730,13 @@ def launch(port: int = DEFAULT_PORT, *, open_window: bool = True) -> int:
     old = _running(data)
     if old and old["version"] != __version__:
         print(f"{APP_NAME} was updated: restarting it")
-        if quit_server(old):
+        try:
+            gone = quit_server(old)
+        except TimeoutError:  # never open a window on a server that is about to go
+            print("The earlier version is still finishing its vast.ai checks. Open the app again in a minute.",
+                  file=sys.stderr)
+            return 1
+        if gone:
             if port == DEFAULT_PORT:
                 port = old["port"]
             old = None
