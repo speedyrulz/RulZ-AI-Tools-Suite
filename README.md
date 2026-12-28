@@ -251,19 +251,24 @@ how many blocks each has and their size.
 ### MiniMax H3, measured
 
 The int8 reference-to-video file on 2026-12-28, 832x480, 124 frames, on an RTX PRO 6000 (one step of the full model:
-1.98 s). Four scenes, one seed each, at 20 steps and at 4 steps with the turbo LoRA fitted to each file:
+1.98 s), with four scenes: 20 steps with one seed each, and 4 steps with the turbo LoRA fitted to each file and three
+seeds each (one for 16 blocks).
 
-| Removed blocks | File | Speed per step | The clips |
-| --- | --- | --- | --- |
-| none | 20.97 GB | 1.00x | |
-| 8: `6,8-11,13,15,16` | 17.87 GB | 1.19x | No loss seen |
-| 10: `6-11,13,15,16,23` | 17.10 GB | 1.25x | No loss seen at 20 steps; a little more smearing in a busy scene at 4 steps |
-| 12: `4,6-11,13,15,16,23,24` | 16.32 GB | 1.31x | As with 10, and the action scene followed the prompt less well |
-| 16: `4,6-11,13,15,16,18,20-24` | 14.77 GB | 1.47x | Prompt not followed in the action scene; noisy textures and body errors at 4 steps |
+| Removed blocks | File | Speed per step | 20 steps | 4 steps, turbo |
+| --- | --- | --- | --- | --- |
+| none | 20.97 GB | 1.00x | | |
+| 8: `6,8-11,13,15,16` | 17.87 GB | 1.19x | No loss seen | No loss seen in the picture; a quieter background in one scene |
+| 10: `6-11,13,15,16,23` | 17.10 GB | 1.25x | No loss seen | Less camera movement, more smearing in busy scenes |
+| 12: `4,6-11,13,15,16,23,24` | 16.32 GB | 1.31x | The action scene followed the prompt less well | As with 10 |
+| 16: `4,6-11,13,15,16,18,20-24` | 14.77 GB | 1.47x | Prompt not followed in the action scene | Noisy textures and body errors |
 
-A speech recogniser understood the spoken sentence in all of them (one word differed, once). The clips are not copies of
-the full model's: the same seed gives another take, as a different seed would. The test picked 7 of the 8 blocks that
-H3-Tiny leaves out. A finetune of H3 has the same blocks, but it may miss others: test it before you rely on this list.
+So 10 blocks suit 20 steps, and 8 suit the turbo LoRA. This was judged from stills of every clip, a speech recogniser
+(it understood the spoken sentence in all of them; one word differed, once) and measured motion and sound level. With 10
+blocks and turbo, 11 of 12 clips moved less than the full model's, by 11% in the median; with 8 there was no such shift.
+The clips are not copies of the full model's: the same seed gives another take, as a different seed would.
+
+The test picked 7 of the 8 blocks that H3-Tiny leaves out. A finetune of H3 has the same blocks, but it may miss others:
+test it before you rely on this list.
 
 ## Comparing several models on video
 
