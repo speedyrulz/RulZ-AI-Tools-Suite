@@ -189,7 +189,7 @@ itself worse quality: look at the images. Cost: one more image per verify seed.
 ## w6a8
 
 w6a8 stores 6-bit weights and runs them through ComfyUI's int8 multiply. It takes about 0.78 bytes per weight
-(int8 about 1.0, nvfp4 about 0.56). It is not expected to be faster than int8. Like int8 it runs on RTX 20-series
+(int8 about 1.0, nvfp4 about 0.56). It is a little slower than int8. Like int8 it runs on RTX 20-series
 and newer, while fast nvfp4 needs RTX 50-series.
 
 It helps when a mix has to be smaller than int8 and some layers lose too much in nvfp4: those can go to w6a8. The
@@ -199,6 +199,27 @@ A layer can use w6a8 when its input width is a multiple of 256 and at most 17408
 New jobs measure it by default. With three formats the model-output test takes about 50% longer than with two. To
 switch it off, untick w6a8 in the Job Builder, or leave `"w6a8"` out of `measure.formats`. A job without
 `measure.formats` measures int8 and nvfp4 only.
+
+Measured with FLUX.2 klein 4B (1024x1024, 4 steps, RTX PRO 6000, 6 prompts, 12 images each). SSIM and LPIPS compare
+with the original's images; the original with other seeds scores 0.446 and 0.536.
+
+| Model | File | Step | SSIM | LPIPS |
+| --- | --- | --- | --- | --- |
+| Original (bf16) | 7.75 GB | 110 ms | | |
+| All int8 | 4.07 GB | 83 ms | 0.960 | 0.025 |
+| All w6a8 | 3.27 GB | 90 ms | 0.934 | 0.045 |
+| All nvfp4 | 2.46 GB | 71 ms | 0.764 | 0.210 |
+| Mix int8 + nvfp4, speed priority 25% (default) | 3.27 GB | 75 ms | 0.857 | 0.106 |
+| Mix with w6a8, speed priority 25% (default) | 3.27 GB | 77 ms | 0.864 | 0.098 |
+| Mix int8 + nvfp4, speed priority 0% | 3.26 GB | 76 ms | 0.856 | 0.107 |
+| Mix with w6a8, speed priority 0% | 3.26 GB | 89 ms | 0.925 | 0.050 |
+| Mix int8 + nvfp4, speed priority 25% (default) | 2.86 GB | 73 ms | 0.819 | 0.143 |
+| Mix with w6a8, speed priority 25% (default) | 2.86 GB | 75 ms | 0.850 | 0.109 |
+| Mix int8 + nvfp4, speed priority 0% | 2.83 GB | 73 ms | 0.809 | 0.155 |
+| Mix with w6a8, speed priority 0% | 2.85 GB | 79 ms | 0.848 | 0.110 |
+
+**Set Speed priority to 0% when quality matters more than speed**, above all for a size near the all-w6a8 one: any
+higher value makes the optimizer prefer the faster nvfp4. This is one model on one card; other models and cards differ.
 
 ## Two error scores: layer output and model output
 
