@@ -196,7 +196,8 @@ static partial class WindowTests
         double oneRow = 0;
         foreach (int width in new[] { 1320, 1200, 1000, 800, 1320 })
         {
-            w.Width = width;
+            // The content, not the window: Windows makes a window no wider than the screen, and a build machine has a small one.
+            ((FrameworkElement)w.Content).Width = width - 16;
             Pump(150);
             double room = ((FrameworkElement)w.Content).ActualWidth;
             var add = In(w, Named(w, "Add Images…"));
