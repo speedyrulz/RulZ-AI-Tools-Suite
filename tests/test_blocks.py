@@ -195,8 +195,15 @@ class TestPrune(Base):
         self.assertEqual((self.dir / "out.safetensors").read_bytes(), b"theirs")
         self.assertEqual(part.read_bytes(), b"mine")
         self.assertEqual(len(list(self.dir.iterdir())), 3)
+        taken = self.dir / "out2.safetensors.12345678.partial"
+        taken.write_bytes(b"theirs")
+        with mock.patch.object(blocks.secrets, "token_hex", return_value="12345678"), \
+                self.assertRaises(FileExistsError):
+            self.prune(src, {"blocks": [0]}, "out2.safetensors")
+        self.assertEqual(taken.read_bytes(), b"theirs")
+        self.assertFalse((self.dir / "out2.safetensors").exists())
         self.prune(src, {"blocks": [0]}, "out2.safetensors")
-        self.assertEqual(len(list(self.dir.iterdir())), 4)
+        self.assertEqual(len(list(self.dir.iterdir())), 5)
 
     def test_publish_without_windows_rename(self):
         """The branches for Linux, and for a drive without hard links."""

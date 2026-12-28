@@ -307,10 +307,12 @@ def _write(src: Path, out: Path, items: list, meta: dict, data_start: int, *, sh
         raise RuntimeError(f"not enough disk space for {out}: need {(len(first) + offset) / 1e9:.2f} GB, "
                            f"{free / 1e9:.2f} GB free")
     say = functools.partial(progress, flush=True) if progress else lambda *_: None
+    made = False
     try:
         say(f"[mqo] copying {len(items)} tensors ({offset / 1e9:.2f} GB) to {out.name}")
         copied = []
-        with open(tmp, "xb") as dst, open(src, "rb") as f:
+        with open(src, "rb") as f, open(tmp, "xb") as dst:
+            made = True
             dst.write(first)
             for _, i in items:
                 f.seek(data_start + i["offsets"][0])
@@ -339,8 +341,8 @@ def _write(src: Path, out: Path, items: list, meta: dict, data_start: int, *, sh
                 raise RuntimeError(f"verification failed: {key} in {tmp} differs from the source")
         _publish(tmp, out)
     finally:
-        if tmp.exists():
-            tmp.unlink()
+        if made:  # not when the name was taken: then it is someone else's file
+            tmp.unlink(missing_ok=True)
     return source_sha, out_sha
 
 
