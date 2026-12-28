@@ -214,8 +214,9 @@ class FakeGoogle:
 
     def api(self, h, path, query, body):
         if path == "/drive/v3/files/generateIds":
-            self.next += 1
-            return self.answer(h, 200, {"ids": [f"file_id_{self.next:06d}"], "space": "drive"})
+            first, self.next = self.next + 1, self.next + int(query["count"])
+            return self.answer(h, 200, {"ids": [f"file_id_{n:06d}" for n in range(first, self.next + 1)],
+                                        "space": "drive"})
         if path == "/drive/v3/about":
             if query["fields"] == "user(permissionId)":
                 return self.answer(h, 200, {"user": {"permissionId": h.account}})
