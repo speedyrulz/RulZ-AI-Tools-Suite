@@ -31,11 +31,22 @@ export const SKIP_DIRS = new Set([
   '.mypy_cache'
 ])
 
+/** Build folders the file search doesn't walk into either: restore points leave them out as well (see SNAPSHOT_EXCLUDES). */
+const SEARCH_SKIP_DIRS = new Set([...SKIP_DIRS, '.gradle', '.tox', '.nox', '.turbo', '.svelte-kit', '.nuxt', '.angular', '.terraform'])
+
+/** Whether a folder inside the project is one. "target" only next to the file of a tool that builds there (Rust, Maven): elsewhere it can be the project's own. */
+function searchSkips(name: string, beside: Dirent[]): boolean {
+  const n = name.toLowerCase()
+  return SEARCH_SKIP_DIRS.has(n) || (n === 'target' && beside.some((e) => ['cargo.toml', 'pom.xml'].includes(e.name.toLowerCase())))
+}
+
 const MAX_LIST_ENTRIES = 400
 const MAX_READ_BYTES = 2 * 1024 * 1024
 const MAX_READ_LINES = 2000
 const MAX_READ_CHARS = 100_000
 const MAX_SEARCH_FILE_BYTES = 1024 * 1024
+/** Files above this size are looked at before they are read whole (see binaryFromStart). */
+const PEEK_ABOVE_BYTES = 64 * 1024
 const MAX_SEARCH_HITS = 200
 const MAX_SCANNED = 50_000
 
@@ -136,8 +147,13 @@ async function readDir(dir: string): Promise<Dirent[]> {
   return entries.sort((a, b) => Number(b.isDirectory()) - Number(a.isDirectory()) || a.name.localeCompare(b.name))
 }
 
-/** Walks the project breadth-first, skipping generated folders, at most `most` files and folders. */
-async function* walkFiles(start: string, skipped?: { folders: number; capped: boolean }, most = MAX_SCANNED): AsyncGenerator<{ abs: string; entry: Dirent }> {
+/** Walks the project breadth-first, skipping generated folders (`skips` says which), at most `most` files and folders. */
+async function* walkFiles(
+  start: string,
+  skipped?: { folders: number; capped: boolean },
+  most = MAX_SCANNED,
+  skips: (name: string, beside: Dirent[]) => boolean = searchSkips
+): AsyncGenerator<{ abs: string; entry: Dirent }> {
   let level = [start]
   let scanned = 0
   while (level.length) {
@@ -157,7 +173,7 @@ async function* walkFiles(start: string, skipped?: { folders: number; capped: bo
         const abs = join(dir, entry.name)
         yield { abs, entry }
         if (entry.isDirectory() && !entry.isSymbolicLink()) {
-          if (SKIP_DIRS.has(entry.name.toLowerCase())) {
+          if (skips(entry.name, entries)) {
             if (skipped) skipped.folders++
           } else next.push(abs)
         }
@@ -234,6 +250,8 @@ function pathMatcher(pattern: string): (name: string, rel: string) => boolean {
   return (_name, rel) => byPath(rel)
 }
 
+const generatedFolders = (count: number): string => `${count} generated folder${count === 1 ? '' : 's'} such as node_modules, .git or target`
+
 export async function findFiles(root: string, args: { pattern?: unknown; path?: unknown }): Promise<ToolOutcome> {
   if (typeof args.pattern !== 'string' || !args.pattern.trim()) return fail('A pattern is required, like "*.js" or "config".')
   let target
@@ -260,15 +278,45 @@ export async function findFiles(root: string, args: { pattern?: unknown; path?: 
   const note = skipped.capped
     ? `\n(The search stopped after ${MAX_SCANNED.toLocaleString('en-US')} files and folders, so there may be more. Narrow it with "path".)`
     : ''
-  if (!hits.length) return ok(`No files or folders named like "${args.pattern}" were found.${note}`)
+  // A built program is in one of the folders not walked into, so "none" must not read as "nowhere".
+  if (!hits.length) return ok(`No files or folders named like "${args.pattern}" were found.${skipped.folders ? `\n(Not searched: ${generatedFolders(skipped.folders)}.)` : ''}${note}`)
   const more = hits.length >= MAX_SEARCH_HITS ? `\n(Showing the first ${MAX_SEARCH_HITS}.)` : note
   return ok(hits.join('\n') + more)
 }
 
+/** This much of a file's start says whether it looks binary. */
+const LOOK_BYTES = 8000
+
 function looksBinary(buf: Buffer): boolean {
-  const n = Math.min(buf.length, 8000)
+  const n = Math.min(buf.length, LOOK_BYTES)
   for (let i = 0; i < n; i++) if (buf[i] === 0) return true
   return false
+}
+
+/**
+ * Whether decodeFile will call a file binary whatever follows this start of it (its first LOOK_BYTES): it has a zero
+ * byte, and it can't be UTF-16, since it has neither its mark nor one side of every pair free of zeros (see textEncoding).
+ */
+function binaryFromStart(start: Buffer): boolean {
+  if (start.length >= 2 && ((start[0] === 0xff && start[1] === 0xfe) || (start[0] === 0xfe && start[1] === 0xff))) return false
+  let even = false
+  let odd = false
+  for (let i = 0; i < start.length && !(even && odd); i++) {
+    if (start[i] !== 0) continue
+    if (i % 2) odd = true
+    else even = true
+  }
+  return even && odd
+}
+
+async function readStart(abs: string): Promise<Buffer> {
+  const file = await fs.open(abs, 'r')
+  try {
+    const { buffer, bytesRead } = await file.read(Buffer.alloc(LOOK_BYTES), 0, LOOK_BYTES, 0)
+    return buffer.subarray(0, bytesRead)
+  } finally {
+    await file.close()
+  }
 }
 
 /** What Windows-1252 (the usual "ANSI") has at the bytes 80 to 9F; its other bytes are the same as in Latin-1. */
@@ -422,6 +470,11 @@ export async function searchText(
         skipped.big++
         return []
       }
+      // Pictures and built files are common in a project: their start is enough to pass them over.
+      if (st.size > PEEK_ABOVE_BYTES && binaryFromStart(await readStart(abs))) {
+        skipped.binary++
+        return []
+      }
       buf = await fs.readFile(abs)
     } catch {
       return []
@@ -432,6 +485,8 @@ export async function searchText(
       return []
     }
     const found: string[] = []
+    // Most files don't have the text at all: that is told without taking them apart line by line.
+    if (!file.text.toLowerCase().includes(needle)) return found
     const lines = file.text.split(/\r?\n/)
     for (let i = 0; i < lines.length && found.length < MAX_SEARCH_HITS; i++) {
       const at = lines[i].toLowerCase().indexOf(needle)
@@ -469,7 +524,7 @@ export async function searchText(
     [
       skipped.big ? `${skipped.big} over ${formatSize(MAX_SEARCH_FILE_BYTES)}` : '',
       all && skipped.binary ? `${skipped.binary} not text` : '',
-      all && skipped.folders ? `${skipped.folders} generated folder${skipped.folders === 1 ? '' : 's'} such as node_modules or .git` : ''
+      all && skipped.folders ? generatedFolders(skipped.folders) : ''
     ].filter(Boolean)
   const note = (all: boolean): string =>
     (notSearched(all).length ? `\n(Not searched: ${notSearched(all).join('; ')}.)` : '') +
@@ -731,7 +786,8 @@ export async function deletePath(
     }
     // Deeper ones too, however big the folder is, but not in installed packages (the owner is asked, and they can be installed again).
     if (st.isDirectory() && !SKIP_DIRS.has(basename(target.abs).toLowerCase())) {
-      for await (const { abs, entry } of walkFiles(target.abs, undefined, Infinity)) {
+      // Build folders are looked through too: this is about what Undo can't bring back, not about what is worth a search.
+      for await (const { abs, entry } of walkFiles(target.abs, undefined, Infinity, (name) => SKIP_DIRS.has(name.toLowerCase()))) {
         if (entry.name.toLowerCase() !== '.git') continue
         return fail(`${target.rel}/ holds a git repository of its own in ${toRel(root, dirname(abs))}/ (it has a .git), so it is not deleted. Ask the owner to delete it if it really should go.`)
       }

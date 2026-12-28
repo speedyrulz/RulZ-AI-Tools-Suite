@@ -2,6 +2,7 @@
 // path first; this file takes the path as it is.
 import { promises as fs } from 'node:fs'
 import { basename, join, parse, resolve } from 'node:path'
+import type { PdfJob } from './extract'
 import type { PdfReader } from './reader'
 import {
   MAX_PAGE_CHARS,
@@ -12,6 +13,7 @@ import {
   renderSearch,
   RESULT_BUDGET
 } from './text'
+import { MAX_KEPT_CHARS, type PdfTextCache } from './textCache'
 
 export const MAX_PDF_BYTES = 200 * 1024 * 1024
 
@@ -88,16 +90,26 @@ function wholeNumber(v: unknown, what: string): number | undefined {
   return n
 }
 
-export async function readPdfTool(full: string, args: { pages?: unknown; query?: unknown; offset?: unknown }, reader: PdfReader | undefined, signal?: AbortSignal): Promise<Out> {
+/** `texts`: keeps what was read, so that another look into the same file, as long as it is unchanged, doesn't read it again. */
+export async function readPdfTool(
+  full: string,
+  args: { pages?: unknown; query?: unknown; offset?: unknown },
+  reader: PdfReader | undefined,
+  signal?: AbortSignal,
+  texts?: PdfTextCache
+): Promise<Out> {
   if (!reader) return fail('PDF reading is not available here.')
   let real: string
   let size: number
+  /** This file as it is now. */
+  let version: string
   try {
     real = await localFile(full)
     const st = await fs.stat(real)
     if (st.isDirectory()) return fail(`"${full}" is a folder, not a PDF; use list_files.`)
     if (!st.isFile()) return fail(`"${full}" is not a regular file.`)
     size = st.size
+    version = [real, size, st.mtimeMs, st.ctimeMs].join('\0')
   } catch (e) {
     return fail(e instanceof Error && !(e as NodeJS.ErrnoException).code ? e.message : describe(e, full))
   }
@@ -111,15 +123,21 @@ export async function readPdfTool(full: string, args: { pages?: unknown; query?:
     const spec = args.pages === undefined || args.pages === null || args.pages === '' ? null : String(args.pages).trim()
     if (offset && query) throw new PdfProblem('range', 'offset and query cannot be combined: offset continues reading a long page.')
     if (query.length > MAX_QUERY_CHARS) throw new PdfProblem('range', `query can be at most ${MAX_QUERY_CHARS} characters long.`)
-    const bytes = await fs.readFile(real)
-    if (bytes.length > MAX_PDF_BYTES) return fail(`"${full}" is larger than ${mb(MAX_PDF_BYTES)}; read_pdf reads PDFs of up to ${mb(MAX_PDF_BYTES)}.`)
-    if (!hasPdfMagic(bytes)) return fail(`"${full}" is not a PDF file (it does not start with %PDF-).`)
+    const job: PdfJob = query
+      ? { type: 'search', pages: spec, query, ...(texts ? { keepChars: MAX_KEPT_CHARS } : {}) }
+      : { type: 'pages', pages: spec, maxChars: RESULT_BUDGET + Math.min(offset ?? 0, MAX_PAGE_CHARS) }
+    let r = signal?.aborted ? null : (texts?.answer(version, job) ?? null)
+    if (!r) {
+      const bytes = await fs.readFile(real)
+      if (bytes.length > MAX_PDF_BYTES) return fail(`"${full}" is larger than ${mb(MAX_PDF_BYTES)}; read_pdf reads PDFs of up to ${mb(MAX_PDF_BYTES)}.`)
+      if (!hasPdfMagic(bytes)) return fail(`"${full}" is not a PDF file (it does not start with %PDF-).`)
+      r = await reader.run(bytes, job, signal)
+      texts?.keep(version, r)
+    }
     const name = basename(full)
     if (query) {
-      const r = await reader.run(bytes, { type: 'search', pages: spec, query }, signal)
       return { text: renderSearch({ name, pageCount: r.pageCount, title: r.title }, query, spec ?? '', r.hits ?? [], r.searched ?? 0), isError: false }
     }
-    const r = await reader.run(bytes, { type: 'pages', pages: spec, maxChars: RESULT_BUDGET + Math.min(offset ?? 0, MAX_PAGE_CHARS) }, signal)
     const asked = parsePageRange(spec, r.pageCount)
     const out = renderPages({ name, pageCount: r.pageCount, title: r.title }, asked, r.pages ?? [], { offset })
     return { text: out.text, isError: false }

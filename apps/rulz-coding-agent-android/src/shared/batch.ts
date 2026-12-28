@@ -6,9 +6,6 @@ export const BATCH_ITEM_STATUSES: readonly BatchItemStatus[] = ['pending', 'runn
 
 export const DEFAULT_BATCH_OPTIONS: BatchOptions = { family: '', onlyUnsolved: false, maxTasks: 0, attempts: 1, minutesPerTask: 30, skills: false }
 
-/** Tool replies to approval questions in a batch task: nobody is watching, so they are approved. */
-export const BATCH_APPROVAL_NOTE = 'Approved automatically: this task is part of a batch run.'
-
 const clampInt = (v: unknown, min: number, max: number, fallback: number): number => {
   const n = typeof v === 'number' && Number.isFinite(v) ? Math.round(v) : fallback
   return Math.min(max, Math.max(min, n))
