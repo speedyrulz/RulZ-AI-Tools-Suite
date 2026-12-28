@@ -26,6 +26,7 @@ from starlette.responses import Response
 from rulztrainer import modelcard as MC
 
 from .answers import JSONResponse
+from .common import as_dict
 from .runs import contained
 from .security import ApiError
 from .subruns import NO_SETTINGS, card_name_problem, is_subrun
@@ -99,11 +100,6 @@ def register(api, ui, *, json_body, send_file, inline_types: dict, file_headers:
 
     def bad(message: str, code: str = "bad_request") -> ApiError:
         return ApiError(400, code, message)
-
-    def as_dict(body) -> dict:
-        if not isinstance(body, dict):
-            raise bad("The body must be a JSON object.")
-        return body
 
     def only(body: dict, allowed: set) -> None:
         extra = sorted(set(body) - allowed)

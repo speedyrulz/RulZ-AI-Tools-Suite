@@ -25,6 +25,7 @@ from rulztrainer import votes
 
 from .answers import JSONResponse
 from . import blindpairs
+from .common import as_dict
 from .runs import contained
 from .security import ApiError
 
@@ -424,11 +425,6 @@ def register(api, ui, *, json_body, error, send_file, inline_types: dict, file_h
 
     def failed(e: BlindError) -> Response:
         return reply({"error": e.code, "message": e.message, **e.extra}, e.status)
-
-    def as_dict(body) -> dict:
-        if not isinstance(body, dict):
-            raise ApiError(400, "bad_request", "The body must be a JSON object.")
-        return body
 
     def record_of(run_id) -> dict | None:
         """The Previous Runs record of a run id (`history:<id>`, or a `local:` id a record holds), else None. A race

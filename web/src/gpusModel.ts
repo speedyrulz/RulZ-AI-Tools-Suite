@@ -1030,12 +1030,6 @@ export function eventText(e: FleetEvent): string {
   return bits.length ? `${head}: ${bits.join(', ')}` : head
 }
 
-/** New events laid after the ones held (by seq), the last `keep` of them. */
-export function mergeEvents(held: FleetEvent[], fresh: FleetEvent[], keep = 60): FleetEvent[] {
-  const seen = new Set(held.map((e) => e.seq))
-  return [...held, ...fresh.filter((e) => !seen.has(e.seq))].slice(-keep)
-}
-
 // ---------------------------------------------------------------- this PC
 
 export function diskLines(rows: { label: string; free: number; total: number }[] | null | undefined): { label: string; text: string; usedFrac: number }[] {

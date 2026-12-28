@@ -69,6 +69,10 @@ RUN_INLINE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/j
                     ".txt": "text/plain; charset=utf-8", ".yaml": "text/plain; charset=utf-8",
                     ".yml": "text/plain; charset=utf-8", ".csv": "text/plain; charset=utf-8"}
 RUN_FILE_HEADERS = {**NO_STORE, "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "sandbox"}
+# a run's or a test's pictures, clips and sounds: the browser keeps them, and asks each time whether its copy is still
+# the file (the ETag), so coming back to a page does not download them all again
+RUN_MEDIA_HEADERS = {**RUN_FILE_HEADERS, "Cache-Control": "private, no-cache"}
+GRID_SIZES = (640,)  # ?w= of a picture: the copies a grid can ask for, by their long side in px (Hooks.grid_picture)
 # phase 6: the routes that take a run id in their path and answer for a run on a vast.ai instance (a `fleet:` id),
 # each through the relay explicitly (remoterun.py); every other such route refuses one (remote_gate), whichever
 # module adds it, now or later (tests/test_app_remote_runs.py walks the route table)
@@ -167,6 +171,21 @@ def send_file(path: Path, request: Request, media_type: str, headers: dict, down
     if etag and _etag_matches(request.headers.get("if-none-match"), etag):
         return Response(status_code=304, headers={"ETag": etag, **headers})
     return resp
+
+
+def media_sender(hooks: Hooks):
+    """send_media(path, request, media_type, folder, w): a file of a run or a test for the page. A picture, clip or sound
+    is sent with RUN_MEDIA_HEADERS, any other file with RUN_FILE_HEADERS. With `w` one of GRID_SIZES a picture that has
+    a small copy (Hooks.grid_picture, kept for `folder`) is sent as that copy; every other `w` means the file itself."""
+    def send_media(path: Path, request: Request, media_type: str, folder: Path | None, w: int = 0) -> Response:
+        headers = RUN_MEDIA_HEADERS if media_type.startswith(("image/", "video/", "audio/")) else RUN_FILE_HEADERS
+        if w in GRID_SIZES and folder is not None and hooks.grid_picture is not None and media_type.startswith("image/"):
+            small = hooks.grid_picture(path, folder, w)
+            if small is not None:
+                return send_file(small, request, "image/jpeg", headers)
+        return send_file(path, request, media_type, headers)
+
+    return send_media
 
 
 class AppRoutes:
@@ -392,8 +411,11 @@ def mount(app, hooks: Hooks, dist_dir: Path | None = None, tailscale_url: str | 
             return Response(status_code=304, headers=headers)
         return Response(body, media_type="application/json", headers=headers)
 
+    send_media = media_sender(hooks)
+
     @api.get("/runs/{run_id}/files/{path:path}")
-    def api_run_file(run_id: str, path: str, request: Request) -> Response:
+    def api_run_file(run_id: str, path: str, request: Request, w: int = 0) -> Response:
+        """A file of the run (?w=640: a picture's small copy for a grid, media_sender)."""
         run = ui.resolver.resolve_any(run_id)  # (a race configuration serves only its own files)
         if run is not None and run.kind == "fleet":  # (opted in: a kept copy, or fetched in the background)
             return remoterun.file_response(ui, run, path, request, send_file, error)
@@ -401,8 +423,9 @@ def mount(app, hooks: Hooks, dist_dir: Path | None = None, tailscale_url: str | 
         if f is None:
             return error(404, "run", "No such file in this run.")
         media = RUN_INLINE_TYPES.get(Path(f.name).suffix.lower())
-        return send_file(f.path, request, media or "application/octet-stream", RUN_FILE_HEADERS,
-                         download=media is None)
+        if media is None:
+            return send_file(f.path, request, "application/octet-stream", RUN_FILE_HEADERS, download=True)
+        return send_media(f.path, request, media, run.disk_folder(), w)
 
     @api.get("/draft")
     def api_draft() -> Response:
@@ -415,12 +438,13 @@ def mount(app, hooks: Hooks, dist_dir: Path | None = None, tailscale_url: str | 
         status, out = ui.draft().patch(body)
         return JSONResponse(out, status_code=status, headers=NO_STORE)
 
-    runroutes.register(api, ui, json_body=json_body, error=error, send_file=send_file, inline_types=RUN_INLINE_TYPES,
-                       file_headers=RUN_FILE_HEADERS, no_store=NO_STORE)
+    runroutes.register(api, ui, json_body=json_body, error=error, send_file=send_file, send_media=send_media,
+                       inline_types=RUN_INLINE_TYPES, file_headers=RUN_FILE_HEADERS, no_store=NO_STORE)
     blind.register(api, ui, json_body=json_body, error=error, send_file=send_file, inline_types=RUN_INLINE_TYPES,
                    file_headers=RUN_FILE_HEADERS, no_store=NO_STORE)
-    testroutes.register(api, ui, json_body=json_body, error=error, send_file=send_file, inline_types=RUN_INLINE_TYPES,
-                        file_headers=RUN_FILE_HEADERS, no_store=NO_STORE)  # after blind: it opens blind sessions
+    testroutes.register(api, ui, json_body=json_body, error=error, send_file=send_file, send_media=send_media,
+                        inline_types=RUN_INLINE_TYPES, file_headers=RUN_FILE_HEADERS,
+                        no_store=NO_STORE)  # after blind: it opens blind sessions
     trainroutes.register(api, ui, json_body=json_body, read_json=read_json, no_store=NO_STORE)
     runactions.register(api, ui, json_body=json_body, no_store=NO_STORE)
     linkroutes.register(api, ui, json_body=json_body, no_store=NO_STORE)

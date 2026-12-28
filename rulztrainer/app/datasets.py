@@ -428,7 +428,8 @@ class Datasets:
         self.locks = Locks()
         self._extras: dict = {}  # (key, control folder) -> (folder stamp, thumbnails, videos, recordings)
         self._extras_lock = threading.Lock()
-        self._media: OrderedDict = OrderedDict()  # (key, control folder) -> (folder stamp, media lists), newest last
+        # (key, control folder) -> [folder stamp, media lists, edit pairs or None until asked for], newest last
+        self._media: OrderedDict = OrderedDict()
         self._media_lock = threading.Lock()
         self._known: tuple | None = None  # (monotonic time, the datasets folder's change time, owned entries)
         self._known_lock = threading.Lock()
@@ -655,13 +656,30 @@ class Datasets:
                     self._media.move_to_end(slot)
                     return tuple(list(part) for part in held[1])
         found = tuple(self.api.media(folder, cdir))
-        if stamp is not None:
-            with self._media_lock:
-                self._media[slot] = (stamp, tuple(list(part) for part in found))
-                self._media.move_to_end(slot)
-                while len(self._media) > MEDIA_KEPT:
-                    self._media.popitem(last=False)
+        with self._media_lock:
+            if stamp is None:  # (part of the folder cannot be read: _pairs_of must not take an earlier look's pairs)
+                self._media.pop(slot, None)
+                return found
+            self._media[slot] = [stamp, tuple(list(part) for part in found), None]
+            self._media.move_to_end(slot)
+            while len(self._media) > MEDIA_KEPT:
+                self._media.popitem(last=False)
         return found
+
+    def _pairs_of(self, entry: dict, cdir: str, imgs: list) -> dict | None:
+        """api.edit_pairs of the folder with `imgs`, _media_of's pictures of just now: kept beside those lists for as
+        long as they are, since the control folder lies inside the dataset (webui.resolve_control_dir), so the
+        folder's stamp covers it. The answer is a copy, never shared."""
+        with self._media_lock:
+            held = self._media.get((entry["key"], cdir))
+            if held is not None and held[1][0] != imgs:  # (changed since, or not kept: worked out for this request)
+                held = None
+            pairs = None if held is None else held[2]
+        if pairs is None:
+            pairs = self.api.edit_pairs(entry["abs"], cdir, imgs)
+            if held is not None:
+                held[2] = pairs
+        return pairs and {k: list(v) if isinstance(v, list) else v for k, v in pairs.items()}
 
     def listing(self) -> list[dict]:
         side = draft_side(self.ui)
@@ -810,7 +828,9 @@ class Datasets:
 
         flags = Scans(self).flags(e, cdir)
         moved = show == "moved"
-        found = self.set_aside(e) if moved else [(rel_name(p, folder), p) for p in imgs]
+        plain = show == "all" and not q  # (nothing to look for: only the page's own pictures are named)
+        shown = imgs[offset:offset + limit] if plain else imgs
+        found = self.set_aside(e) if moved else [(rel_name(p, folder), p) for p in shown]
         if show == "flagged":
             found = [(n, p) for n, p in found if n in flags]
         if q or show == "no_caption":
@@ -823,7 +843,7 @@ class Datasets:
                     continue
                 kept.append((n, p))
             found = kept
-        page = found[offset:offset + limit]
+        page, matching = (found, len(imgs)) if plain else (found[offset:offset + limit], len(found))
         refs = {k: {path_key(p, self.base) for p in side[k]} for k in ("face_refs", "body_refs")}
         looks = {} if moved else look_map(folder, [n for n, _ in page])
         pics = []
@@ -839,8 +859,8 @@ class Datasets:
                          "look": looks.get(name), "flags": [] if moved else flags.get(name, []),
                          **self.ignored(folder, img),
                          **({"moved": True} if moved else {})})
-        pairs = api.edit_pairs(folder, cdir, imgs)
-        out = {"total": len(imgs), "matching": len(found), "offset": offset, "pictures": pics,
+        pairs = self._pairs_of(e, cdir, imgs)
+        out = {"total": len(imgs), "matching": matching, "offset": offset, "pictures": pics,
                "pairs": {k: pairs[k] for k in ("control_dir", "missing", "duplicates")} if pairs else None,
                "videos": len(vids), "recordings": len(sounds), "json_captions": wins, "family": side["family"]}
         if note:

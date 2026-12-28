@@ -160,10 +160,18 @@ across restarts, and never holds a file path.
     device name, more than 1024 characters.
   - The path must then exist, be a file, and resolve (all links followed) inside the run's resolved folder; a symlink
     or junction that leads out is 404. A fleet run is always 404 in release 1.
-- Run files are sent with `Cache-Control: no-store`, `X-Content-Type-Options: nosniff` and
-  `Content-Security-Policy: sandbox`, an ETag (a matching `If-None-Match` gets 304). Images, video, audio, `.json`
+- Run files are sent with `X-Content-Type-Options: nosniff`, `Content-Security-Policy: sandbox` and an ETag (a matching
+  `If-None-Match` gets 304). `Cache-Control`: `private, no-cache` for images, video and audio, the kept ones and a
+  test's pictures too (the browser keeps them and asks each time whether they changed), `no-store` for every other
+  file, for a Blind compare's pictures and for a run on an instance. Images, video, audio, `.json`
   and text files (`.log`, `.txt`, `.jsonl`, `.yaml`, `.yml`, `.csv` as `text/plain`) are shown inline; every other
   type (HTML, SVG, safetensors ...) is sent as an attachment (`application/octet-stream`).
+- `?w=640` on a picture of `/runs/{id}/files/...` or `/tests/{where}/{id}/img/...`: its small copy for a grid, a JPEG
+  that fits 640 px (`Hooks.grid_picture`: webui's `sample_thumb`, kept in the job's or the test's
+  `.rulz_cache/thumbs`, on a vast.ai instance in `output/_crops/thumbs`). 640 is the only size. The file itself is
+  sent for any other number, and when there is no copy: a picture that is not larger, is transparent, moves or cannot
+  be read, any other type, and a run on an instance. The page asks for it in Pictures, Compare and a test's results
+  while a tile is no larger than about 800 device pixels (`web/src/TileImg.tsx`); the viewer takes the file.
 - The resolver (`rulztrainer/app/runs.py`) gives the API objects with operations (`summary`, `status`, `log_tail`,
   `list_files`, `open_file`), never folder paths, so a remote resolver can answer the same calls in phase 6.
 

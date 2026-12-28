@@ -70,14 +70,6 @@ def expert_file(path, expert: str) -> Path:
     return p.with_name(f"{stem}{EXPERT_SUFFIXES[expert]}{SUFFIX}")
 
 
-def checkpoint_files(path, experts=None) -> list[Path]:
-    """The files a checkpoint named as a single file is saved as: [path] (experts None or empty), else one per expert
-    in `experts` order."""
-    if not experts:
-        return [Path(path)]
-    return [expert_file(path, e) for e in experts]
-
-
 def parse(name, prefix: str | None = None, job: str | None = None) -> CheckpointFile | None:
     """A LoRA file name (or path) read as a checkpoint; None for a file that is not a .safetensors. prefix: the job
     name with its tag (<job><tag>): the stem must start with it, and the stem that is the prefix alone is the final
@@ -153,13 +145,6 @@ def existing(path) -> list[Path]:
     if p.is_file():
         return [p]
     return [f for f in (expert_file(p, e) for e in EXPERTS) if f.is_file()]
-
-
-def first_existing(path) -> Path | None:
-    """One file of a checkpoint named as a single file (to read its metadata: an expert pair's files carry the same
-    step and scores), None when none is on disk."""
-    found = existing(path)
-    return found[0] if found else None
 
 
 PAIR_ID_KEY, PAIR_STEP_KEY = "rz_pair_id", "rz_pair_step"  # the metadata one save stamps on every file of a pair

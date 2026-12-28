@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   canDestroy, changedCount, DESTROY_START, destroyBody, destroyReducer, destroyWhyNot, errorText, eventText, fitBadge, groupFilters, instanceMenu, isLocalOnlyError, leftover, removeLabel,
-  isRunGoing, LOCAL_REASON, localGate, marginMark, mergeEvents, needsText, newStartKey, orderOffers, overlayFleet, PressKeys, pressNote, pressOutcome, rebootAsk,
+  isRunGoing, LOCAL_REASON, localGate, marginMark, needsText, newStartKey, orderOffers, overlayFleet, PressKeys, pressNote, pressOutcome, rebootAsk,
   applyOverrides, chainedPoll, releasedRemoved, removedExpired, REMOVED_HOLD_MS, REMOVED_MAX, placeholderInstance, settledPending, STARTING_GIVE_UP_MS, rentGate, rentLockAfter, isRentOpen, RENT_SENDING, RENT_UNSETTLED, runIdFor, runLine, spendNotes, START_KEY_RE, stateLook, updateLines, updateNeedsDiscard, watchText, downloadRows
 } from './gpusModel'
 import type { DestroyCheck, DestroyState, FilterDef, FleetTopic, Offer, SpendAnswer, VastInstance } from './gpusModel'
@@ -623,12 +623,9 @@ describe('automation', () => {
     const rows = downloadRows({ download: { logs: 'during', probes: 'end' }, every: 300, kinds: { logs: 'Logs', probes: 'Probes', states: 'State' }, modes: { off: 'Never' }, states_modes: { auto: 'Auto' }, folder: '', going: [] })
     expect(rows).toEqual([{ kind: 'logs', label: 'Logs', mode: 'during' }, { kind: 'probes', label: 'Probes', mode: 'end' }, { kind: 'states', label: 'State', mode: 'auto' }])
   })
-  it('puts a watch and an event in a sentence and merges events by seq', () => {
+  it('puts a watch and an event in a sentence', () => {
     expect(watchText({ id: 'w1', metric: 'face_ema', op: 'below', value: 0.5, job: 'krea', instance: 4242, repeat: false, note: 'check' })).toBe('face ema below 0.5 (job krea, instance 4242), once: check')
     expect(eventText({ seq: 1, kind: 'run_failed', job: 'krea', instance: 4242, error: 'out of memory' })).toBe('Run failed: krea, instance 4242, out of memory')
     expect(eventText({ seq: 2, kind: 'watch', metric: 'loss', op: 'above', value: 1, actual: 1.4 })).toBe('A watch fired: loss above 1 (now 1.4)')
-    const held = [{ seq: 1 }, { seq: 2 }]
-    expect(mergeEvents(held, [{ seq: 2 }, { seq: 3 }]).map((e) => e.seq)).toEqual([1, 2, 3])
-    expect(mergeEvents(held, [{ seq: 3 }, { seq: 4 }], 3).map((e) => e.seq)).toEqual([2, 3, 4])
   })
 })

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
   agreementRows, BlindAnswer, BlindOption, blindReduce, BlindState, canVote, defaultSides, doneLines, forgetText, keyChoice, keptNote,
-  needsReveal, nearestStep, NO_COUNTS, rowRunId, shownNames, sidesProblem, staleAnswer, startState, votesNote, VotesAnswer
+  needsReveal, nearestStep, NO_COUNTS, rowRunId, shownNames, sidesProblem, staleAnswer, startState, VotesAnswer
 } from './blindModel'
 
 const pair = (n: number) => ({ id: `p${n}`, label: 'Face probe, seed 1', x_img: `/x${n}`, y_img: `/y${n}` })
@@ -214,11 +214,6 @@ describe('Your votes', () => {
     const a = answerOf({ agreement: { ...answerOf().agreement, combined: { n: 4, agree: 3, share: 0.75, share_text: '75%' }, face: { n: 2, agree: 1, share: 0.5, share_text: '50%' } } })
     expect(agreementRows(a)).toEqual([{ scorer: 'Face', n: 2, agree: 1, share: '50%' }, { scorer: 'Combined', n: 4, agree: 3, share: '75%' }])
     expect(agreementRows(null)).toEqual([])
-  })
-  it('words the note like the classic', () => {
-    expect(votesNote(answerOf())).toBe('No blind votes yet. Showing the votes that involve the compared runs.')
-    expect(votesNote(answerOf({ counted: 1, all: true, unblind: 2 }))).toBe('1 blind vote counted. Showing all your votes. 2 votes with the names shown are not counted.')
-    expect(votesNote(answerOf({ counted: 3, unblind: 1 }))).toMatch(/1 vote with the names shown is not counted/)
   })
   it('names the count in the forget question', () => {
     expect(forgetText(37)).toBe('Forget all 37 votes? This also forgets Test LoRAs votes and cannot be undone.')

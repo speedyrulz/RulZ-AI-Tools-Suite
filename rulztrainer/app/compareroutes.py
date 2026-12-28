@@ -30,6 +30,7 @@ from starlette.responses import Response
 from rulztrainer import averaging, history
 
 from .answers import JSONResponse
+from .common import as_dict, need_confirm, num_float as _num
 from .runs import Run, contained
 from .security import ApiError
 from .subruns import NO_SETTINGS, RELAY_SOUP, is_subrun, output_name_ok, race_facts
@@ -129,18 +130,6 @@ class AverageJobs:
         return [v for v in (self.view(j) for j in reversed(ids)) if v is not None]
 
 
-def _num(value) -> float | None:
-    import math
-
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return None
-    try:
-        f = float(value)
-    except OverflowError:  # (a whole number no float holds)
-        return None
-    return f if math.isfinite(f) else None
-
-
 def _round(value, nd: int = 4):
     f = _num(value)
     return None if f is None else round(f, nd)
@@ -151,7 +140,6 @@ def register(api, ui, *, json_body, no_store: dict) -> None:
     jobs = AverageJobs()
     keys = StartKeys(keep_for=ANSWERS_KEPT_FOR)
     ui.average_jobs = jobs  # (tests reach them through ui)
-    ui.soup_run_keys = keys
 
     def reply(data, status: int = 200) -> Response:
         return JSONResponse(data, status_code=status, headers=no_store)
@@ -163,11 +151,6 @@ def register(api, ui, *, json_body, no_store: dict) -> None:
         if hook is None:
             raise ApiError(503, "unavailable", f"{what} is not available here.")
         return hook
-
-    def as_dict(body) -> dict:
-        if not isinstance(body, dict):
-            raise bad("The body must be a JSON object.")
-        return body
 
     def only(body: dict, allowed: set) -> None:
         extra = sorted(set(body) - allowed)
@@ -645,10 +628,6 @@ def register(api, ui, *, json_body, no_store: dict) -> None:
         if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 4096:
             raise bad("rank: a whole number from 0 (exact) to 4096.")
         return value
-
-    def need_confirm(body: dict, what: str) -> None:
-        if body.get("confirm") is not True:
-            raise bad(f"Send {{\"confirm\": true}} to {what}.")
 
     def result_of(run: Run, kind: str, note: str | None = None):
         """What a finished job answers: the new file (its name, its address among the run's files) and the report.

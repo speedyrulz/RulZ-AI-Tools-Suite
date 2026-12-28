@@ -340,12 +340,10 @@ describe('the Compare chart', () => {
     { id: 'b', name: 'Beta', slot: 2, data: [[0, 12], [100, 20]], missing: '' },
     { id: 'c', name: 'Gamma', slot: 3, data: [[0, 11], [100, 51]], missing: '' }
   ]
-  it('draws each run in its slot colour and pattern with a marker at the step', () => {
-    const o = compareOption({ kind: KINDS[0], lines, step: 60, maxStep: 100 }, colors) as { series: { name: string; lineStyle: { color: string; type: unknown }; markLine?: { data: { xAxis: number }[] } }[] }
+  it('draws each run in its slot colour and pattern', () => {
+    const o = compareOption({ kind: KINDS[0], lines, maxStep: 100 }, colors) as { series: { name: string; lineStyle: { color: string; type: unknown } }[] }
     expect(o.series.map((s) => s.lineStyle.color)).toEqual(['c1', 'c2', 'c3'])
     expect(o.series.map((s) => JSON.stringify(s.lineStyle.type))).toEqual(['"solid"', JSON.stringify(dashType('long')), JSON.stringify(dashType('short'))])
-    expect(o.series[0].markLine?.data[0].xAxis).toBe(60)
-    expect(o.series.filter((s) => s.markLine)).toHaveLength(1)
   })
   it('names a line at its end only when the ends are apart', () => {
     expect(labelFlags(lines.map((l) => ({ ...l, data: l.data.map((p) => [...p]) })))).toEqual([false, true, false])
@@ -357,7 +355,7 @@ describe('the Compare chart', () => {
       { id: 'b', name: 'Finished, probes every 50', slot: 2, data: [[200, 64], [300, 80]], missing: '' },
       { id: 'c', name: 'Live', slot: 3, data: [[0, 41], [120, 49]], missing: '' }
     ]
-    const o = compareOption({ kind: KINDS[2], lines: idn, step: 100, maxStep: 400 }, colors) as { series: { endLabel?: unknown }[] }
+    const o = compareOption({ kind: KINDS[2], lines: idn, maxStep: 400 }, colors) as { series: { endLabel?: unknown }[] }
     expect(o.series.map((s) => !!s.endLabel)).toEqual([false, false, true])
     // far apart in height: both are named; same height but far apart along x: both are named
     expect(labelFlags([{ ...idn[0], data: [[0, 10], [300, 85]] }, { ...idn[1], data: [[0, 10], [300, 20]] }], { plotH: 170, plotW: 260, fontSize: 11, yMin: 0, maxX: 400 })).toEqual([true, true])

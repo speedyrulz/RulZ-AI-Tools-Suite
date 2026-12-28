@@ -44,6 +44,7 @@ from starlette.responses import Response
 from .answers import JSONResponse
 from . import state as app_state
 from . import vastmodel as V
+from .common import as_dict, need_confirm
 from .security import ApiError, is_local_viewer, local_only, register_local_only
 from .testroutes import START_KEY_RE, StartKeys
 
@@ -359,15 +360,6 @@ def register(api, ui, *, json_body, no_store: dict, vast: VastHooks | None = Non
 
     def reply(data, status: int = 200) -> Response:
         return JSONResponse(data, status_code=status, headers=no_store)
-
-    def as_dict(body) -> dict:
-        if not isinstance(body, dict):
-            raise ApiError(400, "bad_request", "The body must be a JSON object.")
-        return body
-
-    def need_confirm(body: dict, what: str) -> None:
-        if body.get("confirm") is not True:
-            raise ApiError(400, "bad_request", f"Send {{\"confirm\": true}} to {what}.")
 
     def services() -> VastHooks:
         if given is None:

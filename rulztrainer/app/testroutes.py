@@ -17,7 +17,6 @@ on disk and starts one background check of that test (RemoteFollower) at most ev
 from __future__ import annotations
 
 import json
-import math
 import re
 import secrets
 import threading
@@ -35,6 +34,7 @@ from rulztrainer.triggers import run_trigger
 from .answers import JSONResponse
 from . import actions, blindpairs
 from .blind import BlindError
+from .common import as_dict, need_confirm, num_float as _num
 from .runs import FolderRun, contained
 from .security import ApiError
 
@@ -128,16 +128,6 @@ def _label(value, limit: int = TEXT_MAX) -> str:
 def _id(value, pattern=None) -> str | None:
     """A string id (None for anything else: a list or a dict from a hostile file is never compared or hashed)."""
     return value if isinstance(value, str) and (pattern is None or pattern.match(value)) else None
-
-
-def _num(value) -> float | None:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return None
-    try:
-        f = float(value)
-    except OverflowError:  # (a whole number no float holds)
-        return None
-    return f if math.isfinite(f) else None
 
 
 def _int(value) -> int | None:
@@ -1053,7 +1043,7 @@ def test_view(T, t: TestFolder, follower) -> dict:
 # ---------------------------------------------------------------- the routes
 
 
-def register(api, ui, *, json_body, error, send_file, inline_types: dict, file_headers: dict,
+def register(api, ui, *, json_body, error, send_file, send_media, inline_types: dict, file_headers: dict,
              no_store: dict) -> None:
     hooks = ui.hooks
     state = {"follower": None, "downloads": None, "starts": None}
@@ -1094,15 +1084,6 @@ def register(api, ui, *, json_body, error, send_file, inline_types: dict, file_h
 
     def reply(data, status: int = 200) -> Response:
         return JSONResponse(data, status_code=status, headers=no_store)
-
-    def as_dict(body) -> dict:
-        if not isinstance(body, dict):
-            raise ApiError(400, "bad_request", "The body must be a JSON object.")
-        return body
-
-    def need_confirm(body: dict, what: str) -> None:
-        if body.get("confirm") is not True:
-            raise ApiError(400, "bad_request", f"Send {{\"confirm\": true}} to {what}.")
 
     def target_of(T, target) -> str | None:
         """None for This PC, else an instance id this PC can send a test to (400 for anything else)."""
@@ -1960,7 +1941,8 @@ def register(api, ui, *, json_body, error, send_file, inline_types: dict, file_h
         return reply({"stopping": True, "message": redact(text)})
 
     @api.get("/tests/{where}/{tid}/img/{rel:path}")
-    def api_test_img(where: str, tid: str, rel: str, request: Request) -> Response:
+    def api_test_img(where: str, tid: str, rel: str, request: Request, w: int = 0) -> Response:
+        """A picture of a test (?w=640: its small copy for the grid, api.media_sender)."""
         T = tester()
         where = parse_where(where)
         root = T.tests_root(None if where == PC else where)
@@ -1968,7 +1950,7 @@ def register(api, ui, *, json_body, error, send_file, inline_types: dict, file_h
         media = inline_types.get(f.suffix.lower()) if f is not None else None
         if f is None or media is None or not media.startswith("image/"):
             return error(404, "not_found", "No such picture.")
-        return send_file(f, request, media, file_headers)
+        return send_media(f, request, media, Path(root) / tid, w)
 
     @api.get("/tests/{where}/{tid}/file/{kind}")
     def api_test_file(where: str, tid: str, kind: str, request: Request, page: int = 1) -> Response:

@@ -440,11 +440,6 @@ class QuantWeight:
         return n
 
 
-def stabilizer_bytes(rows: int, cols: int, rank: int) -> int:
-    """Bytes the stabilizer adds to one [rows, cols] nvfp4 weight: its two bf16 factors."""
-    return 2 * min(rank, rows, cols) * (rows + cols) if rank > 0 else 0
-
-
 def quantize_rows(read, rows: int, cols: int, fmt: str, group: int = 256, device=None,
                   stabilizer_rank: int = 0) -> QuantWeight:
     """quantize_weight of the [rows, cols] weight that read(start, stop) returns a row range of, a row chunk at a time

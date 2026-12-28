@@ -685,28 +685,9 @@ MAPS_CACHE_KEEP = 4
 
 
 def _read_maps(d: Path) -> dict | None:
-    """The maps of a folder holding probes.json and maps.jsonl (trainmaps.read's shape, for any folder)."""
-    try:
-        meta = json.loads((d / "probes.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    by: dict[int, dict] = {}
-    number = trainmaps.shared_floats()  # these maps stay in _maps_cache
-    try:
-        with open(d / "maps.jsonl", encoding="utf-8") as f:
-            for line in f:
-                try:
-                    row = json.loads(line, parse_float=number)
-                    by[int(row.get("step", 0))] = row
-                except (ValueError, TypeError):
-                    continue  # a line still being written
-    except OSError:
-        pass
-    return {"probes": meta.get("probes") or [], "sigmas": meta.get("sigmas") or [0.25, 0.5, 0.75],
-            "words": meta.get("words") or [],
-            "captures": [{"step": s, "epoch": by[s].get("epoch"), "maps": by[s].get("maps") or {},
-                          "bleed": by[s].get("bleed")} for s in sorted(by)],
-            **({"sigma_labels": meta["sigma_labels"]} if meta.get("sigma_labels") else {})}
+    """The maps of a folder (trainmaps.read_dir) without its path, which is never sent out."""
+    data = trainmaps.read_dir(d)
+    return None if data is None else {k: v for k, v in data.items() if k != "dir"}
 
 
 def maps_answer(run: Run, step: int | None = None) -> dict:
