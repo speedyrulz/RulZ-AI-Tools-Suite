@@ -15,6 +15,7 @@ import io
 import logging
 import os
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from functools import lru_cache
 from pathlib import Path
@@ -276,6 +277,22 @@ def keep_last():
         yield
     finally:
         _KEPT.last = before
+
+
+READ_THREADS = 4  # how many pictures on_threads works on at once: each one is in memory at its full size
+
+
+def on_threads(fn, items) -> list:
+    """[fn(item) for item in items], several at once. Pillow decodes, resizes and compresses without holding Python's
+    lock, so work that reads many pictures one by one (a report's renders, a finished run's clarity) takes the time of
+    its cores instead of one. The answers keep the items' order and the first error is raised, as in the plain loop;
+    fn must not touch what the others change."""
+    items = list(items)
+    n = min(READ_THREADS, len(items), os.cpu_count() or 1)
+    if n < 2:
+        return [fn(item) for item in items]
+    with ThreadPoolExecutor(n, thread_name_prefix="pictures") as pool:
+        return list(pool.map(fn, items))
 
 
 def upright(path: str | Path) -> Image.Image:
