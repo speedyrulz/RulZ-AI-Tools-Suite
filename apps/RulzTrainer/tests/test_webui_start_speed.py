@@ -7,6 +7,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import types
 from pathlib import Path
 
@@ -32,7 +33,7 @@ def test_the_webui_and_its_routes_load_no_pytorch(tmp_path):
                 "from nicegui import app\n"
                 "from rulztrainer.app import api\n"
                 "api.mount(app, webui.new_ui_hooks(), classic='/classic')\n"
-                "heavy = [m for m in ('torch', 'safetensors.torch') if m in sys.modules]\n"
+                "heavy = [m for m in ('torch', 'safetensors.torch', 'huggingface_hub.hf_api') if m in sys.modules]\n"
                 "from rulztrainer.config import TrainConfig\n"
                 "arch = webui.get_arch(TrainConfig())\n"
                 "from rulztrainer import archs\n"
@@ -201,3 +202,46 @@ def test_the_routes_keep_their_checks_and_their_order(tmp_path):
         assert getattr(c, method)("/api/v1/draft").json()["error"] == "token"
     r = c.get("/api/v1/runs/fleet:31337-elena/maps")
     assert (r.status_code, r.json()["error"]) == (404, "run")
+
+
+# ---------------------------------------------------------------- huggingface_hub: with the first upload
+
+
+def test_the_model_card_names_of_the_hub(monkeypatch):
+    import huggingface_hub
+
+    from rulztrainer import modelcard
+
+    assert modelcard.HfApi is huggingface_hub.HfApi
+    assert modelcard.CommitOperationAdd is huggingface_hub.CommitOperationAdd
+    with pytest.raises(AttributeError):
+        modelcard.no_such_name  # noqa: B018
+    monkeypatch.setattr(modelcard, "HfApi", lambda token=None: ("replaced", token))
+    assert modelcard._api("t", None) == ("replaced", "t") and modelcard._api("", None) == ("replaced", None)
+    monkeypatch.setattr(modelcard, "HfApi", None)
+    with pytest.raises(modelcard.CardError, match="not installed"):
+        modelcard._api("t", None)
+
+
+def test_without_huggingface_hub_the_names_are_none(monkeypatch):
+    from rulztrainer import modelcard
+
+    for name in ("HfApi", "CommitOperationAdd"):
+        monkeypatch.setattr(modelcard, name, None)  # (kept, so that it comes back)
+        monkeypatch.delitem(vars(modelcard), name)
+    monkeypatch.setitem(sys.modules, "huggingface_hub", None)
+    assert modelcard.HfApi is None and modelcard.CommitOperationAdd is None
+    with pytest.raises(modelcard.CardError, match="not installed"):
+        modelcard.upload_card("card", "user/name", None, True, "m", {})
+
+
+def test_two_threads_ask_for_the_hub_at_once(monkeypatch):
+    from rulztrainer import modelcard
+
+    monkeypatch.setattr(modelcard, "HfApi", modelcard.HfApi)
+    monkeypatch.delitem(vars(modelcard), "HfApi")
+    got = []
+    threads = [threading.Thread(target=lambda: got.append(modelcard.HfApi)) for _ in range(8)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert len(got) == 8 and len({id(x) for x in got}) == 1
