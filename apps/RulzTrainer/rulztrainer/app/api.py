@@ -25,7 +25,7 @@ import math
 import threading
 from pathlib import Path
 
-from fastapi import APIRouter, Depends
+from fastapi import Depends
 from starlette.requests import Request
 from starlette.responses import (FileResponse, HTMLResponse, PlainTextResponse, RedirectResponse, Response)
 from starlette.websockets import WebSocket
@@ -167,6 +167,33 @@ def send_file(path: Path, request: Request, media_type: str, headers: dict, down
     if etag and _etag_matches(request.headers.get("if-none-match"), etag):
         return Response(status_code=304, headers={"ETag": etag, **headers})
     return resp
+
+
+class AppRoutes:
+    """The part of FastAPI's APIRouter the route modules use, which adds each route to the app itself, once.
+    app.include_router works every route out a second time, and newer FastAPI versions do so again after each change of
+    the app's routes, which NiceGUI makes while it starts: with some 330 routes that held up the first page."""
+
+    def __init__(self, app, prefix: str, dependencies: list):
+        self.app, self.prefix, self.dependencies = app, prefix, dependencies
+
+    def api_route(self, path: str, *, dependencies=(), **options):
+        return self.app.api_route(self.prefix + path, dependencies=[*self.dependencies, *dependencies], **options)
+
+    def get(self, path: str, **options):
+        return self.api_route(path, methods=["GET"], **options)
+
+    def post(self, path: str, **options):
+        return self.api_route(path, methods=["POST"], **options)
+
+    def put(self, path: str, **options):
+        return self.api_route(path, methods=["PUT"], **options)
+
+    def patch(self, path: str, **options):
+        return self.api_route(path, methods=["PATCH"], **options)
+
+    def delete(self, path: str, **options):
+        return self.api_route(path, methods=["DELETE"], **options)
 
 
 def _scrub_validation_errors(app) -> None:
@@ -326,7 +353,7 @@ def mount(app, hooks: Hooks, dist_dir: Path | None = None, tailscale_url: str | 
             shown = (ui.dist / "index.html").is_file()
             return RedirectResponse("/app/" if shown else classic, status_code=307, headers=NO_STORE)
 
-    pages = APIRouter(dependencies=[Depends(page_host)])
+    pages = AppRoutes(app, "", [Depends(page_host)])
 
     @pages.get("/app", include_in_schema=False)
     def app_root() -> Response:
@@ -349,7 +376,7 @@ def mount(app, hooks: Hooks, dist_dir: Path | None = None, tailscale_url: str | 
                 return ui.dist_file(f, request)
         return ui.index()
 
-    api = APIRouter(prefix="/api/v1", dependencies=[Depends(api_host), Depends(api_token), Depends(remote_gate)])
+    api = AppRoutes(app, "/api/v1", [Depends(api_host), Depends(api_token), Depends(remote_gate)])
 
     @api.get("/state")
     def api_state(request: Request) -> Response:
@@ -425,9 +452,6 @@ def mount(app, hooks: Hooks, dist_dir: Path | None = None, tailscale_url: str | 
     @api.api_route("/{rest:path}", methods=ALL_METHODS, include_in_schema=False)
     def api_unknown(rest: str) -> Response:
         return error(404, "not_found", "No such API route.")
-
-    app.include_router(pages)
-    app.include_router(api)
 
     async def api_live(websocket: WebSocket) -> None:
         await live.serve(websocket, policy=ui.policy, tokens=ui.tokens, cache=ui.cache, version=hooks.version,
