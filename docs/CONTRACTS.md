@@ -447,7 +447,8 @@ must be made for the original, unpruned model.
   did not run or did not complete).
 
 Optimizer rules (the dashboard and `mqo/optimize.py` follow the same ones; RulZ Model Merger's
-`quantOptimizer.ts` is a third port that does not know `w6a8` and drops it from `allowed`):
+`quantOptimizer.ts` is a third port with `w6a8` since Merger 0.38.0; its error budget always ranks by `rel_mse`, and it
+has no switch for made-up inputs):
 - **Score** (`metric`): `"layer"` uses `error[fmt].rel_mse`, `"model"` uses `error[fmt].model_mse`; `"auto"` means
   `model` when any layer has a `model_mse`, else `layer`. Under `model`, a layer is only moved to `w6a8` or `nvfp4`
   when that format and its starting format have a `model_mse` (else it keeps its starting format; pins still work).
