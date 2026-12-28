@@ -352,7 +352,8 @@ const remoteLoadPatchSchema = z
     reasoningEffort: z.enum(REASONING_EFFORTS as [string, ...string[]]),
     thinkingBudget: z.number().int().min(0).max(1000000).nullable(),
     mmprojOnCpu: z.boolean(),
-    draftTokens: z.number().int().min(1).max(64).nullable(),
+    // 'auto' = by the kind of draft, null = llama.cpp's own default.
+    draftTokens: z.union([z.literal('auto'), z.number().int().min(1).max(64)]).nullable(),
     draftMinTokens: z.number().int().min(0).max(64).nullable(),
     draftPMin: z.number().min(0).max(1).nullable(),
     draftSampling: z.enum(['auto', 'greedy', 'probabilistic']),

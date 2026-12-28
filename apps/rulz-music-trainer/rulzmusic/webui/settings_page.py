@@ -116,7 +116,7 @@ def _notifications_card() -> None:
                 notify_error(REMOTE_NOTE)
                 return
             if await confirm("Remove this channel?", "It is removed from this list now and is gone from the saved "
-                             "settings after you press Save.", ok_label="Remove", primary=False):
+                             "settings after you press Update channels.", ok_label="Remove", primary=False):
                 rows.remove(row)
                 row["holder"].delete()
 

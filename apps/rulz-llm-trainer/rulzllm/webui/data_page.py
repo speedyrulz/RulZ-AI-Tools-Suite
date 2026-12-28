@@ -466,7 +466,8 @@ def build() -> None:
                         if i == 0:
                             registry["sources"] = field
                         ui.button(icon="delete", on_click=lambda _e, idx=i: remove(idx), color=None) \
-                            .props("flat round dense").classes("rz-icon-btn").tooltip("Remove this source")
+                            .props('flat round dense aria-label="Remove this source"').classes("rz-icon-btn") \
+                            .tooltip("Remove this source")
 
             def remove(idx: int) -> None:
                 if len(form["sources"]) > 1:

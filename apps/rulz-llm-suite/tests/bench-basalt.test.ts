@@ -11,6 +11,7 @@ import {
   axisName,
   BASALT_AXIS_KEYS,
   BENCH_AXIS_KEYS,
+  BENCH_TEXT_KINDS,
   benchModelProblem,
   benchRequestProblem,
   comboConfig,
@@ -255,13 +256,20 @@ describe('asking a Basalt model', () => {
   })
 
   it('puts the number and the padding in the first turn, before the text to go on with', () => {
-    for (const kind of ['conversation', 'structured', 'prose'] as const) {
+    for (const kind of BENCH_TEXT_KINDS) {
       const first = kindChat(kind, '12345. ', 'PADDING $& TEXT')[0]
       expect(first.role).toBe('user')
       expect(first.content.startsWith('12345. ')).toBe(true)
       expect(first.content).toContain('PADDING $& TEXT')
     }
     expect(kindChat('structured', '1. ', 'P')).toHaveLength(1)
+  })
+
+  it('asks for a copy of the notes, and holds nothing of the copy itself', () => {
+    const [ask, ...rest] = kindChat('copy', '12345. ', 'First note. Second note.')
+    expect(rest).toEqual([])
+    expect(ask.content).toMatch(/^12345\. The notes from the workshop journal[^]*\n\nFirst note\. Second note\.\n\n\[end of the notes\]\n\nWrite the notes above again, copied word for word/)
+    expect(ask.content.trimEnd().endsWith('Write nothing but the notes.')).toBe(true)
   })
 
   it('refuses a prompt length its text does not fit in, and a server that lays out no prompt', async () => {
@@ -502,7 +510,7 @@ describe('saved runs', () => {
       expect(back).toEqual(JSON.parse(JSON.stringify(run)))
       expect(back).toMatchObject({ engine: 'basalt', engineVersion: '0.11.0', results: [{ combo: { kvFormat: 'int8', draft: 8 }, chat: { byClock: true, genTokens: { min: 128, max: 128 } } }] })
     } finally {
-      await rm(dir, { recursive: true, force: true })
+      await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
     // A run saved before Basalt: no engine, and load settings without the Basalt part.
     const { basalt: _none, ...base } = DEFAULT_LOAD_CONFIG

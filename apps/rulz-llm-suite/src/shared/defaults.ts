@@ -30,8 +30,9 @@ export const DEFAULT_LOAD_CONFIG: LoadConfig = {
   mmprojOnCpu: false,
   useDraft: true,
   draftFile: null,
-  // 2 beat llama.cpp's default of 3 in every matched run on a 26B-A4B MoE with its MTP head.
-  draftTokens: 2,
+  // By the kind of draft (AUTO_DRAFT_TOKENS). Settings saved before 0.108.0 hold the old default, 2: it cannot be told
+  // from a 2 the user typed, so it stays.
+  draftTokens: 'auto',
   draftMinTokens: null,
   draftPMin: null,
   draftSampling: 'auto',

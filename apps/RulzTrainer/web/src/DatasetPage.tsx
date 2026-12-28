@@ -125,7 +125,7 @@ function PasswordDialog({ name, onClose, local }: { name: string; onClose: () =>
         <button type="button" className="rz-btn rz-btn--secondary" disabled={busy} onClick={() => { setPw(''); onClose() }}>Cancel</button>
         <button type="button" className="rz-btn rz-btn--primary" disabled={busy} onClick={() => { void go() }}>{pw === '' ? 'Remove the password' : 'Save the password'}</button>
       </>}>
-      <label className="ds-f"><span>New password</span><input className="rz-input" type="password" autoComplete="new-password" data-autofocus value={pw} onChange={(e) => setPw(e.target.value)} /></label>
+      <label className="ds-f"><span>New password</span><input className="rz-input" type="password" autoComplete="new-password" data-autofocus value={pw} onChange={(e) => setPw(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && pw !== '' && !busy) void go() }} /></label>
       {note && <p className="ds-note"><I.Info className="rz-icon" aria-hidden />{note}</p>}
       {error && <p className="ds-err" role="alert"><I.Error className="rz-icon" aria-hidden />{error}</p>}
     </Dialog>

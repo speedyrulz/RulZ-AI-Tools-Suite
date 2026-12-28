@@ -1,9 +1,11 @@
 // The text of the load-settings benchmark's prompts. A prompt is a long padding that brings it to the chosen length,
 // between a short opening and a hand-written tail that sets up what the model writes: a chat answer, more records of a
-// JSON list, or the next part of a story. Pure, so the same prompt is built on every run and tests can read it.
+// JSON list, the next part of a story, or the padding again. Pure, so the same prompt is built on every run and tests can
+// read it.
 //
 // The padding is generated, not one sentence repeated: a prompt that repeats itself lets the model repeat it back, which
-// is the best case for speculative decoding and for Faster repeated text and so overstates both.
+// is the best case for speculative decoding and for Faster repeated text and so overstates both. The one kind that does
+// measure this best case, copying, says so by its name.
 import type { BenchTextKind } from '@shared/benchmark'
 
 /** What a kind's prompt is built from: the padding goes between the two. */
@@ -262,8 +264,21 @@ function proseTail(): string {
   return `\n\n* * *\n\n${STORY.join('\n\n')}\n\n`
 }
 
+/**
+ * The padding as notes to be written out again, ending after their first sentence, so the model goes on with the second.
+ * What it copies is the padding itself: it is as long as the prompt allows, and as it is random text, hard to guess in any
+ * other way than by copying.
+ */
+function copyFrame(): BenchFrame {
+  return {
+    before: 'The notes from the workshop journal, as they were first written down:\n\n',
+    after: `\n\n[end of the notes]\n\nThe same notes again, copied word for word from the beginning, with nothing left out and nothing changed:\n\n${benchPadding(1)}`
+  }
+}
+
 /** The text around the padding for the kinds that need no chat template. */
 export function kindFrame(kind: Exclude<BenchTextKind, 'conversation'>): BenchFrame {
+  if (kind === 'copy') return copyFrame()
   return { before: '', after: kind === 'structured' ? structuredTail() : proseTail() }
 }
 
@@ -272,6 +287,7 @@ export function kindFrame(kind: Exclude<BenchTextKind, 'conversation'>): BenchFr
 const MORE_RECORDS =
   'The list above stops after four records, but the workshop has 400 items. Write the records that follow, from id 5 on, in exactly the same format. ' +
   'Write every record out in full, without shortening the list, and write nothing but records.'
+const COPY_NOTES = 'Write the notes above again, copied word for word from the beginning, with nothing left out and nothing changed. Write nothing but the notes.'
 const MORE_STORY = 'The story above stops here. Write how it goes on, in the same style and at length, at least 4000 words. Write nothing but the story.'
 
 /**
@@ -285,12 +301,14 @@ export function promptOpening(request: number): string {
 }
 
 /**
- * One kind of text as a chat: the same opening, padding and tail that llama.cpp continues as plain text. The story and the list
- * are asked for in words, because not every model of Basalt goes on writing a reply that was begun for it. Both ask for far
- * more than a measurement writes, so that a reply rarely ends before the wanted length.
+ * One kind of text as a chat: the same opening, padding and tail that llama.cpp continues as plain text. The story, the
+ * list and the copy are asked for in words, because not every model of Basalt goes on writing a reply that was begun for it.
+ * The story and the list ask for far more than a measurement writes, so that a reply rarely ends before the wanted length.
  */
 export function kindChat(kind: BenchTextKind, opening: string, padding: string): { role: 'user' | 'assistant'; content: string }[] {
   if (kind === 'conversation') return chatMessages().map((m, i) => (i === 0 ? { ...m, content: opening + m.content.replace(PADDING_MARK, () => padding) } : m))
-  const { after } = kindFrame(kind)
+  const { before, after } = kindFrame(kind)
+  // The notes end where the copy would begin: a chat is asked for all of it.
+  if (kind === 'copy') return [{ role: 'user', content: `${opening}${before}${padding}\n\n[end of the notes]\n\n${COPY_NOTES}` }]
   return [{ role: 'user', content: `${opening}${padding}${after.trimEnd()}\n\n${kind === 'structured' ? MORE_RECORDS : MORE_STORY}` }]
 }

@@ -1,4 +1,5 @@
 import { isBasalt } from '@shared/basalt'
+import { draftTokensFor } from '@shared/draft'
 import { effectiveKvTypes } from '@shared/kv'
 import { planLoopSplit } from '@shared/loopSplit'
 import type { LoadConfig, ModelEntry } from '@shared/types'
@@ -101,7 +102,8 @@ export function buildServerArgs({ model, config, port, alias, adapters = [], gpu
     // A second --spec-type would replace the first, so the types go in one comma-separated list.
     args.push('--spec-type', engineOptions?.ngramSuffix ? `draft-${model.draft.kind},ngram-suffix` : `draft-${model.draft.kind}`)
     if (!model.draft.builtIn) args.push('--spec-draft-model', model.draft.path)
-    if (c.draftTokens !== null) args.push('--spec-draft-n-max', String(c.draftTokens))
+    const draftTokens = draftTokensFor(c, model.draft.kind)
+    if (draftTokens !== null) args.push('--spec-draft-n-max', String(draftTokens))
     if (c.draftMinTokens !== null) args.push('--spec-draft-n-min', String(c.draftMinTokens))
     if (c.draftPMin !== null) args.push('--spec-draft-p-min', String(c.draftPMin))
     if (c.draftSampling !== 'auto') args.push('--spec-draft-sampling', c.draftSampling)

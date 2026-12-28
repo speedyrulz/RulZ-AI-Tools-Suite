@@ -4,7 +4,7 @@ from __future__ import annotations
 import os
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor, QFont, QFontDatabase, QGuiApplication, QIcon, QPalette, QPixmap
+from PySide6.QtGui import QColor, QFont, QFontDatabase, QGuiApplication, QIcon, QPainter, QPalette, QPixmap
 
 APP_NAME = "RulZ Simple Video Clip Extractor"
 
@@ -124,6 +124,21 @@ def logo_pixmap(height: int, dark: bool | None = None) -> QPixmap:
     if pm.isNull():
         return pm
     return pm.scaledToHeight(height, Qt.SmoothTransformation)
+
+
+def tinted_icon(icon: QIcon) -> QIcon:
+    """One of Qt's own player icons, which are black in every theme, in this theme's text colours."""
+    tinted = QIcon()
+    for size in icon.availableSizes():
+        for mode, state, colour in ((QIcon.Normal, QIcon.Off, TEXT), (QIcon.Normal, QIcon.On, "#ffffff"),
+                                    (QIcon.Disabled, QIcon.Off, DIS_TEXT), (QIcon.Disabled, QIcon.On, DIS_TEXT)):
+            pm = icon.pixmap(size)
+            p = QPainter(pm)
+            p.setCompositionMode(QPainter.CompositionMode_SourceIn)
+            p.fillRect(pm.rect(), QColor(colour))
+            p.end()
+            tinted.addPixmap(pm, mode, state)
+    return tinted
 
 
 def _palette() -> QPalette:

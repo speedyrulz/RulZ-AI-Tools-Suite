@@ -242,6 +242,7 @@ class ProfileRow(QWidget):
                    pending_tip: str = "") -> bool:
         """True when the row has become higher or lower."""
         self.name.setText(name or "(no name)")
+        self.check.setAccessibleName(f"Start {name or '(no name)'} with Start checked")
         self.sub.setText(sub)
         self.setToolTip(plain(f"{name}\n{sub}"))
         self.dot.set_tone(tone)
@@ -846,6 +847,7 @@ class MainWindow(QMainWindow):
             button.setProperty("iconOnly", True)
             theme.set_icon(button, icon_name, "muted", 16)
             button.setToolTip(tip)
+            button.setAccessibleName(tip)
             button.clicked.connect(lambda _=False, delta=delta: self._move_profile(delta))
             tools.addWidget(button)
         side.addLayout(tools)

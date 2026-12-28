@@ -44,7 +44,7 @@ Some models come with extra files. RulZ pairs them with the model automatically 
 | Sidecar | How it is recognised | What it enables |
 | --- | --- | --- |
 | **Vision projector** | The file's architecture is `clip`, or its name contains `mmproj` | Image input. See [Chat](LLM-Suite-Chat#attachments). |
-| **Draft head** | The file name starts with `mtp`, `eagle3`, `dflash` or `dspark`, or has one of these words in it and its architecture ends in `-assistant` | [Speculative decoding](LLM-Suite-Loading-Models#speculative-decoding) |
+| **Draft head** | The file name starts with `mtp`, `eagle3`, `dflash`, `dflash2` or `dspark`, or has one of these words in it and its architecture ends in `-assistant`. A file whose architecture is itself `eagle3`, `dflash`, `dflash2` or `dspark` is one whatever its name (0.108.0+) | [Speculative decoding](LLM-Suite-Loading-Models#speculative-decoding) |
 | **Per-layer embedding table** | The file holds only the tensor `per_layer_token_embd.weight`, and the model has the same architecture and no such table of its own | Loaded with the model and kept in system RAM, as some Qwen4 GGUFs need (0.90.0+) |
 | **Extra shards** | `name-00002-of-00005.gguf` and so on | Joined into one model; only the first shard is listed |
 
@@ -53,7 +53,7 @@ Keeping each model, with its own projector and draft head, **in its own folder**
 - Each sidecar goes to the model whose name it matches (quantization tags and words like `mmproj` aside), so `mmproj-Qwen3.5-9B-F16.gguf` goes to `Qwen3.5-9B-Q4_K_M.gguf`.
 - A sidecar with a generic name such as `mmproj-F16.gguf` is only used when the model name stored inside it matches, or when the folder holds one model or several quantizations of one model.
 
-A model whose name merely contains "MTP" (for example `Some-Model-MTP-Q4_K_M.gguf`) is still treated as a model; draft heads are the small files that *start* with `mtp`.
+A model whose name merely contains "MTP" (for example `Some-Model-MTP-Q4_K_M.gguf`) is still treated as a model; draft heads are the small files that *start* with `mtp`. A DFlash or DFlash2 head can have the word anywhere in its name (`Some-Model-DFlash2-Q8_0.gguf`), because the file itself says what it is.
 
 </details>
 
@@ -150,8 +150,10 @@ It starts from the model's saved default load settings. For each setting you wan
 | GPU layers, KV cache type, context length, batch size, micro-batch size, faster repeated text | Always |
 | GPUs: split, one card, or [fill one card first](LLM-Suite-Loading-Models#fill-one-gpu-first-0830) with limits to compare | You have two or more GPUs |
 | MoE offload and the automatic GPU cache | The model is a mixture-of-experts model |
-| Draft tokens | The model has a draft model |
+| Draft tokens, minimum draft confidence (0.108.0) | The model has a draft model |
 | llama.cpp build | More than one is installed |
+
+**Minimum draft confidence** stops a draft early once the draft head is less sure than the value, so fewer wrong guesses are checked. It matters most with many draft tokens, so vary the two together. Combinations with a confidence run with the draft on; **off** under draft tokens is run once, not once per confidence.
 
 Then pick:
 
@@ -179,13 +181,16 @@ One table then compares the models' best results: speed for each kind of text, p
 <details>
 <summary>Text to write and the prompts</summary>
 
-How fast a model writes depends on what it writes. Draft tokens and faster repeated text gain the most on text that is easy to predict, and little on text that is not. So each combination is timed on up to three kinds of text, all ticked to start with (at least one stays ticked):
+How fast a model writes depends on what it writes. Draft tokens and faster repeated text gain the most on text that is easy to predict, and little on text that is not. So each combination is timed on up to four kinds of text. The first three are ticked to start with, and at least one stays ticked:
 
 | Kind | What the model writes | Temperature |
 | --- | --- | --- |
 | **Conversation** | The answer to a practical question, in the model's own chat format | 0.6, fixed seed |
 | **Structured** | More records of a JSON list that already holds a few, which is very predictable | 0 |
 | **Prose** | The next part of a short story | 0.6, fixed seed |
+| **Copying** (0.108.0) | The notes in the prompt again, word for word | 0 |
+
+**Copying** is the best case for draft tokens and faster repeated text. Tick it to see what they do when a model hands back a long text or file it was given, such as code with a small change. It counts in the mean speed like the other kinds, so compare it with runs that also had it ticked. Pick a prompt longer than the text to generate, or the notes run out before the end.
 
 - With the fixed seed, every repeat and every combination draws the same random numbers.
 - If the model's chat template can't be applied, the conversation is laid out as plain "User:" and "Assistant:" lines, and the results say so.
@@ -205,7 +210,7 @@ For each combination, the model is loaded, one untimed warm-up request is sent, 
 | **Load** | The load time |
 | **First token**, **Prompt t/s** | Time to first token and prompt speed (tokens per second), the middle value of all timed requests |
 | **Gen t/s** | Generation speed: the mean of the kinds, so no kind counts for more than another |
-| **Conversation**, **Structured**, **Prose** | The generation speed of each kind, the middle value of its repeats. Hover a value to see the slowest and fastest repeat and the kind's draft acceptance |
+| **Conversation**, **Structured**, **Prose**, **Copying** | The generation speed of each kind, the middle value of its repeats. Hover a value to see the slowest and fastest repeat and the kind's draft acceptance |
 | **Draft hit** | Draft acceptance: the mean of the kinds that drafted |
 | **VRAM**, **Estimate**, **Diff** | Peak VRAM summed over the GPUs, next to the estimate. Read with `nvidia-smi` about every half second, minus what was already in use before loading |
 

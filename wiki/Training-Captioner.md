@@ -45,6 +45,7 @@ Images leave this PC only if you enter the address of a server elsewhere as an e
 
 | Version | What changed |
 | --- | --- |
+| 2.14.2 | **Fixes from an audit of the screens.** Questions that rent or destroy a machine, delete or replace a prompt, clear captions, drop typed text or quit now have **No** as their default, so Enter no longer does it by accident. |
 | 2.14.1 | **Fixes from an audit.** Caption text you typed that could not be saved yet is no longer lost by a bulk edit, undo or redo. With the app open twice, prompts, folder settings and other settings saved in one window are no longer overwritten by the other. A long undo or redo shows its progress instead of freezing the window. |
 | 2.14.0 | **Check against image.** Your vision model compares captions with their images and lists details that don't match. It only reports: no caption is changed. See [Using the Grid](Training-Captioner-Using-the-Grid#check-against-image-2140). |
 | 2.13.0 | **Two prompts in one run.** Pick a **Second prompt** and each image is asked about twice: the second prompt refines the first answer (`{previous}`), or both answers are joined into one caption, such as a sentence and tags. See [Prompts](Training-Captioner-Prompts#two-prompts-in-one-run-2130). |

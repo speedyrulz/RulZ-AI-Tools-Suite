@@ -339,9 +339,9 @@ export function ComparePage() {
             <label className="cp-slider">
               <span className="cp-slider__t"><b>Step {groupInt(step)}</b> <span className="rz-faint">of {groupInt(max)}</span></span>
               <span className="cp-slider__row">
-                <button type="button" className="rz-iconbtn rz-iconbtn--sm" aria-label="Previous probe step" disabled={neighbourStep(stepRuns, step, -1) === step} onClick={() => setUserStep(neighbourStep(stepRuns, step, -1))}><I.ChevronLeft className="rz-icon" aria-hidden /></button>
+                <button type="button" className="rz-iconbtn rz-iconbtn--sm" aria-label="Previous probe step" title="Previous probe step" disabled={neighbourStep(stepRuns, step, -1) === step} onClick={() => setUserStep(neighbourStep(stepRuns, step, -1))}><I.ChevronLeft className="rz-icon" aria-hidden /></button>
                 <input type="range" min={0} max={Math.max(max, 1)} step={1} value={step} aria-label="Step to compare at" disabled={!allLoaded} onChange={(e) => setUserStep(Number(e.target.value))} />
-                <button type="button" className="rz-iconbtn rz-iconbtn--sm" aria-label="Next probe step" disabled={neighbourStep(stepRuns, step, 1) === step} onClick={() => setUserStep(neighbourStep(stepRuns, step, 1))}><I.ChevronRight className="rz-icon" aria-hidden /></button>
+                <button type="button" className="rz-iconbtn rz-iconbtn--sm" aria-label="Next probe step" title="Next probe step" disabled={neighbourStep(stepRuns, step, 1) === step} onClick={() => setUserStep(neighbourStep(stepRuns, step, 1))}><I.ChevronRight className="rz-icon" aria-hidden /></button>
               </span>
             </label>
             <button type="button" className="rz-chip" aria-pressed={scaleOn} title="Rescore every run's likeness probes on one common scale (the classic Compare on one scale)" onClick={() => setScaleOn(!scaleOn)}>On one scale</button>

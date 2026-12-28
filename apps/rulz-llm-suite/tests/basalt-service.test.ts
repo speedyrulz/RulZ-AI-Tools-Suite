@@ -2,6 +2,7 @@
 // faked; the folders are real ones in the temp folder.
 import { EventEmitter } from 'node:events'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, delimiter, dirname, join } from 'node:path'
 import { PassThrough } from 'node:stream'
@@ -182,7 +183,7 @@ beforeEach(() => {
     writeFileSync(o.dest, 'zip')
   }
 })
-afterEach(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }))
+afterEach(() => rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }))
 
 describe('a PC without Basalt', () => {
   it('starts no program, asks nobody and writes nothing', async () => {

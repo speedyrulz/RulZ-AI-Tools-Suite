@@ -712,7 +712,10 @@ class MainWindow(QMainWindow):
         self._person = 0  # the most prominent
         self.input_panel.show_people(people, 0, (analysis.width, analysis.height))
         n = len(people)
-        self.input_panel.set_status("1 person found" if n == 1 else f"{n} people found; click one to match")
+        self.input_panel.set_status(
+            "1 person found" if n == 1 else
+            f"{n} people found; click one to match, or press Tab until the picture is outlined and use the Left and "
+            "Right keys")
         self._request_score()
 
     def _on_input_failed(self, token, error: HostError) -> None:

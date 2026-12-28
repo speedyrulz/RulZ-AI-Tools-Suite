@@ -38,6 +38,7 @@ All pages are listed in the sidebar. [Keyboard Shortcuts](LLM-Suite-Keyboard-Sho
 
 | Version | Highlights |
 | --- | --- |
+| **0.108.0** | **[DFlash2 draft heads](LLM-Suite-Loading-Models#speculative-decoding)** are recognised, and the draft length is automatic: 7 tokens for a DFlash head, 2 for the others. The [load-settings benchmark](LLM-Suite-Model-Library#benchmarking-load-settings) can vary the minimum draft confidence and time copied text. |
 | **0.107.5** | Fixes from an audit of the screens. The tool approval question no longer has **Allow once** pre-selected, so a stray Enter or Space cannot allow a call. Chats in the list and files on a Discover page can be opened with the keyboard. Deleting a preset, a saved prompt or recorded reverse engineering data asks first, and recorded data goes to the Recycle Bin. Unsaved text in `mcp.json` and in the prompt library is no longer lost when you change pages or pick another prompt. |
 | **0.107.3** | Fix: models load again with **Memory-map the model file** off or **Keep model in RAM** on when the llama.cpp build is a recent one. |
 | **0.107.2** | Fixes from an audit: **Read aloud** can be heard again, long cloud replies in Russian, Greek or Arabic arrive whole, a half-written message stays when you change pages, and prices no longer turn into maths. |
@@ -48,8 +49,16 @@ All pages are listed in the sidebar. [Keyboard Shortcuts](LLM-Suite-Keyboard-Sho
 | **0.104.0** | **[Project folders](LLM-Suite-Chat#project-folders)**: a chat folder with its own instructions, preset, documents and model. |
 
 <details>
-<summary>Versions 0.90 to 0.107 in full</summary>
+<summary>Versions 0.90 to 0.108 in full</summary>
 
+- **0.108.0** — **DFlash2 draft heads, and more to benchmark.**
+  - Draft files with `DFlash2` in the name are recognised and run as DFlash. Before, such a file could be taken for a model,
+    or be run as an MTP head. A file whose GGUF architecture is a draft head's own counts as one whatever its name.
+  - **[Draft tokens per step](LLM-Suite-Loading-Models#draft-head-settings)** has an **Auto** setting, the new default: 7 for a
+    DFlash head, 2 for the others. The 7 is how these heads are commonly run; it has not been measured with this app. Models
+    and default load settings you saved before keep the number they were saved with until you press **Auto**.
+  - The [load-settings benchmark](LLM-Suite-Model-Library#benchmarking-load-settings) can vary **Minimum draft confidence**, and has
+    a fourth kind of text, **Copying**: the notes in the prompt again, word for word.
 - **0.107.3** — **[Memory options and recent llama.cpp builds](LLM-Suite-Loading-Models).** llama.cpp b10876 dropped the two
   options behind **Memory-map the model file** and **Keep model in RAM**, so a model with either one changed did not load.
   The app now asks the build which form it takes, and older builds keep working. Rentals follow their llama.cpp release.

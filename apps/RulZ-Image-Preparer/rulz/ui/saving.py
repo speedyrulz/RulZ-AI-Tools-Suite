@@ -73,6 +73,7 @@ def confirm_replace(parent, dests: list[Path], captions: batch.Captions, note: s
         return QMessageBox.question(
             parent, "Replace files?", (f"{note}\n\n" if note else "")
             + f"{pictures} file(s) with the same name already exist in that folder. Replace them?",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No,  # Enter never replaces files
         ) == QMessageBox.Yes
     texts = f"{len(captions.differ)} caption file(s) with other text"
     what = f"{pictures} picture file(s) and {texts}" if pictures else texts

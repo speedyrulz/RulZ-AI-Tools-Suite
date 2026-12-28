@@ -44,6 +44,26 @@ describe('classifyFile', () => {
     expect(draftKind('model-dflash.gguf')).toBe('dflash')
     expect(draftKind('plain.gguf')).toBeUndefined()
   })
+  it('knows a DFlash2 head by its name as the dflash kind', () => {
+    for (const name of ['Qwen4-35B-A3B-DFlash2-Q8_0.gguf', 'dflash2-Qwen4-35B-A3B-Q8_0.gguf', 'Qwen3.8-27B.DFlash2.gguf', 'qwen_dflash_v2_f16.gguf', 'Qwen4-DFlashv2.gguf'])
+      expect(draftKind(name), name).toBe('dflash')
+    // Only as a word of its own, with nothing but a version after it.
+    for (const name of ['Qwen4-DFlashy-Q8_0.gguf', 'Qwen4-nodflash2.gguf', 'Qwen4-dflash2x.gguf', 'Qwen4-35B-A3B-Q8_0.gguf']) expect(draftKind(name), name).toBeUndefined()
+    expect(classifyFile('dflash2-Qwen4-35B-A3B-Q8_0.gguf', null)).toBe('draft')
+  })
+  it('goes by the architecture first, where it was read and is a draft head’s own', () => {
+    expect(draftKind('mtp-Qwen4-35B.gguf', 'dflash')).toBe('dflash')
+    expect(draftKind('head-Q8_0.gguf', 'dflash2')).toBe('dflash')
+    expect(draftKind('head-Q8_0.gguf', 'eagle3')).toBe('eagle3')
+    // An MTP head has its model's architecture, which says nothing about the kind.
+    expect(draftKind('mtp-gemma-4.gguf', 'gemma4')).toBe('mtp')
+    expect(draftKind('head-Q8_0.gguf', 'constructor')).toBeUndefined()
+    // Without that architecture, a name with the word in the middle is still a model's (as with "MTP").
+    expect(classifyFile('Qwen4-35B-A3B-DFlash2-Q8_0.gguf', info('dflash'))).toBe('draft')
+    expect(classifyFile('head-Q8_0.gguf', info('dflash'))).toBe('draft')
+    expect(classifyFile('Qwen4-35B-A3B-DFlash2-Q8_0.gguf', info('qwen4exp'))).toBe('model')
+    expect(classifyFile('Qwen4-35B-A3B-DFlash2-Q8_0.gguf', null)).toBe('model')
+  })
   it('marks non-first shards and adapters', () => {
     expect(classifyFile('big-00002-of-00003.gguf', null)).toBe('shard')
     expect(classifyFile('big-00001-of-00003.gguf', info('llama'))).toBe('model')
@@ -88,6 +108,17 @@ describe('groupModels', () => {
     expect(m.draftSidecar?.path).toMatch(/mtp-q\.gguf$/)
   })
 
+  it('pairs a DFlash2 head with the model of its name, whichever way round it is named', () => {
+    for (const head of ['Qwen4-35B-A3B-DFlash2-Q8_0.gguf', 'dflash2-Qwen4-35B-A3B-Q8_0.gguf']) {
+      const models = groupModels('/m', [
+        { path: '/m/Qwen4-35B-A3B-Q4_K_M.gguf', sizeBytes: 20e9, mtimeMs: 1, info: info('qwen4exp') },
+        { path: '/m/gemma-3-12b-it-Q4_K_M.gguf', sizeBytes: 7e9, mtimeMs: 1, info: info('gemma3') },
+        { path: `/m/${head}`, sizeBytes: 0.4e9, mtimeMs: 1, info: info('dflash') }
+      ])
+      expect(models.map((m) => [m.name, m.draft?.kind])).toEqual([['gemma-3-12b-it-Q4_K_M', undefined], ['Qwen4-35B-A3B-Q4_K_M', 'dflash']])
+    }
+  })
+
   it('offers drafts from folders without a model, and a second draft next to the model', () => {
     const models = groupModels(root, [
       file('qwen4\\Qwen4-35B-A3B-00001-of-00002.gguf', 15, info('qwen4exp')),
@@ -118,6 +149,7 @@ describe('sidecars in shared folders', () => {
     expect(modelTokens('gemma-3-12b-it-Q4_K_M.gguf')).toEqual(['gemma', '3', '12b', 'it'])
     expect(modelTokens('mmproj-gemma-3-12b-it-f16.gguf')).toEqual(['gemma', '3', '12b', 'it'])
     expect(modelTokens('mtp-gemma-4-26B-A4B-it (1).gguf')).toEqual(['gemma', '4', '26b', 'a4b', 'it'])
+    expect(modelTokens('Qwen4-35B-A3B-DFlash2-Q8_0.gguf')).toEqual(['qwen4', '35b', 'a3b'])
     expect(modelTokens('Qwen3-8B.i1-Q4_K_M.gguf')).toEqual(['qwen3', '8b'])
     expect(modelTokens('big-UD-Q4_K_XL-00001-of-00003.gguf')).toEqual(['big'])
     expect(modelTokens('mmproj-BF16.gguf')).toEqual([])

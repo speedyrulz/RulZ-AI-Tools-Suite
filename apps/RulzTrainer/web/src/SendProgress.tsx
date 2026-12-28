@@ -93,8 +93,8 @@ export function SendCard({ send, local, onChanged, compact = false }: { send: Se
           desc="This only works before the run is queued on the instance."
           onClose={() => setDlg(null)}
           foot={<>
-            <button type="button" className="rz-btn rz-btn--secondary" onClick={() => setDlg(null)}>Keep sending</button>
-            <button type="button" className="rz-btn rz-btn--danger" data-autofocus disabled={busy} onClick={() => run(() => sendCalls.cancel(send.id, keepInstance), 'The send is cancelled.')}>Cancel the send</button>
+            <button type="button" className="rz-btn rz-btn--secondary" data-autofocus onClick={() => setDlg(null)}>Keep sending</button>
+            <button type="button" className="rz-btn rz-btn--danger" disabled={busy} onClick={() => run(() => sendCalls.cancel(send.id, keepInstance), 'The send is cancelled.')}>Cancel the send</button>
           </>}
         >
           <fieldset className="sd-radios">
@@ -110,8 +110,8 @@ export function SendCard({ send, local, onChanged, compact = false }: { send: Se
           desc="The instance and everything on it is deleted when the run and its download are done. This cannot be undone."
           onClose={() => setDlg(null)}
           foot={<>
-            <button type="button" className="rz-btn rz-btn--secondary" onClick={() => setDlg(null)}>Not destroy</button>
-            <button type="button" className="rz-btn rz-btn--danger" data-autofocus disabled={busy} onClick={() => run(() => sendCalls.destroy(send.id), 'The instance is destroyed after the run.')}>Destroy it after the run</button>
+            <button type="button" className="rz-btn rz-btn--secondary" data-autofocus onClick={() => setDlg(null)}>Not destroy</button>
+            <button type="button" className="rz-btn rz-btn--danger" disabled={busy} onClick={() => run(() => sendCalls.destroy(send.id), 'The instance is destroyed after the run.')}>Destroy it after the run</button>
           </>}
         />
       )}

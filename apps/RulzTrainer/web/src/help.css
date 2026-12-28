@@ -75,7 +75,7 @@
 .fr__goal { margin: 0; min-width: 0; display: flex; flex-direction: column; gap: var(--space-1\.5); }
 .fr__goal figcaption { font: var(--text-caption); font-weight: 600; color: var(--text); text-align: center; }
 .fr__look { flex: 1 1 0; display: flex; flex-direction: column; align-items: center; gap: var(--space-2); padding: var(--space-4); border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--panel-2); color: var(--text); cursor: pointer; }
-.fr__look[aria-checked="true"] { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.fr__look[aria-pressed="true"] { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .fr__foot .grow { flex: 1 1 auto; }
 
 /* ---------- Settings > Keys ---------- */

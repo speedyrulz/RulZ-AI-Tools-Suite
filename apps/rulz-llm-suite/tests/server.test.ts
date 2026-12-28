@@ -236,6 +236,8 @@ describe('parseRemoteLoadPatch', () => {
     expect(parseRemoteLoadPatch({ chatTemplateFile: 'C:/x.jinja' })).toMatchObject({ ok: false })
     expect(parseRemoteLoadPatch({ tensorSplit: '3,1 --log-file x' })).toMatchObject({ ok: false })
     expect(parseRemoteLoadPatch({ draftPMin: 2 })).toMatchObject({ ok: false })
+    for (const draftTokens of ['auto', 7, null]) expect(parseRemoteLoadPatch({ draftTokens })).toEqual({ ok: true, patch: { draftTokens } })
+    for (const draftTokens of [0, 65, 2.5, 'all']) expect(parseRemoteLoadPatch({ draftTokens }), String(draftTokens)).toMatchObject({ ok: false })
   })
 
   it('accepts GPU split and draft (MTP) settings', () => {

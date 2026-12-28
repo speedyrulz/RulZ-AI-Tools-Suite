@@ -1,7 +1,7 @@
 import { promises as fs, watch, type FSWatcher } from 'node:fs'
 import { basename, dirname, join, relative, sep } from 'node:path'
 import type { AdapterEntry, BasaltPack, GgufInfo, ModelEntry, SidecarFile } from '@shared/types'
-import { draftKind } from '@shared/draft'
+import { DRAFT_PREFIX, draftKind, draftKindOfArchitecture } from '@shared/draft'
 import { PLE_TENSOR } from '@shared/ple'
 export { draftKind, PLE_TENSOR }
 import { basaltPartPath, readBasaltHeader, readBasaltPack } from '../basalt/pack'
@@ -46,8 +46,10 @@ export function classifyFile(fileName: string, info: GgufInfo | null): FileKind 
   const shard = fileName.match(SHARD_RE)
   if (shard && Number(shard[1]) !== 1) return 'shard'
   if (info?.architecture === 'clip' || info?.type === 'mmproj' || /mmproj/i.test(fileName)) return 'mmproj'
+  // An architecture only draft heads have settles it, whatever the file is called.
+  if (draftKindOfArchitecture(info?.architecture)) return 'draft'
   // A draft head is tiny next to its model; a full model with "MTP" in its name stays a model.
-  if (draftKind(fileName) && (/^(mtp|eagle3|dflash|dspark)[-_. ]/i.test(fileName) || info?.architecture?.endsWith('-assistant'))) return 'draft'
+  if (draftKind(fileName) && (DRAFT_PREFIX.test(fileName) || info?.architecture?.endsWith('-assistant'))) return 'draft'
   if (info?.type === 'adapter') return 'adapter'
   if (isPleOnly(info)) return 'ple'
   return 'model'
@@ -63,7 +65,7 @@ function toId(root: string, path: string): string {
 }
 
 /** Words that name a file's role or precision rather than the model it belongs to. */
-const NOT_MODEL_WORDS = new Set(['mmproj', 'mtp', 'eagle3', 'dflash', 'dspark', 'draft', 'ple', 'model', 'i1', 'f16', 'f32', 'bf16', 'fp16', 'fp32', 'fp8'])
+const NOT_MODEL_WORDS = new Set(['mmproj', 'draft', 'ple', 'model', 'i1', 'f16', 'f32', 'bf16', 'fp16', 'fp32', 'fp8'])
 
 /**
  * The model a file belongs to, as name tokens: "mmproj-gemma-3-12b-it-f16" and
@@ -74,7 +76,7 @@ export function modelTokens(fileName: string): string[] {
     .replace(/\s*\(\d+\)$/, '') // "(1)" left by a repeated download
     .replace(QUANT_TAGS, '')
     .toLowerCase()
-  return base.split(/[^a-z0-9]+/).filter((t) => t && !NOT_MODEL_WORDS.has(t))
+  return base.split(/[^a-z0-9]+/).filter((t) => t && !NOT_MODEL_WORDS.has(t) && !draftKind(t))
 }
 
 const isPrefix = (a: string[], b: string[]): boolean => a.length <= b.length && a.every((t, i) => t === b[i])
@@ -156,7 +158,7 @@ export function groupModels(root: string, scanned: ScannedFile[]): ModelEntry[] 
   // A draft can sit in a folder of its own, or next to one that fits the model better: it is still a choice.
   const drafts = files
     .filter((f) => classifyFile(basename(f.path), f.info) === 'draft')
-    .map((f): SidecarFile => ({ path: f.path, sizeBytes: f.sizeBytes, kind: draftKind(basename(f.path)) }))
+    .map((f): SidecarFile => ({ path: f.path, sizeBytes: f.sizeBytes, kind: draftKind(basename(f.path), f.info?.architecture) }))
 
   const models: ModelEntry[] = []
   for (const [dir, dirFiles] of byDir) {
@@ -176,7 +178,7 @@ export function groupModels(root: string, scanned: ScannedFile[]): ModelEntry[] 
       }
       if (!best || (best.fit < 2 && !anyFits)) return undefined
       const out: SidecarFile = { path: best.f.path, sizeBytes: best.f.sizeBytes }
-      if (kind === 'draft') out.kind = draftKind(basename(best.f.path))
+      if (kind === 'draft') out.kind = draftKind(basename(best.f.path), best.f.info?.architecture)
       return out
     }
     // A PLE table only goes with a model of its architecture that does not hold the table itself.

@@ -75,7 +75,7 @@ function WhatSheet({ ex, onClose }: { ex: GuideExtra; onClose: () => void }) {
             <h2 className="rz-dialog__title">{ex.title}</h2>
             <Evidence ex={ex} />
           </div>
-          <button type="button" className="rz-iconbtn" aria-label="Close" onClick={onClose}><I.X className="rz-icon" aria-hidden /></button>
+          <button type="button" className="rz-iconbtn" aria-label="Close" title="Close" onClick={onClose}><I.X className="rz-icon" aria-hidden /></button>
         </div>
         <div className="rz-dialog__body">
           <p className="gv-what__tip">{ex.badge_tip}</p>
@@ -289,12 +289,12 @@ export function GuidedView({ cat, remember }: { cat: GuideCatalog; remember: () 
 
       <section className="gv-card gv-card--goal" aria-labelledby={idGoal} data-step="what" tabIndex={-1}>
         <StepHead n={1} of={total} icon="User" tint="neutral" id={idGoal}>What are you training?</StepHead>
-        <div className="gv-goals" role="radiogroup" aria-label="Goal">
+        <div className="gv-goals" role="group" aria-label="Goal">
           {cat.goals.map((goal) => {
             const Icon = I[iconName(goal.icon)]
             const on = g.set_up && g.goal === goal.id
             return (
-              <button key={goal.id} type="button" role="radio" aria-checked={on} className="gv-goal" data-goal={goal.id} disabled={busy} onClick={() => pickGoal(goal.id)}>
+              <button key={goal.id} type="button" aria-pressed={on} className="gv-goal" data-goal={goal.id} disabled={busy} onClick={() => pickGoal(goal.id)}>
                 <span className="gv-goal__pic" data-goal={goal.id}>{hasGoalArt(goal.id) ? <GoalArt goal={goal.id} /> : <Icon className="rz-icon gv-goal__i" aria-hidden />}</span>
                 <span className="gv-goal__body">
                   <span className="gv-goal__t">{goal.title}</span>
@@ -308,12 +308,12 @@ export function GuidedView({ cat, remember }: { cat: GuideCatalog; remember: () 
         {g.set_up && g.goal === 'character' && (
           <div className="gv-focus">
             <h4 className="gv-focus__h">What should the likeness cover?</h4>
-            <div className="gv-focus__row" role="radiogroup" aria-label="Focus">
+            <div className="gv-focus__row" role="group" aria-label="Focus">
               {cat.focuses.map((f) => {
                 const Icon = I[iconName(f.icon)]
                 const on = g.focus === f.id
                 return (
-                  <button key={f.id} type="button" role="radio" aria-checked={on} className="gv-opt" data-focus={f.id} disabled={busy} onClick={() => { if (!on) void run(() => guideCalls.focus(f.id), `Focus: ${f.title}`) }}>
+                  <button key={f.id} type="button" aria-pressed={on} className="gv-opt" data-focus={f.id} disabled={busy} onClick={() => { if (!on) void run(() => guideCalls.focus(f.id), `Focus: ${f.title}`) }}>
                     {hasFocusArt(f.id) ? <FocusArt focus={f.id} /> : <Icon className="rz-icon" aria-hidden />}{f.title}
                   </button>
                 )

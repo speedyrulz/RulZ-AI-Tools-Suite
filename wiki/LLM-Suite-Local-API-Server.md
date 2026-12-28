@@ -328,7 +328,7 @@ curl http://127.0.0.1:1234/v1/models/YOUR-MODEL-NAME/load-config -H "Content-Typ
 | `mainGpu` (0.3.7+) | GPU index used with `"single"`, and the GPU filled first with `"fill"` |
 | `fillLimitGb` (0.83.0+) | the most VRAM in GB to use on that GPU with `"fill"`, 0.5 to 1024, or `null` for automatic |
 | `tensorSplit` (0.3.7+) | proportions per GPU for `"custom"`, numbers and commas only, e.g. `"60,40"` |
-| `draftTokens`, `draftMinTokens` (0.3.7+) | 1 to 64 and 0 to 64, or `null` for llama.cpp's default |
+| `draftTokens`, `draftMinTokens` (0.3.7+) | 1 to 64 and 0 to 64, or `null` for llama.cpp's default. `draftTokens` can also be `"auto"` (0.108.0+): 7 for a DFlash draft head, 2 for the others |
 | `draftPMin` (0.3.7+) | 0 to 1, or `null` |
 | `draftSampling` (0.3.7+) | `"auto"`, `"greedy"`, `"probabilistic"` |
 | `draftGpu` (0.3.7+) | `"auto"`, `"gpu"`, `"cpu"` |

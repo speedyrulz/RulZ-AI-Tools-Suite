@@ -64,7 +64,7 @@ export const loadConfigSchema = z.object({
   mmprojOnCpu: z.boolean().catch(L.mmprojOnCpu),
   useDraft: z.boolean().catch(L.useDraft),
   draftFile: z.string().min(1).nullable().catch(L.draftFile),
-  draftTokens: whole((n) => n.min(1).max(64)).nullable().catch(L.draftTokens),
+  draftTokens: z.union([z.literal('auto'), whole((n) => n.min(1).max(64))]).nullable().catch(L.draftTokens),
   draftMinTokens: whole((n) => n.min(0).max(64)).nullable().catch(L.draftMinTokens),
   draftPMin: z.number().min(0).max(1).nullable().catch(L.draftPMin),
   draftSampling: z.enum(['auto', 'greedy', 'probabilistic']).catch(L.draftSampling),

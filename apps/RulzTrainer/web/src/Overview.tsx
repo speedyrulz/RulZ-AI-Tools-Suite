@@ -135,8 +135,8 @@ function RaceStrip({ answer, job, running }: { answer: StatusAnswer; job: string
           desc={`It stops training now and its LoRA is saved as ${job}_${drop}_dropped; the race goes on without it. This cannot be undone.`}
           onClose={() => setDrop(null)}
           foot={<>
-            <button type="button" className="rz-btn rz-btn--secondary" onClick={() => setDrop(null)}>Keep it</button>
-            <button type="button" className="rz-btn rz-btn--danger" data-autofocus disabled={busy} onClick={() => call('drop', drop)}>Drop it</button>
+            <button type="button" className="rz-btn rz-btn--secondary" data-autofocus onClick={() => setDrop(null)}>Keep it</button>
+            <button type="button" className="rz-btn rz-btn--danger" disabled={busy} onClick={() => call('drop', drop)}>Drop it</button>
           </>}
         />
       )}

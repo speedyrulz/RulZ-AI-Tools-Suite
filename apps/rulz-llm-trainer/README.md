@@ -176,7 +176,8 @@ order, remove runs, pause the queue or press **Start anyway** when only the free
 ### Continuing from an earlier run
 
 **Continue from this run** on the Monitor page fills the form with that run's settings and starts the new run with its LoRA
-instead of from the base model. Use it when you have new data and do not want to train everything from the start.
+instead of from the base model. Use it when you have new data and do not want to train everything from the start. The run
+needs a complete checkpoint: without one the button is off, and the Run card says so.
 
 - **Starting point** on the Train page shows the run and its checkpoint. The one with the lowest held-out loss is chosen; you
   can take another. **Start from the base model instead** undoes it.

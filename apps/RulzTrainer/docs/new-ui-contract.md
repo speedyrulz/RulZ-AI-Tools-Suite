@@ -860,7 +860,8 @@ Model card are phase 4.
   - `{"folder"}` alone answers `{"plan"}` and changes nothing; with `"mode": "move"` or `"fresh"` it is done.
   - `POST /api/v1/settings/history/resume` and `POST /api/v1/settings/history/cancel` finish or undo a move that was cut
     off.
-- On a vast.ai instance: the autostop switch and "Stop the instance now", as the Monitor offers them there.
+- On a vast.ai instance: the autostop switch and "Stop the instance now" (it asks first), as the Monitor offers them
+  there.
   - `PUT /api/v1/settings/autostop` `{"armed": bool}` gives `{"ok", "armed"}`.
   - `POST /api/v1/settings/autostop/stop-now` gives `{"ok", "message"}`.
   - Both answer 409 `state` anywhere but on an instance that can stop itself.

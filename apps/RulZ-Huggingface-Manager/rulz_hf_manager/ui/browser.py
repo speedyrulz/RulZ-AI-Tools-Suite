@@ -535,19 +535,19 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
                             ui.label(repo_id).classes('text-xl font-semibold ellipsis min-w-0').tooltip(repo_id)
                             ui.button(icon='content_copy', on_click=lambda: (ui.clipboard.write(repo_id),
                                                                                ui.notify('Copied id'))) \
-                                .props('flat round dense size=sm').tooltip('Copy id')
+                                .props('flat round dense size=sm aria-label="Copy id"').tooltip('Copy id')
                         badges = ui.row().classes('items-center gap-1')
                 with ui.row().classes('items-center gap-1 no-wrap ml-auto'):
                     if not is_bucket:
                         branch_select = ui.select([fs.revision or 'main'], value=fs.revision or 'main',
                                                   label='Branch').props('outlined dense options-dense').classes('w-40')
                     fav = ui.button(icon='star' if settings.is_favorite(kind, repo_id) else 'star_outline',
-                                    color=None).props('flat round').classes('rz-kind-icon').tooltip('Favorite')
+                                    color=None).props('flat round aria-label="Favorite"').classes('rz-kind-icon').tooltip('Favorite')
                     ui.button('Open on HF', icon='open_in_new',
                               on_click=lambda: ui.navigate.to(hub.web_url(kind, repo_id, revision=fs.revision),
                                                               new_tab=True)).props('flat no-caps') \
                         .classes('whitespace-nowrap')
-                    manage_btn = ui.button(icon='settings').props('flat round').tooltip('Manage')
+                    manage_btn = ui.button(icon='settings').props('flat round aria-label="Manage"').tooltip('Manage')
                 with manage_btn:
                     with ui.menu().props('auto-close'):
                         ui.menu_item('Rename / transfer...', on_click=lambda: rename_dialog(
@@ -655,7 +655,7 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
                                 .tooltip('Search all folders: looks for the text in the box in the open folder and '
                                          'everything below it (Enter does the same). * and ? work.')
                             ui.button(icon='refresh', on_click=lambda: results.search_again() if results.found
-                                      else refresh()).props('flat round').tooltip('Refresh')
+                                      else refresh()).props('flat round aria-label="Refresh"').tooltip('Refresh')
                     with ui.row().classes('w-full items-center gap-0 px-1 rulz-crumb no-wrap') as crumbs:
                         pass
 
@@ -689,6 +689,8 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
                 table.add_slot('body-cell-name', r'''
                     <q-td :props="props">
                       <div class="row items-center no-wrap q-gutter-x-sm cursor-pointer rulz-name"
+                           role="button" tabindex="0"
+                           @keydown.enter="$event.currentTarget.click()" @keydown.space.prevent="$event.currentTarget.click()"
                            @click="$parent.$emit('open_entry', props.row)">
                         <q-icon :name="props.row.icon" size="20px"
                                 :class="props.row.is_dir ? 'rz-ic-dir' : (props.row.icon === 'memory' ? 'rz-ic-weight' : 'rz-ic-file')"/>
@@ -717,16 +719,20 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
                              @click.stop="$parent.$emit('row_action', {action: 'folder', row: props.row})">
                         <q-tooltip>Open folder</q-tooltip></q-btn>
                       <q-btn v-if="!props.row.is_dir && props.row.previewable" flat dense round size="sm" icon="visibility"
+                             :aria-label="(props.row.name.toLowerCase().endsWith('.safetensors') ? 'Look inside ' : 'Preview ') + props.row.name"
                              @click.stop="$parent.$emit('row_action', {action: 'preview', row: props.row})">
                         <q-tooltip>{{ props.row.name.toLowerCase().endsWith('.safetensors') ? 'Look inside'
                                      : 'Preview / edit' }}</q-tooltip></q-btn>
                       <q-btn flat dense round size="sm" icon="drive_file_rename_outline"
+                             :aria-label="'Rename ' + props.row.name"
                              @click.stop="$parent.$emit('row_action', {action: 'rename', row: props.row})">
                         <q-tooltip>Rename</q-tooltip></q-btn>
                       <q-btn flat dense round size="sm" icon="download"
+                             :aria-label="'Download ' + props.row.name"
                              @click.stop="$parent.$emit('row_action', {action: 'download', row: props.row})">
                         <q-tooltip>Download to my download folder</q-tooltip></q-btn>
                       <q-btn flat dense round size="sm" icon="delete_outline" color="negative"
+                             :aria-label="'Delete ' + props.row.name"
                              @click.stop="$parent.$emit('row_action', {action: 'delete', row: props.row})">
                         <q-tooltip>Delete</q-tooltip></q-btn>
                     </q-td>''')
@@ -813,7 +819,7 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
             ui.label(fs.uri(state['folder'])).classes('text-xs rulz-mono rulz-muted ellipsis')
             ui.button(icon='content_copy', on_click=lambda: (ui.clipboard.write(fs.uri(state['folder'])),
                                                                ui.notify('Copied hf:// path'))) \
-                .props('flat round dense size=xs').tooltip('Copy hf:// path (works with the hf CLI and Python)')
+                .props('flat round dense size=xs aria-label="Copy hf:// path"').tooltip('Copy hf:// path (works with the hf CLI and Python)')
 
     def to_row(e: hub.Entry, virtual: bool = False, modified: datetime | None = None) -> dict:
         modified = e.modified or modified
@@ -1379,7 +1385,8 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
                     r = await pick_local('folder', 'Choose the local folder', local.value or None)
                     if r and not dialog.is_deleted:  # the sync dialog may have been closed while the picker was open
                         local.value = r[0]
-                ui.button(icon='folder_open', on_click=browse_local).props('flat round')
+                ui.button(icon='folder_open', on_click=browse_local) \
+                    .props('flat round aria-label="Browse"').tooltip('Browse')
             remote = ui.input('Bucket folder', value=state['folder']).props('outlined dense prefix="/"') \
                 .classes('w-full rulz-mono')
             with ui.row().classes('w-full gap-3'):
@@ -1523,7 +1530,8 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
                     r = await pick_local('folder', 'Choose the folder to push', local.value or None)
                     if r and not dialog.is_deleted:  # the push dialog may have been closed while the picker was open
                         local.value = r[0]
-                ui.button(icon='folder_open', on_click=browse_local).props('flat round')
+                ui.button(icon='folder_open', on_click=browse_local) \
+                    .props('flat round aria-label="Browse"').tooltip('Browse')
             remote = ui.input('Into repo folder', value=state['folder']).props('outlined dense prefix="/"') \
                 .classes('w-full rulz-mono')
             mirror = ui.checkbox('Mirror: delete files in that repo folder that are not in the local folder')
@@ -1957,8 +1965,8 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
                         ui.label('Whole model').classes('gt-xs q-ml-sm')
                         ui.tooltip('Add up all parts of this model')
                 ui.button(icon='download', on_click=lambda: start_download([entry], True)) \
-                    .props('flat round').tooltip('Download through the browser')
-                ui.button(icon='close', on_click=dialog.close).props('flat round')
+                    .props('flat round aria-label="Download through the browser"').tooltip('Download through the browser')
+                ui.button(icon='close', on_click=dialog.close).props('flat round aria-label="Close"').tooltip('Close')
             ui.separator()
             body = ui.column().classes('w-full flex-1 overflow-auto p-0 gap-0')
         if image:

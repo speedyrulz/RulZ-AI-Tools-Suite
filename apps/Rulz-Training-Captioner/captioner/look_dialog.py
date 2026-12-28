@@ -59,6 +59,7 @@ class _Card(QFrame):
     def __init__(self, mode, title):
         super().__init__()
         self.mode = mode
+        self._by_key = False  # the focus came from Tab: only then the ring is drawn, not when the dialog opens
         self.setObjectName("lookCard")
         self.setCursor(Qt.PointingHandCursor)
         self.setFocusPolicy(Qt.StrongFocus)
@@ -75,6 +76,25 @@ class _Card(QFrame):
         self.setProperty("selected", on)
         self.style().unpolish(self)
         self.style().polish(self)
+
+    def focusInEvent(self, e):
+        if e.reason() != Qt.ActiveWindowFocusReason:  # back from another window: as it was
+            self._by_key = e.reason() in (Qt.TabFocusReason, Qt.BacktabFocusReason)
+        super().focusInEvent(e)
+        self.update()
+
+    def focusOutEvent(self, e):
+        super().focusOutEvent(e)
+        self.update()
+
+    def paintEvent(self, e):
+        super().paintEvent(e)
+        if self._by_key and self.hasFocus():  # inside the border, which shows the choice
+            p = QPainter(self)
+            p.setRenderHint(QPainter.Antialiasing)
+            p.setPen(QPen(QColor(theme.colors()["RED"]), 2))
+            p.drawRoundedRect(QRectF(self.rect()).adjusted(5, 5, -5, -5), 5, 5)
+            p.end()
 
     def mousePressEvent(self, e):
         if e.button() == Qt.LeftButton:

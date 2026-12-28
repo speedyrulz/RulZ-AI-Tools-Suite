@@ -3,7 +3,8 @@
 // process, `--gpu-plan` is answered here, and no nvidia-smi, tasklist or taskkill runs.
 import type { ChildProcess } from 'node:child_process'
 import { EventEmitter } from 'node:events'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
 import { createServer, type Server } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -231,7 +232,8 @@ afterEach(async () => {
   sync.answer = null
   vi.unstubAllGlobals()
   await new Promise((r) => setTimeout(r, 5))
-  rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+  // Not the sync form: a file the manager is still writing can only be finished between two tries.
+  await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
 })
 
 const argOf = (args: string[], flag: string): string | undefined => (args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined)

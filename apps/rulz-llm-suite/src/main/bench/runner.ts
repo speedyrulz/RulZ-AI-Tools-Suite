@@ -329,6 +329,8 @@ export class BenchmarkRunner {
           if (!this.deps.draftFor(model, comboConfig(req.base, { draft: v })))
             throw new Error('Draft tokens need a draft for this model, and there is none.')
         }
+      if (axis.key === 'draftPMin' && !this.deps.draftFor(model, comboConfig(req.base, { draftPMin: null })))
+        throw new Error('The minimum draft confidence needs a draft for this model, and there is none.')
     }
     return model
   }

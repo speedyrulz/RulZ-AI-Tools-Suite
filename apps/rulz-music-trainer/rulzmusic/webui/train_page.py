@@ -431,9 +431,9 @@ def build() -> None:
                          "it, may not be used commercially. The first run downloads about 8 GB (the ComfyUI bf16 "
                          "checkpoint, MERT-v2-FullSong and the community tokenizer head).").classes("rz-hint")
                 ui.link("YuE2-3B model page", "https://huggingface.co/m-a-p/YuE2-3B", new_tab=True).classes("rz-link")
-                with ui.row():
-                    button("I understand", kind="primary", on_click=lambda: dialog.submit(True)).mark("yue2-accept")
+                with ui.row().classes("w-full justify-end gap-2"):
                     button("Cancel", on_click=lambda: dialog.submit(False)).mark("yue2-cancel")
+                    button("I understand", kind="primary", on_click=lambda: dialog.submit(True)).mark("yue2-accept")
             try:
                 return bool(await dialog)
             finally:
@@ -462,7 +462,7 @@ def build() -> None:
                     for line in note["lines"]:
                         ui.label(line).classes("text-sm")
                 ui.button(icon="close", on_click=lambda: note_box.set_visibility(False), color=None) \
-                    .props("flat round dense").classes("rz-icon-btn").tooltip("Close")
+                    .props('flat round dense aria-label="Close"').classes("rz-icon-btn").tooltip("Close")
 
         with card("Settings from", "history", "Load a past run's settings or a saved preset. Loading replaces the "
                   "settings on this page."):
@@ -508,12 +508,17 @@ def build() -> None:
                 ui.label("Save as preset").classes("text-lg")
                 ui.label("A preset keeps the settings, not the run name, dataset, output folder or Race group, so it "
                          "works on any dataset.").classes("rz-hint")
-                preset_name = ui.input("Preset name").props("outlined dense maxlength=64").classes("w-full") \
-                    .mark("preset-name")
-                with ui.row():
-                    button("Save", kind="primary", on_click=lambda: dialog.submit(str(preset_name.value or "").strip())) \
-                        .mark("preset-save")
-                    button("Cancel", on_click=lambda: dialog.submit(""))
+                preset_name = ui.input("Preset name", validation={"Enter a name.": lambda v: bool(str(v or "").strip())}) \
+                    .props("outlined dense maxlength=64 autofocus").classes("w-full").mark("preset-name")
+
+                def submit() -> None:
+                    if preset_name.validate():
+                        dialog.submit(str(preset_name.value).strip())
+
+                preset_name.on("keydown.enter", submit)
+                with ui.row().classes("w-full justify-end gap-2"):
+                    button("Cancel", on_click=lambda: dialog.submit(None))
+                    button("Save", kind="primary", on_click=submit).mark("preset-save")
             try:
                 chosen = await dialog
             finally:
@@ -765,7 +770,8 @@ def build() -> None:
                             el.props("outlined dense" + (" autogrow" if key == "lyrics" else "")).classes(width)
                             el.on_value_change(lambda e, p=p, k=key: (p.__setitem__(k, e.value), refresh()))
                         ui.button(icon="delete", on_click=lambda i=index: remove_prompt(i), color=None) \
-                            .props("flat round dense").classes("rz-icon-btn").tooltip("Remove this prompt")
+                            .props('flat round dense aria-label="Remove this prompt"').classes("rz-icon-btn") \
+                            .tooltip("Remove this prompt")
 
             def add_prompt() -> None:
                 form["prompts"].append({"name": f"prompt-{len(form['prompts']) + 1}", "caption": "", "lyrics": ""})
@@ -842,6 +848,7 @@ def build() -> None:
 
         with ui.expansion("Config (read-only)", icon="code").props("dense").classes("rulz-card w-full rz-box"):
             yaml_view = ui.code("", language="yaml").classes("w-full")
+            yaml_view.copy_button.props('aria-label="Copy"').tooltip("Copy")
 
         with ui.row().classes("w-full items-center gap-3"):
             if vast_ui is not None:

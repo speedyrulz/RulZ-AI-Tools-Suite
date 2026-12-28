@@ -389,7 +389,8 @@ def build() -> None:
                         view["rows"].remove(r)
                         prompt_box.remove(e)
 
-                    button("", icon="close", on_click=remove).props("dense flat")
+                    button("", icon="close", on_click=remove).props('dense flat aria-label="Remove this prompt"') \
+                        .tooltip("Remove this prompt")
             view["rows"].append(row)
 
         add_btn.on_click(lambda: prompt_row())
@@ -702,13 +703,14 @@ def build() -> None:
                 return
             where = "a private" if pub_private.value else "a PUBLIC"
             with ui.dialog() as dialog, ui.card():
+                ui.label("Upload to Hugging Face?").classes("text-lg")
                 ui.label(f"Upload {len(got['files'])} files to {where} repository {pub_args()[2]}? A new repository "
                          "is made " + ("private" if pub_private.value else "public") + "; an existing one keeps its "
                          "visibility.")
-                with ui.row():
+                with ui.row().classes("w-full justify-end gap-2"):
+                    button("Cancel", on_click=lambda: dialog.submit(False))
                     button("Upload", icon="cloud_upload", kind="primary", on_click=lambda: dialog.submit(True)) \
                         .mark("publish-confirm")
-                    button("Cancel", on_click=lambda: dialog.submit(False))
             if not await ask(dialog):
                 return
             pub_btn.set_enabled(False)

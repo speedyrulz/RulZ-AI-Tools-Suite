@@ -147,18 +147,20 @@ def frame(active: str = "") -> Iterator[PageLook]:
     ui.page_title(APP_NAME)
     with ui.header().classes("rz-header"):
         with ui.row().classes("rz-header-row items-center gap-2 no-wrap"):
-            with ui.link(target="/").classes("rz-brand row items-center gap-3 no-wrap"):
+            with ui.link(target="/").props(f'aria-label="{APP_NAME}"') \
+                    .classes("rz-brand row items-center gap-3 no-wrap"):
                 ui.element("img").props(f'src="{LOGO_DARK}" alt="RulZ"').classes("rz-logo rz-dark-only")
                 ui.element("img").props(f'src="{LOGO_LIGHT}" alt="RulZ"').classes("rz-logo rz-light-only")
                 ui.label("MUSIC TRAINER").classes("rz-wordmark gt-xs")
             ui.element("div").classes("w-3")
-            for label, icon, target, key in PAGES:
-                if key in ("rent", "fleet") and vast_ui is None:  # MT 0.9.0: the Fleet tab hides like Rent GPUs
-                    continue
-                btn = ui.button(label, icon=icon, on_click=lambda t=target: ui.navigate.to(t), color=None) \
-                    .props("flat no-caps dense").classes("rz-nav-btn")
-                if key == active:
-                    btn.classes("rz-on")
+            with ui.row().classes("rz-nav items-center gap-2 no-wrap"):
+                for label, icon, target, key in PAGES:
+                    if key in ("rent", "fleet") and vast_ui is None:  # MT 0.9.0: the Fleet tab hides like Rent GPUs
+                        continue
+                    btn = ui.button(label, icon=icon, on_click=lambda t=target: ui.navigate.to(t), color=None) \
+                        .props("flat no-caps dense").classes("rz-nav-btn")
+                    if key == active:
+                        btn.classes("rz-on")
             ui.space()
             if vast_ui is not None:
                 vast_ui.build_chip()
@@ -177,7 +179,8 @@ def frame(active: str = "") -> Iterator[PageLook]:
             refresh_badge()
             ui.timer(2.0, refresh_badge)
             toggle = ui.button(icon="light_mode", on_click=lambda: look.toggle(), color=None) \
-                .props("flat round dense").classes("rz-icon-btn")
+                .props('flat round dense aria-label="Switch between the dark and the light look"') \
+                .classes("rz-icon-btn")
             toggle.tooltip("Switch between the dark and the light look")
 
             def sync_icon(light: bool) -> None:

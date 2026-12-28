@@ -286,6 +286,7 @@ class MainWindow(QMainWindow):
         self.undo_menu_btn = self._side_button("", self._undo_menu)
         theme.set_icon(self.undo_menu_btn, "chevron_down", "side_muted", 12)
         self.undo_menu_btn.setToolTip("Undo several steps")
+        self.undo_menu_btn.setAccessibleName("Undo several steps")
         self.undo_menu_btn.setFixedWidth(34)
         self.undo_menu_btn.setStyleSheet("#ThemeButton { padding-left: 0; padding-right: 0; }")
         urow.addWidget(self.undo_btn, 1)

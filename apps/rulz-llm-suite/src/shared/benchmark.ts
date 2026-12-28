@@ -21,6 +21,8 @@ export type BenchAxisKey =
    * a number = the draft window (LoadConfig.basalt.draftWindow).
    */
   | 'draft'
+  /** Least confidence the draft needs to go on drafting (LoadConfig.draftPMin). Measured with the draft on. */
+  | 'draftPMin'
   /** Faster repeated text (LoadConfig.ngramSuffix). */
   | 'ngramSuffix'
   | 'contextLength'
@@ -43,6 +45,8 @@ export interface BenchAxisValues {
   cacheType: KvCacheType
   kvFormat: string
   draft: 'off' | number
+  /** 0 to 1; null = llama.cpp's default. */
+  draftPMin: number | null
   ngramSuffix: boolean
   /** null = Auto (fit). */
   contextLength: number | null
@@ -60,6 +64,7 @@ export const BENCH_AXIS_KEYS: readonly BenchAxisKey[] = [
   'cpuMoe',
   'cacheType',
   'draft',
+  'draftPMin',
   'ngramSuffix',
   'contextLength',
   'batchSize',
@@ -88,24 +93,28 @@ export type BenchCombo = Partial<BenchAxisValues>
  * Faster repeated text help, so each kind is measured on its own:
  * - conversation: the answer to a practical question, in the model's own chat format;
  * - structured: more records of a JSON array (highly predictable);
- * - prose: the next paragraphs of a short story.
+ * - prose: the next paragraphs of a short story;
+ * - copy: the notes in the prompt again, word for word. The best case for drafting and Faster repeated text, as when a
+ *   model hands back a long text or file it was given; not ticked to start with, since it would lift the headline speed.
  */
-export type BenchTextKind = 'conversation' | 'structured' | 'prose'
+export type BenchTextKind = 'conversation' | 'structured' | 'prose' | 'copy'
 
 /** In the order they are measured and shown. */
-export const BENCH_TEXT_KINDS: readonly BenchTextKind[] = ['conversation', 'structured', 'prose']
+export const BENCH_TEXT_KINDS: readonly BenchTextKind[] = ['conversation', 'structured', 'prose', 'copy']
 
 export const BENCH_KIND_NAMES: Record<BenchTextKind, string> = {
   conversation: 'Conversation',
   structured: 'Structured',
-  prose: 'Prose'
+  prose: 'Prose',
+  copy: 'Copying'
 }
 
 /** What the model writes for each kind, for the form and the table. */
 export const BENCH_KIND_HINTS: Record<BenchTextKind, string> = {
   conversation: 'a chat answer to a practical question',
   structured: 'more records of a JSON list',
-  prose: 'the next part of a short story'
+  prose: 'the next part of a short story',
+  copy: 'the notes in the prompt again, word for word'
 }
 
 /** The seed of the kinds that are sampled, so every repeat and every combination draws the same random numbers. */
@@ -113,13 +122,15 @@ export const BENCH_SEED = 4242
 
 /**
  * How each kind is sampled (the convention of the Basalt engine's benchmark): conversation and prose at temperature 0.6
- * with a fixed seed, as such text is written in real use; structured text at temperature 0, where the seed plays no part.
+ * with a fixed seed, as such text is written in real use; structured text and copies at temperature 0, where the seed
+ * plays no part.
  * Everything else about sampling is what the model was loaded with.
  */
 export const BENCH_KIND_SAMPLING: Record<BenchTextKind, { temperature: number; seed?: number }> = {
   conversation: { temperature: 0.6, seed: BENCH_SEED },
   structured: { temperature: 0 },
-  prose: { temperature: 0.6, seed: BENCH_SEED }
+  prose: { temperature: 0.6, seed: BENCH_SEED },
+  copy: { temperature: 0 }
 }
 
 export interface BenchPrompt {
@@ -140,7 +151,7 @@ export interface BenchPrompt {
   kinds?: BenchTextKind[]
 }
 
-export const BENCH_PROMPT_DEFAULTS: BenchPrompt & { kinds: BenchTextKind[] } = { promptTokens: 2048, genTokens: 128, repeats: 2, kinds: [...BENCH_TEXT_KINDS] }
+export const BENCH_PROMPT_DEFAULTS: BenchPrompt & { kinds: BenchTextKind[] } = { promptTokens: 2048, genTokens: 128, repeats: 2, kinds: ['conversation', 'structured', 'prose'] }
 export const BENCH_PROMPT_TOKENS = [512, 2048, 8192] as const
 /** The shortest prompt a run with kinds can use: each kind's own text (a few hundred tokens) has to fit in it whole. */
 export const MIN_KIND_PROMPT_TOKENS = 512
@@ -353,7 +364,10 @@ export function benchBuildLabels(choices: EngineBuildChoice[]): Record<string, s
   return out
 }
 
-/** Every combination of the axes' values (cartesian product), first axis varying slowest. [{}] for no axes. */
+/**
+ * Every combination of the axes' values (cartesian product), first axis varying slowest. [{}] for no axes. With the draft
+ * off its least confidence does nothing, so 'off' is one combination without that value instead of the same one for each.
+ */
 export function expandCombos(axes: BenchAxis[]): BenchCombo[] {
   let out: BenchCombo[] = [{}]
   for (const axis of axes) {
@@ -362,12 +376,25 @@ export function expandCombos(axes: BenchAxis[]): BenchCombo[] {
     for (const combo of out) for (const v of axis.values) next.push({ ...combo, [axis.key]: v })
     out = next
   }
-  return out
+  const seen = new Set<string>()
+  return out.flatMap((combo) => {
+    if (combo.draft !== 'off' || combo.draftPMin === undefined) return [combo]
+    const { draftPMin: _unused, ...rest } = combo
+    const key = valueKey(rest)
+    if (seen.has(key)) return []
+    seen.add(key)
+    return [rest]
+  })
 }
 
-/** How many combinations the axes make, without building them. */
+/** How many combinations the axes make (expandCombos), without building them. */
 export function comboCount(axes: BenchAxis[]): number {
-  return axes.reduce((n, a) => (a.values.length ? n * a.values.length : n), 1)
+  const all = axes.reduce((n, a) => (a.values.length ? n * a.values.length : n), 1)
+  const drafts = axes.find((a) => a.key === 'draft')?.values as BenchAxisValues['draft'][] | undefined
+  const confidences = axes.find((a) => a.key === 'draftPMin')?.values.length
+  if (!drafts?.includes('off') || !confidences) return all
+  // 'off' counts once, not once per confidence.
+  return (all / (drafts.length * confidences)) * ((drafts.length - 1) * confidences + 1)
 }
 
 /** The load config a combination runs with. `engine`: the model's; a Basalt model reads its draft and KV format from the `basalt` block. */
@@ -420,6 +447,11 @@ export function comboConfig(base: LoadConfig, combo: BenchCombo, engine?: 'basal
       cfg.draftTokens = combo.draft
     }
   }
+  if (combo.draftPMin !== undefined) {
+    // The varied confidence is what runs: it needs the draft, also when the base settings have it off.
+    if (combo.draft !== 'off') cfg.useDraft = true
+    cfg.draftPMin = combo.draftPMin
+  }
   if (combo.ngramSuffix !== undefined) cfg.ngramSuffix = combo.ngramSuffix
   if (combo.contextLength !== undefined) cfg.contextLength = combo.contextLength
   if (combo.batchSize !== undefined) cfg.batchSize = combo.batchSize
@@ -459,6 +491,7 @@ export const BENCH_AXIS_NAMES: Record<BenchAxisKey, string> = {
   cacheType: 'KV cache',
   kvFormat: 'KV format',
   draft: 'Draft tokens',
+  draftPMin: 'Minimum draft confidence',
   ngramSuffix: 'Faster repeated text',
   contextLength: 'Context',
   batchSize: 'Batch',
@@ -599,6 +632,8 @@ export function validAxisValue(key: BenchAxisKey, v: unknown): boolean {
       return typeof v === 'string' && /^[a-z0-9]{2,12}$/.test(v)
     case 'draft':
       return v === 'off' || isIntIn(v, 1, 64)
+    case 'draftPMin':
+      return v === null || (typeof v === 'number' && v >= 0 && v <= 1)
     case 'ngramSuffix':
       return typeof v === 'boolean'
     case 'engineDir':

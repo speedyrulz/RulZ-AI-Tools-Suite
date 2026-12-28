@@ -235,10 +235,12 @@ function loadOk(v: unknown): boolean {
     const value = v[key]
     if (value === undefined || key === 'adapters') return true
     if (key === 'gpuLayers' || key === 'cpuMoe') return str(value) || finite(value)
+    // A number in every run saved before 0.108.0, when 'auto' became the default.
+    if (key === 'draftTokens') return value === null || value === 'auto' || finite(value)
     if (sample === null) return value === null || finite(value) || str(value)
     if (Array.isArray(sample)) return Array.isArray(value)
     if (obj(sample)) return obj(value)
-    // Numeric settings may be null ("Auto (fit)" context, empty draft tokens): the main process checks them again on load.
+    // Numeric settings may be null ("Auto (fit)" context): the main process checks them again on load.
     if (typeof sample === 'number') return value === null || finite(value)
     return typeof value === typeof sample
   })
