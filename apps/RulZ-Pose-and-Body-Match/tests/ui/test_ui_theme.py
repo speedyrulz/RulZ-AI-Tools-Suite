@@ -132,10 +132,8 @@ def test_icon_colour_follows_the_theme(qapp):
 def test_logo_files_follow_the_theme():
     assert theme.mark_file("dark").name == "mark.png"
     assert theme.mark_file("light").name == "mark-light.png"
-    assert theme.logo_file("dark").name == "logo.png"
-    assert theme.logo_file("light").name == "logo-light.png"
     for mode in theme.MODES:
-        assert theme.mark_file(mode).exists() and theme.logo_file(mode).exists()
+        assert theme.mark_file(mode).exists()
 
 
 def test_window_icon_is_the_suite_app_icon(qapp):

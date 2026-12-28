@@ -493,11 +493,6 @@ def mark_file(mode_name: str | None = None) -> Path:
     return ASSETS / ("mark-light.png" if (mode_name or _mode) == LIGHT else "mark.png")
 
 
-def logo_file(mode_name: str | None = None) -> Path:
-    """The full logo: white lettering on dark, black on light."""
-    return ASSETS / ("logo-light.png" if (mode_name or _mode) == LIGHT else "logo.png")
-
-
 def _scaled(path: Path, height: int, ratio: float = 2.0) -> QPixmap:
     pixmap = QPixmap(str(path))
     if pixmap.isNull():
