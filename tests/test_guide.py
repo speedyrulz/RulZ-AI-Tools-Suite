@@ -96,15 +96,24 @@ def set_(path, value):
 
 class ExamplesTest(Base):
     def test_saved_with_no_changes_nothing_is_written(self):
+        path = self.own()
+        before = path.read_bytes()
+        out = self.save(path)
+        self.assertEqual((out["saved"], out["copied"], out["origin"]), (False, False, self.origin(path)))
+        self.assertEqual(path.read_bytes(), before)
+        self.assertFalse((self.data / "job-files").exists())
+        self.assertFalse((self.data / "job-backups").exists())
+
+    def test_an_example_is_always_copied_with_its_own_results_folder(self):
         for example in EXAMPLES:
             before = example.read_bytes()
             opened = self.guide.open({"path": str(example)})
             self.assertEqual((opened["in_place"], opened["why_copy"]), (False, "example"), example)
             out = self.save(example)
-            self.assertEqual((out["saved"], out["copied"]), (False, False), example)
-            self.assertEqual(out["origin"], opened["origin"])
+            self.assertEqual((out["saved"], out["copied"]), (True, True), example)
+            self.assertEqual(Path(out["origin"]["path"]).parent, self.data / "job-files")
+            self.assertEqual(Path(out["run_dir"]).parent, self.data / "runs")
             self.assertEqual(example.read_bytes(), before)
-        self.assertFalse((self.data / "job-files").exists())
         self.assertFalse((self.data / "job-backups").exists())
 
     def test_a_copy_differs_only_in_the_paths(self):
@@ -174,7 +183,7 @@ class ExamplesTest(Base):
                 continue
             out = self.check(self.origin(example))
             self.assertEqual(self.texts(out), [], example)
-            self.assertEqual(out["target"], str(example))
+            self.assertEqual(Path(out["target"]).parent, self.data / "job-files")
             self.assertIsNone(out["run_dir_before"])
 
 
@@ -282,6 +291,20 @@ class SaveTest(Base):
         out = self.guide.save({"origin": origin, "changes": [], "copy": True})
         self.assertNotEqual(out["origin"]["path"], str(path))
         self.assertEqual(path.read_bytes(), theirs)
+
+    def test_a_copy_is_of_the_version_that_was_opened(self):
+        items = [{"comfy_folder": "vae", "name": n, "source": f"C:/{n}"} for n in ("a", "b")]
+        path = self.own(job(extra_files=items))
+        origin = self.origin(path)
+        write(path, job(extra_files=[{"comfy_folder": "vae", "name": "new", "source": "C:/new"}, *items]))
+        edit = {"origin": origin, "changes": [set_(["extra_files", 0, "source"], "C:/mine")], "copy": True}
+        out = self.guide.save(edit)
+        self.assertEqual([(f["name"], f["source"]) for f in out["job"]["extra_files"]], [("a", "C:/mine"), ("b", "C:/b")])
+        self.guide._opened.clear()  # as after the app was started again
+        files = list((self.data / "job-files").iterdir())
+        with self.assertRaises(jobs.Conflict) as e:
+            self.guide.save(edit)
+        self.assertEqual((e.exception.code, list((self.data / "job-files").iterdir())), ("changed", files))
 
     def test_a_file_a_job_uses_is_not_changed(self):
         path = self.own()
@@ -680,6 +703,30 @@ print(sorted(m for m in ("torch", "requests", "numpy", "safetensors") if m in sy
         self.assertEqual((status, out["code"]), (409, "changed"))
         self.assertEqual(call("/api/guide/open", {"path": "nope"})[0], 400)
         self.assertEqual(call("/api/settings", {"job_dir": str(self.tmp / "j")})[1]["job_dir"], str(self.tmp / "j"))
+
+
+class RentAgainTest(Base):
+    def test_run_again_asks_when_the_file_rents_by_now(self):
+        path = self.own(job(target="local"))
+        with unittest.mock.patch.object(self.manager, "_launch"):
+            first = self.manager.submit("run", [str(path)], job_file=str(path), rent_ok=False)
+            self.manager.jobs[first["id"]]["status"] = "succeeded"
+            write(path, job(target="vast"))
+            with self.assertRaises(jobs.Conflict) as e:
+                self.manager.retry(first["id"], rent_ok=False)
+            self.assertEqual((e.exception.code, len(self.manager.jobs)), ("rents", 1))
+            self.assertEqual(self.manager.retry(first["id"], rent_ok=True)["target"], "vast")
+
+    def test_a_waiting_local_job_never_rents(self):
+        path = self.own(job(target="local"))
+        with unittest.mock.patch.object(self.manager, "_launch"):
+            rec = self.manager.submit("run", [str(path)], job_file=str(path), rent_ok=False)
+        write(path, job(target="vast"))
+        with unittest.mock.patch.object(jobs.subprocess, "Popen") as popen:
+            self.manager._launch(rec)
+        popen.assert_not_called()
+        self.assertEqual(rec["status"], "failed")
+        self.assertIn("vast.ai", rec["error"])
 
 
 class SameAsTheEngineTest(unittest.TestCase):

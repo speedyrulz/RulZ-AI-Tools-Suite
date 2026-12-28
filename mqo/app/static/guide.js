@@ -334,7 +334,7 @@
     if (!s || G.offer) return;
     try {
       if (G.goal && hasEdits()) {
-        s.setItem(STORE, JSON.stringify({ goal: G.goal, mix: G.mix, action: G.action, origin: G.origin, changes: G.changes,
+        s.setItem(STORE, JSON.stringify({ goal: G.goal, mix: G.mix, action: G.action, origin: G.origin, base: G.origin.kind === 'file' ? G.base : undefined, changes: G.changes,
           plain: Object.fromEntries(Object.entries(G.plain).filter(([k]) => !PASSING.includes(k))), own: G.own, nameTouched: G.nameTouched, outTouched: G.outTouched }));
       } else s.removeItem(STORE);
     } catch (e) {}
@@ -423,17 +423,23 @@
     if (kind === 'check') { G.check = null; G.checkError = ''; } else if (kind === 'workflow') G.workflow = null; else delete G.models[kind];
   }
 
+  // The model on the page now: of the job, or the field of a command.
+  function modelSource() {
+    const steps = stepsFor(G);
+    const source = usesJob(G) ? get(job(), ['model', 'source']) : steps.includes('smaller') ? G.plain.smaller : steps.includes('model') ? G.plain.model : '';
+    return typeof source === 'string' ? source : '';
+  }
+  // What the last answer about the model must have been asked with to be about this one.
+  const modelKey = () => { const source = modelSource(); return source ? JSON.stringify([source, G.origin.path]) : ''; };
+
   function sync() {
     clearTimeout(timer);
     if (!G.base || G.offer) return;
     const j = job();
     const origin = G.origin;
-    const steps = stepsFor(G);
-    // the model: of the job, or the field of a command
-    const source = usesJob(G) ? get(j, ['model', 'source']) : steps.includes('smaller') ? G.plain.smaller : G.plain.model;
-    if (typeof source === 'string' && source && (usesJob(G) || steps.includes('model') || steps.includes('smaller'))) {
-      ask('model', JSON.stringify([source, origin.path]), '/api/guide/model', usesJob(G) ? { source, origin } : { source });
-    } else forget('model');
+    const source = modelSource();
+    if (source) ask('model', modelKey(), '/api/guide/model', usesJob(G) ? { source, origin } : { source });
+    else forget('model');
     const wf = usesJob(G) ? get(j, ['workflow']) : '';
     if (typeof wf === 'string' && wf) {
       const key = JSON.stringify([wf, j.model_node ?? null, origin.path, get(j, ['local', 'comfy_root'])]);
@@ -486,7 +492,7 @@
     return out;
   }
   const blocking = () => problems().filter((p) => p.level === 'block');
-  const busy = () => !!G.waiting.model || !!G.waiting.workflow || (usesJob(G) && !checkIsCurrent() && !G.checkError);
+  const busy = () => !!G.waiting.model || (!!G.base && modelKey() !== (G.keys.model || '')) || !!G.waiting.workflow || (usesJob(G) && !checkIsCurrent() && !G.checkError);
   const ready = () => !!G.goal && !G.saving && !busy() && !blocking().length && !(usesJob(G) && G.checkError);
 
   // ================================================================ actions
@@ -560,6 +566,12 @@
     return unlessEdited(go);
   }
 
+  // Edits of list items go by position: they fit another version of the file only when those lists are the same.
+  const fits = (kept, base) => kept.changes.every((c) => {
+    const at = c.path.findIndex((k) => typeof k === 'number');
+    return at < 0 || (!!kept.base && equal(get(kept.base, c.path.slice(0, at)), get(base, c.path.slice(0, at))));
+  });
+
   async function resume() {
     const { kept } = G.offer;
     if (kept.origin && kept.origin.kind === 'file') {
@@ -568,7 +580,7 @@
       G.offer = offer;
       const r = await openFile(kept.origin.path, true);
       if (!r) { G.offer = { ...offer, gone: true }; return draw(); }
-      if (r.origin.rev !== kept.origin.rev && !offer.changedFile) { G.offer = { ...offer, changedFile: true }; return draw(); }
+      if (r.origin.rev !== kept.origin.rev && !offer.changedFile) { G.offer = { ...offer, changedFile: true, lost: !fits(kept, G.base) }; return draw(); }
     } else reset(kept.goal);
     G.offer = null;
     for (const k of ['goal', 'mix', 'action', 'changes', 'own', 'nameTouched', 'outTouched']) if (kept[k] !== undefined) G[k] = kept[k];
@@ -619,7 +631,7 @@
       G.saving = false;
       G.frozen = 0;
       if (e.status === 409) G.conflict = { code: e.code, text: e.message };
-      else toast(e.message);
+      if (e.status !== 409 || copy) toast(e.message);
       draw();
       return null;
     }
@@ -752,7 +764,7 @@
     if (!m.ok) return notice('warn', esc(m.message));
     const stacks = (m.stacks || []).map((s) => `${s.count} ${s.name}`).join(', ');
     const facts = [['Name', m.name], ['Size', m.bytes != null ? bytes(m.bytes) : ''], ['Format', m.dtype ? m.dtype + (m.quantized ? ' (already quantized)' : '') : ''],
-      ['Blocks', stacks], ['Removed', m.pruned ? Object.entries(m.pruned.blocks || {}).map(([k, v]) => `${v.original - v.kept} of ${v.original} ${k}`).join(', ') : '']];
+      ['Blocks', stacks], ['Removed', m.pruned ? Object.entries(m.pruned).map(([k, v]) => `${v.original - v.kept} of ${v.original} ${k}`).join(', ') : '']];
     return `<dl class="g-facts" data-k="facts">${facts.filter((f) => f[1]).map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join('')}</dl>${m.message ? notice('wait', esc(m.message)) : ''}`;
   }
 
@@ -1059,6 +1071,7 @@
     const box = (title, text, buttons) => `<section class="rz-panelcard" data-k="offer"><h2 class="rz-panelcard__h">${title}</h2><p class="rz-setting__hint">${text}</p><div class="g-actions">${buttons}</div></section>`;
     if (o.type === 'draft') return box('You have an unfinished job from the old Job builder', 'Carry on with it here? The old draft is kept either way.', btn('draft', 'Continue with it', true) + btn('discard', 'Start over'));
     if (o.gone) return box('The job you were editing could not be opened', 'Its file may have been moved or deleted.', btn('discard', 'Start over', true));
+    if (o.lost) return box('The job file has changed since you edited it', 'Your unsaved edits no longer fit the file as it is now, so they cannot be applied.', btn('discard', 'Start over', true));
     if (o.changedFile) return box('The job file has changed since you edited it', 'Apply your edits to the file as it is now, or drop them.', btn('resume', 'Apply my edits', true) + btn('discard', 'Start over'));
     const k = o.kept;
     const what = (GOALS.find((g) => g[0] === k.goal) || [])[1] || 'A job';

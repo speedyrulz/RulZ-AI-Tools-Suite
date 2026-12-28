@@ -461,7 +461,7 @@ def make_handler(app: App):
                     if action == "kill":
                         return self._json(m.kill(job_id))
                     if action == "retry":
-                        return self._json(m.retry(job_id))
+                        return self._json(m.retry(job_id, rent_ok=self._body().get("rent_ok") is True))
                     if action == "remove":
                         m.remove(job_id)
                         return self._json({"ok": True})
