@@ -33,6 +33,11 @@ from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
+# Python's garbage collector rests while the modules below load: they are hundreds of thousands of new objects, all of
+# them kept, and each full collection they set off looks through every one again, for nothing.
+_COLLECTOR_ON = gc.isenabled()
+gc.disable()
+
 from fastapi import Request
 from nicegui import app, background_tasks, run, ui
 from nicegui.binding import BindableProperty
@@ -115,6 +120,8 @@ try:  # renting a vast.ai GPU and sending a run there: a missing or broken modul
 except Exception as _vast_error:  # noqa: BLE001
     print(f"[vast] the Rent GPUs parts are off: {type(_vast_error).__name__}", flush=True)
     vastui = None
+if _COLLECTOR_ON:
+    gc.enable()
 
 ROOT = Path(__file__).resolve().parent
 os.chdir(ROOT)
@@ -31218,6 +31225,8 @@ def load_model_code() -> None:
         LOAD_ERROR.append(e)
         app.shutdown()
         return
+    finally:
+        gc.enable()  # (off since the main block's start)
     # the memory plan's first count builds a model on the meta device, which spends seconds setting torch's meta
     # kernels up once: done here, off the page, so the wizard's first refresh does not stall
     adapter_extra_gb(TrainConfig())
@@ -31244,6 +31253,7 @@ if __name__ in {"__main__", "__mp_main__"}:
                          "the next free port: for a WebUI behind a reverse proxy, such as vast.ai's Instance Portal")
     a = ap.parse_args()
     port = _free_port(a.host, a.port, strict=a.strict_port)
+    gc.disable()  # until PyTorch is loaded too (load_model_code), as while the modules above loaded
     setup_theme()
     if a.tailscale:
         try:
