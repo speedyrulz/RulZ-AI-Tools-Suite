@@ -942,6 +942,8 @@ never touches the adapter the trainer wrote to `<run folder>/export`.
 
 ## Recent versions
 
+- **0.15.4:** Speed fixes from an audit. **Check data** answers a second or more sooner, ordinary chats of a few turns are
+  prepared about a quarter faster, and the app starts a little faster. Data that was prepared before is prepared once more.
 - **0.15.3:** Fixes from an audit of the screens. When **Continue from this run** is off, the page says why. Buttons, tick
   boxes and switches show when they have the keyboard, green and red messages are readable, icon buttons have names, and
   Enter saves a preset.

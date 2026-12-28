@@ -1200,6 +1200,10 @@ a LoRA, LoKr or DoRA run goes on from its last checkpoint like this.
 
 ## Recent versions
 
+- **0.33.6:** Speed fixes from an audit.
+  - **Check songs** takes about a third less time.
+  - On a rented machine that runs both trainers, a RulZ AI Trainer you started by hand with `run_webui.sh` counts as busy
+    too, so no music training starts beside its runs.
 - **0.33.5:** Fixes from an audit of the screens.
   - Buttons, tick boxes and switches show when they have the keyboard, and the list of rented machines in the send dialog
     works with it.

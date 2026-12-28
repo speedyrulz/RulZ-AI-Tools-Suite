@@ -2,7 +2,7 @@
   {
     "file": "rulzmusic/common/atomic.py",
     "source": "apps/RulzTrainer/rulztrainer/atomic.py",
-    "source_version": "5.32.0",
+    "source_version": "5.32.2",
     "status": "adapted",
     "source_sha256": "2e70f2a51f21ef898b88d7108309cdf7298f435c366c246d74d47a2e7f73f391"
   },

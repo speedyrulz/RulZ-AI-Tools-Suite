@@ -82,6 +82,7 @@ The newest versions in short. The boxes under the table hold the details and eve
 
 | Version | What changed |
 | --- | --- |
+| 5.32.2 | **Speed fixes from an audit.** The page opens about twice as fast: it no longer waits for PyTorch, which loads while you can already look around. The Train page finds out faster which settings do not go together. Pages, caption search and the caption check of a dataset with thousands of pictures, the list of previous runs, the run report, the Clarity score and the grid of a LoRA test are faster too. Quitting in the first seconds ends cleanly. |
 | 5.32.1 | **Fixes from an audit of the screens.** In the new UI, questions that remove, stop or replace something open on their safe button, so Enter no longer does it by accident. **Stop the instance now** asks first. Enter saves the password, a click on a tick box's text ticks it, icon buttons say what they do when you point at them, and the keyboard stays in place after a menu or a question. In **Start it** for a stopped instance, Enter now starts it. |
 | 5.32.0 | **Samples and probes render as Fizgig's previews do** in new setups. Saved setups and resumed runs keep theirs. |
 | 5.31.1 | **Test LoRAs uses the turbo LoRA again** when the run left it on auto. Repeat older tests of such runs: their pictures were made without it. |
