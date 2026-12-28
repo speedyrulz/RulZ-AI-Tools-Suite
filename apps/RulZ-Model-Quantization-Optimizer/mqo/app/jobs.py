@@ -484,6 +484,14 @@ class JobManager:
 
     def _launch(self, rec: dict) -> None:
         d = self._dir(rec["id"])
+        if rec["command"] == "run" and rec.get("target") != "vast":  # its file may have changed while it waited
+            rented = rented_job(rec["args"])
+            job = None if rented is None else read_json(rented)
+            if isinstance(job, dict) and job.get("target") == "vast":
+                rec.update(status="failed", ended=time.time(), error="The job file was changed to rent a vast.ai machine "
+                           "after this job was started for this PC, so it was not run. Start it again.")
+                self._save(rec)
+                return
         cmd = [rec["python"], "-m", "mqo.app.child", "--job-dir", str(d), "--entry", self.entry, "--",
                rec["command"], *rec["args"]]
         env = dict(os.environ, PYTHONUNBUFFERED="1", PYTHONIOENCODING="utf-8")
@@ -667,10 +675,11 @@ class JobManager:
             self.procs.pop(job_id, None)
             shutil.rmtree(self._dir(job_id), ignore_errors=True)
 
-    def retry(self, job_id: str) -> dict:
+    def retry(self, job_id: str, *, rent_ok: bool | None = None) -> dict:
+        """The same command again. ``rent_ok``: see :meth:`submit`; the job file may ask for vast.ai by now."""
         rec = self.get(job_id)
         return self.submit(rec["command"], rec["args"], job_file=rec.get("job_file"),
-                           label=rec["name"] if not rec.get("job_file") else None)
+                           label=rec["name"] if not rec.get("job_file") else None, rent_ok=rent_ok)
 
     # tracking
     def refresh(self) -> None:

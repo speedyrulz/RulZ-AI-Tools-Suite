@@ -274,6 +274,42 @@ test('unsaved edits are kept and offered back, not applied by themselves', async
   assert.ok(again.T.state.changes.length);
 });
 
+test('a command waits for the answer about the model on the page, and a click that leaves a field starts it', async () => {
+  const p = load();
+  p.T.fresh();
+  p.context.api = async (route, body) => (route === '/api/guide/model'
+    ? { ok: true, kind: 'file', source: body.source, name: 'm', path: body.source, bytes: 1, stacks: [{ name: 'blocks', count: 4 }], can_prune: true, pruned: { blocks: { original: 6, kept: 4 } } }
+    : p.api(route, body));
+  await p.T.loadInfo();
+  p.T.ACTS.goal('lora');
+  p.T.edit(() => { p.T.plainField('lora', 'C:/l'); p.T.plainField('out', 'C:/o'); p.T.plainField('smaller', 'C:/a'); });
+  assert.equal(p.T.ready(), false);  // not asked yet
+  p.T.sync(); await settle();
+  assert.equal(p.T.ready(), true);
+  assert.match(p.T.view().cards, /2 of 6 blocks/);
+  p.T.edit(() => p.T.plainField('out', 'C:/o'));  // leaving a field reports its value once more
+  assert.equal(p.T.ready(), true);
+  p.T.edit(() => p.T.plainField('smaller', 'C:/b'));
+  assert.equal(p.T.ready(), false);
+});
+
+test('unsaved edits of a list item are only offered for the file they were made in', async () => {
+  const job = (files) => ({ ...plain(TEMPLATE), extra_files: files });
+  const a = { comfy_folder: 'vae', name: 'a', source: 'C:/a' }, b = { ...a, name: 'b' };
+  for (const [now, change, lost] of [[[b, a], { path: ['extra_files', 0, 'source'], value: 'C:/x' }, true],
+    [[a], { path: ['extra_files', 0, 'source'], value: 'C:/x' }, false], [[b, a], { path: ['name'], value: 'x' }, false]]) {
+    const kept = { goal: 'open', origin: { kind: 'file', path: 'D:/j/a.json', rev: 'r1' }, base: job([a]), changes: [change], plain: {} };
+    const p = load({ storage: { mqo_guide: JSON.stringify(kept) } });
+    p.context.api = async (route, body) => (route === '/api/guide/open'
+      ? { origin: { ...kept.origin, rev: 'r2' }, job: job(now), bigints: [], in_place: true, why_copy: null, run_dir: 'D:/r', actions: ['run'] } : p.api(route, body));
+    p.T.fresh();
+    await p.T.loadInfo();
+    await p.T.resume();
+    assert.equal(!!p.T.state.offer.lost, lost);
+    assert.equal(/Apply my edits/.test(p.T.view().offer), !lost);
+  }
+});
+
 test('an opened job: the actions its file allows, the settings not shown, and missing files added only on request', async () => {
   const p = load();
   p.T.fresh();

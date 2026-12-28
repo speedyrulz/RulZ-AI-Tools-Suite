@@ -35,6 +35,7 @@ from .jobs import PROJECT, Conflict
 JOB_LIMIT = 16 << 20  # the largest job, workflow or depth.json read here
 SAFE_INT = 2 ** 53 - 1  # the largest integer JavaScript holds exactly
 LOW_DISK_BYTES = 5 * 10 ** 9
+OPENED_KEPT = 20  # opened versions of job files remembered, for saving a copy after the file changed
 BACKUPS_KEPT = 5  # the newest ones; the first backup of a file is kept as well
 ACTIONS = ("run", "depth", "verify", "calibrate", "measure")
 _WHOLE_ONLY = ("compare", "build", "input_files")  # top-level keys a change never creates on the way
@@ -950,6 +951,7 @@ class Guide:
         self.manager = manager
         self.data = Path(data)
         self._cards: list[dict] | None = None
+        self._opened: dict[tuple[str, str], bytes] = {}  # the last files the page was given, by path and rev
 
     # folders and the graphics cards
     def _folder(self, key: str, default: str) -> Path:
@@ -1040,10 +1042,26 @@ class Guide:
             return any(rec["status"] in jobs_mod.ACTIVE and rec.get("job_file") and _same_file(rec["job_file"], path)
                        for rec in self.manager.jobs.values())
 
+    def _remember(self, path: Path, raw: bytes) -> None:
+        key = (str(path), hashlib.sha256(raw).hexdigest())
+        with self.manager.lock:
+            self._opened.pop(key, None)
+            self._opened[key] = raw
+            while len(self._opened) > OPENED_KEPT:
+                self._opened.pop(next(iter(self._opened)))
+
+    def _as_opened(self, origin: dict, path: Path, raw: bytes) -> bytes | None:
+        """The file as the page opened it, which its changes belong to; ``None`` when that is not known any more."""
+        rev = origin.get("rev")
+        if hashlib.sha256(raw).hexdigest() == rev:
+            return raw
+        return self._opened.get((str(path), rev)) if isinstance(rev, str) else None
+
     def open(self, body: dict) -> dict:
         path = self._job_path(body.get("path"))
         raw = _read_bytes(path)
         job = _read_job(raw, path)
+        self._remember(path, raw)
         example, app_file = self._is_example(path), self._is_app_file(path)
         why = "example" if example else "in_use" if self._in_use(path) else "app" if app_file else None
         return {
@@ -1095,23 +1113,27 @@ class Guide:
             raise ValueError(f"unknown action: {action}")
         origin = body.get("origin")
         original, path, raw = self._origin(origin)
+        opened = None if path is None else self._as_opened(origin, path, raw)
+        if opened is not None:
+            original = _read_job(opened, path)
         changes = body.get("changes") or []
         job = apply_changes(original, changes)
+        example = path is not None and self._is_example(path)
         notes, in_place, chosen = [], False, None
         if path is not None:
             if hashlib.sha256(raw).hexdigest() != origin.get("rev"):
                 notes.append("The job file has changed on disk since it was opened.")
             used = self._in_use(path)
-            in_place = not (self._is_example(path) or self._is_app_file(path) or used)
+            in_place = not (example or self._is_app_file(path) or used)
             if used and not same(job, original):
                 notes.append("A running or waiting job uses this file, so the changes are saved as a copy.")
-        if path is not None and (same(job, original) or in_place):
+        if path is not None and not example and (same(job, original) or in_place):
             target = path
         else:
             chosen = _chosen_dir(changes, job)
             job, target = self._as_new(job, path, chosen)
         run_dir = str(jobs_mod.run_dir_for(_runnable(job), target))
-        before = None if path is None else str(jobs_mod.run_dir_for(_runnable(original), path))
+        before = None if path is None or example else str(jobs_mod.run_dir_for(_runnable(original), path))
         before = before if before != run_dir else None
 
         check = _Check(job, action, target.parent, self.gpus)
@@ -1138,12 +1160,18 @@ class Guide:
                     raise ValueError("open the job file again")
                 if hashlib.sha256(raw).hexdigest() != origin["rev"]:
                     raise Conflict("changed", "The job file was changed by something else since it was opened.")
+            if path is not None and as_copy:  # the changes belong to the file as it was opened, not as it is now
+                opened = self._as_opened(origin, path, raw)
+                if opened is None:
+                    raise Conflict("changed", "The job file was changed since it was opened, and the version you opened is "
+                                              "gone. Reload the file and make your changes again.")
+                original = _read_job(opened, path)
             changes = body.get("changes") or []
             job = apply_changes(original, changes)
-            if path is not None and not as_copy:
+            if path is not None and not as_copy and not self._is_example(path):
                 if same(job, original):
                     return self._saved(path, raw, job, saved=False, copied=False)
-                if not (self._is_example(path) or self._is_app_file(path)):
+                if not self._is_app_file(path):
                     if self._in_use(path):
                         raise Conflict("in_use", "A running or waiting job uses this file, so it is not changed.")
                     data = serialize(job)
@@ -1162,8 +1190,8 @@ class Guide:
                     continue
             return self._saved(target, data, new, saved=True, copied=path is not None)
 
-    @staticmethod
-    def _saved(path: Path, data: bytes, job: dict, *, saved: bool, copied: bool) -> dict:
+    def _saved(self, path: Path, data: bytes, job: dict, *, saved: bool, copied: bool) -> dict:
+        self._remember(path, data)
         return {"origin": {"kind": "file", "path": str(path), "rev": hashlib.sha256(data).hexdigest()},
                 "job": job, "bigints": bigints(job), "saved": saved, "copied": copied,
                 "run_dir": str(jobs_mod.run_dir_for(_runnable(job), path))}

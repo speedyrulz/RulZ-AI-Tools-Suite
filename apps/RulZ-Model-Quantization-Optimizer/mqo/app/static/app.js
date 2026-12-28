@@ -406,12 +406,17 @@ function jobAction(d, a, btn) {
   if (a === 'guide') return window.Guide.open(d.job_file);
   if (a === 'open') return api('/api/open', { path: d.run_dir }).catch((e) => toast(e.message));
   if (a === 'retry') {
-    const again = () => api(`/api/jobs/${id}/retry`, {}).then((r) => { S.selected = r.id; S.logJob = null; after(); });
+    const again = (rentOk) => api(`/api/jobs/${id}/retry`, rentOk ? { rent_ok: true } : {}).then((r) => { S.selected = r.id; S.logJob = null; after(); });
+    const askRent = (usd, hours) => confirmDialog({ title: 'Run this vast.ai job again?', body: vastRent(usd, hours), ok: 'Rent and start', danger: false, action: () => again(true) });
     if (d.target === 'vast' && d.command === 'run' && !d.dry_run) {
-      return confirmDialog({ title: 'Run this vast.ai job again?', body: vastRent((d.progress || {}).limit_usd), ok: 'Rent and start', danger: false, action: again });
+      return askRent((d.progress || {}).limit_usd);
     }
     if (btn) btn.disabled = true;
-    return again().catch((e) => { if (btn) btn.disabled = false; toast(e.message); });
+    return again(false).catch((e) => {
+      if (btn) btn.disabled = false;
+      if (e.code === 'rents') askRent(e.data.max_total_usd, e.data.max_hours);  // the file asks for vast.ai by now
+      else toast(e.message);
+    });
   }
   if (a === 'stop' && d.status === 'queued') return api(`/api/jobs/${id}/stop`, {}).then(after).catch((e) => toast(e.message));
   if (a === 'stop') {
