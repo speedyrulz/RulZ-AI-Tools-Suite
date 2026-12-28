@@ -1,3 +1,4 @@
+# Named test_webui_*: NiceGUI's user_simulation drops the rulzllm package from sys.modules on exit (see test_webui_audit.py).
 """UI/UX audit 2026-12-27: focus ring, readable messages, named icon buttons, the preset dialog from the keyboard, and the
 reason a run cannot be continued."""
 import ast
