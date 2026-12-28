@@ -16,11 +16,6 @@ export function readJob(out: string, by?: unknown): JobFile | 'none' | 'damaged'
   }
 }
 
-/** The step may have a long job that is not over. One that cannot be read counts as one. */
-export function mayHaveJob(job: JobFile | 'none' | 'damaged'): boolean {
-  return job === 'damaged' || (job !== 'none' && job.state !== 'ended')
-}
-
 /** The `result.json` of a step that was accepted before; null when it cannot be read. */
 export function readResult(out: string): JobResult | null {
   try {

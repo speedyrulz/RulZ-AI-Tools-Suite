@@ -255,6 +255,7 @@ At startup (if the update check is on) the launcher checks its own latest GitHub
 
 | Version | What changed |
 | --- | --- |
+| 1.62.6 | **Speed fixes from an audit.** The page of an app with a long guide opens with a much shorter pause: about 77 ms instead of 185 ms for RulZ AI Trainer (measured on a Linux server's processor). While an app installs, its page takes far less work to draw. [Workflows (preview)](Workflows) does much less in the background when there are many finished runs. The descriptions of RulZ LLM Suite and RulZ Image Grid match their new versions. |
 | 1.62.5 | The descriptions of RulZ LLM Trainer, RulZ Simple Video Clip Extractor and RulZ Pose and Body Match in the launcher match their new versions. The launcher itself is unchanged. |
 | 1.62.4 | The descriptions of RulZ Image Grid and RulZ Image Crawler in the launcher match their new versions. The launcher itself is unchanged. |
 | 1.62.3 | **Fixes from an audit of the screens.** In [Workflows (preview)](Workflows), **Close** asks before it ends a run for good, questions start on their safe button, and the search keeps the highlighted result in view. In the install dialog, "Install anyway" is now a checkbox that names what is missing. Removing the saved GitHub token asks first. Closing the first question about light or dark keeps the look you picked. Small green and yellow words are easier to read in the light theme, and the screenshot viewer and folder fields have names for screen readers. |

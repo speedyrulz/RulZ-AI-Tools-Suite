@@ -4,11 +4,13 @@ import { join } from 'node:path'
 import type { RunId } from '@shared/flow/window'
 import type { RunnerInfo } from '../runner/lock'
 import { runIdOf } from './flowFiles'
+import { SETTLED_EVERY_MS } from './flowNotices'
 
 // While the Workflows window is open: tells it when the list of runs or a run changed (`changed` of window.ts). The
 // folder of runs.json and each run folder are watched (folders, not state.json: it is replaced by a rename, and a watch
 // on the file goes dead), and the times of the files are looked at every second besides, since a watch can miss things
-// (network drives, a folder made later). What cannot be read right now is looked at again on the next tick.
+// (network drives, a folder made later). What cannot be read right now is looked at again on the next tick. The list of
+// runs only grows, so one that is done or closed is looked at once a minute, or when its watch says something.
 
 export type Change = { overview: boolean; run: RunId | null }
 
@@ -17,11 +19,24 @@ export interface WatchDeps {
   runs(): Promise<string[]>
   alive(): Promise<RunnerInfo | 'unknown' | null>
   emit(change: Change): void
+  /** The run is over and nothing of it is left to wait for. Without this each run is looked at every time. */
+  settled?(folder: string): Promise<boolean>
   /** Tests give their own; null when the folder cannot be watched. `onGone`: the watch broke and was closed. */
   watchDir?(dir: string, onChange: () => void, onGone: () => void): { close(): void } | null
   everyMs?: number
   /** How long after a watch event the files are looked at. */
   settleMs?: number
+  /** The clock for the slower looks, in ms (tests only). */
+  now?(): number
+}
+
+/** What is known of a run folder from the last look. */
+interface Seen {
+  sig: string
+  /** Asked once its files stayed the same for a look; null until then. */
+  settled: boolean | null
+  /** Not looked at before this time (a settled run). */
+  restUntil: number
 }
 
 /** At most this many run folders are watched; the rest are looked at by the tick only. */
@@ -64,7 +79,7 @@ export class FlowWatch {
   private first = true
   private list: string | null = null
   private live: string | null = null
-  private readonly seen = new Map<string, string>()
+  private readonly seen = new Map<string, Seen>()
   private readonly watchers = new Map<string, { close(): void }>()
 
   constructor(private readonly d: WatchDeps) {}
@@ -107,7 +122,7 @@ export class FlowWatch {
     if (!this.timer || this.watchers.has(dir)) return
     const w = (this.d.watchDir ?? realWatch)(
       dir,
-      () => this.poke(),
+      () => this.wake(dir),
       // (made again at a later look; the tick sees the changes meanwhile)
       () => {
         if (this.watchers.get(dir) === w) this.watchers.delete(dir)
@@ -116,8 +131,13 @@ export class FlowWatch {
     if (w) this.watchers.set(dir, w)
   }
 
-  /** Something changed in a watched folder: a look a moment later, once the writes have settled. */
-  private poke(): void {
+  /**
+   * Something changed in a watched folder, or the user asked something of its run: a look a moment later, once the writes
+   * have settled. The run does not rest then.
+   */
+  wake(dir: string): void {
+    const seen = this.seen.get(dir)
+    if (seen) seen.restUntil = 0
     if (!this.timer || this.soon) return
     this.soon = setTimeout(() => {
       this.soon = null
@@ -175,14 +195,30 @@ export class FlowWatch {
       for (const id of [this.live, live]) if (/^[0-9a-f]{16}$/.test(id)) ids.add(id)
     }
     this.live = live
+    const now = (this.d.now ?? (() => performance.now()))()
     for (const f of folders) {
-      const sig = await signature(f, FILES)
-      if (stale()) return
-      if (sig === null) continue
       const id = runIdOf(f)
       const was = this.seen.get(f)
-      this.seen.set(f, sig)
-      if (was !== undefined && was !== sig) ids.add(id)
+      // (one that a runner works on, may work on or has just left does not rest)
+      const mayRest = live !== '?' && id !== live && !ids.has(id)
+      if (was && mayRest && now < was.restUntil) continue
+      // (set before the files are looked at: what the watch says from here on ends the rest)
+      if (was) was.restUntil = was.settled && mayRest ? now + SETTLED_EVERY_MS : 0
+      const sig = await signature(f, FILES)
+      if (stale()) return
+      if (sig === null) {
+        if (was) was.restUntil = 0
+        continue
+      }
+      if (was?.sig === sig) {
+        // (it rests from the next look on, if the files are still these: they may have changed while this is asked)
+        if (was.settled !== null) continue
+        was.settled = (await this.d.settled?.(f).catch(() => false)) ?? false
+        if (stale()) return
+        continue
+      }
+      this.seen.set(f, { sig, settled: null, restUntil: 0 })
+      if (was) ids.add(id)
     }
     for (const f of [...this.seen.keys()]) if (!folders.includes(f)) this.seen.delete(f)
     // The newest folders are watched; one that left the list is let go.

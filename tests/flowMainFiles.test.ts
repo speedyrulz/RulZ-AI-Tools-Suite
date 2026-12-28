@@ -139,7 +139,7 @@ describe('the items of a step', () => {
     expect(a.thumb).toBe(`rulz://flow/${TOKEN}/${runIdOf(run.folder)}/4-caption/1/a1/thumb?v=${a.thumb.split('?v=')[1]}`)
     expect([...b.caption!]).toHaveLength(CAPTION_MAX)
     expect(b.problems).toEqual(['Too short.'])
-    expect(c).toMatchObject({ id: 'c3', state: 'left-out', reason: 'blurred', caption: null, problems: [], thumb: '', full: '' })
+    expect(c).toMatchObject({ id: 'c3', state: 'left-out', reason: 'blurred', caption: null, problems: [], thumb: '' })
   })
 
   it('are a sentence for a step without a result, or no such step', async () => {

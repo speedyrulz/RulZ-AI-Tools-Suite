@@ -50,11 +50,6 @@ export function searchScore(app: CatalogApp, query: string): number | null {
   return worst * base + sum
 }
 
-/** Every word of the search must appear somewhere in the app's name, id, keywords, tagline, highlights, category or description. */
-export function matchesQuery(app: CatalogApp, query: string): boolean {
-  return searchScore(app, query) !== null
-}
-
 /** The items that match, best first; equal ones keep the order they came in. A blank query returns every item as given. */
 export function rankBySearch<T>(items: T[], query: string, appOf: (item: T) => CatalogApp): T[] {
   if (!searchWords(query).length) return [...items]

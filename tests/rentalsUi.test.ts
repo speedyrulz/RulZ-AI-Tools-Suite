@@ -58,7 +58,7 @@ function rental(over: Partial<RentalView> = {}): RentalView {
 }
 
 function state(over: Partial<RentalsState> = {}): RentalsState {
-  return { seq: 1, rentals: null, at: null, loading: false, problem: null, message: null, listError: null, destroying: [], lastDestroy: null, credit: null, creditAt: null, ...over }
+  return { seq: 1, rentals: null, at: null, loading: false, problem: null, message: null, listError: null, destroying: [], lastDestroy: null, credit: null, ...over }
 }
 
 describe('texts and numbers', () => {
