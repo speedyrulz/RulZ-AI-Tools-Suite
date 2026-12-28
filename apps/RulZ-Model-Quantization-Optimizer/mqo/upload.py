@@ -15,7 +15,7 @@ from pathlib import Path
 
 from .config import load_secrets
 
-BUILD_FORMATS = ("int8_convrot", "nvfp4")
+BUILD_FORMATS = ("int8_convrot", "w6a8", "nvfp4")
 METRICS = ("auto", "layer", "model")  # a vram_target's error score (docs/CONTRACTS.md, optimizer rules)
 _TAG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 GB = 10 ** 9  # target_gb is decimal gigabytes, like the GPU sizes the vast.ai search uses

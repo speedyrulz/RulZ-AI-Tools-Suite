@@ -14,7 +14,8 @@ once with nothing quantized: its ``rel_l2`` is the ``noise_floor`` (run-to-run n
 Targets (``granularity``): ``group`` = the layer's ``block`` plus the first module name after it
 (``blocks.5.attn``, ``double_blocks.0.img_mlp``), ``linear`` = every layer alone, ``block`` =
 every layer of a block together. A layer whose name does not start with ``<block>.`` is a target
-of its own (for every granularity).
+of its own (for every granularity). A target is tested in a format when its layers allow it
+(:func:`target_layers`; w6a8 takes the layers that do and leaves the others).
 
 Results go to ``calibration/sensitivity.json``, rewritten after each sampled step and marked
 ``complete`` only at the end; ``measure`` merges a complete file into ``report.json`` with
@@ -29,7 +30,7 @@ import math
 import time
 from pathlib import Path
 
-from .width_layers import NVFP4, reads_width
+from .width_layers import NVFP4, W6A8, reads_width
 
 GRANULARITIES = ("group", "linear", "block")
 DEFAULT_STEPS = 4
@@ -143,6 +144,9 @@ def target_layers(layers, targets: dict, fmts) -> dict[str, dict[str, list[str]]
     A layer that nvfp4 is kept from only because ComfyUI reads its width (:mod:`mqo.width_layers`) does
     not hold the others back: the target is tested in nvfp4 with that layer left as it is, which is also
     how a mix can use the target.
+    w6a8 has stricter shape rules than the others and a mix holds it on a layer with no w6a8 score, so
+    one layer that does not allow it (for whatever reason) never holds the others back: the target is
+    tested in w6a8 with the layers that do, and not at all in w6a8 when none does.
     """
     allowed = {l["name"]: l.get("allowed") for l in layers}
     out: dict[str, dict[str, list[str]]] = {}
@@ -150,7 +154,7 @@ def target_layers(layers, targets: dict, fmts) -> dict[str, dict[str, list[str]]
         out[t] = {}
         for f in fmts:
             use = [n for n in names if allowed.get(n) is None or f in allowed[n]]
-            if use and all(n in use or (f == NVFP4 and reads_width(n)) for n in names):
+            if use and (f == W6A8 or all(n in use or (f == NVFP4 and reads_width(n)) for n in names)):
                 out[t][f] = use
     return out
 
@@ -495,8 +499,9 @@ class SensitivityTest(SampledCalls):
         self._modules = None
         skipped = [(t, f) for t in self.targets for f in self.formats if f not in self.target_fmts[t]]
         if skipped:
+            w6 = " (for w6a8: no layer of the target allows it)" if any(f == W6A8 for _, f in skipped) else ""
             self.note(f"{len(skipped)} (target, format) pairs were skipped because a layer of the target does not "
-                      f"allow the format (first: {skipped[0][0]} / {skipped[0][1]})")
+                      f"allow the format{w6} (first: {skipped[0][0]} / {skipped[0][1]})")
 
     # -- bookkeeping
     def _error_note(self, msg: str) -> None:
@@ -597,6 +602,8 @@ class SensitivityTest(SampledCalls):
                                                       use, qws, weights, fmt, mode)
                         self.evaluations += 1
                         if not any(fired.values()):
+                            if fmt == W6A8 and len(use) < len(layer_names):
+                                continue  # only some layers were in this run: the other formats may run the rest
                             # no hook ran: the other formats would not run them either at this step
                             group["not_called"] += 1
                             break

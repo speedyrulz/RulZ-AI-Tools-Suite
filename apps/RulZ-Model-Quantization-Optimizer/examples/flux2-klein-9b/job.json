@@ -21,7 +21,7 @@
     "max_tokens_per_layer": 512,
     "timestep_samples": 4
   },
-  "measure": { "formats": ["int8_convrot", "nvfp4"], "benchmark": true, "bench_iters": 20 },
+  "measure": { "formats": ["int8_convrot", "w6a8", "nvfp4"], "benchmark": true, "bench_iters": 20 },
   "verify": { "enabled": true, "seeds": [11, 12, 13], "lpips": true, "seed_floor": true, "references": ["int8_convrot"] },
   "output": { "dir": "../../runs/flux2-klein-9b-mix", "model_dir": "C:/ai/ComfyUI/models/diffusion_models/flux2klein" },
   "local": { "comfy_root": "C:/ai/ComfyUI", "cuda_device": 1 }

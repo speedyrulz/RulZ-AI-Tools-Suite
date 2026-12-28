@@ -90,7 +90,7 @@ class TestInspect(unittest.TestCase):
         self.assertEqual(l["kind"], "attn_qkv")
         self.assertEqual(l["shape"], [768, 256])
         self.assertEqual(l["params"], 768 * 256)
-        self.assertEqual(l["allowed"], ["bf16", "int8_convrot", "nvfp4"])
+        self.assertEqual(l["allowed"], ["bf16", "int8_convrot", "w6a8", "nvfp4"])
         self.assertEqual(l["bytes"]["bf16"], 768 * 256 * 2)
         self.assertEqual(l["bytes"]["int8_convrot"], F.bytes_for((768, 256), "int8_convrot"))
         self.assertEqual(l["bytes"]["nvfp4"], F.bytes_for((768, 256), "nvfp4"))

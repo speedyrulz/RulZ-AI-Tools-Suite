@@ -1,7 +1,7 @@
 """Weight formats: quantize, dequantize, byte sizes, allowed-format rules, linear ops.
 
 Format names (see docs/CONTRACTS.md): ``bf16`` (leave the weight as stored), ``int8_convrot``,
-``nvfp4``.
+``w6a8``, ``nvfp4``.
 
 How ComfyUI stores them (reference: ``comfy/quant_ops.py`` QUANT_ALGOS, ``comfy/ops.py``
 ``_load_quantized_module``, and the WAS Quantize Model node ``modules/model/quantize.py``):
@@ -16,6 +16,17 @@ How ComfyUI stores them (reference: ``comfy/quant_ops.py`` QUANT_ALGOS, ``comfy/
     row-quantized. At run time ComfyUI rotates the activation the same way, quantizes it per
     row to int8, multiplies in int8 and rescales (``comfy_kitchen`` ``int8_linear``).
 
+``w6a8``
+    QUANT_ALGOS key ``w6a8_int8`` (layout ``AsymW4A8Int8Layout``), 6-bit uniform weights with no
+    codebook. On disk: ``<p>.weight`` int8 ``[out, 3*in/4]`` (the 6-bit codes, packed),
+    ``<p>.weight_s_rel`` float8_e4m3fn ``[out, in/32]`` (one scale per 32 weights, relative to the
+    row's), ``<p>.weight_s_channel`` float32 ``[out]`` and ``<p>.comfy_quant`` =
+    ``{"format": "w6a8_int8", "group_size": 32, "convrot": true, "convrot_groupsize": 256}``
+    (the loader's default group size is 16, so the tag must carry it). There is no
+    ``weight_scale``. The weight is rotated as for int8_convrot (blocks of 256 columns). At run
+    time it is decoded to int8 and goes through int8's own kernel: float input, per-row int8
+    activations.
+
 ``nvfp4``
     QUANT_ALGOS key ``nvfp4`` (layout ``TensorCoreNVFP4Layout``). On disk: ``<p>.weight`` uint8
     ``[out, in/2]`` (two E2M1 values per byte), ``<p>.weight_scale`` float8_e4m3fn block scales
@@ -29,11 +40,12 @@ Numerics of the two linear implementations here:
 
 ``real_linear``
     ComfyUI's own path (``QuantizedTensor`` + ``torch.nn.functional.linear``) on CUDA. For
-    nvfp4 the kernel needs a Blackwell GPU (SM 10+); for int8 SM 7.5+.
+    nvfp4 the kernel needs a Blackwell GPU (SM 10+); for int8 and w6a8 SM 7.5+.
 ``emulated_linear``
     Pure-torch reproduction using comfy_kitchen's *eager* backend functions, on any device. int8
     is the same code the CUDA kernel is specified against (rotate, per-row quantize, int8 GEMM
-    with int32 accumulation, rescale, cast). nvfp4 quantizes the activation exactly as the
+    with int32 accumulation, rescale, cast); w6a8 is the eager backend's own W6A8 linear (decode to
+    int8, then that int8 path). nvfp4 quantizes the activation exactly as the
     kernel does, then multiplies the dequantized fp32 operands (the hardware GEMM accumulates
     the same products in fp32 inside the tensor core, so results agree up to accumulation
     order). The CUDA kernels may differ in the last bf16 bit.
@@ -48,16 +60,25 @@ from dataclasses import dataclass, field
 
 import torch
 
-from .width_layers import loadable_formats
+from .width_layers import W6A8, loadable_formats
 
 BF16 = "bf16"
 INT8 = "int8_convrot"
 NVFP4 = "nvfp4"
-ALL_FORMATS = (BF16, INT8, NVFP4)
-QUANT_FORMATS = (INT8, NVFP4)
+ALL_FORMATS = (BF16, INT8, W6A8, NVFP4)
+QUANT_FORMATS = (INT8, W6A8, NVFP4)
 
-COMFY_FORMAT_KEY = {INT8: "int8_tensorwise", NVFP4: "nvfp4"}
-COMFY_LAYOUT = {INT8: "TensorWiseINT8Layout", NVFP4: "TensorCoreNVFP4Layout"}
+COMFY_FORMAT_KEY = {INT8: "int8_tensorwise", W6A8: "w6a8_int8", NVFP4: "nvfp4"}
+COMFY_LAYOUT = {INT8: "TensorWiseINT8Layout", W6A8: "AsymW4A8Int8Layout", NVFP4: "TensorCoreNVFP4Layout"}
+
+#: w6a8 as Comfy-Org's files have it: weights per group scale, and the Hadamard block size.
+W6A8_GROUP = 32
+W6A8_ROTATION = 256
+#: The shapes w6a8 is offered for, as WAS does.
+W6A8_FEWEST_ROWS = 64
+W6A8_WIDEST = 17408
+#: Quantized on the model's device (int8_convrot is always computed on the CPU).
+DEVICE_FORMATS = (W6A8, NVFP4)
 
 #: Hadamard block sizes an int8_convrot layer can rotate by (powers of 4), largest first.
 ROTATIONS = (256, 64, 16)
@@ -115,10 +136,11 @@ def allowed_formats(name: str, shape, *, strict: bool = True) -> list[str]:
 
     ``strict`` applies :func:`protection_reason` (layers ComfyUI / WAS never quantize stay
     bf16). Shape limits always apply: ``int8_convrot`` needs ``in`` divisible by 16;
+    ``w6a8`` needs ``in`` divisible by 256 and at most 17408, and at least 64 rows (as WAS);
     ``nvfp4`` needs both dims divisible by 16 (the layout would pad otherwise; we do not
     write padded layers because the CUDA kernel's alignment rules for them are untested here).
-    Layers whose width ComfyUI reads to recognise the model never get ``nvfp4``, which stores it
-    halved (:mod:`mqo.width_layers`).
+    Layers whose width ComfyUI reads to recognise the model never get ``w6a8`` or ``nvfp4``, which
+    store it narrower (:mod:`mqo.width_layers`).
     """
     out = [BF16]
     if len(shape) != 2:
@@ -128,6 +150,8 @@ def allowed_formats(name: str, shape, *, strict: bool = True) -> list[str]:
     rows, cols = int(shape[0]), int(shape[1])
     if cols % 16 == 0 and rows >= 1:
         out.append(INT8)
+        if cols % W6A8_ROTATION == 0 and cols <= W6A8_WIDEST and rows >= W6A8_FEWEST_ROWS:
+            out.append(W6A8)
         if rows % 16 == 0:
             out.append(NVFP4)
     return loadable_formats(name, out)
@@ -139,6 +163,9 @@ def comfy_quant_json(fmt: str, in_features: int) -> str:
     if fmt == INT8:
         return json.dumps({"format": COMFY_FORMAT_KEY[INT8], "convrot": True,
                            "convrot_groupsize": rotation_for(in_features)})
+    if fmt == W6A8:
+        return json.dumps({"format": COMFY_FORMAT_KEY[W6A8], "group_size": W6A8_GROUP, "convrot": True,
+                           "convrot_groupsize": W6A8_ROTATION})
     if fmt == NVFP4:
         return json.dumps({"format": COMFY_FORMAT_KEY[NVFP4]})
     raise ValueError(f"no comfy_quant tag for {fmt!r}")
@@ -162,6 +189,13 @@ def output_spec(shape, fmt: str, orig_dtype: torch.dtype = torch.bfloat16):
         return [
             ("weight", torch.int8, (rows, cols)),
             ("weight_scale", torch.float32, (rows, 1)),
+            ("comfy_quant", torch.uint8, tag),
+        ]
+    if fmt == W6A8:
+        return [
+            ("weight", torch.int8, (rows, cols * 3 // 4)),
+            ("weight_s_rel", torch.float8_e4m3fn, (rows, cols // W6A8_GROUP)),
+            ("weight_s_channel", torch.float32, (rows,)),
             ("comfy_quant", torch.uint8, tag),
         ]
     if fmt == NVFP4:
@@ -206,7 +240,7 @@ class QWeight:
     fmt: str
     shape: tuple  # original (out, in)
     tensors: dict = field(default_factory=dict)
-    group: int = 0  # int8_convrot Hadamard block size
+    group: int = 0  # int8_convrot / w6a8 Hadamard block size
 
     @property
     def qdata(self) -> torch.Tensor:
@@ -235,13 +269,24 @@ def _eager():
     return eager
 
 
+def _eager_w6a8():
+    _comfy()
+    from comfy_kitchen.backends.eager import w4a8_int8 as eager
+
+    return eager
+
+
 def quantize_weight(weight: torch.Tensor, fmt: str, device=None) -> QWeight:
     """Quantize a 2D weight the way ComfyUI's loader expects to read it back.
 
     ``int8_convrot`` is computed on the CPU in float32 (rotation by comfy_kitchen's Hadamard
     blocks, row scale = row max * (1/127), round half to even), bit for bit what WAS writes.
+    ``w6a8`` uses ComfyUI's ``AsymW4A8Int8Layout.quantize`` (6 bits, groups of 32, group-scale
+    search) from the weight in float32 on ``device`` (default: where the weight is): on the CPU the
+    search takes over ten times as long as int8's rounding, too slow for a whole model.
     ``nvfp4`` uses ComfyUI's ``TensorCoreNVFP4Layout.quantize`` with ``scale="recalculate"`` on
     ``device`` (default: where the weight is), as WAS does. Results are returned on the CPU.
+    The same weight on the same device gives the same bytes.
     """
     if weight.dim() != 2:
         raise ValueError(f"expected a 2D weight, got shape {tuple(weight.shape)}")
@@ -262,6 +307,20 @@ def quantize_weight(weight: torch.Tensor, fmt: str, device=None) -> QWeight:
         scale = (largest * (1.0 / 127.0)).clamp(min=SMALLEST)
         codes = exact.div_(scale).round_().clamp_(-127, 127).to(torch.int8)
         qw = QWeight(INT8, (rows, cols), {"weight": codes, "weight_scale": scale}, group)
+    elif fmt == W6A8:
+        if cols % W6A8_ROTATION:
+            raise ValueError(f"w6a8 needs in_features divisible by {W6A8_ROTATION}, got {cols}")
+        from comfy_kitchen.tensor import QuantizedTensor
+
+        _comfy()
+        w = weight.detach()
+        if device is not None:
+            w = w.to(device)
+        qt = QuantizedTensor.from_float(w.float(), COMFY_LAYOUT[W6A8], bits=6, group_size=W6A8_GROUP,
+                                        convrot_groupsize=W6A8_ROTATION)
+        state = qt.state_dict("w.weight")
+        tensors = {s: state[f"w.{s}"].cpu() for s in ("weight", "weight_s_rel", "weight_s_channel")}
+        qw = QWeight(W6A8, (rows, cols), tensors, W6A8_ROTATION)
     elif fmt == NVFP4:
         if cols % 16 or rows % 16:
             raise ValueError(f"nvfp4 needs both dims divisible by 16, got {rows}x{cols}")
@@ -286,10 +345,15 @@ def quantize_weight(weight: torch.Tensor, fmt: str, device=None) -> QWeight:
 
 
 def dequantize(qw: QWeight, dtype: torch.dtype = torch.float32) -> torch.Tensor:
-    """Back to a dense ``[out, in]`` tensor (rotation undone for int8_convrot)."""
+    """Back to a dense ``[out, in]`` tensor (rotation undone for int8_convrot and w6a8)."""
     eager = _eager()
     if qw.fmt == INT8:
         w = eager.dequantize_int8_convrot_weight(qw.qdata, qw.tensors["weight_scale"], qw.group)
+        return w.to(dtype)
+    if qw.fmt == W6A8:
+        w = _eager_w6a8().dequantize_w4a8_int8_weight(
+            qw.qdata, qw.tensors["weight_s_rel"], qw.tensors["weight_s_channel"], group_size=W6A8_GROUP,
+            convrot_groupsize=qw.group, output_dtype=torch.float32)
         return w.to(dtype)
     if qw.fmt == NVFP4:
         w = eager.dequantize_nvfp4(qw.qdata, qw.tensors["weight_scale_2"], qw.tensors["weight_scale"],
@@ -316,7 +380,7 @@ def emulated_linear(x: torch.Tensor, qw: QWeight, out_dtype: torch.dtype | None 
 
     ``x`` is ``[..., in]``; returns ``[..., out]`` in ``out_dtype`` (default ``x.dtype``). No bias.
     ``act_amax`` (nvfp4 only) is the amax of the full activation of the call ``x`` was sampled
-    from; the dynamic per-tensor activation scale is derived from it. int8 ignores it (its
+    from; the dynamic per-tensor activation scale is derived from it. int8 and w6a8 ignore it (their
     activation scales are per row). ``weight`` (nvfp4 only) is ``dequantize(qw)`` on ``x``'s device,
     for a caller that multiplies by the same layer more than once.
     """
@@ -329,6 +393,11 @@ def emulated_linear(x: torch.Tensor, qw: QWeight, out_dtype: torch.dtype | None 
             q = qw.to(x.device)
             out = eager.int8_linear(x2, q.qdata, q.tensors["weight_scale"], None, out_dtype,
                                     convrot=True, convrot_groupsize=qw.group)
+        elif qw.fmt == W6A8:
+            q = qw.to(x.device)
+            out = _eager_w6a8().w4a8_int8_linear(
+                x2, q.qdata, q.tensors["weight_s_rel"], q.tensors["weight_s_channel"], group_size=W6A8_GROUP,
+                convrot_groupsize=qw.group, out_dtype=out_dtype)
         elif qw.fmt == NVFP4:
             m = x2.shape[0]
             scale = activation_scale_nvfp4(x2, act_amax)
@@ -348,7 +417,7 @@ def real_supported(fmt: str, device=None) -> bool:
     if not torch.cuda.is_available():
         return False
     cap = torch.cuda.get_device_capability(device)
-    return cap >= ((7, 5) if fmt == INT8 else (10, 0))
+    return cap >= ((7, 5) if fmt in (INT8, W6A8) else (10, 0))
 
 
 def to_quantized_tensor(qw: QWeight, device, compute_dtype: torch.dtype = torch.bfloat16):
@@ -362,6 +431,10 @@ def to_quantized_tensor(qw: QWeight, device, compute_dtype: torch.dtype = torch.
     if qw.fmt == INT8:
         params = layout_cls.Params(scale=t["weight_scale"], convrot=True, convrot_groupsize=qw.group,
                                    orig_dtype=compute_dtype, orig_shape=qw.shape)
+    elif qw.fmt == W6A8:
+        params = layout_cls.Params(scale=t["weight_s_rel"], s_channel=t["weight_s_channel"],
+                                   group_size=W6A8_GROUP, convrot_groupsize=qw.group,
+                                   orig_dtype=compute_dtype, orig_shape=qw.shape)
     else:
         params = layout_cls.Params(scale=t["weight_scale_2"], block_scale=t["weight_scale"],
                                    orig_dtype=compute_dtype, orig_shape=qw.shape)
@@ -372,7 +445,7 @@ def real_linear(x: torch.Tensor, qw: QWeight, wq=None, act_amax=None) -> torch.T
     """ComfyUI's actual quantized linear (CUDA only). ``wq`` may be a prebuilt QuantizedTensor.
 
     Follows ``comfy.ops`` ``MixedPrecisionOps.Linear.forward``: nvfp4 quantizes the (2D) input
-    with ``QuantizedTensor.from_float`` and calls ``F.linear``; int8 passes the float input to
+    with ``QuantizedTensor.from_float`` and calls ``F.linear``; int8 and w6a8 pass the float input to
     ``F.linear`` and the kernel rotates/quantizes it per row.
     """
     if not x.is_cuda:
