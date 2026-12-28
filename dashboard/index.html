@@ -1,6 +1,6 @@
 <meta charset="utf-8">
 <title>Quant Mix Optimizer</title>
-<meta name="claude:search" content="A dashboard for choosing which layers of a diffusion model to keep in bf16, int8 or nvfp4 from a measured report. You load report.json, read a heatmap of per-layer errors, set an error budget or a VRAM target, pin layers and copy the resulting recipe.json; a Verify tab compares rendered images and a Job builder writes job.json. Dark technical look, like a model profiler or quantization planner.">
+<meta name="claude:search" content="A dashboard for choosing which layers of a diffusion model to keep in bf16, int8, w6a8 or nvfp4 from a measured report. You load report.json, read a heatmap of per-layer errors, set an error budget or a VRAM target, pin layers and copy the resulting recipe.json; a Verify tab compares rendered images and a Job builder writes job.json. Dark technical look, like a model profiler or quantization planner.">
 <meta name="claude:viewport-fit-sides" content="cover">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&display=swap">
 <style>
@@ -40,6 +40,11 @@
   --fmt-int8-bg: #d5f3f4;
   --fmt-int8-border: #6fc6cc;
   --fmt-int8-text: #064b50;
+
+  --fmt-w6a8: #6a4ce2;
+  --fmt-w6a8-bg: #e7e2fc;
+  --fmt-w6a8-border: #6a4ce2;
+  --fmt-w6a8-text: #553fc2;
 
   --fmt-nvfp4: #c76200;
   --fmt-nvfp4-bg: #fde9d3;
@@ -98,6 +103,11 @@
     --fmt-int8-border: #246f76;
     --fmt-int8-text: #b7f2f6;
 
+    --fmt-w6a8: #9887ef;
+    --fmt-w6a8-bg: #2a2550;
+    --fmt-w6a8-border: #9887ef;
+    --fmt-w6a8-text: #c0b6fb;
+
     --fmt-nvfp4: #f29d38;
     --fmt-nvfp4-bg: #3b2610;
     --fmt-nvfp4-border: #87551c;
@@ -153,6 +163,11 @@
   --fmt-int8-bg: #113238;
   --fmt-int8-border: #246f76;
   --fmt-int8-text: #b7f2f6;
+
+  --fmt-w6a8: #9887ef;
+  --fmt-w6a8-bg: #2a2550;
+  --fmt-w6a8-border: #9887ef;
+  --fmt-w6a8-text: #c0b6fb;
 
   --fmt-nvfp4: #f29d38;
   --fmt-nvfp4-bg: #3b2610;
@@ -440,6 +455,10 @@ h1, h2, h3, h4 {
   border: 1px solid transparent;
 }
 
+.fmt-pill[hidden] {
+  display: none !important;
+}
+
 .fmt-pill.bf16 {
   background-color: var(--fmt-bf16-bg);
   border-color: var(--fmt-bf16-border);
@@ -450,6 +469,12 @@ h1, h2, h3, h4 {
   background-color: var(--fmt-int8-bg);
   border-color: var(--fmt-int8-border);
   color: var(--fmt-int8-text);
+}
+
+.fmt-pill.w6a8 {
+  background-color: var(--fmt-w6a8-bg);
+  border-color: var(--fmt-w6a8-border);
+  color: var(--fmt-w6a8-text);
 }
 
 .fmt-pill.nvfp4 {
@@ -752,6 +777,12 @@ input[type="range"] {
   background-color: var(--fmt-int8-bg);
   border-color: var(--fmt-int8-border);
   color: var(--fmt-int8-text);
+}
+
+.hm-cell.w6a8 {
+  background-color: var(--fmt-w6a8-bg);
+  border-color: var(--fmt-w6a8-border);
+  color: var(--fmt-w6a8-text);
 }
 
 .hm-cell.nvfp4 {
@@ -1144,6 +1175,7 @@ input[type="range"] {
         <div class="fmt-counts">
           <span class="fmt-pill bf16" title="bf16 original precision">B: <span id="count-bf16">0</span></span>
           <span class="fmt-pill int8_convrot" title="int8_convrot">I: <span id="count-int8">0</span></span>
+          <span id="pill-w6a8" class="fmt-pill w6a8" title="w6a8" hidden>W: <span id="count-w6a8">0</span></span>
           <span class="fmt-pill nvfp4" title="nvfp4">F: <span id="count-nvfp4">0</span></span>
         </div>
         <div id="sum-slower" class="sum-sub"></div>
@@ -1165,7 +1197,7 @@ input[type="range"] {
       <div class="card-header">
         <div>
           <h2 class="card-title">Greedy Mix Optimizer</h2>
-          <p class="card-desc">Starts at int8_convrot (or bf16 if disallowed) and greedily assigns nvfp4, balancing size, error and speed. Pinned layers stay locked.</p>
+          <p class="card-desc">Starts at int8_convrot (or bf16 if disallowed) and greedily moves layers to w6a8 or nvfp4, balancing size, error and speed. Pinned layers stay locked.</p>
         </div>
         <button type="button" id="btn-reset-overrides" class="btn btn-sm">Reset overrides (0)</button>
       </div>
@@ -1192,9 +1224,9 @@ input[type="range"] {
       <div id="metric-note" class="status-note" role="status" hidden></div>
       <div class="field-row" id="synthetic-row" hidden>
         <label for="allow-synth-nvfp4" class="check-label">
-          <input type="checkbox" id="allow-synth-nvfp4"> Allow nvfp4 on layers measured on made-up inputs
+          <input type="checkbox" id="allow-synth-nvfp4"> <span id="allow-synth-label">Allow nvfp4 on layers measured on made-up inputs</span>
         </label>
-        <p class="help-text">The workflow never ran these layers during sampling, so their error is a guess. By default the optimizer keeps them off nvfp4. A pin still works.</p>
+        <p class="help-text">The workflow never ran these layers during sampling, so their error is a guess. By default the optimizer keeps them off w6a8 and nvfp4. A pin still works.</p>
       </div>
       <div id="synthetic-note" class="status-note" role="status" hidden></div>
 
@@ -1236,7 +1268,7 @@ input[type="range"] {
               <input type="number" id="vram-number" min="1.0" max="50.0" step="0.05" value="6.50">
             </div>
           </div>
-          <p class="help-text">Moves layers to nvfp4 until total size ≤ target GB.</p>
+          <p class="help-text">Moves layers to w6a8 or nvfp4 until total size ≤ target GB.</p>
           <div id="vram-closest-note" class="status-note" role="status" hidden></div>
         </div>
       </div>
@@ -1257,13 +1289,14 @@ input[type="range"] {
       <div class="card-header">
         <div>
           <h2 class="card-title">Block Format &amp; Sensitivity Heatmap</h2>
-          <p class="card-desc">Rows = <code class="mono">layer.block</code>, cells = layers. Letter = format (<strong>B</strong>=bf16, <strong>I</strong>=int8_convrot, <strong>F</strong>=nvfp4). Bottom bar = relative error. Click any cell to cycle manual override.</p>
+          <p class="card-desc">Rows = <code class="mono">layer.block</code>, cells = layers. Letter = format (<strong>B</strong>=bf16, <strong>I</strong>=int8_convrot, <strong>W</strong>=w6a8, <strong>F</strong>=nvfp4). Bottom bar = relative error. Click any cell to cycle manual override.</p>
         </div>
       </div>
 
       <div class="heatmap-legend">
         <span class="fmt-pill bf16">B: bf16</span>
         <span class="fmt-pill int8_convrot">I: int8_convrot</span>
+        <span id="hm-w6a8-legend" class="fmt-pill w6a8" hidden>W: w6a8</span>
         <span class="fmt-pill nvfp4">F: nvfp4</span>
         <span id="hm-bar-label">Bottom bar: active error (rel_mse)</span>
         <span>Inset border: pinned override</span>
@@ -1358,6 +1391,7 @@ input[type="range"] {
             <option value="all">All formats</option>
             <option value="bf16">bf16 (B)</option>
             <option value="int8_convrot">int8_convrot (I)</option>
+            <option id="filter-w6a8" value="w6a8" hidden>w6a8 (W)</option>
             <option value="nvfp4">nvfp4 (F)</option>
             <option value="pinned">Pinned overrides only</option>
           </select>
@@ -1374,8 +1408,10 @@ input[type="range"] {
               <th class="num"><button type="button" id="sort-params" class="sort-btn" data-sort="params">Params</button></th>
               <th><button type="button" id="sort-format" class="sort-btn" data-sort="format">Format (Override)</button></th>
               <th class="num"><button type="button" id="sort-nvfp4" class="sort-btn" data-sort="nvfp4_mse">nvfp4 rel_mse</button></th>
+              <th id="th-w6a8" class="num" hidden><button type="button" id="sort-w6a8" class="sort-btn" data-sort="w6a8_mse">w6a8 rel_mse</button></th>
               <th class="num"><button type="button" id="sort-int8" class="sort-btn" data-sort="int8_mse">int8 rel_mse</button></th>
               <th id="th-nvfp4-model" class="num" hidden><button type="button" id="sort-nvfp4-model" class="sort-btn" data-sort="nvfp4_model">nvfp4 model_mse</button></th>
+              <th id="th-w6a8-model" class="num" hidden><button type="button" id="sort-w6a8-model" class="sort-btn" data-sort="w6a8_model">w6a8 model_mse</button></th>
               <th id="th-int8-model" class="num" hidden><button type="button" id="sort-int8-model" class="sort-btn" data-sort="int8_model">int8 model_mse</button></th>
               <th id="th-inputs" hidden><button type="button" id="sort-inputs" class="sort-btn" data-sort="inputs">Inputs</button></th>
               <th class="num"><button type="button" id="sort-saved" class="sort-btn" data-sort="bytes_saved">Bytes Saved</button></th>
@@ -1538,6 +1574,9 @@ intricate clockwork owl perched on brass gears</textarea>
               <label for="job-fmt-int8" class="check-label">
                 <input type="checkbox" id="job-fmt-int8" checked> int8_convrot
               </label>
+              <label for="job-fmt-w6a8" class="check-label">
+                <input type="checkbox" id="job-fmt-w6a8" checked> w6a8
+              </label>
               <label for="job-fmt-nvfp4" class="check-label">
                 <input type="checkbox" id="job-fmt-nvfp4" checked> nvfp4
               </label>
@@ -1545,6 +1584,7 @@ intricate clockwork owl perched on brass gears</textarea>
                 <input type="checkbox" id="job-bench" checked> benchmark
               </label>
             </div>
+            <p class="help-text">w6a8 is between int8 and nvfp4 in size. With all three formats the model-output test takes about 50% longer than with two.</p>
           </div>
           <div class="form-grid">
             <div class="field-row">
@@ -1809,20 +1849,25 @@ intricate clockwork owl perched on brass gears</textarea>
 
       const int8Cos = Number(Math.max(0.992, 1 - int8Mse * 0.52).toFixed(5));
       const fp4Cos = Number(Math.max(0.935, 1 - fp4Mse * 0.51).toFixed(5));
+      // w6a8 sits between the two, worked out from them so the other values stay as they were
+      const w6Mse = Number((int8Mse + (fp4Mse - int8Mse) * 0.3).toFixed(6));
+      const w6Cos = Number(Math.max(0.96, 1 - w6Mse * 0.515).toFixed(5));
 
       const bf16Bytes = params * 2;
       const int8Bytes = params + (outF + inF) * 4;
       const nvfp4Bytes = Math.round(params * 0.5625);
+      const w6a8Bytes = Math.round(params * 0.78125) + (outF + inF) * 4;
 
       const scaleTime = params / 50331648;
       const bf16Time = Number((4.65 * scaleTime * (0.95 + rand() * 0.1)).toFixed(2));
       const int8Time = Number((bf16Time * (0.58 + rand() * 0.04)).toFixed(2));
       const fp4Time = Number((bf16Time * (0.34 + rand() * 0.04)).toFixed(2));
+      const w6Time = Number((int8Time * 1.03).toFixed(2));
 
       const disallowFp4 = isFirstGroup && blockIdx === 0 && spec.suffix === 'img_attn.qkv' ? false :
                           (!isFirstGroup && blockIdx === 23 && spec.kind === 'mod');
 
-      const allowed = disallowFp4 ? ['bf16', 'int8_convrot'] : ['bf16', 'int8_convrot', 'nvfp4'];
+      const allowed = disallowFp4 ? ['bf16', 'int8_convrot'] : ['bf16', 'int8_convrot', 'w6a8', 'nvfp4'];
       const bytesObj = { bf16: bf16Bytes, int8_convrot: int8Bytes };
       const errObj = { int8_convrot: { rel_mse: int8Mse, cosine: int8Cos } };
       const timeObj = { bf16: bf16Time, int8_convrot: int8Time };
@@ -1831,7 +1876,7 @@ intricate clockwork owl perched on brass gears</textarea>
       const modelMult = (0.35 + 1.3 * Math.sin(Math.PI * depth)) * (MODEL_KIND_FACTOR[spec.kind] || 1);
       const groupName = blockName + '.' + spec.suffix.split('.')[0];
       if (!groupMap[groupName]) {
-        groupMap[groupName] = { name: groupName, layers: [], int8: 0, nvfp4: 0, hasFp4: false };
+        groupMap[groupName] = { name: groupName, layers: [], int8: 0, w6a8: 0, nvfp4: 0, hasFp4: false };
         groupOrder.push(groupName);
       }
       const grp = groupMap[groupName];
@@ -1840,6 +1885,12 @@ intricate clockwork owl perched on brass gears</textarea>
       grp.int8 += int8Model;
 
       if (!disallowFp4) {
+        bytesObj.w6a8 = w6a8Bytes;
+        errObj.w6a8 = { rel_mse: w6Mse, cosine: w6Cos };
+        const w6Model = Number((int8Model + (fp4Mse * 0.05 * modelMult - int8Model) * 0.3).toFixed(6));
+        errObj.w6a8.model_mse = w6Model;
+        grp.w6a8 += w6Model;
+        timeObj.w6a8 = w6Time;
         bytesObj.nvfp4 = nvfp4Bytes;
         errObj.nvfp4 = { rel_mse: fp4Mse, cosine: fp4Cos };
         const fp4Model = Number((fp4Mse * 0.05 * modelMult).toFixed(6));
@@ -1883,6 +1934,7 @@ intricate clockwork owl perched on brass gears</textarea>
     const sensGroups = groupOrder.map(function (gname) {
       const g = groupMap[gname];
       const entry = { name: g.name, layers: g.layers, status: 'measured' };
+      if (g.hasFp4) entry.w6a8 = { rel_l2: Number(Math.sqrt(g.w6a8).toFixed(5)) };
       if (g.hasFp4) entry.nvfp4 = { rel_l2: Number(Math.sqrt(g.nvfp4).toFixed(5)) };
       entry.int8_convrot = { rel_l2: Number(Math.sqrt(g.int8).toFixed(5)) };
       return entry;
@@ -1911,21 +1963,21 @@ intricate clockwork owl perched on brass gears</textarea>
         duration_s: 1834,
         cost_usd: 0.61
       },
-      formats: ['bf16', 'int8_convrot', 'nvfp4'],
+      formats: ['bf16', 'int8_convrot', 'w6a8', 'nvfp4'],
       non_quantizable_bytes: 214824448,
       baseline_step_ms: 812.0,
       layers: layers,
       sensitivity: {
         granularity: 'group',
-        formats: ['int8_convrot', 'nvfp4'],
+        formats: ['int8_convrot', 'w6a8', 'nvfp4'],
         steps: [0, 2, 5, 7],
         total_steps: 8,
         noise_floor: { rel_l2: 0.004, by_step: [0.003, 0.005, 0.004, 0.004] },
         runs: [{ seed: 1, prompt: 'a red fox in snow' }],
         parts: ['output'],
         output: 'diffusion_model',
-        real_kernel: { int8_convrot: true, nvfp4: true },
-        evaluations: sensGroups.length * 2 * 4,
+        real_kernel: { int8_convrot: true, w6a8: true, nvfp4: true },
+        evaluations: sensGroups.length * 3 * 4,
         duration_s: 640,
         groups: sensGroups,
         notes: []
@@ -2033,6 +2085,7 @@ intricate clockwork owl perched on brass gears</textarea>
     hasModelScore: false,
     hasSyntheticLayers: false,
     hasErrorSource: false,
+    hasW6a8: false,
     noModelScoreCount: 0,
     syntheticHeldCount: 0,
     vramTargetGb: 6.50,
@@ -2078,14 +2131,18 @@ intricate clockwork owl perched on brass gears</textarea>
   /* --- Helpers --- */
   const $ = function (id) { return document.getElementById(id); };
 
-  const KNOWN_FORMATS = ['bf16', 'int8_convrot', 'nvfp4'];
+  const KNOWN_FORMATS = ['bf16', 'int8_convrot', 'w6a8', 'nvfp4'];
+  // The formats the optimizer moves layers to, the larger first (the order of a layer's two steps).
+  const TARGETS = ['w6a8', 'nvfp4'];
 
   // Layers whose width ComfyUI reads to recognise the model (SD / SDXL and CogVideoX). nvfp4 stores the width
-  // halved, and ComfyUI then refuses the file or sets the model up wrong. The same rule as mqo/width_layers.py: change both together.
+  // halved and w6a8 at three quarters, and ComfyUI then refuses the file or sets the model up wrong. The same rule as mqo/width_layers.py: change both together.
   const WIDTH_LAYERS = /(?:^|\.)(?:label_emb\.0\.0|input_blocks\.\d+\.1\.transformer_blocks\.0\.attn2\.to_k|down_blocks\.\d+\.attentions\.\d+\.transformer_blocks\.0\.attn2\.to_k|blocks\.0\.norm1\.linear)$/;
 
   function loadableFormats(name, allowed) {
-    return allowed.length > 1 && WIDTH_LAYERS.test(name) ? allowed.filter(function (f) { return f !== 'nvfp4'; }) : allowed;
+    if (!WIDTH_LAYERS.test(name)) return allowed;
+    const kept = allowed.filter(function (f) { return TARGETS.indexOf(f) === -1; });
+    return kept.length ? kept : allowed;
   }
 
   function esc(v) {
@@ -2129,6 +2186,7 @@ intricate clockwork owl perched on brass gears</textarea>
   function formatLetter(fmt) {
     if (fmt === 'bf16') return 'B';
     if (fmt === 'int8_convrot') return 'I';
+    if (fmt === 'w6a8') return 'W';
     if (fmt === 'nvfp4') return 'F';
     return '?';
   }
@@ -2225,16 +2283,17 @@ intricate clockwork owl perched on brass gears</textarea>
     state.hasModelScore = reportHasModelScore(state.report);
     state.hasSyntheticLayers = layers.some(isSynthetic);
     state.hasErrorSource = layers.some(function (l) { return !!l && typeof l.error_source === 'string'; });
+    state.hasW6a8 = layers.some(function (l) { return !!l && Array.isArray(l.allowed) && l.allowed.indexOf('w6a8') !== -1; });
     const c = state.metric;
     state.metricActive = c === 'model' ? 'model' : c === 'layer' ? 'layer' : (state.hasModelScore ? 'model' : 'layer');
   }
 
-  // Why the optimizer may not move this layer to nvfp4 (null = it may): 'synthetic' (error measured on
-  // made-up inputs) or 'noscore' (model score missing for nvfp4 or for the starting format).
-  function holdReason(layer, startFmt) {
+  // Why the optimizer may not move this layer to a format (null = it may): 'synthetic' (error measured on
+  // made-up inputs) or 'noscore' (model score missing for the format or for the starting format).
+  function holdReason(layer, startFmt, fmt) {
     if (isSynthetic(layer) && !state.allowSyntheticNvfp4) return 'synthetic';
     if (state.metricActive === 'model' &&
-        !(hasLayerScore(layer, 'nvfp4', 'model') && hasLayerScore(layer, startFmt, 'model'))) return 'noscore';
+        !(hasLayerScore(layer, fmt, 'model') && hasLayerScore(layer, startFmt, 'model'))) return 'noscore';
     return null;
   }
 
@@ -2260,6 +2319,7 @@ intricate clockwork owl perched on brass gears</textarea>
     let noTime = 0;
     let synthetic = 0;
     let widthHeld = 0;
+    let listsW6a8 = false;
     for (let i = 0; i < obj.layers.length; i++) {
       const l = obj.layers[i];
       if (!l || typeof l !== 'object' || typeof l.name !== 'string' || !l.name) {
@@ -2279,6 +2339,7 @@ intricate clockwork owl perched on brass gears</textarea>
       if (!allowed.length) {
         return { error: 'Invalid report.json: layer "' + l.name + '" allows no known format.' };
       }
+      if (allowed.indexOf('w6a8') !== -1) listsW6a8 = true;
       const loadable = loadableFormats(l.name, allowed);
       if (loadable.length < allowed.length) widthHeld++;
       allowed = loadable;
@@ -2309,10 +2370,12 @@ intricate clockwork owl perched on brass gears</textarea>
     }
     const warnings = [];
     if (synthetic) {
-      warnings.push(synthetic + ' layer(s) were measured on made-up inputs (the workflow never ran them during sampling), so their error is a guess. The optimizer keeps them off nvfp4 unless you allow it.');
+      warnings.push(synthetic + ' layer(s) were measured on made-up inputs (the workflow never ran them during sampling), so their error is a guess. The optimizer keeps them off ' + (listsW6a8 ? 'w6a8 and ' : '') + 'nvfp4 unless you allow it.');
     }
     if (widthHeld) {
-      warnings.push(widthHeld + ' layer(s) can no longer be nvfp4, although this older report lists it: ComfyUI reads their width to recognise the model, nvfp4 stores it halved, and the file would not load properly.');
+      warnings.push(listsW6a8
+        ? widthHeld + ' layer(s) cannot be w6a8 or nvfp4, although this report lists it: ComfyUI reads their width to recognise the model, both formats store it narrower, and the file would not load properly.'
+        : widthHeld + ' layer(s) can no longer be nvfp4, although this older report lists it: ComfyUI reads their width to recognise the model, nvfp4 stores it halved, and the file would not load properly.');
     }
     if (missingData) {
       warnings.push(missingData + ' layer(s) lack bytes or rel_mse for an allowed format; missing values count as 0, so size and error estimates are unreliable.');
@@ -2335,19 +2398,47 @@ intricate clockwork owl perched on brass gears</textarea>
       isNum(report.baseline_offloaded_bytes) && report.baseline_offloaded_bytes > bf16Bytes * 0.01;
   }
 
+  // The formats this layer can move to. w6a8 needs real measurements: a missing size or score would make it look free.
+  function layerTargets(layer, startFmt, startBytes) {
+    return TARGETS.filter(function (f) {
+      if (f === startFmt || layer.allowed.indexOf(f) === -1 || !(startBytes - getLayerBytes(layer, f) > 0)) return false;
+      return f !== 'w6a8' || (isNum(layer.bytes && layer.bytes[f]) && hasLayerScore(layer, f, state.metricActive));
+    });
+  }
+
+  // Adds the layer to the candidates with its targets, less the ones it is held from. errorOf(f) = added error.
+  function addCandidate(candidates, layer, startFmt, targets, errorOf) {
+    if (!targets.length) return;
+    const kept = targets.filter(function (f) { return !holdReason(layer, startFmt, f); });
+    if (!kept.length) {
+      countHold(holdReason(layer, startFmt, targets[0]));
+      return;
+    }
+    const c = { layer: layer, startFmt: startFmt, targets: kept, saved: {}, err: {}, time: {}, value: {} };
+    kept.forEach(function (f) {
+      c.saved[f] = getLayerBytes(layer, startFmt) - getLayerBytes(layer, f);
+      c.err[f] = errorOf(f);
+    });
+    candidates.push(c);
+  }
+
+  // Fills c.value per target: the cost of the move (vram_target) or its benefit (error_budget).
   function scoreCandidates(candidates, mode) {
     let bytes = 0, error = 0, time = 0, missing = 0;
+    const most = function (c, of) {
+      return Math.max.apply(null, c.targets.map(function (f) { return Math.abs(of[f]); }));
+    };
     candidates.forEach(function (c) {
-      bytes += c.bytesSaved;
-      error += c.errAdded;
+      bytes += most(c, c.saved);
+      error += most(c, c.err);
       const t = c.layer.time_ms;
-      if (!t || !isNum(t[c.startFmt]) || !isNum(t.nvfp4)) {
+      if (!t || !isNum(t[c.startFmt]) || !c.targets.every(function (f) { return isNum(t[f]); })) {
         missing++;
-        c.timeSaved = 0;
+        c.targets.forEach(function (f) { c.time[f] = 0; });
       } else {
         const calls = isNum(c.layer.calls_per_step) ? c.layer.calls_per_step : 1;
-        c.timeSaved = calls * (t[c.startFmt] - t.nvfp4);
-        time += Math.abs(c.timeSaved);
+        c.targets.forEach(function (f) { c.time[f] = calls * (t[c.startFmt] - t[f]); });
+        time += most(c, c.time);
       }
     });
     state.speedWeight = isNum(state.speedWeight) ? Math.max(0, Math.min(0.9, state.speedWeight)) : 0;
@@ -2356,25 +2447,151 @@ intricate clockwork owl perched on brass gears</textarea>
     state.speedNote = missing && state.speedWeight > 0
       ? 'Speed was ignored: timing is missing for ' + missing + ' candidate layer(s).' : '';
     candidates.forEach(function (c) {
-      if (weight === 0) {
-        c.score = mode === 'error_budget' ? c.bytesSaved / Math.max(c.errAdded, 1e-12) : c.errAdded / c.bytesSaved;
-      } else if (mode === 'error_budget') {
-        const benefit = (1 - weight) * (bytes ? c.bytesSaved / bytes : 0) + weight * (time ? c.timeSaved / time : 0);
-        c.score = benefit / Math.max(c.errAdded, 1e-12);
-        c.skip = benefit <= 0;
-      } else {
-        const cost = (1 - weight) * (error ? c.errAdded / error : 0) - weight * (time ? c.timeSaved / time : 0);
-        c.cost = cost;
-        c.score = cost / c.bytesSaved;
-      }
+      c.targets.forEach(function (f) {
+        if (mode === 'error_budget') {
+          c.value[f] = weight === 0 ? c.saved[f]
+            : (1 - weight) * (bytes ? c.saved[f] / bytes : 0) + weight * (time ? c.time[f] / time : 0);
+        } else {
+          c.value[f] = weight === 0 ? c.err[f]
+            : (1 - weight) * (error ? c.err[f] / error : 0) - weight * (time ? c.time[f] / time : 0);
+        }
+      });
     });
-    candidates.sort(mode === 'error_budget'
-      ? function (a, b) { return b.score - a.score; }
-      : weight === 0 ? function (a, b) { return a.score - b.score; }
+  }
+
+  // vram_target: the formats one layer goes through, in order (one or two of its targets).
+  function vramPath(c) {
+    if (c.targets.length === 1) return c.targets;
+    const a = c.targets[0], b = c.targets[1];
+    const saved = c.saved, cost = c.value;
+    if (saved[a] >= saved[b]) return [cost[a] < cost[b] ? a : b];  // w6a8 not larger than nvfp4: the cheaper one
+    const s1 = cost[a] / saved[a];
+    const s2 = (cost[b] - cost[a]) / (getLayerBytes(c.layer, a) - getLayerBytes(c.layer, b));
+    return s1 < s2 ? [a, b] : [b];
+  }
+
+  // error_budget: the same, leaving out targets with no benefit.
+  function budgetPath(c) {
+    const ben = c.value, err = c.err;
+    const options = c.targets.filter(function (f) { return ben[f] > 0; });
+    if (options.length < 2) return options;
+    const a = options[0], b = options[1];
+    const scoreA = ben[a] / Math.max(err[a], 1e-12);
+    const scoreB = ben[b] / Math.max(err[b], 1e-12);
+    if (err[a] < err[b] && ben[a] < ben[b] && scoreA > (ben[b] - ben[a]) / Math.max(err[b] - err[a], 1e-12)) return [a, b];
+    return [scoreA > scoreB ? a : b];
+  }
+
+  // The paths as steps, in (layer order, step order).
+  function makeSteps(candidates, paths, mode) {
+    const steps = [];
+    candidates.forEach(function (c, i) {
+      let prev = null;
+      paths[i].forEach(function (f) {
+        const step = { cand: c, to: f, before: prev, after: null, taken: false, pos: 0 };
+        if (mode === 'error_budget') {
+          step.err = prev ? c.err[f] - c.err[prev.to] : c.err[f];
+          step.score = (prev ? c.value[f] - c.value[prev.to] : c.value[f]) / Math.max(step.err, 1e-12);
+        } else {
+          step.saved = prev ? getLayerBytes(c.layer, prev.to) - getLayerBytes(c.layer, f) : c.saved[f];
+          step.cost = prev ? c.value[f] - c.value[prev.to] : c.value[f];
+          step.score = step.cost / step.saved;
+        }
+        if (prev) prev.after = step;
+        steps.push(step);
+        prev = step;
+      });
+    });
+    return steps;
+  }
+
+  // Tries the steps in list order, each once its earlier step is taken. A second step can rank ahead of its
+  // first one; it is then tried right after it.
+  function walkSteps(steps, done, take) {
+    steps.forEach(function (s, i) { s.pos = i; });
+    for (let i = 0; i < steps.length; i++) {
+      if (done()) break;
+      const s = steps[i];
+      if (s.before && !s.before.taken) continue;
+      take(s);
+      const n = s.after;
+      if (s.taken && n && n.pos < s.pos && !done()) take(n);
+    }
+  }
+
+  // The format of every moved layer, and J = the summed cost (or benefit) of those formats.
+  function searchResult(candidates, steps) {
+    const moved = new Map();
+    steps.forEach(function (s) {
+      if (s.taken && !(s.after && s.after.taken)) moved.set(s.cand.layer.name, s.to);
+    });
+    let J = 0;
+    candidates.forEach(function (c) {
+      const f = moved.get(c.layer.name);
+      if (f) J += c.value[f];
+    });
+    return { moved: moved, J: J };
+  }
+
+  function searchVram(candidates, paths, currentBytes, targetBytes, weight) {
+    const steps = makeSteps(candidates, paths, 'vram_target');
+    steps.sort(weight === 0 ? function (a, b) { return a.score - b.score; }
       : function (a, b) {
         if ((a.cost <= 0) !== (b.cost <= 0)) return a.cost <= 0 ? -1 : 1;
         return a.cost <= 0 ? a.cost - b.cost : a.score - b.score;
       });
+    let bytes = currentBytes;
+    walkSteps(steps, function () { return bytes <= targetBytes; },
+      function (s) { s.taken = true; bytes -= s.saved; });
+
+    if (weight > 0) {
+      // Give back, the most costly first, each layer's last step while the size still fits. Giving back a second
+      // step makes the first one the layer's last, so it joins the queue. A step that does not fit never will
+      // (the size only grows).
+      const order = function (a, b) { return b.cost - a.cost || a.pos - b.pos; };
+      const queue = steps.filter(function (s) {
+        return s.taken && s.cost > 0 && !(s.after && s.after.taken);
+      }).sort(order);
+      for (let i = 0; i < queue.length; i++) {
+        const s = queue[i];
+        if (!(bytes + s.saved <= targetBytes)) continue;
+        s.taken = false;
+        bytes += s.saved;
+        const p = s.before;
+        if (p && p.cost > 0) {
+          let j = i + 1;
+          while (j < queue.length && order(queue[j], p) < 0) j++;
+          queue.splice(j, 0, p);
+        }
+      }
+    }
+    const result = searchResult(candidates, steps);
+    result.bytes = bytes;
+    return result;
+  }
+
+  function searchBudget(candidates, paths, currentError, budget) {
+    const steps = makeSteps(candidates, paths, 'error_budget');
+    steps.sort(function (a, b) { return b.score - a.score; });
+    let error = currentError;
+    walkSteps(steps, function () { return false; }, function (s) {
+      const nextErr = error + s.err;
+      if (nextErr <= budget + 1e-12) {
+        s.taken = true;
+        error = nextErr;
+      }
+    });
+    return searchResult(candidates, steps);
+  }
+
+  // vram_target: a search that used w6a8 is checked against one without it (nvfp4 only, same costs).
+  function nvfp4Only(candidates) {
+    const list = candidates.filter(function (c) { return c.targets.indexOf('nvfp4') !== -1; });
+    return { list: list, paths: list.map(function () { return ['nvfp4']; }) };
+  }
+
+  function usesW6a8(paths) {
+    return paths.some(function (p) { return p.indexOf('w6a8') !== -1; });
   }
 
   function getInitialUnpinnedFormat(layer, applyThreshold) {
@@ -2444,22 +2661,10 @@ intricate clockwork owl perched on brass gears</textarea>
         // Layers sent to bf16 by the int8 protection threshold stay at bf16 (intended).
         const movable = startFmt === 'int8_convrot' ||
           (startFmt === 'bf16' && l.allowed.indexOf('int8_convrot') === -1);
-        if (movable && l.allowed.indexOf('nvfp4') !== -1) {
-          const bytesSaved = getLayerBytes(l, startFmt) - getLayerBytes(l, 'nvfp4');
-          const errAdded = Math.max(0, getLayerError(l, 'nvfp4') - startErr);
-          if (bytesSaved > 0) {
-            const hold = holdReason(l, startFmt);
-            if (hold) {
-              countHold(hold);
-            } else {
-              candidates.push({
-                layer: l,
-                bytesSaved: bytesSaved,
-                errAdded: errAdded,
-                startFmt: startFmt
-              });
-            }
-          }
+        if (movable) {
+          addCandidate(candidates, l, startFmt, layerTargets(l, startFmt, getLayerBytes(l, startFmt)), function (f) {
+            return Math.max(0, getLayerError(l, f) - startErr);
+          });
         }
       }
 
@@ -2468,21 +2673,21 @@ intricate clockwork owl perched on brass gears</textarea>
         state.budgetNote =
           'Budget ' + fmtScore(budget, state.metricActive) + ' is below the minimum achievable error ' + fmtScore(startTotal, state.metricActive) +
           ' (the starting assignment: int8_convrot, bf16 where int8 is not allowed or above the protection threshold, plus pinned layers). ' +
-          'No layer can move to nvfp4. Raise the budget to at least ' + fmtScore(startTotal, state.metricActive) +
+          'No layer can move to ' + (state.hasW6a8 ? 'w6a8 or ' : '') + 'nvfp4. Raise the budget to at least ' + fmtScore(startTotal, state.metricActive) +
           ', lower the int8 protection threshold, or release pins.';
       }
 
       scoreCandidates(candidates, 'error_budget');
 
-      for (let i = 0; i < candidates.length; i++) {
-        const c = candidates[i];
-        if (c.skip) continue;
-        const nextErr = currentError + c.errAdded;
-        if (nextErr <= budget + 1e-12) {
-          assign[c.layer.name] = 'nvfp4';
-          currentError = nextErr;
-        }
+      const paths = candidates.map(budgetPath);
+      let result = searchBudget(candidates, paths, currentError, budget);
+      if (usesW6a8(paths)) {
+        // Only layers whose nvfp4 has a benefit, as without w6a8.
+        const list = candidates.filter(function (c) { return c.targets.indexOf('nvfp4') !== -1 && c.value.nvfp4 > 0; });
+        const plain = searchBudget(list, list.map(function () { return ['nvfp4']; }), currentError, budget);
+        if (plain.J >= result.J) result = plain;
       }
+      result.moved.forEach(function (f, name) { assign[name] = f; });
     } else {
       // vram_target mode
       let currentBytes = report.non_quantizable_bytes || 0;
@@ -2502,56 +2707,41 @@ intricate clockwork owl perched on brass gears</textarea>
         const startBytes = getLayerBytes(l, startFmt);
         currentBytes += startBytes;
 
-        if (startFmt !== 'nvfp4' && l.allowed.indexOf('nvfp4') !== -1) {
-          const bytesSaved = startBytes - getLayerBytes(l, 'nvfp4');
-          const errAdded = getLayerError(l, 'nvfp4') - getLayerError(l, startFmt);
-          if (bytesSaved > 0) {
-            const hold = holdReason(l, startFmt);
-            if (hold) {
-              countHold(hold);
-            } else {
-              candidates.push({
-                layer: l,
-                bytesSaved: bytesSaved,
-                errAdded: Math.max(0, errAdded),
-                startFmt: startFmt
-              });
-            }
-          }
-        }
-      }
-
-      // Move the best-scoring layers to nvfp4 until size <= target
-      scoreCandidates(candidates, 'vram_target');
-      const targetBytes = state.vramTargetGb * 1e9;
-
-      for (let i = 0; i < candidates.length; i++) {
-        if (currentBytes <= targetBytes) break;
-        const c = candidates[i];
-        assign[c.layer.name] = 'nvfp4';
-        currentBytes -= c.bytesSaved;
-      }
-
-      if (state.effectiveSpeedWeight > 0) {
-        const moved = candidates.filter(function (c) { return assign[c.layer.name] === 'nvfp4'; });
-        moved.sort(function (a, b) { return b.cost - a.cost; });
-        moved.forEach(function (c) {
-          if (c.cost > 0 && currentBytes + c.bytesSaved <= targetBytes) {
-            assign[c.layer.name] = c.startFmt;
-            currentBytes += c.bytesSaved;
-          }
+        addCandidate(candidates, l, startFmt, layerTargets(l, startFmt, startBytes), function (f) {
+          return Math.max(0, getLayerError(l, f) - getLayerError(l, startFmt));
         });
       }
 
+      // Move the best-scoring steps (to w6a8 or nvfp4) until size <= target
+      scoreCandidates(candidates, 'vram_target');
+      const targetBytes = state.vramTargetGb * 1e9;
+      const weight = state.effectiveSpeedWeight;
+
+      const paths = candidates.map(vramPath);
+      let result = searchVram(candidates, paths, currentBytes, targetBytes, weight);
+      if (usesW6a8(paths)) {
+        // Keep w6a8 only if it beats the mix without it.
+        const only = nvfp4Only(candidates);
+        const plain = searchVram(only.list, only.paths, currentBytes, targetBytes, weight);
+        if (plain.bytes <= targetBytes && (result.bytes > targetBytes || plain.J <= result.J)) result = plain;
+      }
+      result.moved.forEach(function (f, name) { assign[name] = f; });
+      currentBytes = result.bytes;
+
       if (currentBytes > targetBytes) {
         const diffGb = ((currentBytes - targetBytes) / 1e9).toFixed(2);
-        // How much do pins that are not nvfp4 hold above their nvfp4 size?
+        // How much do pins hold above their smallest size (nvfp4, or w6a8)?
         let pinExcess = 0;
         for (let i = 0; i < layers.length; i++) {
           const l = layers[i];
           const p = state.overrides[l.name];
-          if (p && l.allowed.indexOf(p) !== -1 && p !== 'nvfp4' && l.allowed.indexOf('nvfp4') !== -1) {
-            pinExcess += Math.max(0, getLayerBytes(l, p) - getLayerBytes(l, 'nvfp4'));
+          if (!p || l.allowed.indexOf(p) === -1) continue;
+          const narrow = TARGETS.filter(function (f) {
+            return l.allowed.indexOf(f) !== -1 && (f === 'nvfp4' || isNum(l.bytes && l.bytes[f]));
+          });
+          if (narrow.length) {
+            const smallest = Math.min.apply(null, narrow.map(function (f) { return getLayerBytes(l, f); }));
+            pinExcess += Math.max(0, getLayerBytes(l, p) - smallest);
           }
         }
         if (pinExcess > 0 && currentBytes - pinExcess <= targetBytes) {
@@ -2598,12 +2788,17 @@ intricate clockwork owl perched on brass gears</textarea>
     $('synthetic-row').hidden = !state.hasSyntheticLayers;
     $('allow-synth-nvfp4').checked = state.allowSyntheticNvfp4;
     $('tt-th-model').hidden = !state.hasModelScore;
+    $('pill-w6a8').hidden = !state.hasW6a8;
+    $('hm-w6a8-legend').hidden = !state.hasW6a8;
+    $('filter-w6a8').hidden = !state.hasW6a8;
+    $('allow-synth-label').textContent = 'Allow ' + (state.hasW6a8 ? 'w6a8 and ' : '') + 'nvfp4 on layers measured on made-up inputs';
   }
 
   // The sort column of the layers table must be one the loaded report shows.
   function fixSortColumn() {
     const c = state.sortCol;
-    if (((c === 'nvfp4_model' || c === 'int8_model') && !state.hasModelScore) || (c === 'inputs' && !state.hasErrorSource)) {
+    if (((c === 'nvfp4_model' || c === 'int8_model' || c === 'w6a8_model') && !state.hasModelScore) ||
+        ((c === 'w6a8_mse' || c === 'w6a8_model') && !state.hasW6a8) || (c === 'inputs' && !state.hasErrorSource)) {
       state.sortCol = 'index';
       state.sortAsc = true;
     }
@@ -2621,7 +2816,7 @@ intricate clockwork owl perched on brass gears</textarea>
     let sumModelMse = 0;
     let timeSavedMs = 0;
     let hasTiming = true;
-    let mixLayerMs = 0, bf16LayerMs = 0, slowerLayers = 0;
+    let mixLayerMs = 0, bf16LayerMs = 0, slowerLayers = 0, slowerW6a8Layers = 0;
     const counts = { bf16: 0, int8_convrot: 0, nvfp4: 0 };
 
     for (let i = 0; i < layers.length; i++) {
@@ -2633,7 +2828,10 @@ intricate clockwork owl perched on brass gears</textarea>
       sumRelMse += getLayerScore(l, fmt, 'layer');
       sumModelMse += getLayerScore(l, fmt, 'model');
 
-      if (fmt === 'nvfp4' && l.time_ms && isNum(l.time_ms.int8_convrot) && isNum(l.time_ms.nvfp4) && l.time_ms.nvfp4 > l.time_ms.int8_convrot) slowerLayers++;
+      if (TARGETS.indexOf(fmt) !== -1 && l.time_ms && isNum(l.time_ms.int8_convrot) && isNum(l.time_ms[fmt]) && l.time_ms[fmt] > l.time_ms.int8_convrot) {
+        if (fmt === 'w6a8') slowerW6a8Layers++;
+        else slowerLayers++;
+      }
       if (hasTiming) {
         if (l.time_ms && isNum(l.time_ms.bf16) && isNum(l.time_ms[fmt])) {
           const calls = isNum(l.calls_per_step) ? l.calls_per_step : 1;
@@ -2658,6 +2856,7 @@ intricate clockwork owl perched on brass gears</textarea>
       layerMs: hasTiming && !hasBaseline ? mixLayerMs : null,
       bf16LayerMs: hasTiming && !hasBaseline ? bf16LayerMs : null,
       slowerLayers: slowerLayers,
+      slowerW6a8Layers: slowerW6a8Layers,
       counts: counts
     };
   }
@@ -2717,7 +2916,8 @@ intricate clockwork owl perched on brass gears</textarea>
     $('sum-time-label').textContent = layerFallback ? 'Layer time (no step time)' : 'Step Time vs Baseline';
     $('sum-time-note').textContent = layerFallback ? 'Excludes attention and other non-quantized work.' :
       est.stepMs !== null && baselineHasOffload(report) ? 'Baseline probably includes moving weights between RAM and VRAM; likely pessimistic.' : '';
-    $('sum-slower').textContent = est.slowerLayers + (est.slowerLayers === 1 ? ' nvfp4 layer is' : ' nvfp4 layers are') + ' slower than int8';
+    $('sum-slower').textContent = est.slowerLayers + (est.slowerLayers === 1 ? ' nvfp4 layer is' : ' nvfp4 layers are') + ' slower than int8' +
+      (state.hasW6a8 ? '; ' + est.slowerW6a8Layers + (est.slowerW6a8Layers === 1 ? ' w6a8 layer is' : ' w6a8 layers are') + ' slower than int8' : '');
     if (layerFallback) {
       $('sum-step-ms').textContent = est.layerMs.toFixed(1) + ' ms';
       $('sum-speedup').textContent = est.layerMs > 0 ? (est.bf16LayerMs / est.layerMs).toFixed(2) + '× vs ' + est.bf16LayerMs.toFixed(0) + ' ms bf16' : 'n/a';
@@ -2744,6 +2944,7 @@ intricate clockwork owl perched on brass gears</textarea>
 
     $('count-bf16').textContent = String(est.counts.bf16 || 0);
     $('count-int8').textContent = String(est.counts.int8_convrot || 0);
+    $('count-w6a8').textContent = String(est.counts.w6a8 || 0);
     $('count-nvfp4').textContent = String(est.counts.nvfp4 || 0);
 
     const closestEl = $('vram-closest-note');
@@ -2766,12 +2967,13 @@ intricate clockwork owl perched on brass gears</textarea>
     $('speed-note').hidden = !state.speedNote;
 
     const metricNote = modelScore && state.noModelScoreCount > 0
-      ? state.noModelScoreCount + ' layer(s) have no model score for nvfp4 or for their starting format (the model-output test did not measure them), so the optimizer keeps them at their starting format. Pin them, or switch the error score to Layer output, to move them.'
+      ? state.noModelScoreCount + ' layer(s) have no model score for ' + (state.hasW6a8 ? 'a smaller format' : 'nvfp4') + ' or for their starting format (the model-output test did not measure them), so the optimizer keeps them at their starting format. Pin them, or switch the error score to Layer output, to move them.'
       : '';
     $('metric-note').textContent = metricNote;
     $('metric-note').hidden = !metricNote;
     const synthNote = state.syntheticHeldCount > 0
-      ? state.syntheticHeldCount + ' layer(s) were measured on made-up inputs, so the optimizer keeps them off nvfp4. Tick "Allow nvfp4 on layers measured on made-up inputs" to let it move them; a pin always works.'
+      ? state.syntheticHeldCount + ' layer(s) were measured on made-up inputs, so the optimizer keeps them off ' + (state.hasW6a8 ? 'w6a8 and ' : '') +
+        'nvfp4. Tick "Allow ' + (state.hasW6a8 ? 'w6a8 and ' : '') + 'nvfp4 on layers measured on made-up inputs" to let it move them; a pin always works.'
       : '';
     $('synthetic-note').textContent = synthNote;
     $('synthetic-note').hidden = !synthNote;
@@ -2841,6 +3043,8 @@ intricate clockwork owl perched on brass gears</textarea>
     for (let i = 0; i < cells.length; i++) {
       const e4 = getLayerError(cells[i].layer, 'nvfp4');
       const e8 = getLayerError(cells[i].layer, 'int8_convrot');
+      const e6 = getLayerError(cells[i].layer, 'w6a8');
+      if (e6 > maxErr) maxErr = e6;
       if (e4 > maxErr) maxErr = e4;
       if (e8 > maxErr) maxErr = e8;
     }
@@ -3088,6 +3292,8 @@ intricate clockwork owl perched on brass gears</textarea>
         isPinned: isPinned,
         nvfp4_mse: l.allowed.indexOf('nvfp4') !== -1 ? getLayerScore(l, 'nvfp4', 'layer') : -1,
         int8_mse: l.allowed.indexOf('int8_convrot') !== -1 ? getLayerScore(l, 'int8_convrot', 'layer') : -1,
+        w6a8_mse: l.allowed.indexOf('w6a8') !== -1 && hasLayerScore(l, 'w6a8', 'layer') ? getLayerScore(l, 'w6a8', 'layer') : -1,
+        w6a8_model: l.allowed.indexOf('w6a8') !== -1 && hasLayerScore(l, 'w6a8', 'model') ? getLayerScore(l, 'w6a8', 'model') : -1,
         nvfp4_model: l.allowed.indexOf('nvfp4') !== -1 && hasLayerScore(l, 'nvfp4', 'model') ? getLayerScore(l, 'nvfp4', 'model') : -1,
         int8_model: l.allowed.indexOf('int8_convrot') !== -1 && hasLayerScore(l, 'int8_convrot', 'model') ? getLayerScore(l, 'int8_convrot', 'model') : -1,
         inputs: isSynthetic(l) ? 'made-up' : 'captured',
@@ -3108,6 +3314,8 @@ intricate clockwork owl perched on brass gears</textarea>
       else if (col === 'int8_mse') { va = a.int8_mse; vb = b.int8_mse; }
       else if (col === 'nvfp4_model') { va = a.nvfp4_model; vb = b.nvfp4_model; }
       else if (col === 'int8_model') { va = a.int8_model; vb = b.int8_model; }
+      else if (col === 'w6a8_mse') { va = a.w6a8_mse; vb = b.w6a8_mse; }
+      else if (col === 'w6a8_model') { va = a.w6a8_model; vb = b.w6a8_model; }
       else if (col === 'inputs') { va = a.inputs; vb = b.inputs; }
       else if (col === 'bytes_saved') { va = a.bytes_saved; vb = b.bytes_saved; }
       else { va = a.index; vb = b.index; }
@@ -3121,6 +3329,9 @@ intricate clockwork owl perched on brass gears</textarea>
     const showInputs = state.hasErrorSource;
     $('th-nvfp4-model').hidden = !showModel;
     $('th-int8-model').hidden = !showModel;
+    const showW6a8 = state.hasW6a8;
+    $('th-w6a8').hidden = !showW6a8;
+    $('th-w6a8-model').hidden = !(showW6a8 && showModel);
     $('th-inputs').hidden = !showInputs;
     const tbody = $('layers-tbody');
     const ae = document.activeElement;
@@ -3156,9 +3367,11 @@ intricate clockwork owl perched on brass gears</textarea>
           '<select id="' + selId + '" data-layer-idx="' + r.index + '">' + optionsHtml + '</select>' +
         '</td>' +
         '<td class="num">' + nvfp4Str + '</td>' +
+        (showW6a8 ? '<td class="num">' + (r.w6a8_mse >= 0 ? r.w6a8_mse.toFixed(5) : 'N/A') + '</td>' : '') +
         '<td class="num">' + int8Str + '</td>' +
         (showModel
           ? '<td class="num">' + (r.nvfp4_model >= 0 ? r.nvfp4_model.toFixed(5) : 'N/A') + '</td>' +
+            (showW6a8 ? '<td class="num">' + (r.w6a8_model >= 0 ? r.w6a8_model.toFixed(5) : 'N/A') + '</td>' : '') +
             '<td class="num">' + (r.int8_model >= 0 ? r.int8_model.toFixed(5) : 'N/A') + '</td>'
           : '') +
         (showInputs ? '<td>' + (r.inputs === 'made-up' ? 'made-up' : 'captured') + '</td>' : '') +
@@ -3275,7 +3488,7 @@ intricate clockwork owl perched on brass gears</textarea>
     }
   }
 
-  const REF_LABELS = { int8_convrot: 'All int8 convrot', nvfp4: 'All nvfp4' };
+  const REF_LABELS = { int8_convrot: 'All int8 convrot', w6a8: 'All w6a8', nvfp4: 'All nvfp4' };
   const FLOOR_HELP = 'Floor = what a completely different image from the original model scores. Close to 1.0 = same picture; at or below the floor = as different as a new seed (not by itself worse quality).';
 
   // The different-seed floor of a verify.json, or null (old files have none).
@@ -3599,6 +3812,7 @@ intricate clockwork owl perched on brass gears</textarea>
 
     const formats = [];
     if ($('job-fmt-int8').checked) formats.push('int8_convrot');
+    if ($('job-fmt-w6a8').checked) formats.push('w6a8');
     if ($('job-fmt-nvfp4').checked) formats.push('nvfp4');
 
     const modelNodeRaw = $('job-model-node').value.trim();
@@ -3749,11 +3963,12 @@ intricate clockwork owl perched on brass gears</textarea>
         setVal('job-calib-timesteps', c.timestep_samples);
       }
       const m = job.measure;
+      // A job that names no formats is measured in int8 and nvfp4 only (the engine's default).
+      const fmts = m && Array.isArray(m.formats) && m.formats.length ? m.formats : ['int8_convrot', 'nvfp4'];
+      $('job-fmt-int8').checked = fmts.indexOf('int8_convrot') !== -1;
+      $('job-fmt-w6a8').checked = fmts.indexOf('w6a8') !== -1;
+      $('job-fmt-nvfp4').checked = fmts.indexOf('nvfp4') !== -1;
       if (m && typeof m === 'object') {
-        if (Array.isArray(m.formats)) {
-          $('job-fmt-int8').checked = m.formats.indexOf('int8_convrot') !== -1;
-          $('job-fmt-nvfp4').checked = m.formats.indexOf('nvfp4') !== -1;
-        }
         setChk('job-bench', m.benchmark);
         setVal('job-bench-iters', m.bench_iters);
         const sn = m.sensitivity;
@@ -4329,6 +4544,9 @@ intricate clockwork owl perched on brass gears</textarea>
       $('job-workflow').value = 'workflows/flux2klein_calib.json';
       $('job-model-node').value = '';
       $('job-out-dir').value = 'runs/flux2-klein-9b-mix';
+      $('job-fmt-int8').checked = true;
+      $('job-fmt-w6a8').checked = true;
+      $('job-fmt-nvfp4').checked = true;
       $('job-verify-ref-int8').checked = true;
       $('job-verify-seed-floor').checked = true;
       $('job-sens-enabled').checked = true;

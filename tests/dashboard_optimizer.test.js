@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const path = require('node:path');
+const crypto = require('node:crypto');
 
 const root = path.resolve(__dirname, '..');
 const html = fs.readFileSync(path.join(root, 'dashboard/index.html'), 'utf8');
@@ -365,13 +366,13 @@ test('example report: model scores with a different depth pattern, two made-up l
   assert.ok(ex.layers.every(l => l.error_source === 'synthetic' || l.error_source === 'captured'));
   assert.ok(ex.layers.every(l => typeof l.error.int8_convrot.model_mse === 'number' && l.model_status === 'measured'));
   assert.match(normalizeReport(ex).warnings.join(' '), /^2 layer\(s\) were measured on made-up inputs/);
-  assert.match(context.api.sensitivityLine(ex.sensitivity), /^Model-output test: group granularity, 4 sampled step\(s\) of 8, formats int8_convrot, nvfp4; noise floor 0\.00400; \d+ group\(s\): 0 not_called, 0 failed\.$/);
+  assert.match(context.api.sensitivityLine(ex.sensitivity), /^Model-output test: group granularity, 4 sampled step\(s\) of 8, formats int8_convrot, w6a8, nvfp4; noise floor 0\.00400; \d+ group\(s\): 0 not_called, 0 failed\.$/);
   // no noise floor (null, missing, junk) adds nothing
   for (const nf of [null, undefined, 'x', {}, { rel_l2: null }, { rel_l2: 'a' }]) {
     const sens = Object.assign({}, ex.sensitivity, { noise_floor: nf });
     assert.doesNotMatch(context.api.sensitivityLine(sens), /noise/, JSON.stringify(nf));
   }
-  assert.match(context.api.sensitivityLine(Object.assign({}, ex.sensitivity, { noise_floor: { rel_l2: 0.0004 } })), /formats int8_convrot, nvfp4; noise floor 4\.00e-4; \d+ group/);
+  assert.match(context.api.sensitivityLine(Object.assign({}, ex.sensitivity, { noise_floor: { rel_l2: 0.0004 } })), /formats int8_convrot, w6a8, nvfp4; noise floor 4\.00e-4; \d+ group/);
   assert.equal(context.api.sensitivityLine(null), ''); assert.equal(context.api.sensitivityLine(undefined), '');
   assert.match(context.api.sensitivityLine({ granularity: 'linear', steps: [0], formats: ['nvfp4'], groups: [{ status: 'not_called' }, { status: 'failed' }, { status: 'failed' }, null] }), /1 sampled step\(s\), formats nvfp4; 4 group\(s\): 1 not_called, 2 failed/);
   // the layer score is exactly what it was (no extra prng draws): spot check a few values
@@ -439,4 +440,142 @@ test('review fixes: budget box limits, 3-significant-digit slider values, score 
   assert.equal(context.api.loadReportObject(smallReport([layer('Z', 10, .01, 0)]), '', false), true);
   assert.equal(state.sortCol, 'nvfp4_mse'); assert.equal(state.sortAsc, false);
   state.sortCol = 'index'; state.sortAsc = true;
+});
+
+// ---- w6a8 (shared vectors with tests/test_optimize.py) ----
+const INT8 = 'int8_convrot', W6 = 'w6a8', NV = 'nvfp4';
+function vlayer(name, int8, w6a8, nvfp4, eW6, eNv, times = {}) {
+  const sizes = { int8_convrot: int8, w6a8, nvfp4 }, errors = { int8_convrot: 0, w6a8: eW6, nvfp4: eNv };
+  const allowed = ['bf16', ...Object.keys(sizes).filter(f => sizes[f] != null)];
+  const bytes = { bf16: 2 * int8 }, error = {}, time_ms = { bf16: 30 };
+  for (const f of allowed.slice(1)) { bytes[f] = sizes[f]; time_ms[f] = 20; }
+  for (const f of Object.keys(errors)) if (errors[f] != null) error[f] = { rel_mse: errors[f] };
+  return { name, block: 'b', kind: 'other', allowed, bytes, error, time_ms: Object.assign(time_ms, times), calls_per_step: 1 };
+}
+const v1 = () => [vlayer('A', 1000, 800, 600, 1, 8), vlayer('B', 1000, 800, 600, 4, 6), vlayer('C', 1000, null, 600, null, 16)];
+const v4 = () => [vlayer('T', 1000, null, 900, null, 0, { nvfp4: 4 }), vlayer('B', 1000, 800, 600, 1, 4), vlayer('C', 2000, null, 1000, null, 12)];
+function mix(layers, extra) {
+  setup({ schema: 'mqo/1', kind: 'report', model: { name: 't' }, non_quantizable_bytes: 0, baseline_step_ms: 1000, layers });
+  state.speedWeight = 0;
+  Object.assign(state, extra);
+  computeAssignments();
+  return layers.map(l => state.assignments[l.name]);
+}
+const atSize = (layers, target, extra) => mix(layers, Object.assign({ mode: 'vram_target', vramTargetGb: target / 1e9 }, extra));
+const atBudget = (layers, budget) => mix(layers, { mode: 'error_budget', budget, int8Threshold: 100 });
+
+test('w6a8: a layer steps through it only when it is on the hull', () => {
+  assert.deepEqual(atSize(v1(), 2800), [W6, INT8, INT8]);
+  assert.deepEqual(atSize(v1(), 2400), [W6, NV, INT8]);
+  assert.deepEqual(atSize(v1(), 2300), [NV, NV, INT8]);
+});
+
+test('w6a8: never a worse mix than the search without it', () => {
+  const layers = () => [vlayer('A', 1000, null, 900, null, 10), vlayer('B', 1000, 950, 900, 1, 30)];
+  assert.deepEqual(atSize(layers(), 1900), [NV, INT8]);
+  assert.deepEqual(atSize(layers(), 1950), [INT8, W6]);
+});
+
+test('w6a8: w6a8-only layers, unmeasured layers and made-up inputs', () => {
+  const layers = () => {
+    const d = vlayer('D', 1000, 800, 600, 0, 0); d.error_source = 'synthetic';
+    return [vlayer('A', 1000, 800, null, 2, null), vlayer('B', 1000, null, 600, null, 2), vlayer('C', 1000, 800, 600, null, 12), d];
+  };
+  assert.deepEqual(atSize(layers(), 3400), [W6, NV, INT8, INT8]);
+  assert.deepEqual(atSize(layers(), 3300), [INT8, NV, NV, INT8]);
+  assert.deepEqual(atSize(layers(), 1), [W6, NV, NV, INT8]);
+  assert.equal(state.syntheticHeldCount, 1);
+  assert.deepEqual(atSize(layers(), 1, { allowSyntheticNvfp4: true }), [W6, NV, NV, NV]);
+});
+
+test('w6a8: speed weight gives back the last step', () => {
+  assert.deepEqual(atSize(v4(), 2950, { speedWeight: .5 }), [NV, INT8, NV]);
+  assert.equal(computeEstimates().mixBytes, 2900);
+  assert.equal(state.effectiveSpeedWeight, .5);
+  assert.deepEqual(atSize(v4(), 2700, { speedWeight: .5 }), [NV, W6, NV]);
+  assert.equal(state.effectiveSpeedWeight, .5);
+  const layers = v4(); delete layers[1].time_ms.w6a8;
+  assert.deepEqual(atSize(layers, 2700, { speedWeight: .5 }), [NV, W6, NV]);
+  assert.equal(state.effectiveSpeedWeight, 0);
+});
+
+test('w6a8: a second step ranked ahead of its first, and both steps of a layer given back', () => {
+  const ahead = [vlayer('A', 1000, 990, 600, 0, 0, { w6a8: 19, nvfp4: 10 }), vlayer('B', 1000, 800, null, 1, null)];
+  assert.deepEqual(atSize(ahead, 1400, { speedWeight: .5 }), [NV, W6]);
+  const back = [vlayer('T', 1000, null, 900, null, 0, { nvfp4: 4 }), vlayer('B', 1000, 800, 600, 1, 4),
+    vlayer('C', 2000, null, 1000, null, 40), vlayer('D', 1000, 800, null, 0, null, { w6a8: 4 })];
+  assert.deepEqual(atSize(back, 3700, { speedWeight: .5 }), [NV, INT8, NV, W6]);
+});
+
+test('w6a8: error budget', () => {
+  assert.deepEqual(atBudget(v1(), 5), [W6, INT8, INT8]);
+  assert.deepEqual(atBudget(v1(), 8), [W6, NV, INT8]);
+  assert.deepEqual(atBudget(v1(), 14), [NV, NV, INT8]);
+});
+
+test('w6a8: pins, notes and counts name it, and a report without it reads as before', () => {
+  atSize(v1(), 1800, { overrides: { A: W6, B: INT8 } });
+  assert.deepEqual(plain(state.assignments), { A: W6, B: INT8, C: NV });
+  updateSummaryAndRecipe();
+  assert.match(elements['vram-closest-note'].textContent, /Releasing pins would free up to 0\.00 GB/);
+  assert.equal(elements['count-w6a8'].textContent, '1');
+  assert.equal(JSON.parse(elements['recipe-json-textarea'].value).layers.A, W6);
+  state.overrides = {}; context.api.syncMetricControls();
+  assert.equal(elements['pill-w6a8'].hidden, false);
+  assert.equal(elements['filter-w6a8'].hidden, false);
+  assert.equal(elements['allow-synth-label'].textContent, 'Allow w6a8 and nvfp4 on layers measured on made-up inputs');
+  atSize([vlayer('A', 1000, null, 600, null, 8)], 1); context.api.syncMetricControls();
+  assert.equal(elements['pill-w6a8'].hidden, true);
+  assert.equal(elements['filter-w6a8'].hidden, true);
+  assert.equal(elements['allow-synth-label'].textContent, 'Allow nvfp4 on layers measured on made-up inputs');
+});
+
+test('w6a8: width layers lose both smaller formats, never leaving an empty list', () => {
+  const name = 'label_emb.0.0';
+  const report = (allowed) => ({ schema: 'mqo/1', kind: 'report', layers: [{ name, allowed }] });
+  const a = report(['bf16', 'int8_convrot', 'w6a8', 'nvfp4']);
+  assert.match(normalizeReport(a).warnings.join(' '), /1 layer\(s\) cannot be w6a8 or nvfp4/);
+  assert.deepEqual(plain(a.layers[0].allowed), ['bf16', 'int8_convrot']);
+  const b = report(['nvfp4', 'w6a8']); normalizeReport(b);
+  assert.deepEqual(plain(b.layers[0].allowed), ['nvfp4', 'w6a8']);
+});
+
+// Seeded reports without w6a8, and a digest of the mixes the dashboard made for them before w6a8 existed.
+function oldMixes(api) {
+  let seed = 7;
+  const rnd = (n) => { seed = (seed * 48271) % 2147483647; return seed % n; };
+  const out = [];
+  for (let r = 0; r < 80; r++) {
+    const layers = Array.from({ length: 1 + rnd(25) }, (_, i) => {
+      const bf = (1 + rnd(50)) * 1000, i8 = bf / 2 + rnd(4) * 10, nv = bf / 4 + rnd(4) * 10;
+      const l = { name: 'l' + i, allowed: ['bf16', 'int8_convrot', 'nvfp4'].filter(() => rnd(10) > 0),
+        bytes: { bf16: bf, int8_convrot: i8, nvfp4: nv }, calls_per_step: 1 + rnd(3),
+        error: { int8_convrot: { rel_mse: rnd(6) * 0.0004 }, nvfp4: { rel_mse: rnd(9) * 0.0013 } },
+        time_ms: { bf16: 4 + rnd(4), int8_convrot: 2 + rnd(3), nvfp4: 1 + rnd(5) } };
+      if (!l.allowed.length) l.allowed = ['bf16'];
+      if (r % 2) for (const f of ['int8_convrot', 'nvfp4']) if (rnd(8)) l.error[f].model_mse = rnd(9) * 0.0002;
+      if (r % 3 === 0 && !rnd(5)) l.error_source = 'synthetic';
+      if (!rnd(40)) delete l.time_ms.nvfp4;
+      return l;
+    });
+    const total = layers.reduce((n, l) => n + l.bytes.bf16, 0);
+    for (let k = 0; k < 12; k++) {
+      const report = JSON.parse(JSON.stringify({ schema: 'mqo/1', kind: 'report', model: { name: 't' }, non_quantizable_bytes: 500, baseline_step_ms: 1000, layers }));
+      api.normalizeReport(report);
+      const pins = {};
+      report.layers.forEach((l) => { if (!rnd(12)) pins[l.name] = l.allowed[rnd(l.allowed.length)]; });
+      Object.assign(api.state, { report, overrides: pins, mode: k % 2 ? 'error_budget' : 'vram_target', metric: ['auto', 'layer', 'model'][rnd(3)],
+        allowSyntheticNvfp4: !rnd(3), budget: [0, .005, .02, .1, 1][rnd(5)], modelBudget: [0, .0005, .002, .01, 1][rnd(5)],
+        int8Threshold: [.0004, .0012, 1][rnd(3)], modelInt8Threshold: [.0001, .0006, 1][rnd(3)],
+        vramTargetGb: total * [.6, .45, .3, .01][rnd(4)] / 1e9, speedWeight: [0, .25, .9][rnd(3)] });
+      api.computeAssignments();
+      const s = api.state;
+      out.push([s.assignments, s.effectiveSpeedWeight, s.noModelScoreCount, s.syntheticHeldCount, s.speedNote, s.budgetNote, s.vramClosestNote]);
+    }
+  }
+  return crypto.createHash('sha256').update(JSON.stringify(out)).digest('hex');
+}
+
+test('w6a8: a report without it gets the mix it got before', () => {
+  assert.equal(oldMixes(context.api), 'e786020acba8cd7f586f3a2ee94107a514ea5add94756d62f45223044a5e21db');
 });

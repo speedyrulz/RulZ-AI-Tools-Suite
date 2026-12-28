@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import random
 import shutil
@@ -159,6 +160,77 @@ def model_report(rows):
             l["error"]["nvfp4"]["model_mse"] = model
         layers.append(l)
     return small_report(layers)
+
+
+def add_w6a8(report, seed):
+    """A copy of report where most layers also allow w6a8 (own rng: the other generators are unchanged)."""
+    rng = random.Random(seed + 20_000)
+    r = copy.deepcopy(report)
+    coarse = rng.choice([True, False])
+    for l in r["layers"]:
+        if rng.random() < .2:
+            continue
+        l["allowed"] = l["allowed"] + ["w6a8"]
+        rng.shuffle(l["allowed"])
+        if rng.random() < .15 and len(l["allowed"]) > 1 and "nvfp4" in l["allowed"]:
+            l["allowed"].remove("nvfp4")  # w6a8 as the only smaller format
+        i8, nv = l["bytes"]["int8_convrot"], l["bytes"]["nvfp4"]
+        roll = rng.random()
+        if roll < .55:
+            l["bytes"]["w6a8"] = nv + (i8 - nv) // 2 + rng.randint(-2, 2) * 10
+        elif roll < .75:
+            l["bytes"]["w6a8"] = i8 - rng.randint(0, 3) * 10
+        elif roll < .85:
+            l["bytes"]["w6a8"] = nv - rng.randint(0, 2) * 10  # not larger than nvfp4
+        elif roll < .92:
+            l["bytes"]["w6a8"] = i8 + 5  # not smaller than int8: not a target
+        e = {}
+        if rng.random() < .9:
+            e["rel_mse"] = rng.randint(0, 6) * (0.0005 if coarse else 0.00037)
+        if rng.random() < .85:
+            e["model_mse"] = rng.randint(0, 6) * 0.0001
+        if rng.random() < .95:
+            l["error"]["w6a8"] = e
+        if l.get("time_ms") and rng.random() < .93:
+            l["time_ms"]["w6a8"] = rng.choice([1.0, 2.0, 2.0, 3.25, 4.0, 6.0])
+    return r
+
+
+def full_timing(report, seed):
+    """A copy of report where every layer has a time for every format, so the speed weight stays in use."""
+    rng = random.Random(seed + 40_000)
+    r = copy.deepcopy(report)
+    for l in r["layers"]:
+        t = l.get("time_ms") or {}
+        for f, choices in (("bf16", [4.0, 8.0]), ("int8_convrot", [2.0, 3.25, 4.0]),
+                           ("w6a8", [1.0, 2.0, 3.25, 4.0, 6.0]), ("nvfp4", [1.0, 1.5, 3.25, 5.0, 9.0])):
+            t.setdefault(f, rng.choice(choices))
+        l["time_ms"] = t
+    return r
+
+
+def vlayer(name, int8, w6a8=None, nvfp4=None, e_w6a8=None, e_nvfp4=None, allowed=None, times=None):
+    """A layer of the shared w6a8 vectors (the same as vlayer() in tests/dashboard_optimizer.test.js)."""
+    sizes = {"int8_convrot": int8, "w6a8": w6a8, "nvfp4": nvfp4}
+    errors = {"int8_convrot": 0, "w6a8": e_w6a8, "nvfp4": e_nvfp4}
+    if allowed is None:
+        allowed = ["bf16"] + [f for f, b in sizes.items() if b is not None]
+    bytes_ = {"bf16": 2 * int8, **{f: b for f, b in sizes.items() if b is not None}}
+    return {"name": name, "block": "b", "kind": "other", "allowed": list(allowed), "bytes": bytes_,
+            "error": {f: {"rel_mse": e} for f, e in errors.items() if e is not None},
+            "time_ms": {"bf16": 30, **{f: 20 for f in allowed if f != "bf16"}, **(times or {})}, "calls_per_step": 1}
+
+
+def v1_layers():
+    return [vlayer("A", 1000, 800, 600, 1, 8), vlayer("B", 1000, 800, 600, 4, 6), vlayer("C", 1000, None, 600, None, 16)]
+
+
+def v4_layers():
+    return [vlayer("T", 1000, None, 900, None, 0, times={"nvfp4": 4}), vlayer("B", 1000, 800, 600, 1, 4),
+            vlayer("C", 2000, None, 1000, None, 12)]
+
+
+INT8, W6, NV = "int8_convrot", "w6a8", "nvfp4"
 
 
 class OptimizeTests(unittest.TestCase):
@@ -445,6 +517,151 @@ class OptimizeTests(unittest.TestCase):
         assert assign(small_report([l]), 1) == {WIDTH_NAMES[0]: "bf16"}
         l["allowed"] = ["nvfp4"]
         assert assign(small_report([l]), 1) == {WIDTH_NAMES[0]: "nvfp4"}
+
+    # ---- w6a8 (shared vectors with tests/dashboard_optimizer.test.js) ----
+
+    def check(self, layers, target, want, weight=0, **kw):
+        got = assign(small_report(layers), target, weight, **kw)
+        assert got == dict(zip([l["name"] for l in layers], want)), (target, got)
+
+    def test_w6a8_on_and_off_the_hull(self):
+        self.check(v1_layers(), 2800, [W6, INT8, INT8])
+        self.check(v1_layers(), 2400, [W6, NV, INT8])
+        self.check(v1_layers(), 2300, [NV, NV, INT8])
+
+    def test_w6a8_never_overshoots_the_mix_without_it(self):
+        layers = [vlayer("A", 1000, None, 900, None, 10), vlayer("B", 1000, 950, 900, 1, 30)]
+        self.check(layers, 1900, [NV, INT8])   # the search with w6a8 ends at error 11, without it at 10
+        self.check(layers, 1950, [INT8, W6])
+
+    def test_w6a8_only_layers_and_eligibility(self):
+        d = vlayer("D", 1000, 800, 600, 0, 0)
+        d["error_source"] = "synthetic"
+        layers = [vlayer("A", 1000, 800, None, 2), vlayer("B", 1000, None, 600, None, 2),
+                  vlayer("C", 1000, 800, 600, None, 12), d]  # C: w6a8 never measured
+        self.check(layers, 3400, [W6, NV, INT8, INT8])
+        self.check(layers, 3300, [INT8, NV, NV, INT8])
+        self.check(layers, 1, [W6, NV, NV, INT8])
+        self.check(layers, 1, [W6, NV, NV, NV], allow_synthetic_nvfp4=True)
+        del layers[0]["bytes"]["w6a8"]  # no size either
+        self.check(layers, 1, [INT8, NV, NV, INT8])
+
+    def test_w6a8_speed_weight_gives_back(self):
+        for target, want in ((2950, [NV, INT8, NV]), (2700, [NV, W6, NV])):
+            r = small_report(v4_layers())
+            rec = make_recipe(r, target_bytes=target, speed_weight=0.5, output_name="o")
+            assert list(rec["layers"].values()) == want and rec["params"]["speed_weight"] == 0.5
+        assert estimate(r, {"T": NV, "B": INT8, "C": NV})["bytes"] == 2900
+        r = small_report(v4_layers())
+        del r["layers"][1]["time_ms"]["w6a8"]
+        rec = make_recipe(r, target_bytes=2700, speed_weight=0.5, output_name="o")
+        assert list(rec["layers"].values()) == [NV, W6, NV] and rec["params"]["speed_weight"] == 0.0
+
+    def test_w6a8_second_step_ranked_ahead_of_its_first(self):
+        layers = [vlayer("A", 1000, 990, 600, 0, 0, times={"w6a8": 19, "nvfp4": 10}), vlayer("B", 1000, 800, None, 1)]
+        self.check(layers, 1400, [NV, W6], weight=0.5)
+
+    def test_w6a8_gives_back_both_steps_of_a_layer(self):
+        layers = [vlayer("T", 1000, None, 900, None, 0, times={"nvfp4": 4}), vlayer("B", 1000, 800, 600, 1, 4),
+                  vlayer("C", 2000, None, 1000, None, 40), vlayer("D", 1000, 800, None, 0, times={"w6a8": 4})]
+        self.check(layers, 3700, [NV, INT8, NV, W6], weight=0.5)
+
+    def test_without_w6a8_the_mix_is_what_it_was(self):
+        """A digest of the recipes the optimizer made before w6a8 existed, over seeded reports."""
+        out = []
+        for seed in range(80):
+            r = random_report(seed)
+            if seed % 2:
+                r = add_model_fields(r, seed)
+            if seed % 4 == 0:
+                r = full_timing(r, seed)
+                for l in r["layers"]:
+                    del l["time_ms"]["w6a8"]
+            total = sum(l["bytes"]["bf16"] for l in r["layers"]) + r.get("non_quantizable_bytes", 0)
+            for weight in (0, 0.25, 0.9):
+                for frac in (0.6, 0.45, 0.3, 0.01):
+                    out.append(make_recipe(r, target_bytes=int(total * frac), speed_weight=weight, output_name="o"))
+        digest = hashlib.sha256(json.dumps(out).encode("utf-8")).hexdigest()
+        assert digest == "5dc189c7d681ce29cd5cce2efc91f499b4f5212b1d130706090c8abd7dfd1b21"
+
+    def test_w6a8_under_the_model_score(self):
+        r = small_report(v1_layers())
+        for l in r["layers"]:
+            for e in l["error"].values():
+                e["model_mse"] = e["rel_mse"]
+        r["layers"][1]["error"]["w6a8"]["model_mse"] = 1  # B's w6a8 is now on the hull
+        del r["layers"][0]["error"]["w6a8"]["model_mse"]
+        assert assign(r, 2400, 0) == {"A": NV, "B": W6, "C": INT8}  # A: no model score for w6a8, so never w6a8
+
+    def test_w6a8_estimate_counts_and_width_layers(self):
+        e = estimate(small_report(v1_layers()), {"A": W6, "B": NV, "C": INT8})
+        assert e["counts"] == {"bf16": 0, "int8_convrot": 1, "nvfp4": 1, "w6a8": 1}
+        l = vlayer(WIDTH_NAMES[0], 1000, 800, 600, 1, 8)
+        assert assign(small_report([l]), 1, 0) == {WIDTH_NAMES[0]: INT8}
+        l["allowed"] = ["nvfp4", "w6a8"]
+        assert assign(small_report([l]), 10**9, 0) == {WIDTH_NAMES[0]: NV}
+
+    @unittest.skipIf(shutil.which("node") is None, "node is not installed")
+    def test_parity_with_dashboard_w6a8(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        tmp_path = Path(tmp.name)
+        script = tmp_path / "run.js"
+        script.write_text(NODE_SCRIPT, encoding="utf-8")
+        cases = []
+        for seed in range(150):
+            rng = random.Random(seed + 30_000)
+            report = random_report(seed)
+            if seed % 2:
+                report = add_model_fields(report, seed)
+            report = add_w6a8(report, seed)
+            if seed % 3 == 0:
+                report = full_timing(report, seed)
+            if seed % 10 == 0:
+                for l, name in zip(report["layers"], WIDTH_NAMES + NOT_WIDTH_NAMES):
+                    l["name"] = name
+            total = sum(l["bytes"]["bf16"] for l in report["layers"]) + report.get("non_quantizable_bytes", 0)
+            for _ in range(16):
+                cases.append({"report": report, "weight": rng.choice([0, 0.25, 0.5, 0.9]),
+                              "target": float(int(total * rng.choice([0.9, 0.6, 0.45, 0.4, 0.3, 0.2, 0.01]))),
+                              "metric": rng.choice(["auto", "layer", "model"]), "allow_synthetic": rng.random() < .5})
+        (tmp_path / "in.json").write_text(json.dumps(cases), encoding="utf-8")
+        proc = subprocess.run(["node", str(script), str(ROOT / "dashboard" / "index.html"),
+                               str(tmp_path / "in.json"), str(tmp_path / "out.json")],
+                              capture_output=True, text=True, timeout=120)
+        assert proc.returncode == 0, proc.stderr
+        js = json.loads((tmp_path / "out.json").read_text(encoding="utf-8"))
+        assert len(js) == len(cases)
+        used_w6a8 = weighted = ahead = dropped = 0
+        searches = []
+        real_search = optimize._search
+
+        def spy(cands, steps, current, target, weight):
+            out = real_search(cands, steps, current, target, weight)
+            searches.append((steps, out[0], weight))
+            return out
+
+        self.addCleanup(setattr, optimize, "_search", real_search)
+        optimize._search = spy
+        for case, j in zip(cases, js):
+            kw = {"metric": case["metric"], "allow_synthetic_nvfp4": case["allow_synthetic"]}
+            searches.clear()
+            rec = make_recipe(case["report"], target_bytes=j["target_bytes"], speed_weight=case["weight"],
+                              output_name="o", **kw)
+            steps, moved, weight = searches[0]
+            weighted += weight > 0
+            ahead += any(s["before"] is not None and s["taken"] and s["pos"] < s["before"]["pos"] for s in steps)
+            if weight > 0 and len(searches) == 2 and "w6a8" in moved.values():
+                dropped += "w6a8" not in rec["layers"].values()  # the mix without w6a8 won
+            assert rec["layers"] == j["assignments"], (case["weight"], case["target"], kw)
+            assert list(rec["layers"]) == list(j["assignments"])
+            est = estimate(case["report"], rec["layers"])
+            assert (est["bytes"], est["sum_rel_mse"], est["sum_model_mse"], est["step_ms"], est["counts"]) == \
+                (j["mixBytes"], j["sumRelMse"], j["sumModelMse"], j["stepMs"], j["counts"])
+            assert rec["params"]["speed_weight"] == j["speed_weight"] and rec["params"]["metric"] == j["metric"]
+            used_w6a8 += "w6a8" in rec["layers"].values()
+        assert used_w6a8 > len(cases) // 10
+        assert weighted > len(cases) // 8 and ahead > 0 and dropped > 0, (weighted, ahead, dropped)
 
     # ---- parity with the real dashboard script ----
 
