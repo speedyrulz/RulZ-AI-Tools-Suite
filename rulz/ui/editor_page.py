@@ -12,8 +12,8 @@ import cv2
 from PySide6.QtCore import QRunnable, QThreadPool, QTimer, Qt, Signal
 from PySide6.QtGui import QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
-    QAbstractSlider, QApplication, QButtonGroup, QCheckBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton,
-    QSlider, QStackedWidget, QVBoxLayout, QWidget,
+    QAbstractButton, QAbstractSlider, QApplication, QButtonGroup, QCheckBox, QFrame, QGridLayout, QHBoxLayout, QLabel,
+    QPushButton, QSlider, QStackedWidget, QVBoxLayout, QWidget,
 )
 
 from .. import ai_jpeg, config, imageio, remove
@@ -189,6 +189,8 @@ class EditorPage(QWidget):
             b.setProperty("flat", True)
         self.prev_btn.setToolTip("Previous image (Left)")
         self.next_btn.setToolTip("Next image (Right)")
+        self.prev_btn.setAccessibleName("Previous image")
+        self.next_btn.setAccessibleName("Next image")
         self.title = QLabel(objectName="H2")
         self.counter = QLabel(objectName="Muted")
         tl.addWidget(back)
@@ -322,6 +324,7 @@ class EditorPage(QWidget):
         self.brush = QSlider(Qt.Horizontal, minimum=1, maximum=100)
         self.brush.setFixedWidth(150)
         self.brush.setToolTip("Brush size ([ and ] keys)")
+        self.brush.setAccessibleName("Brush size")
         self.brush.valueChanged.connect(self._brush_changed)
         self.show_areas = QCheckBox("Show areas")
         self.show_areas.setToolTip("Show the areas painted with this brush (always shown while painting)")
@@ -380,10 +383,19 @@ class EditorPage(QWidget):
 
     def _arrow(self, step: int):
         """Left/Right: the next or previous picture, but a slider just dragged (it keeps the keyboard) is
-        nudged instead, as sliders usually are; before, the key opened another picture."""
+        nudged instead, as sliders usually are; before, the key opened another picture. A switch reached with Tab
+        (one Tab stop for all its buttons) goes to its next button."""
         w = QApplication.focusWidget()
+        group = w.group() if isinstance(w, QAbstractButton) else None
         if isinstance(w, QAbstractSlider):
             w.triggerAction(QAbstractSlider.SliderSingleStepAdd if step > 0 else QAbstractSlider.SliderSingleStepSub)
+        elif group is not None and group.exclusive() and group.checkedButton() is not None:
+            buttons = group.buttons()
+            i = buttons.index(group.checkedButton()) + step
+            if 0 <= i < len(buttons):
+                buttons[i].click()
+                if QApplication.focusWidget() is w:  # it stays on the one that is on: the change may be refused
+                    group.checkedButton().setFocus(Qt.TabFocusReason)
         else:
             self.navigate.emit(step)
 

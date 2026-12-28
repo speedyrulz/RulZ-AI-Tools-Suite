@@ -993,7 +993,8 @@ class MainWindow(QMainWindow):
         edited = sum(1 for it in self.items if it.edited)
         if edited:
             text += "\n\n" + edited_text(edited)
-        if QMessageBox.question(self, "Clear list", text) != QMessageBox.Yes:
+        if QMessageBox.question(self, "Clear list", text, QMessageBox.Yes | QMessageBox.No,
+                                QMessageBox.No) != QMessageBox.Yes:
             return
         self._clear_list()
 
