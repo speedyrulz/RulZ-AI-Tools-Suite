@@ -37,6 +37,7 @@ import { createLooksStore, createWildcardStore } from './presets/store'
 import { createLikenessService, type LikenessService } from './likeness/service'
 import type { ChildLike } from './likeness/runner'
 import { createPromptHelper } from './promptHelper'
+import { createJobsFeed } from '@shared/jobsFeed'
 import type { RentalApi } from '@shared/rental'
 import { createLocalLoras } from './localLoras'
 import type { RentalService } from './rental/contract'
@@ -409,6 +410,7 @@ async function main(): Promise<void> {
   inputStore = inputs
   // the snapshots live beside the library, so a moved or shared library keeps what its pictures were made with
   const snapshots = createSnapshotStore({ libraryDir: () => settings.get().libraryDir })
+  const jobsFeed = createJobsFeed()
   const sched = createScheduler({
     workflows: createWorkflowRunner(snapshots),
     appDataDir: userData,
@@ -423,7 +425,8 @@ async function main(): Promise<void> {
     readLoras: (serverId) => models.loras(serverId),
     hasTest: (testId) => tests?.list().some((t) => t.run.id === testId) ?? true,
     onJobs: (jobs) => {
-      send('jobs', jobs)
+      const change = jobsFeed(jobs)
+      if (change) send('jobs', change)
       phoneHost?.jobsChanged(jobs)
       tests?.refresh()
     },
