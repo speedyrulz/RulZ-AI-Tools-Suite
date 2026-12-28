@@ -26,7 +26,8 @@ beforeEach(async () => {
   vi.stubGlobal('CSS', { escape: (s: string) => s })
   went = []
   vi.spyOn(TinyElement.prototype, 'querySelector').mockImplementation(function (this: TinyElement, s: string) {
-    return this.all('h2').find((h) => s === `[id="${h.attributes.id}"]`) ?? null
+    const section = this.all('h2').find((h) => s === `.md [id="${h.attributes.id}"]`)
+    return section ? Object.assign(section, { closest: () => null }) : null
   })
   vi.spyOn(TinyElement.prototype, 'scrollIntoView').mockImplementation(function (this: TinyElement) {
     went.push(this.attributes.id)

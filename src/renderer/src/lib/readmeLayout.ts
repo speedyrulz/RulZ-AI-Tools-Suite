@@ -23,11 +23,12 @@ export function layOutInParts(md: HTMLElement): () => void {
   return () => cancelIdleCallback(idle)
 }
 
-/** Scrolls to the heading (or anything else) with this id in the README inside `box`. */
-export function scrollToId(box: HTMLElement | null, id: string): void {
+/** Scrolls to the heading (or anything else) with this id in the README inside `box`. False when it is not there. */
+export function scrollToId(box: HTMLElement | null, id: string): boolean {
   const target = box?.querySelector(`.md [id="${CSS.escape(id)}"]`)
-  if (!target) return
+  if (!target) return false
   // (with guessed heights on the way it would end beside the target)
   target.closest('.md')?.classList.remove(IN_PARTS)
   target.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  return true
 }

@@ -1,5 +1,5 @@
 import { Github, Loader2 } from 'lucide-react'
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react'
 import { toJsxRuntime } from 'hast-util-to-jsx-runtime'
 import type { Root } from 'hast'
 import { Fragment, jsx, jsxs } from 'react/jsx-runtime'
@@ -7,6 +7,7 @@ import { resolveReadmeUrl } from '@shared/readme'
 import type { ReadmeDoc } from '@shared/types'
 import { invoke } from '../lib/api'
 import { openLink } from '../stores/apps'
+import { layOutInParts, scrollToId } from '../lib/readmeLayout'
 import { readmeTree } from '../lib/readmeTrees'
 
 /** A section heading of the README, for the page's "On this page" list. */
@@ -34,9 +35,7 @@ export const Readme = memo(function Readme({
   /** A section that is not there yet: its link was clicked while only the beginning of a long README was. */
   const wanted = useRef<string | null>(null)
   const goTo = useCallback((id: string): void => {
-    const section = root.current?.querySelector(`[id="${CSS.escape(id)}"]`)
-    section?.scrollIntoView({ behavior: 'smooth' })
-    wanted.current = section ? null : id
+    wanted.current = scrollToId(root.current, id) ? null : id
   }, [])
 
   useEffect(() => {
@@ -99,6 +98,12 @@ export const Readme = memo(function Readme({
       }),
     [loaded, components]
   )
+
+  // Again when the rest of a long README arrives: what was laid out before stays so.
+  useLayoutEffect(() => {
+    const md = root.current?.querySelector<HTMLElement>('.md')
+    return md ? layOutInParts(md) : undefined
+  }, [loaded])
 
   // After the README is in the page: the ids are the ones rehypeReadme gave the headings.
   useEffect(() => {
