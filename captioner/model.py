@@ -12,7 +12,6 @@ from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as NotYet
 from concurrent.futures import wait
 from pathlib import Path
-from typing import NamedTuple
 
 from PySide6.QtCore import (QAbstractListModel, QModelIndex, QObject, QRunnable, QSortFilterProxyModel,
                             Qt, QThreadPool, QTimer, Signal)
@@ -40,8 +39,6 @@ MARKS_SLOW = 0.05       # seconds: when that took longer, everything goes to the
 MARKS_CLOSE = 5         # seconds closing the window waits for marks that are still being written
 UNDO_STEPS = 30    # caption changes that can be undone, oldest dropped first
 UNDO_CHANGES = 200_000  # and at most this many captions in all of them (two copies of each are kept)
-SAVE_TOGETHER = 25  # captions of a long save that are begun together (SaveAhead)
-SAVERS = 8          # caption files it checks and writes at the same time
 CUT_OFF_NOTE = "cut off by the token limit"
 # Thumbnails kept in memory, by size: 192 MB holds ~770 square 256 px thumbnails (non-square ones are
 # smaller), several screens' worth even at the smallest card size on a 4K monitor. A count limit
@@ -246,72 +243,6 @@ def _stamp(img_path):
         return st.st_mtime_ns, st.st_size
     except OSError:
         return None
-
-
-class Saved(NamedTuple):
-    """What SaveAhead did to the caption file of one image: the file's stamp now, or why it could not be written."""
-    stamp: tuple = None
-    error: Exception = None
-
-
-class SaveAhead:
-    """The caption files of a save of many. Each one waits for the disk (and a virus scanner), so one after another
-    took a minute for thousands. The next few are checked and written side by side instead, each just as it would be
-    alone, while the list, the messages and the undo step still follow one by one, in order.
-
-    start() begins the next few and result() waits for one of them. Nothing else may touch those images between the two:
-    let no events in before all of them were asked for."""
-
-    def __init__(self):
-        self._pool = ThreadPoolExecutor(SAVERS, "save captions")  # it makes no thread before the first file
-        self._begun, self._folders = {}, {}
-
-    def start(self, jobs):
-        """`jobs`: [(image path, what to do on a thread, or None to leave it to its turn)]."""
-        self._begun = {}
-        if sum(work is not None for _, work in jobs) < 2:  # one edit: nothing to do side by side
-            return
-        files = [self._file(path) for path, _ in jobs]
-        shared = Counter(files)  # photo.png and photo.jpg: the second must see what became of the first
-        for (path, work), file in zip(jobs, files):
-            if work is not None and shared[file] == 1:
-                self._begun[path] = self._pool.submit(work)
-
-    def result(self, path):
-        """Saved, or None: the file was not touched, and everything about it is still to be done."""
-        begun = self._begun.pop(path, None)
-        return None if begun is None else begun.result()
-
-    def close(self):
-        self._pool.shutdown(cancel_futures=True)
-
-    def _file(self, path):
-        """The caption file of `path`, the same for two ways to one folder (a junction, a mapped drive)."""
-        folder, name = os.path.split(caption_path(path))
-        if folder not in self._folders:
-            self._folders[folder] = os.path.realpath(folder)
-        return os.path.normcase(os.path.join(self._folders[folder], name))
-
-
-def save_file(path, write, holds):
-    """For SaveAhead: write() the caption file of the image `path`, if holds() says that it is still as it was."""
-    try:
-        if not holds():
-            return None
-    except RuntimeError:
-        return None  # it can't be read: said when its turn comes
-    try:
-        write()
-    except (OSError, UnicodeEncodeError) as e:
-        return Saved(error=e)
-    return Saved(_stamp(path))
-
-
-def _remove_caption(img_path):
-    try:
-        os.remove(caption_path(img_path))
-    except FileNotFoundError:
-        pass
 
 
 def _is_media(name):
@@ -748,28 +679,26 @@ class ImageModel(QAbstractListModel):
         self.history_changed.emit()
         self.stats_changed.emit()
 
-    def set_caption(self, row, text, force=False, stats=True, group=None, saved=None):
+    def set_caption(self, row, text, force=False, stats=True, group=None):
         """Save `text` as the caption of `row`. stats=False leaves stats_changed to the caller, for
-        many captions at once. Changes given the same `group` (History.group) are undone together.
-        `saved`: SaveAhead has been at the file already (save_work), and this is how that went."""
+        many captions at once. Changes given the same `group` (History.group) are undone together."""
         it = self.items[row]
         text = tidy(text)
         if it.get("unreadable"):
             self._recheck_unreadable(row, text)
-        if self._as_it_was(it, text, force):
+        if text == it["caption"] and it["has_file"] and not force:
             return False
+        if text == it["caption"] and not it["has_file"] and not text and not force:
+            return False  # nothing typed, don't create an empty file
         try:
-            if saved is None:
-                write_caption(it["path"], text)
-            elif saved.error is not None:
-                raise saved.error
+            write_caption(it["path"], text)
         except OSError as e:
             self._put_status(it, ERROR)
             self._changed(row)
             raise WriteFailed(f"Could not write {caption_path(it['path'])}: {e}")
         before, had_file = it["caption"], it["has_file"]
         self._store(it, text)
-        it["stamp"] = _stamp(it["path"]) if saved is None else saved.stamp
+        it["stamp"] = _stamp(it["path"])
         if it["status"] in (BUSY, QUEUED, ERROR):
             self._put_status(it, IDLE)
         self._changed(row)
@@ -780,78 +709,41 @@ class ImageModel(QAbstractListModel):
             self.stats_changed.emit()
         return True
 
-    @staticmethod
-    def _as_it_was(it, text, force):
-        """Whether there is nothing to save: the file holds `text`, or nothing was typed and an empty file would be made."""
-        return text == it["caption"] and (it["has_file"] or not text) and not force
-
-    def save_work(self, path, text, holds, has_file=True, force=False):
-        """What SaveAhead can do for set_caption() or _put(): a function for a thread, or None when the caption of `path`
-        has to wait for its turn. holds(row) is asked on the thread, just before the file is written."""
-        row = self.index_of.get(path)
-        if row is None or self.items[row].get("unsaved") is not None or self.items[row].get("unreadable"):
-            return None
-        text = tidy(text)
-        if not (has_file or text):
-            write = functools.partial(_remove_caption, path)
-        elif self._as_it_was(self.items[row], text, force):
-            return None
-        else:
-            write = functools.partial(write_caption, path, text)
-        return functools.partial(save_file, path, write, lambda: holds(row))
-
     # -- undo / redo
-    def undo(self, progress=None, every=SAVE_TOGETHER):
+    def undo(self, progress=None):
         """Take back the newest step. Returns (what it was, captions put back, captions left alone), or
         None when there is nothing to undo. A caption is left alone when it is no longer what the step
         made it (changed on disk since, or its image is off the list), or when text typed for it could
-        not be saved yet: that text would be lost. `progress` is called before each `every` captions with how
-        many came before them; it may let events in, so the row is looked up after it."""
-        return self._replay(self.history.undo, self.history.redo, True, progress, every)
+        not be saved yet: that text would be lost. `progress` is called before each caption with how many
+        came before it; it may let events in, so the row is looked up after it."""
+        return self._replay(self.history.undo, self.history.redo, True, progress)
 
-    def redo(self, progress=None, every=SAVE_TOGETHER):
-        return self._replay(self.history.redo, self.history.undo, False, progress, every)
+    def redo(self, progress=None):
+        return self._replay(self.history.redo, self.history.undo, False, progress)
 
-    @staticmethod
-    def _step(change, back):
-        """(image path, the caption it has now, the one it gets, whether it gets a file) to undo or redo `change`."""
-        path, before, had_file, after = change[:4]
-        has_file = change[4] if len(change) > 4 else True  # (a change of four: it wrote a caption file)
-        return (path, after, before, had_file) if back else (path, before, after, has_file)
-
-    def _step_work(self, path, now, to, has_file):
-        row = self.index_of.get(path)
-        return path, self.save_work(path, to, lambda row: self._holds(row, now), has_file,
-                                    force=row is not None and not self.items[row]["has_file"])  # as in _put
-
-    def _replay(self, src, dst, back, progress, every):
+    def _replay(self, src, dst, back, progress):
         if not src:
             return None
         step = src.pop()
         done, left = [], 0
-        changes = step["changes"][::-1] if back else step["changes"]
-        ahead = SaveAhead()
         self._recording = False
         try:
-            for n, change in enumerate(changes):
-                if n % every == 0:
-                    if progress:
-                        progress(n)
-                    ahead.start([self._step_work(*self._step(c, back)) for c in changes[n:n + every]])
-                path, now, to, has_file = self._step(change, back)
-                saved = ahead.result(path)
+            for n, change in enumerate(reversed(step["changes"]) if back else step["changes"]):
+                if progress:
+                    progress(n)
+                path, before, had_file, after = change[:4]
+                has_file = change[4] if len(change) > 4 else True  # (a change of four: it wrote a caption file)
+                now, to = (after, (before, had_file)) if back else (before, (after, has_file))
                 row = self.index_of.get(path)
                 try:
-                    if saved is None and (row is None or self.items[row].get("unsaved") is not None
-                                          or not self._holds(row, now)):
+                    if row is None or self.items[row].get("unsaved") is not None or not self._holds(row, now):
                         left += 1
                         continue
-                    self._put(row, to, has_file, saved)
+                    self._put(row, *to)
                     done.append(change)
                 except RuntimeError:
                     left += 1
         finally:
-            ahead.close()
             self._recording = True
         if done:  # what wasn't changed isn't there to change back
             dst.append(dict(step, changes=done[::-1] if back else done))
@@ -888,20 +780,20 @@ class ImageModel(QAbstractListModel):
             raise RuntimeError(f"Could not read {caption_path(it['path'])} ({e}), so it was left as it is") from None
         return None if tidy(disk) == tidy(it["caption"]) else disk
 
-    def _put(self, row, text, has_file, saved=None):
+    def _put(self, row, text, has_file):
         it = self.items[row]
         if has_file or tidy(text):
-            self.set_caption(row, text, force=not it["has_file"], stats=False, saved=saved)
+            self.set_caption(row, text, force=not it["has_file"], stats=False)
             return
         # there was no caption file before: take away the one that was made, rather than leave an
         # empty file a trainer may count as a caption
+        cp = caption_path(it["path"])
         try:
-            if saved is None:
-                _remove_caption(it["path"])
-            elif saved.error is not None:
-                raise saved.error
+            os.remove(cp)
+        except FileNotFoundError:
+            pass
         except OSError as e:
-            raise WriteFailed(f"Could not remove {caption_path(it['path'])}: {e}")
+            raise WriteFailed(f"Could not remove {cp}: {e}")
         self.captioned -= _has_text(it["caption"])
         it["caption"], it["has_file"] = "", False
         for k in ("cut_off", "stamp", "unsaved", "clash"):
@@ -939,23 +831,11 @@ class ImageModel(QAbstractListModel):
             return f"{name} was left as it is: its caption was changed since"
         return ""
 
-    def put_back_work(self, path, text, has_file, expect, expect_file):
-        """save_work() for put_back(): only where check_put_back() would find the list and the file as they should be."""
-        row = self.index_of[path]
-        it = self.items[row]
-        if tidy(it["caption"]) != tidy(expect) or (expect_file and not it["has_file"]):
-            return None
-
-        def holds(row):
-            return self.changed_on_disk(row) is None and os.path.exists(caption_path(path)) == it["has_file"]
-        return self.save_work(path, text, holds, has_file, force=not it["has_file"])
-
-    def put_back(self, row, text, has_file, expect, expect_file, group=None, checked=False, saved=None):
+    def put_back(self, row, text, has_file, expect, expect_file, group=None, checked=False):
         """Make `text` the caption of `row` again, or with has_file=False take its caption file away, but only while the
         caption is still `expect` (expect_file: it has a file). Returns "" when done, else why not, in plain words. It
         can be undone, together with the other changes of `group`; with a group, stats_changed is left to the caller.
-        checked=True: check_put_back() was asked just now, so "why not" is a write that failed, not a refusal. `saved`: as
-        in set_caption()."""
+        checked=True: check_put_back() was asked just now, so "why not" is a write that failed, not a refusal."""
         why = "" if checked else self.check_put_back(row, expect, expect_file)
         if why:
             return why
@@ -964,7 +844,7 @@ class ImageModel(QAbstractListModel):
         has_file = bool(has_file or tidy(text))  # as _put does: text is never thrown away
         recording, self._recording = self._recording, False  # set_caption can't record a file that is taken away
         try:
-            self._put(row, text, has_file, saved)
+            self._put(row, text, has_file)
         except RuntimeError as e:
             return str(e)
         except UnicodeEncodeError as e:  # raised before the file is touched
