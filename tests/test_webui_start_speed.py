@@ -1,5 +1,5 @@
 """What the WebUI loads and does before its page answers. Nothing here is timed: the tests look at which modules an
-import brought in, and how often the garbage collector ran."""
+import brought in, how often a route is built, and how often the garbage collector ran."""
 from __future__ import annotations
 
 import gc
@@ -158,3 +158,46 @@ def test_no_full_collection_runs_while_the_modules_load(tmp_path):
             "print(json.dumps([full.count(2), gc.isenabled()]))\n")
     assert fresh(code.format(before=""), tmp_path) == [0, True]
     assert fresh(code.format(before="gc.disable(); "), tmp_path)[1] is False  # (left as it was found)
+
+
+# ---------------------------------------------------------------- the routes: each built once
+
+
+def mounted(tmp_path):
+    from fastapi import FastAPI
+
+    from rulztrainer.app import api, jobs
+
+    app = FastAPI()
+    api.mount(app, api.Hooks(job=jobs.JobState(job_file=tmp_path / "j.json"), history_root=lambda: tmp_path),
+              dist_dir=tmp_path, names={"testserver"})
+    return app
+
+
+def test_every_route_is_built_once(tmp_path, monkeypatch):
+    from fastapi.routing import APIRoute
+
+    built, real = [], APIRoute.__init__
+    monkeypatch.setattr(APIRoute, "__init__",
+                        lambda self, path, *a, **k: (built.append((path, tuple(sorted(k.get("methods") or ())))),
+                                                     real(self, path, *a, **k))[1])
+    app = mounted(tmp_path)
+    ours = [r for r in built if r[0] == "/app" or r[0].startswith(("/app/", "/api/v1/"))]
+    assert len(ours) > 100 and len(ours) == len(set(ours)) == len(built)
+    # (a router included whole is one entry, worked out again whenever the app's routes change)
+    assert not [r for r in app.routes if hasattr(r, "original_router")]
+
+
+def test_the_routes_keep_their_checks_and_their_order(tmp_path):
+    from fastapi.testclient import TestClient
+
+    c = TestClient(mounted(tmp_path))
+    assert c.get("/api/v1/state").status_code == 200
+    r = c.get("/api/v1/nothing/here")
+    assert (r.status_code, r.json()["error"]) == (404, "not_found")
+    assert c.get("/api/v1/state", headers={"host": "evil.example"}).json()["error"] == "host"
+    assert c.get("/app/train", headers={"host": "evil.example"}).status_code == 403
+    for method in ("post", "put", "patch", "delete"):
+        assert getattr(c, method)("/api/v1/draft").json()["error"] == "token"
+    r = c.get("/api/v1/runs/fleet:31337-elena/maps")
+    assert (r.status_code, r.json()["error"]) == (404, "run")
