@@ -9,6 +9,7 @@ import type { RulzApi } from '@shared/ipc'
 import { firstWindow, windowArgs } from '../helpers/e2eWindow'
 import { fakeToolConfig } from '../helpers/fakeTools'
 import { startMockRulz } from '../helpers/mockRulz'
+import { pressUndo } from '../helpers/pressUndo'
 
 const appRoot = resolve(__dirname, '../..')
 const base = mkdtempSync(join(tmpdir(), 'rulz-agent-remember-'))
@@ -100,7 +101,7 @@ it('"Undo last task" passes over the question and undoes the task that made the 
   expect(tasks[1].unchanged).toBe(true)
   await page.getByRole('button', { name: 'Undo last task', exact: true }).click()
   await page.getByRole('dialog').getByText('use blue, not purple').waitFor()
-  await page.getByRole('dialog').getByRole('button', { name: 'Undo', exact: true }).click()
+  await pressUndo(page)
   await expect.poll(() => existsSync(join(root, 'index.html')), { timeout: 15_000 }).toBe(false)
   // Undo still notes how the files are now, for "Bring it back", before it marks the tasks.
   await expect.poll(async () => (await state())!.tasks.map((t) => !!t.undone), { timeout: 15_000 }).toEqual([true, true])

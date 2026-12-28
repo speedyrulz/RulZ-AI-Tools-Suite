@@ -12,6 +12,7 @@ import type { RulzApi } from '@shared/ipc'
 import type { ProjectState } from '@shared/types'
 import { fakeToolConfig } from '../helpers/fakeTools'
 import { startMockRulz, type MockTurn } from '../helpers/mockRulz'
+import { pressUndo } from '../helpers/pressUndo'
 
 const appRoot = resolve(__dirname, '../..')
 const base = mkdtempSync(join(tmpdir(), 'rulz-agent-safety-'))
@@ -169,7 +170,7 @@ describe('delete safety in the real window (hands-off)', () => {
 
   it('Undo brings the deleted folders back', async () => {
     await page.getByRole('button', { name: 'Undo last task', exact: true }).click()
-    await page.getByRole('dialog').getByRole('button', { name: 'Undo' }).click()
+    await pressUndo(page)
     await page.getByText(/^Undone: "Remove the old folders"/).waitFor()
     for (const d of ['one', 'two', 'three']) expect(readFileSync(join(project, d, 'a.txt'), 'utf8'), d).toBe(d)
   })
