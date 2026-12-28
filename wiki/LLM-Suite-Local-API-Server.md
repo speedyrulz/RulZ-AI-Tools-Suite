@@ -35,7 +35,7 @@ The page generates examples with a model from your library filled in, including 
 
 ## Models
 
-The `model` field is the name shown on **My Models** (the file name without `.gguf`). The server also accepts the model's path in the library, its file name, or any part of the name that matches **exactly one** model.
+The `model` field is the name shown on **My Models** (the file name without `.gguf` or `.basalt`). The server also accepts the model's path in the library, its file name, or any part of the name that matches **exactly one** model.
 
 If a name matches several models, use the full path (`GET /v1/models` shows each model's id).
 
@@ -184,6 +184,25 @@ curl http://127.0.0.1:1234/v1/messages \
 
 </details>
 
+## Models that run on Basalt
+
+Models that run on [Basalt](LLM-Suite-Basalt) (0.109.0+) answer on the same endpoints, and programs need no changes. Where Basalt takes a setting under another name or in another range, the app translates it. The [request log](#request-log) lists what had to be changed or left out.
+
+<details>
+<summary>What is different</summary>
+
+- **Left out**, because Basalt has nothing like it: DRY, Mirostat, `top_n_sigma`, `adaptive_target`, `reasoning_budget_message` and adapter strengths per request.
+- **XTC, typical sampling and dynamic temperature** look at the 64 likeliest tokens at most, so `top_k` becomes 64 when it is off or higher.
+- **Avoided words** (`logit_bias`) work. A few models take them only when they are loaded for one request at a time; otherwise they are left out.
+- **`n` above 1** gives one reply.
+- **Missing endpoints** answer `404` with a sentence that says what to use: `/completion` and `/infill` (use `/v1/completions` or `/v1/chat/completions`), `/lora-adapters`, saving and restoring slots, and embeddings and reranking (load a GGUF model made for that).
+- `/props`, `/slots`, `/metrics`, `/tokenize`, `/detokenize` and `/apply-template` work.
+- **Pictures, videos and files** must be in the request itself, as a `data:` URL or base64 data. A file path or a web address answers `400`. To allow certain folders or sites, put `--image-dir` or `--image-url-host` into the model's extra Basalt arguments.
+- **Thinking switched on by a request** works also when the model was loaded with thinking off. Without an effort level of its own it runs at `high`.
+- **Room for the answer** is not added: Basalt always keeps room for it by itself, whatever is chosen on the Developer page.
+
+</details>
+
 ## Documents in requests (0.85.0)
 
 Another program can send a file along with its question, and the model gets the file's text. llama-server on its own leaves an Anthropic `document` out without saying so, and refuses the OpenAI kinds with an error.
@@ -262,7 +281,7 @@ The server makes four small changes to requests from other programs. None change
 
 - The first two fixes matter because the model server keeps what it has read only while the start of the text stays the same.
 - The [request log](#request-log) shows each change under **Before sending**, such as "thinking limited to 24,000 of 32,000 tokens (31,999 asked)" or "effort "max" sent as "high"".
-- **Room for the answer** can be turned off on the Developer page (**Leave room for the answer**). The other three are always on.
+- **Room for the answer** can be turned off on the Developer page (**Leave room for the answer**), though not for [Basalt](#models-that-run-on-basalt) models. The other three are always on.
 - A request keeps its own thinking budget when that already leaves room. A budget of `0` (thinking off) or `-1` (no limit) is the request's own choice and is left alone.
 - A request with thinking turned off, without a token limit, or with a limit under 32 tokens is left alone too.
 - A model loaded with a smaller **Thinking budget** keeps that budget.
@@ -297,7 +316,8 @@ The reply has:
 | `estimate` (0.3.7+) | The same memory estimate as the load panel, including the per-GPU breakdown. |
 | `default_draft` (0.3.9+) | What automatic uses: `name`, `kind`, `built_in`, or `null`. |
 | `draft_choices` (0.3.9+) | The drafts that can be picked. Each has an `id` (`"builtin"` for the model's own MTP layers, otherwise the file's path relative to the models folder), `name`, `folder`, `kind` and `built_in`. |
-| `moe_layers` (0.14.0+) | How many layers have experts that `cpuMoe` can move, or `null` for a model without experts. |
+| `moe_layers` (0.14.0+) | How many layers have experts that `cpuMoe` can move, or `null` for a model without experts or on Basalt. |
+| `engine` (0.109.0+) | `basalt` for a model that runs on [Basalt](LLM-Suite-Basalt); missing for llama.cpp. |
 | `adapter_choices` (0.18.0+) | The [LoRA adapters](LLM-Suite-Loading-Models#lora-adapters) that can be picked: `id`, `name`, size, base model, LoRA alpha and whether the base model's name matches. |
 
 To change them, `POST` the fields you want; the rest stay as they are:
@@ -336,6 +356,8 @@ curl http://127.0.0.1:1234/v1/models/YOUR-MODEL-NAME/load-config -H "Content-Typ
 | `draftCacheTypeK`, `draftCacheTypeV` (0.3.7+) | the KV cache types above |
 | `sampling` (0.9.0+) | The model's [sampling defaults](LLM-Suite-Loading-Models#api-server-sampling), see the next table. Only the values you send change; `null` clears one. |
 | `adapters` (0.18.0+) | A list of `{ "id", "scale" }`, with ids from `adapter_choices` and a strength from -4 to 4 (at most 16). `[]` removes them. Unknown or repeated ids are refused. |
+
+For a [Basalt](LLM-Suite-Basalt) model only `contextLength`, `parallel`, `thinking`, `reasoningEffort`, `thinkingBudget`, `adapters` and the sampling (without DRY) can be changed here. Another field with a new value answers `400` and nothing is saved; sending it back unchanged is fine. Its GPU, KV cache format, drafter and image encoder are set in the app.
 
 The values of `sampling`:
 
@@ -449,7 +471,7 @@ Since 0.62.0 the app comes with `rulz-llm`, which drives the running app from a 
 
 - **Port and API key** come from the app's settings. `--port`, `--host` and `--api-key` (or the `RULZ_LLM_API_KEY` environment variable, which is safer than the flag) override them. The saved key is only sent to this PC.
 - **`--json`** gives machine-readable output (every command except `chat`).
-- **`--ctx` and `--gpu-layers`** can't be combined with `--mode coding` or `--mode re`.
+- **`--ctx` and `--gpu-layers`** can't be combined with `--mode coding` or `--mode re`. `--gpu-layers` is refused for a Basalt model.
 - **Windows PowerShell 5.1**: piped text that is not plain English needs UTF-8 output encoding (`$OutputEncoding = [Console]::OutputEncoding = [Text.Encoding]::UTF8`).
 
 | Exit code | Meaning |

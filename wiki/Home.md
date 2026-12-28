@@ -185,7 +185,7 @@ Click an app's name for its guide. The sidebar on the right lists every page of 
 | [RulZ Image Grid](Image-Grid) | Images | Lays pictures out in a labelled grid and saves it as one image |
 | [RulZ Pose and Body Match](Pose-Match) | Images | Ranks reference images by how closely the body pose matches an input image |
 | [RulZ Simple Video Clip Extractor](Clip-Extractor) | Video | Cuts frame-accurate clips, losslessly or with NVENC, and repairs lens distortion |
-| [RulZ LLM Suite](LLM-Suite) | LLM | Runs local language models with llama.cpp: chat, tools, writing, reverse engineering, an API server and models on rented GPUs |
+| [RulZ LLM Suite](LLM-Suite) | LLM | Runs local language models with llama.cpp or Basalt: chat, tools, writing, reverse engineering, an API server and models on rented GPUs |
 | [RulZ Coding Agent](Coding-Agent) | LLM | Describe an app in plain English and a local model builds it |
 | [RulZ ComfyUI Launcher](ComfyUI-Launcher) | ComfyUI | Starts and stops ComfyUI servers in WSL or on Windows |
 | [RulZ Model Merger](Model-Merger) | ComfyUI | Merges, bakes and quantizes models through ComfyUI and compares the results in sample grids |

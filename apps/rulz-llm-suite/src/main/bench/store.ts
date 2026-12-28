@@ -4,6 +4,7 @@ import {
   benchRequestProblem,
   cleanBenchSeries,
   MAX_BENCH_RUNS,
+  type BenchChatCounts,
   type BenchGpuPeak,
   type BenchKindResult,
   type BenchmarkRun,
@@ -38,6 +39,17 @@ function cleanKinds(raw: unknown): BenchResult['kinds'] {
   return Object.keys(kinds).length ? kinds : undefined
 }
 
+/** The token counts of chat requests (Basalt); undefined for a result without them. */
+function cleanChat(raw: unknown): BenchChatCounts | undefined {
+  if (!isObj(raw)) return undefined
+  const range = (v: unknown): { min: number; max: number } | null => {
+    const [min, max] = isObj(v) ? [num(v.min), num(v.max)] : []
+    return min === undefined || max === undefined ? null : { min, max }
+  }
+  const [promptTokens, genTokens] = [range(raw.promptTokens), range(raw.genTokens)]
+  return promptTokens && genTokens ? { promptTokens, genTokens, ...(raw.byClock === true ? { byClock: true as const } : {}) } : undefined
+}
+
 function cleanResult(raw: unknown): BenchResult | null {
   if (!isObj(raw) || !isObj(raw.combo) || typeof raw.status !== 'string' || !RESULT_STATUSES.includes(raw.status)) return null
   const r: BenchResult = { combo: raw.combo as BenchResult['combo'], status: raw.status as BenchResult['status'] }
@@ -51,6 +63,8 @@ function cleanResult(raw: unknown): BenchResult | null {
   if (raw.peakVramMiB === null || num(raw.peakVramMiB) !== undefined) r.peakVramMiB = raw.peakVramMiB as number | null
   const kinds = cleanKinds(raw.kinds)
   if (kinds) r.kinds = kinds
+  const chat = cleanChat(raw.chat)
+  if (chat) r.chat = chat
   // null = the build did not say its version; absent = the run's version applies (runs from before builds could be varied).
   if (raw.engineVersion === null) r.engineVersion = null
   else if (typeof raw.engineVersion === 'string') r.engineVersion = raw.engineVersion.slice(0, 200)
@@ -87,6 +101,10 @@ export function cleanBenchRun(raw: unknown): BenchmarkRun | null {
   const startedAt = num(raw.startedAt)
   if (startedAt === undefined) return null
   if (!isObj(raw.base) || !Array.isArray(raw.base.adapters) || !isObj(raw.base.sampling)) return null
+  // Saving a combination as the model's settings reads this block of a Basalt run; a run from before Basalt has none.
+  // The file name counts too: an app version from before Basalt drops the engine when it writes the runs again.
+  const engine = raw.engine === 'basalt' || /\.basalt$/i.test(raw.modelId) ? ('basalt' as const) : undefined
+  if (engine && !(isObj(raw.base.basalt) && Array.isArray(raw.base.basalt.moreGpus))) return null
   if (!Array.isArray(raw.axes) || !isObj(raw.prompt) || !Array.isArray(raw.results)) return null
   if (benchRequestProblem({ axes: raw.axes as BenchmarkRun['axes'], prompt: raw.prompt as unknown as BenchmarkRun['prompt'] })) return null
   const results = raw.results.flatMap((r) => {
@@ -97,6 +115,7 @@ export function cleanBenchRun(raw: unknown): BenchmarkRun | null {
     id: raw.id,
     modelId: raw.modelId,
     modelName: typeof raw.modelName === 'string' ? raw.modelName : raw.modelId,
+    ...(engine ? { engine } : {}),
     label: typeof raw.label === 'string' ? raw.label : '',
     startedAt,
     status: raw.status as BenchmarkRun['status'],

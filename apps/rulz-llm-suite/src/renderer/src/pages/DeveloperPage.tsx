@@ -1,8 +1,10 @@
 import { ArrowUp, Check, CodeXml, Copy, Eraser, LoaderCircle, Play, Plus, RefreshCw, Square, Trash2 } from 'lucide-react'
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { isBasalt } from '@shared/basalt'
 import { isLocalModel } from '@shared/cloud'
 import { MAX_MODEL_RULES, MAX_RULE_PATTERN, type ModelNameRule } from '@shared/modelRules'
 import type { ApiRequestLog, ApiServerSettings, ModelEntry } from '@shared/types'
+import { BasaltBadge } from '../components/models/BasaltBadge'
 import { Badge, Button, Field, IconButton, Input, NumberInput, Select, Switch, Tooltip } from '../components/ui'
 import { cn, formatDuration, relativeTime } from '../lib/format'
 import { useApp } from '../stores/app'
@@ -337,7 +339,7 @@ export function DeveloperPage() {
             <Field
               inline
               label="Leave room for the answer"
-              hint="A model that thinks can use a reply's whole token limit for thinking and never answer. On: thinking stops while a quarter of the limit (at least 512 tokens, at most half) is left for the answer. A request that sets a smaller thinking budget itself keeps it"
+              hint="A model that thinks can use a reply's whole token limit for thinking and never answer. On: thinking stops while a quarter of the limit (at least 512 tokens, at most half) is left for the answer. A request that sets a smaller thinking budget itself keeps it. Basalt models always keep this room, whatever is chosen here"
             >
               <Switch checked={s.answerRoom !== false} onCheckedChange={(v) => set('answerRoom', v)} />
             </Field>
@@ -367,6 +369,7 @@ export function DeveloperPage() {
                     return (
                       <div key={i.instanceId} className="flex items-center gap-2 text-xs">
                         <span className="truncate font-medium">{i.modelName}</span>
+                        {isBasalt(i) && <BasaltBadge />}
                         <Badge tone={i.status === 'ready' ? 'ok' : 'accent'}>{i.status === 'ready' ? 'Ready' : i.status === 'loading' ? 'Loading' : 'Stopping'}</Badge>
                         {serverLoaded.has(i.instanceId) ? (
                           <Tooltip content="Loaded by an API request; unloads when idle">
@@ -397,6 +400,7 @@ export function DeveloperPage() {
             <div className="text-[11px] text-faint">
               Endpoints: /v1/models, /v1/chat/completions, /v1/completions, /v1/embeddings, /v1/responses, /v1/messages, plus llama.cpp's /tokenize, /detokenize,
               /apply-template and /props. The model id is the name shown in My Models.
+              {models.some(isBasalt) && ' A Basalt model answers all of them except /v1/embeddings.'}
             </div>
           </div>
         </Card>

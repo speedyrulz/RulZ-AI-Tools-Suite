@@ -1,6 +1,7 @@
 import { Pencil, Plus, SlidersHorizontal, Trash2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
+import { isLlamaModel } from '@shared/basalt'
 import { DEFAULT_LOAD_CONFIG } from '@shared/defaults'
 import { NINFER_ARTIFACTS, ninferArtifactOf, type RemoteModelDef, type RemoteModelSource, type RemoteState } from '@shared/remote'
 import type { LoadConfig } from '@shared/types'
@@ -92,7 +93,7 @@ export function RemoteModels({ state }: { state: RemoteState }) {
 function ModelDefDialog({ def, onClose }: { def: RemoteModelDef | null; onClose: () => void }) {
   const run = useRemote((s) => s.run)
   const saving = useRemote((s) => isChannelBusy(s, 'remote:saveModel'))
-  const library = useModels((s) => s.models).filter((m) => !m.remote && !m.cloud && !m.error)
+  const library = useModels((s) => s.models).filter((m) => isLlamaModel(m) && !m.error)
   const [src, setSrc] = useState<RemoteModelSource>(def?.source ?? { kind: 'local', modelId: '' })
   const [name, setName] = useState(def?.name ?? '')
   const [named, setNamed] = useState(!!def)

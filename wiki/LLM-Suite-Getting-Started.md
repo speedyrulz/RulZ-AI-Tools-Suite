@@ -9,6 +9,7 @@ This page takes you from nothing to a model answering in the chat.
   - build it yourself: see [Building the Engine](LLM-Suite-Building-the-Engine);
   - download a prebuilt Windows release from the [llama.cpp releases page](https://github.com/ggml-org/llama.cpp/releases), unzip it, and point RulZ at the folder.
 - **One or more GGUF model files** in a folder. The default folder is `C:\LLM`; you can change it.
+- With an RTX 50-series card you can also use [Basalt](LLM-Suite-Basalt), a second engine the app installs for you, with model files of its own.
 - **An NVIDIA GPU is strongly recommended.** Models also run on the CPU, but much more slowly.
 
 ## Install

@@ -2,7 +2,7 @@ import { ArrowLeft, ChevronRight, Trash2 } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { bestResult, type BenchmarkRun, type BenchRunStatus } from '@shared/benchmark'
 import type { ModelEntry } from '@shared/types'
-import { fmtTps, isOldPromptRun, runProgress, runsForModel, seriesOfModel } from '../../lib/bench'
+import { engineNote, fmtTps, isOldPromptRun, runProgress, runsForModel, seriesOfModel } from '../../lib/bench'
 import { cn, relativeTime } from '../../lib/format'
 import { activeBenchRun, useBench } from '../../stores/bench'
 import { Badge, Button, Dialog, IconButton } from '../ui'
@@ -35,7 +35,7 @@ export function PastRun({ run, onDelete }: { run: BenchmarkRun; onDelete: (r: Be
             </span>
             <span className="block truncate text-[11px] text-faint">
               {new Date(run.startedAt).toLocaleString()} ({relativeTime(run.startedAt)}) · {done}/{total} combinations
-              {run.axes.some((a) => a.key === 'engineDir') ? ' · several llama.cpp builds' : run.engineVersion ? ` · llama.cpp ${run.engineVersion}` : ''}
+              {engineNote(run)}
               {isOldPromptRun(run) ? ' · old repeated-sentence prompt' : ''}
             </span>
           </span>

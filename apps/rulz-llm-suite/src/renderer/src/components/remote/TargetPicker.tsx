@@ -1,5 +1,6 @@
 import { Cloud } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { isBasalt } from '@shared/basalt'
 import { multiModelProblem } from '@shared/batch'
 import { isRemoteModelId, type BatchHost, type BatchTarget } from '@shared/remote'
 import type { LoadConfig } from '@shared/types'
@@ -65,6 +66,8 @@ export function useTargetState(modelId: string | null, initial?: BatchTarget, mo
       .then((d) => seq === savedSeq.current && setSaved({ modelId, config: d.config, custom: d.custom }))
       .catch(() => seq === savedSeq.current && setSaved(null))
   }, [modelId])
+  // With llama.cpp the tasks at once share the context a model is loaded with; with Basalt each can use all of it.
+  const whole = useModels((s) => s.models.some((m) => m.id === modelId && isBasalt(m)))
   const known = knownReContext(reLoad, saved && saved.modelId === modelId ? saved : null)
   const [sel, setSel] = useState<string[]>(initial ? initial.hosts.map(hostKey) : [])
   const [sessions, setSessions] = useState<number | undefined>(initial?.sessionsPerHost)
@@ -82,7 +85,7 @@ export function useTargetState(modelId: string | null, initial?: BatchTarget, mo
   const hosts = keys.map(keyToHost)
   const models = Math.max(1, modelCount)
   // Capped by the hosts and by the models: adding a model lowers the most tasks at once, and the value follows.
-  const base = targetFor(hosts, { sessionsPerHost: sessions, stopRentalsAfter: stopAfter }, known?.total, models)
+  const base = targetFor(hosts, { sessionsPerHost: sessions, stopRentalsAfter: stopAfter }, known?.total, models, whole)
   const target: BatchTarget = { ...base, contextPerSession: ctx === undefined ? base.contextPerSession : ctx }
   const most = maxSessionsFor(hosts.length, cloud, models)
   const multiWhy = multiModelProblem(target.hosts, models, target.sessionsPerHost)
@@ -142,7 +145,7 @@ export function useTargetState(modelId: string | null, initial?: BatchTarget, mo
         <Tooltip
           content={`The model is loaded with this context for each task at once, so it uses more memory the more tasks run. ${
             known
-              ? `Default: the ${formatTokens(known.total)} saved in this model's ${known.from === 're' ? 'Reverse engineering' : 'default'} load settings, shared out over the tasks at once.`
+              ? `Default: the ${formatTokens(known.total)} saved in this model's ${known.from === 're' ? 'Reverse engineering' : 'default'} load settings${whole ? '' : ', shared out over the tasks at once'}.`
               : `Default ${formatTokens(CONTEXT_PER_SESSION_PARALLEL)} when more than one runs or a rental is used.`
           }`}
         >

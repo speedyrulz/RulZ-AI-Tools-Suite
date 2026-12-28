@@ -12,6 +12,7 @@ Open it with **Ctrl+5**. Changes are saved as you make them. Since **0.70.0** th
 | Section | What it holds |
 | --- | --- |
 | **Engine** | **llama.cpp folder**: the folder with `llama-server.exe` (empty = look in the usual places), with **Browse** and **Test** buttons, and the detected version and GPUs. The [llama.cpp updater](LLM-Suite-Building-the-Engine#update-from-the-app-0660) and the folder of the [Decensor](LLM-Suite-Loading-Models#decensor-0940) maps are here too. See [Building the Engine](LLM-Suite-Building-the-Engine). |
+| **Basalt** | Installs, updates, checks and removes [Basalt](LLM-Suite-Basalt), the second engine for RTX 50-series cards, or takes a **Basalt folder** of your own (0.109.0+). |
 | **Models** | The models folder, whether loading a model **unloads the previous one** (on by default), and **Check for model updates once a day** (off by default). See [Model Library](LLM-Suite-Model-Library). |
 | **Default load settings** | Load settings used for models that have none of their own. They are saved half a second after a change (before 0.70.0 they needed **Save load defaults**). See [Loading Models](LLM-Suite-Loading-Models). |
 | **New chats** | The default system prompt and sampling values (temperature, top P, top K, min P, repeat penalty).<br>The [Repetition and variety](LLM-Suite-Chat#repetition-and-variety) samplers and [thinking settings](LLM-Suite-Chat#thinking-mode).<br>**Expand reasoning blocks by default**, and **Keep reasoning open after the answer** (since 0.4.0).<br>Existing chats keep their own settings. |
@@ -113,6 +114,7 @@ Almost everything the app saves is in `%APPDATA%\RulZ LLM Suite` (usually `C:\Us
 | `datasets\` | [Dataset](LLM-Suite-Datasets) runs (0.74.0+) |
 | `prompts.json` | The [prompt library](LLM-Suite-Chat#prompt-library-0720) (0.72.0+) |
 | `rag\` | The indexes of your [document folders](LLM-Suite-Chat#document-folders-0800), with the text of their parts (0.80.0+) |
+| `basalt\` | [Basalt](LLM-Suite-Basalt), its Python and NVIDIA's cuBLAS library (0.109.0+); **Remove** in **Settings → Basalt** deletes it |
 | `voice\` | Downloaded whisper.cpp builds and [voice](LLM-Suite-Chat#voice-0810) models (0.81.0+) |
 | `expert-cache\` | Which experts the [automatic GPU cache](LLM-Suite-Loading-Models#automatic-gpu-cache-0690) held, per model (0.88.0+) |
 | `prompt-cache\` | The long chats saved by [Fast resume](LLM-Suite-Loading-Models#fast-resume-0680), readable text included; clear it in **Settings → Fast resume** (0.68.0+) |

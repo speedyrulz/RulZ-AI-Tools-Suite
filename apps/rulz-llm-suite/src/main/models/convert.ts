@@ -323,6 +323,10 @@ export class AdapterConverter {
     const pinned = await pinAdapterBase(asked)
     if ('error' in pinned) return fail(pinned.error)
     const req = pinned.req
+    // The script reads the base model's config.json, which a pack does not have.
+    if ([req.baseDir, req.baseModelId].some((b) => /\.basalt[\\/]*$/i.test(b.trim()))) {
+      return fail("The base model is a Basalt pack, which cannot be used for a conversion. Choose the original model's Hugging Face folder or give its model id.")
+    }
     if (req.baseDir.trim() && !existsSync(join(req.baseDir, 'config.json'))) return fail('The base model folder has no config.json.')
     const outName = sanitizeOutName(req.outName)
     if (!outName) return fail('Give the result a file name.')

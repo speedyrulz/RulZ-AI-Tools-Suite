@@ -25,6 +25,8 @@ export interface VramSample {
 export function samplesFromRuns(runs: BenchmarkRun[]): Map<string, VramSample[]> {
   const index = new Map<string, VramSample[]>()
   for (const run of runs) for (const result of run.results) {
+    // Basalt plans its own memory: its measurements say nothing about a llama.cpp estimate.
+    if (run.engine === 'basalt') continue
     if (result.status !== 'ok' || result.peakVramMiB == null || !result.estimate || !result.perGpu?.length) continue
     const sample: VramSample = { modelId: run.modelId, modelSize: run.modelSize, 
       // A benchmark that varied the llama.cpp build says per result which one it ran on (null = the build did not say).
@@ -38,7 +40,7 @@ export function samplesFromRuns(runs: BenchmarkRun[]): Map<string, VramSample[]>
   return index
 }
 
-const ignored = new Set(['sampling', 'seed', 'threads', 'moeCacheKeep', 'draftMinTokens', 'draftPMin', 'draftSampling', 'ngramSuffix', 'decensor', 'decensorFile', 'decensorStrength', 'chatTemplateFile', 'useMlock', 'thinking', 'reasoningEffort', 'thinkingBudget'])
+const ignored = new Set(['sampling', 'seed', 'threads', 'moeCacheKeep', 'draftMinTokens', 'draftPMin', 'draftSampling', 'ngramSuffix', 'decensor', 'decensorFile', 'decensorStrength', 'chatTemplateFile', 'useMlock', 'thinking', 'reasoningEffort', 'thinkingBudget', 'basalt'])
 const placement = ['gpuLayers', 'cpuMoe', 'moeCache', 'overrideTensors', 'splitMode', 'mainGpu', 'tensorSplit', 'useMmproj', 'mmprojOnCpu', 'useDraft', 'draftGpu', 'draftFile', 'adapters', 'extraArgs'] as const
 function stable(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(stable).join(',')}]`

@@ -1,6 +1,7 @@
 import { Copy } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
+import { isBasalt } from '@shared/basalt'
 import { invoke } from '../../lib/api'
 import { sameLines } from '../../lib/logLines'
 import { useApp } from '../../stores/app'
@@ -10,7 +11,7 @@ import { LogLines } from './LogLines'
 
 const NO_LINES: string[] = []
 
-/** Live llama-server output for one instance (polled while open). */
+/** Live output of one instance's server (polled while open). */
 export function LogDialog() {
   const id = useApp((s) => s.logInstanceId)
   const showLog = useApp((s) => s.showLog)
@@ -51,7 +52,7 @@ export function LogDialog() {
       open={!!id}
       onOpenChange={(o) => !o && showLog(null)}
       title={`Server log${inst ? ` — ${inst.modelName}` : ''}`}
-      description={inst?.cloud ? 'A model at OpenRouter runs there, not as a process on this PC, so there may be no output here.' : inst ? `llama-server on 127.0.0.1:${inst.port} · PID ${inst.pid ?? '?'}` : 'This instance has stopped; showing its last output.'}
+      description={inst?.cloud ? 'A model at OpenRouter runs there, not as a process on this PC, so there may be no output here.' : inst && !inst.port ? 'Its server has not been started yet.' : inst ? `${isBasalt(inst) ? 'Basalt' : 'llama-server'} on 127.0.0.1:${inst.port} · PID ${inst.pid ?? '?'}` : 'This instance has stopped; showing its last output.'}
       className="w-[min(1000px,calc(100vw-32px))]"
       footer={
         <Button

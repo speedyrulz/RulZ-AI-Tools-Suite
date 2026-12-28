@@ -8,6 +8,7 @@ import { randomBytes } from 'node:crypto'
 import { existsSync, promises as fs, rmSync, statSync } from 'node:fs'
 import { StringDecoder } from 'node:string_decoder'
 import { basename, dirname, join } from 'node:path'
+import { isLlamaModel } from '@shared/basalt'
 import { isLocalModel } from '@shared/cloud'
 import { measureBaseBytes, type QualityMeasurement } from '@shared/quality'
 import type { ModelEntry } from '@shared/types'
@@ -340,6 +341,7 @@ export class QuantizeService {
       const id = job.source.modelId
       const m = this.deps.models().find((x) => x.id === id && isLocalModel(x))
       if (!m) return { error: 'That model is not in the library.' }
+      if (!isLlamaModel(m)) return { error: `${m.name} is a Basalt pack; only GGUF models can be quantized and measured.` }
       input = m.path
       sourceBytes = m.sizeBytes
       bits = sourceBpw(m.info?.quantization)

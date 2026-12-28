@@ -16,15 +16,18 @@ import {
   type BatchScore,
   type BatchSplit
 } from '@shared/batch'
+import { isBasalt } from '@shared/basalt'
 import { starterToolsThatAsk } from '@shared/re'
 import { DEFAULT_BATCH_TARGET, type BatchTarget } from '@shared/remote'
 import type { LoadConfig, RePracticeTask } from '@shared/types'
 import { runAdapterLabel } from '../../lib/adapters'
 import { invoke } from '../../lib/api'
+import { basaltCards, gpusOf } from '../../lib/basaltModels'
 import { cn, formatCompact, formatDuration, formatTokens, relativeTime } from '../../lib/format'
 import { modesFor } from '../../lib/modes'
 import { batchModelId, costPerSolved, extraModelChoices, gpuHint, money, resumeTarget, sameGpuWarning } from '../../lib/remote'
 import { useApp } from '../../stores/app'
+import { useBasalt } from '../../stores/basalt'
 import { useModels } from '../../stores/models'
 import { useNow } from '../remote/useNow'
 import { useHostChoices, useTargetState } from '../remote/TargetPicker'
@@ -121,7 +124,13 @@ export function BatchStart({ tasks, family, kitDir }: { tasks: RePracticeTask[];
   // The run's model decides which hosts are valid: the batch store takes the RE model if the list has it, else the active one.
   const models = useModels((s) => s.models)
   const activeModelId = useModels((s) => s.activeModelId)
+  const hardware = useModels((s) => s.hardware)
+  const basaltStatus = useBasalt((s) => s.status)
   const runModelId = batchModelId(settings?.re.modelId, models, activeModelId)
+  const hasBasalt = models.some(isBasalt)
+  useEffect(() => {
+    if (hasBasalt) void useBasalt.getState().load()
+  }, [hasBasalt])
   // More models on this PC in the same run (a model of this PC only), and how they split the tasks.
   const [extra, setExtra] = useState<string[]>([])
   const [split, setSplit] = useState<BatchSplit>('all')
@@ -150,7 +159,12 @@ export function BatchStart({ tasks, family, kitDir }: { tasks: RePracticeTask[];
   // Distinct tasks: with "only unsolved" the models of an 'all' run may get different lists.
   const taskCount = new Set(planned.map((i) => i.taskId)).size
   const nameOf = (id: string): string => models.find((m) => m.id === id)?.name ?? baseName(id)
-  const gpuWarning = extraIds.length ? sameGpuWarning(runIds.map((id) => ({ name: nameOf(id), cfg: loads[id] }))) : null
+  // A Basalt model has GPU settings of its own.
+  const gpusFor = (id: string): Pick<LoadConfig, 'splitMode' | 'mainGpu'> | null => {
+    const cfg = loads[id]
+    return cfg && isBasalt(models.find((m) => m.id === id) ?? {}) ? gpusOf(cfg.basalt, basaltCards(hardware?.gpus ?? [], basaltStatus)) : cfg
+  }
+  const gpuWarning = extraIds.length ? sameGpuWarning(runIds.map((id) => ({ name: nameOf(id), cfg: gpusFor(id) }))) : null
   const set = <K extends keyof BatchOptions>(key: K, value: BatchOptions[K]): void => setOpts((o) => ({ ...o, [key]: value }))
 
   const active = runs.find((r) => r.id === activeId)
@@ -216,11 +230,11 @@ export function BatchStart({ tasks, family, kitDir }: { tasks: RePracticeTask[];
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
             <span className="text-muted">Models</span>
             <span>
-              {nameOf(runModelId)} <span className="text-[11px] text-faint">· {gpuHint(loads[runModelId])}</span>
+              {nameOf(runModelId)} <span className="text-[11px] text-faint">· {gpuHint(gpusFor(runModelId))}</span>
             </span>
             {extraIds.map((id) => (
               <span key={id} className="flex items-center gap-1">
-                {nameOf(id)} <span className="text-[11px] text-faint">· {gpuHint(loads[id])}</span>
+                {nameOf(id)} <span className="text-[11px] text-faint">· {gpuHint(gpusFor(id))}</span>
                 <IconButton size="sm" label="Leave this model out" onClick={() => setExtra(extraIds.filter((x) => x !== id))}>
                   <X size={12} />
                 </IconButton>

@@ -269,7 +269,7 @@ Runs practice tasks on their own and keeps a score, to compare two models, or on
 
 **Context per session**
 
-- It starts from the context saved in the model's Reverse engineering load settings (else its saved default load settings, when that is 65,536 or more), shared out over the tasks at once.
+- It starts from the context saved in the model's Reverse engineering load settings (else its saved default load settings, when that is 65,536 or more), shared out over the tasks at once. With a [Basalt](LLM-Suite-Basalt) model nothing is shared out, because each task can use the whole context.
 - On a rental, tasks at once then starts at the most (up to 4) that still get 65,536 each.
 - Without a saved context: 65,536 and 4 tasks on a rental, the loaded model's context for one task on this PC.
 - A number you type wins; below 65,536 the form warns you.

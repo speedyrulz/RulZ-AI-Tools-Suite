@@ -6,6 +6,7 @@ import { APP_MODES, leftoverSampling, MODE_LABELS, modeDefaultsEmpty, type AppMo
 import type { LoadConfig, ModelEntry, ModelSampling, SamplingParams } from '@shared/types'
 import { errorMessage, invoke } from '../../lib/api'
 import { supportsOf } from '../../lib/cloud'
+import { appLoadConfig } from '../../lib/loadDefaults'
 import { modesFor } from '../../lib/modes'
 import { useApp } from '../../stores/app'
 import { useModels } from '../../stores/models'
@@ -85,10 +86,10 @@ function Editor({ modelId, model, remote, rentalId, scope, onScope, allView }: P
     const seq = ++baseSeq.current
     invoke('models:getDefaults', modelId)
       .then((d) => seq === baseSeq.current && setBase(d.config))
-      .catch(() => seq === baseSeq.current && setBase(useApp.getState().settings?.defaultLoadConfig ?? DEFAULT_LOAD_CONFIG))
+      .catch(() => seq === baseSeq.current && setBase(appLoadConfig(modelId)))
   }, [modelId, scope])
 
-  // An OpenRouter model has no load settings (nothing is loaded here), and honours only some sampling settings.
+  // An OpenRouter model has no load settings (nothing is loaded here). It honours only some sampling settings, as a Basalt model does.
   const cloud = !!model?.cloud
   const supports = supportsOf(model)
   const mode: AppMode | null = scope === 'all' ? null : scope
@@ -175,7 +176,7 @@ function Editor({ modelId, model, remote, rentalId, scope, onScope, allView }: P
               <Switch
                 checked={view.ownLoad}
                 disabled={!base && !view.load}
-                onCheckedChange={(on) => edit({ ownLoad: on, load: on ? (view.load ?? base ?? settings?.defaultLoadConfig ?? DEFAULT_LOAD_CONFIG) : view.load })}
+                onCheckedChange={(on) => edit({ ownLoad: on, load: on ? (view.load ?? base ?? appLoadConfig(modelId)) : view.load })}
               />
             </Field>
             {view.ownLoad && view.load ? (
