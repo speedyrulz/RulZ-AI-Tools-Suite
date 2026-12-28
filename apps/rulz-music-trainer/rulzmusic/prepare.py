@@ -37,6 +37,7 @@ import logging
 import os
 import sys
 import time
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -699,6 +700,11 @@ class PrepJob:
         todo = [s for s in songs if self.need[s] & set(ANALYSIS_FIELDS)]
         self._state("analysing", len(todo))
         analysis = get_analysis()
+        on_device = getattr(analysis, "on_device", lambda device: nullcontext())
+        with on_device(self.device):
+            self._analyse_songs(analysis, todo)
+
+    def _analyse_songs(self, analysis: Any, todo: list[Path]) -> None:
         for i, song in enumerate(todo, 1):
             if self._stop():
                 return

@@ -1,6 +1,8 @@
 # Adapted from ComfyUI-YuE2-Trainer yue2_trainer/sidecars.py (Apache-2.0, same author)
-"""CPU audio analysis for dataset preparation."""
+"""Audio analysis for dataset preparation: the beat tracker runs where on_device() says, the rest on the CPU."""
 import logging
+import sys
+from contextlib import contextmanager
 from functools import lru_cache
 
 import numpy as np
@@ -14,13 +16,42 @@ MINOR_PROFILE = np.array([6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 
 BPM_SOURCE = "beat_this"  # which beat tracker ran last: "beat_this", or "librosa" when beat_this could not be used
 KEY_SOURCE = "chroma"
 CQT_MIN_RATE = 11025  # librosa's seven-octave CQT reaches above 4 kHz, more than an 8 kHz song holds
-_tracker_state = {"failed": False}
+_tracker_state = {"failed": False, "device": "cpu"}
 
 
 @lru_cache(maxsize=1)
-def _tracker():
+def _load_tracker(device: str):
     from beat_this.inference import Audio2Beats
-    return Audio2Beats(device="cpu")
+    return Audio2Beats(device=device)
+
+
+def _tracker():
+    return _load_tracker(_tracker_state["device"])
+
+
+@contextmanager
+def on_device(device: str):
+    """Inside, bpm() runs beat_this on `device` (the network goes over the whole song: on the CPU that is most of the
+    time Prepare needs for its first step). Afterwards the model is dropped and its GPU memory is free again for the
+    models that follow."""
+    _tracker_state["device"] = str(device)
+    try:
+        yield
+    finally:
+        _back_to_cpu()
+
+
+def _back_to_cpu() -> None:
+    if _tracker_state["device"] == "cpu":
+        return
+    _tracker_state["device"] = "cpu"
+    _load_tracker.cache_clear()
+    torch = sys.modules.get("torch")
+    try:
+        if torch is not None and torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    except Exception:  # a driver problem must never end the job
+        pass
 
 
 def _mono(wave) -> np.ndarray:
@@ -39,6 +70,17 @@ def _beat_times(wave: np.ndarray, sr) -> np.ndarray:
     """Beat times in seconds: beat_this when it imports and its checkpoint loads (it is not available otherwise, then a
     warning says so once), else librosa's beat tracker. `BPM_SOURCE` names the one that ran."""
     global BPM_SOURCE
+    if not _tracker_state["failed"] and _tracker_state["device"] != "cpu":
+        try:
+            beats, _ = _tracker()(wave, sr)
+            BPM_SOURCE = "beat_this"
+            return np.asarray(beats, dtype=float)
+        except ImportError:  # said once below
+            pass
+        except Exception as exc:  # mostly out of memory
+            LOG.warning("beat_this does not run on %s (%s: %s); using the CPU instead", _tracker_state["device"],
+                        type(exc).__name__, exc)
+        _back_to_cpu()  # (after the except: the error held on to the model)
     tracker = None
     if not _tracker_state["failed"]:
         try:
