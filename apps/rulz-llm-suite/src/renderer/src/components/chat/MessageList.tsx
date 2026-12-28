@@ -1,6 +1,7 @@
 import { useEffect, type RefObject } from 'react'
 import type { ChatMessage } from '@shared/types'
 import { useGrowBack } from '../../hooks/useGrowBack'
+import { cn } from '../../lib/format'
 import { scrollToPlace } from '../../lib/highlight'
 import { canJumpTo } from '../../lib/messageWindow'
 import { useFind } from '../../stores/find'
@@ -46,8 +47,11 @@ export function MessageList({
     )
   }, [jump, gone, ready, scroller, pinned])
 
+  // While older messages are added above, everything below them moves at each step. As a box of its own a message moves as one
+  // piece; otherwise the browser walks through every element of the chat twice a step. Not once they are all there: a wide
+  // formula in the text would no longer give the page its horizontal scroll bar.
   return (
-    <div className="mx-auto max-w-3xl space-y-6 px-6 py-6">
+    <div className={cn('mx-auto max-w-3xl space-y-6 px-6 py-6', start > 0 && '[&>div]:[contain:layout_style]')}>
       {messages.slice(start).map((m, i) => (
         <div key={m.id} data-mid={m.id}>
           <MessageItem
