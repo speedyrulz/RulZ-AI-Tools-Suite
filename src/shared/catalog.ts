@@ -821,8 +821,8 @@ export const CATALOG: CatalogApp[] = [
       { id: 'model-merger', why: 'Also quantizes to int8, nvfp4 or a measured mix, with the same engine.' },
       { id: 'model-library', why: 'Lists the mixed models this app builds next to your other model files.' }
     ],
-    highlights: ['Per-layer nvfp4 / int8 mix', 'Checked on your own workflow', 'Local or vast.ai jobs', 'Live step, cost and log'],
-    keywords: ['quantize', 'quantization', 'nvfp4', 'int8', 'fp4', 'mixed precision', 'vast', 'mqo']
+    highlights: ['Per-layer nvfp4 / w6a8 / int8 mix', 'Checked on your own workflow', 'Local or vast.ai jobs', 'Live step, cost and log'],
+    keywords: ['quantize', 'quantization', 'nvfp4', 'w6a8', 'int8', 'fp4', 'mixed precision', 'vast', 'mqo']
   },
   {
     id: 'comfyui-launcher',
