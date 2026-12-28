@@ -13,6 +13,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -829,6 +830,21 @@ def test_busy_sees_a_rulz_trainer_run_on_the_same_instance(install, tmp_path, mo
     assert [w["kind"] for w in agent.busy()["what"]] == ["rulz-trainer-queue"]
     (rt / "output" / "_queue.json").write_text(json.dumps({"waiting": []}), encoding="utf-8")
     assert agent.busy()["busy"] is False
+
+
+@pytest.mark.parametrize("args, where, running", [
+    (["webui.py", "--port", "7870"], "rt", True), (["-m", "webui", "--port", "7870"], "rt", True),
+    (["-m", "webui", "--port", "7871"], "mt", False), (["-m", "webuix"], "rt", False), (["-c", "webui"], "rt", False)])
+def test_a_rulz_trainer_webui_is_seen_however_it_was_started(tmp_path, monkeypatch, args, where, running):
+    """Its run_webui.sh runs `python -m webui`, the instance's service `python webui.py`; this app's own WebUI has the
+    same command line in another folder."""
+    import psutil
+
+    for name in ("rt", "mt"):
+        (tmp_path / name).mkdir()
+    proc = SimpleNamespace(info={"cmdline": ["/opt/venv/bin/python", *args]}, cwd=lambda: str(tmp_path / where))
+    monkeypatch.setattr(psutil, "process_iter", lambda attrs=None: iter([SimpleNamespace(info={"cmdline": None}), proc]))
+    assert watch.rt_webui_running(tmp_path / "rt") is running
 
 
 def test_the_snapshot_says_whether_files_are_arriving_and_busy_does_not(install, monkeypatch):  # review F1
