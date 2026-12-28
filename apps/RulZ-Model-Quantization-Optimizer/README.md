@@ -229,7 +229,8 @@ smaller and every sampling step shorter. Which blocks a model can spare differs 
 3. **Fit your LoRAs.** A LoRA made for the full model would land on the wrong blocks. `python -m mqo blocks lora
    my_lora.safetensors --model smaller.safetensors --out my_lora_smaller.safetensors` renumbers it and leaves out the
    parts for blocks that are gone.
-4. **Look at real renders** before you keep it, for example with a `compare` job (next section). The score of the
+4. **Look at real renders** before you keep it, for example with a `compare` job (next section); a model's `set` gives
+   it its own fitted LoRA there. The score of the
    block test says how much one step changes, not how the finished picture, face or sound looks.
 
 In the app these are **Block test**, **Remove blocks** and **Fit a LoRA** on the **New job** page.
