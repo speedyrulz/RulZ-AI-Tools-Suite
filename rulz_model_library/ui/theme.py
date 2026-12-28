@@ -232,6 +232,26 @@ body:not(.rz-new) .rz-lib-table tbody td.rz-col-root_label,
 body:not(.rz-new) .rz-lib-table tbody td.rz-col-run_display {
   white-space: normal;
 }
+/* the file's name: a button for the keyboard that looks like the text it was */
+.rz-name-btn {
+  background: none; border: 0; padding: 0; font: inherit; color: inherit; text-align: left; overflow-wrap: inherit;
+  cursor: pointer; user-select: text;
+}
+'''
+
+# Quasar's .no-outline (buttons, tick boxes, switches) has outline: 0 !important, so the ring of CSS never showed on
+# them. Among !important rules the earliest cascade layer wins: 'theme', as at the end of CSS. A sheet of its own because
+# CSS stays the one the old look had. --rz-zoom is the page size of the new look.
+FOCUS_CSS = r'''
+@layer theme {
+  .no-outline:focus-visible {
+    outline: calc(2px / var(--rz-zoom, 1)) solid var(--rz-red) !important;
+    outline-offset: calc(2px / var(--rz-zoom, 1)) !important;
+  }
+  .q-btn.bg-primary:not(.q-btn--flat):not(.q-btn--outline):focus-visible {
+    outline-color: #FFFFFF !important; outline-offset: calc(-4px / var(--rz-zoom, 1)) !important;
+  }
+}
 '''
 
 _setup_done = False
@@ -257,6 +277,7 @@ def setup() -> None:
     )
     ui.add_css(CSS, shared=True)
     ui.add_css(LIBRARY_TABLE_CSS, shared=True)
+    ui.add_css(FOCUS_CSS, shared=True)
     _setup_done = True
 
 
