@@ -14,7 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 import torch
-from safetensors.torch import load_file
+from safetensors.torch import load_file, save_file
 from torch import nn
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -116,6 +116,7 @@ def _injected():
 
 def _start(cfg, inj, race_rows=None):
     fake = SimpleNamespace(ft=None, race_rows=race_rows, replicas=[(None, inj, "cpu")])
+    T.Trainer._nora_init_start(fake, cfg, inj)
     T.Trainer._nora_start(fake, cfg, inj)
 
 
@@ -143,7 +144,42 @@ def test_the_start_draws_nothing_and_only_nora_init_moves_lora_down(init, caplog
     assert ("learning rate" in caplog.text) is init.startswith("nora")
 
 
-@pytest.mark.parametrize("extra", [{"resume_from": "x.safetensors"}, {"resume_state": "state_000003"}])
+def test_nora_init_on_resume_from_starts_only_the_layers_the_file_leaves_out(rig, tmp_path):
+    cfg, _, _ = rig
+    cfg = dataclasses.replace(cfg, job_name="first", lora_init="nora_init", steps=1)
+    _prepare(cfg)
+    seen = {}
+
+    def run(c):
+        real = T.Trainer._nora_start
+
+        def spy(self, cfg_, inj):
+            real(self, cfg_, inj)
+            seen.update({n: m.lora_down.weight.detach().clone() for n, m in inj.items()})
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(T.Trainer, "_nora_start", spy)
+            _go(c)
+        return dict(seen)
+
+    start = run(cfg)
+    names = sorted(start)
+    assert len(names) > 1
+    kept = names[0]
+    state = {f"{L.COMFY_PREFIX}{kept}.lora_down.weight": torch.full_like(start[kept], 0.25).cpu()}
+    out = next(f for f in sorted(_job(cfg).glob("*.safetensors")))
+    file = load_file(str(out))
+    up = f"{L.COMFY_PREFIX}{kept}.lora_up.weight"
+    assert up in file
+    state[up] = file[up]
+    state[f"{L.COMFY_PREFIX}{kept}.alpha"] = file[f"{L.COMFY_PREFIX}{kept}.alpha"]
+    save_file(state, str(tmp_path / "part.safetensors"))
+    got = run(dataclasses.replace(cfg, job_name="second", resume_from=str(tmp_path / "part.safetensors")))
+    assert torch.all(got[kept] == 0.25)
+    for n in names[1:]:
+        torch.testing.assert_close(got[n].norm(dim=0), torch.ones_like(got[n][0]), rtol=1e-3, atol=1e-3)
+
+
+@pytest.mark.parametrize("extra", [{"resume_state": "state_000003"}])
 def test_nora_init_is_not_applied_again_on_a_resume(extra):
     _, plain = _injected()
     _, inj = _injected()
@@ -446,6 +482,7 @@ def test_the_state_of_a_default_run_is_refused_for_a_nora_run():
                        (dataclasses.replace(base, lora_init="nora"), base)):
         refusals, _ = resume_identity(saved.to_dict(), now)
         assert any("lora_init" in r for r in refusals)
+        assert any("lora_init" in r for r in resume_identity(saved.to_dict(), now, force=True)[0])  # not forceable
     assert not resume_identity(base.to_dict(), dataclasses.replace(base, lora_init="nora_init"))[0]
 
 
