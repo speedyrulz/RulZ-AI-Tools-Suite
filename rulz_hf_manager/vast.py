@@ -169,10 +169,7 @@ class Instance:
     num_gpus: int = 1
     dollars_per_hour: float | None = None
     disk_gb: float | None = None
-    disk_used_gb: float | None = None
     image: str = ''
-    template: str = ''
-    status_msg: str = ''
     routes: list[dict] = field(default_factory=list)
 
     @property
@@ -205,9 +202,7 @@ def to_instance(raw: dict) -> Instance:
     return Instance(id=int(raw['id']), label=raw.get('label') or '', status=raw.get('actual_status') or '',
                     gpu=raw.get('gpu_name') or '', num_gpus=int(raw.get('num_gpus') or 1),
                     dollars_per_hour=num(raw.get('dph_total')), disk_gb=num(raw.get('disk_space')),
-                    disk_used_gb=num(raw.get('disk_usage')), image=raw.get('image_uuid') or '',
-                    template=raw.get('template_name') or '', status_msg=(raw.get('status_msg') or '').strip(),
-                    routes=routes(raw))
+                    image=raw.get('image_uuid') or '', routes=routes(raw))
 
 
 def _api_get(path: str, key: str) -> Any:
@@ -1150,10 +1145,6 @@ def _relative_to(source: Source) -> Callable[[str], str]:
     return relative
 
 
-def _relative(path: str, source: Source) -> str:
-    return _relative_to(source)(path)
-
-
 def matches(path: str, patterns: list[str]) -> bool:
     """Whether a pattern matches the file's path or name, in any letter case on every system (fnmatch alone ignores
     case on Windows only, so the same filter picked different files in WSL)."""
@@ -1400,7 +1391,7 @@ def _new_job_id() -> str:
 def start_transfer(plan: Plan, dest: str, layout: str, title: str, conn: Conn, send_token: bool,
                    workers: int | None = None) -> dict:
     """Hand the plan to the instance ``conn`` reaches (the one the Send dialog showed). The Hugging Face token goes
-    along only when ``send_token`` is True (``token_needed``). Returns the job's first status (with its id)."""
+    along only when ``send_token`` is True (see ``token_check``). Returns the job's first status (with its id)."""
     if not plan.items:
         raise VastError('Nothing to send: no file matches.')
     dest = dest.strip()
@@ -1439,7 +1430,8 @@ def forget_transfer(job_id: str, conn: Conn) -> dict:
 def token_check(sources: list[Source]) -> tuple[bool | None, str | None]:
     """Whether the Hugging Face token must go to the instance: (True when any repo or bucket is private or gated, False
     when all are public, None when a lookup failed; the first repo whose lookup failed). One lookup per repo. A
-    known private or gated repo beats a failed lookup: the token goes anyway."""
+    known private or gated repo beats a failed lookup: the token goes anyway. Not known: no token (it fails closed: a
+    public transfer never needs it, and Retry with token is there if a private one fails)."""
     repos = list(dict.fromkeys((s.kind, s.repo_id) for s in sources))
     if not repos:
         return False, None
@@ -1457,12 +1449,6 @@ def token_check(sources: list[Source]) -> tuple[bool | None, str | None]:
         return True, None
     failed = next((repo_id for (_, repo_id), a in zip(repos, answers) if a is None), None)
     return (None, failed) if failed else (False, None)
-
-
-def token_needed(sources: list[Source]) -> bool | None:
-    """True: a private or gated source, the token goes. False: all public, no token. None: unknown, so no token (it
-    fails closed: a public transfer never needs it, and Retry with token is there if a private one fails)."""
-    return token_check(sources)[0]
 
 
 def token_note(needed: bool | None, failed_repo: str | None = None, have_token: bool = True) -> str:
