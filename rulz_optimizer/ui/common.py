@@ -695,7 +695,8 @@ def frame(switch_look: Callable[[bool], Any] | None = None) -> Iterator[PageLook
             if switch_look is not None:
                 secondary_button("Try the new UI", "auto_awesome", lambda: switch_look(True), small=True) \
                     .props('aria-label="Try the new UI (a preview)"').classes("rz-try-new")
-            with ui.button(on_click=look.toggle, color=None).props("flat round").classes("rz-icon-btn"):
+            with ui.button(on_click=look.toggle, color=None) \
+                    .props('flat round aria-label="Switch between the dark and the light look"').classes("rz-icon-btn"):
                 ui.icon("light_mode").classes("rz-dark-only")
                 ui.icon("dark_mode").classes("rz-light-only")
                 ui.tooltip("Switch between the dark and the light look")

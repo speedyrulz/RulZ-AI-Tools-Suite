@@ -836,9 +836,10 @@ def build(state: AppState) -> None:
         if rec is None:
             return
         ev = yours["ev"] if yours["status"] == "ready" else None
+        dataset = (f"{rec.steps} steps for {len(state.scan.images)} images." if state.scan else
+                   f"{rec.steps} steps. No dataset scanned: uses defaults for the dataset size.")
         with result_box:
-            with common.section("Recommended settings", "tune",
-                                f"{rec.steps} steps for {len(state.scan.images) if state.scan else '?'} images."):
+            with common.section("Recommended settings", "tune", dataset):
                 draw_applied()
                 for w in rec.warnings:
                     with ui.row().classes("items-center gap-2 no-wrap"):
