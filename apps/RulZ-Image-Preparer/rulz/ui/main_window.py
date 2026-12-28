@@ -29,8 +29,8 @@ from .remember import Remember, edited_text
 from .saving import (FileTypesBox, confirm_replace, hidden_too_text, left_out_text, say_none_there,
                      stored_file_types)
 from .showing import FILTER_NOTE, Showing
-from .workers import (CLOSE_WAIT_MS, MISSING, ImageItem, SaveAll, ThumbLoad, make_emitter, output_paths, path_key,
-                      plan_captions, problem_list)
+from .workers import (CLOSE_WAIT_MS, MISSING, ImageItem, NextThumb, SaveAll, Unread, make_emitter, output_paths,
+                      path_key, plan_captions, problem_list)
 
 JPEG_MODE_KEY = "jpeg_mode"
 OPEN_DIR_KEY = "last_open_dir"
@@ -164,6 +164,7 @@ class MainWindow(QMainWindow):
         self._pool = QThreadPool(self)
         # Decoding is memory-bound: more threads than this mostly fight over memory and the disk.
         self._pool.setMaxThreadCount(max(1, min(4, QThread.idealThreadCount())))
+        self._unread = Unread()  # one for each job in _pool
         self._emitter = make_emitter(self)
         self._emitter.done.connect(self._on_thumb)
         self._thumb_side = _thumb_side()
@@ -410,7 +411,9 @@ class MainWindow(QMainWindow):
 
     def load_thumbs(self, items):
         for it in items:
-            self._pool.start(ThumbLoad(it, self._emitter, self._thumb_side))
+            self._unread.add(it)
+            self._pool.start(NextThumb(self._unread, self._emitter, self._thumb_side))
+        self._near_changed()  # those on screen may be the last in line
 
     def list_changed(self):
         """Pictures came or went, or turned out to be there or not: what the window says about them follows."""
@@ -656,15 +659,20 @@ class MainWindow(QMainWindow):
         near = self._near_items()
         if near is None or self._closing:
             return
-        due = []
+        due, unread = [], []
         for it in self.items:
             if id(it) in near:
-                if it.thumb is not None and it.preview_key != _thumb_key(it, self.globals):
+                if it.thumb is None:
+                    unread.append(it)
+                elif it.preview_key != _thumb_key(it, self.globals):
                     due.append(it)
                 if it.remove is not None:
                     self.fills.want(it)
             elif it.preview is not None:
                 it.preview = it.preview_key = None
+        if unread:  # in list order, a card far down a list of thousands stayed empty for up to a minute
+            self._unread.first(unread)
+            self._unread.first(self._on_screen(unread))
         if due:
             self._queue_render(due)
 
@@ -1002,6 +1010,7 @@ class MainWindow(QMainWindow):
         # Thumbnails still waiting to load are dropped: with thousands queued, the pictures added next waited
         # for all of them.
         self._pool.clear()
+        self._unread.clear()
         self._render_pool.clear()
         self._in_flight.clear()  # cleared jobs never report; the running ones do, and are ignored
         for it in self.items:
@@ -1298,6 +1307,7 @@ class MainWindow(QMainWindow):
         finish_downloads()  # and AI downloads cancelled a moment ago
         self._render_timer.stop()
         self._pool.clear()
+        self._unread.clear()
         self._render_pool.clear()
         self._pool.waitForDone(CLOSE_WAIT_MS)  # running thumbnail loads, but not one that hangs
         self._render_pool.waitForDone()
