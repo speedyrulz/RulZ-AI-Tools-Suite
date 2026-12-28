@@ -139,7 +139,9 @@ def _tree(vecs: np.ndarray, level: float, apart: np.ndarray | None = None) -> Jo
                 first += 1
             chain.append(first)
         i = chain[-1]
-        sims = mean @ mean[i]  # what is done is all zeros: below every level
+        # What is done is all zeros: below every level. Not mean @ mean[i]: of a few thousand faces that wakes all
+        # processor threads for each of the 3n looks, and waits for them. Next to a scan that took a minute, not 1 s.
+        sims = np.vecdot(mean, mean[i])
         sims[i] = -1
         if foes.get(i):
             sims[list(foes[i])] = -1
