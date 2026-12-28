@@ -27,6 +27,13 @@ if str(APP) not in sys.path:
     sys.path.insert(0, str(APP))
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _no_real_cache(tmp_path_factory):
+    """The folder of the prepared data that all runs share (rulzllm.data.cache) and of the base GGUFs: never this
+    PC's own. The trainers the tests start inherit it."""
+    os.environ["RULZ_LLM_TRAINER_CACHE"] = str(tmp_path_factory.mktemp("app-cache"))
+
+
 @pytest.fixture(autouse=True)
 def _no_job_notes(monkeypatch):
     monkeypatch.setenv("RULZ_EVENTS_DIR", "")

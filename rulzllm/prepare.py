@@ -4,7 +4,8 @@ Reads the sources, renders and labels them with the model's tokenizer and chat t
 and prints the report as JSON (rulzllm.data.report; plus the data fingerprint a resume checks). Only the tokenizer
 files are read: no model weights are loaded and no GPU is touched. The trainer uses the same functions for its
 `preparing` state and for `--check`. With `--inspect` the same build's samples are also written to DIR, as text that
-the Data page can show (rulzllm.datainspect); what is printed stays the report.
+the Data page can show (rulzllm.datainspect); what is printed stays the report. The prepared data goes into the folder
+all runs share (rulzllm.data.cache), so the run that follows does not prepare it again.
 
     tokenizer = load_tokenizer(cfg.model)
     build = build_data(cfg, tokenizer)          # rulzllm.data.DatasetBuild
@@ -33,14 +34,16 @@ def load_tokenizer(cfg_model):
     return tokenizer_of(src.path)
 
 
-def build_data(cfg, tokenizer, *, start=None):
+def build_data(cfg, tokenizer, *, start=None, shared_dir=None):
     """rulzllm.data.build_dataset for a RunConfig, at `data.max_tokens`. With start.run the split follows the earlier
-    runs (`start`: rulzllm.starting.of, read here when it is not given)."""
+    runs (`start`: rulzllm.starting.of, read here when it is not given). `shared_dir`: the folder of the prepared data
+    that all runs share (rulzllm.data.cache.shared_folder)."""
     from rulzllm import starting
     from rulzllm.data import build_dataset
 
     start = start or starting.of(cfg, cfg.output_dir)
-    return build_dataset(cfg.data, tokenizer, max_tokens=int(cfg.data.max_tokens), **starting.data_args(cfg, start))
+    return build_dataset(cfg.data, tokenizer, max_tokens=int(cfg.data.max_tokens), shared_dir=shared_dir,
+                         **starting.data_args(cfg, start))
 
 
 def step_shape(lengths: list[int], tokens_per_step: int, mode: str, *, seed: int = 0) -> dict:
@@ -90,7 +93,8 @@ def full_report(build, cfg, start=None) -> dict:
     `start` (rulzllm.starting.Start), status.json's `start`."""
     from rulzllm import starting
 
-    return {**build.report, "fingerprint": build.fingerprint, "step_shape": build_shape(build, cfg),
+    report = {k: v for k, v in build.report.items() if k not in ("cache", "cache_key")}
+    return {**report, "fingerprint": build.fingerprint, "step_shape": build_shape(build, cfg),
             **({"start": starting.status(start, cfg, build)} if start is not None else {})}
 
 
@@ -149,6 +153,7 @@ def main(argv: list[str] | None = None) -> int:
     from rulzllm import config as rcfg
     from rulzllm import datainspect, starting
     from rulzllm.data import DataError
+    from rulzllm.data.cache import shared_folder
     from rulzllm.source import LoadError
 
     try:
@@ -157,9 +162,9 @@ def main(argv: list[str] | None = None) -> int:
         tokenizer = load_tokenizer(starting.model_of(cfg.model, start))
         seen = None
         if a.inspect is None:
-            build = build_data(cfg, tokenizer, start=start)
+            build = build_data(cfg, tokenizer, start=start, shared_dir=shared_folder())
         else:
-            build, seen = datainspect.collect(cfg, tokenizer, start=start)
+            build, seen = datainspect.collect(cfg, tokenizer, start=start, shared_dir=shared_folder())
     except (rcfg.ConfigError, DataError, LoadError, OSError, ValueError) as e:
         print(f"prepare failed: {e}", file=sys.stderr)
         return 1
