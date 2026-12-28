@@ -99,6 +99,50 @@ namespace RulZImageGrid
             b.Click += click;
             return b;
         }
+
+        /// <summary>What the windows that ask for choices have in common: as large as their content, in front of their owner.</summary>
+        public static void DialogSetup(Window w, Window owner, string title)
+        {
+            Theme.Attach(w);
+            w.Owner = owner;
+            w.Title = title;
+            w.SizeToContent = SizeToContent.WidthAndHeight;
+            w.ResizeMode = ResizeMode.NoResize;
+            w.WindowStartupLocation = WindowStartupLocation.CenterOwner;
+            w.ShowInTaskbar = false;
+            w.ShowActivated = owner.ShowActivated; // opened without taking the focus when the app was
+            w.MaxHeight = Theme.RoomFor(owner).Height;
+        }
+
+        /// <summary>
+        /// Fills such a window: its title at the top (in the new look), the content, and OK and Cancel at the bottom, which
+        /// close it. Returns the OK button.
+        /// </summary>
+        public static Button DialogFrame(Window w, UIElement content)
+        {
+            var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 12, 0, 0) };
+            var ok = Button("OK", (s, e) => w.DialogResult = true, true);
+            ok.IsDefault = true;
+            var cancel = Button("Cancel", (s, e) => w.DialogResult = false);
+            cancel.IsCancel = true;
+            cancel.Margin = new Thickness(0);
+            buttons.Children.Add(ok);
+            buttons.Children.Add(cancel);
+
+            bool newLook = Theme.NewLook;
+            var root = new DockPanel { Margin = new Thickness(newLook ? 24 : 16, newLook ? 20 : 4, newLook ? 24 : 16, newLook ? 24 : 16) };
+            DockPanel.SetDock(buttons, Dock.Bottom);
+            root.Children.Add(buttons);
+            if (newLook)
+            {
+                var title = new TextBlock { Text = w.Title, FontSize = 22, FontWeight = FontWeights.SemiBold };
+                DockPanel.SetDock(title, Dock.Top);
+                root.Children.Add(title);
+            }
+            root.Children.Add(content);
+            w.Content = root;
+            return ok;
+        }
     }
 
     /// <summary>Integer text box with up/down buttons. Updates live as valid numbers are typed.</summary>

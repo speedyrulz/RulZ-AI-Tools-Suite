@@ -320,7 +320,7 @@ labels, every layout option, the selection and the zoom stay as they are. **Back
 | `src/Theme.cs` | Dark/light palettes, the old or new look and its page size, saved settings, logo loading, dark title bar |
 | `src/Theme.xaml` | The old look's control styles (buttons, inputs, sliders, scroll bars, menus), dark and light |
 | `src/ChooseLook.cs` | First-run "Choose your look" dialog |
-| `src/Ui.cs` | Small UI helpers (number box, input dialog, section headings) |
+| `src/Ui.cs` | Small UI helpers (number box, input dialog, section headings, and the frame of the windows that ask for choices) |
 | `tests/ImageGridTests.cs`, `tests/WindowTests.cs` | Tests run by `build.ps1 -Test` (the window tests also switch between the looks) |
 | `tests/WindowTests.Undo.cs` | Window tests for undo and redo, the text under an image and the remembered options |
 | `tests/SlotTests.cs`, `tests/WindowTests.Slots.cs` | Tests for empty slots, *Keep rows and columns*, grids from folders and the Arrange menu |
@@ -331,6 +331,7 @@ labels, every layout option, the selection and the zoom stay as they are. **Back
 | `tests/FitTests.cs`, `tests/FitTests.Pixels.cs`, `tests/WindowTests.Fit.cs` | Tests for *Row height* and *Crop to shape* |
 | `tests/DetailTests.cs`, `tests/DetailTests.Pixels.cs`, `tests/WindowTests.Detail.cs` | Tests for details |
 | `tests/WindowTests.audit-2026-12-27-uiux.cs` | Window tests for selecting tiles with the keyboard, names for screen readers and the old toolbar in a narrow window |
+| `tests/WindowTests.audit-2026-12-28-optim.cs` | Window tests for the frame of the windows that ask for choices |
 | `tests/PinTests.cs` | Tests that pin the layout and pixels of a grid, so they don't change by accident |
 | `tools/make_logo.py` | Makes the wordmarks from the original artwork |
 | `docs/new-ui-plan.md` | The plan for the new look and its releases |

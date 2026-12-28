@@ -18,7 +18,7 @@ namespace RulZ.ImageTournament
         public Color Back, Panel, Control, Hover, Border, BorderStrong, Text, Dim;
         public Color Accent, AccentText, AccentFill, AccentFillHover, AccentPressed, OnAccent, Overlay, ErrorText;
         // Only the new look's palettes (NewUi/NewPalettes.cs) set these.
-        public Color Rail, Body, Faint, AccentSoft, AccentDisabledBg, AccentDisabledFg, Ok, Warn, WarnText,
+        public Color Rail, Body, AccentSoft, AccentDisabledBg, AccentDisabledFg, Ok, Warn,
             DangerBg, DangerText, DangerBorder, DangerHover;
         public string LogoResource, MarkResource;
 

@@ -34,15 +34,7 @@ namespace RulZImageGrid
             this.plan = plan;
             exampleSlot = plan.Example(selected);
 
-            Theme.Attach(this);
-            Owner = owner;
-            Title = "Text from generation settings";
-            SizeToContent = SizeToContent.WidthAndHeight;
-            ResizeMode = ResizeMode.NoResize;
-            WindowStartupLocation = WindowStartupLocation.CenterOwner;
-            ShowInTaskbar = false;
-            ShowActivated = owner.ShowActivated; // opened without taking the focus when the app was
-            MaxHeight = Theme.RoomFor(owner).Height;
+            Ui.DialogSetup(this, owner, "Text from generation settings");
             bool newLook = Theme.NewLook;
             var gap = new Thickness(0, newLook ? 0 : 4, 0, newLook ? 0 : 4);
             double twoLines = newLook ? 57 : 48; // room for a longer text, so the window seldom changes its size
@@ -85,27 +77,8 @@ namespace RulZImageGrid
             });
             body.Children.Add(note);
 
-            var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 12, 0, 0) };
-            okButton = Ui.Button("OK", (s, e) => DialogResult = true, true);
-            okButton.IsDefault = true;
-            var cancel = Ui.Button("Cancel", (s, e) => DialogResult = false);
-            cancel.IsCancel = true;
-            cancel.Margin = new Thickness(0);
-            buttons.Children.Add(okButton);
-            buttons.Children.Add(cancel);
-
-            var root = new DockPanel { Margin = new Thickness(newLook ? 24 : 16, newLook ? 20 : 4, newLook ? 24 : 16, newLook ? 24 : 16) };
-            DockPanel.SetDock(buttons, Dock.Bottom);
-            root.Children.Add(buttons);
-            if (newLook)
-            {
-                var title = new TextBlock { Text = "Text from generation settings", FontSize = 22, FontWeight = FontWeights.SemiBold };
-                DockPanel.SetDock(title, Dock.Top);
-                root.Children.Add(title);
-            }
             // On a screen too low for all of it, or with a very long example, this scrolls and the buttons stay in view.
-            root.Children.Add(new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Focusable = false });
-            Content = root;
+            okButton = Ui.DialogFrame(this, new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Focusable = false });
 
             foreach (var c in checks.Concat(new[] { labelsCheck }))
             {
