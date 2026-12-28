@@ -245,3 +245,39 @@ def test_two_threads_ask_for_the_hub_at_once(monkeypatch):
     [t.start() for t in threads]
     [t.join() for t in threads]
     assert len(got) == 8 and len({id(x) for x in got}) == 1
+
+
+# ---- how the start scripts run it
+
+@pytest.mark.skipif(sys.platform == "win32", reason="run_webui.sh is the Linux start (the .bat has its own test)")
+@pytest.mark.parametrize("args, want", [([], ["--port", "7870", "--host", "127.0.0.1"]),
+                                        (["7999", "0.0.0.0", "tailscale"],
+                                         ["--port", "7999", "--host", "0.0.0.0", "--tailscale"])])
+def test_run_webui_sh_starts_the_webui_module(tmp_path, args, want):
+    """`-m webui` (its compiled form is kept), with the app's folder as the working folder."""
+    python = tmp_path / "app" / "venv" / "bin" / "python"
+    python.parent.mkdir(parents=True)
+    python.write_text('#!/bin/sh\npwd > "$OUT"\nfor a in "$@"; do echo "$a" >> "$OUT"; done\n', encoding="utf-8")
+    python.chmod(0o755)
+    script = tmp_path / "app" / "run_webui.sh"
+    script.write_bytes((ROOT / "run_webui.sh").read_bytes())
+    out = tmp_path / "out.txt"
+    subprocess.run(["bash", str(script), *args], cwd=tmp_path, env={**os.environ, "OUT": str(out)}, check=True, timeout=60)
+    where, *got = out.read_text(encoding="utf-8").split("\n")[:-1]
+    assert got == ["-m", "webui", *want] and Path(where).resolve() == (tmp_path / "app").resolve()
+
+
+@pytest.mark.parametrize("cmdline, running", [
+    (["/opt/venv/bin/python", "-m", "webui", "--port", "7870"], True), (["python", "webui.py", "--port", "1"], True),
+    (["python", "/workspace/RulzTrainer/webui.py"], True), (["python", "-m", "webuix"], False),
+    (["python", "webui", "-m"], False), (["vim", "webui.txt"], False), ([], False), (None, False)])
+def test_the_instance_agent_sees_a_webui_started_either_way(monkeypatch, cmdline, running):
+    import psutil
+
+    vast = str(ROOT / "scripts" / "vast")
+    monkeypatch.syspath_prepend(vast)
+    import rulz_agent
+
+    procs = [types.SimpleNamespace(info={"cmdline": c}) for c in (["bash"], cmdline)]
+    monkeypatch.setattr(psutil, "process_iter", lambda attrs=None: iter(procs))
+    assert rulz_agent.webui_running() is running
