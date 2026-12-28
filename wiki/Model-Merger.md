@@ -774,6 +774,9 @@ Notes on the app's own server: GPU numbers, custom node packs, memory, extra opt
 
 ## Recent versions
 
+- **0.37.6:** LPIPS scores work again with torch 2.16. That torch refuses the older format of the LPIPS weights file, so
+  the scores of a sweep and Verify in Quantize gave SSIM only. The engine is now Model Quantization Optimizer 0.5.0. Its new
+  removal of transformer blocks has no screen in this app.
 - **0.37.5:** Quantize measures the layers with nvfp4 in less time, most of all for models with large layers and with many
   prompts: the weights of a layer go to the graphics card once and not again for every model call. The scores are exactly
   the same. The engine is now Model Quantization Optimizer 0.4.8.

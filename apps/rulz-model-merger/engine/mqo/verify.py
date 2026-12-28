@@ -18,6 +18,7 @@ original image of ``seed``: the score of a completely different but valid image 
 from __future__ import annotations
 
 import gc
+import pickle
 import shutil
 from pathlib import Path
 
@@ -69,6 +70,22 @@ def load_png(path) -> torch.Tensor:
     return torch.from_numpy(arr).permute(2, 0, 1).contiguous()
 
 
+def _lpips_net(lpips):
+    """The LPIPS (alex) network. The package's own weights file has torch's old format, which torch 2.16 refuses
+    unless told that the file is trusted; it is part of the installed package, like the code that is already running."""
+    try:
+        return lpips.LPIPS(net="alex", verbose=False)
+    except pickle.UnpicklingError:
+        net = lpips.LPIPS(net="alex", verbose=False, pretrained=False)  # the image network still has its weights
+        path = Path(lpips.__file__).parent / "weights" / "v0.1" / "alex.pth"
+        state = torch.load(path, map_location="cpu", weights_only=False)
+        missing = [f"lin{i}.model.1.weight" for i in range(5) if f"lin{i}.model.1.weight" not in state]
+        if missing:
+            raise ValueError(f"{path.name} lacks {', '.join(missing)}")
+        net.load_state_dict(state, strict=False)
+        return net
+
+
 def make_lpips(device=None):
     """An LPIPS callable ``f(a, b) -> float`` on ``[3, H, W]`` images in [0, 1], or ``(None, reason)``. ``device``: where
     it computes (default: where the images are, the CPU)."""
@@ -77,7 +94,7 @@ def make_lpips(device=None):
     except Exception as e:  # not installed
         return None, f"lpips not available ({type(e).__name__})"
     try:
-        net = lpips.LPIPS(net="alex", verbose=False).eval()
+        net = _lpips_net(lpips).eval()
         if device is not None:
             net = net.to(device)
     except Exception as e:  # weights missing / no network
