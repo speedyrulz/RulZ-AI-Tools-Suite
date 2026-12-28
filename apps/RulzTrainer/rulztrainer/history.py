@@ -587,7 +587,16 @@ def save_run(cfg, run_id: str, started: float, status: dict, state: str = "runni
     return path
 
 
-_NOT_FINITE = re.compile(r"NaN|Infinity|[eE]\+?\d{3}|\d{200}")  # what a number too large for a float can look like
+_BIG_EXPONENT = re.compile(r"[eE]\+?\d{3}")
+_LONG_NUMBER, _LONG_NUMBER_10TH = re.compile(r"\d{200}"), re.compile(r"\d{20}")
+
+
+def _not_finite(text: str) -> bool:
+    """True when a record's text holds NaN, Infinity or what a number too large for a float can look like (an exponent
+    of three digits, 200 digits in a row). One pattern for all of it took several times as long as parsing the record.
+    200 digits in a row are 20 in every 10th character, which is what is looked for first."""
+    return ("NaN" in text or "Infinity" in text or _BIG_EXPONENT.search(text) is not None
+            or (_LONG_NUMBER_10TH.search(text[::10]) is not None and _LONG_NUMBER.search(text) is not None))
 
 
 def _finite(x):
@@ -637,7 +646,7 @@ def _read_run(path: Path) -> dict | None:
     try:
         rec = json.loads(text)
         if isinstance(rec, dict) and rec.get("id") and "identity" in rec and "probes" in rec:
-            return _healed(rec) if _NOT_FINITE.search(text) else rec
+            return _healed(rec) if _not_finite(text) else rec
     except ValueError:
         pass
     return None
