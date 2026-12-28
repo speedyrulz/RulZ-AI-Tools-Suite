@@ -272,7 +272,7 @@ export function AveragePanel({ runs, onClose, onPick, onTest }: { runs: PanelRun
             <h2 className="cp-panel__title">Average</h2>
             <p className="cp-panel__sub">Mix files of the compared runs into new ones. Nothing is replaced.</p>
           </div>
-          <button type="button" className="rz-iconbtn" aria-label="Close" disabled={working} onClick={closeGuard}><I.X className="rz-icon" aria-hidden /></button>
+          <button type="button" className="rz-iconbtn" aria-label="Close" title="Close" disabled={working} onClick={closeGuard}><I.X className="rz-icon" aria-hidden /></button>
         </div>
         <div className="cp-panel__body tl-body">
           <div className="ex-tabs" role="tablist" aria-label="What to average" onKeyDown={(e) => {

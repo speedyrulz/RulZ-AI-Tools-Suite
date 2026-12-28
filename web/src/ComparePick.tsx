@@ -50,7 +50,7 @@ export function PickPanel({ id, name, look, answer, step, exact, onClose }: { id
             <h2 className="cp-panel__title">Pick this file</h2>
             <p className="cp-panel__sub"><span className="cp-swatch" style={{ background: look.token }} aria-hidden />{name}</p>
           </div>
-          <button type="button" className="rz-iconbtn" aria-label="Close" onClick={onClose}><I.X className="rz-icon" aria-hidden /></button>
+          <button type="button" className="rz-iconbtn" aria-label="Close" title="Close" onClick={onClose}><I.X className="rz-icon" aria-hidden /></button>
         </div>
         <div className="cp-panel__body">
           {gone && <p className="cp-note"><I.Info className="rz-icon" aria-hidden />{FILES_GONE}</p>}

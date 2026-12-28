@@ -206,12 +206,12 @@ export function HelpPanel({ returnFocus }: { returnFocus: RefObject<HTMLElement 
     <aside className="rz-panel hp-panel" aria-label="Help" ref={box}>
       <div className="rz-panel__head">
         {v.kind !== 'list' && (
-          <button type="button" className="rz-iconbtn" aria-label="Back" onClick={helpBack}>
+          <button type="button" className="rz-iconbtn" aria-label="Back" title="Back" onClick={helpBack}>
             <I.ArrowLeft className="rz-icon" aria-hidden />
           </button>
         )}
         <h2 className="rz-panel__title">Help</h2>
-        <button ref={close} className="rz-iconbtn" aria-label="Close help" onClick={() => closeHelp()}>
+        <button ref={close} className="rz-iconbtn" aria-label="Close help" title="Close help" onClick={() => closeHelp()}>
           <I.X className="rz-icon" aria-hidden />
         </button>
       </div>

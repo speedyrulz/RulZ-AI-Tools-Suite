@@ -81,11 +81,11 @@ function Gallery(props: { title: string; kind: 'sample' | 'probe'; steps: Pictur
         <span className="grow" />
         {steps.length > 0 && (
           <div className="pv-nav">
-            <button type="button" className="rz-iconbtn rz-iconbtn--sm" aria-label="Previous step" disabled={idx <= 0} onClick={() => go(idx - 1)}><I.ChevronLeft className="rz-icon" aria-hidden /></button>
+            <button type="button" className="rz-iconbtn rz-iconbtn--sm" aria-label="Previous step" title="Previous step" disabled={idx <= 0} onClick={() => go(idx - 1)}><I.ChevronLeft className="rz-icon" aria-hidden /></button>
             <select className="rz-select pv-step" aria-label={`${props.title}: step`} value={idx} onChange={(e) => go(Number(e.target.value))}>
               {steps.map((s, n) => <option key={s.step} value={n}>{`Step ${groupInt(s.step)}${n === newest ? ' (newest)' : ''}`}</option>)}
             </select>
-            <button type="button" className="rz-iconbtn rz-iconbtn--sm" aria-label="Next step" disabled={idx >= newest} onClick={() => go(idx + 1)}><I.ChevronRight className="rz-icon" aria-hidden /></button>
+            <button type="button" className="rz-iconbtn rz-iconbtn--sm" aria-label="Next step" title="Next step" disabled={idx >= newest} onClick={() => go(idx + 1)}><I.ChevronRight className="rz-icon" aria-hidden /></button>
             <button type="button" className="rz-chip" aria-pressed={follow && idx === newest} title="Show the newest step and follow new ones" onClick={() => { setFollow(true); setPick(null) }}>Newest</button>
           </div>
         )}

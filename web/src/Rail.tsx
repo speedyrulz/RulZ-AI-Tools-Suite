@@ -171,7 +171,7 @@ export function Rail(p: RailProps) {
             <I.Help className="rz-icon" aria-hidden />
             <span className="rz-help__word" aria-hidden>Help</span>
           </button>
-          <button className="rz-iconbtn rz-phone-only" aria-label="Help topics" aria-expanded={p.help} onClick={p.onHelp}>
+          <button className="rz-iconbtn rz-phone-only" aria-label="Help topics" title="Help topics" aria-expanded={p.help} onClick={p.onHelp}>
             <I.Help className="rz-icon" aria-hidden />
           </button>
           <button

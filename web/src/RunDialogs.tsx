@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { ApiError, runPath, sendJson } from './api'
-import { CheckBox, Dialog } from './ui'
+import { CheckBox, Dialog, useStepFocus } from './ui'
 import { toast } from './toast'
 import { queueAgain } from './trainActions'
 import { sizeText } from './FilesView'
@@ -150,8 +150,8 @@ export function RemoveDialog({ items, hasVast, onClose, onDone }: { items: Remov
       desc={deleting ? 'Their job folders and files are deleted too.' : 'The job folders and their files are not touched.'}
       onClose={onClose}
       foot={<>
-        <button type="button" className="rz-btn rz-btn--secondary" disabled={busy} onClick={onClose}>Cancel</button>
-        <button type="button" className="rz-btn rz-btn--danger" data-autofocus disabled={busy || waiting || !going.length} onClick={go}>
+        <button type="button" className="rz-btn rz-btn--secondary" data-autofocus disabled={busy} onClick={onClose}>Cancel</button>
+        <button type="button" className="rz-btn rz-btn--danger" disabled={busy || waiting || !going.length} onClick={go}>
           {busy ? `Removing${progress ? ` ${progress}` : ''}` : deleting ? `Remove and delete ${folderCount} ${folderCount === 1 ? 'folder' : 'folders'}` : 'Remove'}
         </button>
       </>}
@@ -260,17 +260,18 @@ export function QueueAgainDialog({ ids, names, vast = false, onClose, onDone }: 
   const what = ids.length === 1 ? (names[ids[0]] ?? 'this run') : `${ids.length} runs`
   const label = (id: string | null) => (id && names[id] ? `${names[id]}: ` : '')
   const uploads = plan ? distinctUploads(plan) : []
+  const stepBtn = useStepFocus(answer ? 'answer' : plan ? 'plan' : 'form')
   const canQueue = !!plan?.plan && !busy && (!plan.needs_confirm || okUploads)
   const fleetRuns = plan?.runs.length ?? 0
   const foot = answer ? (
-    <button type="button" className="rz-btn rz-btn--secondary" data-autofocus onClick={onClose}>Close</button>
+    <button ref={stepBtn} type="button" className="rz-btn rz-btn--secondary" data-autofocus onClick={onClose}>Close</button>
   ) : plan ? (
     <>
       {uncertain
         ? <button type="button" className="rz-btn rz-btn--secondary" disabled={busy} onClick={() => { onDone(); onClose() }}>Close and check the queue</button>
-        : <button type="button" className="rz-btn rz-btn--secondary" disabled={busy} onClick={() => { setPlan(null); setError('') }}>Back</button>}
+        : <button ref={stepBtn} type="button" className="rz-btn rz-btn--secondary" disabled={busy} onClick={() => { setPlan(null); setError('') }}>Back</button>}
       {plan.plan && (
-        <button type="button" className="rz-btn rz-btn--primary" data-autofocus disabled={!canQueue} onClick={commit}>
+        <button type="button" className="rz-btn rz-btn--primary" disabled={!canQueue} onClick={commit}>
           {plan.needs_confirm ? 'Upload and queue' : 'Queue on the Fleet'}
         </button>
       )}
@@ -278,7 +279,7 @@ export function QueueAgainDialog({ ids, names, vast = false, onClose, onDone }: 
   ) : (
     <>
       <button type="button" className="rz-btn rz-btn--secondary" onClick={onClose}>Cancel</button>
-      <button type="button" className="rz-btn rz-btn--secondary" data-autofocus disabled={busy} onClick={where === 'fleet' ? makePlan : go}>
+      <button ref={stepBtn} type="button" className="rz-btn rz-btn--secondary" data-autofocus disabled={busy} onClick={where === 'fleet' ? makePlan : go}>
         {where === 'fleet' ? 'Plan on the Fleet' : 'Queue again'}
       </button>
     </>
@@ -388,8 +389,8 @@ export function ClearQueueDialog({ onClose, onDone }: { onClose: () => void; onD
       desc="The running one keeps going."
       onClose={onClose}
       foot={<>
-        <button type="button" className="rz-btn rz-btn--secondary" onClick={onClose}>Keep them</button>
-        <button type="button" className="rz-btn rz-btn--danger" data-autofocus disabled={busy} onClick={go}>Remove them</button>
+        <button type="button" className="rz-btn rz-btn--secondary" data-autofocus onClick={onClose}>Keep them</button>
+        <button type="button" className="rz-btn rz-btn--danger" disabled={busy} onClick={go}>Remove them</button>
       </>}
     />
   )

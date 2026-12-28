@@ -117,7 +117,7 @@ export function SettingsMenu() {
         if (open && !(e.relatedTarget instanceof Node && root.current?.contains(e.relatedTarget))) setOpen(false)
       }}
     >
-      <button ref={btn} className="rz-iconbtn" aria-label="Settings" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
+      <button ref={btn} className="rz-iconbtn" aria-label="Settings" title="Settings" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
         <I.Settings className="rz-icon" aria-hidden />
       </button>
       {open && (
