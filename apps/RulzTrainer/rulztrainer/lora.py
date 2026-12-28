@@ -270,13 +270,6 @@ def is_combined_key(key: str) -> bool:
     return CB.is_combined_key(key)
 
 
-def combined_file_error(path, keys, meta: dict | None = None) -> str | None:
-    """Why a file's keys are not a well-formed combined file (None when they are, or when it is no such file): an unknown
-    prefix, both layouts' keys, a key without a prefix, a set of parts no kind has, a metadata layout this version does not
-    know (combined.classify)."""
-    return CB.file_error(path, keys, meta)
-
-
 def split_combined(state: dict, path="", meta: dict | None = None):
     """(kind, {part: tensors with that part's prefix stripped}) of a combined file: for each part the keys a plain file of
     it holds. None for a file without the prefixes. Raises ValueError for a malformed one (combined.classify)."""
