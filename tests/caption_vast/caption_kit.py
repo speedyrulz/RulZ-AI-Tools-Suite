@@ -106,3 +106,42 @@ def side_by_side(scenarios: dict, tmp_path_factory, workers=8) -> dict:
         if f.exception() is None:
             f.result().w.close()
     return made
+
+
+# ---- machines whose download is slow
+
+
+def with_rates(tmp, *rates, offers=4, **approval):
+    """The machines get these rates in the order they are rented; None, and those after them, are fast."""
+    r = Rented(tmp, 3, approval=approval)
+    r.w.offers = [cw.offer(100 + i, 0.5 + i / 100) for i in range(offers)]
+    left = list(rates)
+
+    def set_up(m):
+        rate = left.pop(0) if left else None
+        m.rate = m.rate if rate is None else rate
+    r.w.setup_machine = set_up
+    return r
+
+
+def states(r):
+    return [x["state"] for x in r.job()["rentals"]]
+
+
+def made(r):
+    """The machines that were rented, oldest first."""
+    return sorted([*r.w.machines.values(), *r.w.gone.values()], key=lambda m: m.id)
+
+
+def get(ran, name):
+    """The scenario, with what is true of each: never two machines at once, no rent sent twice, the user's list as it was."""
+    r = ran[name].result()
+    assert r.w.together <= 1, "two machines at once"
+    assert r.w.rents == len(made(r)), "a rent was sent twice"
+    assert not (r.tmp / "machines.json").exists(), "the user's list of ignored machines was changed"
+    return r
+
+
+def all_there(r):
+    assert sorted(x["id"] for x in r.result()["items"]) == ["0001", "0002", "0003"], r.why()
+    assert set(r.w.asked.values()) == {1}, "a picture was captioned twice"

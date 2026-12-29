@@ -165,6 +165,8 @@ def _install(cfg: dict) -> None:
     jv.shutil = type("shutil", (), {"which": staticmethod(lambda name: None if cfg.get("no_ssh") else name)})
     wrap(rj.Long, "ask", lambda *a, **k: "ask")
     wrap(rj.Long, "started", lambda *a, **k: "started")
+    wrap(rj.Long, "ended", lambda *a, **k: "ended")
+    wrap(jr, "add_slow", lambda *a, **k: "slow-list")
     wrap(jr.Rentals, "note", lambda self, key, **c: f"note {c.get('state', '')}")
     wrap(jr.Folder, "write", lambda self, name, data: f"write {name}")
     wrap(jr.Folder, "add", lambda self, r, data: f"add {r.journal}")

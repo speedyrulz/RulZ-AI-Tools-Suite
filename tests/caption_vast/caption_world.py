@@ -30,6 +30,7 @@ KEY = "pretend-vast-key"
 PUBKEY = "ssh-ed25519 AAAAC3NzaPretendKey"
 START = 1_800_000_000.0
 BOOT, SETUP, LOAD = 60.0, 120.0, 60.0  # seconds until it runs, has the model, has loaded it
+ENGINE = {"llama.tgz": 300e6, "cudart-llama.tgz": 600e6}  # bytes
 REFUSAL = "I'm sorry, I can't describe this picture."
 POLL = re.compile(re.escape(vast.poll_command(7, "zz", timer=True)).replace("zz/", "((?:r[0-9]+/)?)", 1).replace("zz/", r"\1")
                   .replace(r"\+8", r"\+([0-9]+)"))
@@ -40,7 +41,7 @@ def offer(ident, price=0.5, gpu="RTX 4090", **kw):
     return {"id": ident, "ask_contract_id": ident, "machine_id": ident + 1000, "gpu_name": gpu, "num_gpus": 1, "gpu_ram": 24564,
             "dph_total": price, "disk_space": 500, "storage_cost": 0.15, "inet_down_cost": 0.002, "inet_up_cost": 0.002,
             "inet_down": 2000, "cuda_max_good": 13.0, "reliability2": 0.99, "verification": "verified", "rentable": True,
-            "rented": False, "is_bid": False, "geolocation": "Sweden, SE", "cpu_arch": "amd64", "duration": 9e6, **kw}
+            "rented": False, "is_bid": False, "host_id": ident + 5000, "geolocation": "Sweden, SE", "cpu_arch": "amd64", "duration": 9e6, **kw}
 
 
 class Machine:
@@ -62,6 +63,15 @@ class Machine:
         self.alive = False
         self.contact = world.t
         self.began = None  # setup.sh
+        model = world.model
+        self.todo = [*ENGINE.items(), ("model.gguf", model["size"]), ("mmproj.gguf", model["mmproj_size"])]
+        self.rate = sum(n for _, n in self.todo) / SETUP  # bytes per second
+        self.pauses: dict[str, float] = {}  # seconds nothing is downloaded after this file (it is unpacked, or tried again)
+        self.breaks = None  # the file whose download it gives up
+        self.there: dict[str, float] = {}  # bytes of the files that it downloads
+        self.paused, self.fetched, self.loaded = 0.0, None, None
+        self.sizes = None  # what it answers instead of the sizes
+        self.ended = None  # when it was deleted
         self.queue: list[tuple[str, str]] = []  # (folder, id) still to caption
         self.commands: list[str] = []
         self.garbage = None  # bytes it adds to its first results at the next wait
@@ -103,8 +113,13 @@ class Machine:
         if self.watchdog and not self.immortal and (t >= self.deadline or (t - self.contact >= vast.IDLE_MINUTES * 60 and not self.alive)):
             return self.halt()
         if self.began is not None and self.alive and self.status() not in ("done", "failed", "running"):
-            age = t - self.began
-            state = "downloading" if age < SETUP else "loading" if age < SETUP + LOAD else "waiting"
+            self.fetch(t)
+            if self.todo and self.breaks == self.todo[0][0]:
+                what = f"download {self.breaks} ({self.todo[0][1]} bytes)" if ".gguf" in self.breaks else "get llama.cpp b1 (llama)"
+                self.files.update(status=b"failed\n", message=f"Could not {what}\n".encode())
+                self.alive = False
+                return
+            state = "downloading" if self.todo else "loading" if t - self.loaded < LOAD else "waiting"
             if state == "waiting" and "ready" in self.files:
                 state = "running"
                 self.load("")
@@ -114,6 +129,35 @@ class Machine:
             self.garbage = None
         if self.status() == "running" and self.alive and (self.stuck_after is None or self.made < self.stuck_after):
             self.work()
+
+    def fetch(self, t):
+        """The downloads of vast.SETUP, one after the other."""
+        left, self.fetched = t - (self.began if self.fetched is None else self.fetched), t
+        while self.todo and left > 1e-6 and self.breaks != self.todo[0][0]:
+            name, size = self.todo[0]
+            if self.there.get(name, 0) >= size - 1:
+                took = min(left, self.paused)
+                self.paused -= took
+                left -= took
+                if self.paused <= 0:
+                    self.todo.pop(0)
+                    self.loaded = t - left
+                    if name in ENGINE:
+                        del self.there[name]
+                continue
+            had = self.there.get(name, 0)
+            got = min(size - had, self.rate * left)
+            left -= got / self.rate if self.rate else left
+            self.there[name] = had + got
+            if had + got >= size - 1:
+                self.there[name], self.paused = size, self.pauses.get(name, 0.0)
+
+    def say_sizes(self):
+        if self.sizes is not None:
+            return self.sizes
+        loads = self.alive and bool(self.todo) and self.there.get(self.todo[0][0], 0) < self.todo[0][1]
+        rows = [f"@Z {n} {int(self.there[n]) if n in self.there else ''}" for n in jr.LOADS]
+        return ("\n".join(["Welcome to vast.ai", *rows, f"@Q {int(loads)}", "@E"]) + "\n").encode()
 
     def launch(self, script, act):
         """A script that is started in the background."""
@@ -210,6 +254,8 @@ class Machine:
                     self.load(d)
                 self.launch(self.files[d + "go.sh"], act)
             return 0, b""
+        if name == "sizes":
+            return 0, self.say_sizes()
         if name == "halt":
             self.files["closed"] = b""
             self.alive, self.queue = False, []
@@ -298,6 +344,7 @@ class World:
         self.down = self.no_stop = self.no_delete = self.never_starts = False
         self.hidden = False  # a whole list, but without the machines
         self.contract_price = None
+        self.together = 0  # the most machines that cost their price at the same time
         self.told: list[tuple[str, int]] = []  # what was asked of a machine: ("stop" or "delete", its number)
         self.setup_machine = lambda m: None
         self.bad, self.always_bad, self.fail, self.cut = set(), set(), set(), set()
@@ -343,7 +390,7 @@ class World:
         m = POLL.fullmatch(command)
         if m:
             return "poll results " + (m[1].rstrip("/") or "r1")
-        for name, text in (("setup", jr.SETUP), ("halt", jr.HALT)):
+        for name, text in (("setup", jr.SETUP), ("halt", jr.HALT), ("sizes", jr.SIZES)):
             if command == text:
                 return name
         for n in range(1, 6):
@@ -390,6 +437,7 @@ class World:
             self.next += 1
             m = self.machines[self.next] = self.kind(self, self.next, row, body)
             self.setup_machine(m)
+            self.together = max(self.together, len(self.running()))
             return (None, None) if lose else (200, {"success": True, "new_contract": m.id})
         self.told.append(("delete" if method == "DELETE" else "stop", ident))
         m = self.machines.get(ident)
@@ -398,6 +446,7 @@ class World:
         if method == "DELETE":
             if not self.no_delete:
                 self.gone[ident] = self.machines.pop(ident)
+                m.ended = self.t
         elif not self.no_stop:
             assert body == {"state": "stopped"}
             m.halt()
