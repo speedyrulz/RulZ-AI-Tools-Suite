@@ -23,7 +23,7 @@ def install(cfg: dict, die) -> None:
     from rulztrainer import jobs_rent as jr
     from rulztrainer import rulz_job as rj
 
-    vast, state, local = cfg["vast"], {"t": 0.0, "phase": "", "waits": 0}, threading.local()
+    vast, state, local = cfg["vast"], {"t": 0.0, "phase": "", "waits": 0, "kills": 0}, threading.local()
     at, stop_at, hold_at = cfg.get("kill_at"), cfg.get("stop_at"), cfg.get("hold_at")
 
     def ask(what: str, **q) -> dict:
@@ -109,7 +109,9 @@ def install(cfg: dict, die) -> None:
             if args[0] == "test-start":
                 point("after-test")
             if "--kill" in args:
+                state["kills"] += 1
                 point("after-kill")
+                point(f"after-kill-{state['kills']}")
             return got
 
         def agent_json(self, *args):

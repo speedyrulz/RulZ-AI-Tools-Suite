@@ -814,6 +814,38 @@ def test_a_setup_that_is_too_late_says_so_too(w):
     assert view["late"] == "setup" and "45 minutes" in view["error"]
 
 
+def test_a_pc_without_a_network_calls_no_start_late(w):
+    """vast.ai's list cannot be read when the time is over: nobody knows how the machine is."""
+    sid = w.send()
+    w.market.rows[500].update(status="loading", actual_status="loading")
+    w.ticks(3)
+
+    def refuses(*a, **kw):
+        raise mk.MarketError("no network", "network", False)
+    w.market.instances = refuses
+    view = failed(w, sid)
+    assert "25 minutes" in view["error"] and "late" not in view
+
+
+def test_a_setup_that_has_installed_too_little_to_say_so_is_late(w):
+    """The Trainer's folder or its packages are not there yet: the snapshot fails, and ssh answers."""
+    sid = w.send()
+    w.until(lambda: w.step(sid) == "setup")
+    answer = w.m.answer
+    w.m.answer = lambda args, config: (1, b"", b"cd: no such folder") if args[0] == "snapshot" else answer(args, config)
+    view = failed(w, sid)
+    assert "45 minutes" in view["error"] and view["late"] == "setup"
+
+
+def test_a_setup_without_an_answer_is_not_late(w):
+    sid = w.send()
+    w.m.webui = False
+    w.until(lambda: w.step(sid) == "setup")
+    w.m.down = True
+    view = failed(w, sid)
+    assert "45 minutes" in view["error"] and "late" not in view
+
+
 def test_no_other_failure_is_late(w):
     w.market.price_says = ("over", "it costs too much")
     assert "late" not in failed(w, w.send())

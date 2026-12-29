@@ -118,11 +118,19 @@ class Machine(tf.FlowMachine):
         """The agent's `stop --kill`: the run is gone, without its last save."""
         if self.world.deaf_kills:
             self.world.deaf_kills -= 1
+            if self.world.after_deaf is not None:  # (what the run is through with next)
+                self.gets, self.world.after_deaf = self.world.after_deaf, None
             return 255, b"", b"connection dropped"
         if self.running != job:
             return 1, b"", b"[refused] it is not the running job"
+        if self.world.false_kills:
+            self.world.false_kills -= 1
+            return 0, {"job": job, "state": "killed"}, b""
         self.world.kills.append(self.id)
         self.over("ended")
+        if self.world.mute_kills:
+            self.world.mute_kills -= 1
+            return 255, b"", b"connection dropped"
         return 0, {"job": job, "state": "killed"}, b""
 
     def get(self, job):
@@ -306,9 +314,13 @@ class World:
         self.each: list[dict] = []
         self.gets_later: list[tuple] = []  # the same, for a run that has trained some steps
         self.deaf_kills = 0  # so many kills do not arrive
+        self.after_deaf = None  # what a run still gets once such a kill was sent, in the place of its `gets`
+        self.mute_kills = 0  # so many kills arrive, and their answer does not
+        self.false_kills = 0  # so many kills are answered as done, and the run goes on
         self.kills: list[int] = []  # the machines whose run was killed
         self.took_offers: list[int] = []  # of every rent
         self.quiet = None  # (from, to): no machine answers in this time
+        self.no_net = None  # (from, to): this PC has no network: neither vast.ai nor a machine answers
         self.server = Server(("127.0.0.1", 0), self.handler())
         threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
 
@@ -464,7 +476,7 @@ class World:
             self.lose_answer, self.vast.rent_answer = None, (500, "")
 
     def look(self):
-        silent = self.silent or bool(self.quiet) and self.quiet[0] <= self.clock.t < self.quiet[1]
+        silent = self.silent or any(x and x[0] <= self.clock.t < x[1] for x in (self.quiet, self.no_net))
         for iid, m in self.machines.items():
             m.down = iid not in self.running() or silent
 
@@ -505,6 +517,8 @@ class World:
         elif what == "web":
             if q["headers"].get("Authorization") != f"Bearer {tm.KEY}":
                 return {"code": 401, "text": json.dumps({"success": False, "error": "auth_error", "msg": "no"})}
+            if self.no_net and self.no_net[0] <= self.clock.t < self.no_net[1]:
+                return {"code": 503, "text": "no network"}
             if self.no_stop and q["method"] == "PUT" and "/instances/" in q["url"]:
                 return {"code": 200, "text": json.dumps({"success": True})}
             if self.no_delete and q["method"] == "DELETE":
