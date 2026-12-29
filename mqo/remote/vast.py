@@ -32,12 +32,13 @@ import requests
 
 from mqo import sources, upload  # noqa: F401 - sources: tests and other programs reach it here
 from mqo.config import secret_sources
-from mqo.remote import reaper
+from mqo.remote import progress, reaper
 from mqo.remote.transfer import (  # noqa: F401 - shared with mqo.remote.own; still reached here under these names
     COMPARE_CLIP_OVERHEAD_S, COMPARE_SETUP_H, COMPARE_STEP_S, COMPARE_TAG, COMPARE_TRIAL_OVERHEAD_S, PACKS_TOTAL_LIMIT,
     SENS_EVAL_S, SENS_TARGETS_GUESS, _check_bucket, _check_recipe_model, _check_remote_sources, _held_note, _hours,
-    _last_line, _local_model, _machine_id, _model_dir, _move_tree, _no_interrupts, _plan_recipe, _positive,
-    _rental_tokens, _segment, _send_tokens, _sensitivity_hours, _signal_guard, _ssh_opts, plan_inputs, split_keys)
+    _known_size, _last_line, _local_model, _machine_id, _model_dir, _move_tree, _no_interrupts, _plan_recipe, _positive,
+    _rental_tokens, _say_uploads, _segment, _send_tokens, _sensitivity_hours, _signal_guard, _ssh_opts, plan_inputs,
+    split_keys)
 
 BASE = reaper.BASE
 CREATE_BREAKAWAY_FROM_JOB = 0x01000000
@@ -388,6 +389,11 @@ def _start_reaper(instance, key, marker, deadline, log_path):
 def _destroy(instance, key, marker):
     """Destroy with retries; shields the DELETE from Ctrl+C. Raises if it could not be confirmed."""
     pending, ok = None, False
+    try:
+        with _no_interrupts():
+            progress.step("deleting the machine")
+    except BaseException as exc:  # an interrupt must not come between here and the destroy
+        pending = exc
     for _ in range(5):
         try:
             with _no_interrupts():
@@ -421,14 +427,15 @@ def run_vast(job_path, job, out_dir, *, dry_run=False):
     sent = _rental_tokens(secrets, held) if _send_tokens(job) else {"HF_TOKEN": "", "CIVITAI_TOKEN": ""}
     if (job.get("build") or {}).get("upload") and _held_note("HF_TOKEN", sent, secrets):
         raise ValueError("build.upload needs HF_TOKEN on the rental" + _held_note("HF_TOKEN", sent, secrets))
-    _check_remote_sources(job, secrets, held)
+    sizes = _check_remote_sources(job, secrets, held)
     if not dry_run:
         _check_recipe_model(remote_job, uploads)  # reads the whole model file, so before an offer is picked
     offer = _offer(job, key)
-    rate, estimate = float(offer["dph_total"]), _hours(job)
+    rate, estimate = float(offer["dph_total"]), _hours(job, _known_size(job, workflow, remote_job, uploads, sizes))
     machine_id = _machine_id(offer)
     machine_note = f", machine {machine_id}" if machine_id is not None else ""
     print(f"Offer {offer['id']}: {offer['gpu_name']}, ${rate:.3f}/hour; estimate {estimate:.2f} hours, ${rate * estimate:.2f} (limit ${max_cost:.2f}){machine_note}")
+    _say_uploads(uploads)
     if dry_run:
         return out_dir
     if rate * estimate > max_cost:
@@ -508,6 +515,26 @@ def run_vast(job_path, job, out_dir, *, dry_run=False):
             time.sleep(min(10, max(remaining(), 0)))
         raise RuntimeError("SSH to the instance never became available" + (f": {why}" if why else ""))
 
+    def upload_progress(n, name, plain, size):
+        """While file ``n`` is copied: its size on the machine so far (asked over an ssh of its own, which only reads)."""
+        ask = ["ssh"] + _ssh_opts(known_hosts) + ["-p", str(port), "root@" + host, "stat -c %s -- " + plain]
+
+        def look(watch):
+            done = watch.number(ask)
+            return None if done is None else progress.upload_line(n, len(uploads), name, done, size)
+        return progress.Watch(look)
+
+    def copy_progress(name):
+        """While a folder of results is copied: what is here so far, and its whole size once the machine said it."""
+        ask = ["ssh"] + _ssh_opts(known_hosts) + ["-p", str(port), "root@" + host, f"du -sb -- {REMOTE}/{name}"]
+        whole = []
+
+        def look(watch):
+            if not whole:
+                whole.extend(n for n in [watch.number(ask)] if n)
+            return progress.copy_line(name, progress.folder_bytes(stage / name), whole[0] if whole else None)
+        return progress.Watch(look)
+
     stage = out_dir / f".mqo-{run_id}.part"
 
     def fetch(name, target, *, required=None, attempts=3):
@@ -515,7 +542,8 @@ def run_vast(job_path, job, out_dir, *, dry_run=False):
         nonlocal trouble
         for _ in range(attempts):
             stage.mkdir(parents=True, exist_ok=True)
-            result = copy_file(f"root@{host}:{REMOTE}/{name}", stage, recursive=True, check=False, per=None)
+            with copy_progress(name):
+                result = copy_file(f"root@{host}:{REMOTE}/{name}", stage, recursive=True, check=False, per=None)
             got = stage / name
             if result.returncode == 0 and got.is_dir() and (required is None or (got / required).is_file()):
                 _move_tree(got, target)
@@ -648,8 +676,10 @@ def run_vast(job_path, job, out_dir, *, dry_run=False):
             print(f"Vast instance {instance} created ({label})", flush=True)
             marker.write_text("active", encoding="utf-8")
             keep_backup()
+            progress.step("waiting for the machine")
             failures = 0
             rate_known = False
+            said = None
             while True:
                 if remaining() <= 0:
                     capped = True
@@ -675,6 +705,10 @@ def run_vast(job_path, job, out_dir, *, dry_run=False):
                     print(f"Instance rate ${rate:.3f}/hour (used for the spend cap)")
                 if info.get("actual_status") in ("exited", "offline", "unknown"):
                     raise RuntimeError("Vast instance failed to start")
+                words = progress.plain(info.get("status_msg") or info.get("actual_status"))
+                if words and words != said and info.get("actual_status") != "running":
+                    said = words
+                    progress.step(f"waiting for the machine: {words}")
                 host, port = info.get("ssh_host"), info.get("ssh_port")
                 if info.get("actual_status") == "running" and host and port:
                     ready = True
@@ -682,6 +716,7 @@ def run_vast(job_path, job, out_dir, *, dry_run=False):
                 time.sleep(min(10, max(remaining(), 0)))
             if ready and not capped:
                 try:
+                    progress.step("connecting")
                     wait_for_ssh()
                     with tempfile.TemporaryDirectory() as tmp:
                         remote("mkdir -p " + REMOTE + "/inputs " + REMOTE + "/packs")
@@ -693,7 +728,11 @@ def run_vast(job_path, job, out_dir, *, dry_run=False):
                             # with a quoted mv.
                             plain = f"{REMOTE}/inputs/.upload-{n}"
                             remote("mkdir -p " + shlex.quote(remote_path.rsplit("/", 1)[0]))
-                            copy_file(local, f"root@{host}:{plain}", per=None)
+                            size = progress.file_bytes(local)
+                            progress.step(progress.upload_line(n + 1, len(uploads), local.name, 0, size))
+                            with upload_progress(n + 1, local.name, plain, size):
+                                copy_file(local, f"root@{host}:{plain}", per=None)
+                            progress.step(progress.upload_line(n + 1, len(uploads), local.name, size, size))
                             remote(f"mv -f -- {shlex.quote(plain)} {shlex.quote(remote_path)}")
                         from mqo import packs
                         total = 0
@@ -717,14 +756,15 @@ def run_vast(job_path, job, out_dir, *, dry_run=False):
                         job_file.write_text(json.dumps(remote_job), encoding="utf-8")
                         copy_file(job_file, f"root@{host}:{REMOTE}/job.json")
                         remote("touch " + REMOTE + "/ready")
-                    previous = ""
+                    progress.step("installing")
+                    log = progress.Follower()
                     watch = _MachineWatch(instance, key)
                     while True:
                         if remaining() <= 0:
                             raise _CapReached()
                         keep_backup()
                         try:
-                            result = remote(f"cat {REMOTE}/status 2>/dev/null; tail -n 20 {REMOTE}/progress.log 2>/dev/null", check=False)
+                            result = remote(f"cat {REMOTE}/status 2>/dev/null; tail -n {progress.TAIL_LINES} {REMOTE}/progress.log 2>/dev/null", check=False)
                         except RuntimeError:
                             result = None
                         # 255 is ssh's own failure; any other code comes from the command (no progress.log yet, say).
@@ -733,10 +773,11 @@ def run_vast(job_path, job, out_dir, *, dry_run=False):
                         else:
                             watch.answered()
                         if result is not None:
-                            if result.stdout != previous:
-                                print(result.stdout, end="")
-                                previous = result.stdout
                             status = result.stdout.splitlines()[0] if result.stdout else ""
+                            if status in progress.STATUS:
+                                log.show(status, result.stdout.split("\n", 1)[1] if "\n" in result.stdout else "")
+                            elif result.returncode != 255:
+                                log.show("", result.stdout)
                             if status == "running" and compare_job:
                                 sync_compare()  # finished models are copied now: a cap or failure must not lose them
                             elif status == "running" and not report_early:
@@ -757,6 +798,7 @@ def run_vast(job_path, job, out_dir, *, dry_run=False):
                     if success and not capped:
                         # Success: copy results (bounded by the remaining budget), then destroy.
                         try:
+                            progress.step("copying results")
                             retrieved = retrieve()
                         except Exception as exc:
                             trouble = ("the time or spend limit was reached" if isinstance(exc, _CapReached)

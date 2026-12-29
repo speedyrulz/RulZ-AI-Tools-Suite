@@ -869,6 +869,7 @@
           ${numberField(j, ['vast', 'max_hours'], 'Most hours', 'Empty means 4.', 'num')}</div>`;
       }
       if (mine) out += ownInstance(j, info);
+      if ((vast || mine) && !G.plain.forceLocal) out += problems().filter((p) => p.step === 'where' && p.level === 'warn').map((p, i) => `<div data-k="warn${i}">${notice('warn', esc(p.text))}</div>`).join('');
       if ((!vast && !mine) || G.plain.forceLocal) out += gpuChoice(j, info);
       return out + advanced('where', (mine ? '' : numberField(j, ['vast', 'min_vram_gb'], 'Smallest graphics memory to rent (GB)', '', 'num') +
         numberField(j, ['vast', 'disk_gb'], 'Disk to rent (GB)', '', 'num')) + textField(j, ['vast', 'comfy_repo'], 'ComfyUI code address', '') +

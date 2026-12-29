@@ -1,6 +1,7 @@
 """The model-output test (measure.sensitivity): config, targets, steps, the runner, the merge."""
 
 import contextlib
+import io
 import json
 import math
 import tempfile
@@ -387,6 +388,14 @@ class TestRunnerWithProbe(unittest.TestCase):
                 o = torch.cat(o, dim=-1) if isinstance(o, list) else o
                 x = x + 0.1 * o.reshape(x.shape)
         return outs
+
+    def test_it_says_how_far_it_is(self):
+        net = Net()
+        test, model, path, mb = self._setup(net, lambda self, x, t, *a, **k: self.diffusion_model(x), steps=2, total=4, tag="far")
+        with mock.patch.object(S, "SAY_EVERY_S", 0), contextlib.redirect_stdout(io.StringIO()) as out, self._armed(test, path):
+            self._sample(mb, model, 4)
+        said = [line for line in out.getvalue().splitlines() if line.startswith("[mqo] step: ")]
+        self.assertEqual(said, [f"[mqo] step: testing {n}/16 evaluations" for n in range(0, 16, 2)])  # 4 groups x 2 formats x 2 steps
 
     def test_steps_cond_pass_and_output_unchanged(self):
         net = Net()

@@ -265,6 +265,10 @@ def prepare(job: dict, job_dir, *, init_nodes: bool, files_resolver=None) -> tup
     root, dev = local_settings(job)
     out_dir = run_dir_for(job, job_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
+    wanted = [job.get("model"), *(job.get("extra_files") or []), *((job.get("compare") or {}).get("models") or [])]
+    wanted = [item.get("source") for item in wanted if isinstance(item, dict)] + [source for source, _ in specs]
+    if any(isinstance(source, str) and source.startswith(_REMOTE_PREFIXES) for source in wanted):
+        print("[mqo] step: downloading model files", flush=True)  # the ones that are here already are not fetched again
     input_dir = stage_input_files(specs, job_dir, out_dir)
     files = (files_resolver or resolve_files)(job, root / "models", job_dir)
     comfy_env.setup(root, dev, init_nodes=init_nodes,
@@ -433,6 +437,7 @@ def run_local(job: dict, job_dir) -> Path:
     layers = quantizable(insp)
     print(f"[mqo] {len(layers)} quantizable layers in {Path(files['model']).name}", flush=True)
 
+    print("[mqo] step: testing", flush=True)
     calibrate.run_calibration(job, job_dir, files, out_dir, layers)
     from . import measure
 

@@ -11,6 +11,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -200,18 +201,20 @@ class Ssh:
         self.at = lambda stage, before: None
         self.dead = False
         self.short = None  # the name of a file that arrives cut short
+        self.hang = {}  # {what is copied: how many times such a copy brings nothing}
 
     def fail(self, text):
         self.wrong.append(text)
         raise AssertionError(text)
 
-    def __call__(self, args, data=None, timeout=60):
+    def __call__(self, args, data=None, timeout=60, watch=None):
         assert timeout > 0
+        assert watch is None or args[0] == "scp"
         if KEY in " ".join(args) or "hf_mine" in " ".join(args):
             self.fail("a secret in the command line")
         if self.dead:
             return subprocess.CompletedProcess(args, 255, "", "ssh: connect to host: Connection timed out")
-        return self.ssh(args, data) if args[0] == "ssh" else self.scp(args, data)
+        return self.ssh(args, data) if args[0] == "ssh" else self.scp(args, data, watch)
 
     def ssh(self, args, data):
         if args[-4:-1] != ["-p", str(PORT), "root@1.2.3.4"]:
@@ -249,7 +252,7 @@ class Ssh:
             self.fail(f"a copy outside the run folder: {spec}")
         return self.host.base / match.group(1) / match.group(2)
 
-    def scp(self, args, data):
+    def scp(self, args, data, watch=None):
         assert args[0] == "scp" and data is None and args[-3] == "--" and args[args.index("-P") + 1] == str(PORT)
         source, target = args[-2:]
         up = target.startswith("root@")
@@ -258,6 +261,13 @@ class Ssh:
         stage = ("up:" + Path(source).name) if up else "down:" + source.rsplit("/", 1)[1]
         self.log.append(stage)
         self.at(stage, True)
+        while self.hang.get(stage):
+            FastTime.sleep(1)
+            try:
+                watch(None)
+            except own._Stalled:
+                self.hang[stage] -= 1
+                raise
         source, target = (Path(source), self.local(target)) if up else (self.local(source), Path(target))
         if not source.exists():
             return subprocess.CompletedProcess(args, 1, "", f"scp: {source.name}: No such file or directory")
@@ -376,6 +386,7 @@ class CompleteTest(OwnBase):
         self.assertIsNone(error)
         self.assert_stopped(lines)
         self.assertEqual(lines[0], f"Your instance {MINE}: RTX 5090, $0.500/hour; estimate 1.27 hours, $0.63 (limit $10.00)")
+        lines = [line for line in lines if not line.startswith("[mqo] step: ")]
         self.assertRegex(lines[1], r"^Run folder on your instance: /root/mqo-own/[0-9a-f]{8}$")
         for status in ("starting", "running", "complete"):
             self.assertIn(status, lines)
@@ -476,12 +487,138 @@ class CompleteTest(OwnBase):
         self.host.job = "clips"
         self.job["compare"] = {}
         for p in (patch.object(own, "plan_inputs", lambda *a, **k: ({"model": None}, self.root / "workflow.json", [])),
-                  patch.object(own, "_hours", lambda job: 1), patch.object(own, "_check_bucket", lambda job: None)):
+                  patch.object(own, "_hours", lambda job, size=None: 1), patch.object(own, "_check_bucket", lambda job: None)):
             p.start()
             self.addCleanup(p.stop)
 
 
+    def at_the_limit(self):
+        """The limit is reached right when the job is complete, before the next look at it."""
+        def follow(run):
+            while sup.status_of(str(self.host.base / run.run_id)) != "complete":
+                FastTime.sleep(1)
+            run.limit_s = 0
+            run.within()  # what the real one asks before every look
+            raise AssertionError("the limit was not reached")
+        p = patch.object(own._Run, "follow", follow)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_a_job_that_is_complete_at_the_limit_is_a_success_and_all_of_it_is_copied(self):
+        self.at_the_limit()
+        lines, error = self.run_job()
+        self.assertIsNone(error)
+        self.assertNotIn(LIMIT, lines)
+        self.assertIn("complete", lines)
+        self.assertEqual((self.record()["outcome"], self.record()["run_id"]), ("complete", self.state()["run_id"]))
+        self.assertEqual((self.root / "models" / "mixed.safetensors").read_bytes(), b"mixed model")
+        self.assertEqual(self.folders(), [])
+        self.assertNotIn("stop", self.ssh.log)
+        self.assert_stopped(lines)
+
+    def test_a_copy_that_brings_nothing_new_is_begun_again_and_then_given_up(self):
+        with patch.object(own, "STALL_S", 60):
+            self.ssh.hang = {"down:models": 1}
+            lines, error = self.run_job()
+            self.assertIsNone(error)
+            self.assertEqual(self.ssh.log.count("down:models"), 2)
+            self.assertEqual((self.root / "models" / "mixed.safetensors").read_bytes(), b"mixed model")
+            self.ssh.hang = {"down:results": 3}
+            lines, error = self.run_job()
+        self.assertRegex(str(error), "nothing new arrived for 1 minutes")
+        self.assertEqual((self.record()["outcome"], len(self.folders())), ("results_missing", 1))  # and nothing is lost
+        self.assertNotIn(LIMIT, lines)
+
+    def test_a_copy_that_grows_is_not_given_up(self):
+        folder = self.root / "stage"
+        folder.mkdir()
+        with patch.object(own, "STALL_S", 30), contextlib.redirect_stdout(io.StringIO()) as out:
+            watch = own._copy_watch(folder, lambda done: f"copy models {done}/90 bytes")
+            for n in range(9):
+                (folder / f"{n}").write_bytes(b"x" * 10)
+                FastTime.sleep(11)
+                watch(None)
+            with patch.object(own.progress, "read_bytes", side_effect=range(100, 109)):
+                for _ in range(9):  # the same files again: the folder does not grow, but scp gets data
+                    FastTime.sleep(11)
+                    watch(None)
+            with self.assertRaises(own._Stalled):
+                for _ in range(9):
+                    FastTime.sleep(11)
+                    watch(None)
+        self.assertIn("[mqo] step: copy models 90/90 bytes", out.getvalue().splitlines())
+
+    def test_the_lines_that_say_what_happens(self):
+        lines, _ = self.run_job()
+        steps = [line[len("[mqo] step: "):] for line in lines if line.startswith("[mqo] step: ")]
+        self.assertEqual(steps, ["to upload: 1 file(s), 7 bytes, about 0.00 hours at 20 Mbit/s (a guess)", "connecting",
+                                 "upload 1/1 my model.safetensors 0/7 bytes", "upload 1/1 my model.safetensors 7/7 bytes",
+                                 "installing", "copying results", "copy results 25/25 bytes".replace("25/", "0/"),
+                                 "copy models 0/11 bytes"])
+        self.assertEqual(lines.count("[mqo] 3 quantizable layers in m"), 1)  # not once more for every look
+        self.assertIn(f'To stop this job later, also when this program is gone: python -m mqo own-stop --state "{self.state_file}"', lines)
+
+
+@unittest.skipUnless(os.name == "nt", "a Windows job object")
+class TiedTest(unittest.TestCase):
+    """End at once in the app ends only the runner's process; what it copies with must not go on."""
+
+    def test_a_running_copy_ends_with_the_runner(self):
+        code = ("import sys\nfrom mqo.remote import own\n"
+                "own._run([sys.executable, '-c', 'import os, time; print(os.getpid(), flush=True); time.sleep(60)'], None, 60,"
+                " lambda p: print(p.pid, flush=True))")
+        runner = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True, cwd=REMOTE_DIR.parents[1])
+        self.addCleanup(runner.stdout.close)
+        self.addCleanup(runner.wait)
+        self.addCleanup(runner.kill)
+        from mqo.app.jobs import pid_alive
+
+        child = int(runner.stdout.readline())
+        self.assertTrue(pid_alive(child))
+        runner.kill()  # as taskkill /F: no cleanup runs
+        end = time.monotonic() + 10
+        while pid_alive(child) and time.monotonic() < end:
+            time.sleep(0.05)
+        self.assertFalse(pid_alive(child))
+
+    def test_output_and_exit_code_are_as_before(self):
+        done = own._run([sys.executable, "-c", "import sys; print(sys.stdin.read()); sys.exit(3)"], b"hello", 60)
+        self.assertEqual((done.returncode, done.stdout.strip()), (3, "hello"))
+
+
 class EndingTest(OwnBase):
+    @unittest.skipUnless(hasattr(signal, "SIGBREAK"), "Windows")
+    def test_ctrl_break_and_a_closed_console_stop_the_job(self):
+        self.host.job = "hang"
+        before = signal.getsignal(signal.SIGBREAK)
+        self.addCleanup(signal.signal, signal.SIGBREAK, before)
+        signal.signal(signal.SIGBREAK, signal.SIG_DFL)
+        looks = []
+
+        def at(stage, is_before):
+            if stage == "poll" and not is_before:
+                looks.append(1)
+                if len(looks) == 2:
+                    signal.raise_signal(signal.SIGBREAK)
+        self.ssh.at = at
+        lines, error = self.run_job()
+        self.assertIsInstance(error, KeyboardInterrupt)
+        self.assert_stopped(lines)
+        self.assertEqual(signal.getsignal(signal.SIGBREAK), signal.SIG_DFL)
+        with own._break_guard():
+            self.assertNotEqual(signal.getsignal(signal.SIGBREAK), signal.SIG_DFL)
+
+    @unittest.skipUnless(hasattr(signal, "SIGBREAK"), "Windows")
+    def test_the_apps_own_handler_for_a_stop_stays(self):
+        before = signal.getsignal(signal.SIGBREAK)
+        self.addCleanup(signal.signal, signal.SIGBREAK, before)
+        def handler(*_args):
+            pass
+        signal.signal(signal.SIGBREAK, handler)
+        with own._break_guard():
+            self.assertIs(signal.getsignal(signal.SIGBREAK), handler)
+        self.assertIs(signal.getsignal(signal.SIGBREAK), handler)
+
     def test_a_failed_job(self):
         self.host.job = "fail"
         lines, error = self.run_job()
@@ -495,7 +632,7 @@ class EndingTest(OwnBase):
 
     def test_the_limit(self):
         for name, value in (("max_hours", 0.1), ("max_total_usd", 0.05)):
-            with self.subTest(name), patch.object(own, "_hours", lambda job: 0.01):
+            with self.subTest(name), patch.object(own, "_hours", lambda job, size=None: 0.01):
                 self.host.job = "hang"
                 self.job["vast"].update({"max_hours": 4, "max_total_usd": 10, name: value})
                 lines, error = self.run_job()
@@ -709,6 +846,16 @@ class RefusalTest(OwnBase):
         self.refused(r"vast.ai did not answer \(HTTP 500\)")
         self.assertEqual(self.ssh.log, [])
 
+    def test_a_machine_that_an_optimizer_job_rented(self):
+        for label in ("mqo-flux-0123abcd", " mqo-mine"):
+            self.info["label"] = label
+            for dry in ({}, {"dry_run": True}):
+                with self.subTest(label=label, **dry):
+                    self.refused("was rented by an optimizer job", **dry)
+        self.assertEqual((self.ssh.log, self.out.exists()), ([], False))
+        self.info["label"] = "my mqo- box"
+        self.assertIsNone(self.run_job()[1])
+
     def test_the_cost(self):
         self.job["vast"]["max_total_usd"] = 0.1
         self.refused("Estimated cost exceeds max_total_usd")
@@ -723,7 +870,8 @@ class RefusalTest(OwnBase):
     def test_a_dry_run_only_asks_vast_ai(self):
         lines, error = self.run_job(dry_run=True)
         self.assertIsNone(error)
-        self.assertEqual((len(lines), len(self.requests), self.ssh.log, self.out.exists()), (1, 1, [], False))
+        self.assertEqual((len(lines), len(self.requests), self.ssh.log, self.out.exists()), (2, 1, [], False))
+        self.assertTrue(lines[1].startswith("[mqo] step: to upload: 1 file(s), 7 bytes"))
 
     def test_a_key_that_is_not_on_the_instance(self):
         denied = subprocess.CompletedProcess([], 255, "", "root@1.2.3.4: Permission denied (publickey).\n")

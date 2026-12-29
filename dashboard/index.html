@@ -1509,6 +1509,7 @@ input[type="range"] {
           <select id="job-target">
             <option value="local">local</option>
             <option value="vast">vast.ai ("vast")</option>
+            <option value="instance">My vast.ai instance ("instance")</option>
           </select>
         </div>
         <div class="field-row">
@@ -1663,6 +1664,10 @@ intricate clockwork owl perched on brass gears</textarea>
         <div class="opt-box">
           <h3 style="font-size: 14px; margin-bottom: 8px;">Vast.ai Target (<code class="mono">vast</code>)</h3>
           <div class="form-grid">
+            <div class="field-row">
+              <label for="job-vast-instance" class="field-label">Instance ID (only for "instance")</label>
+              <input type="number" id="job-vast-instance" min="1" step="1" value="">
+            </div>
             <div class="field-row">
               <label for="job-vast-gpus" class="field-label">GPU Names (comma-sep)</label>
               <input type="text" id="job-vast-gpus" value="RTX 5090">
@@ -3914,6 +3919,9 @@ intricate clockwork owl perched on brass gears</textarea>
       }
     };
 
+    // Kept as it is, also when it is missing or wrong: the engine refuses the job then and does not run it elsewhere.
+    if (job.target === 'instance') job.vast.instance_id = numOr('job-vast-instance', null);
+
     const jsonText = JSON.stringify(job, null, 2);
     $('job-json-textarea').value = jsonText;
 
@@ -3933,8 +3941,11 @@ intricate clockwork owl perched on brass gears</textarea>
       });
       if (!job || job.schema !== 'mqo/1' || job.kind !== 'job') return;
 
+      // A draft for somewhere this page does not know is left alone: it must not turn into a job for this PC or a rental.
+      if (job.target && ['local', 'vast', 'instance'].indexOf(job.target) === -1) return;
+
       if (job.name) $('job-name').value = job.name;
-      if (job.target === 'local' || job.target === 'vast') $('job-target').value = job.target;
+      if (job.target) $('job-target').value = job.target;
       if (job.model && job.model.source) $('job-model-source').value = job.model.source;
       if (job.workflow) $('job-workflow').value = job.workflow;
       $('job-model-node').value = job.model_node ? String(job.model_node) : '';
@@ -3998,6 +4009,7 @@ intricate clockwork owl perched on brass gears</textarea>
       const va = job.vast;
       if (va && typeof va === 'object') {
         if (Array.isArray(va.gpu_names)) $('job-vast-gpus').value = va.gpu_names.join(', ');
+        setVal('job-vast-instance', va.instance_id);
         setVal('job-vast-vram', va.min_vram_gb);
         setVal('job-vast-dph', va.max_dph);
         setVal('job-vast-total-usd', va.max_total_usd);
@@ -4540,6 +4552,7 @@ intricate clockwork owl perched on brass gears</textarea>
       try { localStorage.removeItem('mqo_job_draft'); } catch (e) {}
       $('job-name').value = 'flux2-klein-9b-mix';
       $('job-target').value = 'local';
+      $('job-vast-instance').value = '';
       $('job-model-source').value = 'hf:black-forest-labs/FLUX.2-klein-9B/flux-2-klein-9b.safetensors';
       $('job-workflow').value = 'workflows/flux2klein_calib.json';
       $('job-model-node').value = '';

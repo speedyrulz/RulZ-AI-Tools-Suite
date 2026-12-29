@@ -20,6 +20,9 @@ LEFT = f"Your instance {MINE} was left running; it keeps costing money until you
 UNSURE = f"Could not confirm that the job on your instance {MINE} has stopped\n"
 
 
+REAL_LABEL = jobs.JobManager._own_label
+
+
 def no_network(*_a, **_k):
     raise AssertionError("a test reached the vast.ai account")
 
@@ -47,7 +50,7 @@ class Base(unittest.TestCase):
         self.data = Path(tmp.name).resolve()
         (self.data / "settings.json").write_text(json.dumps({"python": sys.executable, "max_local": 1}),
                                                  encoding="utf-8")
-        self.procs, self.stops, self.stop_answers, self.destroyed = [], [], [], []
+        self.procs, self.stops, self.stop_answers, self.destroyed, self.labels = [], [], [], [], {}
 
         def popen(cmd, **kwargs):
             self.procs.append(FakeProc(cmd, **kwargs))
@@ -60,6 +63,7 @@ class Base(unittest.TestCase):
         for patcher in (mock.patch.object(jobs.subprocess, "Popen", popen),
                         mock.patch.object(jobs.JobManager, "_run_own_stop", own_stop),
                         mock.patch.object(jobs, "OWN_STOP_WAIT_S", 0),
+                        mock.patch.object(jobs.JobManager, "_own_label", staticmethod(lambda i: self.labels.get(i, ""))),
                         mock.patch.object(vastacct, "_call", no_network)):
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -119,6 +123,50 @@ class ReadingTest(unittest.TestCase):
         self.assertNotIn("instance", info)
         self.assertTrue(jobs.parse_log(UNSURE)["own_unconfirmed"])
         self.assertNotIn("error", jobs.parse_log(f"[mqo-app] own-stop: {UNSURE}[mqo-app] own-stop: mqo: error: x\n"))
+
+
+class CostTest(Base):
+    def test_the_cost_of_an_earlier_run_on_the_same_instance_is_not_this_ones(self):
+        rec = self.run_job()
+        folder = Path(rec["run_dir"])
+        folder.mkdir(parents=True)
+        self.log(rec, OFFER)  # its run folder is /root/mqo-own/0123abcd
+        for run_id, shown in (("89abcdef", None), (None, None), ("0123abcd", 0.7)):
+            jobs.write_json(folder / "remote_run.json", {"instance_id": MINE, "run_id": run_id, "cost_usd": 0.7})
+            self.assertEqual(self.m.summary(rec).get("cost_final"), shown, run_id)
+
+
+class RentalLabelTest(Base):
+    def test_a_machine_an_optimizer_job_rented_is_not_the_users_own(self):
+        self.labels[MINE] = "mqo-flux-0123abcd"
+        for args in ((), ("--dry-run",), ("--force-local",)):
+            with self.subTest(args), self.assertRaisesRegex(ValueError, "was rented by an optimizer job"):
+                self.run_job(None, *args)
+        path = self.job_file()
+        with self.assertRaisesRegex(ValueError, "was rented by an optimizer job"):
+            self.m.submit("calibrate", [str(path)], job_file=str(path))
+        self.assertEqual((self.m.jobs, self.procs, list(self.m.jobs_dir.iterdir()), self.m.own_instances()), ({}, [], [], set()))
+
+    def test_a_label_of_the_users_is_fine_and_is_asked_again_later(self):
+        self.labels[MINE] = "my box"
+        rec = self.run_job()
+        self.assertEqual(rec["status"], "running")
+        self.end(rec)
+        self.labels[MINE] = "mqo-flux-0123abcd"
+        self.m._labels[MINE] = (time.monotonic() - 31, "my box")
+        with self.assertRaisesRegex(ValueError, "was rented by an optimizer job"):
+            self.run_job()
+
+    def test_without_an_answer_from_vast_ai_nothing_runs_on_it(self):
+        with mock.patch.object(jobs.JobManager, "_own_label", side_effect=vastacct.VastAccountError("HTTP 500")):
+            with self.assertRaisesRegex(ValueError, "vast.ai did not say what instance 4711 is.*HTTP 500"):
+                self.run_job()
+            self.assertEqual(self.m.jobs, {})
+            self.assertEqual(self.run_job(None, "--force-local")["target"], "local")  # this PC does the work
+
+    def test_the_label_comes_from_the_account(self):
+        with mock.patch.object(vastacct, "instances", return_value=[{"id": 1, "label": "x"}, {"id": MINE, "label": "mqo-a"}]):
+            self.assertEqual([REAL_LABEL(MINE), REAL_LABEL(5)], ["mqo-a", ""])
 
 
 class SubmitTest(Base):
@@ -329,11 +377,13 @@ class NeverDestroyedTest(Base):
         self.m.summary(from_log)
         jobs.write_json(self.m.jobs_dir / rec["id"] / jobs.OWN_STATE, {"instance_id": 13, "state": "ended"})
         gone, account = self.account()
-        for own in (MINE, str(MINE), 12, 13):
+        for own in (MINE, str(MINE), 13):
             with self.assertRaisesRegex(ValueError, "your own"):
                 self.m._vast_destroy(account, own)
+        # A log also holds what a rented machine printed: it cannot make a rental the user's own.
+        self.m._vast_destroy(account, 12)
         self.m._vast_destroy(account, 99)
-        self.assertEqual(gone, [99])
+        self.assertEqual(gone, [12, 99])
 
     def rental(self, **more):
         path = self.data / "rent.json"
@@ -353,16 +403,28 @@ class NeverDestroyedTest(Base):
             self.m._vast_cleanup(rec["id"], rounds=1, wait_s=0)
         self.assertEqual(gone, [8])
 
-    def test_an_instance_without_a_start_date_is_left_unless_the_job_logged_it(self):
+    def test_a_rental_without_a_start_date_counts_as_started_with_its_job(self):
+        own = self.run_job()  # MINE is the user's own
         rec = self.rental()
         self.m._vast_instances = lambda _va: [{"id": 7, "label": "mqo-rent-0123abcd", "start_date": None},
-                                              {"id": 8, "label": "mqo-rent-4567abcd"}]
+                                              {"id": 8, "label": "mqo-rent-4567abcd"},
+                                              {"id": 9, "label": "mqo-other-4567abcd"}, {"id": 10, "label": None},
+                                              {"id": MINE, "label": "mqo-rent-89ababcd"}]
+        self.m._vast_destroy = lambda _va, i: self.destroyed.append(i)
+        self.m._vast_cleanup(rec["id"], rounds=1, wait_s=0)
+        self.assertEqual((self.destroyed, rec["cleanup"]["state"]), ([7, 8], "done"))
+        self.assertEqual(self.m.get(own["id"])["own_instance"], MINE)
+
+    def test_such_a_rental_waits_while_a_new_run_of_the_job_has_not_logged_its_own(self):
+        rec = self.rental()
+        new = self.m.submit("run", rec["args"], job_file=rec["job_file"])
+        self.m._vast_instances = lambda _va: [{"id": 7, "label": "mqo-rent-0123abcd", "start_date": None}]
         self.m._vast_destroy = lambda _va, i: self.destroyed.append(i)
         self.m._vast_cleanup(rec["id"], rounds=1, wait_s=0)
         self.assertEqual((self.destroyed, rec["cleanup"]["state"]), ([], "cut short"))
-        self.log(rec, "Vast instance 7 created (mqo-rent-0123abcd)\n")
+        self.log(new, "Vast instance 7 created (mqo-rent-0123abcd)\n")  # it is the new run's
         self.m._vast_cleanup(rec["id"], rounds=1, wait_s=0)
-        self.assertEqual(self.destroyed, [7])
+        self.assertEqual((self.destroyed, rec["cleanup"]["state"]), ([], "done"))
 
 
 class AccountViewTest(Base):
