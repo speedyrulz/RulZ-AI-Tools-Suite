@@ -9,6 +9,7 @@ from pathlib import Path
 
 from . import SCHEMA, calibrate, comfy_env
 from .inspect_model import file_sha256, list_layers, quantizable, read_json, write_json
+from .workflow import _REMOTE_PREFIXES, tidy_sources
 
 
 _LOCAL_PATH_KEYS = (("local", "comfy_root"), ("output", "dir"), ("output", "model_dir"))
@@ -44,7 +45,7 @@ def load_job(job_path) -> tuple[dict, Path]:
     if not isinstance(job, dict) or job.get("kind") != "job":
         raise ValueError(f"{job_path} is not a job.json (kind != 'job')")
     check_local_paths(job)
-    return job, job_path.resolve().parent
+    return tidy_sources(job), job_path.resolve().parent
 
 
 def run_dir_for(job: dict, job_dir) -> Path:
@@ -74,9 +75,6 @@ def local_settings(job: dict) -> tuple[Path, object]:
     root = Path(loc["comfy_root"]) if loc.get("comfy_root") else comfy_env.default_root()
     dev = loc.get("cuda_device")
     return root, ("cpu" if dev is None else dev)
-
-
-_REMOTE_PREFIXES = ("hf:", "hf-bucket:", "civitai:", "http://", "https://")
 
 
 def _absolute_sources(job: dict, job_dir) -> dict:

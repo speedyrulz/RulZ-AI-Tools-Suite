@@ -64,5 +64,5 @@ Real measurements, renders and rentals need the owner's yes first, with the esti
 
 ## 4. Ship
 
-A sync changes Model Merger, so it gets a version bump and a wiki entry like any other change (`.claude/ship.json`,
-component `model-merger`). Say in the pull request which engine version it went from and to, and what was not tested.
+A sync changes Model Merger, so it gets a version bump and a wiki entry like any other change (the `ship-app`
+skill, app `model-merger`). Say in the pull request which engine version it went from and to, and what was not tested.
