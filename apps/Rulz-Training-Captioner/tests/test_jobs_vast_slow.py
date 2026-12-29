@@ -376,6 +376,14 @@ def test_a_machine_that_stands_still_for_good_is_slow():
     assert 1300 < next(t for t in range(1300, 2000, 30) if d.look(t, {"model.gguf": int(25e6 * 280)}, True)) <= 1660
 
 
+def test_the_speed_that_is_named_is_the_one_that_decided():
+    d = load()
+    assert feed(d, 0, 301, 2e6, step=30) is None
+    d.look(1330.0, {"model.gguf": 600_000_000}, True)
+    assert d.look(1360.0, {"model.gguf": 600_000_000}, True)
+    assert d.speed(1360.0) == 480e6 / 300 and d.rate == 120e6 / 120  # (over 300 seconds, and over the last 120)
+
+
 def test_a_new_file_and_a_gap_begin_the_measuring_again():
     d = load()
     assert feed(d, 0, 321, 1e6) is None
