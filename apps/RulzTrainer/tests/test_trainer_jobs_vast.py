@@ -2325,7 +2325,7 @@ def slow_then_fine(h):
     replaced(h, got)
     assert h.w.kills == [555] and TOO_SLOW in notes(got), got
     says = [e for e in got[1] if e["event"] == "progress" and "Downloading the model: " in e["text"]]
-    assert says and any(0 < e["done"] < 100 and e["total"] == 100 for e in says), got
+    assert says and not any("done" in e or "total" in e for e in says), got  # (the launcher takes them for steps)
     first, second = json.loads((h.w.home / "rentals.json").read_text(encoding="utf-8"))["rentals"]
     # (its contract costs $0.60 an hour, more than the offer said; its traffic counts in full)
     used = 20 - second["limits"]["most"]

@@ -1099,9 +1099,9 @@ class Rented(jt.Train):
         job = self.job
         stage = str((rec or {}).get("stage") or "training")
         if view["step"] == "run" and rec and rec.get("state") == "running" and stage.startswith(DOWNLOADING):
-            _, have, size = piece(stage)  # (the send's own text counts steps once pictures were cached)
-            much = {} if have is None or not size else {"done": min(100, round(have / size * 100)), "total": 100}
-            job.progress(f"Rented machine: {stage}", **much)
+            # (no `done` and `total`: the launcher shows them as steps of the training. The send's own text counts steps
+            # once pictures were cached)
+            job.progress(f"Rented machine: {stage}")
             return
         if view["step"] == "run" and rec and rec.get("state") == "running" and rec.get("total") and \
                 not stage.startswith("caching") and (rec.get("step") or stage.startswith("training")):
