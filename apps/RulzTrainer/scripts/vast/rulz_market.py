@@ -1038,11 +1038,11 @@ def price_problem(per_hour, limits: dict) -> tuple[str, str]:
     return "", ""
 
 
-def offer_problem(o: Offer, limits: dict, ignored=()) -> tuple[str, str]:
+def offer_problem(o: Offer, limits: dict, ignored=(), slow=()) -> tuple[str, str]:
     """(code, why) when this offer may not be rented within the approval, ("", "") when it may. A price that vast.ai
-    does not show never fits. Codes: type, gone, count, gpu, machine, ignored, disk, duration, disk-price,
-    traffic-price,
-    traffic, price-unknown, price, cost."""
+    does not show never fits. `slow`: the machines the caller found too slow, [{"machine", "host"}]; they and the others
+    of their hosts are left out (None: not known). Codes: type, gone, count, gpu, machine, ignored, slow, disk, duration,
+    disk-price, traffic-price, traffic, price-unknown, price, cost."""
     if o.type != "ask":
         return "type", "it is not an on-demand offer"
     if not o.rentable:
@@ -1055,6 +1055,8 @@ def offer_problem(o: Offer, limits: dict, ignored=()) -> tuple[str, str]:
         return "machine", "vast.ai does not say which machine it is, so the ignored list cannot be checked"
     if o.machine_id in ignored:
         return "ignored", "the machine is on your ignored list"
+    if any(o.machine_id == x["machine"] or (o.host_id and o.host_id == x["host"]) for x in slow):
+        return "slow", "this machine, or another one of its host, was too slow before"
     if o.disk_space is not None and o.disk_space < limits["disk"]:
         return "disk", f"it has only {o.disk_space:.0f} GB of disk"
     if o.duration_days is not None and o.duration_days * 1440 < limits["cap"]:
@@ -1070,13 +1072,13 @@ def offer_problem(o: Offer, limits: dict, ignored=()) -> tuple[str, str]:
     return price_problem(o.dph_total, limits)
 
 
-def choose_offer(offers, limits: dict, ignored=()) -> dict:
+def choose_offer(offers, limits: dict, ignored=(), slow=()) -> dict:
     """The offer to rent within the approval, from offers searched with the approval's disk (their price includes it):
     {"offer": Offer or None, "worst": the most it can cost or None, "refused": [{"offer", "machine", "gpu", "code",
     "why"}]}. The cheapest that fits, or a favorite that fits and costs at most 15% more (pick_offer)."""
     fits, refused = [], []
     for o in offers:
-        code, why = offer_problem(o, limits, ignored)
+        code, why = offer_problem(o, limits, ignored, slow)
         if code:
             refused.append({"offer": o.id, "machine": o.machine_id, "gpu": o.gpu_name, "code": code, "why": why})
         else:
@@ -1475,11 +1477,12 @@ class Market:
         here, so the Rent GPUs tab, the send dialog's rent and the command line all skip ignored machines."""
         return search(self.api, self.prefs()["filters"] if filters is None else filters, template)
 
-    def choose(self, limits: dict, filters=None) -> dict:
+    def choose(self, limits: dict, filters=None, slow=()) -> dict:
         """One search within an approval (approval_limits) and choose_offer()'s answer for it. `filters`: the caller's
         own wishes (a region, a download speed); what the approval says goes over them. Raises MarketError when the
         search
-        fails or the ignored list cannot be read (it could hold the machine that would be picked)."""
+        fails or the ignored list cannot be read (it could hold the machine that would be picked). `slow`: as
+        offer_problem()'s; the ignored list is never changed by it."""
         wanted = clean_filters(dict(filters or {}, type="ask", num_gpus="1", gpu_name=list(limits["gpus"]),
                                     disk=limits["disk"], sort="price_up", unavailable=False))
         if wanted["disk"] != limits["disk"]:  # (the prices would be for another disk than the one that is rented)
@@ -1489,7 +1492,7 @@ class Market:
         found = self.search(wanted)
         if found.machines_error:
             raise MarketError(f"{found.machines_error} Nothing is rented without it.", "machines", True)
-        return choose_offer([*found, *found.hidden], limits, {o.machine_id for o in found.hidden})
+        return choose_offer([*found, *found.hidden], limits, {o.machine_id for o in found.hidden}, slow)
 
     def machines(self) -> tuple[list[dict], list[dict], str]:
         """The ignored and favorite machines (newest first) and the read error."""

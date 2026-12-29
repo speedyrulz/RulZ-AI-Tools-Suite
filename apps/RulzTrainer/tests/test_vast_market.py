@@ -1469,3 +1469,32 @@ def test_rent_refuses_a_machine_ignored_since_the_results_were_shown(world, monk
     rulz_machines.unignore(5)
     world.vast.instances = {555: inst_row(555, label="x", dph_total=0.5)}
     assert rent_it(world, disk=200)["id"] == 555
+
+
+def test_slow_machines_and_their_hosts_are_left_out():
+    limits = mk.approval_limits({"gpus": ["RTX 4090"], "pricePerHour": 1, "hours": 2, "diskGb": 100, "mostTraffic": 5,
+                                 "lookHours": 0, "mostCost": 20}, 10, 1)
+    rows = [offer_row(1), offer_row(2, machine_id=50), offer_row(3, machine_id=7, host_id=8, dph_total=0.9),
+            offer_row(4, machine_id=9, host_id=None, dph_total=0.95)]
+    offers = [mk.parse_offer(r, "ask") for r in rows]
+    assert mk.choose_offer(offers, limits)["offer"].id == 1
+    slow = [{"key": "k", "machine": 5, "host": 6}, {"key": "l", "machine": None, "host": None}]
+    got = mk.choose_offer(offers, limits, slow=slow)
+    assert got["offer"].id == 3, "neither the machine nor another one of its host"
+    assert [(r["offer"], r["code"]) for r in got["refused"]] == [(1, "slow"), (2, "slow")]
+    got = mk.choose_offer(offers, limits, slow=[*slow, {"machine": 7, "host": 8}])
+    assert got["offer"].id == 4, "a host that vast.ai does not name is nobody's"
+    # (a slow machine that would also cost too much says nothing about the money that is left)
+    assert mk.offer_problem(offers[0], dict(limits, most=0.1), slow=slow)[0] == "slow"
+
+
+def test_choose_hands_the_slow_machines_on(monkeypatch, tmp_path):
+    monkeypatch.setenv("RULZ_VAST_MACHINES_FILE", str(tmp_path / "vast-machines.json"))
+    vast = Vast()
+    vast.offers = [offer_row(1), offer_row(2, machine_id=7, host_id=8, dph_total=0.9)]
+    market = mk.Market(home=tmp_path, api=mk.Api(opener=vast, key=KEY, sleep=lambda s: None))
+    limits = mk.approval_limits({"gpus": ["RTX 4090"], "pricePerHour": 1, "hours": 2, "diskGb": 100, "mostTraffic": 5,
+                                 "lookHours": 0, "mostCost": 20}, 10, 1)
+    assert market.choose(limits)["offer"].id == 1
+    assert market.choose(limits, slow=[{"machine": 5, "host": 6}])["offer"].id == 2
+    assert not (tmp_path / "vast-machines.json").exists(), "the user's own list stays as it is"

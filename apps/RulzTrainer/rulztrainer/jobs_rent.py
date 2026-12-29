@@ -43,6 +43,7 @@ LATE = 1200.0  # seconds after the approved hours in which files may still be fe
 CUT_WAIT = 150.0  # seconds a copy that was ended may need to be over (a short question to the machine has 120)
 CLOCK = 60.0  # seconds this PC's clock may be set back by without a word: it is corrected a little now and then
 STOP_NOTE = "stop.json"  # in .work: {"key", "at"}, when this job was first stopped (wall clock)
+SLOW_NOTE = "slow.json"  # in .work: {"machines": [{"key", "machine", "host"}]}, the machines this step found too slow
 DELETE_BY = 1140.0  # seconds after that until a delete is given up for a stop (9 minutes): the runner waits 30 in all
 SETTLED = ("stopped", "deleted", "none")
 FIELDS = ("label", "state", "instance", "gpu", "pricePerHour", "diskPerDay", "mostTraffic", "startedAt", "timerEndsAt")
@@ -213,6 +214,43 @@ def resumed(job: rj.Job) -> None:
         (job.out / ".work" / STOP_NOTE).unlink(missing_ok=True)
     except OSError as e:
         log(f"the time of an earlier Stop could not be removed: {e}")
+
+
+def number(v) -> int | None:
+    return v if type(v) is int and v > 0 else None
+
+
+def slow_ones(job: rj.Job) -> list[dict]:
+    """The machines this step found too slow, by an earlier start of it too: {"key", "machine", "host"}, None for a number
+    that vast.ai did not say. A list that cannot be read is empty: then they are measured again."""
+    if getattr(job, "_slow", None) is None:
+        rows = (jc.read_json(job.out / ".work" / SLOW_NOTE) or {}).get("machines")
+        job._slow = [{"key": x["key"], "machine": number(x.get("machine")), "host": number(x.get("host"))}
+                     for x in (rows if isinstance(rows, list) else ()) if isinstance(x, dict) and isinstance(x.get("key"), str)]
+    return job._slow
+
+
+def is_slow(job: rj.Job, key: str) -> bool:
+    return any(x["key"] == key for x in slow_ones(job))
+
+
+def add_slow(job: rj.Job, key: str, machine, host) -> None:
+    """Written down before the machine is ended: a Resume goes on with that."""
+    if not is_slow(job, key):
+        _keep_slow(job, [*slow_ones(job), {"key": key, "machine": number(machine), "host": number(host)}])
+
+
+def drop_slow(job: rj.Job, key: str) -> None:
+    """The run on this machine trains after all: it is not given up."""
+    _keep_slow(job, [x for x in slow_ones(job) if x["key"] != key])
+
+
+def _keep_slow(job: rj.Job, rows: list[dict]) -> None:
+    job._slow = rows  # (this command knows it also when the file cannot be written)
+    try:
+        jc.write_json(job.work / SLOW_NOTE, {"machines": rows})
+    except OSError as e:
+        log(f"the list of slow machines could not be written: {e}")
 
 
 def rentals(job: rj.Job) -> "Rentals":
@@ -401,6 +439,14 @@ class Rentals:
             log(f"{type(e).__name__}: {e}")
             return False
 
+    def price_known(self, key: str) -> bool:
+        """The app has checked the price of this machine's contract. (False as well when its record cannot be read.)"""
+        try:
+            return bool((self.m._flow_send(key) or {"flow": {}})["flow"].get("price_ok"))
+        except (Exception, SystemExit) as e:  # noqa: BLE001
+            log(f"{type(e).__name__}: {e}")
+            return False
+
     def in_use(self, key: str, ask: bool = False) -> bool:
         """The user took this machine back (they started it after it was at rest) and something of their own goes on there, by
         what the app's own idle check looks at: a send, a run that this rental's send did not start, one that waits for this
@@ -496,10 +542,10 @@ class Rentals:
     def look(self, instance: int) -> dict:
         return self.fleet.poll(self.fleet.read()["instances"].get(str(instance)) or {"id": instance})
 
-    def stop_run(self, rec: dict) -> None:
+    def stop_run(self, rec: dict, kill: bool = False) -> None:
         """The Trainer's Stop for this run on its own machine. (Fleet.stop_run looks for the name on every machine, and by
-        a machine's number it stops whatever runs there.) It needs no lock."""
-        done = self.target(rec["instance"]).agent("stop", "--job", rec["job"], retry=False)
+        a machine's number it stops whatever runs there.) It needs no lock. `kill`: ended at once, without its last save."""
+        done = self.target(rec["instance"]).agent("stop", *(["--kill"] if kill else []), "--job", rec["job"], retry=False)
         if done.returncode != 0:
             raise RuntimeError((done.stderr or b"").decode("utf-8", "replace").strip() or "the machine did not take the stop")
         self.fleet.update_run(rec["key"], lambda r: r.update(stopped_by_user=True))

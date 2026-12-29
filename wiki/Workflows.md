@@ -49,9 +49,10 @@ Training Captioner 2.15.0 or newer) and rents a machine of its own, before the t
 - **You type a spending limit** for each workflow when you approve it. Nothing is rented that could go past it while it runs.
   With two machines it has to cover both at their most expensive. A second captioning machine, after a **Stop** and **Resume** or
   in place of one that was too slow, may use money that was meant for the training; the training is then refused, and the limit still holds.
-- **A captioning machine with a slow connection is replaced.** What vast.ai lists is not always what a machine really gets. The run
-  page shows how much of the model is there and about how long it still takes. When that is far too long, the machine is deleted
-  and another one is rented, twice at most and within your limit. The page names the slow machine, so you can ignore it.
+- **A machine with a slow connection is replaced**, for captioning and (Trainer 5.35.0 or newer) for training. What vast.ai lists is
+  not always what a machine really gets. The run page shows how much of the model is there. When the download would take far too
+  long, the machine is deleted and another one is rented, twice at most and within your limit. The page names the slow machine, so
+  you can ignore it. A training that has begun is never ended for this.
 - **For captioning, smaller copies of the pictures leave this PC**, under numbers instead of their file names, with the prompt and
   the trigger word.
 - **The machine ends by itself.** It has its own timer, so it stops when its hours are used up, even when this PC is off. In the

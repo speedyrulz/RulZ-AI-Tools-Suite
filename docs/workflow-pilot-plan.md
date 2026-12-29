@@ -11,7 +11,8 @@ machine: one that runs out of its hours, and one left stopped because a file is 
 machine, is built (launcher 1.64.0, Captioner 2.15.0). The Captioner's command was tried on four rented RTX 3090 on 2026-12-29, for
 $0.43 together: a stop during the download, a machine whose hour ran out, and one run to the end (10 pictures, 20 minutes) that
 replaced a machine that was too slow by itself. All four were deleted by the command. Not tried on a real machine: the caption
-step started from the window, a whole workflow with both rentals, and a machine that is stopped instead of deleted.
+step started from the window, a whole workflow with both rentals, and a machine that is stopped instead of deleted. Since Trainer 5.35.0
+a training machine that is far too slow is replaced as well (the rules are in `workflow-steps.md`), tried on the pretend vast.ai only.
 
 The pilot is the first step towards **RulZ AI Studio**, one app that holds every tool as a module. It builds **one
 fixed, fully automated workflow**: collect pictures, prepare them, caption them, train a LoRA on them and test it. You set it up
