@@ -62,7 +62,11 @@ rem Close the launcher. Then a launcher with nothing installed, for the Start he
 node tools\screenshots\make_demo_launcher_profile.mjs R:\launcher-fresh "R:\Programs\RulZ AI Tools" --installed none --theme dark
 start "" node_modules\electron\dist\electron.exe . --user-data-dir=R:\launcher-fresh --remote-debugging-port=9361 --force-device-scale-factor=1
 node tools\screenshots\cdp_capture.mjs tools\screenshots\launcher-start-here.plan.json
+rem The Workflows window with its made-up runs (docs/screenshots/workflows-*.png), in a hidden Chrome; no launcher needed:
+node tools\screenshots\capture_workflows.mjs tools\screenshots\workflows.plan.json
 ```
+
+A minimized window is never drawn, so with `RULZ_BACKGROUND=1` set the pictures of the launcher hang. Unset it for these starts.
 
 Run from the suite's root, after the apps' catalog images are in place (the cards show them).
 `make_demo_launcher_profile.mjs` writes the profile that `--user-data-dir` starts the launcher with (a new folder each

@@ -202,16 +202,37 @@ describe('the install dialog', () => {
   })
 })
 
+describe('the top bar', () => {
+  const shown = async (settings: Record<string, unknown> | null): Promise<boolean> => {
+    const { useApps } = await load('stores/apps')
+    useApps.setState({ settings })
+    const { TopBar } = await load('components/TopBar')
+    const nothing = (): void => undefined
+    await draw(TopBar, { query: '', onQuery: nothing, onHome: nothing, onSettings: nothing, onGpu: nothing, onMaintenance: nothing, onRentals: nothing, onNews: nothing, searchRef: { current: null }, onSearchKeyDown: nothing, onSearchFocus: nothing, onSearchBlur: nothing })
+    return page.body.all('button').some((b) => b.attributes.title === 'Open the Workflows window')
+  }
+  it('has the Workflows button from the start', async () => expect(await shown({ theme: 'dark' })).toBe(true))
+  it('leaves it out when it was turned off in Settings', async () => expect(await shown({ theme: 'dark', workflowsPreview: false })).toBe(false))
+  it('leaves it out until the settings are read', async () => expect(await shown(null)).toBe(false))
+})
+
 describe('Settings', () => {
-  async function settings(token: Record<string, unknown>): Promise<void> {
+  async function settings(token: Record<string, unknown>, more: Record<string, unknown> = {}): Promise<void> {
     answers = { 'github:tokenStatus': token, 'github:setToken': { saved: false, rejected: false, unreadable: false } }
     const { useApps } = await load('stores/apps')
-    useApps.setState({ settings: { installRoot: 'D:\\apps', theme: 'dark', trayMode: false } })
+    useApps.setState({ settings: { installRoot: 'D:\\apps', theme: 'dark', trayMode: false, ...more } })
     const { SettingsDialog } = await load('components/SettingsDialog')
     await draw(SettingsDialog, { onClose: () => undefined })
   }
   const removed = (): number => calls.filter((c) => c[0] === 'github:setToken').length
 
+  it.each([[undefined, 'true'], [true, 'true'], [false, 'false']])('shows Workflows as on unless it was turned off (%s)', async (saved, on) => {
+    await settings({ saved: false, rejected: false, unreadable: false }, { workflowsPreview: saved })
+    const row = page.body.all('button').filter((b) => b.attributes['aria-label'] === 'Workflows')
+    expect(row.map((b) => b.attributes['aria-checked'])).toEqual([on])
+    await click(row[0])
+    expect(calls.filter((c) => c[0] === 'settings:update').map((c) => c[1])).toEqual([{ workflowsPreview: on !== 'true' }])
+  })
   it('names the default install folder box', async () => {
     await settings({ saved: false, rejected: false, unreadable: false })
     const label = page.body.all('label').find((l) => l.textContent === 'Default install folder')!

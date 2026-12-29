@@ -1,6 +1,7 @@
 # Workflow pilot: plan
 
-Written 2026-12-20. Status: stage 0 is done, the owner approved the drawings on the same day. Stage 1, the
+Written 2026-12-20. Status: every stage is built and released; stage 6 came with launcher 1.65.0, where **Workflows** is on for
+everyone. What comes next is in `workflow-creator-needs.md`. How it went: stage 0 is done, the owner approved the drawings on the same day. Stage 1, the
 runner, is built (launcher 1.51.0) and described in `workflow-runner.md`. Stage 2, the apps' step commands, is built
 (launcher 1.52.0) and described in `workflow-steps.md`; they have run through the runner with pretend models only, no
 real model, GPU or rental yet. Stage 3, the window, is built (launcher 1.53.0, behind the setting **Workflows (preview)**).
@@ -107,7 +108,7 @@ Each stage is shipped by itself and useful by itself.
 | 3. The window | All screens, in the new look. **Built 2026-12-21** (launcher 1.53.0, behind the setting Workflows (preview)): tested with a pretend `window.flow` and pretend steps; not yet seen in the real launcher | A look at it |
 | 4. First real run on this PC | A small set from start to finish. **Done 2026-12-25**: see "Stage 4: the first real run" below | **A yes to use the GPU**: which card, how long |
 | 5. vast.ai | Everything that rents, stops or deletes a machine; then captioning, training and testing on a rental | **A yes to rent**, with a limit |
-| 6. Release | Wiki, release, and a list of what the Workflow Creator needs | Nothing |
+| 6. Release | Wiki, release, and a list of what the Workflow Creator needs. **Done** (launcher 1.65.0): the button is on for everyone, the list is `workflow-creator-needs.md` | Nothing |
 
 Stages 2 and 3 can run side by side after stage 1.
 
