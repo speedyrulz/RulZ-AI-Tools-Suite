@@ -286,7 +286,7 @@ class Download:
         self.began, self.asked = began, None
         self.done, self.first = 0.0, 0  # bytes that are there, and those of llama.tgz: it is removed once it is unpacked
         self.known = False  # whether the last look said how much is there
-        self.rate = self.last = None  # bytes per second now, and the last ones that were measured
+        self.rate = self.last = None  # bytes per second now, and the last ones that were measured or judged by
         self.file, self.seen = None, deque()  # the file that comes now: (time, bytes) of the looks at it without a gap
         self.late = 0
         self.gap = self.idle = None  # since when it does not answer, and since when it has downloaded nothing
@@ -337,7 +337,8 @@ class Download:
             self.rate = self.last = now
         if long is None:  # (a file that just began is measured first, also when the time is over)
             return False
-        left = self.left(max(now, long))  # (the better one: a pause may be over, or have just begun)
+        self.last = max(now, long)  # (the better one: a pause may be over, or have just begun)
+        left = self.left(self.last)
         self.late = self.late + 1 if t + left > self.began + self.most and left > NEARLY else 0
         return self.late >= LATE or (over and left > NEARLY)
 
