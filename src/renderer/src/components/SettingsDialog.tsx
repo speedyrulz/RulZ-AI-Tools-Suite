@@ -3,6 +3,7 @@ import { useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboard
 import { jobAppOn, jobNotificationsOn, JOB_APPS, appNameOf } from '@shared/jobNews'
 import { acceleratorFromKey, acceleratorLabel } from '@shared/accelerator'
 import type { AppInfo, GitHubLimitStatus, GitHubTokenStatus, KeyName, KeyResult, KeysStatus, KeyStatus } from '@shared/ipc'
+import { workflowsOn } from '@shared/flow/settings'
 import { moneyWarningOn } from '@shared/rentals'
 import { TRAY_MEMORY_MB } from '@shared/tray'
 import { NOTIFY_HINT, NOTIFY_LABEL, mutedAfter } from '../lib/jobNews'
@@ -126,9 +127,9 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
           <JobNotifications />
           <ShortcutField value={settings.quickLaunchKey ?? null} onSave={(key) => update({ quickLaunchKey: key })} />
           <Toggle
-            label="Workflows (preview)"
-            hint="Shows the Workflows button, which opens the Workflows window of RulZ AI Studio: one workflow collects pictures, prepares and captions them, trains a LoRA and tests it. Not yet tried with real models."
-            checked={settings.workflowsPreview === true}
+            label="Workflows"
+            hint="Shows the Workflows button, which opens the Workflows window of RulZ AI Studio: one workflow collects pictures, prepares and captions them, trains a LoRA and tests it. Off: only the button is hidden, a workflow that runs goes on."
+            checked={workflowsOn(settings.workflowsPreview)}
             onChange={(v) => void act(() => update({ workflowsPreview: v }))}
           />
           <Toggle

@@ -1,18 +1,18 @@
-# Workflows (preview)
+# Workflows
 
 A workflow runs several RulZ apps one after the other, without their windows: it collects pictures, lets you look at them,
 prepares and captions them, checks the dataset, trains a LoRA and tests it. You set it up once, approve it, and it works in
 the background, also while the launcher is closed. It stops and waits for you where you asked to look.
 
-**This is a preview** (since launcher 1.53.0). Everything can run on this PC. Since launcher 1.62.0 the training and the test
-can also run on a rented vast.ai machine; it has been tried on real machines since,
-including a **Stop** and a **Resume** in the middle of a training. Since launcher 1.64.0 the captions can be written on a
-rented machine too.
+Everything can run on this PC. The captions, the training and the test can also run on
+[rented vast.ai machines](#training-on-a-rented-machine), within a spending limit you type.
 
-## Turning it on
+![Setting up a workflow](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/docs/screenshots/workflows-setup.png)
 
-1. Open the launcher's **Settings** and turn on **Workflows (preview)**.
-2. A **Workflows** button appears in the top bar. It opens the Workflows window.
+## Opening it
+
+The **Workflows** button in the launcher's top bar opens the Workflows window. To hide the button, turn off **Workflows** in the
+launcher's **Settings**; a workflow that runs goes on. Before launcher 1.65.0 this was a preview that you had to turn on there.
 
 The apps a workflow uses must be installed: Image Crawler 1.17.0, Image Preparer 0.12.0, Training Captioner 2.7.0 and
 RulZ AI Trainer 4.165.0 or newer (4.167.0 for the scores on the result page).
@@ -67,7 +67,25 @@ Training Captioner 2.15.0 or newer) and rents a machine of its own, before the t
 
 **Runs** shows which workflow still has a machine. The launcher's **Rentals** page shows all your machines.
 
+### What has not been tried yet
+
+Tried on real vast.ai machines: a training with its test to the end, a **Stop** and a **Resume** in the middle of a training, and the
+Captioner's part by itself, including the replacement of a slow machine and a machine whose hours ran out. All those machines
+were deleted by themselves.
+
+Tested only against a pretend vast.ai so far:
+
+- a whole workflow that rents a machine for the captions and another one for the training;
+- captioning on a rented machine started from the Workflows window;
+- a training machine whose hours run out;
+- the replacement of a training machine that is too slow;
+- a machine that is stopped instead of deleted because a file is missing.
+
+Look at the launcher's **Rentals** page after your first runs with a rented machine, to see that none is left.
+
 ## While it runs
+
+![A running workflow](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/docs/screenshots/workflows-run.png)
 
 - **Runs** lists every run: running, waiting for you, and finished.
 - A run's page shows each step, what happened, and the buttons that fit: **Pause**, **Resume**, **Stop**, **Close**.
@@ -92,6 +110,8 @@ another workflow can start, but ends nothing more: those programs keep running a
 them in Task Manager.
 
 ## The result
+
+![The result of a workflow](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/docs/screenshots/workflows-result.png)
 
 The result page shows the best save and strength, the test pictures in a grid, and for each save its scores (Face, Body and
 Combined) when you gave reference photos. **Open in RulZ AI Trainer** opens the training, and **Use these settings again**

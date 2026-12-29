@@ -3,6 +3,9 @@
 import { obj } from './contract'
 import type { FlowSettings } from './window'
 
+/** Whether the launcher's top bar shows the Workflows button: unless it was turned off in the launcher's Settings. */
+export const workflowsOn = (setting: boolean | undefined): boolean => setting !== false
+
 export interface StoredFlowSettings extends FlowSettings {
   /** Where new runs are saved; null: the default (Documents\RulZ Workflows). */
   runsFolder: string | null

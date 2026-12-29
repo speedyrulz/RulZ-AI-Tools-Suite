@@ -1,0 +1,32 @@
+{
+ "port": 9371,
+ "match": "flow.html",
+ "width": 1440,
+ "height": 900,
+ "outDir": "R:/out/workflows",
+ "startWaitMs": 2500,
+ "shots": [
+  {
+   "name": "workflows-setup.png",
+   "waitMs": 800
+  },
+  {
+   "name": "run",
+   "js": "location.hash = '#/run/a1b2c3d4e5f60001', 'ok'",
+   "waitMs": 1500
+  },
+  {
+   "name": "workflows-run.png",
+   "waitMs": 300
+  },
+  {
+   "name": "result",
+   "js": "location.hash = '#/run/a1b2c3d4e5f60005/result', 'ok'",
+   "waitMs": 1500
+  },
+  {
+   "name": "workflows-result.png",
+   "waitMs": 300
+  }
+ ]
+}

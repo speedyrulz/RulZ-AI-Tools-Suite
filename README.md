@@ -258,11 +258,15 @@ More in the wiki: [Rentals](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wi
 
 </details>
 
-### Workflows (preview)
+### Workflows
 
-Runs several apps one after the other: collect pictures, prepare and caption them, train a LoRA and test it. Off at first;
-turn on **Workflows (preview)** in Settings. It has not yet been tried with real models. More in the wiki:
-[Workflows](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Workflows).
+Runs several apps one after the other: collect pictures, prepare and caption them, train a LoRA and test it. The
+**Workflows** button in the top bar opens it. You set it up once and approve it; it then works in the background, on this PC,
+or with the captions, the training and the test on rented vast.ai machines within a spending limit you type.
+
+![A running workflow](docs/screenshots/workflows-run.png)
+
+More in the wiki, also what has not been tried yet: [Workflows](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Workflows).
 
 ### Keys and tokens
 

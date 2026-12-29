@@ -1,5 +1,6 @@
 import { ArrowUpCircle, Bell, CloudCog, Cpu, Loader2, Moon, RefreshCw, Search, Settings, Stethoscope, Sun, Workflow, X } from 'lucide-react'
 import type { KeyboardEvent, RefObject } from 'react'
+import { workflowsOn } from '@shared/flow/settings'
 import { cn } from '../lib/format'
 import { LOGOS } from '../lib/theme'
 import { invoke } from '../lib/api'
@@ -52,8 +53,8 @@ export function TopBar({
   const checkingAll = useApps((s) => s.checkingAll)
   const updateAll = useApps((s) => s.updateAll)
   const unread = useJobNews((s) => s.state?.unread ?? 0)
-  // "Workflows (preview)" in Settings: off by default.
-  const workflows = useApps((s) => s.settings?.workflowsPreview === true)
+  // Not before the settings are read: a button that was turned off would show for a moment.
+  const workflows = useApps((s) => s.settings !== null && workflowsOn(s.settings.workflowsPreview))
 
   return (
     <div className="drag flex h-12 shrink-0 items-center gap-4 border-b border-border bg-bg pr-[150px] pl-4">
@@ -123,7 +124,8 @@ export function TopBar({
             onClick={() => void act(() => invoke('workflows:open'))}
           >
             <Workflow className="size-3.5" />
-            Workflows
+            {/* In a narrow window with "Update all" beside it only the icon: the search box needs the room. */}
+            <span className={cn((updates > 0 || updatingAll) && 'max-[1120px]:sr-only')}>Workflows</span>
           </Button>
         )}
         <IconButton label="Check for updates" onClick={() => void refresh()} disabled={refreshing}>
