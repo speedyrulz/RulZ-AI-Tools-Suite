@@ -5,6 +5,9 @@
       "Bash(gh api -X POST repos/speedyrulz/RulZ-AI-Tools-Suite/git/refs:*)"
     ]
   },
+  "enabledPlugins": {
+    "typescript-lsp@claude-plugins-official": true
+  },
   "hooks": {
     "PreToolUse": [
       {
