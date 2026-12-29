@@ -31,3 +31,12 @@ version number aside, already passed them (`.github/scripts/tested_before.py`; s
 
 A cloud session's GitHub access may only allow pushing its own branch. That is enough now: tags and the wiki are
 pushed by the workflows above.
+
+## Hooks
+
+Two hooks in `.claude/hooks` check every Bash and PowerShell command (tests: `tests/claudeHooks.test.ts`):
+
+- `gpu-approval.mjs` asks the owner before a command that rents or starts a vast.ai machine, or trains, renders or
+  measures on a GPU. A new command line that does one of these goes into its list. It cannot see what an app or script
+  does inside, so ask first there too.
+- `no-sweeping-add.mjs` refuses `git add -A`, `git add .`, `git add wiki` and `git commit -a`: stage files by name.

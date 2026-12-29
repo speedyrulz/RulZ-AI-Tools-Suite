@@ -4,5 +4,16 @@
       "mcp__claude-code-remote__add_repo",
       "Bash(gh api -X POST repos/speedyrulz/RulZ-AI-Tools-Suite/git/refs:*)"
     ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|PowerShell",
+        "hooks": [
+          { "type": "command", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/gpu-approval.mjs", "--hook"], "timeout": 10 },
+          { "type": "command", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/no-sweeping-add.mjs", "--hook"], "timeout": 10 }
+        ]
+      }
+    ]
   }
 }
