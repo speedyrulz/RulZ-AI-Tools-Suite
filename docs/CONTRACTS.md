@@ -295,6 +295,7 @@ outside in them (file names, what vast.ai says) has no control characters and ne
 [mqo] step: copying results
 [mqo] step: copy <results|models> <done>/<size or ?> bytes
 [mqo] step: deleting the machine               rentals
+[mqo] step: the machine is deleted             rentals, once vast.ai confirmed it
 ```
 
 - `upload` and `copy` come at most every 10 seconds per file or folder; an `upload` also at its start and end. On a

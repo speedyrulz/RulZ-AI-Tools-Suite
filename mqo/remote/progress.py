@@ -32,6 +32,15 @@ def step(text):
         print(STEP + text, flush=True)
 
 
+def step_soon(text, wait=1.0):
+    """Like :func:`step`, for just before something that must happen: an output nobody reads any more can block a print
+    for good, so the print gets a thread of its own and is waited for only briefly."""
+    with contextlib.suppress(Exception):
+        say = threading.Thread(target=step, args=(text,), daemon=True, name="mqo-say")
+        say.start()
+        say.join(wait)
+
+
 def file_bytes(path):
     try:
         return os.stat(path).st_size
@@ -120,6 +129,8 @@ class Watch:
                 return None
             self.process = process = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                                       stderr=subprocess.DEVNULL, **apart)
+            if self.over.is_set():  # the copy ended while the ssh was being started
+                process.kill()
         try:
             out = process.communicate(timeout=LOOK_S)[0]
         except subprocess.TimeoutExpired:
@@ -170,7 +181,8 @@ class Follower:
             new.insert(0, status)
             self.status = status
         if new:
-            print("\n".join(new), flush=True)
+            with contextlib.suppress(OSError, ValueError):  # a closed output must not end a run that may be complete
+                print("\n".join(new), flush=True)
             self.since, self.beats = now, 0
             return
         if self.since is None:

@@ -272,7 +272,8 @@ class RunTests(VastBase):
         self.assertEqual(self.steps(out), ["to upload: 1 file(s), 1 bytes, about 0.00 hours at 20 Mbit/s (a guess)",
                                            "waiting for the machine", "waiting for the machine: Pulling (mqo] wrote x.safetensors",
                                            "connecting", "upload 1/1 model.safetensors 0/1 bytes", "upload 1/1 model.safetensors 1/1 bytes",
-                                           "installing", "copying results", "deleting the machine"])
+                                           "installing", "copying results", "deleting the machine",
+                                           "the machine is deleted"])
         rest = [line for line in out.getvalue().splitlines() if line in ("a", "b", "c", "d", "starting", "running", "complete")]
         self.assertEqual([rest.count(x) for x in ("a", "b", "c", "d", "starting", "running", "complete")], [1] * 7)
 

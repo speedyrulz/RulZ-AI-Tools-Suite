@@ -485,6 +485,7 @@ class _Run:
         self.main_result = "compare.json" if self.compare else "report.json"
         self.link = None
         # How far it got. began: something may exist on the machine; released: the job was allowed to start there.
+        self.stopped, self.final = False, None
         self.began = self.released = self.complete = self.retrieved = self.capped = self.deleted = False
         self.settled = self.down = False
         self.answers = True  # whether the machine answered the stop
@@ -518,7 +519,10 @@ class _Run:
         try:
             done = self.link.ask("poll", run_id=self.run_id, timeout=ASK_S).get("status") == "complete"
         except (OwnError, OSError):
-            return False
+            done = False
+        if not done:  # it may be ending right now, or that look got no answer: what the stop finds is final
+            self.stopped = self.stop()
+            done = self.stopped and self.final == "complete"
         if done:
             _say("complete")
         return done
@@ -860,7 +864,7 @@ class _Run:
         """The job on the machine first: stop it unless it is complete, and record it as ended only when that is known."""
         if self.settled:
             return
-        if self.complete or self.down or self.stop():
+        if self.complete or self.down or self.stopped or self.stop():
             self.ended()
         else:
             _say(unconfirmed(self.instance))
@@ -873,7 +877,7 @@ class _Run:
             left = until - time.monotonic()
             try:
                 answer = self.link.ask("stop", max(5, round(min(STOP_WAIT_S, left - 30))), run_id=self.run_id, timeout=max(left, 1))
-                self.answers = True
+                self.answers, self.final = True, answer.get("status")
                 return answer.get("stopped") is True
             except _NoAnswer:
                 self.answers = False
