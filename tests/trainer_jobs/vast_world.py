@@ -46,6 +46,7 @@ class Machine(tf.FlowMachine):
         self.world, self.there, self.stop, self.uploads = world, {}, False, {}
         self.alive_calls = 0
         self.saved_at = {}  # of each state
+        self.gets, self.fails, self.stage_at, self.got, self.took = [], None, 0.0, 0.0, 0.0  # see World.each
 
     # -- training
     def answer(self, args, config):
@@ -65,6 +66,9 @@ class Machine(tf.FlowMachine):
                 for f in self.listed(f"{args[1]}/") if self.kind(f["path"]) in kinds and self.settled(f["path"])]}, b""
         if name == "files":
             return 0, {"base": "/out", "files": [f for f in self.listed(f"{args[1]}/") if self.kind(f["path"]) != "states"]}, b""
+        if name == "stop" and "--kill" in args:
+            self.calls.append(tuple(args))
+            return self.kill(args[args.index("--job") + 1])
         if name == "stop":
             self.stop = True
         if name == "watchdog" and args[1] == "alive":
@@ -76,6 +80,10 @@ class Machine(tf.FlowMachine):
             self.stop = False
             first = int(re.search(r"state_(\d+)", str(cfg.get("resume_state") or "") or "")[1]) if cfg.get("resume_state") else 0
             self.jobs[job].update(step=first, total=int(cfg["steps"]), stage="training")
+            self.first = first
+            if self.gets:
+                self.jobs[job].update(stage="loading")
+                del self.jobs[job]["avg_loss"]
             self.out[f"{job}/config.yaml"] = yaml.safe_dump(cfg).encode()
             self.out[f"{job}/train.log"] = b"started\n"
         return got
@@ -100,8 +108,53 @@ class Machine(tf.FlowMachine):
         for name in ("train_state.pt", "lora.safetensors"):
             self.out[f"{job}/state_{step:06d}/{name}"] = f"{name} {step}".encode()
 
+    def snapshot(self):
+        snap = super().snapshot()
+        if "avg_loss" not in (snap.get("job") or {"avg_loss": 0}):  # (a run that has not trained says no loss)
+            del snap["job"]["loss"]
+        return snap
+
+    def kill(self, job):
+        """The agent's `stop --kill`: the run is gone, without its last save."""
+        if self.world.deaf_kills:
+            self.world.deaf_kills -= 1
+            return 255, b"", b"connection dropped"
+        if self.running != job:
+            return 1, b"", b"[refused] it is not the running job"
+        self.world.kills.append(self.id)
+        self.over("ended")
+        return 0, {"job": job, "state": "killed"}, b""
+
+    def get(self, job):
+        """PACE seconds of what the run does before it trains (World.each)."""
+        part = self.gets[0]
+        self.took, self.stage_at = self.took + PACE, self.stage_at + PACE
+        if self.fails and self.took >= self.fails:  # (its last stage stays)
+            self.out[f"{self.running}/status.json"] = json.dumps({"error": "the download broke off", "stage": job["stage"]}).encode()
+            job["error"] = "the download broke off"
+            return self.over("error")
+        if len(part) == 2:  # (other work counts its own steps)
+            what, over = part[0], self.stage_at >= part[1]
+            job.update(stage=what, step=int(self.stage_at / PACE), total=int(part[1] / PACE))
+        else:
+            name, size, rate = part[:3]
+            self.got = min(size, self.got + (rate(self.stage_at) if callable(rate) else rate) * PACE / 1000)
+            over, form = self.got >= size, part[3] if len(part) > 3 else "GB"
+            job["stage"] = f"Downloading {name}: " + {
+                "GB": f"{self.got:.2f} / {size:.2f} GB", "MB": f"{self.got * 1000:.0f} / {size * 1000:.0f} MB",
+                "tries": "attempt 2 of 4 (the connection was lost)"}[form]
+        if over:
+            self.gets, self.stage_at, self.got = self.gets[1:], 0.0, 0.0
+            if not self.gets and "avg_loss" not in job:
+                job.update(stage="training", step=self.first, total=int(self.configs[self.running]["steps"]), avg_loss=0.3)
+            elif not self.gets:
+                job["stage"] = "training"
+        return None
+
     def go_on(self):
         """PACE seconds of work."""
+        if self.running and self.gets and not self.stop:
+            return self.get(self.jobs[self.running])
         if self.running:
             name, job = self.running, self.jobs[self.running]
             every = int(self.configs[name].get("save_every") or 2)
@@ -113,6 +166,8 @@ class Machine(tf.FlowMachine):
             if not self.stop and job["step"] < job["total"]:
                 if self.world.slow_from is None or job["step"] < self.world.slow_from:
                     job["step"] += 1
+                if job["step"] == 3 and self.world.gets_later:  # (a model for something else, once it trains)
+                    self.gets, self.world.gets_later = self.world.gets_later, []
                 if job["step"] % every == 0:
                     self.save(name, job["step"])
             if self.stop or job["step"] >= job["total"]:
@@ -245,6 +300,15 @@ class World:
         self.painted = 0
         self.keys: list[str | None] = []  # the start key of every rent that was sent, as the app's own record had it then
         self.before = None  # before(what, q) sees every request first; what it answers is the answer
+        # what the machines are like, in the order of their rents: {"gets": what its run does before it trains, one after the
+        # other: (file, GB, MB/s or a function of the seconds it takes already[, form]) or (other work, seconds);
+        # "fails": seconds after which that fails; "late": "boot" or "setup", which never ends; "price": the contract's}
+        self.each: list[dict] = []
+        self.gets_later: list[tuple] = []  # the same, for a run that has trained some steps
+        self.deaf_kills = 0  # so many kills do not arrive
+        self.kills: list[int] = []  # the machines whose run was killed
+        self.took_offers: list[int] = []  # of every rent
+        self.quiet = None  # (from, to): no machine answers in this time
         self.server = Server(("127.0.0.1", 0), self.handler())
         threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
 
@@ -256,6 +320,11 @@ class World:
     @staticmethod
     def offer(i, **kw):
         return tm.offer_row(i, **{"gpu_name": "RTX 5090", "inet_down_cost": 0.002, "inet_up_cost": 0.002, **kw})
+
+    def offer_more(self, n):
+        """n offers of machines of n hosts, the first one the cheapest."""
+        self.vast.offers = [self.offer(100 + i, machine_id=5 + 10 * i, host_id=6 + 10 * i, dph_total=round(0.5 + i / 100, 2))
+                            for i in range(n)]
 
     def close(self):
         self.server.shutdown()
@@ -378,21 +447,26 @@ class World:
         if self.lose_answer == "not":
             self.lose_answer, self.vast.rent_answer = None, (500, "")
             return
+        like = self.each[len(self.machines)] if len(self.machines) < len(self.each) else {}
         iid, self.next_id = self.next_id, self.next_id + 1
-        self.vast.instances[iid] = tm.inst_row(iid, label=body["label"], dph_total=0.6, onstart=body["onstart"],
+        self.vast.instances[iid] = tm.inst_row(iid, label=body["label"], dph_total=like.get("price", 0.6), onstart=body["onstart"],
                                                start_date=self.clock.t)
+        if like.get("late") == "boot":
+            self.vast.instances[iid]["actual_status"] = "loading"
         box = tc.CapBox(self.tmp / f"box{iid}", cap=self.cap, minutes=60, clock=self.clock)
         box.vast.__class__ = tf.StopVast
         box.vast.on_put = lambda: self.vast.instances[iid].update(actual_status="exited", intended_status="stopped")
-        self.machines[iid] = Machine(iid, box, self)
+        m = self.machines[iid] = Machine(iid, box, self)
+        m.gets, m.fails, m.webui = list(like.get("gets") or []), like.get("fails"), like.get("late") != "setup"
         self.vast.rent_answer = (200, json.dumps({"success": True, "new_contract": iid}))
         if self.lose_answer in ("rented", "hidden"):
             self.hidden = self.lose_answer == "hidden"
             self.lose_answer, self.vast.rent_answer = None, (500, "")
 
     def look(self):
+        silent = self.silent or bool(self.quiet) and self.quiet[0] <= self.clock.t < self.quiet[1]
         for iid, m in self.machines.items():
-            m.down = iid not in self.running() or self.silent
+            m.down = iid not in self.running() or silent
 
     def tick(self, seconds: float):
         left = max(float(seconds), self.pace)
@@ -413,6 +487,8 @@ class World:
     def phase(self) -> str:
         """What goes on, for the points at which a test ends a command."""
         for m in self.machines.values():
+            if m.running and m.gets:
+                return "getting"
             if m.running and m.jobs[m.running]["step"] >= 3:
                 return "train"
             if any(t["state"] == "rendering" and t["done"] >= 1 for t in m.there.values()):
@@ -433,6 +509,9 @@ class World:
                 return {"code": 200, "text": json.dumps({"success": True})}
             if self.no_delete and q["method"] == "DELETE":
                 return {"code": 200, "text": json.dumps({"success": True})}
+            asks = re.search(r"/asks/(\d+)", q["url"])
+            if asks and q["method"] == "PUT":
+                self.took_offers.append(int(asks[1]))
             shown = self.vast.instances
             if self.hidden and q["method"] == "GET":
                 self.vast.instances = {}
