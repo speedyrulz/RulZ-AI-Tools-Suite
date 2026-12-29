@@ -8,7 +8,7 @@ Stage 5, part 1 (training and testing on a rented vast.ai machine) is built (lau
 on two rented RTX 4090 on 2026-12-27 and 2026-12-28: one run to the end, and one whose runner was ended by force during the
 training, resumed, then stopped. Both machines were deleted by the workflow, for $1.13 at most together. Not tried on a real
 machine: one that runs out of its hours, and one left stopped because a file is missing. Part 2, captioning on a rented
-machine, is not begun.
+machine, is built (launcher 1.64.0, Captioner 2.15.0), so far with a pretend vast.ai only.
 
 The pilot is the first step towards **RulZ AI Studio**, one app that holds every tool as a module. It builds **one
 fixed, fully automated workflow**: collect pictures, prepare them, caption them, train a LoRA on them and test it. You set it up

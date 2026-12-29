@@ -6,7 +6,8 @@ the background, also while the launcher is closed. It stops and waits for you wh
 
 **This is a preview** (since launcher 1.53.0). Everything can run on this PC. Since launcher 1.62.0 the training and the test
 can also run on a rented vast.ai machine; it has been tried on real machines since,
-including a **Stop** and a **Resume** in the middle of a training.
+including a **Stop** and a **Resume** in the middle of a training. Since launcher 1.64.0 the captions can be written on a
+rented machine too.
 
 ## Turning it on
 
@@ -36,17 +37,26 @@ graphics card.
 ## Training on a rented machine
 
 In the **Train** step, set **Where** to **vast.ai** (launcher 1.62.0 and RulZ AI Trainer 5.26.0 or newer, with your vast.ai key
-set up). The training and its test then run on one rented machine; the other steps stay on this PC.
+set up). The training and its test then run on one rented machine. The **Caption** step has the same choice (launcher 1.64.0 and
+Training Captioner 2.15.0 or newer) and rents a machine of its own, before the training. The other steps stay on this PC.
 
 - **You decide what may be rented:** the GPU, the highest price per hour, the hours, the disk, the most for sending and
   fetching data, and how long to look for a machine. Machines on your ignored list are never rented; a favorite comes first
   when it costs at most 15% more.
+- **For captioning you also choose the model.** The rented machine downloads it. Its name says which graphics card and how much
+  disk it needs: a larger model needs a larger **Disk** than the 60 GB that are filled in. Before anything is rented the step
+  says when the disk or the card is too small.
 - **You type a spending limit** for each workflow when you approve it. Nothing is rented that could go past it while it runs.
+  With two machines it has to cover both at their most expensive. If you stop the captioning and resume it, a second captioning
+  machine may use money that was meant for the training; the training is then refused, and the limit still holds.
+- **For captioning, smaller copies of the pictures leave this PC**, under numbers instead of their file names, with the prompt and
+  the trigger word.
 - **The machine ends by itself.** It has its own timer, so it stops when its hours are used up, even when this PC is off. In the
   first minutes only this PC can stop it: keep it on until the run page says that the machine's own timer runs.
 - **It is deleted once every file is on this PC.** If a file is missing, it is stopped instead. A stopped machine's disk still
   costs money each day, on top of your limit, until you delete it. The run page says how much, and offers **Save the files** and
-  **Delete anyway**.
+  **Delete anyway**. A captioning machine is started again on vast.ai's own **Instances** page, one of the Trainer on its
+  **Rent GPUs** tab.
 - **After its hours are used up**, a machine you start again runs for 30 minutes, to save its files, and then stops itself.
 - **When vast.ai does not answer**, the run page says that it is not known whether a machine was rented. Look on vast.ai, then
   answer there. Nothing else is rented before that.
