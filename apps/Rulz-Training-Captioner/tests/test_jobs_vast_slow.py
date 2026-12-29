@@ -207,7 +207,7 @@ def test_a_slow_machine_is_replaced(ran):
     slow, fine = made(r)
     assert [m.id for m in r.w.gone.values()] == [slow.id, fine.id] and not r.w.machines
     assert states(r) == ["deleted", "deleted"] and r.rental(0)["key"] != r.rental(1)["key"] and r.job()["state"] == "ended"
-    assert 240 <= slow.ended - slow.began < 480  # (minute 4, a second look, the proof and the delete)
+    assert 300 <= slow.ended - slow.began < 780  # (five minutes of one file, a second look, the proof and the delete)
     assert fine.born >= slow.ended
     said = [e for e in r.events("note") if e["level"] == "warning"]
     assert [e["message"] for e in said] == ["Machine 1100 on vast.ai downloaded the model at only 1.0 MB/s. It is deleted. Put it on the list of "
@@ -345,30 +345,49 @@ def feed(d, start, stop, rate, name="model.gguf", loads=True, had=0.0, step=40):
     return None
 
 
-def test_not_before_minute_four_and_two_looks():
-    assert feed(load(), 0, 1000, 1e6) == 280
+def test_not_before_five_minutes_and_two_looks():
+    assert feed(load(), 0, 1000, 1e6) == 360
     assert feed(load(), 0, 1100, 11e6) is None
 
 
 def test_one_bad_look_is_not_enough():
     d = load()
-    assert feed(d, 0, 241, 1e6) is None and d.late == 1
-    d.look(1290.0, {"model.gguf": 6_000_000_000}, True)
+    assert feed(d, 0, 321, 1e6) is None and d.late == 1
+    d.look(1370.0, {"model.gguf": 6_000_000_000}, True)
     assert d.late == 0
+
+
+@pytest.mark.parametrize("begins", [0, 60, 120, 180])
+def test_a_pause_in_a_good_download_is_not_slow(begins):
+    d, pause, size = load(), 150, 0.0
+    for t in range(0, 1200, 30):  # 25 MB/s, and nothing at all for two and a half minutes
+        size = 25e6 * (t if t < begins else max(begins, t - pause))
+        if size >= d.sizes["model.gguf"]:
+            break
+        assert not d.look(1000.0 + t, {"model.gguf": int(size)}, True), t
+        if t == 120 < begins:
+            assert d.rate == 25e6 and d.text().endswith("minutes left")  # (what is shown does not wait for five minutes)
+    assert size >= d.sizes["model.gguf"]
+
+
+def test_a_machine_that_stands_still_for_good_is_slow():
+    d = load()
+    assert feed(d, 0, 300, 25e6) is None
+    assert 1300 < next(t for t in range(1300, 2000, 30) if d.look(t, {"model.gguf": int(25e6 * 280)}, True)) <= 1660
 
 
 def test_a_new_file_and_a_gap_begin_the_measuring_again():
     d = load()
-    assert feed(d, 0, 241, 1e6) is None
-    assert not d.look(1280.0, {"model.gguf": d.sizes["model.gguf"], "mmproj.gguf": 1}, True) and d.rate is None
+    assert feed(d, 0, 321, 1e6) is None
+    assert not d.look(1360.0, {"model.gguf": d.sizes["model.gguf"], "mmproj.gguf": 1}, True) and d.rate is None
     d = load()
-    assert feed(d, 0, 241, 1e6) is None
-    d.unknown(1000.0 + 300)
-    assert not d.look(1280.0, {"model.gguf": 280_000_000}, True) and d.rate is None and d.text().endswith("GB")
-    assert feed(d, 320, 1000, 1e6, had=320e6) == 440
+    assert feed(d, 0, 321, 1e6) is None
+    d.unknown(1000.0 + 340)
+    assert not d.look(1360.0, {"model.gguf": 360_000_000}, True) and d.rate is None and d.text().endswith("GB")
+    assert feed(d, 400, 1200, 1e6, had=400e6) == 720
     d = load()  # curl began the file again
-    assert feed(d, 0, 241, 1e6) is None
-    assert not d.look(1280.0, {"model.gguf": 1000}, True) and d.rate is None
+    assert feed(d, 0, 321, 1e6) is None
+    assert not d.look(1360.0, {"model.gguf": 1000}, True) and d.rate is None
 
 
 def test_when_the_time_is_over():
@@ -379,7 +398,8 @@ def test_when_the_time_is_over():
     assert not d.look(1000.0 + 901, {"model.gguf": 5}, True)  # (the first look after a gap)
     assert not d.look(1000.0 + 961, {"model.gguf": 6}, False)  # (between two tries)
     assert not d.look(1000.0 + 1025, {"model.gguf": 7}, True)  # (measured anew)
-    assert d.look(1000.0 + 1145, {"model.gguf": 8}, True)
+    assert not d.look(1000.0 + 1145, {"model.gguf": 8}, True)
+    assert d.look(1000.0 + 1325, {"model.gguf": 9}, True)
 
 
 def test_a_file_that_begins_after_the_time_is_over_is_measured_first():
@@ -387,8 +407,8 @@ def test_a_file_that_begins_after_the_time_is_over_is_measured_first():
     late = 1000.0 + d.most
     for t in range(-240, 1, 30):
         assert not d.look(late + t, {"model.gguf": int(d.sizes["model.gguf"] + 20e6 * (t - 1))}, True)
-    for t in range(30, 151, 30):  # one minute at 20 MB/s when it is known
-        assert not d.look(late + t, {"model.gguf": d.sizes["model.gguf"], "mmproj.gguf": int(d.sizes["mmproj.gguf"] - 1.5e6 * (211 - t))}, True)
+    for t in range(30, 331, 30):  # a minute is left when its speed is known
+        assert not d.look(late + t, {"model.gguf": d.sizes["model.gguf"], "mmproj.gguf": int(d.sizes["mmproj.gguf"] - 1.5e6 * (391 - t))}, True)
 
 
 def test_the_time_without_an_answer_does_not_count():
@@ -451,8 +471,8 @@ def test_the_words_of_the_setup_that_mean_a_download():
 def test_a_download_that_is_nearly_through_is_not_given_up():
     d = load()
     most, last = d.most, d.sizes["mmproj.gguf"]
-    for t in range(0, 181, 30):  # its time is over, and as soon as its speed is known a minute and a half is left
-        there = {"model.gguf": d.sizes["model.gguf"], "mmproj.gguf": int(last - 5e6 * (210 - t))}
+    for t in range(0, 361, 30):  # its time is over, and as soon as its speed is known a minute and a half is left
+        there = {"model.gguf": d.sizes["model.gguf"], "mmproj.gguf": int(last - 1.5e6 * (390 - t))}
         assert not d.look(1000.0 + most + 10 + t, there, True)
     assert d.late == 0 and d.left() < jv.NEARLY
 
