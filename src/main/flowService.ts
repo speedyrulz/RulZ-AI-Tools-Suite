@@ -112,6 +112,8 @@ export function looksLikePath(v: string): boolean {
 const isFolderRef = (v: unknown): v is { folderToken: string } => obj(v) && Object.keys(v).length === 1 && typeof v.folderToken === 'string'
 /** A choice the app saved, as the contract has it: `{ name, value }`. */
 const isSaved = (v: unknown): v is { name: string; value: unknown } => obj(v) && Object.keys(v).length === 2 && typeof v.name === 'string' && 'value' in v
+/** The model that a step downloads to its rented machine: a choice of an app too, though it lies beside the settings. */
+const rentedModel = (step: JobStep): Obj => (obj(step.where.rental) && 'model' in step.where.rental ? { model: step.where.rental.model } : {})
 const hashOf = (value: unknown): string => createHash('sha256').update(JSON.stringify(value) ?? 'undefined').digest('hex')
 const message = (e: unknown): string => (e instanceof Error ? e.message : String(e))
 
@@ -357,7 +359,12 @@ export class FlowService {
     const w = readWorkflow(structuredClone(draft.workflow))
     if (!w) return { error: 'This workflow has a step that does not fit the others.' }
     try {
-      for (const step of w.steps) if (step.type === 'job') step.settings = this.resolveSettings(step.kind, step.settings)
+      for (const step of w.steps) {
+        if (step.type !== 'job') continue
+        step.settings = this.resolveSettings(step.kind, step.settings)
+        // (it holds no folder of this PC either: the answer is the same, or it is refused)
+        this.resolveSettings(step.kind, rentedModel(step))
+      }
     } catch (e) {
       if (e instanceof Refused) return { error: e.message }
       throw e
@@ -385,7 +392,7 @@ export class FlowService {
       const changed = run.state?.steps[step.id]?.settings
       if (obj(changed)) step.settings = structuredClone(changed)
       const s = step.settings
-      for (const v of Object.values(s)) if (isSaved(v)) this.knownSaved.add(hashOf(v.value))
+      for (const v of Object.values({ ...s, ...rentedModel(step) })) if (isSaved(v)) this.knownSaved.add(hashOf(v.value))
       const source = s.source
       if (step.kind === 'crawl' && obj(source) && typeof source.folder === 'string') {
         s.source = { ...source, folder: { folderToken: this.newToken(source.folder, 'source').token } }

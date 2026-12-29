@@ -1,11 +1,11 @@
 // What the screens say about rented machines. Pure, so the tests can check the words. Every amount comes from main's
 // `MoneyView` or from the shared rules (src/shared/flow/rentals.ts); an unknown one is said to be unknown, never shown as 0.
 import { rentalAsk, type RentalAsk } from '@shared/flow/approval'
-import { dollars, gone, NO_ANSWER, settled, unreadName, usd, worstOf } from '@shared/flow/rentals'
-import { nextStep, usedStep, type JobStep, type RentalRequest, type Step } from '@shared/flow/run'
+import { appOfLabel, dollars, gone, NO_ANSWER, settled, unreadName, usd, worstOf } from '@shared/flow/rentals'
+import { nextStep, usedStep, type JobStep, type RentalRequest, type Step, type Workflow } from '@shared/flow/run'
 import { leftOfClosed } from '@shared/flow/view'
 import type { MoneyView, RentalQuestion, RentalView, RowMachine, RunId, RunView } from '@shared/flow/window'
-import { gpusText, hoursText, trainAsk, usdUp } from './workflow'
+import { gpusText, hoursText, JOBS, rentingSteps, usdUp, type Renting } from './workflow'
 
 const two = (n: number): string => String(n).padStart(2, '0')
 /** "21:50" today, "21:50 on 25 Dec" on another day. */
@@ -149,22 +149,36 @@ export interface Rented {
   machine: RentalView | null
   /** All it is about: while machines are being ended, the very ones that are. */
   machines: RentalView[]
-  /** The step that rents, and its number. */
+  /** The step that rents, and its number: that of the machine, else the one whose turn it is or that comes next. */
   step: JobStep | null
   n: number
   ask: RentalAsk | null
+  /** What that step does with its machine, such as "captioning"; null when only one step of the workflow rents. */
+  what: string | null
 }
 
 const open = (r: RentalView): boolean => !settled(r)
 
+/** What a machine is rented for, in a sentence. */
+const PURPOSE: Record<string, string> = { caption: 'captioning', train: 'the training' }
+/** What the machine of a step was rented for, by the step's id; null when that is not known, or when only one step rents. */
+export function purposeOf(w: Workflow, step: string | null): string | null {
+  const all = rentingSteps(w)
+  const mine = all.length > 1 ? all.find((x) => x.step.id === step) : undefined
+  return mine ? (PURPOSE[mine.step.kind] ?? null) : null
+}
+
 export function rentedNow(view: RunView, now = Date.now()): Rented {
   const m = view.money ?? null
-  const i = view.workflow.steps.findIndex((s) => rentalAsk(s) !== null)
-  const step = i >= 0 ? (view.workflow.steps[i] as JobStep) : null
-  const base = { money: m, step, n: i + 1, ask: trainAsk(view.workflow) }
-  const is = (phase: Phase, ...machines: RentalView[]): Rented => ({ ...base, phase, machines, machine: machines.length === 1 ? machines[0] : null })
-  if (!m || !step) return is('none')
   const s = view.state
+  const all = rentingSteps(view.workflow)
+  const turn = all.find((x) => s.steps[x.step.id].state !== 'done') ?? all[all.length - 1]
+  const step = turn?.step ?? null
+  const is = (phase: Phase, ...machines: RentalView[]): Rented => {
+    const at = all.find((x) => machines.some((r) => r.step === x.step.id)) ?? turn
+    return { phase, money: m, machines, machine: machines.length === 1 ? machines[0] : null, step: at?.step ?? null, n: at?.n ?? 0, ask: at?.ask ?? null, what: at ? purposeOf(view.workflow, at.step.id) : null }
+  }
+  if (!m || !step) return is('none')
   const last = [...m.rentals].reverse()
   const here = nextStep(view.workflow, s)
   if (view.alive) {
@@ -184,7 +198,8 @@ export function rentedNow(view: RunView, now = Date.now()): Rented {
   if (m.look?.left.length) return is(s.status === 'closed' ? leftOfClosed(m.error, m.look, now) : 'left')
   if (s.status !== 'closed' && m.unread.length) return is('unread')
   if (s.status === 'failed' && here && s.steps[here.id].error?.code === 'no-offer') return is('none-found')
-  const waits = !view.lost && !['done', 'closed'].includes(s.status) && s.steps[step.id].attempt === 0 && !m.rentals.length
+  // (what is known of an earlier step's machine is that it is gone: this step has rented none)
+  const waits = !view.lost && !['done', 'closed'].includes(s.status) && s.steps[step.id].attempt === 0 && m.rentals.every((r) => r.step !== null && r.step !== step.id)
   return is(waits ? 'before' : 'none')
 }
 
@@ -233,22 +248,29 @@ export function machineLine(view: RunView, r: Rented, now: number): Line | null 
 function lineOf(view: RunView, r: Rented, now: number): Line | null {
   const m = r.machine
   const name = m ? machineName(m) : ''
+  // (there was a machine before this)
+  const had = !!r.money?.rentals.some((x) => x.state !== 'none')
+  const forWhat = r.what ? ` for ${r.what}` : ''
   switch (r.phase) {
-    case 'before':
-      return { tone: 'wait', icon: 'cloud', text: `${notGone(r.money!).length ? 'No new machine' : 'Nothing'} is rented yet. A machine is rented when step ${r.n} starts.` }
+    case 'before': {
+      const next = rentingSteps(view.workflow).find((x) => x.n > r.n)
+      // (at rest the line about what is left stands beside this one)
+      const lead = notGone(r.money!).length ? 'No new machine is rented yet. ' : !had ? 'Nothing is rented yet. ' : view.alive ? 'No machine is rented now. ' : ''
+      return { tone: 'wait', icon: 'cloud', text: `${lead}${had ? 'Another machine' : 'A machine'} is rented when step ${r.n} starts${next ? `, and another one when step ${next.n} starts` : ''}.` }
+    }
     case 'looking': {
       // (when this search began is in no file: the step keeps the start of its first try, also after a Resume)
       const until = r.ask && r.ask.lookHours > 0 ? `, for up to ${hoursText(r.ask.lookHours)}, then stops and asks you` : ''
-      return { tone: 'wait', icon: 'server', text: `${notGone(r.money!).length ? 'No new machine' : 'Nothing'} is rented yet. It looks for one ${gpusText(r.ask!.gpus)} at ${usdUp(r.ask!.pricePerHour)} per hour at most${until}. Keep this PC on.` }
+      return { tone: 'wait', icon: 'server', text: `${had ? 'No new machine' : 'Nothing'} is rented yet. It looks for one ${gpusText(r.ask!.gpus)}${forWhat} at ${usdUp(r.ask!.pricePerHour)} per hour at most${until}. Keep this PC on.` }
     }
     case 'asked':
-      return { tone: 'warn', icon: 'server', text: `vast.ai was asked for one ${m!.gpu} at ${perHourText(m!.pricePerHour)}, and it is not known yet whether it was rented. Keep this PC on.` }
+      return { tone: 'warn', icon: 'server', text: `vast.ai was asked for one ${m!.gpu}${forWhat} at ${perHourText(m!.pricePerHour)}, and it is not known yet whether it was rented. Keep this PC on.` }
     case 'starting':
       return { tone: 'warn', icon: 'server', text: `${name}, costs ${perHourText(m!.pricePerHour)}. Keep this PC on: the machine’s own timer is not known to run yet, so only this PC can stop it.` }
     case 'running':
     case 'held': {
       const timer = m!.timerEndsAt === null ? 'Keep this PC on: the machine’s own timer is not known to run yet, so only this PC can stop it.' : `Its own timer stops it at ${whenText(m!.timerEndsAt, now)} at the latest, even when this PC is off.`
-      return { tone: m!.timerEndsAt === null ? 'warn' : 'wait', icon: 'server', text: `${name}, ${r.phase === 'held' ? 'is kept for the test and' : 'is rented and'} costs ${perHourText(m!.pricePerHour)}. ${timer}` }
+      return { tone: m!.timerEndsAt === null ? 'warn' : 'wait', icon: 'server', text: `${name}, ${r.phase === 'held' ? 'is kept for the test and' : `is rented${forWhat} and`} costs ${perHourText(m!.pricePerHour)}. ${timer}` }
     }
     case 'ending': {
       return { tone: 'wait', icon: 'server', text: endingText(view, r) }
@@ -297,6 +319,12 @@ export function vastPlace(s: Step): string | null {
   const strengths = Array.isArray(s.settings.strengths) ? s.settings.strengths.length : 0
   const what = prompts && strengths ? `${prompts} prompt${prompts === 1 ? '' : 's'} at ${strengths} strength${strengths === 1 ? '' : 's'}, on` : 'On'
   return `${what} the same machine`
+}
+
+/** Whether the Trainer rented a machine, so that its Rent GPUs tab lists it: by the machine's step, else by its label. */
+export function trainerMachine(w: Workflow, r: Pick<RentalView, 'step' | 'label'>): boolean {
+  const step = w.steps.find((s) => s.id === r.step)
+  return (step?.type === 'job' ? step.app : appOfLabel(r.label)) === JOBS.train.app
 }
 
 // ---------- questions ----------
@@ -443,18 +471,26 @@ export function leftMachines(m: MoneyView | undefined): { key: string; title: st
 
 /**
  * "One RTX 4090, 5 h 02 min, deleted at 14:31", one for each machine there was. `endedAt` is when it was first seen to be ended,
- * so without a known time of the deletion it is the latest it can have been.
+ * so without a known time of the deletion it is the latest it can have been. `what`: what the machine of a step was rented for,
+ * when the workflow rents for more than one.
  */
-export function rentedRows(m: MoneyView | undefined, now: number, duration: (ms: number) => string): string[] {
+export function rentedRows(m: MoneyView | undefined, now: number, duration: (ms: number) => string, what: (step: string | null) => string | null = () => null): string[] {
   return (m?.rentals ?? []).filter((r) => r.instance !== null).map((raw) => {
     const r = asListed(m!, raw)
-    if (r.listed !== undefined) return `One ${r.gpu}, not known to be ended: ${listedText(r)}`
+    const purpose = what(r.step)
+    const one = `One ${r.gpu}${purpose ? ` for ${purpose}` : ''}`
+    if (r.listed !== undefined) return `${one}, not known to be ended: ${listedText(r)}`
     const ran = r.startedAt !== null && r.endedAt !== null ? `, ${r.deletedAt === null ? 'at most ' : ''}${duration(r.endedAt - r.startedAt)}` : ''
     const end = r.vanished ? ', not on vast.ai any more' : r.state === 'deleted' ? (r.deletedAt === null ? ', deleted' : `, deleted at ${whenText(r.deletedAt, now)}`) : r.endedAt === null ? ', not ended yet' : `, stopped by ${whenText(r.endedAt, now)}`
-    return `One ${r.gpu}${ran}${end}`
+    return `${one}${ran}${end}`
   })
 }
 
 /** "On vast.ai: Longest" on the approval page. */
 export const longestText = (a: RentalAsk): string => `${hoursText(a.hours)} of work, then up to 30 minutes to fetch the files. Then the machine stops by itself, even when this PC is off.`
-export const setupCostText = (a: RentalAsk): string => `${hoursText(a.hours)} and 30 minutes to fetch the files at ${usdUp(a.pricePerHour)}, plus ${usdUp(a.mostTraffic)} for data. How long the other steps take is not known yet.`
+/** Beside the most it can cost, on the set-up page: how that comes about, for each machine. */
+export function setupCostText(all: Renting[]): string {
+  const of = (a: RentalAsk): string => `${hoursText(a.hours)} and 30 minutes to fetch the files at ${usdUp(a.pricePerHour)}, plus ${usdUp(a.mostTraffic)} for data`
+  const texts = all.map((x) => (all.length > 1 ? `${x.step.kind === JOBS.caption.kind ? 'Captioning' : 'Training and test'}: ${of(x.ask)}.` : `${of(x.ask)}.`))
+  return `${texts.join(' ')} How long the other steps take is not known yet.`
+}

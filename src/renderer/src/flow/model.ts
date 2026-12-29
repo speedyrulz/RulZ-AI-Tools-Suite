@@ -4,7 +4,7 @@ import { nextStep, type JobStep, type Progress, type ReviewStep, type Step, type
 import { unsureStep } from '@shared/flow/view'
 import { usd } from '@shared/flow/rentals'
 import type { ItemView, RowMachine, RunRow, RunView, Shown, StepReport, StepStateV } from '@shared/flow/window'
-import { leftMachines, limitText, rentedNow, rentedRows, settledSince, spentTile, vastPlace, whenText, type Rented } from './rent'
+import { leftMachines, limitText, purposeOf, rentedNow, rentedRows, settledSince, spentTile, vastPlace, whenText, type Rented } from './rent'
 import { appName, hoursText, usdUp } from './workflow'
 
 /**
@@ -219,7 +219,7 @@ export function rentedBand(view: RunView, r: Rented, now: number): BandWords | n
       if (view.shown === 'interrupted') return null
       if (view.lost) return null
       const said = here && at?.state === 'failed' && !settledSince(view, here) ? at.error : null
-      if (said?.code === 'files-missing') return { heading: here!.type === 'job' && here!.kind === 'train' ? 'The training is not all here' : 'The test is not all here', text: said.message, error: true }
+      if (said?.code === 'files-missing') return { heading: here!.type === 'job' && here!.kind === 'caption' ? 'The captions are not all here' : here!.type === 'job' && here!.kind === 'train' ? 'The training is not all here' : 'The test is not all here', text: said.message, error: true }
       const n = leftMachines(m!).length
       const plain = n > 1 ? `They are not deleted.${m!.questions.length ? ' Decide below what becomes of each.' : ''}` : `It is not deleted.${m!.questions.length ? ' Decide below what becomes of it.' : ''}`
       return { heading: n > 1 ? 'Rented machines are left' : r.machine?.state === 'stopped' ? 'A stopped machine is left' : 'A rented machine is left', text: `${here ? '' : 'All steps are done. '}${m!.error ?? said?.message ?? plain}` }
@@ -235,11 +235,12 @@ export function rentedBand(view: RunView, r: Rented, now: number): BandWords | n
 export function rentedTiles(view: RunView, r: Rented): { first: { label: string; value: string; sub?: string; what: 'price' | 'training' } | null; money: { label: string; value: string; sub: string } } | null {
   const m = view.money
   if (!m || !r.step) return null
-  const train = view.state.steps[r.step.id]
-  const p = train.progress
+  // (captions have the page's own tiles)
+  const train = r.step.kind === 'train' ? view.state.steps[r.step.id] : null
+  const p = train?.progress
   const first =
     r.phase === 'none-found' && r.ask ? { label: 'Highest price', value: usdUp(r.ask.pricePerHour), sub: 'per hour, as you approved', what: 'price' as const } :
-    p?.total && train.state !== 'waiting' ? { label: 'Training', value: num(p.done ?? 0), sub: `of ${num(p.total)} steps${train.state === 'stopped' ? ' when stopped' : train.state === 'failed' ? ' when last seen' : ''}`, what: 'training' as const } : null
+    train && p?.total && train.state !== 'waiting' ? { label: 'Training', value: num(p.done ?? 0), sub: `of ${num(p.total)} steps${train.state === 'stopped' ? ' when stopped' : train.state === 'failed' ? ' when last seen' : ''}`, what: 'training' as const } : null
   // (asked for and no answer yet: there may be a machine that costs money, so "Spent $0.00" would be too sure)
   const maybe = ['unclear', 'asked', 'ending'].includes(r.phase) ? r.machines.find((x) => x.state === 'asked' || x.state === 'unclear') : undefined
   if (maybe) {
@@ -649,7 +650,7 @@ export function howItWent(view: RunView, saves: number): { label: string; text: 
   const config = train && typeof train.settings.config === 'object' && train.settings.config !== null ? (train.settings.config as { name?: unknown }).name : null
   if (typeof config === 'string') rows.push({ label: 'Training', text: `Config ${config}, ${gpuText(view, train!)}` })
   if (saves > 0) rows.push({ label: 'Tested', text: `${num(saves)} save${saves === 1 ? '' : 's'}` })
-  for (const text of rentedRows(view.money, Date.now(), duration)) rows.push({ label: 'Rented', text })
+  for (const text of rentedRows(view.money, Date.now(), duration, (step) => purposeOf(view.workflow, step))) rows.push({ label: 'Rented', text })
   const ms = elapsedMs(view, Date.now())
   if (ms !== null) rows.push({ label: 'Total time', text: duration(ms) })
   return rows

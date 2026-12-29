@@ -10,7 +10,7 @@ import type {
 import { currentStep } from '../model'
 import { buildWorkflow, defaultAnswers, type Answers } from '../workflow'
 import { art } from './art'
-import { carryOut, fakeMachine, fakeMoney, earlier, finishedOn, liveRun, oddRuns, restingRuns, type LivePhase } from './rented'
+import { captionRun, carryOut, fakeMachine, fakeMoney, earlier, finishedOn, liveRun, oddRuns, restingRuns, twiceRuns, type LivePhase } from './rented'
 
 const DAY = 86_400_000
 const GPU: GpuFact = { uuid: 'GPU-0a1b2c3d-0001-0002-0003-000000000001', index: 0, name: 'Made-up RTX 4090', totalMb: 24_576, freeMb: 12_900 }
@@ -21,7 +21,10 @@ const PROMPTS = ['A portrait, soft light', 'On a beach', 'In a city street', 'Si
 const saved = (name: string, value: unknown): { name: string; value: unknown } => ({ name, value })
 
 const OPTIONS: Record<string, Options> = {
-  caption: { prompt: [saved('Character, short', { user: 'Describe the person in one sentence. Start with {trigger}.' }), saved('Style, long', { user: 'Describe the picture in detail.' })] },
+  caption: {
+    prompt: [saved('Character, short', { user: 'Describe the person in one sentence. Start with {trigger}.' }), saved('Style, long', { user: 'Describe the picture in detail.' })],
+    model: [saved('Made-up 9B, Q8 (16 GB card, about 31 GB disk)', 'made-up-9b'), saved('Made-up 27B, Q4 (24 GB card, about 38 GB disk)', 'made-up-27b'), saved('Made-up 122B, Q4 (96 GB card, about 107 GB disk)', 'made-up-122b')]
+  },
   train: { config: [saved('Character, 2,000 steps', { steps: 2000 }), saved('Character, 3,000 steps', { steps: 3000 }), saved('Style, 1,500 steps', { steps: 1500 })] },
   'lora-test': { prompts: [saved('Character set, 5 prompts', { prompts: PROMPTS.map((text) => ({ text, kind: 'scene' })), seeds: [1, 2] }), saved('Quick check, 2 prompts', { prompts: PROMPTS.slice(0, 2).map((text) => ({ text, kind: 'scene' })), seeds: [1] })] }
 }
@@ -95,9 +98,9 @@ function line(at: number, text: string, step: string | null = null, level: LogLi
   return { at, level, text, step }
 }
 
-function answers(name: string, trigger: string, both = true, trainOn: Answers['trainOn'] = 'this-pc'): Answers {
+function answers(name: string, trigger: string, both = true, trainOn: Answers['trainOn'] = 'this-pc', captionOn: Answers['captionOn'] = 'this-pc'): Answers {
   return {
-    ...defaultAnswers(), trainOn, name, trigger, website: 'https://example.com/gallery', keep: 'clear photos of the person, alone', gpu: GPU.uuid,
+    ...defaultAnswers(), trainOn, captionOn, captionModel: OPTIONS.caption.model[0], name, trigger, website: 'https://example.com/gallery', keep: 'clear photos of the person, alone', gpu: GPU.uuid,
     lookAfterCollect: both, lookAfterCaption: both, prompt: OPTIONS.caption.prompt[0], config: OPTIONS.train.config[0], prompts: OPTIONS['lora-test'].prompts[0]
   }
 }
@@ -124,7 +127,7 @@ function testItems(scored: boolean): ItemView[] {
   return out
 }
 
-function world(now: number, phase: LivePhase, odd: boolean): Record<RunId, Fake> {
+function world(now: number, phase: LivePhase, odd: boolean, captions: boolean): Record<RunId, Fake> {
   const runs: Record<RunId, Fake> = {}
   const gpus = { [GPU.uuid]: GPU }
   const make = (n: number, w: Workflow, s: RunState, o: { alive?: boolean; results?: Record<string, StepResult | null>; log?: LogLine[]; items?: Record<string, ItemView[]>; limit?: number; lost?: true }): Fake => {
@@ -138,7 +141,10 @@ function world(now: number, phase: LivePhase, odd: boolean): Record<RunId, Fake>
   }
 
   // 1. working: captioning, or something with its rented machine
-  if (phase !== 'before') {
+  if (captions && phase !== 'held') {
+    const { n, w, s, ...o } = captionRun(phase, buildWorkflow(answers('mira_v1', 'mira_v1', true, 'vast', 'vast')), now)
+    make(n, w, s, o)
+  } else if (phase !== 'before') {
     const { n, w, s, ...o } = liveRun(phase, buildWorkflow(answers('mira_v1', 'mira_v1', true, 'vast')), now)
     if (odd) s.rentals = [earlier(12, now), ...(s.rentals ?? [])]
     make(n, w, s, o)
@@ -295,7 +301,10 @@ function world(now: number, phase: LivePhase, odd: boolean): Record<RunId, Fake>
   }
   // 11 and on: a rented machine is left, or may be
   const vast = (name: string): Workflow => buildWorkflow(answers(name, name, true, 'vast'))
-  for (const { n, w, s, tested, ...o } of [...restingRuns(vast, now), ...(odd ? oddRuns(vast, now) : [])]) make(n, w, s, { ...o, ...(tested ? { items: { test: testItems(false) } } : {}) })
+  const twice = (name: string): Workflow => buildWorkflow(answers(name, name, true, 'vast', 'vast'))
+  for (const { n, w, s, tested, captioned: look, ...o } of [...restingRuns(vast, now), ...(odd ? [...oddRuns(vast, now), ...twiceRuns(twice, now)] : [])]) {
+    make(n, w, s, { ...o, ...(tested ? { items: { test: testItems(false) } } : look ? { items: { caption: captioned('c', 24, 4) } } : {}) })
+  }
   return runs
 }
 
@@ -313,15 +322,17 @@ export interface FakeOptions {
   machine?: LivePhase
   /** Also what happens seldom: see `oddRuns`. The run that works has a stopped machine of an earlier try then. */
   odd?: boolean
-  /** This launcher may not rent, or the Trainer that is installed is too old to. */
-  noRent?: 'launcher' | 'trainer'
+  /** The run that works writes its captions on a rented machine, and `machine` is about that one (but for `held`). */
+  captions?: boolean
+  /** This launcher may not rent, or the Trainer or the Captioner that is installed is too old to. */
+  noRent?: 'launcher' | 'trainer' | 'captioner'
 }
 
 /** The fake `window.flow`. */
 export function makeFakeFlow(opt: FakeOptions = {}): FlowApi {
   const now = opt.now ?? Date.now()
   const delay = opt.delay ?? 0
-  const runs = world(now, opt.machine ?? 'before', opt.odd ?? false)
+  const runs = world(now, opt.machine ?? 'before', opt.odd ?? false, opt.captions ?? false)
   const listeners = new Set<(c: { overview: boolean; run: RunId | null }) => void>()
   const settings: FlowSettings = { keepAwake: true, theme: opt.theme ?? 'dark' }
   let runsFolder = 'D:\\workflows'
@@ -384,7 +395,7 @@ export function makeFakeFlow(opt: FakeOptions = {}): FlowApi {
     },
     facts: () => {
       const apps: Facts['apps'] = {}
-      for (const [app, kinds] of Object.entries({ 'rulz-image-crawler': ['crawl'], 'image-preparer': ['prepare'], 'training-captioner': ['caption'], 'rulz-trainer': ['dataset-check', 'train', 'lora-test', ...(opt.noRent === 'trainer' ? [] : ['rental-end'])] })) {
+      for (const [app, kinds] of Object.entries({ 'rulz-image-crawler': ['crawl'], 'image-preparer': ['prepare'], 'training-captioner': ['caption', ...(opt.noRent === 'captioner' ? [] : ['rental-end'])], 'rulz-trainer': ['dataset-check', 'train', 'lora-test', ...(opt.noRent === 'trainer' ? [] : ['rental-end'])] })) {
         apps[app] = { installed: true, version: '1.0.0', kinds }
       }
       return wait<Facts>({ apps, gpus: cards, diskFreeMb: 412_000, runsFolder, noRent: opt.noRent === 'launcher' ? 'Only the installed launcher may use vast.ai, so a step on a rented machine cannot be done here.' : null })
@@ -392,7 +403,8 @@ export function makeFakeFlow(opt: FakeOptions = {}): FlowApi {
     options: (app, kind) => {
       void app
       if (opt.optionsError && kind === 'train') return wait<Result<Options>>({ error: 'RulZ AI Trainer did not answer. Open it once, then try again.' })
-      const o = OPTIONS[kind]
+      // (an older Captioner knows nothing of models)
+      const o = opt.noRent === 'captioner' && kind === 'caption' ? { prompt: OPTIONS.caption.prompt } : OPTIONS[kind]
       return wait<Result<Options>>(o ? { ok: o } : { error: 'That app has no lists for this step.' })
     },
     chooseFolder: (purpose) => {

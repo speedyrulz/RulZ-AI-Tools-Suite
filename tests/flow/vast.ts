@@ -118,7 +118,7 @@ export interface VastPlan {
 
 interface Ask {
   kind: string
-  input: { folder: string } | null
+  input: { folder: string; leaveOut: string[] } | null
   where: { rental?: { use?: string; then: string; pricePerHour: number; hours: number; mostTraffic: number; mostCost: number } }
   settings: { rentals: { key: string; steps: string[] }[]; then: string }
 }
@@ -137,8 +137,9 @@ export const isVast = (argv: string[]): boolean => {
   return argv[0] === 'run' && (of('--kind') === 'rental-end' || (read<{ where: { place: string } }>(of('--request')).where.place === 'vast'))
 }
 
-/** Runs one of them. Answers its exit code. */
-export async function vastCommand(argv: string[], host: PretendHost, vast: PretendVast, now: () => number): Promise<number> {
+/** Runs one of them, for the app with this id. Answers its exit code. */
+export async function vastCommand(argv: string[], host: PretendHost, vast: PretendVast, now: () => number, app: string): Promise<number> {
+  const mark = app.endsWith('captioner') ? 'rulz-cap-' : 'rulz-trainer-'
   const of = (flag: string): string => argv[argv.indexOf(flag) + 1]
   const kind = of('--kind')
   const out = of('--out')
@@ -201,6 +202,8 @@ export async function vastCommand(argv: string[], host: PretendHost, vast: Prete
 
     if (kind === 'rental-end') {
       const { rentals, then } = ask.settings
+      // (an app knows only what it rented itself, and touches nothing else)
+      if (rentals.some(({ key }) => vast.sends.get(key)?.label.startsWith(mark) === false)) return error('rental-unclear', 'This app did not rent that machine.')
       const known = rentals.map(({ key }) => {
         const r = vast.sends.get(key)
         if (!r) throw new Error('rental-end was asked for a machine that is in none of its steps')
@@ -238,7 +241,7 @@ export async function vastCommand(argv: string[], host: PretendHost, vast: Prete
       return 0
     }
 
-    // ---------- the training, and its test ----------
+    // ---------- the captions, the training, and its test ----------
 
     const { rental } = ask.where
     if (!rental) throw new Error('no rental')
@@ -277,7 +280,10 @@ export async function vastCommand(argv: string[], host: PretendHost, vast: Prete
     const lines = join(out, 'items.jsonl')
     if (!existsSync(lines)) writeFileSync(lines, '')
     const items = readFileSync(lines, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l) as { id: string })
-    const ids = ['0001', '0002']
+    // (each caption belongs to a picture of the step before)
+    const given = kind === 'caption' ? read<{ items: { id: string; state: string }[] }>(join(ask.input!.folder, 'result.json')).items.filter((i) => i.state === 'done').map((i) => i.id) : null
+    const left = (given ?? []).filter((id) => ask.input!.leaveOut.includes(id))
+    const ids = given ? given.filter((id) => !left.includes(id)) : ['0001', '0002']
     const all = (): boolean => items.length === ids.length
 
     if (!open() && !all()) {
@@ -297,7 +303,7 @@ export async function vastCommand(argv: string[], host: PretendHost, vast: Prete
         if (most > rental.mostCost + 1e-6) return error('over-limit', 'It does not fit the limit.')
         const key = KEY()
         const r: Rental = {
-          key, label: `rulz-trainer-${key.slice(-8)}`, state: 'asked', instance: null, gpu: 'RTX 4090', pricePerHour: price, diskPerDay: 0.5,
+          key, label: `${mark}${key.slice(-8)}`, state: 'asked', instance: null, gpu: 'RTX 4090', pricePerHour: price, diskPerDay: 0.5,
           mostTraffic: rental.mostTraffic, startedAt: now(), timerEndsAt: null
         }
         const old = job?.rentals ?? []
@@ -330,8 +336,8 @@ export async function vastCommand(argv: string[], host: PretendHost, vast: Prete
         return 1
       }
       if (plan.crash === 'running') return 1
-      if (kind === 'train') m.workEnds ??= now() + (plan.longMs ?? 60_000)
-      const through = kind === 'train' ? m.workEnds! : now() + (plan.longMs ?? 0)
+      if (kind !== 'lora-test') m.workEnds ??= now() + (plan.longMs ?? 60_000)
+      const through = kind !== 'lora-test' ? m.workEnds! : now() + (plan.longMs ?? 0)
       for (;;) {
         m = machine()
         if (!m) {
@@ -349,13 +355,14 @@ export async function vastCommand(argv: string[], host: PretendHost, vast: Prete
           return error('failed', 'The time of the machine is over.')
         }
         if (through <= now()) break
-        say('progress', { text: kind === 'train' ? 'Training' : 'Testing' })
+        say('progress', { text: kind === 'train' ? 'Training' : kind === 'caption' ? 'Captioning' : 'Testing' })
         await host.sleep(2000)
       }
       for (const id of ids.slice(items.length)) {
         await host.sleep(1000)
         const text = `${kind} ${id}`
-        const item = { id, state: 'done', file: `${id}.png`, sha256: write(out, `${id}.png`, text), from: null, ...(kind === 'train' ? {} : { save: '0001', strength: 1, prompt: 'a portrait' }) }
+        const caption = given && { file: `${id}.txt`, sha256: write(out, `${id}.txt`, `a caption for ${id}`), problems: [] }
+        const item = { id, state: 'done', file: `${id}.png`, sha256: write(out, `${id}.png`, text), from: caption ? id : null, ...(caption ? { caption } : kind === 'train' ? {} : { save: '0001', strength: 1, prompt: 'a portrait' }) }
         appendFileSync(lines, `${JSON.stringify(item)}\n`)
         host.made(out, id)
         items.push(item)
@@ -369,7 +376,8 @@ export async function vastCommand(argv: string[], host: PretendHost, vast: Prete
       }
       if (plan.crash === 'late') return 1
     }
-    write(out, 'result.json', JSON.stringify({ contract: 1, kind, version: '1.0.0', items, summary: kind === 'train' ? { best: '0001' } : { best: null } }))
+    const every = [...items, ...left.map((id) => ({ id, state: 'left-out', from: id, reason: 'left out by you' }))]
+    write(out, 'result.json', JSON.stringify({ contract: 1, kind, version: '1.0.0', items: every, summary: kind === 'train' ? { best: '0001' } : given ? {} : { best: null } }))
     say('done')
     return 0
   } finally {

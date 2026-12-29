@@ -8,7 +8,7 @@ import { rentalQuestions, rentalView } from '@shared/flow/view'
 import type { LogLine, MoneyView, RowMachine, RunView, StepResult, StepStateV } from '@shared/flow/window'
 import { rentedNow, rowMachine } from '../rent'
 
-/** What the run that works is doing with its machine; `before`: it is still at the captions. */
+/** What the run that works is doing with its machine; `before`: it is still at the captions, or before them when those rent too. */
 export const LIVE_PHASES = ['before', 'looking', 'asked', 'starting', 'running', 'held', 'ending'] as const
 export type LivePhase = (typeof LIVE_PHASES)[number]
 
@@ -24,6 +24,8 @@ export interface FakeRun {
   log?: LogLine[]
   /** Its test is done, so it has test pictures. */
   tested?: true
+  /** It waits for a look at its captions. */
+  captioned?: true
 }
 
 /** The money of a run as main would give it (src/main/flowMoney.ts). */
@@ -57,16 +59,19 @@ interface Machine {
   held?: true
   missing?: string[]
   instance?: number
+  /** Rented for the captions, for 2 hours, and not for the training. */
+  captions?: true
 }
 
 function machine(n: number, m: Machine): RentalNote {
   const there = !['asked', 'unclear', 'none'].includes(m.state)
+  const [app, step, hours] = m.captions ? ['cap', 'caption', 2] as const : ['trainer', 'train', 8] as const
   return {
     rental: {
-      key: key(n), label: `rulz-trainer-${String(n).padStart(8, '0')}`, state: m.state, instance: there ? (m.instance ?? 31_415_926) : null, gpu: 'RTX 4090', pricePerHour: 0.74,
-      diskPerDay: 0.5, mostTraffic: m.traffic ?? 0.15, startedAt: m.startedAt, timerEndsAt: there && m.timer !== false ? m.startedAt + 8.5 * HOUR_MS : null, ...(m.held ? { held: true as const } : {})
+      key: key(n), label: `rulz-${app}-${String(n).padStart(8, '0')}`, state: m.state, instance: there ? (m.instance ?? 31_415_926) : null, gpu: 'RTX 4090', pricePerHour: 0.74,
+      diskPerDay: 0.5, mostTraffic: m.traffic ?? 0.15, startedAt: m.startedAt, timerEndsAt: there && m.timer !== false ? m.startedAt + (hours + 0.5) * HOUR_MS : null, ...(m.held ? { held: true as const } : {})
     },
-    at: m.settledAt ?? m.startedAt, step: 'train', outs: ['steps/train'], hours: 8, price: 0.74, settledAt: m.settledAt ?? null,
+    at: m.settledAt ?? m.startedAt, step, outs: [`steps/${step}`], hours, price: 0.74, settledAt: m.settledAt ?? null,
     ...(m.missing ? { missing: m.missing, missingCount: m.missing.length } : {})
   }
 }
@@ -119,6 +124,71 @@ export function liveRun(phase: Exclude<LivePhase, 'before'>, w: Workflow, now: n
   if (phase !== 'looking' && phase !== 'asked') log.unshift(rented)
   if (phase === 'ending') log.unshift(say(now - 9 * MIN, 'You stopped this workflow.'))
   return { n: 1, w, s, alive: true, limit: 8, results: RESULTS, log }
+}
+
+/** The same for a run that writes its captions on a rented machine too, at that step. Its training rents another one later. */
+export function captionRun(phase: Exclude<LivePhase, 'held'>, w: Workflow, now: number): FakeRun {
+  const began = now - (phase === 'starting' ? 6 : phase === 'running' || phase === 'ending' ? 40 : 25) * MIN
+  const s = before(w, phase === 'before' ? 'look-pictures' : 'prepare', began - 2 * MIN)
+  s.status = 'working'
+  const log = [say(began, 'Looking for a machine with an RTX 4090 or 5090, at most $0.80 per hour.', 'caption')]
+  const text = { looking: 'Looking for a machine to rent', asked: 'Renting a machine', starting: 'The rented machine is starting', running: 'Captioning on the rented machine', ending: 'Captioning on the rented machine' }
+  if (phase === 'before') at(s, 'prepare', began, { progress: { text: 'Preparing 40 of 248', done: 40, total: 248 } })
+  else at(s, 'caption', began, { progress: { text: text[phase], ...(phase === 'running' || phase === 'ending' ? { done: 132, total: 240 } : {}) } })
+  if (phase === 'asked') s.rentals = [machine(21, { captions: true, state: 'asked', startedAt: now - MIN, traffic: 1 })]
+  if (phase === 'starting') s.rentals = [machine(21, { captions: true, state: 'starting', startedAt: began, timer: false })]
+  if (phase === 'running' || phase === 'ending') s.rentals = [machine(21, { captions: true, state: 'running', startedAt: began })]
+  if (phase === 'ending') {
+    Object.assign(s.steps.caption, { state: 'stopped', endedAt: now - MIN })
+    s.after = 'stopped'
+    s.end = { n: 1, keys: [key(21)], how: 'delete', command: null }
+  }
+  if (s.rentals && phase !== 'asked') log.unshift(say(began + MIN, 'Rented: RTX 4090, number 31415926, at $0.74 per hour.', 'caption'))
+  const { collect, prepare } = RESULTS
+  return { n: 1, w, s, alive: true, limit: 12, results: phase === 'before' ? { collect } : { collect, prepare }, log: phase === 'before' ? [] : log }
+}
+
+/** The runs with two machines, one for the captions and one for the training, only with `?odd=1`. */
+export function twiceRuns(make: (name: string) => Workflow, now: number): FakeRun[] {
+  const runs: FakeRun[] = []
+  const { collect, prepare, caption } = RESULTS
+  const one = (began: number, end: number): RentalNote => machine(22, { captions: true, state: 'deleted', startedAt: began, settledAt: end, instance: 16_180_339 })
+  // the captions are written and their machine is deleted: it waits for a look, before the training rents another one
+  {
+    const w = make('nele_v1')
+    const end = now - 20 * MIN
+    const s = before(w, 'caption', end, 40)
+    at(s, 'look-captions', end, { state: 'waiting-for-you' })
+    s.status = 'waiting-for-you'
+    s.rentals = [one(end - 40 * MIN, end)]
+    s.look = SURE(end + MIN)
+    runs.push({ n: 22, w, s, limit: 12, results: { collect, prepare: { ...prepare, done: 24 }, caption: { ...caption, done: 24 } }, captioned: true, log: [say(end, 'Captioning is done. Waiting for you to look at the captions.', 'look-captions')] })
+  }
+  // a stopped machine with captions that are only on it
+  {
+    const w = make('runa_v1')
+    const settledAt = now - 5 * HOUR_MS
+    const began = settledAt - 2.7 * HOUR_MS
+    const s = before(w, 'prepare', began)
+    const why = 'This PC was off when the machine reached its hours. It stopped by itself, and some of its captions are not on this PC.'
+    at(s, 'caption', began, { state: 'failed', endedAt: now - 9 * MIN, progress: { text: 'Captioning on the rented machine', done: 180, total: 240 }, error: { code: 'files-missing', message: why } })
+    s.status = 'failed'
+    s.after = 'failed'
+    s.rentals = [machine(23, { captions: true, state: 'stopped', startedAt: began, settledAt, missing: ['results-1.jsonl'] })]
+    s.rentalError = why
+    runs.push({ n: 23, w, s, limit: 12, results: { collect, prepare }, log: [say(now - 9 * MIN, 'The machine is stopped. Some of its captions are not on this PC, so it was not deleted.', 'caption', 'error')] })
+  }
+  // everything done, both machines deleted
+  {
+    const w = make('vera_v1')
+    const s = before(w, 'test', now - 2 * HOUR_MS, 40)
+    s.step = 'test'
+    s.status = 'done'
+    finishedOn(s, 24, true)
+    s.rentals = [one(s.steps.caption.startedAt!, s.steps.caption.endedAt!), ...s.rentals!]
+    runs.push({ n: 24, w, s, limit: 12, tested: true, results: { ...RESULTS, train: { done: 4, leftOut: 0, summary: {} }, test: { done: 60, leftOut: 0, summary: { best: null } } } })
+  }
+  return runs
 }
 
 const SURE = (now: number): LastLook => ({ at: now, sure: true, left: [], why: null })
@@ -276,7 +346,7 @@ export function carryOut(s: RunState, now: number): void {
   delete s.asked
   if (!n || !how) return
   if (how === 'end' && n.rental.state === 'stopped') {
-    s.rentalError = 'The machine is not running, so its files could not be fetched. Start it in RulZ AI Trainer first.'
+    s.rentalError = `The machine is not running, so its files could not be fetched. Start it ${n.step === 'caption' ? 'on vast.ai' : 'in RulZ AI Trainer'} first.`
     return
   }
   n.rental = { ...n.rental, state: n.rental.instance === null ? 'none' : 'deleted' }

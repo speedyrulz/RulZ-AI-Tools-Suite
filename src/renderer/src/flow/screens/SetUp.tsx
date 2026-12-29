@@ -3,8 +3,8 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { Facts, FolderPick } from '@shared/flow/window'
 import { useData } from '../data'
 import {
-  appName, buildWorkflow, CAPTION_HERE, fieldProblems, firstStop, GPU_CHOICES, gpusText, mostItCosts, noVast, parseStrengths, problemsOf, setupSteps, trainAsk, usdUp,
-  type Answers, type Lists, type Load, type Problem, type RentAnswers, type RentField, type Saved, type SetupId
+  appName, buildWorkflow, fieldProblems, firstStop, GPU_CHOICES, gpusText, mostItCosts, noCaptionVast, noVast, parseStrengths, problemsOf, rentFields, rentingSteps, setupSteps, usdUp,
+  type Answers, type Lists, type Load, type Problem, type RentAnswers, type RentField, type RentSet, type Saved, type SetupId
 } from '../workflow'
 import { setupCostText } from '../rent'
 import { stepIcon } from '../icons'
@@ -51,8 +51,8 @@ function Where({ id, no, value = 'this-pc', onChange }: { id: string; no: string
   )
 }
 
-/** Screen 9: what may be rented for the training. */
-function RentBox({ r, errors, onChange }: { r: RentAnswers; errors: Partial<Record<RentField, string>>; onChange: (change: Partial<RentAnswers>) => void }): React.JSX.Element {
+/** Screen 9: what may be rented for the training, or for captioning. `set` starts the ids of its boxes. */
+function RentBox({ set, r, errors, onChange }: { set: RentSet; r: RentAnswers; errors: Partial<Record<RentField, string>>; onChange: (change: Partial<RentAnswers>) => void }): React.JSX.Element {
   const key = (g: readonly string[]): string => g.join('|')
   // (one of an earlier workflow may have others)
   const choices = GPU_CHOICES.some((g) => key(g) === key(r.gpus)) ? GPU_CHOICES : [r.gpus, ...GPU_CHOICES]
@@ -62,32 +62,33 @@ function RentBox({ r, errors, onChange }: { r: RentAnswers; errors: Partial<Reco
     </Field>
   )
   return (
-    <div className="fl-rent" role="group" aria-labelledby="rent-t">
-      <h3 className="fl-lab" id="rent-t">What may be rented</h3>
+    <div className="fl-rent" role="group" aria-labelledby={`${set}-t`}>
+      <h3 className="fl-lab" id={`${set}-t`}>What may be rented</h3>
       <div className="fl-grid fl-grid--3">
-        <Field id="rentGpu" label="GPU">
-          <select className="rz-select" id="rentGpu" value={key(r.gpus)} onChange={(e) => onChange({ gpus: choices.find((g) => key(g) === e.target.value) ?? r.gpus })}>
+        <Field id={`${set}Gpu`} label="GPU">
+          <select className="rz-select" id={`${set}Gpu`} value={key(r.gpus)} onChange={(e) => onChange({ gpus: choices.find((g) => key(g) === e.target.value) ?? r.gpus })}>
             {choices.map((g) => <option key={key(g)} value={key(g)}>{gpusText(g)}</option>)}
           </select>
         </Field>
-        {box('rentPrice', 'Highest price', r.price, '$ per hour', (price) => ({ price }))}
-        {box('rentHours', 'Longest', r.hours, 'hours', (hours) => ({ hours }))}
-        {box('rentDisk', 'Disk', r.disk, 'GB', (disk) => ({ disk }))}
-        {box('rentData', 'Most for data', r.data, '$', (data) => ({ data }), 'Some machines charge for every GB sent and fetched.')}
-        {box('rentLook', 'Keep looking for', r.look, 'hours', (look) => ({ look }), 'Then it stops and asks you.')}
+        {box(`${set}Price`, 'Highest price', r.price, '$ per hour', (price) => ({ price }))}
+        {box(`${set}Hours`, 'Longest', r.hours, 'hours', (hours) => ({ hours }))}
+        {box(`${set}Disk`, 'Disk', r.disk, 'GB', (disk) => ({ disk }))}
+        {box(`${set}Data`, 'Most for data', r.data, '$', (data) => ({ data }), 'Some machines charge for every GB sent and fetched.')}
+        {box(`${set}Look`, 'Keep looking for', r.look, 'hours', (look) => ({ look }), 'Then it stops and asks you.')}
       </div>
       <p className="fl-hint">The machine is picked when this step starts: a favorite first when it costs at most 15% more, and never one on your ignored list.</p>
     </div>
   )
 }
 
-function SavedSelect({ id, label, list, value, onChange, hint }: { id: string; label: string; list: Load<Saved[]>; value: Saved | null; onChange: (v: Saved) => void; hint?: string }): React.JSX.Element {
+/** `gone`: what is said of a choice that the list no longer has. */
+function SavedSelect({ id, label, list, value, onChange, hint, gone = 'no longer saved in the app' }: { id: string; label: string; list: Load<Saved[]>; value: Saved | null; onChange: (v: Saved) => void; hint?: string; gone?: string }): React.JSX.Element {
   const data = list.state === 'ready' ? list.data : []
   const at = value ? data.findIndex((x) => x.name === value.name) : -1
   return (
     <Field id={id} label={label} hint={list.state === 'loading' ? 'Reading the list…' : hint}>
       <select className="rz-select" id={id} value={at >= 0 ? String(at) : ''} disabled={data.length === 0} aria-describedby={`${id}-h`} onChange={(e) => onChange(data[Number(e.target.value)])}>
-        {at < 0 && <option value="" disabled>{list.state === 'loading' ? 'Loading…' : value && data.length > 0 ? `${value.name} (no longer saved in the app)` : 'None to choose'}</option>}
+        {at < 0 && <option value="" disabled>{list.state === 'loading' ? 'Loading…' : value && data.length > 0 ? `${value.name} (${gone})` : 'None to choose'}</option>}
         {data.map((x, i) => <option key={`${x.name}-${i}`} value={String(i)}>{x.name}</option>)}
       </select>
     </Field>
@@ -153,12 +154,11 @@ export function SetUp({ answers: a, setAnswers, lists, facts, onStart }: SetUpPr
   const most = Number(a.most)
   const mostOk = /^\d+$/.test(a.most.trim()) && most >= 1 && most <= 5000
   const strengths = parseStrengths(a.strengths)
-  const vast = a.trainOn === 'vast'
-  const no = noVast(facts)
+  const vast = a.trainOn === 'vast' || a.captionOn === 'vast'
   const w = useMemo(() => buildWorkflow(a), [a])
-  const ask = trainAsk(w)
-  const rentOk = !(fields.rentPrice || fields.rentHours || fields.rentDisk || fields.rentData || fields.rentLook)
+  const rentOk = ![...rentFields('captionRent'), ...rentFields('rent')].some((id) => fields[id])
   const cost = rentOk ? mostItCosts(w) : null
+  const setRent = (set: RentSet) => (change: Partial<RentAnswers>): void => setAnswers((x) => ({ ...x, [set]: { ...x[set], ...change } }))
 
   const nodes = steps.map((s) => ({
     id: s.id,
@@ -265,7 +265,7 @@ export function SetUp({ answers: a, setAnswers, lists, facts, onStart }: SetUpPr
               <Field id="trig" label="Trigger word" hint="Also used for training and the test." error={err('trigger', a.trigger)}>
                 <input className="rz-input" id="trig" value={a.trigger} aria-describedby="trig-h" aria-invalid={!!err('trigger', a.trigger)} onChange={(e) => set({ trigger: e.target.value })} />
               </Field>
-              <Where id="where-caption" no={CAPTION_HERE} />
+              <Where id="where-caption" no={facts ? noCaptionVast(facts, lists) : 'Reading this PC…'} value={a.captionOn} onChange={(captionOn) => set({ captionOn })} />
               {gpus.length > 1 && (
                 <Field id="gpu" label="Graphics card" hint={vast ? 'Every step on this PC that needs a card uses this one.' : 'Every step that needs a card uses this one.'}>
                   <select className="rz-select" id="gpu" value={a.gpu ?? ''} aria-describedby="gpu-h" onChange={(e) => set({ gpu: e.target.value })}>
@@ -274,6 +274,9 @@ export function SetUp({ answers: a, setAnswers, lists, facts, onStart }: SetUpPr
                 </Field>
               )}
             </div>
+            {/* (a grid of its own: the names say which card and disk a model needs) */}
+            {a.captionOn === 'vast' && <div className="fl-grid"><SavedSelect id="model" label="Model" list={lists.model} value={a.captionModel} onChange={(v) => set({ captionModel: v })} hint="The rented machine downloads it. A larger one needs a larger disk." gone="no longer in the app’s list" /></div>}
+            {a.captionOn === 'vast' && <RentBox set="captionRent" r={a.captionRent} errors={fields} onChange={setRent('captionRent')} />}
           </Card>
 
           <Card id="check" n={5} title="What is good enough to train on?" app={appName('rulz-trainer')}>
@@ -292,9 +295,9 @@ export function SetUp({ answers: a, setAnswers, lists, facts, onStart }: SetUpPr
             <Env problems={problems} step="train" />
             <div className="fl-grid">
               <SavedSelect id="cfg" label="Training config" list={lists.train} value={a.config} onChange={(v) => set({ config: v })} hint="One you saved in RulZ AI Trainer. Only the pictures, the name and the trigger word change." />
-              <Where id="where-train" no={facts ? no : 'Reading this PC…'} value={a.trainOn} onChange={(trainOn) => set({ trainOn })} />
+              <Where id="where-train" no={facts ? noVast(facts) : 'Reading this PC…'} value={a.trainOn} onChange={(trainOn) => set({ trainOn })} />
             </div>
-            {vast && <RentBox r={a.rent} errors={fields} onChange={(change) => setAnswers((x) => ({ ...x, rent: { ...x.rent, ...change } }))} />}
+            {a.trainOn === 'vast' && <RentBox set="rent" r={a.rent} errors={fields} onChange={setRent('rent')} />}
           </Card>
 
           <Card id="test" n={7} title="What should the test show?" app={appName('rulz-trainer')}>
@@ -352,7 +355,7 @@ export function SetUp({ answers: a, setAnswers, lists, facts, onStart }: SetUpPr
                 <div className="fl-tile"><b>{mostOk ? `Up to ${most.toLocaleString('en-US')}` : '–'}</b>pictures</div>
                 {vast ? <div className="fl-tile"><b>{cost !== null ? usdUp(cost) : '–'}</b>the most it can cost</div> : strengths && <div className="fl-tile"><b>{strengths.length}</b>{strengths.length === 1 ? 'strength' : 'strengths'} tested</div>}
               </div>
-              <p className="fl-hint">{vast ? (cost !== null && ask ? setupCostText(ask) : 'What it can cost is not known yet: correct what may be rented.') : 'Everything runs on this PC. How long it takes is not known yet.'}</p>
+              <p className="fl-hint">{vast ? (cost !== null ? setupCostText(rentingSteps(w)) : 'What it can cost is not known yet: correct what may be rented.') : 'Everything runs on this PC. How long it takes is not known yet.'}</p>
             </div>
             <div className="rz-ticket__foot">
               {!facts ? <StatusLine tone="wait">Reading this PC…</StatusLine> : stop ? <StatusLine tone="warn">Not ready yet. {stop.text}</StatusLine> : <StatusLine tone="ok">{vast ? 'Ready. You approve the cost next.' : 'Ready. You approve it next.'}</StatusLine>}

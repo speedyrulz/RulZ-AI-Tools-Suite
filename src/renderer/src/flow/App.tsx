@@ -1,12 +1,12 @@
 // The window: the rail on the left, the page on the right. The address (the part after "#") says which screen.
 import { useCallback, useEffect, useMemo, useState, useRef } from 'react'
 import type { Workflow } from '@shared/flow/run'
-import type { RunRow } from '@shared/flow/window'
+import type { Options, Result as Answer, RunRow } from '@shared/flow/window'
 import mark from '../assets/mark.png'
 import markLight from '../assets/mark-light.png'
 import { useData, FlowProvider } from './data'
 import { parseRoute, placeOf, type Route } from './route'
-import { answersFromWorkflow, defaultAnswers, fillDefaults, listsLoading, LISTS, savedFrom, type Answers, type ListId, type Lists } from './workflow'
+import { answersFromWorkflow, defaultAnswers, fillDefaults, listFrom, listsLoading, LIST_IDS, LIST_READS, LISTS, type Answers, type ListId, type Lists } from './workflow'
 import { fracOf, listsWanted, needsUser, runCardRow, rowBadge, runProgressText, stepIdName } from './model'
 import { Rail, type MeterModel, type RunCardModel } from './ui/Rail'
 import * as I from './ui/icons'
@@ -68,27 +68,27 @@ function Shell(): React.JSX.Element {
   useEffect(() => {
     if (!wanted) return
     let live = true
-    const read = (id: ListId): void => {
-      const { app, kind, list } = LISTS[id]
-      flow.options(app, kind).then(
-        (r) => live && setLists((l) => ({ ...l, [id]: 'ok' in r ? { state: 'ready', data: savedFrom(r.ok, list) } : { state: 'error', message: r.error } })),
-        () => live && setLists((l) => ({ ...l, [id]: { state: 'error', message: 'The launcher did not answer. Try again.' } }))
-      )
+    const read = (ids: ListId[]): void => {
+      const { app, kind } = LISTS[ids[0]]
+      const put = (r: Answer<Options>): void => {
+        if (live) setLists((l) => ({ ...l, ...Object.fromEntries(ids.map((id) => [id, listFrom(r, id)])) }))
+      }
+      flow.options(app, kind).then(put, () => put({ error: 'The launcher did not answer. Try again.' }))
     }
-    ;(['caption', 'train', 'test'] as const).forEach(read)
+    LIST_READS.forEach(read)
     return () => {
       live = false
     }
   }, [flow, wanted])
 
   const setAnswers = useCallback((f: (a: Answers) => Answers) => setAnswersState((a) => f(a)), [])
-  // what the answers leave open takes the first choice (the card, the saved prompt, config and test set)
+  // what the answers leave open takes the first choice (the card, the saved prompt, config and test set, the model)
   const listsBefore = useRef(lists)
   useEffect(() => {
     const before = listsBefore.current
     // (a list that could not be read this time does not make the one before it forgotten)
     const last = { ...before }
-    for (const id of ['caption', 'train', 'test'] as const) if (lists[id].state === 'ready') last[id] = lists[id]
+    for (const id of LIST_IDS) if (lists[id].state === 'ready') last[id] = lists[id]
     listsBefore.current = last
     setAnswersState((a) => fillDefaults(a, facts, lists, before))
   }, [facts, lists])

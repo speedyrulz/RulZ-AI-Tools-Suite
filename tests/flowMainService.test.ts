@@ -7,7 +7,7 @@ import { FLOW_CHANNELS, type Options, type Result } from '@shared/flow/window'
 import { runIdOf } from '../src/main/flowFiles'
 import { flowHandlers, FlowService, looksLikePath, UNKNOWN_RUN, type FlowPort, type FlowServiceDeps } from '../src/main/flowService'
 import { FlowSettingsStore } from '../src/main/flowSettings'
-import { EIGHT } from './flow/world'
+import { CAPTION_RENTAL, EIGHT, rentsTwice } from './flow/world'
 import { makeRun, picture, tempDir, type TestRun } from './flowMainRun'
 
 // Everything behind window.flow (src/main/flowService.ts): who may ask, what is checked, and how folders chosen in the
@@ -340,6 +340,27 @@ describe('making a workflow', () => {
     expect(await s.create(e)).toHaveProperty('error')
   })
 
+  it('takes the model of a rented machine as the app listed it, and none that names a file of this PC', async () => {
+    const s = service()
+    const make = async (model: unknown): Promise<object> => {
+      const w = rentsTwice()
+      const steps = w.steps.map((x) => (x.id === '4-caption' ? { ...x, where: { place: 'vast', rental: { ...CAPTION_RENTAL, model } } } : x))
+      return s.create({ workflow: { ...w, steps }, limit: 9 })
+    }
+    // (the value is the Captioner's own: a name with slashes in it is no path)
+    const good = { name: 'A 9B model', value: { repo: 'someone/a-9b-model', file: 'a-9b-Q8_0.gguf' } }
+    expect(await make(good)).toHaveProperty('ok')
+    expect(created[0].workflow.steps.find((x) => x.id === '4-caption')).toMatchObject({ where: { rental: { model: good } } })
+    const own = { name: 'Mine', value: 'D:\\models\\mine.gguf' }
+    expect(await make(own)).toEqual({ error: 'A setting names a folder or file of this PC. Choose folders with Browse.' })
+    expect(await make({ name: 'Mine', value: { folderToken: 'a'.repeat(32) } })).toEqual({ error: 'A folder cannot be chosen for that setting.' })
+    expect(created).toHaveLength(1)
+    // unless it is what the app gave
+    optionAnswer = { ok: { model: [own] } }
+    await s.options('trainer', 'train')
+    expect(await make(own)).toHaveProperty('ok')
+  })
+
   it('refuses a workflow that does not fit', async () => {
     const s = service()
     expect(await s.create({ workflow: { version: 1, name: '..', steps: [] } })).toHaveProperty('error')
@@ -470,6 +491,12 @@ describe('opening', () => {
     const w = JSON.parse(readFileSync(join(run.folder, 'workflow.json'), 'utf8')) as { steps: unknown[] }
     w.steps.push(EIGHT.steps[5], EIGHT.steps[6])
     writeFileSync(join(run.folder, 'workflow.json'), JSON.stringify(w))
+    // (captions on a rented machine too: neither the Trainer nor the Captioner has a page for that machine)
+    const caption = w.steps.find((x) => (x as { id: string }).id === '4-caption') as { where: object }
+    caption.where = { place: 'vast', rental: CAPTION_RENTAL }
+    writeFileSync(join(run.folder, 'workflow.json'), JSON.stringify(w))
+    expect(await s.openInApp(id(), '4-caption')).toBe('Only the training and its test open in an app.')
+    expect(launched).toEqual([])
     installed.clear()
     expect(await s.openInApp(id(), '7-train')).toBe('Install RulZ AI Trainer first.')
     installed.add('trainer')
