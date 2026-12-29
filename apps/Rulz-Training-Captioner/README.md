@@ -617,6 +617,8 @@ go on to RulZ AI Trainer. The launcher always asks you first, and nothing is mov
 ## Settings folder
 
 Settings, the theme choice, saved prompts, checked marks, restore points and the records of vast.ai runs are stored in `%APPDATA%\RulzCaptioner`.
+So are the captions from a vast.ai machine that a launcher workflow rented (`workflow_rentals`), until the workflow has them. Leave
+that folder alone while a workflow is unfinished: without it the app cannot tell that a machine may be deleted.
 **`settings.json` also holds any API keys and tokens you saved: do not share it.** Set the environment variable
 `RULZ_CAPTIONER_DIR` to use another folder instead (for a portable setup or for testing with a fresh
 profile).

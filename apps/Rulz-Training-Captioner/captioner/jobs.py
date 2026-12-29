@@ -1,11 +1,12 @@
-"""The Captioner's job command: the step `caption` of a workflow, without a window (docs/job-contract.md and
-docs/workflow-steps.md in the suite repository).
+"""The Captioner's job command: the step `caption` of a workflow, without a window, on this PC or on a rented vast.ai
+machine (jobs_vast.py), and `rental-end`, what becomes of such machines (jobs_end.py). The rules are docs/job-contract.md and
+docs/workflow-steps.md in the suite repository.
 
     python -m captioner.jobs options --kind caption
     python -m captioner.jobs check   --kind caption --request REQ.json
     python -m captioner.jobs run     --kind caption --request REQ.json --out DIR --watch-stdin
 
-The model server and the engine are the window's own (backend.ServerManager and backend.CaptionEngine), run under a
+On this PC the model server and the engine are the window's own (backend.ServerManager and backend.CaptionEngine), run under a
 QCoreApplication with no widgets. options and check only read the app's files, and never write them (load_settings and
 load_prompts repair and create files, so this module has its own reader). Heavy libraries are imported inside methods."""
 from __future__ import annotations
@@ -162,19 +163,27 @@ class Caption(rj.Step):
     def needs_card(self, request: dict) -> bool:
         return True
 
+    def can_rent(self, request: dict) -> bool:
+        return True
+
     def options(self) -> dict:
+        from . import jobs_vast
         s = read_settings()
         extra = shape(s)
         return {"prompt": [{"name": p["name"], "value": {"system": p["system"], "user": p["user"], **extra}}
-                           for p in read_prompts()]}
+                           for p in read_prompts()], "model": jobs_vast.model_options()}
 
     def check(self, request: dict, source) -> rj.Check:
-        problems = []
+        problems, prompt = [], None
         try:
-            prompt_value(request["settings"]["prompt"]["value"])
+            prompt = prompt_value(request["settings"]["prompt"]["value"])
         except rj.JobError as e:
             problems.append((e.code, e.message))
         s = read_settings()
+        if (request.get("where") or {}).get("place") == "vast":
+            from . import jobs_vast
+            c = jobs_vast.check(request, source, prompt, s)
+            return rj.Check(problems + list(c.problems), vram_mb=c.vram_mb, disk_mb=c.disk_mb)
         if s["backend"] != "managed":
             problems.append(("failed", "The Captioner is set to use a server of its own, so it cannot put a model on the "
                                        "graphics card of a workflow."))
@@ -196,6 +205,10 @@ class Caption(rj.Step):
     def run(self, job: rj.Job) -> dict:
         prompt = prompt_value(job.settings["prompt"]["value"])
         s = read_settings()
+        if job.request["where"]["place"] == "vast":
+            from . import jobs_vast
+            _qt()
+            return jobs_vast.run(job, prompt, s)
         if s["backend"] != "managed":
             raise rj.JobError("failed", "The Captioner is set to use a server of its own, so it cannot put a model on the "
                                         "graphics card of a workflow.")
@@ -209,6 +222,25 @@ class Caption(rj.Step):
         _qt()
         _Captions(job, prompt, job.settings["trigger"], dict(s, llama_server=exe)).go()
         return {}
+
+    def end(self, job: rj.Job) -> None:
+        """Only a rented machine is a long job: on this PC nothing outlives the command."""
+        if job.request["where"]["place"] != "vast":
+            return super().end(job)
+        from . import jobs_vast
+        jobs_vast.end(job)
+
+
+class RentalEnd(rj.Step):
+    kind = "rental-end"
+
+    def run(self, job: rj.Job) -> dict:
+        from . import jobs_end
+        return jobs_end.run(job)
+
+    def end(self, job: rj.Job) -> None:
+        from . import jobs_end
+        jobs_end.end(job)
 
 
 class _Rec:
@@ -556,4 +588,4 @@ class _Captions:
 
 
 if __name__ == "__main__":
-    rj.main([Caption], __version__)
+    rj.main([Caption, RentalEnd], __version__)

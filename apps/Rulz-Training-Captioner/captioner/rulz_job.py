@@ -197,7 +197,9 @@ def _where_ok(verb: str, kind: str, w) -> bool:
     if "use" in r:  # (by its start key; "later" while nothing is rented yet; the "step:<id>" of a workflow is the runner's)
         return (kind == "lora-test" and _only(r, ("use", "then")) and (verb == "check" if r["use"] == "later" else _match(_KEY, r["use"]))
                 and _one(r["then"], ("delete", "stop")))
-    return (_only(r, ("gpus", "pricePerHour", "hours", "diskGb", "mostTraffic", "lookHours", "mostCost", "then"))
+    fields = ("gpus", "pricePerHour", "hours", "diskGb", "mostTraffic", "lookHours", "mostCost", "then")
+    # (which model is downloaded there: a model on this PC is of no use to a rented machine)
+    return (_only(r, (*fields, "model") if kind == "caption" else fields) and (kind != "caption" or _saved(r["model"]))
             and _list(r["gpus"], 1, 20, lambda g: _text(g, 60)) and _num(r["pricePerHour"], 0, 100) and r["pricePerHour"] > 0
             and _num(r["hours"], 0, 168) and r["hours"] > 0 and _int(r["diskGb"], 1, 10000) and _num(r["lookHours"], 0, 168)
             and _num(r["mostTraffic"], 0, 1000) and _num(r["mostCost"], 0, 100000)
