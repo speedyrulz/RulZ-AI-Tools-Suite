@@ -30,8 +30,9 @@ const alive = (pid: number): boolean => {
     return false
   }
 }
+// (only whole lines: the file is there a moment before its first line is)
 const lines = (file: string): Record<string, unknown>[] =>
-  existsSync(join(dir, file)) ? readFileSync(join(dir, file), 'utf8').trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>) : []
+  existsSync(join(dir, file)) ? readFileSync(join(dir, file), 'utf8').split('\n').slice(0, -1).map((l) => JSON.parse(l) as Record<string, unknown>) : []
 const pidIn = (file: string): number => (JSON.parse(readFileSync(join(dir, file), 'utf8')) as { pid: number }).pid
 async function until(what: () => boolean, ms = 20_000): Promise<void> {
   for (const from = Date.now(); !what(); await sleep(50)) if (Date.now() - from > ms) throw new Error(`waited too long for ${what.toString()}`)
