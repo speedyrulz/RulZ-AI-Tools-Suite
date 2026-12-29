@@ -42,6 +42,7 @@ LOADER_FOLDERS = {
 FOLDERS = sorted(set(LOADER_FOLDERS.values()) | {
     "embeddings", "unet", "clip", "configs", "vae_approx", "diffusers", "loras", "checkpoints",
     "text_encoders", "upscale_models", "model_patches", "LLM", "onnx", "sams", "ultralytics",
+    "frame_interpolation", "h3_music_video",
 })
 
 UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I)
@@ -62,7 +63,7 @@ class Node:
 class ModelRef:
     name: str                     # as written in the widget, may contain a subfolder
     folder: str | None            # models sub-folder, None when unknown
-    folder_source: str            # "properties" | "loader" | "local" | "unknown"
+    folder_source: str            # "properties" | "loader" | "local" | "project" | "node settings" | "unknown"
     url: str | None = None        # url embedded in the workflow
     nodes: list = field(default_factory=list)  # node types using it
     invalid: str | None = None    # why this reference is refused (path escape ...)

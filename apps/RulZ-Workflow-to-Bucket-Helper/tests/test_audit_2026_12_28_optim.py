@@ -12,7 +12,7 @@ from wf2bucket import nodes as N
 from wf2bucket.parser import ModelRef
 
 NAME = "big_style_model_v2_final.safetensors"
-QUERIES = len(M.search_terms(NAME)) + len(M.search_terms(NAME)[:2]) * len(M.KNOWN_ORGS)
+QUERIES = len(M.search_terms(NAME)) + len(M.KNOWN_ORGS)
 WAIT = 20   # seconds before a test gives up on another thread; nothing waits so long when all is well
 NO_LOCAL = NS(find=lambda *a: None)
 
@@ -35,7 +35,7 @@ def test_the_lookups_of_one_model_run_side_by_side():
             return [NS(size=5, lfs=None, xet_hash="h")]
 
     out = M.find_all(M.CandidateFinder(Api(), fetch=nothing), [ModelRef(NAME, "loras", "loader")], NO_LOCAL)
-    assert QUERIES >= 5
+    assert QUERIES >= 4
     assert [(c["repo"], c["size"]) for c in out[0]["candidates"]] == [("o/r3", 5), ("o/r2", 5), ("o/r1", 5), ("o/r0", 5)]
 
 
@@ -50,7 +50,7 @@ def test_the_answers_are_put_together_in_the_order_of_the_questions():
 
         def list_models(self, **k):
             terms = M.search_terms(NAME)
-            i = terms.index(k["search"]) + (len(terms) if "author" in k else 0)
+            i = len(terms) if "author" in k else terms.index(k["search"])
             if self.backwards:
                 self.answered[i + 1].wait(WAIT)
                 self.answered[i].set()
