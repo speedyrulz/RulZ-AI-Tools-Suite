@@ -13,6 +13,8 @@ It runs on Windows and you use it in your browser. A ComfyUI inside WSL works to
 
 ## Recent versions
 
+- **0.2.6**: the models of the **H3 Music Video** and **H3 Motion Context Nexus** nodes are listed. Before, a workflow with
+  only such a node showed no models. When the project of a music video is not in the ComfyUI folder, the page says so.
 - **0.2.5**: one unreadable entry in the model list of ComfyUI-Manager is passed over. Since 0.2.3 the entries after it were
   missed too.
 - **0.2.4**: speed fixes from an audit. **Analyze** takes a third to half less time, because it looks up the custom-node packs
@@ -68,7 +70,9 @@ It needs Python 3.10 or newer.
 
 ## How it works
 
-1. **Analyze**: reads the workflow and finds its model files and custom node packs.
+1. **Analyze**: reads the workflow and finds its model files and custom node packs. An H3 Music Video node saves only the
+   name of its project in the workflow, so its models are read from that project in your ComfyUI folder. The project
+   itself (song, lyrics and shots) is not put in the bucket.
 2. **Candidates**: lists Hugging Face sources for every model, with size, downloads and whether it is gated. Only an
    exact file name with the same size as your local file is picked for you; you confirm or change every row (copy
    from Hugging Face, upload from your PC, or skip). **Verify SHA256** compares your local file with the one online.
