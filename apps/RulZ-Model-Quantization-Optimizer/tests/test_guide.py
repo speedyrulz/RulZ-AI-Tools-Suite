@@ -16,7 +16,7 @@ import urllib.request
 from pathlib import Path
 
 from mqo import depth, workflow
-from mqo.app import guide, jobs, server
+from mqo.app import guide, jobs, server, vastacct
 
 PROJECT = jobs.PROJECT
 EXAMPLES = sorted((PROJECT / "examples").glob("*/*job*.json"))
@@ -55,6 +55,19 @@ def job(**more):
             "output": {"dir": "out"}, **more}
 
 
+real_stat = Path.stat
+
+
+class _Big:
+    """A file's facts with a size 1000 times as large."""
+
+    def __init__(self, facts):
+        self.facts, self.st_size = facts, facts.st_size * 1000
+
+    def __getattr__(self, name):
+        return getattr(self.facts, name)
+
+
 class Base(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -68,11 +81,18 @@ class Base(unittest.TestCase):
         self.cards = [dict(CARD)]
         for patcher in (unittest.mock.patch.dict(os.environ, {"MQO_COMFY_ROOT": str(self.comfy)}),
                         unittest.mock.patch.object(guide, "run_gpu_probe", lambda: (self.cards, None)),
-                        unittest.mock.patch.object(guide, "_vast_key", lambda: True)):
+                        unittest.mock.patch.object(guide, "_vast_key", lambda: True),
+                        unittest.mock.patch.object(vastacct, "_call", self.no_network)):
             patcher.start()
             self.addCleanup(patcher.stop)
+        self.asked = []
         self.manager = jobs.JobManager(self.data, entry="tests.app_fake:main")
         self.guide = guide.Guide(self.manager, self.data)
+
+    def no_network(self, method, path, timeout=20):
+        """No test here reaches the real vast.ai account."""
+        self.asked.append((method, path))
+        raise vastacct.VastAccountError("no network in the tests")
 
     def own(self, obj=None, name="mine.json"):
         return write(self.tmp / "own" / name, job() if obj is None else obj)
@@ -460,6 +480,46 @@ class CheckTest(Base):
         moved = self.check(origin, [set_(["output", "dir"], "elsewhere"), set_(["output", "model_dir"], "~/x")])
         self.assertIsNotNone(moved["run_dir_before"])
         self.assertIn("~", " ".join(self.texts(moved, "warn")))
+
+    def warned(self, origin, *changes, **vast):
+        vast = {"max_dph": 1, "max_total_usd": 2, "max_hours": 4, **vast}
+        return " ".join(self.texts(self.check(origin, [set_(["target"], "vast"), set_(["vast"], vast), *changes]), "warn"))
+
+    def test_files_that_must_be_uploaded_are_named_with_what_that_costs(self):
+        path = self.ready()
+        origin = self.origin(path)
+        self.assertNotIn("uploaded", self.warned(origin))  # a few kilobytes
+        with open(path.parent / "m.safetensors", "ab") as f:
+            f.truncate(26_280_000)
+        with unittest.mock.patch.object(guide, "SAY_UPLOAD_BYTES", 1000), \
+                unittest.mock.patch.object(guide.Path, "stat", autospec=True, side_effect=lambda p, **k: _Big(real_stat(p, **k))):
+            text = self.warned(origin)
+            self.assertIn("This file is on this PC and must be uploaded first: m.safetensors (26.3 GB).", text)
+            self.assertIn("about 2.9 hours at 20 Mbit/s", text)
+            self.assertIn("The rented machine costs money meanwhile", text)
+            self.assertNotIn("Most hours is", text)
+            text = self.warned(origin, max_hours=2)
+            self.assertIn("Most hours is 2, but the job is expected to need about", text)
+            self.assertIn("and the upload about 2.9 hours more. At the limit it is stopped, finished or not.", text)
+            self.assertNotIn("rough guess", text)
+            own = [set_(["target"], "instance"), set_(["vast"], {"instance_id": 5, "max_total_usd": 2, "max_hours": 4})]
+            self.assertIn("Your instance costs money meanwhile", " ".join(self.texts(self.check(origin, own), "warn")))
+            self.assertNotIn("uploaded", " ".join(self.texts(self.check(origin), "warn")))  # on this PC
+
+    def test_a_list_of_files_that_is_not_one_is_no_crash(self):
+        origin = self.origin(self.ready())
+        for changes in (set_(["extra_files"], [{"source": 5}, {"source": "local"}, {"source": "local", "name": 3, "comfy_folder": []}]),
+                        set_(["input_files"], [{"source": "gone.png", "name": "a"}]), set_(["model"], {"source": "local", "name": 7}),
+                        set_(["measure", "sensitivity"], 5), set_(["calibration", "prompts"], 7)):
+            self.warned(origin, changes)
+
+    def test_most_hours_under_the_estimate(self):
+        origin = self.origin(self.ready())
+        far = set_(["model", "source"], "hf:a/b/m.safetensors")
+        text = self.warned(origin, far, max_hours=0.5)
+        self.assertIn("Most hours is 0.5, but the job is expected to need about", text)
+        self.assertIn("rough guess", text)
+        self.assertNotIn("Most hours is", self.warned(origin, far, max_hours=9))
 
     def test_several_cards_need_a_choice(self):
         origin = self.origin(self.ready())

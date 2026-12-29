@@ -47,6 +47,10 @@ class ParseLogTest(unittest.TestCase):
         self.assertEqual(info["limit_usd"], 3.0)
         self.assertEqual((info["phase"], info["step"], info["steps"]), ("Measuring layers", 7, 120))
 
+    def test_a_later_line_does_not_replace_the_rental(self):
+        info = jobs.parse_log("Vast instance 5 created (mqo-a-1a2b3c4d)\nrunning\nVast instance 6 created (mqo-b-1a2b3c4d)\n")
+        self.assertEqual((info["instance"], info["label"], info["phase"]), (5, "mqo-a-1a2b3c4d", "Running on instance"))
+
     def test_block_test_progress(self):
         info = jobs.parse_log("[mqo] block-removal test, single blocks, run 1/2 seed=1\n")
         self.assertEqual((info["phase"], info["step"], info["steps"]), ("Testing single blocks", 1, 2))
@@ -297,6 +301,57 @@ class ManagerTest(unittest.TestCase):
         self.fake_instances = [{"id": 6, "label": "mqo-v-0123abcd", "start_date": time.time()}]
         with unittest.mock.patch.object(self.m, "_save", side_effect=OSError(28, "No space left on device")):
             self.m._vast_cleanup(rec["id"], rounds=1, wait_s=0)
+        self.assertEqual(self.destroyed, [6])
+
+    def write_log(self, rec, text):
+        (self.m.jobs_dir / rec["id"] / "log.txt").write_text(text, encoding="utf-8")
+
+    def test_a_line_from_the_rented_machine_does_not_name_the_instance_to_destroy(self):
+        rec = self.settle(self.vast_job()["id"])
+        self.write_log(rec, "[mqo-app] start\nVast instance 6 created (mqo-v-0123abcd)\nstarting\nrunning\n"
+                            "Vast instance 9 created (mqo-other-4567abcd)\nVast instance 10 created (mqo-v-0123abcd)\n")
+        old = time.time() - 9000  # too old for the search by label: only the log could name them
+        self.fake_instances = [{"id": 6, "label": "mqo-v-0123abcd", "start_date": old},
+                               {"id": 9, "label": "mqo-other-4567abcd", "start_date": old},
+                               {"id": 10, "label": "training", "start_date": old}]
+        progress = self.m.summary(rec)["progress"]
+        self.assertEqual((progress["instance"], progress["label"]), (6, "mqo-v-0123abcd"))
+        self.m._vast_cleanup(rec["id"], rounds=1, wait_s=0)
+        self.assertEqual((self.destroyed, rec["cleanup"]), ([6], {"state": "done", "destroyed": [6], "error": None}))
+
+    def test_the_first_line_counts_also_when_the_end_of_a_long_log_has_another(self):
+        rec = self.settle(self.vast_job()["id"])
+        rec["vast"] = {"instance": 9, "label": "mqo-other-4567abcd"}  # an earlier version kept what the tail said
+        self.write_log(rec, "Vast instance 6 created (mqo-v-0123abcd)\n" + "a line of pip\n" * 30000
+                       + "Vast instance 9 created (mqo-other-4567abcd)\n")
+        self.fake_instances = [{"id": i, "label": label, "start_date": None} for i, label in
+                               ((6, "mqo-v-0123abcd"), (9, "mqo-other-4567abcd"))]
+        self.assertEqual(self.m.summary(rec)["progress"]["instance"], 6)
+        self.assertEqual(rec["vast"]["instance"], 6)
+        self.m._vast_cleanup(rec["id"], rounds=1, wait_s=0)
+        self.assertEqual(self.destroyed, [6])
+
+    def test_an_instance_with_another_label_on_the_account_is_left_alone(self):
+        rec = self.settle(self.vast_job()["id"])
+        for logged, listed in (("mqo-v-0123abcd", "training"), ("mqo-v-0123abcd", None), ("mqo-v-0123abcd", "mqo-v-4567abcd"),
+                               ("training", "training"), ("mqo-other-0123abcd", "mqo-other-0123abcd"),
+                               ("mqo-v-0123abcdef", "mqo-v-0123abcdef")):
+            with self.subTest(logged=logged, listed=listed):
+                self.m._rentals.clear()
+                self.write_log(rec, f"Vast instance 6 created ({logged})\n")
+                self.fake_instances = [{"id": 6, "label": listed, "start_date": time.time()}]
+                self.m._vast_cleanup(rec["id"], rounds=1, wait_s=0)
+                self.assertEqual(self.destroyed, [])
+                self.assertEqual(rec["cleanup"], {"state": "done", "destroyed": [], "error": None,
+                                                  "left": [{"id": 6, "label": listed or ""}]})
+
+    def test_a_logged_rental_with_the_label_the_job_sets_itself(self):
+        job_file = self.data / "job.json"
+        job_file.write_text(json.dumps({"name": "v", "target": "vast", "vast": {"label": "mqo-mine"}}), encoding="utf-8")
+        rec = self.settle(self.m.submit("run", [str(job_file)], job_file=str(job_file))["id"])
+        self.write_log(rec, "Vast instance 6 created (mqo-mine)\n")
+        self.fake_instances = [{"id": 6, "label": "mqo-mine", "start_date": None}]
+        self.m._vast_cleanup(rec["id"], rounds=1, wait_s=0)
         self.assertEqual(self.destroyed, [6])
 
     def test_a_search_cut_short_goes_on_at_the_next_start(self):

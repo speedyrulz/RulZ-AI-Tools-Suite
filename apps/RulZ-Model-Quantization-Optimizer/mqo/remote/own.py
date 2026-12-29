@@ -16,6 +16,7 @@ import math
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -27,9 +28,11 @@ from pathlib import Path
 import requests
 
 from mqo.config import secret_sources
+from mqo.remote import progress
 from mqo.remote.transfer import (COMPARE_TAG, PACKS_TOTAL_LIMIT, _check_bucket, _check_recipe_model, _check_remote_sources,
-                                 _held_note, _hours, _last_line, _machine_id, _model_dir, _move_tree, _no_interrupts,
-                                 _positive, _rental_tokens, _send_tokens, _signal_guard, _ssh_opts, plan_inputs, split_keys)
+                                 _held_note, _hours, _known_size, _last_line, _machine_id, _model_dir, _move_tree,
+                                 _no_interrupts, _positive, _rental_tokens, _say_uploads, _send_tokens, _signal_guard,
+                                 _ssh_opts, plan_inputs, split_keys)
 
 API = "https://console.vast.ai/api/v0/"
 OWN_ROOT = "/root/mqo-own"  # the same as own_supervisor.BASE
@@ -47,12 +50,15 @@ DOWN_CHECKS = 3  # answers in a row that say the machine is down
 SSH_DEAD_S = 1800  # no answer over ssh for this long: give up
 TAG_TRIES, TAG_COPY_S = 3, 120  # copies of one finished compare model
 SALVAGE_S, SALVAGE_COMPARE_S = 120, 300  # everything that is copied after a failure
+COLLECT_S = 24 * 3600  # copying the results of a finished job: the job's limits no longer count
+STALL_S = 600  # such a copy that brought nothing new for this long is given up
+RENTAL_LABEL = "mqo-"  # what mqo.remote.vast calls the machines it rents, and destroys by that name
 HOST = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?")
 RUN_ID = re.compile(r"[0-9a-f]{8}")
 LIMIT_LINE = "Remote run reached its time or spend limit"  # the app reads this line, and the ones below, word for word
 
 # ssh runs a command with a short PATH; python3 may only be in the image's own environment.
-_PYTHON = 'PATH="$PATH:/usr/local/bin:/opt/conda/bin:/venv/main/bin" python3 -B '
+_PYTHON = 'PATH="$PATH:/usr/local/bin:/opt/conda/bin:/venv/main/bin" python3 -I -B '
 _FROM_STDIN = ("-c 'import sys; s = sys.stdin.buffer.read().decode(); "
                "exec(compile(s, \"own_supervisor\", \"exec\"), {\"__name__\": \"__main__\", \"SOURCE\": s})' ")
 
@@ -147,12 +153,56 @@ def _routes(info):
 
 # ---------- ssh ----------
 
-def _run(args, data=None, timeout=60):
+class _Stalled(OwnError):
+    """A copy that brought nothing new for a long time."""
+
+
+def _kill_on_close():
+    """A Windows job object: when this process is gone, however it ended, Windows ends every program in it. So an upload
+    does not go on after End at once in the app. None where there are none, or when it could not be made."""
+    if os.name != "nt":
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    class Limits(ctypes.Structure):  # JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+        _fields_ = [("times", ctypes.c_longlong * 2), ("flags", wintypes.DWORD), ("sizes", ctypes.c_size_t * 2),
+                    ("processes", wintypes.DWORD), ("affinity", ctypes.c_size_t), ("classes", wintypes.DWORD * 2),
+                    ("io", ctypes.c_ulonglong * 6), ("memory", ctypes.c_size_t * 4)]
+    try:
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.CreateJobObjectW.restype = wintypes.HANDLE
+        k32.CreateJobObjectW.argtypes = (ctypes.c_void_p, wintypes.LPCWSTR)
+        k32.SetInformationJobObject.argtypes = (wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD)
+        k32.AssignProcessToJobObject.argtypes = (wintypes.HANDLE, wintypes.HANDLE)
+        job = k32.CreateJobObjectW(None, None)  # not inherited: only this process keeps it open
+        limits = Limits(flags=0x2000)  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if job and k32.SetInformationJobObject(job, 9, ctypes.byref(limits), ctypes.sizeof(limits)):
+            return lambda process: k32.AssignProcessToJobObject(job, int(process._handle))
+    except (OSError, AttributeError):
+        pass
+    return None
+
+
+_tie = None  # made at the first ssh; only what this module starts is ever put in it
+
+
+def _tied(process):
+    """Let a program that was just started end together with this one."""
+    global _tie
+    if _tie is None:
+        _tie = _kill_on_close() or (lambda process: None)
+    with contextlib.suppress(OSError):
+        _tie(process)
+
+
+def _run(args, data=None, timeout=60, watch=None):
     """Run ssh or scp; its text comes back in a CompletedProcess, whatever its exit code.
 
     Not subprocess.run: on Windows its wait for the output cannot be interrupted. That is no problem while Ctrl+C also
     ends the program it waits for, but here it does not: the program gets a console of its own, so that a second Ctrl+C
     cannot cut the command that stops the job. ``data`` goes to its stdin as bytes (text would get Windows line ends).
+    ``watch(process)`` is called again and again while it runs, and ends it by raising.
     """
     if os.name == "nt":
         apart = {"creationflags": 0x08000000 | 0x00000200}  # CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
@@ -161,6 +211,7 @@ def _run(args, data=None, timeout=60):
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         process = subprocess.Popen(args, stdin=subprocess.DEVNULL if data is None else subprocess.PIPE, stdout=out, stderr=err, **apart)
         try:
+            _tied(process)
             if data is not None:
                 def feed():
                     with contextlib.suppress(OSError, ValueError), process.stdin as stream:
@@ -170,6 +221,8 @@ def _run(args, data=None, timeout=60):
             while process.poll() is None:
                 if time.monotonic() >= until:
                     raise subprocess.TimeoutExpired(args[0], timeout)
+                if watch is not None:
+                    watch(process)
                 time.sleep(pause)
                 pause = min(pause * 1.5, 0.25)
         except BaseException:
@@ -218,13 +271,65 @@ class _Link:
         raise OwnError(f"A command on your instance {self.instance} failed: "
                        + (_last_line(done) or f"ssh ended with code {done.returncode}"))
 
-    def copy(self, source, target, *, recursive=False, timeout=3600):
+    def copy(self, source, target, *, recursive=False, timeout=3600, watch=None):
         """scp; the finished process. Raises subprocess.TimeoutExpired."""
         args = ["scp"] + self.options + ["-P", str(self.port)] + (["-r"] if recursive else [])
-        return _run(args + ["--", str(source), str(target)], None, timeout)
+        return _run(args + ["--", str(source), str(target)], None, timeout, **({"watch": watch} if watch else {}))
 
     def there(self, path):
         return f"root@{self.host}:{path}"
+
+
+def _upload_watch(line):
+    """For ``_run``: ``line(bytes)`` as a step line every now and then. The machine is not asked: what scp has read of the
+    file on this PC says how far it is."""
+    last = [time.monotonic()]
+
+    def watch(process):
+        now = time.monotonic()
+        if now - last[0] >= progress.EVERY_S:
+            last[0] = now
+            done = progress.read_bytes(process)
+            if done is not None:
+                progress.step(line(done))
+    return watch
+
+
+def _copy_watch(folder, line):
+    """For ``_run``: the same while results come into ``folder``. Raises _Stalled when nothing new came for STALL_S. A
+    second try may write over files that are there already, which adds nothing to the folder: what scp has read counts too."""
+    last, seen, grew = [time.monotonic()], [None], [time.monotonic()]
+
+    def watch(process):
+        now = time.monotonic()
+        if now - last[0] < progress.EVERY_S:
+            return
+        last[0], done = now, progress.folder_bytes(folder)
+        state = (done, progress.read_bytes(process))
+        if state != seen[0]:
+            seen[0], grew[0] = state, now
+        elif now - grew[0] >= STALL_S:
+            raise _Stalled(f"nothing new arrived for {STALL_S // 60} minutes")
+        progress.step(line(done))
+    return watch
+
+
+@contextlib.contextmanager
+def _break_guard():
+    """Ctrl+Break, and closing the console window, end a run like Ctrl+C, so that the job on the machine is stopped. The
+    app's own program for a job (mqo.app.child) does this itself already; its handler stays."""
+    number = getattr(signal, "SIGBREAK", None)
+    mine = number is not None and threading.current_thread() is threading.main_thread() and signal.getsignal(number) == signal.SIG_DFL
+
+    def handler(*_args):
+        raise KeyboardInterrupt
+    if mine:
+        signal.signal(number, handler)
+    try:
+        yield
+    finally:
+        if mine:
+            signal.signal(number, signal.SIG_DFL)
 
 
 def _connect(instance, routes, known_hosts):
@@ -337,14 +442,19 @@ def run_own(job_path, job, out_dir, *, dry_run=False):
     tokens = _rental_tokens(secrets, held) if _send_tokens(job) else {"HF_TOKEN": "", "CIVITAI_TOKEN": ""}
     if (job.get("build") or {}).get("upload") and _held_note("HF_TOKEN", tokens, secrets):
         raise ValueError("build.upload needs HF_TOKEN on the instance" + _held_note("HF_TOKEN", tokens, secrets))
-    _check_remote_sources(job, secrets, held)
+    sizes = _check_remote_sources(job, secrets, held)
     info = _lookup(instance, key)
     if info is None or str(info.get("id", instance)) != str(instance):
         raise OwnError(f"Your vast.ai account has no instance {instance}")
-    rate, estimate, gpu = _positive(info.get("dph_total")), _hours(job), str(info.get("gpu_name") or "unknown GPU")
+    if str(info.get("label") or "").strip().startswith(RENTAL_LABEL):
+        raise OwnError(f"Instance {instance} was rented by an optimizer job (its label is {progress.plain(info['label'])}), which "
+                       "destroys it when it ends. Choose an instance you rented yourself")
+    rate, gpu = _positive(info.get("dph_total")), str(info.get("gpu_name") or "unknown GPU")
+    estimate = _hours(job, _known_size(job, planned[1], planned[0], planned[2], sizes))
     if rate is None:
         raise OwnError(f"vast.ai did not say what your instance {instance} costs, so the spend limit cannot be kept")
     print(f"Your instance {instance}: {gpu}, ${rate:.3f}/hour; estimate {estimate:.2f} hours, ${rate * estimate:.2f} (limit ${max_cost:.2f})", flush=True)
+    _say_uploads(planned[2])
     if info.get("actual_status") != "running":
         raise OwnError(f"Your instance {instance} is not running (vast.ai says: {info.get('actual_status') or 'nothing'}). "
                        "Start it on vast.ai first")
@@ -378,6 +488,7 @@ class _Run:
         self.began = self.released = self.complete = self.retrieved = self.capped = self.deleted = False
         self.settled = self.down = False
         self.answers = True  # whether the machine answered the stop
+        self.collect_until = math.inf
         self.report_early, self.trouble = False, ""
         self.tag_tries, self.tag_done = {}, set()
         self.failures = self.downs = 0
@@ -402,11 +513,22 @@ class _Run:
             self.within()  # the limit cut it off
             raise
 
-    def send(self, source, name, *, recursive=False, per=3600):
+    def finished(self):
+        """At the limit: whether the job was complete by then. It may have ended since the last look."""
+        try:
+            done = self.link.ask("poll", run_id=self.run_id, timeout=ASK_S).get("status") == "complete"
+        except (OwnError, OSError):
+            return False
+        if done:
+            _say("complete")
+        return done
+
+    def send(self, source, name, *, recursive=False, per=3600, watch=None):
         """Copy to the run folder. ``per``: seconds, or None for big files, which only the limits end."""
         what = Path(str(source)).name
         try:
-            done = self.link.copy(source, self.link.there(f"{self.root}/{name}"), recursive=recursive, timeout=self.within(per))
+            done = self.link.copy(source, self.link.there(f"{self.root}/{name}"), recursive=recursive, timeout=self.within(per),
+                                  watch=watch)
         except subprocess.TimeoutExpired:
             self.within()
             raise OwnError(f"Copying {what} timed out") from None
@@ -428,7 +550,7 @@ class _Run:
     # the way through
     def run(self, routes):
         interrupted = None
-        with _signal_guard():
+        with _signal_guard(), _break_guard():
             try:
                 try:
                     self.work(routes)
@@ -448,6 +570,7 @@ class _Run:
         return self.out_dir
 
     def work(self, routes):
+        progress.step("connecting")
         self.link, found = _connect(self.instance, routes, self.known_hosts)
         self.check_machine(found)
         _check_recipe_model(self.remote_job, self.uploads)  # reads the whole model file
@@ -459,11 +582,17 @@ class _Run:
             self.began = False  # nothing was sent yet
             raise
         _say(f"Run folder on your instance: {self.root}")
+        _say(f'To stop this job later, also when this program is gone: python -m mqo own-stop --state "{self.state_file}"')
         self.ask("start", repr(self.within()))
         self.upload()
         self.released = True
         self.ask("go", data=dict(self.tokens, python=found["python"]))
-        self.follow()
+        progress.step("installing")
+        try:
+            self.follow()
+        except _CapReached:
+            if not self.finished():
+                raise
         self.complete = True
         self.ended()
         self.collect()
@@ -508,7 +637,11 @@ class _Run:
                     _say(f"Copying {Path(local).name} to your instance ({size / 1e9:.1f} GB)")
                 # scp may hand the remote path to a shell, so a file name with spaces, quotes or $ would break the copy
                 # (or run something): copy to a plain name, then the machine renames it.
-                self.send(local, f"inputs/.upload-{n}", per=None)
+                def line(done, n=n, name=Path(local).name, size=size):
+                    return progress.upload_line(n + 1, len(self.uploads), name, done, size)
+                progress.step(line(0))
+                self.send(local, f"inputs/.upload-{n}", per=None, watch=_upload_watch(line))
+                progress.step(line(size))
                 self.ask("place", data={"from": f"inputs/.upload-{n}", "to": remote_path[len(self.root) + 1:]})
             total = 0
             for entry, remote_pack in zip(self.job.get("custom_node_packs") or [], self.remote_job.get("custom_node_packs") or []):
@@ -533,7 +666,7 @@ class _Run:
 
     def follow(self):
         """Until the job is complete. Raises for every other end."""
-        previous, odd = None, 0
+        log, odd = progress.Follower(), 0
         while True:
             self.within()
             state = None
@@ -548,11 +681,8 @@ class _Run:
                 if odd >= SSH_FAILS:
                     raise
             if state is not None:
-                status, tail = state.get("status") or "", state.get("tail") or ""
-                text = f"{status}\n{tail}" + ("" if not tail or tail.endswith("\n") else "\n")
-                if text != previous:
-                    print(text, end="", flush=True)
-                    previous = text
+                status = state.get("status") or ""
+                log.show(status, state.get("tail"))
                 if status == "complete":
                     return
                 if status == "capped":
@@ -631,13 +761,24 @@ class _Run:
 
     def fetch(self, name, target, files):
         """Copy a folder of the run into ``target`` through a staging folder. True when every one of ``files`` arrived."""
+        size = sum(files.values())
+        progress.step(progress.copy_line(name, 0, size))
         for _ in range(3):
+            left = self.collect_until - time.monotonic()
+            if left <= 0:
+                self.trouble = self.trouble or f"it took more than {COLLECT_S // 3600} hours"
+                return False
             self.stage.mkdir(parents=True, exist_ok=True)
-            try:
-                done = self.link.copy(self.link.there(f"{self.root}/{name}"), self.stage, recursive=True, timeout=self.within())
-            except subprocess.TimeoutExpired:
-                raise _CapReached() from None
             got = self.stage / name
+            try:
+                done = self.link.copy(self.link.there(f"{self.root}/{name}"), self.stage, recursive=True, timeout=left,
+                                      watch=_copy_watch(got, lambda done: progress.copy_line(name, done, size)))
+            except _Stalled as exc:
+                self.trouble = str(exc)
+                continue
+            except subprocess.TimeoutExpired:
+                self.trouble = f"it took more than {COLLECT_S // 3600} hours"
+                return False
             missing = [f for f, size in files.items() if not (got / f).is_file() or (got / f).stat().st_size != size]
             if done.returncode == 0 and not missing:
                 _move_tree(got, target)
@@ -646,11 +787,12 @@ class _Run:
         return False
 
     def retrieve(self):
-        self.grab(f"results/{self.main_result}", self.main_result)  # it matters and it is small, so it comes first
+        # it matters and it is small, so it comes first
+        self.grab(f"results/{self.main_result}", self.main_result, until=self.collect_until)
         calibration = (self.job.get("vast") or {}).get("fetch_calibration", True) is not False
         for attempt in range(3):
             try:
-                files = self.ask("manifest", "all" if calibration else "small", timeout=300)
+                files = self.link.ask("manifest", "all" if calibration else "small", run_id=self.run_id, timeout=300)
                 break
             except _NoAnswer:
                 if attempt == 2:
@@ -665,11 +807,12 @@ class _Run:
         return whole
 
     def collect(self):
-        """The job is complete: copy everything, then remove its folder there, but only when all of it is here."""
+        """The job is complete: copy everything, then remove its folder there, but only when all of it is here. The job's
+        limits ended with the job: the machine stays on anyway, and results that are paid for must not be cut off."""
+        self.collect_until = time.monotonic() + COLLECT_S
+        progress.step("copying results")
         try:
             self.retrieved = self.retrieve()
-        except _CapReached:
-            self.trouble = "the time or spend limit was reached"
         except Exception as exc:  # noqa: BLE001 - named below; the files stay on the instance
             self.trouble = str(exc) or type(exc).__name__
         if not self.retrieved:

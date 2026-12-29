@@ -565,6 +565,18 @@ test('leaving My vast.ai instance removes instance_id, also from an opened job',
   assert.deepEqual(plain(p.pure.hiddenSettings(p.T.state.base)), []);
 });
 
+test('Where: what must be uploaded and what it costs is said there, escaped; nothing of other steps', async () => {
+  const p = await onInstance(ACCOUNT, { check: () => [{ step: 'where', level: 'warn', text: '<m>.safetensors (26.3 GB) must be uploaded.' },
+    { step: 'model', level: 'warn', text: 'Something about the model.' }] });
+  const card = () => p.T.view().cards.match(/<section[^>]*id="g-card-where"[^]*?<\/section>/)[0];
+  assert.match(card(), /&lt;m&gt;\.safetensors \(26\.3 GB\) must be uploaded\./);
+  assert.doesNotMatch(card(), /<m>|Something about the model/);
+  p.T.ACTS.target('local');
+  await settle();
+  await p.sync();
+  assert.doesNotMatch(card(), /must be uploaded/);
+});
+
 test('the instance list: loading, an error, no key, none running, the chosen one gone, and Refresh', async () => {
   const p = await onInstance({ instances: [], error: 'vast.ai GET instances/: <HTTP 500>' });
   assert.match(p.T.view().cards, /rz-status--error[^]*&lt;HTTP 500&gt;/);

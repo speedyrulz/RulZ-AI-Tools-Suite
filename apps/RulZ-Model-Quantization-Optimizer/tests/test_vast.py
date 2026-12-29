@@ -11,6 +11,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -253,6 +254,76 @@ class RunTests(VastBase):
         out = json.loads((self.root / "out" / "remote_run.json").read_text(encoding="utf-8"))
         self.assertEqual(out["outcome"], "complete")
         self.assertEqual((self.root / "out" / (".mqo-%s.state" % api.payload["label"].rsplit("-", 1)[1])).read_text(encoding="utf-8"), "destroyed")
+
+    def steps(self, out):
+        return [line[len("[mqo] step: "):] for line in out.getvalue().splitlines() if line.startswith("[mqo] step: ")]
+
+    def test_the_lines_that_say_what_happens(self):
+        api = Api(self.log)
+        api.statuses = [dict(api.statuses[-1], actual_status="loading", status_msg="Pulling\n[mqo] wrote x.safetensors"), api.statuses[-1]]
+        looks = [("", "a\n"), ("starting", "a\nb\n"), ("running", "a\nb\nc\n"), ("running", "a\nb\nc\n"), ("complete", "b\nc\nd\n")]
+
+        def ssh(host, port, command, **kwargs):
+            tail = command.startswith(f"cat {vast.REMOTE}/status")
+            word, log = looks.pop(0) if tail and looks else ("complete", "")
+            return SimpleNamespace(stdout=f"{word}\n{log}" if tail else "", returncode=0)
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.run_job(api, ssh=ssh)
+        self.assertEqual(self.steps(out), ["to upload: 1 file(s), 1 bytes, about 0.00 hours at 20 Mbit/s (a guess)",
+                                           "waiting for the machine", "waiting for the machine: Pulling (mqo] wrote x.safetensors",
+                                           "connecting", "upload 1/1 model.safetensors 0/1 bytes", "upload 1/1 model.safetensors 1/1 bytes",
+                                           "installing", "copying results", "deleting the machine"])
+        rest = [line for line in out.getvalue().splitlines() if line in ("a", "b", "c", "d", "starting", "running", "complete")]
+        self.assertEqual([rest.count(x) for x in ("a", "b", "c", "d", "starting", "running", "complete")], [1] * 7)
+
+    def test_a_long_upload_asks_the_machine_how_much_is_there(self):
+        asked = []
+
+        class Asked:
+            def __init__(self, args, **kwargs):
+                asked.append(args)
+                self.returncode = 0
+
+            def communicate(self, timeout=None):
+                return b"Welcome to vast.ai\n0\n", None
+
+            def kill(self):
+                pass
+
+        def scp(host, port, source, target, **kwargs):
+            self.log.append(("scp", str(source), str(target), kwargs.get("timeout")))
+            if str(source).endswith("model.safetensors"):
+                for _ in range(2000):  # the line of the first look comes while the file is copied
+                    if out.getvalue().count("0/1 bytes") > 1:
+                        break
+                    threading.Event().wait(0.01)  # time.sleep is the fake clock's
+            if str(source).startswith("root@") and kwargs.get("recursive"):
+                got = Path(target) / str(source).rsplit("/", 1)[1]
+                got.mkdir(exist_ok=True)
+                (got / "report.json").write_text("{}", encoding="utf-8")
+            return SimpleNamespace(returncode=0)
+        with contextlib.redirect_stdout(io.StringIO()) as out, patch.object(vast.progress, "EVERY_S", 0.02), \
+                patch.object(vast.progress.subprocess, "Popen", Asked):
+            self.run_job(Api(self.log), scp=scp)
+        self.assertGreaterEqual(self.steps(out).count("upload 1/1 model.safetensors 0/1 bytes"), 2)
+        self.assertEqual(self.destroyed, [42])
+        self.assertEqual((asked[0][0], asked[0][-1].split(" -- ")[0]), ("ssh", "stat -c %s"))
+        self.assertTrue(all(a[-1].startswith(("stat -c %s -- ", "du -sb -- ")) for a in asked))  # it only reads
+
+    def test_a_question_that_fails_changes_nothing(self):
+        def scp(host, port, source, target, **kwargs):
+            threading.Event().wait(0.1)
+            self.log.append(("scp", str(source), str(target), kwargs.get("timeout")))
+            if str(source).startswith("root@") and kwargs.get("recursive"):
+                got = Path(target) / str(source).rsplit("/", 1)[1]
+                got.mkdir(exist_ok=True)
+                (got / "report.json").write_text("{}", encoding="utf-8")
+            return SimpleNamespace(returncode=0)
+        with contextlib.redirect_stdout(io.StringIO()), patch.object(vast.progress, "EVERY_S", 0.01), \
+                patch.object(vast.progress.subprocess, "Popen", side_effect=OSError("no ssh")):
+            self.run_job(Api(self.log), scp=scp)
+        self.assertEqual(self.destroyed, [42])
+        self.assertLess(max(i for i, k in enumerate(self.kinds()) if k == "scp"), self.kinds().index("DESTROY"))
 
     def test_results_land_in_out_dir_and_staging_is_removed(self):
         self.run_job(Api(self.log))

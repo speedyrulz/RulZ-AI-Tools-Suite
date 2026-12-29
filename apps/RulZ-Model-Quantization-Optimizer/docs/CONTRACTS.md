@@ -240,7 +240,9 @@ Set by the app for the run:
 ```
 
 `python -m mqo own-stop --state <file>` makes one ssh attempt (90 s at most) to stop that run on the machine. Exit 0:
-stopped, or already ended; exit 1: could not be confirmed. It never uses the vast.ai API or key.
+stopped, or already ended; exit 1: could not be confirmed. It never uses the vast.ai API or key. The run prints this
+command once, when its folder on the machine is made (`To stop this job later, also when this program is gone: ...`): a
+line for people, which nothing reads.
 
 Log lines the app reads:
 
@@ -257,11 +259,54 @@ On the machine everything is in `/root/mqo-own/<run_id>`; the instance's own `/r
 even when this PC is off. The run's folder is deleted only after all results are on this PC; after a failure it stays
 and its path is printed.
 
+Ctrl+Break and a closed console window stop the job like Ctrl+C. Once the job is complete on the machine, also when that
+is only seen at the limit, copying its results is no longer bound by the job's limits: it ends after 24 hours, or when
+nothing new arrived for 10 minutes (each folder is tried 3 times). An instance whose label starts with `mqo-` is a rental
+of an optimizer job and is refused, by the engine and by the app, before anything is written or recorded.
+`remote_run.json` holds the `run_id`, so that a run's cost is not taken from another run on the same instance.
+
 In the app, such a job starts at once (it uses no local GPU) and there is one active job per instance. When the runner
 ended without `"ended"` in the state file (**End at once**, or a crash), the app runs `own-stop` up to 3 times and
-shows the answer on the job. The app's own destroy step refuses every instance a job has named as your own, and its
-search for a rental's leftover instance leaves any instance without a start time unless the job logged its id.
+shows the answer on the job. The app's own destroy step refuses every instance a job has named as your own.
 **Destroy** on the vast.ai page stays yours, and says when you picked that instance for a job.
+
+After **End at once** on a rental, the app looks for that job's instance on the account and destroys it. It takes the id
+only from the first `Vast instance <id> created (<label>)` line of the job's log, which comes before anything the machine
+prints, and only while the account shows that id with that label and the label is one this job gives (`vast.label`, or
+`mqo-<name>-` and 8 hex digits). Otherwise the instance is left alone and named in `cleanup.left` of the job's record.
+Instances whose id is not in the log are found by such a label; one without a start time counts as started with the job.
+
+## What a job is doing: `[mqo] step:` lines
+
+Lines that start with `[mqo] step: ` say what a job is doing now. They are for people and for the app; no result depends
+on them, and they may be missing. Every other line keeps its form (Model Merger reads several of those). Text from
+outside in them (file names, what vast.ai says) has no control characters and never holds `[mqo`.
+
+```
+[mqo] step: to upload: <n> file(s), <bytes> bytes, about <hours> hours at 20 Mbit/s (a guess)
+[mqo] step: waiting for the machine            rentals; again with ": <what vast.ai says>" when that changes
+[mqo] step: connecting
+[mqo] step: upload <n>/<m> <name> <done>/<size> bytes
+[mqo] step: installing
+[mqo] step: downloading model files            printed by the engine where the job runs, also on this PC
+[mqo] step: testing                            the same
+[mqo] step: testing <done>/<total> evaluations
+[mqo] step: the machine answers; nothing new from the job for <n> minutes
+[mqo] step: copying results
+[mqo] step: copy <results|models> <done>/<size or ?> bytes
+[mqo] step: deleting the machine               rentals
+```
+
+- `upload` and `copy` come at most every 10 seconds per file or folder; an `upload` also at its start and end. On a
+  rental the size so far is asked over an ssh connection of its own, which only reads and ends with the copy. For your
+  own instance nothing is asked: what `scp` has read on this PC says how far it is.
+- The end of the machine's log is read every 10 seconds; only lines that are new are printed, and the status word
+  (`starting`, `running`, `complete`, `failed`) only when it changes. Of a progress bar only the last state is printed.
+- The estimate in the `Offer` and `Your instance` lines goes by the size of the model when it is known before the start
+  (a file on this PC, or the size Hugging Face or Civitai gives) and the workflow makes images: about twice what a run
+  with a 26.28 GB model on an RTX 5090 took, scaled with the size, for a quarter of that size at least. For video
+  workflows, unknown sizes and compare jobs it is the older, higher guess; a `recipe` or `build` keeps one hour for the
+  setup. The upload time is never part of it.
 
 ## Compare jobs: `compare` block, `compare.json`, `result.json`
 

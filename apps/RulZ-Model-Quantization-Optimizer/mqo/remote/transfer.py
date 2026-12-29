@@ -13,13 +13,12 @@ import signal
 from pathlib import Path
 
 from mqo import sources, upload
+from mqo.remote import progress
+from mqo.remote.estimate import (  # noqa: F401 - vast.py and own.py take theirs from here
+    COMPARE_CLIP_OVERHEAD_S, COMPARE_SETUP_H, COMPARE_STEP_S, COMPARE_TRIAL_OVERHEAD_S, SENS_EVAL_S, SENS_TARGETS_GUESS,
+    UPLOAD_MBIT_S, _hours, _makes_video, _sensitivity_hours)
 
 PACKS_TOTAL_LIMIT = 800 * 1024 * 1024
-# Planning estimate for compare jobs (the step time is MiniMax H3 bf16 on an RTX PRO 6000, 832x480, 124 frames).
-COMPARE_SETUP_H = 0.6
-COMPARE_STEP_S = 3.0
-COMPARE_CLIP_OVERHEAD_S = 45.0
-COMPARE_TRIAL_OVERHEAD_S = 90.0
 COMPARE_TAG = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 
@@ -35,39 +34,22 @@ def _machine_id(offer):
     return number if number > 0 else None
 
 
-def _hours(job):
-    """Rough planning estimate: one setup hour plus 2 minutes per calibration step/sample.
-
-    A compare job: setup, every clip, and (when trial_steps is set) one short trial per model."""
-    if job.get("compare") is not None:
-        from mqo import compare
-        plan = compare.validate_compare(job)
-        hours = COMPARE_SETUP_H + compare.clip_count(plan) * (plan["steps"] * COMPARE_STEP_S + COMPARE_CLIP_OVERHEAD_S) / 3600
-        if plan.get("trial_steps"):
-            hours += len(plan["models"]) * (plan["trial_steps"] * COMPARE_STEP_S + COMPARE_TRIAL_OVERHEAD_S) / 3600
-        return hours
-    c = job.get("calibration", {})
-    samples = max(1, len(c.get("prompts", [])), len(c.get("seeds", [])))  # as in calibrate.run_calibration
-    return 1 + samples * max(1, int(c.get("steps", 8))) / 30 + _sensitivity_hours(job)
+def _known_size(job, workflow, remote_job, uploads, found):
+    """The model's bytes for :func:`_hours`, or None when they are not known or say little about the time it takes.
+    ``found``: the sizes :func:`_check_remote_sources` got."""
+    source = (job.get("model") or {}).get("source")
+    there = (remote_job.get("model") or {}).get("source")
+    size = next((progress.file_bytes(local) for local, path in uploads if path == there), None) or (found or {}).get(source)
+    return size if size and not _makes_video(workflow) else None
 
 
-# Planning estimate for the model-output test (measure.sensitivity): the model is not read before renting, so
-# the target count is a guess per granularity (MiniMax H3 has about 100 groups, FLUX.2 klein about 80).
-SENS_TARGETS_GUESS = {"group": 120, "linear": 400, "block": 60}
-SENS_EVAL_S = 3.0  # one conditional model evaluation plus quantizing the target, on a large GPU
-
-
-def _sensitivity_hours(job) -> float:
-    raw = (job.get("measure") or {}).get("sensitivity")
-    if raw is None or raw is False:
-        return 0.0  # the common case needs no torch import ({} is on: validate_config applies the defaults)
-    from mqo import sensitivity
-
-    cfg = sensitivity.validate_config(job)
-    if cfg is None:
-        return 0.0
-    evals = SENS_TARGETS_GUESS[cfg["granularity"]] * len(cfg["formats"]) * cfg["steps"] * cfg["runs"]
-    return evals * SENS_EVAL_S / 3600
+def _say_uploads(uploads):
+    """The files that must go from this PC to the machine, and about how long that takes: a number of its own, not part
+    of the estimate, because nobody knows how fast this PC's connection is."""
+    size = sum(progress.file_bytes(local) for local, _ in uploads)
+    if size:
+        progress.step(f"to upload: {len(uploads)} file(s), {size} bytes, about {size * 8 / (UPLOAD_MBIT_S * 1e6) / 3600:.2f} "
+                      f"hours at {UPLOAD_MBIT_S} Mbit/s (a guess)")
 
 
 def _ssh_opts(known_hosts):
@@ -308,7 +290,8 @@ def _held_note(name, sent, secrets):
 
 
 def _check_remote_sources(job, secrets, held):
-    """Before renting: every hf:/civitai: source the instance will download must exist and be fetchable there."""
+    """Before renting: every hf:/civitai: source the instance will download must exist and be fetchable there. Returns
+    ``{source: bytes}`` for the ones whose size the site gave."""
     wanted = []
     if isinstance(job.get("model"), dict):
         wanted.append(job["model"].get("source"))
@@ -317,8 +300,10 @@ def _check_remote_sources(job, secrets, held):
     wanted = [s for s in dict.fromkeys(wanted) if isinstance(s, str)]
     tokens = _send_tokens(job)  # what the rental will have
     sent = _rental_tokens(secrets, held) if tokens else {}
-    bad = []
+    bad, sizes = [], {}
     for result in sources.probe_sources(wanted, use_tokens=sent if tokens else False):
+        if result.get("size"):
+            sizes[result["source"]] = result["size"]
         status, detail, source = result["status"], result["detail"], sources.shown_source(result["source"])
         if status == "unreachable":
             print(f"Source not checked: {source} ({detail})")
@@ -330,6 +315,7 @@ def _check_remote_sources(job, secrets, held):
             bad.append(f"{source} ({status.replace('-', ' ')}: {detail})")
     if bad:
         raise ValueError("Remote sources not usable: " + "; ".join(bad))
+    return sizes
 
 
 def _check_bucket(remote_job):
