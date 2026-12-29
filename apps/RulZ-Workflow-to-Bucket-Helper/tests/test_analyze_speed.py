@@ -48,7 +48,7 @@ TERMS = M.search_terms(NAME)
 HITS = {(TERMS[0], None): [("a/one", [NAME, "x/" + NAME], 10), ("b/two", ["other.bin"], 99), ("c/none", None, 1)],
         (TERMS[1], None): OSError("the Hub hung up"),
         (TERMS[2], None): [("a/one", [NAME], 7), ("d/four", ["d/" + NAME], 10)],
-        (TERMS[0], "Comfy-Org"): [("Comfy-Org/x", ["split/" + NAME], 500), ("e/gone", [NAME], 400)]}
+        (None, "Comfy-Org"): [("Comfy-Org/x", ["split/" + NAME], 500), ("e/gone", [NAME], 400)]}
 
 
 def pack_nodes(n):

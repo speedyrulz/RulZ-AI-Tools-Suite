@@ -71,11 +71,12 @@ Up to 0.1.0 the app ran inside WSL. Now it runs on Windows, so:
    `cnr_id`, ComfyUI-Manager's `extension-node-map.json`, then a scan of local `custom_nodes`).
    The H3 Music Video node saves only the name of its project in the workflow, so its models are read from that project
    in the ComfyUI folder (`user/h3_motion_context/music_video`); H3 Motion Context Nexus keeps them in its own settings.
-   The project itself (song, lyrics, shots) is not put in the bucket, nor are models set for one extra GPU only or the
-   LLM that writes ideas.
+   The packs those two nodes use when they are switched on (Spectrum, the KJNodes speed patches, ComfyUI-GGUF for a
+   GGUF model) are listed with the custom nodes. The project itself (song, lyrics, shots) is not put in the bucket, nor
+   are models set for one extra GPU only or the LLM that writes ideas.
 2. **Candidates**: for every model it lists Hugging Face sources (URL in the workflow, ComfyUI-Manager `model-list.json`,
-   Hub search) with size, downloads and gated flag. Only an exact filename with the same size as your local file
-   (or an exact URL in the workflow) is pre-selected. You confirm or change every row (HF copy, upload from local, skip).
+   every repository of Comfy-Org, Hub search by repository name) with size, downloads and gated flag.
+   Only an exact filename with the same size as your local file (or an exact URL in the workflow) is pre-selected. You confirm or change every row (HF copy, upload from local, skip).
    "Verify SHA256" hashes the local file and compares it with the repo file.
 3. **Plan** (dry run): every destination path, its source, sizes and totals. Nothing is written.
 4. **Build**: creates the public bucket (asks first if it exists; nothing in a bucket is ever deleted), then per item
