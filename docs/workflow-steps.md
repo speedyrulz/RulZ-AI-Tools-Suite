@@ -346,7 +346,10 @@ the step's own code for this PC. Only who asks the model differs.
   while they are not known), and approved cards that all are too small for the model, are `over-limit`. A card the app does not know
   is not judged. The vast.ai key is the one all apps share; another one saved in the app is only mentioned.
 - **The offer**: one card, searched every minute for `lookHours`, by the same rules as in `train`. When machines fit but the cheapest does not fit
-  `mostCost`, it is `over-limit` at once: waiting would not change it.
+  `mostCost`, it is `over-limit` at once: waiting would not change it. A favorite may not get dearer than its 15% until it is rented.
+- **The price in the contract** is read after the rent, before anything is sent. The machine is deleted with `over-limit` when it costs more per
+  hour than approved, or in all more than the `mostCost` it was rented under. That number is in the rental's folder, because the `mostCost`
+  of a Resume is what is free besides this machine.
 - **The folder of a rental** lies in the app's data folder, `workflow_rentals/<start key>`, with a lock file. `caption` and `rental-end` work with a
   machine only while they hold it; else `busy` with `retry`. It has the captions as they came (on the disk before they are used), what was
   sent in each round, and a mark written before the first upload. It goes when the machine is gone and the step needs nothing of it
@@ -358,7 +361,13 @@ the step's own code for this PC. Only who asks the model differs.
   round has its own folder there (`r2`). For the second round alone no machine is rented: those captions stay, with a `note`.
 - **The proof before a delete** is the journal alone. The work there is ended, the last captions are fetched, and the machine lists its results files:
   the SHA-256 of as many bytes as are here must be the same, no whole line may come after them, and there may be no other results
-  file. A picture the model could not caption does not keep a machine. Not proven: stopped, and `files-missing`.
+  file. A picture the model could not caption does not keep a machine. Not proven: stopped, and `files-missing`. Nothing can begin to work
+  there after the proof: `setup.sh` and `go.sh` first look for the file `closed`, which is made before the machine is looked at.
+- **A machine that never ran** may be shown at rest by vast.ai until it boots. It counts as stopped only after it was told to stop.
+- **This PC's drive is full**: the machine is told to stop all the same, and deleted only when the proof could be made and written, or when
+  nothing was ever sent to it. When `job.json` cannot take that, no `rental` line is printed, and the command ends with `rental-left` and
+  `retry`: the next one looks at the machine again. When `rental-end` cannot even write the first line of its `items.jsonl`, it ends
+  before it has asked vast.ai anything ("The drive is full.").
 - **What the machine sends** is never trusted: its size is limited, only names of the round count, and no path comes from it.
 - **An error** ends the machine too, as approved. When the model failed on most pictures, a Resume asks for them again.
 - **Hours over**: the work ends at `hours`, the last captions are fetched, the machine is ended, `over-limit`. A Resume rents another one for the rest.
@@ -369,7 +378,8 @@ the step's own code for this PC. Only who asks the model differs.
   user starts it again (it then runs for 30 minutes) and resumes the workflow. Without that a Resume rents another machine for them.
 - **`rental-end`** does here what it does in the Trainer, with these differences. It fetches the last captions into the rental's folder before it stops
   or deletes a running machine. A machine that was stopped after its proof may be deleted without a new start. A key that neither the app's folder nor a step's
-  `job.json` knows is `rental-unclear`, and nothing is touched. When the rental's folder is gone, a machine with results is stopped, never deleted.
+  `job.json` knows is `rental-unclear`, and nothing is touched. `delete-anyway` is `rental-left` when this PC has a key of another vast.ai account
+  than the machine was rented with and the machine is not in its list: such a list does not say that it is gone. A new key of the same account counts as the old one. When the rental's folder is gone, a machine with results is stopped, never deleted.
   Several machines are ended one after the other: a `caption` step has at most one that runs.
 
 ## Changes to the contract
@@ -394,7 +404,7 @@ writes `status.json` as the real one does, also ended at each of the six steps a
 the other through the real runner. No test uses a GPU or the network.
 
 The Captioner's rented machine is tested over a pretend vast.ai as well (`tests/caption_vast`): the command is ended by force at each step of the
-rent, both rounds, the proof and the delete, and resumed. One test runs the real `vast_runner.py` in both rounds. The pretend machine knows the ssh commands by their whole
+rent, both rounds, the proof and the delete, and resumed. The drive is full at each kind of file, in a step that fails, a Stop and `rental-end`. One test runs the real `vast_runner.py` in both rounds. The pretend machine knows the ssh commands by their whole
 text and does not run them.
 
 The Trainer's rented machine is tested with the real `Market`, `SendManager` and `Fleet` over a pretend vast.ai (`tests/trainer_jobs/vast_world.py`): it

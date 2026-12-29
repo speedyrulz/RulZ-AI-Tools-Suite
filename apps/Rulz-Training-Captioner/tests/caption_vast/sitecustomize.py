@@ -3,7 +3,7 @@ give the command CAPTIONER_VAST_TEST, a JSON object. Without it nothing happens.
 
 The command keeps its real code. Only its ends are changed: vast.ai is the pretend one of caption_world.py on 127.0.0.1, ssh
 and scp go there too, and time is that world's: it goes by only when the command waits. At a named point the command is ended
-by force, or gets a STOP. It can reach nothing but this PC, and starts no ssh."""
+by force, or gets a STOP, or this PC's drive is full from then on (for the files that the test names in `full`). It can reach nothing but this PC, and starts no ssh."""
 import json
 import os
 
@@ -58,7 +58,7 @@ def _install(cfg: dict) -> None:
     base = f"http://127.0.0.1:{cfg['port']}"
     web = requests.Session()
     web.trust_env = False
-    seen, held = {}, []
+    seen, held, full = {}, [], set(cfg["full"] if cfg.get("full_at_once") else ())
 
     def ask(what, **q):
         got = web.post(f"{base}/world/{what}", json=q, timeout=60).json()
@@ -76,6 +76,10 @@ def _install(cfg: dict) -> None:
                 continue
             if do == "kill":
                 os.kill(os.getpid(), 9)
+            if do == "full":
+                full.update(cfg["full"])
+            if do == "room":
+                full.clear()
             if do == "stop" and held:
                 (held[0].out / "STOP").touch()
                 until = time.monotonic() + 10  # until the command's own thread has seen it
@@ -108,6 +112,25 @@ def _install(cfg: dict) -> None:
     jr.BASE = base
     rj.POLL = 0.05
     rj.LOCK_SECONDS = 0.5
+
+    def no_room(kind):
+        if kind in full:
+            raise OSError(28, "No space left on device")
+
+    write_file, add = rj._write_file, jr.Folder.add
+
+    def write(target, data):
+        no_room("job" if target.name == "job.json" else "folder" if "workflow_rentals" in target.parts else "step")
+        return write_file(target, data)
+    rj._write_file = write
+
+    def add_some(self, r, data):
+        if "journal" in full:  # (a part of it still fits)
+            with open(self.path / r.journal, "ab") as f:
+                f.write(data[:len(data) // 2])
+        no_room("journal")
+        return add(self, r, data)
+    jr.Folder.add = add_some
 
     call = jr.Account.call
 

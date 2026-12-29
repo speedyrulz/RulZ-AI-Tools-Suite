@@ -4,7 +4,10 @@ not settled, and again after a failure: it is safe to repeat in a new folder and
 
 Before it touches a machine it holds the folder of every rental (jobs_rent.Folder), so that no `caption` command works with
 one of them, and it has written them all into its own job.json. It writes nothing into the result folder of another step. The
-captions it fetches stay in the rental's folder, where a Resume of the step finds them."""
+captions it fetches stay in the rental's folder, where a Resume of the step finds them.
+
+When this PC cannot write (its drive is full), the machines are ended all the same, and the command ends with rental-left: the
+next one looks at them again."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -43,18 +46,20 @@ def recorded(key: str, folders: list[str]) -> dict | None:
     return {k: max(found, key=lambda x: x[0])[1][k] for k in jr.FIELDS} if found else None
 
 
-def worst(errors: list[rj.JobError]) -> rj.JobError:
-    """Of several errors the one to tell: a machine that may run says more."""
-    order = ("rental-left", "rental-unclear")
-    return min(errors, key=lambda e: order.index(e.code) if e.code in order else len(order))
-
-
 class End:
     def __init__(self, job: rj.Job):
         self.job, self.r = job, jr.rentals(job)
         self.wanted, self.then = job.settings["rentals"], job.settings["then"]
 
     def run(self) -> dict:
+        try:
+            with self.r.anyhow():
+                return self.all()
+        except rj.Stopped:
+            self.r.end_unrecorded(self.end)
+            raise
+
+    def all(self) -> dict:
         job, r = self.job, self.r
         jr.resumed(job)
         unknown = self.write_down()
@@ -74,13 +79,18 @@ class End:
         if unknown:
             errors.append(rj.JobError("rental-unclear", "Nothing on this PC says which machine at vast.ai belongs to "
                                                         f"{len(unknown)} of the rentals. Look at your instances on vast.ai."))
-        if all(x["state"] in jr.SETTLED for x in job.long.rentals):
-            job.long.ended()
+        if not r.unsaved and all(x["state"] in jr.SETTLED for x in job.long.rentals):
+            try:
+                job.long.ended()
+            except OSError as e:
+                jr.log(f"job.json could not be written: {type(e).__name__}")
+                errors.append(rj.JobError("failed", "The rented machines are ended, but this PC could not write that down: its "
+                                                    "drive may be full. Make room on it and try again.", retry=True))
         for key in keys:
-            if r.known(key)["state"] in ("deleted", "none"):
+            if key not in r.unsaved and r.known(key)["state"] in ("deleted", "none"):
                 jr.tidy(r.folder(key))
         if errors:
-            raise worst(errors)
+            raise jr.worst(errors)
         return {"rentals": out}
 
     def write_down(self) -> set[str]:
@@ -99,34 +109,43 @@ class End:
                 raise rj.JobError("failed", "The Captioner's own record of the rented machine cannot be read now.", retry=True)
             found[key] = now
         if found and not job.long.open:
-            job.long.ask()
+            try:
+                job.long.ask()
+            except OSError as e:
+                jr.log(f"job.json could not be written: {type(e).__name__}")
+                r.no_job = True
         for key, now in found.items():
             if r.known(key) is None:
-                job.rental(key, **now)
+                r.note(key, **now)
             else:
                 r.learn(key, now)
-        if found:
-            job.long.started()
+        if job.long.open:
+            r.write(job.long.started)
         return unknown
 
     def one(self, key: str, within: float) -> list[str]:
         """Ends one rental as asked. Answers the names of the results that are not proven to be on this PC."""
         r = self.r
         if r.known(key)["state"] in ("deleted", "none"):
+            r.recorded(key)
             return []
         if self.then == "dismiss":
             self.dismiss(key)
+            r.recorded(key)
             return []
         if r.known(key)["instance"] is None:
             r.adopt(key)
         if self.then == "delete-anyway":
             if r.ending(key, within, True, anyway=True):
+                r.recorded(key)
                 return []
             self.job.note("vast.ai did not confirm in time that the rented machine was deleted. It is stopped instead.", "warning")
             if not r.ending(key, jr.STOP_WAIT, False):
                 r.left(key)
+            r.recorded(key)
             return []
         if r.see(key) == "gone":
+            r.recorded(key)
             return []
         missing = r.finish(key, self.then, within)
         if missing and self.then == "delete":
@@ -153,22 +172,23 @@ class End:
 
     def end(self) -> None:
         """Stop: a machine that still runs is stopped, also when it was to be deleted: the runner asks again for the delete.
-        Exit 3 only when none may still run."""
+        Exit 3 only when none may still run, and job.json says so."""
         job, r, errors = self.job, self.r, []
         since = jr.stopped_at(job)
-        for x in sorted(job.long.rentals, key=lambda x: x["instance"] is None):
-            key = x["key"]
-            if x["state"] in jr.SETTLED:
-                continue
+        for key in sorted(r.keys(), key=lambda k: r.known(k)["instance"] is None):
             try:
+                if r.known(key)["state"] in jr.SETTLED:
+                    r.recorded(key)
+                    continue
                 r.folder(key).take()
-                if x["instance"] is None:
-                    r.adopt(key)
+                if r.known(key)["instance"] is None:
+                    with r.anyhow():
+                        r.adopt(key)
                 r.finish(key, "stop", max(0.0, 300.0 - (jr.now() - since)))
             except rj.JobError as e:
                 errors.append(e)
         if errors:
-            raise worst(errors)
+            raise jr.worst(errors)
         job.long.ended()
 
 

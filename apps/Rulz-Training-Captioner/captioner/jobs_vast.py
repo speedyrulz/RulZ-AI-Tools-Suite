@@ -183,6 +183,7 @@ class Offer:
         self.machine = vast_ignore.machine_key(raw["machine_id"])
         self.gpu, self.price = jr.text(raw["gpu_name"], 60), jr.number(raw["dph_total"])
         self.disk = jr.storage_per_hour(raw, want.disk)
+        self.most = math.inf  # what it may cost per hour, when it was not picked for its price
 
 
 def marks() -> tuple[set, set]:
@@ -212,7 +213,9 @@ def choose(account: jr.Account, want: Want) -> tuple[Offer | None, float | None]
         least = want.worst(min(o.price for o in fits))
         raise rj.JobError("over-limit", f"The cheapest machine that fits could cost ${rounded(least)} in all, and only "
                                         f"${want.a['mostCost']:.2f} of the workflow's limit is still free.")
-    best = vast_ignore.pick(rows)["offer"]
+    best, least = vast_ignore.pick(rows)["offer"], min(r["dph"] for r in rows)
+    if best.price > least:  # (a favorite: the user's rule holds for the price it is rented at too)
+        best.most = least * (1 + vast_ignore.FAVORITE_PRICE_MARGIN)
     return best, want.worst(best.price)
 
 
@@ -229,7 +232,7 @@ def again(account: jr.Account, want: Want, offer: Offer) -> bool:
             if offer.id in (jr.whole(raw.get("id")), jr.whole(raw.get("ask_contract_id"))):
                 now = Offer(raw, want) if not want.problem(raw, marks()[0]) else None
                 if (now is None or now.machine != offer.machine or now.price > offer.price * RISE
-                        or want.worst(now.price) > want.a["mostCost"] + SLACK):
+                        or now.price > offer.most + SLACK or want.worst(now.price) > want.a["mostCost"] + SLACK):
                     return False
                 offer.price, offer.disk = max(offer.price, now.price), now.disk
                 return True
@@ -323,6 +326,8 @@ class Rented(jobs._Captions):
         self.prompt = prompt
         self.r = jr.rentals(job)
         self.m: jr.Machine | None = None  # the machine that works for this step now
+        self.mine: set[str] = set()  # machines this command has rented
+        self.tried: set[str] = set()  # machines that before() has ended, or could not end
         self.names = {f"{n:06d}": x.id for n, x in enumerate(job.source.items, 1)}  # name on the machine -> picture
 
     # -- the whole step
@@ -330,7 +335,13 @@ class Rented(jobs._Captions):
     def work(self) -> None:
         jr.resumed(self.job)
         jr.sweep()
-        self.before()
+        try:
+            self.before()
+        except (rj.JobError, OSError) as e:
+            # (this PC cannot follow a machine without writing things down)
+            if (isinstance(e, OSError) or self.r.unsaved) and self.job.long.key not in self.tried:
+                self.wind_up(e)
+            raise
         try:
             self._go()
         except rj.Stopped:
@@ -366,9 +377,12 @@ class Rented(jobs._Captions):
                 long.started()
                 self.m = jr.Machine(r, key)
                 continue
+            self.tried.add(key)
             missing = r.finish(key, self.approval["then"])  # (or an earlier start had begun to end it)
             if missing:
                 job.note(r.files_missing(key, missing), "warning")
+        for key in list(r.unsaved):
+            r.recorded(key)
         if long.open and self.m is None:
             long.ended()
 
@@ -388,8 +402,13 @@ class Rented(jobs._Captions):
                 long.ended()
             return
         missing = self.r.finish(key, self.approval["then"])
-        long.ended()
         self.m = None
+        try:
+            long.ended()
+        except OSError as e:  # (job.json has the end of the machine; a Resume finds that nothing runs)
+            if error is None:
+                raise
+            jr.log(f"job.json could not be written: {type(e).__name__}")
         if missing and error is None:
             raise rj.JobError("files-missing", self.r.files_missing(key, missing))
         if missing:
@@ -548,11 +567,12 @@ class Rented(jobs._Captions):
         job, r, long = self.job, self.r, self.job.long
         r.make_room()
         key = long.ask()
+        self.mine.add(key)
         folder = r.folder(key).take()
         label = vast.new_label()
         payload = vast.create_payload(self.model, want.cap, label, want.disk, recovery_s=jr.RESTART_S)
-        folder.write("rental.json", {"out": str(job.out), "account": r.account.mark, "machine": offer.machine,
-                                     "hours": self.approval["hours"]})
+        folder.write("rental.json", {"out": str(job.out), "account": r.account.mark, "user": r.account.who(),
+                                     "machine": offer.machine, "hours": self.approval["hours"], "most": self.approval["mostCost"]})
         # (when this cannot be written nothing is rented: the error ends the step)
         r.note(key, label=label, state="asked", instance=None, gpu=offer.gpu, pricePerHour=offer.price,
                diskPerDay=round(offer.disk * 24, 6), mostTraffic=self.approval["mostTraffic"],
@@ -564,11 +584,22 @@ class Rented(jobs._Captions):
             long.ended()
             folder.remove()
             return None
-        if said == "rented":
-            r.note(key, instance=instance, state="starting")
-            long.started()
-        else:
-            r.adopt(key)
+        try:
+            if said == "rented":
+                r.note(key, instance=instance, state="starting")
+                long.started()
+            else:
+                r.adopt(key)
+        except OSError:
+            # Its number cannot be written down, so it is known only here and now. Nothing was sent to it: it is deleted at
+            # once, and wind_up() (or the end after a Stop) waits until it is gone.
+            if said == "rented":
+                with r.anyhow():
+                    r.note(key, instance=instance, state="starting")
+            if r.known(key)["instance"] is not None:
+                r.unsent.add(key)
+                r.account.delete(r.known(key)["instance"])
+            raise
         job.note(f"Rented a machine ({offer.gpu}) for ${offer.price:.3f} per hour. It can cost ${rounded(worst)} at most.")
         return jr.Machine(r, key)
 
@@ -603,7 +634,8 @@ class Rented(jobs._Captions):
             jr.pause(job, jr.BEAT)
 
     def price(self, key: str, row: jr.Row, since: float) -> float | None:
-        """The price in the contract. More than was approved ends the rental, and so does one that stays unknown."""
+        """The price in the contract. More than was approved ends the rental, and so does one that stays unknown. In all it
+        may cost what was free of the limit when it was rented: the mostCost of a Resume is what is free besides it."""
         r = self.r.known(key)
         if not row.price:
             if jr.clock() - since >= PRICE_WAIT:
@@ -613,6 +645,14 @@ class Rented(jobs._Captions):
         if row.price > self.approval["pricePerHour"] + SLACK:
             raise rj.JobError("over-limit", f"The rented machine costs ${rounded(row.price)} per hour, more than the approved "
                                             f"${self.approval['pricePerHour']:.2f}. It is not used.")
+        most = jr.number(self.r.folder(key).read("rental.json").get("most"))
+        if most is None and key in self.mine:
+            most = self.approval["mostCost"]
+        total = row.price * self.r.most_left(key) / 3600 + (r["mostTraffic"] or 0)
+        if most is not None and total > most + SLACK:
+            raise rj.JobError("over-limit", f"The rented machine costs ${rounded(row.price)} per hour, more than it was offered "
+                                            f"for. In all it could cost ${rounded(total)}, and only ${most:.2f} of the workflow's "
+                                            "limit was free for it. It is not used.")
         disk = None if row.storage is None else round(row.storage * 24, 6)
         if row.price > r["pricePerHour"] or (disk is not None and disk > (r["diskPerDay"] or 0)):
             self.r.note(key, pricePerHour=max(row.price, r["pricePerHour"]), diskPerDay=max(disk or 0, r["diskPerDay"] or 0))
@@ -633,7 +673,8 @@ class Rented(jobs._Captions):
         got = self.sure(m, lambda: m.poll(folder=x.folder))
         if x.n == 1 and not got[0].get("ready"):
             setup = m.folder.path / "setup.sh"
-            setup.write_bytes(vast.setup_script(self.model, 1, self.model["slots"], context(self.prompt), self.s).encode())
+            setup.write_bytes((jr.UNLESS_CLOSED + vast.setup_script(self.model, 1, self.model["slots"], context(self.prompt),
+                                                                    self.s)).encode())
             self.sure(m, lambda: m.put(setup, "setup.new", 300) and m.ssh(jr.SETUP, 90) is not None)
         if got[0].get("ready"):
             if x.n > 1:  # (unpacked by an earlier start; that its runner was started is not known)
@@ -752,27 +793,38 @@ class Rented(jobs._Captions):
 
 
 def run(job: rj.Job, prompt: dict, settings: dict) -> dict:
-    Rented(job, prompt, job.settings["trigger"], settings).work()
+    try:
+        Rented(job, prompt, job.settings["trigger"], settings).work()
+    except rj.Stopped:
+        jr.rentals(job).end_unrecorded(lambda: end(job))
+        raise
     return {}
 
 
 def end(job: rj.Job) -> None:
-    """After a Stop, also one that was there at the start: ends the machine of the open job. Exit 3 only when that is
-    certain. The captions it made are in the rental's folder: a Resume uses them."""
+    """After a Stop, also one that was there at the start: ends the machine of the open job, also when nothing can be written
+    on this PC. Exit 3 only when that is certain and job.json says so. The captions it made are in the rental's folder: a
+    Resume uses them."""
     r, long = jr.rentals(job), job.long
     if r.known(long.key) is None:  # (the rental is recorded before the rent is sent)
         r.folder(long.key).remove()
-    since, then = jr.stopped_at(job), job.request["where"]["rental"]["then"]
-    for x in long.rentals:
-        key = x["key"]
-        if x["state"] in jr.SETTLED:
-            continue
-        r.learn(key, r.folder(key).take().rental)
-        if r.known(key)["state"] in ("deleted", "none"):
-            continue
-        if r.known(key)["instance"] is None:
-            r.adopt(key)
-        missing = r.finish(key, then, within=jr.DELETE_BY - (jr.now() - since))
-        if missing:
-            job.note(r.files_missing(key, missing), "warning")
+    since, then, errors = jr.stopped_at(job), job.request["where"]["rental"]["then"], []
+    for key in r.keys():
+        try:
+            settled = r.known(key)["state"] in jr.SETTLED
+            if not settled:
+                r.learn(key, r.folder(key).take().rental)
+            if settled or r.known(key)["state"] in ("deleted", "none"):
+                r.recorded(key)
+                continue
+            if r.known(key)["instance"] is None:
+                with r.anyhow():
+                    r.adopt(key)
+            missing = r.finish(key, then, within=jr.DELETE_BY - (jr.now() - since))
+            if missing:
+                job.note(r.files_missing(key, missing), "warning")
+        except rj.JobError as e:  # (the others cost money too)
+            errors.append(e)
+    if errors:
+        raise jr.worst(errors)
     long.ended()

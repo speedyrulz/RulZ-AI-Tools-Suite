@@ -12,7 +12,8 @@ it, one at a time (a lock file):
 | File | What |
 | --- | --- |
 | lock | Held by the command that works on the machine |
-| rental.json | {"rental", "out", "account", "machine"}: a copy of the rental, whose step it is, a mark of the vast.ai key |
+| rental.json | {"rental", "out", "account", "user", "machine", "hours", "most"}: a copy of the rental, whose step it is, a
+mark of the vast.ai key and the number of its account, the hours and the mostCost it was rented under |
 | known_hosts, setup.sh, upload.tar | For ssh, and what is sent (the tar is removed once it is there) |
 | round-<n>.json | {"phase", "ids": {name on the machine: id of the picture}}, written before the round is sent |
 | results-<n>.jsonl | The captions of that round: every byte is on the disk here before it is used |
@@ -25,6 +26,7 @@ What a machine sends is never trusted: its size is limited, its ids count only w
 of a file comes from it. No Qt here."""
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
 import re
@@ -140,6 +142,7 @@ class Account:
 
     def __init__(self, key: str):
         self.key = key
+        self._who: int | None = None
 
     @property
     def mark(self) -> str:
@@ -216,16 +219,28 @@ class Account:
         log(f"vast.ai's answer to the rent was not clear ({status})")
         return "unclear", None
 
-    def stop(self, instance: int) -> None:
+    def stop(self, instance: int) -> bool:
+        """Whether vast.ai took the request; what became of it only its list says."""
         status, _ = self.call("PUT", f"/api/v0/instances/{int(instance)}/", {"state": "stopped"})
         log(f"asked vast.ai to stop machine {int(instance)}: {status}")
+        return status is not None and status < 500 and status != 429
 
     def delete(self, instance: int) -> None:
         status, _ = self.call("DELETE", f"/api/v0/instances/{int(instance)}/")
         log(f"asked vast.ai to delete machine {int(instance)}: {status}")
 
     def user(self) -> None:
-        self.read("GET", "/api/v0/users/current/", timeout=15)
+        data = self.read("GET", "/api/v0/users/current/", timeout=15)
+        self._who = whole(data.get("id")) if isinstance(data, dict) else None
+
+    def who(self) -> int | None:
+        """The number of the account, the same for every key of it. None while it is not known."""
+        if self._who is None:
+            try:
+                self.user()
+            except NoAnswer as e:
+                log(e)
+        return self._who
 
     def ssh_keys(self) -> list[str]:
         data = self.read("GET", "/api/v0/ssh/", timeout=15)
@@ -423,8 +438,13 @@ def sweep() -> None:
 # ---- what is run on the machine ------------------------------------------------------------------------------------------
 # Each is one ssh command. They are safe to send again after a dropped connection: a lock there (`unpack.lock`) lets one at a
 # time work, and a mark says what was done. Once HALT was there (`closed`) nothing is started any more.
+#
+# SETUP and unpack() let go of the lock before the shell they start in the background is there. So setup.sh and go.sh look for
+# `closed` as their first act (UNLESS_CLOSED), and HALT makes `closed` before it looks for processes: a script that began before
+# that is seen by HALT, and one that begins after it sees `closed` and ends. One of the two always sees the other.
 
 HOME = vast.REMOTE
+UNLESS_CLOSED = f"[ ! -f {HOME}/closed ]||exit 0\n"
 SETUP = (f"mkdir -p {HOME}&&cd {HOME}&&touch hb&&flock -o -w 60 unpack.lock sh -c '[ ! -f closed ]||exit 3;"
          "[ -f setup.started ]||{ mv -f setup.new setup.sh&&touch setup.started&&"
          "(setsid nohup bash setup.sh>setup.out 2>&1 </dev/null &); }'")
@@ -453,7 +473,8 @@ def unpack(r: Round) -> str:
 
 def go_script(r: Round) -> str:
     """go.sh of a later round: the same runner, in the round's own folder."""
-    return (f"cd {HOME}/{r.folder}||exit 1;echo $$>../setup.pid\n"
+    return (UNLESS_CLOSED +
+            f"cd {HOME}/{r.folder}||exit 1;echo $$>../setup.pid\n"
             f"export CAP_DIR={HOME}/{r.folder}\n"
             "python3 runner.py>>runner.log 2>&1\n"
             "grep -qxE 'done|failed' status 2>/dev/null||{ echo \"The runner stopped: $(tail -n 3 runner.log|tr '\\n' ' ')\""
@@ -620,18 +641,75 @@ def rentals(job: rj.Job) -> "Rentals":
     return job._rentals
 
 
+def worst(errors: list[rj.JobError]) -> rj.JobError:
+    """Of several errors the one to tell: a machine that may run says more."""
+    order = ("rental-left", "rental-unclear")
+    return min(errors, key=lambda e: order.index(e.code) if e.code in order else len(order))
+
+
 class Rentals:
+    """A drive that is full must not keep a machine running. While machines are looked at or ended, what job.json cannot take
+    is kept here (`unsaved`) and tried again; no `rental` line is printed for it, and the command does not end well with it
+    (recorded()). Everywhere else such an error is raised, so that nothing new is begun."""
+
     def __init__(self, job: rj.Job):
         self.job = job
         self._folders: dict[str, Folder] = {}
         self._account: Account | None = None
         self._absent: dict[str, float] = {}  # rentals the last whole list did not show, and since when
+        self._seen: set[str] = set()  # rentals that a list of the key of this PC has shown
+        self._told: set[str] = set()  # rentals whose machine this command has told to stop
+        self.unsaved: dict[str, dict] = {}  # what is known of a rental, and job.json does not have
+        self.unsent: set[str] = set()  # rented by this command, which then could not go on: nothing was sent to it
+        self.no_job = False  # (rental-end) job.json could not be made
+        self._anyhow = 0
 
     # -- what is known
 
     def known(self, key: str) -> dict | None:
-        """The rental as this command's job.json has it."""
-        return next((r for r in self.job.long.rentals if r["key"] == key), None)
+        """The rental as this command's job.json has it, or should have it."""
+        r = self.unsaved.get(key)
+        return dict(r) if r is not None else next((r for r in self.job.long.rentals if r["key"] == key), None)
+
+    def keys(self) -> list[str]:
+        """Every rental, also those that job.json does not have."""
+        return list(dict.fromkeys([*(r["key"] for r in self.job.long.rentals), *self.unsaved]))
+
+    @contextlib.contextmanager
+    def anyhow(self):
+        """For the end of machines: what cannot be written does not stop it."""
+        self._anyhow += 1
+        try:
+            yield
+        finally:
+            self._anyhow -= 1
+
+    def write(self, act) -> None:
+        """Changes job.json in another way than note() does."""
+        try:
+            act()
+        except OSError as e:
+            if not self._anyhow:
+                raise
+            log(f"job.json could not be written: {type(e).__name__}")
+
+    def recorded(self, key: str) -> None:
+        """After the end of a machine: job.json has it too, else rental-left. The next command looks at the machine again."""
+        if key in self.unsaved:
+            with self.anyhow():
+                self.note(key)
+        if key in self.unsaved:
+            r = self.known(key)
+            what = {"deleted": "was deleted", "stopped": "is stopped"}.get(r["state"], "was looked at")
+            raise rj.JobError("rental-left", f"The rented machine {r['instance'] or r['label']} {what}, but this PC could not "
+                                             "write that down: its drive may be full. Make room on it and try again.", retry=True)
+
+    def end_unrecorded(self, end) -> None:
+        """After a Stop the shared part has the machines ended only while job.json shows an open job. When that could not be
+        written, they are ended here: end() raises unless it is certain and written down."""
+        if self.unsaved and self.job.stopping and not self.job.long.open:
+            self.job._ending = True
+            end()
 
     def folder(self, key: str) -> Folder:
         if key not in self._folders:
@@ -639,13 +717,31 @@ class Rentals:
         return self._folders[key]
 
     def note(self, key: str, **changes) -> dict:
-        """What changed of a rental: into job.json and to the runner, then into the rental's folder."""
+        """What changed of a rental: into job.json and to the runner, then into the rental's folder. An OSError when job.json
+        cannot be written, but inside anyhow()."""
         old = self.known(key)
-        if old is not None and all(old.get(k) == v for k, v in changes.items()):
+        if old is not None and key not in self.unsaved and all(old.get(k) == v for k, v in changes.items()):
             return old
-        rental = self.job.rental(key, **changes)
+        new = {**(old or {"key": key}), **changes}
+        try:
+            self._save(key, new)
+            self.unsaved.pop(key, None)
+        except OSError as e:
+            if not self._anyhow:
+                raise
+            log(f"job.json could not take that the rental is {new['state']}: {type(e).__name__}")
+            self.unsaved[key] = new
         self.copy(key)
-        return rental
+        return new
+
+    def _save(self, key: str, new: dict) -> None:
+        long = self.job.long
+        if self.no_job:
+            long.ask()
+            self.no_job = False
+        if long.state == "ended" and new["state"] not in SETTLED:  # (it runs again: job.json cannot say that of an ended job)
+            self.reopen()
+        self.job.rental(key, **{k: new[k] for k in FIELDS})
 
     def copy(self, key: str) -> None:
         """The rental into its folder, for the command that comes later. job.json is the truth, so an error is only said. A
@@ -665,7 +761,8 @@ class Rentals:
         r = self.known(key)
         if said is not None and said["label"] == r["label"] and r["state"] not in ("deleted", "none") and (
                 said["state"] in ("deleted", "none") or (r["instance"] is None and said["instance"] is not None)):
-            self.note(key, **{k: said[k] for k in FIELDS})
+            with self.anyhow():
+                self.note(key, **{k: said[k] for k in FIELDS})
 
     def reopen(self) -> None:
         """A machine of a job that was ended runs again: job.json cannot say that of an ended one."""
@@ -692,7 +789,8 @@ class Rentals:
             return False
         at = int((now() + min(d - c, self.most_left(key))) * 1000)
         old = r["timerEndsAt"]
-        if r["state"] != "running" or old is None or old - at >= 60_000:  # (each look reads it a little differently)
+        # (each look reads it a little differently)
+        if key in self.unsaved or r["state"] != "running" or old is None or old - at >= 60_000:
             self.note(key, state="running", timerEndsAt=at if old is None else min(at, old))
         return True
 
@@ -733,10 +831,23 @@ class Rentals:
             log(e)
             return None
 
-    def look(self, key: str, anyway: bool = False, settle: bool = True) -> tuple[str, Row | None]:
-        """What vast.ai says about a rental: "unknown" (no whole list), "absent" (not on it), "gone" (not on two lists a while
-        apart: `deleted`, which is final), "rests" or "up". What it says for certain is written down. `anyway`: the user
-        wants it deleted whatever happens, so a list of another key counts too. `settle`: whether `stopped` is written down."""
+    def other_key(self, key: str) -> bool:
+        """This PC has a key of another vast.ai account than the machine was rented with, or may have: that the machine is not
+        on its list says nothing. A new key of the same account is as good as the old one."""
+        at = self.folder(key).read("rental.json")
+        if not at.get("account") or at["account"] == self.account.mark or key in self._seen:
+            return False
+        user = whole(at.get("user"))
+        return user is None or user != self.account.who()
+
+    def look(self, key: str, settle: bool = True) -> tuple[str, Row | None]:
+        """What vast.ai says about a rental: "unknown" (no whole list), "absent" (not on it, which says nothing yet, or nothing
+        at all: other_key()), "gone" (not on two lists a while apart: `deleted`, which is final), "rests" or "up". What it says
+        for certain is written down, and known here also when that fails. `settle`: whether `stopped` is written down."""
+        with self.anyhow():
+            return self._look(key, settle)
+
+    def _look(self, key: str, settle: bool) -> tuple[str, Row | None]:
         r, rows = self.known(key), self.rows()
         if r["state"] == "deleted":
             return "gone", None
@@ -748,8 +859,7 @@ class Rentals:
                 return "absent", None
             t = clock()
             first = self._absent.setdefault(key, t)
-            mark = self.folder(key).read("rental.json").get("account")
-            if mark and mark != self.account.mark and not anyway:
+            if self.other_key(key):
                 log("the key of vast.ai on this PC is not the one the machine was rented with")
                 return "absent", None
             # (a machine that was never reached may be missing in the list for a while after the rent)
@@ -758,20 +868,22 @@ class Rentals:
                 return "gone", None
             return "absent", None
         self._absent.pop(key, None)
+        self._seen.add(key)
         if r["instance"] is None:
             self.note(key, instance=row.id, state="starting")
         elif row.rests:
-            if settle:
+            # (a new machine may be shown at rest until it boots: it counts as stopped only once it was told to stop)
+            if settle and (r["timerEndsAt"] is not None or key in self._told):
                 self.note(key, state="stopped")
         elif r["state"] == "stopped":  # (the user started it again: it has RESTART_S from its start)
-            self.reopen()
             self.note(key, state="running", timerEndsAt=int((now() + RESTART_S) * 1000))
         return "rests" if row.rests else "up", row
 
     def unclear(self, key: str):
         r = self.known(key)
         if r["state"] == "asked":
-            self.note(key, state="unclear")
+            with self.anyhow():
+                self.note(key, state="unclear")
         raise rj.JobError("rental-unclear", "It is not known whether vast.ai rented a machine: its list shows none called "
                                             f"{r['label']}. Look at your instances on vast.ai. A Resume looks once more.")
 
@@ -787,7 +899,8 @@ class Rentals:
                 self.unclear(key)
             self.job.progress("Looking on vast.ai whether the machine was rented")
             pause(self.job, SEARCH_EVERY)
-        self.job.long.started()
+        if self.job.long.open:
+            self.write(self.job.long.started)
 
     def see(self, key: str) -> str:
         """What vast.ai says about a machine, asked until it says something: `up`, `rests` or `gone`."""
@@ -806,19 +919,32 @@ class Rentals:
     def left(self, key: str):
         r = self.known(key) or {}
         raise rj.JobError("rental-left", f"The rented machine {r.get('instance') or r.get('label') or ''} may still be running: "
-                                         "vast.ai did not confirm that it stopped. Look at your instances on vast.ai.")
+                                         "vast.ai did not confirm that it stopped. Look at your instances on vast.ai.",
+                          retry=key in self.unsaved)
 
     def ending(self, key: str, most: float, delete: bool, anyway: bool = False) -> bool:
-        """Stops or deletes a machine and waits until vast.ai's list says so. False when it does not within `most` seconds."""
+        """Stops or deletes a machine and waits until vast.ai's list says so. False when it does not within `most` seconds.
+        `anyway`: the user wants it deleted whatever is on it. rental-left when the key of this PC cannot do that."""
         began, asked = clock(), None
         while True:
-            state, _ = self.look(key, anyway)
-            if state == "gone" or (state == "rests" and not delete):
+            state, _ = self.look(key)
+            r = self.known(key)
+            if state == "gone":
                 return True
+            # (one that was never known to run may be at rest only because it has not booted yet: it is told to stop first)
+            if state == "rests" and not delete and (r["timerEndsAt"] is not None or key in self._told):
+                return True
+            if anyway and state == "absent" and self.other_key(key):
+                raise rj.JobError("rental-left", "This PC now has another vast.ai key than the one the machine was rented with, so "
+                                                 "it could not be deleted. Save that key again in the RulZ AI Tools launcher, or "
+                                                 f"delete machine {r['instance']} on vast.ai's own page.")
             if state in ("up", "rests", "unknown") and (asked is None or clock() - asked >= STOP_AGAIN):
                 asked = clock()
                 try:
-                    (self.account.delete if delete else self.account.stop)(self.known(key)["instance"])
+                    if delete:
+                        self.account.delete(r["instance"])
+                    elif self.account.stop(r["instance"]):
+                        self._told.add(key)
                 except NoAnswer as e:
                     log(e)
             if clock() - began >= most:
@@ -828,7 +954,7 @@ class Rentals:
 
     def bring_home(self, key: str, most: float) -> list[str]:
         """Everything a running machine has made comes to this PC and is compared. The names of the results that are not
-        proven to be here, [] when all are."""
+        proven to be here, [] when all are. What cannot be written here is not proven."""
         f = self.folder(key)
         if f.has("proven"):
             return []
@@ -846,8 +972,8 @@ class Rentals:
                 return names
             try:
                 bad = m.prove() if m.address(row) else None
-            except rj.JobError as e:
-                log(e)
+            except (rj.JobError, OSError) as e:
+                log(f"{type(e).__name__}: {e}")
                 return names
             if bad is not None:
                 back = {r.there: r.journal for r in f.rounds()}
@@ -860,13 +986,26 @@ class Rentals:
     def finish(self, key: str, then: str, within: float = 2 * END_WAIT) -> list[str]:
         """Ends a machine as it was approved, and answers the names of the results that are not proven to be on this PC.
         `delete` only when there are none, else it is stopped. `within`: the seconds until a delete is given up for a stop.
-        rental-left when vast.ai does not confirm the end."""
+        rental-left when vast.ai does not confirm the end, or when it could not be written down."""
+        with self.anyhow():
+            missing = self._finish(key, then, within)
+        try:
+            self.recorded(key)
+        except rj.JobError:
+            if missing:
+                self.job.note(self.files_missing(key, missing), "warning")
+            raise
+        return missing
+
+    def _finish(self, key: str, then: str, within: float) -> list[str]:
         began = clock()
         f = self.folder(key)
+        if key in self.unsent:  # (there is nothing on it that anybody could want)
+            then = "delete"
         if self.known(key)["state"] in ("deleted", "none") or self.look(key)[0] == "gone":
             return []
         # (one try to fetch them may take ten minutes more than it is given here, and a stop needs its time after a delete)
-        missing = [] if f.nothing_made else self.bring_home(key, max(60.0, min(END_WAIT, within * 0.45)))
+        missing = [] if f.nothing_made or key in self.unsent else self.bring_home(key, max(60.0, min(END_WAIT, within * 0.45)))
         gone = within - (clock() - began)
         if then == "delete" and not missing and gone > 0:
             if self.ending(key, gone, True):

@@ -77,7 +77,7 @@ The runner ignores events and fields it does not know. A line with the prefix th
 | `no-offer` | No machine fitted the approval for as long as it was allowed to look |
 | `over-limit` | The machine or the work would go past the approval |
 | `rental-unclear` | It is not known whether vast.ai rented the machine |
-| `rental-left` | A machine may still be running: it could not be stopped or deleted, or vast.ai did not confirm it |
+| `rental-left` | A machine may still be running: it could not be stopped or deleted, vast.ai did not confirm it, or this PC could not write down that it did (then with `retry`) |
 | `files-missing` | Not every result could be fetched. The machine is stopped and costs its disk |
 | `job-lost` | The long job it followed is gone |
 | `failed` | Anything else |

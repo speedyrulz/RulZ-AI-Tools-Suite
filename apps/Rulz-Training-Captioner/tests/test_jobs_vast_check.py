@@ -172,6 +172,29 @@ def test_the_context_has_room_for_the_whole_answer():
     assert jv.context(long) >= 2048 ** 2 / 784 + 8192 + 4096 and jv.context(long) % 1024 == 0
 
 
+class Offers:
+    """An account that shows these offers, and then, right before the rent, `later`."""
+
+    def __init__(self, first, later):
+        self.first, self.later = first, later
+
+    def offers(self, query):
+        want = (query.get("ask_contract_id") or {}).get("eq")
+        return [o for o in (self.first if want is None else self.later) if want in (None, o["id"])]
+
+
+@pytest.mark.parametrize("found, later, taken", [
+    (0.575, 0.575, True), (0.575, 0.5755, False), (0.57, 0.5725, True), (0.50, 0.502, True), (0.55, 0.56, False)])
+def test_a_favorite_stays_within_15_percent(monkeypatch, found, later, taken):
+    """0.575 is 15% more than the cheapest one that fits. It may not get dearer than that until it is rented."""
+    monkeypatch.setattr(jv, "marks", lambda: (set(), {1002}))
+    account = Offers([cw.offer(1, 0.5), cw.offer(2, found), cw.offer(3, 0.4, gpu="RTX 3090")], [cw.offer(2, later)])
+    best, _ = jv.choose(account, want())
+    assert best.id == 2 or found == 0.5
+    if best.id == 2:
+        assert jv.again(account, want(), best) is taken
+
+
 # ---- vast.ai's list -----------------------------------------------------------------------------------------------------------
 @pytest.mark.parametrize("answer", [None, {}, {"instances": "x"}, {"instances": [1]}, {"instances": [{"id": None}]}, {"instances": [], "total_instances": 1},
                                     {"instances": [], "total_instances": float("nan")}, {"instances": [], "next_token": "same"}])
@@ -223,6 +246,13 @@ def test_the_window_sends_what_it_always_sent():
     assert sha(vast.poll_command(0)) == "4568c4698d15dbe5ada8ae39db4cd2a508c843b4f8da82724b3890915ea7c85a"
     assert sha(vast.poll_command(5)) == "7b9246bc275bf13252ee9a632c0307ff0ebefbc790da8e85a54cc449be8e7756"
     assert sha(vast.setup_script(vast.MODELS[0], 2, 4, 4096, s)) == "9f9f9741f861c62f845ae40aef58288d06c9c8dcb205c8f7725156cdd3fe9469"
+
+
+def test_nothing_begins_on_a_machine_that_is_told_to_end_its_work():
+    """Whatever the background shells do first is to look for `closed`, and HALT makes that before it looks for them."""
+    first = f"[ ! -f {vast.REMOTE}/closed ]||exit 0\n"
+    assert jr.go_script(jr.Round(2, "again", {})).startswith(first + "cd ")
+    assert 0 < jr.HALT.index("touch closed") < jr.HALT.index("setup.pid") < jr.HALT.index("while live")
 
 
 def test_the_scripts_of_a_rental():
