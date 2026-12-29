@@ -126,7 +126,7 @@
     "tests/test_train_summary_classic.py": 35,
     "tests/test_trainer_jobs_check_and_test.py": 16,
     "tests/test_trainer_jobs_train.py": 66,
-    "tests/test_trainer_jobs_vast.py": 666,
+    "tests/test_trainer_jobs_vast.py": 930,
     "tests/test_vast_boot_send.py": 74,
     "tests/test_vast_boot_timer.py": 42,
     "tests/test_vast_cap.py": 56,

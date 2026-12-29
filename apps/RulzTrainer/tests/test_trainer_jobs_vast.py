@@ -46,7 +46,7 @@ def rent(then="delete", **kw):
                                         "lookHours": 0, "mostCost": 20, "then": then, **kw}}
 
 
-TIME = 300  # seconds a command may take: only for one that hangs (some need 45 alone, and a busy PC makes it a multiple)
+TIME = 600  # seconds a command may take: only for one that hangs (some need 45 alone, and a full CI machine passed 300)
 
 
 def train(h, req, test=None, out=None, timeout=TIME, verb="run"):
