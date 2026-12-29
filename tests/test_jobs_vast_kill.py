@@ -93,6 +93,7 @@ def ran(tmp_path_factory):
     found["stop-and-keep"] = stopped(STOPS["stop-in-round-1"], approval={"then": "stop"})
     found["killed-in-the-stop"] = s_killed_in_the_stop
     found["stop-not-confirmed"] = s_stop_not_confirmed
+    found["late-shell"] = s_late_shell
     found["runner-gone"] = s_runner_gone
     found["runner-gone-stopped"] = s_runner_gone_and_not_started_again
     return ck.side_by_side(found, tmp_path_factory)
@@ -142,6 +143,22 @@ def test_stop_that_keeps_the_machine(ran):
     assert [x["state"] for x in r.job()["rentals"]] == ["stopped", "stopped"]
     assert all(r.w.asked[p] == 1 for p in ("0001", "0003", "0004"))
     assert len(r.folders()) == 2  # (for rental-end, which may still delete them)
+
+
+def s_late_shell(tmp):
+    """The Stop comes right after the second round was unpacked, and the shell for it begins only after the proof."""
+    r = make(tmp)
+    r.w.setup_machine = lambda m: setattr(m, "slow_shell", True)
+    r.go(("stop", "unpack r2", 1, "after"))
+    return r
+
+
+def test_a_shell_that_begins_late(ran):
+    r = ran["late-shell"].result()
+    m = r.w.one()
+    assert r.codes == [3] and not r.w.machines and m.commands[-1] == "proof", r.why()
+    assert m.after_halt == 0 and m.late is None and r.w.asked["0002"] == 1, "no caption is made after the proof"
+    assert m.files["setup.sh"].startswith(cw.jr.UNLESS_CLOSED.encode() + b"W=")
 
 
 def s_killed_in_the_stop(tmp):

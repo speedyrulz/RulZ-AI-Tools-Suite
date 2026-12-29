@@ -274,6 +274,39 @@ def test_the_price_in_the_contract(run):
     assert "put upload.tar" not in r.w.names
 
 
+def s_dearer_in_all(tmp):
+    """Within the price per hour, but in all more than was free of the workflow's limit when it was rented."""
+    r = ck.Rented(tmp, approval={"mostCost": 1.8})  # offered for 0.5 * 2.5 h + 0.5 of traffic = 1.75
+    r.w.contract_price = 0.6
+    r.go()
+    return r
+
+
+def test_the_price_in_the_contract_is_over_the_limit(run):
+    r = run["dearer-in-all"].result()
+    assert r.codes == [2] and r.error() == "over-limit" and "$2.00" in r.message() and "$1.80" in r.message(), r.why()
+    assert not r.w.machines and not [n for n in r.w.names if n.startswith("put")]
+
+
+def s_resumed_limit(price):
+    """A Resume is given what is free beside its machine. That says nothing about the machine, which was counted before."""
+    def scenario(tmp):
+        r = ck.Rented(tmp, approval={"mostCost": 1.8})
+        r.go(("kill", "note starting", 1, "after"))
+        r.request["where"]["rental"]["mostCost"] = 0.05
+        r.w.contract_price = price
+        r.go()
+        return r
+    return scenario
+
+
+def test_the_limit_a_machine_was_rented_under(run):
+    r = run["resumed-0.51"].result()
+    assert r.codes == [9, 0] and r.w.rents == 1 and not r.w.machines, r.why()  # 1.775 of 1.8
+    r = run["resumed-0.6"].result()
+    assert r.codes == [9, 2] and r.error() == "over-limit" and "$1.80" in r.message() and not r.w.machines, r.why()
+
+
 # ---- a machine that is not as it should be -----------------------------------------------------------------------------------
 def s_no_watchdog(tmp):
     r = ck.Rented(tmp)
@@ -503,6 +536,7 @@ SCENARIOS = {
     "normal": s_normal, "real-runner": s_real_runner, "lost-found": s_lost_found, "lost": s_lost, "refused": s_refused,
     "killed-before-the-rent": s_killed_before_the_rent, "goes-deaf": s_goes_deaf,
     "no-offer": s_no_offer, "dear": s_dear, "ignored": s_ignored, "unreadable": s_unreadable, "contract-0.6": s_contract(0.6),
+    "dearer-in-all": s_dearer_in_all, "resumed-0.51": s_resumed_limit(0.51), "resumed-0.6": s_resumed_limit(0.6),
     "contract-0.9": s_contract(0.9), "no-price": s_no_price, "no-watchdog": s_no_watchdog, "deaf": s_deaf, "never-starts": s_never_starts,
     "runner-dies": s_runner_dies, "hours-over": s_hours_over, "most-fail": s_most_fail, "garbage": s_garbage,
     "too-many-lines": s_too_much(b'{"id": "000099"}\n' * 300_000), "endless-line": s_too_much(b"x" * 3_000_000),

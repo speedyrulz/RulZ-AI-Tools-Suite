@@ -69,10 +69,16 @@ class Machine:
         self.dead_after = None  # its runner ends itself, without a word, after so many captions
         self.made = 0
         self.immortal = False  # its own timer cannot stop it
+        self.sleepy = False  # vast.ai shows it at rest until it boots
+        self.slow_shell = False  # what is started in the background there begins only a while later
+        self.late = None  # (its script, what it then does)
+        self.after_halt = 0  # programs that began to work after the machine was told to end its work
 
     # -- as vast.ai shows it
     def row(self):
-        return {"id": self.id, "label": self.label, "actual_status": self.actual, "intended_status": self.intended,
+        asleep = self.sleepy and self.actual == "loading"
+        return {"id": self.id, "label": self.label, "actual_status": "exited" if asleep else self.actual,
+                "intended_status": "stopped" if asleep else self.intended,
                 "dph_total": self.w.contract_price or self.price, "disk_space": self.disk, "storage_cost": self.storage,
                 "ssh_host": f"ssh{self.id}.example", "ssh_port": 22000 + self.id % 1000}
 
@@ -93,6 +99,7 @@ class Machine:
             self.files["status"] = b"starting\n"
         if self.actual != "running":
             return
+        self.begin()
         if self.watchdog and not self.immortal and (t >= self.deadline or (t - self.contact >= vast.IDLE_MINUTES * 60 and not self.alive)):
             return self.halt()
         if self.began is not None and self.alive and self.status() not in ("done", "failed", "running"):
@@ -107,6 +114,23 @@ class Machine:
             self.garbage = None
         if self.status() == "running" and self.alive and (self.stuck_after is None or self.made < self.stuck_after):
             self.work()
+
+    def launch(self, script, act):
+        """A script that is started in the background."""
+        self.late = script.decode(), act
+        if not self.slow_shell:
+            self.begin()
+
+    def begin(self):
+        """Its first act is to look for `closed`, if that is how it is written."""
+        if self.late is None:
+            return
+        (script, act), self.late = self.late, None
+        if "closed" in self.files:
+            if script.startswith(f"[ ! -f {vast.REMOTE}/closed ]||exit 0\n"):
+                return
+            self.after_halt += 1
+        act()
 
     def status(self, folder=""):
         return self.files.get(folder + "status", b"").decode().strip()
@@ -163,7 +187,10 @@ class Machine:
                 script = self.files.pop("setup.new").decode()
                 assert vast.hf_url(self.w.model["repo"], self.w.model["file"]) in script and "HF_TOKEN" in script
                 self.files.update({"setup.sh": script.encode(), "setup.started": b""})
-                self.began, self.alive = self.w.t, True
+
+                def act():
+                    self.began, self.alive = self.w.t, True
+                self.launch(script.encode(), act)
             return 0, b""
         if name.startswith("unpack"):
             d = name[7:] + "/" if name[7:] else ""
@@ -177,14 +204,18 @@ class Machine:
                 self.files[d + "ready"] = b""
             if d and d + "started" not in self.files:
                 self.files.update({d + "started": b"", "status": b"running\n"})
-                self.alive, self.current = True, d
-                self.load(d)
+
+                def act():
+                    self.alive, self.current = True, d
+                    self.load(d)
+                self.launch(self.files[d + "go.sh"], act)
             return 0, b""
         if name == "halt":
             self.files["closed"] = b""
             self.alive, self.queue = False, []
             return 0, b"@K 1\n"
         if name == "proof":
+            self.begin()
             out = [f"@F {n}" for n in self.files if n.endswith(".jsonl")]
             for n, size in re.findall(r"head -c (\d+) (\S+?)\|sha256sum", command):
                 if size in self.files:
@@ -267,6 +298,7 @@ class World:
         self.down = self.no_stop = self.no_delete = self.never_starts = False
         self.hidden = False  # a whole list, but without the machines
         self.contract_price = None
+        self.told: list[tuple[str, int]] = []  # what was asked of a machine: ("stop" or "delete", its number)
         self.setup_machine = lambda m: None
         self.bad, self.always_bad, self.fail, self.cut = set(), set(), set(), set()
         self.asked: dict[str, int] = {}
@@ -359,6 +391,7 @@ class World:
             m = self.machines[self.next] = self.kind(self, self.next, row, body)
             self.setup_machine(m)
             return (None, None) if lose else (200, {"success": True, "new_contract": m.id})
+        self.told.append(("delete" if method == "DELETE" else "stop", ident))
         m = self.machines.get(ident)
         if m is None:
             return 404, {"error": "no such instance"}

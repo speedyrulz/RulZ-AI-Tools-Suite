@@ -232,7 +232,7 @@ def s_other_account(tmp):
     r = let_go(tmp)
     path = next((r.data / "workflow_rentals").iterdir()) / "rental.json"
     data = json.loads(path.read_text(encoding="utf-8"))
-    path.write_text(json.dumps({**data, "account": "0" * 16}), encoding="utf-8")
+    path.write_text(json.dumps({**data, "account": "0" * 16, "user": 2}), encoding="utf-8")
     r.w.hidden = True
     r.end = end(r, "delete", "end-1")
     return r
@@ -241,6 +241,88 @@ def s_other_account(tmp):
 def test_the_key_of_another_account(ran):
     r = ran["other-account"].result()
     assert r.end.codes == [2] and r.end.error() == "rental-left" and r.end.rental()["state"] == "running", r.end.why()
+
+
+def s_anyway_with_another_key(tmp):
+    r = let_go(tmp)
+    path = next((r.data / "workflow_rentals").iterdir()) / "rental.json"
+    r.mark = json.loads(path.read_text(encoding="utf-8"))
+    path.write_text(json.dumps({**r.mark, "account": "0" * 16, "user": 2}), encoding="utf-8")
+    r.w.hidden = True
+    r.end = end(r, "delete-anyway", "end-1")
+    r.w.hidden = False  # another key of the same account: its list has the machine
+    r.end2 = end(r, "delete-anyway", "end-2")
+    return r
+
+
+def test_delete_anyway_with_another_key(ran):
+    """`deleted` is final, and a list of another account says nothing about the machine."""
+    r = ran["anyway-another-key"].result()
+    assert r.end.codes == [2] and r.end.error() == "rental-left" and r.end.rental()["state"] == "running", r.end.why()
+    assert "another vast.ai key" in r.end.message() and "delete machine 556 on vast.ai" in r.end.message()
+    assert r.end2.codes == [0] and state(r.end2) == "deleted" and r.w.told == [("delete", 556)] and not r.w.machines, r.end2.why()
+
+
+def s_anyway_and_gone(tmp):
+    r = let_go(tmp)
+    r.w.gone.update(r.w.machines)
+    r.w.machines.clear()  # the user has deleted it on vast.ai's page
+    r.end = end(r, "delete-anyway", "end-1")
+    return r
+
+
+def test_delete_anyway_of_one_that_is_gone(ran):
+    r = ran["anyway-and-gone"].result()
+    assert r.end.codes == [0] and state(r.end) == "deleted", r.end.why()
+
+
+def s_new_key_and_gone(tmp):
+    """The user made a new key for the same account, and deleted the machine on vast.ai's page."""
+    r = let_go(tmp)
+    path = next((r.data / "workflow_rentals").iterdir()) / "rental.json"
+    r.mark = json.loads(path.read_text(encoding="utf-8"))
+    path.write_text(json.dumps({**r.mark, "account": "0" * 16}), encoding="utf-8")
+    r.w.gone.update(r.w.machines)
+    r.w.machines.clear()
+    r.end = end(r, "delete-anyway", "end-1")
+    return r
+
+
+def test_a_new_key_of_the_same_account_is_as_good_as_the_old_one(ran):
+    r = ran["new-key-and-gone"].result()
+    assert r.mark["user"] == 1
+    assert r.end.codes == [0] and state(r.end) == "deleted", r.end.why()
+
+
+def s_not_booted(tmp):
+    """vast.ai shows a new machine at rest until it boots."""
+    r = ck.Rented(tmp, approval={"then": "stop"})
+    r.w.setup_machine = lambda m: setattr(m, "sleepy", True)
+    r.go(("stop", "rent", 1, "after"))
+    for _ in range(20):
+        r.w.wait(10)
+    return r
+
+
+def s_not_booted_end(tmp):
+    r = ck.Rented(tmp)
+    r.w.setup_machine = lambda m: setattr(m, "sleepy", True)
+    r.go(("kill", "note starting", 1, "after"))
+    r.end = end(r, "stop", "end-1")
+    for _ in range(20):
+        r.w.wait(10)
+    return r
+
+
+@pytest.mark.parametrize("name", ["not-booted", "not-booted-end"])
+def test_a_machine_that_has_not_booted_is_told_to_stop(ran, name):
+    r = ran[name].result()
+    m = r.w.one()
+    assert r.w.told == [("stop", m.id)] and m.actual == "stopped" and not r.w.running(), r.why()
+    if name == "not-booted":
+        assert r.codes == [3] and r.rental()["state"] == "stopped" and r.job()["state"] == "ended", r.why()
+    else:
+        assert r.end.codes == [0] and state(r.end) == "stopped", r.end.why()
 
 
 def s_stopped_while_ending(tmp):
@@ -284,7 +366,9 @@ SCENARIOS = {
     "delete": s_delete, "stop": s_stop, "unproven": s_unproven, "started-again": s_started_again, "lost-folder": s_lost_folder,
     "nothing-sent": s_nothing_sent, "unknown": s_unknown, "busy": s_busy, "dismiss-found": s_dismiss_found, "no-delete": s_no_delete,
     "nothing-works": s_nothing_works, "vast-is-down": s_vast_is_down, "other-account": s_other_account,
-    "stopped-while-ending": s_stopped_while_ending, **{f"killed-{k}": s_killed(v) for k, v in KILLS.items()},
+    "anyway-another-key": s_anyway_with_another_key, "anyway-and-gone": s_anyway_and_gone,
+    "new-key-and-gone": s_new_key_and_gone, "not-booted": s_not_booted,
+    "not-booted-end": s_not_booted_end, "stopped-while-ending": s_stopped_while_ending, **{f"killed-{k}": s_killed(v) for k, v in KILLS.items()},
 }
 
 
