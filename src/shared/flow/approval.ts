@@ -9,7 +9,7 @@ import { usedStep, type JobStep, type Step, type Workflow } from './run'
 export const LIMIT_MAX = 10_000
 
 /** The kinds that run on vast.ai so far. */
-export const VAST_KINDS: readonly string[] = ['train', 'lora-test']
+export const VAST_KINDS: readonly string[] = ['caption', 'train', 'lora-test']
 
 /** The numbers of a step that rents its own machine. */
 export interface RentalAsk {
@@ -23,6 +23,8 @@ export interface RentalAsk {
   /** Always 0 in `workflow.json` and in a draft: the runner works it out before each start. */
   mostCost: number
   then: 'delete' | 'stop' | 'hold'
+  /** Captioning only: the model that is downloaded to the machine, as `options` of the Captioner gave it. */
+  model?: { name: string; value: unknown }
 }
 
 /** `rent` of `approval.json`. */
@@ -62,20 +64,24 @@ export function withoutCost(w: Workflow): Workflow {
 // (the settings are not looked at here: these always fit)
 const SAVED = { name: 'a', value: 1 }
 const FITS: Record<string, Obj> = {
+  caption: { prompt: SAVED, trigger: 'a' },
   train: { config: SAVED, name: 'a', trigger: 'a' },
   'lora-test': { prompts: SAVED, strengths: [1], references: [], trigger: 'a' }
 }
 
 const rentalsOf = (w: Workflow): Record<string, Obj> => Object.fromEntries(vastSteps(w).map((s) => [s.id, s.where.rental as Obj]))
 
-/**
- * Checks the limit and every number of the rentals together. Null when nothing of the workflow is on vast.ai; a sentence when
- * it cannot be approved like this.
- */
-export function approveRent(w: Workflow, limit: unknown): Rent | string | null {
+/** The most that all machines of a workflow can cost together; null when it rents none. */
+export function worstOfAll(w: Workflow): number | null {
+  const asks = vastSteps(w).flatMap((s) => rentalAsk(s) ?? [])
+  return asks.length ? dollars(asks.reduce((sum, a) => sum + worstOf(a), 0)) : null
+}
+
+/** What `approveRent` says, but for the sum of several machines. */
+function rentOf(w: Workflow, limit: unknown): Rent | string | null {
   const steps = vastSteps(w)
   if (!steps.length) return null
-  if (steps.some((s) => !VAST_KINDS.includes(s.kind))) return 'Only the training and its test can run on vast.ai so far.'
+  if (steps.some((s) => !VAST_KINDS.includes(s.kind))) return 'Only captioning, the training and its test can run on vast.ai so far.'
   if (typeof limit !== 'number' || !Number.isFinite(limit) || limit <= 0) return 'Type how much this workflow may spend on vast.ai.'
   if (limit > LIMIT_MAX) return `The limit for vast.ai can be ${usd(LIMIT_MAX)} at most.`
   for (const s of steps) {
@@ -91,6 +97,18 @@ export function approveRent(w: Workflow, limit: unknown): Rent | string | null {
     }
   }
   return { limit: dollars(limit), rentals: rentalsOf(withoutCost(w)) }
+}
+
+/**
+ * Checks the limit and every number of the rentals together. The limit must cover all machines at their most expensive, so that
+ * no workflow stops half-way for want of money that was foreseen. Null when nothing of the workflow is on vast.ai; a sentence
+ * when it cannot be approved like this.
+ */
+export function approveRent(w: Workflow, limit: unknown): Rent | string | null {
+  const rent = rentOf(w, limit)
+  if (rent === null || typeof rent === 'string') return rent
+  const most = worstOfAll(w)
+  return most !== null && most > rent.limit ? `The machines of this workflow may cost ${usd(most)} together, which is more than the limit of ${usd(rent.limit)}.` : rent
 }
 
 /** The same value, whatever the order of its fields. */
@@ -110,7 +128,9 @@ export function approvedLimit(w: Workflow, approval: unknown, copy: unknown): { 
   if (!obj(approval) || !obj(approval.rent)) return `What you approved to spend on vast.ai cannot be read in the folder of this workflow, ${no}`
   if (!obj(copy) || !obj(copy.rent)) return `The launcher has no record of what you approved to spend on vast.ai, ${no}`
   if (approval.at !== copy.at || !sameValue(approval.rent, copy.rent)) return `The limit in the folder of this workflow is not the one you approved, ${no}`
-  const again = approveRent(w, copy.rent.limit)
+  // (whether the limit covers all machines together was asked when it was approved. An older launcher asked for each alone, and what
+  // it approved stays approved: the runner counts what is spent before each rent anyway)
+  const again = rentOf(w, copy.rent.limit)
   if (again === null || typeof again === 'string' || !sameValue(again, copy.rent)) return `This workflow is not the one you approved, ${no}`
   return { limit: again.limit }
 }

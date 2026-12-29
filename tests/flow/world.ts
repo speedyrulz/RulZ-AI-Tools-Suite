@@ -61,6 +61,21 @@ export function rented(then: 'hold' | 'delete' | 'stop' = 'hold', end: 'delete' 
   }
 }
 
+export const CAPTION_RENTAL = { ...RENTAL, hours: 1, then: 'delete', model: { name: 'A 9B model', value: '9b-q8' } }
+
+/**
+ * Pictures, captions on a machine of their own, a look at them, the training on another machine, and its test there. `caption`
+ * and `train`: other numbers for either machine. The apps have their real names here: a label names its app by them.
+ */
+export function rentsTwice(caption: object = {}, train: object = {}): { steps: (typeof EIGHT.steps)[number][] } & object {
+  const real: Record<string, string> = { captioner: 'training-captioner', trainer: 'rulz-trainer' }
+  const [collect, , prepare, step, review, check] = EIGHT.steps
+  const [, ...rest] = (rented('hold', 'delete', train) as typeof EIGHT).steps
+  const captions = { ...step, where: { place: 'vast', rental: { ...CAPTION_RENTAL, ...caption } } }
+  const steps = [collect, prepare, captions, review, check, { ...rest[0], input: check.id }, ...rest.slice(1)]
+  return { ...EIGHT, steps: steps.map((s) => ('app' in s && s.app ? { ...s, app: real[s.app] ?? s.app } : s)) as (typeof EIGHT.steps)[number][] }
+}
+
 interface Row extends Omit<Proc, 'marked'> {
   cmd: string
   alive: boolean
@@ -97,6 +112,10 @@ export class World {
   made: string[] = []
   longStarted: string[] = []
   starts: string[][] = []
+  /** The app of each of them. */
+  startedOf: string[] = []
+  /** These apps are of a version that rents nothing for a workflow. */
+  older: string[] = []
   cards: Card[] | null = [{ uuid: CARD, name: 'RTX 5090', total: 32_000, free: 30_000 }]
   diskFree: number | null = 1_000_000
   listing = true
@@ -200,6 +219,12 @@ export class World {
     const name = requestName(this.now, (++this.seq).toString(16).padStart(8, '0'))
     writeFileSync(this.path('requests', name), JSON.stringify(r))
     return name
+  }
+
+  /** The kinds of labels, each once, of the machines that a rental-end was asked to end. */
+  endsOf(argv: string[]): string[] {
+    const { settings } = JSON.parse(readFileSync(argv[argv.indexOf('--request') + 1], 'utf8')) as { settings: { rentals: { key: string }[] } }
+    return [...new Set(settings.rentals.map((r) => this.vast.sends.get(r.key)!.label.replace(/-[0-9a-f]{8}$/, '')))]
   }
 
   // ---------- Programs ----------
@@ -366,7 +391,7 @@ export class World {
 
   private app(id: string): JobApp {
     const kinds = this.workflow.steps.flatMap((s) => (s.type === 'job' && s.app === id ? [s.kind] : []))
-    if (this.mayRent) kinds.push('rental-end')
+    if (this.mayRent && !this.older.includes(id)) kinds.push('rental-end')
     return { name: `App ${id}`, dir: `D:\\apps\\${id}`, program: `D:\\apps\\${id}\\.venv\\Scripts\\python.exe`, args: ['-m', 'jobs'], kinds, version: '1.0.0' }
   }
 
@@ -381,6 +406,7 @@ export class World {
   private start(spec: CommandSpec, engine: object): Running {
     const argv = spec.args.slice(2)
     this.starts.push(argv)
+    this.startedOf.push(spec.program.split('\\')[2])
     const c: World['commands'][number] = { input: true, engine, root: null }
     this.commands.push(c)
     const cmd = spec.args.join(' ')
@@ -444,7 +470,7 @@ export class World {
       }
     } as const
     void Promise.resolve()
-      .then(() => (!python.alive ? never<number>() : this.mayRent && isVast(argv) ? vastCommand(argv, host, this.vast, () => this.now) : pretend(argv, host)))
+      .then(() => (!python.alive ? never<number>() : this.mayRent && isVast(argv) ? vastCommand(argv, host, this.vast, () => this.now, spec.program.split('\\')[2]) : pretend(argv, host)))
       .then(
         (code) => {
           // (its end is seen by the engine as its own code, before the starter counts as ended)

@@ -21,6 +21,11 @@ function app(script: string): JobCommand {
 const say = (e: object): string => `console.log('@rulz-job ' + ${JSON.stringify(JSON.stringify(e))})`
 
 describe('options', () => {
+  it('keeps every list of one answer: the Captioner gives its prompts and its models together', async () => {
+    const lists = { prompt: [{ name: 'Short', value: { user: 'x' } }], model: [{ name: 'A 9B model', value: { repo: 'someone/a-9b-model', file: 'a.gguf' } }] }
+    const a = app([say({ event: 'options', lists }), say({ event: 'done' })].join('\n'))
+    expect(await runOptions(a, 'caption')).toEqual({ ok: lists })
+  })
   it('joins the lists of the same name, and is asked with the kind', async () => {
     const a = app(
       [

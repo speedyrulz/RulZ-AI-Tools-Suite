@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { approvedLimit, approveRent, endOf, LIMIT_MAX, withoutCost } from '@shared/flow/approval'
+import { approvedLimit, approveRent, endOf, LIMIT_MAX, withoutCost, worstOfAll } from '@shared/flow/approval'
 import { jobOk, type Rental } from '@shared/flow/contract'
 import {
   costOf, foldNotes, joinNotes, noteOk, notesOfSpend, openNote, perDay, totalsOf, whichCounts, worstOf, type RentalFile, type RentalNote, type Renter
@@ -7,7 +7,7 @@ import {
 import { answerRequest, newState, readRequest, readState, readWorkflow, type Around, type FlowRequest, type RunState, type Workflow } from '@shared/flow/run'
 import { jobOpen, stepOfOut } from '../../src/runner/ledger'
 import { CUT, spendWhole } from '@shared/flow/rentals'
-import { RENTAL, rented } from './world'
+import { CAPTION_RENTAL, RENTAL, rented, rentsTwice } from './world'
 
 const AT = 1_797_780_000_000
 const HOUR = 3_600_000
@@ -162,6 +162,49 @@ describe('the approval', () => {
     }
     const local = readWorkflow({ version: 1, name: 'a', steps: [(rented() as { steps: object[] }).steps[0]] })!
     expect(approveRent(local, 5)).toBeNull()
+  })
+
+  it('needs a limit that all machines fit into together, and says their sum', () => {
+    const w = withoutCost(readWorkflow(rentsTwice())!)
+    // (1.70 for captioning, 4.10 for the training; its test rents nothing)
+    expect(worstOfAll(w)).toBe(5.8)
+    expect(approveRent(w, 5.8)).toMatchObject({ limit: 5.8, rentals: { '4-caption': CAPTION_RENTAL, '7-train': RENTAL, '8-test': { use: 'step:7-train', then: 'delete' } } })
+    expect(approveRent(w, 5.79)).toBe('The machines of this workflow may cost $5.80 together, which is more than the limit of $5.79.')
+    expect(approveRent(w, 4.09)).toMatch(/machine of step 7-train may cost \$4\.10/)
+    // two prices that add up to a hair more than their sum
+    const thirds = withoutCost(readWorkflow(rentsTwice({ pricePerHour: 0.1, hours: 0.5, mostTraffic: 0 }, { pricePerHour: 0.2, hours: 0.5, mostTraffic: 0 }))!)
+    expect(approveRent(thirds, 0.3)).toMatchObject({ limit: 0.3 })
+    expect(worstOfAll(readWorkflow({ version: 1, name: 'a', steps: [(rented() as { steps: object[] }).steps[0]] })!)).toBeNull()
+  })
+
+  it('needs the model of the captions, and compares it with the rest', () => {
+    const { model: _, ...none } = CAPTION_RENTAL
+    const of = (rental: object): Workflow => {
+      const w = readWorkflow(rentsTwice())!
+      return withoutCost({ ...w, steps: w.steps.map((s) => (s.id === '4-caption' ? { ...s, where: { place: 'vast', rental } } as typeof s : s)) })
+    }
+    for (const bad of [none, { ...none, model: 'a' }, { ...none, model: { name: 'a' } }, { ...none, model: { name: '', value: 'a' } }, { ...CAPTION_RENTAL, then: 'hold' }]) {
+      const w = of(bad)
+      expect(approveRent(w, 500), JSON.stringify(bad)).toMatch(/numbers for the machine of step 4-caption do not fit/)
+    }
+    // no other step has one
+    expect(approveRent(flow('delete', 'delete', { model: CAPTION_RENTAL.model }), 500)).toMatch(/step 7-train do not fit/)
+    const w = of(CAPTION_RENTAL)
+    const a = { version: 1, at: 5, apps: {}, rent: approveRent(w, 6) }
+    expect(approvedLimit(w, a, a)).toEqual({ limit: 6 })
+    const other = of({ ...CAPTION_RENTAL, model: { name: CAPTION_RENTAL.model.name, value: 'another' } })
+    expect(approvedLimit(other, a, a)).toMatch(/not the one you approved/)
+    expect(approvedLimit(w, { ...a, rent: approveRent(other, 6) }, a)).toMatch(/not the one you approved/)
+  })
+
+  it('stays what it was for a workflow that was approved before the sum was asked for', () => {
+    const w = withoutCost(readWorkflow(rentsTwice())!)
+    const rent = { ...(approveRent(w, 6) as object), limit: 5 }
+    expect(approveRent(w, 5)).toMatch(/together/)
+    expect(approvedLimit(w, { at: 5, rent }, { at: 5, rent })).toEqual({ limit: 5 })
+    // (each machine alone must still fit)
+    const low = { ...rent, limit: 4 }
+    expect(approvedLimit(w, { at: 5, rent: low }, { at: 5, rent: low })).toMatch(/not the one you approved/)
   })
 
   it('never leaves the limit in the workflow', () => {

@@ -255,6 +255,7 @@ At startup (if the update check is on) the launcher checks its own latest GitHub
 
 | Version | What changed |
 | --- | --- |
+| 1.64.0 | **[Workflows (preview)](Workflows#training-on-a-rented-machine) can write the captions on a rented vast.ai machine**, on a machine of its own before the training. You choose the model and what may be rented; the spending limit has to cover both machines at their most expensive. It needs Training Captioner 2.15.0. Also fixed: when a workflow ends more than one machine, the one that still runs is ended first. |
 | 1.63.3 | **Updated description of RulZ Model Quantization Optimizer**, whose **New job** page is now a step-by-step guide. |
 | 1.63.2 | **Updated description of RulZ Model Merger**, which now also quantizes to w6a8 and mixes it with int8 and nvfp4. |
 | 1.63.1 | **Updated description of RulZ Model Quantization Optimizer**, which now also measures and mixes w6a8. |

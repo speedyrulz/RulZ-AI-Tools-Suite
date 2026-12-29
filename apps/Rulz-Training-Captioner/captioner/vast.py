@@ -539,14 +539,20 @@ grep -qxE 'done|failed' status||st failed "The runner stopped: $(tail -n 3 runne
 """
 
 
-def bootstrap(cap_s):
-    return (BOOTSTRAP.replace("@REMOTE@", REMOTE).replace("@RECOVERY_S@", str(RECOVERY_HOURS * 3600))
+def bootstrap(cap_s, recovery_s=None):
+    """`recovery_s`: how long a later boot runs, for a workflow's rental (jobs_rent.py). Its script also writes the
+    deadline (the instance's own clock) to the file `deadline`, which the poll reads. The window's runs leave it out."""
+    text = BOOTSTRAP
+    if recovery_s is not None:
+        text = text.replace("setsid nohup $PY wd.py run $D", "echo $D>deadline;setsid nohup $PY wd.py run $D")
+    recovery = RECOVERY_HOURS * 3600 if recovery_s is None else int(recovery_s)
+    return (text.replace("@REMOTE@", REMOTE).replace("@RECOVERY_S@", str(recovery))
             .replace("@CAP_S@", str(int(cap_s))).replace("@UA@", UA).replace("@WATCHDOG@", watchdog_source()))
 
 
-def onstart(cap_s):
+def onstart(cap_s, recovery_s=None):
     """The onstart command: the bootstrap, gzip+base64 packed, written out and started detached."""
-    packed = base64.b64encode(gzip.compress(_lf(bootstrap(cap_s)).encode("utf-8"), 9)).decode("ascii")
+    packed = base64.b64encode(gzip.compress(_lf(bootstrap(cap_s, recovery_s)).encode("utf-8"), 9)).decode("ascii")
     cmd = (f"mkdir -p {REMOTE};echo {packed}|base64 -d|gunzip>{REMOTE}/boot.sh;"
            f"nohup setsid bash {REMOTE}/boot.sh>{REMOTE}/boot.out 2>&1 </dev/null &")
     if len(cmd) > ONSTART_LIMIT:
@@ -587,14 +593,14 @@ def valid_token(token):
     return not _TOKEN_BAD.search(token or "")
 
 
-def create_payload(model, cap_s, label, disk, hf_token=""):
+def create_payload(model, cap_s, label, disk, hf_token="", recovery_s=None):
     """The rental request. Not secret, except HF_TOKEN, which goes only into the instance's environment (when
-    set). The vast.ai key is never in it."""
+    set). The vast.ai key is never in it. `recovery_s`: see bootstrap()."""
     check_model(model)
     if hf_token and not valid_token(hf_token):
         raise ValueError("The Hugging Face token has characters a token can't have (spaces, quotes, backslashes).")
     env = {"HF_TOKEN": hf_token} if hf_token else {}
-    return {"image": IMAGE, "disk": float(disk), "runtype": "ssh", "label": label, "onstart": onstart(cap_s),
+    return {"image": IMAGE, "disk": float(disk), "runtype": "ssh", "label": label, "onstart": onstart(cap_s, recovery_s),
             "env": env}
 
 
@@ -711,21 +717,32 @@ class Remote:
                          cancel=cancel)
 
 
-def poll_command(offset=None):
+def poll_command(offset=None, folder="", timer=False):
     """One ssh round: touch the heartbeat, report status/message/progress and whether the watchdog runs, then
-    (when `offset` is given) results.jsonl from byte `offset` (at most 4 MB)."""
-    tail = f"tail -c +{int(offset) + 1} results.jsonl 2>/dev/null|head -c 4000000" if offset is not None else ""
-    return (f"cd {REMOTE} 2>/dev/null&&touch hb;printf '@S %s\\n' \"$(cat status 2>/dev/null)\";"
+    (when `offset` is given) results.jsonl from byte `offset` (at most 4 MB). `folder`: a later round's own folder in
+    REMOTE (its status, message, progress and results are read there). `timer`: for a workflow's rental, also the
+    deadline the onstart script wrote, the instance's clock, whether setup.sh (or a later round) still runs, and whether
+    the round's pictures are there."""
+    if folder and not re.fullmatch(r"[a-z][a-z0-9]{0,15}", folder):
+        raise ValueError(f"not a round's folder: {folder}")
+    d = folder + "/" if folder else ""
+    tail = f"tail -c +{int(offset) + 1} {d}results.jsonl 2>/dev/null|head -c 4000000" if offset is not None else ""
+    more = ("printf '@D %s\\n' \"$(cat deadline 2>/dev/null)\";printf '@C %s\\n' \"$(date +%s)\";"
+            "printf '@A %s\\n' \"$(grep -q '^State:.[^Z]' /proc/$(cat setup.pid 2>/dev/null)/status 2>/dev/null"
+            "&&echo 1||echo 0)\";"
+            f"printf '@U %s\\n' \"$([ -f {d}ready ]&&echo 1||echo 0)\";") if timer else ""
+    return (f"cd {REMOTE} 2>/dev/null&&touch hb;printf '@S %s\\n' \"$(cat {d}status 2>/dev/null)\";"
             f"printf '@W %s\\n' \"$(kill -0 $(cat wd.pid 2>/dev/null) 2>/dev/null&&echo 1||echo 0)\";"
-            f"printf '@M %s\\n' \"$(head -c 600 message 2>/dev/null|tr '\\n' ' ')\";"
-            f"printf '@P %s\\n' \"$(tr -d '\\n' <progress.json 2>/dev/null)\";"
-            f"printf '@L %s\\n' \"$(stat -c%s results.jsonl 2>/dev/null||echo 0)\";echo @R;" + tail)
+            f"printf '@M %s\\n' \"$(head -c 600 {d}message 2>/dev/null|tr '\\n' ' ')\";"
+            f"printf '@P %s\\n' \"$(tr -d '\\n' <{d}progress.json 2>/dev/null)\";" + more +
+            f"printf '@L %s\\n' \"$(stat -c%s {d}results.jsonl 2>/dev/null||echo 0)\";echo @R;" + tail)
 
 
 def parse_poll(out):
     """(fields, chunk): fields has status, message, progress (dict or None), size (int), watchdog (bool); chunk
     is the bytes of results.jsonl that came after the offset. Text before the markers (a login banner) is
-    ignored."""
+    ignored. What poll_command(timer=True) adds is there only when it was asked for: deadline and clock (seconds, or
+    None when the instance does not say), alive and ready (bool)."""
     if out.endswith(b"\n@R"):
         out += b"\n"
     head, sep, chunk = out.partition(b"\n@R\n")
@@ -753,6 +770,12 @@ def parse_poll(out):
                 fields["size"] = int(val.strip())
             except ValueError:
                 pass
+        elif tag in ("@D", "@C"):
+            val = val.strip()
+            fields["deadline" if tag == "@D" else "clock"] = (
+                int(val) if val.isascii() and val.isdigit() and len(val) <= 11 else None)
+        elif tag in ("@A", "@U"):
+            fields["alive" if tag == "@A" else "ready"] = val.strip() == "1"
     return fields, chunk
 
 

@@ -1,12 +1,13 @@
 // Screens 2 and 10: approve. Nothing runs before this: Approve and start makes the run folder, then sends the start. With a
-// rented machine the user types a spending limit here, for this one workflow: it is kept nowhere else in the window.
-import { useState } from 'react'
+// rented machine the user types a spending limit here, for this one workflow and all its machines: it is kept nowhere else in the window.
+import { Fragment, useState } from 'react'
+import { worstOf } from '@shared/flow/rentals'
 import type { Facts, RunId } from '@shared/flow/window'
 import { useData } from '../data'
 import { go } from '../nav'
 import { stepName } from '../model'
 import { longestText } from '../rent'
-import { buildWorkflow, gpusText, mostItCosts, readLimit, trainAsk, usdUp, type Answers } from '../workflow'
+import { buildWorkflow, gpusText, mostItCosts, readLimit, rentingSteps, usdUp, type Answers } from '../workflow'
 import { Dialog } from '../ui/modal'
 import { Field, StatusLine, UnitInput } from '../ui/parts'
 import * as I from '../ui/icons'
@@ -27,7 +28,11 @@ export function Approve({ answers, facts, onClose }: { answers: Answers; facts: 
   const card = facts.gpus.find((g) => g.uuid === answers.gpu)
   const here = jobs.filter((s) => s.where.place !== 'vast')
   const names = listed(here.map((s) => stepName(w, s)))
-  const ask = trainAsk(w)
+  const renting = rentingSteps(w)
+  const ask = renting.length > 0
+  const two = renting.length > 1
+  const disks = [...new Set(renting.map((x) => `${x.ask.diskGb.toLocaleString('en-US')} GB`))].join(' or ')
+  const pictures = Number(answers.most).toLocaleString('en-US')
   const most = mostItCosts(w)
   const [typed, setTyped] = useState('')
   const limit = ask ? readLimit(w, typed) : null
@@ -89,20 +94,28 @@ export function Approve({ answers, facts, onClose }: { answers: Answers; facts: 
         <dd>{names}{card ? `, on GPU ${card.index} (${card.name})` : ''}</dd>
         {ask && (
           <>
-            <dt>On vast.ai</dt>
-            <dd>Train and test, on one machine with an {gpusText(ask.gpus)}</dd>
-            <dt>Highest price</dt>
-            <dd>{usdUp(ask.pricePerHour)} per hour</dd>
-            <dt>Longest</dt>
-            <dd>{longestText(ask)}</dd>
-            <dt>For data</dt>
-            <dd>At most {usdUp(ask.mostTraffic)}, for what is sent and fetched</dd>
-            <dt>Leaves this PC</dt>
-            <dd>Up to {Number(answers.most).toLocaleString('en-US')} pictures with their captions, the training config{answers.references.length > 0 ? ', your reference photos' : ''} and the test prompts. Model files too, when the config uses some that are only on this PC.</dd>
+            {renting.map(({ step, ask: r }) => (
+              <Fragment key={step.id}>
+                <dt>On vast.ai</dt>
+                <dd>{step.kind === 'caption' ? 'Caption, on a machine of its own' : 'Train and test, on one machine'} with an {gpusText(r.gpus)}</dd>
+                {r.model && <><dt>Model</dt><dd>{r.model.name}, which the machine downloads</dd></>}
+                <dt>Highest price</dt>
+                <dd>{usdUp(r.pricePerHour)} per hour</dd>
+                <dt>Longest</dt>
+                <dd>{longestText(r)}</dd>
+                <dt>For data</dt>
+                <dd>At most {usdUp(r.mostTraffic)}, for what is sent and fetched</dd>
+                {two && <><dt>In all</dt><dd>At most {usdUp(worstOf(r))} for this machine while it runs</dd></>}
+                <dt>Leaves this PC</dt>
+                {step.kind === 'caption'
+                  ? <dd>Smaller copies of up to {pictures} pictures, under numbers instead of their file names, and the prompt with the trigger word.</dd>
+                  : <dd>Up to {pictures} pictures with their captions, the training config{answers.references.length > 0 ? ', your reference photos' : ''} and the test prompts. Model files too, when the config uses some that are only on this PC.</dd>}
+              </Fragment>
+            ))}
             <dt>At the end</dt>
-            <dd>Deleted once every file is on this PC. If a file is missing, it is stopped instead, and its {ask.diskGb.toLocaleString('en-US')} GB disk costs money each day until you decide. That is on top of your limit.</dd>
+            <dd>{two ? 'Each machine is deleted once every one of its files is on this PC.' : 'Deleted once every file is on this PC.'} If a file is missing, it is stopped instead, and its {disks} disk costs money each day until you decide. That is on top of your limit.</dd>
             <dt>Good to know</dt>
-            <dd>In the first minutes only this PC can stop the machine: keep it on until the run page says that the machine’s own timer runs.</dd>
+            <dd>In the first minutes only this PC can stop {two ? 'a' : 'the'} machine: keep it on until the run page says that the machine’s own timer runs.</dd>
           </>
         )}
         <dt>Looks</dt>
@@ -113,7 +126,7 @@ export function Approve({ answers, facts, onClose }: { answers: Answers; facts: 
       </dl>
       {most !== null && limit && (
         <>
-          <div className="fl-most"><span>The most it can cost while it runs, disk included</span><b className="rz-tnum">{usdUp(most)}</b></div>
+          <div className="fl-most"><span>{two ? 'The most both machines can cost together while they run, disks included' : 'The most it can cost while it runs, disk included'}</span><b className="rz-tnum">{usdUp(most)}</b></div>
           <Field id="limit" label="Your spending limit" hint={made ? 'This is what you approved for this workflow.' : typed.trim() === '' ? 'You type this yourself. No machine is rented that could go past it.' : limit.reason === null ? 'No machine is rented that could go past it.' : undefined} error={typed.trim() !== '' ? limit.reason : null}>
             <UnitInput id="limit" value={typed} unit="$" hintId="limit-h" bad={typed.trim() !== '' && needsLimit} disabled={made !== null || busy} onChange={setTyped} />
           </Field>

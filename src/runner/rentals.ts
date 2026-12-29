@@ -2,7 +2,7 @@ import { join } from 'node:path'
 import { approvedLimit, endOf, onVast, rentalAsk, sameValue, vastSteps } from '@shared/flow/approval'
 import { ending, obj, REQUEST_MAX, requestOk, type JobEvent, type Problem } from '@shared/flow/contract'
 import {
-  changeText, costOf, CUT, dollars, exists, foldNotes, gone, HOUR_MS, joinNotes, machineText, MISSING_MAX, openNote, perDay, perDayText, settled, totalsOf, unreadName, usd, worstOf,
+  appOfLabel, changeText, costOf, CUT, dollars, exists, foldNotes, gone, HOUR_MS, joinNotes, machineText, MISSING_MAX, openNote, perDay, perDayText, settled, totalsOf, unreadName, usd, worstOf,
   type EndHow, type LeftMachine, type RentalNote
 } from '@shared/flow/rentals'
 import { jobRequest, usedStep, type CommandId, type JobStep, type RunState, type Step, type Workflow } from '@shared/flow/run'
@@ -60,6 +60,7 @@ const ENDS_MAX = 20
 const COUNT_MS = 30 * 60_000
 
 const NOT_HERE = 'Only the installed launcher may use vast.ai.'
+const NOT_KNOWN = 'It is not known which app rented the machine, so none was asked to end it.'
 export const NO_MACHINE: Problem = { code: 'missing', message: 'The machine of the training is not there any more. Make the training again.' }
 
 interface Ended {
@@ -324,10 +325,22 @@ export class RentedMachines {
 
   // ---------- rental-end ----------
 
+  /**
+   * The app that rented a machine: that of its step. When its step is not known, the one its label names, and for a label that
+   * names none the only app of this workflow that rents. Null when nobody can say: an app knows nothing of another one's machine.
+   */
+  private renter(n: RentalNote): string | null {
+    const step = this.h.w.steps.find((s): s is JobStep => s.type === 'job' && s.id === n.step)
+    if (step) return step.app
+    const apps = new Set(vastSteps(this.h.w).map((s) => s.app))
+    return appOfLabel(n.rental.label) ?? (apps.size === 1 ? [...apps][0] : null)
+  }
+
   private appOf(n: RentalNote): JobApp | string {
-    const step = this.h.w.steps.find((s): s is JobStep => s.type === 'job' && s.id === n.step) ?? vastSteps(this.h.w)[0]
     if (!this.h.d.rent) return NOT_HERE
-    const app = this.h.d.app(step.app)
+    const id = this.renter(n)
+    if (id === null) return NOT_KNOWN
+    const app = this.h.d.app(id)
     if (typeof app === 'string') return app
     return app.kinds.includes('rental-end') ? app : `Update ${app.name} first.`
   }
@@ -342,7 +355,7 @@ export class RentedMachines {
     const reasons: string[] = []
     const groups = new Map<string, RentalNote[]>()
     for (const n of notes) {
-      const g = `${n.step} ${how ?? endOf(this.h.w, n.step)}`
+      const g = `${this.renter(n)} ${n.step} ${how ?? endOf(this.h.w, n.step)}`
       groups.set(g, [...(groups.get(g) ?? []), n])
     }
     const parts = [...groups.values()].flatMap((g) => Array.from({ length: Math.ceil(g.length / ENDS_MAX) }, (_, i) => g.slice(i * ENDS_MAX, (i + 1) * ENDS_MAX)))
@@ -394,9 +407,11 @@ export class RentedMachines {
     const file = join(dir, `${n}.json`)
     const out = join(dir, String(n))
     const not = (message: string): Ended => ({ clean: true, means: 'failed', error: { code: 'failed', message }, busy: false })
+    // (a machine of which not even a folder is known: the first step of its app)
+    const first = (x: RentalNote): string => (vastSteps(w).find((v) => v.app === this.renter(x)) ?? vastSteps(w)[0]).id
     const rentals = notes.map((x) => ({
       key: x.rental.key,
-      steps: (x.outs.length ? x.outs : [`steps/${x.step ?? vastSteps(w)[0].id}`]).map((o) => join(folder, ...o.split('/')))
+      steps: (x.outs.length ? x.outs : [`steps/${x.step ?? first(x)}`]).map((o) => join(folder, ...o.split('/')))
     }))
     const request = { contract: 1, kind: 'rental-end', workflow: w.name, input: null, where: { place: 'this-pc', gpu: null }, settings: { rentals, then: how } }
     if (!requestOk('run', request)) return not('The folder of this workflow has a name that the apps cannot use.')
@@ -544,7 +559,9 @@ export class RentedMachines {
     this.refresh()
     const s = this.h.state()
     // A step that is stopped leaves its machine stopped too. It is deleted when that was approved and every file is on this PC.
-    const todo = this.notes.filter((n) => openNote(n) || (n.rental.state === 'stopped' && endOf(this.h.w, n.step) === 'delete'))
+    // (first those that cost their full price: ending a stopped one can take hours, or be all that is done)
+    const stopped = this.notes.filter((n) => !openNote(n) && n.rental.state === 'stopped' && endOf(this.h.w, n.step) === 'delete')
+    const todo = [...this.notes.filter(openNote), ...stopped]
     const why = todo.length || s.end ? await this.end(todo) : null
     await this.look()
     await this.h.save()
