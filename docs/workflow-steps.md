@@ -353,7 +353,8 @@ the step's own code for this PC. Only who asks the model differs.
 - **A machine that is far too slow** is replaced: what vast.ai lists says little about what a machine really gets. While the setup
   downloads, the command reads the sizes of llama.cpp's archives and of the two model files, at most every 30 seconds. All of it may take 10
   minutes and what it takes at 20 MB/s, but no more than half of the approved hours, counted from the start of the setup, after a Resume from
-  there. From minute 4 on the end is estimated from the last 2 minutes or more of the file that comes now. The machine is too slow when two looks
+  there. The end is estimated from the last 5 minutes of the file that comes now, or from its last 2 minutes when those were faster: a good machine
+  stood nearly still for two and a half minutes once. The machine is too slow when two looks
   in a row say that it comes too late, when the time is over, or when the setup itself gives up on a download. A download with five minutes or less to go is kept. Nothing is judged across a time without an answer, which does not count either,
   between two files or while something is unpacked, and sizes that cannot be read never count as slow.
 - **Then** its number and its host go into `.work/slow.json`, and it is ended like any other. Nothing was made on it, so it is deleted also when

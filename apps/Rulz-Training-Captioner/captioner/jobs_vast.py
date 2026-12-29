@@ -52,8 +52,8 @@ TRIES = 3
 # A machine that downloads far too slowly is replaced (Download). vast.ai lists 500 Mbps and more for each (vast.MIN_INET_DOWN).
 FAST = 20e6  # bytes per second a machine must manage: a third of the slowest that is listed, so a busy hour does not end it
 SETTLE = 600.0  # seconds on top of that, for what is no download: programs to install, unpacking, a try that broke off
-JUDGE = 240.0  # seconds from the start of its setup until its speed is judged: by then the first files are through
-SPAN = 120.0  # seconds a speed is measured over at least: a line that stalls for a minute is no slow one yet
+SPAN = 120.0  # seconds the speed that is shown is measured over at least
+JUDGE = 300.0  # seconds of one file it is judged by at least: a good machine stood nearly still for two and a half minutes
 LATE = 2  # looks in a row that must say it comes too late: one alone may be a bad moment
 SIZES_EVERY = 30.0  # seconds between two looks at the sizes: each is an ssh connection of its own
 NEARLY = 300.0  # seconds: a download with no more than that to go is not given up, another machine takes longer to get there
@@ -286,7 +286,7 @@ class Download:
         self.began, self.asked = began, None
         self.done, self.first = 0.0, 0  # bytes that are there, and those of llama.tgz: it is removed once it is unpacked
         self.known = False  # whether the last look said how much is there
-        self.rate = self.last = None  # bytes per second now, and the last ones that were measured
+        self.rate = self.last = None  # bytes per second now, and the last ones that were measured or judged by
         self.file, self.seen = None, deque()  # the file that comes now: (time, bytes) of the looks at it without a gap
         self.late = 0
         self.gap = self.idle = None  # since when it does not answer, and since when it has downloaded nothing
@@ -330,19 +330,27 @@ class Download:
             self.anew()
         self.file = name
         self.seen.append((t, size))
-        while len(self.seen) > 2 and t - self.seen[1][0] >= SPAN:
+        while len(self.seen) > 2 and t - self.seen[1][0] >= JUDGE:
             self.seen.popleft()
-        since, had = self.seen[0]
-        if t - since >= SPAN:
-            self.rate = self.last = (size - had) / (t - since)
-            late = t - self.began >= JUDGE and t + self.left() > self.began + self.most and self.left() > NEARLY
-            self.late = self.late + 1 if late else 0
-        # (a file that just began is measured first, also when the time is over)
-        return self.late >= LATE or (over and self.rate is not None and self.left() > NEARLY)
+        now, long = self.rate_over(t, SPAN), self.rate_over(t, JUDGE)
+        if now is not None:
+            self.rate = self.last = now
+        if long is None:  # (a file that just began is measured first, also when the time is over)
+            return False
+        self.last = max(now, long)  # (the better one: a pause may be over, or have just begun)
+        left = self.left(self.last)
+        self.late = self.late + 1 if t + left > self.began + self.most and left > NEARLY else 0
+        return self.late >= LATE or (over and left > NEARLY)
 
-    def left(self) -> float:
-        """Seconds, at the speed of now."""
-        return (self.need - self.done) / self.rate if self.rate else math.inf
+    def rate_over(self, t: float, span: float) -> float | None:
+        """Bytes per second of this file over the last `span` seconds, None while it was not looked at for so long."""
+        since = next((x for x in reversed(self.seen) if t - x[0] >= span), None)
+        return None if since is None else (self.seen[-1][1] - since[1]) / (t - since[0])
+
+    def left(self, rate: float | None = None) -> float:
+        """Seconds, at this speed or at the speed of now."""
+        rate = self.rate if rate is None else rate
+        return (self.need - self.done) / rate if rate else math.inf
 
     def speed(self, t: float) -> float:
         return self.last if self.last is not None else self.done / max(1.0, t - self.began)
