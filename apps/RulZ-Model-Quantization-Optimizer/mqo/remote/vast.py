@@ -391,7 +391,7 @@ def _destroy(instance, key, marker):
     pending, ok = None, False
     try:
         with _no_interrupts():
-            progress.step("deleting the machine")
+            progress.step_soon("deleting the machine")
     except BaseException as exc:  # an interrupt must not come between here and the destroy
         pending = exc
     for _ in range(5):
@@ -404,6 +404,7 @@ def _destroy(instance, key, marker):
     if ok:
         with contextlib.suppress(OSError):
             Path(marker).write_text("destroyed", encoding="utf-8")
+        progress.step_soon("the machine is deleted")
     if pending is not None:
         raise pending
     if not ok:

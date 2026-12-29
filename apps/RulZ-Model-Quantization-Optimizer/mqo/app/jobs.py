@@ -218,7 +218,7 @@ def _step_info(info: dict, what: str, m: re.Match) -> None:
     elif what == "outputs":
         _phase(info, steps.STEPS["outputs"])
         info.update(step=int(m.group(1)), steps=int(m.group(2)))
-    elif what != "to_upload":
+    elif what not in ("to_upload", "deleted"):
         _phase(info, steps.STEPS[what])
         if what == "delete":
             info["copied"] = True  # the results are here, or cannot be fetched any more
@@ -577,7 +577,7 @@ class JobManager:
                     if e.used:
                         raise ValueError(f"vast.ai did not say what instance {e.instance} is, so the job was not started: "
                                          f"{why}") from None
-                    found = ""
+                    found = None
                 self._labels[e.instance] = (time.monotonic(), found)
 
     @staticmethod
@@ -620,13 +620,15 @@ class JobManager:
             if meta["target"] == "instance":
                 own = own_instance_id(job)
                 if own is not None:  # also for a command that runs on this PC: the app never destroys it
-                    asked, found = self._labels.get(own, (None, ""))
-                    if asked is None or time.monotonic() - asked > LABEL_AGE_S:
-                        raise _LabelUnknown(own, command == "run" and "--force-local" not in args)
-                    if found.strip().startswith("mqo-"):
+                    used = command == "run" and "--force-local" not in args
+                    asked, found = self._labels.get(own, (None, None))
+                    if asked is None or time.monotonic() - asked > LABEL_AGE_S or found is None and used:
+                        raise _LabelUnknown(own, used)
+                    if (found or "").strip().startswith("mqo-"):
                         raise ValueError(f"instance {own} was rented by an optimizer job, which destroys it when it ends. "
                                          "Choose an instance you rented yourself under Where")
-                    meta["own_instance"] = own
+                    if found is not None:  # it could be a rental, which the app must stay able to destroy
+                        meta["own_instance"] = own
                 elif command == "run" and "--force-local" not in args:
                     raise ValueError("the job does not say which instance to use: choose it under Where")
         if rented is not None and job_file and job.get("target") == "vast" and not rent_ok:

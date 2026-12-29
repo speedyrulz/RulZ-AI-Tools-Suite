@@ -163,6 +163,10 @@ class RentalLabelTest(Base):
                 self.run_job()
             self.assertEqual(self.m.jobs, {})
             self.assertEqual(self.run_job(None, "--force-local")["target"], "local")  # this PC does the work
+            # nobody said that it is the user's own, so a rental stays one the app can destroy, and it is asked again
+            self.assertNotIn(MINE, self.m.own_instances())
+            with self.assertRaisesRegex(ValueError, "did not say what instance 4711 is"):
+                self.run_job()
 
     def test_the_label_comes_from_the_account(self):
         with mock.patch.object(vastacct, "instances", return_value=[{"id": 1, "label": "x"}, {"id": MINE, "label": "mqo-a"}]):

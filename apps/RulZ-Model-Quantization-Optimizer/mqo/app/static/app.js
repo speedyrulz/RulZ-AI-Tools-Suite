@@ -395,10 +395,11 @@ async function renderDetail(el) {
 }
 
 async function renderDetailNow(el) {
-  const id = S.selected;
+  const id = S.selected, whole = S.logAll;
   let d;
   try { d = await api(`/api/jobs/${encodeURIComponent(id)}?offset=${S.logJob === id ? S.logEnd : -1}`); } catch (e) { return; }
   if (S.selected !== id || S.page !== 'jobs') return;
+  if (S.logAll !== whole) return renderDetailNow(el);  // the whole log was asked for meanwhile: this answer is a piece of its end
   if (S.logJob !== id) {
     el.innerHTML = `<div class="detail-head"><div class="detail-title" id="d-title"></div><div class="btn-row" id="d-actions"></div></div>
       <div id="d-notice"></div><div class="tiles" id="d-tiles"></div>

@@ -176,6 +176,24 @@ class WholeRunTest(unittest.TestCase):
         self.assertEqual((states["connect"], states["upload"], states["install"], states["delete"]),
                          ("done", "stopped", "missed", "missed"))
 
+    def test_a_rental_is_deleted_after_a_failure_too(self):
+        def states(text, **how):
+            t = steps.Tracker(None, "vast", self.plan, started=0)
+            t.feed(text, 1)
+            return {x["key"]: x["state"] for x in t.view(**{"active": False, "succeeded": False, "ended": 9, **how})["list"]}
+        failed = "Vast instance 5 created (x)\n[mqo] step: installing\nrunning\n[mqo] step: testing\nfailed\n[mqo] step: deleting the machine\n"
+        s = states(failed)
+        self.assertEqual((s["install"], s["calibrate"], s["delete"]), ("done", "stopped", "stopped"))
+        self.assertEqual(states(failed, active=True)["calibrate"], "stopped")
+        s = states(failed + "[mqo] step: the machine is deleted\n")
+        self.assertEqual((s["calibrate"], s["delete"]), ("stopped", "done"))
+        copied = "[mqo] step: copying results\n[mqo] step: deleting the machine\n[mqo] step: the machine is deleted\n"
+        self.assertEqual(states(copied)["copy"], "stopped")  # the job failed, so not all of it came
+        self.assertEqual(states(copied, active=True)["copy"], "done")
+        self.assertEqual(states(copied, succeeded=True)["copy"], "done")
+        info = jobs.parse_log(failed + "[mqo] step: the machine is deleted\n")
+        self.assertEqual(info["phase"], "Deleting the machine")
+
     def test_two_files(self):
         t = steps.Tracker(None, "vast", self.plan, started=0)
         t.feed("[mqo] step: to upload: 2 file(s), 300 bytes, about 0.00 hours at 20 Mbit/s (a guess)\n"

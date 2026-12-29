@@ -516,6 +516,24 @@ class CompleteTest(OwnBase):
         self.assertNotIn("stop", self.ssh.log)
         self.assert_stopped(lines)
 
+    def test_a_job_that_ends_while_the_limit_is_reached_is_a_success(self):
+        self.at_the_limit()
+        real, polls = own._Link.ask, []
+
+        def ask(link, command, *words, **more):
+            answer = real(link, command, *words, **more)
+            if command == "poll" and not polls:  # the machine is still tidying up after the job
+                polls.append(answer["status"])
+                return dict(answer, status="running")
+            return answer
+        with patch.object(own._Link, "ask", ask):
+            lines, error = self.run_job()
+        self.assertIsNone(error)
+        self.assertEqual(polls, ["complete"])
+        self.assertNotIn(LIMIT, lines)
+        self.assertEqual((self.record()["outcome"], self.ssh.log.count("stop"), self.folders()), ("complete", 1, []))
+        self.assertEqual((self.root / "models" / "mixed.safetensors").read_bytes(), b"mixed model")
+
     def test_a_copy_that_brings_nothing_new_is_begun_again_and_then_given_up(self):
         with patch.object(own, "STALL_S", 60):
             self.ssh.hang = {"down:models": 1}

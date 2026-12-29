@@ -127,6 +127,20 @@ test('the whole log is read piece by piece when it is asked for', async () => {
   assert.equal(p.at('#d-whole').hidden, true);
 });
 
+test('the whole log is asked for while an answer is on its way: nothing of it is lost', async () => {
+  const pieces = { '-1': ['tail\n', 90, 95, true], 0: ['one\n', 0, 90, false], 90: ['tail\n', 90, 95, false], 95: ['', 95, 95, false] };
+  const p = await open((offset) => {
+    const [text, start, end, reset] = pieces[Number.isNaN(offset) ? 95 : offset];
+    return job({ log: { text, start, end, reset, size: 95, times: [] } });
+  });
+  p.call('renderDetail', p.detail());  // a poll, whose answer is not here yet
+  p.at('#d-whole').on.click();
+  await settle();
+  await settle();
+  assert.deepEqual(p.asked, [-1, 95, 0, 90]);
+  assert.deepEqual(p.at('#d-log').innerHTML.match(/one|two|tail/g), ['one', 'tail']);
+});
+
 // ---- the dashboard's Job builder ----
 function builder(draft) {
   const html = fs.readFileSync(path.join(root, 'dashboard/index.html'), 'utf8');

@@ -5,6 +5,7 @@ import json
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import types
 import unittest
@@ -150,6 +151,49 @@ class WatchTest(unittest.TestCase):
             process.communicate()
             self.assertEqual(progress.folder_bytes(d), 3_000_000)
         self.assertIsNone(progress.read_bytes(None))
+
+
+class OutputTest(unittest.TestCase):
+    """Whoever reads the output may be gone or stuck. The run goes on."""
+
+    def test_a_closed_output_does_not_end_the_follower(self):
+        class Closed(io.StringIO):
+            def write(self, _text):
+                raise BrokenPipeError
+
+        log = progress.Follower()
+        with contextlib.redirect_stdout(Closed()):
+            log.show("complete", "the last line\n")
+        self.assertEqual(log.status, "complete")
+
+    def test_a_blocked_output_holds_nothing_up(self):
+        free = threading.Event()
+        self.addCleanup(free.set)
+
+        class Stuck(io.StringIO):
+            def write(self, text):
+                free.wait(30)
+                return len(text)
+
+        began = time.monotonic()
+        with contextlib.redirect_stdout(Stuck()):
+            progress.step_soon("deleting the machine", wait=0.1)
+            self.assertLess(time.monotonic() - began, 10)
+            free.set()
+
+    def test_a_question_started_as_the_copy_ends_is_ended(self):
+        watch, real, made = progress.Watch(lambda _w: None), subprocess.Popen, []
+
+        def popen(*args, **more):
+            made.append(real(*args, **more))
+            watch.over.set()  # the copy ends while the program is being started
+            return made[0]
+
+        began = time.monotonic()
+        with patch.object(progress.subprocess, "Popen", popen):
+            self.assertIsNone(watch.run([sys.executable, "-I", "-c", "import time; time.sleep(60)"]))
+        self.assertLess(time.monotonic() - began, 15)
+        self.assertIsNotNone(made[0].poll())
 
 
 class EstimateTest(unittest.TestCase):

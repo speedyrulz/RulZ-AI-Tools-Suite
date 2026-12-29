@@ -73,6 +73,7 @@ _LINES = (
     (re.compile(r"copying results$"), "copy"),
     (re.compile(r"copy (results|models) (\d+)/(\d+|\?) bytes$"), "copied"),
     (re.compile(r"deleting the machine$"), "delete"),
+    (re.compile(r"the machine is deleted$"), "deleted"),
 )
 # Lines that were there before the step lines, and what they say about where the job is.
 _OTHER = (
@@ -167,13 +168,14 @@ class Tracker:
         self.move: dict | None = None   # the copy that runs: {kind, name, n, files, done, size, samples}
         self.count: dict | None = None  # {key, done, total, samples}
         self.quiet, self.said, self.estimate = 0, "", None
+        self.deleted = False
         self.times: list[tuple[int, float | None]] = []
         self.saved = 0.0
         if folder is not None:
             self._load()
 
     # --- what is kept ---
-    _KEPT = ("offset", "read_at", "now", "seen", "to_upload", "sizes", "move", "count", "quiet", "said", "estimate")
+    _KEPT = ("offset", "read_at", "now", "seen", "to_upload", "sizes", "move", "count", "quiet", "said", "estimate", "deleted")
 
     def _load(self) -> None:
         try:
@@ -284,7 +286,9 @@ class Tracker:
             self.quiet = int(m.group(1))
             return
         self.quiet = 0
-        if what == "to_upload":
+        if what == "deleted":
+            self.deleted = self.now == "delete"
+        elif what == "to_upload":
             self.to_upload = int(m.group(2))
         elif what == "upload":
             n, files, name, done, size = int(m.group(1)), int(m.group(2)), m.group(3), int(m.group(4)), int(m.group(5))
@@ -400,6 +404,10 @@ class Tracker:
                 end = self.seen.get(following) if following else at if active else ended
                 took = max(0, end - start) if start is not None and end is not None else None
                 state = "done" if key != self.now or succeeded else "now" if active else "stopped"
+                if key == "delete" and self.deleted:
+                    state = "done"
+                elif following == "delete" and not succeeded and (not active or "copy" not in self.seen):
+                    state = "stopped"  # a rental is deleted after a failure too: the step before it did not get done
             rows.append({"key": key, "title": STEPS[key], "state": state, "took": took})
         out: dict = {"list": rows}
         if not active:

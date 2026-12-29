@@ -457,7 +457,7 @@ class ManagerTest(unittest.TestCase):
 
     def test_a_reused_pid_is_not_the_job(self):
         a = self.m.submit("calibrate", ["longsleep"])
-        self.assertTrue(wait_for(lambda: (self.data / "jobs" / a["id"] / "pid_start").is_file(), 30))
+        self.assertTrue(wait_for(lambda: jobs.read_json(self.data / "jobs" / a["id"] / "pid"), 30))
         proc = self.m.procs.pop(a["id"])  # as after an app restart
         rec = self.m.get(a["id"])
         real = int((self.data / "jobs" / a["id"] / "pid").read_text())
