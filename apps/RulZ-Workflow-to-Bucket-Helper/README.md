@@ -69,6 +69,10 @@ Up to 0.1.0 the app ran inside WSL. Now it runs on Windows, so:
    `properties.models[].directory`, then the loader node table, then where the file lives locally) and custom nodes
    (core nodes are read from the local ComfyUI source; packs are resolved from `aux_id`, the Comfy registry via
    `cnr_id`, ComfyUI-Manager's `extension-node-map.json`, then a scan of local `custom_nodes`).
+   The H3 Music Video node saves only the name of its project in the workflow, so its models are read from that project
+   in the ComfyUI folder (`user/h3_motion_context/music_video`); H3 Motion Context Nexus keeps them in its own settings.
+   The project itself (song, lyrics, shots) is not put in the bucket, nor are models set for one extra GPU only or the
+   LLM that writes ideas.
 2. **Candidates**: for every model it lists Hugging Face sources (URL in the workflow, ComfyUI-Manager `model-list.json`,
    Hub search) with size, downloads and gated flag. Only an exact filename with the same size as your local file
    (or an exact URL in the workflow) is pre-selected. You confirm or change every row (HF copy, upload from local, skip).
