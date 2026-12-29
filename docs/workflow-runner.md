@@ -231,6 +231,9 @@ machines, and one machine. A test of the built program holds it to that.
   highest that was approved; after that the numbers of the rental count, with the highest price that was ever told. vast.ai's
   price per hour has the disk in it. What a *stopped* machine costs for its disk is shown per day and is not part of the limit.
 - `mostCost` is the limit, less what was spent and what is committed, over **every** rental of the workflow, deleted ones too.
+  Nothing is kept back for a later step that rents: a caption step that is resumed and rents a second machine may use money
+  the training was meant to have, and the training is then refused with `over-limit`. The limit itself is never passed.
+  (Keeping it back would refuse a plain stop and resume whenever the limit is exactly the sum that was asked for.)
   It is worked out before every start of the command, also after a crash, and written into its request: the one number there that changes.
   In `workflow.json` it is 0. What is not known never counts as 0: then nothing is rented.
 - What was counted as spent for a machine never becomes less (`last` in its note). When the clock was set back by more than 5

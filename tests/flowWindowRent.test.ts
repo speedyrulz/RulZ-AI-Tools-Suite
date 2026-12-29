@@ -15,7 +15,7 @@ import { makeFakeFlow, type FakeOptions } from '../src/renderer/src/flow/fake'
 import { LIVE_PHASES } from '../src/renderer/src/flow/fake/rented'
 import { howItWent, needsUser, rentedBand, rentedTiles, rowBadge, runBadge, runCardRow, runProgressText, stepBadgeIn, stepMeta, stepValue } from '../src/renderer/src/flow/model'
 import {
-  answerer, answerLocked, askedOf, boxFor, costPerDay, deleteWords, leftLine, leftMachines, lineHasCost, machineLine, missingList, rentalRequest, rentedNow, rentedRows, requestMark, rowMachine, saveWords, settledSince, setupCostText, spentTile,
+  answerer, answerLocked, askedOf, boxFor, costPerDay, deleteWords, foundNone, leftLine, leftMachines, lineHasCost, machineLine, missingList, rentalRequest, rentedNow, rentedRows, requestMark, rowMachine, saveWords, settledSince, setupCostText, spentTile,
   trainerMachine, unreadText, whenText
 } from '../src/renderer/src/flow/rent'
 import {
@@ -344,6 +344,28 @@ describe('a run with two machines, one after the other', () => {
     expect(rentedBand(v, rentedNow(v), NOW)!.heading).toBe('The captions are not all here')
     expect(stepMeta(v, step(v.workflow, 'caption'))).toBe('On vast.ai · last seen at 180 of 240')
     expect((await flow.overview()).runs.find((r) => r.name === 'runa_v1')!.machine).toBe('left')
+  })
+  it('its captions are done and its machine is gone: nothing says that it looks for one', async () => {
+    const v = await view(fake({ machine: 'looking', captions: true }), 'mira_v1')
+    const at = (done: number): RunView => ({ ...v, state: { ...v.state, steps: { ...v.state.steps, caption: { ...v.state.steps.caption, progress: { done, total: 240 } as StepStateV['progress'] } } } })
+    expect([rentedNow(at(239)).phase, rentedNow(at(240)).phase]).toEqual(['looking', 'none'])
+  })
+  it('a stopped caption machine that is left does not hide what a later step needs', async () => {
+    const v = await view(fake({ odd: true }), 'runa_v1')
+    const with_ = (shown: RunView['shown'], over: Record<string, object>): RunView => ({
+      ...v, shown, state: { ...v.state, status: shown as RunView['state']['status'], steps: Object.fromEntries(v.workflow.steps.map((s) => [s.id, { ...v.state.steps[s.id], state: 'done', error: null, ...over[s.id] }])) as RunView['state']['steps'] }
+    })
+    // the user is waited for: the page says so, and the line still says what the machine costs
+    const looks = with_('waiting-for-you', { 'look-captions': { state: 'waiting-for-you' } })
+    expect([rentedNow(looks).phase, rentedBand(looks, rentedNow(looks), NOW)]).toEqual(['left', null])
+    expect(line(looks)).toMatch(/per day/)
+    // no machine for the training: what can be done about that is offered
+    const none = with_('failed', { train: { state: 'failed', attempt: 1, error: { code: 'no-offer', message: 'No machine fits.' } }, test: { state: 'waiting' } })
+    expect(foundNone(none, rentedNow(none))).toEqual(rentalAsk(step(none.workflow, 'train')))
+    expect(rentedBand(none, rentedNow(none), NOW)!.heading).toMatch(/^No machine was found/)
+    expect(rowMachine(rentedNow(none))).toBe('left')
+    // with its own machine left it is about that one
+    expect(foundNone(v, rentedNow(v))).toBeNull()
   })
   it('the result names what each was rented for', async () => {
     const rows = howItWent(await view(fake({ odd: true }), 'vera_v1'), 4).filter((r) => r.label === 'Rented').map((r) => r.text)

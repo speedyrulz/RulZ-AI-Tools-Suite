@@ -9,7 +9,7 @@ import { go } from '../nav'
 import {
   answerRoute, clock, closeRows, currentStep, duration, elapsedMs, fracOf, rentedBand, rentedTiles, reportText, restsRented, runBadge, savedText, stepBadgeIn, stepLook, stepMeta, stepName, stepValue, waitedMs
 } from '../model'
-import { askedOf, leftLine, leftMachines, machineLine, rentedNow, rowMachine, settledSince, unreadText } from '../rent'
+import { askedOf, foundNone, leftLine, leftMachines, machineLine, rentedNow, rowMachine, settledSince, unreadText } from '../rent'
 import { stepIcon } from '../icons'
 import { appName, hoursText } from '../workflow'
 import { badgeIcon } from '../badges'
@@ -209,7 +209,7 @@ export function Run({ view, onDraft }: { view: RunView; onDraft: SetDraft }): Re
   const w = view.workflow
   const offers = offersOf(w, view.state, view.alive, view.lost)
   const rented = rentedNow(view)
-  const noneFound = rented.phase === 'none-found'
+  const noneFound = foundNone(view, rented) !== null
   const asked = askedOf(view.money)
   const here = currentStep(view)
   const hereState = view.state.steps[here.id]

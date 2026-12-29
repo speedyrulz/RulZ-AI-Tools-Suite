@@ -189,7 +189,10 @@ export function rentedNow(view: RunView, now = Date.now()): Rented {
       return is('ending', ...m.rentals.filter((x) => (keys ? keys.includes(x.key) : open(x))))
     }
     if (r) return is(r.state === 'asked' || r.state === 'unclear' ? 'asked' : r.held ? 'held' : r.timerEndsAt === null ? 'starting' : 'running', r)
-    if (here?.id === step.id && ['running', 'checking'].includes(s.steps[step.id].state) && s.status === 'working') return is('looking')
+    const p = s.steps[step.id].progress
+    // (all its work is done and its machine is gone: only the end of the command is waited for)
+    const over = !!p?.total && (p.done ?? 0) >= p.total
+    if (!over && here?.id === step.id && ['running', 'checking'].includes(s.steps[step.id].state) && s.status === 'working') return is('looking')
     return is(s.steps[step.id].attempt === 0 ? 'before' : 'none')
   }
   const [left] = notGone(m)
@@ -201,6 +204,13 @@ export function rentedNow(view: RunView, now = Date.now()): Rented {
   // (what is known of an earlier step's machine is that it is gone: this step has rented none)
   const waits = !view.lost && !['done', 'closed'].includes(s.status) && s.steps[step.id].attempt === 0 && m.rentals.every((r) => r.step !== null && r.step !== step.id)
   return is(waits ? 'before' : 'none')
+}
+
+/** The step whose turn it is found no machine, whatever is left of an earlier step's: what may be rented for it; else null. */
+export function foundNone(view: RunView, r: Rented): RentalAsk | null {
+  const here = nextStep(view.workflow, view.state)
+  if (view.alive || view.state.status !== 'failed' || !here || view.state.steps[here.id].error?.code !== 'no-offer') return null
+  return r.phase === 'none-found' || (r.phase === 'left' && r.machines.every((x) => x.step !== null && x.step !== here.id)) ? rentalAsk(here) : null
 }
 
 /** The same in the words of the list of runs, for the badge. */

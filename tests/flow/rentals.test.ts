@@ -406,6 +406,25 @@ describe('Stop and Close', { timeout: 60_000 }, () => {
     expect(s.rentals!.filter(openNote)).toEqual([])
   })
 
+  it('ends the machine that costs its full price first, then the stopped one of an earlier step', async () => {
+    w = new World(rentsTwice(), 20)
+    // (the captions are here in the end, and the first machine is left: a file of it was missing)
+    w.plans = { 'run caption': [{ missing: ['captions/0002.txt'] }, {}], 'run train': [{ longMs: 3_600_000 }] }
+    let s = await click('start')
+    for (let n = 0; n < 4 && s.status !== 'waiting-for-you'; n++) s = await click('resume')
+    const left = [{ label: s.rentals![0].rental.label, status: 'exited' }]
+    expect(w.vast.machines).toMatchObject(left)
+    const before = w.starts.length
+    w.ask({ request: 'continue', step: '5-review', attempt: s.steps['5-review'].attempt, leaveOut: [], captions: {} })
+    s = (await w.engine(Infinity, onceItRuns(() => w.ask({ request: 'stop' })))).state!
+    expect(s.status).toBe('stopped')
+    const order = w.starts.flatMap((x, i) => (i >= before && x[2] === 'rental-end' ? [w.startedOf[i]] : []))
+    expect(order).toEqual(['rulz-trainer', 'training-captioner'])
+    // (a stopped one cannot prove that its files are here: it stays, and the user decides)
+    expect(w.vast.machines).toHaveLength(1)
+    expect(w.vast.machines).toMatchObject(left)
+  })
+
   it('leaves a machine stopped when files are missing, and says which', async () => {
     w = new World(rented('delete'), 5)
     const missing = ['saves/0002.safetensors']

@@ -4,7 +4,7 @@ import { nextStep, type JobStep, type Progress, type ReviewStep, type Step, type
 import { unsureStep } from '@shared/flow/view'
 import { usd } from '@shared/flow/rentals'
 import type { ItemView, RowMachine, RunRow, RunView, Shown, StepReport, StepStateV } from '@shared/flow/window'
-import { leftMachines, limitText, purposeOf, rentedNow, rentedRows, settledSince, spentTile, vastPlace, whenText, type Rented } from './rent'
+import { foundNone, leftMachines, limitText, purposeOf, rentedNow, rentedRows, settledSince, spentTile, vastPlace, whenText, type Rented } from './rent'
 import { appName, hoursText, usdUp } from './workflow'
 
 /**
@@ -195,7 +195,10 @@ export function rentedBand(view: RunView, r: Rented, now: number): BandWords | n
   const s = view.state
   const here = nextStep(view.workflow, s)
   const at = here ? s.steps[here.id] : null
-  switch (r.phase) {
+  const none = foundNone(view, r)
+  // (a stopped machine of an earlier step has its own line and its own questions: the page says what this step needs)
+  if (r.phase === 'left' && view.shown === 'waiting-for-you' && r.machine?.state === 'stopped') return null
+  switch (none ? 'none-found' : r.phase) {
     case 'ending': {
       const by = !here ? 'All steps are done. ' : s.after === 'stopped' ? 'You stopped this workflow. ' : s.after === 'closed' ? 'You closed this workflow. ' : s.after === 'failed' ? 'This workflow could not go on. ' : ''
       const how = s.end?.how ?? s.asked?.how ?? 'delete'
@@ -207,7 +210,7 @@ export function rentedBand(view: RunView, r: Rented, now: number): BandWords | n
     case 'none-found': {
       const nothing = m!.known && m!.spent === 0 && m!.rentals.every((x) => x.instance === null)
       return {
-        heading: r.ask && r.ask.lookHours > 0 ? `No machine was found in ${hoursText(r.ask.lookHours)}` : 'No machine was found',
+        heading: none && none.lookHours > 0 ? `No machine was found in ${hoursText(none.lookHours)}` : 'No machine was found',
         text: `${nothing ? 'Nothing was rented and nothing was spent. ' : ''}The steps before this one are done and stay as they are.`
       }
     }

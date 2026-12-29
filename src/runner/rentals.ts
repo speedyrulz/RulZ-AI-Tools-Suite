@@ -559,7 +559,9 @@ export class RentedMachines {
     this.refresh()
     const s = this.h.state()
     // A step that is stopped leaves its machine stopped too. It is deleted when that was approved and every file is on this PC.
-    const todo = this.notes.filter((n) => openNote(n) || (n.rental.state === 'stopped' && endOf(this.h.w, n.step) === 'delete'))
+    // (first those that cost their full price: ending a stopped one can take hours, or be all that is done)
+    const stopped = this.notes.filter((n) => !openNote(n) && n.rental.state === 'stopped' && endOf(this.h.w, n.step) === 'delete')
+    const todo = [...this.notes.filter(openNote), ...stopped]
     const why = todo.length || s.end ? await this.end(todo) : null
     await this.look()
     await this.h.save()
