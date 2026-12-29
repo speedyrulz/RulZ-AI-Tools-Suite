@@ -23,7 +23,7 @@ def install(cfg: dict, die) -> None:
     from rulztrainer import jobs_rent as jr
     from rulztrainer import rulz_job as rj
 
-    vast, state, local = cfg["vast"], {"t": 0.0, "phase": "", "waits": 0}, threading.local()
+    vast, state, local = cfg["vast"], {"t": 0.0, "phase": "", "waits": 0, "kills": 0}, threading.local()
     at, stop_at, hold_at = cfg.get("kill_at"), cfg.get("stop_at"), cfg.get("hold_at")
 
     def ask(what: str, **q) -> dict:
@@ -103,9 +103,15 @@ def install(cfg: dict, die) -> None:
         def agent(self, *args, config=None, retry=True, timeout="auto"):
             if args[0] == "test-start":
                 point("before-test")
+            if "--kill" in args:
+                point("before-kill")
             got = self._done(ask("agent", iid=self.iid, args=args, config=config and base64.b64encode(config).decode()))
             if args[0] == "test-start":
                 point("after-test")
+            if "--kill" in args:
+                state["kills"] += 1
+                point("after-kill")
+                point(f"after-kill-{state['kills']}")
             return got
 
         def agent_json(self, *args):
@@ -180,9 +186,25 @@ def install(cfg: dict, die) -> None:
         step = fleet.step
         if not cfg.get("lanes"):  # (`lanes`: the Fleet's own downloads go on beside the command, as they do)
             fleet.step = lambda *a: (step(*a), fleet.drain())[0]
-        return v.send.SendManager(home=home, fleet=fleet, market=jr.market(v), files=ts.FakeFiles(), now=now,
-                                  sleep=lambda s: None, executor=lambda iid, mark, func: func())
+        manager = v.send.SendManager(home=home, fleet=fleet, market=jr.market(v), files=ts.FakeFiles(), now=now,
+                                     sleep=lambda s: None, executor=lambda iid, mark, func: func())
+        end = manager.end_rental
 
+        def end_rental(key, then, *a, **kw):
+            got = end(key, then, *a, **kw)
+            point(f"asked-{then}")
+            return got
+        manager.end_rental = end_rental
+        return manager
+
+    if cfg.get("break_delete"):  # an error of the command where it follows a delete
+        finishing = jr.Rentals.finishing
+
+        def broken(self, key, then, *a, **kw):
+            if then == "delete":
+                raise ValueError("a bug")
+            return finishing(self, key, then, *a, **kw)
+        jr.Rentals.finishing = broken
     jr.market, jr.build, jr.pause, jr.now, jr.clock = market, build, pause, now, now
     jr.BEAT = cfg.get("beat", 1.0)
     ask("tick", seconds=0)

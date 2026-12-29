@@ -5,6 +5,7 @@ every point that matters and started again. What must never happen: a second ren
 nobody knowing, a result or a file that is lost. The scenarios run side by side when the module's tests start."""
 import base64
 import contextlib
+import io
 import json
 import sys
 import tarfile
@@ -19,6 +20,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "trainer_jobs"))
 import kit  # noqa: E402
 import vast_world  # noqa: E402
 from kit import rj  # noqa: E402
+
+from rulztrainer import jobs_vast as jv  # noqa: E402
 
 pytestmark = pytest.mark.skipif(not kit.WIN, reason="the job command runs on Windows only")
 SCENARIOS = {}
@@ -43,7 +46,7 @@ def rent(then="delete", **kw):
                                         "lookHours": 0, "mostCost": 20, "then": then, **kw}}
 
 
-TIME = 300  # seconds a command may take: only for one that hangs (some need 45 alone, and a busy PC makes it a multiple)
+TIME = 600  # seconds a command may take: only for one that hangs (some need 45 alone, and a full CI machine passed 300)
 
 
 def train(h, req, test=None, out=None, timeout=TIME, verb="run"):
@@ -2281,6 +2284,520 @@ def hold_and_the_last_fetch_hangs(h):
     assert h.w.running() == [] and h.job()["state"] == "ended" and h.job()["rentals"][-1]["state"] == "stopped"
 
 
+# ---- a machine that is far too slow is given up, and another one rented
+
+
+MODEL = "the model"
+SLOW = {"gets": [(MODEL, 26, 3)]}
+FINE = {"gets": [(MODEL, 26, 60)]}
+TOO_SLOW = "Machine 5 on vast.ai downloaded the model at only 3.0 MB/s. It is deleted."
+
+
+def like(h, *each, offers=4):
+    """What the machines are like, in the order in which they are rented."""
+    h.w.each = list(each)
+    h.w.pace = 60
+    h.w.offer_more(offers)
+
+
+def states(h) -> list[str]:
+    return [r["state"] for r in h.job()["rentals"]]
+
+
+def kept(h, got, then="deleted"):
+    """Nothing was given up: the first machine did it all."""
+    done(h, got, then)
+    assert h.w.kills == [] and "too slow" not in notes(got) and "only" not in notes(got), got
+
+
+def replaced(h, got, then="deleted", rents=2, **kw):
+    """The first machine was given up and deleted, and the last one did it all."""
+    done(h, got, then, rents=rents, **kw)
+    assert states(h) == ["deleted"] * (rents - 1) + [then], h.job()
+    assert h.w.took_offers == [100 + i for i in range(rents)] and 555 not in h.w.vast.instances
+
+
+@scenario
+def slow_then_fine(h):
+    like(h, SLOW, FINE)
+    began = h.w.clock.t
+    got = train(h, h.train_request(where=rent()))
+    replaced(h, got)
+    assert h.w.kills == [555] and TOO_SLOW in notes(got), got
+    says = [e for e in got[1] if e["event"] == "progress" and "Downloading the model: " in e["text"]]
+    assert says and not any("done" in e or "total" in e for e in says), got  # (the launcher takes them for steps)
+    first, second = json.loads((h.w.home / "rentals.json").read_text(encoding="utf-8"))["rentals"]
+    # (its contract costs $0.60 an hour, more than the offer said; its traffic counts in full)
+    used = 20 - second["limits"]["most"]
+    assert first["limits"]["most"] == 20 and 5 + 0.6 * 10 / 60 < used < 5 + 0.6 * (h.w.clock.t - began) / 3600, used
+    assert not h.w.machines_file.exists() or "ignored" not in h.w.machines_file.read_text(encoding="utf-8")
+
+
+@scenario
+def slow_three_times(h):
+    like(h, SLOW, SLOW, SLOW)
+    req = h.train_request(where=rent(mostCost=40))
+    got = train(h, req)
+    assert "3 rented machines" in error(got, "failed", True)
+    assert states(h) == ["deleted"] * 3 and h.w.running() == [] and h.job()["state"] == "ended"
+    replaced(h, train(h, req), rents=4)  # (a Resume leaves the three out)
+
+
+@scenario
+def slow_but_just_fast_enough(h):
+    """35 GB may take 2350 seconds; at this rate they need 2260."""
+    like(h, {"gets": [("the text encoder", 9, 15.5), (MODEL, 26, 15.5)]})
+    kept(h, train(h, h.train_request(where=rent())))
+
+
+@scenario
+def slow_in_a_stall(h):
+    """A good machine that stands nearly still for two and a half minutes."""
+    like(h, {"gets": [(MODEL, 40, lambda s: 0.5 if 330 <= s < 480 else 41)]})
+    h.w.pace = 30
+    kept(h, train(h, h.train_request(where=rent())))
+
+
+@scenario
+def slow_and_silent(h):
+    """A machine that does not answer is not a slow one: that time does not count."""
+    like(h, {"gets": [(MODEL, 26, lambda s: 20 if s < 400 or s > 1300 else 0)]})
+    h.w.quiet = (h.w.clock.t + 500, h.w.clock.t + 1700)
+    kept(h, train(h, h.train_request(where=rent())))
+
+
+@scenario
+def slow_other_work_between(h):
+    like(h, {"gets": [("the text encoder", 9, 30), ("caching text embeddings", 3000), (MODEL, 26, 30)]})
+    kept(h, train(h, h.train_request(where=rent())))
+
+
+@scenario
+def slow_small_files(h):
+    """They come from other servers: only the time for all of them counts."""
+    like(h, {"gets": [("the VAE", 0.3, 0.4), ("the face model", 0.9, lambda s: 0.05 if s < 600 else 9), (MODEL, 26, 60)]})
+    kept(h, train(h, h.train_request(where=rent())))
+
+
+@scenario
+def slow_in_mb(h):
+    like(h, {"gets": [(MODEL, 26, 3, "MB")]}, FINE)
+    got = train(h, h.train_request(where=rent()))
+    replaced(h, got)
+    assert TOO_SLOW in notes(got)
+
+
+@scenario
+def slow_without_numbers(h):
+    """Tries that say no size: only the time for all of it decides."""
+    like(h, {"gets": [(MODEL, 26, 0, "tries")]}, FINE)
+    got = train(h, h.train_request(where=rent()))
+    replaced(h, got)
+    assert "was not through with the download of the model after" in notes(got), got
+
+
+@scenario
+def slow_and_it_failed(h):
+    """A run that failed in the middle of a download is a failure, however slow it was: its last stage stays."""
+    like(h, dict(SLOW, fails=280), FINE)
+    got = train(h, h.train_request(where=rent()))
+    assert "broke off" in error(got, "failed")
+    assert h.w.puts == 1 and h.w.running() == [] and h.w.kills == [] and h.job()["state"] == "ended"
+
+
+@scenario
+def slow_after_it_trained(h):
+    """Another model that it gets later: the training is not thrown away."""
+    like(h, {})
+    h.w.gets_later = [("the upscaler", 9, lambda s: 0.5 if s < 900 else 60)]
+    got = train(h, h.train_request(where=rent()))
+    kept(h, got)
+    said = [e["text"] for e in got[1] if e["event"] == "progress" and "Downloading the upscaler: 0." in e["text"]]
+    assert len(set(said)) > 5, got  # (it was seen for long enough to be called too slow)
+
+
+@scenario
+def slow_with_a_carried_state(h):
+    """A run that goes on from a state starts above 0. It has trained nothing yet, and the state is here."""
+    like(h, {}, SLOW, FINE)
+    req = h.train_request(where=rent())
+    stopped(h, train(h, req, {"stop_at": "train"}))
+    (h.out / "STOP").unlink()
+    got = train(h, req)
+    assert got[0] == 0 and h.w.kills == [556] and h.w.took_offers == [100, 100, 101], got
+    assert states(h) == ["deleted"] * 3 and notes(got).count("goes on from step") == 2, got
+    items = h.result()["items"]
+    assert (h.out / items[0]["file"]).read_bytes() == b"lora 2 of 555"
+    assert (h.out / items[-1]["file"]).read_bytes() == b"lora end of 557"
+
+
+def late(step, then="delete", state="deleted"):
+    def fn(h):
+        like(h, {"late": step}, {})
+        got = train(h, h.train_request(where=rent(then)))
+        replaced(h, got, state)
+        assert h.w.kills == [] and jv.LATE[step] in notes(got), got
+    fn.__name__ = f"late_{step}_{then}"
+    scenario(fn)
+
+
+late("boot")
+late("setup")
+late("boot", "hold", "running")
+late("setup", "stop", "stopped")
+
+
+@scenario
+def late_twice(h):
+    like(h, {"late": "boot"}, {"late": "setup"})
+    got = train(h, h.train_request(where=rent()))
+    assert "not ready in time" in error(got, "failed", True)
+    assert states(h) == ["deleted"] * 2 and h.w.running() == [] and h.job()["state"] == "ended"
+
+
+@scenario
+def late_then_slow_then_fine(h):
+    """Only two late ones in a row point at something else."""
+    like(h, {"late": "boot"}, SLOW, FINE)
+    replaced(h, train(h, h.train_request(where=rent(mostCost=40))), rents=3)
+
+
+@scenario
+def late_and_the_price_is_unknown(h):
+    """The contract's price was never read: a failure of that step, not a slow machine. Nothing else is rented."""
+    like(h, {"price": 0, "late": "boot"}, {})
+    got = train(h, h.train_request(where=rent()))
+    assert "price could not be checked" in error(got, "failed", True)
+    assert h.w.puts == 1 and h.w.running() == [] and h.job()["state"] == "ended"
+
+
+@scenario
+def late_and_the_price_is_too_high(h):
+    like(h, {"price": 2.5, "late": "boot"}, {})
+    got = train(h, h.train_request(where=rent()))
+    assert "does not fit the approval" in error(got, "failed", True) and h.w.puts == 1 and h.w.running() == []
+
+
+@scenario
+def late_and_not_watched(h):
+    """This PC slept in between: nobody knows whether the machine was late."""
+    like(h, {"late": "boot"}, {})
+    slept = []
+
+    def before(what, q):
+        if what == "tick" and h.w.rents and not slept and h.w.clock.t > vast_world.START + 300:
+            slept.append(True)
+            q["seconds"] = 600
+    h.w.before = before
+    got = train(h, h.train_request(where=rent()))
+    assert slept and "did not start within 25 minutes" in error(got, "failed", True)
+    assert h.w.puts == 1 and h.w.running() == [] and h.job()["state"] == "ended"
+
+
+def late_without_network(step, minutes, seconds=480, state="deleted"):
+    def fn(h):
+        """This PC has no network when the time is over: that says nothing about the machine."""
+        like(h, {"late": step}, {})
+        h.w.no_net = (h.w.clock.t + minutes * 60, h.w.clock.t + minutes * 60 + seconds)
+        got = train(h, h.train_request(where=rent()))
+        assert "within" in error(got, "failed", True) and "slow" not in notes(got), got
+        assert h.w.puts == 1 and h.w.running() == [] and h.job()["state"] == "ended" and states(h) == [state], h.job()
+        assert not (h.out / ".work" / "slow.json").exists()
+    fn.__name__ = f"late_{step}_without_network_{state}"
+    scenario(fn)
+
+
+late_without_network("boot", 22)
+late_without_network("setup", 42)
+# (longer than an ending waits for a machine that does not answer: the app stops it then, as ever)
+late_without_network("boot", 20, 900, "stopped")
+
+
+@scenario
+def late_and_followed_by_a_resume(h):
+    """The command that comes later did not see the whole step."""
+    like(h, {"late": "setup"}, {})
+    req = h.train_request(where=rent())
+    assert train(h, req, {"kill_after": 20})[0] == KILLED
+    assert "was not ready on the instance" in error(train(h, req), "failed", True)
+    assert h.w.puts == 1 and h.w.running() == []
+
+
+@scenario
+def slow_then_hold(h):
+    """The slow one is deleted whatever was approved for the end: it made nothing."""
+    like(h, SLOW, FINE)
+    replaced(h, train(h, h.train_request(where=rent("hold"))), "running")
+
+
+@scenario
+def slow_then_stop(h):
+    like(h, SLOW, FINE)
+    replaced(h, train(h, h.train_request(where=rent("stop"))), "stopped")
+
+
+@scenario
+def slow_and_not_proven(h):
+    """A file there that cannot be fetched: the machine is only stopped, and nothing else is rented until the next start."""
+    like(h, SLOW, FINE)
+    h.w.odd_file = "never"
+    req = h.train_request(where=rent())
+    got = train(h, req)
+    says = error(got, "rental-left")
+    assert "should be deleted" in says and "per day until it is deleted" in says, says
+    assert states(h) == ["stopped"] and h.job()["state"] == "ended" and h.w.puts == 1 and h.w.running() == []
+    h.w.odd_file = False
+    got = train(h, req)
+    assert got[0] == 0 and h.w.took_offers == [100, 101] and states(h) == ["stopped", "deleted"], got
+    assert "could not say whether" not in notes(got) and [i["id"] for i in h.result()["items"]] == SAVES
+
+
+@scenario
+def slow_and_it_trains_by_the_resume(h):
+    """Killed before its run was: the training went on, so the machine is kept."""
+    like(h, SLOW, FINE)
+    req = h.train_request(where=rent())
+    assert train(h, req, {"kill_at": "before-kill"})[0] == KILLED
+    assert h.w.kills == [] and h.job()["state"] == "started"
+    h.w.machines[555].gets = [(MODEL, 1, 60)]
+    h.w.tick(120)
+    assert h.w.machines[555].jobs["mira_v1"]["stage"] == "training"
+    kept(h, train(h, req))
+
+
+@scenario
+def slow_and_it_finished_by_the_resume(h):
+    like(h, SLOW, FINE)
+    req = h.train_request(where=rent("hold"))
+    assert train(h, req, {"kill_at": "before-kill"})[0] == KILLED
+    h.w.machines[555].gets = [(MODEL, 1, 60)]
+    h.w.tick(900)
+    assert h.w.machines[555].running is None
+    kept(h, train(h, req), "running")
+
+
+@scenario
+def slow_and_silent_at_the_resume(h):
+    """No answer: it is followed as ever, and asked again as soon as it answers."""
+    like(h, SLOW, FINE)
+    req = h.train_request(where=rent())
+    assert train(h, req, {"kill_at": "before-kill"})[0] == KILLED
+    h.w.quiet = (h.w.clock.t, h.w.clock.t + 400)
+    h.w.look()
+    replaced(h, train(h, req))
+
+
+def slow_killed(point, then="delete", state="deleted"):
+    def fn(h):
+        like(h, SLOW, FINE)
+        req = h.train_request(where=rent(then))
+        assert train(h, req, {"kill_at": point})[0] == KILLED
+        assert h.w.rents == 1
+        replaced(h, train(h, req), state)
+    fn.__name__ = f"slow_killed_{point.replace('-', '_')}_{then}"
+    scenario(fn)
+
+
+for _point in ("before-kill", "after-kill", "asked-delete", "before-delete", "after-delete", "writing-deleted", "rental-deleted",
+               "ended"):
+    slow_killed(_point)
+slow_killed("after-kill", "hold", "running")
+slow_killed("after-kill", "stop", "stopped")
+slow_killed("asked-delete", "stop", "stopped")
+
+
+@scenario
+def slow_and_an_error_after_the_kill(h):
+    """No machine is left running with a dead run."""
+    like(h, SLOW, FINE)
+    req = h.train_request(where=rent())
+    got = train(h, req, {"break_delete": True})
+    error(got, "failed")
+    assert h.w.kills == [555] and h.w.running() == [] and h.job()["state"] == "ended" and states(h) == ["stopped"], got
+    assert train(h, req)[0] == 0 and h.w.took_offers == [100, 101]
+
+
+@scenario
+def slow_and_its_end_is_not_confirmed(h):
+    """Neither the delete nor a stop: it may still cost money, so the job stays open and nothing else is rented."""
+    like(h, SLOW, FINE)
+    h.w.no_stop = h.w.no_delete = True
+    req = h.train_request(where=rent())
+    for _ in range(2):  # (a Resume goes on with the same machine)
+        says = error(train(h, req), "rental-left")
+        assert "may still be running" in says and h.w.puts == 1 and h.w.running() == [555], says
+        assert h.job()["state"] == "started" and states(h) == ["running"], h.job()
+    h.w.no_stop = h.w.no_delete = False
+    got = train(h, req)
+    if got[0]:  # (it was told to stop by then, and a stopped machine is not deleted)
+        error(got, "rental-left")
+        assert states(h) == ["stopped"] and h.w.puts == 1 and h.w.running() == []
+        got = train(h, req)
+    assert got[0] == 0 and h.w.took_offers == [100, 101], got
+
+
+@scenario
+def slow_and_cheaper_than_offered(h):
+    """The higher one of the two prices counts: the offer's, here."""
+    like(h, dict(SLOW, price=0.2), FINE)
+    began = h.w.clock.t
+    replaced(h, train(h, h.train_request(where=rent())))
+    first, second = json.loads((h.w.home / "rentals.json").read_text(encoding="utf-8"))["rentals"]
+    used = 20 - second["limits"]["most"]
+    assert 5 + 0.5 * 5 / 60 < used < 5 + 0.5 * (h.w.clock.t - began) / 3600
+    minutes = (used - 5) * 60 / 0.5
+    assert abs(minutes - round(minutes)) < 0.01, "whole minutes at the offer's price"
+
+
+@scenario
+def slow_and_the_kill_is_lost(h):
+    like(h, SLOW, FINE)
+    h.w.deaf_kills = 2
+    replaced(h, train(h, h.train_request(where=rent())))
+    assert h.w.kills == [555]
+
+
+def never_asked(h):
+    """The app was not told to end the machine."""
+    for x in json.loads((h.w.home / "sends.json").read_text(encoding="utf-8"))["sends"]:
+        assert x["state"] != "cancelled" and not (x.get("flow") or {}).get("end"), x
+
+
+TRAINS = [(MODEL, 1, 60)]  # what is left of the download is through soon
+
+
+@scenario
+def slow_and_it_trains_before_the_second_kill(h):
+    """The first kill was lost. The machine is asked before the next one, and by then its run trains: it is kept."""
+    like(h, SLOW, FINE)
+    h.w.deaf_kills, h.w.after_deaf = 1, TRAINS
+    got = train(h, h.train_request(where=rent()))
+    kept(h, got)
+    assert h.w.deaf_kills == 0 and h.w.puts == 1 and sum("--kill" in c for c in h.w.machines[555].calls) == 1
+
+
+@scenario
+def slow_and_the_kills_are_lost_until_a_resume(h):
+    """No kill arrived before the command was ended by force: no ending may go on that stops the training later."""
+    like(h, SLOW, FINE)
+    h.w.deaf_kills = 99
+    req = h.train_request(where=rent())
+    assert train(h, req, {"kill_at": "after-kill-3"})[0] == KILLED
+    assert h.w.kills == [] and h.w.deaf_kills == 96 and h.w.running() == [555] and states(h) == ["running"]
+    never_asked(h)
+    h.w.machines[555].gets = TRAINS
+    h.w.tick(120)
+    assert h.w.machines[555].jobs["mira_v1"]["stage"] == "training"
+    h.w.gets_later = [("the upscaler", 9, 10)]  # (15 minutes: longer than an ending would have waited for the run)
+    got = train(h, req, {"kill_at": "asked-delete"})
+    kept(h, got)
+
+
+@scenario
+def slow_and_the_answer_of_the_kill_is_lost(h):
+    """It did arrive: the machine says so, and then it is deleted."""
+    like(h, SLOW, FINE)
+    h.w.mute_kills = 1
+    got = train(h, h.train_request(where=rent()))
+    replaced(h, got)
+    assert h.w.kills == [555] and TOO_SLOW in notes(got), "with what was measured"
+
+
+@scenario
+def slow_and_no_kill_ever_arrives(h):
+    """Nothing is asked of the app then, and the approved hours end it as ever."""
+    like(h, {"gets": [(MODEL, 26, 0.5)]}, FINE)
+    h.w.deaf_kills, h.w.cap = 10 ** 6, 150
+    got = train(h, h.train_request(where=rent(hours=2)))
+    assert "approved hours are over" in notes(got) and h.w.kills == [] and h.w.puts == 1, got
+    assert h.w.running() == [] and h.job()["state"] == "ended" and states(h) == ["deleted"], (got, h.job())
+    assert h.w.clock.t * 1000 < h.job()["rentals"][0]["timerEndsAt"], "before the machine's own timer"
+    assert 30 < 10 ** 6 - h.w.deaf_kills < 90, "a kill a minute at most, in an hour and a half"
+
+
+@scenario
+def slow_and_a_kill_that_did_nothing(h):
+    """The machine said that the run is over, and it goes on and trains: it saves, and what it made is not lost."""
+    like(h, SLOW, FINE)
+    h.w.false_kills = 1
+    req = h.train_request(where=rent())
+    seen = []
+
+    def before(what, q):
+        if what == "agent" and "--kill" in q["args"]:
+            seen.append(True)
+            h.w.machines[555].gets = TRAINS if len(seen) == 1 else h.w.machines[555].gets
+            h.w.slow_from = 4
+    h.w.before = before
+    got = train(h, req)
+    m = h.w.machines[555]
+    assert len(seen) == 1 and h.w.kills == [] and h.w.puts == 1, got
+    assert any(c[0] == "stop" and "--kill" not in c for c in m.calls), "the saving Stop"
+    assert any(p.endswith("mira_v1.safetensors") for p in m.out) and h.w.running() == [], (got, h.job())
+    assert got[0] == 0 and states(h) == ["deleted"], (got, h.job())
+    assert (h.out / h.result()["items"][-1]["file"]).read_bytes() == b"lora end of 555", "deleted only once its save was here"
+
+
+def slow_and_stop(then):
+    def fn(h):
+        """Stop while the machine is given up."""
+        like(h, SLOW, FINE)
+        h.w.no_delete = True
+
+        def before(what, q):
+            if what == "web" and q["method"] == "DELETE":
+                (h.out / "STOP").touch()
+        h.w.before = before
+        req = h.train_request(where=rent(then))
+        got = train(h, req)
+        stopped(h, got)
+        assert h.w.puts == 1 and h.w.kills == [555]
+        h.w.no_delete, h.w.before = False, None
+        (h.out / "STOP").unlink()
+        assert train(h, req)[0] == 0 and h.w.took_offers == [100, 101]
+    fn.__name__ = f"slow_and_stop_{then}"
+    scenario(fn)
+
+
+slow_and_stop("delete")
+slow_and_stop("stop")
+
+
+@scenario
+def slow_and_no_money_left(h):
+    """What is left does not pay for another whole rental: that is said at once, not looked for in lookHours."""
+    like(h, SLOW, FINE)
+    began = h.w.clock.t
+    got = train(h, h.train_request(where=rent(mostCost=12, lookHours=24)))
+    says = error(got, "over-limit")
+    assert "too slow" in says and "of the approved $12.00" in says, says
+    assert h.w.puts == 1 and states(h) == ["deleted"] and h.w.clock.t - began < 7200
+
+
+@scenario
+def slow_and_offered_again(h):
+    """Only the same machine and another one of its host are there: neither is taken, now or by a Resume."""
+    like(h, SLOW, FINE)
+    h.w.vast.offers = [h.w.offer(100), h.w.offer(101, machine_id=77)]
+    req = h.train_request(where=rent())
+    says = error(train(h, req), "no-offer", True)
+    assert "No other machine" in says and "was too slow" in says, says
+    error(train(h, req), "no-offer", True)
+    assert h.w.puts == 1 and h.w.running() == []
+    h.w.offer_more(2)
+    replaced(h, train(h, req))
+
+
+@scenario
+def slow_and_looked_for_anew(h):
+    """The time to look for another machine starts with the end of the slow one."""
+    like(h, {"gets": [(MODEL, 26, 3)]}, FINE)
+    h.w.vast.offers = [h.w.offer(100)]
+    h.w.offers_at = (h.w.clock.t + 4000, [h.w.offer(101, machine_id=15, host_id=16)])
+    got = train(h, h.train_request(where=rent(lookHours=1)))
+    replaced(h, got)
+
+
 # ---- the approved hours, the clock, what vast.ai says
 
 
@@ -2569,6 +3086,210 @@ def test_only_refused_rents_make_room(rent_part, tmp_path):
             assert "has rented 20 machines already" in e.message
             break
     assert [x["state"] for x in long.rentals] == ["stopped"] * 20, "none of these is ever dropped"
+
+
+# ---- how a download is measured
+
+
+@pytest.fixture
+def load():
+    """Looks at a download, one each 20 seconds."""
+    def make(planned=26.0, hours=8.0):
+        d, at = jv.Download("k", planned, hours), [1000.0]
+
+        def look(have=None, size=26.0, name=MODEL, seconds=20.0, stage=None):
+            at[0] += seconds
+            return d.look(at[0], stage or f"Downloading {name}: {have:.2f} / {size:.2f} GB")
+        return d, look
+    return make
+
+
+def feed(look, rate, seconds, start=0.0, **kw):
+    """(seconds until it was too slow or None, GB) of a download at `rate` MB/s."""
+    have = start
+    for n in range(int(seconds // 20)):
+        why = look(have, **kw)
+        if why:
+            return n * 20, why
+        have += rate * 0.02
+    return None, have
+
+
+def test_the_forms_of_a_download():
+    assert jv.piece("Downloading x: 1.02 / 9.35 GB") == ("x", 1.02, 9.35)
+    assert jv.piece("Downloading x: 512 / 2048 MB") == ("x", 0.512, 2.048)
+    assert jv.piece("Downloading x: 512 MB") == ("x", 0.512, None)
+    for stage in ("Downloading x...", "Downloading x from Hugging Face (a/b)...", "Downloading x: attempt 2 of 4 (timed out: 5)"):
+        assert jv.piece(stage) == ("x", None, None), stage
+    assert jv.piece("Downloading x: y: 1.00 / 2.00 GB (50%)") == ("x: y", 1.0, 2.0)
+
+
+def test_the_forms_are_what_the_downloads_really_say(monkeypatch, tmp_path):
+    from rulztrainer import downloads
+
+    said = []
+    bar = downloads._reporting_tqdm("the model (26 GB)", lambda text, *a: said.append(text))(total=int(2e9), unit="B")
+    bar.update(int(5e8))
+    bar.close()
+    assert [jv.piece(x) for x in said] == [("the model (26 GB)", 0.5, 2.0)], said
+
+    class Answer(io.BytesIO):
+        headers = {"Content-Length": "4000000"}
+    for length, forms in (("4000000", ("x", 2.0, 4.0)), ("0", ("x", 2.0, None))):
+        said.clear()
+        Answer.headers = {"Content-Length": length}
+        monkeypatch.setattr(downloads, "BLOCK_SIZE", 10000)
+        monkeypatch.setattr(downloads.urllib.request, "urlopen", lambda *a, **kw: Answer(bytes(4000000)))
+        downloads._urllib_fetch("https://x.test/a", tmp_path / "a.part", "x", lambda text, *a: said.append(text))
+        name, have, size = forms
+        assert (name, have / 1000, size and size / 1000) in [jv.piece(x) for x in said], said
+        assert {jv.piece(x)[0] for x in said} == {"x"} and all(x.startswith(jv.DOWNLOADING) for x in said)
+
+
+def test_too_slow_by_the_rate(load):
+    _, look = load()
+    at, why = feed(look, 3, 3000)
+    assert at == 320 and "3.0 MB/s" in why  # (300 seconds, and a second look that says the same)
+    assert feed(load()[1], 14, 1800)[0] is None, "26 GB in 1900 seconds"
+    assert feed(load(planned=60)[1], 8, 3000)[0] is None, "there is time for more than this file"
+    assert feed(load(hours=1)[1], 14, 1800)[0] == 320, "half of the approved time at most"
+    assert feed(load(planned=None)[1], 3, 3000)[0] is None, "without the planned size only half of the approved time counts"
+
+
+def test_a_file_that_is_nearly_through_is_waited_for(load):
+    d, look = load()
+    d.spent = 5000.0  # (the time for all of it is over)
+    assert feed(look, 8, 1000, start=20.0)[0] == 320
+    d, look = load()
+    d.spent = 5000.0
+    assert feed(look, 12, 500, start=20.0)[0] is None, "through after 500 seconds: less than five minutes once it was measured"
+
+
+def test_what_starts_the_rate_anew(load):
+    d, look = load()
+    feed(look, 3, 300)
+    assert look(0.1) is None and d.began == d.spent, "bytes that went down"
+    feed(look, 3, 280)
+    assert look(0.1, name="another", size=30.0) is None and d.before == 26.0 and d.whole == 30.0
+    before = d.spent
+    assert d.look(9e9, "Downloading another: 0.20 / 30.00 GB") is None and d.spent == before, "a long silence does not count"
+    assert d.look(9e9 + 20, "caching latents") is None and d.at is None
+    assert d.look(9e9 + 40, "Downloading another: 0.20 / 30.00 GB") is None and d.spent == before
+    assert d.look(9e9, "Downloading another: 0.20 / 30.00 GB") is None and d.spent == before, "the clock was set back"
+
+
+def test_small_and_silent_files_count_by_the_time_only(load):
+    d, look = load(planned=1.0)
+    assert feed(look, 0.1, 640, size=0.9)[0] is None  # (the time: 650 seconds)
+    assert "after 11 minutes" in feed(look, 0.1, 100, size=0.9, start=0.07)[1]
+    d, look = load(planned=1.0)
+    said = [look(stage="Downloading x: attempt 2 of 4 (timed out)") for _ in range(40)]
+    assert said.index(next(x for x in said if x)) == 34, "two looks after 650 seconds"
+
+
+@pytest.mark.parametrize("change, ended", [
+    ({}, True), ({"step": 4000}, True), ({"state": "error"}, False), ({"state": "lost"}, False), ({"loss": 0.1}, False),
+    ({"avg_loss": 0.1}, False), ({"stage": "training"}, False), ({"send": "download"}, False), ({"ending": "stop"}, False),
+    ({"ok": False}, False), ({"news": False}, False)])
+def test_only_a_run_that_downloads_is_measured(tmp_path, change, ended):
+    """An hour of looks at a download that stands still. (The machine itself is asked by kill_run().)"""
+    change, looks = dict(change), [0.0]
+    x, view = jv.Rented.__new__(jv.Rented), {"state": "running", "step": change.pop("send", "run"), "steps": []}
+    ending = {"then": change.pop("ending"), "state": "going"} if "ending" in change else None
+    snap = lambda: {"5": {"ok": change.get("ok", True), "polled": looks[0] if change.get("news", True) else 7.0}}  # noqa: E731
+    x.job = SimpleNamespace(out=tmp_path, work=tmp_path, long=SimpleNamespace(app={"machine": 5, "fetch": 30}))
+    x.approval, x.download, x.seen = {"hours": 8}, None, None
+    x.r = SimpleNamespace(ending=lambda key: ending, fleet=SimpleNamespace(snapshots=snap), sync=lambda key: {"state": "running"},
+                          v=SimpleNamespace(send=SimpleNamespace(FINAL=("done", "failed", "cancelled"))))
+    x.reasons = {}
+    rec = {"job": "a", "instance": 5, "state": "running", "stage": "Downloading x: 1.00 / 9.00 GB",
+           **{k: v for k, v in change.items() if k in ("state", "loss", "avg_loss", "stage", "step")}}
+    said = []
+    for n in range(180):
+        looks[0] = 1000.0 + 20 * n
+        said.append(x.useless("k", view, dict(rec), {"state": "running"}))
+        rec["stage"] = "Downloading x: 1.00 / 9.00 GB"  # (a run that has ever trained is not measured any more)
+    assert any(said) is ended, said
+
+
+def slow_part(**run):
+    """A Rented whose machine answers with `run`; only what the gate and the way back need."""
+    snap = {"ok": True, "job_running": True, "job": {"job": "a", "stage": "Downloading x: 1.00 / 9.00 GB"}, "jobs": [{"job": "a"}]}
+    snap.update(run.pop("snap", {}))
+    snap["job"] = {**snap["job"], **run}
+    x = jv.Rented.__new__(jv.Rented)
+    x.r = SimpleNamespace(look=lambda iid: snap, listing=lambda rec: {"train.log": 5}, newest_state=lambda rec: None)
+    return x, {"job": "a", "instance": 5}
+
+
+def test_the_machine_itself_is_asked_before_it_is_ended():
+    def refuses(*a):
+        raise SystemExit("no answer")
+    x, rec = slow_part()
+    assert x.doing(rec) == "fetches"
+    x.r.listing = lambda rec: {"a_000002.safetensors": 5}
+    assert x.doing(rec) == "works", "a save"
+    x.r.listing = refuses
+    assert x.doing(rec) is None
+    x, rec = slow_part()
+    x.r.newest_state = lambda rec: 4
+    assert x.doing(rec) == "works", "a state of its own"
+    x.r.look = refuses
+    assert x.doing(rec) is None
+    over = {"job_running": False, "jobs": [{"job": "a", "state": "ended"}]}
+    for run, answer in (({"loss": 0.1}, "works"), ({"stage": "training"}, "works"), ({"stage": "caching latents"}, None),
+                        ({"job": "b"}, None), ({"snap": {"ok": False}}, None), ({"snap": {"job_running": False}}, None),
+                        ({"snap": {"jobs": [{"job": "a", "avg_loss": 0.2}]}}, "works"), ({"step": 4000}, "fetches"),
+                        ({"snap": over}, "over"), ({"snap": {**over, "ok": False}}, None),
+                        ({"snap": {**over, "jobs": [{"job": "a", "state": "ended", "avg_loss": 0.2}]}}, "works"),
+                        ({"snap": {**over, "jobs": [{"job": "a", "state": "error"}]}}, None),
+                        ({"snap": {**over, "jobs": [{"job": "b", "state": "ended"}]}}, None)):
+        x, rec = slow_part(**dict(run))
+        assert x.doing(rec) == answer, run
+
+
+@pytest.mark.parametrize("says, marked, takes, over, sent, left", [
+    ("fetches", False, True, True, 1, True), ("fetches", True, True, True, 1, True), ("fetches", False, False, False, 1, True),
+    ("works", True, True, False, 0, False), ("works", False, True, False, 0, False), (None, True, True, False, 0, True),
+    (None, False, True, False, 0, False), ("over", True, True, True, 0, True), ("over", False, True, False, 0, False)])
+def test_a_run_is_killed_only_when_the_machine_says_that_it_downloads(tmp_path, says, marked, takes, over, sent, left):
+    """`over`: its delete may be asked for; `left`: the mark is there afterwards."""
+    from rulztrainer import jobs_rent as jr
+
+    kills = []
+
+    def stop_run(rec, kill=False):
+        kills.append(kill)
+        if not takes:
+            raise RuntimeError("no answer")
+    x = jv.Rented.__new__(jv.Rented)
+    x.job = SimpleNamespace(out=tmp_path, work=tmp_path, long=SimpleNamespace(app={"machine": 5, "host": 6}))
+    x.approval, x.download, x._kill_sent = {"hours": 8}, None, -1e18
+    x.r, x.doing = SimpleNamespace(stop_run=stop_run), lambda rec: says
+    if marked:
+        jr.add_slow(x.job, "k", 5, 6)
+    assert x.kill_run("k", {"job": "a"}) is over
+    assert kills == [True] * sent and jr.is_slow(x.job, "k") is left
+    x.kill_run("k", {"job": "a"})
+    assert kills == [True] * sent, "not twice within a minute"
+
+
+def test_nothing_is_rented_when_the_price_was_never_read(tmp_path):
+    """The machine is gone, and nobody knows what is left of the money."""
+    from rulztrainer import jobs_rent as jr
+
+    said = []
+    x = jv.Rented.__new__(jv.Rented)
+    long = SimpleNamespace(app={"machine": 5, "host": 6}, ended=lambda: said.append("ended"), key="k")
+    x.job = SimpleNamespace(long=long, note=lambda *a: said.append("note"), out=tmp_path, work=tmp_path)
+    x.r = SimpleNamespace(known=lambda key: {"state": "deleted", "instance": 555}, price_known=lambda key: False, run=lambda view: None)
+    x.kill_run = lambda key, rec: bool(jr.add_slow(x.job, key, 5, 6)) or True
+    x.worked, x.reasons = lambda key, rec: False, {}
+    x.mine, x.spent, x.lates, x.replaced = {}, 0.0, 0, 0
+    x.end_slow = lambda *a: {}
+    with pytest.raises(rj.JobError) as e:
+        x.give_up("k", {"state": "running"}, {"job": "a"}, "was slow")
+    assert e.value.code == "failed" and "price could never be read" in e.value.message and said == ["ended", "note"]
 
 
 # ---- the scenarios

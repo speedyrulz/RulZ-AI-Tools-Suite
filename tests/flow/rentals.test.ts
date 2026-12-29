@@ -3,8 +3,8 @@ import type * as Fs from 'node:fs'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { openNote } from '@shared/flow/rentals'
 import type { RunState } from '@shared/flow/run'
-import { mayHaveRented, readRentals, straysOf, wasBegun } from '../../src/runner/ledger'
-import { EIGHT, RENTAL, rented, World } from './world'
+import { holderFor, mayHaveRented, readRentals, straysOf, wasBegun } from '../../src/runner/ledger'
+import { CAPTION_RENTAL, EIGHT, RENTAL, rented, rentsTwice, World } from './world'
 
 // (in memory: thousands of small writes would slow down every other test file. service.test.ts and real.test.ts use the disk)
 vi.mock('node:fs', async (real) => (await import('./memoryFs')).memoryFs(await real<typeof Fs>()))
@@ -95,11 +95,218 @@ describe('a training and its test on one rented machine', () => {
     expect(starts().filter((s) => s.startsWith('run'))).toEqual([])
   })
 
-  it('never captions there', async () => {
-    const steps = EIGHT.steps.filter((s) => ['1-collect', '3-prepare', '4-caption'].includes(s.id)).map((s) => (s.id === '4-caption' ? { ...s, where: { place: 'vast', rental: { ...RENTAL, then: 'delete' } } } : s))
+  it('never collects or prepares there', async () => {
+    const steps = EIGHT.steps.filter((s) => ['1-collect', '3-prepare'].includes(s.id)).map((s) => (s.id === '3-prepare' ? { ...s, where: { place: 'vast', rental: { ...RENTAL, then: 'delete' } } } : s))
     w = new World({ ...EIGHT, steps })
     w.mayRent = true
-    expect((await click('start')).steps['4-caption'].error).toMatchObject({ code: 'over-limit', message: expect.stringMatching(/cannot use for it yet/) as string })
+    expect((await click('start')).steps['3-prepare'].error).toMatchObject({ code: 'over-limit', message: expect.stringMatching(/cannot use for it yet/) as string })
+  })
+})
+
+describe('captions on a machine of their own, and the training on another one', { timeout: 60_000 }, () => {
+  /** The rental-ends there were: the app that was asked, for which labels, and how. */
+  const asks = (): { app: string; labels: string[]; then: string }[] =>
+    w.starts.flatMap((a, i) => {
+      if (a[0] !== 'run' || a[2] !== 'rental-end') return []
+      const { settings } = JSON.parse(readFileSync(a[a.indexOf('--request') + 1], 'utf8')) as ReturnType<typeof ends>
+      return [{ app: w.startedOf[i], labels: settings.rentals.map((r) => w.vast.sends.get(r.key)!.label.replace(/[0-9a-f]{8}$/, '')), then: settings.then }]
+    })
+  /** Never two machines at a time, and none while the user is waited for. */
+  const watch = (): void => {
+    w.onTime = () => {
+      const { length } = w.vast.billing()
+      if (length > 1) throw new Error('two machines cost money at once')
+      if (length && w.state()?.status === 'waiting-for-you') throw new Error('a machine costs money while the user is waited for')
+    }
+  }
+  const goOn = (): Promise<RunState> => click('continue', { step: '5-review', attempt: w.state()!.steps['5-review'].attempt, leaveOut: [], captions: {} })
+  const stopAt = async (request: string, limit = 9): Promise<RunState> => {
+    w = new World(rentsTwice(), limit)
+    w.plans = { 'run caption': [{ longMs: 1_800_000 }, {}] }
+    watch()
+    w.ask({ request: 'start' })
+    return (await w.engine(Infinity, onceItRuns(() => w.ask({ request })))).state!
+  }
+
+  it('the first is gone before the user looks at the captions, and both count for the limit', async () => {
+    w = new World(rentsTwice(), 5.8)
+    watch()
+    let s = await click('start')
+    expect(s.status).toBe('waiting-for-you')
+    expect([w.vast.rented.length, w.vast.machines.length]).toEqual([1, 0])
+    expect(s.look).toMatchObject({ sure: true, left: [] })
+    expect(s.rentals).toMatchObject([{ step: '4-caption', hours: 1, rental: { state: 'deleted', label: expect.stringMatching(/^rulz-cap-/) as string } }])
+    // the whole limit is told to the first one, with its model
+    expect(asked('4-caption.json').where.rental).toEqual({ ...CAPTION_RENTAL, mostCost: 5.8 })
+    s = await goOn()
+    expect(s.status).toBe('done')
+    expect(s.rentals!.map((n) => [n.step, n.rental.state, n.rental.label.replace(/[0-9a-f]{8}$/, '')])).toEqual([['4-caption', 'deleted', 'rulz-cap-'], ['7-train', 'deleted', 'rulz-trainer-']])
+    expect([w.vast.rented.length, w.vast.machines.length, runs('rental-end')]).toEqual([2, 0, 0])
+    // what the captions cost is gone from what is left for the training
+    const spent = s.rentals![0].last!.spent
+    expect(spent).toBeGreaterThan(0.5)
+    expect(asked('7-train.json').where.rental.mostCost).toBeCloseTo(5.8 - spent, 6)
+    expect(asked('8-test.json').where).toEqual({ place: 'vast', rental: { use: s.rentals![1].rental.key, then: 'delete' } })
+  })
+
+  it('needs a Captioner that can end what it rents', async () => {
+    w = new World(rentsTwice(), 9)
+    w.older = ['training-captioner']
+    const s = await click('start')
+    expect(s.steps['4-caption'].error).toEqual({ code: 'missing', message: 'Update App training-captioner first.' })
+    expect(starts().filter((x) => x.startsWith('run'))).toEqual([])
+  })
+
+  it('the training is not begun when the captions used up what it may cost', async () => {
+    w = new World(rentsTwice(), 5.8)
+    w.plans = { 'run caption': [{ crash: 'running' }, {}] }
+    let s = await click('start')
+    expect(s.status).toBe('waiting-for-you')
+    w.change((x) => (x.rentals![0].last = { at: w.now, spent: 1.8 }))
+    s = await goOn()
+    expect(s.steps['7-train'].error).toMatchObject({ code: 'over-limit', message: expect.stringMatching(/may cost \$4\.10, and \$4\.00 of your limit of \$5\.80 is left/) as string })
+    expect(w.vast.rented).toHaveLength(1)
+  })
+
+  it('stopped or closed while it captions: that machine is ended, and a Resume rents another one for the rest', async () => {
+    for (const [request, status] of [['stop', 'stopped'], ['close', 'closed']] as const) {
+      const s = await stopAt(request)
+      expect([s.status, w.vast.machines.length, w.vast.rented.length], request).toEqual([status, 0, 1])
+      expect(s, request).not.toHaveProperty('rentalError')
+      if (request === 'stop') {
+        expect((await click('resume')).status).toBe('waiting-for-you')
+        expect((await goOn()).status).toBe('done')
+        expect(w.vast.rented).toHaveLength(3)
+        expect(w.vast.machines).toEqual([])
+      }
+      w.remove()
+    }
+    w = new World(rented(), 5)
+  })
+
+  it('is asked of the Captioner, never of the Trainer, and is never taken for the one that a test is to use', async () => {
+    w = new World(rentsTwice(), 9)
+    watch()
+    w.together = true
+    // (cut off while it captions: the next runner only ends)
+    w.plans = { 'run caption': [{ longMs: 1_800_000 }] }
+    w.ask({ request: 'start' })
+    await w.engine(Infinity, () => note2()?.state === 'running')
+    rmSync(w.path('steps', '4-caption', 'job.json'))
+    w.options = { endsOnly: true }
+    await w.engine()
+    w.options = {}
+    expect(asks()).toEqual([{ app: 'training-captioner', labels: ['rulz-cap-'], then: 'delete' }])
+    expect(w.vast.machines).toEqual([])
+    const test = w.workflow.steps.find((x) => x.id === '8-test')!
+    const s = w.state()!
+    s.steps['7-train'].state = 'done'
+    expect(holderFor(w.folder, s, test)).toBe('7-train')
+    // a machine of the captions that says it is held is nobody's: it is ended before anything begins
+    const n = { ...s.rentals![0], rental: { ...s.rentals![0].rental, state: 'running' as const, timerEndsAt: w.now, held: true as const } }
+    expect(straysOf(w.folder, s, [n], test, true)).toEqual([n])
+  })
+
+  it('files that are missing leave it stopped, and the captions are made all the same', async () => {
+    w = new World(rentsTwice(), 9)
+    watch()
+    const missing = ['results-1.jsonl']
+    w.plans = { 'run caption': [{ missing }], 'run rental-end': [{ missing }] }
+    let s = await click('start')
+    expect([s.status, s.steps['4-caption'].error?.code, w.vast.machines[0].status]).toEqual(['failed', 'files-missing', 'exited'])
+    s = await click('resume')
+    expect(s.status).toBe('waiting-for-you')
+    s = await goOn()
+    expect(s.status).toBe('done')
+    expect(w.vast.rented).toHaveLength(2)
+    // it is still there, and is said to be
+    expect(s.look).toMatchObject({ sure: true, left: [{ status: 'exited', label: expect.stringMatching(/^rulz-cap-/) as string }] })
+    expect(new Set(asks().map((a) => a.app))).toEqual(new Set(['training-captioner']))
+    await click('rental', { how: 'delete-anyway', key: s.rentals![0].rental.key, label: s.rentals![0].rental.label, instance: s.rentals![0].rental.instance })
+    expect(asks().at(-1)).toEqual({ app: 'training-captioner', labels: ['rulz-cap-'], then: 'delete-anyway' })
+    expect(w.vast.machines).toEqual([])
+  })
+
+  it('one whose step is not known goes to the app that its label names, each to its own', async () => {
+    w = new World(rentsTwice(), 20)
+    w.together = true
+    w.plans = { 'run caption': [{ longMs: 1_800_000 }] }
+    w.ask({ request: 'start' })
+    await w.engine(Infinity, () => note2()?.state === 'running')
+    rmSync(w.path('steps', '4-caption', 'job.json'))
+    rmSync(w.path('spend.jsonl'))
+    w.change((s) => {
+      const [first] = s.rentals!
+      const add = (label: string): NonNullable<RunState['rentals']>[number] => {
+        const key = `rulz-flow-${String(w.vast.sends.size).padStart(16, '0')}`
+        const m = w.vast.rent(label, key, 0.7, 3_600_000)
+        const r = { ...first.rental, key, label, instance: m.id }
+        w.vast.sends.set(key, r)
+        return { ...first, step: null, outs: [], rental: r }
+      }
+      s.rentals = [{ ...first, step: null, outs: [] }, add('rulz-trainer-00000001'), add('rulz-cap-00000002')]
+    })
+    const s = await click('stop')
+    expect(asks()).toEqual([{ app: 'training-captioner', labels: ['rulz-cap-', 'rulz-cap-'], then: 'stop' }, { app: 'rulz-trainer', labels: ['rulz-trainer-'], then: 'stop' }])
+    expect(ends(1).settings.rentals[0].steps).toEqual([w.path('steps', '4-caption')])
+    expect(ends(2).settings.rentals[0].steps).toEqual([w.path('steps', '7-train')])
+    expect(w.vast.billing()).toEqual([])
+    expect(s.rentals!.filter(openNote)).toEqual([])
+  })
+
+  it('another model than the approved one is never rented for', async () => {
+    const other = { name: 'A 122B model', value: '122b-q4' }
+    // in the request file
+    w = new World(rentsTwice(), 50)
+    let did = false
+    w.onTime = () => {
+      if (did || !existsSync(w.path('jobs', '4-caption.json'))) return
+      did = true
+      const r = asked('4-caption.json')
+      r.where.rental.model = other
+      writeFileSync(w.path('jobs', '4-caption.json'), JSON.stringify(r))
+    }
+    let s = await click('start')
+    expect(did).toBe(true)
+    expect(s.steps['4-caption'].error).toMatchObject({ code: 'over-limit', message: expect.stringMatching(/not what you approved/) as string })
+    expect([runs('caption'), w.vast.rented.length]).toEqual([0, 0])
+    w.remove()
+    // in the workflow
+    w = new World(rentsTwice(), 50)
+    const step = w.workflow.steps.find((x) => x.id === '4-caption') as unknown as { where: { rental: { model: unknown } } }
+    step.where.rental.model = other
+    s = await click('start')
+    expect(s.steps['4-caption'].error).toMatchObject({ code: 'over-limit', message: expect.stringMatching(/not the one you approved/) as string })
+    expect(w.vast.rented).toEqual([])
+  })
+
+  it('and with a label that names no app nobody is asked, unless only one app rents', async () => {
+    const strange = (s: RunState): void => {
+      const [first] = s.rentals!
+      const label = 'something-else'
+      w.vast.machines[0].label = label
+      const r = { ...first.rental, label }
+      w.vast.sends.set(r.key, r)
+      s.rentals = [{ ...first, step: null, outs: [], rental: r }]
+    }
+    const cut = async (workflow: object, step: string): Promise<RunState> => {
+      w = new World(workflow, 20)
+      w.together = true
+      w.plans = { 'run caption': [{ longMs: 1_800_000 }], 'run train': [{ longMs: 1_800_000 }] }
+      w.ask({ request: 'start' })
+      await w.engine(Infinity, () => note2()?.state === 'running')
+      rmSync(w.path('steps', step, 'job.json'))
+      rmSync(w.path('spend.jsonl'))
+      w.change(strange)
+      return click('stop')
+    }
+    const s = await cut(rentsTwice(), '4-caption')
+    expect(asks()).toEqual([])
+    expect([s.status, s.rentalError]).toEqual(['failed', expect.stringMatching(/not known which app rented the machine.*Rentals page/)])
+    expect(w.vast.billing()).toHaveLength(1)
+    w.remove()
+    await cut(rented('delete'), '7-train')
+    expect(asks().map((a) => a.app)).toEqual(['trainer'])
   })
 })
 
@@ -197,6 +404,25 @@ describe('Stop and Close', { timeout: 60_000 }, () => {
     expect(w.vast.billing()).toEqual([])
     expect(['stopped', 'failed']).toContain(s.status)
     expect(s.rentals!.filter(openNote)).toEqual([])
+  })
+
+  it('ends the machine that costs its full price first, then the stopped one of an earlier step', async () => {
+    w = new World(rentsTwice(), 20)
+    // (the captions are here in the end, and the first machine is left: a file of it was missing)
+    w.plans = { 'run caption': [{ missing: ['captions/0002.txt'] }, {}], 'run train': [{ longMs: 3_600_000 }] }
+    let s = await click('start')
+    for (let n = 0; n < 4 && s.status !== 'waiting-for-you'; n++) s = await click('resume')
+    const left = [{ label: s.rentals![0].rental.label, status: 'exited' }]
+    expect(w.vast.machines).toMatchObject(left)
+    const before = w.starts.length
+    w.ask({ request: 'continue', step: '5-review', attempt: s.steps['5-review'].attempt, leaveOut: [], captions: {} })
+    s = (await w.engine(Infinity, onceItRuns(() => w.ask({ request: 'stop' })))).state!
+    expect(s.status).toBe('stopped')
+    const order = w.starts.flatMap((x, i) => (i >= before && x[2] === 'rental-end' ? [w.startedOf[i]] : []))
+    expect(order).toEqual(['rulz-trainer', 'training-captioner'])
+    // (a stopped one cannot prove that its files are here: it stays, and the user decides)
+    expect(w.vast.machines).toHaveLength(1)
+    expect(w.vast.machines).toMatchObject(left)
   })
 
   it('leaves a machine stopped when files are missing, and says which', async () => {

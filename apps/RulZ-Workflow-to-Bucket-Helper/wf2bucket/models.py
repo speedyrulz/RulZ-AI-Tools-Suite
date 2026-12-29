@@ -13,7 +13,7 @@ from .config import fetch_json
 from .parser import ModelRef, safe_rel
 
 MANAGER_MODELS_URL = "https://raw.githubusercontent.com/ltdrdata/ComfyUI-Manager/main/model-list.json"
-KNOWN_ORGS = ["Comfy-Org"]
+KNOWN_ORGS = ["Comfy-Org"]   # all their files are looked through: the search only knows names of repositories
 LOOKUPS = 8   # requests to Hugging Face at the same time, for all models together
 _NOISE = re.compile(r"fp\d+|bf16|e\dm\d\w*|scaled|comfyui|comfy|pruned|ema|q\d\w*|nvfp4|int8|int4", re.I)
 
@@ -143,6 +143,8 @@ class CandidateFinder:
         self._manager = None
         self._manager_lock = threading.Lock()
         self._meta: dict = {}
+        self._orgs: dict[str, list] = {}
+        self._orgs_lock = threading.Lock()
 
     # -- helpers
     def _repo_meta(self, rtype: str, repo: str) -> dict:
@@ -187,9 +189,18 @@ class CandidateFinder:
                 self._manager = urls
         return self._manager.get(base, [])
 
+    def _org_models(self, org: str) -> list:
+        """Every repository of an organisation with its files, asked once (again after a failure)."""
+        with self._orgs_lock:
+            if org not in self._orgs:
+                self._orgs[org] = list(self.api.list_models(author=org, expand=["siblings", "downloads", "gated"]))
+            return self._orgs[org]
+
     def _search(self, name: str, base: str) -> list[dict]:
         def ask(query: dict) -> list:
             try:
+                if "author" in query:
+                    return self._org_models(query["author"])
                 return list(self.api.list_models(sort="downloads", limit=20,
                                                  expand=["siblings", "downloads", "gated"], **query))
             except Exception:
@@ -197,13 +208,14 @@ class CandidateFinder:
 
         hits: dict = {}
         queries = [dict(search=t) for t in search_terms(name)]
-        queries += [dict(search=t, author=o) for o in KNOWN_ORGS for t in search_terms(name)[:2]]
+        queries += [dict(author=o) for o in KNOWN_ORGS]
         for models in self.map(ask, queries):   # the answers come in the order of the queries
             for m in models:
                 for s in m.siblings or []:
                     if s.rfilename.rsplit("/", 1)[-1] == base:
                         hits.setdefault((m.id, s.rfilename), {"downloads": m.downloads or 0, "gated": _gated(m.gated)})
-        ranked = sorted(hits.items(), key=lambda kv: -kv[1]["downloads"])[: self.max_hits]
+        ranked = sorted(hits.items(), key=lambda kv: (kv[0][0].split("/")[0] not in KNOWN_ORGS,
+                                                      -kv[1]["downloads"]))[: self.max_hits]
         found = self.map(lambda hit: self._candidate("model", hit[0][0], None, hit[0][1], "search", hit[1]), ranked)
         return [c for c in found if c]
 

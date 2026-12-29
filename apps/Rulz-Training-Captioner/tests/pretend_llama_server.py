@@ -20,6 +20,7 @@ import json
 import os
 import re
 import sys
+import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -44,6 +45,7 @@ if env("PRETEND_PID"):
     with open(env("PRETEND_PID"), "a") as f:
         f.write(str(os.getpid()) + "\n")
 served = 0
+LOG = threading.Lock()  # (requests come side by side, and Windows loses lines that are appended at the same time)
 
 
 def seen():
@@ -79,7 +81,7 @@ class Handler(BaseHTTPRequestHandler):
         before = seen()
         mine = [r for r in before if r["id"] == pid]
         served += 1
-        with open(env("PRETEND_LOG"), "a", encoding="utf-8") as f:
+        with LOG, open(env("PRETEND_LOG"), "a", encoding="utf-8") as f:
             f.write(json.dumps({"id": pid, "system": system, "user": user, "temperature": body.get("temperature"),
                                 "max_tokens": body.get("max_tokens"), "thinking": "chat_template_kwargs" in body}) + "\n")
         if (env("PRETEND_DIE_AT") and len(before) + 1 == int(env("PRETEND_DIE_AT"))) or (

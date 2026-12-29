@@ -1,15 +1,15 @@
 # The apps' job commands
 
 How stage 2 of `workflow-pilot-plan.md` is built: the commands with which the Image Crawler, the Image Preparer, the Training
-Captioner and the AI Trainer do their step of a workflow without a window. The commands run on this PC; the Trainer's
-`train` and `lora-test` can work on a rented vast.ai machine ("On a rented machine" below). `job-contract.md` has the
+Captioner and the AI Trainer do their step of a workflow without a window. The commands run on this PC; the
+Captioner's `caption` and the Trainer's `train` and `lora-test` can work on a rented vast.ai machine ("On a rented machine" below). `job-contract.md` has the
 rules; this has the design. For whoever changes one of these commands or adds one.
 
 | App | Module | Kinds | Python (in the app's folder) |
 | --- | --- | --- | --- |
 | RulZ Image Crawler | `crawler_app.jobs` | `crawl` | `.venv` |
 | RulZ Image Preparer | `rulz.jobs` | `prepare` | `.venv` |
-| Rulz Training Captioner | `captioner.jobs` | `caption` | `.venv` |
+| Rulz Training Captioner | `captioner.jobs` | `caption`, `rental-end` | `.venv` |
 | RulZ AI Trainer | `rulztrainer.jobs` | `dataset-check`, `train`, `lora-test`, `rental-end` | `venv` |
 
 Each app has `rulz-jobs.json` in its folder, and the launcher's catalog names file, module, Python and kinds.
@@ -140,7 +140,8 @@ into a queue that the command reads.
 
 - **The prompt's value** is everything that shapes the text: `system`, `user`, `temperature`, `max_tokens`, `max_image_side`,
   `disable_thinking`, `thinking_budget`, `single_line`, `prefix` and `suffix`. `options` takes them from the saved prompts and the app's settings. So a
-  later change in the app changes no approved workflow. The model and its server are the ones set in the app when the step runs.
+  later change in the app changes no approved workflow. On this PC the model and its server are the ones set in the app when the step
+  runs; on a rented machine the model is the one in the approval.
 - `options` and `check` **read** the app's files and never write them. (`load_prompts` and `load_settings` repair and create files,
   so the command has its own reader.) Keys and tokens are never put into a line.
 - The app's setting for `llama-server` may point to a place that is gone. Then the copy in the app's folder is used.
@@ -223,7 +224,8 @@ Writes a spec for `rulztrainer.loratest` and runs it as a part of the command, s
 
 ## On a rented machine
 
-`where.place` is `vast`. The command stays on this PC. The renting, the sending, the hour limit, the proof before a delete and
+`where.place` is `vast`. The command stays on this PC. The Captioner has its own way, "`caption`" below; what comes first here is the
+Trainer's. The renting, the sending, the hour limit, the proof before a delete and
 the delete itself are the Trainer's own (`scripts/vast`: `Market`, `SendManager`, `Fleet`), the same code as its Rent GPUs and
 Fleet tabs. The command adds only what a workflow needs.
 
@@ -283,6 +285,24 @@ else: it is not `held` then, no test begins on it (`over-limit` or `job-lost`), 
 - **The end**: `delete` and `stop` as the approval says. `hold` leaves the machine running only when the run was good, every file arrived and the approved hours are not over; otherwise it is stopped.
   When the run is over, the machine is asked for its list of files, because a stopped one cannot be asked. After a finished training, whatever `then` says, a save that did
   not come here is `files-missing` with its name, and any other file is named in a warning, with what the stopped machine's disk costs.
+- **A machine that is far too slow** is replaced. The run itself downloads the model, in several files with other work between them, and its status says how much of
+  a file is there. Only time in which it downloads counts, between two looks at most 2 minutes apart. All of it may take 10 minutes and what it takes at 20 MB/s, but
+  no more than half of the approved hours. A file of 1 GB or more is measured over the last 5 minutes: the machine is too slow when at that rate the file ends after
+  that time, and is not through in 5 minutes. It is too slow as well when the time is over. Both only when two looks in a row say so. A smaller file, or one whose size
+  is not said, counts by the time alone. A run that has trained is never ended for this, nor one that has failed.
+- **A start that takes too long** (25 minutes until the machine runs, 45 until the Trainer is ready there) counts as slow only when this command watched the whole step,
+  without a gap of more than 2 minutes, and there was an answer when the time was over: vast.ai's list, or the machine itself. (This PC may have no network.) Else, and for every other failure of these steps, it is `failed` with `retry`. So it is after two such machines in a row.
+- **Then** the machine itself is asked, right before every kill: only a run that still downloads, has not trained and has made no save and no training state is killed.
+  Its number and its host go into `.work/slow.json` before that. The delete is asked for only when the run is over there for certain: the machine took the kill, or it
+  says itself that the run was ended and has made nothing. No answer, or a kill that was lost: nothing is asked for, the machine is followed as before and judged again
+  at the next look, with a kill a minute at most, until the approved hours end the run as ever. One whose run trains by now, or has made something, leaves the
+  list and is kept, also after a kill of the command and a Resume. Should a run go on although its kill was taken, the machine is asked again, and a run that trains is stopped with its save.
+- **The end of such a machine** is `delete` with the usual proof, whatever `then` says. Only when it is gone for certain, another one is rented under a new start key: at
+  most two in one command, after that `failed` with `retry`. When it could only be stopped, the step ends with `rental-left` and what its disk costs, and a Resume rents. No
+  machine of that list and none of the same hosts is taken again in this step. The user's own list of ignored machines stays as it is: a warning names the machine. `lookHours` begins anew.
+- **The money for another machine**: each one the command gave up counts with its price for every minute until its end was confirmed and with all of its `mostTraffic`.
+  It counts only what it rented itself: after a restart the launcher works out `mostCost` anew, over all rentals, before every start of the command.
+  When what is left of `mostCost` does not pay for another one, it is `over-limit` at once. When the price of its contract was never read, nothing else is rented (`failed`).
 - **An error of the command itself** while the training runs leaves it running: it goes on, and a Resume follows it. Once the training is over, the machine is
   stopped before the command ends with the error.
 - `summary.config` has this PC's paths, as after a training here. The test on the machine uses the run's own `config.yaml` there.
@@ -325,6 +345,74 @@ the answer `summary.rentals: [{ "key", "state", "missing" }]`.
 - Several machines are ended side by side, within 2.5 hours: the runner gives the command three.
 - **Stop**: a running machine is stopped, also when it was to be deleted, before exit 3.
 
+### `caption`
+
+The Captioner uses the scripts of its window's **Caption on vast.ai** (`vast.py`, `vast_watchdog.py`, `vast_runner.py`), but not the window's
+engine, and its machines are not in `vast_runs.json`: the window neither shows nor ends them. Everything that makes a caption file is
+the step's own code for this PC. Only who asks the model differs.
+
+| Module | What it has |
+| --- | --- |
+| `jobs_rent` | What both commands share: vast.ai's account, the folder of a rental, the way to the machine, the proof, the end |
+| `jobs_vast` | `caption` on a rented machine: the models, `check`, the offer, the rounds |
+| `jobs_end` | `rental-end` |
+
+- **The model** is one of the app's own list, by its whole value. `options` names it with the smallest usual card it fits on alone and the
+  disk for 300 pictures.
+- **`check`** says what leaves this PC: the pictures, made smaller, and the text of the prompt with the trigger word. The workflow's name goes with
+  them only when the prompt has `{folder}`. On the machine a picture is `000001.jpg`. More disk than `diskGb` (counted for 300 pictures
+  while they are not known), and approved cards that all are too small for the model, are `over-limit`. A card the app does not know
+  is not judged. The vast.ai key is the one all apps share; another one saved in the app is only mentioned.
+- **The offer**: one card, searched every minute for `lookHours`, by the same rules as in `train`. When machines fit but the cheapest does not fit
+  `mostCost`, it is `over-limit` at once: waiting would not change it. A favorite may not get dearer than its 15% until it is rented.
+- **The price in the contract** is read after the rent, before anything is sent. The machine is deleted with `over-limit` when it costs more per
+  hour than approved, or in all more than the `mostCost` it was rented under. That number is in the rental's folder, because the `mostCost`
+  of a Resume is what is free besides this machine.
+- **A machine that is far too slow** is replaced: what vast.ai lists says little about what a machine really gets. While the setup
+  downloads, the command reads the sizes of llama.cpp's archives and of the two model files, at most every 30 seconds. All of it may take 10
+  minutes and what it takes at 20 MB/s, but no more than half of the approved hours, counted from the start of the setup, after a Resume from
+  there. The end is estimated from the last 5 minutes of the file that comes now, or from its last 2 minutes when those were faster: a good machine
+  stood nearly still for two and a half minutes once. The machine is too slow when two looks
+  in a row say that it comes too late, when the time is over, or when the setup itself gives up on a download. A download with five minutes or less to go is kept. Nothing is judged across a time without an answer, which does not count either,
+  between two files or while something is unpacked, and sizes that cannot be read never count as slow.
+- **Then** its number and its host go into `.work/slow.json`, and it is ended like any other. Nothing was made on it, so it is deleted also when
+  `stop` was approved. Only when it is gone for certain, another one is rented under a new start key: at most two in one command, after that
+  `failed` with `retry`. No machine of that list and none of the same hosts is taken again in this step, also after a Resume. The user's own list
+  of ignored machines stays as it is: a warning names the machine. Not confirmed as deleted is `rental-left`, and nothing else is rented.
+- **The money for another machine**: each one the command gave up counts with its price for every minute until its end was confirmed and with
+  all of its `mostTraffic`. What the next one can cost at most must fit into the rest of `mostCost`, else `over-limit`.
+- **The folder of a rental** lies in the app's data folder, `workflow_rentals/<start key>`, with a lock file. `caption` and `rental-end` work with a
+  machine only while they hold it; else `busy` with `retry`. It has the captions as they came (on the disk before they are used), what was
+  sent in each round, and a mark written before the first upload. It goes when the machine is gone and the step needs nothing of it
+  any more: after a Stop or an error a Resume takes the captions from there and asks a machine only for the rest.
+- **Before the first upload** the machine must answer and its own timer must run: the start script writes the deadline to a file, and every look reads it
+  together with the machine's clock. No timer after 6 minutes, or no answer after 25: the machine is deleted, `failed`. It has nothing
+  of the user's by then, so nobody has to decide anything.
+- **Two rounds** on one machine: every picture, then once more those whose caption looks wrong, with the model that is still loaded. The second
+  round has its own folder there (`r2`). For the second round alone no machine is rented: those captions stay, with a `note`.
+- **The proof before a delete** is the journal alone. The work there is ended, the last captions are fetched, and the machine lists its results files:
+  the SHA-256 of as many bytes as are here must be the same, no whole line may come after them, and there may be no other results
+  file. A picture the model could not caption does not keep a machine. Not proven: stopped, and `files-missing`. Nothing can begin to work
+  there after the proof: `setup.sh` and `go.sh` first look for the file `closed`, which is made before the machine is looked at.
+- **A machine that never ran** may be shown at rest by vast.ai until it boots. It counts as stopped only after it was told to stop.
+- **This PC's drive is full**: the machine is told to stop all the same, and deleted only when the proof could be made and written, or when
+  nothing was ever sent to it. When `job.json` cannot take that, no `rental` line is printed, and the command ends with `rental-left` and
+  `retry`: the next one looks at the machine again. When `rental-end` cannot even write the first line of its `items.jsonl`, it ends
+  before it has asked vast.ai anything ("The drive is full.").
+- **What the machine sends** is never trusted: its size is limited, only names of the round count, and no path comes from it.
+- **An error** ends the machine too, as approved. When the model failed on most pictures, a Resume asks for them again.
+- **Hours over**: the work ends at `hours`, the last captions are fetched, the machine is ended, `over-limit`. A Resume rents another one for the rest.
+- **Stop**: the captions are fetched and the machine is ended as approved. When vast.ai has not confirmed the delete 19 minutes after the first Stop, it is
+  stopped instead. Exit 3 only when that is confirmed, else `rental-left`.
+- **The runner is gone**: the job is let go. The machine captions on, and a Resume follows it. When it is through and nobody has asked it
+  anything for 30 minutes, or at its own hour limit, it stops itself, and costs its disk. A stopped machine cannot prove anything: the captions it made in that time come here only when the
+  user starts it again (it then runs for 30 minutes) and resumes the workflow. Without that a Resume rents another machine for them.
+- **`rental-end`** does here what it does in the Trainer, with these differences. It fetches the last captions into the rental's folder before it stops
+  or deletes a running machine. A machine that was stopped after its proof may be deleted without a new start. A key that neither the app's folder nor a step's
+  `job.json` knows is `rental-unclear`, and nothing is touched. `delete-anyway` is `rental-left` when this PC has a key of another vast.ai account
+  than the machine was rented with and the machine is not in its list: such a list does not say that it is gone. A new key of the same account counts as the old one. When the rental's folder is gone, a machine with results is stopped, never deleted.
+  Several machines are ended one after the other: a `caption` step has at most one that runs.
+
 ## Changes to the contract
 
 Nothing a runner of launcher 1.51.0 would refuse, so `contract` stays 1.
@@ -336,6 +424,7 @@ Nothing a runner of launcher 1.51.0 would refuse, so `contract` stays 1.
 | `--out` may hold a private folder `.work` | Half-done work that Resume needs |
 | `most` is the number of pictures kept | It was not said |
 | `train`: `summary.config` | The test needs the base model and the settings of the LoRA |
+| `caption`: `where.rental.model` | A rented machine cannot use the model file of this PC. No `caption` could be rented before |
 
 ## Tests
 
@@ -345,7 +434,11 @@ left). The Preparer and the Captioner compare the files with those of the window
 writes `status.json` as the real one does, also ended at each of the six steps above. At the end the four commands run one after
 the other through the real runner. No test uses a GPU or the network.
 
-The rented machine is tested with the real `Market`, `SendManager` and `Fleet` over a pretend vast.ai (`tests/trainer_jobs/vast_world.py`): it
+The Captioner's rented machine is tested over a pretend vast.ai as well (`tests/caption_vast`): the command is ended by force at each step of the
+rent, both rounds, the proof and the delete, and resumed. The drive is full at each kind of file, in a step that fails, a Stop and `rental-end`. One test runs the real `vast_runner.py` in both rounds. The pretend machine knows the ssh commands by their whole
+text and does not run them.
+
+The Trainer's rented machine is tested with the real `Market`, `SendManager` and `Fleet` over a pretend vast.ai (`tests/trainer_jobs/vast_world.py`): it
 lives in the test's own process, so it goes on when a command is ended by force before and after the rent, during the run, the download, the test
 and the ending. After each: no start key was sent twice (read from the app's own record at the moment of the rent), no machine that nobody knows of, no result lost. In every test of the Trainer's commands,
 connections to anything but this PC are refused, and so are `ssh`, `scp` and `vastai`.

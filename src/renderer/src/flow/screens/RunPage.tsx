@@ -9,7 +9,7 @@ import { go } from '../nav'
 import {
   answerRoute, clock, closeRows, currentStep, duration, elapsedMs, fracOf, rentedBand, rentedTiles, reportText, restsRented, runBadge, savedText, stepBadgeIn, stepLook, stepMeta, stepName, stepValue, waitedMs
 } from '../model'
-import { askedOf, leftLine, leftMachines, machineLine, rentedNow, rowMachine, settledSince, unreadText } from '../rent'
+import { askedOf, foundNone, leftLine, leftMachines, machineLine, rentedNow, rowMachine, settledSince, unreadText } from '../rent'
 import { stepIcon } from '../icons'
 import { appName, hoursText } from '../workflow'
 import { badgeIcon } from '../badges'
@@ -209,7 +209,7 @@ export function Run({ view, onDraft }: { view: RunView; onDraft: SetDraft }): Re
   const w = view.workflow
   const offers = offersOf(w, view.state, view.alive, view.lost)
   const rented = rentedNow(view)
-  const noneFound = rented.phase === 'none-found'
+  const noneFound = foundNone(view, rented) !== null
   const asked = askedOf(view.money)
   const here = currentStep(view)
   const hereState = view.state.steps[here.id]
@@ -327,7 +327,7 @@ export function Run({ view, onDraft }: { view: RunView; onDraft: SetDraft }): Re
 
   const line = view.lost ? null : machineLine(view, rented, now)
   // (a run at rest that rented: whether anything of it is left. Not where the line already says what is.)
-  const left = view.money && !view.alive && !line && (view.lost || view.money.rentals.length > 0 || view.money.look || view.money.unread.length > 0) ? leftLine(view.money, now) : null
+  const left = view.money && !view.alive && (!line || (rented.phase === 'before' && view.money.rentals.length > 0)) && (view.lost || view.money.rentals.length > 0 || view.money.look || view.money.unread.length > 0) ? leftLine(view.money, now) : null
   const unread = view.money && rented.phase !== 'unread' ? unreadText(view.money) : null
   const known = view.lost ? leftMachines(view.money) : []
   const openVast = <a className="rz-btn rz-btn--secondary rz-btn--sm" href={VAST_INSTANCES} target="_blank" rel="noreferrer"><I.ExternalLink className="rz-icon" aria-hidden />Open vast.ai</a>
@@ -369,7 +369,7 @@ export function Run({ view, onDraft }: { view: RunView; onDraft: SetDraft }): Re
           </>
         }
       />
-      {offers.busy && (rented.phase !== 'ending' || view.state.wanted !== null) && <StatusLine tone="wait">{view.state.wanted === 'pause' ? 'Pausing: it carries on until the picture it is on is done. Training and the LoRA test run to the end of their step first.' : view.state.wanted === 'close' ? 'Closing: its programs are being ended.' : 'Stopping: its programs are being ended.'}</StatusLine>}
+      {offers.busy && (rented.phase !== 'ending' || view.state.wanted !== null) && <StatusLine tone="wait">{view.state.wanted === 'pause' ? 'Pausing: it carries on until the picture it is on is done. Training, the LoRA test and captioning on a rented machine run to the end of their step first.' : view.state.wanted === 'close' ? 'Closing: its programs are being ended.' : 'Stopping: its programs are being ended.'}</StatusLine>}
       <StepPath nodes={nodes} label="Steps of this run" run />
       <PanelCard>
         <RunBand ring={{ bar: ringBar, kind: ringKind, label: `${name}${row?.progress ? ` ${row.progress.text}` : ''}` }} heading={heading} text={text}>

@@ -1,10 +1,10 @@
 // The one workflow the window makes, and the rules that say whether it is ready to start. Pure: no React, no window, so the
 // tests can check `buildWorkflow` against `readWorkflow` and the contract.
-import { approveRent, onVast, rentalAsk, vastSteps, type RentalAsk } from '@shared/flow/approval'
+import { approveRent, onVast, rentalAsk, worstOfAll, type RentalAsk } from '@shared/flow/approval'
 import { name as nameOk } from '@shared/flow/contract'
-import { dollars, usd, worstOf } from '@shared/flow/rentals'
-import type { Step, Workflow } from '@shared/flow/run'
-import type { Facts, FolderPick, FolderRef, Options } from '@shared/flow/window'
+import { dollars, usd } from '@shared/flow/rentals'
+import type { JobStep, Step, Workflow } from '@shared/flow/run'
+import type { Facts, FolderPick, FolderRef, Options, Result } from '@shared/flow/window'
 
 /** A prompt, config or test set the user saved in an app: `value` is its whole content, as `options` printed it. */
 export interface Saved {
@@ -15,14 +15,19 @@ export interface Saved {
 export type Load<T> = { state: 'loading' } | { state: 'ready'; data: T } | { state: 'error'; message: string }
 
 export type SetupId = 'collect' | 'look' | 'prepare' | 'caption' | 'check' | 'train' | 'test' | 'finish'
-export type ListId = 'caption' | 'train' | 'test'
+export type ListId = 'caption' | 'model' | 'train' | 'test'
 
 /** Where each list comes from: the app, its kind, and the name of the list in `options`. */
 export const LISTS: Record<ListId, { app: string; kind: string; list: string; what: string }> = {
   caption: { app: 'training-captioner', kind: 'caption', list: 'prompt', what: 'saved prompts' },
+  model: { app: 'training-captioner', kind: 'caption', list: 'model', what: 'models for a rented machine' },
   train: { app: 'rulz-trainer', kind: 'train', list: 'config', what: 'saved training configs' },
   test: { app: 'rulz-trainer', kind: 'lora-test', list: 'prompts', what: 'saved test sets' }
 }
+
+/** The lists that one answer of `options` holds together: it is asked once for them (each question starts an app's Python). */
+export const LIST_READS: readonly ListId[][] = [['caption', 'model'], ['train'], ['test']]
+export const LIST_IDS: readonly ListId[] = LIST_READS.flat()
 
 /** The kind each step of the set-up uses, and its app. */
 export const JOBS = {
@@ -42,7 +47,7 @@ export const APP_NAME: Record<string, string> = {
 }
 export const appName = (app: string): string => APP_NAME[app] ?? app
 
-/** What may be rented for the training, as it is typed. What it may cost in all is not here: the limit is only ever in the approval. */
+/** What may be rented for a step, as it is typed. What it may cost in all is not here: the limit is only ever in the approval. */
 export interface RentAnswers {
   gpus: string[]
   price: string
@@ -74,6 +79,10 @@ export interface Answers {
   notFound: 'leave-out' | 'keep-whole'
   cleanUp: 'none' | 'light' | 'strong'
   prompt: Saved | null
+  /** Where the captions are written, and on vast.ai what may be rented for it and the model that machine downloads. */
+  captionOn: 'this-pc' | 'vast'
+  captionRent: RentAnswers
+  captionModel: Saved | null
   fewest: string
   flaggedPercent: string
   config: Saved | null
@@ -92,6 +101,7 @@ export function defaultAnswers(): Answers {
     name: '', trigger: '', lookAfterCollect: true, lookAfterCaption: true,
     source: 'website', website: '', folder: null, keep: '', most: '300', signIn: false,
     cropAround: 'person', notFound: 'leave-out', cleanUp: 'light', prompt: null,
+    captionOn: 'this-pc', captionRent: { gpus: GPU_CHOICES[0], price: '0.80', hours: '2', disk: '60', data: '1.00', look: '6' }, captionModel: null,
     fewest: '15', flaggedPercent: '5', config: null, prompts: null, strengths: '0.6, 0.8, 1.0', references: [], gpu: null,
     trainOn: 'this-pc', rent: { gpus: GPU_CHOICES[0], price: '0.80', hours: '8', disk: '100', data: '1.00', look: '6' }
   }
@@ -119,7 +129,7 @@ const ref = (p: FolderPick): FolderRef => ({ folderToken: p.token })
 /**
  * The workflow as the answers say it. It is not checked: `problemsOf` says what is missing, `readWorkflow` what is invalid.
  * On vast.ai the training holds its machine for the test, which ends it. Without a test (`test`) nothing comes after the
- * training that could end the machine, so the training does.
+ * training that could end the machine, so the training does. Captioning rents a machine of its own and ends it itself.
  */
 export function buildWorkflow(a: Answers, test = true): Workflow {
   const trigger = a.trigger
@@ -136,7 +146,7 @@ export function buildWorkflow(a: Answers, test = true): Workflow {
   if (a.lookAfterCollect) steps.push({ id: 'look-pictures', type: 'review', of: 'collect' })
   steps.push(
     { id: 'prepare', type: 'job', app: JOBS.prepare.app, kind: JOBS.prepare.kind, input: 'collect', where: where(a.gpu), settings: { cropAround: a.cropAround.trim(), notFound: a.notFound, cleanUp: a.cleanUp } },
-    { id: 'caption', type: 'job', app: JOBS.caption.app, kind: JOBS.caption.kind, input: 'prepare', where: where(a.gpu), settings: { prompt: a.prompt, trigger } }
+    { id: 'caption', type: 'job', app: JOBS.caption.app, kind: JOBS.caption.kind, input: 'prepare', where: a.captionOn === 'vast' ? { place: 'vast', rental: { ...askOf(a.captionRent, 'delete'), model: a.captionModel } } : where(a.gpu), settings: { prompt: a.prompt, trigger } }
   )
   if (a.lookAfterCaption) steps.push({ id: 'look-captions', type: 'review', of: 'caption' })
   steps.push(
@@ -153,17 +163,24 @@ export function buildWorkflow(a: Answers, test = true): Workflow {
 
 // ---------- a rented machine ----------
 
-/** What the training may rent; null when it runs on this PC. */
-export const trainAsk = (w: Workflow): RentalAsk | null => vastSteps(w).map(rentalAsk).find((x) => x !== null) ?? null
+/** A step that rents a machine of its own, with its number and what it may rent. */
+export interface Renting {
+  step: JobStep
+  n: number
+  ask: RentalAsk
+}
+/** The steps that rent, in their order; empty when everything runs on this PC. (A test on the machine of its training rents none.) */
+export const rentingSteps = (w: Workflow): Renting[] =>
+  w.steps.flatMap((step, i): Renting[] => {
+    const ask = rentalAsk(step)
+    return ask && step.type === 'job' ? [{ step, n: i + 1, ask }] : []
+  })
 
 /** Never less than the amount: whoever types what is shown types enough. */
 export const usdUp = (v: number): string => usd(Math.ceil(dollars(v) * 100 - 1e-6) / 100)
 
-/** The most the rented machine of a workflow can cost, the test on it included; null when nothing is rented. */
-export function mostItCosts(w: Workflow): number | null {
-  const ask = trainAsk(w)
-  return ask && worstOf(ask)
-}
+/** The most the rented machines of a workflow can cost together, the test on one included; null when nothing is rented. */
+export const mostItCosts = (w: Workflow): number | null => worstOfAll(w)
 
 /** The spending limit as it was typed. It can be approved only with `reason` null. */
 export function readLimit(w: Workflow, typed: string): { limit: number; reason: null } | { limit: null; reason: string } {
@@ -176,20 +193,27 @@ export function readLimit(w: Workflow, typed: string): { limit: number; reason: 
   // (its own sentence rounds the amount to the nearest cent, which can be too little to type)
   const most = mostItCosts(w)
   const low = most !== null && limit > 0 && most > dollars(limit)
-  return { limit: null, reason: low ? `That is less than the ${usdUp(most)} it can cost. Type a higher limit, or go back and rent for less.` : rent }
+  const what = rentingSteps(w).length > 1 ? 'the rented machines can cost together' : 'it can cost'
+  return { limit: null, reason: low ? `That is less than the ${usdUp(most)} ${what}. Type a higher limit, or go back and rent for less.` : rent }
 }
 
-const TRAINER = JOBS.train.app
+const cannotRent = (app: string): string => `This ${appName(app)} cannot rent a machine for a workflow yet. Update it first.`
 
-/** Why the training cannot run on vast.ai here, as one sentence; null when it can, or when that is not known yet. */
-export function noVast(facts: Facts | null): string | null {
+/** Why the steps of an app cannot run on vast.ai here, as one sentence; null when they can, or when that is not known yet. */
+export function noVast(facts: Facts | null, app: string = JOBS.train.app): string | null {
   if (!facts) return null
   if (facts.noRent) return facts.noRent
-  const t = facts.apps[TRAINER]
-  if (!t?.installed) return `Install ${appName(TRAINER)} first: it does the renting.`
-  return t.kinds.includes('rental-end') ? null : `This ${appName(TRAINER)} cannot rent a machine for a workflow yet. Update it first.`
+  const t = facts.apps[app]
+  if (!t?.installed) return `Install ${appName(app)} first: it does the renting.`
+  return t.kinds.includes('rental-end') ? null : cannotRent(app)
 }
-export const CAPTION_HERE = 'Captioning runs on this PC so far.'
+
+/** The same for captioning, which also needs the Captioner's list of models: one that gives no such list, or an empty one, is too old. */
+export function noCaptionVast(facts: Facts | null, lists: Lists): string | null {
+  const { caption, model } = lists
+  // (with no answer at all the prompts are missing too, and their line says why)
+  return noVast(facts, JOBS.caption.app) ?? (caption.state === 'ready' && (model.state === 'error' || (model.state === 'ready' && !model.data.length)) ? cannotRent(JOBS.caption.app) : null)
+}
 
 /** "RTX 4090 or 5090" */
 export function gpusText(gpus: string[]): string {
@@ -242,10 +266,19 @@ export function answersFromWorkflow(w: Workflow, base: Answers = defaultAnswers(
     if (s.notFound === 'leave-out' || s.notFound === 'keep-whole') a.notFound = s.notFound
     if (s.cleanUp === 'none' || s.cleanUp === 'light' || s.cleanUp === 'strong') a.cleanUp = s.cleanUp
   }
+  // (one that ran on this PC says nothing of what may be rented: that stays as it is)
+  const rented = (ask: RentalAsk): RentAnswers => ({ gpus: ask.gpus, price: money(ask.pricePerHour), hours: String(ask.hours), disk: String(ask.diskGb), data: money(ask.mostTraffic), look: String(ask.lookHours) })
   const caption = job('caption')
   if (caption) {
     a.prompt = asSaved(caption.settings.prompt) ?? a.prompt
     if (typeof caption.settings.trigger === 'string') a.trigger = caption.settings.trigger
+    const captionStep = w.steps.find((x) => x.id === 'caption')
+    a.captionOn = captionStep && onVast(captionStep) ? 'vast' : 'this-pc'
+    const ask = rentalAsk(captionStep)
+    if (ask) {
+      a.captionRent = rented(ask)
+      a.captionModel = asSaved(ask.model) ?? a.captionModel
+    }
   }
   const check = job('check')
   if (check) {
@@ -257,7 +290,7 @@ export function answersFromWorkflow(w: Workflow, base: Answers = defaultAnswers(
   const trainStep = w.steps.find((x) => x.id === 'train')
   if (trainStep) a.trainOn = onVast(trainStep) ? 'vast' : 'this-pc'
   const ask = rentalAsk(trainStep)
-  if (ask) a.rent = { gpus: ask.gpus, price: money(ask.pricePerHour), hours: String(ask.hours), disk: String(ask.diskGb), data: money(ask.mostTraffic), look: String(ask.lookHours) }
+  if (ask) a.rent = rented(ask)
   const test = job('test')
   if (test) {
     a.prompts = asSaved(test.settings.prompts) ?? a.prompts
@@ -270,15 +303,25 @@ export function answersFromWorkflow(w: Workflow, base: Answers = defaultAnswers(
 /** The lists the set-up needs, as `options` gave them. */
 export type Lists = Record<ListId, Load<Saved[]>>
 
-export const listsLoading = (): Lists => ({ caption: { state: 'loading' }, train: { state: 'loading' }, test: { state: 'loading' } })
+export const listsLoading = (): Lists => Object.fromEntries(LIST_IDS.map((id) => [id, { state: 'loading' }])) as Lists
 
 /** The saved things in an `options` answer, for one list. */
 export function savedFrom(o: Options, list: string): Saved[] {
   return (o[list] ?? []).map((x) => ({ name: x.name, value: x.value }))
 }
 
+/** One list as an answer of `options` has it. An older Captioner gives no list of models at all, which is not the same as an empty one. */
+export function listFrom(r: Result<Options>, id: ListId): Load<Saved[]> {
+  if ('error' in r) return { state: 'error', message: r.error }
+  const { app, list } = LISTS[id]
+  return id === 'model' && !(list in r.ok) ? { state: 'error', message: cannotRent(app) } : { state: 'ready', data: savedFrom(r.ok, list) }
+}
+
+/** Where a choice is in its list: the same name with the same value. -1 when the list has none, or another one by that name. */
+export const savedAt = (list: Saved[], v: Saved | null): number => (v ? list.findIndex((x) => x.name === v.name && JSON.stringify(x.value) === JSON.stringify(v.value)) : -1)
+
 /**
- * Fills what the answers leave open with the first choice: the card, the saved prompt, config and test set. One that was
+ * Fills what the answers leave open with the first choice: the card, the saved prompt, config and test set, the model. One that was
  * chosen from `before` (the lists as they were) and has been saved again in its app since is taken as it is now. One that
  * came from an older run ("Use these settings again") stays as that run had it. One its app no longer has stays too, and
  * the screen says so.
@@ -289,7 +332,7 @@ export function fillDefaults(a: Answers, facts: Facts | null, lists: Lists, befo
     next = { ...next, ...change }
   }
   if (facts && facts.gpus.length > 0 && !facts.gpus.some((g) => g.uuid === a.gpu)) set({ gpu: facts.gpus[0].uuid })
-  const pickFirst = (id: ListId, key: 'prompt' | 'config' | 'prompts'): void => {
+  const pickFirst = (id: ListId, key: 'prompt' | 'captionModel' | 'config' | 'prompts'): void => {
     const l = lists[id]
     if (l.state !== 'ready' || l.data.length === 0) return
     const have = next[key]
@@ -301,6 +344,14 @@ export function fillDefaults(a: Answers, facts: Facts | null, lists: Lists, befo
     if (now) set({ [key]: now } as Partial<Answers>)
   }
   pickFirst('caption', 'prompt')
+  pickFirst('model', 'captionModel')
+  // (the same model under a new name)
+  const { model } = lists
+  const kept = next.captionModel
+  if (model.state === 'ready' && kept && savedAt(model.data, kept) < 0) {
+    const now = model.data.find((x) => JSON.stringify(x.value) === JSON.stringify(kept.value))
+    if (now) set({ captionModel: now })
+  }
   pickFirst('train', 'config')
   pickFirst('test', 'prompts')
   return next
@@ -341,9 +392,11 @@ export function websiteProblem(v: string): string | null {
 }
 
 export type FieldId = 'name' | 'website' | 'folder' | 'most' | 'trigger' | 'fewest' | 'flaggedPercent' | 'strengths' | RentField
-/** The boxes of the machine that may be rented. */
-export type RentField = 'rentPrice' | 'rentHours' | 'rentDisk' | 'rentData' | 'rentLook'
-const RENT_FIELDS: RentField[] = ['rentPrice', 'rentHours', 'rentDisk', 'rentData', 'rentLook']
+/** The boxes of the machine that may be rented: `rent` for the training, `captionRent` for captioning. */
+export type RentSet = 'rent' | 'captionRent'
+type RentPart = 'Price' | 'Hours' | 'Disk' | 'Data' | 'Look'
+export type RentField = `${RentSet}${RentPart}`
+export const rentFields = (set: RentSet): RentField[] => (['Price', 'Hours', 'Disk', 'Data', 'Look'] as const).map((part): RentField => `${set}${part}`)
 
 /** What is wrong with each box the user fills, by box. The screen shows one only when the box is not empty (or is a number). */
 export function fieldProblems(a: Answers): Partial<Record<FieldId, string>> {
@@ -359,14 +412,16 @@ export function fieldProblems(a: Answers): Partial<Record<FieldId, string>> {
   if (wholeIn(a.fewest, 1, 5000) === null) out.fewest = 'Fewest pictures is a whole number from 1 to 5000.'
   if (numberIn(a.flaggedPercent, 0, 100) === null) out.flaggedPercent = 'Captions with a problem is a number from 0 to 100.'
   if (parseStrengths(a.strengths) === null) out.strengths = 'Strengths are 1 to 10 numbers above 0 and up to 2, such as 0.6, 0.8, 1.0.'
-  if (a.trainOn === 'vast') {
-    const r = a.rent
-    if (!numberIn(r.price, 0, 100)) out.rentPrice = 'Highest price is a number above 0, up to 100.'
-    if (!numberIn(r.hours, 0, 168)) out.rentHours = 'Longest is a number of hours above 0, up to 168.'
-    if (wholeIn(r.disk, 1, 10_000) === null) out.rentDisk = 'Disk is a whole number from 1 to 10000.'
-    if (numberIn(r.data, 0, 1000) === null) out.rentData = 'Most for data is a number from 0 to 1000.'
-    if (numberIn(r.look, 0, 168) === null) out.rentLook = 'Keep looking for is a number of hours from 0 to 168.'
+  const rent = (set: RentSet): void => {
+    const r = a[set]
+    if (!numberIn(r.price, 0, 100)) out[`${set}Price`] = 'Highest price is a number above 0, up to 100.'
+    if (!numberIn(r.hours, 0, 168)) out[`${set}Hours`] = 'Longest is a number of hours above 0, up to 168.'
+    if (wholeIn(r.disk, 1, 10_000) === null) out[`${set}Disk`] = 'Disk is a whole number from 1 to 10000.'
+    if (numberIn(r.data, 0, 1000) === null) out[`${set}Data`] = 'Most for data is a number from 0 to 1000.'
+    if (numberIn(r.look, 0, 168) === null) out[`${set}Look`] = 'Keep looking for is a number of hours from 0 to 168.'
   }
+  if (a.captionOn === 'vast') rent('captionRent')
+  if (a.trainOn === 'vast') rent('rent')
   return out
 }
 
@@ -401,6 +456,20 @@ export function problemsOf(a: Answers, facts: Facts | null, lists: Lists): Probl
   app('caption', JOBS.caption.app, JOBS.caption.kind)
   list('caption', 'caption', a.prompt)
   if (f.trigger) stop('caption', f.trigger)
+  // (with two boxes of the same names, the line beside Start says which is meant)
+  const both = a.captionOn === 'vast' && a.trainOn === 'vast'
+  const rent = (step: SetupId, set: RentSet, what: string): void => {
+    for (const id of rentFields(set)) if (f[id]) stop(step, both ? `${what}: ${f[id]}` : f[id])
+  }
+  if (a.captionOn === 'vast') {
+    const no = noCaptionVast(facts, lists)
+    if (no) stop('caption', `${no} Or choose This PC for captioning.`, true)
+    // (also one from an earlier run: the Captioner takes only what its list has now)
+    else if (lists.model.state === 'loading') stop('caption', 'The list of models is still being read.')
+    else if (!a.captionModel) stop('caption', 'Choose a model from the list.')
+    else if (lists.model.state === 'ready' && savedAt(lists.model.data, a.captionModel) < 0) stop('caption', 'The model of that run is not in the list any more. Choose one from the list.')
+    rent('caption', 'captionRent', 'Captioning')
+  }
 
   app('check', JOBS.check.app, JOBS.check.kind)
   if (f.fewest) stop('check', f.fewest)
@@ -411,7 +480,7 @@ export function problemsOf(a: Answers, facts: Facts | null, lists: Lists): Probl
   if (a.trainOn === 'vast') {
     const no = noVast(facts)
     if (no) stop('train', `${no} Or choose This PC for the training.`, true)
-    for (const id of RENT_FIELDS) if (f[id]) stop('train', f[id])
+    rent('train', 'rent', 'Training')
   }
   if (f.name) stop('name', f.name)
 
@@ -455,12 +524,13 @@ export function setupSteps(a: Answers, problems: Problem[]): SetupLook[] {
   const bad = (id: SetupId): boolean => problems.some((p) => p.level === 'stop' && (p.step === id || (id === 'train' && p.step === 'name')))
   const looks = a.lookAfterCollect && a.lookAfterCaption ? 'Twice' : a.lookAfterCollect || a.lookAfterCaption ? 'Once' : 'Off'
   const looksTicket = a.lookAfterCollect && a.lookAfterCaption ? 'Pictures, captions' : a.lookAfterCollect ? 'Pictures' : a.lookAfterCaption ? 'Captions' : 'None'
-  const place = a.trainOn === 'vast' ? 'vast.ai' : 'This PC'
+  const placeOf = (on: Answers['trainOn']): string => (on === 'vast' ? 'vast.ai' : 'This PC')
+  const place = placeOf(a.trainOn)
   const rows: [SetupId, string, string, string][] = [
     ['collect', 'Collect', a.source === 'website' ? 'A website' : 'A folder', a.source === 'website' ? 'A website' : 'A folder'],
     ['look', 'Review', looks, looksTicket],
     ['prepare', 'Prepare', cropText(a.cropAround), cropText(a.cropAround)],
-    ['caption', 'Caption', 'This PC', 'This PC'],
+    ['caption', 'Caption', placeOf(a.captionOn), placeOf(a.captionOn)],
     ['check', 'Check', `${a.fewest.trim() || '?'} or more`, `${a.fewest.trim() || '?'} or more`],
     ['train', 'Train', place, place],
     ['test', 'Test', promptCount(a.prompts), place],

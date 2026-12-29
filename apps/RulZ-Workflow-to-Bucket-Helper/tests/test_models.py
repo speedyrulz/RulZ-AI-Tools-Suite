@@ -117,3 +117,25 @@ def test_manager_list_candidate():
     api = FakeApi({("m/r", "ae.safetensors"): (7, False)})
     cands = CandidateFinder(api, fetch=lambda *a, **k: mgr).find(ModelRef("ae.safetensors", "vae", "loader"), 7)
     assert cands[0]["source"] == "manager" and cands[0]["xet"] is False and auto_pick(cands) == 0
+
+
+def test_a_file_of_comfy_org_is_found_whatever_its_repository_is_called():
+    """The Hub's search knows names of repositories, not of files: nothing in this file name leads to MiniMax-H3."""
+    name, repo = "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors", "Comfy-Org/MiniMax-H3"
+    path, asked = "text_encoders/" + name, []
+
+    class Api(FakeApi):
+        def list_models(self, **k):
+            if "author" not in k:
+                return []
+            asked.append(k)
+            if len(asked) == 1:
+                raise OSError("no answer")
+            return super().list_models(**k)
+
+    f = CandidateFinder(Api({(repo, path): (15, True)}, [(repo, [path], 9, False)]), fetch=lambda *a, **k: None)
+    assert f.find(ModelRef("other.safetensors", "vae", "loader"), 1) == []   # the first question fails, the next asks again
+    cands = f.find(ModelRef(name, "text_encoders", "project"), 15)
+    assert [(c["repo"], c["path"]) for c in cands] == [(repo, path)] and auto_pick(cands) == 0
+    f.find(ModelRef("more.safetensors", "vae", "loader"), 1)
+    assert len(asked) == 2 and "limit" not in asked[1]   # all repositories, asked once

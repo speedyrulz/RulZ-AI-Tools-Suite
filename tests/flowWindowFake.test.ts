@@ -12,6 +12,14 @@ const ok = <T>(r: { ok: T } | { error: string }): T => {
 }
 
 describe('the fake flow', () => {
+  it('has a Captioner that lists its models and can rent, and an older one that does neither', async () => {
+    const lists = async (f = flow): Promise<string[]> => Object.keys(ok(await f.options('training-captioner', 'caption')))
+    const kinds = async (f = flow): Promise<string[]> => (await f.facts()).apps['training-captioner'].kinds
+    expect([await lists(), await kinds()]).toEqual([['prompt', 'model'], ['caption', 'rental-end']])
+    const old = makeFakeFlow({ noRent: 'captioner' })
+    expect([await lists(old), await kinds(old)]).toEqual([['prompt'], ['caption']])
+    expect((await old.facts()).apps['rulz-trainer'].kinds).toContain('rental-end')
+  })
   it('every run is a workflow the launcher reads', async () => {
     const o = await flow.overview()
     expect(o.runs.length).toBeGreaterThanOrEqual(8)

@@ -1,6 +1,7 @@
 # Workflow pilot: plan
 
-Written 2026-12-20. Status: stage 0 is done, the owner approved the drawings on the same day. Stage 1, the
+Written 2026-12-20. Status: every stage is built and released; stage 6 came with launcher 1.65.0, where **Workflows** is on for
+everyone. What comes next is in `workflow-creator-needs.md`. How it went: stage 0 is done, the owner approved the drawings on the same day. Stage 1, the
 runner, is built (launcher 1.51.0) and described in `workflow-runner.md`. Stage 2, the apps' step commands, is built
 (launcher 1.52.0) and described in `workflow-steps.md`; they have run through the runner with pretend models only, no
 real model, GPU or rental yet. Stage 3, the window, is built (launcher 1.53.0, behind the setting **Workflows (preview)**).
@@ -8,7 +9,11 @@ Stage 5, part 1 (training and testing on a rented vast.ai machine) is built (lau
 on two rented RTX 4090 on 2026-12-27 and 2026-12-28: one run to the end, and one whose runner was ended by force during the
 training, resumed, then stopped. Both machines were deleted by the workflow, for $1.13 at most together. Not tried on a real
 machine: one that runs out of its hours, and one left stopped because a file is missing. Part 2, captioning on a rented
-machine, is not begun.
+machine, is built (launcher 1.64.0, Captioner 2.15.0). The Captioner's command was tried on four rented RTX 3090 on 2026-12-29, for
+$0.43 together: a stop during the download, a machine whose hour ran out, and one run to the end (10 pictures, 20 minutes) that
+replaced a machine that was too slow by itself. All four were deleted by the command. Not tried on a real machine: the caption
+step started from the window, a whole workflow with both rentals, and a machine that is stopped instead of deleted. Since Trainer 5.35.0
+a training machine that is far too slow is replaced as well (the rules are in `workflow-steps.md`), tried on the pretend vast.ai only.
 
 The pilot is the first step towards **RulZ AI Studio**, one app that holds every tool as a module. It builds **one
 fixed, fully automated workflow**: collect pictures, prepare them, caption them, train a LoRA on them and test it. You set it up
@@ -103,7 +108,7 @@ Each stage is shipped by itself and useful by itself.
 | 3. The window | All screens, in the new look. **Built 2026-12-21** (launcher 1.53.0, behind the setting Workflows (preview)): tested with a pretend `window.flow` and pretend steps; not yet seen in the real launcher | A look at it |
 | 4. First real run on this PC | A small set from start to finish. **Done 2026-12-25**: see "Stage 4: the first real run" below | **A yes to use the GPU**: which card, how long |
 | 5. vast.ai | Everything that rents, stops or deletes a machine; then captioning, training and testing on a rental | **A yes to rent**, with a limit |
-| 6. Release | Wiki, release, and a list of what the Workflow Creator needs | Nothing |
+| 6. Release | Wiki, release, and a list of what the Workflow Creator needs. **Done** (launcher 1.65.0): the button is on for everyone, the list is `workflow-creator-needs.md` | Nothing |
 
 Stages 2 and 3 can run side by side after stage 1.
 

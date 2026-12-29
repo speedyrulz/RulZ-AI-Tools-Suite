@@ -3,7 +3,7 @@
 import { useState } from 'react'
 import type { RentalQuestion, RunView } from '@shared/flow/window'
 import { useData } from '../data'
-import { askedOf, boxFor, costPerDay, deleteWords, lineHasCost, machineHeading, machineName, missingList, perHourText, rentedNow, saveWords, whenText, type Asked, type Box } from '../rent'
+import { askedOf, boxFor, costPerDay, deleteWords, lineHasCost, machineHeading, machineName, missingList, perHourText, rentedNow, saveWords, trainerMachine, whenText, type Asked, type Box } from '../rent'
 import { Badge, PanelCard, StatusLine, TintTile } from '../ui/parts'
 import { Dialog } from '../ui/modal'
 import { badgeIcon } from '../badges'
@@ -45,10 +45,13 @@ function NotThere({ a, busy, answer, onClose }: { a: Asked; busy: boolean; answe
   )
 }
 
-function SaveFiles({ view, a, busy, answer, onClose }: { view: RunView; a: Asked; busy: boolean; answer: (q: RentalQuestion) => void; onClose: () => void }): React.JSX.Element {
+/** Screen 15. (Exported for the tests.) */
+export function SaveFiles({ view, a, busy, answer, onClose }: { view: RunView; a: Asked; busy: boolean; answer: (q: RentalQuestion) => void; onClose: () => void }): React.JSX.Element {
   const { flow, fail } = useData()
   const words = saveWords(a, view.money!)
   const step = a.machine.step ?? view.workflow.steps.find((s) => s.type === 'job' && s.kind === 'train')?.id ?? 'train'
+  // (only the Trainer has a page that starts its machines)
+  const trainer = trainerMachine(view.workflow, a.machine)
   return (
     <Dialog
       id="save-files"
@@ -58,14 +61,16 @@ function SaveFiles({ view, a, busy, answer, onClose }: { view: RunView; a: Asked
       foot={
         <>
           <button type="button" className="rz-btn rz-btn--ghost" onClick={onClose}>Cancel</button>
-          <button type="button" className="rz-btn rz-btn--secondary" data-autofocus onClick={() => void flow.openInApp(view.id, step).then((no) => no && fail(no))}><I.ExternalLink className="rz-icon" aria-hidden />Open RulZ AI Trainer</button>
+          {trainer
+            ? <button type="button" className="rz-btn rz-btn--secondary" data-autofocus onClick={() => void flow.openInApp(view.id, step).then((no) => no && fail(no))}><I.ExternalLink className="rz-icon" aria-hidden />Open RulZ AI Trainer</button>
+            : <a className="rz-btn rz-btn--secondary" data-autofocus href={VAST_INSTANCES} target="_blank" rel="noreferrer"><I.ExternalLink className="rz-icon" aria-hidden />Open vast.ai</a>}
           <button type="button" className="rz-btn rz-btn--primary" disabled={busy} onClick={() => answer(a.end!)}><I.Download className="rz-icon" aria-hidden />Fetch the files</button>
         </>
       }
     >
       <dl className="fl-facts">
         <dt>1. Start it</dt>
-        <dd>In RulZ AI Trainer, on the Rent GPUs tab</dd>
+        <dd>{trainer ? 'In RulZ AI Trainer, on the Rent GPUs tab' : 'On vast.ai’s own Instances page'}</dd>
         <dt>2. Fetch</dt>
         <dd>Back here, once it runs. It is deleted when every file is on this PC, else it stops.</dd>
         <dt>It runs</dt>
@@ -73,7 +78,7 @@ function SaveFiles({ view, a, busy, answer, onClose }: { view: RunView; a: Asked
         <dt>It costs</dt>
         <dd>{words.costs}</dd>
         <dt>It cannot</dt>
-        <dd>Start a training or a test any more</dd>
+        <dd>{trainer ? 'Start a training or a test any more' : 'Write captions any more'}</dd>
       </dl>
       <StatusLine tone="warn">{words.warn}</StatusLine>
       <p className="fl-p fl-p--muted">Someone else may be using its GPU now. Then vast.ai cannot start it, and you can try again later.</p>

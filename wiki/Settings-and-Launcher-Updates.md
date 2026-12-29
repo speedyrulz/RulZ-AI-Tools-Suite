@@ -17,7 +17,7 @@ Open Settings with the gear button in the top bar. Most people never need to cha
 | Notify me when a job ends | A Windows notification and a line in the list behind the bell when a job ends in one of six apps, with a switch for each app. **Send a test notification** shows whether Windows lets them through. See [Job notifications](#job-notifications) | On |
 | Start with Windows | Shown while the tray is on. Starts the launcher in the tray when you sign in, without a window, so the quick-launch shortcut works right away | Off |
 | Quick-launch shortcut | A key combination that opens a small search box over any program, to start an app | None |
-| Workflows (preview) | Shows the **Workflows** button in the top bar, which opens the Workflows window. A preview, not yet tried with real models. See [Workflows](Workflows) | Off |
+| Workflows | Shows the **Workflows** button in the top bar, which opens the Workflows window. Off: only the button is hidden, a workflow that runs goes on. See [Workflows](Workflows) | On |
 | Get the latest READMEs and screenshots from GitHub | Downloads READMEs, README pictures, screenshots and icons that changed on GitHub and keeps them, so they are current without a launcher update. Off: shows the copies that came with the launcher | On |
 | Launch history | **Clear launch history** empties the record behind **Recently used** on the home page (see [Browsing](Installing-and-Updating-Apps#browsing)). Your own order is not changed. The button is grey while there is nothing to clear | Empty |
 | GitHub token | Optional. Raises the limit for asking GitHub from 60 to 5,000 times an hour. Kept encrypted on this PC | None |
@@ -255,6 +255,8 @@ At startup (if the update check is on) the launcher checks its own latest GitHub
 
 | Version | What changed |
 | --- | --- |
+| 1.65.0 | **[Workflows](Workflows) is on for everyone.** Its button is in the top bar without turning anything on, and it is no longer called a preview. **Workflows** in Settings hides the button; if you had turned the preview on and off again, it stays off. In a narrow window with **Update all** in the bar the button shows only its icon. The [Workflows](Workflows#what-has-not-been-tried-yet) page says what has not been tried on real vast.ai machines. |
+| 1.64.0 | **[Workflows (preview)](Workflows#training-on-a-rented-machine) can write the captions on a rented vast.ai machine**, on a machine of its own before the training. You choose the model and what may be rented; the spending limit has to cover both machines at their most expensive. It needs Training Captioner 2.15.0. Also fixed: when a workflow ends more than one machine, the one that still runs is ended first. |
 | 1.63.3 | **Updated description of RulZ Model Quantization Optimizer**, whose **New job** page is now a step-by-step guide. |
 | 1.63.2 | **Updated description of RulZ Model Merger**, which now also quantizes to w6a8 and mixes it with int8 and nvfp4. |
 | 1.63.1 | **Updated description of RulZ Model Quantization Optimizer**, which now also measures and mixes w6a8. |

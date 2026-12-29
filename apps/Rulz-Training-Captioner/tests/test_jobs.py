@@ -523,7 +523,7 @@ def test_options_lists_the_saved_prompts_with_their_whole_value_and_writes_nothi
     out = ran("later")
     code, lines, seconds = out["options"]
     assert code == 0 and seconds < 10 and lines[-1] == {"event": "done"}
-    got = [p for e in lines if e["event"] == "options" for p in e["lists"]["prompt"]]
+    got = [p for e in lines if e["event"] == "options" for p in e["lists"].get("prompt", [])]
     assert [p["name"] for p in got] == [p["name"] for p in config.DEFAULT_PROMPTS]  # no prompts.json: the built-in ones
     value = got[0]["value"]
     assert set(value) == {"system", "user", "temperature", "max_tokens", "max_image_side", "disable_thinking",
@@ -619,4 +619,4 @@ def test_the_vram_estimate_covers_the_files_and_the_context_and_leans_high():
 
 
 def test_rulz_jobs_json_names_the_kind():
-    assert json.loads((APP / "rulz-jobs.json").read_text(encoding="utf-8")) == {"version": 1, "kinds": ["caption"]}
+    assert json.loads((APP / "rulz-jobs.json").read_text(encoding="utf-8")) == {"version": 1, "kinds": ["caption", "rental-end"]}

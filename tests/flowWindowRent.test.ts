@@ -15,10 +15,12 @@ import { makeFakeFlow, type FakeOptions } from '../src/renderer/src/flow/fake'
 import { LIVE_PHASES } from '../src/renderer/src/flow/fake/rented'
 import { howItWent, needsUser, rentedBand, rentedTiles, rowBadge, runBadge, runCardRow, runProgressText, stepBadgeIn, stepMeta, stepValue } from '../src/renderer/src/flow/model'
 import {
-  answerer, answerLocked, askedOf, boxFor, costPerDay, deleteWords, leftLine, leftMachines, lineHasCost, machineLine, missingList, rentalRequest, rentedNow, rentedRows, requestMark, rowMachine, saveWords, settledSince, spentTile, unreadText, whenText
+  answerer, answerLocked, askedOf, boxFor, costPerDay, deleteWords, foundNone, leftLine, leftMachines, lineHasCost, machineLine, missingList, rentalRequest, rentedNow, rentedRows, requestMark, rowMachine, saveWords, settledSince, setupCostText, spentTile,
+  trainerMachine, unreadText, whenText
 } from '../src/renderer/src/flow/rent'
 import {
-  answersFromWorkflow, buildWorkflow, defaultAnswers, fieldProblems, gpusText, GPU_CHOICES, mostItCosts, noVast, problemsOf, readLimit, setupSteps, trainAsk, usdUp, type Answers, type RentAnswers
+  answersFromWorkflow, buildWorkflow, defaultAnswers, fieldProblems, fillDefaults, firstStop, gpusText, GPU_CHOICES, listFrom, LISTS, LIST_IDS, LIST_READS, listsLoading, mostItCosts, noCaptionVast, noVast, problemsOf,
+  readLimit, rentingSteps, savedAt, setupSteps, usdUp, type Answers, type Lists, type RentAnswers
 } from '../src/renderer/src/flow/workflow'
 
 const NOW = new Date(2026, 11, 25, 15, 11).getTime()
@@ -181,6 +183,198 @@ describe('where vast.ai cannot be used', () => {
     expect(stops(old, answers()).join()).toMatch(/cannot rent a machine.*Or choose This PC/)
     expect(stops(facts(), answers()).join()).not.toMatch(/vast|rent/)
     expect(stops(old, answers({}, { trainOn: 'this-pc' })).join()).not.toMatch(/rent/)
+  })
+})
+
+describe('captions on a machine of their own', () => {
+  const MODEL = { name: 'A 9B model', value: '9b-q8' }
+  const twice = (captionRent: Partial<RentAnswers> = {}, over: Partial<Answers> = {}): Answers =>
+    answers({}, { captionOn: 'vast', captionModel: MODEL, captionRent: { ...defaultAnswers().captionRent, ...captionRent }, ...over })
+  const CAP = { installed: true, version: '3.0.0', kinds: ['caption', 'rental-end'] }
+  const both = facts({ apps: { ...APPS, 'training-captioner': CAP } })
+  const ready = (data: unknown[]): { state: 'ready'; data: never[] } => ({ state: 'ready', data: data as never[] })
+  const lists = (over: Partial<Lists> = {}): Lists => ({ caption: ready([saved('a')]), model: ready([MODEL]), train: ready([saved('b')]), test: ready([saved('c')]), ...over })
+  const of = (id: string, a: Answers, f: Facts, l = lists()): string[] => problemsOf(a, f, l).filter((p) => p.step === id && p.level === 'stop').map((p) => p.text)
+
+  it('are a step the launcher takes: its own numbers, the model with them, and the machine deleted by the step itself', () => {
+    const w = buildWorkflow(twice())
+    expect(step(w, 'caption').where).toEqual({
+      place: 'vast', rental: { gpus: ['RTX 4090', 'RTX 5090'], pricePerHour: 0.8, hours: 2, diskGb: 60, mostTraffic: 1, lookHours: 6, mostCost: 0, then: 'delete', model: MODEL }
+    })
+    expect(step(w, 'caption').settings).toEqual({ prompt: saved('a'), trigger: 'mira_v1' })
+    expect(step(w, 'train').where).toEqual(step(buildWorkflow(answers()), 'train').where)
+    expect(readWorkflow(plain(w))).toEqual(plain(w))
+    expect(rentingSteps(w).map((x) => [x.step.id, x.n])).toEqual([['caption', 4], ['train', 7]])
+    // without the training, too
+    const alone = buildWorkflow(twice({}, { trainOn: 'this-pc' }))
+    expect(rentingSteps(alone).map((x) => x.step.id)).toEqual(['caption'])
+    expect(readWorkflow(plain(alone))).not.toBeNull()
+    expect(approveRent(alone, 3)).toMatchObject({ limit: 3, rentals: { caption: { model: MODEL } } })
+    // with no model it cannot be approved
+    expect(approveRent(buildWorkflow(twice({}, { captionModel: null })), 100)).toEqual(expect.any(String))
+  })
+  it('the limit covers both machines at their most expensive, to the cent', () => {
+    const w = buildWorkflow(twice())
+    expect(usdUp(mostItCosts(w)!)).toBe('$10.80')
+    expect(readLimit(w, '10.80')).toEqual({ limit: 10.8, reason: null })
+    expect(readLimit(w, '10.79')).toEqual({ limit: null, reason: 'That is less than the $10.80 the rented machines can cost together. Type a higher limit, or go back and rent for less.' })
+    for (const [price, hours, data] of [['0.33', '1.7', '0.07'], ['0.799', '0.3', '0.333'], ['1.01', '2', '0']]) {
+      const v = buildWorkflow(twice({ price, hours, data }))
+      const enough = Math.round(Number(usdUp(mostItCosts(v)!).slice(1)) * 100)
+      for (const [cents, ok] of [[enough - 1, false], [enough, true]] as const) {
+        expect(typeof approveRent(v, cents / 100) !== 'string', `${price} ${cents}`).toBe(ok)
+        expect(readLimit(v, (cents / 100).toFixed(2)).reason === null, `${price} ${cents}`).toBe(ok)
+      }
+    }
+    expect(setupCostText(rentingSteps(w))).toBe(
+      'Captioning: 2 hours and 30 minutes to fetch the files at $0.80, plus $1.00 for data. Training and test: 8 hours and 30 minutes to fetch the files at $0.80, plus $1.00 for data. How long the other steps take is not known yet.')
+    expect(setupCostText(rentingSteps(buildWorkflow(answers())))).toBe('8 hours and 30 minutes to fetch the files at $0.80, plus $1.00 for data. How long the other steps take is not known yet.')
+  })
+  it('each box is named by its own id, and only where it counts', () => {
+    for (const [rent, id] of [[{ price: '0' }, 'captionRentPrice'], [{ hours: 'x' }, 'captionRentHours'], [{ disk: '1.5' }, 'captionRentDisk'], [{ data: '-1' }, 'captionRentData'], [{ look: '169' }, 'captionRentLook']] as const) {
+      expect(Object.keys(fieldProblems(twice(rent)))).toEqual([id])
+      expect(Object.keys(fieldProblems(twice(rent, { captionOn: 'this-pc' })))).toEqual([])
+    }
+    // the same number wrong in both: each says whose it is, and with one box nobody has to
+    const wrong = twice({ price: '0' }, { rent: { ...RENT, price: '0' } })
+    expect(of('caption', wrong, both)).toEqual(['Captioning: Highest price is a number above 0, up to 100.'])
+    expect(of('train', wrong, both)).toEqual(['Training: Highest price is a number above 0, up to 100.'])
+    expect(of('train', { ...wrong, captionOn: 'this-pc' }, both)).toEqual(['Highest price is a number above 0, up to 100.'])
+    const at = (a: Answers): string[] => setupSteps(a, []).filter((s) => ['caption', 'train', 'test'].includes(s.id)).map((s) => s.ticket)
+    expect(at(twice())).toEqual(['vast.ai', 'vast.ai', 'vast.ai'])
+    expect(at(twice({}, { trainOn: 'this-pc' }))).toEqual(['vast.ai', 'This PC', 'This PC'])
+  })
+  it('an older Captioner cannot be chosen for it, with the sentence the Trainer has too', () => {
+    const TOO_OLD = 'This Rulz Training Captioner cannot rent a machine for a workflow yet. Update it first.'
+    const old = facts({ apps: { ...APPS, 'training-captioner': { ...CAP, kinds: ['caption'] } } })
+    expect(noVast(both, 'training-captioner')).toBeNull()
+    expect(noVast(old, 'training-captioner')).toBe(TOO_OLD)
+    expect(noVast(facts(), 'training-captioner')).toMatch(/^Install Rulz Training Captioner first/)
+    // the Trainer has nothing to do with it, nor the other way round
+    expect(noVast(old)).toBeNull()
+    expect(noCaptionVast(old, lists())).toBe(TOO_OLD)
+    expect(noCaptionVast(both, lists())).toBeNull()
+    // no list of models at all, or an empty one
+    expect(noCaptionVast(both, lists({ model: listFrom({ ok: { prompt: [] } }, 'model') }))).toBe(TOO_OLD)
+    expect(noCaptionVast(both, lists({ model: listFrom({ ok: { prompt: [], model: [] } }, 'model') }))).toBe(TOO_OLD)
+    expect(of('caption', twice(), old)).toEqual([`${TOO_OLD} Or choose This PC for captioning.`])
+    expect(of('caption', twice({}, { captionOn: 'this-pc' }), old)).toEqual([])
+    // no answer at all: said once, by the prompts
+    const none = { state: 'error', message: 'It did not answer.' } as const
+    expect(noCaptionVast(both, lists({ caption: none, model: none }))).toBeNull()
+    expect(of('caption', twice(), both, lists({ caption: none, model: none }))).toEqual(['It did not answer.'])
+    expect(noCaptionVast(both, listsLoading())).toBeNull()
+  })
+  it('nothing starts without a model; the first of the list is taken, and one of an earlier workflow stays', () => {
+    expect(firstStop(problemsOf(twice(), both, lists()))).toMatchObject({ step: 'collect' })
+    expect(of('caption', twice(), both)).toEqual([])
+    expect(of('caption', twice({}, { captionModel: null }), both, listsLoading())).toEqual(['The list of models is still being read.'])
+    expect(of('caption', twice({}, { captionModel: null }), both)).toEqual(['Choose a model from the list.'])
+    const two = lists({ model: ready([MODEL, { name: 'Another', value: 'x' }]) })
+    expect(fillDefaults(twice({}, { captionModel: null }), both, two).captionModel).toEqual(MODEL)
+    const earlier = { name: 'An older one', value: 'old' }
+    expect(fillDefaults(twice({}, { captionModel: earlier }), both, two).captionModel).toEqual(earlier)
+    // it has to be in the list as it is now: neither a model that is gone, nor another one by its name, nor one while the list is read
+    const gone = ['The model of that run is not in the list any more. Choose one from the list.']
+    expect(of('caption', twice({}, { captionModel: earlier }), both, two)).toEqual(gone)
+    const other = { ...MODEL, value: 'something else' }
+    expect(fillDefaults(twice({}, { captionModel: other }), both, two).captionModel).toEqual(other)
+    expect(of('caption', twice({}, { captionModel: other }), both, two)).toEqual(gone)
+    expect([savedAt([MODEL], MODEL), savedAt([MODEL], other), savedAt([MODEL], null)]).toEqual([0, -1, -1])
+    expect(of('caption', twice(), both, listsLoading())).toEqual(['The list of models is still being read.'])
+    // the same model under a new name
+    expect(fillDefaults(twice({}, { captionModel: { ...MODEL, name: 'Its old name' } }), both, two).captionModel).toEqual(MODEL)
+  })
+  it('the prompts and the models come with one question to the Captioner', () => {
+    expect([...LIST_IDS].sort()).toEqual(Object.keys(LISTS).sort())
+    for (const ids of LIST_READS) expect(new Set(ids.map((id) => `${LISTS[id].app} ${LISTS[id].kind}`)).size).toBe(1)
+    expect(new Set(LIST_READS.map(([id]) => `${LISTS[id].app} ${LISTS[id].kind}`)).size).toBe(LIST_READS.length)
+    const answer = { ok: { prompt: [saved('a')], model: [MODEL] } }
+    expect(LIST_READS[0].map((id) => listFrom(answer, id))).toEqual([ready([saved('a')]), ready([MODEL])])
+  })
+  it('an earlier workflow gives both boxes and the model back; one from before this leaves them as they are', () => {
+    const a = twice({ gpus: ['RTX 3090'], price: '0.45', hours: '1.5', disk: '80', data: '0', look: '2' })
+    const back = answersFromWorkflow(buildWorkflow(a))
+    expect(back.captionRent).toEqual({ gpus: ['RTX 3090'], price: '0.45', hours: '1.5', disk: '80', data: '0.00', look: '2' })
+    expect([back.captionOn, back.captionModel, back.trainOn, back.rent]).toEqual(['vast', MODEL, 'vast', answersFromWorkflow(buildWorkflow(answers())).rent])
+    expect(JSON.stringify(back)).not.toMatch(/limit/i)
+    const old = answersFromWorkflow(buildWorkflow(answers()), a)
+    expect([old.captionOn, old.captionRent, old.captionModel]).toEqual(['this-pc', a.captionRent, MODEL])
+    expect(answersFromWorkflow(buildWorkflow(answers())).captionRent).toEqual(defaultAnswers().captionRent)
+  })
+})
+
+describe('a run with two machines, one after the other', () => {
+  const line = (v: RunView): string => machineLine(v, rentedNow(v), NOW)!.text
+  it('while it writes the captions: the step, its number and its own numbers, not those of the training', async () => {
+    const at = async (machine: (typeof LIVE_PHASES)[number]): Promise<RunView> => view(fake({ machine, captions: true }), 'mira_v1')
+    for (const machine of LIVE_PHASES) {
+      const v = await at(machine)
+      expect(readWorkflow(plain(v.workflow)), machine).not.toBeNull()
+      expect(rentedNow(v), machine).toMatchObject({ phase: machine, n: machine === 'held' ? 7 : 4 })
+    }
+    expect(line(await at('before'))).toBe('Nothing is rented yet. A machine is rented when step 4 starts, and another one when step 7 starts.')
+    expect(line(await at('looking'))).toMatch(/^Nothing is rented yet\. It looks for one RTX 4090 or 5090 for captioning at \$0\.80/)
+    expect(line(await at('asked'))).toMatch(/^vast\.ai was asked for one RTX 4090 for captioning at/)
+    expect(line(await at('running'))).toMatch(/^RTX 4090, number 31415926, is rented for captioning and costs \$0\.74 per hour\./)
+    expect(line(await at('ending'))).toMatch(/still costs \$0\.74 per hour/)
+    // the captions are no training: the tile of the training stays away
+    expect(rentedTiles(await at('running'), rentedNow(await at('running')))!.first).toBeNull()
+    const v = await at('before')
+    const caption = step(v.workflow, 'caption')
+    expect([stepValue(v, caption, 3), stepMeta(v, caption)]).toEqual(['vast.ai', 'On vast.ai, at most $0.80 per hour'])
+  })
+  it('between the two: the first is gone, and the next one is rented later', async () => {
+    const v = await view(fake({ odd: true }), 'nele_v1')
+    expect(v.shown).toBe('waiting-for-you')
+    expect(rentedNow(v)).toMatchObject({ phase: 'before', n: 7, what: 'the training' })
+    expect(line(v)).toBe('Another machine is rented when step 7 starts.')
+    expect(rowMachine(rentedNow(v))).toBeUndefined()
+    // working again: nothing is said to be left, and nothing claims that nothing was ever rented
+    const on: RunView = { ...v, alive: true, shown: 'working', state: { ...v.state, status: 'working', step: 'check' } }
+    expect(line(on)).toBe('No machine is rented now. Another machine is rented when step 7 starts.')
+    const looks: RunView = { ...on, state: { ...on.state, step: 'train', steps: { ...on.state.steps, 'look-captions': { ...on.state.steps['look-captions'], state: 'done' }, check: { ...on.state.steps.check, state: 'done' }, train: { ...on.state.steps.train, state: 'running', attempt: 1 } } } }
+    expect(rentedNow(looks)).toMatchObject({ phase: 'looking', n: 7 })
+    expect(line(looks)).toMatch(/^No new machine is rented yet\. It looks for one RTX 4090 or 5090 for the training at/)
+  })
+  it('a machine with captions that are only on it: its own words, and the list of runs asks for a look', async () => {
+    const flow = fake({ odd: true })
+    const v = await view(flow, 'runa_v1')
+    expect(rentedNow(v)).toMatchObject({ phase: 'left', n: 4 })
+    expect(rentedBand(v, rentedNow(v), NOW)!.heading).toBe('The captions are not all here')
+    expect(stepMeta(v, step(v.workflow, 'caption'))).toBe('On vast.ai · last seen at 180 of 240')
+    expect((await flow.overview()).runs.find((r) => r.name === 'runa_v1')!.machine).toBe('left')
+  })
+  it('its captions are done and its machine is gone: nothing says that it looks for one', async () => {
+    const v = await view(fake({ machine: 'looking', captions: true }), 'mira_v1')
+    const at = (done: number): RunView => ({ ...v, state: { ...v.state, steps: { ...v.state.steps, caption: { ...v.state.steps.caption, progress: { done, total: 240 } as StepStateV['progress'] } } } })
+    expect([rentedNow(at(239)).phase, rentedNow(at(240)).phase]).toEqual(['looking', 'none'])
+  })
+  it('a stopped caption machine that is left does not hide what a later step needs', async () => {
+    const v = await view(fake({ odd: true }), 'runa_v1')
+    const with_ = (shown: RunView['shown'], over: Record<string, object>): RunView => ({
+      ...v, shown, state: { ...v.state, status: shown as RunView['state']['status'], steps: Object.fromEntries(v.workflow.steps.map((s) => [s.id, { ...v.state.steps[s.id], state: 'done', error: null, ...over[s.id] }])) as RunView['state']['steps'] }
+    })
+    // the user is waited for: the page says so, and the line still says what the machine costs
+    const looks = with_('waiting-for-you', { 'look-captions': { state: 'waiting-for-you' } })
+    expect([rentedNow(looks).phase, rentedBand(looks, rentedNow(looks), NOW)]).toEqual(['left', null])
+    expect(line(looks)).toMatch(/per day/)
+    // no machine for the training: what can be done about that is offered
+    const none = with_('failed', { train: { state: 'failed', attempt: 1, error: { code: 'no-offer', message: 'No machine fits.' } }, test: { state: 'waiting' } })
+    expect(foundNone(none, rentedNow(none))).toEqual(rentalAsk(step(none.workflow, 'train')))
+    expect(rentedBand(none, rentedNow(none), NOW)!.heading).toMatch(/^No machine was found/)
+    expect(rowMachine(rentedNow(none))).toBe('left')
+    // with its own machine left it is about that one
+    expect(foundNone(v, rentedNow(v))).toBeNull()
+  })
+  it('the result names what each was rented for', async () => {
+    const rows = howItWent(await view(fake({ odd: true }), 'vera_v1'), 4).filter((r) => r.label === 'Rented').map((r) => r.text)
+    expect(rows).toEqual([expect.stringMatching(/^One RTX 4090 for captioning, 40 min, deleted at /), expect.stringMatching(/^One RTX 4090 for the training, 1 h 20 min, deleted at /)])
+  })
+  it('the app that has a machine: by its step, else by its label', () => {
+    const w = buildWorkflow(answers({}, { captionOn: 'vast', captionModel: saved('m') }))
+    const of = (step: string | null, label: string): boolean => trainerMachine(w, { step, label })
+    expect([of('train', 'x'), of('caption', 'x'), of(null, 'rulz-trainer-00000001'), of(null, 'rulz-cap-00000001'), of(null, 'other')]).toEqual([true, false, true, false, false])
   })
 })
 
@@ -591,7 +785,7 @@ describe('the screens', () => {
   let ui: Record<string, Any>
   beforeAll(async () => {
     vi.stubGlobal('document', { visibilityState: 'visible' })
-    const files = ['data.tsx', 'screens/Approve.tsx', 'screens/Machines.tsx', 'screens/Panels.tsx', 'screens/RunPage.tsx', 'screens/Result.tsx']
+    const files = ['data.tsx', 'screens/SetUp.tsx', 'screens/Approve.tsx', 'screens/Machines.tsx', 'screens/Panels.tsx', 'screens/RunPage.tsx', 'screens/Result.tsx']
     ui = Object.assign({}, ...(await Promise.all(files.map((f) => import(/* @vite-ignore */ `${at}/${f}`))))) as Record<string, Any>
   })
   const draw = (part: string, props: Record<string, unknown>): string =>
@@ -610,6 +804,68 @@ describe('the screens', () => {
     const html = draw('Approve', { answers: answers({}, { trainOn: 'this-pc' }), facts: facts(), onClose: () => undefined })
     expect(html).not.toMatch(/id="limit"|vast\.ai/)
     expect(/<button[^>]*rz-btn--primary[^>]*>/.exec(html)![0]).not.toMatch(/disabled/)
+  })
+  it('Approve with two machines: each with its step and its numbers, what leaves this PC for it, and the sum', () => {
+    const a = answers({}, { captionOn: 'vast', captionModel: { name: 'A 9B model', value: '9b-q8' } })
+    const html = draw('Approve', { answers: a, facts: facts(), onClose: () => undefined })
+    for (const text of [
+      'Collect, prepare and check', 'Caption, on a machine of its own with an RTX 4090 or 5090', 'A 9B model, which the machine downloads', '2 hours of work', 'At most $3.00 for this machine',
+      'Smaller copies of up to 300 pictures, under numbers instead of their file names, and the prompt with the trigger word.',
+      'Train and test, on one machine with an RTX 4090 or 5090', '8 hours of work', 'At most $7.80 for this machine', 'the training config', '60 GB or 100 GB disk', '$10.80'
+    ]) expect(html).toContain(text)
+    // (the same size twice is said once)
+    expect(draw('Approve', { answers: { ...a, captionRent: { ...a.captionRent, disk: '100' } }, facts: facts(), onClose: () => undefined })).toMatch(/and its 100 GB disk costs/)
+    // captions alone: nothing of the training leaves this PC
+    const alone = draw('Approve', { answers: { ...a, trainOn: 'this-pc' }, facts: facts(), onClose: () => undefined })
+    expect(alone).toContain('Collect, prepare, check, train and test')
+    expect(alone).toContain('$3.00')
+    expect(alone).not.toMatch(/the training config|In all|Train and test, on/)
+    expect(draw('Approve', { answers: answers(), facts: facts(), onClose: () => undefined })).not.toMatch(/Caption, on|Smaller copies|In all/)
+  })
+  it('Set up: the caption card has the choice and the same box as the training, each with its own ids', () => {
+    const ready = (data: unknown[]): object => ({ state: 'ready', data })
+    const lists = { caption: ready([saved('a')]), model: ready([{ name: 'A 9B model', value: '9b' }]), train: ready([saved('b')]), test: ready([saved('c')]) }
+    const apps = { ...APPS, 'training-captioner': { installed: true, version: '3.0.0', kinds: ['caption', 'rental-end'] } }
+    const setUp = (over: Partial<Answers>, f: Facts = facts({ apps }), l: object = lists): string => draw('SetUp', { answers: answers({}, over), setAnswers: () => undefined, lists: l, facts: f, onStart: () => undefined })
+    const card = (html: string, id: string): string => html.split('<section ').find((x) => x.includes(`id="card-${id}"`))!
+    const model = { captionOn: 'vast', captionModel: { name: 'A 9B model', value: '9b' } } as const
+    const html = setUp(model)
+    for (const [id, set] of [['caption', 'captionRent'], ['train', 'rent']]) {
+      for (const part of ['Gpu', 'Price', 'Hours', 'Disk', 'Data', 'Look']) expect(card(html, id).split(`id="${set}${part}"`), `${set}${part}`).toHaveLength(2)
+    }
+    // the box is the very same but for its ids and values
+    const box = (x: string, set: string): string => /<div class="fl-rent".*$/s.exec(x)![0].split('</section>')[0].replaceAll(new RegExp(`"${set}(?=[A-Z-])`, 'g'), '"SET').replaceAll(/ value="[^"]*"/g, '')
+    expect(box(card(html, 'caption'), 'captionRent')).toBe(box(card(html, 'train'), 'rent'))
+    expect(card(html, 'caption')).toMatch(/id="model".*A 9B model/s)
+    expect(html).toContain('$10.80')
+    expect(new Set([...html.matchAll(/ id="([^"]+)"/g)].map((m) => m[1])).size).toBe([...html.matchAll(/ id="([^"]+)"/g)].length)
+    // on this PC neither
+    expect(card(setUp({}), 'caption')).not.toMatch(/id="model"|fl-rent/)
+    // an older Captioner: greyed out, with the reason; the training can still be rented for
+    const old = card(setUp({}, facts({ apps: { ...apps, 'training-captioner': { ...apps['training-captioner'], kinds: ['caption'] } } })), 'caption')
+    expect(old).toMatch(/This Rulz Training Captioner cannot rent a machine for a workflow yet\. Update it first\./)
+    expect(html).not.toMatch(/runs on this PC so far|cannot rent/)
+  })
+  it('saving the files of a caption machine leads to vast.ai, never to the Trainer', async () => {
+    const box = async (name: string, over: Partial<RentalView> = {}): Promise<string> => {
+      const v = await view(fake({ odd: true }), name)
+      const m = { ...v.money!, rentals: v.money!.rentals.map((r) => ({ ...r, ...over })) }
+      return draw('SaveFiles', { view: { ...v, money: m }, a: askedOf(m)[0], busy: false, answer: () => undefined, onClose: () => undefined })
+    }
+    for (const html of [await box('runa_v1'), await box('runa_v1', { step: null })]) {
+      expect(html).toContain('On vast.ai’s own Instances page')
+      expect(html).toMatch(/<a [^>]*href="https:\/\/cloud\.vast\.ai\/instances\/"/)
+      expect(html).not.toMatch(/RulZ AI Trainer|a training/)
+    }
+    const trained = await box('ivo_v1')
+    expect(trained).toMatch(/In RulZ AI Trainer, on the Rent GPUs tab/)
+    expect(trained).toMatch(/Open RulZ AI Trainer/)
+  })
+  it('between two machines the page says that none is left and that another is rented later', async () => {
+    const html = page(await view(fake({ odd: true }), 'nele_v1'))
+    expect(html).toMatch(/Another machine is rented when step 7 starts\./)
+    expect(html).toMatch(/No rentals left\. vast\.ai was asked at/)
+    expect(primaries(html)).toEqual(['Review'])
   })
   it('the panels of a machine: one primary button, and vast.ai opens as any outside link', async () => {
     const primary = (html: string): number => html.split('rz-btn--primary').length - 1
@@ -727,6 +983,7 @@ describe('the screens', () => {
       const flow = fake({ machine, odd: true })
       for (const r of (await flow.overview()).runs) expect(primaries(page(await view(flow, r.name))).length, `${r.name}, ${machine}`).toBeLessThanOrEqual(1)
     }
+    for (const machine of LIVE_PHASES) expect(primaries(page(await view(fake({ machine, captions: true }), 'mira_v1'))).length, `captions, ${machine}`).toBeLessThanOrEqual(1)
     // a look that waits, with a machine of an earlier try left
     const juno = await view(fake(), 'juno_v1')
     const two = await view(fake({ odd: true }), 'two_v1')
@@ -735,6 +992,7 @@ describe('the screens', () => {
   it('Help says what can be rented, not that it comes later', () => {
     const html = draw('Help', { onClose: () => undefined })
     expect(html).toMatch(/can run on a machine rented on vast\.ai/)
+    expect(html).toMatch(/so can captioning/)
     expect(html).not.toMatch(/later version/)
   })
   it('a test that used the machine of its training is not offered again', async () => {
@@ -750,5 +1008,5 @@ describe('the screens', () => {
 
 it('usd and usdUp agree on whole cents', () => {
   for (let c = 0; c < 2000; c++) expect(usdUp(c / 100)).toBe(usd(c / 100))
-  expect(trainAsk(buildWorkflow(answers({}, { trainOn: 'this-pc' })))).toBeNull()
+  expect(rentingSteps(buildWorkflow(answers({}, { trainOn: 'this-pc' })))).toEqual([])
 })

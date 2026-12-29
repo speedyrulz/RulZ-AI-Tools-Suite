@@ -208,7 +208,8 @@ parent, since Windows hands process ids out again. Each is ended by id, start ti
 
 ## Rented machines
 
-Steps of the kinds `train` and `lora-test` may have `"place": "vast"`; any other is refused. **The runner never rents, stops
+Steps of the kinds `caption`, `train` and `lora-test` may have `"place": "vast"`; any other is refused. `caption` and `train` rent
+a machine of their own each, one after the other; `lora-test` may use the training's. **The runner never rents, stops
 or deletes a machine itself.** The app's command rents for its step, and the runner starts the same app once more as
 `rental-end` to end it. The runner's own client for vast.ai (`vastList.ts`) knows `GET` and two addresses: the list of the
 machines, and one machine. A test of the built program holds it to that.
@@ -220,10 +221,20 @@ machines, and one machine. A test of the built program holds it to that.
   every start that may rent, the runner compares the two with each other and with `workflow.json`. One missing, or any
   difference: nothing is rented. The run folder may come from elsewhere; the copy cannot. The request file of the step is
   compared too, right before the start: it must be what `workflow.json` and the state give now, in everything but `mostCost`.
+- The limit must be at least the **sum** of the most that every machine of the workflow can cost (`worstOfAll`), so that captions
+  are not paid for and the training then finds no money left. That is asked once, when the limit is typed. The comparison before a start
+  asks for each machine alone, as before, so workflows that an older launcher approved stay approved.
+- `where.rental` of `caption` also names the `model` its machine downloads, `{ name, value }` as the Captioner's `options` gave
+  it. It is part of what is approved and compared. What the value means is the Captioner's business: the launcher only refuses one
+  that names a file of this PC and did not come from the app.
 - The most a machine can cost is **price x (hours + 30 minutes) + `mostTraffic`**. Before there is an offer the price is the
   highest that was approved; after that the numbers of the rental count, with the highest price that was ever told. vast.ai's
   price per hour has the disk in it. What a *stopped* machine costs for its disk is shown per day and is not part of the limit.
 - `mostCost` is the limit, less what was spent and what is committed, over **every** rental of the workflow, deleted ones too.
+  Nothing is kept back for a later step that rents: a caption step that rents a second machine, after a Resume or in place of one
+  that was too slow, may use money
+  the training was meant to have, and the training is then refused with `over-limit`. The limit itself is never passed.
+  (Keeping it back would refuse a plain stop and resume whenever the limit is exactly the sum that was asked for.)
   It is worked out before every start of the command, also after a crash, and written into its request: the one number there that changes.
   In `workflow.json` it is 0. What is not known never counts as 0: then nothing is rented.
 - What was counted as spent for a machine never becomes less (`last` in its note). When the clock was set back by more than 5
@@ -249,6 +260,11 @@ A `job.json` that cannot be read settles nothing (`unread`), and neither does `s
 and cannot be listed: nothing is rented, and the workflow becomes `failed` and says so.
 A step's job counts as over when all its rentals are settled, also when its own `job.json` could not learn of that.
 
+Only the app that rented a machine can end it. That is the app of the step that rented it. When that step is not known (its notes
+are all that is left), the start of the label says it: `rulz-cap-` is the Captioner, `rulz-trainer-` the Trainer (`appOfLabel`).
+Any other label goes to the app that rents, when the workflow has only one such app; else nobody is asked, the machine
+stays open and the error says why. Machines of two apps are never in one `rental-end`.
+
 ### When a machine is ended
 
 | When | What |
@@ -257,6 +273,8 @@ A step's job counts as over when all its rentals are settled, also when its own 
 | Before a step begins | Every open machine that does not belong to this step, also one that this very step handed over after a Stop. So there is never a second one |
 | At the start of the launcher, 10 seconds in, then every half hour | See below |
 
+- The machine of the captions is never held: it is ended before a review of the captions waits for the user, and before the training
+  rents its own. A stopped one, with captions that are only on it, does not keep Resume from going on: the Captioner writes those again.
 - A machine that is **held** goes only to the very next step, the test, which gets its start key in `use`. A pause waits until
   that test is done. The first check of the test has `"later"` there. A Stop or Close between the training and the test ends the
   machine while it still runs, so it can be deleted as approved.
@@ -300,13 +318,18 @@ error of vast.ai is never quoted.
 ### What the window shows
 
 The Workflows window works nothing out itself: `money` of a run (`flowMoney.ts`) has every amount, and the most a new workflow can
-cost is `worstOf` of what may be rented. An amount is shown rounded **up** to a cent, so typing what is shown is always enough.
+cost is `worstOfAll`, the sum over what may be rented. An amount is shown rounded **up** to a cent, so typing what is shown is always enough.
 
-- **Set up.** Only the training chooses between this PC and vast.ai. Its test runs in the same place: the training is `hold`, the
-  test `{ use: 'step:train', then: 'delete' }`. vast.ai is greyed out, with the reason, where `Facts.noRent` is set (not the installed
-  launcher) or when the Trainer's command has no `rental-end`.
-- **Approve.** The field for the limit starts empty and lives only in that box: it is in no draft and never suggested. Approve and start
+- **Set up.** Captioning and the training each choose between this PC and vast.ai, with their own box of what may be rented. The test runs
+  where the training does: the training is `hold`, the test `{ use: 'step:train', then: 'delete' }`. The captions are `delete`, and
+  their card also has the model. Its list is `model` in the same answer of `options` that has the prompts, so the Captioner is asked once.
+  vast.ai is greyed out, with the reason, where `Facts.noRent` is set (not the installed launcher), when the command of that step's app has no
+  `rental-end`, and for captions when the Captioner lists no model.
+- **Approve.** Each machine with its step, its numbers and what leaves this PC for it, then the most they can cost together. The field for the limit starts empty and lives only in that box: it is in no draft and never suggested. Approve and start
   works once `approveRent` takes the amount.
+- **Which step a machine is for:** with two steps that rent, the page goes by the step of the machine it speaks of, else by the next step that
+  rents (`rentedNow`), and says "for captioning" or "for the training". Between the two, "Another machine is rented when step 7
+  starts" stands beside what is known to be left.
 - **While it runs:** the search and for how long at most it lasts (when this search began is in no file), the machine, its price, what
   was spent at most, and when its own timer ends it. `timerEndsAt` is null until that timer is known to run; until then the page
   says to keep this PC on. While machines are being ended it names those of `state.end.keys`, and beside them any other that is left.
@@ -322,7 +345,8 @@ cost is `worstOf` of what may be rented. An amount is shown rounded **up** to a 
 - **Every step done, the machine not ended:** the workflow is `failed` with `after: 'done'`. Its result can be opened all the same,
   and `RunRow.allDone` lets the list say so.
 - **Questions** are sent back with their own values, once: a question stays locked until `handled` of the run changes. Delete anyway and
-  It is not there ask first in a box that names the machine. A stopped machine is only ever started by the user, in the Trainer.
+  It is not there ask first in a box that names the machine. A stopped machine is only ever started by the user: one of the training in the Trainer, one of the
+  captions on vast.ai's own Instances page, since the Captioner has no page for it (`trainerMachine`).
 - **Lists.** `RunRow.machine` says what a run still has to do with a machine: `ending`, `left`, `unclear`, `unread`, `none-found` or
   `closed-left`. All but the first and the last put it under "Waiting for you". `closed-left` is a quiet word on a run that was closed
   anyway while vast.ai still listed a machine. A plain Close can end that way too, with a machine that was deleted and is still listed
@@ -395,8 +419,8 @@ next one.
 
 ## Not yet
 
-- **Captions on vast.ai.** A `caption` step with `"place": "vast"` is refused at the start.
-- **`rental-end` in the Trainer.** Until its `rulz-jobs.json` names that kind, a step on vast.ai is refused with "Update RulZ AI Trainer first."
+- **An app without `rental-end`.** Until the `rulz-jobs.json` of the Trainer or the Captioner names that kind, a step of that app on vast.ai is refused
+  with "Update RulZ AI Trainer first." or the same for the Captioner.
 
 ## Tests
 
@@ -409,3 +433,4 @@ lock tests use real processes on Windows.
 For rented machines there is a pretend vast.ai (`tests/flow/vast.ts`) and a pretend app that rents there; no test can reach a
 network. The runner is ended at every save, start, request to vast.ai and pause, with its command ending or living on, and carried on by
 the next runner or by one with `--ends-only` first, also when that one cannot end a machine or reach vast.ai, or `state.json` is gone: no machine is forgotten, and there are never two at once.
+The same is done for a workflow that rents for its captions and again for its training (`vastTwice.test.ts`).

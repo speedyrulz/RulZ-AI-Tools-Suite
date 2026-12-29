@@ -799,9 +799,10 @@ class SendManager:
                 s["state"] = "going"
         self._mut(sid, change)
 
-    def _fail(self, sid: str, text: str, stop: bool = True, step: str | None = None) -> None:
+    def _fail(self, sid: str, text: str, stop: bool = True, step: str | None = None, late: bool = False) -> None:
         """The send can't go on. A setup that failed stops the instance when this app rented or started it and the
-        choice is not "leave running" (never destroys it: rule 5), unless something else is running there."""
+        choice is not "leave running" (never destroys it: rule 5), unless something else is running there. `late`: only
+        because the step's time was over, which a workflow takes for a slow machine (kept as the send's `late`)."""
         first = []
 
         def change(s):
@@ -809,6 +810,8 @@ class SendManager:
                 return
             first.append(True)
             s["failed_step"] = step or s["step"]
+            if late and s.get("flow"):  # (a send made by hand can be tried again: it would keep the mark)
+                s["late"] = s["failed_step"]
             row = s["steps"].get(s["failed_step"])
             if row is not None and row["state"] != "done":
                 row.update(state="failed", ended=self.now())
@@ -1340,6 +1343,7 @@ class SendManager:
                 "run": s["run"], "entry": s["entry"],
                 "countdown": None if not s.get("countdown_at") else max(0, round(s["countdown_at"] - now)),
                 "action": s.get("action"), "result": s.get("result") or "", "press": s.get("press"),
+                **({"late": s["late"]} if s.get("late") else {}),
                 **({"flow": self._flow_view(s)} if s.get("flow") else {})}
 
     def cancel(self, sid: str, instance_action: str = "keep") -> dict:
@@ -2067,7 +2071,8 @@ class SendManager:
             return
         text = f"vast.ai says: {row['status']}" if row else "waiting for vast.ai to list it"
         if self._late(s, "boot"):
-            self._fail(sid, "The instance did not start within 25 minutes.", step="boot")
+            self._fail(sid, "The instance did not start within 25 minutes.", step="boot",
+                       late=self._rows_ok)  # (a list that cannot be read says nothing about the machine)
             return
         self._note(sid, text, waiting=True)
 
@@ -2113,6 +2118,14 @@ class SendManager:
             return
         self._note(sid, f"waiting for ssh: {error}", waiting=True)
 
+    def _ssh_answers(self, iid) -> bool:
+        """ssh gets in now, whatever is installed there yet (a snapshot needs the Trainer's folder and its packages). No:
+        this PC may have no network, which says nothing about the machine."""
+        try:
+            return self.fleet.remote_for(self._fleet_inst(iid)).run("true", in_folder=False, timeout=30).returncode == 0
+        except (remote.Unreachable, SystemExit, OSError, subprocess.SubprocessError):
+            return False
+
     def _join(self, s: dict) -> None:
         """The rental joins the Fleet once vast says it runs and ssh answers (amendment 10). A rented instance is
         reserved for its send from now; an existing one only while it uploads and queues."""
@@ -2139,7 +2152,8 @@ class SendManager:
             self._advance(sid, "setup", "RulZ AI Trainer " + str(snap["trainer"]["version"]))
             return
         if self._late(s, "setup"):
-            self._fail(sid, "RulZ AI Trainer was not ready on the instance within 45 minutes.", step="setup")
+            self._fail(sid, "RulZ AI Trainer was not ready on the instance within 45 minutes.", step="setup",
+                       late=bool(snap.get("ok")) or self._ssh_answers(s["instance"]))
             return
         self._watch(s)
         text = "waiting for RulZ AI Trainer to be installed and its WebUI to start"

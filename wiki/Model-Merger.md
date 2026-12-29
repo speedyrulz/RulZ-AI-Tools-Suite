@@ -776,6 +776,8 @@ Notes on the app's own server: GPU numbers, custom node packs, memory, extra opt
 
 ## Recent versions
 
+- **0.38.1:** The quantize engine is now Model Quantization Optimizer 0.7.2. It accepts a model or file address with spaces,
+  a line end or quotes around it, as left by a copy and paste. Measuring and building are unchanged.
 - **0.38.0:** Quantize has a third format, **w6a8** (6 bits per weight): about 39% of bf16, close to int8 in quality. Use it
   for a quick quantize, on a rented GPU, or in a mix with int8 and nvfp4. Measure a model again to get its w6a8 numbers.
   w6a8 files are recognised as model A or B. The engine is Model Quantization Optimizer 0.6.0. Tested on an RTX PRO 6000

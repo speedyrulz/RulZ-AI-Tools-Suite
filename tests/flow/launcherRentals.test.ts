@@ -2,6 +2,7 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFi
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { worstOfAll } from '@shared/flow/approval'
 import type { Rental } from '@shared/flow/contract'
 import { newState, readWorkflow, type RunState } from '@shared/flow/run'
 import { Flow, type FlowOptions } from '../../src/main/flow'
@@ -11,7 +12,7 @@ import { FlowService, type FlowServiceDeps } from '../../src/main/flowService'
 import { FlowSettingsStore } from '../../src/main/flowSettings'
 import { approvalCopy, runIdOf } from '../../src/runner/files'
 import type { RunnerInfo } from '../../src/runner/lock'
-import { only, rented } from './world'
+import { CAPTION_RENTAL, only, rented, rentsTwice } from './world'
 
 // The launcher's side of steps on vast.ai. The runner is a pretend one, so nothing here starts a program or reaches a network.
 
@@ -75,6 +76,18 @@ describe('a new workflow with a step on vast.ai', () => {
     const local = await f.create(dir, LOCAL, 5)
     expect(json(join(local, 'approval.json'))).not.toHaveProperty('rent')
     expect(existsSync(approvalCopy(data(), local))).toBe(false)
+  })
+
+  it('that rents twice needs a limit for both machines together, and keeps the model with what was approved', async () => {
+    const f = flow()
+    const twice = { name: 'twice', steps: steps(rentsTwice()) }
+    const most = worstOfAll(readWorkflow(rentsTwice())!)!
+    await expect(f.create(dir, twice, Math.round(most * 100 - 1) / 100)).rejects.toThrow(/^The machines of this workflow may cost \$\d+\.\d\d together, which is more than the limit/)
+    expect(readdirSync(dir).filter((n) => n === 'twice')).toEqual([])
+    const folder = await f.create(dir, twice, most)
+    const said = json(join(folder, 'approval.json'))
+    expect(said).toMatchObject({ rent: { limit: most, rentals: { '4-caption': { model: CAPTION_RENTAL.model, then: 'delete' }, '7-train': { then: 'hold' }, '8-test': { use: 'step:7-train' } } } })
+    expect(json(approvalCopy(data(), folder))).toEqual({ version: 1, folder, at: NOW, rent: said.rent })
   })
 
   it('can only be made, started and looked after by the installed launcher', async () => {

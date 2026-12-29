@@ -77,7 +77,7 @@ The runner ignores events and fields it does not know. A line with the prefix th
 | `no-offer` | No machine fitted the approval for as long as it was allowed to look |
 | `over-limit` | The machine or the work would go past the approval |
 | `rental-unclear` | It is not known whether vast.ai rented the machine |
-| `rental-left` | A machine may still be running: it could not be stopped or deleted, or vast.ai did not confirm it |
+| `rental-left` | A machine may still be running: it could not be stopped or deleted, vast.ai did not confirm it, or this PC could not write down that it did (then with `retry`) |
 | `files-missing` | Not every result could be fetched. The machine is stopped and costs its disk |
 | `job-lost` | The long job it followed is gone |
 | `failed` | Anything else |
@@ -120,7 +120,7 @@ UTF-8 JSON, at most 8 MB, written by the runner.
 | --- | --- |
 | `crawl` | `source`: `{ "website": "https://..." }` or `{ "folder": "D:\\..." }`; `keep` (own words, empty for all); `most` 1 to 5000, the pictures that are *kept*; `signIn` true or false |
 | `prepare` | `cropAround` (empty for the whole picture); `notFound`: `leave-out` or `keep-whole`; `cleanUp`: `none`, `light` or `strong` |
-| `caption` | `prompt` (from `options`); `trigger` |
+| `caption` | `prompt` (from `options`); `trigger`. On a rented machine the model is part of the approval, see "Rentals" |
 | `dataset-check` | `fewest` 1 to 5000; `flaggedPercent` 0 to 100; `trigger` |
 | `train` | `config` (from `options`); `name`; `trigger` |
 | `lora-test` | `prompts` (from `options`); `strengths` 1 to 10 numbers above 0, up to 2; `references`: folders, may be empty; `trigger` |
@@ -294,6 +294,18 @@ user approved:
   `delete`, `stop` or, for `train` only, `hold`.
 - `mostTraffic` is the most the uploads and downloads of one rental may cost, in dollars, 0 to 1000. It is counted inside the
   worst case. An offer whose price per GB times the planned GB is above it is not taken.
+- **`model`**, for `caption` only and required there: the model the machine downloads, `{ "name", "value" }` from the list
+  `model` in the app's `options`. A model file of this PC cannot be used on a rented machine. `name` is for people and says which card
+  and how much disk the model needs. Only `value` counts: it names repository, files and sizes, and the app takes it only when it is
+  exactly one of its own list, never a free address. One that is not in the list any more is `missing`. Every other kind refuses `model`:
+
+  ```json
+  {
+    "name": "Qwen3.5 9B, Q8 (16 GB card, about 31 GB disk)",
+    "value": { "key": "9b-q8", "repo": "someone/some-model-GGUF", "file": "model-Q8_0.gguf", "mmproj": "mmproj-BF16.gguf",
+               "size": 9527501344, "mmprojSize": 921704896 }
+  }
+  ```
 - **On a machine an earlier step held** the whole approval is `"rental": { "use": "<start key>", "then": "delete" }`, or with
   `stop`. Nothing new is rented and the limit is not asked again: this machine was counted in full, up to its timer, when it
   was rented. The timer is never moved or started anew. Work that does not fit the time left is `over-limit`, before it
@@ -310,6 +322,8 @@ user approved:
   below, plus `mostTraffic`. vast.ai's price per hour has the disk in it. What the disk of a stopped machine costs is shown
   per day and is outside the limit. A price that is not known, the disk's and the traffic's too, does not fit. Nothing fits: look
   again, for `lookHours` at most, then `no-offer`.
+- **A machine that is of no use may be replaced** by the same command, under a new start key: only once the first one is ended for certain,
+  and what all of them can cost together stays within `mostCost`.
 - **The machine ends its own GPU time.** A timer of `hours` and 30 minutes starts with the machine itself, not at the first
   contact. The command ends the work at `hours`; the 30 minutes are there to fetch the files, and every price shown to the
   user counts them. If the timer is not running at the first contact, the command ends the rental: `failed`.
@@ -367,7 +381,7 @@ key, is never held, also when it was started again. A training that needs a mach
 | `then` | Does | Who may ask for it |
 | --- | --- | --- |
 | `stop` | Stops the machine | The runner |
-| `delete` | Deletes it when it runs and every file is on this PC, else stops it and lists what is missing. One that is stopped already cannot prove its files: it stays stopped, and costs its disk, until the user decides | The runner |
+| `delete` | Deletes it when it runs and every file is on this PC, else stops it and lists what is missing. One that is stopped already cannot prove its files: it stays stopped, and costs its disk, until the user decides. Only when the app proved them before the machine was stopped, or never sent it anything, is it deleted all the same | The runner |
 | `delete-anyway` | Deletes it with the files on it, for good | **Only the user**, in a question that names the machine and the missing files |
 | `dismiss` | Closes a rental that is `asked` or `unclear` and was not found once more: state `none` | **Only the user**, after looking at vast.ai |
 

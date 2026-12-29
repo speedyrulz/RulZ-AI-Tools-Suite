@@ -18,6 +18,11 @@ export const worstOf = (r: { pricePerHour: number; hours: number; mostTraffic: n
 
 // ---------- which file counts ----------
 
+/** The app that rented a machine, by the start of its label. Only the app that rented one knows how to end it. */
+const LABELS: [string, string][] = [['rulz-cap-', 'training-captioner'], ['rulz-trainer-', 'rulz-trainer']]
+/** The app that a label names, for a machine whose step is not known; null for a label of neither. */
+export const appOfLabel = (label: string): string | null => LABELS.find(([start]) => label.startsWith(start))?.[1] ?? null
+
 /** Nothing of it is left to end. A stopped machine costs its disk only. */
 export const settled = (r: Pick<Rental, 'state'>): boolean => r.state === 'stopped' || r.state === 'deleted' || r.state === 'none'
 /** There is no such machine, or not any more. That is final. */

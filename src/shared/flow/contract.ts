@@ -166,7 +166,9 @@ function whereOk(verb: string, kind: string, w: unknown): boolean {
     return kind === 'lora-test' && only(r, ['use', 'then']) && (r.use === 'later' ? verb === 'check' : key(r.use)) && one(r.then, ['delete', 'stop'])
   }
   return (
-    only(r, ['gpus', 'pricePerHour', 'hours', 'diskGb', 'mostTraffic', 'lookHours', 'mostCost', 'then']) &&
+    // (which model is downloaded there: a model on this PC is of no use to a rented machine)
+    only(r, ['gpus', 'pricePerHour', 'hours', 'diskGb', 'mostTraffic', 'lookHours', 'mostCost', 'then', ...(kind === 'caption' ? ['model'] : [])]) &&
+    (kind !== 'caption' || saved(r.model)) &&
     list(r.gpus, 1, 20, (g) => text(g, 60)) && above0(r.pricePerHour, 100) && above0(r.hours, 168) && int(r.diskGb, 1, 10000) &&
     num(r.mostTraffic, 0, 1000) && num(r.lookHours, 0, 168) && num(r.mostCost, 0, 100000) && one(r.then, kind === 'train' ? ['delete', 'stop', 'hold'] : ['delete', 'stop'])
   )
