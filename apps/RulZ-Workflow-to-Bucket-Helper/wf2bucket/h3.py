@@ -1,4 +1,4 @@
-"""Models of the H3 Music Video and H3 Motion Context Nexus nodes (ComfyUI-H3-Motion-Context).
+"""Models and extra node packs of the H3 Music Video and H3 Motion Context Nexus nodes (ComfyUI-H3-Motion-Context).
 
 Their panels keep every setting in one JSON text, so no widget holds a model name:
 - Music Video writes only the id of its project in the workflow. The settings are in the ComfyUI folder, in
@@ -22,6 +22,13 @@ FILES = {"model_file": "diffusion_models", "clip_file": "text_encoders", "vae_fi
 SMOOTH_DEFAULT = "rife_v4.26_heavy.safetensors"   # what the pack takes for 48 fps when none is chosen
 
 # The models that separate the vocals and write down the lyrics. The node wants every file of a set, at these revisions.
+# What the panels run through nodes of other packs: (setting under "patches", node, repository). All are off unless
+# switched on. The other switches (sparse attention, attention backend, sigma shift) are ComfyUI's own nodes.
+SPEED_NODES = (("chunk_feedforward", "MiniMaxChunkFeedForward", "kijai/ComfyUI-KJNodes"),
+               ("attention", "MiniMaxH3MemoryEfficientSageAttentionPatch", "kijai/ComfyUI-KJNodes"),
+               ("spectrum", "SpectrumApplyMiniMaxH3", "xmarre/ComfyUI-Spectrum-MiniMax-H3"))
+GGUF_NODES = (("model_file", "UnetLoaderGGUF", "city96/ComfyUI-GGUF"), ("clip_file", "CLIPLoaderGGUF", "city96/ComfyUI-GGUF"))
+
 AUDIO_FOLDER = "h3_music_video"
 AUDIO = {
     "vocals_kj": ("https://huggingface.co/AEmotionStudio/roformer-models/resolve/"
@@ -85,8 +92,20 @@ def _project_settings(panel: dict, comfy: str) -> tuple[dict | None, str]:
     return (settings if isinstance(settings, dict) else {}), ""
 
 
-def h3_models(nodes: list[Node], comfy: str) -> tuple[list[ModelRef], list[str]]:
-    """(model references, warnings) of the H3 panels in the workflow."""
+def _extra_nodes(settings: dict) -> list[Node]:
+    """The nodes of other packs that these settings use."""
+    patches = settings.get("patches")
+    patches = patches if isinstance(patches, dict) else {}
+    out = [(node, repo) for key, node, repo in SPEED_NODES
+           if isinstance(patches.get(key), dict) and patches[key].get("enabled") is True]
+    out += [(node, repo) for key, node, repo in GGUF_NODES
+            if isinstance(settings.get(key), str) and settings[key].strip().lower().endswith(".gguf")]
+    return [Node(id="h3", type=node, aux_id=repo) for node, repo in out]
+
+
+def h3_needs(nodes: list[Node], comfy: str) -> tuple[list[ModelRef], list[Node], list[str]]:
+    """(model references, nodes of other packs, warnings) of the H3 panels in the workflow."""
+    extra: list[Node] = []
     found: dict[tuple, ModelRef] = {}
     warnings: list[str] = []
 
@@ -112,6 +131,7 @@ def h3_models(nodes: list[Node], comfy: str) -> tuple[list[ModelRef], list[str]]
         if settings is None:
             warnings.append(f"{title}: {problem}.")
             continue
+        extra += _extra_nodes(settings)
         chosen = _chosen(settings)
         if not chosen:
             warnings.append(f"{title}: no models are chosen in it yet.")
@@ -122,4 +142,4 @@ def h3_models(nodes: list[Node], comfy: str) -> tuple[list[ModelRef], list[str]]
                 if (Path(comfy) / "models" / AUDIO_FOLDER / sub / "model.safetensors").is_file():
                     for f in files:
                         add(f"{sub}/{f}", AUDIO_FOLDER, node, source, base + f)
-    return list(found.values()), warnings
+    return list(found.values()), extra, warnings
