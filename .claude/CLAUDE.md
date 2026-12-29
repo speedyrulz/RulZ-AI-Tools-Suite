@@ -1,5 +1,39 @@
 # Instructions for Claude
 
+## Layout
+
+- Root: the **launcher** (Electron, React, TypeScript). `src/main`, `src/preload`, `src/renderer`, `src/shared`;
+  `src/runner` runs workflows without a window. `catalog/` holds copies of the apps' READMEs and icons
+  (`python tools/sync_catalog.py APP`): edit those in the app. `catalog/*/screenshots` is not copied.
+- `apps/`: 26 separate apps, each with its own version, tests and release. Folder names differ from app ids; the ids,
+  folders and version files are in `.claude/ship.json`.
+- `docs/*-contract.md`: file formats that several apps share. Read the contract before changing either side.
+
+## Tests
+
+Run only the changed app's tests, from its folder:
+
+- **Launcher and the Electron or Android (npm) apps**: `npm ci`, then `npm run typecheck && npm test`. One file:
+  `npx vitest run tests/NAME.test.ts`.
+- **Every other app**: mostly `python -m pytest -q tests`, but not all. The exact install and test command of every
+  app is in `.github/workflows/apps.yml`.
+- Set `CUDA_VISIBLE_DEVICES=-1` for Python tests (an empty value does not hide the GPU on Windows).
+- **Tests are written for Windows.** On Linux, hundreds of launcher tests fail and Quantization Optimizer's
+  `tests.test_app` does not finish, without any change. In a cloud session, compare with the same tests on
+  `origin/main` and let the pull request's CI decide.
+- After a change in `apps/RulzTrainer/web`, run `npm run build` there and commit `web/dist`: a test checks it.
+
+## Code that is copied between apps
+
+Apps share no code at run time, they carry copies. Change the original, then refresh every copy in the same pull request:
+
+| Original | Copy | How |
+| --- | --- | --- |
+| Quantization Optimizer `mqo/` | Model Merger `engine/mqo` | `sync-quant-engine` skill |
+| `src/shared` of Coding Agent, LLM Suite, Render | their Android apps | `npm run sync-shared` in the Android app |
+| RulzTrainer modules | Music Trainer `rulzmusic/common` | by hand, with `COPIED.json` |
+| `rulz_events.py`, `rulz_sendto.py`, `scripts/safe-setup.mjs` | the same file in other apps | by hand, all identical |
+
 ## Shipping: always merge, release and update the wiki
 
 Read `.claude/ship.json` before finishing any change in this repository and follow it. It holds the owner's standing
@@ -31,6 +65,8 @@ version number aside, already passed them (`.github/scripts/tested_before.py`; s
 
 A cloud session's GitHub access may only allow pushing its own branch. That is enough now: tags and the wiki are
 pushed by the workflows above.
+
+The root `CLAUDE.md` and `AGENTS.md` are ignored by git (local to the owner's PC). Shared instructions go in this file.
 
 ## Hooks
 
