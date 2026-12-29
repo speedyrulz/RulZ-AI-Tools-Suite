@@ -102,3 +102,16 @@ def test_damaged_and_empty_projects(comfy):
 def test_unsafe_names_are_refused(comfy):
     an = run(comfy, {"execState": {"vae_file": "../../x.safetensors"}}, node="MiniMaxH3MotionContextNexus")
     assert an["models"][0]["invalid"] and an["models"][0]["local_path"] is None
+
+
+@pytest.mark.parametrize("settings, packs", [
+    ({"patches": {"spectrum": {"enabled": True}, "chunk_feedforward": {"enabled": True}, "attention": {"enabled": False},
+                  "sparse": {"enabled": True}}}, {"ComfyUI-Spectrum-MiniMax-H3", "ComfyUI-KJNodes"}),
+    ({"patches": {"spectrum": {"enabled": False}, "attention": {}}}, set()),
+    ({"patches": None, "model_file": "h3.Q4.gguf", "clip_file": "qwen.gguf"}, {"ComfyUI-GGUF"}),
+])
+def test_packs_that_are_switched_on_are_listed(comfy, settings, packs):
+    project(comfy, settings)
+    an = run(comfy, {"project": PID})
+    assert {p["name"] for p in an["packs"]} == packs | {"ComfyUI-H3-Motion-Context"}
+    assert all(p["repo"] for p in an["packs"])

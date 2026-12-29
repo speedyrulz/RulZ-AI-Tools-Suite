@@ -12,7 +12,7 @@ from pathlib import Path
 
 from huggingface_hub.utils import HfUri, parse_hf_uri
 
-from .h3 import h3_models
+from .h3 import h3_needs
 from .models import CandidateFinder, LocalModels, auto_pick, find_all
 from .nodes import Resolver, resolve_packs
 from .parser import FOLDERS, extract_models, parse_nodes, safe_rel
@@ -30,7 +30,7 @@ def analyze(data, filename: str, comfy: str, workflow_bytes: bytes | None = None
     local = LocalModels(comfy)
     refs = extract_models(nodes, local.folder_of)
     listed = {(r.name, r.folder): r for r in refs}
-    h3_refs, h3_warnings = h3_models(nodes, comfy)
+    h3_refs, h3_nodes, h3_warnings = h3_needs(nodes, comfy)
     for r in h3_refs:   # a model that a loader node names too stays one row
         same = listed.get((r.name, r.folder))
         if same:
@@ -39,7 +39,7 @@ def analyze(data, filename: str, comfy: str, workflow_bytes: bytes | None = None
             refs.append(r)
     # the custom nodes meanwhile: both mostly wait for answers from the network
     with ThreadPoolExecutor(max_workers=1) as ex:
-        resolving = ex.submit(resolve_packs, nodes, subgraph_ids, resolver or Resolver(comfy, offline=offline))
+        resolving = ex.submit(resolve_packs, nodes + h3_nodes, subgraph_ids, resolver or Resolver(comfy, offline=offline))
         if offline or (api is None and finder is None):
             results = [{"local_path": str(p) if (p := local.find(r.name, r.folder)) else None,
                         "local_size": p.stat().st_size if p else None, "candidates": [], "error": None} for r in refs]
