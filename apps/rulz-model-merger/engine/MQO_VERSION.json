@@ -1,14 +1,14 @@
 {
   "source": "Model Quantization Optimizer",
-  "commit": "952bf4f914246b932dad92440bc1ff16ce9e8a2d",
-  "version": "0.6.0",
+  "commit": "36456206005ae57b96bcaa79d45aa9fa92027753",
+  "version": "0.7.2",
   "files": {
-    "mqo/__init__.py": "aa7fdc6ac90c951b6c7ed792506bf9401aa5134a42bbe039d73fef92ff960c29",
+    "mqo/__init__.py": "6781b8d4072acfaa836e838b677ce5483c27eca2a2c17f898a9a753ef11cd72a",
     "mqo/__main__.py": "87a89061b0a179d850847cacde90b25e36465d052a3bb8110ae0fb0bc6a84a46",
     "mqo/blocks.py": "c8e767567b4e1ff654ef8f5efd1780b38459686a960c14d50bf3c1b3e553fac5",
     "mqo/build.py": "1412d97d9d4e76f687de510fcfa067b26c5665230705d82a09d6fcf2dcaf65b1",
-    "mqo/calibrate.py": "ad537b142e901e31c7647b4ecf99de17546d7824b83b3123aa87b9eb6a3eb86f",
-    "mqo/cli.py": "ef43ebe08d0b64e31bd42c77486460380510895239a6026439be4981c5d0e97b",
+    "mqo/calibrate.py": "73b9de6776971046c0f5f0d163856e7cbeda227ad469223f74992b0ee7f1f2fa",
+    "mqo/cli.py": "64949370c8723b188b9770a2baf4f997b81404f27b41362f7b372606f3a9bea4",
     "mqo/comfy_env.py": "ff4cb924190bc82a5caed474011856c36b2138ade28bb24dd30b29ab23a97211",
     "mqo/compare.py": "afb9cf2bc7e6c0a34f29d4c3ceb21dfbe14a9a1c74188e29f8f178dec97fe344",
     "mqo/config.py": "631ce678e4c8660b06b43458cc2845a7c4a73fae57e1e7cfe5c2aa915643e30b",
@@ -18,7 +18,7 @@
     "mqo/measure.py": "e5578c62339a7c996c6673235298754a6479d4355a469c3fc5fb2e9d3ff7428f",
     "mqo/optimize.py": "62a758480f9d15a1114f3a4bf35def34b71cb21cfbb3e4438541c4ff92815fbe",
     "mqo/packs.py": "4d34a0abb6cf5795cbcc5f7846898326386ecc8b6f9aa143b1d762b84acae0e1",
-    "mqo/pipeline.py": "83cb0f8a34807577851644c2450d9b7eae61983dbae819598ee6304a25cb92d5",
+    "mqo/pipeline.py": "122741ddca9e48e1ad0ee77cf542d5b25501d8fd34686bf9d8c03a503bc6386a",
     "mqo/ramguard.py": "b7cbabe0a8489baec1239e584af5d13519a124e7b7909e32fbdfb425c83e0e31",
     "mqo/remote/__init__.py": "2ee932ba1cf3b9bbd909b2aa74741c15f946dd5ac4659baacff7a7b555d78da1",
     "mqo/remote/bootstrap.sh": "76b517e792bfd6d015605d871218d294537426c2ef89873a6fe92ecadb6cb82f",
@@ -29,6 +29,7 @@
     "mqo/sources.py": "0dcf335101fdc1ca08448629a382feedfdf3c9db10e0d85a507bc7d01b71b9df",
     "mqo/upload.py": "1fb43eeab6abc7ca48e82d6f92ed5e37ed3886a8d6d4e5ac6b9849ac9cd167d5",
     "mqo/verify.py": "c7c5161274bed75a0fdaa3bcab4b71eea1e03914f01f3ee22522a2f2c76f6a14",
-    "mqo/width_layers.py": "14f67cd12ca490ac6ce14d84b56618ef6666dd605a685f44deebc280cf3ba36c"
+    "mqo/width_layers.py": "14f67cd12ca490ac6ce14d84b56618ef6666dd605a685f44deebc280cf3ba36c",
+    "mqo/workflow.py": "95c4bfd906f719fb14c3daae782ceb83dae1eefb2d13388ea238a22f16afadd6"
   }
 }
