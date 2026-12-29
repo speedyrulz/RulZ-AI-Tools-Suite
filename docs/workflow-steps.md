@@ -350,6 +350,18 @@ the step's own code for this PC. Only who asks the model differs.
 - **The price in the contract** is read after the rent, before anything is sent. The machine is deleted with `over-limit` when it costs more per
   hour than approved, or in all more than the `mostCost` it was rented under. That number is in the rental's folder, because the `mostCost`
   of a Resume is what is free besides this machine.
+- **A machine that is far too slow** is replaced: what vast.ai lists says little about what a machine really gets. While the setup
+  downloads, the command reads the sizes of llama.cpp's archives and of the two model files, at most every 30 seconds. All of it may take 10
+  minutes and what it takes at 20 MB/s, but no more than half of the approved hours, counted from the start of the setup, after a Resume from
+  there. From minute 4 on the end is estimated from the last 2 minutes or more of the file that comes now. The machine is too slow when two looks
+  in a row say that it comes too late, when the time is over, or when the setup itself gives up on a download. A download with five minutes or less to go is kept. Nothing is judged across a time without an answer, which does not count either,
+  between two files or while something is unpacked, and sizes that cannot be read never count as slow.
+- **Then** its number and its host go into `.work/slow.json`, and it is ended like any other. Nothing was made on it, so it is deleted also when
+  `stop` was approved. Only when it is gone for certain, another one is rented under a new start key: at most two in one command, after that
+  `failed` with `retry`. No machine of that list and none of the same hosts is taken again in this step, also after a Resume. The user's own list
+  of ignored machines stays as it is: a warning names the machine. Not confirmed as deleted is `rental-left`, and nothing else is rented.
+- **The money for another machine**: each one the command gave up counts with its price for every minute until its end was confirmed and with
+  all of its `mostTraffic`. What the next one can cost at most must fit into the rest of `mostCost`, else `over-limit`.
 - **The folder of a rental** lies in the app's data folder, `workflow_rentals/<start key>`, with a lock file. `caption` and `rental-end` work with a
   machine only while they hold it; else `busy` with `retry`. It has the captions as they came (on the disk before they are used), what was
   sent in each round, and a mark written before the first upload. It goes when the machine is gone and the step needs nothing of it

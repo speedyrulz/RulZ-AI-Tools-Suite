@@ -12,8 +12,9 @@ it, one at a time (a lock file):
 | File | What |
 | --- | --- |
 | lock | Held by the command that works on the machine |
-| rental.json | {"rental", "out", "account", "user", "machine", "hours", "most"}: a copy of the rental, whose step it is, a
-mark of the vast.ai key and the number of its account, the hours and the mostCost it was rented under |
+| rental.json | {"rental", "out", "account", "user", "machine", "host", "hours", "most"}: a copy of the rental, whose step it is, a
+mark of the vast.ai key and the number of its account, the machine and its host, the hours and what it could cost at most when it
+was rented |
 | known_hosts, setup.sh, upload.tar | For ssh, and what is sent (the tar is removed once it is there) |
 | round-<n>.json | {"phase", "ids": {name on the machine: id of the picture}}, written before the round is sent |
 | results-<n>.jsonl | The captions of that round: every byte is on the disk here before it is used |
@@ -53,6 +54,7 @@ SEARCH_EVERY = 30.0
 GONE_AFTER = 60.0  # seconds between two whole lists without a machine before it counts as deleted
 STOP_AGAIN = 120.0  # seconds between two stops, or two deletes, of the same machine
 STOP_NOTE = "stop.json"  # in .work of the step: {"key", "at"}, when this job was first stopped
+SLOW_NOTE = "slow.json"  # in .work of the step: {"machines": [{"key", "machine", "host"}]}, those that downloaded too slowly
 DELETE_BY = 1140.0  # seconds after that until a delete is given up for a stop: the runner waits 30 minutes in all
 STOP_WAIT = 540.0  # seconds a stop may take
 END_WAIT = 1200.0  # seconds for the captions to come here and be proven, and again for the delete
@@ -342,6 +344,14 @@ class Folder:
         """The machine cannot have a result: this PC has the whole story of it, and never sent it a picture."""
         return self.rental is not None and not self.has("sent")
 
+    @property
+    def has_captions(self) -> bool:
+        """A result of the machine is on this PC. True also when that cannot be read."""
+        try:
+            return any(self.results(r) for r in self.rounds())
+        except (rj.JobError, OSError):
+            return True
+
     # -- rounds and their results
     def rounds(self) -> list[Round]:
         out = []
@@ -455,6 +465,25 @@ HALT = (f"cd {HOME}||exit 9;touch hb;flock -o -w 60 unpack.lock touch closed||{{
         "[ -z \"$p\" ]||kill -TERM -- -$p 2>/dev/null;i=0;"
         "while live&&[ $i -lt 40 ];do i=$((i+1));[ $i != 20 ]||[ -z \"$p\" ]||kill -KILL -- -$p 2>/dev/null;sleep 0.5;done;"
         "live&&echo '@K 0'||echo '@K 1'")
+
+
+LOADS = ("llama.tgz", "cudart-llama.tgz", "model.gguf", "mmproj.gguf")  # what vast.py's setup downloads, in this order
+# How many bytes of each are there, and whether a download goes on just now: between two tries and while a .tgz is unpacked none
+# does. (No `du`: what was unpacked would count.)
+SIZES = (f"cd {HOME}||exit 9;for f in {' '.join(LOADS)};do printf '@Z %s %s\\n' $f \"$(stat -c%s $f 2>/dev/null)\";done;"
+         "grep -qx curl /proc/[0-9]*/comm 2>/dev/null&&echo '@Q 1'||echo '@Q 0';echo @E")
+
+
+def read_sizes(out: bytes) -> tuple[dict[str, int], bool] | None:
+    """({name: bytes} of the files that are there, whether one is being downloaded), None when the answer is not whole."""
+    lines = out.decode("ascii", "replace").splitlines()
+    said = [x[3:].split(" ") for x in lines if x.startswith("@Z ")]
+    loads = [x[3:] for x in lines if x.startswith("@Q ")]
+    if "@E" not in lines or [x[0] for x in said] != list(LOADS) or loads not in (["0"], ["1"]):
+        return None
+    if any(len(x) != 2 or not re.fullmatch(r"[0-9]{0,15}", x[1]) for x in said):
+        return None
+    return {name: int(n) for name, n in said if n}, loads == ["1"]
 
 
 def unpack(r: Round) -> str:
@@ -579,6 +608,11 @@ class Machine:
             self.have[r.n] += len(lines)
         return fields, lines
 
+    def sizes(self) -> tuple[dict[str, int], bool] | None:
+        """What of the model is there while the machine downloads it, see read_sizes(). None: not known."""
+        out = self.ssh(SIZES, 30)
+        return None if out is None else read_sizes(out)
+
     def prove(self) -> list[str] | None:
         """Ends the work on the machine, brings the last captions here and compares. [] and the mark `proven` when every
         result is on this PC; the names of those that are not; None when the machine did not answer all of it."""
@@ -632,6 +666,34 @@ def resumed(job: rj.Job) -> None:
         (job.out / ".work" / STOP_NOTE).unlink(missing_ok=True)
     except OSError as e:
         log(f"the time of an earlier Stop could not be removed: {type(e).__name__}")
+
+
+def slow_ones(job: rj.Job) -> list[dict]:
+    """The machines this step found too slow, by an earlier start of it too: {"key", "machine", "host"}, `host` None when vast.ai
+    did not say. A list that cannot be read is empty: then they are measured again."""
+    if getattr(job, "_slow", None) is None:
+        try:
+            data = rj._read_json(job.out / ".work" / SLOW_NOTE, 1024 * 1024)
+        except (OSError, ValueError):
+            data = None
+        rows = data.get("machines") if isinstance(data, dict) else None
+        job._slow = [{"key": x["key"], "machine": whole(x.get("machine")), "host": whole(x.get("host"))}
+                     for x in (rows if isinstance(rows, list) else ()) if isinstance(x, dict) and isinstance(x.get("key"), str)]
+    return job._slow
+
+
+def is_slow(job: rj.Job, key: str) -> bool:
+    return any(x["key"] == key for x in slow_ones(job))
+
+
+def add_slow(job: rj.Job, key: str, machine, host) -> None:
+    """Written down before the machine is ended. When that fails this command knows it all the same."""
+    if not is_slow(job, key):
+        slow_ones(job).append({"key": key, "machine": whole(machine), "host": whole(host)})
+    try:
+        rj._write_file(job.work / SLOW_NOTE, rj._dump({"machines": slow_ones(job)}).encode())
+    except OSError as e:
+        log(f"the list of slow machines could not be written: {type(e).__name__}")
 
 
 def rentals(job: rj.Job) -> "Rentals":
@@ -985,7 +1047,8 @@ class Rentals:
 
     def finish(self, key: str, then: str, within: float = 2 * END_WAIT) -> list[str]:
         """Ends a machine as it was approved, and answers the names of the results that are not proven to be on this PC.
-        `delete` only when there are none, else it is stopped. `within`: the seconds until a delete is given up for a stop.
+        `delete` only when there are none, else it is stopped. A machine this step found too slow, and that made nothing, is
+        deleted also when `then` is `stop`. `within`: the seconds until a delete is given up for a stop.
         rental-left when vast.ai does not confirm the end, or when it could not be written down."""
         with self.anyhow():
             missing = self._finish(key, then, within)
@@ -1006,6 +1069,8 @@ class Rentals:
             return []
         # (one try to fetch them may take ten minutes more than it is given here, and a stop needs its time after a delete)
         missing = [] if f.nothing_made or key in self.unsent else self.bring_home(key, max(60.0, min(END_WAIT, within * 0.45)))
+        if not missing and is_slow(self.job, key) and not f.has_captions:  # (it never had its model: its disk is worth nothing)
+            then = "delete"
         gone = within - (clock() - began)
         if then == "delete" and not missing and gone > 0:
             if self.ending(key, gone, True):

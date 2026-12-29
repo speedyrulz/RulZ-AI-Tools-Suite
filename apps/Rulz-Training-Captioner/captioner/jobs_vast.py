@@ -49,6 +49,16 @@ CTX, CTX_MOST = 4096, 65536  # tokens for one picture, as the vast.ai window sta
 USUAL_PICTURES = 300  # what the disk is reckoned for while the pictures are not known yet
 CARDS = (8, 12, 16, 20, 24, 32, 48, 72, 80, 96)  # GB: the usual sizes
 TRIES = 3
+# A machine that downloads far too slowly is replaced (Download). vast.ai lists 500 Mbps and more for each (vast.MIN_INET_DOWN).
+FAST = 20e6  # bytes per second a machine must manage: a third of the slowest that is listed, so a busy hour does not end it
+SETTLE = 600.0  # seconds on top of that, for what is no download: programs to install, unpacking, a try that broke off
+JUDGE = 240.0  # seconds from the start of its setup until its speed is judged: by then the first files are through
+SPAN = 120.0  # seconds a speed is measured over at least: a line that stalls for a minute is no slow one yet
+LATE = 2  # looks in a row that must say it comes too late: one alone may be a bad moment
+SIZES_EVERY = 30.0  # seconds between two looks at the sizes: each is an ssh connection of its own
+NEARLY = 300.0  # seconds: a download with no more than that to go is not given up, another machine takes longer to get there
+STILL = 300.0  # seconds without a download that are no pause between two files any more: unpacking takes a minute or two
+REPLACE = 2  # machines one command rents in place of slow ones: with more, the fault is hardly theirs
 # The most memory a card of this name has (vast.ai's names), in GB: enough to refuse a model that fits none of the approved
 # cards before anything is searched for. A name that is not here is not judged.
 VRAM = {"RTX 3060": 12, "RTX 3060 Ti": 8, "RTX 3070": 8, "RTX 3070 Ti": 8, "RTX 3080": 12, "RTX 3080 Ti": 12, "RTX 3090": 24,
@@ -120,6 +130,11 @@ class Want:
         self.down = (model["size"] + model["mmproj_size"]) / vast.GB + ENGINE_GB + vast.upload_gb(self.pictures, self.side)
         self.up = BACK_GB + self.pictures * 0.00001
         self.cap = int(approval["hours"] * 3600) + jr.RESERVE  # seconds of the machine's own timer
+        self.slow, self.slow_hosts = set(), set()  # machines this step found too slow, and who has them
+
+    def leave_out(self, slow: list[dict]) -> None:
+        self.slow = {x["machine"] for x in slow} - {None}
+        self.slow_hosts = {x["host"] for x in slow} - {None}
 
     def worst(self, price: float) -> float:
         return price * self.cap / 3600 + self.a["mostTraffic"]
@@ -152,6 +167,8 @@ class Want:
             return "vast.ai does not say which machine it is, so the ignored list cannot be checked"
         if machine in ignored:
             return "the machine is on the ignored list"
+        if machine in self.slow or jr.whole(o.get("host_id")) in self.slow_hosts:
+            return "it was too slow for this step, or another machine of its host was"
         if ram is None or not vast.fits(self.model, 1, ram, self.ctx, self.slots):
             return "the model does not fit on its card"
         if size is None or size < self.disk:
@@ -180,7 +197,7 @@ class Want:
 class Offer:
     def __init__(self, raw: dict, want: Want):
         self.id = jr.whole(raw.get("id")) or jr.whole(raw.get("ask_contract_id"))
-        self.machine = vast_ignore.machine_key(raw["machine_id"])
+        self.machine, self.host = vast_ignore.machine_key(raw["machine_id"]), jr.whole(raw.get("host_id"))
         self.gpu, self.price = jr.text(raw["gpu_name"], 60), jr.number(raw["dph_total"])
         self.disk = jr.storage_per_hour(raw, want.disk)
         self.most = math.inf  # what it may cost per hour, when it was not picked for its price
@@ -237,6 +254,108 @@ def again(account: jr.Account, want: Want, offer: Offer) -> bool:
                 offer.price, offer.disk = max(offer.price, now.price), now.disk
                 return True
     return False
+
+
+# ---- a machine that is too slow ------------------------------------------------------------------------------------------
+
+
+class TooSlow(Exception):
+    """The machine will not have its model in time. `rate`: bytes per second, None when its download did not work at all."""
+
+    def __init__(self, rate: float | None = None):
+        super().__init__("the rented machine downloads too slowly")
+        self.why = "could not download llama.cpp or the model"
+        if rate is not None:
+            self.why = f"downloaded the model at {f'only {rate / 1e6:.1f}' if rate >= 0.1e6 else 'less than 0.1'} MB/s"
+
+
+def not_loaded(fields: dict) -> bool:
+    """The setup gave up because a download did not work (the words are vast.SETUP's)."""
+    return fields["status"] == "failed" and fields["message"].startswith(("Could not get llama.cpp", "Could not download"))
+
+
+class Download:
+    """What the setup of a machine downloads, by the bytes that are there, and whether that is far too slow. It gets every look at
+    the machine while it downloads; times are jr.clock()'s. What is not known never counts as slow."""
+
+    def __init__(self, model: dict, hours: float, began: float):
+        self.engine = ENGINE_GB * vast.GB
+        self.sizes = {"model.gguf": model["size"], "mmproj.gguf": model["mmproj_size"]}
+        self.need = self.engine + sum(self.sizes.values())
+        self.most = min(SETTLE + self.need / FAST, hours * 3600 / 2)  # seconds it may take in all
+        self.began, self.asked = began, None
+        self.done, self.first = 0.0, 0  # bytes that are there, and those of llama.tgz: it is removed once it is unpacked
+        self.known = False  # whether the last look said how much is there
+        self.rate = self.last = None  # bytes per second now, and the last ones that were measured
+        self.file, self.seen = None, deque()  # the file that comes now: (time, bytes) of the looks at it without a gap
+        self.late = 0
+        self.gap = self.idle = None  # since when it does not answer, and since when it has downloaded nothing
+
+    def due(self, t: float) -> bool:
+        if self.asked is not None and t - self.asked < SIZES_EVERY:
+            return False
+        self.asked = t
+        return True
+
+    def anew(self) -> None:
+        self.seen.clear()
+        self.rate, self.late = None, 0
+
+    def unknown(self, t: float) -> None:
+        """It did not answer, or not in a way that can be read: nothing is judged across that time, and it does not count."""
+        self.anew()
+        self.known, self.idle = False, None
+        self.gap = t if self.gap is None else self.gap
+
+    def look(self, t: float, there: dict[str, int], loads: bool) -> bool:
+        """Takes the sizes of the files that are there and whether a download goes on. True when the machine is too slow."""
+        self.known = True
+        if self.gap is not None:
+            self.began, self.gap = self.began + t - self.gap, None
+        name = next((n for n in reversed(jr.LOADS) if n in there), None)
+        size = there.get(name, 0)
+        self.first = max(self.first, there.get("llama.tgz", 0))
+        if name in self.sizes:
+            before = self.sizes["model.gguf"] if name == "mmproj.gguf" else 0
+            self.done = self.engine + before + min(size, self.sizes[name])
+        elif name is not None:
+            self.done = min(self.engine, self.first + there.get("cudart-llama.tgz", 0))
+        over = t - self.began > self.most
+        if not loads or (name in self.sizes and size >= self.sizes[name]):  # (between two files or two tries, or it unpacks)
+            self.anew()
+            self.idle = t if self.idle is None else self.idle
+            return over and t - self.idle >= STILL
+        self.idle = None
+        if name != self.file or (self.seen and size < self.seen[-1][1]):  # (curl may begin a file again)
+            self.anew()
+        self.file = name
+        self.seen.append((t, size))
+        while len(self.seen) > 2 and t - self.seen[1][0] >= SPAN:
+            self.seen.popleft()
+        since, had = self.seen[0]
+        if t - since >= SPAN:
+            self.rate = self.last = (size - had) / (t - since)
+            late = t - self.began >= JUDGE and t + self.left() > self.began + self.most and self.left() > NEARLY
+            self.late = self.late + 1 if late else 0
+        # (a file that just began is measured first, also when the time is over)
+        return self.late >= LATE or (over and self.rate is not None and self.left() > NEARLY)
+
+    def left(self) -> float:
+        """Seconds, at the speed of now."""
+        return (self.need - self.done) / self.rate if self.rate else math.inf
+
+    def speed(self, t: float) -> float:
+        return self.last if self.last is not None else self.done / max(1.0, t - self.began)
+
+    def text(self) -> str:
+        words = "The rented machine downloads the model"
+        if not self.known:
+            return words
+        words += f": {self.done / vast.GB:.1f} of {self.need / vast.GB:.1f} GB"
+        if not self.rate:
+            return words
+        n = max(1, math.ceil(self.left() / 60))
+        return f"{words}, about {n} minute{'' if n == 1 else 's'} left"
 
 
 # ---- the check -----------------------------------------------------------------------------------------------------------
@@ -326,8 +445,11 @@ class Rented(jobs._Captions):
         self.prompt = prompt
         self.r = jr.rentals(job)
         self.m: jr.Machine | None = None  # the machine that works for this step now
-        self.mine: set[str] = set()  # machines this command has rented
-        self.tried: set[str] = set()  # machines that before() has ended, or could not end
+        self.mine: dict[str, tuple[float, float]] = {}  # rented by this command: (what was free for it, when: jr.clock())
+        self.tried: set[str] = set()  # machines that before() or give_up() has ended, or could not end
+        self.setup: dict[str, float] = {}  # when this command started their setup
+        self.replaced = 0  # slow machines this command has given up, to rent another one
+        self.spent = 0.0  # what those cost that it had rented itself, at most
         self.names = {f"{n:06d}": x.id for n, x in enumerate(job.source.items, 1)}  # name on the machine -> picture
 
     # -- the whole step
@@ -348,7 +470,8 @@ class Rented(jobs._Captions):
             raise
         except BaseException as e:
             self.void()
-            self.wind_up(e)
+            if self.job.long.key not in self.tried:
+                self.wind_up(e)
             raise
         self.wind_up()
         for key in [r["key"] for r in self.job.long.rentals if r["state"] in ("deleted", "none")]:
@@ -370,6 +493,10 @@ class Rented(jobs._Captions):
                 r.adopt(key)
             state = r.look(key)[0] if settled else r.see(key)
             if state == "gone" or (settled and state != "up"):  # (one that is stopped is left as it is)
+                continue
+            if state == "up" and key == long.key and long.open and jr.is_slow(job, key):  # (killed before it was ended)
+                self.give_up(key, "was too slow with its download")
+                self.replaced += 1
                 continue
             if settled:
                 job.note("A rented machine of this step was started again. Its last captions are fetched, then it is ended.")
@@ -413,6 +540,35 @@ class Rented(jobs._Captions):
             raise rj.JobError("files-missing", self.r.files_missing(key, missing))
         if missing:
             job.note(self.r.files_missing(key, missing), "warning")
+
+    def give_up(self, key: str, why: str) -> None:
+        """Ends a machine that is too slow. It comes back only when that is over for certain, so that another one may be rented."""
+        job, r, folder, then = self.job, self.r, self.r.folder(key), self.approval["then"]
+        about = folder.read("rental.json")
+        number = about.get("machine")
+        jr.add_slow(job, key, number, about.get("host"))
+        self.tried.add(key)
+        self.m = None
+        jr.log(f"machine {number} {why}")
+        job.progress("The rented machine is too slow, so it is ended")
+        missing = r.finish(key, then)
+        deleted = r.known(key)["state"] == "deleted"
+        if key in self.mine:
+            self.spent += self.cost(key)
+        job.long.ended()
+        if missing:
+            raise rj.JobError("files-missing", r.files_missing(key, missing))
+        if not deleted and not (then == "stop" and folder.has_captions):
+            raise rj.JobError("rental-left", f"The rented machine {r.known(key)['instance']} was too slow and should be deleted, "
+                                             f"but vast.ai did not confirm that. It is stopped. {r.price_text(key)}")
+        job.note(f"Machine {number} on vast.ai {why}. It is {'deleted' if deleted else 'stopped'}. Put it on the list of ignored "
+                 "machines if no app should rent it again.", "warning")
+
+    def cost(self, key: str) -> float:
+        """What a machine that this command rented has cost by now, at most: whole minutes, and its traffic in full."""
+        r = self.r.known(key)
+        ran = max(jr.clock() - self.mine[key][1], jr.now() - r["startedAt"] / 1000)  # (this PC's clock may be set)
+        return r["pricePerHour"] * math.ceil(ran / 60) / 60 + r["mostTraffic"]
 
     def void(self) -> None:
         """The step failed: what the model could not caption so far is asked again by a Resume, not taken as an answer."""
@@ -509,7 +665,21 @@ class Rented(jobs._Captions):
     # -- the machine
 
     def rounds(self, run: dict) -> None:
-        """Has the machine caption what is left of `run`; rents one first when there is none."""
+        """Has a machine caption what is left of `run`. One that is too slow with its model is ended, and another one rented."""
+        while run["pend"]:
+            try:
+                return self.caption(run)
+            except TooSlow as e:
+                self.give_up(self.m.key, e.why)
+                if self.replaced >= REPLACE:
+                    raise rj.JobError("failed", f"{REPLACE + 1} rented machines, one after the other, were too slow with the "
+                                                "download of the model. All of them are ended. A Resume looks for others.",
+                                      retry=True) from None
+                self.replaced += 1
+                self.play(run)
+
+    def caption(self, run: dict) -> None:
+        """With the machine there is; rents one first when there is none."""
         if self.m is None:
             self.m = self.rent(len(run["pend"]))
         m = self.m
@@ -529,7 +699,9 @@ class Rented(jobs._Captions):
 
     def rent(self, pictures: int) -> jr.Machine:
         job, r = self.job, self.r
-        want = Want(self.approval, self.model, self.prompt, pictures)
+        free = max(0.0, self.approval["mostCost"] - self.spent)
+        want = Want({**self.approval, "mostCost": free}, self.model, self.prompt, pictures)
+        want.leave_out(jr.slow_ones(job))
         if want.disk > self.approval["diskGb"]:
             raise rj.JobError("over-limit", f"The rented machine needs about {want.disk} GB of disk for this, and the approval "
                                             f"has {self.approval['diskGb']:g} GB.")
@@ -540,7 +712,14 @@ class Rented(jobs._Captions):
             try:
                 if not waits:
                     job.progress("Looking for a machine on vast.ai")
-                offer, worst = choose(r.account, want)
+                try:
+                    if self.spent and want.worst(0) > free:
+                        raise rj.JobError("over-limit", f"Only ${free:.2f} of the workflow's limit is still free.")
+                    offer, worst = choose(r.account, want)
+                except rj.JobError as e:
+                    if e.code == "over-limit" and self.replaced:
+                        e.message = f"The rented machine was too slow, and no money is left for another one. {e.message}"
+                    raise
                 if offer is not None and again(r.account, want, offer):
                     job.check_stop()  # (from here on nothing may come between the record and the rent)
                     m = self.take_offer(want, offer, worst)
@@ -567,12 +746,13 @@ class Rented(jobs._Captions):
         job, r, long = self.job, self.r, self.job.long
         r.make_room()
         key = long.ask()
-        self.mine.add(key)
+        self.mine[key] = want.a["mostCost"], jr.clock()
         folder = r.folder(key).take()
         label = vast.new_label()
         payload = vast.create_payload(self.model, want.cap, label, want.disk, recovery_s=jr.RESTART_S)
         folder.write("rental.json", {"out": str(job.out), "account": r.account.mark, "user": r.account.who(),
-                                     "machine": offer.machine, "hours": self.approval["hours"], "most": self.approval["mostCost"]})
+                                     "machine": offer.machine, "host": offer.host, "hours": self.approval["hours"],
+                                     "most": want.a["mostCost"]})
         # (when this cannot be written nothing is rented: the error ends the step)
         r.note(key, label=label, state="asked", instance=None, gpu=offer.gpu, pricePerHour=offer.price,
                diskPerDay=round(offer.disk * 24, 6), mostTraffic=self.approval["mostTraffic"],
@@ -625,7 +805,7 @@ class Rented(jobs._Captions):
                     answered = t if answered is None else answered
                     if got[0]["status"] == "failed" and not m.folder.has("sent"):
                         jr.log(f"the machine says: {got[0]['message']}")
-                        raise fail
+                        raise TooSlow() if not_loaded(got[0]) and unpriced is None else fail  # (what it cost must be known)
                     if r.timer(m.key, got[0]) and unpriced is None:  # (its price in the contract is known, and approved)
                         return
             if (answered is not None and t - answered >= ARM and unpriced is None) or (answered is None and t - began >= READY):
@@ -647,7 +827,7 @@ class Rented(jobs._Captions):
                                             f"${self.approval['pricePerHour']:.2f}. It is not used.")
         most = jr.number(self.r.folder(key).read("rental.json").get("most"))
         if most is None and key in self.mine:
-            most = self.approval["mostCost"]
+            most = self.mine[key][0]
         total = row.price * self.r.most_left(key) / 3600 + (r["mostTraffic"] or 0)
         if most is not None and total > most + SLACK:
             raise rj.JobError("over-limit", f"The rented machine costs ${rounded(row.price)} per hour, more than it was offered "
@@ -671,11 +851,14 @@ class Rented(jobs._Captions):
         """The pictures and prompts of a round, once. Safe after a kill at any point: the machine says what it has."""
         job = self.job
         got = self.sure(m, lambda: m.poll(folder=x.folder))
+        if x.n == 1 and not_loaded(got[0]):
+            raise TooSlow()
         if x.n == 1 and not got[0].get("ready"):
             setup = m.folder.path / "setup.sh"
             setup.write_bytes((jr.UNLESS_CLOSED + vast.setup_script(self.model, 1, self.model["slots"], context(self.prompt),
                                                                     self.s)).encode())
             self.sure(m, lambda: m.put(setup, "setup.new", 300) and m.ssh(jr.SETUP, 90) is not None)
+            self.setup[m.key] = jr.clock()
         if got[0].get("ready"):
             if x.n > 1:  # (unpacked by an earlier start; that its runner was started is not known)
                 self.sure(m, lambda: m.ssh(jr.unpack(x), 300) is not None)
@@ -749,16 +932,18 @@ class Rented(jobs._Captions):
                     pool.shutdown(wait=True, cancel_futures=True)
 
     def follow(self, m: jr.Machine, x: jr.Round, run: dict) -> None:
-        """Takes the captions as they come, until the round is through."""
+        """Takes the captions as they come, until the round is through. TooSlow while its model does not come in time."""
         job, quiet, dead = self.job, None, 0
-        says = {"downloading": "The rented machine downloads the model", "loading": "The rented machine loads the model",
-                "waiting": "The rented machine loads the model"}
+        says = dict.fromkeys(("loading", "waiting"), "The rented machine loads the model")
+        # (one that a Resume found is measured anew)
+        load = Download(self.model, self.approval["hours"], self.setup.get(m.key, jr.clock()))
         mine = set(x.ids.values())
         while True:
             got = m.poll(x)
             t = jr.clock()
             if got is None:
                 quiet = t if quiet is None else quiet
+                load.unknown(t)
                 state, row = self.r.look(m.key)
                 if state in ("rests", "gone"):
                     what = "is stopped" if state == "rests" else "does not exist any more"
@@ -781,15 +966,33 @@ class Rented(jobs._Captions):
                     continue  # (there may be more: 4 MB come at a time)
                 if fields["status"] == "done":
                     return
+                if x.n == 1 and not_loaded(fields) and not m.folder.has_captions:
+                    jr.log(f"the machine says: {fields['message']}")
+                    raise TooSlow()
                 if fields["status"] == "failed" or dead > DEAD:
                     jr.log(f"the machine says: {fields['message']}")
                     raise rj.JobError("failed", "The rented machine could not go on captioning. The log says why.", retry=True)
-                if fields["status"] in says:
+                if fields["status"] == "downloading":
+                    if load.due(t):
+                        self.measure(m, load)
+                    job.progress(load.text())
+                elif fields["status"] in says:
                     job.progress(says[fields["status"]])
                 else:
                     self._progress()
             self.hours(m)
             jr.pause(job, POLL)
+
+    @staticmethod
+    def measure(m: jr.Machine, load: Download) -> None:
+        there = m.sizes()
+        t = jr.clock()
+        if there is None:
+            load.unknown(t)
+        elif load.look(t, *there):
+            jr.log(f"after {t - load.began:.0f} of {load.most:.0f} seconds {load.done / vast.GB:.2f} of "
+                   f"{load.need / vast.GB:.2f} GB are there")
+            raise TooSlow(load.speed(t))
 
 
 def run(job: rj.Job, prompt: dict, settings: dict) -> dict:

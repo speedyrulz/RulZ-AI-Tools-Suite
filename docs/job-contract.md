@@ -322,6 +322,8 @@ user approved:
   below, plus `mostTraffic`. vast.ai's price per hour has the disk in it. What the disk of a stopped machine costs is shown
   per day and is outside the limit. A price that is not known, the disk's and the traffic's too, does not fit. Nothing fits: look
   again, for `lookHours` at most, then `no-offer`.
+- **A machine that is of no use may be replaced** by the same command, under a new start key: only once the first one is ended for certain,
+  and what all of them can cost together stays within `mostCost`.
 - **The machine ends its own GPU time.** A timer of `hours` and 30 minutes starts with the machine itself, not at the first
   contact. The command ends the work at `hours`; the 30 minutes are there to fetch the files, and every price shown to the
   user counts them. If the timer is not running at the first contact, the command ends the rental: `failed`.
