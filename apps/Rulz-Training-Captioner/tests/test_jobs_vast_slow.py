@@ -455,3 +455,18 @@ def test_a_download_that_is_nearly_through_is_not_given_up():
         there = {"model.gguf": d.sizes["model.gguf"], "mmproj.gguf": int(last - 5e6 * (210 - t))}
         assert not d.look(1000.0 + most + 10 + t, there, True)
     assert d.late == 0 and d.left() < jv.NEARLY
+
+
+def test_the_time_left_does_not_count_the_download():
+    told = []
+    r = object.__new__(jv.Rented)
+    r.job = type("Job", (), {"progress": lambda self, text, **more: told.append(more["seconds_left"])})()
+    r.first, r.count, r.total, r.began = 0, 0, 10, jv.time.monotonic() - 3600
+    r._loads()
+    r.count = 1
+    r._progress()
+    assert told[-1] < 60
+    r.began -= 100  # once there are captions their own time counts
+    r._loads()
+    r._progress()
+    assert told[-1] >= 900

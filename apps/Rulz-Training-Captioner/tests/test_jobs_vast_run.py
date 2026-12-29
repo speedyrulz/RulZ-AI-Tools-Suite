@@ -386,7 +386,7 @@ def s_hours_over(tmp):
 def test_the_hours_are_over(run):
     r = run["hours-over"].result()
     code, message, left, asked, took = r.first
-    assert code == "over-limit" and "2 hours" in message and left == 0, r.why()
+    assert code == "over-limit" and "(2 h)" in message and left == 0, r.why()
     assert len(asked) == 2 and 7200 < took < 9000, "the work ends at the approved hours, the timer 30 minutes later"
     assert r.codes == [2, 0] and r.w.rents == 2 and set(r.w.asked.values()) == {1}
 

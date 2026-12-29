@@ -841,7 +841,7 @@ class Rented(jobs._Captions):
     def hours(self, m: jr.Machine) -> float:
         left = self.r.seconds_left(m.key)
         if left is not None and left <= 0:
-            raise rj.JobError("over-limit", f"The approved {self.approval['hours']:g} hours of the rented machine are over, and "
+            raise rj.JobError("over-limit", f"The time approved for the rented machine ({self.approval['hours']:g} h) is over, and "
                                           "pictures are left without a caption. A Resume rents another machine for those.")
         return self.approval["hours"] * 3600 if left is None else left
 
@@ -975,13 +975,20 @@ class Rented(jobs._Captions):
                 if fields["status"] == "downloading":
                     if load.due(t):
                         self.measure(m, load)
+                    self._loads()
                     job.progress(load.text())
                 elif fields["status"] in says:
+                    self._loads()
                     job.progress(says[fields["status"]])
                 else:
                     self._progress()
             self.hours(m)
             jr.pause(job, POLL)
+
+    def _loads(self) -> None:
+        """The time until the model is there says nothing about how long the captions take."""
+        if self.count == self.first:
+            self.began = time.monotonic()
 
     @staticmethod
     def measure(m: jr.Machine, load: Download) -> None:
