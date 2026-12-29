@@ -291,14 +291,17 @@ else: it is not `held` then, no test begins on it (`over-limit` or `job-lost`), 
   that time, and is not through in 5 minutes. It is too slow as well when the time is over. Both only when two looks in a row say so. A smaller file, or one whose size
   is not said, counts by the time alone. A run that has trained is never ended for this, nor one that has failed.
 - **A start that takes too long** (25 minutes until the machine runs, 45 until the Trainer is ready there) counts as slow only when this command watched the whole step,
-  without a gap of more than 2 minutes. Else, and for every other failure of these steps, it is `failed` with `retry`. So it is after two such machines in a row.
-- **Then** the machine itself is asked once more: only a run that still downloads, has not trained and has made no save and no training state is ended. Without an answer it is
-  followed as before. Its number and its host go into `.work/slow.json`, the run is killed, and the machine is ended with the proof before a delete, as `delete` whatever
-  `then` says. Only when it is gone for certain, another one is rented under a new start key: at most two in one command, after that `failed` with `retry`. When it could
-  only be stopped, the step ends with `rental-left` and what its disk costs, and a Resume rents. No machine of that list and none of the same hosts is taken again in this
-  step. The user's own list of ignored machines stays as it is: a warning names the machine. `lookHours` begins anew.
-- **After a kill of the command** a Resume asks a machine of that list again. One whose run trains by now, or has made something, is kept and followed.
+  without a gap of more than 2 minutes, and there was an answer when the time was over: vast.ai's list, or the machine itself. (This PC may have no network.) Else, and for every other failure of these steps, it is `failed` with `retry`. So it is after two such machines in a row.
+- **Then** the machine itself is asked, right before every kill: only a run that still downloads, has not trained and has made no save and no training state is killed.
+  Its number and its host go into `.work/slow.json` before that. The delete is asked for only when the run is over there for certain: the machine took the kill, or it
+  says itself that the run was ended and has made nothing. No answer, or a kill that was lost: nothing is asked for, the machine is followed as before and judged again
+  at the next look, with a kill a minute at most, until the approved hours end the run as ever. One whose run trains by now, or has made something, leaves the
+  list and is kept, also after a kill of the command and a Resume. Should a run go on although its kill was taken, the machine is asked again, and a run that trains is stopped with its save.
+- **The end of such a machine** is `delete` with the usual proof, whatever `then` says. Only when it is gone for certain, another one is rented under a new start key: at
+  most two in one command, after that `failed` with `retry`. When it could only be stopped, the step ends with `rental-left` and what its disk costs, and a Resume rents. No
+  machine of that list and none of the same hosts is taken again in this step. The user's own list of ignored machines stays as it is: a warning names the machine. `lookHours` begins anew.
 - **The money for another machine**: each one the command gave up counts with its price for every minute until its end was confirmed and with all of its `mostTraffic`.
+  It counts only what it rented itself: after a restart the launcher works out `mostCost` anew, over all rentals, before every start of the command.
   When what is left of `mostCost` does not pay for another one, it is `over-limit` at once. When the price of its contract was never read, nothing else is rented (`failed`).
 - **An error of the command itself** while the training runs leaves it running: it goes on, and a Resume follows it. Once the training is over, the machine is
   stopped before the command ends with the error.

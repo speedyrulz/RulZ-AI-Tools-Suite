@@ -65,6 +65,7 @@ REPLACE = 2  # machines that one command rents in the place of slow ones
 LATES = 2  # machines in a row that were not ready in time: then the fault is hardly theirs
 DOWNLOADING = "Downloading"  # how the run's stage begins while it gets a file
 LATE = {"boot": "did not start within 25 minutes", "setup": "was not ready within 45 minutes"}  # by the send's `late`
+FETCHES, WORKS, OVER = "fetches", "works", "over"  # what a machine says of its run (Rented.doing)
 SLOW_START = "was too slow with the download of the model"  # (measured by an earlier start of the command)
 NO_FOLDER = "The folder the Trainer downloads runs to is not there. Connect its drive, or choose another one in the Fleet tab."
 THEIRS = "The machine of the training was started again by hand, so it is not used for the next step."
@@ -328,9 +329,12 @@ class Rented(jt.Train):
         self.download: Download | None = None  # of the key that is followed
         self.seen: dict | None = None  # {"key", "step", "since", "last"}: how long the send was watched in its step, without a gap
         self.mine: dict[str, float] = {}  # the keys this command rented under, and when (jr.clock)
-        self.spent = 0.0  # what the machines that this command rented and gave up have cost, at most
+        # What the machines that this command rented and gave up have cost, at most. (Only those: before every start of the
+        # command the launcher works out mostCost anew, over all rentals of the workflow.)
+        self.spent = 0.0
         self.replaced = self.lates = 0  # machines given up; those in a row that were not ready in time
         self.gone = ""  # which machine was given up last, for a person
+        self.reasons: dict[str, str] = {}  # what this command measured of the machine of a key
         self._kill_sent = -1e18
 
     # -- the runs of this step's rentals
@@ -886,8 +890,9 @@ class Rented(jt.Train):
                     self.note_state(key, rec)
                 why = self.useless(key, view, rec, rental)
                 if why:
-                    self.give_up(key, view, rec, why)
-                    return None
+                    if self.give_up(key, view, rec, why):
+                        return None
+                    rec = r.run(view)
                 if view["state"] in r.v.send.FINAL:
                     return self.over(key, view, rec)
                 if rental["state"] in jr.SETTLED and r.m.holder is None:
@@ -940,10 +945,7 @@ class Rented(jt.Train):
         if meter.trained or rec.get("state") != "running" or view["step"] != "run" or ending is not None or \
                 view["state"] in r.v.send.FINAL:
             return meter.anew()  # (the stage of a run that has failed stays as it was)
-        why = at and meter.look(at, str(rec.get("stage") or ""))
-        if why and not self.still_fetches(rec):
-            return meter.anew()
-        return why or None
+        return (at and meter.look(at, str(rec.get("stage") or ""))) or None
 
     def new_look(self, key: str, rec: dict | None) -> float | None:
         """When the Fleet last had an answer of the machine, if that is news."""
@@ -955,28 +957,33 @@ class Rented(jt.Train):
         meter.polled = at
         return at
 
+    def worked(self, key: str, rec: dict) -> bool:
+        """The run has trained, or something it made is here."""
+        folder = self.folder(key)
+        return trained(rec) or folder is not None and bool(jt.saves(folder) or jt.newest_state(folder))
+
     def given_up(self, key: str, view: dict, rec: dict, rental: dict, ending: dict | None, at: float | None) -> str | None:
-        """An earlier start of the command found this machine too slow, and was ended before it was through with that. Its
-        run may have gone on since: one that trains, or has made something, is kept."""
-        folder, state = self.folder(key), rec.get("state")
-        here = folder is not None and (jt.saves(folder) or jt.newest_state(folder))
-        if trained(rec) or here or state not in ("running", "lost", "ended"):  # (or it ended by itself)
+        """A machine that was found too slow, by this command or an earlier start of it, and is not ended yet. Its run may
+        have gone on since: one that trains, or has made something, is kept. (give_up() asks the machine itself.)"""
+        state, why = rec.get("state"), self.reasons.get(key, SLOW_START)
+        asked, rests = self.asked(view, ending), rental["state"] in jr.SETTLED
+        if asked and not rests and state in ("running", "lost"):
+            return why  # (that ending is followed, and the machine asked if its run goes on nevertheless)
+        if self.worked(key, rec) or state not in ("running", "lost", "ended"):  # (or it ended by itself)
             return jr.drop_slow(self.job, key)
-        asked = ending is not None and ending["then"] == "delete" and view["state"] == "cancelled"  # (by end_slow)
         if asked:
-            return SLOW_START
-        if rental["state"] in jr.SETTLED:
+            return why
+        if rests:
             # (a machine that was last seen downloading and stopped since may have trained while this PC was off)
-            return SLOW_START if state == "ended" or rental["state"] == "deleted" else None
-        nothing = None  # (not known: asked again at the next look, and the mark stays)
-        if state == "ended" and (at or view["state"] in self.r.v.send.FINAL):
-            made = self.made(rec)
-            nothing = None if made is None else not made
-        elif at and state == "running":
-            nothing = self.still_fetches(rec)
-        if nothing is False:
-            return jr.drop_slow(self.job, key)
-        return SLOW_START if nothing else None
+            return why if state == "ended" or rental["state"] == "deleted" else None
+        if state == "ended":
+            return why if at or view["state"] in self.r.v.send.FINAL else None
+        return why if at and state == "running" else None
+
+    @staticmethod
+    def asked(view: dict, ending: dict | None) -> bool:
+        """The delete of this machine was asked for by the command, which does that only when the run is over there."""
+        return ending is not None and ending["then"] == "delete" and view["state"] == "cancelled"
 
     def made(self, rec: dict) -> bool | None:
         """The machine has a save or a training state that this run made. None: it does not say."""
@@ -990,10 +997,10 @@ class Rented(jt.Train):
             jr.log(f"the machine's files could not be listed: {type(e).__name__}: {e}")
             return None
 
-    def still_fetches(self, rec: dict) -> bool | None:
-        """Asks the machine itself, right before it is ended for its download. True: this run goes on there, is in a download,
-        has not trained and has made nothing. False: it trains, or something of it is there. None: no answer, or it does
-        something else just now."""
+    def doing(self, rec: dict) -> str | None:
+        """Asks the machine itself what this run does. FETCHES: it goes on, is in a download, has not trained and has made
+        nothing. WORKS: it trains or has trained, or something of it is there. OVER: it was ended there and has made
+        nothing. None: no answer, or anything else."""
         try:
             snap = self.r.look(rec["instance"])
         except rj.Stopped:
@@ -1001,26 +1008,37 @@ class Rented(jt.Train):
         except (Exception, SystemExit) as e:  # noqa: BLE001
             jr.log(f"{type(e).__name__}: {e}")
             return None
-        run = snap.get("job") or {}
-        if not snap.get("ok") or not snap.get("job_running") or run.get("job") != rec["job"]:
+        if not snap.get("ok"):
             return None
+        run = snap.get("job") or {}
         line = next((x for x in snap.get("jobs") or [] if x.get("job") == rec["job"]), {})
-        if trained(run) or trained(line):
-            return False
-        if not str(run.get("stage") or "").startswith(DOWNLOADING):
+        goes = bool(snap.get("job_running")) and run.get("job") == rec["job"]
+        if trained(line) or goes and trained(run):
+            return WORKS
+        if not (str(run.get("stage") or "").startswith(DOWNLOADING) if goes else line.get("state") == "ended"):
             return None
         made = self.made(rec)
-        return None if made is None else not made
+        return None if made is None else WORKS if made else FETCHES if goes else OVER
 
-    def give_up(self, key: str, view: dict, rec: dict | None, why: str) -> None:
-        """Ends a machine that is too slow, as `delete` whatever was approved for the end: it made nothing. It comes back only
-        when the machine is deleted for certain, so that another one may be rented; else a JobError."""
+    def give_up(self, key: str, view: dict, rec: dict | None, why: str) -> bool:
+        """Ends a machine that is too slow, as `delete` whatever was approved for the end: it made nothing. True: it is
+        deleted for certain, so that another one may be rented. False: its run is not over, or trains, so the machine is
+        followed as before. A JobError when it is ended and nothing else may be rented."""
         job, r, late = self.job, self.r, view.get("late") in LATE
         app, instance = job.long.app, r.known(key)["instance"]
         name = f"Machine {app['machine']} on vast.ai" if app.get("machine") else f"The rented machine {instance}"
+        if late:  # (no run was started, and the app ends the machine already)
+            jr.add_slow(job, key, app.get("machine"), app.get("host"))
+        else:
+            self.reasons[key] = why
+            over = jr.is_slow(job, key) and (r.sync(key)["state"] in jr.SETTLED or self.asked(view, r.ending(key)))
+            if not over and not self.kill_run(key, rec):
+                return False
         jr.log(f"{name} {why}")
-        jr.add_slow(job, key, app.get("machine"), app.get("host"))
         e = self.guarded(key, lambda: self.end_slow(key, rec, late))
+        if not late and (not jr.is_slow(job, key) or self.worked(key, r.run(view) or rec)):
+            jr.drop_slow(job, key)  # (it trained nevertheless: what it made is taken as ever)
+            return False
         if key in self.mine:
             self.spent += self.cost(key)
         if r.known(key)["state"] != "deleted":
@@ -1044,37 +1062,61 @@ class Rented(jt.Train):
                                         "deleted. A Resume looks for others.", retry=True)
         self.replaced += 1
         self.gone = f" {name} was too slow and is deleted."
+        return True
+
+    def kill_run(self, key: str, rec: dict) -> bool:
+        """Ends the run of a machine that is too slow; the machine is asked right before. True: the run is over there for
+        certain, by this kill, or by an earlier one in the machine's own words. Only then may its delete be asked for. False:
+        it trains (then it is not given up any more), or nobody knows: it is followed, and judged again at the next look."""
+        job, app, marked, says = self.job, self.job.long.app, jr.is_slow(self.job, key), self.doing(rec)
+        if says == WORKS:
+            jr.drop_slow(job, key)
+        if says == OVER and marked:
+            return True
+        if says != FETCHES:
+            self.meter(key).anew()
+            return False
+        jr.add_slow(job, key, app.get("machine"), app.get("host"))
+        if jr.clock() - self._kill_sent < KILL_AGAIN:
+            return False
+        return self.kill(rec)
+
+    def kill(self, rec: dict) -> bool:
+        """Only right after doing() said FETCHES. True: the machine took it."""
+        self._kill_sent = jr.clock()
+        try:
+            self.r.stop_run(rec, kill=True)
+        except rj.Stopped:
+            raise
+        except (Exception, SystemExit) as e:  # noqa: BLE001 - (out of reach just now, or it has just ended)
+            jr.log(f"the run could not be ended yet: {type(e).__name__}: {e}")
+            return False
+        return True
 
     def end_slow(self, key: str, rec: dict | None, late: bool) -> dict:
         """The end of a machine that is given up; answers the ending. One that was not ready in time is being ended by the app
-        already. Else its run is killed, for it has nothing to save, and the app's proof decides about the delete."""
+        already. Else its run is over, and the app's proof decides about the delete."""
         r, text = self.r, "The rented machine is too slow, so it is ended"
         if late or r.sync(key)["state"] in jr.SETTLED:
             return r.settle(key, AFTER_WAIT, text)
-        self.kill_run(rec)
-        return r.alone(key, self.killing(r.finishing(key, "delete", AFTER_WAIT, text), key, rec), first=True)
+        return r.alone(key, self.seeing(r.finishing(key, "delete", AFTER_WAIT, text), key, rec), first=True)
 
-    def killing(self, waiting, key: str, rec: dict):
-        """An ending; the kill is sent again while it waits for the run (the first one may not have arrived)."""
+    def seeing(self, waiting, key: str, rec: dict):
+        """An ending of a run that is over. While it waits for that run nevertheless, the machine is asked."""
         goes = dict(self.r.v.send.CONDITIONS)["no_job"]
         while True:
             try:
                 says = next(waiting)
             except StopIteration as e:
                 return e.value
-            if goes in str((self.r.ending(key) or {}).get("text")):
-                self.kill_run(rec)
+            if goes in str((self.r.ending(key) or {}).get("text")) and jr.clock() - self._kill_sent >= KILL_AGAIN:
+                self._kill_sent, does = jr.clock(), self.doing(rec)
+                if does == FETCHES:
+                    self.kill(rec)
+                elif does == WORKS:  # (the ending stops the machine after a while: the run saves first)
+                    jr.drop_slow(self.job, key)
+                    self.stop_run(rec)
             yield says
-
-    def kill_run(self, rec: dict) -> None:
-        t = jr.clock()
-        if t - self._kill_sent < KILL_AGAIN:
-            return
-        self._kill_sent = t
-        try:
-            self.r.stop_run(rec, kill=True)
-        except (Exception, SystemExit) as e:  # noqa: BLE001 - (out of reach just now, or it has just ended)
-            jr.log(f"the run could not be ended yet: {type(e).__name__}: {e}")
 
     def nothing_there(self, key: str) -> None:
         """For newest_is_here() of the next start: a machine that was stopped cannot be asked any more, and the run that was

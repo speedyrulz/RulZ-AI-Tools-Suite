@@ -2071,7 +2071,8 @@ class SendManager:
             return
         text = f"vast.ai says: {row['status']}" if row else "waiting for vast.ai to list it"
         if self._late(s, "boot"):
-            self._fail(sid, "The instance did not start within 25 minutes.", step="boot", late=True)
+            self._fail(sid, "The instance did not start within 25 minutes.", step="boot",
+                       late=self._rows_ok)  # (a list that cannot be read says nothing about the machine)
             return
         self._note(sid, text, waiting=True)
 
@@ -2117,6 +2118,14 @@ class SendManager:
             return
         self._note(sid, f"waiting for ssh: {error}", waiting=True)
 
+    def _ssh_answers(self, iid) -> bool:
+        """ssh gets in now, whatever is installed there yet (a snapshot needs the Trainer's folder and its packages). No:
+        this PC may have no network, which says nothing about the machine."""
+        try:
+            return self.fleet.remote_for(self._fleet_inst(iid)).run("true", in_folder=False, timeout=30).returncode == 0
+        except (remote.Unreachable, SystemExit, OSError, subprocess.SubprocessError):
+            return False
+
     def _join(self, s: dict) -> None:
         """The rental joins the Fleet once vast says it runs and ssh answers (amendment 10). A rented instance is
         reserved for its send from now; an existing one only while it uploads and queues."""
@@ -2144,7 +2153,7 @@ class SendManager:
             return
         if self._late(s, "setup"):
             self._fail(sid, "RulZ AI Trainer was not ready on the instance within 45 minutes.", step="setup",
-                       late=True)
+                       late=bool(snap.get("ok")) or self._ssh_answers(s["instance"]))
             return
         self._watch(s)
         text = "waiting for RulZ AI Trainer to be installed and its WebUI to start"

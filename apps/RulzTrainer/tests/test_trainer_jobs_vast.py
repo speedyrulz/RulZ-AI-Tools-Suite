@@ -2494,6 +2494,25 @@ def late_and_not_watched(h):
     assert h.w.puts == 1 and h.w.running() == [] and h.job()["state"] == "ended"
 
 
+def late_without_network(step, minutes, seconds=480, state="deleted"):
+    def fn(h):
+        """This PC has no network when the time is over: that says nothing about the machine."""
+        like(h, {"late": step}, {})
+        h.w.no_net = (h.w.clock.t + minutes * 60, h.w.clock.t + minutes * 60 + seconds)
+        got = train(h, h.train_request(where=rent()))
+        assert "within" in error(got, "failed", True) and "slow" not in notes(got), got
+        assert h.w.puts == 1 and h.w.running() == [] and h.job()["state"] == "ended" and states(h) == [state], h.job()
+        assert not (h.out / ".work" / "slow.json").exists()
+    fn.__name__ = f"late_{step}_without_network_{state}"
+    scenario(fn)
+
+
+late_without_network("boot", 22)
+late_without_network("setup", 42)
+# (longer than an ending waits for a machine that does not answer: the app stops it then, as ever)
+late_without_network("boot", 20, 900, "stopped")
+
+
 @scenario
 def late_and_followed_by_a_resume(h):
     """The command that comes later did not see the whole step."""
@@ -2636,6 +2655,87 @@ def slow_and_the_kill_is_lost(h):
     h.w.deaf_kills = 2
     replaced(h, train(h, h.train_request(where=rent())))
     assert h.w.kills == [555]
+
+
+def never_asked(h):
+    """The app was not told to end the machine."""
+    for x in json.loads((h.w.home / "sends.json").read_text(encoding="utf-8"))["sends"]:
+        assert x["state"] != "cancelled" and not (x.get("flow") or {}).get("end"), x
+
+
+TRAINS = [(MODEL, 1, 60)]  # what is left of the download is through soon
+
+
+@scenario
+def slow_and_it_trains_before_the_second_kill(h):
+    """The first kill was lost. The machine is asked before the next one, and by then its run trains: it is kept."""
+    like(h, SLOW, FINE)
+    h.w.deaf_kills, h.w.after_deaf = 1, TRAINS
+    got = train(h, h.train_request(where=rent()))
+    kept(h, got)
+    assert h.w.deaf_kills == 0 and h.w.puts == 1 and sum("--kill" in c for c in h.w.machines[555].calls) == 1
+
+
+@scenario
+def slow_and_the_kills_are_lost_until_a_resume(h):
+    """No kill arrived before the command was ended by force: no ending may go on that stops the training later."""
+    like(h, SLOW, FINE)
+    h.w.deaf_kills = 99
+    req = h.train_request(where=rent())
+    assert train(h, req, {"kill_at": "after-kill-3"})[0] == KILLED
+    assert h.w.kills == [] and h.w.deaf_kills == 96 and h.w.running() == [555] and states(h) == ["running"]
+    never_asked(h)
+    h.w.machines[555].gets = TRAINS
+    h.w.tick(120)
+    assert h.w.machines[555].jobs["mira_v1"]["stage"] == "training"
+    h.w.gets_later = [("the upscaler", 9, 10)]  # (15 minutes: longer than an ending would have waited for the run)
+    got = train(h, req, {"kill_at": "asked-delete"})
+    kept(h, got)
+
+
+@scenario
+def slow_and_the_answer_of_the_kill_is_lost(h):
+    """It did arrive: the machine says so, and then it is deleted."""
+    like(h, SLOW, FINE)
+    h.w.mute_kills = 1
+    got = train(h, h.train_request(where=rent()))
+    replaced(h, got)
+    assert h.w.kills == [555] and TOO_SLOW in notes(got), "with what was measured"
+
+
+@scenario
+def slow_and_no_kill_ever_arrives(h):
+    """Nothing is asked of the app then, and the approved hours end it as ever."""
+    like(h, {"gets": [(MODEL, 26, 0.5)]}, FINE)
+    h.w.deaf_kills, h.w.cap = 10 ** 6, 150
+    got = train(h, h.train_request(where=rent(hours=2)))
+    assert "approved hours are over" in notes(got) and h.w.kills == [] and h.w.puts == 1, got
+    assert h.w.running() == [] and h.job()["state"] == "ended" and states(h) == ["deleted"], (got, h.job())
+    assert h.w.clock.t * 1000 < h.job()["rentals"][0]["timerEndsAt"], "before the machine's own timer"
+    assert 30 < 10 ** 6 - h.w.deaf_kills < 90, "a kill a minute at most, in an hour and a half"
+
+
+@scenario
+def slow_and_a_kill_that_did_nothing(h):
+    """The machine said that the run is over, and it goes on and trains: it saves, and what it made is not lost."""
+    like(h, SLOW, FINE)
+    h.w.false_kills = 1
+    req = h.train_request(where=rent())
+    seen = []
+
+    def before(what, q):
+        if what == "agent" and "--kill" in q["args"]:
+            seen.append(True)
+            h.w.machines[555].gets = TRAINS if len(seen) == 1 else h.w.machines[555].gets
+            h.w.slow_from = 4
+    h.w.before = before
+    got = train(h, req)
+    m = h.w.machines[555]
+    assert len(seen) == 1 and h.w.kills == [] and h.w.puts == 1, got
+    assert any(c[0] == "stop" and "--kill" not in c for c in m.calls), "the saving Stop"
+    assert any(p.endswith("mira_v1.safetensors") for p in m.out) and h.w.running() == [], (got, h.job())
+    assert got[0] == 0 and states(h) == ["deleted"], (got, h.job())
+    assert (h.out / h.result()["items"][-1]["file"]).read_bytes() == b"lora end of 555", "deleted only once its save was here"
 
 
 def slow_and_stop(then):
@@ -3090,9 +3190,9 @@ def test_small_and_silent_files_count_by_the_time_only(load):
 @pytest.mark.parametrize("change, ended", [
     ({}, True), ({"step": 4000}, True), ({"state": "error"}, False), ({"state": "lost"}, False), ({"loss": 0.1}, False),
     ({"avg_loss": 0.1}, False), ({"stage": "training"}, False), ({"send": "download"}, False), ({"ending": "stop"}, False),
-    ({"ok": False}, False), ({"news": False}, False), ({"gate": False}, False), ({"gate": None}, False)])
+    ({"ok": False}, False), ({"news": False}, False)])
 def test_only_a_run_that_downloads_is_measured(tmp_path, change, ended):
-    """An hour of looks at a download that stands still. (The machine itself, asked at the end, is told apart: `gate`.)"""
+    """An hour of looks at a download that stands still. (The machine itself is asked by kill_run().)"""
     change, looks = dict(change), [0.0]
     x, view = jv.Rented.__new__(jv.Rented), {"state": "running", "step": change.pop("send", "run"), "steps": []}
     ending = {"then": change.pop("ending"), "state": "going"} if "ending" in change else None
@@ -3101,7 +3201,7 @@ def test_only_a_run_that_downloads_is_measured(tmp_path, change, ended):
     x.approval, x.download, x.seen = {"hours": 8}, None, None
     x.r = SimpleNamespace(ending=lambda key: ending, fleet=SimpleNamespace(snapshots=snap), sync=lambda key: {"state": "running"},
                           v=SimpleNamespace(send=SimpleNamespace(FINAL=("done", "failed", "cancelled"))))
-    x.still_fetches = lambda rec: change.get("gate", True)
+    x.reasons = {}
     rec = {"job": "a", "instance": 5, "state": "running", "stage": "Downloading x: 1.00 / 9.00 GB",
            **{k: v for k, v in change.items() if k in ("state", "loss", "avg_loss", "stage", "step")}}
     said = []
@@ -3126,30 +3226,65 @@ def test_the_machine_itself_is_asked_before_it_is_ended():
     def refuses(*a):
         raise SystemExit("no answer")
     x, rec = slow_part()
-    assert x.still_fetches(rec) is True
+    assert x.doing(rec) == "fetches"
     x.r.listing = lambda rec: {"a_000002.safetensors": 5}
-    assert x.still_fetches(rec) is False, "a save"
+    assert x.doing(rec) == "works", "a save"
     x.r.listing = refuses
-    assert x.still_fetches(rec) is None
+    assert x.doing(rec) is None
     x, rec = slow_part()
     x.r.newest_state = lambda rec: 4
-    assert x.still_fetches(rec) is False, "a state of its own"
+    assert x.doing(rec) == "works", "a state of its own"
     x.r.look = refuses
-    assert x.still_fetches(rec) is None
-    for run, answer in (({"loss": 0.1}, False), ({"stage": "training"}, False), ({"stage": "caching latents"}, None),
+    assert x.doing(rec) is None
+    over = {"job_running": False, "jobs": [{"job": "a", "state": "ended"}]}
+    for run, answer in (({"loss": 0.1}, "works"), ({"stage": "training"}, "works"), ({"stage": "caching latents"}, None),
                         ({"job": "b"}, None), ({"snap": {"ok": False}}, None), ({"snap": {"job_running": False}}, None),
-                        ({"snap": {"jobs": [{"job": "a", "avg_loss": 0.2}]}}, False), ({"step": 4000}, True)):
+                        ({"snap": {"jobs": [{"job": "a", "avg_loss": 0.2}]}}, "works"), ({"step": 4000}, "fetches"),
+                        ({"snap": over}, "over"), ({"snap": {**over, "ok": False}}, None),
+                        ({"snap": {**over, "jobs": [{"job": "a", "state": "ended", "avg_loss": 0.2}]}}, "works"),
+                        ({"snap": {**over, "jobs": [{"job": "a", "state": "error"}]}}, None),
+                        ({"snap": {**over, "jobs": [{"job": "b", "state": "ended"}]}}, None)):
         x, rec = slow_part(**dict(run))
-        assert x.still_fetches(rec) is answer, run
+        assert x.doing(rec) == answer, run
+
+
+@pytest.mark.parametrize("says, marked, takes, over, sent, left", [
+    ("fetches", False, True, True, 1, True), ("fetches", True, True, True, 1, True), ("fetches", False, False, False, 1, True),
+    ("works", True, True, False, 0, False), ("works", False, True, False, 0, False), (None, True, True, False, 0, True),
+    (None, False, True, False, 0, False), ("over", True, True, True, 0, True), ("over", False, True, False, 0, False)])
+def test_a_run_is_killed_only_when_the_machine_says_that_it_downloads(tmp_path, says, marked, takes, over, sent, left):
+    """`over`: its delete may be asked for; `left`: the mark is there afterwards."""
+    from rulztrainer import jobs_rent as jr
+
+    kills = []
+
+    def stop_run(rec, kill=False):
+        kills.append(kill)
+        if not takes:
+            raise RuntimeError("no answer")
+    x = jv.Rented.__new__(jv.Rented)
+    x.job = SimpleNamespace(out=tmp_path, work=tmp_path, long=SimpleNamespace(app={"machine": 5, "host": 6}))
+    x.approval, x.download, x._kill_sent = {"hours": 8}, None, -1e18
+    x.r, x.doing = SimpleNamespace(stop_run=stop_run), lambda rec: says
+    if marked:
+        jr.add_slow(x.job, "k", 5, 6)
+    assert x.kill_run("k", {"job": "a"}) is over
+    assert kills == [True] * sent and jr.is_slow(x.job, "k") is left
+    x.kill_run("k", {"job": "a"})
+    assert kills == [True] * sent, "not twice within a minute"
 
 
 def test_nothing_is_rented_when_the_price_was_never_read(tmp_path):
     """The machine is gone, and nobody knows what is left of the money."""
+    from rulztrainer import jobs_rent as jr
+
     said = []
     x = jv.Rented.__new__(jv.Rented)
     long = SimpleNamespace(app={"machine": 5, "host": 6}, ended=lambda: said.append("ended"), key="k")
     x.job = SimpleNamespace(long=long, note=lambda *a: said.append("note"), out=tmp_path, work=tmp_path)
-    x.r = SimpleNamespace(known=lambda key: {"state": "deleted", "instance": 555}, price_known=lambda key: False)
+    x.r = SimpleNamespace(known=lambda key: {"state": "deleted", "instance": 555}, price_known=lambda key: False, run=lambda view: None)
+    x.kill_run = lambda key, rec: bool(jr.add_slow(x.job, key, 5, 6)) or True
+    x.worked, x.reasons = lambda key, rec: False, {}
     x.mine, x.spent, x.lates, x.replaced = {}, 0.0, 0, 0
     x.end_slow = lambda *a: {}
     with pytest.raises(rj.JobError) as e:
