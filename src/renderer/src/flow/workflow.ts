@@ -317,6 +317,9 @@ export function listFrom(r: Result<Options>, id: ListId): Load<Saved[]> {
   return id === 'model' && !(list in r.ok) ? { state: 'error', message: cannotRent(app) } : { state: 'ready', data: savedFrom(r.ok, list) }
 }
 
+/** Where a choice is in its list: the same name with the same value. -1 when the list has none, or another one by that name. */
+export const savedAt = (list: Saved[], v: Saved | null): number => (v ? list.findIndex((x) => x.name === v.name && JSON.stringify(x.value) === JSON.stringify(v.value)) : -1)
+
 /**
  * Fills what the answers leave open with the first choice: the card, the saved prompt, config and test set, the model. One that was
  * chosen from `before` (the lists as they were) and has been saved again in its app since is taken as it is now. One that
@@ -342,6 +345,13 @@ export function fillDefaults(a: Answers, facts: Facts | null, lists: Lists, befo
   }
   pickFirst('caption', 'prompt')
   pickFirst('model', 'captionModel')
+  // (the same model under a new name)
+  const { model } = lists
+  const kept = next.captionModel
+  if (model.state === 'ready' && kept && savedAt(model.data, kept) < 0) {
+    const now = model.data.find((x) => JSON.stringify(x.value) === JSON.stringify(kept.value))
+    if (now) set({ captionModel: now })
+  }
   pickFirst('train', 'config')
   pickFirst('test', 'prompts')
   return next
@@ -454,7 +464,10 @@ export function problemsOf(a: Answers, facts: Facts | null, lists: Lists): Probl
   if (a.captionOn === 'vast') {
     const no = noCaptionVast(facts, lists)
     if (no) stop('caption', `${no} Or choose This PC for captioning.`, true)
-    else if (!a.captionModel) stop('caption', lists.model.state === 'loading' ? 'The list of models is still being read.' : 'Choose a model from the list.')
+    // (also one from an earlier run: the Captioner takes only what its list has now)
+    else if (lists.model.state === 'loading') stop('caption', 'The list of models is still being read.')
+    else if (!a.captionModel) stop('caption', 'Choose a model from the list.')
+    else if (lists.model.state === 'ready' && savedAt(lists.model.data, a.captionModel) < 0) stop('caption', 'The model of that run is not in the list any more. Choose one from the list.')
     rent('caption', 'captionRent', 'Captioning')
   }
 

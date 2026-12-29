@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { Facts, FolderPick } from '@shared/flow/window'
 import { useData } from '../data'
 import {
-  appName, buildWorkflow, fieldProblems, firstStop, GPU_CHOICES, gpusText, mostItCosts, noCaptionVast, noVast, parseStrengths, problemsOf, rentFields, rentingSteps, setupSteps, usdUp,
+  appName, buildWorkflow, fieldProblems, firstStop, GPU_CHOICES, gpusText, mostItCosts, noCaptionVast, noVast, parseStrengths, problemsOf, rentFields, rentingSteps, savedAt, setupSteps, usdUp,
   type Answers, type Lists, type Load, type Problem, type RentAnswers, type RentField, type RentSet, type Saved, type SetupId
 } from '../workflow'
 import { setupCostText } from '../rent'
@@ -84,11 +84,13 @@ function RentBox({ set, r, errors, onChange }: { set: RentSet; r: RentAnswers; e
 /** `gone`: what is said of a choice that the list no longer has. */
 function SavedSelect({ id, label, list, value, onChange, hint, gone = 'no longer saved in the app' }: { id: string; label: string; list: Load<Saved[]>; value: Saved | null; onChange: (v: Saved) => void; hint?: string; gone?: string }): React.JSX.Element {
   const data = list.state === 'ready' ? list.data : []
-  const at = value ? data.findIndex((x) => x.name === value.name) : -1
+  const at = savedAt(data, value)
+  // (another one has that name now: what was chosen is not what the list would give)
+  const said = value && data.some((x) => x.name === value.name) ? 'as it was in that run' : gone
   return (
     <Field id={id} label={label} hint={list.state === 'loading' ? 'Reading the list…' : hint}>
       <select className="rz-select" id={id} value={at >= 0 ? String(at) : ''} disabled={data.length === 0} aria-describedby={`${id}-h`} onChange={(e) => onChange(data[Number(e.target.value)])}>
-        {at < 0 && <option value="" disabled>{list.state === 'loading' ? 'Loading…' : value && data.length > 0 ? `${value.name} (${gone})` : 'None to choose'}</option>}
+        {at < 0 && <option value="" disabled>{list.state === 'loading' ? 'Loading…' : value && data.length > 0 ? `${value.name} (${said})` : 'None to choose'}</option>}
         {data.map((x, i) => <option key={`${x.name}-${i}`} value={String(i)}>{x.name}</option>)}
       </select>
     </Field>

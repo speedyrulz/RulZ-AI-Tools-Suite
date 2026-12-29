@@ -20,7 +20,7 @@ import {
 } from '../src/renderer/src/flow/rent'
 import {
   answersFromWorkflow, buildWorkflow, defaultAnswers, fieldProblems, fillDefaults, firstStop, gpusText, GPU_CHOICES, listFrom, LISTS, LIST_IDS, LIST_READS, listsLoading, mostItCosts, noCaptionVast, noVast, problemsOf,
-  readLimit, rentingSteps, setupSteps, usdUp, type Answers, type Lists, type RentAnswers
+  readLimit, rentingSteps, savedAt, setupSteps, usdUp, type Answers, type Lists, type RentAnswers
 } from '../src/renderer/src/flow/workflow'
 
 const NOW = new Date(2026, 11, 25, 15, 11).getTime()
@@ -274,6 +274,16 @@ describe('captions on a machine of their own', () => {
     expect(fillDefaults(twice({}, { captionModel: null }), both, two).captionModel).toEqual(MODEL)
     const earlier = { name: 'An older one', value: 'old' }
     expect(fillDefaults(twice({}, { captionModel: earlier }), both, two).captionModel).toEqual(earlier)
+    // it has to be in the list as it is now: neither a model that is gone, nor another one by its name, nor one while the list is read
+    const gone = ['The model of that run is not in the list any more. Choose one from the list.']
+    expect(of('caption', twice({}, { captionModel: earlier }), both, two)).toEqual(gone)
+    const other = { ...MODEL, value: 'something else' }
+    expect(fillDefaults(twice({}, { captionModel: other }), both, two).captionModel).toEqual(other)
+    expect(of('caption', twice({}, { captionModel: other }), both, two)).toEqual(gone)
+    expect([savedAt([MODEL], MODEL), savedAt([MODEL], other), savedAt([MODEL], null)]).toEqual([0, -1, -1])
+    expect(of('caption', twice(), both, listsLoading())).toEqual(['The list of models is still being read.'])
+    // the same model under a new name
+    expect(fillDefaults(twice({}, { captionModel: { ...MODEL, name: 'Its old name' } }), both, two).captionModel).toEqual(MODEL)
   })
   it('the prompts and the models come with one question to the Captioner', () => {
     expect([...LIST_IDS].sort()).toEqual(Object.keys(LISTS).sort())
