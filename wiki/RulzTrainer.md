@@ -82,6 +82,7 @@ The newest versions in short. The boxes under the table hold the details and eve
 
 | Version | What changed |
 | --- | --- |
+| 5.35.0 | **Workflows: a rented machine that is far too slow is replaced.** A training no longer uses up its paid hours on the download of the model. |
 | 5.34.0 | NoRA: two new ways to start and train a LoRA, off by default. They need a much lower learning rate. |
 | 5.33.1 | The ComfyUI likeness node keeps its body model on the GPU for a whole batch instead of moving it for each picture. |
 | 5.33.0 | **Workflows and vast.ai: you see what a rented machine downloads.** Before its first step a run on a rented machine shows what it does, such as the model file it downloads and how far that is, instead of "step 0 of ?". When you stop a workflow's training, the LoRA files it saved are copied into the folder of that step, under `saved-so-far`. |
@@ -139,6 +140,14 @@ The newest versions in short. The boxes under the table hold the details and eve
 
 <details><summary>Details of 5.x and 4.170</summary>
 
+- **5.35.0: Workflows: a rented machine that is far too slow is replaced.**
+  - The Trainer measures how fast a rented machine downloads the model. A download gets 10 minutes plus the time it takes at 20 MB/s, and
+    never more than half of the hours you approved. A short pause does not count against the machine.
+  - A machine that would need longer is deleted, and another one is rented: at most two in place of slow ones, and always within your limit.
+    A machine that is not ready in time (25 minutes to start, 45 to install the Trainer) is replaced as well.
+  - A training that has begun, or has saved anything, is never ended for this.
+  - The run page names the slow machine, so you can put it on your ignored list. The Trainer does not do that by itself.
+  - Tested without real rentals so far. Runs you rent a machine for yourself, outside a workflow, work as before.
 - **5.34.0: NoRA, two new LoRA starts.** Both normalise the LoRA's `lora_down` (arXiv 2608.31036) and are off by default.
   - `lora_init: nora_init` does it once at the start; `lora_init: nora` does it in every use while training. The files are
     normal LoRAs.
