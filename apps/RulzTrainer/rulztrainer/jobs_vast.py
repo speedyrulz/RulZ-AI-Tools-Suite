@@ -17,10 +17,14 @@ rents under it again. What a key's job.json says decides how a command that come
 | ended | settled, and the run failed or was stopped | A new job with a new key, from the newest state on this PC |
 
 The training ends when the approved hours are over (Rentals.seconds_left), half an hour before the machine's own timer:
-time for its last save and the downloads."""
+time for its last save and the downloads.
+
+A machine that is far too slow while it gets the model (Download), or whose start took too long, is given up: it made
+nothing, so it is ended as `delete` and another one is rented within what is left of the approved money (give_up)."""
 from __future__ import annotations
 
 import math
+import re
 import time
 from pathlib import Path
 
@@ -50,6 +54,18 @@ REST_WAIT = 1800.0  # seconds a machine may be at rest with nobody moving its se
 ANSWER_WAIT = 300.0  # seconds a machine the user started again gets to say what became of its run
 SLOW = 10.0  # seconds the first question to vast.ai may take in `check` before the second is left out
 SETUP_GB = 5.0  # what the machine downloads to install the Trainer itself
+FAST = 0.02  # GB a second: 84 of the 85 model files that were measured on rented machines came faster
+SETTLE = 600.0  # seconds a machine gets for its downloads beside the time they take at FAST
+WINDOW = 300.0  # seconds the rate is taken over: a good machine stood still for two and a half minutes
+NEARLY = 300.0  # a file that is through in so many seconds is waited for
+BIG = 1.0  # GB: only the rate of a file of that size counts (small ones come from other servers)
+GAP = 120.0  # seconds between two looks, at most, for the time between them to count
+KILL_AGAIN = 60.0  # seconds between two kills sent to the run of a machine that is given up
+REPLACE = 2  # machines that one command rents in the place of slow ones
+LATES = 2  # machines in a row that were not ready in time: then the fault is hardly theirs
+DOWNLOADING = "Downloading"  # how the run's stage begins while it gets a file
+LATE = {"boot": "did not start within 25 minutes", "setup": "was not ready within 45 minutes"}  # by the send's `late`
+SLOW_START = "was too slow with the download of the model"  # (measured by an earlier start of the command)
 NO_FOLDER = "The folder the Trainer downloads runs to is not there. Connect its drive, or choose another one in the Fleet tab."
 THEIRS = "The machine of the training was started again by hand, so it is not used for the next step."
 NOT_HELD = "The machine of the training is not running any more, so it cannot be used for the next step."
@@ -209,6 +225,94 @@ def check(request: dict, source) -> rj.Check:
     return rj.Check(problems, vram_mb=0, disk_mb=int((size / 1e9 * 2 + need["back"] * 2) * 1024) + 1)
 
 
+# ---- a machine that is far too slow -----------------------------------------------------------------------------------
+
+
+def piece(stage: str) -> tuple[str, float | None, float | None]:
+    """(file, GB that are there, GB in all) of a stage that begins with DOWNLOADING; None for what it does not say. The forms
+    are downloads.py's: "Downloading x: 1.02 / 9.35 GB", "...: 512 / 900 MB", "...: 512 MB", "...: attempt 2 of 4 (why)",
+    "x...", "x from Hugging Face (repo)..."."""
+    text = stage.removeprefix(DOWNLOADING).strip()
+    found = re.fullmatch(r"(.*): (?:(\d+(?:\.\d+)?) / )?(\d+(?:\.\d+)?) ([GM])B(?: \(\d+%\))?", text)
+    if found:
+        one = 1.0 if found[4] == "G" else 1000.0
+        last = float(found[3]) / one
+        return found[1], last if found[2] is None else float(found[2]) / one, None if found[2] is None else last
+    return re.sub(r"(: attempt \d+ of \d+.*| from Hugging Face \(.*\)\.\.\.|\.\.\.)$", "", text), None, None
+
+
+def trained(rec: dict) -> bool:
+    """The run has trained, by the Fleet's record or the machine's own words. (Its `step` says nothing: it counts cached
+    pictures as well, and a run that goes on from a state starts above 0.)"""
+    return rec.get("loss") is not None or rec.get("avg_loss") is not None or str(rec.get("stage") or "").startswith("training")
+
+
+class Download:
+    """How fast the machine of one key gets the model. The run fetches it in several files, with other work between them;
+    only the time in which it says that it downloads counts. `planned`: GB in all, None when that is not known."""
+
+    def __init__(self, key: str, planned: float | None, hours: float):
+        self.key, self.planned, self.most = key, planned, hours * 3600 / 2
+        self.trained = False  # ever: from then on nothing is measured
+        self.polled = None  # the look that was last counted or passed over
+        self.spent = 0.0  # seconds of downloading in all
+        self.before = self.whole = 0.0  # GB of the files before this one; of this one
+        self.name = self.size = None
+        self.anew()
+
+    def anew(self) -> None:
+        """The rate starts anew, and the time since the last look does not count."""
+        self.at, self.points, self.began, self.slow = None, [], self.spent, 0
+
+    @property
+    def allowed(self) -> float:
+        """Seconds of downloading in all."""
+        if self.planned is None:
+            return self.most
+        return min(SETTLE + max(self.planned, self.before + self.whole) / FAST, self.most)
+
+    def look(self, at: float, stage: str) -> str | None:
+        """One look at the run, made at `at`. Answers what is wrong when the machine is far too slow, twice in a row."""
+        if not stage.startswith(DOWNLOADING):
+            return self.anew()
+        if self.at is not None:
+            if 0 < at - self.at <= GAP:
+                self.spent += at - self.at
+            else:
+                self.anew()
+        self.at = at
+        name, have, size = piece(stage)
+        less = have is not None and bool(self.points) and have < self.points[-1][1]
+        if name != self.name or (less and size != self.size):  # another file
+            self.before, self.whole, self.name, self.size = self.before + self.whole, 0.0, name, None
+            less = True
+        if less:
+            self.points, self.began, self.slow = [], self.spent, 0
+        self.size = self.size if size is None else size
+        self.whole = max(self.whole, size or have or 0.0)
+        why = self.verdict(have)
+        self.slow = self.slow + 1 if why else 0
+        return why if self.slow >= 2 else None
+
+    def verdict(self, have: float | None) -> str | None:
+        rate = needs = None
+        if have is not None:
+            self.points.append((self.spent, have))
+            while len(self.points) > 1 and self.points[1][0] <= self.spent - WINDOW:
+                del self.points[0]
+            since, had = self.points[0]
+            if self.spent - since >= WINDOW:
+                rate = (have - had) / (self.spent - since)
+                if self.size is not None:
+                    needs = (self.size - have) / rate if rate > 0 else 0.0 if have >= self.size else math.inf
+        left = self.allowed - self.spent
+        if needs is not None and self.size >= BIG and needs > max(left, NEARLY):
+            return f"downloaded the model at only {rate * 1000:.1f} MB/s"
+        if left <= 0 and self.spent - self.began >= WINDOW and (needs is None or needs > NEARLY):
+            return f"was not through with the download of the model after {self.spent / 60:.0f} minutes"
+        return None
+
+
 # ---- the step ---------------------------------------------------------------------------------------------------------
 
 
@@ -221,6 +325,13 @@ class Rented(jt.Train):
         self.r = jr.rentals(job)
         self._stop_sent = -1e18
         self.why = "The machine that fitted was not there any more"  # why the last rent did not happen
+        self.download: Download | None = None  # of the key that is followed
+        self.seen: dict | None = None  # {"key", "step", "since", "last"}: how long the send was watched in its step, without a gap
+        self.mine: dict[str, float] = {}  # the keys this command rented under, and when (jr.clock)
+        self.spent = 0.0  # what the machines that this command rented and gave up have cost, at most
+        self.replaced = self.lates = 0  # machines given up; those in a row that were not ready in time
+        self.gone = ""  # which machine was given up last, for a person
+        self._kill_sent = -1e18
 
     # -- the runs of this step's rentals
 
@@ -599,6 +710,8 @@ class Rented(jt.Train):
                 got = self.follow(key)
                 if got is not None:
                     return got
+                if jr.is_slow(job, key):
+                    return self.rent()  # (it was given up: the time to look for another one starts anew)
             if jr.now() >= until:
                 self.no_offer(self.why)
             r.beat()
@@ -634,16 +747,26 @@ class Rented(jt.Train):
         self.came_from = int(state.name[6:]) if state is not None else None
         return cfg, config, plan, need
 
+    def free(self) -> float:
+        """What is left of the approved money for another machine."""
+        return max(0.0, self.approval["mostCost"] - self.spent)
+
     def limits(self, need: dict, key: str | None = None) -> dict:
         try:
-            return self.r.v.market.approval_limits(self.approval, need["send"] + need["fetch"], need["back"], key)
+            return self.r.v.market.approval_limits({**self.approval, "mostCost": self.free()} if self.spent else self.approval,
+                                                   need["send"] + need["fetch"], need["back"], key)
         except self.r.v.market.MarketError as e:
             raise rj.JobError("bad-request", e.message) from None
 
     def no_offer(self, why: str):
         hours = self.approval["lookHours"]
-        raise rj.JobError("no-offer", f"No machine within the approval could be rented{f' in {hours:g} hours' if hours else ''}. "
-                                      f"{why.rstrip('.')}.", retry=True)
+        other, within = "other " if self.gone else "", f" in {hours:g} hours" if hours else ""
+        raise rj.JobError("no-offer", f"No {other}machine within the approval could be rented{within}. "
+                                      f"{why.rstrip('.')}.{self.gone}", retry=True)
+
+    def no_money(self):
+        raise rj.JobError("over-limit", "The rented machine was too slow, and no money is left for another one: only "
+                                        f"${self.free():.2f} of the approved ${self.approval['mostCost']:.2f} is still free.")
 
     def refused(self, e) -> str:
         """A definite no of vast.ai or of the money rules, as a sentence; JobError when looking on cannot help."""
@@ -660,13 +783,17 @@ class Rented(jt.Train):
             job.check_stop()
             r.beat()
             job.progress("Looking for a machine to rent")
+            if self.spent and self.free() <= self.approval["mostTraffic"]:
+                self.no_money()
             try:
-                got = r.market.choose(self.limits(need))
+                got = r.market.choose(self.limits(need), slow=jr.slow_ones(job))
             except r.v.market.MarketError as e:
                 why = self.refused(e)
             else:
                 if got["offer"] is not None:
                     return got["offer"]
+                if self.spent and any(x["code"] == "cost" for x in got["refused"]):  # (all that would fit costs too much now)
+                    self.no_money()
                 whys = [x["why"] for x in got["refused"]]
                 why = f"{len(whys)} were offered; most often: {max(set(whys), key=whys.count)}" if whys else \
                     "vast.ai offers none of the approved graphics cards now"
@@ -683,7 +810,11 @@ class Rented(jt.Train):
         job, r, long = self.job, self.r, self.job.long
         SendError, MarketError = r.v.send.SendError, r.v.market.MarketError
         r.make_room()
-        key = long.ask(job=cfg.job_name, **({} if self.came_from is None else {"from": self.came_from}))
+        # (the machine, its host and what it will download: a Resume may have to give it up)
+        about = {"from": self.came_from, "machine": jr.number(offer.machine_id), "host": jr.number(offer.host_id),
+                 "fetch": round(need["fetch"] - SETUP_GB, 3)}
+        key = long.ask(job=cfg.job_name, **{k: v for k, v in about.items() if v is not None})
+        self.mine[key] = jr.clock()
 
         told = []
 
@@ -719,8 +850,8 @@ class Rented(jt.Train):
     # -- following it
 
     def follow(self, key: str) -> dict | None:
-        """Follows the send of a key to its end; answers the summary, or None when no machine was rented under it (the job
-        is ended then). Stopped passes."""
+        """Follows the send of a key to its end; answers the summary, or None when no machine was rented under it or it was
+        given up as too slow (the job is ended then). Stopped passes."""
         job, r, rested = self.job, self.r, None
         while True:
             job.check_stop()
@@ -753,6 +884,10 @@ class Rented(jt.Train):
                 self.note_files(key, rec)
                 if rental["state"] not in jr.SETTLED:
                     self.note_state(key, rec)
+                why = self.useless(key, view, rec, rental)
+                if why:
+                    self.give_up(key, view, rec, why)
+                    return None
                 if view["state"] in r.v.send.FINAL:
                     return self.over(key, view, rec)
                 if rental["state"] in jr.SETTLED and r.m.holder is None:
@@ -765,9 +900,209 @@ class Rented(jt.Train):
                 self.say(view, rec)
             jr.pause(job, jr.BEAT)
 
+    # -- a machine that is far too slow
+
+    def watch(self, key: str, view: dict) -> None:
+        """Notes how long this command has seen the send in its step without a gap: this PC may have slept."""
+        t, w = jr.now(), self.seen
+        if w is None or (w["key"], w["step"]) != (key, view["step"]) or not 0 <= t - w["last"] <= GAP:
+            self.seen = {"key": key, "step": view["step"], "since": t, "last": t}
+        else:
+            w["last"] = t
+
+    def watched(self, view: dict) -> bool:
+        """The whole step that was too late was watched. Else nobody knows whether it was the machine's fault."""
+        began = next((x["started"] for x in view["steps"] if x["key"] == view["late"]), None)
+        return bool(began) and self.seen["step"] == view["late"] and self.seen["since"] - began <= GAP
+
+    def meter(self, key: str) -> Download:
+        if self.download is None or self.download.key != key:
+            planned = self.job.long.app.get("fetch")
+            self.download = Download(key, planned if type(planned) in (int, float) else None, self.approval["hours"])
+        return self.download
+
+    def useless(self, key: str, view: dict, rec: dict | None, rental: dict) -> str | None:
+        """What is wrong with this machine when it has to be ended and another one rented: its start took too long, or its
+        download of the model is far too slow. None in every doubt: then the training is followed as ever."""
+        r, marked = self.r, jr.is_slow(self.job, key)
+        self.watch(key, view)
+        ending = r.ending(key)
+        if self.came_back(key, ending):  # (the user started it since: its files first)
+            return None
+        if view["state"] in r.v.send.FINAL and view.get("late") in LATE:
+            return LATE[view["late"]] if marked or self.watched(view) else None
+        at, meter = self.new_look(key, rec), self.meter(key)
+        if rec is None:
+            return None
+        if marked:
+            return self.given_up(key, view, rec, rental, ending, at)
+        meter.trained = meter.trained or trained(rec)
+        if meter.trained or rec.get("state") != "running" or view["step"] != "run" or ending is not None or \
+                view["state"] in r.v.send.FINAL:
+            return meter.anew()  # (the stage of a run that has failed stays as it was)
+        why = at and meter.look(at, str(rec.get("stage") or ""))
+        if why and not self.still_fetches(rec):
+            return meter.anew()
+        return why or None
+
+    def new_look(self, key: str, rec: dict | None) -> float | None:
+        """When the Fleet last had an answer of the machine, if that is news."""
+        meter = self.meter(key)
+        snap = self.r.fleet.snapshots().get(str(rec["instance"])) if rec else None
+        at = (snap or {}).get("polled")
+        if not (snap or {}).get("ok") or not isinstance(at, (int, float)) or at == meter.polled:
+            return None
+        meter.polled = at
+        return at
+
+    def given_up(self, key: str, view: dict, rec: dict, rental: dict, ending: dict | None, at: float | None) -> str | None:
+        """An earlier start of the command found this machine too slow, and was ended before it was through with that. Its
+        run may have gone on since: one that trains, or has made something, is kept."""
+        folder, state = self.folder(key), rec.get("state")
+        here = folder is not None and (jt.saves(folder) or jt.newest_state(folder))
+        if trained(rec) or here or state not in ("running", "lost", "ended"):  # (or it ended by itself)
+            return jr.drop_slow(self.job, key)
+        asked = ending is not None and ending["then"] == "delete" and view["state"] == "cancelled"  # (by end_slow)
+        if asked:
+            return SLOW_START
+        if rental["state"] in jr.SETTLED:
+            # (a machine that was last seen downloading and stopped since may have trained while this PC was off)
+            return SLOW_START if state == "ended" or rental["state"] == "deleted" else None
+        nothing = None  # (not known: asked again at the next look, and the mark stays)
+        if state == "ended" and (at or view["state"] in self.r.v.send.FINAL):
+            made = self.made(rec)
+            nothing = None if made is None else not made
+        elif at and state == "running":
+            nothing = self.still_fetches(rec)
+        if nothing is False:
+            return jr.drop_slow(self.job, key)
+        return SLOW_START if nothing else None
+
+    def made(self, rec: dict) -> bool | None:
+        """The machine has a save or a training state that this run made. None: it does not say."""
+        try:
+            job = rec["job"]
+            return any(n.startswith(job) and n.endswith(".safetensors") for n in self.r.listing(rec)) or \
+                self.r.newest_state(rec) is not None
+        except rj.Stopped:
+            raise
+        except (Exception, SystemExit) as e:  # noqa: BLE001
+            jr.log(f"the machine's files could not be listed: {type(e).__name__}: {e}")
+            return None
+
+    def still_fetches(self, rec: dict) -> bool | None:
+        """Asks the machine itself, right before it is ended for its download. True: this run goes on there, is in a download,
+        has not trained and has made nothing. False: it trains, or something of it is there. None: no answer, or it does
+        something else just now."""
+        try:
+            snap = self.r.look(rec["instance"])
+        except rj.Stopped:
+            raise
+        except (Exception, SystemExit) as e:  # noqa: BLE001
+            jr.log(f"{type(e).__name__}: {e}")
+            return None
+        run = snap.get("job") or {}
+        if not snap.get("ok") or not snap.get("job_running") or run.get("job") != rec["job"]:
+            return None
+        line = next((x for x in snap.get("jobs") or [] if x.get("job") == rec["job"]), {})
+        if trained(run) or trained(line):
+            return False
+        if not str(run.get("stage") or "").startswith(DOWNLOADING):
+            return None
+        made = self.made(rec)
+        return None if made is None else not made
+
+    def give_up(self, key: str, view: dict, rec: dict | None, why: str) -> None:
+        """Ends a machine that is too slow, as `delete` whatever was approved for the end: it made nothing. It comes back only
+        when the machine is deleted for certain, so that another one may be rented; else a JobError."""
+        job, r, late = self.job, self.r, view.get("late") in LATE
+        app, instance = job.long.app, r.known(key)["instance"]
+        name = f"Machine {app['machine']} on vast.ai" if app.get("machine") else f"The rented machine {instance}"
+        jr.log(f"{name} {why}")
+        jr.add_slow(job, key, app.get("machine"), app.get("host"))
+        e = self.guarded(key, lambda: self.end_slow(key, rec, late))
+        if key in self.mine:
+            self.spent += self.cost(key)
+        if r.known(key)["state"] != "deleted":
+            self.nothing_there(key)
+            job.long.ended()
+            text = (e.get("text") or "").rstrip(".") or "vast.ai did not confirm that"
+            raise rj.JobError("rental-left", f"{name} {why} and should be deleted, but it is only stopped (rental {instance}). "
+                                             f"{text}. {r.price_text(key)}")
+        priced = r.price_known(key)
+        job.long.ended()
+        job.note(f"{name} {why}. It is deleted. Put it on the list of ignored machines if no app should rent it again.", "warning")
+        self.lates = self.lates + 1 if late else 0
+        if not priced:
+            raise rj.JobError("failed", f"{name} {why}. Its price could never be read, so nobody knows what is left of the approved "
+                                        "money, and no other machine was rented.")
+        if self.lates >= LATES:
+            raise rj.JobError("failed", f"{LATES} rented machines, one after the other, were not ready in time. All of them are "
+                                        "deleted. A Resume tries it again.", retry=True)
+        if self.replaced >= REPLACE:
+            raise rj.JobError("failed", f"{REPLACE + 1} rented machines, one after the other, were too slow. All of them are "
+                                        "deleted. A Resume looks for others.", retry=True)
+        self.replaced += 1
+        self.gone = f" {name} was too slow and is deleted."
+
+    def end_slow(self, key: str, rec: dict | None, late: bool) -> dict:
+        """The end of a machine that is given up; answers the ending. One that was not ready in time is being ended by the app
+        already. Else its run is killed, for it has nothing to save, and the app's proof decides about the delete."""
+        r, text = self.r, "The rented machine is too slow, so it is ended"
+        if late or r.sync(key)["state"] in jr.SETTLED:
+            return r.settle(key, AFTER_WAIT, text)
+        self.kill_run(rec)
+        return r.alone(key, self.killing(r.finishing(key, "delete", AFTER_WAIT, text), key, rec), first=True)
+
+    def killing(self, waiting, key: str, rec: dict):
+        """An ending; the kill is sent again while it waits for the run (the first one may not have arrived)."""
+        goes = dict(self.r.v.send.CONDITIONS)["no_job"]
+        while True:
+            try:
+                says = next(waiting)
+            except StopIteration as e:
+                return e.value
+            if goes in str((self.r.ending(key) or {}).get("text")):
+                self.kill_run(rec)
+            yield says
+
+    def kill_run(self, rec: dict) -> None:
+        t = jr.clock()
+        if t - self._kill_sent < KILL_AGAIN:
+            return
+        self._kill_sent = t
+        try:
+            self.r.stop_run(rec, kill=True)
+        except (Exception, SystemExit) as e:  # noqa: BLE001 - (out of reach just now, or it has just ended)
+            jr.log(f"the run could not be ended yet: {type(e).__name__}: {e}")
+
+    def nothing_there(self, key: str) -> None:
+        """For newest_is_here() of the next start: a machine that was stopped cannot be asked any more, and the run that was
+        ended there had made no training state."""
+        rec = self.look_up(key)
+        if rec is None or trained(rec) or rec.get("state") != "ended":
+            return
+        try:
+            jc.write_json(self.job.work / STATE, {"key": key, "step": None, "early": False})
+        except OSError as e:
+            jr.log(f"{type(e).__name__}: {e}")
+
+    def cost(self, key: str) -> float:
+        """What a machine that this command rented has cost by now, at most: whole minutes, and its traffic in full."""
+        rental = self.r.known(key)
+        ran = max(jr.clock() - self.mine[key], jr.now() - rental["startedAt"] / 1000)  # (this PC's clock may be set)
+        return rental["pricePerHour"] * math.ceil(ran / 60) / 60 + rental["mostTraffic"]
+
+    # -- what is shown, and the approved hours
+
     def say(self, view: dict, rec: dict | None) -> None:
         job = self.job
         stage = str((rec or {}).get("stage") or "training")
+        if view["step"] == "run" and rec and rec.get("state") == "running" and stage.startswith(DOWNLOADING):
+            _, have, size = piece(stage)  # (the send's own text counts steps once pictures were cached)
+            much = {} if have is None or not size else {"done": min(100, round(have / size * 100)), "total": 100}
+            job.progress(f"Rented machine: {stage}", **much)
+            return
         if view["step"] == "run" and rec and rec.get("state") == "running" and rec.get("total") and \
                 not stage.startswith("caching") and (rec.get("step") or stage.startswith("training")):
             step, total, eta = int(rec.get("step") or 0), int(rec["total"]), rec.get("eta")
@@ -822,11 +1157,14 @@ class Rented(jt.Train):
         return (self.r.seconds_left(rental) or 0) > 0
 
     def over(self, key: str, view: dict, rec: dict | None) -> dict | None:
-        """The send has ended: its saves, then what the approval says about the machine. While a training runs, an error of
-        this command leaves it running: it goes on and a Resume follows it. Now it is over, and a machine that nothing
-        uses any more must not outlive an error."""
+        """The send has ended: its saves, then what the approval says about the machine."""
+        return self.guarded(key, lambda: self.result(key, view, rec))
+
+    def guarded(self, key: str, work):
+        """work(), once the run of this key is over or is being ended. While a training runs, an error of this command leaves
+        it running: it goes on and a Resume follows it. A machine that nothing uses any more must not outlive an error."""
         try:
-            return self.result(key, view, rec)
+            return work()
         except rj.Stopped:
             raise
         except (Exception, SystemExit) as e:

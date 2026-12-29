@@ -786,3 +786,49 @@ def test_a_change_of_holder_is_no_older_version(tmp_path):
     timer.join()
     rules[0].close()
     held.close()
+
+
+# ---------------------------------------------------------------- a start that took too long
+
+
+def failed(w, sid, limit=120):
+    for _ in range(limit):
+        if w.view(sid)["state"] == "failed":
+            return w.view(sid)
+        w.tick(60)
+    raise AssertionError(w.view(sid))
+
+
+def test_a_start_that_is_too_late_says_which_step_it_was(w):
+    sid = w.send()
+    w.market.rows[500].update(status="loading", actual_status="loading")
+    view = failed(w, sid)
+    assert view["late"] == "boot" and "25 minutes" in view["error"]
+
+
+def test_a_setup_that_is_too_late_says_so_too(w):
+    sid = w.send()
+    w.m.webui = False
+    assert "late" not in w.view(sid)
+    view = failed(w, sid)
+    assert view["late"] == "setup" and "45 minutes" in view["error"]
+
+
+def test_no_other_failure_is_late(w):
+    w.market.price_says = ("over", "it costs too much")
+    assert "late" not in failed(w, w.send())
+
+
+def test_a_machine_that_ssh_does_not_reach_is_not_called_late(w):
+    sid = w.send()
+    w.m.ssh_ok = False
+    view = failed(w, sid)
+    assert "late" not in view and view["step"] == "reach"
+
+
+def test_a_send_made_by_hand_never_has_the_mark(w):
+    """It can be tried again, and would keep it."""
+    sid = w.rent(after="stop")
+    w.m.webui = False
+    view = failed(w, sid)
+    assert "45 minutes" in view["error"] and "late" not in view and "late" not in w.mgr._raw(sid)
