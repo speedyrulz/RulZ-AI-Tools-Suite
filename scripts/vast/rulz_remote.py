@@ -12,6 +12,7 @@ start and stop runs. For a person at a terminal and for an AI assistant with a s
     python scripts/vast/rulz_remote.py wait test1           # blocks until the run ends
     python scripts/vast/rulz_remote.py ssh -- nvidia-smi    # any command in the install folder
     python scripts/vast/rulz_remote.py update --check       # the newest RulzTrainer; update installs it, restarts the WebUI
+    python scripts/vast/rulz_remote.py --instance salad:GROUP status   # on SaladCloud: see rulz_salad.py
 
 Needs: ssh on PATH, and the vastai CLI with an API key to find the instance (`vastai set api-key <key>`). Your account's
 ssh key reaches every instance rented after it was added; connect --attach-key adds it to one rented before. The
@@ -90,6 +91,20 @@ UPLOAD_MARK = ".rulz_upload"  # in a dataset sent by rulz_fleet.py: dataset_dige
 
 class Unreachable(Exception):
     """No instance, or no way in."""
+
+
+def is_salad(instance) -> bool:
+    """A SaladCloud id (rulz_ids.SALAD); vast.ai's are whole numbers."""
+    return isinstance(instance, str) and instance.startswith("salad:")
+
+
+def salad():
+    """rulz_salad.py: loaded only for a SaladCloud id, so nothing changes for vast.ai."""
+    if str(HERE) not in sys.path:
+        sys.path.insert(0, str(HERE))
+    import rulz_salad
+
+    return rulz_salad
 
 
 # ---------------------------------------------------------------- finding the instance
@@ -209,6 +224,8 @@ def routes(inst: dict) -> list[dict]:
 def ssh_command(conn: dict, key: str | None = None, batch: bool = True) -> list[str]:
     """ssh with this tool's options. Each rental gets its own known-hosts file: vast hands the same host and port to
     new rentals with new host keys, and that must not read as an attack on the next one (or be ignored on this one)."""
+    if is_salad(conn["id"]):
+        return salad().ssh_command(conn, key, batch)
     STATE.mkdir(parents=True, exist_ok=True)
     known = (STATE / f"known_hosts_{conn['id']}").as_posix()
     cmd = ["ssh", "-p", str(conn["port"]), "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=30",
@@ -230,9 +247,18 @@ def reachable(conn: dict, key: str | None) -> bool:
     return done.returncode == 0 and "rulz-ok" in done.stdout
 
 
-def find_connection(wanted: int | None, key: str | None, remember: bool = True) -> dict:
+def find_connection(wanted: int | str | None, key: str | None, remember: bool = True) -> dict:
     """Ask vast for the instance, try its routes, remember the one that works (remember=False only returns it:
-    rulz_fleet.py keeps a route per instance of its own)."""
+    rulz_fleet.py keeps a route per instance of its own). A SaladCloud id (always named, never picked) goes to
+    rulz_salad.py."""
+    if is_salad(wanted):
+        try:
+            conn = salad().find_connection(wanted, key)
+        except salad().SaladError as e:
+            raise Unreachable(str(e)) from e
+        if remember:
+            salad().save_connection(conn)
+        return conn
     inst = pick_instance(list_instances(), wanted)
     tried = routes(inst)
     if not tried:
@@ -248,7 +274,9 @@ def find_connection(wanted: int | None, key: str | None, remember: bool = True) 
                       "before your ssh key was added, run connect --attach-key; a new instance needs a minute first.")
 
 
-def saved_connection(wanted: int | None) -> dict | None:
+def saved_connection(wanted: int | str | None) -> dict | None:
+    if is_salad(wanted):
+        return salad().saved_connection(wanted)
     try:
         conn = json.loads(CONNECTION.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -280,7 +308,7 @@ class Remote:
     """One instance over ssh. The route is remembered between calls, so a call costs one ssh connection and no vast
     API request; when the instance has gone or moved, the first failure looks it up again."""
 
-    def __init__(self, instance: int | None, key: str | None, folder: str, conn: dict | None = None,
+    def __init__(self, instance: int | str | None, key: str | None, folder: str, conn: dict | None = None,
                  remember: bool = True):
         self.instance, self.key, self.folder, self.remember = instance, key, folder, remember
         self.conn = conn or (saved_connection(instance) if remember else None) \
@@ -297,6 +325,8 @@ class Remote:
         runs out, the result is a failed one (exit 124, a message on stderr) that callers treat like any failure."""
         def once() -> subprocess.CompletedProcess:
             try:
+                if is_salad(self.conn["id"]):  # (its ssh has another one inside)
+                    return salad().run_with_files(self.command(shell, in_folder), data, timeout)
                 return subprocess.run(self.command(shell, in_folder), input=data, capture_output=True,
                                       stdin=subprocess.DEVNULL if data is None else None, timeout=timeout)
             except subprocess.TimeoutExpired:
@@ -305,7 +335,10 @@ class Remote:
 
         done = once()
         if done.returncode == SSH_FAILED and retry:
-            self.conn = find_connection(self.instance, self.key, self.remember)
+            before, self.conn = self.conn, find_connection(self.instance, self.key, self.remember)
+            if before.get("allocation") != self.conn.get("allocation"):  # (vast.ai's have none)
+                raise Unreachable("SaladCloud has moved this group to another machine, with an empty disk: what the old "
+                                  "one held (runs, datasets, models) is gone. The next call uses the new machine.")
             done = once()
         return done
 
@@ -403,7 +436,9 @@ def cmd_connect(args) -> int:
             return 3
         print(f"[waiting] {problem}", file=sys.stderr, flush=True)
         time.sleep(20)
-    print(json.dumps({"connected": {k: conn.get(k) for k in ("id", "gpu", "dollars_per_hour", "route", "host", "port")},
+    more = ("problems", "checked") if is_salad(conn["id"]) else ()
+    print(json.dumps({"connected": {k: conn.get(k) for k in ("id", "gpu", "dollars_per_hour", "route", "host", "port",
+                                                             *more)},
                       "trainer": Remote(args.instance, args.key, args.dir).agent_json("status")}, indent=1))
     return 0
 
@@ -418,6 +453,9 @@ def local_public_key(key: str | None) -> str:
 
 
 def attach_key(args) -> int:
+    if is_salad(args.instance):
+        raise Unreachable("SaladCloud has no call for this. Save the key in the Portal under SSH Keys, and put it into the "
+                          "group's environment variables as RULZ_PUBKEY.")
     inst = pick_instance(list_instances(), args.instance)
     print(vastai("attach", "ssh", str(inst["id"]), local_public_key(args.key)).strip())
     print("Attached. It reaches the instance within a few seconds: run connect again.")
@@ -722,14 +760,19 @@ def fleet_move_in_progress() -> dict | None:
 
 def cmd_pull(args) -> int:
     """Copy a job's files here. Files already here at the same size are skipped, so this can repeat during a run."""
-    if not args.dest and fleet_move_in_progress():
-        raise SystemExit("The downloads folder is being moved (from the WebUI's Fleet page). Try again when that is "
-                         "done, or pass --dest.")
-    root = pulls_root()
-    if not args.dest and root != PULLS and not root.is_dir():
-        raise SystemExit(f"The downloads folder {root} was not found (is the drive connected?). Change it on the "
-                         "WebUI's Fleet page, or pass --dest.")
-    dest = Path(args.dest) if args.dest else root / str(args.remote.conn["id"])
+    if args.dest:
+        dest = Path(args.dest)
+    elif is_salad(args.remote.conn["id"]):  # (a folder of its own: the Fleet page's downloads folder is vast.ai's)
+        dest = salad().runs_folder(args.remote.conn["id"])
+    else:
+        if fleet_move_in_progress():
+            raise SystemExit("The downloads folder is being moved (from the WebUI's Fleet page). Try again when that is "
+                             "done, or pass --dest.")
+        root = pulls_root()
+        if root != PULLS and not root.is_dir():
+            raise SystemExit(f"The downloads folder {root} was not found (is the drive connected?). Change it on the "
+                             "WebUI's Fleet page, or pass --dest.")
+        dest = root / str(args.remote.conn["id"])
     tests = getattr(args, "tests", None)
     if tests:
         if args.name or args.what or args.step is not None:
@@ -1017,11 +1060,17 @@ def agent_args(argv: list[str]) -> tuple[list[str], bytes | None]:
     return out, config
 
 
+def instance_id(text: str) -> int | str:
+    """--instance: vast.ai's whole number, or salad:<container group>."""
+    return salad().SALAD.parse(text) if is_salad(text) else int(text)
+
+
 def global_options() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
-    ap.add_argument("--instance", type=int, default=int(os.environ.get("RULZ_VAST_INSTANCE") or 0) or None,
-                    help="instance id; default: the running RulZ AI Trainer instance")
-    ap.add_argument("--key", help="ssh private key; default: ssh's own choice, or RULZ_VAST_KEY")
+    ap.add_argument("--instance", type=instance_id, default=int(os.environ.get("RULZ_VAST_INSTANCE") or 0) or None,
+                    help="instance id; default: the running RulZ AI Trainer instance. salad:GROUP for a SaladCloud "
+                         "container group")
+    ap.add_argument("--key", help="ssh private key; default: ssh's own choice, or RULZ_VAST_KEY (RULZ_SALAD_KEY)")
     ap.add_argument("--dir", default=os.environ.get("RULZ_VAST_DIR") or REMOTE_DIR, help="the install on the instance")
     return ap
 

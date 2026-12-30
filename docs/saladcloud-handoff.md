@@ -11,6 +11,13 @@ ends a run on time and can be moved while it runs.
 The script was reviewed by Codex; the fixes after that review were tested (59 tests on Windows) but not reviewed again.
 Still not seen: the Portal's numbers.
 
+**Update, 2026-12-30:** the owner decided the four points under "After the trial" (as recommended), and phase 2 is built:
+the image, its CI job and the way in. What it is and what is still to be tried is in the plan under "Phase 2 as built". The
+sections "Where it stands" to "Runs so far" below are from 2026-12-26.
+
+**Next, in this order:** the first published image is set to public (the owner, on GitHub's page of the package); the paid
+test `salad_trial.py app` (the owner's yes first, with GPU, price and time); then phase 3.
+
 ## Where it stands
 - The goal: send RulZ AI Trainer runs to SaladCloud as well as to vast.ai. Nothing of that is built in the app yet.
 - We are in **phase 0**, the paid trial that decides go or no-go. The tool is `apps/RulzTrainer/scripts/salad_trial.py`
