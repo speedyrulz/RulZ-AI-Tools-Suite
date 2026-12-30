@@ -146,10 +146,12 @@ const REPO_FROM = { aux_id: 'Named in the workflow', registry: 'Found in the Com
 const COMMIT_FROM = { workflow: 'from the workflow', local: 'from your copy' };
 const SOURCE_FROM = { 'workflow-url': 'link in the workflow', manager: 'ComfyUI-Manager list', search: 'found by search' };
 // A disabled button drops the focus. Give it back if it was there and nothing else has taken it.
+let moves = 0;
+document.querySelector('main').addEventListener('focusin', () => { moves++; });
 function busy(btn) {
-  const had = document.activeElement === btn;
+  const had = document.activeElement === btn, before = moves;
   btn.disabled = true;
-  return () => { btn.disabled = false; if (had && document.activeElement === document.body) btn.focus({ preventScroll: true }); };
+  return () => { btn.disabled = false; if (had && moves === before && document.activeElement === document.body) btn.focus({ preventScroll: true }); };
 }
 function headers() {
   const h = { 'Content-Type': 'application/json' };
@@ -342,7 +344,7 @@ $('btnBuild').onclick = async () => {
     if (turn !== planTurn) return;
     let add = false;
     if (st.exists) {
-      if (!confirm(`Bucket ${st.bucket_id} already exists. Add to it? Files at the same path are replaced unless their size is the same. README.md, install_custom_nodes.sh and the workflow file are always written again. Other files stay.`)) { $('planStatus').textContent = ''; return; }
+      if (!confirm(`Bucket ${st.bucket_id} already exists. Add to it? Files at the same path are replaced; only those known to have the same size are skipped. README.md, install_custom_nodes.sh and the workflow file are always written again. Other files stay.`)) { $('planStatus').textContent = ''; return; }
       add = true;
     } else if (!confirm(`Create PUBLIC bucket ${st.bucket_id} and write the files shown in the plan?`)) { $('planStatus').textContent = ''; return; }
     const r = await api('/api/build', { plan_id: planId, add_to_existing: add });
@@ -377,7 +379,9 @@ async function pollJob(id) {
   s.innerHTML = '';
   if (j.error) s.append(el('div', { class: 'err' }, j.error));
   if (j.state === 'running') { setTimeout(() => pollJob(id), 1500); return; }
-  if (j.state === 'error') buildEnded('Build failed: see Build progress below', 'err'); else buildEnded('Build finished', 'dim');
+  if (j.state === 'error') buildEnded('Build failed: see Build progress below', 'err');
+  else if (j.summary && j.summary.errors) buildEnded(`Build finished with ${count(j.summary.errors, 'error')}: see Build progress below`, 'warn');
+  else buildEnded('Build finished', 'dim');
   if (j.summary) {
     s.append(el('div', { class: j.summary.errors ? 'warn' : 'ok' }, `Finished: ${j.summary.done} written, ${j.summary.skipped} skipped, ${count(j.summary.errors, 'error')}. `,
       el('a', { href: j.summary.bucket_url, target: '_blank', style: 'color:var(--acc)', textContent: j.summary.bucket_url })));

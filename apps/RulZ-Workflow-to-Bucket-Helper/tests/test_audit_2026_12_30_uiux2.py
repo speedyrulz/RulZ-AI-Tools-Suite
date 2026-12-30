@@ -10,10 +10,12 @@ from .test_page import HTML, run_page
 FOCUS = r"""
 const body = element();
 document.body = body; document.activeElement = body;
+let onFocus = () => {};   // what the page does when the focus moves
+document.querySelector = () => Object.assign(element(), { addEventListener: (type, f) => { if (type === 'focusin') onFocus = f; } });
 const focusable = e => {
   let off = false;
   Object.defineProperty(e, 'disabled', { get: () => off, set: v => { off = v; if (v && document.activeElement === e) document.activeElement = body; } });
-  e.focus = () => { if (!off) document.activeElement = e; };
+  e.focus = () => { if (!off) { document.activeElement = e; onFocus(); } };
   return e;
 };
 """
@@ -50,6 +52,10 @@ analyze.focus(); analyze.onclick(); const slow = await request('/api/analyze');
 const elsewhere = focusable(element()); elsewhere.focus();   // the user went on to something else
 slow.answer(analysis('b')); await settle();
 out.leftAlone = document.activeElement === elsewhere;
+analyze.focus(); analyze.onclick(); const slower = await request('/api/analyze');
+elsewhere.focus(); document.activeElement = document.body;   // went on, then clicked an empty part of the page
+slower.answer(analysis('b')); await settle();
+out.notPulledBack = document.activeElement === document.body;
 
 const findBtn = focusable($('btnFind'));
 findBtn.focus(); findBtn.onclick(); (await request('/api/comfy-folders')).answer({ folders: [] }); await settle();
@@ -111,6 +117,7 @@ const build = async () => {
 const end = async answer => { await build(); const before = $('planStatus').textContent;
   answer(await request('/api/job/j')); await settle(); return [before, $('planStatus').textContent]; };
 out.done = await end(r => r.answer(job({ state: 'finished', summary: { errors: 0, done: 1, skipped: 0, bucket_url: 'u' } })));
+out.partly = await end(r => r.answer(job({ state: 'finished', summary: { errors: 1, done: 1, skipped: 0, bucket_url: 'u' } })));
 out.failed = await end(r => r.answer(job({ state: 'error', error: 'bucket setup failed: 403' })));
 out.gone = await end(r => r.answer({ detail: 'unknown job' }, 404));
 await build(); invalidatePlan(); out.changedBefore = $('planStatus').textContent;
@@ -128,7 +135,8 @@ def test_an_error_says_what_happened_and_what_to_do():
 
 def test_a_button_that_was_busy_gets_the_focus_back(monkeypatch):
     monkeypatch.setattr(test_page, "BROWSER", test_page.BROWSER + FOCUS)
-    assert run_page(KEYS) == {"verify": True, "answer": "Identical", "analyze": True, "analyzeFailed": True, "leftAlone": True, "find": True}
+    assert run_page(KEYS) == {"verify": True, "answer": "Identical", "analyze": True, "analyzeFailed": True, "leftAlone": True,
+                              "notPulledBack": True, "find": True}
 
 
 def test_no_internal_ids_are_shown():
@@ -154,13 +162,14 @@ def test_one_of_something_is_singular():
 
 def test_adding_to_a_bucket_says_what_is_replaced():
     (asked,) = run_page(QUESTION)["asked"]
-    assert asked == ("Bucket me/x already exists. Add to it? Files at the same path are replaced unless their size is the "
-                     "same. README.md, install_custom_nodes.sh and the workflow file are always written again. Other files stay.")
+    assert asked == ("Bucket me/x already exists. Add to it? Files at the same path are replaced; only those "
+                     "known to have the same size are skipped. README.md, install_custom_nodes.sh and the workflow file are always written again. Other files stay.")
 
 
 def test_the_line_by_build_follows_the_build_to_its_end():
     out = run_page(BUILT)
     assert out["done"] == ["Build started", "Build finished"]
+    assert out["partly"] == ["Build started", "Build finished with 1 error: see Build progress below"]
     assert out["failed"] == ["Build started", "Build failed: see Build progress below"]
     assert out["gone"] == ["Build started", "Build ended: see Build progress below"]
     assert out["changedAfter"] == out["changedBefore"] == "Something changed: press Show plan again."
