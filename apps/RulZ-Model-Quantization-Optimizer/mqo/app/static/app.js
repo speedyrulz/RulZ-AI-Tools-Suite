@@ -556,7 +556,7 @@ async function renderDetailNow(el) {
   if (S.logAll === id) $('#d-whole', el).hidden = true;
   if (d.log.text) {
     log.insertAdjacentHTML('beforeend', logLines(S.log, d.log.text, d.log.times, onCloud(d)).map(logRow).join(''));
-    if (S.logAll !== id && log.childNodes.length > 6000) { while (log.childNodes.length > 5000) log.removeChild(log.firstChild); }
+    if (S.logAll !== id && log.childNodes.length > 6000) { while (log.childNodes.length > 5000) log.removeChild(log.firstChild); $('#d-whole', el).hidden = false; }
     if (S.follow) log.scrollTop = log.scrollHeight;
   }
   S.logEnd = d.log.end;

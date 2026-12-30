@@ -165,3 +165,16 @@ test('the job builder keeps a job for the user\'s own instance as it is', () => 
   assert.equal('instance_id' in builder(draft({ target: 'vast' })).vast, false);
   assert.equal(builder(draft({ target: 'moon', name: 'other' })).name === 'other', false);  // not loaded at all
 });
+
+test('when the page drops the first lines of a long log, the whole log can be asked for', async () => {
+  const p = await open(() => job({ log: { text: 'a\n', start: 0, end: 2, size: 2, reset: true, times: [1] } }));
+  assert.equal(p.at('#d-whole').hidden, true);
+  const log = p.at('#d-log');
+  log.childNodes = Array.from({ length: 6001 }, () => ({}));
+  log.removeChild = () => log.childNodes.shift();
+  p.run("S.logEnd = 2");
+  await p.call('renderDetail', p.detail());
+  await settle();
+  assert.equal(log.childNodes.length, 5000);
+  assert.equal(p.at('#d-whole').hidden, false);
+});
