@@ -149,8 +149,8 @@ export const FATAL_CLOUD_ERRORS: readonly CloudErrorKind[] = ['cloud_limit', 'cl
 
 export const isFatalCloudError = (code: unknown): boolean => typeof code === 'string' && (FATAL_CLOUD_ERRORS as readonly string[]).includes(code)
 
-/** A cloud model's id. A file of the library can sit in a folder of that name; files end in .gguf. */
-export const isCloudModelId = (id: string): boolean => id.startsWith(CLOUD_ID_PREFIX) && !id.toLowerCase().endsWith('.gguf')
+/** A cloud model's id. A file of the library can sit in a folder of that name; files end in .gguf or .basalt. */
+export const isCloudModelId = (id: string): boolean => id.startsWith(CLOUD_ID_PREFIX) && !/\.(?:gguf|basalt)$/i.test(id)
 export const cloudModelId = (slug: string): string => CLOUD_ID_PREFIX + slug
 
 /** Runs on this PC (not on a rental and not at OpenRouter): uses its GPUs, can be reloaded, and unloaded for room. */
