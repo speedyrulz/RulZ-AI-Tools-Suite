@@ -292,6 +292,8 @@ async def test_the_card_pauses_moves_removes_and_starts_anyway(app):
         click(user, f"q-down-{a['id']}")
         assert await wait_until(lambda: app.names() == ["c", "a", "b"])
         click(user, f"q-remove-{a['id']}")
+        await user.should_see("Remove a from the queue?")
+        click(user, "confirm-ok")
         assert await wait_until(lambda: app.names() == ["c", "b"])
         await user.should_see("Removed a from the queue.")
         click(user, "queue-pause")
@@ -363,6 +365,8 @@ async def test_held_rows_say_why_and_offer_the_way_on(app):
         assert app.entry("taken-3")["state"] == "waiting"
         await user.should_see("Renamed to taken-3.")
         click(user, f"q-remove-{config['id']}")
+        await user.should_see("Remove cfg from the queue?")
+        click(user, "confirm-ok")
         assert await wait_until(lambda: "cfg" not in app.names())
 
 

@@ -240,7 +240,7 @@ async def test_9_the_picker_lists_a_huge_folder_in_part(env, monkeypatch):  # no
             with user:
                 return await pickers.pick_file("Choose", str(env["tmp"]))
         task = asyncio.create_task(ask())
-        await user.should_see("2500 matching file(s)", retries=100)
+        await user.should_see("2500 matching files", retries=100)
         rows = [e for e in user.client.elements.values() if isinstance(e, ui.item)]
         assert len(rows) == 1000
         await user.should_see("1,000 more folders")

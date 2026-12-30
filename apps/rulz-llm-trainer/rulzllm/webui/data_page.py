@@ -22,7 +22,7 @@ from . import runconfig, start_view, state
 from .frame import frame, notify_error, notify_ok
 from .inspect_view import InspectView, note, reason_text, source_labels
 from .jobs import check_dir, tail_lines
-from .theme import button
+from .theme import button, focus_later
 from .widgets import bound_fields, card, file_input, folder_input, page_title, show_error
 
 MAX_LOG_LINES = 12
@@ -307,7 +307,7 @@ def histogram_options(report: dict | None, palette: dict[str, str]) -> dict:
     if limit_cat is not None:
         series["markLine"] = {"silent": True, "symbol": "none",
                               "lineStyle": {"color": palette["accent"], "type": "dashed", "width": 1.5},
-                              "label": {"color": palette["accent"], "formatter": f"max_tokens {int(limit):,}"},
+                              "label": {"color": palette["accent"], "formatter": f"Longest sample {int(limit):,}"},
                               "data": [{"xAxis": limit_cat}]}
     return {
         "animation": False, "backgroundColor": "transparent", "textStyle": {"color": palette["muted"]},
@@ -334,6 +334,10 @@ def metric(label: str, value: str, hint: str = "") -> None:
         ui.label(value).classes("v")
         if hint:
             ui.label(hint).classes("rz-hint")
+
+
+def rows_over(over: Any, limit: Any) -> str:
+    return f"{fmt_int(over)} row{'' if over == 1 else 's'} over the limit of {fmt_int(limit)}"
 
 
 def render_report(box: ui.element, report: dict | None, palette: dict[str, str], chart_holder: dict) -> None:
@@ -386,9 +390,9 @@ def render_report(box: ui.element, report: dict | None, palette: dict[str, str],
             metric("Trained tokens", fmt_int(n["tokens_trained"]), f"of {fmt_int(n['tokens_total'])} in the samples")
         lengths = n["lengths"]
         if lengths:
-            ui.label("Sample lengths (tokens): min {}, median {}, 90th percentile {}, max {}; {} row(s) over the limit "
-                     "of {}".format(*(fmt_int(lengths.get(k)) for k in ("min", "median", "p90", "max")),
-                                    fmt_int(n["over_limit"]), fmt_int(n["limit"]))).classes("text-sm rz-num")
+            ui.label("Sample lengths (tokens): min {}, median {}, 90th percentile {}, max {}; {}".format(
+                *(fmt_int(lengths.get(k)) for k in ("min", "median", "p90", "max")),
+                rows_over(n["over_limit"], n["limit"]))).classes("text-sm rz-num")
         shape = step_shape_of(report)
         if shape:
             ui.label("Steps").classes("rz-card-title")
@@ -452,10 +456,13 @@ def build() -> None:
                  mono=True)
 
         with card("Data sources", "folder_copy", "Files or folders of sessions (RE), chats, writing or plain text. "
-                                                   "Kind auto reads each file's shape."):
+                                                   "Kind auto reads each file's shape.") as sources_card:
+            fields: list[ui.element] = []  # the path field of each source row
+
             @ui.refreshable
             def source_rows() -> None:
                 sources = form.setdefault("sources", [{"path": "", "kind": "auto"}])
+                fields.clear()
                 for i, src in enumerate(sources):
                     with ui.row().classes("w-full items-start no-wrap gap-2"):
                         field = file_input("File or folder", src.get("path", ""), title="Choose a data file or folder")
@@ -465,16 +472,19 @@ def build() -> None:
                             .props("outlined dense").classes("w-36")
                         if i == 0:
                             registry["sources"] = field
+                        fields.append(field)
                         ui.button(icon="delete", on_click=lambda _e, idx=i: remove(idx), color=None) \
                             .props('flat round dense aria-label="Remove this source"').classes("rz-icon-btn") \
                             .tooltip("Remove this source")
 
-            def remove(idx: int) -> None:
+            async def remove(idx: int) -> None:
                 if len(form["sources"]) > 1:
                     form["sources"].pop(idx)
                 else:
                     form["sources"] = [{"path": "", "kind": "auto"}]
-                source_rows.refresh()
+                await source_rows.refresh()
+                with sources_card:  # the button pressed went with its row
+                    focus_later(fields[min(idx, len(fields) - 1)])  # the row that took its place
 
             def add() -> None:
                 form["sources"].append({"path": "", "kind": "auto"})

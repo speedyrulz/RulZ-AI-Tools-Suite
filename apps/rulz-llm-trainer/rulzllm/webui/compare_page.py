@@ -19,7 +19,7 @@ from nicegui import ui
 from . import compare_runs, state, taskscores_page, votes
 from .frame import frame, notify_error, notify_ok
 from .jobs import list_runs, read_status
-from .theme import button
+from .theme import button, focus_later
 from .widgets import card, page_title
 
 
@@ -247,7 +247,7 @@ def build() -> None:
             run_sel = ui.select(run_names, label="Run", value=default_run or None) \
                 .props("outlined dense").classes("w-full").mark("compare-run")
 
-        with ui.tabs().classes("rz-tabs w-full") as tabs:
+        with ui.tabs().props("no-caps").classes("rz-tabs w-full") as tabs:
             tab_probes = ui.tab("probes", label="Probe answers", icon="compare")
             tab_scores = ui.tab("taskscores", label="Task scores", icon="leaderboard")
             tab_runs = ui.tab("runs", label="Runs", icon="stacked_line_chart")
@@ -271,7 +271,7 @@ def build() -> None:
                             .mark("probe-select")
                         blind_sw = ui.switch("Blind mode", value=True).mark("blind-mode")
                         button("Previous", icon="chevron_left", on_click=lambda: move_probe(-1)).mark("prev-probe")
-                        button("Next", icon="chevron_right", on_click=lambda: move_probe(1)).mark("next-probe")
+                        next_btn = button("Next", icon="chevron_right", on_click=lambda: move_probe(1)).mark("next-probe")
                     probe_status = ui.label("").classes("rz-hint")
                     prompt_note = ui.label("").classes("text-sm rz-warn").mark("prompt-note")
                     prompt_note.set_visibility(False)
@@ -431,6 +431,9 @@ def build() -> None:
                 return
             notify_ok(f"Undid last vote on probe {removed.get('probe_id', '')}.")
             refresh_tally()
+            # the button just pressed was drawn again: its successor, or Next when no vote is left to undo
+            with tally_area:  # not where the click came from: that button is gone
+                focus_later(view["undo"] if view["undo"].enabled else next_btn)
 
         def refresh_tally() -> None:
             tally_area.clear()
@@ -451,6 +454,7 @@ def build() -> None:
                     with ui.row().classes("items-center gap-2 pt-1"):
                         undo_btn = button("Undo last vote", icon="undo", on_click=do_undo).mark("undo-vote")
                         undo_btn.set_enabled(bool(all_votes))
+                        view["undo"] = undo_btn
 
         def when_user(fn):
             return lambda _: None if view.get("quiet") else fn()

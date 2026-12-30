@@ -616,11 +616,10 @@ def build_section(st: Any, get_run_dir: Callable[[], Path | None]) -> Callable[[
 
     with card("LLM Suite", "hub", "Runs the base model, then base + each adapter, on LLM Suite (one batch at a time)."):
         with ui.row().classes("w-full items-center gap-3"):
-            suite_status_row = ui.row().classes("rz-status items-center gap-1 no-wrap info")
+            suite_status_row = ui.row().classes("rz-status rz-wrap items-center gap-1 no-wrap flex-1 min-w-0 info")
             with suite_status_row:
-                suite_icon = ui.icon("hourglass_top").classes("text-base")
-                suite_label = ui.label("Checking LLM Suite...").mark("suite-status")
-            ui.space()
+                suite_icon = ui.icon("hourglass_top").classes("text-base shrink-0")
+                suite_label = ui.label("Checking LLM Suite...").classes("min-w-0").mark("suite-status")
             refresh_suite_btn = button("Refresh LLM Suite", icon="refresh").mark("refresh-suite")
 
     with card("Start task scores", "play_circle",

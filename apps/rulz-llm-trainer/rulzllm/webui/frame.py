@@ -13,7 +13,7 @@ from nicegui import ui
 
 from . import APP_NAME, state
 from .jobs import ACTIVE_STATES, display_state
-from .theme import LOGO_DARK, LOGO_LIGHT, PageLook, button
+from .theme import LOGO_DARK, LOGO_LIGHT, PageLook, button, named
 
 PAGES = (("Data", "dataset", "/data", "data"), ("Train", "tune", "/train", "train"),
          ("Monitor", "insights", "/monitor", "monitor"), ("Compare", "compare", "/compare", "compare"),
@@ -76,14 +76,16 @@ def notify_ok(message: str) -> None:
     ui.notify(message, type="positive")
 
 
-async def confirm(title: str, message: str = "", *, ok_label: str = "OK", primary: bool = True) -> bool:
+async def confirm(title: str, message: str = "", *, ok_label: str = "OK", primary: bool = True,
+                  cancel_label: str = "Cancel") -> bool:
     with ui.dialog() as dialog, ui.card().classes("rulz-card w-[520px] max-w-[95vw] gap-3 p-5"):
-        ui.label(title).classes("text-lg font-semibold")
+        named(dialog, ui.label(title).classes("text-lg font-semibold"))
         if message:
             ui.label(message).classes("whitespace-pre-line text-sm rulz-muted")
         with ui.row().classes("w-full justify-end gap-2"):
-            button("Cancel", on_click=lambda: dialog.submit(False))
-            button(ok_label, on_click=lambda: dialog.submit(True), kind="primary" if primary else "secondary")
+            button(cancel_label, on_click=lambda: dialog.submit(False)).props("autofocus").mark("confirm-cancel")
+            button(ok_label, on_click=lambda: dialog.submit(True), kind="primary" if primary else "secondary") \
+                .mark("confirm-ok")
     return bool(await dialog)
 
 
@@ -91,7 +93,7 @@ async def choose(title: str, message: str, options: list[tuple[str, str]]) -> st
     """A question with more than one way on, as [(value, label)]: the first is the recommended one (solid, and last in
     the row, as in `confirm`). Returns the value picked, None for Cancel or Esc."""
     with ui.dialog() as dialog, ui.card().classes("rulz-card w-[520px] max-w-[95vw] gap-3 p-5"):
-        ui.label(title).classes("text-lg font-semibold")
+        named(dialog, ui.label(title).classes("text-lg font-semibold"))
         if message:
             ui.label(message).classes("whitespace-pre-line text-sm rulz-muted")
         with ui.row().classes("w-full justify-end gap-2"):
@@ -123,13 +125,14 @@ def frame(active: str = "") -> Iterator[PageLook]:
     with ui.header().classes("rz-header"):
         with ui.row().classes("rz-header-row items-center gap-2 no-wrap"):
             with ui.link(target="/").props(f'aria-label="{APP_NAME}"') \
-                    .classes("rz-brand row items-center gap-3 no-wrap"):
+                    .classes("rz-brand row items-center gap-3 no-wrap") as brand:
                 ui.element("img").props(f'src="{LOGO_DARK}" alt="RulZ"').classes("rz-logo rz-dark-only")
                 ui.element("img").props(f'src="{LOGO_LIGHT}" alt="RulZ"').classes("rz-logo rz-light-only")
                 ui.label("LLM TRAINER").classes("rz-wordmark gt-xs")
+            brand.on("click.prevent", lambda: look.go("/"))  # asks first on a page with unsaved changes
             ui.element("div").classes("w-3")
             for label, icon, target, key in PAGES:
-                btn = ui.button(label, icon=icon, on_click=lambda t=target: ui.navigate.to(t), color=None) \
+                btn = ui.button(label, icon=icon, on_click=lambda t=target: look.go(t), color=None) \
                     .props("flat no-caps dense").classes("rz-nav-btn")
                 if key == active:
                     btn.classes("rz-on")

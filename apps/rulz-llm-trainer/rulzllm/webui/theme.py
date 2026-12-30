@@ -35,7 +35,7 @@ PALETTE["light"].update(chart_1="#257de0", chart_2="#f47230", chart_3="#00b894",
 
 CSS = r'''
 :root {
-  --rz-red: #ED000D; --rz-red-bright: #FF2633; --rz-red-soft: rgba(237, 0, 13, .13); --rz-red-line: rgba(237, 0, 13, .40);
+  --rz-red: #ED000D; --rz-red-bright: #FF2633; --rz-red-hover: #cd010c; --rz-red-soft: rgba(237, 0, 13, .13); --rz-red-line: rgba(237, 0, 13, .40);
   --rz-link: #ff5961;
   --rz-bg: #050505; --rz-surface: #0c0c0e; --rz-surface-2: #141417; --rz-hover: #1c1c21;
   --rz-border: #232328; --rz-border-strong: #34343b; --rz-hover-border: #34343b;
@@ -48,7 +48,7 @@ CSS = r'''
   --q-primary: #ED000D; --q-positive: #4ade80; --q-warning: #fbbf24; --q-negative: #ff5a5f;
 }
 body.body--light {
-  --rz-red-bright: #C8000B; --rz-red-soft: rgba(237, 0, 13, .08); --rz-red-line: rgba(237, 0, 13, .35);
+  --rz-red-bright: #C8000B; --rz-red-hover: #C8000B; --rz-red-soft: rgba(237, 0, 13, .08); --rz-red-line: rgba(237, 0, 13, .35);
   --rz-link: #d0000b;
   --rz-bg: #FFFFFF; --rz-surface: #F5F5F7; --rz-surface-2: #EBEBEF; --rz-hover: #e2e2e7;
   --rz-border: #D9D9DE; --rz-border-strong: #c4c4cb; --rz-hover-border: #c4c4cb;
@@ -124,7 +124,7 @@ body {
 .q-table__card { background: var(--rz-surface); color: var(--rz-text); border-radius: 12px; box-shadow: none; }
 .q-table--bordered { border: 1px solid var(--rz-border); }
 .q-table thead tr th {
-  font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--rz-muted);
+  font-weight: 600; font-size: 12px; color: var(--rz-muted);
 }
 .q-table thead tr th, .q-table tbody td, .q-table__bottom, .q-table thead tr:last-child th { border-color: var(--rz-border); }
 .q-table__bottom { color: var(--rz-muted); }
@@ -158,6 +158,9 @@ body {
 .q-field--outlined .q-field__control:before { border-color: var(--rz-border); }
 .q-field__native::placeholder, .q-field__input::placeholder { color: var(--rz-faint); opacity: 1; }
 .q-field__label { color: var(--rz-label); }
+/* Quasar's own grey for the hint under a field is 4.47:1 on a light card; a validation message keeps its red */
+.q-field:not(.q-field--error) .q-field__bottom { color: var(--rz-muted); }
+.q-field--error .q-field__bottom { color: var(--rz-danger-text); }
 .q-field__native, .q-field__input, .q-field__prefix, .q-field__suffix { color: var(--rz-text); }
 .q-field--dark .q-field__native, .q-field--dark .q-field__input { color: #f2f2f3; }
 .q-btn { text-transform: none; font-weight: 500; letter-spacing: 0; border-radius: 8px; }
@@ -171,7 +174,7 @@ body {
 .q-btn-toggle .q-btn.bg-primary { box-shadow: none; }
 .q-btn.bg-primary.disabled, .q-btn.bg-primary:disabled { box-shadow: none; }
 .q-btn.disabled, .q-btn:disabled { opacity: .45; }
-.q-btn.bg-primary:not(.q-btn--flat):not(.q-btn--outline):hover { background: var(--rz-red-bright); }
+.q-btn.bg-primary:not(.q-btn--flat):not(.q-btn--outline):hover { background: var(--rz-red-hover); }
 .q-btn-toggle .q-btn.bg-primary:hover { background: var(--rz-red); }
 .q-btn.bg-negative {
   background: var(--rz-danger-bg); color: var(--rz-danger-text); border: 1px solid var(--rz-danger-border);
@@ -196,6 +199,7 @@ body {
 .rz-tabs .q-tab { color: var(--rz-muted); min-height: 42px; }
 .rz-tabs .q-tab__label { font-weight: 500; }
 .rz-tabs .q-tab--active { color: var(--rz-heading); }
+.rz-tabs .q-tab--inactive { opacity: 1; }
 .rz-tabs .q-tab--active .q-tab__icon { color: var(--rz-red-bright); }
 .rz-tabs .q-tab__indicator { background: var(--rz-red); height: 3px; border-radius: 3px 3px 0 0; }
 .rulz-crumb .q-btn { color: var(--rz-text-2); }
@@ -240,7 +244,7 @@ body {
   body.body--light .rz-dark-only { display: none !important; }
   .q-btn--flat.text-primary, .q-chip--outline.text-primary { color: var(--rz-text-2) !important; }
   .q-btn--outline.text-primary, .q-btn--outline.text-primary .q-icon { color: var(--rz-link) !important; }
-  .q-btn.bg-primary:not(.q-btn--flat):not(.q-btn--outline):hover { background: var(--rz-red-bright) !important; }
+  .q-btn.bg-primary:not(.q-btn--flat):not(.q-btn--outline):hover { background: var(--rz-red-hover) !important; }
   .q-btn-toggle .q-btn.bg-primary:hover { background: var(--rz-red) !important; }
   .q-btn.bg-negative { background: var(--rz-danger-bg) !important; color: var(--rz-danger-text) !important; border: 1px solid var(--rz-danger-border) !important; }
   .q-btn.bg-negative .q-icon { color: var(--rz-danger-text) !important; }
@@ -286,14 +290,15 @@ EXTRA_CSS = r'''
 .rz-status.warn { color: var(--rz-warn-text); }
 .rz-status.danger { color: var(--rz-danger-text); }
 .rz-status.info { color: var(--rz-text-2); }
+.rz-status.rz-wrap { white-space: normal; overflow-wrap: anywhere; }  /* a status with a whole message */
 .rz-metric { min-width: 120px; flex: 1 1 120px; background: var(--rz-surface-2); border: 1px solid var(--rz-border);
   border-radius: 8px; padding: 8px 12px; }
 .rz-metric .v { font-size: 16px; font-weight: 600; color: var(--rz-heading); font-variant-numeric: tabular-nums; }
-.rz-metric .k { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--rz-muted); }
+.rz-metric .k { font-size: 12px; color: var(--rz-muted); }
 .rz-song-head { display: grid; grid-template-columns: minmax(120px, 2fr) 56px minmax(80px, 3fr) 64px 96px 118px; gap: 12px;
   align-items: center; width: 100%; font-size: 13px; }
 .rz-song-head > div { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.rz-song-cols { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--rz-muted); padding: 0 16px 0 52px; }
+.rz-song-cols { font-size: 12px; color: var(--rz-muted); padding: 0 16px 0 52px; }
 .q-expansion-item.rz-song { border: 1px solid var(--rz-border); border-radius: 8px; background: var(--rz-surface); }
 .q-expansion-item.rz-song .q-item { min-height: 40px; }
 .q-expansion-item.rz-song + .q-expansion-item.rz-song { margin-top: 6px; }
@@ -343,6 +348,7 @@ def setup() -> None:
     app.colors(primary=RED, secondary="#141417", accent=RED_BRIGHT, dark="#0c0c0e", dark_page="#050505",
                positive="#4ade80", negative="#ff5a5f", info="#3F3F46", warning="#fbbf24")
     ui.add_css(CSS + EXTRA_CSS, shared=True)
+    ui.add_head_html('<script>document.documentElement.lang = "en"</script>', shared=True)  # for screen readers
 
 
 def saved_dark() -> bool:
@@ -372,6 +378,17 @@ def button(text: str = "", *, icon: str | None = None, on_click: Callable | None
     return btn
 
 
+def named(dialog: ui.dialog, title: ui.element) -> None:
+    """Give a dialog the name a screen reader says when it opens: its title's words."""
+    dialog.props(f"aria-labelledby={title.html_id}")
+
+
+def focus_later(element: ui.element, selector: str = "") -> None:
+    """Focus an element (or `selector` inside it) once it is drawn, after the focused control was removed."""
+    ui.run_javascript(f"setTimeout(() => {{ if (document.activeElement === document.body) "
+                      f"document.querySelector('#{element.html_id}{selector}')?.focus() }}, 200)")
+
+
 def set_button_kind(btn: ui.button, kind: str) -> None:
     """Switch a button between the primary (solid accent) and the secondary look after it was made."""
     if kind == "primary":
@@ -386,6 +403,7 @@ class PageLook:
     def __init__(self) -> None:
         self.dark = ui.dark_mode(saved_dark())
         self._listeners: list[Callable[[bool], None]] = []
+        self.leave: Callable | None = None
 
     @property
     def light(self) -> bool:
@@ -394,6 +412,11 @@ class PageLook:
     @property
     def palette(self) -> dict[str, str]:
         return PALETTE["light" if self.light else "dark"]
+
+    async def go(self, target: str) -> None:
+        """Open another page. A page with unsaved changes sets `leave`, which asks first."""
+        if self.leave is None or await self.leave():
+            ui.navigate.to(target)
 
     def on_change(self, fn: Callable[[bool], None]) -> None:
         self._listeners.append(fn)

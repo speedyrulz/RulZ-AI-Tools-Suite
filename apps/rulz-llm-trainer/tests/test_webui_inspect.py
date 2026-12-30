@@ -250,7 +250,7 @@ async def test_previous_and_next_stay_inside_the_filter(env, made):
         user.find(marker="sample-next").click()
         await user.should_see("Sample 2 of 3 in this list")
         await user.should_see("Task s1-short-001")
-        await user.should_see("1 trained turn(s) after a shortened tool result")
+        await user.should_see("1 trained turn after a shortened tool result")
         user.find(marker="sample-next").click()
         await user.should_see("Sample 3 of 3 in this list")
         assert not one(user, "sample-next").enabled
