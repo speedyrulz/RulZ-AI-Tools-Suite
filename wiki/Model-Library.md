@@ -795,6 +795,10 @@ The app tells you in these cases, mostly with a message at the top of the page.
 
 ## Recent versions
 
+- **0.21.5:** **Fixes from an audit of the screens.** Success, warning and error messages are readable in both themes.
+  Removing a folder to scan asks first, because its file hashes are forgotten. The keyboard keeps its place after common
+  actions, and the new look's Help panel takes the focus and closes with Esc. A narrow window no longer hides header
+  buttons or squeezes folder paths. Tick boxes, switches, bars and dialogs have names for screen readers.
 - **0.21.4:** **Speed fixes from an audit.** With 20,000 files, ticking a file takes about 0.14 s instead of 0.9 s, and
   turning a page about 0.1 s instead of 0.6 s. Clicking a file while others are being hashed shows its details in about
   0.1 s instead of 1 to 3 s. The **Runs** tab opens much faster with many sample pictures and shows 20 runs at a time,
