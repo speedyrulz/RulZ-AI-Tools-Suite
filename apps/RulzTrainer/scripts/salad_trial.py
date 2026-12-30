@@ -45,7 +45,9 @@ import shutil
 import struct
 import subprocess
 import sys
+import tarfile
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -164,13 +166,20 @@ class ApiError(TrialError):
         self.status = status
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """urllib would send the API key along to wherever a redirect points."""
+
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
 class Api:
     """Salad's REST API. Reads are tried again; a change is sent once, and its caller checks the result with a read."""
 
     def __init__(self, key: str, org: str, project: str, opener=None, sleep=time.sleep):
         self.key, self.sleep, self.place = key, sleep, f"{org}/{project}"
         self.date = None  # SaladCloud's own clock in its last answer
-        self.open = opener or urllib.request.urlopen
+        self.open = opener or urllib.request.build_opener(NoRedirect).open
         self.org = f"/organizations/{urllib.parse.quote(org, safe='')}"
         self.groups = f"{self.org}/projects/{urllib.parse.quote(project, safe='')}/containers"
 
@@ -595,6 +604,8 @@ class Trial:
     def begin(self, reach=None) -> dict:
         """Start the group and reach it, on another machine when one is no good. Returns the instance's row."""
         for more in (True, True, False):
+            if self.left() <= 0:  # (a slow stop of the last machine: SaladCloud's own stop may be over as well)
+                raise TrialError("The time limit was reached.")
             save_state(self.name, False, self.api.place)
             self.began = self.now()
             self.api.do(self.name, "start")
@@ -940,12 +951,14 @@ class Trial:
         import rulz_salad
 
         reader, said = rulz_salad.Api(self.api.key, *self.api.place.split("/"), opener=self.api.open), None
-        self.wait("no instance with an ssh address", self.address, NODE_WAIT, NodeError)
+        self.wait("no running instance", self.running_row, NODE_WAIT, NodeError)
+        self.set_end(self.safety)  # again at every start: only a schedule set on a running group is known to work
+        self.hosts.add(self.wait("no instance with an ssh address", self.address, 300, NodeError)["ssh_ip"])
 
         def ready() -> dict | None:
             nonlocal said
             try:
-                conn = rulz_salad.find_connection(f"salad:{self.name}", self.key.as_posix(), api=reader)
+                conn = self.within(rulz_salad.find_connection, f"salad:{self.name}", self.key.as_posix(), api=reader)
             except rulz_salad.SaladError as e:
                 if str(e) != said:
                     said = str(e)
@@ -959,24 +972,47 @@ class Trial:
         self.app = rulz_remote.Remote(conn["id"], self.key.as_posix(), rulz_remote.REMOTE_DIR, conn=conn, remember=False)
         self.remote = rulz_remote
 
+    def within(self, call, *args, **kwargs):
+        """The call, until the time limit: rulz_remote.py waits for tar over ssh without one. A call that hangs is left
+        behind in its thread, and the stop of the group ends its connection."""
+        ended = []
+
+        def run():
+            try:
+                ended.append((call(*args, **kwargs), None))
+            except BaseException as e:  # noqa: BLE001  (raised below)
+                ended.append((None, e))
+        thread = threading.Thread(target=run, name="app-call", daemon=True)
+        thread.start()
+        while thread.is_alive():
+            if self.left() <= 0:
+                raise TrialError("The time limit was reached.")
+            thread.join(0.5)  # (in short waits: Ctrl+C gets through on Windows too)
+        value, error = ended[0]
+        if error is not None:
+            raise error
+        return value
+
     def on_app(self, work):
         """One test of the app: a refusal or a lost connection there is a result, like any other failure."""
         def test():
             try:
                 return work()
-            except (SystemExit, self.remote.Unreachable) as e:
+            except (SystemExit, self.remote.Unreachable, tarfile.TarError) as e:
                 raise ValueError(str(e) or type(e).__name__) from None
+            finally:
+                self.hosts.add(self.app.conn["host"])  # (it may have been looked up again)
         return test
 
     def app_answers(self) -> dict:
         def up() -> dict | None:
             try:
-                status = self.app.agent_json("status")
+                status = self.within(self.app.agent_json, "status")
             except SystemExit:
                 return None
             return status if status["webui_running"] else None
         status = self.wait("the WebUI did not start", up, 180, NodeError)
-        self.app.agent_json("snapshot")
+        self.within(self.app.agent_json, "snapshot")
         return {"version": status["trainer"].get("version"), "gpus": status["gpus"],
                 "disk_free_gb": status["disk_free_gb"]}
 
@@ -986,15 +1022,17 @@ class Trial:
         for n in range(4):
             (made / f"{n}.png").write_bytes(picture(n * 60))
             (made / f"{n}.txt").write_text("a plain colored square", encoding="utf-8")
-        self.remote.send(self.app, [(made, APP_JOB)], "datasets", hidden=False, staged=True, marks={APP_JOB: "trial"})
-        marks = self.app.agent_json("status")["dataset_marks"]
+        self.within(self.remote.send, self.app, [(made, APP_JOB)], "datasets", hidden=False, staged=True,
+                    marks={APP_JOB: "trial"})
+        marks = self.within(self.app.agent_json, "status")["dataset_marks"]
         if marks.get(APP_JOB) != "trial":
             raise ValueError(f"the dataset did not arrive: {marks}")
         return "works"
 
     def app_trains(self) -> dict:
         begun = self.now()
-        done = self.app.agent("start", "--job", APP_JOB, config=json.dumps(APP_RUN).encode(), retry=False, timeout=300)
+        done = self.within(self.app.agent, "start", "--job", APP_JOB, config=json.dumps(APP_RUN).encode(), retry=False,
+                           timeout=300)
         if done.returncode != 0:
             raise ValueError("the start was refused: " + (done.stderr or done.stdout).decode("utf-8", "replace")[-600:])
         said, lost = None, 0
@@ -1005,7 +1043,7 @@ class Trial:
             with contextlib.suppress(ApiError):
                 self.look()  # (the running time, and a machine that was replaced)
             try:
-                answer = self.app.agent("poll", APP_JOB)
+                answer = self.within(self.app.agent, "poll", APP_JOB)
                 why = "" if answer.returncode == 0 else answer.stderr.decode("utf-8", "replace").strip()[-300:] or "?"
             except self.remote.Unreachable as e:
                 why = str(e)
@@ -1021,7 +1059,7 @@ class Trial:
                 self.note(f"  {line}")
             if job["state"] in ("done", "error", "ended"):
                 break
-        log = self.app.agent("log", APP_JOB, "--console").stdout.decode("utf-8", "replace").strip()
+        log = self.within(self.app.agent, "log", APP_JOB, "--console").stdout.decode("utf-8", "replace").strip()
         out = {"state": job["state"], "step": job.get("step"), "loss": job.get("avg_loss"),
                "seconds": round(self.now() - begun), "log_ends": log.splitlines()[-1:]}
         if job["state"] != "done" or job.get("step") != APP_STEPS:
@@ -1029,15 +1067,16 @@ class Trial:
         return out
 
     def app_download(self) -> dict:
-        listing = self.app.agent_json("files", APP_JOB, "--what", "all")
+        listing = self.within(self.app.agent_json, "files", APP_JOB, "--what", "all")
         wrong = self.remote.listing_problem(listing.get("files"), under=APP_JOB)
         if wrong:
             raise ValueError(wrong)
         names, size = [f["path"] for f in listing["files"]], sum(f["size"] for f in listing["files"])
         base, here, begun = shlex.quote(listing["base"]), self.folder / "runs", self.now()
-        missing = self.remote.fetch(self.app, listing["base"], names, here)
+        missing = self.within(self.remote.fetch, self.app, listing["base"], names, here)
         spent = max(self.now() - begun, 0.001)
-        sums = self.app.run(f"cd {base} && sha256sum -- {shlex.join(names)}", timeout=300).stdout.decode("utf-8", "replace")
+        sums = self.within(self.app.run, f"cd {base} && sha256sum -- {shlex.join(names)}", timeout=300).stdout
+        sums = sums.decode("utf-8", "replace")
         there = {line[66:]: line[:64] for line in sums.splitlines()}
         same = {n: hashlib.sha256((here / n).read_bytes()).hexdigest() for n in names if n not in missing} == there
         out = {"files": len(names), "mb": round(size / 1e6, 1), "mbit_s": round(size * 8 / spent / 1e6, 1),
@@ -1249,7 +1288,7 @@ def cmd_run(api: Api, args, ask=input) -> int:
     most = price * (args.max_minutes + STOP_WAIT // 60) / 60
     print(f"GPU:       {gpu['name']} ({gpu.get('gpu_class_type') or 'type not given'}), {args.priority} priority\n"
           f"Image:     {args.image}\n"
-          f"Price:     ${price} per hour while running (image download is not billed)\n"
+          f"Price:     ${price} per hour while running, CPU and RAM included (image download is not billed)\n"
           f"Time:      at most {args.max_minutes} minutes from the start, then it is stopped\n"
           f"Estimate:  at most ${most:.2f} (limit you set: ${args.max_dollars})\n"
           f"Not covered: SaladCloud not answering the stop, or this PC going off or offline during the trial. Turn off auto-recharge." +

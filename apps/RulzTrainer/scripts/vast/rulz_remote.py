@@ -93,6 +93,19 @@ class Unreachable(Exception):
     """No instance, or no way in."""
 
 
+class Moved(Unreachable):
+    """SaladCloud put the group on another machine: what the old one held is gone."""
+
+
+MOVED = ("SaladCloud has moved this group to another machine, with an empty disk: what the old one held (runs, datasets, "
+         "models) is gone. The next call uses the new machine.")
+
+
+def moved(before: dict, now: dict) -> bool:
+    """Another machine than before? A vast.ai instance never is: there it would have another id."""
+    return is_salad(now["id"]) and salad().allocation(before) != salad().allocation(now)
+
+
 def is_salad(instance) -> bool:
     """A SaladCloud id (rulz_ids.SALAD); vast.ai's are whole numbers."""
     return isinstance(instance, str) and instance.startswith("salad:")
@@ -255,7 +268,7 @@ def find_connection(wanted: int | str | None, key: str | None, remember: bool = 
         try:
             conn = salad().find_connection(wanted, key)
         except salad().SaladError as e:
-            raise Unreachable(str(e)) from e
+            raise (Moved if isinstance(e, salad().NewDisk) else Unreachable)(str(e)) from e
         if remember:
             salad().save_connection(conn)
         return conn
@@ -336,9 +349,8 @@ class Remote:
         done = once()
         if done.returncode == SSH_FAILED and retry:
             before, self.conn = self.conn, find_connection(self.instance, self.key, self.remember)
-            if before.get("allocation") != self.conn.get("allocation"):  # (vast.ai's have none)
-                raise Unreachable("SaladCloud has moved this group to another machine, with an empty disk: what the old "
-                                  "one held (runs, datasets, models) is gone. The next call uses the new machine.")
+            if moved(before, self.conn):
+                raise Moved(MOVED)
             done = once()
         return done
 
@@ -421,6 +433,7 @@ def cmd_connect(args) -> int:
     deadline = time.time() + args.wait
     if args.attach_key:
         return attach_key(args)
+    before = saved_connection(args.instance) if is_salad(args.instance) else None
     while True:
         try:
             conn = find_connection(args.instance, args.key)
@@ -436,6 +449,8 @@ def cmd_connect(args) -> int:
             return 3
         print(f"[waiting] {problem}", file=sys.stderr, flush=True)
         time.sleep(20)
+    if before and moved(before, conn):
+        print(f"[moved] {MOVED}", file=sys.stderr)
     more = ("problems", "checked") if is_salad(conn["id"]) else ()
     print(json.dumps({"connected": {k: conn.get(k) for k in ("id", "gpu", "dollars_per_hour", "route", "host", "port",
                                                              *more)},
@@ -763,7 +778,7 @@ def cmd_pull(args) -> int:
     if args.dest:
         dest = Path(args.dest)
     elif is_salad(args.remote.conn["id"]):  # (a folder of its own: the Fleet page's downloads folder is vast.ai's)
-        dest = salad().runs_folder(args.remote.conn["id"])
+        dest = salad().runs_folder(args.remote.conn)
     else:
         if fleet_move_in_progress():
             raise SystemExit("The downloads folder is being moved (from the WebUI's Fleet page). Try again when that is "
@@ -1011,6 +1026,8 @@ def cmd_wait(args) -> int:
     while True:
         try:
             done = args.remote.agent("poll", *([args.name] if args.name else []))
+        except Moved:  # (the run is gone: waiting on would end in "no such job", which reads as a failed run)
+            raise
         except Unreachable:
             done = None
         if done is None or done.returncode in (SSH_FAILED, TIMED_OUT):  # (a hung poll counts as down too)
