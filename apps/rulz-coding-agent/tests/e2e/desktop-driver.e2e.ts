@@ -171,6 +171,28 @@ describe('an app that fails', () => {
     expect(r.messages[0]).toMatchObject({ level: 'error', message: expect.stringContaining('bad start') })
   })
 
+  it('waits for a page that is still on its way, and does not take the empty window for it', async () => {
+    const failed = await run('FailsLate')
+    expect(failed.loadError).toMatch(/ERR_(EMPTY_RESPONSE|CONNECTION_RESET|CONNECTION_CLOSED).*127\.0\.0\.1/)
+    expect(pageCheckFailed(failed)).toBe(true)
+    const late = await run('LoadsLate')
+    expect(late.crashed ?? late.loadError).toBeUndefined()
+    expect(late).toMatchObject({ title: 'Slow', text: expect.stringContaining('Here at last') })
+  })
+
+  it('waits for the page of a window that a step opened', async () => {
+    const second = await run('SecondFailsLate', [click('Second')])
+    expect(second.steps?.[0]).toMatchObject({ status: 'failed', error: expect.stringMatching(/did not load.*ERR_/) })
+  })
+
+  it('accepts a window that is meant to stay empty', async () => {
+    for (const name of ['StaysBlank', 'NoContent']) {
+      const r = await run(name)
+      expect(r.crashed ?? r.loadError, name).toBeUndefined()
+      expect(r, name).toMatchObject({ window: 1, text: '' })
+    }
+  })
+
   it('says when it waits at a box nobody can answer', async () => {
     const ask = await run('Boxes', [click('Ask'), click('Choose')])
     expect(ask.steps).toMatchObject([{ status: 'done', notes: [expect.stringContaining('opened a message box ("Really delete?")')] }, { status: 'failed', error: expect.stringContaining("can't be answered") }])

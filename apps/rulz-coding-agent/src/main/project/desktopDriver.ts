@@ -238,6 +238,11 @@ interface Win {
   open: boolean
   openedAt: number
   loading: boolean
+  /**
+   * A page is on its way and the window still shows the one before it (at first an empty one). Undefined: nothing was
+   * heard yet. The first window starts loading before this check listens, so `loading` misses that.
+   */
+  coming?: boolean
   navigations: number
   loadError?: string
   status?: number
@@ -716,16 +721,21 @@ async function check(target: DesktopTarget, waitMs: number, signal: AbortSignal 
     if (!w || isDevTools(w)) return
     const main = (frameId: unknown): boolean => frameId === w.targetId
     switch (m.method) {
+      case 'Page.frameStartedNavigating':
+        // Also sent when this check begins to listen, for one that is under way. Older versions of Electron don't have it.
+        if (main(p.frameId) && p.navigationType !== 'sameDocument' && p.navigationType !== 'historySameDocument') w.coming = true
+        break
       case 'Page.frameStartedLoading':
         if (main(p.frameId)) w.loading = true
         break
       case 'Page.frameStoppedLoading':
-        if (main(p.frameId)) w.loading = false
+        if (main(p.frameId)) w.loading = w.coming = false
         break
       case 'Page.frameNavigated': {
         const frame = obj(p.frame)
         if (frame.parentId !== undefined) return
         w.navigations++
+        w.coming = false
         const failedUrl = plainText(frame.unreachableUrl, 500)
         w.url = failedUrl || plainText(frame.url, 500)
         // The app's developer tools: looking at them would say nothing about the app.
@@ -850,7 +860,7 @@ async function check(target: DesktopTarget, waitMs: number, signal: AbortSignal 
   /** Waits for the window in use to finish loading; one that is still empty gets a moment to be given its page. */
   const waitForLoad = async (ms: number): Promise<void> => {
     await until(() => !newest() || !!newest()!.url, Math.min(ms, 3000)).catch(ignoreSlow)
-    await until(() => !openWindows().some((w) => w.loading), ms).catch(ignoreSlow)
+    await until(() => !openWindows().some((w) => w.loading || w.coming), ms).catch(ignoreSlow)
     await until(() => !openWindows().some((w) => isHidden(w) && Date.now() - w.openedAt < SHOW_MS), SHOW_MS).catch(ignoreSlow)
   }
   const newest = (): Win | undefined => openWindows().findLast((w) => !isHidden(w)) ?? openWindows().at(-1)
@@ -1082,7 +1092,8 @@ async function check(target: DesktopTarget, waitMs: number, signal: AbortSignal 
           return false
         }
         try {
-          const state = await evaluate(w, 'document.readyState + " " + location.href.slice(0, 20)', left)
+          // At least a second: running out of time here means that the window doesn't answer, not that it loads slowly.
+          const state = await evaluate(w, 'document.readyState + " " + location.href.slice(0, 20)', Math.max(left, 1000))
           if (typeof state === 'string' && state.startsWith('complete ') && !w.loading) {
             if (state.includes('chrome-error:')) {
               // It failed before this check could look; the main process saw why.
@@ -1090,8 +1101,10 @@ async function check(target: DesktopTarget, waitMs: number, signal: AbortSignal 
               w.loadError ??= `${loadFailures.get(w.url) ?? 'the address could not be opened'} (${w.url})`
               continue
             }
-            // A window whose page isn't there yet shows an empty one, which has "loaded" too: it gets a moment.
-            if (!state.endsWith(' about:blank') || left < LOAD_TIMEOUT_MS - 3000) return true
+            // A window whose page isn't there yet shows an empty one, which has "loaded" too. While the page is on its way
+            // that is waited for; else the window gets a moment, because some are meant to stay empty.
+            const coming = w.coming ?? (w.url !== '' && w.url !== 'about:blank')
+            if (!state.endsWith(' about:blank') || (!coming && left < LOAD_TIMEOUT_MS - 3000)) return true
           }
         } catch (e) {
           if (e instanceof Stopped || e instanceof AppGone) throw e
@@ -1260,6 +1273,8 @@ async function check(target: DesktopTarget, waitMs: number, signal: AbortSignal 
     report.windows = appWindows().slice(0, MAX_WINDOWS).map((w) => ({ number: numberOf(w), title: w.title, url: w.url, open: w.open, ...(isHidden(w) ? { hidden: true as const } : {}) }))
     // Only the window in use is looked at while the app starts.
     for (const w of appWindows()) if (w.loadError && numberOf(w) !== report.window && !report.loadError && !report.crashed) addNote(`${nameOf(w)[0].toUpperCase()}${nameOf(w).slice(1)} did not load: ${w.loadError}.`)
+    // One that never got its page looks like any other window that opened.
+    for (const w of openWindows()) if (w.coming && !w.navigations && !report.loadError && !report.crashed) addNote(`${nameOf(w)[0].toUpperCase()}${nameOf(w).slice(1)} was still empty at the end: its page had not loaded yet.`)
     await end(kindly)
     signal?.removeEventListener('abort', onStop)
     report.mainOutput = output.trimEnd()
