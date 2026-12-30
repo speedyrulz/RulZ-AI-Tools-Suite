@@ -16,6 +16,7 @@ import { StateTab } from '../components/StateTab'
 import { WriteTab } from '../components/WriteTab'
 import { Button, IconButton, Sheet, TopBar } from '../components/ui'
 import { cn } from '../lib/format'
+import { byKey, keepPlace, placeRef } from '../lib/keyPlace'
 import { flatScenes, scenePath, stillOpenAfterRefusal } from '../lib/outlineOps'
 import { needsTab } from '../lib/waiting'
 import { hasUnsent } from '../stores/draftSync'
@@ -169,9 +170,13 @@ export function Workspace() {
       <>
       <TopBar>
         <IconButton
+          ref={placeRef('back')}
           label="Back to projects"
-          onClick={async () => {
+          onClick={async (e) => {
+            // Asked for before leaving: the list is drawn as soon as the project is closed.
+            keepPlace(byKey(e) ? `project:${state.folder}` : null)
             if (await leaveProject()) go('projects')
+            else keepPlace(null)
           }}
         >
           <ArrowLeft size={21} />
