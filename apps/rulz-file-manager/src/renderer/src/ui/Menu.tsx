@@ -32,11 +32,13 @@ interface MenuProps {
 
 const MARGIN = 6
 
-function List(props: { items: MenuItem[]; label: string; onPick: (it: MenuItem) => void; onLeave: () => void; sub?: boolean }): React.JSX.Element {
+function List(props: { items: MenuItem[]; label: string; onPick: (it: MenuItem) => void; onLeave: () => void; sub?: boolean; maxHeight?: number }): React.JSX.Element {
   const [open, setOpen] = useState<string | null>(null)
   const [flip, setFlip] = useState(false)
   const ref = useRef<HTMLDivElement>(null)
   const enabled = props.items.filter((i) => !i.disabled)
+  // A long list scrolls inside the window. Not one with a submenu: that would be cut off at its edge.
+  const scrolls = props.maxHeight !== undefined && !props.items.some((i) => i.submenu)
 
   useEffect(() => {
     ref.current?.querySelector<HTMLElement>('[role^="menuitem"]:not([aria-disabled="true"])')?.focus()
@@ -49,7 +51,8 @@ function List(props: { items: MenuItem[]; label: string; onPick: (it: MenuItem) 
     if (sub) setFlip(sub.getBoundingClientRect().right > window.innerWidth - 6)
   }, [open])
 
-  const focusAt = (id: string): void => ref.current?.querySelector<HTMLElement>(`[data-id="${id}"]`)?.focus()
+  // (compared, not put in a selector: an id can be a folder path, with backslashes)
+  const focusAt = (id: string): void => [...(ref.current?.querySelectorAll<HTMLElement>('[data-id]') ?? [])].find((n) => n.dataset.id === id)?.focus()
 
   const key = (e: KeyboardEvent<HTMLDivElement>): void => {
     const ids = enabled.map((i) => i.id)
@@ -91,7 +94,9 @@ function List(props: { items: MenuItem[]; label: string; onPick: (it: MenuItem) 
   }
 
   return (
-    <div className="rz-menu fm-menu" role="menu" aria-label={props.label} ref={ref} onKeyDown={key}>
+    <div className="rz-menu fm-menu" role="menu" aria-label={props.label} ref={ref} onKeyDown={key}
+      style={scrolls ? { maxHeight: `${props.maxHeight}px`, overflowY: 'auto' } : undefined}
+      onWheel={scrolls ? (e) => { const el = e.currentTarget; if (el.scrollHeight > el.clientHeight) e.stopPropagation() } : undefined}>
       {props.items.map((it) => {
         const Icon = it.icon
         return (
@@ -190,7 +195,7 @@ export function Menu(props: MenuProps): React.JSX.Element {
           }
         }}
       >
-        <List items={props.items} label={props.label} onPick={pick} onLeave={props.onClose} />
+        <List items={props.items} label={props.label} onPick={pick} onLeave={props.onClose} maxHeight={(window.innerHeight - 2 * MARGIN) / props.zoom} />
       </div>
     </div>
   )
