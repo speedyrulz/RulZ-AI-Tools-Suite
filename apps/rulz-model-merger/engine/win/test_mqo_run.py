@@ -604,9 +604,9 @@ class RentalStopTest(unittest.TestCase):
         import inspect
 
         from mqo.remote import vast
-        said = f'raise RuntimeError("{mqo_run.REFUSED}")'
+        said = "raise RentalRefused("   # its text is REFUSED: see the answers below
         source, create = inspect.getsource(vast), inspect.getsource(vast._create_instance)
-        self.assertEqual((source.count(mqo_run.REFUSED), create.count(said)), (2, 2))
+        self.assertEqual((source.count(mqo_run.REFUSED), source.count(said), create.count(said)), (1, 2, 2))
         self.assertLess(create.rindex(said), create.index("_find_by_label"))
 
         class Answer:

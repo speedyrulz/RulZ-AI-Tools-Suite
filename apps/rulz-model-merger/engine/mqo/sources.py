@@ -152,8 +152,18 @@ def _hf_url(owner, repo, revision, path):
             + quote(revision, safe="") + "/" + quote(path, safe="/"))
 
 
-def _result(source, status, detail):
-    return {"source": source, "status": status, "detail": detail}
+def _result(source, status, detail, size=None):
+    """``size``: the file's bytes, only when the site said it."""
+    out = {"source": source, "status": status, "detail": detail}
+    return dict(out, size=size) if type(size) is int and size > 0 else out
+
+
+def _whole(value):
+    """A size from a site's answer as an int, or None."""
+    try:
+        return int(float(value)) if isinstance(value, (str, int, float)) and not isinstance(value, bool) else None
+    except (ValueError, OverflowError):
+        return None
 
 
 def _token(name, use_tokens):
@@ -174,10 +184,11 @@ def _probe_hf(source, use_tokens):
         response = requests.head(_hf_url(owner, repo, revision, path), headers=headers, allow_redirects=False, timeout=10)
         status = int(response.status_code)
         code = str(response.headers.get("X-Error-Code", "") or "")
+        size = _whole(response.headers.get("X-Linked-Size"))  # a large file's own size, not that of the redirect
     except Exception:
         return _result(source, "unreachable", "network error or timeout")
     if 200 <= status < 400:
-        return _result(source, "ok", "file found")
+        return _result(source, "ok", "file found", size)
     if code == "EntryNotFound":
         return _result(source, "not-found", "no such file in the repo")
     if code == "RevisionNotFound":
@@ -218,14 +229,14 @@ def _probe_civitai(source, version, use_tokens):
     except Exception:
         return _result(source, "unreachable", "unreadable answer (HTTP 200)")
     try:
-        _civitai_pick(info)
+        kb = _whole(_civitai_pick(info)[0].get("sizeKB"))
     except ValueError as exc:
         if str(exc) == "No safetensors file in model version":
             return _result(source, "not-found", "the model version has no .safetensors file")
         return _result(source, "invalid", "the model version cannot be downloaded (no valid SHA256, or an unsafe download URL)")
     except Exception:
         return _result(source, "unreachable", "unreadable answer (HTTP 200)")
-    return _result(source, "ok", "model version found")
+    return _result(source, "ok", "model version found", kb and kb * 1024)
 
 
 def probe_source(source, *, use_tokens):

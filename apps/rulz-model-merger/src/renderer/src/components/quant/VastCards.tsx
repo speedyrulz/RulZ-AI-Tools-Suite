@@ -369,7 +369,7 @@ function PriceBlock() {
           <p className="text-[13px] tabular-nums text-body">
             About {formatHours(offer.estimateHours)} hours, about ${formatUsd(offer.estimateUsd)}. Cap ${formatUsd(offer.capUsd)}.
           </p>
-          <p className="text-xs text-faint">The real run searches again. The cap is what stops it. Traffic is billed apart.</p>
+          <p className="text-xs text-faint">The real run searches again. The cap is what stops it. Uploading local files takes extra time that is not in this estimate. Traffic is billed apart.</p>
           {offer.machineId ? <IgnoreMachineButton machineId={offer.machineId} gpu={offer.gpuName} dph={offer.dph} /> : null}
         </div>
       )}
