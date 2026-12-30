@@ -4,9 +4,10 @@ import { EngineHost, type EngineExit, type EngineSpec, type HostDeps } from '../
 import { fakeEngine, later, tempFolder, until } from './helpers'
 
 function make(how: Record<string, unknown> = {}, deps: HostDeps = {}): { host: EngineHost; spec: EngineSpec; exits: EngineExit[] } {
+  // First the folder: it is removed last. Windows removes no folder that a running program works in.
+  const root = tempFolder()
   const host = new EngineHost({ spawn: fakeEngine(how), ...deps })
   later(() => host.kill())
-  const root = tempFolder()
   const exits: EngineExit[] = []
   host.on('exit', (e) => exits.push(e))
   return { host, exits, spec: { command: 'python', args: ['--work', join(root, 'w')], cwd: root, env: { PATH: process.env.PATH ?? '' } } }
