@@ -223,6 +223,20 @@ class Divider(_Window):
         QTest.keyClick(view, Qt.Key_Right)
         self.assertEqual(editor.item.path.name, "two.png")
 
+    def test_shift_arrows_move_it_from_the_slider_button_too(self):
+        self.win._open(0)
+        app.processEvents()
+        editor, view = self.win.editor, self.win.editor.view
+        button = editor.slider_btn
+        button.click()
+        button.setFocus()
+        QTest.keyClick(button, Qt.Key_Right, Qt.ShiftModifier)
+        self.assertAlmostEqual(view._split, 0.55)
+        editor._set_mode(compare_view.SIDE, save=False)
+        QTest.keyClick(button, Qt.Key_Right, Qt.ShiftModifier)
+        self.assertAlmostEqual(view._split, 0.55)  # no divider to move
+        self.assertEqual(editor.item.path.name, "one.png")
+
 
 class Looks(unittest.TestCase):
     def tearDown(self):
