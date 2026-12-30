@@ -8,6 +8,11 @@ yourself.
 
 ## Recent versions
 
+- **0.7.6**: fixes from an audit of the screens. Settings and other boxes stay inside a small window and scroll. When the
+  folder you are in is deleted or unplugged, you go to the folder above instead of seeing its old list. A long path has a
+  **…** button that lists the folders above. The focus ring is easier to see at page sizes below 100%, and the keyboard
+  focus is no longer lost after Dismiss, Cancel or Settings. A greyed Git pull says why, and long rename messages are no
+  longer cut off (`RulZ-File-Manager-Setup-0.7.6.exe`).
 - **0.7.5**: speed fixes from an audit. Pasting many small files takes about a quarter less time: the app asks once
   whether their folder is the one you paste into, not again for every file (`RulZ-File-Manager-Setup-0.7.5.exe`).
 - **0.7.4**: speed fixes from an audit. The Details view reacts faster when you scroll, hold an arrow key or type in the
