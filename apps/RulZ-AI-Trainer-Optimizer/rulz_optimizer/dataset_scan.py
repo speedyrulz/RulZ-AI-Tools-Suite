@@ -181,6 +181,14 @@ def _read_image(path: Path, caption_ext: str):
         return None, exc
 
 
+def small_line(n: int) -> str:
+    return f"{n} image{'' if n == 1 else 's'} {'has' if n == 1 else 'have'} a side below 512 pixels."
+
+
+def duplicates_line(n: int) -> str:
+    return f"{n} possible duplicate pair{'' if n == 1 else 's'} found."
+
+
 def scan(folders: list[Path], *, caption_ext: str = '.txt') -> DatasetScan:
     """Read the images, videos and captions of the folders. Whether a trigger word fits the captions is checked where it
     is shown (trigger_warning), because it can be changed after the scan."""
@@ -251,9 +259,9 @@ def scan(folders: list[Path], *, caption_ext: str = '.txt') -> DatasetScan:
     if not images and not videos:
         warnings.append('No images or videos found.')
     if small:
-        warnings.append(f'{len(small)} images have a side below 512 pixels.')
+        warnings.append(small_line(len(small)))
     if duplicates:
-        warnings.append(f'{len(duplicates)} possible duplicate pairs found.')
+        warnings.append(duplicates_line(len(duplicates)))
     video_captions = [_video_caption(v, caption_ext) for v in videos]
     return DatasetScan(list(map(Path, folders)), images, videos, len(captions),
                        median([i.mp for i in images]) if images else 0.0,

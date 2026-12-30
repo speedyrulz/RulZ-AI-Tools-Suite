@@ -164,6 +164,11 @@ body.rz-new .q-field--auto-height.q-field--labeled .q-field__control,
 body.rz-new .q-field--auto-height.q-field--labeled .q-field__marginal { height: auto; min-height: 56px; }
 body.rz-new .q-select.q-field--auto-height.q-field--labeled .q-field__control-container { padding-top: 0; }
 body.rz-new .q-field--auto-height.q-field--labeled .q-field__native { padding-top: 22px; padding-bottom: 4px; }
+/* a field of several lines: room for its label above the first one */
+body.rz-new .q-textarea.q-field--labeled .q-field__control-container { padding-top: 24px; }
+body.rz-new .q-textarea.q-field--labeled .q-field__native { padding-top: 2px; padding-bottom: 8px; line-height: 24px; }
+body.rz-new .q-textarea.q-field--labeled .q-field__control { min-height: 58px; }
+body.rz-new .q-textarea.q-field--labeled.q-field--float .q-field__label { top: 16px; transform: translateY(-50%) scale(0.875); }
 body.rz-new .q-field--outlined .q-field__control { border-radius: 12px; background: var(--rz-field-bg); }
 body.rz-new .q-field--outlined .q-field__control:before { border-color: var(--rz-border-strong); }
 body.rz-new .q-field--outlined:hover .q-field__control:before { border-color: var(--rz-muted); }
@@ -285,7 +290,9 @@ body.rz-new .rz-run-card {
 body.rz-new .rz-run-card:hover { border-color: var(--rz-border-strong); }
 body.rz-new .rz-run-title { font-size: 15px; font-weight: 600; color: var(--rz-text); overflow-wrap: anywhere; }
 body.rz-new .rz-run-sub { font-size: 14px; color: var(--rz-muted); line-height: 20px; font-variant-numeric: tabular-nums; }
-body.rz-new .rz-run-ring { display: none; cursor: pointer; }
+body.rz-new .rz-run-ring {
+  display: none; cursor: pointer; border: 0; padding: 2px; background: transparent; border-radius: 9999px;
+}
 body.rz-new .rz-trainer {
   display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 12px; font-size: 14px;
   line-height: 20px; color: var(--rz-muted); cursor: pointer; border: 0; background: transparent; font-family: inherit;
@@ -346,6 +353,13 @@ body.rz-new .rz-tile {
 }
 body.rz-new .rz-tile:hover { border-color: var(--rz-border-strong); background: var(--rz-hover); }
 body.rz-new .rz-tile .rz-lucide { color: var(--rz-muted); }
+/* a long text shows its first lines and a More button */
+body.rz-new .rz-clamp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; }
+body.rz-new .q-btn.rz-more { margin: -8px 0 0 -14px; }
+/* a tall dialog: its buttons stay in sight while the rest scrolls */
+body.rz-new .rz-dialog-foot {
+  position: sticky; bottom: -20px; margin-bottom: -20px; padding: 12px 0 20px; background: var(--rz-surface); z-index: 1;
+}
 body.rz-new .rz-anchor { scroll-margin-top: 24px; }
 
 /* ---- Recommend: the inputs beside the results ---- */
@@ -367,6 +381,7 @@ body.rz-new .rz-rec-go .q-btn { width: 100%; }
   body.rz-new .rz-rec-go { position: sticky; bottom: 0; padding: 12px 0; background: var(--rz-bg); z-index: 1; }
 }
 body.rz-new .rz-rec-results { min-width: 0; }
+body.rz-new .rz-rec-results > .nicegui-column:empty { display: none; }  /* no gap for a part with nothing in it */
 body.rz-new .rz-rec-results > .rz-export { order: -1; }
 body.rz-new .rz-step-no {
   width: 28px; height: 28px; border-radius: 9999px; display: inline-flex; align-items: center; justify-content: center;
@@ -450,6 +465,9 @@ body.rz-new .rz-toc-link:hover { color: var(--rz-text); background: var(--rz-hov
   body.rz-new .rz-rail-tip { display: none; }
   body.rz-new .rz-page { margin-left: 0 !important; padding: 64px 14px 76px !important; }
   body.rz-new .rz-page-head .rz-h1 { font-size: 24px; }
+  body.rz-new .rz-mark-row .rz-mark-name { padding: 0 0 0 8px; white-space: nowrap; }
+  body.rz-new .rz-mark-row .q-btn.rz-sm { padding: 0 8px; }
+  body.rz-new .rz-mark-row .q-btn.rz-sm .q-icon { margin-right: 4px; }
   body.rz-new .rz-set-table:not(.rz-rows-table) { display: block; overflow-x: auto; }
 }
 '''
@@ -478,6 +496,27 @@ def head_html(new: bool) -> str:
   }}
   apply();
   document.addEventListener('DOMContentLoaded', apply);
+  function stops(el) {{
+    return Array.prototype.filter.call(el.querySelectorAll('button, input, select, textarea, a[href], [tabindex]'),
+      function (x) {{ return !x.disabled && x.tabIndex >= 0 && x.getClientRects().length > 0; }});
+  }}
+  window.rzTrap = function (el) {{  // a side panel: Tab goes round inside it for as long as it is a dialog
+    if (!el || el.rzTrapped) return;
+    el.rzTrapped = true;
+    el.addEventListener('keydown', function (e) {{
+      if (e.key !== 'Tab' || el.getAttribute('role') !== 'dialog') return;
+      var all = stops(el), first = all[0], last = all[all.length - 1];
+      if (!first) return;
+      if (e.shiftKey && document.activeElement === first) {{ e.preventDefault(); last.focus(); }}
+      else if (!e.shiftKey && document.activeElement === last) {{ e.preventDefault(); first.focus(); }}
+    }});
+  }};
+  window.rzFocusLost = function (el) {{  // the control that had the focus went away: put it on el instead
+    setTimeout(function () {{
+      var now = document.activeElement;
+      if (el && (!now || now === document.body || now.getClientRects().length === 0)) el.focus();
+    }}, 400);
+  }};
   window.rzLook = function (value) {{ on = !!value; apply(); }};
   window.rzGetZoom = function () {{ return size; }};
   window.rzSetZoom = function (n) {{

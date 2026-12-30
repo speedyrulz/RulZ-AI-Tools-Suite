@@ -174,21 +174,22 @@ The problems the app can measure in a finished run, each with a severity, such a
 <details>
 <summary>More details</summary>
 
-The app checks the run for problems it can measure. Each finding is listed with a severity. Thresholds are on the
+The app checks the run for problems it can measure. Each finding is listed by its name, with a severity (the id in
+brackets below is the one in the knowledge files). Thresholds are on the
 trainer's normalised likeness scale.
 
 | Finding | When it appears |
 | --- | --- |
-| `no_likeness` | The best combined likeness stayed below 20 |
-| `slow_likeness` | Still rising at the last probe (the best point is in the last 15% of probes and the last one is higher than the one two before) |
-| `peaked_early` | Best likeness came before 70% of the run and the last probe is at least 8 points lower |
-| `likeness_unstable` | A spread of more than 35 points between probe seeds, or a median jump of more than 15 points between neighbouring probes |
-| `lost_framing` | Body probes were missing in at least two probe rounds, or prompt checks kept less than 60% of the framing, or drifted in at least 30% of checks, at the best point |
-| `memorized` | A copy score of 0.6 or more, or a face or body overfit score above 1. When your photos already look alike, or the run allowed more, the copy limit is higher. The probe before training is not counted. Also when the gap to your held-out photos grew 15 points or more, to at least 15: the region is named (0.43.0) |
-| `lr_collapsed` | With an Automagic or Keel optimizer, the learning rate was below 1e-5 for more than half of the logged steps |
-| `out_of_memory` | The log or the run status reports an out-of-memory error (shown as a bad problem) |
-| `alpha_lr_off` | A LoRA run's alpha differs from its rank, and its learning rate, converted to alpha = rank, is more than 3 times above or below the recommendation for that model |
-| `nan_or_diverged` | The loss was not finite or went above 100, the log mentions NaN or divergence, or the trainer skipped steps (shown as a bad problem) |
+| No likeness: the person is not recognisable (`no_likeness`) | The best combined likeness stayed below 20 |
+| Likeness still rising at the last probe (`slow_likeness`) | Still rising at the last probe (the best point is in the last 15% of probes and the last one is higher than the one two before) |
+| Best checkpoint long before the end, then falling (`peaked_early`) | Best likeness came before 70% of the run and the last probe is at least 8 points lower |
+| Likeness jumps between probes or seeds (`likeness_unstable`) | A spread of more than 35 points between probe seeds, or a median jump of more than 15 points between neighbouring probes |
+| Prompts stop being followed: body renders turn into portraits (`lost_framing`) | Body probes were missing in at least two probe rounds, or prompt checks kept less than 60% of the framing, or drifted in at least 30% of checks, at the best point |
+| Copies training photos (`memorized`) | A copy score of 0.6 or more, or a face or body overfit score above 1. When your photos already look alike, or the run allowed more, the copy limit is higher. The probe before training is not counted. Also when the gap to your held-out photos grew 15 points or more, to at least 15: the region is named (0.43.0) |
+| Self-tuning learning rate collapsed (`lr_collapsed`) | With an Automagic or Keel optimizer, the learning rate was below 1e-5 for more than half of the logged steps |
+| Out of memory (`out_of_memory`) | The log or the run status reports an out-of-memory error (shown as a bad problem) |
+| Learning rate far from the recommended one (`alpha_lr_off`) | A LoRA run's alpha differs from its rank, and its learning rate, converted to alpha = rank, is more than 3 times above or below the recommendation for that model |
+| NaN, noise or divergence (`nan_or_diverged`) | The loss was not finite or went above 100, the log mentions NaN or divergence, or the trainer skipped steps (shown as a bad problem) |
 
 Three information lines can also show up: no likeness probes in the run (turn on `probe_every` with face and body
 references), raw score scale (the run has only raw scores, so the thresholds above were skipped), and `alpha_lr`.
@@ -245,7 +246,7 @@ Click **Propose fixes**. The app takes the detected problems that are warnings o
 looks up the fixes in the knowledge base: the model's own fixes first, then the general ones. A change the Trainer would
 refuse beside the run's other settings is not offered.
 
-Each fix shows the symptom, a confidence chip, the change (for example `learning_rate mul 0.5`, meaning multiply by 0.5,
+Each fix shows the symptom, a confidence chip, the change (for example `learning_rate × 0.5`, or `at most` / `at least` a value,
 or advice such as picking an earlier checkpoint) and the reason. The main fixes start ticked. Untick any you don't want.
 
 When two fixes compete for the same setting, the alternative is shown under the fix it competes with, unticked. Ticking the

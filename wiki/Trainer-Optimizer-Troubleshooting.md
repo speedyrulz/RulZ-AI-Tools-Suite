@@ -65,7 +65,7 @@ Problems checking or queueing a config, and what to do.
 | --- | --- |
 | "No runs found in these folders" | Check the trainer folder in Settings, or type the run's folder in the box on the **Runs** tab. A run folder needs a `config.yaml` and a `status.json` or `likeness.jsonl`. |
 | "Could not read this run" | A file could not be read just now, for example on a drive that went to sleep. Click **Try again**. |
-| "run folder(s) left out" (Linux) | The folder's name is not valid UTF-8 text, so a page cannot show it. Rename the folder. |
+| "1 run folder left out" (Linux) | The folder's name is not valid UTF-8 text, so a page cannot show it. Rename the folder. |
 | A run shows no chart | The run has no likeness probes. Turn on `probe_every` and give face and body references in the trainer. |
 | "Raw likeness scores" | The run has no normalised scores, so the thresholds were skipped. |
 | No images under the best checkpoints | The run didn't keep probe images, or they are not in its `probes` folder. |
