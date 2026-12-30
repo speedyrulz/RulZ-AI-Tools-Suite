@@ -372,10 +372,10 @@ namespace RulZ.ImageTournament
         {
             if (s.HasMatch)
             {
-                _lblStatus.Text = string.Format("Round {0}   ·   Match {1} of {2}{3}\n{4} images left   ·   {5} of {6} matches decided",
+                _lblStatus.Text = string.Format("Round {0}   ·   Match {1} of {2}{3}\n{4} images left   ·   {5} of {6} {7} decided",
                     s.Round, s.MatchInRound, s.MatchesInRound,
                     s.Bye != null ? "   ·   bye: " + Path.GetFileName(s.Bye) : "",
-                    s.Remaining, s.MatchesPlayed, s.TotalMatches);
+                    s.Remaining, s.MatchesPlayed, s.TotalMatches, Matches(s.TotalMatches));
                 _btnLeft.Text = "◀   Keep Left";
                 _btnRight.Text = "Keep Right   ▶";
             }
@@ -383,7 +383,7 @@ namespace RulZ.ImageTournament
             {
                 _lblStatus.Text = "Champion: " + Path.GetFileName(s.Champion)
                     + (s.SendNote != null ? "\n" + s.SendNote
-                        : s.MatchesPlayed > 0 ? string.Format("\nDecided in {0} matches", s.MatchesPlayed) : "\nAdd more images to challenge it");
+                        : s.MatchesPlayed > 0 ? string.Format("\nDecided in {0} {1}", s.MatchesPlayed, Matches(s.MatchesPlayed)) : "\nAdd more images to challenge it");
                 _btnLeft.Text = "Show in Explorer";
                 _btnRight.Text = "New Tournament";
             }

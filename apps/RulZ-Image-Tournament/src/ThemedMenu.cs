@@ -33,6 +33,28 @@ namespace RulZ.ImageTournament
             return item;
         }
 
+        // An item of the menu itself, or of the submenu `under` it.
+        public ToolStripMenuItem Add(ToolStripMenuItem under, string text, EventHandler click)
+        {
+            if (under == null) return Add(text, null, click);
+            var item = new ToolStripMenuItem(text.Replace("&", "&&")) { ForeColor = Theme.Text, Padding = _itemPadding };
+            item.Click += click;
+            under.DropDownItems.Add(item);
+            return item;
+        }
+
+        // An item that opens a menu of its own (Right arrow or Enter), drawn as this one is.
+        public ToolStripMenuItem AddSubmenu(string text)
+        {
+            var item = Add(text, null, null);
+            var down = (ToolStripDropDownMenu)item.DropDown;
+            down.Renderer = Renderer;
+            down.BackColor = BackColor;
+            down.Font = Font;
+            down.ShowImageMargin = false;
+            return item;
+        }
+
         public ToolStripMenuItem AddOption(string text, string keys, bool on, EventHandler click)
         {
             ShowCheckMargin = true;
@@ -52,6 +74,13 @@ namespace RulZ.ImageTournament
         sealed class MenuRenderer : ToolStripProfessionalRenderer
         {
             public MenuRenderer() : base(new Colors()) { RoundedEdges = false; }
+
+            // Black by default, like the check mark below: the arrow of a submenu in the theme's text colour.
+            protected override void OnRenderArrow(ToolStripArrowRenderEventArgs e)
+            {
+                e.ArrowColor = Theme.Text;
+                base.OnRenderArrow(e);
+            }
 
             // Windows draws a black mark, which can't be seen on the dark theme: a white one on red, as the checkboxes have.
             protected override void OnRenderItemCheck(ToolStripItemImageRenderEventArgs e)
