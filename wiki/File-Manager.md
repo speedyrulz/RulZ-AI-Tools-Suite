@@ -56,7 +56,7 @@ It needs Windows 11. It needs no Python or graphics card. Only Git pull needs Gi
   folder in the list or one in the sidebar. They are copied; the originals always stay. When a name is taken, the app asks first.
 - **Pinned folders.** Right-click a folder, or the empty space of the folder you are in, and pick **Pin to sidebar**. It stays
   in the sidebar under **Pinned**. Right-click it there to open it in a new window or to unpin it; the folder itself stays.
-- **Address bar:** a button for each folder in the path. Click beside the buttons, or press Ctrl+L, to type a path.
+- **Address bar:** a button for each folder in the path. Click beside the buttons, or press Ctrl+L, to type a path. When a path is too long for the bar, the **…** button at its left lists the folders above.
 - **Details and Icons:** Details has the columns Name, Date modified, Type and Size, and a click on a column's head sorts
   by it. Folders come first, and names sort the way Explorer sorts them (2 before 10). Icons shows picture thumbnails,
   each in the picture's own shape; the slider beside **Sort** sets their size, from 64 to 384 pixels.
@@ -66,6 +66,7 @@ It needs Windows 11. It needs no Python or graphics card. Only Git pull needs Gi
 - **File Explorer works with it:** copy and paste use the Windows clipboard, so you can copy in one program and paste in
   the other.
 - **Git pull.** Right-click a folder that is in a Git repo, or the empty space of the folder you are in, and pick **Git pull**.
+  In a folder that is not in a Git repo the item is greyed and says so.
   You are told how many new commits came in, or what went wrong. It needs Git for Windows.
 - **Dark and light theme.**
 

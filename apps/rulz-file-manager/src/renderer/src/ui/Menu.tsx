@@ -9,6 +9,8 @@ export interface MenuItem {
   label: string
   icon?: LucideIcon
   keyText?: string
+  /** A few words after the name, such as why it is dimmed. */
+  note?: string
   danger?: boolean
   disabled?: boolean
   /** A choice among several: shows a tick when true. */
@@ -110,6 +112,7 @@ function List(props: { items: MenuItem[]; label: string; onPick: (it: MenuItem) 
               >
                 {Icon ? <Icon className="rz-icon" aria-hidden /> : <span className="rz-icon" aria-hidden />}
                 <span className="fm-menu__label">{it.label}</span>
+                {it.note && <span className="fm-menu__note">{it.note}</span>}
                 {it.checked && <Check className="rz-icon" aria-hidden />}
                 {it.keyText && <span className="rz-kbd fm-menu__kbd" aria-hidden>{it.keyText}</span>}
                 {it.submenu && <ChevronRight className="rz-icon" aria-hidden />}
@@ -144,7 +147,7 @@ export function Menu(props: MenuProps): React.JSX.Element {
     const left = Math.max(MARGIN, Math.min(props.x, window.innerWidth - r.width - MARGIN))
     const top = Math.max(MARGIN, Math.min(props.y, window.innerHeight - r.height - MARGIN))
     setPos({ left: left / props.zoom, top: top / props.zoom })
-  }, [props.x, props.y, props.zoom, props.items.length])
+  }, [props.x, props.y, props.zoom, props.items.length, props.items.map((i) => i.note ?? '').join()])
 
   useEffect(() => {
     const back = document.activeElement as HTMLElement | null

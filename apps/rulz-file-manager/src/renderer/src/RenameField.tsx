@@ -1,6 +1,6 @@
 // The name field that replaces a name in the list. Enter saves, Escape cancels, leaving saves; the store sees to it that
 // a save never runs twice.
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { Entry } from '@shared/types'
 import type { RenameState } from './store'
 import { splitName } from './format'
@@ -18,6 +18,19 @@ export function RenameField(props: {
   const initial = props.showExtensions ? entry.name : parts.base
   const [value, setValue] = useState(initial)
   const ref = useRef<HTMLInputElement>(null)
+  const message = useRef<HTMLSpanElement>(null)
+
+  // in the last column of the icons the message would run out of the list: it moves left by as much
+  useLayoutEffect(() => {
+    const el = message.current
+    const list = el?.closest('.fm-scroll')
+    if (!el || !list) return
+    el.style.left = '0px'
+    const box = el.getBoundingClientRect()
+    const scale = box.width / (el.offsetWidth || box.width) // the page size zooms the screen's pixels
+    const over = box.right - (list.getBoundingClientRect().left + list.clientWidth * scale)
+    if (over > 0) el.style.left = `${-Math.ceil(over / scale)}px`
+  })
 
   useEffect(() => {
     const el = ref.current
@@ -61,7 +74,7 @@ export function RenameField(props: {
         }}
         onBlur={save}
       />
-      {state.error && <span id="fm-rename-error" role="alert" className="fm-rename__error">{state.error}</span>}
+      {state.error && <span ref={message} id="fm-rename-error" role="alert" className="fm-rename__error">{state.error}</span>}
     </span>
   )
 }

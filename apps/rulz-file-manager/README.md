@@ -28,7 +28,7 @@ on your PC: Windows still opens folders with File Explorer unless you change tha
 - **Pinned folders.** Right-click a folder, or the empty space of the folder you are in, and pick **Pin to sidebar**. It stays
   in the sidebar under **Pinned**. Right-click it there to open it in a new window or to unpin it; the folder itself stays.
 - **Back, forward, up and refresh**, and an address bar made of buttons for each folder. Click beside the buttons (or
-  press Ctrl+L) to type a path.
+  press Ctrl+L) to type a path. When a path is too long for the bar, the **…** button at its left lists the folders above.
 - **Details and Icons views.** Details has the columns Name, Date modified, Type and Size; click a column's head to sort
   by it. Folders come first, and names sort the way Explorer sorts them (2 before 10). Icons shows picture thumbnails,
   each in the picture's own shape; the slider beside **Sort** sets their size, from 64 to 384 pixels.
@@ -38,6 +38,7 @@ on your PC: Windows still opens folders with File Explorer unless you change tha
 - **File actions:** New folder, Cut, Copy, Paste, Rename and Delete in the toolbar and in the right-click menu.
 - **Works with File Explorer.** Copy and paste use the Windows clipboard, so you can copy in one and paste in the other.
 - **Git pull.** Right-click a folder that is in a Git repo, or the empty space of the folder you are in, and pick **Git pull**.
+  In a folder that is not in a Git repo the item is greyed and says so.
   You are told how many new commits came in, or what went wrong. It needs Git for Windows.
 - **Dark and light theme.** Switch with the theme button in the rail at the left.
 

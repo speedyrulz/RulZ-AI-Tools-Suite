@@ -216,6 +216,7 @@ export class FileManagerStore {
     return {
       pinned: pinned ? true : there ? null : false,
       canPull: pull !== null && s.git?.folder === pull && s.git.repo && !s.pulling.includes(pull),
+      pullNote: pull === null ? undefined : s.pulling.includes(pull) ? 'Pulling now' : s.git?.folder === pull && !s.git.repo ? 'Not a Git repo' : undefined,
       selection, folder: s.folder, searching: s.search !== null, canBack: H.canBack(s.history),
       canForward: H.canForward(s.history), canUp: s.parent !== null, view: viewOf(s.settings, s.folder), sortKey: s.settings.sortKey,
       sortDescending: s.settings.sortDescending, commands: this.commands
@@ -270,7 +271,8 @@ export class FileManagerStore {
 
   toast(text: string, tone: 'info' | 'error' = 'info'): void {
     const id = ++this.toastSeq
-    this.set({ toasts: [...this.state.toasts.slice(-3), { id, text, tone }], announce: text })
+    // the toasts' own live region says it, errors too; the announce line or a role on the toast would say it twice
+    this.set({ toasts: [...this.state.toasts.slice(-3), { id, text, tone }] })
     setTimeout(() => this.dismissToast(id), tone === 'error' ? 9000 : 5000)
   }
 
@@ -301,8 +303,7 @@ export class FileManagerStore {
   }
 
   openSettings(open: boolean): void {
-    this.set({ settingsOpen: open, menu: null })
-    if (!open) this.requestFocus('list')
+    this.set({ settingsOpen: open, menu: null }) // closing gives the focus back to what opened it (useModal)
   }
 
   requestFocus(target: FocusTarget): void {
@@ -414,12 +415,25 @@ export class FileManagerStore {
   dismissError(): void {
     const s = this.state
     if (s.folder !== null) {
-      this.set({ error: null, loading: false })
+      // the open folder itself is gone: its old list must not come back
+      if (s.error && samePath(s.error.path, s.folder)) void this.leave(s.folder)
+      else this.set({ error: null, loading: false })
       return
     }
-    const home = s.places[0]?.path ?? 'C:\\'
     this.set({ error: null })
-    void this.navigate(home)
+    void this.navigate(this.homePath())
+  }
+
+  private homePath(): string {
+    return this.state.places[0]?.path ?? 'C:\\'
+  }
+
+  /** Goes to the nearest folder above that can still be opened, else home. The message stays until then. */
+  private async leave(folder: string): Promise<void> {
+    const token = this.navToken
+    let path = dirName(folder)
+    while (path !== null && !(await this.api.list(path)).ok) path = dirName(path)
+    if (token === this.navToken) await this.navigate(path ?? this.homePath())
   }
 
   retryError(): void {
@@ -837,7 +851,7 @@ export class FileManagerStore {
     const shown = problems.slice(0, 100)
     await this.ask({
       title: problems.length === 1 ? 'One thing did not work' : `${problems.length.toLocaleString()} things did not work`,
-      paragraphs: ['What happened to each of these is under its name:'],
+      paragraphs: [problems.length === 1 ? 'What happened is under its name:' : 'What happened to each of these is under its name:'],
       list: shown.map((p) => ({ primary: p.path, secondary: p.reason })),
       more: problems.length > shown.length ? `and ${(problems.length - shown.length).toLocaleString()} more` : undefined,
       buttons: [{ id: 'ok', label: 'OK', kind: 'primary', autofocus: true }],
