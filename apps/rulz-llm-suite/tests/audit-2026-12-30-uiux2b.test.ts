@@ -262,6 +262,16 @@ describe('typed text is not thrown away without a question', () => {
     expect(onOpenChange).toHaveBeenCalledWith(false)
   })
 
+  it('closes at once when a starter idea has replaced what was typed (S24)', async () => {
+    h.answers['adventure:starters'] = () => [{ id: 'st', title: 'The Bell', genre: 'Mystery', premise: 'A bell.', character: 'Ana', tone: 'Quiet' }]
+    const onOpenChange = await newAdventure()
+    await type(byTag('textarea')[0], 'My own words')
+    await press(button('The Bell')!)
+    expect(props(byTag('textarea')[0]).value).toBe('A bell.')
+    await dismiss('Premise')
+    expect(onOpenChange).toHaveBeenCalledWith(false)
+  })
+
   it('closes an empty form, or one whose text was taken out again, at once (S24)', async () => {
     const onOpenChange = await newAdventure()
     await type(byTag('textarea')[0], 'x')

@@ -51,10 +51,11 @@ export function NewAdventureDialog({ open, onOpenChange }: { open: boolean; onOp
 
   const changed = WRITTEN.some((k) => form[k].trim() !== given[k].trim())
 
-  /** Fills in the form from the app's side. */
+  /** Fills in the form from the app's side: the fields it changes hold the app's text now, the others what they held. */
   const give = (next: AdventureSetup): void => {
     setForm(next)
-    if (!changed) setGiven(next)
+    const filled = Object.fromEntries(WRITTEN.filter((k) => next[k] !== form[k]).map((k) => [k, next[k]]))
+    setGiven({ ...given, ...filled })
   }
 
   const pickProject = (f: string): void => {
