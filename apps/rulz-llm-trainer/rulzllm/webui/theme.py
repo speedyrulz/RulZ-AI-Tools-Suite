@@ -397,6 +397,27 @@ def set_button_kind(btn: ui.button, kind: str) -> None:
         btn.props(remove="color").classes(add="rz-secondary")
 
 
+# The browser's own "leave this page?" question: Back, a reload or a closed tab would drop unsaved changes without a
+# word. `window.rzUnsaved` says whether there are any. A lost connection clears it: after a server restart NiceGUI
+# reloads the page by itself, and a question then would keep an unattended page waiting for an answer. The page sets
+# it again when it reconnects.
+UNSAVED_JS = """(() => {
+  if (!window.rzGuard) {
+    window.rzGuard = true;
+    window.addEventListener("beforeunload", (e) => {
+      if (window.rzUnsaved) { e.preventDefault(); e.returnValue = ""; }
+    });
+    window.socket?.on("disconnect", () => { window.rzUnsaved = false; });
+  }
+  window.rzUnsaved = %s;
+})()"""
+
+
+def set_unsaved(unsaved: bool) -> None:
+    """Whether leaving this page by the browser's own ways asks first. The app's own links ask with `PageLook.leave`."""
+    ui.run_javascript(UNSAVED_JS % ("true" if unsaved else "false"))
+
+
 class PageLook:
     """The look of one browser tab: Quasar's dark mode, plus whoever wants to hear when it changes."""
 

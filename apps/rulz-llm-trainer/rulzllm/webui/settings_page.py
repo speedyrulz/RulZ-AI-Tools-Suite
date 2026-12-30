@@ -9,7 +9,7 @@ from nicegui import run, ui
 from . import settings as settings_mod
 from . import state
 from .frame import confirm, frame, notify_error, notify_ok
-from .theme import button
+from .theme import button, set_unsaved
 from .widgets import card, folder_input, page_title
 
 
@@ -76,13 +76,18 @@ def build() -> None:
         kept = typed()  # as saved (the look is saved as soon as it is picked)
 
         def paint_unsaved() -> None:
-            unsaved.set_visibility(typed() != kept)
+            changed = typed() != kept
+            unsaved.set_visibility(changed)
+            set_unsaved(changed)
 
         async def leave() -> bool:
             if typed() == kept:
                 return True
-            return await confirm("Discard your changes?", "The changes on this page are not saved.",
-                                 ok_label="Discard", cancel_label="Keep editing", primary=False)
+            discard = await confirm("Discard your changes?", "The changes on this page are not saved.",
+                                    ok_label="Discard", cancel_label="Keep editing", primary=False)
+            if discard:
+                set_unsaved(False)  # asked once: the browser does not ask again
+            return discard
 
         def save() -> None:
             # a copy: values that could not be written must not be used until the next restart either
@@ -110,4 +115,5 @@ def build() -> None:
             field.on_value_change(paint_unsaved)
         paint_unsaved()
         look.leave = leave
+        ui.context.client.on_connect(paint_unsaved)  # again after a lost connection
         ui.timer(0.1, check, once=True)
