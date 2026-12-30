@@ -1,0 +1,6 @@
+# The engine's own tests need no WanGP, no torch and no graphics card. Same versions as in ../setup/requirements-win.txt.
+imageio-ffmpeg==0.8.2
+numpy==2.1.2
+opencv-python==5.1.0.95
+pillow==11.3.0
+pytest==9.2.0

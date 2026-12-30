@@ -1,0 +1,17 @@
+# The compiled parts WanGP uses on cards of the RTX 30 generation.
+# WanGP 24.11, Python 3.11.14, Windows x64. Made by make_lock.py, not by hand.
+# bytes: 1121893085
+flash-attn @ https://github.com/deepbeepmeep/kernels/releases/download/Flash2/flash_attn-2.8.3-cp311-cp311-win_amd64.whl \
+    --hash=sha256:f2d27ba772da690b6b8f64f3d25c7693ba28016076fa1b2aea596305dcb95c66
+llamacpp-gguf-cuda @ https://github.com/deepbeepmeep/kernels/releases/download/gguf-v1.0.34/llamacpp_gguf_cuda-1.0.34%2Btorch210cu130py311-cp311-cp311-win_amd64.whl \
+    --hash=sha256:57c3a505ea630231d242bae7d307850c4d9af295f8f52ed5c2d9624a34eb2f03
+nunchaku @ https://github.com/nunchaku-ai/nunchaku/releases/download/v1.2.1/nunchaku-1.2.1+cu13.0torch2.10-cp311-cp311-win_amd64.whl \
+    --hash=sha256:a31fbb48650f9a5c0ed48e447f34e64e471318ff3466f73c9167a09bede28771
+sagegp @ https://github.com/deepbeepmeep/SageGP/releases/download/v1.0.6/sagegp-1.0.6+cu130torch2.10.0andhigher-cp310-abi3-win_amd64.whl \
+    --hash=sha256:e1ea5aa56b82586d1d7b661ad564ac8ec37ffdb6ca22cef87802e8d2613f801e
+sparsegp @ https://github.com/deepbeepmeep/SparseGP/releases/download/v1.2.2/sparsegp-1.2.2-py3-none-any.whl \
+    --hash=sha256:0dcc63753786323f3b2fd731f0f265be37a702cc1d1d42978d812168db7edc40
+triton-windows==3.7.1.post27 \
+    --hash=sha256:b739bd7d39f919280294d8af172a90aa2f17a4377bfbca2ea30a8afae61d5eaa
+wgpkernels @ https://github.com/deepbeepmeep/WGPKernels/releases/download/v1.9.0/wgpkernels-1.9.0%2Bcu130-py3-none-win_amd64.whl \
+    --hash=sha256:0f904ef49670b069eaee8098015f218191abd7a73cba5d12a05df1d1166a7c77

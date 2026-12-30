@@ -1,0 +1,103 @@
+# The engine's protocol
+
+The app starts one engine process and talks to it over its input and output: one JSON object per line, UTF-8, LF.
+Everything the engine or WanGP prints goes to the error output, which the app keeps as the log.
+
+```
+<python> -I -u -X utf8 <engine>/service.py --work <folder>
+         [--wangp <folder> --config <folder> --models <folder> --loras <folder> [--shared-models <folder>]...]
+```
+
+- `--work`: where kept parts, cut shots, small pictures and previews go. Made when missing.
+- `--wangp`: WanGP's folder. Without it the engine can look at videos but not render.
+- `--config`: the app's own folder for `wgp_config.json`. The engine writes that file.
+- `--models`: where model files are looked for first and where missing ones are downloaded to. `--loras`: the same for LoRAs.
+- `--shared-models`: more folders to find models in, for example those of a WanGP the person has. WanGP tidies up old model
+  files when it starts; the engine keeps it from doing that in these folders.
+
+The app chooses the graphics card with `CUDA_VISIBLE_DEVICES` (nvidia-smi's index, with `CUDA_DEVICE_ORDER=PCI_BUS_ID`).
+
+The process ends when its input closes. Exit code 0, or 3 when the arguments are wrong.
+
+## Lines from the engine
+
+First line: `{"event":"hello","protocol":1,"pid":1234,"python":"3.11.14"}`
+
+Answers carry the `id` of the command:
+
+- `{"id":5,"ok":true,"result":{...}}`
+- `{"id":5,"ok":false,"error":{"kind":"user","message":"Could not open clip.mp4."}}`
+
+`kind` is `user` (a sentence for the person), `busy` (a render is running) or `bug` (unexpected; `message` is still a
+sentence, the details are in the log).
+
+Events without an `id`:
+
+- `{"event":"job","job":{...}}` while a render runs, at most 5 per second, and at every change of `state`.
+- `{"event":"engine","loaded":true,"held":true}` when WanGP was loaded, or when it holds or gives back graphics memory.
+
+## Commands
+
+A command is `{"id":n,"cmd":"...", ...}`. Commands that look at a video run beside a render.
+
+| Command | Fields | Result |
+| --- | --- | --- |
+| `open` | `path` | `source`, see below |
+| `cuts` | `path` | `{"cuts":[0,120],"frames":240}`: first frame of every shot, always starting with 0. Kept, so asking again is quick |
+| `thumbs` | `path`, `frames`, `width` | `{"files":[...]}`: one JPEG path per frame asked for, `null` where it could not be read |
+| `preview` | `path` | `{"file":"..."}`: a small H.264 copy with the same frames, for files the window cannot play |
+| `warm` | | `{"version":"24.11"}`: loads WanGP. Slow the first time |
+| `models` | | loads WanGP, then `{"state":"missing|partial|ready","missing":[{"name":"...","bytes":n|null}]}` |
+| `start` | `job` | `{"job":"<id>"}`; the rest comes as events |
+| `stop` | | `{"stopping":true|false}` |
+| `release` | | gives the graphics memory back: `{"held":false}`. `busy` while a render runs |
+| `usage` | | `{"bytes":n}`: size of the kept parts and previews |
+| `clear` | | removes them: `{"bytes":n}`. `busy` while a render runs |
+
+### source
+
+```json
+{"path":"C:\\clips\\a.mp4","name":"a.mp4","kind":"video","width":1280,"height":720,"frames":240,"fps":24.0,
+ "seconds":10.0,"audio":true,"hdr":false,"playable":true,"bytes":1234567,"stamp":"a.mp4|1234567|1767100000"}
+```
+
+`kind` is `video` or `image` (then `frames` is 1). `playable` says whether the window can play the file itself.
+
+### job (in `start`)
+
+```json
+{"source":"C:\\clips\\a.mp4","mode":"upscale","speed":"fast","size":"fullhd","how":"one",
+ "cuts":[0,120],"skipped":[120],"output":"D:\\Videos\\RulZ Video Upscaler",
+ "boxes":[{"id":"b1","name":"Face","text":"","photo":null,"size":0.2,"trust":1.0,"moves":true,
+           "keys":{"0":[640,200],"96":[700,210]}}]}
+```
+
+- `mode`: `upscale` (the whole picture and the boxes), `objects` (only the boxes), `hdr` (the whole picture, no boxes).
+- `speed`: `fast` or `full`. `size`: `fullhd` or `2k`. `how`: `one` file, or `apart`: every shot as its own file.
+- `cuts`: first frame of every shot. `skipped`: the first frames of the shots to leave as they are.
+- `boxes`: `size` is the box's width as a share of the picture's width (0.05 to 1), the box is always 16:9. `keys` are the
+  centre of the box in pixels of the source, by frame of the source. `moves` false: the first key counts for the whole shot.
+  `trust` (0.4 to 1): how closely the box keeps to the video, lower is freer. A box belongs to the shot that holds its first key;
+  keys outside that shot are ignored. `photo` is a full path or null.
+
+### job (in events)
+
+```json
+{"id":"3f2a","state":"running","stage":"The whole picture","detail":"Denoising 3/8","progress":0.42,"elapsed":130.2,
+ "left":180.0,"part":{"n":1,"of":3},"shot":{"n":1,"of":2},"download":null,"kept":0,"result":null,"error":null}
+```
+
+- `state`: `starting`, `running`, `stopping`, then one of `done`, `stopped`, `error`.
+- `progress` (0 to 1) covers the whole job and never goes back. `left`: seconds, `null` until there is enough to go by.
+- `download`: `{"name":"...","done":bytes,"total":bytes|null,"speed":bytes per second}` while WanGP downloads a model file.
+- `kept`: finished parts reused from an earlier render.
+- `error`: a sentence.
+- `result` (when `done`):
+
+```json
+{"files":["D:\\...\\a_fullhd.mp4"],"before":"C:\\clips\\a.mp4","kind":"video","width":1920,"height":1088,"hdr":false,
+ "playable":true,"spots":[{"name":"Face","width":0.2,"points":[[0,0.5,0.28],[1,0.55,0.3]]}],"note":null}
+```
+
+`spots`: where each box is, as shares of the time and of the picture, for the compare view. `before` is what to compare the
+first file with (with `apart`, the first shot's own clip). `note`: a sentence, or null.

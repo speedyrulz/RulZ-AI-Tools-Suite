@@ -1,0 +1,342 @@
+"""The link to WanGP: start it without its web page, give it jobs, and put back what it holds.
+
+One process holds one WanGP. It is loaded at the first render, on the main thread, and stays until the process ends."""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+import traceback
+from pathlib import Path
+
+from . import media
+from .errors import Stopped, UserError
+from .refine import ltx_tiled, recipes
+
+TESTED = "24.11"
+VIDEOS = (".mp4", ".mkv", ".mov", ".webm")
+OUT_OF_MEMORY = ("The graphics card ran out of memory. Pick Full HD instead of 2K, use a shorter shot (cut it in two), or close other programs "
+                 "that use the card, then start again. Finished parts are kept.")
+# What the engine replaces or calls inside WanGP. All of it has to be there before anything is replaced.
+NEEDED = {
+    "shared.api": ("WanGPSession", "_GENERATION_LOCK"),
+    "shared.resolutions": ("validate_agent_resolution", "validate_resolution"),
+    "shared.utils.utils": ("prepare_video_guide_and_mask",),
+    "shared.utils.hdr": ("VIDEO_PROMPT_HDR_OUTPUT_FLAG",),
+    "models.ltx2.ltx2": ("LTX2.generate", "convert_sdr_to_hdr"),
+    "models.ltx2.ltx_core.types": ("LatentStateRuntimeCache",),
+    "models.ltx2.ltx_pipelines.distilled": ("denoise_audio_video", "simple_denoising_func", "upsample_video", "vae_decode_video_to_tensor",
+                                            "vae_decode_audio", "video_conditionings_by_control_video"),
+    "models.ltx2.ltx_pipelines.ti2vid_two_stages": ("video_conditionings_by_control_video",),
+    "models.ltx2.ltx_pipelines.utils.helpers": ("video_conditionings_by_control_video", "image_conditionings_by_adding_guiding_latent"),
+    "models.ltx2.ltx_pipelines.hdr_ic_lora": (
+        "DISTILLED_SIGMA_VALUES", "DecodeKeyframes", "EulerDiffusionStep", "GaussianNoiser", "HDR_TRANSFORM", "KEYFRAME_STRENGTH",
+        "MAX_CONDITIONING_FPS", "VideoConditionByKeyframeIndex", "VideoConditionByReferenceLatent", "VideoGeneratedKeyframeSlots",
+        "VideoPixelShape", "_CONVERSION_CHUNK_FRAMES", "bind_interrupt_check", "cleanup_memory", "control_video_encoding", "denoise_audio_video",
+        "euler_denoising_loop", "guide_to_float", "image_conditionings_by_replacing_latent", "sdr_to_vae_range", "seam_pixel_frames",
+        "simple_denoising_func", "update_loras_slists", "vae_decode_video_to_tensor", "vae_encode_video"),
+    "wgp": ("server_config", "release_model", "offload_registry", "get_lora_dir", "get_lora_local_path", "validate_task", "generate_media"),
+}
+# generate_media's own variables that ltx_tiled reads to keep the last frames of a clip.
+NEEDED_LOCALS = ("base_model_type", "control_video_trim", "sliding_window", "dont_cat_preguide", "keep_frames_parsed", "current_video_length",
+                 "latent_size", "frames_offset", "fps")
+
+
+def version_of(folder):
+    try:
+        with open(Path(folder) / "wgp.py", encoding="utf-8", errors="replace") as handle:
+            head = handle.read(8000)
+    except OSError:
+        return None
+    found = re.search(r"^WanGP_version\s*=\s*[\"']([^\"']+)", head, re.MULTILINE)
+    return found.group(1) if found else None
+
+
+def card_memory():
+    """GB of the card this process uses, asked from nvidia-smi: asking torch would start CUDA before WanGP sets up its memory."""
+    try:
+        args = ["nvidia-smi", "--query-gpu=memory.total", "--format=csv,noheader,nounits"]
+        card = os.environ.get("CUDA_VISIBLE_DEVICES", "").split(",")[0].strip()
+        if card:
+            args += ["-i", card]
+        said = subprocess.run(args, capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL, **media._HIDE)
+        return int(said.stdout.split()[0]) / 1024
+    except Exception:
+        return None
+
+
+def computer_memory():
+    try:
+        import psutil
+        return psutil.virtual_memory().total / 1024 ** 3
+    except Exception:
+        return None
+
+
+def memory_profile(ram, vram):
+    """WanGP's own choice for this PC (installation/recommendations.py), 4 when the sizes are not known."""
+    if not ram or not vram:
+        return 4
+    if ram > 60:
+        return 1 if vram > 22 else 2
+    if ram > 30 and vram > 11:
+        return 3 if vram > 22 else 4
+    return 5
+
+
+def protect(folders):
+    """WanGP deletes models it calls old and moves LoRAs to their folder, in every models folder it is given. Folders that are
+    not the app's own are only read: such a call does nothing there. Stays on, because the LoRAs are moved during a render."""
+    roots = [os.path.normcase(os.path.realpath(folder)) + os.sep for folder in folders]
+    if not roots:
+        return
+
+    def inside(path):
+        try:
+            return (os.path.normcase(os.path.realpath(os.fspath(path))) + os.sep).startswith(tuple(roots))
+        except (TypeError, ValueError, OSError):
+            return False
+
+    def guard(owner, name, paths):
+        original = getattr(owner, name)
+
+        def guarded(*args, **kwargs):
+            touched = list(args[:paths]) + [kwargs[key] for key in ("path", "src", "dst") if key in kwargs]
+            if any(inside(path) for path in touched if isinstance(path, (str, bytes, os.PathLike))):
+                print(f"[engine] left alone in a folder that is not the app's: {name} {touched[0]}")
+                return touched[0] if name == "move" else None
+            return original(*args, **kwargs)
+        setattr(owner, name, guarded)
+    for owner, name, paths in ((os, "remove", 1), (os, "unlink", 1), (os, "rmdir", 1), (os, "replace", 2), (os, "rename", 2), (shutil, "move", 2),
+                               (shutil, "rmtree", 1)):
+        guard(owner, name, paths)
+
+
+def problems(modules):
+    """Names of WanGP that the engine needs and does not find."""
+    missing = []
+    for module_name, names in NEEDED.items():
+        for name in names:
+            thing = modules.get(module_name)
+            for step in name.split("."):
+                thing = getattr(thing, step, None)
+            if thing is None:
+                missing.append(f"{module_name}.{name}")
+    make = getattr(modules.get("wgp"), "generate_media", None)
+    while hasattr(make, "__wrapped__"):
+        make = make.__wrapped__
+    known = set(getattr(getattr(make, "__code__", None), "co_varnames", ())) | set(getattr(getattr(make, "__code__", None), "co_cellvars", ()))
+    if known:
+        missing += [f"generate_media: {name}" for name in NEEDED_LOCALS if name not in known]
+    return missing
+
+
+class Wangp:
+    def __init__(self, folder=None, config=None, models=None, loras=None, shared=(), output=None, on_change=lambda: None):
+        self.folder = Path(folder).resolve() if folder else None
+        self.config = Path(config).resolve() if config else None
+        self.models, self.loras = models and Path(models).resolve(), loras and Path(loras).resolve()
+        self.shared = [Path(item).resolve() for item in shared]
+        self.output = Path(output).resolve() if output else None
+        self.on_change = on_change
+        self.session = self.wgp = self.version = None
+        self._broken = None
+
+    # ---- starting it ----
+
+    @property
+    def loaded(self):
+        return self.session is not None
+
+    @property
+    def held(self):
+        return bool(self.wgp is not None and getattr(self.wgp, "wan_model", None) is not None)
+
+    def _write_config(self):
+        file = self.config / "wgp_config.json"
+        try:
+            kept = json.loads(file.read_text(encoding="utf-8"))
+            kept = kept if isinstance(kept, dict) else {}
+        except (OSError, ValueError):
+            kept = {}
+        profile = memory_profile(computer_memory(), card_memory())
+        kept.update({
+            "checkpoints_paths": [str(self.models), *map(str, self.shared)], "loras_root": str(self.loras),
+            "save_path": str(self.output), "image_save_path": str(self.output), "audio_save_path": str(self.output), "mesh_save_path": str(self.output),
+            "video_profile": profile, "image_profile": profile, "audio_profile": 3, "attention_mode": "auto", "compile": "disabled",
+            "transformer_quantization": "int8", "text_encoder_quantization": "int8", "vae_config": 0, "fit_canvas": 0,
+            "keep_intermediate_sliding_windows": 0,  # with 1 the first file of a long clip holds only its first 481 frames
+            "video_output_codec": "libx264_8", "video_container": "mp4", "hdr_video_crf": 8, "deepy_enabled": 0, "enabled_plugins": [],
+            "notification_sound_enabled": 0, "keep_models_loaded": False,
+        })
+        for folder in (self.config, self.models, self.loras, self.output):
+            folder.mkdir(parents=True, exist_ok=True)
+        part = file.with_suffix(".part")
+        part.write_text(json.dumps(kept, indent=2), encoding="utf-8")
+        os.replace(part, file)
+        return file, profile
+
+    def load(self):
+        """-> version. Slow the first time."""
+        if self.loaded:
+            return self.version
+        if self._broken:  # its modules are half loaded: only a new process can try again
+            raise UserError(self._broken)
+        if not (self.folder and self.config and self.models and self.loras):
+            raise UserError("The engine is not set up yet. Set it up on the Engine page.")
+        self.version = version_of(self.folder)
+        if self.version is None:
+            raise UserError(f"There is no WanGP in {self.folder}. Set the engine up again on the Engine page.")
+        started = time.monotonic()
+        try:
+            self._load()
+        except UserError as error:
+            self._broken = str(error)
+            raise
+        except BaseException as error:
+            traceback.print_exc()
+            self._broken = self._why_not_loaded(error)
+            raise UserError(self._broken) from None
+        print(f"[engine] WanGP {self.version} loaded in {time.monotonic() - started:.0f} s")
+        self.on_change()
+        return self.version
+
+    def _why_not_loaded(self, error):
+        text = str(error)
+        if "CUDA" in text or "NVIDIA" in text.upper():
+            return "No NVIDIA card that WanGP can use was found. Update the NVIDIA driver, restart the PC and try again."
+        if isinstance(error, ImportError):
+            return f"A part of WanGP is missing or does not start ({text.splitlines()[0][:160] if text else 'unknown'}). Repair the engine on the Engine page."
+        return f"WanGP did not start: {(text.splitlines() or [type(error).__name__])[0][:200]}. The log has the details."
+
+    def _load(self):
+        file, profile = self._write_config()
+        os.environ.setdefault("OPENBLAS_NUM_THREADS", "8")
+        os.environ.setdefault("GRADIO_ANALYTICS_ENABLED", "False")
+        os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
+        protect(self.shared)
+        os.chdir(self.folder)
+        sys.path.insert(0, str(self.folder))
+        print(f"[engine] loading WanGP {self.version} from {self.folder}, memory profile {profile}")
+        from shared.api import WanGPSession
+        session = WanGPSession(root=self.folder, config_path=file, output_dir=self.output, console_output=False, console_isatty=False)
+        session.ensure_ready()
+        import wgp
+        import importlib
+        modules = {}
+        for name in NEEDED:
+            try:
+                modules[name] = importlib.import_module(name)
+            except ImportError as error:
+                print(f"[engine] {name}: {error}")
+        missing = problems(modules)
+        if missing:
+            print(f"[engine] not found in this WanGP: {', '.join(missing)}")
+            raise UserError(f"This WanGP ({self.version}) does not fit RulZ Video Upscaler, which was tested with {TESTED}. "
+                            "Let the app install its own on the Engine page.")
+        ltx_tiled.apply_patches()
+        self.session, self.wgp = session, wgp
+
+    # ---- models ----
+
+    def missing_models(self):
+        """[(name, bytes or None)] of the files a render would download."""
+        self.load()
+        from shared.utils import download_space
+        wanted = {"model_type": recipes.MODEL, "config": recipes.DECODER, "overrides": ""}
+        with download_space.scope() as plan:
+            plan.collecting = []
+            download_space.plan_model(self.wgp, wanted, {})
+            files = {os.path.normcase(os.path.abspath(file.path)): file for file in plan.collecting}
+        lora = self.wgp.get_lora_local_path(self.wgp.get_lora_dir(recipes.MODEL), recipes.REFINE_LORA)
+        if not os.path.isfile(lora):
+            files[os.path.normcase(os.path.abspath(lora))] = download_space.File.source(recipes.REFINE_LORA, lora)
+        files = [file for file in files.values() if not os.path.isfile(file.path)]
+        try:
+            sizes = download_space._metadata(files, None) if files else {}
+        except Exception as error:  # no internet: the names are enough
+            print(f"[engine] sizes of the model files: {error}")
+            sizes = {}
+        found = []
+        for file in files:
+            size = sizes.get((file.repo, file.remote) if file.repo else file.url)
+            found.append((os.path.basename(file.path), size[0] if size else None))
+        return found
+
+    def release(self):
+        """Give the graphics memory back."""
+        if self.loaded:
+            from shared.api import _GENERATION_LOCK
+            with _GENERATION_LOCK:
+                self.wgp.release_model()
+                self.wgp.offload_registry.release_all()
+            self.on_change()
+        return self.held
+
+    # ---- one render ----
+
+    def render(self, settings, how, on_status, on_download, stopping):
+        """Run one recipe -> the finished video file. how: what ltx_tiled has to know (`own_job`). stopping() -> True ends it."""
+        self.load()
+        last = {"error": None}
+
+        def careful(function):
+            def call(*args):
+                try:
+                    function(*args)
+                except Exception:  # an error in here would end the render
+                    traceback.print_exc()
+            return call
+
+        class Callbacks:
+            on_progress = staticmethod(careful(lambda update: on_status(str(getattr(update, "status", "") or ""), update)))
+            on_status = staticmethod(careful(lambda text: on_status(str(text or ""), None)))
+            on_stream = staticmethod(careful(lambda message: print((getattr(message, "text", "") or "").rstrip(), file=sys.__stderr__)))
+
+        gen = self.session._state["gen"]
+        gen["download_progress_callback"] = careful(on_download)
+        ltx_tiled.own_job.clear()
+        ltx_tiled.own_job.update(how)
+        ltx_tiled.own_renders["count"] += 1
+        self.on_change()
+        try:
+            job = self.session.submit_task(settings, callbacks=Callbacks())
+            while True:
+                try:
+                    result = job.result(timeout=0.25)
+                    break
+                except TimeoutError:
+                    if stopping():
+                        job.cancel()
+        finally:
+            ltx_tiled.own_renders["count"] -= 1
+            ltx_tiled.own_job.clear()
+            gen.pop("download_progress_callback", None)
+            self.on_change()
+        if stopping() or result.cancelled:
+            raise Stopped()
+        files = [str(file) for file in result.generated_files or [] if str(file).lower().endswith(VIDEOS)]
+        if result.success and files and os.path.isfile(files[-1]):
+            return files[-1]
+        errors = list(result.errors or [])
+        last["error"] = str(getattr(errors[0], "message", errors[0])) if errors else "WanGP returned no video."
+        raise UserError(plain_error(last["error"]))
+
+
+def plain_error(text):
+    """WanGP's message as a sentence that says what to do."""
+    print(f"[engine] WanGP: {text}")
+    low = text.lower()
+    if "vram" in low or "out of memory" in low or "outofmemory" in low:
+        return OUT_OF_MEMORY
+    if "perc_reserved_mem_max" in low or "ram" in low.split():
+        return "The PC ran out of memory (RAM). Close other programs or use a shorter shot, then start again. Finished parts are kept."
+    if "insufficient space" in low:
+        return f"There is not enough space for the models. {text.split('. ', 1)[-1]}"
+    if "unable to download" in low or "could not be downloaded" in low or "connection" in low:
+        return "A model file could not be downloaded. Check the internet connection, then start again: finished files are not downloaded twice."
+    inside = re.search(r"encountered an error \(.*?\): '(.*)'\. The full traceback", text, re.DOTALL)
+    reason = (inside.group(1) if inside else text).strip().strip('"')
+    return f"WanGP stopped with an error: {reason.splitlines()[0][:300] if reason else 'no reason given'}. The log on the Engine page has the details."

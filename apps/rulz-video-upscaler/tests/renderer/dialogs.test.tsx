@@ -1,0 +1,111 @@
+// The dialogs as React draws them: the license step and where the focus goes.
+import { act } from 'react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { AppState } from '@shared/types'
+import type { Store as StoreType } from '@renderer/store'
+import { app, fakeApi, result, settle, type FakeApi } from './make'
+import { focused, miniDom, type MiniNode } from './miniDom'
+
+let root: MiniNode
+let fake: FakeApi
+let store: StoreType
+let done: () => void
+
+async function open(first: AppState): Promise<void> {
+  root = miniDom()
+  // React looks at window when it is loaded, so everything that loads it comes after miniDom.
+  const { createRoot } = await import('react-dom/client')
+  const { Store } = await import('@renderer/store')
+  const { Dialogs } = await import('@renderer/dialogs/Dialogs')
+  const { useSyncExternalStore } = await import('react')
+  fake = fakeApi(first)
+  store = new Store(fake.api, first)
+  function Page(): React.JSX.Element {
+    const s = useSyncExternalStore(store.subscribe, store.getState)
+    return <><button type="button">Start</button><Dialogs store={store} s={s} /></>
+  }
+  const react = createRoot(root as unknown as Element)
+  await act(async () => react.render(<Page />))
+  done = () => act(() => react.unmount())
+}
+const dialog = (): MiniNode | null => root.querySelector('[role="dialog"]')
+const press = (name: string): Promise<void> => act(async () => { root.named(name)!.click(); await settle() })
+
+beforeEach(() => vi.resetModules())
+afterEach(() => {
+  done()
+  vi.unstubAllGlobals()
+})
+
+describe('the license of the models', () => {
+  const unread = app({ settings: { ...app().settings, licences: { ltx: null, wangp: null } } })
+  it('is shown before the first render and Start goes on after "I agree"', async () => {
+    await open(unread)
+    await act(async () => store.start())
+    expect(dialog()!.textContent).toContain('less than $10 million')
+    expect(dialog()!.textContent).toContain('43 GB')
+    await press('I agree, start')
+    expect(dialog()).toBeNull()
+    expect(fake.calls.filter((c) => c[0] !== 'thumbs')).toEqual([['agree', 'ltx'], ['start']])
+  })
+  it('starts nothing when it is closed', async () => {
+    await open(unread)
+    await act(async () => store.start())
+    await press('Not now')
+    expect(dialog()).toBeNull()
+    expect(fake.names()).not.toContain('agree')
+    expect(fake.names()).not.toContain('start')
+  })
+  it('opens the full text', async () => {
+    await open(unread)
+    await act(async () => store.start())
+    const link = dialog()!.querySelectorAll('button').find((b) => b.textContent.includes('LTX-2.x Community License'))!
+    await act(async () => link.click())
+    expect(fake.calls.at(-1)).toEqual(['openLink', 'ltx-licence'])
+    expect(dialog()).not.toBeNull()
+  })
+})
+
+describe('the focus', () => {
+  it('goes into the dialog, stays there and comes back', async () => {
+    await open(app({ results: [result()] }))
+    const start = root.named('Start')!
+    start.focus()
+    await act(async () => store.openDialog({ kind: 'remove', id: 'r1' }))
+    expect(focused()!.textContent).toBe('Cancel')
+    const last = root.named('Also delete the file')!
+    last.focus()
+    last.key('Tab')
+    expect(focused()!.getAttribute('aria-label')).toBe('Close')
+    focused()!.key('Tab', { shiftKey: true })
+    expect(focused()).toBe(last)
+    expect(start.closest('[inert]')).not.toBeNull()
+    await act(async () => void last.key('Escape'))
+    expect(dialog()).toBeNull()
+    expect(focused()).toBe(start)
+    expect(start.closest('[inert]')).toBeNull()
+  })
+})
+
+describe('removing a result', () => {
+  it('keeps the file unless its own button is pressed', async () => {
+    await open(app({ results: [result()] }))
+    await act(async () => store.openDialog({ kind: 'remove', id: 'r1' }))
+    await press('Only from this list')
+    expect(fake.calls.at(-1)).toEqual(['removeResult', 'r1', false])
+  })
+  it('offers only the list when the file is gone', async () => {
+    const gone = result()
+    gone.files[0]!.exists = false
+    await open(app({ results: [gone] }))
+    await act(async () => store.openDialog({ kind: 'remove', id: 'r1' }))
+    expect(root.named('Also delete the file')).toBeUndefined()
+    expect(dialog()!.textContent).toContain('not there any more')
+  })
+})
+
+it('names the makers of the engine in the credits', async () => {
+  await open(app())
+  await act(async () => store.openDialog({ kind: 'settings' }))
+  for (const name of ['Morpho', 'crisalida-studio', 'Crisálida Pictures', 'DeepBeepMeep', 'does not endorse', 'LTX-2.5 by Lightricks']) expect(dialog()!.textContent).toContain(name)
+})

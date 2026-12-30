@@ -1,0 +1,119 @@
+# RulZ Video Upscaler: design
+
+A Windows app that makes videos and pictures bigger and sharper on your own NVIDIA card. The upscaling engine is taken from
+the "Morpho" part of [crisalida-studio](https://github.com/Arturogpj/crisalida-studio) (MIT). The app around it is new.
+
+## Why, and what counts as done
+
+The engine is good but lives inside a plugin of WanGP, a web app, next to many other tools. This app gives the upscaler its
+own window: open a clip, pick what to do, press Start, compare before and after.
+
+Goals:
+
+- The same renders as the original engine: same recipes, windows, seed and shot handling.
+- A person who has never heard of WanGP can set it up from inside the app.
+- A person who already runs WanGP can point the app at that folder and download nothing twice.
+- Every message is a plain sentence that says what to do next.
+
+Not goals: a video editor, a general WanGP front end, a server for other PCs.
+
+It would be a failure if it: changed a WanGP folder it does not own, downloaded tens of gigabytes without a clear yes, lost a
+finished part because a later part failed, or replaced the source file.
+
+## The engine needs WanGP
+
+The engine has no model code of its own. It hands jobs to [WanGP](https://github.com/deepbeepmeep/Wan2GP) through its Python
+API and replaces some functions of its LTX-2 code while it runs. So the app needs a WanGP with its Python environment.
+
+### Approaches considered
+
+| Way | For | Against |
+| --- | --- | --- |
+| **A. App in Electron, engine in WanGP's own Python, started as a child process** (chosen) | Same renders. The app starts at once and survives an engine crash. Fits the suite's other apps | Two languages, one protocol between them |
+| B. Rewrite the LTX pipeline without WanGP | No WanGP needed | Weeks of work, other results, WanGP's low-memory loading would have to be rebuilt |
+| C. Keep it a WanGP plugin and wrap its web page in a window | Least code | Not a standalone app. It keeps the whole studio, its hub and its look |
+
+### Where WanGP comes from
+
+1. **The app installs its own** (default): it downloads one fixed WanGP version and a private Python into a folder the
+   person picks. Nothing else on the PC is changed. WanGP's code is never part of our setup program or repository, its licence
+   asks for that to be handled separately.
+2. **A WanGP you have**: the app looks for its Python environment and version and uses them as they are. It installs and
+   updates nothing there and keeps its own settings file. Models there are found and used; missing ones go to the app's own
+   folder where WanGP allows it.
+
+Tested with WanGP 24.11, commit `2f8de1aa48df28b53c6e7b0a775895307c83e584`. Another version works only if the functions the engine replaces are still the same: the
+engine checks them at start and says so in one sentence when they are not.
+
+## Parts
+
+```
+renderer (React)  <- state, calls ->  main (Electron)  <- JSON lines ->  engine (WanGP's Python)
+```
+
+- **Renderer**: draws the state and sends what the person does. It never names a file path: files come from dialogs or drops.
+- **Main**: settings, the open source and its project, the results list, the install, the engine process. One state object,
+  pushed to the window when it changes.
+- **Engine** (`engine/`): `service.py` reads one command per line and answers. Looking at a video (size, cuts, pictures) needs
+  only OpenCV, so it is quick; WanGP is loaded at the first render or models check. The protocol is in
+  [engine-protocol.md](engine-protocol.md).
+
+The engine keeps no settings. Every render gets everything it needs in its start command, so the app is the only place that
+stores what the person set up.
+
+## What the app does
+
+- **Upscale**: the whole picture is redrawn with finer detail at Full HD (1920 x 1088) or 2K (2048 x 1152). A clip with
+  another shape keeps its shape and gets the same number of pixels. **Fast** works in two passes, **Full** does every step at
+  full size.
+- **Boxes**: a box around a face, a sign or an object. Its part is cut out, enlarged to one full window, refined with its own
+  words and photo, and laid back with a soft edge. A box can follow its subject: place it on a few frames, it glides between.
+- **Refine objects**: only the boxes, the rest of the picture stays as it is.
+- **HDR**: turns a normal clip into HDR10 (experimental).
+- **Shots**: hard cuts are found, can be corrected, and each shot is rendered on its own and joined with the original sound.
+  Shots can be left out, or saved as separate files.
+- **Pictures**: a still picture works the same way and comes out as a PNG.
+- **Compare**: before and after with a wipe line or side by side, zoom, one timeline.
+- **Speed and sound**: every frame stays, and so do the original's frame rate and sound. The model knows 24 to 30 frames per
+  second, so a clip of 60 is handed over as if it had 30 and gets its own rate back at the end, without encoding again. A video
+  whose frame rate changes along the way comes out with a steady one.
+- **Kept parts**: a finished shot or box is kept. Starting again only renders what changed, also after a stop or a crash.
+
+Limits: sides are multiples of 64, an odd side of a source loses one row of pixels, HDR takes up to 2993 frames in one go
+(WanGP keeps an HDR video in memory), and pictures cannot become HDR.
+
+### Colours
+
+The YUV numbers of a file are taken as BT.601 on the way in and on the way out, whatever the file says, with ffmpeg's exact
+conversion. That keeps the numbers as they are over several rounds of saving. What they mean (BT.709 for most videos) is
+written on the finished file. HDR sources are turned into normal colours first, and the result says so.
+
+### Left out of the first version
+
+| Part | Why |
+| --- | --- |
+| TaoMate engine | Runs on MiniMax H3, whose licence excludes the US, the EU, the UK and South Korea, also for what you make with it. Its own weights are for research and demonstration only |
+| DLSS and Neural DLSS | The worker program contains NVIDIA code with its own notice, logo and approval duties |
+| Real skin, Fast HDR | Separate finish steps, not part of the upscaler. Can follow |
+| Words per window | The boxes do the same job more directly |
+
+## Licences the app must handle
+
+- **crisalida-studio** (MIT): notice in `THIRD_PARTY_NOTICES.md`, shipped with the app, credit in About.
+- **WanGP** (WanGP Community License 2.0): free wrappers are allowed when they name WanGP in About or the docs. Shown and
+  accepted before the install. The app must stay free.
+- **LTX-2.5 models** (LTX-2.x Community License): shown and accepted before the first download, with the points that touch the
+  person: free below $10 million yearly revenue, say that results are AI-made, no pictures of real people without their consent.
+
+No model is part of the setup program. WanGP downloads them, about 43 GB, only after both yeses.
+
+## Rules for the build
+
+- The app id is `rulz-video-upscaler`. A tag that starts with `v` would start the launcher's own release.
+- WanGP, models and kept parts never live in the install folder: an update empties it.
+- The engine process ends with the app: it watches its input and leaves when that closes.
+- A render is stopped by asking WanGP first and by ending the process when it does not answer.
+- The result goes to the output folder under a new name. Nothing is ever overwritten.
+- Tests never use a GPU. `engine/tests` runs whole jobs with a stand-in that only enlarges the clip. Before WanGP's pin moves,
+  run the same jobs through the real WanGP on a CPU with only `LTX2.generate` replaced: that is where frames get lost when its
+  windows change. What can only be seen on a GPU is listed in the README as not tested until somebody did it.

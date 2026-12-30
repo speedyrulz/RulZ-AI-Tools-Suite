@@ -1,0 +1,58 @@
+name: Video Upscaler engine
+
+# Installs the engine of RulZ Video Upscaler on a real Windows the way the app does it (WanGP and its Python, with the
+# versions pinned in apps/rulz-video-upscaler/engine/setup), once per kind of card, and then runs whole jobs through that
+# WanGP. The runners have no graphics card: the AI model is replaced by a stand-in and no model is downloaded, so this shows
+# that everything installs, loads and fits together, not what a render looks like.
+#
+# It downloads about 6 GB per card, so it only runs when something it checks has changed, or by hand.
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/video-upscaler-engine.yml'
+      - 'apps/rulz-video-upscaler/engine/**'
+      - 'apps/rulz-video-upscaler/src/main/wangp/**'
+      - 'apps/rulz-video-upscaler/tests/main/real-install.test.ts'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: video-upscaler-engine-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  install:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        # Cards of the 30 generation get the same parts as those of the 40 generation.
+        card: ['20', '40', '50']
+    defaults:
+      run:
+        working-directory: apps/rulz-video-upscaler
+        shell: bash
+    env:
+      CUDA_VISIBLE_DEVICES: '-1'
+      RULZ_REAL_INSTALL: '1'
+      RULZ_REAL_INSTALL_DIR: 'C:\RulZ Engine'
+      RULZ_REAL_INSTALL_CARD: ${{ matrix.card }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci
+      - name: Install the engine as the app does
+        run: npx vitest run tests/main/real-install.test.ts
+      - name: What it takes on the drive
+        run: du -sh "/c/RulZ Engine"/* && df -h /c
+      - name: Whole jobs through the installed WanGP
+        run: |
+          python=$(ls "/c/RulZ Engine"/wangp-*/env_uv/Scripts/python.exe)
+          root=$(dirname "$(dirname "$(dirname "$python")")")
+          "$python" -X utf8 -B engine/tests/real_wangp.py --wangp "$root" --work "/c/RulZ Engine/check"

@@ -1,0 +1,81 @@
+// The right column: what to do with the open file, and at its foot the Start button or the running render.
+import { FileVideo, Files, ImageUpscale, SquareDashed, SunMedium } from 'lucide-react'
+import { madeSize, SIZES, type Shot } from '@shared/geometry'
+import type { AppState, How, Mode, OpenSource, Project, SizeId, Speed } from '@shared/types'
+import { sizeText } from '../lib/format'
+import { hdrProblem, usesBoxes, usesSize, usesSpeed } from '../lib/jobtext'
+import type { State, Store } from '../store'
+import { Options } from '../ui/parts'
+import { Boxes } from './Boxes'
+import { StartArea } from './StartArea'
+
+export function Panel(props: { store: Store; s: State; app: AppState; source: OpenSource; project: Project; shots: Shot[] }): React.JSX.Element {
+  const { store, s, app, source, project, shots } = props
+  const { info } = source
+  const made = (size: SizeId): string => sizeText(madeSize(info.width, info.height, size))
+  const several = shots.length > 1
+  return (
+    <aside className="vu-panel" aria-label="What to do">
+      <div className="vu-panel__scroll">
+        <section className="vu-section" aria-labelledby="vu-mode-h">
+          <h2 id="vu-mode-h">What to do</h2>
+          <Options<Mode>
+            label="What to do" labelledBy="vu-mode-h" value={project.mode} onPick={(mode) => store.choose({ mode })}
+            options={[
+              { value: 'upscale', title: 'Upscale', icon: ImageUpscale, text: 'Everything bigger and sharper.' },
+              { value: 'objects', title: 'Refine objects', icon: SquareDashed, text: 'Redraws only what is in your boxes.' },
+              { value: 'hdr', title: 'HDR', icon: SunMedium, badge: 'Experimental', text: 'Turns a normal video into HDR10.', off: hdrProblem(info) }
+            ]}
+          />
+        </section>
+        {usesSize(project.mode) ? (
+          <section className="vu-section" aria-labelledby="vu-size-h">
+            <h2 id="vu-size-h">Size</h2>
+            <Options<SizeId>
+              label="Size" labelledBy="vu-size-h" row value={project.size} onPick={(size) => store.choose({ size })}
+              options={(['fullhd', '2k'] as const).map((id) => ({ value: id, title: SIZES[id].label, text: made(id) }))}
+            />
+          </section>
+        ) : (
+          <section className="vu-section" aria-labelledby="vu-size-h">
+            <h2 id="vu-size-h">Size</h2>
+            <p className="vu-hint">It stays at {sizeText(info)}, the size it has now.</p>
+          </section>
+        )}
+        {usesSpeed(project.mode) && (
+          <section className="vu-section" aria-labelledby="vu-speed-h">
+            <h2 id="vu-speed-h">Speed</h2>
+            <Options<Speed>
+              label="Speed" labelledBy="vu-speed-h" value={project.speed} onPick={(speed) => store.choose({ speed })}
+              options={[
+                { value: 'fast', title: 'Fast', text: 'Two passes, good for most videos.' },
+                { value: 'full', title: 'Full', text: 'Full size throughout, 2 to 3 times slower.' }
+              ]}
+            />
+          </section>
+        )}
+        {several && (
+          <section className="vu-section" aria-labelledby="vu-how-h">
+            <h2 id="vu-how-h">What you get</h2>
+            <Options<How>
+              label="What you get" labelledBy="vu-how-h" value={project.how} onPick={(how) => store.choose({ how })}
+              options={[
+                { value: 'one', title: 'One video', icon: FileVideo, text: project.mode === 'objects' ? 'Left-out shots stay as they are.' : 'Left-out shots are only enlarged.' },
+                { value: 'apart', title: 'Each shot as its own file', icon: Files, text: 'Left-out shots are not saved.' }
+              ]}
+            />
+          </section>
+        )}
+        {usesBoxes(project.mode) ? (
+          <Boxes store={store} source={source} project={project} shots={shots} boxId={s.boxId} adding={s.adding} />
+        ) : (
+          <section className="vu-section" aria-labelledby="vu-boxes-h">
+            <h2 id="vu-boxes-h">Boxes</h2>
+            <p className="vu-hint">HDR always works on the whole picture, so boxes are hidden here. They are kept and come back with the other two choices.</p>
+          </section>
+        )}
+      </div>
+      <StartArea store={store} s={s} app={app} source={source} project={project} />
+    </aside>
+  )
+}

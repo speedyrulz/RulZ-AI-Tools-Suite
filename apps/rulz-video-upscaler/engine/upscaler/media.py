@@ -1,0 +1,503 @@
+"""Looking at videos and pictures, and writing them. OpenCV and ffmpeg only: nothing here needs WanGP or a graphics card.
+
+Colours. ffmpeg's quick conversion loses a little light every time, and a video is read and saved two or three times on
+its way through a render, so every step here uses the exact conversion (found by Morpho's author, 28 Dec 2026). The YUV
+numbers of a file are taken as BT.601 on the way in and on the way out, whatever the file says: that keeps the numbers as
+they are. What they really mean is written on the finished file (`colour_tags`)."""
+import dataclasses
+import os
+import re
+import shutil
+import subprocess
+import threading
+from fractions import Fraction
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+from .errors import NO_SPACE, UserError
+
+IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff")
+VIDEO_EXTENSIONS = (".mp4", ".m4v", ".mov", ".mkv", ".webm", ".avi", ".mpg", ".mpeg", ".ts", ".m2ts", ".wmv", ".flv", ".gif")
+EXACT = "flags=bicubic+accurate_rnd+full_chroma_int+full_chroma_inp"
+TO_YUV = f"scale=out_color_matrix=bt601:out_range=tv:{EXACT}"
+# HDR (PQ or HLG) to normal colours. npl: the brightness that becomes white.
+FROM_HDR = ("zscale=t=linear:npl=203,format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,"
+            "zscale=t=bt709:m=bt709:r=tv,format=yuv420p")
+HDR_TRANSFERS = ("smpte2084", "arib-std-b67")
+_HIDE = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+
+_wangp = None
+_running = set()
+_running_lock = threading.Lock()
+
+
+def use_wangp(folder):
+    """Prefer the ffmpeg that comes with this WanGP."""
+    global _wangp
+    _wangp = Path(folder) if folder else None
+
+
+def ffmpeg():
+    name = "ffmpeg.exe" if os.name == "nt" else "ffmpeg"
+    if _wangp is not None:
+        for own in (_wangp / "ffmpeg_bins" / name, _wangp / name):
+            if own.is_file():
+                return str(own)
+    try:
+        import imageio_ffmpeg
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception:
+        found = shutil.which("ffmpeg")
+        if found:
+            return found
+    raise UserError("ffmpeg is missing. Repair the engine on the Engine page, then try again.")
+
+
+def run(args):
+    """One ffmpeg run -> (it worked, what it said)."""
+    done = subprocess.run([ffmpeg(), "-hide_banner", "-nostdin", "-y", "-loglevel", "error", *args], stdin=subprocess.DEVNULL,
+                          stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, **_HIDE)
+    said = done.stderr.decode("utf-8", "replace").strip()
+    if done.returncode and "No space left" in said:
+        raise UserError(NO_SPACE)
+    if done.returncode:
+        print(f"[ffmpeg] {said[-600:]}")
+    return done.returncode == 0, said
+
+
+def start(args, **pipes):
+    process = subprocess.Popen([ffmpeg(), "-hide_banner", "-loglevel", "error", *args], **pipes, **_HIDE)
+    with _running_lock:
+        _running.add(process)
+    return process
+
+
+def ended(process):
+    with _running_lock:
+        _running.discard(process)
+
+
+def end_all():
+    """The engine is closing: nothing it started stays behind."""
+    with _running_lock:
+        processes = list(_running)
+    for process in processes:
+        try:
+            process.kill()
+        except OSError:
+            pass
+
+
+# ---- what a file is ----
+
+@dataclasses.dataclass(frozen=True)
+class Clip:
+    """A video as the engine reads it. Sides are even, `frames` is what the file says until somebody counted them."""
+    path: str
+    width: int
+    height: int
+    frames: int
+    fps: float
+    hdr: bool = False
+    # (matrix, primaries, transfer) as numbers for a finished file made from it
+    tags: tuple = (1, 1, 1)
+    audio: bool = False
+    codec: str = ""
+    pixels: str = ""
+
+
+def stamp_of(path):
+    """Tells a changed file from the one we knew."""
+    try:
+        facts = os.stat(path)
+    except OSError:
+        raise UserError(f"{os.path.basename(str(path))} is not there any more.") from None
+    return f"{os.path.basename(path)}|{facts.st_size}|{int(facts.st_mtime)}"
+
+
+def is_image(path):
+    return os.path.splitext(str(path))[1].lower() in IMAGE_EXTENSIONS
+
+
+_MATRIX = {"bt709": 1, "fcc": 4, "bt470bg": 5, "smpte170m": 6, "smpte240m": 7, "bt2020nc": 9, "bt2020c": 10}
+_PRIMARIES = {"bt709": 1, "bt470m": 4, "bt470bg": 5, "smpte170m": 6, "smpte240m": 7, "film": 8, "bt2020": 9, "smpte432": 12, "smpte431": 11}
+_TRANSFER = {"bt709": 1, "bt470m": 4, "gamma22": 4, "bt470bg": 5, "gamma28": 5, "smpte170m": 6, "smpte240m": 7, "linear": 8, "iec61966-2-1": 13,
+             "bt2020-10": 14, "bt2020-12": 15}
+
+
+def colour_tags(pixels, height):
+    """What to write on a file whose YUV numbers came from a stream described as `pixels` ("yuv420p(tv, bt709, progressive)").
+    A file that says nothing gets what players assume for its size, so it still looks the same at another size."""
+    inside = re.search(r"\(([^)]*)\)", pixels)
+    if re.match(r"(gbr|rgb|bgr|argb|abgr|0rgb|pal8|gray|mono|ya8|ya16)", pixels):
+        return 6, 1, 13  # we made the YUV numbers ourselves, out of RGB
+    for part in (inside.group(1).split(",") if inside else []):
+        names = part.strip().split("/")
+        if len(names) == 1:
+            names *= 3
+        if len(names) == 3 and names[0] in _MATRIX:
+            matrix = _MATRIX[names[0]]
+            return matrix, _PRIMARIES.get(names[1], 6 if matrix in (5, 6) else 1), _TRANSFER.get(names[2], 6 if matrix in (5, 6) else 1)
+    return (6, 6, 6) if height < 720 else (1, 1, 1)
+
+
+def _describe(path):
+    """ffmpeg's own description of a file: {"video": line, "audio": bool, "seconds": float, "ticks": per second, or None}."""
+    try:
+        done = subprocess.run([ffmpeg(), "-hide_banner", "-nostdin", "-i", str(path)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.PIPE, timeout=60, **_HIDE)
+    except subprocess.TimeoutExpired:
+        return {"video": "", "audio": False, "seconds": 0.0, "ticks": None}
+    said = done.stderr.decode("utf-8", "replace")
+    said = said.split("Input #0", 1)[-1]
+    video, audio = "", False
+    for line in said.splitlines():
+        if not re.match(r"\s*Stream #0:", line):
+            continue
+        if " Video: " in line and not video and "(attached pic)" not in line:
+            video = line.split(" Video: ", 1)[1].strip()
+        audio = audio or " Audio: " in line
+    length = re.search(r"Duration: (\d+):(\d+):(\d+(?:\.\d+)?)", said)
+    seconds = sum(float(part) * unit for part, unit in zip(length.groups(), (3600, 60, 1))) if length else 0.0
+    ticks = re.search(r"([\d.]+)(k?) tbn", video)
+    return {"video": video, "audio": audio, "seconds": seconds,
+            "ticks": round(float(ticks.group(1)) * (1000 if ticks.group(2) else 1)) or None if ticks else None}
+
+
+def _steady(fps):
+    """29.97 -> 30000/1001: ffmpeg prints two digits only."""
+    for whole in (24, 30, 48, 60, 120):
+        if abs(fps - whole / 1.001) < 0.006:
+            return whole / 1.001
+    return fps
+
+
+def rate(fps):
+    """A frame rate as ffmpeg takes it, without rounding 23.976."""
+    whole = round(fps * 1.001)
+    if whole and abs(fps - whole / 1.001) < 0.0005:
+        return f"{whole * 1000}/1001"
+    return str(round(fps)) if abs(fps - round(fps)) < 0.0005 else f"{fps:.6f}"
+
+
+def probe(path):
+    """-> Clip. Reads the first picture, so a file that opens but cannot be read is found here."""
+    name = os.path.basename(str(path))
+    if not os.path.isfile(path):
+        raise UserError(f"{name} is not there any more.")
+    seen = _describe(path)
+    line = seen["video"]
+    codec = re.match(r"\w+", line)
+    pixels = next((part.strip() for part in re.split(r",(?![^(]*\))", line)[1:2]), "")
+    width = height = frames = 0
+    fps = 0.0
+    cap = cv2.VideoCapture(str(path))
+    try:
+        if cap.isOpened():
+            ok, first = cap.read()
+            if ok:
+                height, width = first.shape[:2]
+                fps = cap.get(cv2.CAP_PROP_FPS) or 0.0
+                frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+    finally:
+        cap.release()
+    if not width:  # OpenCV cannot read it (AV1 for example), ffmpeg may
+        size = re.search(r"[ ,](\d{2,5})x(\d{2,5})", line)
+        if size:
+            width, height = int(size.group(1)), int(size.group(2))
+    if not 1 <= fps <= 240:
+        said = re.search(r"([\d.]+) fps", line) or re.search(r"([\d.]+) tbr", line)
+        fps = _steady(float(said.group(1))) if said else 0.0
+    if not 1 <= fps <= 240:
+        fps = 24.0
+    shape = re.search(r"SAR (\d+):(\d+)", line)
+    if shape and int(shape.group(2)) and int(shape.group(1)) != int(shape.group(2)):  # pixels that are not square
+        width = round(width * int(shape.group(1)) / int(shape.group(2)))
+    width, height = width // 2 * 2, height // 2 * 2
+    if width < 32 or height < 32:
+        raise UserError(f"Could not read {name}. It may be damaged, or of a kind that cannot be read here.")
+    clip = Clip(str(path), width, height, max(frames or round(seen["seconds"] * fps), 1), fps,
+                any(word in line for word in HDR_TRANSFERS), colour_tags(pixels, height), seen["audio"], codec.group(0) if codec else "", pixels)
+    if clip.hdr:
+        clip = dataclasses.replace(clip, tags=(1, 1, 1))
+    if next(frames_of(clip, count=1), None) is None:
+        raise UserError(f"Could not read {name}. It may be damaged, or of a kind that cannot be read here.")
+    return clip
+
+
+def playable(clip):
+    """Chromium, which draws the app's window, plays this file itself."""
+    kind = os.path.splitext(clip.path)[1].lower()
+    plain = clip.pixels.startswith(("yuv420p(", "yuvj420p")) or clip.pixels == "yuv420p"
+    if clip.hdr or not plain:
+        return False
+    return (clip.codec == "h264" and kind in (".mp4", ".m4v", ".mov")) or (clip.codec in ("vp8", "vp9", "av1") and kind in (".webm", ".mp4"))
+
+
+def describe(path):
+    """The `source` of the protocol."""
+    path = os.path.abspath(path)
+    stamp = stamp_of(path)
+    facts = {"path": path, "name": os.path.basename(path), "bytes": os.path.getsize(path), "stamp": stamp}
+    if is_image(path):
+        height, width = read_image(path).shape[:2]
+        return {**facts, "kind": "image", "width": width, "height": height, "frames": 1, "fps": 24.0, "seconds": 0.0, "audio": False,
+                "hdr": False, "playable": os.path.splitext(path)[1].lower() not in (".tif", ".tiff")}
+    clip = probe(path)
+    return {**facts, "kind": "video", "width": clip.width, "height": clip.height, "frames": clip.frames, "fps": round(clip.fps, 4),
+            "seconds": round(clip.frames / clip.fps, 3), "audio": clip.audio, "hdr": clip.hdr, "playable": playable(clip)}
+
+
+# ---- pictures ----
+
+def read_image(path):
+    """A picture file as BGR, 8 bits, the right way up, see-through parts on white. Any file name works, also on Windows."""
+    name = os.path.basename(str(path))
+    try:
+        data = np.fromfile(path, np.uint8)
+    except OSError:
+        raise UserError(f"{name} is not there any more.") from None
+    image = cv2.imdecode(data, cv2.IMREAD_COLOR) if data.size else None  # turned by its EXIF note
+    if image is None:
+        raise UserError(f"Could not read {name}. It may be damaged, or of a kind that cannot be read here.")
+    whole = cv2.imdecode(data, cv2.IMREAD_UNCHANGED) if name.lower().endswith((".png", ".webp", ".tif", ".tiff")) else None
+    if whole is not None and whole.ndim == 3 and whole.shape[2] == 4 and whole.shape[:2] == image.shape[:2]:
+        top = float(np.iinfo(whole.dtype).max) if whole.dtype.kind == "u" else 1.0
+        cover = whole[..., 3:].astype(np.float32) / top
+        if cover.min() < 1:
+            image = (whole[..., :3].astype(np.float32) / top * 255 * cover + 255 * (1 - cover)).round().clip(0, 255).astype(np.uint8)
+    return image
+
+
+def save_image(image, path):
+    """Written beside its place first, so a half file is never taken for a finished one."""
+    path = Path(path)
+    ok, data = cv2.imencode(path.suffix, image, [cv2.IMWRITE_JPEG_QUALITY, 88] if path.suffix == ".jpg" else [])
+    if not ok:
+        raise UserError(f"Could not write {path.name}.")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    part = path.with_name(f"{path.stem}.part{path.suffix}")
+    data.tofile(part)
+    os.replace(part, path)
+    return str(path)
+
+
+# ---- frames in and out ----
+
+def frames_of(clip, count=None, start_at=0.0):
+    """Every picture of a video in order, as height x width x 3 (BGR), with exact colours. OpenCV reads it when ffmpeg cannot."""
+    size, seen = clip.width * clip.height * 3, 0
+    chain = (f"{FROM_HDR}," if clip.hdr else "") + f"scale={clip.width}:{clip.height}:in_color_matrix=bt601:out_range=pc:{EXACT},format=bgr24"
+    reader = start([*(["-ss", f"{start_at:.6f}"] if start_at else []), "-nostdin", "-i", clip.path, "-map", "0:v:0", "-fps_mode", "passthrough",
+                    *(["-frames:v", str(count)] if count else []), "-vf", chain, "-f", "rawvideo", "-"],
+                   stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=size)
+    try:
+        while count is None or seen < count:
+            data = reader.stdout.read(size)
+            if len(data) < size:
+                break
+            seen += 1
+            yield np.frombuffer(data, np.uint8).reshape(clip.height, clip.width, 3)
+    finally:
+        reader.stdout.close()
+        reader.kill()
+        reader.wait()
+        ended(reader)
+    if seen or start_at:
+        return
+    cap = cv2.VideoCapture(clip.path)
+    try:
+        ok, frame = cap.read()
+        while ok and (count is None or seen < count):
+            if frame.shape[:2] != (clip.height, clip.width):
+                frame = resize(frame, clip.width, clip.height)
+            seen += 1
+            yield frame
+            ok, frame = cap.read()
+    finally:
+        cap.release()
+
+
+def resize(image, width, height):
+    if image.shape[1] == width and image.shape[0] == height:
+        return image
+    grow = width > image.shape[1]
+    return cv2.resize(image, (width, height), interpolation=cv2.INTER_LANCZOS4 if grow else cv2.INTER_AREA)
+
+
+class Writer:
+    """Pictures in, an H.264 file without sound out. The file gets its name only when it is complete."""
+
+    def __init__(self, target, width, height, fps, crf=10, preset="medium"):
+        self.target, self.part = str(target), f"{os.path.splitext(str(target))[0]}.part.mp4"
+        os.makedirs(os.path.dirname(self.target), exist_ok=True)
+        self.shape = (height, width, 3)
+        self.count = 0
+        self.process = start(["-nostats", "-y", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{width}x{height}", "-r", rate(fps), "-i", "-",
+                              "-vf", TO_YUV, "-c:v", "libx264", "-crf", str(crf), "-preset", preset, "-pix_fmt", "yuv420p",
+                              "-bsf:v", "h264_metadata=matrix_coefficients=6", self.part],
+                             stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        self.said = b""
+        self.listener = threading.Thread(target=self._listen, daemon=True)
+        self.listener.start()
+
+    def _listen(self):
+        for piece in iter(lambda: self.process.stderr.read(4096), b""):
+            self.said = (self.said + piece)[-4000:]
+
+    def write(self, frame):
+        assert frame.shape == self.shape, (frame.shape, self.shape)
+        try:
+            self.process.stdin.write(np.ascontiguousarray(frame).data)
+        except OSError:
+            self._fail()
+        self.count += 1
+
+    def _end(self):
+        try:
+            self.process.stdin.close()
+        except OSError:
+            pass
+        self.process.wait()
+        self.listener.join(5)
+        ended(self.process)
+
+    def _fail(self):
+        self.cancel()
+        said = self.said.decode("utf-8", "replace")
+        print(f"[ffmpeg] {said[-600:]}")
+        raise UserError(NO_SPACE if "No space left" in said else f"Could not write {os.path.basename(self.target)}. The log on the Engine page says why.")
+
+    def close(self):
+        self._end()
+        if self.process.returncode or not os.path.isfile(self.part) or not self.count:
+            self._fail()
+        os.replace(self.part, self.target)
+        return self.target
+
+    def cancel(self):
+        try:
+            self.process.kill()
+        except OSError:
+            pass
+        self._end()
+        try:
+            os.remove(self.part)
+        except OSError:
+            pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, kind, error, trace):
+        if kind is None:
+            self.close()
+        else:
+            self.cancel()
+
+
+def seal(video, target, source, fps, tags=None, sound=True, sound_from=None, seconds=None, made_at=None):
+    """The last step: the finished pictures (not encoded again) with the sound of the original, the original's frame rate and
+    the right colour note. sound_from, seconds: only that part of the sound. made_at: the frame rate the pictures were
+    saved at, when it is not the original's. WanGP's notes in the file, with folder names in them, are left out."""
+    target = str(target)
+    part = f"{os.path.splitext(target)[0]}.part.mp4"
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    base, steps = ["-i", str(video)], []
+    if made_at and rate(made_at) != rate(fps):  # the same pictures by another clock, one fine enough that no time is rounded
+        ticks = _describe(video)["ticks"] or 90000
+        slower = (Fraction(rate(made_at)) / Fraction(rate(fps))).limit_denominator(2 * 10 ** 9 // ticks)
+        times = f"{slower.numerator}/{slower.denominator}"
+        steps.append(f"setts=time_base=1/{ticks * slower.denominator}:prescale=1:pts=PTS*{times}:dts=DTS*{times}"
+                     f":duration=DURATION*{times}")
+    note = ["-map_metadata", "-1", "-map_chapters", "-1", "-metadata", "comment=Upscaled with AI (RulZ Video Upscaler, WanGP, LTX-2.5)",
+            "-movflags", "+faststart"]
+    if tags:
+        steps.append(f"h264_metadata=matrix_coefficients={tags[0]}:colour_primaries={tags[1]}:transfer_characteristics={tags[2]}"
+                     ":video_full_range_flag=0")
+    else:
+        note += ["-tag:v", "hvc1"]
+    if steps:
+        note += ["-bsf:v", ",".join(steps)]
+    ways = []
+    if sound:
+        cut = [] if sound_from is None else ["-ss", f"{sound_from:.6f}", "-t", f"{seconds:.6f}"]
+        if sound_from is None:
+            ways.append([*cut, "-i", str(source), "-map", "0:v:0", "-map", "1:a?", "-c:v", "copy", "-c:a", "copy"])
+        ways.append([*cut, "-i", str(source), "-map", "0:v:0", "-map", "1:a?", "-c:v", "copy", "-c:a", "aac", "-b:a", "256k"])
+    ways.append(["-map", "0:v:0", "-c:v", "copy"])
+    try:
+        for way in ways:
+            worked, _ = run([*base, *way, *note, part])
+            if worked and os.path.isfile(part) and os.path.getsize(part):
+                os.replace(part, target)
+                return target
+    finally:
+        if os.path.isfile(part):
+            os.remove(part)
+    raise UserError(f"Could not write {os.path.basename(target)}. The log on the Engine page says why.")
+
+
+# ---- small pictures and the copy for the window ----
+
+def thumbs(path, frames, width, folder):
+    """One JPEG per frame asked for, None where there is none. Made once."""
+    width = int(min(max(int(width), 32), 1920))
+    wanted = [max(int(frame), 0) for frame in frames][:400]
+    files = [os.path.join(folder, f"{frame:07d}_{width}.jpg") for frame in wanted]
+
+    def keep(image, target):
+        save_image(resize(image, width, max(round(image.shape[0] * width / image.shape[1]), 2)), target)
+    if is_image(path):
+        if not all(os.path.isfile(file) for file in files):
+            image = read_image(path)
+            for file in set(files):
+                keep(image, file)
+        return files
+    todo = sorted({frame: file for frame, file in zip(wanted, files) if not os.path.isfile(file)}.items())
+    if todo:
+        clip = probe(path)
+        cap = None if clip.hdr else cv2.VideoCapture(clip.path)
+        try:
+            for frame, file in todo:
+                image = None
+                if cap is not None and cap.isOpened():
+                    if int(cap.get(cv2.CAP_PROP_POS_FRAMES)) != frame:
+                        cap.set(cv2.CAP_PROP_POS_FRAMES, frame)
+                    ok, image = cap.read()
+                    image = resize(image, clip.width, clip.height) if ok else None
+                if image is None:
+                    image = next(frames_of(clip, count=1, start_at=max(frame - 0.5, 0) / clip.fps), None)
+                if image is not None:
+                    keep(image, file)
+        finally:
+            if cap is not None:
+                cap.release()
+    return [file if os.path.isfile(file) else None for file in files]
+
+
+def preview(path, target):
+    """A small H.264 copy with the same pictures at the same times, for a file the window cannot play."""
+    if os.path.isfile(target):
+        return target
+    if is_image(path):
+        image = read_image(path)
+        share = min(1.0, 2560 / max(image.shape[:2]))
+        return save_image(resize(image, max(round(image.shape[1] * share), 1), max(round(image.shape[0] * share), 1)), target)
+    clip = probe(path)
+    share = min(1.0, 1920 / max(clip.width, clip.height))
+    width, height = round(clip.width * share / 2) * 2, round(clip.height * share / 2) * 2
+    matrix, primaries, transfer = clip.tags
+    chain = (f"{FROM_HDR}," if clip.hdr else "") + f"scale={width}:{height}:in_color_matrix=bt601:out_color_matrix=bt601:out_range=tv:{EXACT},format=yuv420p"
+    part = f"{os.path.splitext(target)[0]}.part.mp4"
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    common = ["-i", clip.path, "-map", "0:v:0", "-fps_mode", "passthrough", "-vf", chain, "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+              "-g", "24", "-bsf:v", f"h264_metadata=matrix_coefficients={matrix}:colour_primaries={primaries}:transfer_characteristics={transfer}",
+              "-map_metadata", "-1", "-movflags", "+faststart"]
+    for sound in (["-map", "0:a:0?", "-c:a", "aac", "-b:a", "160k"], ["-an"]):
+        if run([*common, *sound, part])[0]:
+            os.replace(part, target)
+            return target
+    raise UserError(f"Could not make a preview of {os.path.basename(clip.path)}.")

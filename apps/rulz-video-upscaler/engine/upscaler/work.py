@@ -1,0 +1,116 @@
+"""The work folder: finished parts that a later start uses again, cut shots, small pictures and previews."""
+import hashlib
+import json
+import os
+import re
+import shutil
+import threading
+from pathlib import Path
+
+from . import media
+from .errors import UserError
+from .refine import shots
+
+FOLDERS = ("parts", "shots", "thumbs", "previews", "wangp")
+
+
+def digest(*facts):
+    return hashlib.sha1(json.dumps(facts, sort_keys=True, default=str).encode("utf-8")).hexdigest()[:16]
+
+
+def plain_name(name, fallback="video"):
+    """The start of a file name for our own folders: letters and digits only."""
+    return re.sub(r"[^A-Za-z0-9]+", "_", os.path.splitext(str(name))[0]).strip("_")[:40] or fallback
+
+
+class Work:
+    def __init__(self, folder):
+        self.folder = Path(folder).resolve()
+        try:
+            self.folder.mkdir(parents=True, exist_ok=True)
+        except OSError as error:
+            raise UserError(f"Could not make the folder {self.folder}: {error.strerror or error}.") from None
+        self._cuts_file = self.folder / "cuts.json"
+        self._lock = threading.RLock()  # the cuts file
+        self._looking = {}  # stamp -> the lock of the one who is reading that video
+
+    def path(self, kind, *names):
+        assert kind in FOLDERS
+        return self.folder.joinpath(kind, *names)
+
+    # ---- finished parts: named after everything that made them, so the file's name is the whole record ----
+
+    def part(self, key, suffix=".mp4"):
+        return self.path("parts", key + suffix)
+
+    def keep(self, file, key):
+        """Move a finished file to its place."""
+        target = self.part(key, Path(file).suffix.lower())
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(file), str(target))
+        return target
+
+    # ---- the cuts of a video, found once ----
+
+    def _all_cuts(self):
+        try:
+            found = json.loads(self._cuts_file.read_text(encoding="utf-8"))
+            return found if isinstance(found, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def cuts(self, path, check=lambda: None):
+        """(cuts, number of frames really in the video)"""
+        stamp = media.stamp_of(path)
+        with self._lock:
+            own = self._looking.setdefault(stamp, threading.Lock())
+        with own:
+            with self._lock:
+                known = self._all_cuts().get(stamp)
+            if isinstance(known, dict) and isinstance(known.get("frames"), int) and known["frames"] > 0 and isinstance(known.get("cuts"), list):
+                return [int(cut) for cut in known["cuts"]], known["frames"]
+            cuts, frames = ([0], 1) if media.is_image(path) else shots.find_cuts(media.probe(path), check)
+            with self._lock:
+                everything = self._all_cuts()
+                everything.pop(stamp, None)
+                everything[stamp] = {"cuts": cuts, "frames": frames}
+                part = self._cuts_file.with_suffix(".part")
+                part.write_text(json.dumps(dict(list(everything.items())[-200:])), encoding="utf-8")
+                os.replace(part, self._cuts_file)
+            return cuts, frames
+
+    # ---- pictures for the window ----
+
+    def thumbs(self, path, frames, width):
+        path = os.path.abspath(path)
+        folder = self.path("thumbs", f"{plain_name(os.path.basename(path))}_{digest(media.stamp_of(path))}")
+        return media.thumbs(path, frames, width, str(folder))
+
+    def preview(self, path):
+        path = os.path.abspath(path)
+        suffix = ".jpg" if media.is_image(path) else ".mp4"
+        return media.preview(path, str(self.path("previews", f"{plain_name(os.path.basename(path))}_{digest(media.stamp_of(path))}{suffix}")))
+
+    # ---- size and clearing ----
+
+    def _files(self):
+        for kind in FOLDERS:
+            for folder, _, names in os.walk(self.folder / kind):
+                for name in names:
+                    yield os.path.join(folder, name)
+
+    def usage(self):
+        total = 0
+        for file in self._files():
+            try:
+                total += os.path.getsize(file)
+            except OSError:
+                pass
+        return total
+
+    def clear(self):
+        """-> bytes given back. A file that is being shown may stay until the next time."""
+        before = self.usage()
+        for kind in FOLDERS:
+            shutil.rmtree(self.folder / kind, ignore_errors=True)
+        return before - self.usage()
