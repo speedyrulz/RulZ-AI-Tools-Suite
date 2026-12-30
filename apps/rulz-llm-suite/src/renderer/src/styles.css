@@ -430,3 +430,12 @@ body:has([role='dialog']) {
 .typing-dot {
   animation: pulse-dot 1.2s infinite ease-in-out;
 }
+
+/* sonner's light colours for coloured messages are under 4.5:1: the words take the text colours. `html` makes this win
+   over sonner's own rule, which is added to the page later. */
+html [data-sonner-toaster][data-sonner-theme='light'] {
+  --success-text: var(--ok-text);
+  --info-text: var(--body);
+  --warning-text: var(--warn-text);
+  --error-text: var(--danger-text);
+}
