@@ -1,6 +1,6 @@
 // The programs an install runs, as plain data: the same steps as WanGP's own installer (setup.py install --env uv), with
 // every package fixed to one version and its checksum.
-import { join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { pythonEnv } from '../engine/env'
 import type { Generation } from './gpus'
 import { kernelsFor, type Setup } from './pins'
@@ -70,6 +70,7 @@ export function commands(setup: Setup, places: Places, generation: Generation, b
   const install = (...args: string[]): string[] => ['pip', 'install', '--python', python, '--no-deps', ...args]
   const packages = setup.list('requirements-win')
   const kernels = setup.list(kernelsFor(generation))
+  const build = setup.list('build-win')
   return [
     {
       ...shared,
@@ -84,7 +85,9 @@ export function commands(setup: Setup, places: Places, generation: Generation, b
       ...shared,
       id: 'packages',
       text: "Installing WanGP's packages",
-      args: install('--require-hashes', '--build-constraints', setup.list('build-win').path, '-r', packages.path),
+      // uv takes a space in this one option for the end of a file name, so it gets the name alone and starts beside the file.
+      args: install('--require-hashes', '--build-constraints', basename(build.path), '-r', packages.path),
+      cwd: dirname(build.path),
       timeoutMs: 120 * MINUTE,
       bytes: packages.bytes
     },

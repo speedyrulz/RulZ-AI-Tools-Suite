@@ -34,7 +34,7 @@ jobs:
         card: ['20', '40', '50']
     defaults:
       run:
-        working-directory: apps/rulz-video-upscaler
+        working-directory: RulZ Video Upscaler/apps/rulz-video-upscaler
         shell: bash
     env:
       CUDA_VISIBLE_DEVICES: '-1'
@@ -42,7 +42,10 @@ jobs:
       RULZ_REAL_INSTALL_DIR: 'C:\RulZ Engine'
       RULZ_REAL_INSTALL_CARD: ${{ matrix.card }}
     steps:
+      # The folder of the installed app has spaces in its name too.
       - uses: actions/checkout@v4
+        with:
+          path: RulZ Video Upscaler
       - uses: actions/setup-node@v4
         with:
           node-version: 24

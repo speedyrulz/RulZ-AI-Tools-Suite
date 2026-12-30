@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { isInstallFolder, isOlder, kernelsFor } from '../../src/main/wangp/pins'
 import { commands, placesFor, UvDownloads } from '../../src/main/wangp/steps'
@@ -63,11 +63,21 @@ describe('the commands of an install', () => {
 
   it('make the environment, then PyTorch, the packages and the parts for the card', () => {
     expect(list.map((c) => c.id)).toEqual(['python', 'torch', 'packages', 'kernels'])
-    expect(list.every((c) => c.command === places.uv && c.cwd === places.root)).toBe(true)
+    expect(list.every((c) => c.command === places.uv)).toBe(true)
+    expect(list.filter((c) => c.id !== 'packages').every((c) => c.cwd === places.root)).toBe(true)
     expect(list[0].args).toEqual(['venv', '--managed-python', '--python', '3.11.14', '--prompt', 'WanGP', places.environment])
     expect(list[1].args.slice(-5)).toEqual(['--index-url', 'https://download.pytorch.org/whl/cu130', 'torch==2.10.0', 'torchvision==0.25.0', 'torchaudio==2.10.0'])
     for (const c of list.slice(2)) expect(c.args).toEqual(expect.arrayContaining(['--no-deps', '--require-hashes']))
     expect(list[3].args.at(-1)).toMatch(/kernels-50\.txt$/)
+  })
+
+  // uv 0.12 cuts this value at every space, and the folder of the installed app is called "RulZ Video Upscaler".
+  it('give uv the list for building by its name alone', () => {
+    const { args, cwd } = list.find((c) => c.id === 'packages')!
+    const path = setup.list('build-win').path
+    expect(args[args.indexOf('--build-constraints') + 1]).toBe(basename(path))
+    expect(cwd).toBe(dirname(path))
+    expect(basename(path)).not.toMatch(/\s/)
   })
 
   it('stay in the engine folder and read no settings of the person', () => {
