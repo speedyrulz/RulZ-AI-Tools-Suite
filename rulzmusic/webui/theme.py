@@ -346,7 +346,10 @@ FOCUS_BACK_HEAD = """<script>
   const openers = new WeakMap();
   const box = (n) => n.nodeType === 1 && n.id.startsWith("q-portal--dialog");
   document.addEventListener("focusin", (e) => { last = e.target; });
-  document.addEventListener("pointerdown", () => { last = null; }, true);  // a click on something else than a control
+  document.addEventListener("pointerdown", (e) => {  // clicked: only what has the focus already gets no focusin
+    const at = document.activeElement;
+    last = at && at !== document.body && at.contains(e.target) ? at : null;
+  }, true);
   document.addEventListener("DOMContentLoaded", () => new MutationObserver((changes) => changes.forEach((c) => {
     c.addedNodes.forEach((n) => { if (box(n) && !n.contains(last)) openers.set(n, last); });
     c.removedNodes.forEach((n) => {

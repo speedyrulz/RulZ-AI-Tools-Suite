@@ -10,7 +10,7 @@ from rulzmusic.webui import theme
 
 SCRIPT = """
 const on = {}; let changed;
-const el = (id) => ({ id, nodeType: 1, isConnected: true, kids: [], contains(n) { return this.kids.includes(n); },
+const el = (id) => ({ id, nodeType: 1, isConnected: true, kids: [], contains(n) { return n === this || this.kids.includes(n); },
   focus() { document.activeElement = this; on.focusin({ target: this }); } });
 const body = el('body');
 globalThis.document = { body, activeElement: body, addEventListener: (t, f) => { on[t] = f; } };
@@ -25,7 +25,8 @@ const ask = (between) => {
 };
 remove.focus(); ask(() => {});
 remove.focus(); ask(() => { remove.isConnected = false; });  // its row went with the answer
-remove.isConnected = true; remove.focus(); on.pointerdown(); ask(() => {});  // opened by a click on something without focus
+remove.isConnected = true; remove.focus(); on.pointerdown({ target: body }); ask(() => {});  // opened by a click on something without focus
+remove.focus(); on.pointerdown({ target: remove }); ask(() => {});  // a click on what had the focus already
 remove.focus(); changed({ removedNodes: [el('q-portal--menu--2')] }); out.push(document.activeElement.id);
 console.log(out.join());
 """
@@ -39,7 +40,7 @@ def test_the_focus_goes_back_to_what_opened_the_dialog():
     code = head.removeprefix("<script>").removesuffix("</script>")
     done = subprocess.run([node, "-"], input=f"const CODE = {json.dumps(code)};" + SCRIPT, capture_output=True, text=True,
                           encoding="utf-8", timeout=60)
-    assert done.stdout.strip() == "remove,body,body,remove", done.stderr
+    assert done.stdout.strip() == "remove,body,body,remove,remove", done.stderr
 
 
 def test_every_page_has_it():
