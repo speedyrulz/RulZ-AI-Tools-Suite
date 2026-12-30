@@ -7,6 +7,7 @@ import json
 import subprocess
 import sys
 import urllib.error
+import urllib.request
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -291,6 +292,51 @@ def test_a_replaced_machine_is_never_taken_for_the_old_one(cloud, monkeypatch):
     assert remote.Remote(GROUP, None, "/w").conn["allocation"] == "i-2"  # the next call uses the new one
 
 
+def test_the_same_instance_on_another_machine_is_a_move_too(cloud, monkeypatch):
+    machine = remote.Remote(GROUP, None, "/w")
+    cloud.row["machine_id"] = "m-2"
+    dropped_once(monkeypatch)
+    with pytest.raises(remote.Moved):
+        machine.run("ls")
+
+
+def test_a_new_disk_under_the_same_machine_is_said_once_and_then_used(cloud):
+    first = remote.Remote(GROUP, None, "/w").conn
+    inner = salad.known_file(first, "inner")
+    inner.write_text("the old disk's key", encoding="utf-8")
+    cloud.inner, cloud.inner_error = b"", b"Host key verification failed.\n"
+    with pytest.raises(remote.Moved, match="new, empty disk"):
+        remote.find_connection(GROUP, None)
+    assert not inner.exists() and salad.known_file(first, "outer").exists()
+    cloud.inner, cloud.inner_error = b"rulz-ok\n", b""
+    assert remote.find_connection(GROUP, None) == first
+
+
+def test_waiting_for_a_run_ends_when_its_machine_is_gone(cloud, monkeypatch, capsys):
+    remote.Remote(GROUP, None, "/w")
+    cloud.row.update(id="i-2", machine_id="m-2")
+    dropped_once(monkeypatch)
+    monkeypatch.setattr(remote.time, "sleep", lambda s: pytest.fail("it waited on"))
+    assert remote.main(["--instance", GROUP, "wait", "job"]) == 3
+    assert "another machine, with an empty disk" in capsys.readouterr().err
+
+
+def test_connect_says_that_the_machine_is_another_one(cloud, monkeypatch, capsys):
+    monkeypatch.setattr(remote.Remote, "agent_json", lambda self, *a: {})
+    monkeypatch.setattr(remote.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, b"", b""))
+    connect = ["--instance", GROUP, "connect"]
+    assert remote.main(connect) == 0 and "[moved]" not in capsys.readouterr().err
+    cloud.row.update(id="i-2", machine_id="m-2")
+    assert remote.main(connect) == 0 and "[moved]" in capsys.readouterr().err
+    assert remote.main(connect) == 0 and "[moved]" not in capsys.readouterr().err
+
+
+def test_the_key_goes_to_no_other_address():
+    handlers = [h for h in salad.Api(KEY, "o", "p").open.__self__.handlers
+                if isinstance(h, urllib.request.HTTPRedirectHandler)]
+    assert len(handlers) == 1 and handlers[0].redirect_request(None, None, 302, "", {}, "https://elsewhere") is None
+
+
 def test_a_timeout_is_a_failed_command(cloud, monkeypatch):
     machine = remote.Remote(GROUP, None, "/w")
 
@@ -308,11 +354,13 @@ def test_run_with_files_gives_both_outputs_and_the_status():
     assert salad.run_with_files([sys.executable, "-c", program]).stdout == b""
 
 
-def test_a_pull_lands_in_the_groups_own_folder(cloud, monkeypatch):
+def test_a_pull_lands_in_a_folder_of_that_machine(cloud, monkeypatch):
     monkeypatch.setattr(remote, "fleet_move_in_progress", lambda: pytest.fail("the vast.ai downloads folder was asked"))
     machine = remote.Remote(GROUP, None, "/w")
     machine.agent_json = lambda *a: {"base": "/w/output", "files": []}
     args = SimpleNamespace(remote=machine, name="job", tests=None, what=None, step=None, dest=None, show=5)
     seen = []
     monkeypatch.setattr(remote, "pull_and_report", lambda args, listing, dest: seen.append(dest) or 0)
-    assert remote.cmd_pull(args) == 0 and seen == [salad.HOME / "runs" / "my-group"]
+    assert remote.cmd_pull(args) == 0 and seen[0].parent == salad.HOME / "runs" / "my-group"
+    machine.conn = dict(machine.conn, allocation="i-2")  # the same job name there must not replace the old one's files
+    assert remote.cmd_pull(args) == 0 and seen[1].parent == seen[0].parent and seen[1] != seen[0]

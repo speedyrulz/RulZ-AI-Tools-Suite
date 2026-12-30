@@ -49,6 +49,17 @@ class SaladError(Exception):
     """No machine, or no safe way in. The message is safe to show: never the API key."""
 
 
+class NewDisk(SaladError):
+    """The machine is there, but not with the disk it had."""
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """urllib would send the API key along to wherever a redirect points."""
+
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
 # ---------------------------------------------------------------- the API, reads only
 
 
@@ -57,7 +68,7 @@ class Api:
 
     def __init__(self, key: str, organization: str, project: str, opener=None, sleep=time.sleep):
         self.key, self.sleep = key, sleep
-        self.open = opener or urllib.request.urlopen
+        self.open = opener or urllib.request.build_opener(_NoRedirect).open
         self.org = f"/organizations/{urllib.parse.quote(organization, safe='')}"
         self.groups = f"{self.org}/projects/{urllib.parse.quote(project, safe='')}/containers"
 
@@ -160,8 +171,9 @@ def plain_print(text: str) -> str:
 
 
 def allocation(conn: dict) -> str:
-    """The machine under the group, as part of a file name: another one has another disk and other host keys."""
-    return hashlib.sha256(str(conn["allocation"]).encode("utf-8")).hexdigest()[:12]
+    """The machine under the group, as part of a file name: another one has another disk and other host keys. (Whether
+    SaladCloud's instance id alone changes with the machine is not documented.)"""
+    return hashlib.sha256(f"{conn['allocation']} {conn.get('machine')}".encode()).hexdigest()[:12]
 
 
 def known_file(conn: dict, which: str) -> Path:
@@ -296,6 +308,10 @@ def find_connection(wanted: str, key: str | None, api: Api | None = None, run=ru
     if boot["ssh"] != "ok":
         raise SaladError(f"The machine is up, but its ssh is not: {str(boot['ssh'])[:300]}.")
     out, err = look(ssh_command(conn, key) + ["echo rulz-ok"], run)
+    if b"Host key verification failed" in err:  # its own keys, made at the first boot on a disk: the disk is another one
+        known_file(conn, "inner").unlink(missing_ok=True)
+        raise NewDisk(f"The machine of {name} has a new, empty disk: what the old one held (runs, datasets, models) is gone. "
+                      "The next call uses it as it is.")
     if b"rulz-ok" not in out:
         why = "it refused the key. RULZ_PUBKEY in the group must be the public part of the key you use" \
             if b"Permission denied" in err else (err.decode("utf-8", "replace").strip()[-200:] or "no answer")
@@ -336,6 +352,7 @@ def save_connection(conn: dict) -> None:
     os.replace(part, path)
 
 
-def runs_folder(wanted: str) -> Path:
-    """Where `pull` puts a group's runs."""
-    return HOME / "runs" / SALAD.name(wanted)
+def runs_folder(conn: dict) -> Path:
+    """Where `pull` puts the runs of this machine. After a move the same job name is another run: it must not overwrite
+    what came from the old machine, which exists nowhere else."""
+    return HOME / "runs" / SALAD.name(conn["id"]) / allocation(conn)

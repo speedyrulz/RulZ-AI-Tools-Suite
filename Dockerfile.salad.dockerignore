@@ -1,12 +1,13 @@
-# What stays out of the public SaladCloud image: all of .dockerignore (tests/test_salad_image.py compares them), and what
-# a rented machine does not run. .dockerignore also hides .git, so `update` makes its own, as for the vast.ai image.
+# What stays out of the public SaladCloud image: all of .dockerignore (tests/test_salad_image.py compares them), what
+# .gitignore keeps on this PC, and what a rented machine does not run. .dockerignore also hides .git, so `update` makes its
+# own, as for the vast.ai image. A pattern without **/ is about the top folder only.
 venv/
 models/
 output/
 datasets/
-__pycache__/
-*.pyc
-*.safetensors
+**/__pycache__/
+**/*.pyc
+**/*.safetensors
 .cache/
 .git/
 # this PC's settings and drafts: the settings hold secret webhook addresses
@@ -14,10 +15,15 @@ __pycache__/
 .webui_*
 defaulttest1/
 presettest1/
+# the owner's own setups, runs packed for Google Colab
+configs/*
+!configs/example.yaml
+colab_runs/
+.colab_*
 # env files and keys somebody may have put here
-.env*
-*.pem
-id_*
+**/.env*
+**/*.pem
+**/id_*
 # not run on a rented machine
 tests/
 web/node_modules/

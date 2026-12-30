@@ -22,9 +22,12 @@ def patterns(name):
     return {line for line in lines if line.strip() and not line.startswith("#")}
 
 
-def test_the_public_image_leaves_out_all_that_the_other_one_does():
-    assert patterns(".dockerignore") <= patterns("Dockerfile.salad.dockerignore")
-    assert not any(line.startswith("!") for line in patterns("Dockerfile.salad.dockerignore"))
+def test_the_public_image_leaves_out_what_the_other_one_does_and_what_git_does():
+    ours = patterns("Dockerfile.salad.dockerignore")
+    assert {p for p in patterns(".dockerignore") if f"**/{p}" not in ours} <= ours
+    ignored = {p for p in patterns(".gitignore") if not p.startswith((".webui_", ".rulz_settings"))}  # (wider there)
+    assert {p for p in ignored if f"**/{p}" not in ours} <= ours and {".webui_*", ".rulz_settings*"} <= ours
+    assert {"**/.env*", "**/*.pem", "**/id_*"} <= ours and {p for p in ours if p[0] == "!"} == {"!configs/example.yaml"}
 
 
 def test_no_host_keys_in_the_image_and_no_second_torch():

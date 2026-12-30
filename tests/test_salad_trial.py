@@ -8,8 +8,10 @@ import io
 import json
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
+import urllib.request
 from decimal import Decimal
 from pathlib import Path
 
@@ -741,8 +743,9 @@ MADE = {f"{st.APP_JOB}/lora.safetensors": b"weights" * 99, f"{st.APP_JOB}/run.ya
 class AppCloud(Timed):
     """The machine with the trainer's image on it. `polls`: what the run's state is read as, one after the other."""
 
-    def __init__(self, polls=None, problems=(), refuse="", damaged=False, **kw):
+    def __init__(self, polls=None, problems=(), refuse="", damaged=False, hangs="", **kw):
         super().__init__(**kw)
+        self.hangs = hangs
         self.polls = polls or [("queued", 0), None, ("running", 7), ("done", st.APP_STEPS)]
         self.problems, self.refuse, self.damaged, self.marks, self.done = list(problems), refuse, damaged, {}, []
 
@@ -753,8 +756,15 @@ class AppCloud(Timed):
         return {"id": wanted, "host": "203.0.113.9", "port": 2222, "allocation": f"i{self.node}", "problems": self.problems,
                 "checked": True}
 
+    def hang(self, what):
+        """tar over an ssh that stays up and says nothing."""
+        if self.hangs == what:
+            self.t += 24 * 3600
+            threading.Event().wait(20)
+
     def remote(self, instance, key, folder, conn=None, remember=True):
         assert instance == "salad:rulz-trial-00000000" and conn["allocation"] == f"i{self.node}" and remember is False
+        self.conn = conn
         return self
 
     # what rulz_remote.Remote answers
@@ -787,11 +797,13 @@ class AppCloud(Timed):
         return subprocess.CompletedProcess([], 0, "\n".join(lines).encode() + b"\n", b"")
 
     def send(self, remote, items, target, **kw):
+        self.hang("upload")
         folder, name = items[0]
         assert target == "datasets" and len(list(folder.glob("*.png"))) == len(list(folder.glob("*.txt"))) == 4
         self.marks = kw["marks"]
 
     def fetch(self, remote, base, files, dest):
+        self.hang("download")
         for n in files:
             (dest / n).parent.mkdir(parents=True, exist_ok=True)
             (dest / n).write_bytes(MADE[n][: -1 if self.damaged else None])
@@ -823,6 +835,8 @@ def test_the_apps_image_from_start_to_a_compared_download(monkeypatch):
     # SaladCloud's own stop is set before anything bills, and comes just after the time limit
     assert cloud.calls.index("PATCH") < cloud.calls.index("POST start")
     assert 90 * 60 <= cloud.plans[0][0] - begun <= 93 * 60
+    # and the same once more on the running group, which is the case the trial of 2026-12-26 proved
+    assert "PATCH" in cloud.calls[cloud.calls.index("POST start"):] and cloud.plans[1] == cloud.plans[0]
 
 
 def test_the_group_runs_the_image_of_this_version_with_its_own_command():
@@ -855,6 +869,62 @@ def test_a_run_that_never_ends_is_stopped_at_the_time_limit(monkeypatch):
     begun = cloud.t
     report = on_app(monkeypatch, cloud)
     assert "time limit" in report["ended"] and report["stopped"] and cloud.t - begun < 100 * 60
+
+
+@pytest.mark.parametrize("what", ["upload", "download"])
+def test_a_transfer_that_hangs_ends_at_the_time_limit(monkeypatch, what):
+    cloud, begun = AppCloud(hangs=what), time.monotonic()
+    report = on_app(monkeypatch, cloud)
+    assert "time limit" in report["ended"] and report["stopped"] and not cloud.running and time.monotonic() - begun < 15
+
+
+def test_no_machine_is_started_after_the_time_limit(monkeypatch):
+    """A bad machine shows just before the limit, and its stop goes past it: SaladCloud's own stop may be over by then."""
+    cloud = AppCloud(problems=["no GPU"])
+    opened, connect, started = cloud.open, cloud.connect, []
+
+    def open_(request, timeout):
+        if request.full_url.endswith("/start"):
+            started.append(cloud.t)
+        return opened(request, timeout)
+
+    def late(*args, **kw):
+        cloud.t = started[0] + 90 * 60 - 8
+        return connect(*args, **kw)
+    cloud.open, cloud.connect = open_, late
+    report = on_app(monkeypatch, cloud)
+    assert "time limit" in report["ended"] and cloud.calls.count("POST start") == 1 and report["stopped"]
+
+
+def test_the_second_stop_must_hold_on_the_running_group(monkeypatch):
+    cloud = AppCloud()
+    opened = cloud.open
+
+    def open_(request, timeout):
+        if cloud.running:
+            cloud.spelling = "?"  # (from now on it takes no schedule, and has lost the one it had)
+            cloud.group = {k: v for k, v in cloud.group.items() if "scal" not in k}
+        return opened(request, timeout)
+    cloud.open = open_
+    report = on_app(monkeypatch, cloud)
+    assert "did not take the schedule" in report["ended"] and report["stopped"] and "start" not in cloud.done
+
+
+def test_a_machines_address_is_in_no_report(monkeypatch):
+    cloud = AppCloud()
+
+    def refused(wanted, key, api=None):
+        cloud.sleep(5)
+        raise rs.SaladError("ssh: connect to host 203.0.113.9 port 2222: Connection refused")
+    cloud.connect = refused
+    report = on_app(monkeypatch, cloud)
+    assert "Connection refused" in json.dumps(report) and "203.0.113.9" not in json.dumps(report) and report["stopped"]
+
+
+def test_the_key_is_sent_to_no_other_address():
+    handlers = [h for h in st.Api(KEY, "o", "p").open.__self__.handlers
+                if isinstance(h, urllib.request.HTTPRedirectHandler)]
+    assert len(handlers) == 1 and handlers[0].redirect_request(None, None, 302, "", {}, "https://elsewhere") is None
 
 
 def test_a_machine_that_does_not_fit_is_left_for_another(monkeypatch):
