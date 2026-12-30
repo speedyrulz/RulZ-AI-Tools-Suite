@@ -361,7 +361,7 @@ def resolve_packs(nodes: list[Node], subgraph_ids: set, rs: Resolver) -> tuple[l
         g["local_only"] = bool(local_name and not g["repo"])
         if not g["repo"] and not local_name:
             g["warnings"].append("Could not find a git repository or a local copy for this pack.")
-            warnings.append(f"unresolved custom nodes: {', '.join(g['nodes'])}")
+            warnings.append(f"Unresolved custom nodes: {', '.join(g['nodes'])}")
         if g["repo"]:
             for v in vers:
                 if looks_like_commit(v):
@@ -382,6 +382,6 @@ def resolve_packs(nodes: list[Node], subgraph_ids: set, rs: Resolver) -> tuple[l
                 name, n = f"{base}-{owner[0]}-{n}", n + 1
             g["name"] = name
             g["warnings"].append(f"folder name {base} is taken by another pack; installed as {name}")
-            warnings.append(f"two packs are both called {base}; the second is installed as {name}")
+            warnings.append(f"Two packs are both called {base}; the second is installed as {name}")
         used.add(g["name"].lower())
     return packs, warnings

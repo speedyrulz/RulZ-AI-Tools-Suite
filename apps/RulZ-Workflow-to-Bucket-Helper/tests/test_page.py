@@ -55,7 +55,7 @@ out.canAnalyzeAgain = !$('btnAnalyze').disabled;
 $('btnAnalyze').onclick();
 const b = await request('/api/analyze');
 a.answer(analysis('of a')); await settle();
-out.afterOldAnswer = state.aid; out.stillAnalyzing = $('btnAnalyze').disabled && $('status').textContent.startsWith('analyzing');
+out.afterOldAnswer = state.aid; out.stillAnalyzing = $('btnAnalyze').disabled && $('status').textContent.startsWith('Analyzing');
 b.answer(analysis('of b')); await settle();
 out.afterNewAnswer = state.aid; out.readyAgain = !$('btnAnalyze').disabled;
 
