@@ -15,6 +15,8 @@ use `python`.
 
 Run the app's own tests (the step for it in `.github/workflows/apps.yml`; `npm run typecheck && npm test` in the root for
 the launcher). Do not go on with red tests. If rental code changed, have the `rental-safety-reviewer` agent read the diff.
+For RulzTrainer also: `vast-compat-guard` when SaladCloud work or a shared cloud file changed, `trainer-screen-checker` when
+a screen changed.
 GPU runs and rentals need the owner's yes first.
 
 ## 2. Pages
