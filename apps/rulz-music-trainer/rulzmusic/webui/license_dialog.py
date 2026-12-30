@@ -9,7 +9,7 @@ from nicegui import ui
 
 from . import settings as settings_mod
 from . import state
-from .theme import button
+from .theme import button, named
 
 DEFAULT_LICENSE_NAME = "Stability AI Community License"
 DEFAULT_LICENSE_URL = "https://stability.ai/license"
@@ -66,7 +66,7 @@ async def open_license_dialog(st: Any = None) -> bool:
     info = license_info()
     with ui.dialog() as dialog, ui.card().classes("rulz-card w-[560px] max-w-[95vw] gap-3 p-5") \
             .mark("sa3-license-dialog"):
-        ui.label("Stable Audio 3 licence summary").classes("text-lg font-semibold")
+        named(dialog, ui.label("Stable Audio 3 licence summary").classes("text-lg font-semibold"))
         ui.label("This is a summary of the model licences. Read the full texts at the links below before continuing.") \
             .classes("rz-hint")
         with ui.column().classes("w-full gap-2"):

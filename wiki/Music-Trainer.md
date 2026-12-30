@@ -377,7 +377,7 @@ You can add runs while something else is running. The app has to stay open; the 
   failed and names them, unless you ticked **Train anyway when songs could not be prepared**. Songs that were added while
   a prepared run waited are prepared before it starts.
 - **The Run queue card on the Monitor** shows each run and why the queue waits, with buttons to move, remove, **Pause** and
-  **Resume**, and **Stop** on a run that is being prepared.
+  **Resume**, and **Stop** on a run that is being prepared. Removing a run that has not started asks first.
 - **It waits for the GPU:** for any other job of the app, and while Render on this PC has a model loaded. With **Also
   start while Render on this PC works on another GPU** ticked, only a render on the GPU that trains is waited for, or on one that
   cannot be told apart from it.

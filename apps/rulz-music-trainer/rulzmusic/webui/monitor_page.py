@@ -577,8 +577,8 @@ def build_power_card() -> None:
         options = {a: LABELS[a] for a in ACTIONS}
         with ui.row().classes("w-full items-center gap-3"):
             choice = ui.select(options, value="nothing", label="Action").classes("w-56").mark("power-action")
-            command = ui.input("Command to run", placeholder="For example: C:\\tools\\backup.bat").classes("flex-1") \
-                .mark("power-command")
+            command = ui.input("Command to run", placeholder="For example: C:\\tools\\backup.bat").props("stack-label") \
+                .classes("flex-1").mark("power-command")
             command.set_visibility(False)
             choice.on_value_change(lambda e: command.set_visibility(e.value == "command"))
 
@@ -715,7 +715,7 @@ def build() -> None:
                 step_label = ui.label("").classes("text-sm rz-num")
                 resumed_label = ui.label("").classes("rz-hint rz-num").mark("resumed-from")
                 resumed_label.set_visibility(False)
-                bar = ui.linear_progress(value=0, show_value=False).props("rounded size=8px")
+                bar = ui.linear_progress(value=0, show_value=False).props('rounded size=8px aria-label="Training progress"')
                 with ui.row().classes("w-full gap-3"):
                     metrics = {}
                     for key, label in (("loss", "Loss"), ("avg", "Average loss"), ("lr", "Learning rate"),

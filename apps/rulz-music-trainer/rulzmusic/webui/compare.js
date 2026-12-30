@@ -95,6 +95,8 @@ export default {
     },
     onKey(e) {
       const t = e.target;
+      // a question over the player has the keys: no vote, flip or play behind it
+      if (typeof document !== 'undefined' && document.querySelector('.q-dialog')) return;
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       const typing = t && (t.isContentEditable || (['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName) && t.type !== 'range'));
       if (typing) return;

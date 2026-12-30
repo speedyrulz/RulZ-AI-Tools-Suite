@@ -27,6 +27,7 @@ from pathlib import Path
 from nicegui import background_tasks, run, ui
 
 from ..estimate import time_text
+from .theme import named  # MT: not in the Trainer's copy yet
 
 VAST_DIR = Path(__file__).resolve().parents[2] / "scripts" / "vast"  # MT: webui/ is two levels below the app root
 if str(VAST_DIR) not in sys.path:  # MT: import music_identity from scripts/vast
@@ -97,7 +98,7 @@ VAST_CSS = r'''
 .rz-views .q-btn.rz-on { background: var(--rz-red-soft); color: var(--rz-heading); font-weight: 600; box-shadow: inset 0 0 0 1px var(--rz-red); }
 .rz-views .q-btn.rz-on .q-icon { color: var(--rz-red-bright); }
 .rz-step-title { font-size: 18px; font-weight: 600; color: var(--rz-heading); }
-.rz-subhead { font-size: 12px; font-weight: 600; letter-spacing: .07em; text-transform: uppercase; color: var(--rz-muted); margin-top: 4px; }
+.rz-subhead { font-size: 12px; font-weight: 600; color: var(--rz-muted); margin-top: 4px; }  /* MT: sentence case */
 .rz-setting-title { font-size: 13.5px; font-weight: 600; color: var(--rz-heading); }
 .rz-rs-word { font-weight: 600; color: var(--rz-muted); }
 .rz-rs-icon { font-size: 18px; color: var(--rz-muted); }
@@ -107,7 +108,7 @@ VAST_CSS = r'''
 .rz-summary { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 16px; background: var(--rz-surface-2); border: 1px solid var(--rz-border); border-radius: 10px; padding: 10px 14px; font-size: 13px; width: 100%; }
 .rz-summary .k { color: var(--rz-muted); }
 .rz-summary .v { color: var(--rz-text); font-variant-numeric: tabular-nums; }
-.rz-tile-label { font-size: 12px; color: var(--rz-muted); text-transform: uppercase; letter-spacing: .08em; }
+.rz-tile-label { font-size: 12px; color: var(--rz-muted); }  /* MT: sentence case */
 .rz-tile-value { font-size: 20px; font-weight: 600; color: var(--rz-heading); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .rz-banner.error { background: var(--rz-danger-bg); border: 1px solid var(--rz-danger-border); color: var(--rz-err-text); }
 .rz-banner.warning { background: var(--rz-surface-2); border: 1px solid var(--rz-warn); color: var(--rz-warn-text); }
@@ -391,7 +392,7 @@ def machine_rows(entries: list[dict]) -> list[dict]:
 
 async def _ask_note(title: str, text: str, button: str, icon: str) -> str | None:
     with ui.dialog() as dlg, ui.card().classes("w-[34rem] max-w-full gap-3"):
-        ui.label(title).classes("text-base font-medium")
+        named(dlg, ui.label(title).classes("text-base font-medium"))  # MT: UI audit 2026-12-30, dialog named for screen readers
         ui.label(text).classes("rz-hint")
         note = ui.input("Note (optional)").props(f"dense outlined maxlength={NOTE_LIMIT} counter").classes("w-full")
         with ui.row().classes("w-full justify-end gap-2"):
@@ -1020,7 +1021,7 @@ async def confirm(title: str, lines: list[str], yes: str, icon: str | None = Non
     """A dialog that says what happens (price, loss) and asks. Cancel is the quiet button, the answer is the one
     button that is red."""
     with ui.dialog() as dlg, ui.card().classes("w-[34rem] max-w-full gap-3"):
-        ui.label(title).classes("text-base font-medium")
+        named(dlg, ui.label(title).classes("text-base font-medium"))  # MT: UI audit 2026-12-30, dialog named for screen readers
         for line in lines:
             ui.label(line).classes("rz-hint")
         with ui.row().classes("w-full justify-end gap-2"):
@@ -1104,7 +1105,9 @@ class SendView:
                     with ui.column().classes("gap-0 min-w-0"):
                         label = ui.label(step.get("label") or str(key)).classes("rz-setting-title")
                         text = ui.label("").classes("rz-hint")
-                        bar = ui.linear_progress(value=0, show_value=False, size="5px").props("rounded") \
+                        # MT: UI audit 2026-12-30, progress bar named for screen readers
+                        bar = ui.linear_progress(value=0, show_value=False, size="5px") \
+                            .props('rounded aria-label="Send step progress"') \
                             .classes("w-full")
                 self.rows[key] = {"icon": icon, "word": word, "label": label, "text": text, "bar": bar}
 
@@ -1207,7 +1210,7 @@ class SendView:
     async def cancel(self) -> None:
         rented = bool(self.send.get("rented") or self.send.get("started"))
         with ui.dialog() as dlg, ui.card().classes("w-[34rem] max-w-full gap-3"):
-            ui.label(f"Cancel sending {self.send.get('job') or 'this run'}?").classes("text-base font-medium")
+            named(dlg, ui.label(f"Cancel sending {self.send.get('job') or 'this run'}?").classes("text-base font-medium"))  # MT: UI audit 2026-12-30, dialog named for screen readers
             ui.label("What is already on the instance stays there, so a new send does not start over.") \
                 .classes("rz-hint")
             stop = None
@@ -1387,18 +1390,20 @@ class MarketView:
             hi = f.hi if f.hi is not None else ""
             ui.label(f.label + (f" ({f.unit})" if f.unit else "")).classes("rz-setting-title")
             with ui.row().classes("w-full gap-2 no-wrap"):
-                a = ui.number(label="min", placeholder=f"{lo:g}", step=f.step or 1).props("dense outlined clearable") \
+                # MT: UI audit 2026-12-30, stack-label keeps each label off its placeholder
+                a = ui.number(label="min", placeholder=f"{lo:g}", step=f.step or 1) \
+                    .props("dense outlined clearable stack-label") \
                     .classes("flex-1 min-w-0")
                 b = ui.number(label="max", placeholder=f"{hi:g}" if hi != "" else "", step=f.step or 1) \
-                    .props("dense outlined clearable").classes("flex-1 min-w-0")
+                    .props("dense outlined clearable stack-label").classes("flex-1 min-w-0")
             for el in (a, b):
                 el.on("keydown.enter", enter)
                 el.on_value_change(self.on_change)
             w[f.key] = (a, b)
         elif f.kind == "min":
             lo = f.lo if f.lo is not None else 0
-            e = ui.number(label=f.label + (f" ({f.unit})" if f.unit else ""), placeholder=f"{lo:g}",
-                          step=f.step or 1).props("dense outlined clearable").classes("w-full")
+            e = ui.number(label=f.label + (f" ({f.unit})" if f.unit else ""), placeholder=f"{lo:g}",  # MT: stack-label
+                          step=f.step or 1).props("dense outlined clearable stack-label").classes("w-full")
             e.on("keydown.enter", enter)
             e.on_value_change(self.on_change)
             w[f.key] = e
@@ -2536,8 +2541,8 @@ class VastUI:
         min_bid = num(_get(offer, "min_bid"))
         with ui.dialog().props("persistent") as dlg, ui.card().classes("w-[40rem] max-w-full gap-3") \
                 .style("max-width: 96vw !important"):
-            ui.label(f"{'Use' if pick else 'Rent'} {_get(offer, 'num_gpus') or 1}x {_get(offer, 'gpu_name')}") \
-                .classes("rz-step-title")
+            named(dlg, ui.label(f"{'Use' if pick else 'Rent'} {_get(offer, 'num_gpus') or 1}x {_get(offer, 'gpu_name')}")  # MT: UI audit 2026-12-30, dialog named for screen readers
+                  .classes("rz-step-title"))  # MT: UI audit 2026-12-30, dialog named for screen readers
             ui.label(" · ".join(x for x in (f"machine {_get(offer, 'machine_id')}", _get(offer, "geolocation"),
                                             "interruptible" if kind == "bid" else "on-demand") if x)).classes("rz-hint")
             if not pick:
@@ -2949,7 +2954,7 @@ class SendDialog:
         with ui.dialog().props("persistent") as self.dlg, ui.card().classes("rz-vast-dialog gap-3") \
                 .style("width: 60rem; max-width: 96vw !important"):
             with ui.row().classes("w-full items-center gap-2 no-wrap"):
-                ui.label(f"Send {self.job} to vast.ai").classes("rz-step-title")
+                named(self.dlg, ui.label(f"Send {self.job} to vast.ai").classes("rz-step-title"))  # MT: UI audit 2026-12-30, dialog named for screen readers
                 ui.space()
                 self.credit_chip = ui.label("").classes("rz-chip rz-chip-text")
             self.form = ui.column().classes("w-full gap-3")
@@ -3144,7 +3149,7 @@ class SendDialog:
         chosen: dict = {}
         with ui.dialog().props("maximized persistent") as mdlg, ui.card().classes("w-full gap-3 rz-vast-max"):
             with ui.row().classes("w-full items-center gap-2 no-wrap"):
-                ui.label("Rent a new instance").classes("rz-step-title")
+                named(mdlg, ui.label("Rent a new instance").classes("rz-step-title"))  # MT: UI audit 2026-12-30, dialog named for screen readers
                 ui.label("Pick an offer; it is rented when you press the red button of the send dialog.") \
                     .classes("rz-hint")
                 ui.space()

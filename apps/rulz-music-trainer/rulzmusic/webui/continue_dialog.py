@@ -12,7 +12,7 @@ from . import state
 from .frame import ask, notify_error
 from .jobs import JobError, read_status
 from .runconfig import to_yaml
-from .theme import button
+from .theme import button, named
 
 KEEP = "keep"
 CONSTANT = "constant"
@@ -59,7 +59,7 @@ async def open_continue_dialog(st: state.AppState, run_dir: Path) -> Path | None
         return None
 
     with ui.dialog() as dialog, ui.card().classes("rulz-card w-[560px] max-w-[95vw] gap-3 p-5").mark("continue-dialog"):
-        ui.label(f"Continue {source.run.name}").classes("text-lg font-semibold")
+        named(dialog, ui.label(f"Continue {source.run.name}").classes("text-lg font-semibold"))
         modes = {"finish": "Finish it", "more": "Train more"} if source.can_finish else {"more": "Train more"}
         mode = ui.toggle(modes, value=next(iter(modes))).props("no-caps").mark("continue-mode")
         mode.set_visibility(len(modes) > 1)
