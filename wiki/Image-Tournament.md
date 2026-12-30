@@ -31,6 +31,7 @@
 
 | Version | What changed |
 | --- | --- |
+| 1.14.6 | The highlight in the menus spans the whole width of the menu, and the whole row can be clicked. |
 | 1.14.5 | **Fixes from an audit of the screens.** The Menu key or Shift+F10 opens an image's menu, so **Show in Explorer** and the copy commands no longer need a mouse. In the new look, Tab stays in the **Settings** or **Help** panel while it is open, and the Help panel and long messages scroll with the keyboard. One match is called *1 match*, and screen readers say the name of the **Losers folder** box. |
 | 1.14.4 | Internal clean-up from an audit: unused code removed. Nothing looks or works differently. |
 | 1.14.3 | **Fixes from an audit of the screens.** In the old look, the question about your previous tournament says that **No** deletes the saved tournament, and **Delete permanently** is the last choice in the Loser list, so the Down key no longer stops at its question on the way to **Leave in place**. The first question about dark or light says that the arrow keys choose, and the image area shows when it has the keyboard. |

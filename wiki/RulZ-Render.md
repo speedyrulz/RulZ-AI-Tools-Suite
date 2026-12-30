@@ -8,6 +8,8 @@ your servers, shows live previews and files every result in a gallery that remem
 
 ## Recent versions
 
+- **0.23.6**: in the light theme the red *Running* and *Combined* labels and chosen trigger words are easier to read on grey
+  rows. The red *Grid* label on a Gallery picture has a solid background, so you can read it on any picture.
 - **0.23.5**: fixes from a second audit of the screens. **Save look** and a painted mask ask before your unsaved work is
   thrown away. The keyboard focus lands on the next useful control after opening, removing, cancelling and going back,
   and Enter saves a new look. Settings says what a server address should look like. Model rows show plain names such as

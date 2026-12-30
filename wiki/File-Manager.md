@@ -8,6 +8,8 @@ yourself.
 
 ## Recent versions
 
+- **0.7.7**: when a rename fails near the bottom of the list, the list scrolls so that you can read why
+  (`RulZ-File-Manager-Setup-0.7.7.exe`).
 - **0.7.6**: fixes from an audit of the screens. Settings and other boxes stay inside a small window and scroll. When the
   folder you are in is deleted or unplugged, you go to the folder above instead of seeing its old list. A long path has a
   **…** button that lists the folders above. The focus ring is easier to see at page sizes below 100%, and the keyboard

@@ -84,6 +84,11 @@ in one window.
 
 ## What's new
 
+### 2.9.5
+
+Tab goes to the GPU choice that is ticked, and the arrow keys move between the choices. With several cards the same goes
+for the **Primary** buttons.
+
 ### 2.9.4
 
 **Fixes from an audit of the screens.** The restart and idle number boxes show their values again. Tab moves through the

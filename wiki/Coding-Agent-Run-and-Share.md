@@ -2,7 +2,7 @@
 
 ## Run my app
 
-**Run my app** starts the project and shows its output in a panel.
+**Run my app** starts the project and shows its output in a panel. In a narrow window its button in the top bar shows only its icon.
 
 <details>
 <summary>More details</summary>

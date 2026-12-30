@@ -958,6 +958,8 @@ never touches the adapter the trainer wrote to `<run folder>/export`.
 
 ## Recent versions
 
+- **0.15.7:** Leaving **Settings** with unsaved changes by the browser's Back button, a reload or closing the tab now asks
+  first. Before, only the links in the app asked.
 - **0.15.6:** **Fixes from an audit of the screens.** **Settings** asks before you leave with changes you have not saved,
   and removing a run from the queue asks first. Error messages use the names you see on screen instead of configuration
   keys. The keyboard focus stays put after moving, removing, undoing and stopping, and dialogs and fields have names for
