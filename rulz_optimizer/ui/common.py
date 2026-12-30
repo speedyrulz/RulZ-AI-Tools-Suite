@@ -754,6 +754,26 @@ def frame(switch_look: Callable[[bool], Any] | None = None) -> Iterator[PageLook
         yield look
 
 
+# A dialog here is deleted as soon as it is answered, before Quasar can give the keyboard focus back to what opened it:
+# the focus fell to the top of the page. This gives it back when a dialog leaves the page.
+FOCUS_BACK_HEAD = """<script>
+(() => {
+  let last = null;
+  const openers = new WeakMap();
+  const box = (n) => n.nodeType === 1 && n.id.startsWith("q-portal--dialog");
+  document.addEventListener("focusin", (e) => { last = e.target; });
+  document.addEventListener("pointerdown", () => { last = null; }, true);  // a click on something else than a control
+  document.addEventListener("DOMContentLoaded", () => new MutationObserver((changes) => changes.forEach((c) => {
+    c.addedNodes.forEach((n) => { if (box(n) && !n.contains(last)) openers.set(n, last); });
+    c.removedNodes.forEach((n) => {
+      const opener = box(n) && openers.get(n);
+      if (opener?.isConnected && document.activeElement === document.body) opener.focus({ preventScroll: true });
+    });
+  })).observe(document.body, { childList: true }));
+})();
+</script>"""
+
+
 def build_main_page() -> None:
     from . import advisor_page, knowledge_page, recommend_page, runs_page, settings_page
     from .new import style as new_style
@@ -762,6 +782,7 @@ def build_main_page() -> None:
     state.new = settings.get().ui == "new"
     ui.add_css(new_style.css())  # scoped to body.rz-new: it changes nothing while the page is in the old look
     ui.add_head_html(new_style.head_html(state.new))
+    ui.add_head_html(FOCUS_BACK_HEAD)
     try:
         cid = ui.context.client.id
         _pages[cid] = state
