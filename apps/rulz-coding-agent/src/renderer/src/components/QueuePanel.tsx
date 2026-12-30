@@ -4,20 +4,33 @@ import { useEffect, useState } from 'react'
 import { CLOUD_NOTE, cloudText, RENTAL_NOTE } from '@shared/modes'
 import type { QueueItem } from '@shared/types'
 import { SHOW_ALL_EVENT } from '../lib/conversation'
+import { whenFocusIsLost } from '../lib/focus'
 import { cn } from '../lib/format'
 import { activeModelId, useApp } from '../stores/app'
 import { queueFinished, queueWaiting, useQueue } from '../stores/queue'
+import { FOCUS_EVENT } from '../stores/pointed'
 import { REVIEW_WAIT, useWorkspace } from '../stores/workspace'
 import { modelLabel, rentalText } from './common'
 import { Badge, Button, IconButton, Tooltip } from './ui'
 
-const STATUS: Record<QueueItem['status'], { label: string; icon: typeof Clock; tone: string }> = {
+/** `tone` colours the icon, `words` the same state written out (the text tokens keep 4.5:1 in the light theme). */
+const STATUS: Record<QueueItem['status'], { label: string; icon: typeof Clock; tone: string; words?: string }> = {
   waiting: { label: 'Waiting', icon: Clock, tone: 'text-faint' },
-  'paused-here': { label: 'Paused here: runs again on Start', icon: Pause, tone: 'text-warn' },
+  'paused-here': { label: 'Paused here: runs again on Start', icon: Pause, tone: 'text-warn', words: 'text-warn-text' },
   running: { label: 'Running now', icon: LoaderCircle, tone: 'text-accent-text' },
-  done: { label: 'Done', icon: Check, tone: 'text-ok' },
+  done: { label: 'Done', icon: Check, tone: 'text-ok', words: 'text-ok-text' },
   stopped: { label: 'Stopped', icon: Ban, tone: 'text-muted' },
-  failed: { label: 'Failed', icon: CircleAlert, tone: 'text-danger' }
+  failed: { label: 'Failed', icon: CircleAlert, tone: 'text-danger', words: 'text-danger-text' }
+}
+
+/** Once the list has been drawn again: the focus to the first of these that can be pressed. */
+function focusLater(...selectors: string[]): void {
+  whenFocusIsLost(() => {
+    for (const s of selectors) {
+      const el = document.querySelector<HTMLElement>(s)
+      if (el) return el.focus()
+    }
+  })
 }
 
 /** Scrolls the conversation to the request a queued item started, and shows its task in the side panel. */
@@ -53,6 +66,22 @@ export function QueuePanel() {
   const done = items.filter((i) => i.status === 'done').length
   const isRunning = queue.state === 'running'
   const offMachine = !!(rental || cloud)
+
+  // The arrow that was pressed, or the other one when the row has reached the end of the list.
+  const moveRow = async (id: string, delta: number): Promise<void> => {
+    await move(id, delta)
+    const arrow = (d: number): string => `[data-queue-move="${id}:${d}"]:not(:disabled)`
+    focusLater(arrow(delta), arrow(-delta))
+  }
+  const removeRow = async (id: string, at: number): Promise<void> => {
+    await remove(id)
+    const rest = useQueue.getState().queue?.items.filter(queueWaiting) ?? []
+    if (rest.some((r) => r.id === id)) return
+    // The store holds new objects after the change, so the rows are matched by id.
+    const near = rest.find((r) => items.findIndex((x) => x.id === r.id) > at) ?? rest.at(-1)
+    if (near) focusLater(`[data-queue-remove="${near.id}"]`)
+    else whenFocusIsLost(() => window.dispatchEvent(new Event(FOCUS_EVENT)))
+  }
 
   const doStart = async (yes: boolean): Promise<void> => {
     setBusy(true)
@@ -114,8 +143,8 @@ export function QueuePanel() {
         )}
       </div>
       {queue.state === 'paused' && queue.pausedWhy && (
-        <div className="flex items-start gap-1.5 border-t border-border px-3 py-1.5 text-[12.5px] text-warn" role="status">
-          <Pause size={13} className="mt-0.5 shrink-0" />
+        <div className="flex items-start gap-1.5 border-t border-border px-3 py-1.5 text-[12.5px] text-warn-text" role="status">
+          <Pause size={13} className="mt-0.5 shrink-0 text-warn" />
           <span>Paused: {queue.pausedWhy}</span>
         </div>
       )}
@@ -142,7 +171,7 @@ export function QueuePanel() {
           </div>
         </div>
       )}
-      <ol className="max-h-52 overflow-y-auto border-t border-border py-1">
+      <ol className="max-h-[min(13rem,24vh)] overflow-y-auto border-t border-border py-1">
         {items.map((item, i) => {
           const st = STATUS[item.status]
           const Icon = st.icon
@@ -151,13 +180,22 @@ export function QueuePanel() {
           const lastWaiting = movable && !items.slice(i + 1).some(queueWaiting)
           return (
             <li key={item.id} className="group flex items-center gap-2 px-3 py-0.5 text-[13px]" aria-label={`${st.label}: ${item.text}`}>
-              <Tooltip content={item.note ? `${st.label}. ${item.note}` : st.label}>
+              <Tooltip content={st.label}>
                 <span className={cn('shrink-0', st.tone)}>
                   <Icon size={14} className={item.status === 'running' ? 'animate-spin' : undefined} />
                 </span>
               </Tooltip>
-              <span className={cn('min-w-0 flex-1 truncate', queueFinished(item) && 'text-muted')} title={item.text}>
-                {item.text}
+              <span className="min-w-0 flex-1">
+                <span className={cn('block truncate', queueFinished(item) && 'text-muted')} title={item.text}>
+                  {item.text}
+                </span>
+                {/* A waiting request needs no words; anything else says what became of it, and why. */}
+                {item.status !== 'waiting' && (
+                  <span className={cn('block text-[11.5px] break-words', st.words ?? st.tone)} data-testid="queue-status">
+                    {st.label}
+                    {item.note ? `. ${item.note}` : ''}
+                  </span>
+                )}
               </span>
               {!!item.pointed?.length && (
                 <span className="flex max-w-[45%] min-w-0 items-center gap-1 text-[12px] text-faint" title={item.pointed.map((p) => p.label).join(', ')}>
@@ -172,13 +210,13 @@ export function QueuePanel() {
               )}
               {movable && (
                 <span className="flex items-center opacity-60 group-hover:opacity-100 focus-within:opacity-100">
-                  <IconButton label="Move up" disabled={firstWaiting} onClick={() => void move(item.id, -1)}>
+                  <IconButton label="Move up" data-queue-move={`${item.id}:-1`} disabled={firstWaiting} onClick={() => void moveRow(item.id, -1)}>
                     <ChevronUp size={14} />
                   </IconButton>
-                  <IconButton label="Move down" disabled={lastWaiting} onClick={() => void move(item.id, 1)}>
+                  <IconButton label="Move down" data-queue-move={`${item.id}:1`} disabled={lastWaiting} onClick={() => void moveRow(item.id, 1)}>
                     <ChevronDown size={14} />
                   </IconButton>
-                  <IconButton label="Remove from the queue" onClick={() => void remove(item.id)}>
+                  <IconButton label="Remove from the queue" data-queue-remove={item.id} onClick={() => void removeRow(item.id, i)}>
                     <Trash2 size={14} />
                   </IconButton>
                 </span>

@@ -124,7 +124,7 @@ export function PracticePanel({
             ))}
           </div>
           <div className="flex items-center gap-3 text-[13px]">
-            <span className="tabular-nums text-muted">{tasks.length} tasks</span>
+            <span className="tabular-nums text-muted">{tasks.length} {tasks.length === 1 ? 'task' : 'tasks'}</span>
             <div className="flex-1" />
             {next && (
               <span className="min-w-0 truncate font-mono text-[11.5px] text-faint" title="The next task: not solved yet, fewest tries first">
@@ -428,7 +428,7 @@ function Scoreboard({ state, onState }: { state: BatchState; onState: (s: BatchS
                       {run.options.skills && <Badge tone="accent">skills</Badge>}
                     </div>
                     <div className="truncate text-[11.5px] text-muted">
-                      {run.modelName} · {relativeTime(run.createdAt)} · {s.tasksSolved}/{s.tasksScored} tasks solved
+                      {run.modelName} · {relativeTime(run.createdAt)} · {s.tasksSolved}/{s.tasksScored} {s.tasksScored === 1 ? 'task' : 'tasks'} solved
                       {s.medianRounds !== null && <> · median {Math.round(s.medianRounds)} rounds</>}
                       {s.medianMs !== null && <> · {formatDuration(s.medianMs)}</>}
                     </div>

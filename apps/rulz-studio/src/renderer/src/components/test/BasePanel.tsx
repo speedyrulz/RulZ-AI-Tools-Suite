@@ -1,7 +1,7 @@
 import { Grid2x2Plus, Wand2 } from 'lucide-react'
 import { useEffect, useRef } from 'react'
 import { splitFile } from '../../lib/format'
-import { findVariant } from '../../lib/create'
+import { findVariant, slotLabel } from '../../lib/create'
 import { useCatalog } from '../../stores/catalog'
 import { useTests } from '../../stores/tests'
 import { Button, Card } from '../ui'
@@ -83,7 +83,7 @@ export function BasePanel() {
                 <ul className="space-y-0.5">
                   {Object.entries(base.models).map(([slot, file]) => (
                     <li key={slot} title={file}>
-                      <span className="text-faint">{slot}: </span>
+                      <span className="text-faint">{slotLabel(recipe, slot)}: </span>
                       {splitFile(file).name}
                     </li>
                   ))}

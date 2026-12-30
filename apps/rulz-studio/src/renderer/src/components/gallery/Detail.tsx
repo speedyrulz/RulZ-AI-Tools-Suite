@@ -27,20 +27,22 @@ import { extendProblem, isVideoTask } from '@shared/video'
 import { useEffect, useRef, useState } from 'react'
 import { api } from '../../lib/api'
 import { splitFile, cn, formatDateTime, formatSeconds, secondsBetween } from '../../lib/format'
-import { TAB_LABELS, canReseed, visibleTabs } from '../../lib/edit'
+import { TAB_LABELS, canReseed, isEditTab, visibleTabs } from '../../lib/edit'
+import { slotLabel } from '../../lib/create'
 import { detailRows } from '../../lib/gallery'
 import { isWorkflowItem } from '../../lib/workflows'
 import { guard } from '../../lib/notify'
 import { useApp } from '../../stores/app'
 import { useCatalog } from '../../stores/catalog'
 import { useCreate } from '../../stores/create'
-import { useEdit } from '../../stores/edit'
+import { unsentMask, useEdit } from '../../stores/edit'
 import { useGallery } from '../../stores/gallery'
 import { useTests } from '../../stores/tests'
 import { useVideo } from '../../stores/video'
 import { useWorkflows } from '../../stores/workflows'
 import { Badge, Button, Checkbox, ConfirmDialog, Dialog, Input, Spinner, Tooltip } from '../ui'
 import { WorkflowSettingsRows } from '../workflows/ChangedValues'
+import { useMaskQuestion } from '../edit/MaskQuestion'
 import { Compare } from './Compare'
 import { DETAIL_KEYS_HINT, handleDetailKey } from './keys'
 import { NO_ORIGINAL, useOriginal, type Original } from './original'
@@ -48,13 +50,13 @@ import type { WindowItem } from '@shared/ipc'
 
 export function RatingStars({ value, onChange, label = 'Rating' }: { value: number; onChange: (n: number) => void; label?: string }) {
   return (
-    <div role="radiogroup" aria-label={label} className="flex items-center gap-0.5">
+    // plain toggle buttons: the arrow keys here go to the next picture, so this is not a radio group
+    <div role="group" aria-label={label} className="flex items-center gap-0.5">
       {[1, 2, 3, 4, 5].map((n) => (
         <button
           key={n}
           type="button"
-          role="radio"
-          aria-checked={value === n}
+          aria-pressed={value === n}
           aria-label={`${n} star${n === 1 ? '' : 's'}`}
           onClick={() => onChange(value === n ? 0 : n)}
           className="rounded p-1 text-muted transition-colors hover:text-text"
@@ -72,6 +74,7 @@ function TagEditor({ item }: { item: WindowItem }) {
   const addTag = useGallery((s) => s.addTag)
   const removeTag = useGallery((s) => s.removeTag)
   const [text, setText] = useState('')
+  const input = useRef<HTMLInputElement>(null)
   const add = (): void => {
     const t = text.trim()
     setText('')
@@ -83,7 +86,12 @@ function TagEditor({ item }: { item: WindowItem }) {
         {item.tags.map((t) => (
           <Badge key={t}>
             {t}
-            <button aria-label={`Remove tag ${t}`} onClick={() => void removeTag(item.id, t)}>
+            <button aria-label={`Remove tag ${t}`} onClick={() => {
+                void removeTag(item.id, t)
+                // this button goes away with its tag
+                input.current?.focus()
+              }}
+            >
               <X size={12} />
             </button>
           </Badge>
@@ -92,6 +100,7 @@ function TagEditor({ item }: { item: WindowItem }) {
       </div>
       <div className="flex gap-2">
         <Input
+          ref={input}
           aria-label="Add a tag"
           placeholder="Add a tag"
           list="studio-tag-suggestions"
@@ -126,6 +135,7 @@ function Row({ label, children }: { label: string; children: React.ReactNode }) 
 function Settings({ item }: { item: WindowItem }) {
   const t = item.timings
   const byWorkflow = isWorkflowItem(item)
+  const recipe = useCatalog((s) => s.recipes.find((r) => r.id === item.settings.recipeId))
   return (
     <dl className="divide-y divide-border">
       {detailRows(item).map((r) => (
@@ -141,7 +151,7 @@ function Settings({ item }: { item: WindowItem }) {
             <ul className="space-y-0.5">
               {Object.entries(item.settings.models).map(([slot, file]) => (
                 <li key={slot} title={file}>
-                  <span className="text-faint">{slot}: </span>
+                  <span className="text-faint">{slotLabel(recipe, slot)}: </span>
                   {splitFile(file).name}
                 </li>
               ))}
@@ -240,6 +250,7 @@ export function Actions({ item, onClose }: { item: WindowItem; onClose: () => vo
   const variations = useCreate((s) => s.variations)
   const recipes = useCatalog((s) => s.recipes)
   const openEdit = useEdit((s) => s.openWithItem)
+  const mask = useMaskQuestion()
   // A picture a workflow made is redone from the Workflows page: it has no recipe, and no seed this page could change.
   const byWorkflow = isWorkflowItem(item)
   const openWorkflow = useWorkflows((s) => s.openFromItem)
@@ -287,8 +298,17 @@ export function Actions({ item, onClose }: { item: WindowItem; onClose: () => vo
               })
               return
             }
-            applyItem(item)
-            onClose()
+            const use = (): void => {
+              applyItem(item)
+              onClose()
+            }
+            // An edit's settings bring its picture to the Edit page: a painted mask on another one (or under the edit's
+            // own saved mask) would be lost.
+            const task = recipes.find((r) => r.id === item.settings.recipeId)?.task
+            const { source } = useEdit.getState()
+            const keepsMask = item.settings.values.image === source?.ref && (item.sourceItemId ?? null) === source?.itemId && !item.settings.values.mask
+            if (task && isEditTab(task) && !keepsMask && unsentMask(useEdit.getState())) void mask.confirm().then((ok) => ok && use())
+            else use()
           }}
         >
           <Wand2 size={16} />
@@ -358,7 +378,7 @@ export function Actions({ item, onClose }: { item: WindowItem; onClose: () => vo
               key={tab}
               size="sm"
               onClick={() =>
-                void openEdit(item, tab).then((ok) => {
+                void openEdit(item, tab, mask.confirm).then((ok) => {
                   if (ok) onClose()
                 })
               }
@@ -368,6 +388,7 @@ export function Actions({ item, onClose }: { item: WindowItem; onClose: () => vo
           ))}
         </div>
       )}
+      {mask.question}
       <div className="flex flex-wrap gap-2">
         {gated(
           !!targets.imageTournament,

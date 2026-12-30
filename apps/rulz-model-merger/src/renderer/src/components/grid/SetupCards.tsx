@@ -327,8 +327,9 @@ export function PromptsCard() {
   const estimate = estimateSweep(grids, cells, busiest > 0 ? busiest : null)
   const summary = (
     <p className="text-xs text-faint tabular-nums">
-      {sweepSummaryText(columns, down, rows, rowKind)}.{estimate ? ` ${estimateText(estimate)}.` : ''} Each image renders like one image of your
-      workflow, on the GPU or CPU of the ComfyUI server.
+      {rows === 0
+        ? `Type at least one ${rowKind === 'seeds' ? 'seed' : 'prompt'} to see how many images this makes.`
+        : `${sweepSummaryText(columns, down, rows, rowKind)}.${estimate ? ` ${estimateText(estimate)}.` : ''} Each image renders like one image of your workflow, on the GPU or CPU of the ComfyUI server.`}
     </p>
   )
   return (

@@ -457,5 +457,5 @@ export function FileCount() {
   const tasks = useWorkspace((s) => s.tasks)
   const selected = useWorkspace((s) => s.selectedTaskId)
   const n = shownTask(tasks, selected)?.files.length ?? 0
-  return n ? <Badge className="px-1 py-0 text-[10px]">{n}</Badge> : null
+  return n ? <Badge className="px-1 py-0">{n}</Badge> : null
 }

@@ -4,7 +4,7 @@ import { toast } from 'sonner'
 import type { NovelAction, RewriteVariant } from '@shared/novel'
 import { wordCount } from '@shared/novelText'
 import { STALE_PENDING, VARIANT_LABELS, pendingStale, scenePath } from '../../lib/novelRun'
-import { cn } from '../../lib/format'
+import { cn, runningPercent } from '../../lib/format'
 import { sceneOf, useNovel } from '../../stores/novel'
 import { Button, DropdownMenu, IconButton, Input, Select } from '../ui'
 import { BufferBanners } from './Banners'
@@ -75,7 +75,7 @@ export function SceneEditor({ sceneId }: { sceneId: string }) {
           onSelection={(s) => useNovel.getState().setSelection(s)}
         />
       </div>
-      <HistoryDialog path={path} open={historyOpen} onOpenChange={setHistoryOpen} />
+      <HistoryDialog path={path} name={`“${scene.title}”`} open={historyOpen} onOpenChange={setHistoryOpen} />
     </div>
   )
 }
@@ -114,7 +114,7 @@ function Toolbar({ sceneId, empty, hasSelection, disabled, onHistory }: { sceneI
               <PenLine size={14} /> Rewrite <ChevronDown size={12} />
             </Button>
           }
-          items={REWRITE_VARIANTS.map((v) => ({ label: VARIANT_LABELS[v], onSelect: () => run('rewrite', v) }))}
+          items={REWRITE_VARIANTS.map((v) => ({ label: VARIANT_LABELS[v], takesFocus: true, onSelect: () => run('rewrite', v) }))}
         />
         <Button size="sm" disabled={disabled || !hasSelection} title={selTip ?? 'Make the selected text longer'} onClick={() => run('expand')}>
           <Maximize2 size={14} /> Expand
@@ -158,7 +158,7 @@ function Toolbar({ sceneId, empty, hasSelection, disabled, onHistory }: { sceneI
 function GenStrip() {
   const gen = useNovel((s) => s.gen)
   if (!gen) return null
-  const pct = gen.progress !== null ? Math.round(gen.progress * 100) : null
+  const pct = gen.progress !== null ? runningPercent(gen.progress) : null
   const status =
     gen.phase === 'preparing'
       ? 'Preparing the request…'

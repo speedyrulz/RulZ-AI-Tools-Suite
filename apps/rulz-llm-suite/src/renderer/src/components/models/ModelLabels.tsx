@@ -62,7 +62,7 @@ export function FilterSelect({
       value={value}
       onChange={(e) => setFilter(list, filterKey, e.target.value)}
       className={cn(
-        'h-7 min-w-0 rounded-md border bg-panel px-1.5 text-[11px] font-normal normal-case focus:border-accent focus:outline-none',
+        'h-7 min-w-0 rounded-md border bg-panel px-1.5 text-[11px] font-normal normal-case focus:border-accent focus:ring-1 focus:ring-accent focus:outline-none',
         value ? 'border-accent text-text' : 'border-border text-muted',
         className
       )}

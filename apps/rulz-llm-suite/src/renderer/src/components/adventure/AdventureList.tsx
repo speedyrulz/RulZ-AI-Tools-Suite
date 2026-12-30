@@ -1,5 +1,5 @@
 import { MoreHorizontal, Pencil, Plus, Signpost, Trash2 } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { AdventureMeta } from '@shared/adventure'
 import { relativeTime } from '../../lib/format'
 import { useAdventure } from '../../stores/adventure'
@@ -10,7 +10,7 @@ import { ConfirmDialog, NameDialog } from '../writing/common'
 import { NewAdventureDialog } from './NewAdventureDialog'
 import { FOCUS } from './parts'
 
-export function AdventureList() {
+export function AdventureList({ returnTo }: { returnTo?: string } = {}) {
   const list = useAdventure((s) => s.list)
   const loaded = useAdventure((s) => s.listLoaded)
   const opening = useAdventure((s) => s.opening)
@@ -19,6 +19,10 @@ export function AdventureList() {
   const [renaming, setRenaming] = useState<AdventureMeta | null>(null)
   const [deleting, setDeleting] = useState<AdventureMeta | null>(null)
   const store = useAdventure.getState()
+  const back = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    if (!document.activeElement || document.activeElement === document.body) back.current?.focus({ preventScroll: true })
+  }, [])
 
   return (
     <div className="flex h-full flex-col">
@@ -64,7 +68,7 @@ export function AdventureList() {
                     </div>
                     <div className="text-faint">Played {relativeTime(m.updatedAt)}</div>
                   </div>
-                  <Button size="sm" disabled={opening} onClick={() => void store.open(m.id)}>
+                  <Button ref={m.id === returnTo ? back : undefined} size="sm" disabled={opening} onClick={() => void store.open(m.id)}>
                     Open
                   </Button>
                   <DropdownMenu
@@ -74,9 +78,9 @@ export function AdventureList() {
                       </button>
                     }
                     items={[
-                      { label: 'Rename', icon: <Pencil size={14} />, onSelect: () => setRenaming(m) },
+                      { label: 'Rename', icon: <Pencil size={14} />, takesFocus: true, onSelect: () => setRenaming(m) },
                       'sep',
-                      { label: 'Delete', icon: <Trash2 size={14} />, danger: true, onSelect: () => setDeleting(m) }
+                      { label: 'Delete', icon: <Trash2 size={14} />, danger: true, takesFocus: true, onSelect: () => setDeleting(m) }
                     ]}
                   />
                 </div>

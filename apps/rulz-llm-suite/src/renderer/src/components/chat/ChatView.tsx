@@ -7,7 +7,7 @@ import { isPoolChat, useChat } from '../../stores/chat'
 import { useModels } from '../../stores/models'
 import { LogoWordmark } from '../Logo'
 import { ModeReloadBar } from '../models/ModeReloadBar'
-import { DropdownMenu, IconButton, Tooltip } from '../ui'
+import { DropdownMenu, IconButton, Tooltip, useFocusAfter } from '../ui'
 import { exportItems } from './ConversationList'
 import { Composer, type ComposerHandle } from './Composer'
 import { FindBar } from './FindBar'
@@ -34,6 +34,8 @@ export function ChatView() {
   const drag = useFileDrop((files) => void composer.current?.addFiles(files))
   const [editingTitle, setEditingTitle] = useState(false)
   const cancelRename = useRef(false)
+  const titleButton = useRef<HTMLButtonElement>(null)
+  useFocusAfter(editingTitle, () => titleButton.current)
 
   const streamingId = generation && generation.conversationId === current?.id ? generation.messageId : null
 
@@ -49,6 +51,15 @@ export function ChatView() {
     if (el) el.scrollTop = el.scrollHeight
     composer.current?.focus()
   }, [current?.id])
+
+  // A deleted message takes the focus with it: it goes to the message box.
+  const count = useRef({ id: current?.id, n: current?.messages.length ?? 0 })
+  useEffect(() => {
+    const before = count.current
+    count.current = { id: current?.id, n: current?.messages.length ?? 0 }
+    const lost = !document.activeElement || document.activeElement === document.body
+    if (before.id === current?.id && count.current.n < before.n && lost) composer.current?.focus()
+  }, [current?.messages.length])
 
   const dropHint = drag.active && (
     <div className="pointer-events-none absolute inset-3 flex flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-accent bg-bg/85 text-accent-text">
@@ -94,7 +105,7 @@ export function ChatView() {
             }}
           />
         ) : (
-          <button className="min-w-0 truncate text-sm font-medium hover:text-accent-text" onClick={() => setEditingTitle(true)} title="Rename">
+          <button ref={titleButton} className="min-w-0 truncate text-sm font-medium hover:text-accent-text" onClick={() => setEditingTitle(true)} title="Rename">
             {current.title}
           </button>
         )}
@@ -223,8 +234,8 @@ function EmptyState() {
         </div>
       </div>
       {!activeModelId && (
-        <button className="rounded-lg bg-accent px-4 py-2 text-sm font-medium text-accent-fg hover:bg-accent-hover" onClick={() => openPicker()}>
-          Load a model <span className="opacity-70">(Ctrl+L)</span>
+        <button className="rounded-lg bg-accent px-4 py-2 text-sm font-medium text-accent-fg hover:bg-accent-fill-hover" onClick={() => openPicker()}>
+          Load a model <span>(Ctrl+L)</span>
         </button>
       )}
     </div>

@@ -56,8 +56,8 @@ export function ApprovalDialog() {
         <div className="space-y-4 px-5 py-4">
           <p className="text-[16px] font-medium">{req.action}</p>
           {req.risk && (
-            <p className="flex items-start gap-2 rounded-lg border border-warn/40 bg-warn/10 px-3 py-2 text-[13px] text-warn">
-              <ShieldAlert size={16} className="mt-px shrink-0" /> {req.risk}
+            <p className="flex items-start gap-2 rounded-lg border border-warn/40 bg-warn/10 px-3 py-2 text-[13px] text-warn-text">
+              <ShieldAlert size={16} className="mt-px shrink-0 text-warn" /> {req.risk}
             </p>
           )}
           <div>
@@ -65,7 +65,7 @@ export function ApprovalDialog() {
             <Markdown text={req.why} className="text-[13px] text-muted" />
           </div>
           <div>
-            <button className="flex items-center gap-1 text-[13px] text-muted hover:text-text" onClick={() => setDetails(!details)}>
+            <button className="flex items-center gap-1 text-[13px] text-muted hover:text-text" aria-expanded={details} onClick={() => setDetails(!details)}>
               <ChevronDown size={14} className={cn('transition-transform', !details && '-rotate-90')} />
               Show details
             </button>

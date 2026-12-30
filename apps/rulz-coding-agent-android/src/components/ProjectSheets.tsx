@@ -160,7 +160,9 @@ export function NotesSheet({ open, onOpenChange }: { open: boolean; onOpenChange
         title="Discard your changes?"
         footer={
           <>
-            <Button onClick={() => setLeaving(false)}>Keep editing</Button>
+            <Button key="keep" autoFocus onClick={() => setLeaving(false)}>
+              Keep editing
+            </Button>
             <Button
               variant="danger"
               onClick={() => {
@@ -178,15 +180,17 @@ export function NotesSheet({ open, onOpenChange }: { open: boolean; onOpenChange
     )
   }
 
+  const close = (o: boolean): void => (!o && text !== filled.current ? setLeaving(true) : onOpenChange(o))
+
   return (
     <Sheet
       open={open}
-      onOpenChange={(o) => (!o && text !== filled.current ? setLeaving(true) : onOpenChange(o))}
+      onOpenChange={close}
       title="Things to always remember"
       description="Anything I should keep in mind for this project, one per line. I read these before every step."
       footer={
         <>
-          <Button onClick={() => onOpenChange(false)}>Cancel</Button>
+          <Button onClick={() => close(false)}>Cancel</Button>
           <Button
             variant="primary"
             onClick={async () => {

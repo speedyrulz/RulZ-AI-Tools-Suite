@@ -8,6 +8,11 @@ your servers, shows live previews and files every result in a gallery that remem
 
 ## Recent versions
 
+- **0.23.5**: fixes from a second audit of the screens. **Save look** and a painted mask ask before your unsaved work is
+  thrown away. The keyboard focus lands on the next useful control after opening, removing, cancelling and going back,
+  and Enter saves a new look. Settings says what a server address should look like. Model rows show plain names such as
+  Text encoder. Green words and coloured messages are easier to read, and every progress bar has a name for screen
+  readers.
 - **0.23.4**: speed fixes from an audit. With a long queue the window gets only the jobs that changed, not the whole list
   several times a second. The Queue page opens about twice as fast with many batches in the list. The app starts a
   little faster when you made many LoRA tests.

@@ -4,7 +4,10 @@ import { call } from '../lib/api'
 import { GRID_STATUS, cellsDone, cellsToFetch, clampPage, columnValueUnavailable, doneImageKeys, formatDate, gridDims, gridDimsText, hasFailedImages, loraFilesNote, missingImages, pageForGrid, seedText } from '../lib/grid'
 import { viewableVerifications } from '../lib/quantVerify'
 import { addedText } from '../lib/addTo'
-import { pickerLabel, saveGridImageReason, starredCells, validSelection, viewableGrids } from '../lib/results'
+import { addOffReason } from '../lib/addTo'
+import { blindPlan } from '../lib/blind'
+import { ZOOM_PICK, zoomOffReason } from '../lib/zoom'
+import { offNotes, pickerLabel, saveGridImageReason, starredCells, validSelection, viewableGrids } from '../lib/results'
 import { saveGridImage, saveMix } from '../components/results/actions'
 import { shownGridId } from '../lib/blind'
 import { FinishMissingButton } from '../components/grid/FinishMissing'
@@ -148,6 +151,14 @@ function GridResults() {
   const noMix = columnValueUnavailable(job)
   const noSave = saveGridImageReason(job, starredOnly)
   const added = addedText(job, grids)
+  const blind = blindPlan(job, pendingStars[job.id] ?? job.favourites)
+  const off = offNotes([
+    ['Save grid image', done === 0 ? 'No image is ready yet' : noSave],
+    ['Blind pick', blind.kind === 'off' ? blind.reason : null],
+    ['Zoom in', zoomOffReason(grids, job, picks)],
+    ['Add to this sweep', addOffReason(grids, job)],
+    ['Save this mix', noMix ?? (picks.length === 1 ? null : ZOOM_PICK)]
+  ])
 
   return (
     <div className="space-y-5">
@@ -234,6 +245,13 @@ function GridResults() {
         </div>
         {job.error && <p className="mt-3 text-[13px] break-words text-danger-text">{job.error}</p>}
         {added && <p className="mt-3 text-[13px] text-muted">{added}</p>}
+        {off.length > 0 && (
+          <ul className="mt-3 space-y-0.5 text-xs text-muted">
+            {off.map((line) => (
+              <li key={line}>{line}</li>
+            ))}
+          </ul>
+        )}
         <SweepWarnings job={job} className="mt-3" />
         {job.lanes && (
           <div className="mt-3">
@@ -262,7 +280,7 @@ function GridResults() {
         <p className="text-xs text-faint">
           {picks.length === 1
             ? `One cell is picked. Pick a second one to compare${noMix ? '.' : ', or use Save this mix.'}`
-            : 'Pick two cells to compare them here.'}{noMix ? ` ${noMix}` : ''}
+            : 'Pick two cells to compare them here.'}
         </p>
       )}
 

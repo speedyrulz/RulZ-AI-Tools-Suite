@@ -2,6 +2,7 @@ import { ArrowDown, ArrowUp, Plus, X } from 'lucide-react'
 import { useState } from 'react'
 import { draftOfState, moveItem, sameState, stateOfDraft, type StateDraft } from '../../lib/adventure'
 import { useAdventure } from '../../stores/adventure'
+import { ConfirmDialog } from '../remote/ConfirmDialog'
 import { Button, Dialog, Field, IconButton, Input, Textarea } from '../ui'
 
 interface ChoiceDraft {
@@ -41,6 +42,7 @@ export function EditDialog({ nodeId, onClose }: { nodeId: string; onClose: () =>
   const [choices, setChoices] = useState<ChoiceDraft[]>(() => (base?.choices ?? []).map((c) => ({ id: c.id, text: c.text })))
   const [state, setState] = useState<StateDraft>(() => draftOfState(base?.state ?? { inventory: [], stats: {}, flags: [] }))
   const [saving, setSaving] = useState(false)
+  const [asking, setAsking] = useState(false)
 
   if (!base || !node) return null
 
@@ -50,6 +52,13 @@ export function EditDialog({ nodeId, onClose }: { nodeId: string; onClose: () =>
   const stateChanged = !sameState(nextState, base.state)
   const textChanged = text !== base.text
   const changed = textChanged || choicesChanged || stateChanged
+
+  /** Esc, a click outside, the X and Cancel: what was changed is not thrown away without a question. */
+  const leave = (): void => {
+    if (saving) return
+    if (changed) setAsking(true)
+    else onClose()
+  }
 
   const save = async (): Promise<void> => {
     if (!changed) return onClose()
@@ -69,15 +78,16 @@ export function EditDialog({ nodeId, onClose }: { nodeId: string; onClose: () =>
   }
 
   return (
+    <>
     <Dialog
       open
-      onOpenChange={(v) => !v && !saving && onClose()}
+      onOpenChange={(v) => !v && leave()}
       title="Edit passage"
       description="Your edits replace the model’s text. Changed state carries down the passages after this one."
       className="w-[min(680px,calc(100vw-32px))]"
       footer={
         <>
-          <Button variant="ghost" onClick={onClose} disabled={saving}>
+          <Button variant="ghost" onClick={leave} disabled={saving}>
             Cancel
           </Button>
           <Button variant="primary" disabled={saving || !text.trim() || !changed} onClick={() => void save()}>
@@ -147,5 +157,16 @@ export function EditDialog({ nodeId, onClose }: { nodeId: string; onClose: () =>
         </div>
       </div>
     </Dialog>
+    <ConfirmDialog
+      open={asking}
+      title="Discard your changes?"
+      lines={['Your changes to this passage are not saved. If you go on, they are lost.']}
+      confirmLabel="Discard"
+      cancelLabel="Keep editing"
+      variant="danger"
+      onCancel={() => setAsking(false)}
+      onConfirm={onClose}
+    />
+    </>
   )
 }

@@ -232,7 +232,7 @@ export const canRedo = (info: Pick<ChapterInfo, 'state'>): boolean => info.state
 export const canPlanScenes = (info: Pick<ChapterInfo, 'state'>): boolean => info.state !== 'written'
 
 export function writtenNote(info: ChapterInfo): string {
-  return `Chapter ${info.index + 1} already has written scenes; plan the rest in the Editor.`
+  return `Chapter ${info.index + 1} already has written scenes; plan the rest on the Write tab.`
 }
 
 /** The chapters Plan all remaining would plan: not blank, nothing written, no planned scenes, no waiting list. */

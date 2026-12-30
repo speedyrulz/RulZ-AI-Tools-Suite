@@ -1729,7 +1729,10 @@ export class NovelStore {
           const j = await readJournal(p.folder, rel)
           if (j && j.text.replace(/\r\n/g, '\n') !== d.text) throw new EntryGuardError(`${name}'s entry has unsaved edits in the Editor.`, 'journal')
         }
-        await moveToTrash(p.folder, [rel], `Entry "${entryId}"`, undefined, new Date(), guard ? { opId: guard.trashId } : {})
+        // The trash lists it by its name, not by the name of its file.
+        const kept = await readBytes(p.folder, join(p.folder, ...rel.split('/')))
+        const name = kept ? parseEntry(entryId, decodeBytes(kept).text).name : entryId
+        await moveToTrash(p.folder, [rel], `Entry "${name}"`, undefined, new Date(), guard ? { opId: guard.trashId } : {})
         p.hashes.set(lc(rel), '')
         p.entryCache.delete(lc(rel))
         return false

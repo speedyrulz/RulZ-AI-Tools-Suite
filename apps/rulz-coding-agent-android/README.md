@@ -81,7 +81,8 @@ Open or create projects, give tasks, answer questions, add notes, queue tasks an
   task's file changes, then run it again.
 - **Quick prompts**: a row of chips above the message box. **Save** keeps what you typed; tap a chip to put its text
   in the box (added on a new line when the box already has text; nothing is sent). Press and hold a chip, or turn on
-  the pencil, to edit or delete it. One list of up to 30, kept on the phone for every project and computer.
+  the pencil, to edit or delete it (**Undo** brings a deleted one back). One list of up to 30, kept on the phone for every
+  project and computer.
 - **Queue** (needs RulZ Coding Agent 0.29.0): the list button beside the message box adds what you typed to the
   computer's task queue instead of sending it. The **Queue** bar above the box opens the list: each request's state,
   move up or down and remove for the ones that have not started, **Start queue** (with the warning and your yes for a

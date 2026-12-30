@@ -74,11 +74,11 @@ export function Checklist() {
             <span className="flex w-full items-center justify-between gap-2">
               <span className={cn('font-medium', active ? 'text-text' : 'text-body')}>
                 {item.label}
-                {item.status === 'optional' && <span className="font-normal text-faint"> (optional)</span>}
+                {item.status === 'optional' && <span className={cn('font-normal', active ? 'text-muted' : 'text-faint')}> (optional)</span>}
               </span>
               <StatusBadge status={item.status} />
             </span>
-            <span className="text-xs text-faint">{itemCaption(item)}</span>
+            <span className={cn('text-xs', active ? 'text-muted' : 'text-faint')}>{itemCaption(item)}</span>
           </button>
         )
       })}
@@ -94,7 +94,7 @@ export function Checklist() {
         >
           <Inbox size={14} aria-hidden className="text-faint" />
           <span className="min-w-0 flex-1">Other entries</span>
-          <span className="text-xs text-faint tabular-nums">{checklist.otherEntries.length}</span>
+          <span className={cn('text-xs tabular-nums', current === 'other' ? 'text-muted' : 'text-faint')}>{checklist.otherEntries.length}</span>
         </button>
       )}
     </nav>

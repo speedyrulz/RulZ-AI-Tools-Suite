@@ -1,7 +1,7 @@
 import type { Job, ServerConfig, ServerStatus } from '@shared/types'
 import { isVideoTask } from '@shared/video'
 import { AlertTriangle, Film, ListOrdered, Trash2, X } from 'lucide-react'
-import { memo, useEffect, useState } from 'react'
+import { memo, useEffect, useRef, useState } from 'react'
 import { videoTimeLeft } from '../lib/video'
 import { useCatalog } from '../stores/catalog'
 import { FreeMemoryButton } from '../components/FreeMemoryButton'
@@ -12,6 +12,7 @@ import { api } from '../lib/api'
 import { isRentalServer, serverLabel } from '../lib/create'
 import { formatGiB, formatMiB } from '../lib/format'
 import { STATE_LABELS, batchRetry, batchTitle, groupBatches, isActive, isFinished, isRetryable, jobFraction, stateTone, type BatchGroup } from '../lib/jobs'
+import { focusLost } from '../lib/pageKeys'
 import { isRentalId, perHour, rentalName } from '../lib/rental'
 import { useJobs } from '../stores/jobs'
 import { useRental } from '../stores/rental'
@@ -82,10 +83,19 @@ export const JobRow = memo(function JobRow({ job, serverName }: { job: Job; serv
     return () => clearInterval(t)
   }, [running])
   const left = video ? videoTimeLeft(job, now) : null
+  const active = isActive(job)
+  // Cancel goes away with the job's end: the focus goes on to Retry, which takes its place.
+  const row = useRef<HTMLLIElement>(null)
+  const cancelled = useRef(false)
+  useEffect(() => {
+    if (active || !cancelled.current) return
+    cancelled.current = false
+    if (focusLost()) row.current?.querySelectorAll('button')[0]?.focus()
+  }, [active])
   // A finished clip has no thumbnail file: the tile shows a film icon instead.
   const thumb = preview ?? (!video && !thumbFailed && job.state === 'done' && job.resultIds[0] ? api().library.mediaUrl(job.resultIds[0], true) : undefined)
   return (
-    <li className="flex items-center gap-3 rounded-lg border border-border bg-panel-2 p-2">
+    <li ref={row} className="flex items-center gap-3 rounded-lg border border-border bg-panel-2 p-2">
       <div className="flex size-14 shrink-0 items-center justify-center overflow-hidden rounded-md bg-media">
         {thumb ? (
           <img src={thumb} alt="" loading="lazy" decoding="async" onError={() => setThumbFailed(true)} className="size-full object-contain" />
@@ -112,7 +122,9 @@ export const JobRow = memo(function JobRow({ job, serverName }: { job: Job; serv
           {serverName && <span className="text-xs text-faint">{serverName}</span>}
           {left && <span className="text-xs text-muted tabular-nums">{left}</span>}
         </div>
-        {isActive(job) && job.state !== 'waiting' && <ProgressBar value={jobFraction(job)} />}
+        {active && job.state !== 'waiting' && (
+          <ProgressBar value={jobFraction(job)} label={`${workflow ? 'Run' : video ? 'Clip' : 'Picture'} ${job.index + 1} progress`} />
+        )}
         {job.waitReason && job.state === 'waiting' && (
           <p className="flex items-center gap-1.5 text-xs text-warn-text">
             <AlertTriangle size={12} className="shrink-0" />
@@ -122,8 +134,16 @@ export const JobRow = memo(function JobRow({ job, serverName }: { job: Job; serv
         <FreeMemoryButton job={job} />
         {job.error && <JobError text={job.error} />}
       </div>
-      {isActive(job) && (
-        <Button size="sm" variant="ghost" aria-label={`Cancel ${workflow ? 'run' : 'picture'} ${job.index + 1}`} onClick={() => void cancel(job.id)}>
+      {active && (
+        <Button
+          size="sm"
+          variant="ghost"
+          aria-label={`Cancel ${workflow ? 'run' : 'picture'} ${job.index + 1}`}
+          onClick={() => {
+            cancelled.current = true
+            void cancel(job.id)
+          }}
+        >
           <X size={14} />
           Cancel
         </Button>
@@ -135,11 +155,28 @@ export const JobRow = memo(function JobRow({ job, serverName }: { job: Job; serv
 
 function BatchActions({ group, onCancel }: { group: BatchGroup; onCancel: (batchId: string) => Promise<void> }) {
   const again = batchRetry(group.jobs)
+  const actions = useRef<HTMLDivElement>(null)
+  const cancelled = useRef(false)
+  const active = group.active > 0
+  useEffect(() => {
+    if (active || !cancelled.current) return
+    cancelled.current = false
+    if (!focusLost()) return
+    // the batch's own Retry, or (a batch of one has none) the first button of its card
+    const next = actions.current?.querySelectorAll('button')[0] ?? actions.current?.closest('section')?.querySelectorAll('button')[0]
+    next?.focus()
+  }, [active])
   return (
-    <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
+    <div ref={actions} className="flex shrink-0 flex-wrap items-center justify-end gap-2">
       {again && <RetryActions jobs={again.jobs} label={again.label} what="jobs of this batch" />}
-      {group.active > 0 && (
-        <Button size="sm" onClick={() => void onCancel(group.batchId)}>
+      {active && (
+        <Button
+          size="sm"
+          onClick={() => {
+            cancelled.current = true
+            void onCancel(group.batchId)
+          }}
+        >
           Cancel batch
         </Button>
       )}
@@ -155,6 +192,17 @@ export function QueuePage() {
   const cancelAll = useJobs((s) => s.cancelAll)
   const clearFinished = useJobs((s) => s.clearFinished)
   const [confirmAll, setConfirmAll] = useState(false)
+  // Clear finished and Cancel all switch themselves off: the focus goes to the heading of the jobs.
+  const heading = useRef<HTMLHeadingElement>(null)
+  const asked = useRef({ clear: false, all: false })
+  const hasFinished = jobs.some(isFinished)
+  const hasActive = jobs.some(isActive)
+  useEffect(() => {
+    const done = (asked.current.clear && !hasFinished) || (asked.current.all && !hasActive)
+    if (!done) return
+    asked.current = { clear: false, all: false }
+    if (focusLost()) heading.current?.focus()
+  }, [hasFinished, hasActive])
   const recipes = useCatalog((s) => s.recipes)
   const groups = groupBatches(jobs)
   const rentalView = useRental((s) => s.state?.rental ?? null)
@@ -176,13 +224,22 @@ export function QueuePage() {
           ))}
       </div>
       <div className="flex items-center justify-between gap-3">
-        <h2 className="font-[family-name:var(--font-display)] text-lg font-semibold">RulZ Render&apos;s jobs</h2>
+        <h2 ref={heading} tabIndex={-1} className="rounded-md font-[family-name:var(--font-display)] text-lg font-semibold">
+          RulZ Render&apos;s jobs
+        </h2>
         <div className="flex gap-2">
-          <Button size="sm" disabled={!jobs.some(isFinished)} onClick={() => void clearFinished()}>
+          <Button
+            size="sm"
+            disabled={!hasFinished}
+            onClick={() => {
+              asked.current.clear = true
+              void clearFinished()
+            }}
+          >
             <Trash2 size={14} />
             Clear finished
           </Button>
-          <Button size="sm" variant="danger" disabled={!jobs.some(isActive)} onClick={() => setConfirmAll(true)}>
+          <Button size="sm" variant="danger" disabled={!hasActive} onClick={() => setConfirmAll(true)}>
             Cancel all
           </Button>
         </div>
@@ -227,7 +284,10 @@ export function QueuePage() {
         confirmLabel="Cancel all jobs"
         cancelLabel="Keep them"
         danger
-        onConfirm={() => cancelAll()}
+        onConfirm={() => {
+          asked.current.all = true
+          return cancelAll()
+        }}
       >
         Every waiting and running job of RulZ Render is cancelled. Jobs of other programs are not touched.
       </ConfirmDialog>

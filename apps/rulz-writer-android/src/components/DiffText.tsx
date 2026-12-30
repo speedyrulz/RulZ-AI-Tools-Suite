@@ -6,7 +6,7 @@ export function DiffText({ parts }: { parts: DiffPart[] }) {
     p.kind === 'same' ? (
       <span key={i}>{p.text}</span>
     ) : p.kind === 'add' ? (
-      <ins key={i} className="rounded bg-ok/15 text-ok no-underline">
+      <ins key={i} className="rounded bg-ok/15 text-ok-text no-underline">
         {p.text}
       </ins>
     ) : (

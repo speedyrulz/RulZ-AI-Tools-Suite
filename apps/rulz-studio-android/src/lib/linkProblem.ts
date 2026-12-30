@@ -11,7 +11,7 @@ export function linkProblem(state: LinkState, name: string): { title: string; te
         ? { title: `Connecting to ${name}…`, text: '', retry: false }
         : {
             title: `Can't reach ${name}`,
-            text: 'Check that Tailscale is on, here and on the computer, that RulZ Render is running there, and that Phone access is on in its Settings. I keep trying.',
+            text: 'Check that Tailscale is on, here and on the computer, that RulZ Render is running there, and that Phone access is on in its Settings. The app keeps trying.',
             retry: true
           }
     case 'denied':

@@ -74,6 +74,8 @@ interface EditState {
   sourceNote: string | null
   mask: MaskBuffer | null
   maskPainted: boolean
+  /** The mask as it was last sent to a job (or loaded from one): until it is painted on again, nothing of it can be lost. */
+  maskSent: { mask: MaskBuffer; version: number } | null
   /** A stored mask the painter loads when it shows the source (reopening an inpaint). */
   pendingMask: string | null
 
@@ -105,12 +107,15 @@ interface EditState {
   setSource: (info: InputInfo, opts?: { itemId?: string | null; fromRecipeId?: string | null }) => void
   clearSource: (note?: string | null) => void
   /** Opens a gallery picture as the source of a tab. */
-  openWithItem: (item: WindowItem, tab: EditTab) => Promise<boolean>
+  /** `confirm` is asked when the picture is another one and a painted mask would be lost with the old one. */
+  openWithItem: (item: WindowItem, tab: EditTab, confirm?: () => Promise<boolean>) => Promise<boolean>
   /** Opens a file dialog for the source. */
-  openFile: () => Promise<boolean>
+  openFile: (confirm?: () => Promise<boolean>) => Promise<boolean>
   /** Reopens an edit from the gallery: its recipe, settings and stored input pictures. */
   openEditItem: (item: WindowItem) => Promise<boolean>
   markMask: () => void
+  /** The mask as it is now is kept elsewhere. */
+  keptMask: () => void
 
   runCheck: () => Promise<RecipeCheck[] | null>
   scheduleCheck: () => void
@@ -133,6 +138,11 @@ export function setMaskExporter(fn: ((mask: MaskBuffer) => Promise<Uint8Array>) 
 /** For tests: forget the module's timers. */
 export function resetEditModule(): void {
   clearTimeout(checkTimer)
+}
+
+/** A painted mask that no job has: opening another picture would lose it. */
+export function unsentMask(s: Pick<EditState, 'mask' | 'maskPainted' | 'maskSent'>): boolean {
+  return !!s.mask && s.maskPainted && !(s.maskSent?.mask === s.mask && s.maskSent.version === s.mask.version)
 }
 
 export function editRecipe(recipeId: string): RecipeSummary | undefined {
@@ -196,6 +206,7 @@ export const useEdit = create<EditState>()((set, get) => {
     sourceNote: null,
     mask: null,
     maskPainted: false,
+    maskSent: null,
     pendingMask: null,
     checks: null,
     submitting: false,
@@ -303,15 +314,17 @@ export const useEdit = create<EditState>()((set, get) => {
         sourceNote: null,
         pendingMask: null,
         // A new source clears the mask.
-        ...(same ? {} : { mask: mask(info), maskPainted: false })
+        ...(same ? {} : { mask: mask(info), maskPainted: false, maskSent: null })
       })
     },
 
-    clearSource: (note = null) => set({ source: null, mask: null, maskPainted: false, pendingMask: null, fromRecipeId: null, sourceNote: note }),
+    clearSource: (note = null) => set({ source: null, mask: null, maskPainted: false, maskSent: null, pendingMask: null, fromRecipeId: null, sourceNote: note }),
 
-    openWithItem: async (item, tab) => {
+    openWithItem: async (item, tab, confirm) => {
       const info = await guard(() => api().inputs.fromItem(item.id))
       if (!info) return false
+      const same = get().source?.ref === info.ref && get().source?.itemId === item.id
+      if (confirm && !same && !(await confirm())) return false
       const recipes = useCatalog.getState().recipes
       const itemRecipe = recipes.find((r) => r.id === item.settings.recipeId)
       get().setSource(info, { itemId: item.id, fromRecipeId: item.settings.recipeId })
@@ -340,9 +353,11 @@ export const useEdit = create<EditState>()((set, get) => {
       return true
     },
 
-    openFile: async () => {
+    openFile: async (confirm) => {
       const info = await guard(() => api().inputs.pickFile())
       if (!info) return false
+      const same = get().source?.ref === info.ref && get().source?.itemId === null
+      if (confirm && !same && !(await confirm())) return false
       get().setSource(info)
       get().ensureRecipe()
       return true
@@ -399,6 +414,10 @@ export const useEdit = create<EditState>()((set, get) => {
     markMask: () => {
       const m = get().mask
       set({ maskPainted: m ? !m.isEmpty() : false })
+    },
+    keptMask: () => {
+      const m = get().mask
+      set({ maskSent: m ? { mask: m, version: m.version } : null })
     },
 
     runCheck: async () => {
@@ -492,6 +511,8 @@ export const useEdit = create<EditState>()((set, get) => {
           return false
         }
         const res = await api().queue.submit(built.request)
+        // Not when another picture was opened meanwhile: the old mask would only take up memory.
+        if (maskRef && snap.mask && get().mask === snap.mask) set({ maskSent: { mask: snap.mask, version: snap.maskVersion } })
         set({ batchId: res.batchId, seed: seedAfterBatch(built.request.seedMode, seed, built.request.count) })
         return true
       } catch (e) {

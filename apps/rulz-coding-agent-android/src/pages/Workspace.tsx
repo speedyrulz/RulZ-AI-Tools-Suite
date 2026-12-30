@@ -103,7 +103,7 @@ function Header() {
 }
 
 /** Quick switch: the models on the computer, ready ones first, and a way to their settings. */
-function ModelSheet({ open, onOpenChange, current }: { open: boolean; onOpenChange: (open: boolean) => void; current: string }) {
+function ModelSheet({ open, onOpenChange, current, memory }: { open: boolean; onOpenChange: (open: boolean) => void; memory?: string; current: string }) {
   const models = useApp((s) => s.connection.models)
   const update = useApp((s) => s.updateSettings)
   const running = useWorkspace((s) => s.running)
@@ -117,6 +117,7 @@ function ModelSheet({ open, onOpenChange, current }: { open: boolean; onOpenChan
   return (
     <Sheet open={open} onOpenChange={onOpenChange} title="AI model" description={running ? 'You can switch once the task is done.' : undefined}>
       <div className="pb-2">
+        {memory && <p className="px-5 pb-2 text-[13px] text-muted">{memory}</p>}
         {sorted.map((m) => (
           <button
             key={m.id}
@@ -140,7 +141,7 @@ function ModelSheet({ open, onOpenChange, current }: { open: boolean; onOpenChan
                   <RentalBadge model={m} />
                 </span>
               ) : (
-                m.loaded && <span className="block text-[12px] text-ok">Ready{m.loadedContext ? `, ${formatTokens(m.loadedContext)} context` : ''}</span>
+                m.loaded && <span className="block text-[12px] text-ok-text">Ready{m.loadedContext ? `, ${formatTokens(m.loadedContext)} context` : ''}</span>
               )}
             </span>
           </button>
@@ -199,11 +200,12 @@ function ModelLine() {
         <ChevronDown size={12} className="shrink-0" />
         {pct !== null && (
           <span className={cn('shrink-0', pct >= 85 ? 'text-danger-text' : pct >= 60 && 'text-warn-text')}>
-            · memory {pct}% of {formatTokens(context!.size)}
+            {/* The size is left to the model sheet on a narrow phone, so that the model's name has the room. */}
+            · memory {pct}%<span className="max-[439px]:sr-only"> of {formatTokens(context!.size)}</span>
           </span>
         )}
       </button>
-      <ModelSheet open={open} onOpenChange={setOpen} current={id} />
+      <ModelSheet open={open} onOpenChange={setOpen} current={id} memory={pct === null ? undefined : `${pct}% of its ${formatTokens(context!.size)} memory is in use.`} />
     </>
   )
 }
@@ -482,7 +484,7 @@ const ChatItem = memo(function ChatItem({ item, streaming, thinking }: { item: T
         'rounded-lg border px-3 py-2 text-center text-[13px]',
         item.tone === 'error' && 'border-danger/30 bg-danger/10 text-danger-text',
         item.tone === 'warn' && 'border-warn/30 bg-warn/10 text-warn-text',
-        item.tone === 'ok' && 'border-ok/30 bg-ok/10 text-ok',
+        item.tone === 'ok' && 'border-ok/30 bg-ok/10 text-ok-text',
         item.tone === 'info' && 'border-border bg-panel-2 text-muted'
       )}
     >

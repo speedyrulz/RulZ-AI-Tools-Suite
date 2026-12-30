@@ -405,7 +405,8 @@ function jsonCandidates(raw: string): string[] {
   return candidates
 }
 
-function parseReply<T>(raw: string, schema: z.ZodType<T>): Parsed<T> {
+/** `unreadable` is what is said when the reply holds no JSON at all. */
+function parseReply<T>(raw: string, schema: z.ZodType<T>, unreadable = 'The reply is not valid JSON.'): Parsed<T> {
   let firstError = ''
   for (const candidate of jsonCandidates(raw)) {
     let json: unknown
@@ -421,7 +422,7 @@ function parseReply<T>(raw: string, schema: z.ZodType<T>): Parsed<T> {
     const where = issue.path.length > 0 ? `${issue.path.join('.')}: ` : ''
     firstError ||= `The reply has the wrong shape (${where}${issue.message}).`
   }
-  return { ok: false, error: firstError || 'The reply is not valid JSON.' }
+  return { ok: false, error: firstError || unreadable }
 }
 
 export function parseOutlineChapters(raw: string): Parsed<OutlineChaptersReply> {
@@ -552,7 +553,7 @@ function changeOf(item: unknown): UpdateStateChange | null {
 
 /** At most 20 findings, values trimmed, unknown types and empty quote/problem dropped. */
 export function parseCheckReplyResult(raw: string): Parsed<CheckReply> {
-  const parsed = parseReply(raw, lenientReply('findings'))
+  const parsed = parseReply(raw, lenientReply('findings'), "The model's answer could not be read. Run the check again, or pick another model.")
   if (!parsed.ok) return parsed
   const findings = parsed.value.map(findingOf).filter((finding): finding is CheckFinding => finding !== null)
   return { ok: true, value: { findings: findings.slice(0, MAX_FINDINGS) } }

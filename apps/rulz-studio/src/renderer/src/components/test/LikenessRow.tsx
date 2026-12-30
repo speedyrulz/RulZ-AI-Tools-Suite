@@ -225,7 +225,7 @@ export function LikenessRow({ status }: { status: TestStatus }) {
   const finished = p.active === 0 && p.done > 0
 
   if (record && (record.phase === 'waiting' || record.phase === 'queued' || record.phase === 'scoring')) {
-    const pct = record.progress === undefined ? null : Math.round(Math.min(1, Math.max(0, record.progress)) * 100)
+    const pct = record.progress === undefined ? null : Math.min(99, Math.floor(Math.min(1, Math.max(0, record.progress)) * 100 + 1e-9))
     return (
       <div className="space-y-1.5">
         <div className="flex flex-wrap items-center gap-2">
@@ -237,7 +237,7 @@ export function LikenessRow({ status }: { status: TestStatus }) {
         </div>
         {record.phase === 'scoring' && (
           <div className="flex items-center gap-3">
-            {pct !== null && <ProgressBar value={pct / 100} className="max-w-64" />}
+            {pct !== null && <ProgressBar value={pct / 100} label={`Scoring ${status.run.spec.name}`} className="max-w-64" />}
             <span className="text-xs text-muted tabular-nums" aria-live="polite">
               {record.step ?? 'Scoring'}
               {pct !== null ? ` ${pct}%` : ''}

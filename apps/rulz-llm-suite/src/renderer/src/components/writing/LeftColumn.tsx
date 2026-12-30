@@ -42,16 +42,16 @@ function ProjectBar() {
           </button>
         }
         items={[
-          ...projects.slice(0, 8).map((p) => ({ label: p.folder === folder ? `${p.title} (open)` : p.title, disabled: p.folder === folder, onSelect: guard(() => void store.openProject(p.folder)) })),
+          ...projects.slice(0, 8).map((p) => ({ label: p.folder === folder ? `${p.title} (open)` : p.title, disabled: p.folder === folder, takesFocus: true, onSelect: guard(() => void store.openProject(p.folder)) })),
           ...(projects.length ? (['sep'] as const) : []),
-          { label: 'New project…', icon: <Plus size={13} />, onSelect: guard(() => setCreating(true)) },
+          { label: 'New project…', takesFocus: true, icon: <Plus size={13} />, onSelect: guard(() => setCreating(true)) },
           { label: 'Open folder…', icon: <FolderSearch size={13} />, onSelect: guard(() => void pickProjectFolder()) },
           'sep',
-          { label: 'Trash…', icon: <Trash2 size={13} />, onSelect: () => setTrashOpen(true) },
+          { label: 'Trash…', takesFocus: true, icon: <Trash2 size={13} />, onSelect: () => setTrashOpen(true) },
           { label: 'Show in folder', icon: <FolderOpen size={13} />, onSelect: () => folder && void invoke('shell:showItem', folder) },
-          { label: 'Close project', onSelect: guard(() => void store.closeProject()) },
+          { label: 'Close project', takesFocus: true, onSelect: guard(() => void store.closeProject()) },
           'sep',
-          { label: 'Delete project…', icon: <Trash2 size={13} />, danger: true, onSelect: guard(() => setDeleting(true)) }
+          { label: 'Delete project…', takesFocus: true, icon: <Trash2 size={13} />, danger: true, onSelect: guard(() => setDeleting(true)) }
         ]}
       />
       {leaveDialog}

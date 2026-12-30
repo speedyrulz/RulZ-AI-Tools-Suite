@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { cn, formatNumber } from '../lib/format'
+import { cn, counted } from '../lib/format'
 import { chapterHeading, type ManuscriptFormat } from '../lib/manuscript'
 import { useManuscriptExport, type Collected } from '../stores/manuscriptExport'
 import { useProject } from '../stores/project'
@@ -28,7 +28,7 @@ function Summary({ found }: { found: Collected }) {
   if (found.leftOut) lines.push({ text: `Unsent texts of these scenes that are older or from another project are left out: ${found.leftOut}.`, tone: 'text-muted' })
   return (
     <div className="space-y-2">
-      <p className="text-[12.5px] text-faint">{formatNumber(found.words)} words.</p>
+      <p className="text-[12.5px] text-faint">{counted(found.words, 'word')}.</p>
       {lines.map((l) => (
         <p key={l.text} className={cn('text-[13.5px] break-words', l.tone)}>
           {l.text}

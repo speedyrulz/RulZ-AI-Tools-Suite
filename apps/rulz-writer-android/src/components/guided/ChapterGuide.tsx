@@ -24,7 +24,7 @@ import {
 } from '../../lib/guidedPlan'
 import { continuityMark, sceneWhere, stepMark } from '../../lib/guidedScene'
 import { addSceneOps, moveChapterOps, moveSceneOps } from '../../lib/outlineOps'
-import { cn } from '../../lib/format'
+import { cn, counted } from '../../lib/format'
 import { useGuided } from '../../stores/guided'
 import { planBusy, useGuidedPlan } from '../../stores/guidedPlan'
 import { useGuidedScene } from '../../stores/guidedScene'
@@ -205,7 +205,7 @@ export function ChapterGuideScreen() {
             </div>
           ))}
           {plan?.chapters && <ChaptersProposalCard proposal={plan.chapters} />}
-          {noChapters && <p className="py-4 text-center text-[14px] text-faint">No chapters yet. Plan them with the AI, or add them in the Editor.</p>}
+          {noChapters && <p className="py-4 text-center text-[14px] text-faint">{infos.length === 0 ? 'No chapters yet. Plan them with the AI, or add them on the Write tab.' : 'No chapters planned yet. Plan them with the AI, or write them on the Write tab.'}</p>}
           {grouped ? (
             <>
               {grouped.outOfOrder && <p className="rounded-xl border border-border bg-panel-2 p-3 text-[13.5px] text-warn-text">{GUIDED_ACT_ORDER_WARNING}</p>}
@@ -400,7 +400,7 @@ function ChapterCard({
                 <div className="flex items-center">
                   <button className="min-w-0 flex-1 rounded-xl px-3 py-2 text-left active:bg-hover" onClick={() => onScene(scene.id)}>
                     <span className="block truncate text-[15px]">{scene.title}</span>
-                    <span className="block truncate text-[12.5px] text-faint">{[pov, w > 0 ? `${w.toLocaleString('en-US')} words` : null, scene.beats.trim() ? scene.beats.trim().replace(/\s+/g, ' ') : 'No beats yet'].filter(Boolean).join(' · ')}</span>
+                    <span className="block truncate text-[12.5px] text-faint">{[pov, w > 0 ? counted(w, 'word') : null, scene.beats.trim() ? scene.beats.trim().replace(/\s+/g, ' ') : 'No beats yet'].filter(Boolean).join(' · ')}</span>
                     {mark && (
                       <span className="mt-1 flex flex-wrap gap-1.5">
                         <Badge tone={mark.tone}>{mark.label}</Badge>
@@ -425,7 +425,7 @@ function ChapterCard({
                 {loop && summary?.changedSinceApproval && (
                   <div className="px-3 pb-1.5">
                     <Button size="sm" variant="ghost" onClick={() => onEditor(scene.id)}>
-                      Open in the Editor
+                      Open on the Write tab
                     </Button>
                   </div>
                 )}

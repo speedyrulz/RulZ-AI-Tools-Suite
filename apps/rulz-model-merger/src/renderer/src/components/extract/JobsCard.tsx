@@ -1,6 +1,6 @@
 import { Copy, XCircle } from 'lucide-react'
 import { EXTRACT_SUBFOLDER, type ExtractJob } from '@shared/extract'
-import { cn } from '../../lib/format'
+import { cn, runningPercent } from '../../lib/format'
 import {
   DIFFS_NOTE,
   QUANTIZED_NOTE,
@@ -64,7 +64,7 @@ function Result({ job }: { job: ExtractJob }) {
       {out.diffs > 0 && <p className="text-[13px] text-muted">{DIFFS_NOTE}</p>}
       {verify &&
         (verify.ok ? (
-          <p className="text-[13px] text-ok">{verify.text}</p>
+          <p className="text-[13px] text-ok-text">{verify.text}</p>
         ) : (
           <p className="flex items-start gap-2 rounded-lg border border-danger-border bg-danger-bg px-3 py-2 text-[13px] break-words text-danger-text">
             <XCircle size={14} className="mt-0.5 shrink-0" />
@@ -112,7 +112,7 @@ function JobRow({ job, now }: { job: ExtractJob; now: number }) {
             aria-label={extractProgressLabel(job)}
             aria-valuemin={0}
             aria-valuemax={100}
-            aria-valuenow={frac === null ? undefined : Math.round(frac * 100)}
+            aria-valuenow={frac === null ? undefined : runningPercent(frac)}
           >
             <div className={cn('h-full bg-accent transition-[width]', frac === null && 'w-1/3 animate-pulse')} style={frac === null ? undefined : { width: `${frac * 100}%` }} />
           </div>

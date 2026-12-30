@@ -87,7 +87,7 @@ export function Gallery() {
           <IconButton label="Refresh" onClick={() => void reload()}>
             <RefreshCw size={19} className={loading ? 'animate-spin' : undefined} />
           </IconButton>
-          <IconButton label="Filters" active={showFilters || active} onClick={() => setShowFilters((v) => !v)}>
+          <IconButton label="Filters" aria-expanded={showFilters} active={showFilters || active} onClick={() => setShowFilters((v) => !v)}>
             <SlidersHorizontal size={19} className={active ? 'text-accent-text' : undefined} />
           </IconButton>
         </>

@@ -23,7 +23,7 @@ import {
   sumsOf,
   type DiffBlock
 } from '../../lib/diffmap'
-import { cn } from '../../lib/format'
+import { cn, runningPercent } from '../../lib/format'
 import { formatSize } from '../../lib/loraMerge'
 import { formatElapsed } from '../../lib/merge'
 import { combineJobIsActive } from '../../lib/combine'
@@ -143,7 +143,7 @@ function CheckCard({ check, checking, checkError, ready, storedProblem }: { chec
           </dl>
           <CheckIssues problems={check.problems} warnings={check.warnings} />
           {storedProblem && <p className="text-[13px] break-words text-warn-text">{storedProblem}</p>}
-          {check.problems.length === 0 && check.warnings.length === 0 && <p className="text-[13px] text-ok">These files can be compared.</p>}
+          {check.problems.length === 0 && check.warnings.length === 0 && <p className="text-[13px] text-ok-text">These files can be compared.</p>}
         </div>
       )}
     </Card>
@@ -383,7 +383,7 @@ function ResultCard() {
             </div>
           </div>
         )}
-        {notice && <p className={cn('text-[13px] break-words', notice.tone === 'ok' ? 'text-ok' : 'text-warn-text')}>{notice.text}</p>}
+        {notice && <p className={cn('text-[13px] break-words', notice.tone === 'ok' ? 'text-ok-text' : 'text-warn-text')}>{notice.text}</p>}
       </div>
     </Card>
   )
@@ -416,7 +416,7 @@ function JobLine({ job }: { job: DiffJob }) {
               </span>
             )}
           </div>
-          <div className="h-1.5 overflow-hidden rounded-full bg-border" role="progressbar" aria-label={label2} aria-valuemin={0} aria-valuemax={100} aria-valuenow={frac === null ? undefined : Math.round(frac * 100)}>
+          <div className="h-1.5 overflow-hidden rounded-full bg-border" role="progressbar" aria-label={label2} aria-valuemin={0} aria-valuemax={100} aria-valuenow={frac === null ? undefined : runningPercent(frac)}>
             <div className={cn('h-full bg-accent transition-[width]', frac === null && 'w-1/3 animate-pulse')} style={frac === null ? undefined : { width: `${frac * 100}%` }} />
           </div>
         </div>

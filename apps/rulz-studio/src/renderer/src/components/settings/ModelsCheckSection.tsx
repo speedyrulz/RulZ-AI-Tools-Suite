@@ -33,7 +33,7 @@ function ServerReport({ report }: { report: ServerModelsReport }) {
           {rows.map((r) => (
             <li key={`${r.recipeId}/${r.variantId}`} className="flex flex-wrap items-baseline gap-x-3 text-[13px]">
               <span className="font-medium">{r.label}</span>
-              <span className={r.ok ? 'text-ok' : 'text-warn-text'}>{readinessText(r)}</span>
+              <span className={r.ok ? 'text-ok-text' : 'text-warn-text'}>{readinessText(r)}</span>
             </li>
           ))}
         </ul>

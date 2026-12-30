@@ -6,7 +6,7 @@ import { SEARCH_MAX_CHARS } from '@shared/chatSearch'
 import { cn, relativeTime } from '../../lib/format'
 import { useGrowing } from '../../hooks/useGrowing'
 import { useChat } from '../../stores/chat'
-import { Button, Dialog, DropdownMenu, IconButton, Input, Select, type MenuItem } from '../ui'
+import { Button, Dialog, DropdownMenu, IconButton, Input, Select, useFocusAfter, type MenuItem } from '../ui'
 import { ProjectDialog, RenameFolderDialog } from './ProjectDialog'
 import { SearchResults } from './SearchResults'
 
@@ -195,12 +195,12 @@ function FolderSection({
             </button>
           }
           items={[
-            { label: 'Project settings…', icon: <FolderCog size={13} />, onSelect: onSettings },
-            { label: 'Rename', icon: <Pencil size={13} />, onSelect: onRename },
+            { label: 'Project settings…', icon: <FolderCog size={13} />, onSelect: onSettings, takesFocus: true },
+            { label: 'Rename', icon: <Pencil size={13} />, onSelect: onRename, takesFocus: true },
             'sep',
             ...exportItems({ type: 'folder', folder: name }).map((i) => ({ ...i, disabled: !items.length })),
             'sep',
-            { label: 'Delete folder (keeps chats)', icon: <Trash2 size={13} />, onSelect: onRemove, danger: true }
+            { label: 'Delete folder (keeps chats)', icon: <Trash2 size={13} />, onSelect: onRemove, danger: true, takesFocus: true }
           ]}
         />
       </div>
@@ -251,6 +251,8 @@ const ChatRow = memo(function ChatRow({
   const { open, rename, togglePin, duplicate, remove, applyProjectSettings } = useChat.getState()
   const [renaming, setRenaming] = useState(false)
   const cancelRename = useRef(false)
+  const row = useRef<HTMLButtonElement>(null)
+  useFocusAfter(renaming, () => row.current)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [moving, setMoving] = useState(false)
   // The dialogs are only made once one is asked for: most rows never need them. They stay, so that closing one is animated.
@@ -261,19 +263,19 @@ const ChatRow = memo(function ChatRow({
   }
 
   const items: (MenuItem | 'sep')[] = [
-    { label: 'Rename', icon: <Pencil size={13} />, onSelect: () => setRenaming(true) },
+    { label: 'Rename', icon: <Pencil size={13} />, onSelect: () => setRenaming(true), takesFocus: true },
     {
       label: summary.pinned ? 'Unpin' : 'Pin',
       icon: summary.pinned ? <PinOff size={13} /> : <Pin size={13} />,
       onSelect: () => void togglePin(summary.id)
     },
-    { label: 'Move to folder…', icon: <FolderInput size={13} />, onSelect: () => ask(setMoving), disabled: !folders.length },
+    { label: 'Move to folder…', icon: <FolderInput size={13} />, onSelect: () => ask(setMoving), disabled: !folders.length, takesFocus: true },
     ...(hasProject ? [{ label: 'Apply project settings', icon: <FolderCheck size={13} />, onSelect: () => void applyProjectSettings(summary.id) }] : []),
     { label: 'Duplicate', icon: <Copy size={13} />, onSelect: () => void duplicate(summary.id) },
     'sep',
     ...exportItems({ type: 'chat', id: summary.id }),
     'sep',
-    { label: 'Delete', icon: <Trash2 size={13} />, onSelect: () => ask(setConfirmDelete), danger: true }
+    { label: 'Delete', icon: <Trash2 size={13} />, onSelect: () => ask(setConfirmDelete), danger: true, takesFocus: true }
   ]
 
   return (
@@ -309,22 +311,22 @@ const ChatRow = memo(function ChatRow({
           />
         ) : (
           // The click goes on to the row, which opens the chat.
-          <button type="button" aria-current={active ? 'true' : undefined} className="min-w-0 flex-1 cursor-default rounded text-left">
+          <button ref={row} type="button" aria-current={active ? 'true' : undefined} className="min-w-0 flex-1 cursor-default rounded text-left">
             <span className={cn('block truncate text-[13px]', active ? 'text-text' : 'text-text/85')}>{summary.title}</span>
-            <span className="flex items-center gap-1 text-[10.5px] text-faint">
+            <span className={cn('flex items-center gap-1 text-xs', active ? 'text-muted' : 'text-faint group-hover:text-muted')}>
               {generating && <span className="size-1.5 animate-pulse rounded-full bg-accent" />}
               {summary.reOutcome && (
                 <span
                   className={cn(
                     'rounded px-1 font-semibold',
-                    summary.reOutcome === 'solved' ? 'bg-ok/15 text-ok' : summary.reOutcome === 'failed' ? 'bg-danger/15 text-danger' : 'text-accent-text ring-1 ring-accent/40 ring-inset'
+                    summary.reOutcome === 'solved' ? 'bg-ok/15 text-ok-text' : summary.reOutcome === 'failed' ? 'bg-danger/15 text-danger-text' : 'text-accent-text ring-1 ring-accent/40 ring-inset'
                   )}
                   title={`Reverse engineering session (${summary.reOutcome})`}
                 >
                   RE
                 </span>
               )}
-              {age} · {summary.messageCount} msgs
+              {age} · {summary.messageCount} {summary.messageCount === 1 ? 'msg' : 'msgs'}
             </span>
           </button>
         )}
@@ -414,7 +416,7 @@ function MoveDialog({
       }
     >
       <div className="p-5">
-        <Select value={target} onChange={(e) => setTarget(e.target.value)}>
+        <Select autoFocus aria-label="Folder" value={target} onChange={(e) => setTarget(e.target.value)}>
           <option value="">No folder</option>
           {folders.map((f) => (
             <option key={f} value={f}>

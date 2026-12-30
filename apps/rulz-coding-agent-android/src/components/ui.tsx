@@ -1,7 +1,7 @@
 import * as DialogPrimitive from '@radix-ui/react-dialog'
 import * as SwitchPrimitive from '@radix-ui/react-switch'
 import { ArrowLeft, X } from 'lucide-react'
-import { forwardRef, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from 'react'
+import { forwardRef, useRef, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from 'react'
 import { cn } from '../lib/format'
 
 // The computer app's controls, sized for fingers: taller buttons and fields, dialogs as sheets from the bottom.
@@ -114,6 +114,9 @@ export function Switch({
   )
 }
 
+/** The last control outside every sheet that a sheet was opened from: where the focus goes when the opener is gone. */
+let pageOpener: Element | null = null
+
 /** A sheet that slides up from the bottom of the screen (the phone's version of the computer's dialogs). */
 export function Sheet({
   open,
@@ -139,6 +142,28 @@ export function Sheet({
   /** False keeps it open when tapping outside (questions that need an answer). */
   dismissable?: boolean
 }) {
+  // What had the focus before it opened. Read here: a field in the sheet may take the focus before any effect runs.
+  const opener = useRef<Element | null>(null)
+  const wasOpen = useRef(false)
+  if (open !== wasOpen.current) {
+    wasOpen.current = open
+    if (open && typeof document !== 'undefined') {
+      opener.current = document.activeElement
+      if (!opener.current?.closest?.('[role="dialog"]')) pageOpener = opener.current
+    }
+  }
+  /** Radix only gives the focus back to a trigger of its own, which these sheets don't have. */
+  const giveFocusBack = (e: Event): void => {
+    e.preventDefault()
+    if (document.activeElement && document.activeElement !== document.body) return
+    const to = opener.current?.isConnected ? opener.current : pageOpener
+    // A text box would bring up the phone's keyboard.
+    if (!to?.isConnected || to.matches('input, textarea')) return
+    // Another sheet is up: only something inside it may have the focus.
+    const others = Array.from(document.querySelectorAll('[role="dialog"]')).filter((d) => d !== e.target)
+    if (others.length && !others.some((d) => d.contains(to))) return
+    ;(to as HTMLElement).focus()
+  }
   return (
     <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
       <DialogPrimitive.Portal>
@@ -148,6 +173,7 @@ export function Sheet({
             'sheet pb-safe fixed inset-x-0 bottom-0 z-50 flex flex-col border-t border-border bg-panel shadow-[0_30px_80px_-20px_var(--shadow)] focus:outline-none',
             full ? 'pt-safe top-0' : 'max-h-[90dvh] rounded-t-2xl'
           )}
+          onCloseAutoFocus={giveFocusBack}
           onPointerDownOutside={dismissable ? undefined : (e) => e.preventDefault()}
           onInteractOutside={dismissable ? undefined : (e) => e.preventDefault()}
         >
@@ -187,7 +213,7 @@ export function Badge({ children, tone = 'neutral', className }: { children: Rea
     accent: 'bg-accent-soft text-accent-text border-accent/40',
     warn: 'bg-warn/10 text-warn-text border-warn/25',
     danger: 'bg-danger/10 text-danger-text border-danger/30',
-    ok: 'bg-ok/10 text-ok border-ok/25'
+    ok: 'bg-ok/10 text-ok-text border-ok/25'
   }
   return (
     <span className={cn('inline-flex h-6 items-center gap-1 rounded-full border px-2.5 text-[11.5px] font-medium whitespace-nowrap', tones[tone], className)}>{children}</span>

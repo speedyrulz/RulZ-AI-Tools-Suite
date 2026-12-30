@@ -56,8 +56,8 @@ function LpipsInstall() {
         </div>
       )}
       {lpips?.installed && !installing && (
-        <p className="inline-flex items-center gap-1.5 text-[13px] text-ok">
-          <CheckCircle2 size={14} />
+        <p className="inline-flex items-center gap-1.5 text-[13px] text-ok-text">
+          <CheckCircle2 className="text-ok" size={14} />
           lpips {lpips.version ?? ''} installed
         </p>
       )}

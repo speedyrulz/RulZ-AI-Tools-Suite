@@ -10,6 +10,11 @@ export function formatNumber(n: number | null | undefined): string {
   return n.toLocaleString('en-US')
 }
 
+/** "1 word", "2 words". */
+export function counted(n: number, one: string, many = `${one}s`): string {
+  return `${formatNumber(n)} ${n === 1 ? one : many}`
+}
+
 export function relativeTime(ts: number): string {
   const diff = Date.now() - ts
   const min = 60_000

@@ -1,7 +1,7 @@
 import { AlertTriangle, CheckCircle2, Images, Loader2, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { MEASURE_MAX_PROMPTS } from '@shared/quant'
-import { cn } from '../../lib/format'
+import { cn, runningPercent } from '../../lib/format'
 import { formatElapsed } from '../../lib/merge'
 import { formatBytes } from '../../lib/quant'
 import {
@@ -121,7 +121,8 @@ export function VerifySettingsCard() {
             </Button>
           </div>
         </Field>
-        {pe && <p className="text-[13px] text-danger-text">{pe}</p>}
+        {/* Nothing typed yet is not an error: say what to do, in the quiet colour. */}
+        {pe && (form.prompts.every((p) => p.trim() === '') ? <p className="text-[13px] text-muted">Type a prompt to start.</p> : <p className="text-[13px] text-danger-text">{pe}</p>)}
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div>
             <Field label="Seeds" hint="1 to 8 whole numbers, separated by commas.">
@@ -214,8 +215,8 @@ export function VerifyCheckCard() {
             ))}
             <ExtraFiles files={check.extraFiles} />
             {check.issues.every((i) => i.level === 'info') && (
-              <p className="inline-flex items-center gap-1.5 text-[13px] text-ok">
-                <CheckCircle2 size={14} />
+              <p className="inline-flex items-center gap-1.5 text-[13px] text-ok-text">
+                <CheckCircle2 size={14} className="text-ok" />
                 Nothing blocks the verification.
               </p>
             )}
@@ -259,7 +260,7 @@ function VerifyCurrent({ now }: { now: number }) {
           <div className="mt-3">
             <div className="mb-1 flex justify-between text-xs text-muted">
               <span>{verifyStageText(job)}</span>
-              {frac !== null && <span className="tabular-nums">{Math.round(frac * 100)}%</span>}
+              {frac !== null && <span className="tabular-nums">{runningPercent(frac)}%</span>}
             </div>
             <div
               className="h-1.5 overflow-hidden rounded-full bg-border"
@@ -267,7 +268,7 @@ function VerifyCurrent({ now }: { now: number }) {
               aria-label="Verification progress"
               aria-valuemin={0}
               aria-valuemax={100}
-              aria-valuenow={frac === null ? undefined : Math.round(frac * 100)}
+              aria-valuenow={frac === null ? undefined : runningPercent(frac)}
             >
               <div className={cn('h-full bg-accent transition-[width]', frac === null && 'w-1/3 animate-pulse')} style={frac === null ? undefined : { width: `${frac * 100}%` }} />
             </div>
@@ -276,8 +277,8 @@ function VerifyCurrent({ now }: { now: number }) {
         {job.error && <p className="mt-3 text-[13px] break-words text-danger-text">{job.error}</p>}
         {job.status === 'done' && job.result && (
           <div className="mt-3 space-y-3">
-            <p className="inline-flex items-center gap-1.5 text-[13px] font-medium text-ok">
-              <CheckCircle2 size={14} />
+            <p className="inline-flex items-center gap-1.5 text-[13px] font-medium text-ok-text">
+              <CheckCircle2 size={14} className="text-ok" />
               Verified, {seedsText(job.result.samples.length)}
             </p>
             <VerifySummaryTable result={job.result} />

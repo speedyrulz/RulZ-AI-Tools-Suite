@@ -334,7 +334,7 @@ function PracticeList({
           <Switch checked={unsolved} onCheckedChange={setUnsolved} /> Not solved yet
         </label>
         <span className="ml-auto text-[11px] text-faint">
-          {tasks.length} of {data.practice.tasks.length} tasks
+          {tasks.length} of {data.practice.tasks.length} {data.practice.tasks.length === 1 ? 'task' : 'tasks'}
         </span>
       </div>
       <div className="divide-y divide-border rounded-lg border border-border">

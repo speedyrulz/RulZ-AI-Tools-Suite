@@ -5,6 +5,7 @@ import { useGuidedScene } from '../../stores/guidedScene'
 import { DiffText } from '../DiffText'
 import { Badge, Button, Sheet } from '../ui'
 import { Line, useScene } from './SceneSheet'
+import { counted } from '../../lib/format'
 
 /** Every version of the scene: what it came from, words, time; Show makes one the active version; Compare shows a word diff against the active one. */
 export function VersionsSheet() {
@@ -61,7 +62,7 @@ export function VersionsSheet() {
                   {v.id === active && <Badge tone="accent">Shown</Badge>}
                 </div>
                 <p className="text-[12.5px] text-faint">
-                  {[new Date(v.at).toLocaleString(), `${v.words.toLocaleString('en-US')} words`, v.modelId, plan ? `from the plan of ${new Date(plan.at).toLocaleString()}` : null].filter(Boolean).join(' · ')}
+                  {[new Date(v.at).toLocaleString(), counted(v.words, 'word'), v.modelId, plan ? `from the plan of ${new Date(plan.at).toLocaleString()}` : null].filter(Boolean).join(' · ')}
                 </p>
                 {damaged ? (
                   <Line tone="warn">This version could not be read.</Line>

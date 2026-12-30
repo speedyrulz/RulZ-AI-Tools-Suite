@@ -5,7 +5,7 @@ import { practiceScope, triesText } from '@shared/modes'
 import type { BatchState, ReKind, ReOutcome, ReOverview, ReStartRequest } from '@shared/types'
 import { toast } from 'sonner'
 import { invoke } from '../lib/api'
-import { cn, relativeTime } from '../lib/format'
+import { cn, plural, relativeTime } from '../lib/format'
 import { skillsAccess, skillsWanted } from '../lib/skills'
 import { activeModelId, useApp } from '../stores/app'
 import { useLink } from '../stores/link'
@@ -220,6 +220,7 @@ function StartForm({ data, busy, onStart }: { data: ReOverview; busy: boolean; o
       <Field label="Program or folder on the computer">
         <div className="flex gap-2">
           <Input
+            aria-label="Program or folder on the computer"
             className="font-mono text-[13px]"
             value={target}
             placeholder="C:\path\to\program.exe"
@@ -247,7 +248,7 @@ function StartForm({ data, busy, onStart }: { data: ReOverview; busy: boolean; o
       {mode === 'analyse' ? (
         <Field label="What to find out">
           <Chips items={data.goals} value={goal} onPick={setGoal} />
-          <Textarea rows={3} value={goal} onChange={(e) => setGoal(e.target.value)} />
+          <Textarea aria-label="What to find out" rows={3} value={goal} onChange={(e) => setGoal(e.target.value)} />
         </Field>
       ) : (
         <>
@@ -267,14 +268,14 @@ function StartForm({ data, busy, onStart }: { data: ReOverview; busy: boolean; o
             {scope === 'pieces' ? (
               <>
                 <Chips items={data.clonePieces} value={pieces} onPick={setPieces} />
-                <Textarea rows={3} value={pieces} onChange={(e) => setPieces(e.target.value)} />
+                <Textarea aria-label="What to clone" rows={3} value={pieces} onChange={(e) => setPieces(e.target.value)} />
               </>
             ) : (
-              <Textarea rows={2} value={notes} placeholder="Optional: anything to keep, change or leave out" onChange={(e) => setNotes(e.target.value)} />
+              <Textarea aria-label="What to clone" rows={2} value={notes} placeholder="Optional: anything to keep, change or leave out" onChange={(e) => setNotes(e.target.value)} />
             )}
           </Field>
           <Field label="Language" hint="The new code goes in this project.">
-            <Select value={language} onChange={(e) => setLanguage(e.target.value)}>
+            <Select aria-label="Language" value={language} onChange={(e) => setLanguage(e.target.value)}>
               {data.cloneLanguages.map((l) => (
                 <option key={l} value={l}>
                   {l || 'Same as the original'}
@@ -361,6 +362,7 @@ function PracticeList({
       <Field label="Kit folder">
         <div className="flex gap-2">
           <Input
+            aria-label="Kit folder"
             className="font-mono text-[13px]"
             value={kitDraft}
             placeholder="C:\path\to\re-training-kit"
@@ -423,7 +425,7 @@ function PracticeList({
 
           <div className="flex items-center justify-between gap-2">
             <span className="text-[13px] text-faint tabular-nums">
-              {allTasks.length} tasks{family ? ` · only ${family}` : ''}
+              {plural(allTasks.length, 'task')}{family ? ` · only ${family}` : ''}
             </span>
             <Button variant="secondary" disabled={!nextTask || busy} onClick={() => nextTask && onStart(nextTask.id)}>
               <Play size={15} /> Start next task
@@ -449,7 +451,7 @@ function PracticeList({
       {!data.practice.error && allTasks.length > 0 && (
         <div className="space-y-3 pt-1">
           <div className="text-[14px] font-medium">All tasks</div>
-          <Select value={family} onChange={(e) => setFamily(e.target.value)}>
+          <Select aria-label="All tasks, family" value={family} onChange={(e) => setFamily(e.target.value)}>
             <option value="">Every family</option>
             {families.map((f) => (
               <option key={f} value={f}>
@@ -459,7 +461,7 @@ function PracticeList({
           </Select>
           <label className="flex items-center gap-3 text-[14px]">
             <Switch checked={unsolved} onCheckedChange={setUnsolved} /> Only ones not solved yet
-            <span className="ml-auto text-[12px] text-faint tabular-nums">{tasks.length} tasks</span>
+            <span className="ml-auto text-[12px] text-faint tabular-nums">{plural(tasks.length, 'task')}</span>
           </label>
           <div className="divide-y divide-border rounded-xl border border-border">
             {tasks.map((t) => (
@@ -490,7 +492,7 @@ function SessionList({ data }: { data: ReOverview }) {
   if (!data.sessions.length) return <div className="text-[14px] text-muted">No reverse-engineering sessions yet.</div>
   return (
     <div className="space-y-3">
-      <Select value={filter} onChange={(e) => setFilter(e.target.value as ReOutcome | '')}>
+      <Select aria-label="Grade" value={filter} onChange={(e) => setFilter(e.target.value as ReOutcome | '')}>
         <option value="">Every grade</option>
         <option value="solved">Solved</option>
         <option value="partial">Partly solved</option>
@@ -508,7 +510,7 @@ function SessionList({ data }: { data: ReOverview }) {
             <div className="mt-1 text-[14px]">{s.title}</div>
             <div className="truncate font-mono text-[12px] text-muted">{s.target}</div>
             <div className="text-[12px] text-faint">
-              {s.source} · {s.toolRounds} tool rounds
+              {s.source} · {plural(s.toolRounds, 'tool round')}
               {s.practice?.expected !== undefined && s.outcome !== 'solved' ? ` · answered ${s.practice.answer ?? '—'}, expected ${s.practice.expected}` : ''}
             </div>
           </div>

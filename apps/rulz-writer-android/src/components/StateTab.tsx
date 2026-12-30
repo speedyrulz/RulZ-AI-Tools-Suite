@@ -84,11 +84,11 @@ const FactSection = memo(function FactSection({ title, empty, facts, sceneId, ca
           <li key={f.id} className="flex items-start gap-2 text-[14.5px]">
             <span className="min-w-0 flex-1">{factLine(f, bible)}</span>
             {canEnd && (
-              <Button size="sm" variant="ghost" onClick={() => void statePatch(endFactOps(f.id, sceneId))}>
+              <Button size="sm" variant="ghost" aria-label={`End here, ${factLine(f, bible)}`} onClick={() => void statePatch(endFactOps(f.id, sceneId))}>
                 End here
               </Button>
             )}
-            <Button size="sm" variant="ghost" aria-label="Remove this fact" className="text-danger" onClick={() => setRemoving(f.id)}>
+            <Button size="sm" variant="ghost" aria-label={`Remove this fact, ${factLine(f, bible)}`} className="text-danger" onClick={() => setRemoving(f.id)}>
               <Trash2 size={15} />
             </Button>
           </li>
@@ -173,6 +173,8 @@ function StateProposal({ job }: { job: WritingJob }) {
           return (
             <li key={item.key}>
               <button
+                role="checkbox"
+                aria-checked={on}
                 className="flex w-full items-start gap-2.5 rounded-lg border border-border bg-panel-2 p-2.5 text-left"
                 onClick={() =>
                   setPicked((p) => {

@@ -30,7 +30,7 @@ export function Chip({ active, onClick, children, title, disabled, toggle }: { a
       onClick={onClick}
       className={cn(
         'inline-flex h-9 items-center rounded-full border px-3.5 text-[13px] whitespace-nowrap transition-colors disabled:opacity-45',
-        active ? 'border-accent/60 bg-accent-soft text-accent-text' : 'border-border bg-panel-2 text-muted active:bg-hover'
+        active ? 'border-accent/60 bg-panel bg-[linear-gradient(var(--accent-soft),var(--accent-soft))] text-accent-text' : 'border-border bg-panel-2 text-muted active:bg-hover'
       )}
     >
       {children}
@@ -90,10 +90,16 @@ export function NumberInput({
   )
 }
 
-export function ProgressBar({ value, className }: { value: number; className?: string }) {
+/** The percent of running work: rounded down and at most 99, so 100% is never read early (the small addend keeps
+ *  0.29 from reading 28). */
+export const runningPercent = (value: number): number => Math.min(99, Math.floor(Math.max(0, value) * 100 + 1e-9))
+
+/** Drawn only while the work runs; `label` says which work. */
+export function ProgressBar({ value, label, className }: { value: number; label: string; className?: string }) {
+  const pct = runningPercent(value)
   return (
-    <div className={cn('h-1.5 w-full overflow-hidden rounded-full bg-track', className)} role="progressbar" aria-valuenow={Math.round(value * 100)} aria-valuemin={0} aria-valuemax={100}>
-      <div className="h-full rounded-full bg-accent transition-[width]" style={{ width: `${Math.round(Math.min(1, Math.max(0, value)) * 100)}%` }} />
+    <div className={cn('h-1.5 w-full overflow-hidden rounded-full bg-track', className)} role="progressbar" aria-label={label} aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}>
+      <div className="h-full rounded-full bg-accent transition-[width]" style={{ width: `${pct}%` }} />
     </div>
   )
 }

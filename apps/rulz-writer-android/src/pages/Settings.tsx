@@ -142,7 +142,7 @@ function WritingGoal() {
       <Field label="Words a day">
         <div className="flex flex-wrap gap-1.5">
           {GOAL_CHOICES.map((g) => (
-            <Button key={g} size="sm" variant={goal === g ? 'primary' : 'secondary'} onClick={() => void setGoal(g)}>
+            <Button key={g} size="sm" variant={goal === g ? 'primary' : 'secondary'} aria-pressed={goal === g} onClick={() => void setGoal(g)}>
               {g === 0 ? 'Off' : formatNumber(g)}
             </Button>
           ))}
@@ -248,7 +248,7 @@ export function Settings() {
             <Field label="Look">
               <div className="flex flex-wrap gap-1.5">
                 {THEMES.map((t) => (
-                  <Button key={t.value} size="sm" variant={theme === t.value ? 'primary' : 'secondary'} onClick={() => void setTheme(t.value)}>
+                  <Button key={t.value} size="sm" variant={theme === t.value ? 'primary' : 'secondary'} aria-pressed={theme === t.value} onClick={() => void setTheme(t.value)}>
                     {t.label}
                   </Button>
                 ))}
@@ -257,7 +257,7 @@ export function Settings() {
             <Field label="Text size" hint="For writing and reading. Menus keep their size.">
               <div className="flex flex-wrap gap-1.5">
                 {TEXT_SIZES.map((t) => (
-                  <Button key={t.value} size="sm" variant={textSize === t.value ? 'primary' : 'secondary'} onClick={() => void setTextSize(t.value)}>
+                  <Button key={t.value} size="sm" variant={textSize === t.value ? 'primary' : 'secondary'} aria-pressed={textSize === t.value} onClick={() => void setTextSize(t.value)}>
                     {t.label}
                   </Button>
                 ))}
@@ -266,7 +266,7 @@ export function Settings() {
             <Field label="Line spacing">
               <div className="flex flex-wrap gap-1.5">
                 {LINE_SPACINGS.map((t) => (
-                  <Button key={t.value} size="sm" variant={lineSpacing === t.value ? 'primary' : 'secondary'} onClick={() => void setLineSpacing(t.value)}>
+                  <Button key={t.value} size="sm" variant={lineSpacing === t.value ? 'primary' : 'secondary'} aria-pressed={lineSpacing === t.value} onClick={() => void setLineSpacing(t.value)}>
                     {t.label}
                   </Button>
                 ))}

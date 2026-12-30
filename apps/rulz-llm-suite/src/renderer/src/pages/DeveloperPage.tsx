@@ -40,14 +40,15 @@ function CopyButton({ text }: { text: string }) {
   )
 }
 
-function Snippet({ title, code }: { title: string; code: string }) {
+export function Snippet({ title, code }: { title: string; code: string }) {
   return (
     <div className="overflow-hidden rounded-lg border border-border bg-code">
       <div className="flex items-center justify-between border-b border-border px-3 py-1 text-[11px] text-faint">
         {title}
         <CopyButton text={code} />
       </div>
-      <pre className="overflow-x-auto p-3 font-mono text-[11.5px] leading-relaxed">{code}</pre>
+      {/* Reached with Tab, so that the arrow keys can scroll a long line. */}
+      <pre tabIndex={0} role="region" aria-label={title} className="overflow-x-auto p-3 font-mono text-[11.5px] leading-relaxed focus-visible:outline-offset-[-2px]">{code}</pre>
     </div>
   )
 }
