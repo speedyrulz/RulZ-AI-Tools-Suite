@@ -405,7 +405,7 @@ export function AppPage({
 
       {/* Body */}
       <div className="mt-7 grid grid-cols-[minmax(0,1fr)_300px] gap-8">
-        <main className="min-w-0">
+        <div className="min-w-0">
           <p className="max-w-[860px] text-[15px] leading-relaxed text-body">{app.description}</p>
           <ul className="mt-4 mb-6 flex flex-wrap gap-1.5" aria-label="Highlights">
             {app.highlights.map((h) => (
@@ -421,7 +421,7 @@ export function AppPage({
           <div ref={readme} className="rounded-xl border border-border bg-panel px-7 py-6">
             <Readme appId={app.id} onHeadings={setHeadings} />
           </div>
-        </main>
+        </div>
 
         <aside className="space-y-4">
           <SideCard title="Details">

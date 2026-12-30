@@ -57,6 +57,11 @@ describe('an app on the home page', () => {
   })
 })
 
+it('the launcher has one main part, around every page', () => {
+  expect(read('App.tsx').match(/<main /g)).toHaveLength(1)
+  for (const f of ['AppPage', 'HomePage', 'MaintenancePage', 'RentalsPage']) expect(read(`pages/${f}.tsx`), f).not.toContain('<main')
+})
+
 describe('parts', () => {
   it('a progress bar says what it measures and how far it is', async () => {
     const { ProgressBar } = await load('components/ui')
