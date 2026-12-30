@@ -18,7 +18,8 @@ from ..duplicates import ALIKE, IDENTICAL, Group, Member, Request, size_text
 from ..scanner import unparked
 from . import dialogs, theme
 from .bgquery import BackgroundQuery
-from .common import Segmented, button, label, menu_action, plural, show_menu, show_in_explorer
+from .common import (Segmented, alt_left_goes_back, back_key, button, label, menu_action, plural, show_menu,
+                     show_in_explorer)
 from .tilegrid import Section, Tile, TileGrid
 from .worker import FILE_JOBS
 
@@ -192,8 +193,10 @@ class DuplicatesPage(QWidget):
         theme.set_icon(self.back_btn, "back", "text", 18)
         self.back_btn.setProperty("flat", True)
         self.back_btn.setToolTip("Back to Library")
+        self.back_btn.setAccessibleName("Back to Library")
         self.back_btn.setCursor(Qt.PointingHandCursor)
         self.back_btn.clicked.connect(lambda: ctx.navigate(ctx.LIBRARY))
+        alt_left_goes_back(self, self.back_btn.click)
         head.addWidget(self.back_btn)
         head.addWidget(label("Duplicates", "PageTitle"))
         head.addStretch(1)
@@ -237,6 +240,10 @@ class DuplicatesPage(QWidget):
     @property
     def view(self) -> _View:
         return self.views[self.stack.currentIndex()]
+
+    def keyPressEvent(self, e):
+        if not back_key(self, e, self.back_btn.click):
+            super().keyPressEvent(e)
 
     def showEvent(self, e):
         super().showEvent(e)

@@ -524,6 +524,15 @@ class MainWindow(QMainWindow):
         self.pages.setCurrentWidget(page)
         if refresh and (page.dirty or index == self.LIBRARY):
             page.refresh()
+        if refresh:
+            self._focus_grid(index)
+
+    def _focus_grid(self, index: int) -> None:
+        """The arrow keys work in the page's grid at once; else its first button had the focus."""
+        grid = (self.photos.grid if index == self.PHOTOS else self.people.overview.grid if index == self.PEOPLE
+                else self.albums.overview.grid if index == self.ALBUMS else None)
+        if grid is not None and grid.isVisible():
+            grid.setFocus()
 
     def open_viewer(self, photo_ids: list[int], index: int, highlight_face: int | None = None,
                     highlight_person: int | None = None):
