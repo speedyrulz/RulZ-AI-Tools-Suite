@@ -249,6 +249,11 @@ class ManagerTest(unittest.TestCase):
                                {"id": 3, "label": "mqo-v-0123abcd", "start_date": time.time()}]  # not a label this job gives
         self.m._vast_cleanup(rec["id"], rounds=1, wait_s=0)
         self.assertEqual(self.destroyed, [1])
+        self.fake_instances = [{"id": 6, "label": "train", "start_date": time.time()}]
+        rec["vast_label"] = "train"  # the runner refuses such a label, so this machine is somebody else's
+        self.m._vast_cleanup(rec["id"], rounds=1, wait_s=0)
+        self.assertEqual(self.destroyed, [1])
+        rec["vast_label"] = "mqo-mine"
         # Run again was used, and the new run's rental (4) has the same label: 5 is still the old run's.
         new = dict(rec, id="new", status="running", ended=None)
         (self.m.jobs_dir / "new").mkdir()

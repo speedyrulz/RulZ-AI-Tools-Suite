@@ -454,7 +454,7 @@ def run_own(job_path, job, out_dir, *, dry_run=False):
     if rate is None:
         raise OwnError(f"vast.ai did not say what your instance {instance} costs, so the spend limit cannot be kept")
     print(f"Your instance {instance}: {gpu}, ${rate:.3f}/hour; estimate {estimate:.2f} hours, ${rate * estimate:.2f} (limit ${max_cost:.2f})", flush=True)
-    _say_uploads(planned[2])
+    _say_uploads(planned[2], estimate, min(max_hours, max_cost / rate))
     if info.get("actual_status") != "running":
         raise OwnError(f"Your instance {instance} is not running (vast.ai says: {info.get('actual_status') or 'nothing'}). "
                        "Start it on vast.ai first")

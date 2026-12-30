@@ -307,7 +307,8 @@ outside in them (file names, what vast.ai says) has no control characters and ne
   (a file on this PC, or the size Hugging Face or Civitai gives) and the workflow makes images: about twice what a run
   with a 26.28 GB model on an RTX 5090 took, scaled with the size, for a quarter of that size at least. For video
   workflows, unknown sizes and compare jobs it is the older, higher guess; a `recipe` or `build` keeps one hour for the
-  setup. The upload time is never part of it.
+  setup. The upload time is never part of it, and never a reason to refuse a job: a `[mqo] warning:` line says when
+  both together may not fit in the job's limits.
 
 ## Compare jobs: `compare` block, `compare.json`, `result.json`
 
