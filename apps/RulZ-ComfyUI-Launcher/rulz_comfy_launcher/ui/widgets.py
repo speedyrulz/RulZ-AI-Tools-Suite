@@ -187,6 +187,14 @@ def fit_button(button, *texts: str, padding: int = 30):
     button.setMinimumWidth(widest + padding)
 
 
+def fit_spin(spin, least: int = 72):
+    """Keep a number box small, but wide enough for its longest number in the font it is really drawn in."""
+    spin.ensurePolished()   # the style sheet sets the font size
+    widest = max(spin.fontMetrics().horizontalAdvance(spin.textFromValue(v)) for v in (spin.minimum(), spin.maximum()))
+    # 41: border, padding, arrows and the text margin above. 5: what a QLineEdit keeps free around its text and cursor.
+    spin.setMaximumWidth(max(least, widest + 41 + 5))
+
+
 class Card(QFrame):
     """A titled box used for each section of the settings page."""
 

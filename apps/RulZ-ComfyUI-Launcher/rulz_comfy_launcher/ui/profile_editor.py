@@ -15,7 +15,7 @@ from ..model import BACKEND_WINDOWS, BACKEND_WSL, WSL_DEFAULT_DIR, WSL_DEFAULT_P
 from ..options import Catalog
 from . import theme
 from .options_panel import OptionsPanel
-from .widgets import Card, EnvTable, GpuSelector, NoWheelComboBox, NoWheelSpinBox
+from .widgets import Card, EnvTable, GpuSelector, NoWheelComboBox, NoWheelSpinBox, fit_spin
 
 DEFAULT_IDLE_MINUTES = 30   # what ticking "Stop when idle for" starts at
 KEEP_RUNNING_HELP = ("The server keeps running after the launcher closes or crashes. While the launcher is "
@@ -129,7 +129,7 @@ class ProfileEditor(QWidget):
         self.restart_window_minutes.setRange(1, 1440)
         self.restart_window_minutes.setValue(10)
         for spin in (self.restart_max_tries, self.restart_window_minutes):
-            spin.setMaximumWidth(72)
+            fit_spin(spin)
         self.restart_max_tries.setAccessibleName("At most this many restarts")
         self.restart_window_minutes.setAccessibleName("Restarts in this many minutes")
         self.restart_row = QWidget()
@@ -150,7 +150,7 @@ class ProfileEditor(QWidget):
         self.idle_stop_minutes = NoWheelSpinBox()
         self.idle_stop_minutes.setRange(1, 1440)
         self.idle_stop_minutes.setValue(DEFAULT_IDLE_MINUTES)
-        self.idle_stop_minutes.setMaximumWidth(72)
+        fit_spin(self.idle_stop_minutes)
         self.idle_stop_minutes.setEnabled(False)
         self.idle_stop_minutes.setAccessibleName("Stop when idle for this many minutes")
         self.idle_stop_minutes.setToolTip(idle_tip)

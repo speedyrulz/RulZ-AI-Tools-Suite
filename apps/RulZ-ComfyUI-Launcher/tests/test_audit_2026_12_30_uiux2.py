@@ -12,6 +12,7 @@ from rulz_comfy_launcher import alerts
 from rulz_comfy_launcher.model import GPU_SELECT, Profile
 from rulz_comfy_launcher.ui import theme, main_window
 from rulz_comfy_launcher.ui.alerts_ui import AlertsDialog, PhoneAlerts
+from rulz_comfy_launcher.ui.widgets import fit_spin
 from test_audit_2026_12_27_uiux import spoken
 from test_render_guard import rig  # noqa: F401
 from test_control import FakePoller, qapp, two_cards  # noqa: F401
@@ -89,6 +90,18 @@ def test_the_number_boxes_of_a_configuration_show_their_value(window, mode):
         widest = QFontMetrics(spin.font()).horizontalAdvance(str(spin.maximum()))
         margins = spin.lineEdit().textMargins()
         assert spin.lineEdit().width() - margins.left() - margins.right() >= widest, spin.value()
+
+
+@pytest.mark.parametrize("size", [10, 14, 20])
+def test_a_number_box_is_as_wide_as_its_font_needs(qapp, window, size):
+    w = window()
+    spin = w.editor.idle_stop_minutes
+    w.editor.idle_stop.setChecked(True)
+    spin.setStyleSheet(f"font-size: {size}pt;")
+    fit_spin(spin)
+    qapp.processEvents()
+    margins = spin.lineEdit().textMargins()
+    assert spin.lineEdit().width() - margins.left() - margins.right() >= spin.fontMetrics().horizontalAdvance("1440")
 
 
 # -- S2 -------------------------------------------------------------------------
