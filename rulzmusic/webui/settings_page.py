@@ -243,7 +243,7 @@ def build() -> None:
             field.on_value_change(paint_unsaved)
         paint_unsaved()
         look.leave = leave
-        readme.on("click.prevent", lambda: look.go("/readme"))
+        readme.on("click.exact.prevent", lambda: look.go("/readme"))
 
 
 # Quasar shows a <summary> as a plain block: without its arrow a fold-out box looks like ordinary text.
