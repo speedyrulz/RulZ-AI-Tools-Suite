@@ -20,6 +20,8 @@ let win
 const open = (page = 'index.html', o = {}) => {
   const w = new BrowserWindow({ width: 600, height: 400, webPreferences: { preload: path.join(__dirname, 'preload.cjs') }, ...o${BACKGROUND ? ', x: -4000, y: -4000, show: false' : ''} })
   if (${BACKGROUND} && o.show !== false) w.showInactive()
+  // '': a window without a page.
+  if (!page) return w
   if (/^\\w+:/.test(page)) w.loadURL(page).catch(() => {})
   else w.loadFile(page).catch(() => {})
   return w
@@ -184,6 +186,15 @@ ipcMain.handle('exit', () => { process.exit(5) })
   SecondFailsLate: { main: slowServer(4500, HANG_UP, "win = open(); ipcMain.handle('second', () => { open(slow) })"), body: button('Second', "api.call('second')") },
   StaysBlank: { main: "app.whenReady().then(() => { win = open('about:blank') })" },
   NoContent: { main: slowServer(500, NO_CONTENT, 'win = open(slow)') },
+  LoadsNothing: { main: "app.whenReady().then(() => { win = open('') })" },
+  NeverAnswers: { main: slowServer(600_000, HANG_UP, "win = open(''); setTimeout(() => win.loadURL(slow).catch(() => {}), 500)") },
+  // The page comes a while after the window, so the check knows the window before its page.
+  FailsAfterwards: { main: "app.whenReady().then(() => { win = open(''); setTimeout(() => win.loadFile('gone.html').catch(() => {}), 800) })" },
+  LoadsAfterwards: { main: "app.whenReady().then(() => { win = open(''); setTimeout(() => win.loadFile('index.html').catch(() => {}), 800) })", body: '<p>Fine</p><iframe src="no-such-frame.html"></iframe>' },
+  SecondFailsAfterwards: {
+    main: "app.whenReady().then(() => { win = open() })\nipcMain.handle('second', () => { const w = open(''); setTimeout(() => w.loadFile('gone.html').catch(() => {}), 800) })",
+    body: button('Second', "api.call('second')")
+  },
   ThrowsAtStart: { main: "throw new Error('bad start')" },
   OneCopy: {
     main: `
