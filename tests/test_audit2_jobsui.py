@@ -446,10 +446,17 @@ def test_activity_sees_a_vast_run_end_while_it_is_open(new, monkeypatch):
     f = new.frame
     assert isinstance(f, NewFrame)
     f.open_side("activity")
-    assert f.act_vast.text().startswith("1 open run") and f.act_vast_btn.isEnabled()
+    assert f.act_vast.text() == "1 open run: download the captions or destroy its instance."
+    assert f.act_vast_btn.isEnabled()
     runs.clear()
     polls = round(5000 / frame_mod.POLL_MS)
     for _ in range(polls):  # five seconds' worth
         f._poll()
     assert f.act_vast.text() == "No open Caption on vast.ai run." and not f.act_vast_btn.isEnabled()
     assert len(reads) < polls / 2  # not at every look
+
+
+def test_several_open_runs_each_have_an_instance(new, monkeypatch):
+    monkeypatch.setattr(vast, "open_runs", lambda: [{"run_id": "x"}, {"run_id": "y"}])
+    new.frame.open_side("activity")
+    assert new.frame.act_vast.text() == "2 open runs: download the captions or destroy their instances."

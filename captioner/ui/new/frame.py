@@ -954,7 +954,8 @@ class NewFrame(QObject):
                 runs = vast.open_runs()  # the app's own run files: no call to vast.ai
             except Exception:  # noqa: BLE001
                 runs = []
-            self.act_vast.setText(f"{theme.plural(len(runs), 'open run')}: download the captions or destroy the instance."
+            self.act_vast.setText(f"{theme.plural(len(runs), 'open run')}: download the captions or destroy "
+                                  f"{'its instance' if len(runs) == 1 else 'their instances'}."
                                   if runs else "No open Caption on vast.ai run.")
             self.act_vast_btn.setEnabled(bool(runs))
 
