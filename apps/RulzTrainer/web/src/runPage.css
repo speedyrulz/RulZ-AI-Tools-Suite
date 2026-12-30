@@ -4,7 +4,8 @@
    .rp-card, .rp-empty, .rp-small, .rp-seg and .rp-note are also used by Compare, Datasets and the run's other views. */
 
 .rp { display: flex; flex-direction: column; height: 100%; min-height: 0; }
-.rp-missing { padding: var(--space-6); gap: var(--space-4); align-items: flex-start; }
+.rp.rp-missing { display: flex; flex-direction: column; padding: var(--space-6); gap: var(--space-4); align-items: flex-start; }
+.rp-missing .rp-empty { flex: none; align-self: stretch; }
 
 /* ---------- header ---------- */
 .rp-head { flex: none; padding: var(--space-4) var(--space-6) 0; border-bottom: 1px solid var(--border); }
@@ -66,6 +67,8 @@
 .rp-band .rz-ring { display: grid; width: 136px; height: 136px; }
 .rp-band .rz-ring__pct { font: var(--text-comfortable-page-title); letter-spacing: 0; }
 .rp-band[data-state="finished"] .rz-ring__fill { stroke: var(--ok); }
+.rp-line[data-state="finished"] .rz-progress__fill { background: var(--ok); }
+.rp-line[data-state="failed"] .rz-progress__fill { background: var(--warn); }
 .rp-band__wait { width: 96px; height: 96px; }
 .rp-band__wait .rz-icon { width: 40px; height: 40px; }
 .rp-band__text { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; }
@@ -102,7 +105,7 @@
 .rp-banner__t { min-width: 0; display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-line; overflow-wrap: anywhere; }
 .rp-bwrap--tall .rp-banner__t { -webkit-line-clamp: 2; }
 .rp-banner--error { border-color: var(--danger-border); background: var(--danger-bg); color: var(--danger-text); }
-.rp-banner--warn { border-color: var(--warn); background: var(--banner-bg); color: var(--banner-text); }
+.rp-banner--warn { border-color: var(--warn); background: var(--warn-bg); color: var(--warn-text); }
 .rp-banner[data-open] { position: absolute; top: 0; left: 0; right: 0; height: auto; z-index: 20; box-shadow: var(--shadow-menu); }
 .rp-banner[data-open] .rp-banner__t { display: block; }
 
@@ -158,6 +161,7 @@
 .rp-view { position: fixed; inset: 0; z-index: 85; display: flex; flex-direction: column; background: var(--scrim); backdrop-filter: blur(2px); }
 .rp-view__bar { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-3) var(--space-5); background: var(--panel); border-bottom: 1px solid var(--border); font: var(--text-ui); }
 .rp-view__cap { overflow-wrap: anywhere; }
+.rp-view__count { flex: none; white-space: nowrap; }
 .rp-view__stage { position: relative; flex: 1 1 auto; min-height: 0; display: flex; align-items: center; justify-content: center; padding: var(--space-4) 64px; }
 .rp-view__stage img, .rp-view__stage video { max-width: 100%; max-height: 100%; object-fit: contain; border-radius: var(--radius-lg); background: var(--media-bg); }
 .rp-view__nav { position: absolute; top: 50%; transform: translateY(-50%); background: var(--panel); border: 1px solid var(--border-strong); }
@@ -189,6 +193,7 @@
   .rp-head { padding: var(--space-3) var(--space-3) 0; }
   .rp-titlebox { flex: 1 1 100%; }
   .rp-actions { flex: 1 1 100%; }
+  .rp-actions:not(:has(> :not(.rz-menuwrap))) { flex: none; }
   .rp-tabs { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin-top: var(--space-3); }
   .rp-tabs::-webkit-scrollbar { display: none; }
   .rp-line .rz-progress { width: 100%; flex: 1 1 100%; order: 3; }

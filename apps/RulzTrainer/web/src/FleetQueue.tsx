@@ -6,12 +6,15 @@ import { ApiError } from './api'
 import { toast } from './toast'
 import { KeyHolder } from './remoteModel'
 import { AddFleetDialog, ClearFleetQueueDialog } from './FleetDialogs'
+import { RemoveWaitingDialog } from './RunDialogs'
 import { clearBlocked, deltaTo, entryLine, entryName, fleetCalls, groupQueue, refusedText, stepDelta, type FleetEntry, type FleetQueue as Queue } from './fleetQueueModel'
 import type { FleetQueueState } from './useFleetQueue'
 
 export function FleetQueue(props: { state: FleetQueueState; reload: () => void; apply: (q: Queue) => void }) {
   const q = props.state.data
   const [dialog, setDialog] = useState<'add' | 'clear' | null>(null)
+  /** The waiting run whose Remove was pressed (asked first). */
+  const [going, setGoing] = useState<FleetEntry | null>(null)
   const [busy, setBusy] = useState(false)
   const [open, setOpen] = useState(true)
   const [dragging, setDragging] = useState<string | null>(null)
@@ -104,7 +107,7 @@ export function FleetQueue(props: { state: FleetQueueState; reload: () => void; 
                       <span className="rn-qops">
                         <button type="button" className="rz-iconbtn rz-iconbtn--sm" aria-label={`Move ${entryName(e)} up`} title="Move up" disabled={busy || i === 0} onClick={() => q && move(e, stepDelta(q.waiting, g.entries, e.id, -1))}><I.ArrowUp className="rz-icon" aria-hidden /></button>
                         <button type="button" className="rz-iconbtn rz-iconbtn--sm" aria-label={`Move ${entryName(e)} down`} title="Move down" disabled={busy || i === g.entries.length - 1} onClick={() => q && move(e, stepDelta(q.waiting, g.entries, e.id, 1))}><I.ArrowDown className="rz-icon" aria-hidden /></button>
-                        <button type="button" className="rz-iconbtn rz-iconbtn--sm" aria-label={`Remove ${entryName(e)} from the Fleet queue`} title="Remove from the Fleet queue" disabled={busy} onClick={() => remove(e)}><I.Trash className="rz-icon" aria-hidden /></button>
+                        <button type="button" className="rz-iconbtn rz-iconbtn--sm" aria-label={`Remove ${entryName(e)} from the Fleet queue`} title="Remove from the Fleet queue" disabled={busy} onClick={() => setGoing(e)}><I.Trash className="rz-icon" aria-hidden /></button>
                       </span>
                     </li>
                   )
@@ -120,6 +123,7 @@ export function FleetQueue(props: { state: FleetQueueState; reload: () => void; 
           )}
         </div>
       )}
+      {going && <RemoveWaitingDialog name={entryName(going)} queue="Fleet queue" onClose={() => setGoing(null)} onRemove={() => remove(going)} />}
       {dialog === 'add' && <AddFleetDialog queue={q} onRefresh={props.reload} onClose={() => setDialog(null)} onDone={props.apply} />}
       {dialog === 'clear' && <ClearFleetQueueDialog seen={count} onClose={() => setDialog(null)} onChanged={props.reload} onDone={props.apply} />}
     </section>

@@ -82,6 +82,7 @@ The newest versions in short. The boxes under the table hold the details and eve
 
 | Version | What changed |
 | --- | --- |
+| 5.35.1 | Fixes to the screens: removing a waiting run asks first, the keyboard keeps its place when a page changes, and colours that said the wrong thing. |
 | 5.35.0 | **Workflows: a rented machine that is far too slow is replaced.** A training no longer uses up its paid hours on the download of the model. |
 | 5.34.0 | NoRA: two new ways to start and train a LoRA, off by default. They need a much lower learning rate. |
 | 5.33.1 | The ComfyUI likeness node keeps its body model on the GPU for a whole batch instead of moving it for each picture. |
@@ -140,6 +141,12 @@ The newest versions in short. The boxes under the table hold the details and eve
 
 <details><summary>Details of 5.x and 4.170</summary>
 
+- **5.35.1: fixes from a UI and UX audit.**
+  - Removing one waiting run, from this PC's queue or the Fleet queue, asks first. It was gone at one click before.
+  - A page opens at its top, and the keyboard goes on from it. The browser tab no longer keeps the name of a run you left.
+  - On GPUs, an instance that trains is green and an idle one is grey. A key that is set is green, and warnings are amber.
+  - A finished run's bar is green on every view. A run's settings show a list as plain values.
+  - On a phone, the open view of a run is always in sight, and the picture viewer's counter stays on one line.
 - **5.35.0: Workflows: a rented machine that is far too slow is replaced.**
   - The Trainer measures how fast a rented machine downloads the model. A download gets 10 minutes plus the time it takes at 20 MB/s, and
     never more than half of the hours you approved. A short pause does not count against the machine.

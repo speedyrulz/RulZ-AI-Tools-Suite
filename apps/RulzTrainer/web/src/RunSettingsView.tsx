@@ -35,6 +35,7 @@ export function valueText(v: unknown): string {
   if (typeof v === 'boolean') return v ? 'on' : 'off'
   if (typeof v === 'number') return Number.isInteger(v) ? v.toLocaleString('en-US') : String(Number(v.toPrecision(6)))
   if (typeof v === 'string') return v === '' ? '(empty)' : v
+  if (Array.isArray(v) && v.every((x) => x === null || typeof x !== 'object')) return v.length ? v.map(valueText).join(', ') : '(empty)'
   return JSON.stringify(v)
 }
 
@@ -100,7 +101,7 @@ export function RunSettingsView({ id, state }: { id: string; state: string }) {
             {shown.filter((r) => r.section === sec).map((r) => (
               <div key={r.key} className={`rs-row${r.changed ? ' rs-row--changed' : ''}`}>
                 <dt title={r.key}>{r.label}</dt>
-                <dd className="rz-tnum">{r.value}{r.changed && r.def ? <span className="rz-faint"> (default {r.def})</span> : null}</dd>
+                <dd className="rz-tnum">{r.value}{r.changed && r.def ? <span className="rz-faint"> (default: {r.def === '(empty)' ? 'empty' : r.def})</span> : null}</dd>
               </div>
             ))}
           </dl>

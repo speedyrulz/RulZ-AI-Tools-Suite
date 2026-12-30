@@ -388,7 +388,7 @@ export function racerRows(race: RaceState | null | undefined, running: boolean):
 }
 
 /** The line over the race: round, who is left, who won, or what to do at a relay pick. */
-export function raceNote(race: RaceState): string {
+export function raceNote(race: RaceState, running = true): string {
   const names = race.names ?? []
   const est = race.estimate?.total
   const last = (race.history ?? [])[(race.history ?? []).length - 1]
@@ -396,7 +396,7 @@ export function raceNote(race: RaceState): string {
     return `Relay round ${last?.round ?? race.round} is over: look at its probe pictures, then press Continue from on the racer everyone goes on from${last?.final ? ' (the last round: your pick is the run\'s LoRA)' : ''}. ${race.awaiting} scored highest and leads if you do not pick in time.`
   }
   if (race.winner && race.follow) return `${race.winner} won the relay's last round; its LoRA is the run's.`
-  if (race.winner) return `${race.winner} won; it trains on to the end.`
+  if (race.winner) return running ? `${race.winner} won; it trains on to the end.` : `${race.winner} won.`
   if (race.follow) return `Relay round ${race.round}: everyone continues from ${race.leader || 'the round winner'} after each round${est ? `, ${groupInt(est)} steps in all` : ''}.`
   return `Round ${race.round}: ${(race.alive ?? []).length} of ${names.length} configurations left${est ? `, about ${groupInt(est)} steps in all` : ''}.`
 }

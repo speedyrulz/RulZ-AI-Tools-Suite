@@ -139,11 +139,19 @@ function Palette() {
     list.current?.querySelector<HTMLElement>('[aria-selected="true"]')?.scrollIntoView?.({ block: 'nearest' })
   }, [at, flat])
 
+  // Search opened from nowhere gives the focus back to nothing: the keyboard then goes on from the page it led to, unless
+  // the page has put the focus somewhere itself (a setting it jumped to)
+  const keepPlace = () => {
+    window.setTimeout(() => {
+      if (!document.activeElement || document.activeElement === document.body) document.getElementById('rz-main')?.focus({ preventScroll: true })
+    }, 0)
+  }
   const run = (a: SearchAction) => {
     closeSearch()
     switch (a.kind) {
       case 'nav':
         navigate(a.href)
+        keepPlace()
         return
       case 'run':
         navigate(runHref(a.id))
@@ -156,7 +164,7 @@ function Palette() {
         return
       case 'setting':
         // a setting with no control here (or no Train data) opens its text
-        void go(a.key).then((ok) => { if (!ok) openSetting(a.key, searchOpener) })
+        void go(a.key).then((ok) => { if (ok) keepPlace(); else openSetting(a.key, searchOpener) })
     }
   }
   const onKey = (e: React.KeyboardEvent) => {
