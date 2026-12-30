@@ -330,6 +330,17 @@ def test_generating_over_an_edited_checklist_asks_first(web):  # noqa: F811
 
 # ---- the same fault in sibling places --------------------------------------------------------------------------
 
+def test_nothing_can_be_typed_in_a_checklist_that_is_being_replaced(web):  # noqa: F811
+    api = generated(web, "first")
+    api.answers["POST /api/rubric"] = ["hold"]
+    press(web, ".desc-row:first-child .d-gen")
+    route = api.held("POST /api/rubric")
+    assert not web.locator(".r-rubric").first.is_editable()
+    api.reply(route, (400, {"detail": "no"}))
+    web.wait_for_function("() => !document.querySelector('.r-rubric').readOnly")
+    assert web.locator(".r-rubric").first.is_editable()
+
+
 def test_a_confirmed_generate_that_fails_gives_the_keyboard_back(web):  # noqa: F811
     api = generated(web, "as written")
     web.locator(".r-rubric").first.fill("edited by hand")

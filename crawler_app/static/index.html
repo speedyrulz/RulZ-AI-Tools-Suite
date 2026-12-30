@@ -954,7 +954,7 @@
     r.seq++;  // an older generation that finishes late is ignored
     r.genBtn.disabled = false;
     r.genBtn.textContent = "Generate checklist";
-    r.prompt.readOnly = false;
+    r.prompt.readOnly = r.rubric.readOnly = false;
   }
 
   async function generate(r) {
@@ -965,7 +965,8 @@
     const had = [r.genBtn, r.askOk, document.body].includes(document.activeElement);  // askOk: confirmed, then hidden
     r.genBtn.disabled = true;
     r.genBtn.textContent = "Generating…";
-    r.prompt.readOnly = true;  // the checklist is for this description: it cannot change while the model writes it
+    // The checklist is for this description, and it replaces the old one: what is typed in either meanwhile would be lost.
+    r.prompt.readOnly = r.rubric.readOnly = true;
     try {
       const res = await api("/api/rubric", { method: "POST", body: JSON.stringify({ prompt }) });
       if (seq !== r.seq || !rows.includes(r)) return;  // a saved checklist was used meanwhile, or the row removed: it wins
@@ -976,7 +977,7 @@
       if (seq === r.seq) {
         r.genBtn.disabled = false;
         r.genBtn.textContent = "Generate checklist";
-        r.prompt.readOnly = false;
+        r.prompt.readOnly = r.rubric.readOnly = false;
         if (had) refocus(r.genBtn);  // after a failure; a checklist that came has the keyboard already
       }
     }
