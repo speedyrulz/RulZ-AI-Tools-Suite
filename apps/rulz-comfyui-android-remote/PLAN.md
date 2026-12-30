@@ -313,7 +313,7 @@ dumped as text and reviewed, so rule changes show up as diffs.
   nodes, grouped by stage in multi-stage workflows.
 - Canvas order: columns left to right (a new column starts 200 px to the right of the last one's
   start), top to bottom within a column; subgraph interiors by their instance, then inside.
-- Controls: seed (dice, after-run mode with 🔒 fixed, "use last run's value"), slider plus exact
+- Controls: seed (dice, after-run mode with a lock on fixed, "use last run's value"), slider plus exact
   entry for short ranges (up to 100 for floats, 200 for integers), steppers otherwise, size with
   swap and aspect lock, prompt box with a full-screen editor, model picker by folder with search,
   media card (photo picker or document picker upload, or a thumbnail grid of server inputs), image

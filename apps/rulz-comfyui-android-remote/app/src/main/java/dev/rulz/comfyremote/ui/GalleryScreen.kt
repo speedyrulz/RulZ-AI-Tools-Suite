@@ -117,7 +117,7 @@ fun GalleryScreen(vm: AppViewModel, workflowId: String?) {
                 } else if (gallery.jobs.isNotEmpty()) {
                     item(span = wide) {
                         Text(
-                            "${gallery.jobs.size} jobs. The server keeps a limited history; older jobs are gone from this list, their saved files are not.",
+                            galleryFooter(gallery.jobs.size),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(8.dp),

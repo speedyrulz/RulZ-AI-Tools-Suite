@@ -161,7 +161,7 @@ private fun SavedServersCard(state: ServerState, openRuns: Int, onConnect: (Stri
             Text("Saved servers", style = MaterialTheme.typography.titleMedium)
             if (openRuns > 0) {
                 Text(
-                    "Switching stops following the $openRuns run${if (openRuns == 1) "" else "s"} in progress. They keep running on their server.",
+                    switchWarning(openRuns),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.tertiary,
                 )
