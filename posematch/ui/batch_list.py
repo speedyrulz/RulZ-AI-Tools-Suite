@@ -68,6 +68,7 @@ class Item:
     asked     the person being matched again, None when none is.
     unreached the batch ended before this input, so it gets no row.
     note      what went wrong when matching another person.
+    saved     the matches of this input that a save has written, so they are not lost with the app.
     """
 
     path: str
@@ -78,6 +79,7 @@ class Item:
     asked: int | None = None
     unreached: bool = False
     note: str = ""
+    saved: set[tuple[int, str, bool]] = field(default_factory=set)
 
 
 def _same(path: str) -> str:

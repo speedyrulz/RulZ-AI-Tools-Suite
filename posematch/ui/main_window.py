@@ -376,16 +376,24 @@ class MainWindow(QMainWindow):
         self._sync_clear_button()
 
     def _ask_quit(self) -> None:
-        """Quitting stops a running batch, and its matches live only in the Batch window: ask first."""
+        """A batch's matches live only in the Batch window: ask before quitting stops a running one,
+        or loses picks of an ended one that were not saved."""
         if self.isMinimized():
             self.showNormal()  # (closed from the taskbar: the question has to be seen)
         if self.quit_dialog is not None:
             return
-        dialog = ConfirmDialog(
-            "Stop the batch and quit?",
-            "A batch is still running. Quitting stops it, and the matches you have not saved are lost.",
-            "Stop and quit", danger=True, parent=self,
-        )
+        if self.batch_window.running:
+            dialog = ConfirmDialog(
+                "Stop the batch and quit?",
+                "A batch is still running. Quitting stops it, and the matches you have not saved are lost.",
+                "Stop and quit", danger=True, parent=self,
+            )
+        else:
+            dialog = ConfirmDialog(
+                "Quit without saving the batch?",
+                f"{self.batch_window.unsaved_words()} Quitting loses them.",
+                "Quit without saving", danger=True, parent=self,
+            )
         dialog.accepted.connect(self._quit_anyway)
         self._adopt_dialog("quit_dialog", dialog)
         dialog.open()
@@ -395,7 +403,8 @@ class MainWindow(QMainWindow):
         self.close()
 
     def closeEvent(self, event) -> None:  # noqa: N802
-        if self.batch_window is not None and self.batch_window.running and not self._quit_confirmed:
+        batch = self.batch_window
+        if batch is not None and not self._quit_confirmed and (batch.running or batch.unsaved_words()):
             event.ignore()  # before anything is shut down
             self._ask_quit()
             return
