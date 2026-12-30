@@ -309,7 +309,7 @@ def build_plan(an: dict, sel: dict, bucket_name: str, user: str, pin: bool = Tru
             add({"dest": f"ComfyUI/custom_nodes/{p['name']}/", "kind": "local_pack", "source": p["local_path"],
                  "real_source": os.path.realpath(p["local_path"]), "size": sum(os.path.getsize(f) for f, _ in files),
                  "files": len(files), "skipped_files": skipped, "pack": p["name"]})
-            warnings.append(f"{p['name']}: no git remote, its folder ({len(files)} files, {skipped} skipped: "
+            warnings.append(f"{p['name']}: no git remote, its folder ({len(files)} file{'' if len(files) == 1 else 's'}, {skipped} skipped: "
                             "secrets, .git*, symlinks leaving the folder) is uploaded to the bucket")
 
     script = install_script(packs, pin)

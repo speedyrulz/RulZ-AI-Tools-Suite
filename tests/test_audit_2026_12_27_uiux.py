@@ -67,10 +67,10 @@ out.names = [...names($('models').tBodies[0]), ...names($('packs').tBodies[0])];
 
 def test_a_changed_token_never_keeps_the_old_accounts_name():
     out = run_page(LOGIN)
-    assert out["first"] == "logged in as alice"
+    assert out["first"] == "Logged in as alice"
     assert out["typing"] == ["Token changed: press Check login.", "dim"]
     assert out["lateAnswer"] == "Token changed: press Check login."
-    assert out["last"] == ["logged in as carol", "ok"]
+    assert out["last"] == ["Logged in as carol", "ok"]
 
 
 def test_a_builds_progress_stays_while_the_next_workflow_is_chosen():
