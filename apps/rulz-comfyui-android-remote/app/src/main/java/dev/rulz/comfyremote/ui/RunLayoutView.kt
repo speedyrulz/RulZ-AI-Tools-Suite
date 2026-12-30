@@ -248,14 +248,14 @@ private fun FieldView(item: FieldItem, section: SectionKind, state: RunUiState, 
                 }
             Control.BOOLEAN -> {}
             Control.COMBO -> ComboField(field, item.label, value, set)
-            Control.MODEL -> ModelField(field, value, set)
-            Control.MEDIA -> MediaField(controller, field, value, images, state.uploading != null, set)
+            Control.MODEL -> ModelField(field, item.label, value, set)
+            Control.MEDIA -> MediaField(controller, field, item.label, value, images, state.uploading != null, set)
             Control.IMAGE_BATCH -> {
                 // Read straight from the stored list: parsing the whole workflow on every keystroke is slow.
                 val queueKey = ImageBatch.queueKey(field.key.graph, field.key.nodeId)
                 val stored = state.values[queueKey] ?: state.baseWorkflow?.let { WorkflowEditor.valueOf(it, queueKey) }
                 val queue = (stored as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content }
-                ImageBatchField(controller, field, value, queue, images, state.uploading != null)
+                ImageBatchField(controller, field, item.label, value, queue, images, state.uploading != null)
             }
             Control.READ_ONLY ->
                 Text(

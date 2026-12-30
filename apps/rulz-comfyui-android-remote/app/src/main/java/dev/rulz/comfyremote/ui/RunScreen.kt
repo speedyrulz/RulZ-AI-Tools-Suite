@@ -23,6 +23,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -91,6 +96,7 @@ fun RunScreen(vm: AppViewModel, path: String) {
     val session by vm.session.collectAsStateWithLifecycle()
     val controller = remember(path, session) { vm.controller(path) }
     var menu by remember { mutableStateOf(false) }
+    var resettingLayout by rememberSaveable(path) { mutableStateOf(false) }
     // Prompt id and position in that run's results. The results themselves are too large to save.
     var viewing by rememberOverlay<Pair<String, Int>>(path)
 
@@ -108,8 +114,8 @@ fun RunScreen(vm: AppViewModel, path: String) {
                                 controller.resetAll()
                                 menu = false
                             })
-                            DropdownMenuItem(text = { Text("Reset layout (pins, hidden, names)") }, onClick = {
-                                controller.resetLayout()
+                            DropdownMenuItem(text = { Text("Reset layout (pins, hidden, names, moves)") }, onClick = {
+                                if (!controller.state.value.prefs.isEmpty) resettingLayout = true
                                 menu = false
                             })
                             DropdownMenuItem(text = { Text("Past results of this workflow") }, enabled = controller.workflowId != null, onClick = {
@@ -136,10 +142,23 @@ fun RunScreen(vm: AppViewModel, path: String) {
         val shared by vm.shared.collectAsStateWithLifecycle()
         val resolver = LocalContext.current.contentResolver
         val open = rememberSaveable(path, saver = listSaver(save = { it.toList() }, restore = { it.toMutableStateList() })) { mutableStateListOf<String>() }
+        // What just happened is said below the live card, which may be far above where the user is.
+        val list = rememberLazyListState()
+        val messages = listOfNotNull(state.info, state.queueError, state.notice)
+        var seen by rememberSaveable(path) { mutableStateOf(ArrayList<String>()) }
+        LaunchedEffect(messages) {
+            val new = messages.any { it !in seen }
+            seen = ArrayList(messages)
+            if (new) {
+                withFrameNanos {} // the list takes the new item in first
+                // Not when it is already in sight: that would push the live card away for nothing.
+                if (list.layoutInfo.visibleItemsInfo.none { it.index == 1 }) list.animateScrollToItem(1)
+            }
+        }
         // The window is not resized for the keyboard (edge to edge), so the list makes room itself;
         // otherwise a value in the lower half of the screen is typed into unseen. The bottom bar's
         // height is counted as used first, so only what the keyboard covers beyond it is added.
-        LazyColumn(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding(), contentPadding = PaddingValues(bottom = 24.dp)) {
+        LazyColumn(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding(), state = list, contentPadding = PaddingValues(bottom = 24.dp)) {
             item(key = "live") {
                 val runs by runsFlow.collectAsStateWithLifecycle(remember(controller) { controller.state.value.runs })
                 val preview by controller.preview.collectAsStateWithLifecycle()
@@ -150,6 +169,7 @@ fun RunScreen(vm: AppViewModel, path: String) {
                     Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
                         Row(Modifier.padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                             Text(info, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f).padding(vertical = 8.dp))
+                            if (state.canUndo) TextButton(onClick = controller::undo) { Text("Undo") }
                             TextButton(onClick = controller::dismissInfo) { Text("OK") }
                         }
                     }
@@ -229,6 +249,12 @@ fun RunScreen(vm: AppViewModel, path: String) {
             if (state.warnings.isNotEmpty()) item(key = "warnings") { Warnings(state.warnings) }
         }
     }
+    if (resettingLayout && controller != null) {
+        ConfirmDialog(
+            "Reset the layout?", "Your pins, hidden items, new names and moved items for this workflow are removed. Values stay.",
+            "Reset layout", "Keep layout", onConfirm = controller::resetLayout, onDismiss = { resettingLayout = false },
+        )
+    }
     viewing?.let { (id, index) ->
         val items = remember(id, controller) { ResultItem.from(controller?.state?.value?.runs?.firstOrNull { it.progress.promptId == id }?.progress?.outputs.orEmpty()) }
         ResultViewer(vm, items, index) { viewing = null }
@@ -273,9 +299,9 @@ private fun RunBar(vm: AppViewModel, controller: RunController) {
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text("Runs", style = MaterialTheme.typography.labelLarge)
-            OutlinedButton(onClick = { controller.setBatchCount(state.batchCount - 1) }, enabled = state.batchCount > 1, contentPadding = PaddingValues(0.dp), modifier = Modifier.size(40.dp)) { Text("−") }
+            OutlinedButton(onClick = { controller.setBatchCount(state.batchCount - 1) }, enabled = state.batchCount > 1, contentPadding = PaddingValues(0.dp), modifier = Modifier.size(40.dp).semantics { contentDescription = "Fewer runs" }) { Text("−") }
             Text("${state.batchCount}", style = MaterialTheme.typography.titleMedium)
-            OutlinedButton(onClick = { controller.setBatchCount(state.batchCount + 1) }, contentPadding = PaddingValues(0.dp), modifier = Modifier.size(40.dp)) { Text("+") }
+            OutlinedButton(onClick = { controller.setBatchCount(state.batchCount + 1) }, contentPadding = PaddingValues(0.dp), modifier = Modifier.size(40.dp).semantics { contentDescription = "More runs" }) { Text("+") }
             Box(Modifier.weight(1f))
             Button(onClick = { if (vm.shouldAskForNotifications()) ask.launch(Manifest.permission.POST_NOTIFICATIONS) else controller.run() }, enabled = ready && !state.queueing) {
                 if (state.queueing) {
@@ -293,6 +319,13 @@ private fun RunBar(vm: AppViewModel, controller: RunController) {
 @Composable
 private fun LiveCard(runs: List<PhoneRun>, preview: PreviewFrame?, images: ImageLoader?, onOpen: (promptId: String, index: Int) -> Unit, onCancel: (String) -> Unit) {
     val current = runs.firstOrNull { it.progress.phase == JobProgress.Phase.RUNNING } ?: runs.lastOrNull { !it.progress.isFinished } ?: runs.firstOrNull()
+    var stopping by rememberSaveable { mutableStateOf<String?>(null) }
+    fun cancel(run: PhoneRun) {
+        if (run.progress.phase == JobProgress.Phase.RUNNING) stopping = run.progress.promptId else onCancel(run.progress.promptId)
+    }
+    runs.firstOrNull { it.progress.promptId == stopping && !it.progress.isFinished }?.let { run ->
+        StopRunQuestion("Run ${run.number}", onStop = { onCancel(run.progress.promptId) }, onDismiss = { stopping = null })
+    }
     Card(Modifier.fillMaxWidth().padding(16.dp)) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (current == null) {
@@ -350,7 +383,7 @@ private fun LiveCard(runs: List<PhoneRun>, preview: PreviewFrame?, images: Image
                     Text(statusLine(current), style = MaterialTheme.typography.titleSmall)
                     detailLine(current)?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                 }
-                if (!progress.isFinished) TextButton(onClick = { onCancel(progress.promptId) }) { Text("Cancel") }
+                if (!progress.isFinished) TextButton(onClick = { cancel(current) }, modifier = Modifier.semantics { contentDescription = "Cancel, run ${current.number}" }) { Text("Cancel") }
             }
             val step = progress.step
             val steps = progress.steps
@@ -363,7 +396,7 @@ private fun LiveCard(runs: List<PhoneRun>, preview: PreviewFrame?, images: Image
                 Text(error.message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
                 if (error.traceback.isNotEmpty()) {
                     TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "Hide details" else "Show details") }
-                    if (expanded) Text(error.traceback.joinToString(""), fontFamily = FontFamily.Monospace, fontSize = 10.sp, lineHeight = 12.sp)
+                    if (expanded) Text(error.traceback.joinToString(""), fontFamily = FontFamily.Monospace, fontSize = 12.sp, lineHeight = 16.sp)
                 }
             }
             val tiles = results.filter { it !is ResultItem.Text }
@@ -386,7 +419,7 @@ private fun LiveCard(runs: List<PhoneRun>, preview: PreviewFrame?, images: Image
                 for (run in others.take(6)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(statusLine(run), style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-                        if (!run.progress.isFinished) TextButton(onClick = { onCancel(run.progress.promptId) }) { Text("Cancel") }
+                        if (!run.progress.isFinished) TextButton(onClick = { cancel(run) }, modifier = Modifier.semantics { contentDescription = "Cancel, run ${run.number}" }) { Text("Cancel") }
                     }
                 }
             }
@@ -408,12 +441,12 @@ private fun statusLine(run: PhoneRun): String {
 
 private fun detailLine(run: PhoneRun): String? {
     val p = run.progress
-    if (p.isFinished) return if (run.frames > 0) "${run.frames} preview frames" else null
+    if (p.isFinished) return if (run.frames > 0) previewFrames(run.frames) else null
     if (p.phase != JobProgress.Phase.RUNNING) return null
     val parts = ArrayList<String>()
     if (p.step != null && p.steps != null) parts += "step ${p.step} of ${p.steps}"
     parts += "${p.nodesDone.size.coerceAtMost(run.nodeCount)} of ${run.nodeCount} nodes done"
-    if (run.frames > 0) parts += "${run.frames} preview frames"
+    if (run.frames > 0) parts += previewFrames(run.frames)
     return parts.joinToString(" · ")
 }
 

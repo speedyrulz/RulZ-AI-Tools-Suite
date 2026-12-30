@@ -119,6 +119,8 @@ data class RunUiState(
     val info: String? = null,
     /** A past run's settings are being loaded; nothing may be queued until they are in place. */
     val reusing: Boolean = false,
+    /** The last "Reset all values" or "Reuse settings" replaced values of the phone's, which [RunController.undo] brings back. */
+    val canUndo: Boolean = false,
 ) {
     fun valueOf(field: FormField): JsonElement = values[field.key] ?: field.savedValue
 
@@ -164,6 +166,8 @@ class RunController(
     private var base: Workflow? = null
     private var definitions = NodeDefinitions(emptyMap())
     private var stored = LinkedHashMap<ValueKey, StoredValue>()
+    /** The phone's values that a reset or a past run's settings replaced, kept in memory for [undo]. */
+    private var replaced: LinkedHashMap<ValueKey, StoredValue>? = null
     private var runNumber = 0
     private var controlUsed = false
     private val frames = Channel<BinaryFrame.Preview>(Channel.CONFLATED)
@@ -262,6 +266,8 @@ class RunController(
      * classes that are new to it are waited for. With [fresh] nothing is taken from there.
      */
     private fun load(fresh: Boolean = false) {
+        // The values kept for undo belong to the copy of the file that is about to be replaced.
+        withdrawUndo()
         _state.update { it.copy(loading = true, loadError = null) }
         scope.launch {
             try {
@@ -363,6 +369,7 @@ class RunController(
 
     private fun setValues(changes: Map<ValueKey, JsonElement>) {
         val workflow = base ?: return
+        withdrawUndo()
         for ((key, value) in changes) {
             val serverValue = WorkflowEditor.valueOf(workflow, key) ?: JsonNull
             if (value == serverValue) stored.remove(key)
@@ -374,15 +381,34 @@ class RunController(
 
     fun resetValue(key: ValueKey) {
         if (stored.remove(key) == null) return
+        withdrawUndo()
         _state.update { it.copy(values = stored.mapValues { (_, v) -> v.value }) }
         afterChange(setOf(key))
     }
 
     fun resetAll() {
+        if (stored.isEmpty()) return
         val keys = stored.keys.toSet()
+        replaced = LinkedHashMap(stored)
         stored.clear()
-        _state.update { it.copy(values = emptyMap()) }
+        _state.update { it.copy(values = emptyMap(), rejected = emptyList(), queueError = null, fieldProblems = emptyMap(), info = "All values are back to the server's.", canUndo = true) }
         afterChange(keys)
+    }
+
+    /** Puts back the phone's values from before the last "Reset all values" or "Reuse settings". */
+    fun undo() {
+        val before = replaced ?: return
+        replaced = null
+        val keys = stored.keys + before.keys
+        stored = before
+        _state.update { it.copy(values = stored.mapValues { (_, v) -> v.value }, rejected = emptyList(), queueError = null, fieldProblems = emptyMap(), info = null, canUndo = false) }
+        afterChange(keys)
+    }
+
+    /** An edit made since then would be lost by going back, so the offer goes. */
+    private fun withdrawUndo() {
+        replaced = null
+        _state.update { it.copy(canUndo = false) }
     }
 
     private fun afterChange(keys: Set<ValueKey>) {
@@ -434,23 +460,29 @@ class RunController(
             return
         }
         pastLoads++
+        val before = LinkedHashMap(stored)
         stored.clear()
         for ((key, value) in result.values) stored[key] = StoredValue.of(key, value, WorkflowEditor.valueOf(workflow, key) ?: JsonNull)
         // The next run is the past run itself: "before" mode must not move its seeds first.
         controlUsed = false
         val values = stored.mapValues { (_, v) -> v.value }
         val (form, layout) = withContext(Dispatchers.Default) { buildScreen(workflow, values, _state.value.prefs) }
+        // Nothing to bring back when there were no values of the phone's, or the run had the same ones.
+        replaced = before.takeIf { it.isNotEmpty() && it.mapValues { (_, v) -> v.value } != values }
         val parts = ArrayList<String>()
         val whenText = queuedAt?.let { " queued " + android.text.format.DateUtils.getRelativeTimeSpanString(it, System.currentTimeMillis(), android.text.format.DateUtils.MINUTE_IN_MILLIS) }.orEmpty()
-        parts += if (values.isEmpty()) "That run$whenText used the same values as the server's file." else "Loaded the settings of the run$whenText: ${values.size} value${if (values.size == 1) "" else "s"} differ from the server's file."
+        parts += if (values.isEmpty()) "That run$whenText used the same values as the server's file." else "Loaded the settings of the run$whenText: ${values.size} value${if (values.size == 1) " differs" else "s differ"} from the server's file."
         if (result.newNodes > 0) parts += "${result.newNodes} node${if (result.newNodes == 1) " was" else "s were"} added or replaced on the desktop since then and keep${if (result.newNodes == 1) "s" else ""} the file's values."
         if (result.notSettable.isNotEmpty()) parts += "Not changed, because the phone can't set them: ${result.notSettable.joinToString()}."
-        _state.update { it.copy(values = values, form = form, layout = layout, rejected = emptyList(), queueError = null, fieldProblems = emptyMap(), info = parts.joinToString(" ")) }
+        _state.update { it.copy(values = values, form = form, layout = layout, rejected = emptyList(), queueError = null, fieldProblems = emptyMap(), info = parts.joinToString(" "), canUndo = replaced != null) }
         check()
         scheduleSave()
     }
 
-    fun dismissInfo() = _state.update { it.copy(info = null) }
+    fun dismissInfo() {
+        replaced = null
+        _state.update { it.copy(info = null, canUndo = false) }
+    }
 
     /** Switches a node on, or off with [offMode] (bypass, or mute for a node the desktop had muted). */
     fun setEnabled(node: FormNode, enabled: Boolean, offMode: Int) =
@@ -670,6 +702,11 @@ class RunController(
         if (_state.value.runs.any { it.progress.promptId == promptId }) cancelledHere += promptId
     }
 
+    /** The server did not cancel after all, so losing the job later is a surprise again. */
+    fun unmarkCancelled(promptId: String) {
+        cancelledHere -= promptId
+    }
+
     fun cancel(promptId: String) {
         markCancelled(promptId)
         scope.launch {
@@ -678,6 +715,7 @@ class RunController(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
+                unmarkCancelled(promptId)
                 _state.update { it.copy(queueError = "Cancel failed: ${friendlyError(e)}") }
             }
             reconcileSoon()

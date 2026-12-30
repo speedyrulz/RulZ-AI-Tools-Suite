@@ -25,7 +25,7 @@ installing from your browser when Android asks). A newer APK installs over the c
 - **Phase 2, done** — the run loop. Pick a workflow from the server's library, change its values,
   run it (or several runs), and watch the live sampling preview, progress and results. Seeds move
   on after each run as on the desktop, and the phone remembers its values per workflow. A queue
-  screen shows and cancels jobs from every client.
+  screen shows and cancels jobs from every client. Cancel in the app asks first when the job is running.
 - **Phase 3, built, device check pending** — the generated run screen. Each workflow opens with
   its inputs, prompts, sampler settings and switches; models and everything else are folded away.
   Seeds, sizes, models and input images get their own controls, images and videos can be uploaded

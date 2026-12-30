@@ -48,6 +48,7 @@ import dev.rulz.comfy.client.JobOutput
 import dev.rulz.comfy.client.JobRow
 import dev.rulz.comfy.client.ResultItem
 import dev.rulz.comfyremote.AppViewModel
+import dev.rulz.comfyremote.Screen
 
 /**
  * One job: how it went, everything it produced, and what can be done with it (view, save, share,
@@ -65,6 +66,7 @@ fun JobScreen(vm: AppViewModel, id: String) {
     val detail = state?.detail
     var viewing by rememberOverlay<Int>(id)
     var reuseProblem by rememberSaveable(id) { mutableStateOf<String?>(null) }
+    var stopping by rememberSaveable(id) { mutableStateOf(false) }
 
     Scaffold(
         topBar = {
@@ -80,8 +82,16 @@ fun JobScreen(vm: AppViewModel, id: String) {
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            if (state == null || state.loading) item(key = "loading") { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-            if (session == null) item(key = "offline") { Text("Not connected to a server.") }
+            // Without a connection nothing is being loaded, so no bar runs.
+            if (session != null && (state == null || state.loading)) item(key = "loading") { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+            if (session == null) {
+                item(key = "offline") {
+                    Column {
+                        Text("Not connected to a server.")
+                        TextButton(onClick = { vm.open(Screen.Server) }) { Text("Server settings") }
+                    }
+                }
+            }
             state?.error?.let { error -> item(key = "error") { Text(error, color = MaterialTheme.colorScheme.error) } }
             if (state?.gone == true) {
                 item(key = "gone") { Text("The server no longer has this job. Its history was cleared or the server was restarted; files it saved are still in the output folder.") }
@@ -99,7 +109,7 @@ fun JobScreen(vm: AppViewModel, id: String) {
                                 Text(error.message, style = MaterialTheme.typography.bodyMedium)
                                 if (error.traceback.isNotEmpty()) {
                                     TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "Hide details" else "Show details") }
-                                    if (expanded) Text(error.traceback.joinToString(""), fontFamily = FontFamily.Monospace, fontSize = 10.sp, lineHeight = 12.sp)
+                                    if (expanded) Text(error.traceback.joinToString(""), fontFamily = FontFamily.Monospace, fontSize = 12.sp, lineHeight = 16.sp)
                                 }
                             }
                         }
@@ -109,7 +119,7 @@ fun JobScreen(vm: AppViewModel, id: String) {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             if (detail.row.isActive) {
-                                OutlinedButton(onClick = { vm.cancelJob(id) }) { Text("Cancel") }
+                                OutlinedButton(onClick = { if (asksBeforeCancel(detail.row.status)) stopping = true else vm.cancelJob(id) }) { Text("Cancel") }
                             } else {
                                 Button(onClick = { reuseProblem = vm.reuse(detail) }) { Text("Reuse settings") }
                             }
@@ -128,6 +138,9 @@ fun JobScreen(vm: AppViewModel, id: String) {
                 itemsIndexed(results, key = { index, item -> "result:$index:${item.hashCode()}" }) { index, item -> Result(vm, item) { viewing = index } }
             }
         }
+    }
+    if (stopping && detail != null && asksBeforeCancel(detail.row.status)) {
+        StopRunQuestion(jobTitle(detail.row, names[detail.row.workflowId]), onStop = { vm.cancelJob(id) }, onDismiss = { stopping = false })
     }
     val open = viewing
     if (open != null && detail != null) ResultViewer(vm, detail.results, open) { viewing = null }
