@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import importlib
+import json
 import re
+import shutil
+import subprocess
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -14,7 +17,7 @@ from nicegui.testing import user_simulation
 
 from rulz_model_library.config import Root, Settings
 from rulz_model_library.service import Library
-from rulz_model_library.ui import actions, duplicates_tab, keep_one_dialog, library_tab, runs_tab, settings_tab, theme
+from rulz_model_library.ui import actions, common, duplicates_tab, keep_one_dialog, library_tab, runs_tab, settings_tab, theme
 from rulz_model_library.ui.new import frame
 from test_030_review_ui import fire
 from test_030_wiring_ui import WiringLibrary, click, select
@@ -282,7 +285,7 @@ def test_a_folder_added_again_has_to_be_hashed_again(tmp_path, make_st, no_real_
 
 def test_the_star_and_the_tag_box_get_the_focus_back(monkeypatch) -> None:
     focused: list[Any] = []
-    monkeypatch.setattr(library_tab, 'focus_element', lambda *e: focused.append(e[0]))
+    monkeypatch.setattr(library_tab, 'refocus_element', lambda *e: focused.append(e[0]))
 
     async def _run() -> None:
         async with user_simulation() as user:
@@ -364,3 +367,50 @@ def test_help_takes_the_focus_and_escape_works_on_a_button(monkeypatch) -> None:
         assert not help_frame._help.visible
 
     run(body, new_lib(), open_page)
+
+
+# A page small enough for node: `focus` calls are counted, and time passes with tick().
+_PAGE = """
+const timers=new Map();let id=0,now=0;
+const add=(f,ms,every)=>{timers.set(++id,{f,at:now+ms,ms,every});return id};
+global.setTimeout=(f,ms)=>add(f,ms,false);global.setInterval=(f,ms)=>add(f,ms,true);
+global.clearInterval=global.clearTimeout=i=>{timers.delete(i)};
+const tick=ms=>{const end=now+ms;for(;;){const due=[...timers].filter(([,t])=>t.at<=end).sort((a,b)=>a[1].at-b[1].at)[0];
+if(!due)break;const [i,t]=due;now=t.at;if(t.every)t.at+=t.ms;else timers.delete(i);t.f()}now=end};
+const listeners=new Set();
+const el=(tag)=>({tag,matches:s=>s.split(',').includes(tag),querySelector:()=>null,closest:()=>null,
+getClientRects:()=>[1],focus(){document.activeElement=this}});
+const body=el('body'),byId={};
+global.window=global;global.document={body,activeElement:body,getElementById:i=>byId[i]||null,querySelector:()=>null,
+querySelectorAll:()=>[],addEventListener:(n,f)=>listeners.add(f),removeEventListener:(n,f)=>listeners.delete(f)};
+"""
+
+needs_node = pytest.mark.skipif(not shutil.which('node'), reason='needs node to run the JavaScript')
+
+
+def in_page(code: str) -> Any:
+    done = subprocess.run([shutil.which('node'), '-e', f'{_PAGE}{code}'], capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout)
+
+
+@needs_node
+def test_the_focus_watch_leaves_nothing_behind() -> None:
+    watch = common._KEEP_FOCUS_JS
+    assert in_page(f'{watch};{watch};{watch};const during=[listeners.size,timers.size];tick(11000);'
+                   'console.log(JSON.stringify([during,listeners.size,timers.size]))') == [[1, 1], 0, 0]
+    # a click ends it at once
+    assert in_page(f'{watch};[...listeners][0]({{target:body}});'
+                   'console.log(JSON.stringify([listeners.size,timers.size]))') == [0, 0]
+
+
+@needs_node
+def test_a_redrawn_control_does_not_take_the_focus_from_where_the_user_went() -> None:
+    back = common._REFOCUS_JS % 'star'
+    # the old star goes, the new one gets the focus
+    assert in_page("const old=el('button');document.activeElement=old;" + back + ";tick(100);"
+                   "byId.star=el('button');document.activeElement=body;tick(100);"
+                   'console.log(JSON.stringify(document.activeElement===byId.star))') is True
+    # the user is in the note box by then
+    assert in_page("byId.star=el('button');const note=el('textarea');document.activeElement=note;" + back + ";tick(3000);"
+                   'console.log(JSON.stringify([document.activeElement===note,timers.size]))') == [True, 0]

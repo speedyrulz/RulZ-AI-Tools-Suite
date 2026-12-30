@@ -324,13 +324,21 @@ const e=document.getElementById(id);if(!e)continue;
 const t=e.matches('input,textarea,button,a,[tabindex]')?e:e.querySelector('input,textarea,button,[tabindex="0"]');
 if(t&&!t.disabled&&t.getClientRects().length){t.focus();return}}}if(++n<40)setTimeout(go,50)};setTimeout(go,60)})()"""
 
+# After a save that draws a control again: the new one gets the focus only when the focus was lost with the old one. By
+# then the user may be typing somewhere else.
+_REFOCUS_JS = """(()=>{const id='%s';let n=0;const go=()=>{const a=document.activeElement;
+if(!document.querySelector('.q-dialog')&&(!a||a===document.body)){const e=document.getElementById(id);
+const t=e&&(e.matches('input,textarea,button')?e:e.querySelector('input,textarea,button'));
+if(t&&!t.disabled&&t.getClientRects().length){t.focus();return}}if(++n<40)setTimeout(go,50)};setTimeout(go,60)})()"""
+
 # After a file action: the button that started it, or its whole row, is often gone once the list is drawn again. For
 # ten seconds, focus that fell to the page goes to the first file of the open tab, or else to the tab's own button.
 # A click ends the watch.
-_KEEP_FOCUS_JS = """(()=>{clearInterval(window.rzKeep);let left=40;const stop=()=>clearInterval(window.rzKeep);
-const click=e=>{if(!e.target.closest('.q-dialog')){stop();document.removeEventListener('pointerdown',click)}};
+_KEEP_FOCUS_JS = """(()=>{window.rzKeepStop?.();let left=40;
+const click=e=>{if(!e.target.closest('.q-dialog'))stop()};
+const stop=()=>{clearInterval(timer);document.removeEventListener('pointerdown',click)};window.rzKeepStop=stop;
 document.addEventListener('pointerdown',click);
-window.rzKeep=setInterval(()=>{if(document.querySelector('.q-dialog'))return;const a=document.activeElement;
+const timer=setInterval(()=>{if(document.querySelector('.q-dialog'))return;const a=document.activeElement;
 if(!a||a===document.body){const p=[...document.querySelectorAll('.q-tab-panel')].find(x=>x.getClientRects().length);
 const seen=x=>x.getClientRects().length;const t=(p&&[...p.querySelectorAll('.rz-name-btn')].find(seen))
 ||[...document.querySelectorAll('.q-tab--active,.rz-view-tab.rz-current,.rz-place.rz-current')].find(seen);
@@ -343,6 +351,12 @@ def focus_element(*elements: Any) -> None:
     found = [e for e in elements if e is not None and not e.is_deleted]
     if found:
         found[0].client.run_javascript(_FOCUS_JS % [e.html_id for e in found])
+
+
+def refocus_element(element: Any) -> None:
+    """The control was drawn again: give it the focus back, unless the user has gone elsewhere since."""
+    if element is not None and not element.is_deleted:
+        element.client.run_javascript(_REFOCUS_JS % element.html_id)
 
 
 def keep_focus() -> None:
