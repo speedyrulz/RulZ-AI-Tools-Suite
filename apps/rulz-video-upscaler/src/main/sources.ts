@@ -122,17 +122,24 @@ export class Sources {
 
   private async lookForCuts(turn: number, info: SourceInfo): Promise<void> {
     let cuts: number[] | null = null
+    let { frames } = info
     try {
       // A clip too short for two shots needs no look.
       const answer = info.frames < 2 * MIN_SHOT ? { cuts: [0] } : await this.d.engine.ask('cuts', { path: info.path }, null)
-      if (isRecord(answer) && Array.isArray(answer.cuts)) cuts = cleanCuts(answer.cuts.filter(isNumber), info.frames)
+      if (isRecord(answer) && Array.isArray(answer.cuts)) {
+        if (isNumber(answer.frames) && answer.frames >= 1) frames = Math.trunc(answer.frames)
+        cuts = cleanCuts(answer.cuts.filter(isNumber), frames)
+      }
     } catch {
       /* The window offers to look again, and a render of the whole clip as one shot still works. */
     }
     if (turn !== this.turn || !this.now) return
     if (!cuts) return this.set({ looking: false })
     const project: Project = { ...this.now.project, cuts, skipped: this.now.project.skipped.filter((s) => cuts.includes(s)) }
-    this.set({ looking: false, project, revision: ++this.revision })
+    // A file's own note about its number of frames can be wrong. The look for cuts counted them.
+    const counted: SourceInfo = frames === info.frames ? info : { ...info, frames, seconds: info.fps > 0 ? frames / info.fps : info.seconds }
+    this.known.set(info.stamp, counted)
+    this.set({ info: counted, looking: false, project, revision: ++this.revision })
     await this.d.projects.save(project).catch(() => undefined)
   }
 

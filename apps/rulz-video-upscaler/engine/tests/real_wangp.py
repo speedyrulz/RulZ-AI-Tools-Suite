@@ -40,6 +40,12 @@ def pretend_a_card(kind, gb=24):
     major, minor = CARDS[kind]
     card = SimpleNamespace(name=f"Pretended RTX {kind}", major=major, minor=minor, total_memory=gb * 1024 ** 3, multi_processor_count=128)
     cuda, none = torch.cuda, (lambda *args, **kwargs: None)
+
+    def no_card():
+        """WanGP's parts test themselves on the card and go on without it when that fails. On a Windows without NVIDIA's driver
+        PyTorch crashes here instead of saying so."""
+        raise RuntimeError("There is no graphics card in this PC")
+    cuda._lazy_init = no_card
     cuda.get_device_capability = lambda *args, **kwargs: (major, minor)
     cuda.get_device_properties = lambda *args, **kwargs: card
     cuda.get_device_name = lambda *args, **kwargs: card.name

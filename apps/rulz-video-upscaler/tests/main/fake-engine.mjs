@@ -86,7 +86,7 @@ const commands = {
   async cuts() {
     await wait(how.slow)
     // The last one is too close to the end for a shot of its own.
-    return { cuts: [0, 120, 235], frames: 240 }
+    return { cuts: [0, 120, 235], frames: how.counted ?? 240 }
   },
   thumbs: ({ frames, width }) => ({ files: frames.map((f) => (f === 13 ? null : file(`thumb-${f}-${width}.jpg`))) }),
   async preview() {

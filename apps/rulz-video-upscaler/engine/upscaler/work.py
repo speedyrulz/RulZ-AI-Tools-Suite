@@ -59,15 +59,30 @@ class Work:
         except (OSError, ValueError):
             return {}
 
+    def _known(self, stamp):
+        """What was found in this video before, else None."""
+        with self._lock:
+            known = self._all_cuts().get(stamp)
+        usable = isinstance(known, dict) and isinstance(known.get("frames"), int) and known["frames"] > 0 and isinstance(known.get("cuts"), list)
+        return known if usable else None
+
+    def describe(self, path):
+        """The `source` of the protocol. A file's own note about its number of frames can be wrong, so the count from the look
+        for cuts wins."""
+        source = media.describe(path)
+        known = self._known(source["stamp"])
+        if known and known["frames"] != source["frames"]:
+            source |= {"frames": known["frames"], "seconds": round(known["frames"] / source["fps"], 3)}
+        return source
+
     def cuts(self, path, check=lambda: None):
         """(cuts, number of frames really in the video)"""
         stamp = media.stamp_of(path)
         with self._lock:
             own = self._looking.setdefault(stamp, threading.Lock())
         with own:
-            with self._lock:
-                known = self._all_cuts().get(stamp)
-            if isinstance(known, dict) and isinstance(known.get("frames"), int) and known["frames"] > 0 and isinstance(known.get("cuts"), list):
+            known = self._known(stamp)
+            if known:
                 return [int(cut) for cut in known["cuts"]], known["frames"]
             cuts, frames = ([0], 1) if media.is_image(path) else shots.find_cuts(media.probe(path), check)
             with self._lock:

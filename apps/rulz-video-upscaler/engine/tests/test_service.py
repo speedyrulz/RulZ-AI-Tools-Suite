@@ -92,6 +92,14 @@ def test_looking_at_a_video(engine, video):
     assert one.close() == 0
 
 
+def test_the_counted_frames_win_over_the_note_in_the_file(video, work):
+    path = video((30, 30))
+    told = work.describe(path)
+    assert (told["frames"], told["seconds"]) == (60, 2.5)
+    work._cuts_file.write_text(json.dumps({told["stamp"]: {"cuts": [0, 30], "frames": 48}}), encoding="utf-8")
+    assert work.describe(path) == {**told, "frames": 48, "seconds": 2.0}
+
+
 def test_what_goes_wrong_has_a_kind(engine, tmp_path):
     one = engine()
     gone = one.ask("open", path=str(tmp_path / "gone.mp4"))

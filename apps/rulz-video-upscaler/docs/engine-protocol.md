@@ -61,7 +61,8 @@ A command is `{"id":n,"cmd":"...", ...}`. Commands that look at a video run besi
  "seconds":10.0,"audio":true,"hdr":false,"playable":true,"bytes":1234567,"stamp":"a.mp4|1234567|1767100000"}
 ```
 
-`kind` is `video` or `image` (then `frames` is 1). `playable` says whether the window can play the file itself.
+`kind` is `video` or `image` (then `frames` is 1). `frames` is what the file says about itself until
+`cuts` counted them; from then on it is the counted number. `playable` says whether the window can play the file itself.
 
 ### job (in `start`)
 

@@ -40,6 +40,16 @@ describe('opening', () => {
     expect(source(again)).toMatchObject({ looking: false, project: { cuts: [0, 120] } })
   })
 
+  it('takes over the number of frames the engine counted', async () => {
+    const a = await startApp({ how: { counted: 260 } })
+    await opened(a)
+    expect(source(a)).toMatchObject({ info: { frames: 260, seconds: 260 / 24 }, project: { cuts: [0, 120, 235] } })
+    // What is there now can be drawn on, and is kept.
+    const box = { id: 'a', name: 'Face', text: '', photo: null, size: 0.4, trust: 0.8, moves: true, keys: { 250: [100, 100] } }
+    expect((await a.call('saveProject', { ...source(a).project, boxes: [box] })).ok).toBe(true)
+    expect(source(a).project.boxes[0].keys).toEqual({ 250: [100, 100] })
+  })
+
   it('makes a copy to play when the window cannot play the file', async () => {
     const a = await startApp({ how: { slow: 60 } })
     await a.call('openDropped', clip(a.root, 'clip.mkv'))

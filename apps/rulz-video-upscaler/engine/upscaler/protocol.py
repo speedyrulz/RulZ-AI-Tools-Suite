@@ -26,7 +26,7 @@ class Service:
         self.side = ThreadPoolExecutor(2, thread_name_prefix="look")
         self.job = None
         wangp.on_change = self.tell_engine
-        self.quick = {"open": lambda c: media.describe(self.text(c, "path")), "cuts": self.cuts, "preview": self.preview,
+        self.quick = {"open": lambda c: self.work.describe(self.text(c, "path")), "cuts": self.cuts, "preview": self.preview,
                       "thumbs": lambda c: {"files": self.work.thumbs(self.text(c, "path"), self.numbers(c, "frames"), self.number(c, "width"))},
                       "usage": lambda c: {"bytes": self.work.usage()}}
         self.slow = {"warm": lambda c: {"version": self.wangp.load()}, "models": self.models, "release": lambda c: {"held": self.wangp.release()},
