@@ -57,7 +57,7 @@ from .switch import CANCEL_TIP, SwitchControl
 from . import drive_check
 from .drive_check import DriveReading
 from .widgets import (ElidedLabel, GpuStrip, LogSearchBar, LogView, NoWheelComboBox,
-                      NoWheelDoubleSpinBox, NoWheelSpinBox, StatusDot, StatusPill, fit_button, plain)
+                      NoWheelDoubleSpinBox, NoWheelSpinBox, StatusDot, StatusPill, chain_tab_order, fit_button, plain)
 
 
 def _short_gpu(name: str) -> str:
@@ -212,7 +212,7 @@ class ProfileRow(QWidget):
         self.name = ElidedLabel()
         self.name.setObjectName("rowName")
         self.sub = ElidedLabel()
-        self.sub.setObjectName("hint")
+        self.sub.setObjectName("rowSub")
         for label in (self.name, self.sub):
             # Long text ends in ... instead of widening the list.
             label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
@@ -251,6 +251,9 @@ class ProfileRow(QWidget):
             self.check.setChecked(checked)
             self.check.blockSignals(False)
         self.button.setText(action)
+        spoken = "Force stop" if action == "Force" else action
+        self.button.setAccessibleName(f"{spoken} {name or '(no name)'}")
+        self.pending.cancel.setAccessibleName(f"Cancel, {name or '(no name)'}")
         return self.pending.set_pending(pending, pending_tip)
 
 
@@ -323,7 +326,7 @@ class PreferencesDialog(QDialog):
         form.addRow("Theme", self.theme)
         form.addRow("Pause between simultaneous starts", self.stagger)
         form.addRow("Wait for a clean stop", self.stop_timeout)
-        form.addRow("Log lines kept per instance", self.log_lines)
+        form.addRow("Log lines kept per server", self.log_lines)
         self.close_to_tray = QCheckBox("Closing the window keeps the launcher in the tray")
         self.close_to_tray.setChecked(settings.close_to_tray)
         self.close_to_tray.setToolTip("The close button hides the window to the notification area instead "
@@ -520,7 +523,7 @@ class PreferencesDialog(QDialog):
         self.token_field = QLineEdit()
         self.token_field.setReadOnly(True)
         self.token_field.setEchoMode(QLineEdit.EchoMode.Password)
-        self.token_field.setPlaceholderText("Made when the service is switched on")
+        self.token_field.setPlaceholderText("No token yet")
         self.token_field.setToolTip("Programs send it as: Authorization: Bearer <token>")
         self.copy_token = QPushButton("Copy")
         self.copy_token.setProperty("controlSize", "sm")
@@ -608,6 +611,7 @@ class PreferencesDialog(QDialog):
 
     def _refresh_control(self):
         self.token_field.setText(self._token)
+        self.token_field.setPlaceholderText("Not readable" if self._token_unread else "No token yet")
         self.copy_token.setEnabled(bool(self._token))
         self.new_token_button.setEnabled(bool(self._token) or self.control_enabled.isChecked())
         service = self.control_service
@@ -853,6 +857,7 @@ class MainWindow(QMainWindow):
         side.addLayout(tools)
 
         self.list = QListWidget()
+        self.list.setAccessibleName("Configurations")
         self.list.setVerticalScrollMode(QListWidget.ScrollMode.ScrollPerPixel)
         self.list.currentItemChanged.connect(self._on_list_selection)
         self.row_menu = server_menu.RowMenu(self, self.list)   # right click, menu key, Shift+F10
@@ -1027,7 +1032,7 @@ class MainWindow(QMainWindow):
         self.log_search = LogSearchBar(None)
         log_layout.addWidget(self.log_search)
         self.log_stack = QStackedWidget()
-        self._empty_log = QLabel("Nothing has been started yet.")
+        self._empty_log = QLabel("This configuration has not been started yet.")
         self._empty_log.setObjectName("muted")
         self._empty_log.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.log_stack.addWidget(self._empty_log)
@@ -1307,6 +1312,13 @@ class MainWindow(QMainWindow):
             self._add_list_row(profile)
         self.list.blockSignals(False)
         self._refresh_start_checked()
+        self._chain_rows()
+
+    def _chain_rows(self):
+        """Tab goes from the list through its lines, top to bottom, then to Start checked."""
+        rows = [self._rows[p.id] for p in self.store.profiles if p.id in self._rows]
+        chain_tab_order(self.list, [w for r in rows for w in (r.check, r.button, r.pending.cancel)]
+                        + [self.start_checked])
 
     def _add_list_row(self, profile: Profile, index: int | None = None):
         """One list line for a profile, at the end or at `index`. Call with list signals blocked."""
@@ -1338,6 +1350,7 @@ class MainWindow(QMainWindow):
         self._add_list_row(profile, self.store.profiles.index(profile))
         self.list.blockSignals(False)
         self._refresh_start_checked()
+        self._chain_rows()
 
     def _drop_list_row(self, profile_id: str):
         item = self._items.pop(profile_id, None)
@@ -1390,7 +1403,7 @@ class MainWindow(QMainWindow):
         short, line = self._pending_text(profile.id, waits, row.pending)
         if row.update_row(profile.name, sub, tone, profile.checked, action, short, line):
             self._fit_row(self._items[profile.id], row)
-        row.button.setToolTip({"Start": "Start this configuration", "Stop": "Stop this instance",
+        row.button.setToolTip({"Start": "Start this configuration", "Stop": "Stop this server",
                                "Force": "It is still stopping. End it now."}[action])
 
     def _refresh_start_checked(self):
@@ -1538,6 +1551,7 @@ class MainWindow(QMainWindow):
         self.list.setCurrentItem(self._items[profile.id])   # the editor already shows this profile
         self.list.blockSignals(False)
         self._refresh_start_checked()
+        self._chain_rows()
         self._schedule_save()
 
     # ======================================================================
@@ -2231,6 +2245,8 @@ class MainWindow(QMainWindow):
             log.set_wrap(self._wrap.isChecked())
             self._logs[profile_id] = log
             self.log_stack.addWidget(log)
+            log.setAccessibleName("Server log")
+            chain_tab_order(self.log_search.next_button, [log])
             if (self._current is not None and self._current.id == profile_id
                     and self.log_stack.currentWidget() is self._empty_log):
                 self.log_stack.setCurrentWidget(log)   # e.g. a re-attached server selected at start
@@ -2752,9 +2768,11 @@ class MainWindow(QMainWindow):
                                     "Your ~/.bashrc does not set any variables that a launcher start is missing.")
             return
         listing = "\n".join(f"{name} = {value if len(value) < 90 else value[:87] + '...'}" for name, value in found)
-        if not self._confirm("Import variables",
-                             f"Add these {len(found)} variables to '{profile.name}'?\n"
-                             f"Variables with the same name are replaced.\n\n{listing}", "Add variables"):
+        one = len(found) == 1
+        question = (f"Add this variable to '{profile.name}'?\nA variable with the same name is replaced." if one else
+                    f"Add these {len(found)} variables to '{profile.name}'?\nVariables with the same name are replaced.")
+        if not self._confirm("Import variables", f"{question}\n\n{listing}",
+                             "Add variable" if one else "Add variables"):
             return
         profile.env = merge_env(profile.env, found)
         if profile is self._current:
@@ -3142,7 +3160,7 @@ class MainWindow(QMainWindow):
         box.setIcon(QMessageBox.Icon.Question)
         box.setWindowTitle(APP_NAME)
         count = len(self.manager.active_profiles())
-        box.setText(f"{count} ComfyUI instance{'s are' if count != 1 else ' is'} still running.")
+        box.setText(f"{count} ComfyUI server{'s are' if count != 1 else ' is'} still running.")
         kept = len(self.manager.detached_ids())
         leave = None
         if kept:
@@ -3154,7 +3172,7 @@ class MainWindow(QMainWindow):
                 + " Stop all and exit stops every one.")
             leave = box.addButton("Exit", QMessageBox.ButtonRole.AcceptRole)
         else:
-            box.setInformativeText("Instances belong to the launcher: they stop when it exits.")
+            box.setInformativeText("Servers belong to the launcher: they stop when it exits.")
         stop = box.addButton("Stop all and exit", QMessageBox.ButtonRole.DestructiveRole)
         theme.set_role(stop, primary=False, danger=True)
         keep = box.addButton("Keep running in the tray", QMessageBox.ButtonRole.AcceptRole) \
@@ -3247,7 +3265,7 @@ class MainWindow(QMainWindow):
         self._page_opener.stop()
         self.guard.release()
         self.setEnabled(False)
-        self.statusBar().showMessage("Stopping all instances ...")
+        self.statusBar().showMessage("Stopping all servers ...")
         if keep_detached:
             # The servers that keep running are let go now, not at the end: no crash restart, no idle stop
             # and no status reads for them while the others stop. One the user asked to stop is still

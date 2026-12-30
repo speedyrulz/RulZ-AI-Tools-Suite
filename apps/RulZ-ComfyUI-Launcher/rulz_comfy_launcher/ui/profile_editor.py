@@ -70,6 +70,7 @@ class ProfileEditor(QWidget):
         outer.setContentsMargins(0, 0, 0, 0)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
+        scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)   # Tab goes to the fields, not to the page
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         outer.addWidget(scroll)
         page = QWidget()
@@ -128,7 +129,9 @@ class ProfileEditor(QWidget):
         self.restart_window_minutes.setRange(1, 1440)
         self.restart_window_minutes.setValue(10)
         for spin in (self.restart_max_tries, self.restart_window_minutes):
-            spin.setMaximumWidth(64)
+            spin.setMaximumWidth(72)
+        self.restart_max_tries.setAccessibleName("At most this many restarts")
+        self.restart_window_minutes.setAccessibleName("Restarts in this many minutes")
         self.restart_row = QWidget()
         restart_layout = QHBoxLayout(self.restart_row)
         restart_layout.setContentsMargins(24, 0, 0, 0)
@@ -147,8 +150,9 @@ class ProfileEditor(QWidget):
         self.idle_stop_minutes = NoWheelSpinBox()
         self.idle_stop_minutes.setRange(1, 1440)
         self.idle_stop_minutes.setValue(DEFAULT_IDLE_MINUTES)
-        self.idle_stop_minutes.setMaximumWidth(64)
+        self.idle_stop_minutes.setMaximumWidth(72)
         self.idle_stop_minutes.setEnabled(False)
+        self.idle_stop_minutes.setAccessibleName("Stop when idle for this many minutes")
         self.idle_stop_minutes.setToolTip(idle_tip)
         self.idle_row = QWidget()
         idle_layout = QHBoxLayout(self.idle_row)
@@ -246,6 +250,7 @@ class ProfileEditor(QWidget):
         self.env_hint = hint
         card.body().addWidget(hint)
         self.env = EnvTable()
+        self.env.table.setAccessibleName("Environment variables")
         card.body().addWidget(self.env)
         self.pre_commands_label = _label("Commands to run first (bash, optional)",
                                          "Run inside the ComfyUI folder after the variables above are set, "
@@ -256,6 +261,7 @@ class ProfileEditor(QWidget):
         self.pre_commands.setPlaceholderText("for example: source ~/my-env.sh")
         self.pre_commands.setFixedHeight(64)
         self.pre_commands.setTabChangesFocus(True)
+        self.pre_commands.setAccessibleName("Commands to run first")
         card.body().addWidget(self.pre_commands)
 
         # ---- extra arguments and preview -----------------------------------
@@ -263,6 +269,7 @@ class ProfileEditor(QWidget):
         column.addWidget(card)
         card.body().addWidget(_label("Extra arguments (added at the end, as you would type them in a terminal)"))
         self.extra_args = QLineEdit()
+        self.extra_args.setAccessibleName("Extra arguments")
         self.extra_args.setFont(theme.mono_font())
         self.extra_args.setPlaceholderText("anything the option list does not cover")
         card.body().addWidget(self.extra_args)
@@ -279,6 +286,7 @@ class ProfileEditor(QWidget):
         card.body().addLayout(row)
         self.preview = QPlainTextEdit()
         self.preview.setReadOnly(True)
+        self.preview.setAccessibleName("Command preview")
         self.preview.setFont(theme.mono_font())
         self.preview.setFixedHeight(84)
         card.body().addWidget(self.preview)
@@ -533,7 +541,7 @@ class ProfileEditor(QWidget):
         elif not winlaunch.windows_folder(p):
             text = "Not found yet: set the ComfyUI folder."
         else:
-            text = "Not found: " + winlaunch.python_missing_text(choice, p.python)
+            text = winlaunch.python_missing_text(choice, p.python)
         self.python_found.setText(text)
         self.python_found.setVisible(True)
 

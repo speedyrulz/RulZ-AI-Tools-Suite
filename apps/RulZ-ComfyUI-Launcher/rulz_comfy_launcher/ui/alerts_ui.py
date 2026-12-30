@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QObject, Qt, Signal
+from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QFrame, QHBoxLayout, QLabel,
                                QLineEdit, QPushButton, QScrollArea, QVBoxLayout, QWidget)
 
@@ -153,6 +153,7 @@ class AlertsDialog(QDialog):
         self._saved = [_channel(c) for c in self.channels]
         self._ticket = 0              # of the test whose result is waited for
         self._filling = False
+        self._focus_cleared = False
 
         body = QWidget()
         column = QVBoxLayout(body)
@@ -281,6 +282,10 @@ class AlertsDialog(QDialog):
         height = self._body.sizeHint().height() + 72
         self.resize(self.minimumWidth() + 40, min(max(height, 420), screen.height() - 48))
         super().showEvent(event)
+        if not self._focus_cleared:
+            # no field is rung at start-up, as in Preferences; Tab brings the ring to the channel
+            self._focus_cleared = True
+            QTimer.singleShot(0, lambda: self.setFocus(Qt.FocusReason.OtherFocusReason))
 
     # -- channels -------------------------------------------------------------
     def _current(self) -> dict | None:
@@ -318,7 +323,9 @@ class AlertsDialog(QDialog):
         self.editor.setVisible(data is not None)
         self.empty.setVisible(data is None)
         self.remove_button.setEnabled(data is not None)
-        self.add_button.setEnabled(len(self.channels) < A.MAX_CHANNELS)
+        full = len(self.channels) >= A.MAX_CHANNELS
+        self.add_button.setEnabled(not full)
+        self.add_button.setToolTip(f"You can have up to {A.MAX_CHANNELS} channels." if full else "")
         self._forget_test()
         if data is None:
             return

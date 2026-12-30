@@ -415,6 +415,8 @@ def stylesheet() -> str:
         off_danger_bg=faded("danger-bg"), off_danger_border=faded("danger-border"),
         off_danger_text=faded("danger-text"),
         display=display_family(),
+        # White on the dark theme's lighter accent-hover is 3.8:1, so a filled button gets darker there.
+        primary_hover="#cd010c" if _mode == DARK else qss(C["accent-hover"]),
         check=_image_file("check", C["accent-fg"], 12),
         up=_image_file("chevron-up", C["muted"], 10), down=_image_file("chevron-down", C["muted"], 10),
         combo_down=_image_file("chevron-down", C["muted"], 14),
@@ -447,6 +449,7 @@ QLabel#pageTitle { font-family: "%(display)s"; font-size: 21pt; font-weight: 700
 QLabel#rowName { font-family: "%(display)s"; font-size: 11.25pt; font-weight: 600; }
 QLabel#muted { color: %(muted)s; }
 QLabel#hint { color: %(faint)s; font-size: 9pt; }
+QLabel#rowSub { color: %(muted)s; font-size: 9pt; }   /* faint is under 4.5:1 on a selected or hovered line */
 QLabel#notice { color: %(warn_text)s; font-size: 9.75pt; }
 
 /* ---- status pill (a word, a shape and a colour) ------------------------------ */
@@ -468,7 +471,7 @@ QPushButton[controlSize="sm"] { border-radius: 6px; padding: 0 12px; min-height:
 QPushButton[controlSize="sm"]:focus { padding: 0 11px; min-height: 28px; }
 
 QPushButton[primary="true"] { background: %(accent)s; border-color: %(accent)s; color: %(accent_fg)s; font-weight: 600; }
-QPushButton[primary="true"]:hover, QPushButton[primary="true"]:pressed { background: %(accent_hover)s; border-color: %(accent_hover)s; }
+QPushButton[primary="true"]:hover, QPushButton[primary="true"]:pressed { background: %(primary_hover)s; border-color: %(primary_hover)s; }
 QPushButton[primary="true"]:focus { border: 2px solid %(accent_fg)s; }
 QPushButton[primary="true"]:disabled { background: %(off_accent)s; border-color: %(off_accent)s; color: %(off_fg)s; }
 
@@ -564,7 +567,7 @@ QTabBar::tab { background: transparent; color: %(muted)s; padding: 0 16px; min-h
                border: none; border-bottom: 2px solid transparent; font-size: 10.5pt; font-weight: 500; }
 QTabBar::tab:hover { color: %(text)s; }
 QTabBar::tab:selected { color: %(text)s; border-bottom: 2px solid %(accent)s; font-weight: 600; }
-QTabBar::tab:focus { background: %(subtle)s; border-radius: 6px; }
+QTabBar::tab:focus { border: 2px solid %(accent)s; border-radius: 6px; padding: 0 14px; min-height: 32px; }
 
 QTableWidget { background: %(panel)s; alternate-background-color: %(subtle)s; border: 1px solid %(border)s;
                border-radius: 8px; gridline-color: %(border)s; outline: 0; font-size: 9pt;

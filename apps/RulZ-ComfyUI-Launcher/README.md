@@ -184,7 +184,7 @@ The **Command** box always shows what will run.
 | Theme | Dark (default) or Light. |
 | Pause between simultaneous starts | Default 3 s (0 to 120). Also the pause between automatic restarts of several servers that crashed together. |
 | Wait for a clean stop | How long a server gets after Ctrl+C before it is forced. Default 10 s (1 to 300). |
-| Log lines kept per instance | Default 5000 (200 to 200000). |
+| Log lines kept per server | Default 5000 (200 to 200000). |
 | Closing the window keeps the launcher in the tray | The close button hides the window; **Exit** in the tray menu quits. Also **Close to tray** in the tray icon's menu. Off by default. |
 | Notify when a queue has finished, when a job fails | The two job messages (see **Queue finished and job failed**). A queue under a minute gives no message unless a job failed. Both on by default. |
 | Notify when a server is ready, crashes or is restarted, stops, or when WSL RAM runs low | Which tray messages about the servers to show. Of these, only the crash message is on by default. The crash setting also covers the restart messages, "is not answering" and "is not running any more" (a server that keeps running); the stopped setting also covers the warning before an idle stop. They need the notification area. |
