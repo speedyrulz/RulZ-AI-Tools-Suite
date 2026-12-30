@@ -777,9 +777,9 @@ Notes on the app's own server: GPU numbers, custom node packs, memory, extra opt
 ## Recent versions
 
 - **0.38.4:** The quantize engine is now Model Quantization Optimizer 0.8.0. On a rented GPU the log says what the machine is
-  doing, how far uploads and copies are, and warns when the upload and the run may not fit your caps. **Check price** goes
-  by the size of the model when it is known, so its estimate is lower than before; the time to upload files from this PC
-  is not in it. Measuring and building on this PC give the same results as before.
+  doing, how far uploads and copies are, and warns when the upload and the run may not fit your caps. For
+  workflows that make images, the estimate of **Check price** goes by the size of the model when it is known, which is
+  usually lower than before; the time to upload files from this PC is not in it. Measuring and building on this PC give the same results as before.
 - **0.38.3:** On the Queue page the keyboard focus is no longer lost after **Start queue**, **Keep going**, **Pause after this
   job** or **Clear finished**. Results says on screen why **Render again** is off.
 - **0.38.2:** Fixes from an audit of the screens. A running job no longer shows 100% before it is done, and an empty form no
