@@ -600,18 +600,20 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun cancelJob(promptId: String) {
         val api = _session.value?.api ?: return
         viewModelScope.launch {
+            // Marked first: the server may drop the job before its answer arrives.
+            controllers.values.forEach { it.markCancelled(promptId) }
             try {
                 api.cancelJob(promptId)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                _queue.update { it.copy(error = "Cancel failed: ${friendlyError(e)}") }
+                controllers.values.forEach { it.unmarkCancelled(promptId) }
+                // A toast, because Cancel is also on the job screen and the notification, and the
+                // queue's own message would go with the reload below.
+                toast("Cancel failed: ${friendlyError(e)}")
             }
             // Removing a waiting job sends no event; the run screens ask the server what became of theirs.
-            controllers.values.forEach {
-                it.markCancelled(promptId)
-                it.reconcileSoon()
-            }
+            controllers.values.forEach { it.reconcileSoon() }
             refreshQueue()
         }
     }

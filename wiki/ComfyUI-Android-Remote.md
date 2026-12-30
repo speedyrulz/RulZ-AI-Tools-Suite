@@ -6,6 +6,10 @@ live sampling preview and progress, then the results.
 
 ## Recent versions
 
+- **0.1.6**: fixes from a second audit of the screens. **Reuse settings** and **Reset all values to the server's** can be
+  taken back with **Undo**. **Cancel** on a running job asks first, and a cancel that fails says so. **Reset layout** and
+  clearing a list of several images ask first. Errors on the run screen are scrolled into view, and an empty list says why
+  it is empty. More buttons, sliders, switches and fields have names for screen readers.
 - **0.1.5**: fixes from an audit. After a short loss of Wi-Fi the app notices the silence and reconnects. A run is sent
   once, also when the connection breaks as you tap **Run**, and **Run** x32 keeps every run. A seed from a separate
   Primitive node shows and changes after each run. What you type while a run is being sent stays. Turning the phone keeps
@@ -35,7 +39,8 @@ live sampling preview and progress, then the results.
   Seeds, sizes, models and input images get their own controls, pictures and videos can be uploaded from the phone,
   nodes can be switched on and off, and a long press pins, hides, renames or moves any value. The phone remembers
   its values per workflow.
-- **Queue**: shows and cancels jobs from every client.
+- **Queue**: shows and cancels jobs from every client. **Cancel** on a running job asks first. **Reuse settings** and
+  **Reset all values to the server's** can be taken back with **Undo**, until you change a value.
 - **Gallery**: finished jobs from every client, a full-screen viewer (zoom, video and audio player, before/after
   slider), save to the phone, share, and **Reuse settings**, which loads a past job's values into its run screen.
 - **In the background**: a run started on the phone is followed with the screen off; a notification shows its

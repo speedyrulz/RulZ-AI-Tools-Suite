@@ -14,6 +14,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.semantics.selected
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -162,8 +166,11 @@ private fun rangeText(isInt: Boolean, min: BigDecimal?, max: BigDecimal?): Strin
 @Composable
 internal fun ControlMenu(mode: String, onControl: (String) -> Unit, modifier: Modifier) {
     var open by remember { mutableStateOf(false) }
-    OutlinedButton(onClick = { open = true }, modifier = modifier) {
-        Text(if (mode == ValueControl.FIXED) "🔒 fixed" else mode, maxLines = 1)
+    OutlinedButton(onClick = { open = true }, modifier = modifier.semantics { contentDescription = "After each run: $mode" }) {
+        if (mode == ValueControl.FIXED) {
+            Icon(Icons.Filled.Lock, null, Modifier.padding(end = 4.dp).size(18.dp))
+        }
+        Text(mode, maxLines = 1)
         Icon(Icons.Filled.ArrowDropDown, null)
     }
     DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
@@ -176,6 +183,7 @@ internal fun ControlMenu(mode: String, onControl: (String) -> Unit, modifier: Mo
         for (option in ValueControl.MODES) {
             DropdownMenuItem(
                 text = { Text(option, fontWeight = if (option == mode) FontWeight.Bold else FontWeight.Normal) },
+                modifier = Modifier.semantics { selected = option == mode },
                 onClick = {
                     onControl(option)
                     open = false
@@ -216,7 +224,7 @@ internal fun ComboField(field: FormField, label: String, value: JsonElement, onV
         }
     }
     if (open) {
-        ChoiceDialog(field.name, field.choices, value, onPick = {
+        ChoiceDialog(label, field.choices, value, onPick = {
             onValue(it)
             open = false
         }, onDismiss = { open = false })
@@ -250,6 +258,7 @@ private fun ChoiceDialog(title: String, choices: List<JsonElement>, current: Jso
                     )
                 }
                 LazyColumn(Modifier.weight(1f)) {
+                    nothingToPick(query, choices.size, shown.size, empty = "Nothing to choose from.")?.let { item { NothingToPick(it) } }
                     items(shown) { choice ->
                         val selected = display(choice) == display(current)
                         Text(
@@ -257,7 +266,7 @@ private fun ChoiceDialog(title: String, choices: List<JsonElement>, current: Jso
                             style = MaterialTheme.typography.bodyLarge,
                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
                             color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.fillMaxWidth().clickable { onPick(choice) }.padding(horizontal = 20.dp, vertical = 12.dp),
+                            modifier = Modifier.fillMaxWidth().selectable(selected = selected) { onPick(choice) }.padding(horizontal = 20.dp, vertical = 12.dp),
                         )
                         HorizontalDivider()
                     }

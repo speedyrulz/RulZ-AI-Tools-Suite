@@ -14,8 +14,8 @@ android {
         minSdk { version = release(29) }
         // Runtime-behaviour opt-in; raised separately from compileSdk.
         targetSdk { version = release(36) }
-        versionCode = 7
-        versionName = "0.1.5"
+        versionCode = 8
+        versionName = "0.1.6"
     }
 
     buildTypes {
