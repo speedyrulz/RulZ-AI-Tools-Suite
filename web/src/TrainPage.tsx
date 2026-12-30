@@ -88,17 +88,27 @@ function useAnnounce(snap: DraftSnap, sum: SummaryState): string {
   return say
 }
 
+/** The view whose button was just pressed. Each view draws the switch in a place of its own, so the pressed button is gone
+ *  with the old view: the new switch then takes the focus on its twin. */
+let pressedView: TrainView | null = null
+
 /** Guided or All settings: one draft, two ways to edit it. The choice is the browser's (`rulz.train.view`). */
 function ViewSwitch({ view, onPick }: { view: TrainView; onPick: (v: TrainView) => void }) {
   const opts: { id: TrainView; label: string; Icon: typeof I.Sparkles }[] = [
     { id: 'guided', label: 'Guided', Icon: I.Sparkles },
     { id: 'all', label: 'All settings', Icon: I.SlidersHorizontal }
   ]
+  const box = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (pressedView !== view) return
+    pressedView = null
+    if (!document.activeElement || document.activeElement === document.body) box.current?.querySelector<HTMLElement>(`[data-view="${view}"]`)?.focus({ preventScroll: true })
+  }, [view])
   return (
-    <div className="tp-view">
+    <div className="tp-view" ref={box}>
       <div className="gv-seg" role="group" aria-label="View">
         {opts.map(({ id, label, Icon }) => (
-          <button key={id} type="button" className="gv-seg__b" aria-pressed={view === id} data-view={id} onClick={() => onPick(id)}>
+          <button key={id} type="button" className="gv-seg__b" aria-pressed={view === id} data-view={id} onClick={() => { pressedView = id === view ? null : id; onPick(id) }}>
             <Icon className="rz-icon" aria-hidden />{label}
           </button>
         ))}

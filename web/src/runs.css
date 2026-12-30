@@ -200,7 +200,7 @@
 .pv { display: flex; flex-direction: column; gap: var(--space-3); }
 .pv-note { display: flex; gap: var(--space-2); align-items: center; margin: 0; }
 .pv-nav { display: inline-flex; align-items: center; gap: var(--space-1\.5); }
-.pv-step { width: 170px; height: var(--control-sm); }
+.pv-step { width: auto; min-width: 170px; max-width: 100%; height: var(--control-sm); }
 .pv-slider { width: 100%; margin: 0 0 var(--space-2); }
 /* as many pictures a row as fit at the chosen size (the Picture size slider); auto-fill keeps the empty columns, so a
    row of one or two pictures does not grow to the whole card */
@@ -279,7 +279,7 @@
   .cv-chart { height: 220px; }
   .pv-grid { grid-template-columns: repeat(auto-fill, minmax(min(var(--pv-size, 280px), calc(50% - var(--space-2))), 1fr)); }
   .pv-race { grid-auto-flow: row; }
-  .pv-step { width: 130px; }
+  .pv-step { min-width: 130px; }
   .rn-grp__ops { position: static; transform: none; margin-left: auto; }
   .mv-f .rz-select { min-width: 140px; }
   .rs-row { grid-template-columns: 1fr; gap: 0; }

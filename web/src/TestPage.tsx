@@ -33,6 +33,7 @@ export function NoSuchTest() {
     <div className="cp tr">
       <div className="rn-bar cp-bar">
         <AppLink href="/app/compare" className="rz-btn rz-btn--ghost rz-btn--sm" label="Back to Compare"><I.ArrowLeft className="rz-icon" aria-hidden />Compare</AppLink>
+        <h1 className="rn-h1">Test not found</h1>
       </div>
       <div className="cp-body">
         <div className="rp-empty rp-empty--page" role="alert">

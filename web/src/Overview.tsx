@@ -81,7 +81,7 @@ function RaceStrip({ answer, job, running }: { answer: StatusAnswer; job: string
   const [all, setAll] = useState(false)
   const [cut, setCut] = useState(false)
   const noteEl = useRef<HTMLParagraphElement>(null)
-  const note = race ? raceNote(race) : ''
+  const note = race ? raceNote(race, running) : ''
   const whole = all || !!race?.awaiting
   // Never cut a line: the clamp is whole lines (the box is as tall as they are); "Show all" appears only when text is hidden.
   useEffect(() => {

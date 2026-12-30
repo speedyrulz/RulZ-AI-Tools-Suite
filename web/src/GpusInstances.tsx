@@ -101,7 +101,7 @@ export function InstanceCard(props: { inst: VastInstance; topic: FleetTopic | nu
         {inst.in_fleet && fl && !fl.accept && <span className="rz-badge rz-badge--sm" title="The Fleet queue does not send runs here">Queue off</span>}
         {rv?.running && <span className="rz-badge rz-badge--sm rz-badge--accent" title={rv.text}><I.Cpu className="rz-icon" aria-hidden />Rendering on this PC</span>}
         {inst.send && <span className="rz-badge rz-badge--sm" title={inst.send.job}>Send {inst.send.state}</span>}
-        {!inst.ours && inst.on_account && <span className="rz-badge rz-badge--sm" title="Not rented by this app">Not ours</span>}
+        {!inst.ours && inst.on_account && <span className="rz-badge rz-badge--sm" title="This app did not rent this instance">Rented elsewhere</span>}
       </div>
       {web.show && (
         <div className="gp-tags">
