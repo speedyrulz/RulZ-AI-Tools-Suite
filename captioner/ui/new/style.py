@@ -15,6 +15,7 @@ from PySide6.QtGui import QColor, QFont, QFontDatabase, QIcon, QPainter, QPalett
 from PySide6.QtSvg import QSvgRenderer
 
 from ...config import PAGE_DEFAULT, clean_page_size
+from ...theme import primary_hover
 
 TOKENS_PATH = Path(__file__).resolve().parents[2] / "design" / "tokens.json"
 PX_TO_PT = 0.75
@@ -324,7 +325,8 @@ def stylesheet(mode):
         check=image_file("check", colors(mode)["accent-fg"], px(16)),
         down=image_file("chevron-down", colors(mode)["muted"], px(16)),
         ind=px(16), menu_right=px(16) + px(16) + px(8),
-        box=px(22), box_r=px(22) // 2, thumb=px(20), chip_r=size("control-sm") // 2, menu_pad=px(6), item_v=px(10), item_h=px(14),
+        box=px(22), box_r=px(22) // 2, thumb=px(20), thumb_outer=px(20) + 4, thumb_margin=(px(20) - 2) // 2, thumb_r=(px(20) + 4) // 2,
+        primary_hover=primary_hover(colors(mode)["accent-hover"]), chip_r=size("control-sm") // 2, menu_pad=px(6), item_v=px(10), item_h=px(14),
         scroll=px(12), rail_btn=px(44),
         sw_w=px(44) + 2 * px(3), sw_h=px(24) + 2 * px(3),
         sw_off=switch_file(mode, False), sw_on=switch_file(mode, True),
@@ -372,7 +374,7 @@ QPushButton[menu="true"] {{ padding-right: {menu_right}px; }}
 QPushButton#more {{ padding: 0; min-width: {md}px; max-width: {md}px; }}
 QPushButton#more::menu-indicator {{ image: none; width: 0; height: 0; }}
 QPushButton#primary, QPushButton:default {{ background: {accent}; border: 1px solid {accent}; color: {accent_fg}; }}
-QPushButton#primary:hover, QPushButton:default:hover {{ background: {accent_hover}; border-color: {accent_hover}; }}
+QPushButton#primary:hover, QPushButton:default:hover {{ background: {primary_hover}; border-color: {primary_hover}; }}
 QPushButton#primary:focus, QPushButton:default:focus {{ border: 2px solid {text}; }}
 QPushButton#primary:disabled, QPushButton:default:disabled {{ background: {accent_disabled_bg};
     border-color: {accent_disabled_bg}; color: {accent_disabled_fg}; }}
@@ -440,10 +442,11 @@ QMenu::item:selected {{ background: {hover}; }}
 QMenu::item:disabled {{ color: {off_text}; }}
 QMenu::separator {{ height: 1px; background: {border}; margin: {menu_pad}px {pad_sm}px; }}
 
+QSlider:horizontal {{ min-height: {thumb_outer}px; }}
 QSlider::groove:horizontal {{ height: 6px; background: {track}; border-radius: 3px; }}
 QSlider::sub-page:horizontal {{ background: {accent}; border-radius: 3px; }}
 QSlider::handle:horizontal {{ background: {accent_fg}; border: 2px solid {accent}; width: {thumb}px; height: {thumb}px;
-    margin: -9px 0; border-radius: 12px; }}
+    margin: -{thumb_margin}px 0; border-radius: {thumb_r}px; }}
 QSlider::handle:horizontal:focus {{ border-color: {text}; }}
 
 QProgressBar {{ background: {track}; border: none; border-radius: 8px; min-height: 16px; max-height: 16px;

@@ -143,7 +143,7 @@ def test_a_folder_is_added_with_its_subfolders_and_says_from_whom(win, sendroot,
     _settle(win)
     paths = {it["path"] for it in win.model.items}
     assert {kept, a, b} <= paths  # what was there stays
-    assert "Added 2 image(s) from RulZ Image Preparer" in win.statusBar().currentMessage()
+    assert "Added 2 images from RulZ Image Preparer" in win.statusBar().currentMessage()
     assert forward and not hand.exists()  # taken at once, and the window came forward
     assert list((sendroot / "inbox" / "training-captioner").iterdir()) == []
 
@@ -159,7 +159,7 @@ def test_a_folder_from_an_app_an_agent_is_testing_is_added_without_coming_forwar
     win.start_receiving(interval_ms=50)
     _wait(lambda: any(it["path"] == a for it in win.model.items))
     _settle(win)
-    assert "Added 1 image(s) from RulZ Image Preparer" in win.statusBar().currentMessage()
+    assert "Added 1 image from RulZ Image Preparer" in win.statusBar().currentMessage()
     assert forward == []  # the user's work stays in front
 
 
@@ -488,7 +488,7 @@ def test_an_image_taken_out_of_the_list_while_the_folder_is_looked_at_is_asked_a
     gate.set()
     _wait(lambda: not win._send_checking and questions)
     (text,) = questions
-    assert "1 image(s) in the folder are not in the list" in text
+    assert "1 image in the folder is not in the list" in text
     assert started == [] and _requests(sendroot) == []
 
 
@@ -531,7 +531,7 @@ def test_images_not_in_the_list_or_without_a_caption_are_asked_about_with_counts
     assert win.send_folder_to_trainer()
     _wait(lambda: not win._send_checking and questions)
     (text,) = questions
-    assert "2 image(s) in the folder are not in the list" in text and "1 listed image(s) have no caption" in text
+    assert "2 images in the folder are not in the list" in text and "1 listed image has no caption" in text
     assert str(tmp_path / "set") in text
     assert _requests(sendroot) == [] and started == [] and win.statusBar().currentMessage() == "Not sent"
     questions.answer[0] = QMessageBox.Yes
@@ -657,7 +657,7 @@ def test_the_send_button_stays_usable_after_a_failed_ask(tmp_path, sendroot):
 
 @pytest.mark.parametrize("live, busy, words", [
     ((True, 0), False, "captioning was still running"),
-    ((False, 2), False, "2 image(s) failed to caption"),
+    ((False, 2), False, "2 images failed to caption"),
     ((False, 0), True, "captioning was still running"),
 ])
 def test_an_export_that_may_be_incomplete_says_so(tmp_path, sendroot, live, busy, words):

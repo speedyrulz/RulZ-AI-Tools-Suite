@@ -298,6 +298,6 @@ def review(infos, skip=()):
             elif n >= median * LONG:
                 issues.append(("length", f"much longer than the others ({n} words, usually {median:g})"))
         if key and same[key] > 1:
-            issues.append(("duplicate", f"the same caption as {same[key] - 1} other image(s)"))
+            issues.append(("duplicate", f"the same caption as {same[key] - 1} other image{'' if same[key] == 2 else 's'}"))
         out.append(tuple(i for i in issues if i[0] not in skip))
     return out

@@ -38,7 +38,7 @@ def test_a_bulk_edit_leaves_typed_text_that_isnt_saved_yet(win, tmp_path, monkey
     d.run()
     assert _file(tmp_path, 0) == "a fox sits"
     assert _file(tmp_path, 1) == on_disk and win.model.items[1]["unsaved"] == TYPED  # was thrown away, without a word
-    assert "Changed 1 caption(s)" in d.note.text() and "1 couldn't be saved" in d.note.text()
+    assert "Changed 1 caption." in d.note.text() and "1 couldn't be saved" in d.note.text()
     assert "1.txt was left as it is: text typed for this caption isn't saved yet" in win.log_view.toPlainText()
     d.deleteLater()
 
@@ -95,7 +95,7 @@ def test_a_long_undo_shows_its_progress_and_rows_can_move_meanwhile(win, tmp_pat
     assert box.hi == 6 and box.values == [0, 2, 4] and box.closed
     assert during == [(True, True)] * 3  # nothing else starts to write captions meanwhile
     assert win.writing is False and QApplication.overrideCursor() is None
-    assert win.statusBar().currentMessage().endswith("find and replace: 6 caption(s)")
+    assert win.statusBar().currentMessage().endswith("find and replace: 6 captions")
     monkeypatch.setattr(main_window, "PROGRESS_FROM", 6)
     getattr(win, "redo" if verb == "undo" else "undo")()
     assert len(FakeProgress.made) == 1  # a short one is over before a box is read

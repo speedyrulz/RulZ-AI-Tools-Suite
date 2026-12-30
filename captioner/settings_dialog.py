@@ -2,12 +2,12 @@ import os
 import sys
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog,
+from PySide6.QtWidgets import (QAbstractSpinBox, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog,
                                QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QPushButton,
                                QRadioButton, QSpinBox, QTabWidget, QVBoxLayout, QWidget)
 
 from .check import CHECKS, MGIT_LIMIT, SDXL_LIMIT
-from . import config, placeholders, video
+from . import config, placeholders, theme, video
 from .config import VIDEO_SYSTEM, VIDEO_USER, detect_gpus
 from .ignore_ui import IgnoredList
 
@@ -17,10 +17,12 @@ def find_llama_server():
 
 
 class PathRow(QWidget):
-    def __init__(self, text, filt, folder=False):
+    def __init__(self, text, filt, folder=False, what=""):
         super().__init__()
         self.edit = QLineEdit(text)
         b = QPushButton("Browse…")
+        if what:  # three rows look alike to a screen reader
+            b.setAccessibleName(f"Browse for {what}")
         b.clicked.connect(lambda: self._browse(filt))
         lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -67,13 +69,14 @@ class SettingsForm(QWidget):
         w = QWidget()
         f = QFormLayout(w)
         self.r_managed = QRadioButton("Managed llama.cpp (app starts llama-server for you)")
-        self.r_external = QRadioButton("External OpenAI-compatible server(s) (LM Studio, Ollama, vLLM, running llama-server…)")
+        self.r_external = QRadioButton("External OpenAI-compatible servers (LM Studio, Ollama, vLLM, running llama-server…)")
         self.r_managed.setChecked(s["backend"] == "managed")
         self.r_external.setChecked(s["backend"] != "managed")
         self._add_choice(f, self.r_managed)
-        self.server = PathRow(s["llama_server"] or find_llama_server(), "llama-server (llama-server.exe);;All files (*)")
-        self.model = PathRow(s["model"], "GGUF models (*.gguf);;All files (*)")
-        self.mmproj = PathRow(s["mmproj"], "GGUF projector (*.gguf);;All files (*)")
+        self.server = PathRow(s["llama_server"] or find_llama_server(), "llama-server (llama-server.exe);;All files (*)",
+                              what="llama-server")
+        self.model = PathRow(s["model"], "GGUF models (*.gguf);;All files (*)", what="the model")
+        self.mmproj = PathRow(s["mmproj"], "GGUF projector (*.gguf);;All files (*)", what="the vision projector")
         f.addRow("llama-server.exe", self.server)
         f.addRow("Model (.gguf)", self.model)
         f.addRow("Vision projector (mmproj)", self.mmproj)
@@ -88,6 +91,7 @@ class SettingsForm(QWidget):
         f.addRow(QLabel(""))
         self._add_choice(f, self.r_external)
         self.urls = QPlainTextEdit(s["external_urls"]); self.urls.setFixedHeight(70)
+        self.urls.setTabChangesFocus(True)
         self.urls.setPlaceholderText("One base URL per line, e.g. http://127.0.0.1:1234/v1\nList several to caption in parallel.")
         self.ext_model = QLineEdit(s["external_model"]); self.ext_model.setPlaceholderText("model name (required by LM Studio/Ollama)")
         self.key = QLineEdit(s["api_key"]); self.key.setEchoMode(QLineEdit.Password)
@@ -190,9 +194,11 @@ class SettingsForm(QWidget):
         v.addLayout(f4)
         v.addWidget(QLabel("Video system prompt"))
         self.vsystem = QPlainTextEdit(s.get("video_system", VIDEO_SYSTEM)); self.vsystem.setFixedHeight(80)
+        self.vsystem.setTabChangesFocus(True)
         v.addWidget(self.vsystem)
         v.addWidget(QLabel("Video user message"))
         self.vuser = QPlainTextEdit(s.get("video_user", VIDEO_USER)); self.vuser.setFixedHeight(80)
+        self.vuser.setTabChangesFocus(True)
         v.addWidget(self.vuser)
         again = QPushButton("Use the default video prompt")
         again.clicked.connect(lambda: (self.vsystem.setPlainText(VIDEO_SYSTEM), self.vuser.setPlainText(VIDEO_USER)))
@@ -203,7 +209,8 @@ class SettingsForm(QWidget):
         # ---- caption check
         w = QWidget()
         v = QVBoxLayout(w)
-        intro = QLabel("Captions the check finds get a ! mark and are listed by Show ▸ Needs review. "
+        listed = theme.where("listed by Show ▸ Needs review", "listed by the Review chip")
+        intro = QLabel(f"Captions the check finds get a ! mark and are {listed}. "
                        "Hover over a card to see what was found. Look for:")
         intro.setWordWrap(True)
         v.addWidget(intro)
@@ -245,6 +252,7 @@ class SettingsForm(QWidget):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.addWidget(tabs)
+        theme.pad_spins(*self.findChildren(QAbstractSpinBox))
         if sections:  # a narrow panel: labels above their fields
             for form in self.findChildren(QFormLayout):
                 form.setRowWrapPolicy(QFormLayout.WrapAllRows)

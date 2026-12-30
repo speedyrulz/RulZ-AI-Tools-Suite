@@ -28,7 +28,7 @@ def test_bulk_replace_leaves_a_caption_another_program_changed(win, boxes, tmp_p
     assert _file(tmp_path, 0) == "written elsewhere about a cat"  # not "a fox sits"
     assert _file(tmp_path, 1) == "a fox runs"
     assert win.model.items[0]["caption"] == "written elsewhere about a cat"  # shown as it is on disk now
-    assert "1 left as they are" in d.note.text() and "Changed 1 caption(s)" in d.note.text()
+    assert "1 left as they are" in d.note.text() and "Changed 1 caption." in d.note.text()
     assert "0.txt" in win.log_view.toPlainText()
 
 
@@ -150,7 +150,7 @@ def test_a_refused_caption_click_says_what_stop_waits_for(win, tmp_path, monkeyp
         assert win.engine.active and win.engine.stopping  # the request is still out there
         win.statusBar().clearMessage()
         win.caption("all")
-        assert "Stopping: waiting for 1 request(s)" in win.statusBar().currentMessage()
+        assert "Stopping: waiting for 1 request" in win.statusBar().currentMessage()
     finally:
         release.set()
         deadline = time.time() + 5

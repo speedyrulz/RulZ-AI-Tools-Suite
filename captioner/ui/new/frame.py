@@ -496,15 +496,15 @@ class NewFrame(QObject):
         self.empty_mark = QLabel()
         self.empty_mark.setAlignment(Qt.AlignCenter)
         v.addWidget(self.empty_mark)
-        t = _label("Drop images or folders here", "cardTitle")
+        t = _label("Drop images, video clips or folders here", "cardTitle")
         t.setAlignment(Qt.AlignCenter)
         v.addWidget(t)
-        s = _label("Or add them. Each caption is saved as a .txt file next to its image.", "hint")
+        s = _label("Or add them. Each caption is saved as a .txt file next to its file.", "hint")
         s.setAlignment(Qt.AlignCenter)
         v.addWidget(s)
         row = QHBoxLayout()
         row.addStretch(1)
-        self.empty_add = _button("Add images", w.a_add.trigger, "primary", "Ctrl+O")
+        self.empty_add = _button("Add images", w.a_add.trigger, None, "Ctrl+O")
         self.empty_folder = _button("Add folder", w.a_folder.trigger, None, "Ctrl+Shift+O")
         row.addWidget(self.empty_add)
         row.addWidget(self.empty_folder)
@@ -945,7 +945,7 @@ class NewFrame(QObject):
         self.act_fail.setVisible(bool(fails))
         self.act_stop.setEnabled(running)
         on = self._servers_alive()
-        self.act_servers.setText(f"{on} local server(s) loaded." if on else
+        self.act_servers.setText(f"{theme.plural(on, 'local server')} loaded." if on else
                                  "No local server is loaded. They start with the first run, or here.")
         self.act_start_srv.setEnabled(w.a_start_srv.isEnabled() and not w.servers.running())
         self.act_stop_srv.setEnabled(on > 0)
@@ -954,7 +954,7 @@ class NewFrame(QObject):
                 runs = vast.open_runs()  # the app's own run files: no call to vast.ai
             except Exception:  # noqa: BLE001
                 runs = []
-            self.act_vast.setText(f"{len(runs)} open run(s): download their captions or destroy them."
+            self.act_vast.setText(f"{theme.plural(len(runs), 'open run')}: download the captions or destroy the instance."
                                   if runs else "No open Caption on vast.ai run.")
             self.act_vast_btn.setEnabled(bool(runs))
 
@@ -995,7 +995,9 @@ class NewFrame(QObject):
         """When the window comes up Qt focuses the first control it finds, the rail's ring: start on the grid."""
         focus = QApplication.focusWidget()
         if focus is None or self.rail.isAncestorOf(focus):
-            self.w.grid.setFocus(Qt.OtherFocusReason)
+            # an empty list has no card to start on: the window itself takes the focus, or Qt gives it to the ring
+            start = self.w.grid if self.grid_stack.currentWidget() is self.w.grid else self.w
+            start.setFocus(Qt.OtherFocusReason)
 
     # ------------------------------------------------------------------ taking it down
     def teardown(self):
