@@ -208,6 +208,7 @@ picture is kept when **any** description matches or only when **all** do.
 
 - Each description has its own **Generate checklist**, checklist, tag name and **Save if confidence**.
 - Tag names must differ; a generated one that is taken gets `_2`, `_3` …
+- If you changed a checklist, **Remove** and **Generate checklist** ask before they drop it.
 - Each description is its own model call (packing several into one call changed the model's answers), so a search takes
   roughly 1–2 s per new image for each description.
 - A description counts only when the model said yes with at least its confidence. A confident "no" never does.

@@ -107,6 +107,8 @@ def test_every_answer_is_shown_and_a_confidence_repaints_with_no_request(tmp_pat
     web.wait_for_selector("#testStale:not(.hidden)")
     assert "Round things" in web.inner_text("#testStale")
     web.locator(".d-remove").nth(1).click()  # not typed: the page takes the row away itself
+    web.locator(".d-ask-ok").nth(1).click()  # its checklist was typed, so the page asks first
+    assert web.locator(".desc-row").count() == 1
     assert "Round things" in web.inner_text("#testStale")
 
 
