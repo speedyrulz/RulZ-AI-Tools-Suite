@@ -192,7 +192,9 @@ class SpaceTab:
                         ui.label(name_of(e)).classes('text-sm font-medium truncate')
                         if badge_of is not None:
                             ui.label(badge_of(e)).classes('rz-badge rz-muted')
-                    ui.linear_progress(value=frac, show_value=False).props('rounded size=8px').classes('flex-1 min-w-[100px]')
+                    bar = ui.linear_progress(value=frac, show_value=False).props('rounded size=8px') \
+                        .classes('flex-1 min-w-[100px]')
+                    bar.props['aria-label'] = f"{name_of(e)}: {fmt_size(e.get('bytes') or 0)}"
                     n = int(e.get('files') or 0)
                     ui.label(f"{n:,} file{'' if n == 1 else 's'}").classes(COUNT + ' w-[90px]')
                     ui.label(fmt_size(e.get('bytes') or 0)).classes(COUNT + ' w-[84px]')
@@ -206,13 +208,14 @@ class SpaceTab:
                 key = e.get('key') or ''
                 with ui.row().classes('w-full items-center justify-between gap-2 no-wrap rz-file-row py-1'):
                     with ui.column().classes('gap-0 min-w-0 flex-1'):
-                        with ui.row().classes('items-center gap-2 no-wrap'):
-                            link = ui.label(e.get('name') or '').classes('text-sm font-medium rz-link cursor-pointer truncate')
+                        with ui.row().classes('w-full min-w-0 items-center gap-2 no-wrap'):
+                            link = ui.label(e.get('name') or '') \
+                                .classes('min-w-0 text-sm font-medium rz-link cursor-pointer truncate')
                             link.props('role=link tabindex=0')
                             for event in ('click', 'keydown.enter'):
                                 link.on(event, lambda _=None, k=key: self.on_inspect(k) if self.on_inspect else None)
                             ui.label(kind_label(e.get('kind') or '')).classes('rz-badge rz-muted')
-                        ui.label(e.get('path') or '').classes('text-xs rulz-mono rulz-muted truncate')
+                        ui.label(e.get('path') or '').classes('w-full text-xs rulz-mono rulz-muted truncate')
                     ui.label(fmt_size(e.get('size') or 0)).classes(COUNT + ' w-[84px]')
 
     def _duplicates_card(self, dup: dict[str, Any]) -> None:
@@ -225,7 +228,7 @@ class SpaceTab:
                     .classes('text-xs rulz-muted')
                 return
             with ui.row().classes('w-full items-center justify-between gap-2 flex-wrap'):
-                ui.label(f"{groups:,} duplicate group{'' if groups == 1 else 's'} waste "
+                ui.label(f"{groups:,} duplicate group{' wastes' if groups == 1 else 's waste'} "
                          f"{fmt_size(dup.get('bytes') or 0)}" if groups else 'No extra copies to sort out.') \
                     .classes('text-sm')
                 ui.button('Open the Duplicates tab', icon='content_copy', on_click=lambda _=None: self._goto('duplicates'),

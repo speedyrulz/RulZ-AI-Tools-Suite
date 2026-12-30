@@ -435,6 +435,7 @@ class InboxTab:
         options = self._root_options()
         with ui.row().classes('w-full items-start gap-3 py-2 rz-file-row no-wrap inbox-row'):
             cb = ui.checkbox(value=bool(self.ticks.get(key))).props('dense').classes('inbox-tick')
+            cb.props['aria-label'] = f"Move {r.get('name')}"
             cb.on_value_change(lambda e, k=key: self._on_tick(k, bool(e.value)))
             if not self._can_tick(r):
                 cb.disable()

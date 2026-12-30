@@ -348,7 +348,7 @@ Since 0.20.0 **Keep these on purpose** marks a group whose copies you want, so i
 
 ### Runs
 
-The RulZ Trainer runs that saved several model files (0.9.0), newest first. Tick the epochs to keep (at least one stays
+The RulZ Trainer runs that saved several model files (0.9.0), newest first. Tick the files to keep (at least one stays
 ticked) and use **Move the others to Holding**.
 
 Each run lists its files in step order: step or epoch, size, date, the picture next to the file and the run's sample
