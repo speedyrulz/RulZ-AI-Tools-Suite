@@ -23,7 +23,7 @@ def count(n: int, what: str) -> str:
 def clash_text(plan: vast.Plan) -> str:
     """Why the plan's files cannot all be put where they are to go ('' when they can)."""
     if clashes := plan.collisions():
-        return (f'{len(clashes)} file(s) would get the same name (e.g. {clashes[0]}): keep the folders, use a folder '
+        return (f'{count(len(clashes), "file")} would get the same name (e.g. {clashes[0]}): keep the folders, use a folder '
                 'per repo, or choose other places.')
     if blocked := plan.in_the_way():
         return (f'{blocked[0]} would be a file and also the folder of another file: choose another place for one of '

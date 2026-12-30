@@ -273,7 +273,7 @@ def nothing_to_push_text(local_dir: Path, mirror: bool) -> str:
 def push_confirm_text(local_dir: Path, count: int, size: int, repo_id: str, dest: str,
                       mirror: bool) -> tuple[str, str, str, str, str]:
     """(title, message, OK label, OK colour, warning) for the question asked before every push."""
-    message = (f'From: {local_dir}\n{count} file(s), {hub.human_size(size)}\n'
+    message = (f'From: {local_dir}\n{hub.plural(count, "file")}, {hub.human_size(size)}\n'
                f'To: {repo_id} / {dest or "(root)"}')
     if mirror:
         return ('Mirror the folder?', message, 'Mirror', 'warning',
@@ -300,7 +300,7 @@ def overwrite_check_warning(check_failed: bool, is_bucket: bool) -> str | None:
 
 
 def card_helpers_note(n: int) -> str:
-    return f'Left out: {n} model-card helper file(s) (card.json and civitai.txt are never uploaded).'
+    return f'Left out: {hub.plural(n, "model-card helper file")} (card.json and civitai.txt are never uploaded).'
 
 
 async def confirm_upload(fs: hub.RemoteFS, pairs: list[tuple[str | Path, str]], source_label: str,
@@ -318,7 +318,7 @@ async def confirm_upload(fs: hub.RemoteFS, pairs: list[tuple[str | Path, str]], 
     if twice:
         # Two picked files with the same name (a/model.bin and b/model.bin) would both go to one path, and one
         # of them would silently not be uploaded.
-        notify_error(f'{len(twice)} file(s) would be uploaded to the same place, e.g. "{twice[0]}". '
+        notify_error(f'{hub.plural(len(twice), "file")} would be uploaded to the same place, e.g. "{twice[0]}". '
                      'Pick their folders instead, or upload them one at a time.')
         return False, '', False
     check_failed = False
@@ -331,7 +331,7 @@ async def confirm_upload(fs: hub.RemoteFS, pairs: list[tuple[str | Path, str]], 
     total = await run.io_bound(_local_total, [s for s, _ in pairs])  # thousands of stat calls: not on the loop
     with ui.dialog() as dialog, ui.card().classes('rulz-card w-[620px] max-w-[95vw] gap-3'):
         ui.label(title).classes('text-lg font-semibold')
-        ui.label(f'{len(pairs)} file(s), {hub.human_size(total)} from {source_label}')
+        ui.label(f'{hub.plural(len(pairs), "file")}, {hub.human_size(total)} from {source_label}')
         ui.label(f'Destination: {fs.repo_id} / {destination}').classes('rulz-mono text-sm')
         for note in notes or []:
             ui.label(note).classes('text-sm rulz-muted')
@@ -357,10 +357,11 @@ async def confirm_upload(fs: hub.RemoteFS, pairs: list[tuple[str | Path, str]], 
             if len(pairs) > 300:
                 ui.label(f'... and {len(pairs) - 300} more').classes('text-sm rulz-muted')
         if conflicts:
-            warning_row(f'{len(conflicts)} file(s) already exist and will be overwritten.')
+            warning_row(f'{hub.plural(len(conflicts), "file")} already '
+                        f'{"exists" if len(conflicts) == 1 else "exist"} and will be overwritten.')
         if overwrite_note:
             warning_row(overwrite_note)
-        msg, pr = commit_fields(fs, message or (f'Upload {len(pairs)} file(s)' if len(pairs) > 1 else
+        msg, pr = commit_fields(fs, message or (f'Upload {len(pairs):,} files' if len(pairs) > 1 else
                                                 f'Upload {pairs[0][1]}'))
         if pr:
             pr.value = create_pr
@@ -543,6 +544,7 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
                                                   label='Branch').props('outlined dense options-dense').classes('w-40')
                     fav = ui.button(icon='star' if settings.is_favorite(kind, repo_id) else 'star_outline',
                                     color=None).props('flat round aria-label="Favorite"').classes('rz-kind-icon').tooltip('Favorite')
+                    fav.props['aria-pressed'] = 'true' if settings.is_favorite(kind, repo_id) else 'false'
                     ui.button('Open on HF', icon='open_in_new',
                               on_click=lambda: ui.navigate.to(hub.web_url(kind, repo_id, revision=fs.revision),
                                                               new_tab=True)).props('flat no-caps') \
@@ -566,6 +568,7 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
 
         def toggle_fav() -> None:
             added = settings.toggle_favorite(kind, repo_id)
+            fav.props['aria-pressed'] = 'true' if added else 'false'
             fav.props(f'icon={"star" if added else "star_outline"}')
             ui.notify('Added to favorites' if added else 'Removed from favorites')
         fav.on_click(toggle_fav)
@@ -622,6 +625,7 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
                                              on_click=lambda: add_to_basket(vast_sources()))
                         vast_btn.tooltip('Straight from Hugging Face to your vast.ai instance: the ticked files '
                                          'and folders, or everything here')
+                        why_off: list = []  # (button, its tooltip): the reason shows while it cannot be pressed
                         rename_btn = ui.button('Rename', icon='drive_file_rename_outline',
                                                on_click=lambda: once.run('rename', rename_selected)) \
                             .props('flat no-caps')
@@ -636,6 +640,11 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
                         delete_btn = ui.button('Delete', icon='delete_outline',
                                                on_click=lambda: once.run('delete', delete_selected)) \
                             .props('flat no-caps color=negative')
+                        for b, why in ((rename_btn, 'Tick one file or folder to rename it'),
+                                       (move_btn, 'Tick files or folders first'), (copy_btn, 'Tick files or folders first'),
+                                       (delete_btn, 'Tick files or folders first')):
+                            with b:
+                                why_off.append((b, ui.tooltip(why)))
                         sel_count = None
                         if new:  # the new look: the actions on ticked files show only while files are ticked
                             with ui.element('div').classes('rz-sel-group') as sel_group:
@@ -784,12 +793,16 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
                 sel_group.set_visibility(n > 0)
                 sel_count.set_text('')
             footer.text = results.toolbar()
+            for b, tip in why_off:
+                tip.set_visibility(not b.enabled)
             return
         vast_btn.set_text(f'To vast.ai ({n})' if n else ('To vast.ai (this folder)' if state['folder']
                                                           else 'To vast.ai (whole repo)'))
         for b in (move_btn, copy_btn, copy_to_btn, delete_btn):
             b.set_enabled(n > 0)
         rename_btn.set_enabled(n == 1)
+        for b, tip in why_off:
+            tip.set_visibility(not b.enabled)
         if sel_count is not None:
             sel_group.set_visibility(n > 0)
             sel_count.set_text(f'{n} ticked')
@@ -798,7 +811,7 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
         sel_size = sum(r.get('size') or 0 for r in table.selected if not r['is_dir'])
         nd = sum(1 for r in table.rows if r['is_dir'])
         nf = len(table.rows) - nd
-        text = f'{nd} folder(s), {nf} file(s), {hub.human_size(total)} in this folder'
+        text = f'{hub.plural(nd, "folder")}, {hub.plural(nf, "file")}, {hub.human_size(total)} in this folder'
         if n:
             text += f'  |  {n} selected' + (f' ({hub.human_size(sel_size)})' if sel_size else '')
         footer.text = text
@@ -808,13 +821,14 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
     def render_crumbs() -> None:
         crumbs.clear()
         with crumbs:
-            ui.button(repo_id.split('/')[-1], icon='home', on_click=lambda: navigate('')) \
+            here = ui.button(repo_id.split('/')[-1], icon='home', on_click=lambda: navigate('')) \
                 .props('flat dense no-caps size=sm')
             acc = ''
             for part in [p for p in state['folder'].split('/') if p]:
                 acc = hub.join(acc, part)
                 ui.icon('chevron_right', size='xs').classes('rulz-muted')
-                ui.button(part, on_click=lambda a=acc: navigate(a)).props('flat dense no-caps size=sm')
+                here = ui.button(part, on_click=lambda a=acc: navigate(a)).props('flat dense no-caps size=sm')
+            here.classes('rz-here')  # the folder that is open (FOCUS_AFTER_NAVIGATE)
             ui.space()
             ui.label(fs.uri(state['folder'])).classes('text-xs rulz-mono rulz-muted ellipsis')
             ui.button(icon='content_copy', on_click=lambda: (ui.clipboard.write(fs.uri(state['folder'])),
@@ -989,6 +1003,9 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
         render_crumbs()
         ui.navigate.history.replace(current_url())
         await refresh()
+        if not table.is_deleted:
+            with table:
+                ui.run_javascript(FOCUS_AFTER_NAVIGATE)
 
     def after_change(job: Job | None = None) -> None:
         results.repo_changed()
@@ -1076,13 +1093,14 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
             if s.get('size') is not None:
                 ui.chip(hub.human_size(s['size']), icon='sd_storage').props('dense square outline')
             if s.get('files') is not None:
-                ui.chip(f'{s["files"]:,} files', icon='description').props('dense square outline')
+                ui.chip(hub.plural(s['files'], 'file'), icon='description').props('dense square outline')
             if s.get('downloads') is not None:
                 ui.chip(f'{s["downloads"]:,}', icon='download').props('dense square outline').tooltip('Downloads (30 days)')
             if s.get('likes'):
                 ui.chip(f'{s["likes"]}', icon='favorite_border').props('dense square outline')
             if s.get('gated'):
-                ui.chip(f'gated: {s["gated"]}', icon='how_to_reg').props('dense square outline')
+                ui.chip({'auto': 'Gated: automatic approval', 'manual': 'Gated: manual approval'}.get(s['gated'], 'Gated'),
+                        icon='how_to_reg').props('dense square outline')
             if s.get('created'):
                 ui.chip(f'created {fmt_date(s["created"])[:10]}', icon='event').props('dense square outline') \
                     .tooltip(fmt_date(s['created']))
@@ -1199,7 +1217,7 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
                     ui.label('README.md').classes('rulz-mono text-sm')
                 for d in others:
                     ui.label(d).classes('rulz-mono text-sm')
-                ui.label(f'{len(images)} image(s)').classes('rulz-mono text-sm')
+                ui.label(hub.plural(len(images), 'image')).classes('rulz-mono text-sm')
             as_card = ui.checkbox('Upload as model card', value=True)
             ui.label('A model card goes to the repo root, not the folder you have open. Its README.md replaces '
                      'the README the repo has now.').classes('text-xs rulz-muted')
@@ -1266,9 +1284,9 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
             return
         what = spec('upload', pairs=pairs, message=message, create_pr=create_pr)
         files = await run.io_bound(unfinished.files_of, pairs)  # as they are now: a Retry says which ones changed
-        run_download(page_client, (0, ''), f'Upload {len(pairs)} file(s) to {repo_id}',  # (also when the page was left)
+        run_download(page_client, (0, ''), f'Upload {hub.plural(len(pairs), "file")} to {repo_id}',  # (also when the page was left)
                      lambda job: transfers.run(what, job), stoppable=True, icon='upload',
-                     success=f'Uploaded {len(pairs)} file(s) to {repo_id}', after=after_change,
+                     success=f'Uploaded {hub.plural(len(pairs), "file")} to {repo_id}', after=after_change,
                      after_cancel=after_change,
                      redo=redo('upload', files=files, message=message, create_pr=create_pr,
                                card=str(card_dir.absolute()) if card_dir else None, left_out=[]))
@@ -1304,13 +1322,14 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
                     await run.io_bound(before.unlink, True)
                     if dialog.is_deleted:
                         return
-                count.set_text(f'{len(staged)} file(s) ready')
+                count.set_text(f'{hub.plural(len(staged), "file")} ready')
                 go.set_enabled(True)
 
             async def continue_upload() -> None:
                 n = tally.pending
                 if n and not await confirm('Uploads in progress',
-                                           f'{n} file(s) are still uploading. Continue without them?'):
+                                           f'{hub.plural(n, "file")} {"is" if n == 1 else "are"} still uploading. Continue without '
+                                           f'{"it" if n == 1 else "them"}?'):
                     return
                 dialog.submit(True)
 
@@ -1364,8 +1383,8 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
                 transfers.run(what, job)
             finally:
                 clear()
-        run_job(f'Upload {len(pairs)} file(s) to {repo_id}', work, icon='upload', stoppable=True, dropped=clear,
-                success=f'Uploaded {len(pairs)} file(s)', after=after_change, after_cancel=after_change,
+        run_job(f'Upload {hub.plural(len(pairs), "file")} to {repo_id}', work, icon='upload', stoppable=True, dropped=clear,
+                success=f'Uploaded {hub.plural(len(pairs), "file")}', after=after_change, after_cancel=after_change,
                 no_retry='browser')
 
     # ======================================================================== sync
@@ -1667,13 +1686,13 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
         sel = selected_entries()
         if not sel:
             return
-        dest = await pick_remote_folder(fs, state['folder'], f'{"Copy" if copy else "Move"} {len(sel)} item(s) to...',
+        dest = await pick_remote_folder(fs, state['folder'], f'{"Copy" if copy else "Move"} {hub.plural(len(sel), "item")} to...',
                                         disabled={e.path for e in sel if e.is_dir} if not copy else set())
         if dest is None:
             return
         pairs = [(e, hub.join(dest, e.name)) for e in sel]
         await execute_moves(pairs, copy=copy,
-                            title=f'{"Copy" if copy else "Move"} {len(sel)} item(s) to /{dest}')
+                            title=f'{"Copy" if copy else "Move"} {hub.plural(len(sel), "item")} to /{dest}')
 
     async def execute_moves(pairs: list[tuple[hub.Entry, str]], copy: bool, title: str) -> None:
         if any(e.raw is None for e, _ in pairs):
@@ -1694,7 +1713,7 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
         verb = 'Copy' if copy else 'Move'
         with ui.dialog() as dialog, ui.card().classes('rulz-card w-[640px] max-w-[95vw] gap-3'):
             ui.label(title).classes('text-lg font-semibold')
-            ui.label(f'{len(plan)} file(s) will be {"copied" if copy else "moved"}'
+            ui.label(f'{hub.plural(len(plan), "file")} will be {"copied" if copy else "moved"}'
                      + (' server-side (no download / re-upload).' if is_bucket else ' in one commit.'))
             with ui.scroll_area().classes('max-h-56 w-full rz-box'):
                 for f, d in plan[:300]:
@@ -1707,7 +1726,8 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
             if conflicts:
                 with ui.row().classes('items-center gap-2 rz-warn no-wrap'):
                     ui.icon('warning')
-                    ui.label(f'{len(conflicts)} destination file(s) already exist and will be overwritten.')
+                    ui.label(f'{hub.plural(len(conflicts), "destination file")} already '
+                             f'{"exists" if len(conflicts) == 1 else "exist"} and will be overwritten.')
             msg, pr = commit_fields(fs, title)
             with ui.row().classes('w-full justify-end gap-2'):
                 ui.button('Cancel', on_click=lambda: dialog.submit(False)).props('flat')
@@ -1726,7 +1746,7 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
                 forget_new_marks([e.path for e, _ in pairs if e.is_dir])
             after_change(job)
         run_job(title, lambda job: op(plan, message, create_pr), icon='drive_file_move',
-                success=f'{verb} complete ({len(plan)} file(s))', after=changed)
+                success=f'{verb} complete ({hub.plural(len(plan), "file")})', after=changed)
 
     async def copy_to_dialog() -> None:
         sel = selected_entries()
@@ -1755,7 +1775,7 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
         finally:
             n.dismiss()
         with ui.dialog() as dialog, ui.card().classes('rulz-card w-[620px] max-w-[95vw] gap-3'):
-            ui.label(f'Copy {len(sel)} item(s) to another repo or bucket').classes('text-lg font-semibold')
+            ui.label(f'Copy {hub.plural(len(sel), "item")} to another repo or bucket').classes('text-lg font-semibold')
             ui.label('Copies run on the Hub servers (no download/upload) whenever possible. '
                      'Bucket -> repo copies go through this computer.').classes('text-sm rulz-muted')
             dest_kind = ui.toggle({k: hub.KIND_LABEL[k] for k in hub.KINDS}, value='bucket') \
@@ -1805,13 +1825,14 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
         if conflicts or failed:
             to_bucket = dk == 'bucket'
             warning = overwrite_check_warning(failed, to_bucket) or (
-                f'{len(conflicts)} file(s) already exist there and will be overwritten.'
+                f'{hub.plural(len(conflicts), "file")} already {"exists" if len(conflicts) == 1 else "exist"} there '
+                'and will be overwritten.'
                 + (' A bucket keeps no earlier version.' if to_bucket else ''))
             if not await confirm('Overwrite files?' if conflicts else 'Copy without the check?',
                                  f'To: {target} / {folder_.strip("/") or "(root)"}', ok_label='Copy',
                                  ok_color='warning', items=conflicts or None, warning=warning):
                 return
-        title, need_bytes, volume = f'Copy {len(sel)} item(s) to {target}', 0, ''
+        title, need_bytes, volume = f'Copy {hub.plural(len(sel), "item")} to {target}', 0, ''
         if is_bucket and dk != 'bucket':  # through the temp folder on this computer
             go_on, need_bytes, volume = await check_room(page_client, title, Path(tempfile.gettempdir()),
                                                          lambda: space.temp_need(fs.files_for_download(sel)))
@@ -1838,8 +1859,8 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
         items = [f'{e.path}/' if e.is_dir else e.path for e in entries]
         found, count = results.found, None  # found files may have changed since: then they stay
         with ui.dialog() as dialog, ui.card().classes('rulz-card w-[560px] max-w-[95vw] gap-3'):
-            ui.label(f'Delete {len(entries):,} file(s), {hub.human_size(sum(e.size or 0 for e in entries))}?' if found
-                     else f'Delete {len(entries)} item(s)?').classes('text-lg font-semibold')
+            ui.label(f'Delete {hub.plural(len(entries), "file")}, {hub.human_size(sum(e.size or 0 for e in entries))}?' if found
+                     else f'Delete {hub.plural(len(entries), "item")}?').classes('text-lg font-semibold')
             with ui.scroll_area().classes('max-h-48 w-full rz-box'):
                 for it in items[:300]:
                     ui.label(it).classes('rulz-mono text-sm')
@@ -1878,7 +1899,7 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
             text, job.warning = search.deleted_text(fs.delete_as_listed(entries, message, create_pr), create_pr)
             job.set(message=job.warning or text)
             return text
-        run_job(f'Delete {len(entries)} item(s) from {repo_id}', delete_found if found else
+        run_job(f'Delete {hub.plural(len(entries), "item")} from {repo_id}', delete_found if found else
                 lambda job: fs.delete(entries, message, create_pr), icon='delete',
                 success=(lambda job: job.result) if found else 'Deleted', after=deleted,
                 after_failed=after_other_change, changes=(kind, repo_id))  # (a bucket's files go in several requests)
@@ -1947,6 +1968,22 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
         if table.is_deleted:  # the tab was closed while the file loaded
             return
 
+        # Made ready before the dialog is: once it has been drawn, a listener added to it draws it anew, and closing it
+        # then leaves the keyboard focus on nothing instead of on what had opened it.
+        if not image:
+            content, encoding, newline = decode_text(data)
+            dark = config.get().dark_mode != 'light'
+            lang = LANGUAGE.get(suffix) or ('Markdown' if entry.name.lower().startswith('readme') else None)
+            editor_state: dict = {'viewer': None, 'editor': None}
+            markdown_text = _strip_front_matter(content) if lang == 'Markdown' else ''
+            render_markdown = lang == 'Markdown' and _render_markdown(markdown_text)
+            if render_markdown:
+                await run.io_bound(_warm_markdown, markdown_text)
+            # Indenting a few MB of JSON takes about a second: not on the event loop.
+            shown = await run.io_bound(_pretty_json, content) if suffix == '.json' and not render_markdown else content
+            if table.is_deleted:  # the tab was closed meanwhile
+                return
+
         with ui.dialog() as dialog, \
                 ui.card().classes('rulz-card w-[1100px] max-w-[96vw] h-[85vh] p-0 gap-0 column no-wrap'):
             with ui.row().classes('w-full items-center px-4 py-2 gap-2 no-wrap'):
@@ -1966,7 +2003,7 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
                         ui.tooltip('Add up all parts of this model')
                 ui.button(icon='download', on_click=lambda: start_download([entry], True)) \
                     .props('flat round aria-label="Download through the browser"').tooltip('Download through the browser')
-                ui.button(icon='close', on_click=dialog.close).props('flat round aria-label="Close"').tooltip('Close')
+                close_btn = ui.button(icon='close').props('flat round aria-label="Close"').tooltip('Close')
             ui.separator()
             body = ui.column().classes('w-full flex-1 overflow-auto p-0 gap-0')
         if image:
@@ -1978,20 +2015,8 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
             # Closing only hides a dialog: delete it after it has hidden, or every preview (an image is up to ~6.7 MB
             # of base64 text) stays in the tab until it closes.
             release_with(dialog, lambda: None if picture.is_deleted else picture.set_source(''))
+            close_btn.on_click(dialog.close)
             dialog.open()
-            return
-
-        content, encoding, newline = decode_text(data)
-        dark = config.get().dark_mode != 'light'
-        lang = LANGUAGE.get(suffix) or ('Markdown' if entry.name.lower().startswith('readme') else None)
-        editor_state: dict = {'viewer': None, 'editor': None}
-        markdown_text = _strip_front_matter(content) if lang == 'Markdown' else ''
-        render_markdown = lang == 'Markdown' and _render_markdown(markdown_text)
-        if render_markdown:
-            await run.io_bound(_warm_markdown, markdown_text)
-        # Indenting a few MB of JSON takes about a second: not on the event loop.
-        shown = await run.io_bound(_pretty_json, content) if suffix == '.json' and not render_markdown else content
-        if dialog.is_deleted:  # the tab was closed meanwhile
             return
 
         def show_view() -> None:
@@ -2017,6 +2042,40 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
                     element.value = ''
                 editor_state[name] = None  # save_now does nothing without an editor: the empty text is never saved
 
+        def changed() -> bool:
+            editor = editor_state['editor']
+            return editor is not None and editor.value != content
+
+        def keep_typed() -> None:
+            """With typed changes, Esc and a click beside the preview do not close it: they ask (close_asked)."""
+            dialog.props(**{'add' if changed() else 'remove': 'persistent'})
+
+        async def close_asked() -> None:
+            if not changed():
+                dialog.close()
+            elif not once.busy(('save', entry.path)):  # a save under way closes the preview itself when it is done
+                await once.run(('discard', entry.path), ask_discard, grace=0)
+
+        async def ask_discard() -> None:
+            with table:  # not in the preview's own slot, which goes with it
+                discard = await confirm('Discard your changes?', f'What you typed in {entry.name} is not saved.',
+                                        ok_label='Discard', ok_color='negative', cancel_label='Keep editing',
+                                        focus_cancel=True)
+            await asyncio.sleep(SHAKE_SECONDS)  # until the question has gone: it would take the focus along with it
+            if dialog.is_deleted:
+                return
+            if discard:
+                dialog.close()
+            elif (editor := editor_state['editor']) is not None:  # back to the typing
+                with table:
+                    ui.run_javascript(f'getHtmlElement({editor.id})?.querySelector(".cm-content")?.focus()')
+
+        async def shaken() -> None:
+            # Esc or a click beside a persistent dialog. Quasar shakes it and takes the focus back to it for a moment:
+            # the question comes after that, or its "Keep editing" would lose the focus at once.
+            await asyncio.sleep(SHAKE_SECONDS)
+            await close_asked()
+
         def start_edit() -> None:
             if editor_state['viewer'] is not None:
                 editor_state['viewer'].value = ''  # it is replaced by the editor: do not keep its copy
@@ -2025,8 +2084,8 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
             with body:
                 editor_state['editor'] = ui.codemirror(content, language=lang,
                                                        theme='githubDark' if dark else 'githubLight',
-                                                       line_wrapping=True).classes('w-full h-full') \
-                    .style('min-height: 100%')
+                                                       line_wrapping=True, on_change=keep_typed) \
+                    .classes('w-full h-full').style('min-height: 100%')
             edit_btn.set_visibility(False)
             save_btn.set_visibility(True)
 
@@ -2091,6 +2150,8 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
 
         edit_btn.on_click(start_edit)
         save_btn.on_click(save)
+        close_btn.on_click(close_asked)
+        dialog.on('shake', shaken)
         show_view()
         release_with(dialog, release)
         dialog.open()
@@ -2125,6 +2186,17 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
     if not is_bucket:
         ui.timer(0.01, load_branches, once=True)
         ui.timer(0.01, offer_storage, once=True)
+
+
+SHAKE_SECONDS = 0.3  # how long Quasar's shake of a persistent dialog holds the focus
+
+
+# Opening a folder draws the rows and the crumbs anew: when that took the focused element with it, the keyboard goes to
+# the crumb of the folder now open, not to the start of the page.
+FOCUS_AFTER_NAVIGATE = (
+    'setTimeout(() => { const a = document.activeElement;'
+    ' if (a && a !== document.body && a.isConnected) return;'
+    ' document.querySelector(".rulz-crumb .rz-here")?.focus(); }, 150)')
 
 
 def decode_text(data: bytes) -> tuple[str, str, str]:

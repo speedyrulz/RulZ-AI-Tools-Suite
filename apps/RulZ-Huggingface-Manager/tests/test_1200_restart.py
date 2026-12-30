@@ -265,7 +265,7 @@ def test_closed_during_an_upload_and_retried_as_another_account_and_then_as_the_
     runs.token(TOKEN)
     runs.start('retry-same', retry='Upload')
     _pid, jobs, said = runs.note('retry-same-retried')
-    assert [j[1] for j in jobs] == ['done'] and said[-1] == 'Uploaded 1 file(s) to u/m'
+    assert [j[1] for j in jobs] == ['done'] and said[-1] == 'Uploaded 1 file to u/m'
     assert len(fake.commits) == 1 and fake.committed()['x/new.txt'] == b'hello'
     until(lambda: runs.list() == [])
 

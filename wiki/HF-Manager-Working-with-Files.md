@@ -172,6 +172,7 @@ images as pictures.
 
 - **Edit** changes a text file in place; **Save** asks for a commit message (or a pull request). In a bucket, **Save**
   writes the file at once.
+- Closing the preview with text you typed and did not save asks first.
 - If someone committed to the branch after you opened the file, the save is refused rather than overwriting their
   change: reopen the file and edit again.
 - Markdown files over 200 KB are shown as plain text.

@@ -331,6 +331,8 @@ body.rz-new .rz-repo-head .text-xl {
   font-size: 34px; line-height: 1.2; font-weight: 700; letter-spacing: -0.02em;
   font-family: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
 }
+/* the name of the repo you are about to change is shown whole, on two lines in a narrow window */
+body.rz-new .rz-repo-head .text-xl.ellipsis { white-space: normal; overflow-wrap: anywhere; }
 body.rz-new .rz-repo-head .rz-kind-tile { width: 58px; height: 58px; border-radius: 16px; }
 body.rz-new .q-tabs.rz-tabs {
   width: auto; align-self: flex-start; border: 1px solid var(--rz-border); border-radius: 14px; padding: 4px;

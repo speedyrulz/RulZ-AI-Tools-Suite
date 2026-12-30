@@ -360,6 +360,10 @@ class OnceGuard:
         for k in [k for k, u in self._until.items() if u is not None and u <= now]:
             del self._until[k]
 
+    def busy(self, key) -> bool:
+        """True while what took ``key`` without a hold is still running."""
+        return key in self._until and self._until[key] is None
+
     async def run(self, key, make: Callable[[], Awaitable[Any]], grace: float = 0.6) -> None:
         """Await ``make()`` unless the same ``key`` is already running, or ended less than ``grace`` seconds ago."""
         if not self.acquire(key):
@@ -490,7 +494,7 @@ def warning_row(text: Caution) -> None:
 
 async def confirm(title: str, message: str = '', *, ok_label: str = 'OK', ok_color: str = 'primary',
                   items: list[str] | None = None, require_text: str | None = None,
-                  warning: str | list[Caution] = '') -> bool:
+                  warning: str | list[Caution] = '', cancel_label: str = 'Cancel', focus_cancel: bool = False) -> bool:
     with ui.dialog() as dialog, ui.card().classes('rulz-card w-[560px] max-w-[95vw]'):
         ui.label(title).classes('text-lg font-semibold')
         if message:
@@ -508,8 +512,12 @@ async def confirm(title: str, message: str = '', *, ok_label: str = 'OK', ok_col
         if require_text:
             ui.label(f'Type "{require_text}" to confirm:').classes('text-sm')
             typed = ui.input().props('dense outlined autofocus').classes('w-full rulz-mono')
+            # Set, not put in the props text, which is parsed: a name can hold quotes and backslashes.
+            typed.props['aria-label'] = f'Type "{require_text}" to confirm'
         with ui.row().classes('w-full justify-end gap-2'):
-            ui.button('Cancel', on_click=lambda: dialog.submit(False)).props('flat')
+            cancel = ui.button(cancel_label, on_click=lambda: dialog.submit(False)).props('flat')
+            if focus_cancel:  # the safe answer is the one Enter gives
+                cancel.props('autofocus')
             ok = ui.button(ok_label, color=ok_color, on_click=lambda: dialog.submit(True))
             if typed is not None:
                 ok.bind_enabled_from(typed, 'value', backward=lambda v: v.strip() == require_text)
@@ -716,9 +724,11 @@ def _job_list(refs: dict | None = None) -> None:
                     button.props['aria-label'] = f'Remove {job.title} from the list'
             if job.status == 'running':
                 if job.progress is not None:
-                    ref['bar'] = ui.linear_progress(value=job.progress, show_value=False).props('rounded size=6px')
+                    bar = ref['bar'] = ui.linear_progress(value=job.progress, show_value=False) \
+                        .props('rounded size=6px')
                 else:
-                    ui.linear_progress(show_value=False).props('indeterminate rounded size=6px')
+                    bar = ui.linear_progress(show_value=False).props('indeterminate rounded size=6px')
+                bar.props['aria-label'] = f'Progress of {job.title}'
             if job.message or job.detail:
                 ref['msg'] = ui.label(' / '.join(x for x in (job.message, job.detail) if x)) \
                     .classes('text-xs rulz-muted'
@@ -849,18 +859,23 @@ def old_frame(active: str = '') -> Iterator[PageLook]:
             with ui.link(target='/').classes('rz-brand row items-center gap-3 no-wrap'):
                 ui.element('img').props(f'src="{LOGO_DARK}" alt="RulZ"').classes('rz-logo rz-dark-only')
                 ui.element('img').props(f'src="{LOGO_LIGHT}" alt="RulZ"').classes('rz-logo rz-light-only')
-                ui.label('HUGGINGFACE MANAGER').classes('rz-wordmark gt-xs')
+                ui.label('HUGGINGFACE MANAGER').classes('rz-wordmark gt-sm')  # narrower, it ran under the open box
             ui.element('div').classes('w-3')
             for label, icon, target, key in (('My Hub', 'space_dashboard', '/', 'hub'),
                                              ('vast.ai', 'dns', '/vast', 'vast'),
                                              ('Settings', 'settings', '/settings', 'settings')):
                 btn = ui.button(label, icon=icon, on_click=lambda t=target: ui.navigate.to(t), color=None) \
-                    .props('flat no-caps dense').classes('rz-nav-btn gt-sm')
+                    .props('flat no-caps dense').classes('rz-nav-btn')
+                btn.props['aria-label'] = label
+                with btn:
+                    ui.tooltip(label).classes('lt-md')  # only the icon shows then (theme.FIXES_CSS)
+                if key != 'vast':  # a phone: the logo goes to My Hub, Settings is in the account menu
+                    btn.classes('gt-xs')
                 if key == active:
                     btn.classes('rz-on')
             ui.space()
             open_input = ui.input(placeholder='Open repo / bucket / URL ...') \
-                .props('dense outlined clearable').classes('rz-open-input w-[340px] max-w-[40vw]')
+                .props('dense outlined clearable').classes('rz-open-input w-[340px] max-w-[40vw] min-w-0 shrink')
             with open_input.add_slot('prepend'):
                 ui.icon('search')
             open_input.on('keydown.enter', lambda: open_location(open_input.value or ''))
