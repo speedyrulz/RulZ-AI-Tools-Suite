@@ -386,7 +386,7 @@ static partial class WindowTests
         ContextMenu Menu() => (ContextMenu)Call(w, "TileMenu", cells[0]);
         string[] Drawn() => Get<string[]>(Get<Canvas>(w, "canvas").Children.OfType<CaptionLayer>().Single(), "texts");
 
-        Check(Headers(Menu()).SequenceEqual(new[] { "Edit text", "Remove from grid", "Remove and leave a gap", "Show in File Explorer", "Mark a detail…" }), "a tile's menu: " + string.Join(", ", Headers(Menu())));
+        Check(Headers(Menu()).SequenceEqual(new[] { "Edit text", "Move right", "Remove from grid", "Remove and leave a gap", "Show in File Explorer", "Mark a detail…" }), "a tile's menu: " + string.Join(", ", Headers(Menu())));
 
         // Through the menu and its dialog, the way a click would.
         string prompt = null, asked = null;

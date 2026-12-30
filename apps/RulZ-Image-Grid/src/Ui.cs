@@ -1,6 +1,7 @@
 using System;
 using System.Globalization;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
@@ -299,6 +300,7 @@ namespace RulZImageGrid
                 panel.Children.Add(new TextBlock { Text = title, FontSize = 22, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 12) });
             panel.Children.Add(new TextBlock { Text = prompt, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, newLook ? 8 : 6) });
             box = new TextBox { Text = initial ?? "", Padding = newLook ? new Thickness(12, 10, 12, 10) : new Thickness(4, 3, 4, 3) };
+            AutomationProperties.SetName(box, prompt);
             panel.Children.Add(box);
             var buttons = new StackPanel
             {

@@ -31,12 +31,13 @@ namespace RulZImageGrid
 
         // ── the header ──
         Border header;
+        StackPanel headerText;
         TextBlock titleText, lineText;
         StackPanel actions;
         Button addButton, removeButton, clearButton, arrangeButton, gridButton, exportButton;
         Button[] headerButtons;
-        double fullActionsWidth;
-        bool compact;
+        double fullActionsWidth, wordsWidth; // the header's buttons with their words, and how much of that the words take
+        bool compact, stacked;
 
         // ── the rest ──
         Border layoutPanel;
@@ -181,7 +182,10 @@ namespace RulZImageGrid
             g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-            var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 24, 0) };
+            g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+            var text = headerText = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 24, 0) };
             titleText = new TextBlock { FontSize = 24, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis };
             titleText.SetResourceReference(TextBlock.ForegroundProperty, "Text");
             lineText = Ui.Dim(new TextBlock { Margin = new Thickness(0, 4, 0, 0), TextWrapping = TextWrapping.Wrap, MaxHeight = 52, TextTrimming = TextTrimming.CharacterEllipsis });
@@ -224,8 +228,9 @@ namespace RulZImageGrid
 
         /// <summary>
         /// Narrow windows: the header's buttons drop their words (icon only, the tooltip and the screen-reader name stay)
-        /// before the title gets less than 320px; the Layout panel narrows under a 1456px window, and the side padding
-        /// goes from 32 to 24px, as the guide asks.
+        /// before the title gets less than 320px, and where that isn't enough they go to a row of their own under the
+        /// title; the Layout panel narrows under a 1456px window, and the side padding goes from 32 to 24px, as the
+        /// guide asks.
         /// </summary>
         void FitToWidth()
         {
@@ -236,9 +241,27 @@ namespace RulZImageGrid
             header.Padding = new Thickness(pad, 20, pad, 18);
             if (sidePanel != null) sidePanel.Width = SidePanelWidth();
 
-            if (!compact) fullActionsWidth = Math.Max(fullActionsWidth, actions.ActualWidth);
-            double room = header.ActualWidth - 2 * pad - 24;
+            if (!compact && actions.ActualWidth >= fullActionsWidth)
+            {
+                fullActionsWidth = actions.ActualWidth;
+                wordsWidth = 0; // what compact takes off: the words, and 3px of padding on either side
+                foreach (var b in headerButtons) wordsWidth += ((StackPanel)b.Content).Children[1].DesiredSize.Width + 6;
+            }
+            // Worked out from the window: the header itself has not been laid out again for its new width yet.
+            double room = root.ActualWidth - 72 - layoutPanel.Width - 2 * pad - 24;
             bool want = fullActionsWidth > 0 && room - fullActionsWidth < 320;
+            bool under = want && room + 24 - (fullActionsWidth - wordsWidth) < 320;
+            if (under != stacked)
+            {
+                stacked = under;
+                Grid.SetRow(actions, under ? 1 : 0);
+                Grid.SetColumn(actions, under ? 0 : 1);
+                Grid.SetColumnSpan(actions, under ? 2 : 1);
+                Grid.SetColumnSpan(headerText, under ? 2 : 1);
+                actions.Margin = new Thickness(0, under ? 12 : 0, 0, 0);
+                actions.HorizontalAlignment = under ? HorizontalAlignment.Right : HorizontalAlignment.Stretch;
+                headerText.Margin = new Thickness(0, 0, under ? 0 : 24, 0);
+            }
             if (want == compact) return;
             compact = want;
             foreach (var b in headerButtons)
@@ -301,6 +324,19 @@ namespace RulZImageGrid
             DockPanel.SetDock(zoom, Dock.Right);
             bar.Children.Add(zoom);
 
+            // In a narrow window the status line gets a row of its own above the zoom, and the slider gives way too.
+            bar.SizeChanged += (s, e) =>
+            {
+                if (!e.WidthChanged) return;
+                double full = 160;
+                foreach (FrameworkElement c in zoom.Children) if (c != W.zoomSlider) full += c.DesiredSize.Width;
+                bool two = bar.ActualWidth - full < 240;
+                DockPanel.SetDock(zoom, two ? Dock.Bottom : Dock.Right);
+                zoom.HorizontalAlignment = two ? HorizontalAlignment.Right : HorizontalAlignment.Stretch;
+                W.statusText.Margin = new Thickness(0, 0, 0, two ? 6 : 0);
+                W.zoomSlider.Width = Math.Max(60, Math.Min(160, 160 - (full - bar.ActualWidth)));
+            };
+
             W.statusText.Margin = new Thickness(0);
             W.statusText.FontSize = 15;
             W.statusText.VerticalAlignment = VerticalAlignment.Center;
@@ -351,14 +387,15 @@ namespace RulZImageGrid
             var title = new TextBlock { Text = "Drop images here", FontSize = 28, FontWeight = FontWeights.Bold, HorizontalAlignment = HorizontalAlignment.Center };
             title.SetResourceReference(TextBlock.ForegroundProperty, "Text");
             card.Children.Add(title);
-            card.Children.Add(Ui.Dim(new TextBlock
+            var about = Ui.Dim(new TextBlock
             {
                 Text = "Or a folder: its images are added in name order, img2 before img10. Drop two or more folders to line them up in rows or columns.",
                 TextWrapping = TextWrapping.Wrap,
                 TextAlignment = TextAlignment.Center,
                 LineHeight = 24,
                 Margin = new Thickness(0, 8, 0, 24),
-            }));
+            });
+            card.Children.Add(about);
             var add = new Button { HorizontalAlignment = HorizontalAlignment.Center, MinHeight = 58, Padding = new Thickness(28, 0, 28, 0) };
             var addContent = new StackPanel { Orientation = Orientation.Horizontal };
             addContent.Children.Add(Icons.Make("image-plus", 20));
@@ -377,6 +414,14 @@ namespace RulZImageGrid
             hint.Children.Add(card);
             emptyHint = hint;
             center.Children.Add(emptyHint);
+            // In a low window the card keeps what it needs: its title and the button.
+            center.SizeChanged += (s, e) =>
+            {
+                bool low = e.NewSize.Height < 440;
+                tile.Visibility = about.Visibility = low ? Visibility.Collapsed : Visibility.Visible;
+                card.Margin = low ? new Thickness(32, 16, 32, 20) : new Thickness(56, 44, 56, 44);
+                title.Margin = new Thickness(0, 0, 0, low ? 16 : 0);
+            };
             return center;
         }
 
@@ -680,6 +725,7 @@ namespace RulZImageGrid
                 "Ctrl+S", "Save the grid, to go on with it later.",
                 "Ctrl+E", "Export the grid as one image.",
                 "Arrow keys, Home, End", "Select a tile, once Tab has brought you to the grid.",
+                "Alt+arrow keys", "Move the selected image, as dragging it does.",
                 "Menu key or Shift+F10", "Open the right-click menu of the selected tile.",
                 "Delete", "Remove the selected image or gap.",
                 "Ctrl+Z", "Undo the last change to the grid, up to 50 of them. In a box you type in, it undoes the typing.",
