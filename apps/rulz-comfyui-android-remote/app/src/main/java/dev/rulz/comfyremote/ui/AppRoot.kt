@@ -26,4 +26,7 @@ fun AppRoot(vm: AppViewModel) {
             is Screen.Job -> JobScreen(vm, screen.id)
         }
     }
+    // Over whichever screen is shown: the Cancel of the notification asks here.
+    val cancelAsk by vm.cancelAsk.collectAsStateWithLifecycle()
+    cancelAsk?.let { ask -> StopRunQuestion(ask.name, onStop = { vm.cancelJob(ask.promptId) }, onDismiss = vm::dismissCancelAsk) }
 }

@@ -199,12 +199,12 @@ fun ResultTile(loader: ImageLoader?, item: ResultItem, maxPx: Int, modifier: Mod
         else -> {
             val label =
                 when (item) {
-                    is ResultItem.Media -> (if (item.output.kind == JobOutput.File.Kind.VIDEO) "▶ " else if (item.output.kind == JobOutput.File.Kind.AUDIO) "♪ " else "") + item.output.file.filename
-                    is ResultItem.Text -> item.text
-                    is ResultItem.Compare -> ""
+                    is ResultItem.Media -> mediaLabel(item.output.kind, item.output.file.filename)
+                    is ResultItem.Text -> TileLabel(item.text)
+                    is ResultItem.Compare -> TileLabel("")
                 }
             Box(modifier.background(MaterialTheme.colorScheme.secondaryContainer), contentAlignment = Alignment.Center) {
-                Text(label, style = MaterialTheme.typography.labelSmall, maxLines = 4, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(6.dp))
+                TileText(label, Modifier.padding(6.dp))
             }
         }
     }

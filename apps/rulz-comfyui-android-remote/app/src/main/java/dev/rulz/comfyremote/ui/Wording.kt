@@ -1,5 +1,7 @@
 package dev.rulz.comfyremote.ui
 
+import dev.rulz.comfy.client.JobProgress
+
 /** A count with its noun: "1 job", "2 jobs". */
 internal fun counted(count: Int, noun: String): String = "$count $noun" + if (count == 1) "" else "s"
 
@@ -25,3 +27,6 @@ internal fun nothingToPick(query: String, total: Int, shown: Int, empty: String 
 
 /** A running job has work to lose, so it is asked about; a waiting one is quick to queue again. */
 internal fun asksBeforeCancel(status: String): Boolean = status == "in_progress"
+
+/** The same rule for a run this phone follows: it decides which Cancel its notification gets. */
+internal fun asksBeforeCancel(phase: JobProgress.Phase): Boolean = phase == JobProgress.Phase.RUNNING

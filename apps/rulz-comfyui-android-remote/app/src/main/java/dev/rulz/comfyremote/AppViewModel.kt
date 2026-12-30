@@ -223,6 +223,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val _activity = MutableStateFlow(RunActivity())
     val activity: StateFlow<RunActivity> = _activity.asStateFlow()
 
+    /** The run a notification's Cancel asks about, until it is answered or the run is over. */
+    private val _cancelAsk = MutableStateFlow<CancelAsk?>(null)
+    val cancelAsk: StateFlow<CancelAsk?> = _cancelAsk.asStateFlow()
+
     /** The newest still preview frame of the run in [activity], small enough for a notification. Kept up to date only while the app is off screen. */
     private val _notePreview = MutableStateFlow<Bitmap?>(null)
     val notePreview: StateFlow<Bitmap?> = _notePreview.asStateFlow()
@@ -618,6 +622,31 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** The notification's Cancel that does not ask, which it has while a run is waiting. */
+    fun cancelFromNotification(promptId: String) {
+        val phase = openRuns().firstOrNull { it.second.progress.promptId == promptId }?.second?.progress?.phase
+        if (cancelsAtOnce(phase)) {
+            cancelJob(promptId)
+        } else if (phase != null) {
+            // It started after the button was drawn. Nothing is cancelled; the button that asks takes its place.
+            notifications.update(notifications.progress(_activity.value, _notePreview.value, _server.value.socket == SocketState.Connected))
+            toast("The run has started. Press Cancel again to stop it.")
+        }
+    }
+
+    /** The notification's Cancel on a running run: [cancelAsk] holds the question, unless the run is over by now. */
+    fun askCancel(promptId: String) {
+        _cancelAsk.value = cancelAskFor(openRuns(), promptId)
+    }
+
+    fun dismissCancelAsk() {
+        _cancelAsk.value = null
+    }
+
+    /** The runs of this phone that are not over, each with its workflow's path. */
+    private fun openRuns(): List<Pair<String, PhoneRun>> =
+        controllers.flatMap { (path, controller) -> controller.state.value.runs.filter { !it.progress.isFinished }.map { path to it } }
+
     /** Events are not replayed after a disconnect: whatever is on screen is read again. Each run screen does the same for its runs. */
     private fun afterReconnect() {
         when (val top = _screens.value.lastOrNull()) {
@@ -734,7 +763,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun updateActivity() {
-        val open = controllers.flatMap { (path, controller) -> controller.state.value.runs.filter { !it.progress.isFinished }.map { path to it } }
+        val open = openRuns()
+        // A question about a run that ended, or was left behind with its server, goes by itself.
+        _cancelAsk.update { cancelAskFor(open, it?.promptId) }
         // The running one; else the one that has waited longest (a workflow's runs are kept newest first).
         val current = open.firstOrNull { it.second.progress.phase == JobProgress.Phase.RUNNING } ?: open.lastOrNull()
         _activity.value = RunActivity(open.size, current?.first, current?.second)
