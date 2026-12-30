@@ -321,6 +321,15 @@ body.body--light { --rz-accent-dis-bg: #f7c1c4; --rz-accent-dis-fg: #7d1017; }
   .q-btn.rz-nav-btn { padding: 4px 8px; }
   .q-btn.rz-nav-btn .q-icon { margin-right: 0; }
 }
+/* Nothing makes a page scroll sideways: a long path or token address breaks, and on a phone-wide window the rows that
+   did not fit get narrower or take a second line. */
+.rz-breaks, .rz-breaks code { overflow-wrap: anywhere; }
+@media (max-width: 599px) {
+  .rz-kind-toggle:not(.rz-type-chips) .q-btn { padding-left: 8px; padding-right: 8px; }
+  .row.rz-repo-actions { max-width: 100%; min-width: 0; }
+  .row.rz-repo-actions > .q-select { min-width: 0; flex-shrink: 1; }
+  .row.rz-prompt-head { flex-wrap: wrap; }
+}
 '''
 
 
