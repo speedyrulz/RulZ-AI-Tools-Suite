@@ -26,7 +26,7 @@ export function onEscape(cancel: () => void): (e: { key: string }) => void {
   }
 }
 
-function LoraRow({ entry, info, family }: { entry: LoraEntry; info: LoraInfo | undefined; family: string }) {
+function LoraRow({ entry, info, family, onRemoved }: { entry: LoraEntry; info: LoraInfo | undefined; family: string; onRemoved: () => void }) {
   const setStrength = useCreate((s) => s.setStrength)
   const remove = useCreate((s) => s.removeLora)
   const toggle = useCreate((s) => s.toggleTrigger)
@@ -63,7 +63,14 @@ function LoraRow({ entry, info, family }: { entry: LoraEntry; info: LoraInfo | u
             {note?.kind === 'unknown' && <span className="text-xs text-faint">family unknown</span>}
           </div>
         </div>
-        <IconButton label="Remove LoRA" className="size-8" onClick={() => remove(entry.file)}>
+        <IconButton
+          label="Remove LoRA"
+          className="size-8"
+          onClick={() => {
+            remove(entry.file)
+            onRemoved()
+          }}
+        >
           <X size={16} />
         </IconButton>
       </div>
@@ -177,7 +184,7 @@ export function LoraStack() {
         ) : (
           <ul className="space-y-2">
             {stack.map((e) => (
-              <LoraRow key={e.file} entry={e} info={infoByFile.get(e.file)} family={cur?.recipe.family ?? ''} />
+              <LoraRow key={e.file} onRemoved={() => addButton.current?.focus()} entry={e} info={infoByFile.get(e.file)} family={cur?.recipe.family ?? ''} />
             ))}
           </ul>
         )}

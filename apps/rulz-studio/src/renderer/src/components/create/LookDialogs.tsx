@@ -1,5 +1,5 @@
 import { Copy, Trash2 } from 'lucide-react'
-import { useRef, useState, type MutableRefObject } from 'react'
+import { useEffect, useRef, useState, type MutableRefObject } from 'react'
 import { LOOK_NAME_MAX, LOOK_TEXT_MAX, lookNameProblem, type Look } from '@shared/looks'
 import { useCatalog } from '../../stores/catalog'
 import { useCreate } from '../../stores/create'
@@ -17,12 +17,15 @@ export function nameTaken(name: string, looks: Look[], ownId?: string): string |
 }
 
 /** The form of the Save look window: a name, and the text to put before and after the prompt (the page's own to start with). */
-export function SaveLookBody({ onDone }: { onDone: () => void }) {
+export function SaveLookBody({ onDone, onCancel = onDone, dirtyRef }: { onDone: () => void; onCancel?: () => void; dirtyRef?: MutableRefObject<boolean> }) {
   const looks = usePresets((s) => s.looks)
   const saveLookAs = useCreate((s) => s.saveLookAs)
   const [name, setName] = useState('')
-  const [before, setBefore] = useState(() => useCreate.getState().before)
-  const [after, setAfter] = useState(() => useCreate.getState().after)
+  const [start] = useState(() => ({ before: useCreate.getState().before, after: useCreate.getState().after }))
+  const [before, setBefore] = useState(start.before)
+  const [after, setAfter] = useState(start.after)
+  // the two texts start as the page has them: only what was typed here would be lost
+  useReportDirty(name !== '' || before !== start.before || after !== start.after, dirtyRef)
   const [problem, setProblem] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   // set at once, so a second click in the same tick (before the re-render) is ignored
@@ -44,13 +47,19 @@ export function SaveLookBody({ onDone }: { onDone: () => void }) {
   }
 
   return (
-    <div className="space-y-4">
+    <form
+      className="space-y-4"
+      onSubmit={(e) => {
+        e.preventDefault()
+        void onSave()
+      }}
+    >
       <p className="text-xs text-muted">
         A look keeps the model, its variant and files, the settings you see (size and negative prompt too) and the LoRAs with their strengths and
         trigger words. The prompt, the seed and the number of pictures are not part of it.
       </p>
       <Field label="Name">
-        <Input aria-label="Look name" maxLength={LOOK_NAME_MAX} value={name} onChange={(e) => setName(e.target.value)} />
+        <Input autoFocus aria-label="Look name" maxLength={LOOK_NAME_MAX} value={name} onChange={(e) => setName(e.target.value)} />
       </Field>
       <Field label="Text before the prompt" hint={BEFORE_HINT}>
         <Textarea aria-label="Text before the prompt" rows={2} maxLength={LOOK_TEXT_MAX} value={before} onChange={(e) => setBefore(e.target.value)} />
@@ -64,12 +73,12 @@ export function SaveLookBody({ onDone }: { onDone: () => void }) {
         </p>
       )}
       <div className="flex flex-wrap justify-end gap-2">
-        <Button onClick={onDone}>Cancel</Button>
-        <Button disabled={saving} onClick={() => void onSave()}>
+        <Button onClick={onCancel}>Cancel</Button>
+        <Button type="submit" disabled={saving}>
           Save look
         </Button>
       </div>
-    </div>
+    </form>
   )
 }
 
@@ -89,6 +98,9 @@ export function ManageLooksBody({ dirtyRef }: { dirtyRef?: MutableRefObject<bool
   const [busy, setBusy] = useState(false)
   const inFlight = useRef(false)
   const chosen = looks.find((l) => l.id === id)
+  // the window opens on the first look, not on the close button
+  const list = useRef<HTMLUListElement>(null)
+  useEffect(() => list.current?.querySelectorAll('button')[0]?.focus(), [])
 
   const dirty = !!chosen && (name !== chosen.name || before !== chosen.before || after !== chosen.after)
   const { ask, question } = useDiscard()
@@ -146,7 +158,7 @@ export function ManageLooksBody({ dirtyRef }: { dirtyRef?: MutableRefObject<bool
   return (
     <div className="space-y-4">
       <div className="grid gap-5 md:grid-cols-[260px_1fr]">
-        <ul className="space-y-1" aria-label="Looks">
+        <ul ref={list} className="space-y-1" aria-label="Looks">
           {looks.map((l) => (
             <li key={l.id}>
               <button
@@ -222,10 +234,12 @@ export function LookDialogs() {
   const manageOpen = usePresets((s) => s.manageOpen)
   const setManageOpen = usePresets((s) => s.setManageOpen)
   const { dirty, close, question } = useDiscardOnClose(() => setManageOpen(false))
+  const save = useDiscardOnClose(() => setSaveOpen(false))
   return (
     <>
-      <Dialog open={saveOpen} onOpenChange={setSaveOpen} title="Save look">
-        <SaveLookBody onDone={() => setSaveOpen(false)} />
+      <Dialog open={saveOpen} onOpenChange={(o) => !o && save.close()} title="Save look">
+        <SaveLookBody onDone={() => setSaveOpen(false)} onCancel={save.close} dirtyRef={save.dirty} />
+        {save.question}
       </Dialog>
       <Dialog open={manageOpen} onOpenChange={(o) => !o && close()} title="Looks" size="xl" footer={<Button onClick={close}>Close</Button>}>
         <ManageLooksBody dirtyRef={dirty} />

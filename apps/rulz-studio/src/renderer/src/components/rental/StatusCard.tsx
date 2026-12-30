@@ -66,7 +66,7 @@ export function StatusView({ r, now, busy, actionError, handlers }: {
             <p className="text-[13px]" aria-live="polite">
               {r.step.text}
             </p>
-            {frac !== null && <ProgressBar value={frac} />}
+            {frac !== null && <ProgressBar value={frac} label={r.step.text} />}
           </div>
         )}
         {r.error && (
@@ -100,7 +100,14 @@ export function StatusView({ r, now, busy, actionError, handlers }: {
         {ending && <p className="text-[13px] text-muted">Waiting for vast.ai to confirm. Until then it may still cost money.</p>}
         {r.phase === 'settling' && <p className="text-[13px] text-muted">The answer of vast.ai was not clear, so RulZ Render looks for the rental on your account. Nothing is rented a second time.</p>}
         {r.phase === 'unresolved' && (
-          <p className="text-[13px] text-muted">RulZ Render found nothing named {r.label} on your account. Look on vast.ai&apos;s site: if there is such a rental, it is costing money.</p>
+          // the problem box above already says that none was found, and where to look
+          <p className="text-[13px] text-muted">
+            {r.error ? (
+              'If the rental does exist, it is costing money.'
+            ) : (
+              <>RulZ Render found nothing named {r.label} on your account. Look on vast.ai&apos;s site: if there is such a rental, it is costing money.</>
+            )}
+          </p>
         )}
         {r.hostKeyChanged && (
           <p className="text-[13px] text-warn-text">The rental answers with a different key than before. If you just restarted it, that is expected: use Forget host key. If not, do not go on.</p>

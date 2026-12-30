@@ -158,7 +158,7 @@ export function EditPromptFields() {
 // ---------------------------------------------------------------------------------------------
 // LoRAs
 // ---------------------------------------------------------------------------------------------
-function LoraRow({ entry, info, family }: { entry: LoraEntry; info: LoraInfo | undefined; family: string }) {
+function LoraRow({ entry, info, family, onRemoved }: { entry: LoraEntry; info: LoraInfo | undefined; family: string; onRemoved: () => void }) {
   const setStrength = useEdit((s) => s.setStrength)
   const remove = useEdit((s) => s.removeLora)
   const toggle = useEdit((s) => s.toggleTrigger)
@@ -184,7 +184,14 @@ function LoraRow({ entry, info, family }: { entry: LoraEntry; info: LoraInfo | u
             {note?.kind === 'unknown' && <span className="text-xs text-faint">family unknown</span>}
           </div>
         </div>
-        <IconButton label="Remove LoRA" className="size-8" onClick={() => remove(entry.file)}>
+        <IconButton
+          label="Remove LoRA"
+          className="size-8"
+          onClick={() => {
+            remove(entry.file)
+            onRemoved()
+          }}
+        >
           <X size={16} />
         </IconButton>
       </div>
@@ -257,7 +264,7 @@ export function EditLoraStack() {
         ) : (
           <ul className="space-y-2">
             {stack.map((e) => (
-              <LoraRow key={e.file} entry={e} info={infoByFile.get(e.file)} family={cur?.recipe.family ?? ''} />
+              <LoraRow key={e.file} onRemoved={() => addButton.current?.focus()} entry={e} info={infoByFile.get(e.file)} family={cur?.recipe.family ?? ''} />
             ))}
           </ul>
         )}

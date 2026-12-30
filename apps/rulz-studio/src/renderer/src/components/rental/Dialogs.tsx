@@ -94,7 +94,7 @@ function RentDialog({ data }: { data: RentDialogData }) {
       title="Rent this card?"
       footer={
         <>
-          <Button onClick={close}>Cancel</Button>
+          <Button autoFocus data-autofocus onClick={close}>Cancel</Button>
           <Button variant="primary" disabled={!data.estimate || busy !== null} onClick={() => void confirm()}>
             Rent for {perHour(data.offer.dollarsPerHour)} per hour
           </Button>
@@ -163,7 +163,7 @@ function LimitsDialog({ title, note, confirmLabel, initial, onConfirm, onClose }
     >
       <div className="space-y-3">
         <p className="text-[13px] text-body">{note}</p>
-        <LimitsFields limits={limits} onChange={(p) => setLimits((l) => ({ ...l, ...p }))} />
+        <LimitsFields autoFocus limits={limits} onChange={(p) => setLimits((l) => ({ ...l, ...p }))} />
       </div>
     </Dialog>
   )
@@ -225,7 +225,7 @@ function AddModelsDialog() {
       title="Add models"
       footer={
         <>
-          <Button onClick={close}>Cancel</Button>
+          <Button autoFocus data-autofocus onClick={close}>Cancel</Button>
           <Button disabled={picked.length === 0} onClick={() => void confirm(picked)}>
             Add models
           </Button>
@@ -270,7 +270,7 @@ function IgnoreDialog({ machineId, gpu }: { machineId: number; gpu: string }) {
           on running and costing money until you stop or destroy it.
         </p>
         <Field label="Why? (for your own list)" hint="Slow downloads, a bad connection ...">
-          <Input aria-label="Note about this machine" maxLength={200} value={note} onChange={(e) => setNote(e.target.value)} />
+          <Input autoFocus aria-label="Note about this machine" maxLength={200} value={note} onChange={(e) => setNote(e.target.value)} />
         </Field>
       </div>
     </Dialog>
@@ -423,7 +423,7 @@ function SimpleDialog({ d, rental }: { d: Exclude<RentalDialog, RentDialogData |
           title="Stop the rental?"
           footer={
             <>
-              <Button onClick={close}>Cancel</Button>
+              <Button autoFocus data-autofocus onClick={close}>Cancel</Button>
               <Button onClick={() => void stop()}>Stop it</Button>
             </>
           }
@@ -441,7 +441,7 @@ function SimpleDialog({ d, rental }: { d: Exclude<RentalDialog, RentDialogData |
           title="Destroy the rental?"
           footer={
             <>
-              <Button onClick={close}>Cancel</Button>
+              <Button autoFocus data-autofocus onClick={close}>Cancel</Button>
               <Button variant="danger" disabled={!same} onClick={() => void destroy()}>
                 Destroy it
               </Button>
@@ -460,7 +460,7 @@ function SimpleDialog({ d, rental }: { d: Exclude<RentalDialog, RentDialogData |
           title={d.action === 'stop' ? 'Stop it anyway?' : 'Destroy it anyway?'}
           footer={
             <>
-              <Button onClick={close}>{d.action === 'stop' ? 'Keep it running' : 'Keep it'}</Button>
+              <Button autoFocus data-autofocus onClick={close}>{d.action === 'stop' ? 'Keep it running' : 'Keep it'}</Button>
               <Button variant="danger" onClick={() => void force()}>
                 {d.action === 'stop' ? 'Stop anyway' : 'Destroy anyway'}
               </Button>
@@ -480,7 +480,7 @@ function SimpleDialog({ d, rental }: { d: Exclude<RentalDialog, RentDialogData |
           title="Forget the host key?"
           footer={
             <>
-              <Button onClick={close}>Cancel</Button>
+              <Button autoFocus data-autofocus onClick={close}>Cancel</Button>
               <Button variant="danger" onClick={() => void forget()}>
                 Forget host key
               </Button>
@@ -501,7 +501,7 @@ function SimpleDialog({ d, rental }: { d: Exclude<RentalDialog, RentDialogData |
           title="Dismiss this rent?"
           footer={
             <>
-              <Button onClick={close}>Cancel</Button>
+              <Button autoFocus data-autofocus onClick={close}>Cancel</Button>
               <Button variant="danger" onClick={() => void dismiss()}>
                 Dismiss
               </Button>

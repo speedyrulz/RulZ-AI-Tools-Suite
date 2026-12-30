@@ -16,7 +16,7 @@ export function phoneStateLine(status: PhoneStatus): { tone: 'muted' | 'warn' | 
   return null
 }
 
-const TONE = { muted: 'text-muted', warn: 'text-warn-text', danger: 'text-danger-text', ok: 'text-ok' } as const
+const TONE = { muted: 'text-muted', warn: 'text-warn-text', danger: 'text-danger-text', ok: 'text-ok-text' } as const
 
 function chip(status: PhoneStatus): { tone: StatusTone; label: string } {
   if (!status.enabled) return { tone: 'idle', label: 'Off' }

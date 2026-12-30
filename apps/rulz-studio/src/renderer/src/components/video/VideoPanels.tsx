@@ -357,7 +357,7 @@ export function SeedCardGpu() {
   )
 }
 
-function LoraRow({ entry, info }: { entry: LoraEntry; info: LoraInfo | undefined }) {
+function LoraRow({ entry, info, onRemoved }: { entry: LoraEntry; info: LoraInfo | undefined; onRemoved: () => void }) {
   const setStrength = useVideo((s) => s.setStrength)
   const remove = useVideo((s) => s.removeLora)
   const toggle = useVideo((s) => s.toggleTrigger)
@@ -377,7 +377,14 @@ function LoraRow({ entry, info }: { entry: LoraEntry; info: LoraInfo | undefined
             </Badge>
           )}
         </div>
-        <IconButton label="Remove LoRA" className="size-8" onClick={() => remove(entry.file)}>
+        <IconButton
+          label="Remove LoRA"
+          className="size-8"
+          onClick={() => {
+            remove(entry.file)
+            onRemoved()
+          }}
+        >
           <X size={16} />
         </IconButton>
       </div>
@@ -450,7 +457,7 @@ export function VideoLoraStack() {
         ) : (
           <ul className="space-y-2">
             {stack.map((e) => (
-              <LoraRow key={e.file} entry={e} info={infoByFile.get(e.file)} />
+              <LoraRow key={e.file} onRemoved={() => addButton.current?.focus()} entry={e} info={infoByFile.get(e.file)} />
             ))}
           </ul>
         )}
@@ -648,7 +655,7 @@ export function VideoPreview() {
       )}
       {job && live && (
         <div className="space-y-1.5">
-          <ProgressBar value={jobFraction(job)} />
+          <ProgressBar value={jobFraction(job)} label={`Clip ${job.index + 1} progress`} />
           <FreeMemoryButton job={job} />
           <div className="flex justify-between text-xs text-faint tabular-nums">
             <span>{job.progress && left !== 'Decoding' ? `Step ${job.progress.value} of ${job.progress.max}` : (job.waitReason ?? '')}</span>

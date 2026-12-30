@@ -1,7 +1,7 @@
 import type { WorkflowField } from '@shared/workflows'
 import { WORKFLOW_COUNT_MAX } from '@shared/workflows'
 import { AlertTriangle, ArrowDown, ArrowLeft, ArrowUp, ChevronDown, Eye, EyeOff, Info, Loader2, RotateCcw, SlidersHorizontal } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { cn } from '../../lib/format'
 import {
   buildView,
@@ -21,6 +21,7 @@ import { selectOnlineIds, useServers } from '../../stores/servers'
 import { useWorkflows } from '../../stores/workflows'
 import { WorkflowRentalNote } from '../rental/CardLine'
 import { Button, Card, ConfirmDialog, Field, Input, NumberInput, Segmented } from '../ui'
+import { workflowFocus } from './WorkflowList'
 import { FieldRow, NumberControl, useFieldLabel } from './FieldControls'
 
 // ---------------------------------------------------------------------------------------------
@@ -34,10 +35,25 @@ export function FormHeader() {
   const setArranging = useWorkflows((s) => s.setArranging)
   const resetLayout = useWorkflows((s) => s.resetLayout)
   const [confirm, setConfirm] = useState(false)
+  const backButton = useRef<HTMLButtonElement>(null)
+  // opened from the list: its row is gone, so the focus moves on to Back
+  useEffect(() => {
+    if (!workflowFocus.intoForm) return
+    workflowFocus.intoForm = false
+    backButton.current?.focus()
+  }, [])
   if (!open) return null
   return (
     <div className="flex flex-wrap items-center gap-3 border-b border-border px-4 py-3">
-      <Button size="sm" variant="ghost" onClick={back}>
+      <Button
+        ref={backButton}
+        size="sm"
+        variant="ghost"
+        onClick={() => {
+          workflowFocus.row = open.form.path
+          back()
+        }}
+      >
         <ArrowLeft size={14} />
         Back
       </Button>

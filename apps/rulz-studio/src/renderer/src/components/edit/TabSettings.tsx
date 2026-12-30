@@ -14,6 +14,7 @@ import { useCatalog } from '../../stores/catalog'
 import { useEdit } from '../../stores/edit'
 import { Button, Card, Chip, Field, Switch } from '../ui'
 import { useEditRecipe } from './EditPanels'
+import { useMaskQuestion } from './MaskQuestion'
 
 function SliderField({
   label,
@@ -58,6 +59,7 @@ export function SourceCard() {
   const source = useEdit((s) => s.source)
   const note = useEdit((s) => s.sourceNote)
   const openFile = useEdit((s) => s.openFile)
+  const mask = useMaskQuestion()
   return (
     <Card title="Picture">
       <div className="space-y-3">
@@ -77,10 +79,11 @@ export function SourceCard() {
             {note}
           </p>
         )}
-        <Button size="sm" onClick={() => void openFile()}>
+        <Button size="sm" onClick={() => void openFile(mask.confirm)}>
           <FolderOpen size={14} />
           Open a picture...
         </Button>
+        {mask.question}
       </div>
     </Card>
   )
