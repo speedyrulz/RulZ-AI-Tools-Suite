@@ -323,3 +323,7 @@ table.grid tr:last-child td { border-bottom: 0; }
 .kv dt { color: var(--c-muted); }
 .kv dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
 .stack { display: flex; flex-direction: column; gap: var(--space-5); }
+
+/* New job: one of your vast.ai instances that cannot be used (guide.css loads later, so these are more specific). */
+.g-set.rz-choice:disabled { cursor: not-allowed; border-style: dashed; color: var(--c-faint); }
+.g-set.rz-choice:disabled:hover { background: var(--c-panel-2); border-color: var(--c-border-strong); color: var(--c-faint); }

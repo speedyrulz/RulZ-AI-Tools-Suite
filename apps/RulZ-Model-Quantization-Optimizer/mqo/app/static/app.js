@@ -88,12 +88,16 @@ function statusBadge(status) {
   const mark = ic === 'dot' ? '<span class="rz-dot"></span>' : icon(ic, ic === 'loader' ? 'spin' : '');
   return `<span class="rz-badge ${kind ? 'rz-badge--' + kind : ''}">${mark}${esc(word)}</span>`;
 }
-const targetBadge = (j) => (j.target === 'vast'
-  ? `<span class="rz-badge">${icon('cloud')}vast.ai</span>`
+// vast: a machine the job rents and destroys. instance: one the user rents, which the app never stops or destroys.
+const onCloud = (j) => j.target === 'vast' || j.target === 'instance';
+const targetBadge = (j) => (onCloud(j)
+  ? `<span class="rz-badge">${icon('cloud')}${j.target === 'vast' ? 'vast.ai' : 'Your instance'}</span>`
   : `<span class="rz-badge">${icon('cpu')}This PC</span>`);
 const isActive = (j) => ['queued', 'starting', 'running', 'stopping'].includes(j.status);
 const kindWord = (j) => (j.dry_run ? 'Dry run' : { run: 'Run', verify: 'Verify', build: 'Build', calibrate: 'Calibrate', measure: 'Measure', depth: 'Block test', blocks: { prune: 'Remove blocks', lora: 'Fit a LoRA' }[j.args?.[0]] || 'Blocks' }[j.command] || j.command);
 
+const bar = (done, size, name) => `<div class="rz-progress" role="progressbar" ${name} aria-valuenow="${Math.floor(share(done, size))}" aria-valuemax="100"><div class="rz-progress__fill" style="width:${share(done, size).toFixed(1)}%"></div></div>`;
+const share = (done, size) => Math.min(100, (100 * Number(done)) / Number(size));
 // The engine names a calibration or block-removal run as it starts, and a measured layer once it is done.
 const COUNTED_AT_START = ['Calibrating', 'Testing single blocks', 'Testing sets of blocks'];
 // How full the bar is while a job runs, 0 to 99 (100 only once it is done); null when there is nothing to fill it with.
@@ -106,8 +110,9 @@ function percentDone(p) {
 function progressBar(j) {
   if (!isActive(j) || j.status === 'queued') return '';
   const p = j.progress || {};
-  const pct = percentDone(p);
   const name = `aria-label="${esc(`Progress of ${j.name}: ${p.phase || 'Starting'}`)}"`;
+  if (p.moved && p.moved.size) return bar(p.moved.done, p.moved.size, name);
+  const pct = percentDone(p);
   if (pct != null) return `<div class="rz-progress" role="progressbar" ${name} aria-valuenow="${pct}" aria-valuemax="100"><div class="rz-progress__fill" style="width:${pct}%"></div></div>`;
   return `<div class="rz-progress" role="progressbar" ${name}><div class="rz-progress__fill rz-progress__fill--busy"></div></div>`;
 }
@@ -116,14 +121,88 @@ function phaseText(j) {
   if (j.status === 'queued') return j.queue_note || 'Waiting';
   let t = p.phase || (isActive(j) ? 'Starting' : '');
   if (p.step && p.steps) t += ` ${p.step}/${p.steps}`;
+  if (p.moved && p.moved.size) t += ` ${Math.floor(share(p.moved.done, p.moved.size))}%`;
   if (p.detail) t += ` (${p.detail})`;
   return t;
 }
 function costOf(j) {
   if (j.cost_final != null) return { value: money(j.cost_final), sub: 'final, from remote_run.json' };
-  if (j.cost_so_far != null) return { value: '≈ ' + money(j.cost_so_far), sub: `at $${j.progress.rate.toFixed(3)}/hour` };
+  if (j.cost_so_far != null) return { value: '≈ ' + money(j.cost_so_far), sub: `${j.target === 'instance' ? 'this job, ' : ''}at $${j.progress.rate.toFixed(3)}/hour` };
   if (j.progress && j.progress.estimate_usd != null) return { value: money(j.progress.estimate_usd), sub: `estimate, limit ${money(j.progress.limit_usd)}` };
   return null;
+}
+
+// ---- the steps of a job ----
+const roughly = (s) => (s < 90 ? 'about a minute' : s < 5400 ? `about ${Math.round(s / 60)} minutes` : `about ${(s / 3600).toFixed(1)} hours`);
+const STEP_STATE = { done: ['ok', 'Done'], now: ['', 'Now'], todo: ['', 'To come'], stopped: ['warn', 'Ended here'], missed: ['', 'Not reached'] };
+function barText(b) {
+  if (b.unit !== 'bytes') return `${b.done} of ${b.size}${b.left_s != null ? `, ${roughly(b.left_s)} left at the present speed` : ''}`;
+  const far = b.size == null ? `${bytes(b.done)} copied` : `${bytes(b.done)} of ${bytes(b.size)}`;
+  return far + (b.speed ? `, ${bytes(Math.round(b.speed))} per second` : '') + (b.left_s != null && b.done < b.size ? `, ${roughly(b.left_s)} left` : '');
+}
+function stepsCard(s) {
+  if (!s || !s.list || !s.list.length) return '';
+  const rows = s.list.map((x) => {
+    const [kind, word] = STEP_STATE[x.state] || ['', x.state];
+    const took = x.took != null ? duration(x.took) : x.state === 'done' ? 'not known' : '';
+    return `<tr${x.state === 'now' ? ' aria-current="step"' : ''}><td>${esc(x.title)}</td><td><span class="rz-badge ${kind ? 'rz-badge--' + kind : ''}">${x.state === 'now' ? '<span class="rz-dot"></span>' : ''}${esc(word)}</span></td><td class="tabular">${esc(took)}</td></tr>`;
+  }).join('');
+  let now = '';
+  if (s.text) {
+    const b = s.bar, name = `aria-label="${esc(`Progress: ${s.text}`)}"`;
+    now = `<div class="hint">${esc(s.text)}</div>`;
+    if (b) now += (b.size ? bar(b.done, b.size, name) : `<div class="rz-progress" role="progressbar" ${name}><div class="rz-progress__fill rz-progress__fill--busy"></div></div>`) + `<div class="caption tabular">${esc(barText(b))}</div>`;
+  }
+  const l = s.limits;
+  if (l) {
+    now += `<dl class="kv"><dt>Time used</dt><dd class="tabular">${duration(l.used_s)} of at most ${duration(l.limit_s)}${l.by_cost ? ' (then the cost limit is reached)' : ''}</dd>` +
+      (l.used_usd != null && l.limit_usd != null ? `<dt>Cost</dt><dd class="tabular">about ${money(l.used_usd)} of at most ${money(l.limit_usd)}</dd>` : '') + '</dl>';
+  }
+  if (s.warning) now += `<div class="notice notice--warn">${icon('alert')}<div>${esc(s.warning)}</div></div>`;
+  return `<div class="stack"><div class="label">Steps</div>${now}<div class="table-wrap"><table class="grid"><thead><tr><th>Step</th><th>State</th><th>Time</th></tr></thead><tbody>${rows}</tbody></table></div></div>`;
+}
+
+// ---- the log ----
+// An older log holds the last lines of the machine's log again and again, each time after its status word.
+const WORDS = ['starting', 'running', 'complete', 'failed', 'capped', 'stopped', 'waiting'];
+const newLog = () => ({ word: '', last: [], warning: false });
+// The lines to show of the next piece: [{ line, time }]. `state` remembers what came before; `remote`: from a machine.
+function logLines(state, text, times, remote) {
+  const lines = text.split('\n').map((line, i) => ({ line: line.replace(/\r$/, '').split('\r').pop(), time: times?.[i] ?? null }));
+  if (lines.length && !lines[lines.length - 1].line) lines.pop();
+  let shown = lines;
+  if (remote) {
+    const blocks = [{ rows: [] }];
+    for (const x of lines) {
+      if (WORDS.includes(x.line)) blocks.push({ word: x, rows: [] });
+      else blocks[blocks.length - 1].rows.push(x);
+    }
+    shown = [];
+    for (const b of blocks) {
+      let same = 0;
+      if (b.word) {
+        for (let n = Math.min(state.last.length, b.rows.length); n && !same; n--) {
+          if (b.rows.slice(0, n).every((x, i) => x.line === state.last[state.last.length - n + i])) same = n;
+        }
+        if (b.word.line !== state.word) shown.push(b.word);
+        state.word = b.word.line;
+      }
+      const fresh = b.rows.slice(same);
+      shown.push(...fresh);
+      state.last = [...state.last, ...fresh.map((x) => x.line)].slice(-200);
+    }
+  }
+  return shown.filter(({ line }) => {  // a warning of a package, twice per start, that means nothing for the job
+    const first = /FutureWarning: The pynvml package is deprecated/.test(line);
+    const hide = first || (state.warning && /^\s*import pynvml/.test(line));
+    state.warning = first;
+    return !hide;
+  });
+}
+const clock = (t) => new Date(t * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+function logRow({ line, time }) {
+  const cls = line.startsWith('[mqo-app]') ? 'app' : /^(mqo: error|Traceback|\w*Error\b|RuntimeError|\[mqo\] warning)/.test(line) ? 'err' : line.startsWith('[mqo]') ? 'mqo' : '';
+  return `<span class="${cls}">${time != null ? `<span class="app">${esc(clock(time))}</span> ` : ''}${esc(line)}</span>\n`;
 }
 
 // ---- state ----
@@ -212,11 +291,13 @@ themeButton();
 $('#quit-btn').addEventListener('click', () => {
   const running = (S.state?.jobs || []).filter(isActive).length;
   const checking = (S.state?.jobs || []).some((j) => j.cleanup?.state === 'checking');
+  const stopping = (S.state?.jobs || []).some((j) => j.own_stop?.state === 'checking');
   confirmDialog({
     title: 'Quit the app?',
-    body: (checking ? '<p>The app is still looking for the vast.ai instance of a job you ended at once. If you quit now, it goes on when you open the app again; until then the instance may cost money.</p>' : '') + (running
+    body: (checking ? '<p>The app is still looking for the vast.ai instance of a job you ended at once. If you quit now, it goes on when you open the app again; until then the instance may cost money.</p>' : '') +
+      (stopping ? '<p>The app is still stopping a job on your vast.ai instance. If you quit now, it tries again when you open the app again; until then the job may go on, up to its time limit.</p>' : '') + (running
       ? `<p>${running} job${running > 1 ? 's are' : ' is'} still running or queued. Running jobs carry on without the app and show here again when you open it. Queued jobs wait until you open it again.</p>`
-      : `<p>Closes the window and stops the app in the background.${checking ? '' : ' Nothing is running.'}</p>`),
+      : `<p>Closes the window and stops the app in the background.${checking || stopping ? '' : ' Nothing is running.'}</p>`),
     ok: 'Quit', danger: false,
     action: async () => { await api('/api/quit', {}); document.body.innerHTML = '<div class="empty" style="padding-top:20vh">RulZ Model Quantization Optimizer has quit. You can close this window.</div>'; window.close(); },
   });
@@ -349,7 +430,7 @@ function renderJobs(v) {
     return `<button class="job-row" data-id="${esc(j.id)}" data-k="${esc(j.id)}" aria-current="${j.id === S.selected}">
       <div class="job-row__top"><span class="job-row__name">${esc(j.name)}</span>${statusBadge(j.status)}</div>
       ${progressBar(j)}
-      <div class="job-row__meta"><span>${icon(j.target === 'vast' ? 'cloud' : 'cpu', 'rz-icon-sm')}${esc(kindWord(j))}</span>
+      <div class="job-row__meta"><span>${icon(onCloud(j) ? 'cloud' : 'cpu', 'rz-icon-sm')}${esc(kindWord(j))}</span>
       <span>${esc(phaseText(j) || when(j.created))}</span>
       ${j.started ? `<span class="tabular">${icon('clock', 'rz-icon-sm')}${duration(j.elapsed)}</span>` : ''}
       ${cost ? `<span class="tabular">${esc(cost.value)}</span>` : ''}</div></button>`;
@@ -366,18 +447,22 @@ async function renderDetail(el) {
 }
 
 async function renderDetailNow(el) {
-  const id = S.selected;
+  const id = S.selected, whole = S.logAll;
   let d;
   try { d = await api(`/api/jobs/${encodeURIComponent(id)}?offset=${S.logJob === id ? S.logEnd : -1}`); } catch (e) { return; }
   if (S.selected !== id || S.page !== 'jobs') return;
+  if (S.logAll !== whole) return renderDetailNow(el);  // the whole log was asked for meanwhile: this answer is a piece of its end
   if (S.logJob !== id) {
     el.innerHTML = `<div class="detail-head"><div class="detail-title" id="d-title"></div><div class="btn-row" id="d-actions"></div></div>
       <div id="d-notice"></div><div class="tiles" id="d-tiles"></div>
+      <div class="card card-pad" id="d-steps" hidden></div>
       <div class="card card-pad" id="d-results" hidden></div>
       <div class="card card-pad"><div class="log-head"><div class="label">${'Log'}</div>
+        <button class="rz-btn rz-btn--sm rz-btn--ghost" id="d-whole" hidden>Show the whole log</button>
         <label class="rz-check"><input type="checkbox" id="d-follow" ${S.follow ? 'checked' : ''}><span class="rz-check__box">${icon('tick')}</span><span class="rz-check__label">Follow</span></label></div>
         <pre class="log" id="d-log" tabindex="0" aria-label="Job log"></pre></div>`;
     $('#d-follow', el).addEventListener('change', (e) => { S.follow = e.target.checked; });
+    $('#d-whole', el).addEventListener('click', () => { S.logAll = id; S.logEnd = 0; S.log = newLog(); $('#d-log', el).innerHTML = ''; renderDetail(el); });
     // The buttons are kept between polls, so one listener on their box reads what was drawn last.
     $('#d-actions', el).addEventListener('click', (e) => {
       const b = e.target.closest('button[data-a]');
@@ -397,6 +482,8 @@ async function renderDetailNow(el) {
     });
     S.logJob = id;
     S.logEnd = -1;
+    S.logAll = null;
+    S.stepsHtml = '';
   }
   $('#d-title', el).innerHTML = `<h2>${esc(d.name)}</h2><div class="badges">${statusBadge(d.status)}${targetBadge(d)}<span class="rz-badge">${esc(kindWord(d))}</span></div>
     <div class="cmd">${esc(d.display)}</div>`;
@@ -423,19 +510,28 @@ async function renderDetailNow(el) {
   if (p.error || (d.error && d.status !== 'lost')) notices.push(`<div class="notice notice--danger">${icon('alert')}<div>${esc(d.status === 'lost' ? p.error : d.error || p.error)}</div></div>`);
   if (d.status === 'stopping' && d.target === 'vast') notices.push(`<div class="notice notice--warn">${icon('loader', 'spin')}<div>Stopping: the vast.ai instance is destroyed first, then the job ends.</div></div>`);
   if (d.status === 'killed' && d.target === 'vast' && !d.dry_run) notices.push(cleanupNotice(d.cleanup));
+  if (d.status === 'stopping' && d.target === 'instance' && !d.dry_run) notices.push(`<div class="notice notice--warn">${icon('loader', 'spin')}<div>Stopping: the job on your instance is ended first. The instance stays on.</div></div>`);
+  if (d.target === 'instance' && d.command === 'run' && !d.dry_run && !isActive(d)) notices.push(ownNotice(d));
   if (p.destroy_failed && !isActive(d)) notices.push(`<div class="notice notice--danger">${icon('alert')}<div>The vast.ai instance may still be running and costing money. Destroy it on the <b>vast.ai</b> page.</div></div>`);
   if (d.status === 'succeeded' && !d.dry_run) notices.push(`<div class="notice notice--ok">${icon('check')}<div>Finished in ${duration(d.elapsed)}.</div></div>`);
   $('#d-notice', el).innerHTML = notices.join('');
 
   const tiles = [];
   const stepSub = p.step && p.steps && isActive(d) ? `${p.step} of ${p.steps}${p.detail ? ' · ' + p.detail : ''}` : (d.status === 'queued' ? d.queue_note : '');
-  const stepName = d.status === 'queued' ? 'Queued' : (p.phase || (isActive(d) ? 'Starting' : STATUS[d.status]?.[2] || d.status));
+  const now = (d.steps?.list || []).find((x) => x.state === 'now');
+  const stepName = d.status === 'queued' ? 'Queued' : (now && !['Finishing', 'Cap reached', 'Timing run'].includes(p.phase) ? now.title : p.phase || (isActive(d) ? 'Starting' : STATUS[d.status]?.[2] || d.status));
   tiles.push(tile('Step', stepName, stepSub, 'tile--wide'));
   tiles.push(tile('Time', d.started ? duration(d.elapsed) : 'Not started', d.started ? `since ${when(d.started)}` : when(d.created)));
   const cost = costOf(d);
   if (cost) tiles.push(tile('Cost', cost.value, cost.sub));
-  if (p.gpu) tiles.push(tile('GPU', p.gpu, p.instance ? `instance ${p.instance}` : `offer ${p.offer_id}`));
+  if (p.gpu) tiles.push(tile('GPU', p.gpu, p.instance ? `instance ${p.instance}` : p.own_instance ? `your instance ${p.own_instance}` : `offer ${p.offer_id}`));
   $('#d-tiles', el).innerHTML = tiles.join('');
+
+  const steps = stepsCard(d.steps);
+  if (steps !== S.stepsHtml) {
+    S.stepsHtml = $('#d-steps', el).innerHTML = steps;
+    $('#d-steps', el).hidden = !steps;
+  }
 
   const res = d.results;
   const rbox = $('#d-results', el);
@@ -452,16 +548,19 @@ async function renderDetailNow(el) {
   } else rbox.hidden = true;
 
   const log = $('#d-log', el);
-  if (d.log.reset) log.innerHTML = '';
+  if (d.log.reset || !S.log) {
+    log.innerHTML = '';
+    S.log = newLog();
+    $('#d-whole', el).hidden = !d.log.start;
+  }
+  if (S.logAll === id) $('#d-whole', el).hidden = true;
   if (d.log.text) {
-    log.insertAdjacentHTML('beforeend', d.log.text.split(/\r?\n/).filter((l, i, a) => i < a.length - 1 || l).map((line) => {
-      const cls = line.startsWith('[mqo-app]') ? 'app' : /^(mqo: error|Traceback|\w*Error\b|RuntimeError|\[mqo\] warning)/.test(line) ? 'err' : line.startsWith('[mqo]') ? 'mqo' : '';
-      return `<span class="${cls}">${esc(line)}</span>\n`;
-    }).join(''));
-    if (log.childNodes.length > 6000) { while (log.childNodes.length > 5000) log.removeChild(log.firstChild); }
+    log.insertAdjacentHTML('beforeend', logLines(S.log, d.log.text, d.log.times, onCloud(d)).map(logRow).join(''));
+    if (S.logAll !== id && log.childNodes.length > 6000) { while (log.childNodes.length > 5000) log.removeChild(log.firstChild); $('#d-whole', el).hidden = false; }
     if (S.follow) log.scrollTop = log.scrollHeight;
   }
   S.logEnd = d.log.end;
+  if (S.logAll === id && d.log.text && d.log.end < d.log.size) return renderDetailNow(el);  // the next piece of the whole log
 }
 // What a finished job leads to: a block test to removing blocks, removing blocks to fitting a LoRA.
 async function nextStep(d) {
@@ -486,10 +585,29 @@ async function nextStep(d) {
 }
 function cleanupNotice(c) {
   const ids = (c && c.destroyed || []).join(', ');
+  if (c && c.left && c.left.length && c.state !== 'checking') {
+    const other = c.left.map((x) => `Instance ${esc(x.id)} from this job's log ${x.label ? `has another label on vast.ai (${esc(x.label)})` : 'has no label on vast.ai'}, so it was left alone.`).join(' ');
+    return `<div class="notice notice--warn">${icon('alert')}<div>Ended at once. ${other}${ids ? ` Destroyed vast.ai instance ${esc(ids)}.` : ''}${c.error ? ` The last look failed: ${esc(c.error)}.` : ''} If it is this job's, destroy it on the <b>vast.ai</b> page.</div></div>`;
+  }
   if (!c) return `<div class="notice notice--warn">${icon('alert')}<div>The job was ended at once. Make sure its instance is gone on the <b>vast.ai</b> page.</div></div>`;
   if (c.state === 'checking') return `<div class="notice notice--warn">${icon('loader', 'spin')}<div>Ended at once. Looking for this job's vast.ai instance to destroy it${ids ? ` (destroyed: ${esc(ids)})` : ''}; this takes about 3 minutes.${c.error ? ` Last try: ${esc(c.error)}` : ''}</div></div>`;
   if (c.state === 'done') return `<div class="notice notice--ok">${icon('check')}<div>Ended at once. ${ids ? `Destroyed vast.ai instance ${esc(ids)}.` : 'No vast.ai instance of this job was found.'} The <b>vast.ai</b> page shows what is left on your account.</div></div>`;
   return `<div class="notice notice--danger">${icon('alert')}<div>Ended at once, but the check for its vast.ai instance did not finish${c.error ? ` (${esc(c.error)})` : ''}. Destroy it on the <b>vast.ai</b> page if it is there.</div></div>`;
+}
+// After a run on the user's own instance: whether the job there has stopped, and that the instance is still on.
+function ownNotice(d) {
+  const p = d.progress || {}, s = d.own_stop;
+  const id = esc(d.own_instance);
+  const box = (kind, name, text) => `<div class="notice notice--${kind}">${icon(name, name === 'loader' ? 'spin' : '')}<div>${text}</div></div>`;
+  const why = s && s.error ? ` (${esc(s.error)})` : '';
+  const unsure = `Could not confirm that the job on your instance ${id} has stopped${why}. It ends by itself at its time limit; check the instance on vast.ai.`;
+  let out = '';
+  if (s && s.state === 'checking') out = box('warn', 'loader', `Stopping the job on your instance ${id}…${s.error ? ` Last try: ${esc(s.error)}` : ''}`);
+  else if (s && s.state === 'stopped') out = box('ok', 'check', `The job on your instance ${id} is stopped.`);
+  else if (s && s.state === 'cut short') out = box('danger', 'alert', `${unsure} The app tries again when it is opened.`);
+  else if (s || p.own_unconfirmed) out = box('danger', 'alert', unsure);
+  if (s || p.run_folder || p.own_left) out += box('warn', 'alert', `Your instance ${id} was left running; it keeps costing money until you stop it on vast.ai.`);
+  return out;
 }
 const vastRent = (limit, hours) => `<p>This rents a vast.ai GPU. It costs at most ${limit != null ? money(limit) : 'the job\'s spend limit'}${hours != null ? ` and runs at most ${esc(hours)} hours` : ''}; the instance is destroyed when the job ends or is stopped.</p>` +
   `<p>Hugging Face and Civitai tokens from the environment or .env are copied to the instance for its downloads, unless the job sets <code>vast.send_tokens</code> to false. Tokens saved only in the launcher stay on this PC.</p>`;
@@ -526,7 +644,9 @@ function jobAction(d, a, btn) {
       title: 'Stop this job?',
       body: d.target === 'vast'
         ? '<p>The job stops as with Ctrl+C: the vast.ai instance is destroyed first, so it costs nothing more. Results already copied to this PC stay.</p><p>Results still on the instance are lost.</p>'
-        : '<p>The job stops as with Ctrl+C. What it wrote so far stays in the run folder; a half-done step is not finished.</p>',
+        : d.target === 'instance' && !d.dry_run
+          ? '<p>The job on your instance stops as with Ctrl+C. The instance is not stopped or destroyed: it keeps costing money until you stop it on vast.ai.</p><p>Results already copied to this PC stay. Results not copied yet stay in the job\'s folder on the instance.</p>'
+          : '<p>The job stops as with Ctrl+C. What it wrote so far stays in the run folder; a half-done step is not finished.</p>',
       ok: 'Stop job', action: () => api(`/api/jobs/${id}/stop`, {}).then(after),
     });
   }
@@ -534,7 +654,8 @@ function jobAction(d, a, btn) {
     return confirmDialog({
       title: 'End this job at once?',
       body: '<p>Ends the process without letting it clean up. Use it only when <b>Stop</b> does not work.</p>' +
-        (d.target === 'vast' ? '<p>The app then looks for this job\'s vast.ai instance for about 3 minutes and destroys it. Results still on the instance are lost.</p>' : ''),
+        (d.target === 'vast' ? '<p>The app then looks for this job\'s vast.ai instance for about 3 minutes and destroys it. Results still on the instance are lost.</p>' : '') +
+        (d.target === 'instance' && !d.dry_run ? '<p>The app then tries to stop the job on your instance. The instance is not stopped or destroyed: it keeps costing money until you stop it on vast.ai. Results not copied yet stay on the instance.</p>' : ''),
       ok: 'End at once', action: () => api(`/api/jobs/${id}/kill`, {}).then(after),
     });
   }
@@ -567,7 +688,7 @@ async function pickPath(input, kind, title) {
 // vast.ai
 async function renderVast(v, force) {
   if (!$('#vast-root', v)) {
-    v.innerHTML = `<div id="vast-root"><div class="page-head"><div><h1>vast.ai</h1><p class="lead">Every instance on your account, whether a job here rented it or not. A job destroys its own instance when it ends; use this page to check, and to destroy one that was left behind.</p></div>
+    v.innerHTML = `<div id="vast-root"><div class="page-head"><div><h1>vast.ai</h1><p class="lead">Every instance on your account, whether a job here rented it or not. A job destroys the instance it rented when it ends, and leaves an instance you picked for it running. Use this page to check, and to destroy one that was left behind.</p></div>
       <button class="rz-btn rz-btn--secondary" id="vast-refresh">${icon('refresh')}Refresh</button></div><div id="vast-body"><div class="empty">${icon('loader', 'spin')}</div></div></div>`;
     $('#vast-refresh', v).addEventListener('click', () => renderVast(v, true));
     $('#vast-body', v).addEventListener('click', (e) => {
@@ -600,7 +721,7 @@ async function renderVast(v, force) {
       d.instances.map((i) => `<tr data-k="${esc(i.id)}"><td class="mono">${esc(i.id)}</td><td class="mono">${esc(i.label || '')}</td><td>${esc((i.num_gpus > 1 ? i.num_gpus + '× ' : '') + (i.gpu_name || ''))}</td>
         <td>${esc(i.actual_status || i.cur_state || '')}${i.status_msg ? `<div class="caption">${esc(String(i.status_msg).slice(0, 80))}</div>` : ''}</td>
         <td class="tabular">$${Number(i.dph_total || 0).toFixed(3)}/h</td>
-        <td>${i.job ? `<a href="#" data-job="${esc(i.job.id)}" data-k="job:${esc(i.job.id)}">${esc(i.job.name)}</a> ${statusBadge(i.job.status)}` : `<span class="caption">${i.ours ? 'not from this app' : 'not an mqo instance'}</span>`}</td>
+        <td>${i.job || i.picked ? `<a href="#" data-job="${esc((i.job || i.picked).id)}" data-k="job:${esc((i.job || i.picked).id)}">${esc((i.job || i.picked).name)}</a> ${statusBadge((i.job || i.picked).status)}${!i.job ? '<div class="caption">your instance</div>' : ''}` : `<span class="caption">${i.ours ? 'not from this app' : 'not an mqo instance'}</span>`}</td>
         <td><button class="rz-btn rz-btn--sm rz-btn--danger" data-destroy="${esc(i.id)}" data-k="destroy:${esc(i.id)}" aria-label="Destroy, instance ${esc(i.id)}">${icon('trash')}Destroy</button></td></tr>`).join('') + '</tbody></table></div>'
       : (d.error ? '' : `<div class="card empty">${icon('cloud')}<div>No instances. Nothing is being charged.</div></div>`)), '#vast-refresh');
 }
@@ -611,6 +732,7 @@ function askDestroy(v, inst) {
     title: `Destroy instance ${inst.id}?`,
     body: `<p>Destroys <b>${esc(inst.label || 'this instance')}</b> (${esc(inst.gpu_name || '')}) on vast.ai. Its disk and everything on it are deleted and cannot be brought back.</p>` +
       (inst.job && ['running', 'starting', 'stopping'].includes(inst.job.status) ? `<p>The job <b>${esc(inst.job.name)}</b> is still using it and will fail. To keep the results it has made, use <b>Stop</b> on the job instead.</p>` : '') +
+      (inst.picked ? `<p>This is your own instance: you picked it for the job <b>${esc(inst.picked.name)}</b>.${isActive(inst.picked) ? ' That job is still using it and will fail.' : ''}</p>` : '') +
       (!inst.ours ? '<p>This instance was not rented by mqo. Make sure it is not in use elsewhere.</p>' : ''),
     ok: 'Destroy instance',
     action: async () => {

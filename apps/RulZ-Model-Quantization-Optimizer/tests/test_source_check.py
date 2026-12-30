@@ -71,6 +71,13 @@ class HfProbeTests(unittest.TestCase):
                 self.assertEqual(result["status"], want)
                 self.assertIn(str(status), result["detail"]) if status >= 400 else None
 
+    def test_the_size_of_the_file_when_the_site_says_it(self):
+        for value, want in (("26280000000", 26280000000), (None, None), ("x", None), ("0", None), ("-5", None), ("nan", None), ("inf", None)):
+            answer = head(302)
+            answer.headers = {"Content-Length": "1300"} | ({"X-Linked-Size": value} if value is not None else {})
+            result, _ = probe(HF, answer)
+            self.assertEqual((result["status"], result.get("size")), ("ok", want), value)
+
     def test_token_401_without_code_is_denied(self):
         result, _ = probe(HF, head(401), use_tokens=True)
         self.assertEqual(result["status"], "denied")
@@ -156,6 +163,11 @@ class CivitaiProbeTests(unittest.TestCase):
                 self.assertEqual(result["status"], want)
         result, _ = self.run_probe(civitai(200, {"files": [{"name": "a.ckpt"}]}))
         self.assertIn("safetensors", result["detail"])
+
+    def test_the_size_of_the_file_when_the_site_says_it(self):
+        for value, want in ((1000.5, 1000 * 1024), (None, None), ("x", None), (True, None)):
+            result, _ = self.run_probe(civitai(200, {"files": [cfile("a.safetensors", sizeKB=value)]}))
+            self.assertEqual((result["status"], result.get("size")), ("ok", want), value)
 
     def test_probe_matches_download_selection(self):
         for body, status in (

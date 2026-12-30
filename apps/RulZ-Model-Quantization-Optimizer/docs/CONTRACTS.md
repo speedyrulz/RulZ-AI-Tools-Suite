@@ -21,7 +21,7 @@ nvfp4 about 0.56). Like int8 it runs on RTX 20-series (compute capability 7.5) a
   "schema": "mqo/1",
   "kind": "job",
   "name": "flux2-klein-9b-mix",
-  "target": "local",                    // "local" | "vast"
+  "target": "local",                    // "local" | "vast" | "instance" (your own vast.ai instance, below)
   "model": { "source": "hf:black-forest-labs/FLUX.2-klein-9B/flux-2-klein-9b.safetensors" },
   "workflow": "workflows/flux2klein_calib.json",   // ComfyUI API-format workflow, path relative to job file
   "extra_files": [                      // other model files the workflow loads (text encoders, VAE, LoRAs)
@@ -216,6 +216,99 @@ root, then the files RulZ AI Tools Suite's launcher saves (`mqo/config.py` lists
 (with `vast.send_tokens`, default true) only when they come from the environment or `.env`: a token only the launcher
 holds stays on this PC, the source check before renting runs without it, and `build.upload` is refused before renting
 when that is the only Hugging Face token.
+
+## Your own vast.ai instance: target `instance`
+
+The job runs on an instance you already rent. Nothing on this path rents, stops or destroys a machine, and it only
+reads from the vast.ai account. An unknown target is refused; it never falls back to `local`.
+
+`job.vast.instance_id` (positive int, not a bool) names the instance. Also used from `job.vast`: `max_total_usd` and
+`max_hours` (they stop the job, not the machine; both count from the job's start at the instance's price per hour),
+`send_tokens`, `comfy_repo` and `comfy_ref`. The offer keys (`gpu_names`, `max_dph`, `disk_gb`, `image`, `label`, ...)
+are ignored. `--force-local` works as for `vast`; `depth` and the other commands run on this PC.
+
+Set by the app for the run:
+
+- `MQO_NO_RENT=1`: nothing may rent. A run on your own instance still starts.
+- `MQO_EXPECT_INSTANCE=<id>`: only a run on this instance may start; another target or id is refused.
+- `MQO_OWN_STATE=<file>`: where the run records itself, written before the first write on the machine and updated
+  after. Without it the file is `.mqo-<run_id>.own.json` in the run folder.
+
+```json
+{ "schema": "mqo/1", "kind": "own_run", "instance_id": 12345, "host": "ssh5.vast.ai", "port": 12345,
+  "run_id": "0123abcd", "state": "active" }   // "ended" only once the job on the instance is known to have stopped
+```
+
+`python -m mqo own-stop --state <file>` makes one ssh attempt (90 s at most) to stop that run on the machine. Exit 0:
+stopped, or already ended; exit 1: could not be confirmed. It never uses the vast.ai API or key. The run prints this
+command once, when its folder on the machine is made (`To stop this job later, also when this program is gone: ...`): a
+line for people, which nothing reads.
+
+Log lines the app reads:
+
+```
+Your instance <id>: <gpu>, $<rate>/hour; estimate <hours> hours, $<cost> (limit $<limit>)
+Run folder on your instance: /root/mqo-own/<run_id>
+Remote run reached its time or spend limit
+Your instance <id> was left running; it keeps costing money until you stop it on vast.ai
+Could not confirm that the job on your instance <id> has stopped
+```
+
+On the machine everything is in `/root/mqo-own/<run_id>`; the instance's own `/root/ComfyUI`, `/root/mqo-venv` and
+`/root/mqo-work` are not touched. One run at a time per instance; a supervisor there ends the job at its time limit
+even when this PC is off. The run's folder is deleted only after all results are on this PC; after a failure it stays
+and its path is printed.
+
+Ctrl+Break and a closed console window stop the job like Ctrl+C. Once the job is complete on the machine, also when that
+is only seen at the limit, copying its results is no longer bound by the job's limits: it ends after 24 hours, or when
+nothing new arrived for 10 minutes (each folder is tried 3 times). An instance whose label starts with `mqo-` is a rental
+of an optimizer job and is refused, by the engine and by the app, before anything is written or recorded.
+`remote_run.json` holds the `run_id`, so that a run's cost is not taken from another run on the same instance.
+
+In the app, such a job starts at once (it uses no local GPU) and there is one active job per instance. When the runner
+ended without `"ended"` in the state file (**End at once**, or a crash), the app runs `own-stop` up to 3 times and
+shows the answer on the job. The app's own destroy step refuses every instance a job has named as your own.
+**Destroy** on the vast.ai page stays yours, and says when you picked that instance for a job.
+
+After **End at once** on a rental, the app looks for that job's instance on the account and destroys it. It takes the id
+only from the first `Vast instance <id> created (<label>)` line of the job's log, which comes before anything the machine
+prints, and only while the account shows that id with that label and the label is one this job gives (`vast.label`, or
+`mqo-<name>-` and 8 hex digits). Otherwise the instance is left alone and named in `cleanup.left` of the job's record.
+Instances whose id is not in the log are found by such a label; one without a start time counts as started with the job.
+
+## What a job is doing: `[mqo] step:` lines
+
+Lines that start with `[mqo] step: ` say what a job is doing now. They are for people and for the app; no result depends
+on them, and they may be missing. Every other line keeps its form (Model Merger reads several of those). Text from
+outside in them (file names, what vast.ai says) has no control characters and never holds `[mqo`.
+
+```
+[mqo] step: to upload: <n> file(s), <bytes> bytes, about <hours> hours at 20 Mbit/s (a guess)
+[mqo] step: waiting for the machine            rentals; again with ": <what vast.ai says>" when that changes
+[mqo] step: connecting
+[mqo] step: upload <n>/<m> <name> <done>/<size> bytes
+[mqo] step: installing
+[mqo] step: downloading model files            printed by the engine where the job runs, also on this PC
+[mqo] step: testing                            the same
+[mqo] step: testing <done>/<total> evaluations
+[mqo] step: the machine answers; nothing new from the job for <n> minutes
+[mqo] step: copying results
+[mqo] step: copy <results|models> <done>/<size or ?> bytes
+[mqo] step: deleting the machine               rentals
+[mqo] step: the machine is deleted             rentals, once vast.ai confirmed it
+```
+
+- `upload` and `copy` come at most every 10 seconds per file or folder; an `upload` also at its start and end. On a
+  rental the size so far is asked over an ssh connection of its own, which only reads and ends with the copy. For your
+  own instance nothing is asked: what `scp` has read on this PC says how far it is.
+- The end of the machine's log is read every 10 seconds; only lines that are new are printed, and the status word
+  (`starting`, `running`, `complete`, `failed`) only when it changes. Of a progress bar only the last state is printed.
+- The estimate in the `Offer` and `Your instance` lines goes by the size of the model when it is known before the start
+  (a file on this PC, or the size Hugging Face or Civitai gives) and the workflow makes images: about twice what a run
+  with a 26.28 GB model on an RTX 5090 took, scaled with the size, for a quarter of that size at least. For video
+  workflows, unknown sizes and compare jobs it is the older, higher guess; a `recipe` or `build` keeps one hour for the
+  setup. The upload time is never part of it, and never a reason to refuse a job: a `[mqo] warning:` line says when
+  both together may not fit in the job's limits.
 
 ## Compare jobs: `compare` block, `compare.json`, `result.json`
 

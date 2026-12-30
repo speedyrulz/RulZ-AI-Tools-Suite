@@ -42,7 +42,7 @@ from pathlib import Path
 
 from .. import __version__
 from . import jobs as jobs_mod
-from .guide import Guide
+from .guide import Guide, instance_refusal
 from .jobs import Conflict, JobManager, PROJECT, read_json, write_json
 
 APP_NAME = "RulZ Model Quantization Optimizer"
@@ -343,17 +343,30 @@ class App:
         out: dict = {"instances": [], "balance": None, "error": None}
         try:
             out["instances"] = vastacct.instances()
-            out["balance"] = vastacct.balance()
         except vastacct.VastAccountError as e:
             out["error"] = str(e)
-        by_label = {}
-        for rec in self.manager.list():
+            self.guide.account_seen(None, out["error"])
+        else:
+            self.guide.account_seen(out["instances"], None)  # New job then checks against this look
+            try:
+                out["balance"] = vastacct.balance()
+            except vastacct.VastAccountError as e:
+                out["error"] = str(e)
+        by_label, picked = {}, {}
+        claimed = self.manager.claimed_instances()
+        for rec in self.manager.list():  # newest first
+            job = {"id": rec["id"], "name": rec["name"], "status": rec["status"]}
             label = rec["progress"].get("label")
             if label:
-                by_label[label] = {"id": rec["id"], "name": rec["name"], "status": rec["status"]}
+                by_label[label] = job
+            own = rec.get("own_instance")  # the user's own instance, picked for this job
+            if own and (own not in picked or rec["status"] in jobs_mod.ACTIVE):
+                picked[own] = job
         for inst in out["instances"]:
             inst["job"] = by_label.get(inst.get("label"))
             inst["ours"] = str(inst.get("label") or "").startswith("mqo-")
+            inst["picked"] = picked.get(inst.get("id"))
+            inst["why_not"] = instance_refusal(inst, claimed)  # why New job cannot use it, or None
         return out
 
 
