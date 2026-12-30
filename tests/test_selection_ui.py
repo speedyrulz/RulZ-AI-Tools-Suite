@@ -929,7 +929,7 @@ class SaveTests(_Base):
 
         self.save(self.win._save_all)  # and again: in the question that comes anyway
         self.assertEqual(self.boxes[0], ("Replace files?", "All 3 pictures are saved, also the one the filter hides."
-                                         "\n\n3 file(s) with the same name already exist in that folder. "
+                                         "\n\n3 files with the same name already exist in that folder. "
                                          "Replace them?"))
         self.assertEqual(len(self.boxes), 2)
 

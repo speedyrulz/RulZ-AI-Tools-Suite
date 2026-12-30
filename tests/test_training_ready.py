@@ -326,7 +326,7 @@ class CaptionFiles(_Dir):
         self.assertEqual((self.out / "a_prepared.txt").read_bytes(), text)
         self.assertFalse((self.out / "c.txt").exists())
         self.assertEqual((captions.copied, captions.kept, captions.left, done["errors"]), (2, 0, 0, []))
-        self.assertIn("Copied 2 caption file(s) with them.", captions.summary())
+        self.assertIn("Copied 2 caption files too.", captions.summary())
 
     def test_a_failed_picture_gets_no_caption(self):
         broken = self.put("bad.jpg", b"\xff\xd8\xff not a picture " * 20)
@@ -370,7 +370,7 @@ class CaptionFiles(_Dir):
         self.assertEqual((self.out / "a.txt").read_bytes(), b"edited there")
         self.assertEqual((self.out / "b.txt").read_bytes(), b"new b")
         self.assertEqual((captions.copied, captions.kept), (1, 1))
-        self.assertIn("Kept 1 caption file(s) already in the folder.", captions.summary())
+        self.assertIn("Kept 1 caption file already in the folder.", captions.summary())
 
     def test_the_same_text_there_is_not_a_difference(self):
         a = self.jpg()
@@ -384,7 +384,7 @@ class CaptionFiles(_Dir):
         self.put("a.txt", b"someone else's", self.out)
         _, captions, _ = self.save_all([a])
         self.assertEqual((self.out / "a.txt").read_bytes(), b"someone else's")
-        self.assertIn("1 picture(s) had no caption of their own", captions.summary())
+        self.assertIn("1 picture had no caption of its own", captions.summary())
 
     def test_a_source_s_caption_is_never_written_over(self):
         a, t = self.jpg("a.jpg"), self.put("b.tif", _tiff(_rgb()))
@@ -454,7 +454,7 @@ class _Answers(_Dir):
 
         def exec_(box):
             test.boxes.append(box.text())
-            if box.windowTitle() == "Replace files?" or box.text().count("caption file(s) with other text"):
+            if box.windowTitle() == "Replace files?" or box.text().count("with other text"):
                 test.defaults.append((box.defaultButton().text(), box.escapeButton().text().lstrip("&")))
             return 0
 
@@ -481,13 +481,13 @@ class _Answers(_Dir):
 
     def check_answers(self, run):
         for press, picture, caption in (("Cancel", b"old picture", b"edited words"),
-                                        ("Keep the captions there", None, b"edited words"),
+                                        ("Replace pictures, keep captions", None, b"edited words"),
                                         ("Replace both", None, b"new words")):
             self.existing()
             self.press = press
             self.boxes.clear()
             run()
-            self.assertIn("1 picture file(s) and 1 caption file(s) with other text", self.boxes[0])
+            self.assertIn("1 picture file and 1 caption file with other text", self.boxes[0])
             self.assertIn("would be lost", self.boxes[0])
             self.assertEqual((self.out / "a.txt").read_bytes(), caption, press)
             self.assertEqual((self.out / "a.jpg").read_bytes() == b"old picture", picture is not None, press)
@@ -496,13 +496,13 @@ class _Answers(_Dir):
             else:
                 done = self.boxes[-1]
                 self.assertIn("Kept 1 caption" if caption == b"edited words" else "Copied 1 caption", done)
-        self.assertEqual(self.defaults[0], ("Keep the captions there", "Cancel"))
+        self.assertEqual(self.defaults[0], ("Cancel", "Cancel"))  # Enter never replaces a picture
         self.assertEqual(self.asked, [])
 
         # no caption differs: today's question, or none
         self.boxes.clear()
         run()
-        self.assertEqual(self.asked, ["1 file(s) with the same name already exist in that folder. Replace them?"])
+        self.assertEqual(self.asked, ["1 file with the same name already exists in that folder. Replace it?"])
         (self.out / "a.jpg").unlink()
         self.asked.clear()
         run()
@@ -513,7 +513,7 @@ class _Answers(_Dir):
         captions = plan_captions([ImageItem(self.picture)], [self.out / "a.jpg"], self.out)
         self.press = None
         self.assertFalse(saving.confirm_replace(None, [self.out / "a.jpg"], captions))
-        self.assertTrue(self.boxes[0].startswith("1 caption file(s) with other text are already"))
+        self.assertTrue(self.boxes[0].startswith("1 caption file with other text is already"))
 
     def test_save_all(self):
         win = MainWindow()
