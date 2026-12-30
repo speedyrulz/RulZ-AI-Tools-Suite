@@ -46,7 +46,7 @@ describe('RulZ Video Upscaler', () => {
   it('says before the install how much is downloaded later, by whom and under which license', () => {
     const notes = (app.notes ?? []).join('\n')
     expect(notes).toContain('43 GB')
-    expect(notes).toContain('15 GB')
+    expect(notes).toContain('10 GB')
     expect(notes).toContain('WanGP')
     expect(notes).toMatch(/license/)
     expect(notes).toContain('$10 million')

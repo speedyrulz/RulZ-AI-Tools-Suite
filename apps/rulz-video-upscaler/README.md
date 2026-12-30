@@ -12,6 +12,9 @@ family.
 | --- | --- |
 | ![A clip with a box around a subject, the choices beside it and the shots below](docs/screenshots/01-upscale.png) | ![Before and after with the wipe line](docs/screenshots/02-compare.png) |
 
+<sub>The screenshots show a small clip drawn for them, and a made-up PC. The sharper side was drawn too: it is not a result of the
+model.</sub>
+
 ## What you need
 
 - **Windows 10 or 11** (64-bit).

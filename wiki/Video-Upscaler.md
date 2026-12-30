@@ -57,6 +57,9 @@ press Start, then compare before and after. Nothing is uploaded: the work is don
 
 ![Before and after with the wipe line](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/catalog/rulz-video-upscaler/screenshots/02-compare.png)
 
+<sub>The screenshots show a small clip drawn for them, and a made-up PC. The sharper side was drawn too: it is not a result of the
+model.</sub>
+
 <details>
 <summary>Boxes: extra care for faces, signs and objects</summary>
 
