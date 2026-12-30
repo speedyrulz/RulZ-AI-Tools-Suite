@@ -313,6 +313,43 @@ def notify_ok(message: str) -> None:
     ui.notify(message, type='positive')
 
 
+def name_dialog(dialog: Any, title: str) -> None:
+    """What a screen reader says when the dialog opens (assigned, not a props string: a title can hold quotes)."""
+    dialog.props['aria-label'] = title
+
+
+# Tries for two seconds: the redraw may reach the browser after this does, and a closing dialog holds the focus.
+_FOCUS_JS = """(()=>{const ids=%s;let n=0;const go=()=>{if(!document.querySelector('.q-dialog')){for(const id of ids){
+const e=document.getElementById(id);if(!e)continue;
+const t=e.matches('input,textarea,button,a,[tabindex]')?e:e.querySelector('input,textarea,button,[tabindex="0"]');
+if(t&&!t.disabled&&t.getClientRects().length){t.focus();return}}}if(++n<40)setTimeout(go,50)};setTimeout(go,60)})()"""
+
+# After a file action: the button that started it, or its whole row, is often gone once the list is drawn again. For
+# ten seconds, focus that fell to the page goes to the first file of the open tab, or else to the tab's own button.
+# A click ends the watch.
+_KEEP_FOCUS_JS = """(()=>{clearInterval(window.rzKeep);let left=40;const stop=()=>clearInterval(window.rzKeep);
+const click=e=>{if(!e.target.closest('.q-dialog')){stop();document.removeEventListener('pointerdown',click)}};
+document.addEventListener('pointerdown',click);
+window.rzKeep=setInterval(()=>{if(document.querySelector('.q-dialog'))return;const a=document.activeElement;
+if(!a||a===document.body){const p=[...document.querySelectorAll('.q-tab-panel')].find(x=>x.getClientRects().length);
+const seen=x=>x.getClientRects().length;const t=(p&&[...p.querySelectorAll('.rz-name-btn')].find(seen))
+||[...document.querySelectorAll('.q-tab--active,.rz-view-tab.rz-current,.rz-place.rz-current')].find(seen);
+if(t)t.focus({preventScroll:true})}
+if(--left<=0)stop()},250)})()"""
+
+
+def focus_element(*elements: Any) -> None:
+    """Move the keyboard focus, after the user's own action, to the first of these that can be seen."""
+    found = [e for e in elements if e is not None and not e.is_deleted]
+    if found:
+        found[0].client.run_javascript(_FOCUS_JS % [e.html_id for e in found])
+
+
+def keep_focus() -> None:
+    with contextlib.suppress(Exception):  # no page to speak to: the action itself has started
+        ui.run_javascript(_KEEP_FOCUS_JS)
+
+
 def page_slot() -> Any:
     """Where a dialog is made: `with page_slot(), ui.dialog() as dlg`. NiceGUI deletes a dialog together with the
     element it was made in, and the clicked button is often in a list, a panel or another dialog that is redrawn or

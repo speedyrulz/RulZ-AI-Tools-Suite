@@ -8,7 +8,7 @@ from typing import Any
 from nicegui import run, ui
 
 from .common import (PAGE_SIZE, LongList, Pages, copy_path, flag_label, flag_tone, fmt_date, fmt_size, kind_label,
-                     notify_error, notify_ok, page_slot, open_in_explorer)
+                     name_dialog, notify_error, notify_ok, page_slot, open_in_explorer)
 
 SERIOUS = {'changed on disk': 0, 'hash mismatch': 1, 'unsafe pickle': 1, 'damaged?': 2}  # the order of a long list
 
@@ -192,6 +192,7 @@ class ProblemsTab:
         self._accept_key = key
         if self._accept_dialog is None:  # made once and reused
             with page_slot(), ui.dialog() as dialog, ui.card().classes('rulz-card p-4 gap-3 max-w-[560px]'):
+                name_dialog(dialog, 'Accept the new contents?')
                 ui.label('Accept the new contents?').classes('rz-title')
                 self._accept_text = ui.label(text).classes('text-sm')
                 with ui.row().classes('w-full justify-end gap-2'):

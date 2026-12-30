@@ -53,7 +53,8 @@ Found by themselves (see **Settings > Folders to scan**):
 **Detect folders** looks for the default folders again and adds any new ones. **Add folder** adds any other folder:
 pick **Windows** or **WSL** as the side, give the path (for a WSL folder a path like `/home/you/models`) and an
 optional label. A folder inside one already in the list, or one that contains it, is refused. Switching a folder
-off or removing it only changes the app's list; files on disk are never touched.
+off or removing it only changes the app's list; files on disk are never touched. **Remove** asks first: the folder's file
+hashes are forgotten, so adding it again means hashing its files again.
 
 Folders inside WSL are read by a small helper that runs inside the distro with its own `python3`. That is much
 faster than reading them from Windows through `\\wsl.localhost`: about 1 TB of model files is scanned in under a
@@ -479,7 +480,7 @@ copy to leave it where it is. Left alone are:
 - A copy that is the kept file seen through another path. Hard-linked copies show **Frees no space**.
 
 **The Runs tab** shows each RulZ Trainer run that saved at least two model files, with its job name, date, trigger
-word and model type. Each epoch has a tick: ticked ones are kept, and **Move the others to Holding** moves the rest.
+word and model type. Each file has a tick: ticked ones are kept, and **Move the others to Holding** moves the rest.
 A copy of a kept epoch found elsewhere (same SHA-256) can be ticked with **Move this copy too**.
 
 Since 0.19.0 each file on the **Runs** tab shows the likeness score RulZ AI Trainer recorded for it, and the highest of

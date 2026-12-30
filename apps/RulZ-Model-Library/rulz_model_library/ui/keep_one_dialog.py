@@ -12,7 +12,7 @@ from typing import Any
 
 from nicegui import background_tasks, run, ui
 
-from .common import Pages, fmt_size, page_slot
+from .common import Pages, fmt_size, name_dialog, page_slot
 
 RULES: dict[str, str] = {
     'folder': 'Keep the copy in a folder',
@@ -78,6 +78,7 @@ class KeepOneDialog:
         roots = keep_roots(self.library)
         self.root_id = next(iter(roots), '')
         with page_slot(), ui.dialog() as dlg, ui.card().classes('rulz-card w-[820px] max-w-full p-5 gap-3'):
+            name_dialog(dlg, 'Keep one copy of each')
             ui.label('Keep one copy of each').classes('text-lg font-semibold')
             ui.label('Pick which copy of every duplicate stays. The others go to Holding, where they can be restored '
                      'one at a time. You see the exact list before anything moves.').classes('text-sm rulz-muted')
@@ -144,7 +145,9 @@ class KeepOneDialog:
         if self.closed or token != self._token:
             return
         self.groups, self.files, self.refusal = got['groups'], got['files'], refusal
-        self.ticked = {g['sha256']: True for g in self.groups if self._usable(g)}  # all ticked
+        for g in self.groups:  # a new group is ticked; a group the user unticked stays unticked (another rule, folder)
+            if self._usable(g):
+                self.ticked.setdefault(g['sha256'], True)
         self.pending = False
         self._render()
 
@@ -163,7 +166,7 @@ class KeepOneDialog:
             self.total_label.set_text(
                 '' if self.pending or self.refusal else
                 f'{len(chosen):,} of {len(self.groups):,} group{"" if len(self.groups) == 1 else "s"} ticked · '
-                f'{n_files:,} file{"" if n_files == 1 else "s"} go to Holding · up to {fmt_size(total)} to free')
+                f'{n_files:,} file{" goes" if n_files == 1 else "s go"} to Holding · up to {fmt_size(total)} to free')
         if self.continue_btn is not None:
             if chosen and not self.pending and not self.refusal:
                 self.continue_btn.enable()
@@ -198,8 +201,11 @@ class KeepOneDialog:
         with ui.card().classes('w-full rulz-card p-3 gap-1'):
             with ui.row().classes('w-full items-center gap-2 no-wrap'):
                 if usable:
-                    ui.checkbox(value=self.ticked.get(sha, True), on_change=lambda e, s=sha: self._on_tick(s, e.value)) \
+                    tick = ui.checkbox(value=self.ticked.get(sha, True),
+                                       on_change=lambda e, s=sha: self._on_tick(s, e.value)) \
                         .props('dense').classes('group-tick')
+                    kept_name = self._line(g.get('keeper_key') or '')[0]
+                    tick.props['aria-label'] = f'Move the extra copies of {kept_name} to Holding'
                 n = len(g.get('delete_keys') or [])
                 ui.label(f'{fmt_size(g.get("size"))} each').classes('text-sm font-medium').style(TABULAR)
                 if usable:

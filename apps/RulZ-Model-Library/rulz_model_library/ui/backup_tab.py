@@ -20,7 +20,7 @@ from nicegui import background_tasks, run, ui
 
 from .actions import BUSY_TEXT, ActionDialogs, PlanDialog
 from .batch_dialog import BatchDialog, stopped_by_user, worst_first
-from .common import fmt_date, fmt_size, in_slot, notify_error, page_slot
+from .common import fmt_date, fmt_size, in_slot, name_dialog, notify_error, page_slot
 
 OP = 'backup-batch'
 PAGE_SIZE = 100  # rows drawn at first, and added by each Show more
@@ -400,7 +400,7 @@ def open_copy_back_dialog(actions: ActionDialogs, item: dict[str, Any]) -> CopyB
             .props('dense outlined options-dense').classes('w-full')
         fields['folder'] = ui.input(label='Sub-folder (optional)', placeholder='loras/styles', value=folder,
                                     on_change=lambda _=None: pd.schedule()) \
-            .props('dense outlined').classes('w-full rulz-mono')
+            .props('dense outlined stack-label').classes('w-full rulz-mono')
         box = ui.input(label='New name (optional)', placeholder=stem, on_change=lambda _=None: pd.schedule()) \
             .props('dense outlined stack-label').classes('w-full rulz-mono')
         if ext:
@@ -934,6 +934,7 @@ class BackupTab:
     def _ask_turn_off(self) -> None:
         page = page_slot()
         with page, ui.dialog() as dialog, ui.card().classes('rulz-card p-5 gap-3 w-[560px] max-w-full'):
+            name_dialog(dialog, 'Turn off backup?')
             ui.label('Turn off backup?').classes('text-lg font-semibold')
             ui.label(TURN_OFF_TEXT).classes('text-sm')
             with ui.row().classes('w-full justify-end gap-2'):
