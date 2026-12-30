@@ -217,7 +217,8 @@ def ssh_command(conn: dict, key: str | None = None, batch: bool = True, first: P
     command can never end up on another disk than the one it was meant for."""
     inner = [a.replace('"', '\\"') for a in outer_command(conn, key, SSHD, known_file(conn, "outer"), "yes")]
     proxy = " ".join(f'"{a}"' for a in inner).replace("%", "%%")
-    cmd = [_ssh(), *_key(key), "-o", "ConnectTimeout=30", "-o", "LogLevel=ERROR", "-o", "ServerAliveInterval=30",
+    cmd = [_ssh(), *_key(key), "-o", "HostKeyAlgorithms=ssh-ed25519",  # (one kind of key, always: it names the disk)
+           "-o", "ConnectTimeout=30", "-o", "LogLevel=ERROR", "-o", "ServerAliveInterval=30",
            "-o", "ServerAliveCountMax=4", "-o", f"StrictHostKeyChecking={'accept-new' if first else 'yes'}",
            "-o", known_option(first or known_file(conn, "inner")), "-o", f"ProxyCommand={proxy}"]
     return cmd + (["-o", "BatchMode=yes"] if batch else []) + [f"root@{SALAD.name(conn['id'])}"]

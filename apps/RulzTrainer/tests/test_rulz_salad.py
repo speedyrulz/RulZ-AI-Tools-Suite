@@ -180,6 +180,7 @@ def test_a_checked_connection_and_its_ssh_command():
     outer, inner = salad.known_file(conn, "outer"), salad.known_file(conn, "inner")
     assert HOST_KEY in outer.read_text(encoding="utf-8") and cloud.disk in inner.read_text(encoding="utf-8")
     assert {*outer.parent.iterdir()} == {outer, inner}
+    assert "HostKeyAlgorithms=ssh-ed25519" in command  # another kind of key would read as another disk
     assert "StrictHostKeyChecking=yes" in command and salad.known_option(inner) in command  # no other disk either
 
 
@@ -315,12 +316,11 @@ def test_a_new_disk_under_the_same_instance_is_a_move_too_for_everybody(cloud, m
     one, two = remote.Remote(GROUP, None, "/w"), remote.Remote(GROUP, None, "/w")
     assert one.run("ls").returncode == 0
     cloud.disk = "ZGlzayAy"
-    for machine in (one, two):
-        old = machine.conn["disk"]
+    for machine in (one, two, one):  # whoever goes on after it is refused again
         with pytest.raises(remote.Moved, match="empty disk"):
             machine.run("ls")
-        assert machine.conn["disk"] != old and machine.run("ls").returncode == 0  # said once, then used
-    assert one.run("start", retry=False).returncode == 0
+        assert machine.run("start", retry=False).returncode == 255
+    assert remote.Remote(GROUP, None, "/w").run("ls").returncode == 0  # the next call uses the new one
 
 
 def test_waiting_for_a_run_ends_when_its_machine_is_gone(cloud, monkeypatch, capsys):

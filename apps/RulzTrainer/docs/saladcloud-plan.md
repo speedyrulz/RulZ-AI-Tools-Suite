@@ -191,6 +191,10 @@ measured, so speeds are examples. Still open: question 3 for RTX 40 and 50, and 
   published image, trains MOSS-Image for 20 steps, downloads the run beside its report, compares the files and stops the group. SaladCloud's own
   schedule is the second stop: set before the start, and again once a machine runs, which is the case that run 6 proved. It
   also measures how long our image takes to start.
+- **Known limits** (Codex review, 2026-12-30): between a start and the change on the running machine, only the schedule set
+  before the start would end a run while the PC is off, and nobody has seen that one work yet; the paid test should show it. A
+  start that SaladCloud takes minutes late could pass its own stop: none is sent in the last two minutes. An image built by hand
+  can hold private files from the app's folders: only the workflow publishes.
 - **Prices:** a GPU group pays only the GPU's price; CPU and RAM are included (SaladCloud's billing page, 2026-12-30).
 
 ## Tests
