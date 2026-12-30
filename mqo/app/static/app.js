@@ -143,7 +143,8 @@ function setHTML(el, html, fallback = 'button, a[href]') {
   } else el.innerHTML = html;
   el.__html = html;
   if (!had || document.activeElement === had) return;
-  const to = el.contains(had) && !had.disabled ? had : (had.dataset.k && byKey(el, had.dataset.k)) || el.querySelector(fallback);
+  const to = el.contains(had) && !had.disabled ? had : (had.dataset.k && byKey(el, had.dataset.k))
+    || (fallback.startsWith('#') ? $(fallback) : el.querySelector(fallback));  // an id can be outside this part
   to?.focus({ preventScroll: true });
 }
 
@@ -262,6 +263,7 @@ function toast(message, kind = 'danger') {
 function confirmDialog({ title, body, ok, danger = true, action }) {
   const overlay = $('#overlay');
   const opener = document.activeElement;
+  const actions = opener?.closest?.('#d-actions');
   overlay.innerHTML = `<div class="scrim"><div class="rz-dialog" role="dialog" aria-modal="true" aria-labelledby="dlg-title">
     <div class="rz-dialog__head"><h2 class="rz-dialog__title" id="dlg-title">${esc(title)}</h2></div>
     <div class="rz-dialog__body">${body}</div>
@@ -276,6 +278,7 @@ function confirmDialog({ title, body, ok, danger = true, action }) {
     document.removeEventListener('keydown', onKey);
     const to = (typeof next === 'string' && $(next))
       || (opener?.isConnected && !opener.disabled ? opener : opener?.dataset?.k && byKey(document, opener.dataset.k))
+      || (actions?.isConnected && actions.querySelector('button:not(:disabled)'))  // the job ended: Run again took Stop's place
       || $('.job-row[aria-current="true"], #to-new, #vast-refresh');
     to?.focus({ preventScroll: true });
   };
