@@ -161,7 +161,7 @@ Everything you dropped is already in the list, or it held no supported pictures.
 
 Crops made with [Each match separately](Image-Preparer-Auto-Crop#one-crop-per-match) get no caption.
 The caption must be a `.txt` with the picture's name, in the picture's own folder (`photo.txt` for `photo.jpg`).
-If you chose **Keep the captions there**, the text already in the output folder was left alone. See
+If you chose to keep the captions there, the text already in the output folder was left alone. See
 [Captions](Image-Preparer-Comparing-and-Saving#captions).
 
 ## Some pictures failed to save

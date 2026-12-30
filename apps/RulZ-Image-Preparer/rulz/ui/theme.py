@@ -14,6 +14,7 @@ DARK = dict(
     bg="#050505", surface="#0c0c0e", card="#141417", border="#232328", border_strong="#34343b",
     text="#f2f2f3", muted="#a3a3ab", accent="#ed000d", accent_hover="#ff2633", accent_pressed="#c8000b",
     on_accent="#ffffff", accent_text="#ff6b72",
+    primary_hover="#cd010c",  # darker under the pointer, not brighter: white on #ff2633 is only 3.8:1
     select="#2d0b0e", hover="#1c1c21", danger="#ff5a5f", placeholder="#191919", input="#0c0c0e",
     warn="#fbbf24", warn_text="#fcd679", warn_bg="#3a2a05",
 )
@@ -21,6 +22,7 @@ LIGHT = dict(
     bg="#ffffff", surface="#f5f5f7", card="#ebebef", border="#d9d9de", border_strong="#c4c4cb",
     text="#111114", muted="#5f6068", accent="#ed000d", accent_hover="#c8000b", accent_pressed="#a8000a",
     on_accent="#ffffff", accent_text="#c8000b",
+    primary_hover="#c8000b",
     select="#f7e5e7", hover="#e2e2e7", danger="#d4161c", placeholder="#ebebeb", input="#f5f5f7",
     warn="#a16207", warn_text="#8a5300", warn_bg="#fdf1d0",
 )
@@ -34,7 +36,7 @@ GLYPH = dict(
 )
 
 
-GLYPH.update(sun=chr(0xE706), moon=chr(0xE708), check=chr(0xE73E), warn=chr(0xE7BA))
+GLYPH.update(sun=chr(0xE706), moon=chr(0xE708), check=chr(0xE73E), warn=chr(0xE7BA), down=chr(0xE70D))
 
 
 @lru_cache(maxsize=1)
@@ -180,15 +182,25 @@ def apply(app, dark: bool | None = None) -> None:
         QWidget.update(w)  # a list has no update() without an argument before PySide6 6.10.1
 
 
-def _check_image() -> str:
-    """White check mark for checked QCheckBox indicators (stylesheets need an image file)."""
+def _glyph_image(file: str, glyph: str, color: str, size: int) -> str:
+    """A glyph as an image file (stylesheets need one)."""
     import tempfile
 
-    path = os.path.join(tempfile.gettempdir(), "rulz-image-preparer-check.png")
-    # written again when a crash left it empty or broken: the checkboxes would have no check mark for good
+    path = os.path.join(tempfile.gettempdir(), file)
+    # written again when a crash left it empty or broken: the control would be without its mark for good
     if not os.path.exists(path) or QImage(path).isNull():
-        icon_pixmap("check", "#ffffff", 14).save(path)
+        icon_pixmap(glyph, color, size).save(path)
     return path.replace("\\", "/")
+
+
+def _check_image() -> str:
+    """White check mark for checked QCheckBox indicators."""
+    return _glyph_image("rulz-image-preparer-check.png", "check", "#ffffff", 14)
+
+
+def _arrow_image() -> str:
+    """The drop-downs' arrow, a file for each theme's colour: without one a styled drop-down has no arrow."""
+    return _glyph_image(f"rulz-image-preparer-down-{C['muted'][1:]}.png", "down", C["muted"], 12)
 
 
 def stylesheet() -> str:
@@ -218,7 +230,7 @@ QPushButton:focus { border: 2px solid %(accent)s; padding: 6px 13px; }
 QPushButton:checked { background: %(select)s; border-color: %(accent)s; }
 QPushButton:disabled { color: %(muted)s; }
 QPushButton[primary="true"] { background: %(accent)s; color: %(on_accent)s; border: 1px solid %(accent)s; }
-QPushButton[primary="true"]:hover { background: %(accent_hover)s; border-color: %(accent_hover)s; }
+QPushButton[primary="true"]:hover { background: %(primary_hover)s; border-color: %(primary_hover)s; }
 QPushButton[primary="true"]:pressed { background: %(accent_pressed)s; border-color: %(accent_pressed)s; }
 QPushButton[primary="true"]:focus { border: 2px solid %(text)s; padding: 6px 13px; }
 QPushButton[primary="true"]:disabled { background: %(placeholder)s; border-color: %(border)s; color: %(muted)s; }
@@ -274,6 +286,8 @@ QAbstractSpinBox QLineEdit { background: transparent; border: none; padding: 0px
 QSpinBox#Value QLineEdit { padding: 0px; }
 QLineEdit:focus, QComboBox:focus, QDoubleSpinBox:focus, QSpinBox:focus { border: 2px solid %(accent)s; padding: 4px 7px; }
 QLineEdit:disabled, QComboBox:disabled, QDoubleSpinBox:disabled, QSpinBox:disabled { color: %(muted)s; }
+QComboBox::drop-down { border: none; width: 22px; }
+QComboBox::down-arrow { image: url("%(arrow_img)s"); width: 12px; height: 12px; }
 QComboBox QAbstractItemView { background: %(card)s; border: 1px solid %(border)s; border-radius: 8px;
                               selection-background-color: %(select)s; selection-color: %(text)s; outline: 0; }
 QCheckBox { spacing: 8px; }
@@ -288,4 +302,5 @@ QCheckBox::indicator:checked:focus { border: 2px solid %(text)s; width: 14px; he
 #PreviewPanel[active="true"] { border-color: %(accent)s; }
 #Note { color: %(muted)s; }
 #Note[warn="true"] { color: %(warn_text)s; }
-""" % dict(C, display=display_family(), check_img=_check_image())
+""" % dict(C, display=display_family(), check_img=_check_image(),
+       arrow_img=_arrow_image())

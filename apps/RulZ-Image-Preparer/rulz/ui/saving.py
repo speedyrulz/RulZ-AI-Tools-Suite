@@ -6,6 +6,7 @@ from pathlib import Path
 from PySide6.QtWidgets import QComboBox, QMessageBox
 
 from .. import batch, config
+from .receive import plural
 
 FILE_TYPES_KEY = "file_types"
 _CHOICES = ((batch.TRAINING, "Training-ready"), (batch.KEEP, "Keep each picture's type"))
@@ -72,19 +73,26 @@ def confirm_replace(parent, dests: list[Path], captions: batch.Captions, note: s
             return not note or QMessageBox.question(parent, "Save all", f"{note} Save {them}?") == QMessageBox.Yes
         return QMessageBox.question(
             parent, "Replace files?", (f"{note}\n\n" if note else "")
-            + f"{pictures} file(s) with the same name already exist in that folder. Replace them?",
+            + ("1 file with the same name already exists in that folder. Replace it?" if pictures == 1 else
+               f"{pictures} files with the same name already exist in that folder. Replace them?"),
             QMessageBox.Yes | QMessageBox.No, QMessageBox.No,  # Enter never replaces files
         ) == QMessageBox.Yes
-    texts = f"{len(captions.differ)} caption file(s) with other text"
-    what = f"{pictures} picture file(s) and {texts}" if pictures else texts
+    differ = len(captions.differ)
+    texts = f"{plural(differ, 'caption file')} with other text"
+    what = f"{plural(pictures, 'picture file')} and {texts}" if pictures else texts
+    are = "is" if differ + pictures == 1 else "are"
+    lost = ("A caption edited there would be lost by replacing it." if differ == 1 else
+            "Captions edited there would be lost by replacing them.")
     box = QMessageBox(QMessageBox.Question, "Replace files?",
                       (f"{note}\n\n" if note else "")
-                      + f"{what} are already in that folder.\nCaptions edited there would be lost by replacing them.",
+                      + f"{what} {are} already in that folder.\n{lost}",
                       parent=parent)
     both = box.addButton("Replace both", QMessageBox.YesRole)
-    keep = box.addButton("Keep the captions there", QMessageBox.AcceptRole)
+    # with pictures in the way, keeping the captions still replaces those: the button says so
+    keep = box.addButton("Replace pictures, keep captions" if pictures else "Keep the captions there",
+                         QMessageBox.AcceptRole)
     cancel = box.addButton(QMessageBox.Cancel)
-    box.setDefaultButton(keep)  # Enter never throws edited captions away
+    box.setDefaultButton(cancel if pictures else keep)  # Enter never replaces a picture or an edited caption
     box.setEscapeButton(cancel)
     box.exec()
     clicked = box.clickedButton()
