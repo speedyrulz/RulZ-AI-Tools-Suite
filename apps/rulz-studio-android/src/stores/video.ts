@@ -63,6 +63,8 @@ const scheduleSave = (form: VideoForm): void => {
   if (id) videoSaver.schedule(id, form)
 }
 const flushSave = (): void => videoSaver.flush()
+/** The last Use these settings: the form it replaced, and the form it put there. */
+let replaced: { prev: { form: VideoForm; note: string | null; referencePreview: string | null }; applied: VideoForm } | null = null
 let checkTicket = 0
 /** What a check is about: the mode (its recipe) and the adapter file. An answer is good while this is unchanged. */
 const choiceKey = (f: Pick<VideoForm, 'mode' | 'adapter'>): string => JSON.stringify([f.mode, f.adapter])
@@ -264,15 +266,36 @@ export const useVideo = create<VideoState>()((set, get) => {
         return false
       }
       if (!recipe || !modeOfTask(recipe.task)) {
-        toast.error(`The recipe ${item.settings.recipeId} can't be used for Video here.`)
+        toast.error(`The recipe ${item.recipeLabel} can't be used for Video here.`)
         return false
       }
       const r = videoFormFromItem(item, recipe, cat.loras, cat.servers, selectOnlineIds(cat), form ?? initialVideoForm(recipe, cat.defaultGpu))
+      // A second use before anything was changed keeps the form from before the first.
+      const prev = !form ? null : replaced?.applied === form ? replaced.prev : { form, note: get().note, referencePreview: get().referencePreview }
+      replaced = prev && { prev, applied: r.form }
       set({ form: r.form, note: r.note, checks: null, referencePreview: null, ready: true })
       scheduleSave(r.form)
       flushSave()
       void cat.ensureFolder('loras')
       void get().runCheck()
+      const computerId = currentComputer()?.id
+      if (prev && JSON.stringify(prev.form) !== JSON.stringify(r.form))
+        toast('Settings put in Video.', {
+          id: 'undo-video',
+          duration: 10_000,
+          action: {
+            label: 'Undo',
+            onClick: () => {
+              // Another computer's form is on screen by now: leave it.
+              if (currentComputer()?.id !== computerId || !get().form) return
+              replaced = null
+              set({ ...prev, checks: null })
+              scheduleSave(prev.form)
+              flushSave()
+              void get().runCheck()
+            }
+          }
+        })
       return true
     },
 

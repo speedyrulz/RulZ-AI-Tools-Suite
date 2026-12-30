@@ -19,6 +19,7 @@
   --danger: #d4161c;
   --warn: #a16207;
   --ok: #15803d;
+  --ok-text: #166534;
   --code-bg: #f5f5f7;
   --body: #2a2a30;
   --link: #d0000b;
@@ -48,12 +49,14 @@
   --muted: #a3a3ab;
   --faint: #82828c;
   --accent: #ed000d;
-  --accent-hover: #ff2633;
+  /* darker while pressed: white on a brighter red is under 4.5:1 */
+  --accent-hover: #cd010c;
   --accent-soft: rgb(237 0 13 / 0.13);
   --accent-fg: #ffffff;
   --danger: #ff5a5f;
   --warn: #fbbf24;
   --ok: #4ade80;
+  --ok-text: #86efac;
   --code-bg: #0a0a0c;
   --body: #d4d4d8;
   --link: #ff5961;
@@ -89,6 +92,7 @@
   --color-danger: var(--danger);
   --color-warn: var(--warn);
   --color-ok: var(--ok);
+  --color-ok-text: var(--ok-text);
   --color-code: var(--code-bg);
   --color-border-strong: var(--border-strong);
   --color-body: var(--body);

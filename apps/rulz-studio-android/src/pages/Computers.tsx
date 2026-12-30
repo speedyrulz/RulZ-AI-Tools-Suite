@@ -100,7 +100,7 @@ function AddComputer({ onDone }: { onDone: () => void }) {
         <li>Scan the QR code it shows with this phone's camera and tap the link.</li>
       </ol>
 
-      <button className="flex items-center gap-1 py-1 text-[14px] text-muted" onClick={() => setManual(!manual)}>
+      <button className="flex items-center gap-1 py-1 text-[14px] text-muted" onClick={() => setManual(!manual)} aria-expanded={manual}>
         <ChevronDown size={16} className={cn('transition-transform', !manual && '-rotate-90')} /> No camera? Type it in instead
       </button>
       {manual && (
@@ -126,7 +126,7 @@ function AddComputer({ onDone }: { onDone: () => void }) {
           <Field label="Name" hint="Optional, e.g. Office PC">
             <Input aria-label="Name" value={name} onChange={(e) => setName(e.target.value)} />
           </Field>
-          {error && <p className="text-[14px] text-danger">{error}</p>}
+          {error && <p role="alert" className="text-[14px] text-danger-text">{error}</p>}
           <Button variant="primary" size="lg" className="w-full" onClick={fromFields}>
             Connect
           </Button>
@@ -143,6 +143,8 @@ export function Connecting() {
   const select = useLink((s) => s.select)
   const name = computer?.name ?? 'your computer'
   const problem = linkProblem(state, name)
+  // The reason under the text, unless it only says the title again.
+  const reason = state.kind === 'connecting' && state.error && state.error.replace(/\.$/, '') !== problem?.title ? state.error : ''
 
   return (
     <div className="pt-safe pb-safe px-safe flex h-full items-center justify-center overflow-y-auto">
@@ -156,7 +158,7 @@ export function Connecting() {
           <>
             <h1 className="font-[family-name:var(--font-display)] text-[18px] font-semibold">{problem?.title ?? `Connecting to ${name}…`}</h1>
             {problem?.text && <p className="text-[15px] text-muted">{problem.text}</p>}
-            {state.kind === 'connecting' && state.error && <p className="text-[13px] text-faint">{state.error}</p>}
+            {reason && <p className="text-[13px] text-faint">{reason}</p>}
           </>
         )}
         <div className="flex flex-col gap-2 pt-2">

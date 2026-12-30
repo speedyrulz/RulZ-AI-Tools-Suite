@@ -71,6 +71,8 @@ const scheduleSave = (form: CreateForm): void => {
   if (id) createSaver.schedule(id, form)
 }
 const flushSave = (): void => createSaver.flush()
+/** The last Use these settings: the form it replaced, and the form it put there. */
+let replaced: { prev: { form: CreateForm; note: string | null }; applied: CreateForm } | null = null
 let checkTimer: ReturnType<typeof setTimeout> | undefined
 /** Only the newest check may set `checks`: an older one (another model file) can answer last. */
 let checkTicket = 0
@@ -260,16 +262,39 @@ export const useCreate = create<CreateState>()((set, get) => {
       const recipe = cat.recipes.find((r) => r.id === item.settings.recipeId)
       const form = get().form
       if (!recipe || recipe.task !== 'text-to-image') {
-        toast.error(`The recipe ${item.settings.recipeId} can't be used for Create here.`)
+        toast.error(`The recipe ${item.recipeLabel} can't be used for Create here.`)
         return false
       }
       if (!form) return false
       const r = createFormFromItem(item, recipe, cat.loras, cat.servers, selectOnlineIds(cat), form)
+      // A second use before anything was changed keeps the form from before the first.
+      const prev = replaced?.applied === form ? replaced.prev : { form, note: get().note }
+      replaced = { prev, applied: r.form }
       loadFolders(recipe)
       set({ form: r.form, note: r.note, checks: null })
       scheduleSave(r.form)
       flushSave()
       void get().runCheck()
+      const computerId = currentComputer()?.id
+      if (JSON.stringify(prev.form) !== JSON.stringify(r.form))
+        toast('Settings put in Create.', {
+          id: 'undo-create',
+          duration: 10_000,
+          action: {
+            label: 'Undo',
+            onClick: () => {
+              // Another computer's form is on screen by now: leave it.
+              if (currentComputer()?.id !== computerId || !get().form) return
+              replaced = null
+              const back = currentRecipe(prev.form.recipeId)
+              if (back) loadFolders(back)
+              set({ form: prev.form, note: prev.note, checks: null })
+              scheduleSave(prev.form)
+              flushSave()
+              void get().runCheck()
+            }
+          }
+        })
       return true
     },
 
