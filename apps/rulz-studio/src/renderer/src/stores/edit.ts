@@ -511,7 +511,8 @@ export const useEdit = create<EditState>()((set, get) => {
           return false
         }
         const res = await api().queue.submit(built.request)
-        if (maskRef && snap.mask) set({ maskSent: { mask: snap.mask, version: snap.maskVersion } })
+        // Not when another picture was opened meanwhile: the old mask would only take up memory.
+        if (maskRef && snap.mask && get().mask === snap.mask) set({ maskSent: { mask: snap.mask, version: snap.maskVersion } })
         set({ batchId: res.batchId, seed: seedAfterBatch(built.request.seedMode, seed, built.request.count) })
         return true
       } catch (e) {

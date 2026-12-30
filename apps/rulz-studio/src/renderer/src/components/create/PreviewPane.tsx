@@ -73,7 +73,7 @@ export function LivePreview({ batchId, noun = 'Picture', maxHeight = 'max-h-[52v
       </div>
       {job && (
         <div className="space-y-1.5">
-          <ProgressBar value={jobFraction(job)} label={`Picture ${job.index + 1} progress`} />
+          <ProgressBar value={jobFraction(job)} label={`${noun} ${job.index + 1} progress`} />
           <FreeMemoryButton job={job} />
           <div className="flex justify-between gap-3 text-xs text-faint tabular-nums">
             <span>{job.progress ? `Step ${job.progress.value} of ${job.progress.max}` : (job.waitReason ?? '')}</span>

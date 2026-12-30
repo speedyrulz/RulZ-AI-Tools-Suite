@@ -10,6 +10,7 @@ import { SourceCard } from '@renderer/components/edit/TabSettings'
 import { LookDialogs } from '@renderer/components/create/LookDialogs'
 import { LooksBar } from '@renderer/components/create/LooksBar'
 import { LoraStack } from '@renderer/components/create/LoraStack'
+import { LivePreview } from '@renderer/components/create/PreviewPane'
 import { Actions, DetailDialog, RatingStars } from '@renderer/components/gallery/Detail'
 import { StatusView, type StatusHandlers } from '@renderer/components/rental/StatusCard'
 import { BasePanel } from '@renderer/components/test/BasePanel'
@@ -330,6 +331,19 @@ describe('a painted mask and another picture', () => {
     expect(useEdit.getState().maskSent).toBeNull()
   })
 
+  it('forgets a mask that was sent once another picture is open', async () => {
+    await paintedMask()
+    setMaskExporter(async () => new Uint8Array([1]))
+    useEdit.getState().ensureRecipe()
+    const submit = h.fake.queue.submit
+    h.fake.queue.submit = async (request) => {
+      useEdit.getState().setSource(OTHER) // the picture changes while the job is on its way
+      return submit(request)
+    }
+    expect(await useEdit.getState().start(), h.errors.join()).toBe(true)
+    expect(useEdit.getState().maskSent).toBeNull()
+  })
+
   it('asks from the Gallery too', async () => {
     const mask = await paintedMask()
     await useGallery.getState().load()
@@ -419,6 +433,12 @@ describe('the Queue page', () => {
 })
 
 describe('the Workflows page', () => {
+  it('names the progress bar of a run as the line above it does', async () => {
+    const job = useJobs.getState().jobs[0]
+    await show(<LivePreview batchId={job.batchId} noun="Run" />)
+    expect(box.querySelectorAll('[role="progressbar"]')[0].getAttribute('aria-label')).toMatch(/^Run \d+ progress$/)
+  })
+
   it('moves the focus to Back when a workflow opens, and to its row again on Back', async () => {
     await show(<WorkflowsPage />)
     await go(() => undefined)
