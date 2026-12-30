@@ -55,4 +55,4 @@ jobs:
         run: |
           python=$(ls "/c/RulZ Engine"/wangp-*/env_uv/Scripts/python.exe)
           root=$(dirname "$(dirname "$(dirname "$python")")")
-          "$python" -X utf8 -B engine/tests/real_wangp.py --wangp "$root" --work "/c/RulZ Engine/check"
+          "$python" -X utf8 -B engine/tests/real_wangp.py --wangp "$root" --work "/c/RulZ Engine/check" --card "$RULZ_REAL_INSTALL_CARD"

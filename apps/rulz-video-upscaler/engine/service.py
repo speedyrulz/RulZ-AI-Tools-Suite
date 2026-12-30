@@ -1,6 +1,7 @@
 """Starts the engine for the app: python -I -u -X utf8 service.py --work <folder> [--wangp ... --config ... --models ... --loras ...]
 What it reads and writes is described in docs/engine-protocol.md."""
 import argparse
+import faulthandler
 import os
 import sys
 from pathlib import Path
@@ -41,6 +42,7 @@ def own_the_line():
 def main():
     arguments = read_arguments(sys.argv[1:])
     line = own_the_line()
+    faulthandler.enable()  # a crash inside a library leaves the place in the log
     from upscaler import media
     from upscaler.errors import UserError
     from upscaler.protocol import Service

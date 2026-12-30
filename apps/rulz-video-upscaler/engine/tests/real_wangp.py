@@ -1,13 +1,14 @@
 """Whole jobs through the real WanGP, on a PC without a graphics card. Not part of the normal tests: it needs an installed WanGP
 with its Python (.github/workflows/video-upscaler-engine.yml makes one).
 
-    <WanGP's python> engine/tests/real_wangp.py --wangp <folder> --work <empty folder> [names of the jobs]
+    <WanGP's python> engine/tests/real_wangp.py --wangp <folder> --work <empty folder> [--card 40] [names of the jobs]
 
 Only two things are not real: the answers about the graphics card, and `LTX2.generate`, which enlarges the clip WanGP hands it
 the way the model lays out its windows. Everything else is: our patches, WanGP's checks of the recipes, how it cuts a long
 clip into windows, its files, its progress and its stop. Every frame carries its number, so a lost or doubled one is seen.
 Run it before WanGP's version in setup/wangp.json changes."""
 import argparse
+import faulthandler
 import os
 import sys
 import threading
@@ -17,6 +18,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 os.environ["CUDA_VISIBLE_DEVICES"] = "-1"
+faulthandler.enable()
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE.parent), str(HERE)]
 
@@ -30,11 +32,15 @@ from upscaler.refine import ltx_tiled, recipes  # noqa: E402
 from upscaler.work import Work  # noqa: E402
 
 
-def pretend_a_card(gb=24):
+CARDS = {"20": (7, 5), "30": (8, 6), "40": (8, 9), "50": (12, 0)}
+
+
+def pretend_a_card(kind, gb=24):
     """WanGP asks the card for its size and kind while it is imported."""
-    card = SimpleNamespace(name="No card", major=8, minor=9, total_memory=gb * 1024 ** 3, multi_processor_count=128)
+    major, minor = CARDS[kind]
+    card = SimpleNamespace(name=f"Pretended RTX {kind}", major=major, minor=minor, total_memory=gb * 1024 ** 3, multi_processor_count=128)
     cuda, none = torch.cuda, (lambda *args, **kwargs: None)
-    cuda.get_device_capability = lambda *args, **kwargs: (8, 9)
+    cuda.get_device_capability = lambda *args, **kwargs: (major, minor)
     cuda.get_device_properties = lambda *args, **kwargs: card
     cuda.get_device_name = lambda *args, **kwargs: card.name
     cuda.mem_get_info = lambda *args, **kwargs: (gb * 1024 ** 3, gb * 1024 ** 3)
@@ -229,9 +235,10 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--wangp", required=True)
     parser.add_argument("--work", required=True)
+    parser.add_argument("--card", choices=CARDS, default="40", help="the kind of card to pretend")
     parser.add_argument("jobs", nargs="*", choices=[[], *JOBS])
     asked = parser.parse_args()
-    pretend_a_card()
+    pretend_a_card(asked.card)
     folder = Path(asked.work).resolve()
     work = Work(folder / "work")
     media.use_wangp(asked.wangp)
