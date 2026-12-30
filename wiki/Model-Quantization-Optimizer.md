@@ -8,6 +8,13 @@ from a measurement and compare the result with the original.
 
 ## Recent versions
 
+- **0.8.0**: A job can run on a vast.ai instance you already rent: choose **My vast.ai instance** under **Where** in New job.
+  The instance is never stopped or destroyed, so it keeps costing money until you stop it on vast.ai. The job works in a
+  folder of its own there, which is deleted once all results are on your PC. The spend and time limits end the job, not
+  the instance. It needs an RTX 50 card or an RTX PRO 6000 and at least 60 GB of free disk space.
+  - The job page lists the steps, with progress of uploads and copies, and the time and cost against your limits.
+  - New job warns when large files must be uploaded first, and the estimates follow a measured run.
+  - Runs on vast.ai also connect when the engine is started from a Git Bash window.
 - **0.7.4**: In a narrow window the **Destroy** button on the vast.ai page stays in sight at the right edge of the table, so
   you no longer have to scroll sideways for it. Measuring and building are unchanged.
 - **0.7.3**: Fixes from an audit of the screens. The Jobs and vast.ai pages keep your keyboard place while they refresh, and
@@ -117,7 +124,8 @@ renting says so when a model needs a token the rental would not get.
   3. **Workflow**: a ComfyUI workflow saved with **Workflow > Export (API)**. The app reads which model loader, text
      encoder, VAE and LoRA files it uses, and asks only for what it cannot find.
   4. **Test scenes**: the prompts, and **Quick**, **Standard** or **Thorough**.
-  5. **Where**: a graphics card of this PC, or vast.ai with your limits for money and hours.
+  5. **Where**: a graphics card of this PC, a rented vast.ai GPU, or **My vast.ai instance**, one you already rent; for
+     both of the last with your limits for money and hours.
   6. **Review**: a summary. **Check the plan** shows what would happen (for vast.ai the offer and the estimated cost,
      without renting); **Start** runs it.
 
@@ -197,6 +205,8 @@ recogniser, and measured motion and sound level:
 ## Stopping a job
 
 - **Stop** works like Ctrl+C. A vast.ai run destroys its instance first, so it costs nothing more.
+- A job on **your own instance** is ended there by both buttons, and the instance keeps running. After a stopped or failed
+  job its folder stays in `/root/mqo-own` on the instance until you delete it.
 - **End at once** is for a job that does not stop. For a vast.ai run the app then looks for the job's instance on your
   account for about 3 minutes and destroys it. If you quit during that time, the search goes on at the next start. Check
   the **vast.ai** page afterwards.

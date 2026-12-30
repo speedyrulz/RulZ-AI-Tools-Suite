@@ -489,3 +489,159 @@ test('one primary button: Start is in the ticket, the Review card has only secon
   assert.match(v.cards, /data-act="plan"/);
   assert.match(v.cards, /data-act="save"/);
 });
+
+// ---- "My vast.ai instance": a machine the user already rents ----
+const ACCOUNT = { error: null, balance: 5, instances: [
+  { id: 2, label: 'mqo-a-0123abcd', gpu_name: 'RTX 5090', num_gpus: 1, actual_status: 'running', dph_total: 0.5, why_not: 'this program rented it for a job' },
+  { id: 3, label: null, gpu_name: 'RTX 4090', num_gpus: 2, actual_status: 'exited', dph_total: 0.3, why_not: 'it is not running' },
+  { id: 4711, label: '<img x>', gpu_name: 'RTX <5090>', num_gpus: 1, actual_status: 'running', status_msg: 'success, "up" <b>', dph_total: 0.412, why_not: null },
+] };
+async function onInstance(account = ACCOUNT, opts) {
+  const p = await readyRun(opts);
+  const state = { account };
+  p.context.api = async (route, body) => {
+    if (route !== '/api/vast') return p.api(route, body);
+    p.calls.push([route, null]);
+    if (state.account instanceof Error) throw state.account;
+    return plain(state.account);
+  };
+  p.T.ACTS.target('instance');
+  await settle();
+  await p.sync();
+  p.account = state;
+  return p;
+}
+const instanceButton = (html, id) => html.match(new RegExp(`<button[^>]*data-act="instance" data-value="${id}"[^]*?</button>`))[0];
+
+test('My vast.ai instance: listed with what cannot be used and why, all of it escaped', async () => {
+  const p = await onInstance();
+  const { cards } = p.T.view();
+  assert.match(cards, /data-value="instance"[^]*My vast\.ai instance[^]*never stopped or destroyed/);
+  assert.match(instanceButton(cards, 2), /disabled[^]*Cannot be used: this program rented it/);
+  assert.match(instanceButton(cards, 3), /disabled[^]*2× RTX 4090[^]*\$0\.300\/hour[^]*Cannot be used: it is not running/);
+  const mine = instanceButton(cards, 4711);
+  assert.doesNotMatch(mine, /disabled/);
+  assert.match(mine, /tabindex="0"/);
+  assert.match(mine, /RTX &lt;5090&gt;[^]*\$0\.412\/hour[^]*&lt;img x&gt; \(instance 4711\)[^]*&quot;up&quot; &lt;b&gt;/);
+  assert.doesNotMatch(cards, /<img x>|<b>"|RTX <5090>/);
+  assert.ok(cards.indexOf('data-value="4711"') < cards.indexOf('data-value="2"'));  // usable first
+  assert.match(cards, /keeps costing money after the job, until you stop it on vast\.ai/);
+  assert.match(cards, /Most money for this job[^]*Most hours/);
+  assert.doesNotMatch(cards, /Disk to rent|memory to rent|Most per hour|Graphics cards<|Which graphics card/);
+  assert.match(cards, /ComfyUI code address/);
+});
+
+test('choosing an instance sets the target and the id; leaving the choice takes the id out; nothing rents', async () => {
+  const p = await onInstance();
+  p.T.edit(() => { p.T.state.changes = p.pure.setValue(p.T.state.base, p.T.state.changes, ['workflow'], 'C:/w.json'); });
+  p.T.ACTS.instance('4711');
+  await p.sync();
+  const job = () => plain(p.pure.applyChanges(TEMPLATE, p.pure.autoChanges(p.T.state)));
+  assert.equal(job().target, 'instance');
+  assert.equal(job().vast.instance_id, 4711);
+  assert.deepEqual(job().extra_files.map((f) => f.name), ['v.safetensors']);  // uploaded, as for a rental
+  assert.deepEqual(job().input_files.map((f) => f.name), ['ref.png']);
+  const v = p.T.view();
+  assert.match(instanceButton(v.cards, 4711), /aria-checked="true"/);
+  for (const html of [v.path, v.cards, v.ticket]) assert.match(html, /Your instance 4711, RTX &lt;5090&gt;/);
+  await p.T.run(false);
+  assert.equal(p.dialogs.length, 0);
+  assert.deepEqual(jobs(p), [{ kind: 'run', job_file: 'D:/jobs/x.json', rev: 'abc' }]);
+});
+
+test('leaving My vast.ai instance removes instance_id, also from an opened job', async () => {
+  const p = await onInstance();
+  p.T.ACTS.instance('4711');
+  for (const target of ['local', 'vast']) {
+    p.T.ACTS.target(target);
+    assert.equal(p.pure.applyChanges(TEMPLATE, p.T.state.changes).vast.instance_id, undefined);
+    p.T.ACTS.target('instance');
+    p.T.ACTS.instance('4711');
+  }
+  p.T.state.base = { ...plain(TEMPLATE), target: 'instance', vast: { instance_id: 4711, max_total_usd: 3 } };
+  p.T.state.changes = [];
+  p.T.ACTS.target('local');
+  assert.deepEqual(plain(p.T.state.changes), [{ path: ['target'], value: 'local' }, { path: ['vast', 'instance_id'], remove: true }]);
+  assert.deepEqual(plain(p.pure.hiddenSettings(p.T.state.base)), []);
+});
+
+test('Where: what must be uploaded and what it costs is said there, escaped; nothing of other steps', async () => {
+  const p = await onInstance(ACCOUNT, { check: () => [{ step: 'where', level: 'warn', text: '<m>.safetensors (26.3 GB) must be uploaded.' },
+    { step: 'model', level: 'warn', text: 'Something about the model.' }] });
+  const card = () => p.T.view().cards.match(/<section[^>]*id="g-card-where"[^]*?<\/section>/)[0];
+  assert.match(card(), /&lt;m&gt;\.safetensors \(26\.3 GB\) must be uploaded\./);
+  assert.doesNotMatch(card(), /<m>|Something about the model/);
+  p.T.ACTS.target('local');
+  await settle();
+  await p.sync();
+  assert.doesNotMatch(card(), /must be uploaded/);
+});
+
+test('the instance list: loading, an error, no key, none running, the chosen one gone, and Refresh', async () => {
+  const p = await onInstance({ instances: [], error: 'vast.ai GET instances/: <HTTP 500>' });
+  assert.match(p.T.view().cards, /rz-status--error[^]*&lt;HTTP 500&gt;/);
+  p.account.account = { instances: [], error: null };
+  p.T.ACTS.account();
+  assert.match(p.T.view().cards, /Reading your vast\.ai account/);
+  await settle();
+  assert.match(p.T.view().cards, /No instance of yours is running/);
+  p.T.ACTS.instance('9');
+  p.account.account = ACCOUNT;
+  p.T.ACTS.account();
+  await settle();
+  assert.match(p.T.view().cards, /Instance 9, chosen before, is not on your account any more/);
+  p.account.account = new Error('gone <away>');
+  p.T.ACTS.account();
+  await settle();
+  assert.match(p.T.view().cards, /gone &lt;away&gt;/);
+  p.T.state.info.vast_key = false;
+  assert.match(p.T.view().cards, /A vast\.ai key is needed to see your instances/);
+  assert.doesNotMatch(p.T.view().cards, /data-act="instance"/);
+});
+
+test('the page text for a run on the user\'s own instance never says it is destroyed', () => {
+  const app = fs.readFileSync(path.join(statics, 'app.js'), 'utf8');
+  const cut = (from, to) => app.slice(app.indexOf(from), app.indexOf(to));
+  const dialogs = [];
+  const context = { dialogs, esc: (s) => String(s ?? '').replace(/</g, '&lt;'), icon: () => '', api: async () => ({}), refresh() {}, S: {}, toast() {},
+    window: {}, confirmDialog: (d) => dialogs.push(d) };
+  vm.createContext(context);
+  vm.runInContext(cut('function ownNotice', 'const vastRent') + cut('function jobAction', '// New job: the guide'), context);
+  const job = { id: 'j', target: 'instance', status: 'running', own_instance: 4711 };
+  context.jobAction(job, 'stop');
+  context.jobAction(job, 'kill');
+  for (const d of dialogs) {
+    assert.match(d.body, /not stopped or destroyed/);
+    assert.match(d.body, /keeps costing money until you stop it on vast\.ai/);
+    assert.doesNotMatch(d.body, /is destroyed first|destroys it|are lost/);
+  }
+  const done = { ...job, status: 'killed', progress: { run_folder: '/root/mqo-own/0123abcd' } };
+  const notice = (more) => context.ownNotice({ ...done, ...more });
+  assert.match(notice({ own_stop: { state: 'checking', error: '<x>' } }), /Stopping the job on your instance 4711[^]*&lt;x>/);
+  assert.match(notice({ own_stop: { state: 'stopped' } }), /is stopped[^]*was left running/);
+  assert.match(notice({ own_stop: { state: 'failed', error: 'no route' } }), /notice--danger[^]*Could not confirm[^]*no route[^]*was left running/);
+  assert.match(notice({ own_stop: { state: 'cut short' } }), /tries again when it is opened/);
+  assert.match(notice({ progress: { own_unconfirmed: true, own_left: true } }), /Could not confirm/);
+  assert.doesNotMatch(notice({}), /Could not confirm/);
+  assert.equal(context.ownNotice({ ...job, status: 'failed', progress: {} }), '');  // nothing was started on it
+});
+
+test('the vast.ai page: Destroy says when the instance is one picked for a job', async () => {
+  const app = fs.readFileSync(path.join(statics, 'app.js'), 'utf8');
+  const dialogs = [];
+  const button = { dataset: { destroy: '4711' } };
+  const on = {};
+  const body = { innerHTML: '', addEventListener: (e, fn) => { on[e] = fn; } };
+  const account = { instances: [{ id: 4711, label: null, gpu_name: 'RTX 5090', actual_status: 'running', dph_total: 0.4, ours: false, job: null,
+    picked: { id: 'j', name: 'mine <1>', status: 'running' } }], balance: 1, error: null };
+  const cache = { '#vast-refresh': { addEventListener() {} }, '#count-vast': {}, '#vast-body': body };
+  const context = { S: { page: 'vast', vast: account, vastTimer: Date.now() }, $: (sel) => cache[sel], api: async () => account, setPage() {},
+    esc: (s) => String(s ?? '').replace(/</g, '&lt;'), icon: () => '', money: (v) => `$${v}`, tile: () => '', statusBadge: (s) => s,
+    isActive: (j) => j.status === 'running', confirmDialog: (d) => dialogs.push(d), setHTML: (el, html) => { el.innerHTML = html; } };
+  vm.createContext(context);
+  vm.runInContext(app.slice(app.indexOf('async function renderVast'), app.indexOf('// Settings')), context);
+  await context.renderVast({});
+  assert.match(body.innerHTML, /mine &lt;1>[^]*your instance/);
+  on.click({ target: { closest: (sel) => (sel === '[data-destroy]' ? button : null) } });
+  assert.match(dialogs[0].body, /your own instance: you picked it for the job <b>mine &lt;1><\/b>[^]*still using it/);
+});

@@ -38,6 +38,7 @@ SAFE_INT = 2 ** 53 - 1  # the largest integer JavaScript holds exactly
 LOW_DISK_BYTES = 5 * 10 ** 9
 OPENED_KEPT = 20  # opened versions of job files remembered, for saving a copy after the file changed
 BACKUPS_KEPT = 5  # the newest ones; the first backup of a file is kept as well
+ACCOUNT_KEPT_S = 15  # how long one look at the vast.ai account serves the checks of a page that is being typed in
 ACTIONS = ("run", "depth", "verify", "calibrate", "measure")
 _WHOLE_ONLY = ("compare", "build", "input_files")  # top-level keys a change never creates on the way
 _MODEL_EXT = (".safetensors", ".ckpt", ".pt", ".pth", ".bin", ".gguf", ".sft")
@@ -87,6 +88,17 @@ def _vast_key() -> bool:
     from ..config import secret_sources
 
     return bool(secret_sources()["VAST_API_KEY"][0])
+
+
+def instance_refusal(inst: dict, claimed) -> str | None:
+    """Why a job cannot run on this instance of the account as the user's own machine, or ``None``."""
+    if str(inst.get("label") or "").startswith("mqo-"):
+        return "this program rented it for a job (its label starts with mqo-)"
+    if inst.get("id") in claimed:
+        return "a job here is using it"
+    if inst.get("actual_status") != "running":
+        return "it is not running"
+    return None
 
 
 def formats() -> list[str]:
@@ -634,14 +646,28 @@ def _plain(name) -> bool:
 
 # --- ready to start? ---------------------------------------------------------------------------------------------
 
+SAY_UPLOAD_BYTES = 50_000_000  # a smaller upload is over in seconds
+
+
+def _size_text(size: int) -> str:
+    return f"{size / 1e9:.1f} GB" if size >= 1e9 else f"{max(1, round(size / 1e6))} MB"
+
+
+def _time_text(hours: float) -> str:
+    return f"about {hours:.1f} hours" if hours >= 1.5 else f"about {max(1, round(hours * 60))} minutes"
+
+
 class _Check:
     """The problems of one job, as it would run from ``base`` (the folder of the file it is saved to)."""
 
-    def __init__(self, job: dict, action: str, base: Path, gpus):
+    def __init__(self, job: dict, action: str, base: Path, gpus, account=None, claimed=frozenset()):
         self.job, self.action, self.base, self.gpus = tidy_sources(job), action, base, gpus  # as the engine reads it
+        self.account, self.claimed = account, claimed  # the vast.ai instances, and those a job here is using
         self.problems: list[dict] = []
         self.compare = job.get("compare") is not None
-        self.vast = job.get("target") == "vast" and action == "run"  # everything else runs on this PC
+        self.vast = job.get("target") == "vast" and action == "run"  # rents a machine
+        self.own = job.get("target") == "instance" and action == "run"  # runs on a machine the user rents
+        self.remote = self.vast or self.own  # the files are uploaded; everything else runs on this PC
 
     def block(self, step, text):
         self.problems.append({"step": step, "level": "block", "text": text})
@@ -663,7 +689,7 @@ class _Check:
         if not isinstance(source, str) or not source:
             return self.block(step, f"{what}: say where the file comes from.")
         if source == "local":
-            if self.vast and not _obj(self.job.get("local")).get("comfy_root"):
+            if self.remote and not _obj(self.job.get("local")).get("comfy_root"):
                 return self.block(step, f"{what}: the ComfyUI folder is needed to upload this file.")
             if not isinstance(name, str) or not name:
                 return self.block(step, f"{what}: the file name is missing.")
@@ -717,7 +743,7 @@ class _Check:
         except Exception as e:  # noqa: BLE001
             return self.block("review", f"The comparison settings are not valid ({e}).")
         for m in plan["models"]:
-            if self.vast and not m["source"].startswith(("hf:", "hf-bucket:")):
+            if self.remote and not m["source"].startswith(("hf:", "hf-bucket:")):
                 self.block("model", f"Model {m['label']}: vast.ai comparisons take only Hugging Face sources.")
             else:
                 self.source("model", f"Model {m['label']}", m["source"], name=m["name"], folder="diffusion_models")
@@ -781,7 +807,7 @@ class _Check:
                 self.block("model", "An extra file needs the ComfyUI folder it belongs to.")
                 continue
             what = f"The extra file {name or source or ''}".rstrip()
-            if self.vast and name is not None and not _plain(name):
+            if self.remote and name is not None and not _plain(name):
                 self.block("model", f"{what}: the name must be a plain file name, without folders.")
                 continue
             self.source("model", what, source, name=name, folder=folder)
@@ -791,7 +817,7 @@ class _Check:
             self.block("workflow", f"The list of input files is not valid ({e}).")
             specs = []
         for source, name in specs:
-            if self.vast and source.startswith(("civitai:", "http://", "https://")):
+            if self.remote and source.startswith(("civitai:", "http://", "https://")):
                 self.block("workflow", f"The input file {name}: vast.ai takes a file or a Hugging Face address.")
             else:
                 self.source("workflow", f"The input file {name}", source)
@@ -805,19 +831,19 @@ class _Check:
                 and (not f["comfy_folder"] or e.get("comfy_folder") in
                      _FOLDER_ALIASES.get(f["comfy_folder"], (f["comfy_folder"],)))
                 for e in extras)
-            if self.vast and f["subfolder"]:
+            if self.remote and f["subfolder"]:
                 self.block("workflow", f"The workflow loads {f['name']} from a subfolder. For vast.ai the file must "
                                        "be named without a folder, both in the workflow and under extra files.")
-            elif self.vast and not covered:
+            elif self.remote and not covered:
                 self.block("model", f"The workflow loads {f['name']}. Add it under extra files so vast.ai can get it.")
-            elif not self.vast and not covered and f["local_path"] is None:
+            elif not self.remote and not covered and f["local_path"] is None:
                 self.block("model", f"The workflow loads {f['name']}, which was not found on this PC. "
                                     "Add it under extra files.")
         listed = {name for _, name in specs}
         for item in found["inputs"]:
             if item["name"] in listed:
                 continue
-            if self.vast or specs:  # with input files of its own the job does not look in ComfyUI's input folder
+            if self.remote or specs:  # with input files of its own the job does not look in ComfyUI's input folder
                 self.block("workflow", f"The workflow uses {item['name']}. Add it to the job's input files.")
             elif item["local_path"] is None:
                 self.block("workflow", f"The workflow uses {item['name']}, which is not in ComfyUI's input folder. "
@@ -853,7 +879,7 @@ class _Check:
         if job.get("build") is not None:
             try:
                 plan = upload.validate_build(job)
-                if self.vast and not plan["upload"]:
+                if self.remote and not plan["upload"]:
                     self.block("where", "On vast.ai the built models need an upload bucket: they are not copied back.")
             except Exception as e:  # noqa: BLE001
                 self.block("review", f"The build settings are not valid ({e}).")
@@ -884,20 +910,106 @@ class _Check:
                 value = _obj(job.get(section)).get(key)
                 if isinstance(value, str) and value.startswith("/") and not value.startswith("//"):
                     self.block("where", f"{value} is a Linux path, which does not work on Windows.")
-        if job.get("target", "local") not in ("local", "vast"):
-            self.block("where", "Choose where the job runs: this PC or vast.ai.")
-        if self.action == "depth" and job.get("target") == "vast":
+        if job.get("target", "local") not in ("local", "vast", "instance"):
+            self.block("where", "Choose where the job runs: this PC, vast.ai or your own vast.ai instance.")
+        if self.action == "depth" and job.get("target") in ("vast", "instance"):
             self.warn("where", "The block test always runs on this PC, also for a vast.ai job.")
         if self.vast:
             self.check_vast()
+        elif self.own:
+            self.check_own_instance()
         else:
             self.check_this_pc()
 
+    def uploads(self) -> list[tuple[str, int]]:
+        """The files on this PC that a job on another machine needs: ``(name, bytes)``, the model first if it is one."""
+        job, found = self.job, []
+        items = [] if self.compare else [(_obj(job.get("model")), "diffusion_models")]
+        items += [(x, x.get("comfy_folder")) for x in _items(job.get("extra_files"))]
+        items += [(x, None) for x in _items(job.get("input_files"))]
+        for item, folder in items:
+            source, path = item.get("source"), None
+            if source == "local" and isinstance(item.get("name"), str) and isinstance(folder, str):
+                path = _in_comfy(job, folder, item["name"])
+            elif isinstance(source, str) and source and source != "local" and not source.startswith(_REMOTE_PREFIXES):
+                path = _input_path(source, self.base)
+            try:
+                if path is not None and path.is_file():
+                    found.append((path.name, path.stat().st_size))
+            except OSError:
+                pass
+        return found
+
+    def check_remote_time(self, price=None):
+        """Files to upload while the machine costs money, and whether the job is likely to fit in its limits. ``price``: the
+        most an hour costs, when that is known."""
+        from ..remote import estimate
+
+        uploads = self.uploads()
+        total = sum(size for _, size in uploads)
+        upload_h = total * 8 / (estimate.UPLOAD_MBIT_S * 1e6) / 3600
+        machine = "The rented machine" if self.vast else "Your instance"
+        if total >= SAY_UPLOAD_BYTES:
+            names = ", ".join(f"{name} ({_size_text(size)})" for name, size in uploads)
+            self.warn("where", f"{'This file is' if len(uploads) == 1 else 'These files are'} on this PC and must be uploaded "
+                               f"first: {names}. That is {_size_text(total)} in all, {_time_text(upload_h)} at "
+                               f"{estimate.UPLOAD_MBIT_S} Mbit/s (a guess at your upload speed). {machine} costs money "
+                               "meanwhile. A model that can be downloaded from Hugging Face or Civitai starts much sooner.")
+        vast = _obj(self.job.get("vast"))
+        limit, usd = vast.get("max_hours", 4), vast.get("max_total_usd")
+        if type(limit) not in (int, float) or not limit > 0:
+            return
+        said = f"Most hours is {limit:g}"
+        if all(type(n) in (int, float) and n > 0 for n in (usd, price)) and usd / price < limit:
+            limit = usd / price
+            said = f"The most in total, ${usd:g}, is used up in {_time_text(limit)} at ${price:.2f} an hour"
+        model = self.model_file()
+        if model is None and _obj(self.job.get("model")).get("source") == "local":
+            model = _in_comfy(self.job, "diffusion_models", str(_obj(self.job.get("model")).get("name") or ""))
+        try:
+            size = None
+            workflow = self.workflow_path()
+            if model is not None and workflow is not None and not estimate._makes_video(workflow):
+                size = model.stat().st_size
+            hours = estimate._hours(self.job, size)
+        except Exception:  # noqa: BLE001 - a job that is not valid; the other checks say why
+            return
+        if limit < hours + upload_h:
+            guess = "" if size else " This is a rough guess that is often too high: the size of the model is not known yet, or it makes video."
+            self.warn("where", f"{said}, but the job is expected to need {_time_text(hours)}"
+                               f"{f' and the upload {_time_text(upload_h)} more' if total >= SAY_UPLOAD_BYTES else ''}. At the "
+                               f"limit it is stopped, finished or not.{guess}")
+
     def check_vast(self):
+        self.check_key_and_limits(("max_dph", "price per hour"), ("max_total_usd", "total cost"), ("max_hours", "hours"))
+        self.check_remote_time(_obj(self.job.get("vast")).get("max_dph"))
+
+    def check_own_instance(self):
+        """A run on a machine the user rents: its limits stop the job, and the machine must be there and running."""
+        self.check_key_and_limits(("max_total_usd", "total cost"), ("max_hours", "hours"))
+        wanted = jobs_mod.own_instance_id(self.job)
+        instances, error = self.account() if wanted is not None and _vast_key() and self.account is not None else (None, None)
+        inst = next((i for i in instances or [] if i.get("id") == wanted), None)
+        self.check_remote_time((inst or {}).get("dph_total"))
+        if wanted is None:
+            return self.block("where", "Choose your vast.ai instance.")
+        if not _vast_key() or self.account is None:
+            return None
+        if instances is None:
+            return self.warn("where", f"Your vast.ai account could not be read, so instance {wanted} was not checked "
+                                      f"({error}).")
+        if inst is None:
+            return self.block("where", f"Instance {wanted} is not on your vast.ai account any more. Choose another one.")
+        why = instance_refusal(inst, self.claimed)
+        if why:
+            self.block("where", f"Instance {wanted} cannot be used: {why}. Choose another one, or try again later.")
+        return None
+
+    def check_key_and_limits(self, *limits):
         if not _vast_key():
             self.block("where", "No vast.ai key is set. Save it in the launcher under Settings > Keys.")
         vast = _obj(self.job.get("vast"))
-        for key, what in (("max_dph", "price per hour"), ("max_total_usd", "total cost"), ("max_hours", "hours")):
+        for key, what in limits:
             value = vast.get(key)
             if type(value) not in (int, float) or not value > 0:
                 self.block("where", f"Set a limit above zero for the {what}.")
@@ -952,6 +1064,7 @@ class Guide:
         self.manager = manager
         self.data = Path(data)
         self._cards: list[dict] | None = None
+        self._account: tuple | None = None  # (when, instances or None, why not)
         self._opened: dict[tuple[str, str], bytes] = {}  # the last files the page was given, by path and rev
 
     # folders and the graphics cards
@@ -976,6 +1089,22 @@ class Guide:
         if error is None:
             self._cards = cards
         return cards, error
+
+    def account_seen(self, instances: list[dict] | None, error: str | None) -> None:
+        """What a look at the vast.ai account just answered: its instances, or ``None`` and why."""
+        self._account = (time.monotonic(), None if instances is None else [dict(i) for i in instances], error)
+
+    def instances(self) -> tuple[list[dict] | None, str | None]:
+        kept = self._account
+        if kept is None or time.monotonic() - kept[0] >= ACCOUNT_KEPT_S:
+            from . import vastacct  # reading only
+
+            try:
+                self.account_seen(vastacct.instances(), None)
+            except vastacct.VastAccountError as e:
+                self.account_seen(None, str(e))
+            kept = self._account
+        return kept[1], kept[2]
 
     @staticmethod
     def free_gb(path: Path) -> float | None:
@@ -1137,7 +1266,7 @@ class Guide:
         before = None if path is None or example else str(jobs_mod.run_dir_for(_runnable(original), path))
         before = before if before != run_dir else None
 
-        check = _Check(job, action, target.parent, self.gpus)
+        check = _Check(job, action, target.parent, self.gpus, self.instances, self.manager.claimed_instances())
         problems = check.run()
         for text in notes:
             check.warn("review", text)

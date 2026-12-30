@@ -29,7 +29,8 @@ From a terminal: `python -m mqo app`.
 
 - **New job**: a guide that builds the job step by step. Choose the goal (make a model smaller, find removable blocks,
   remove blocks, fit a LoRA, build or verify a mix, or open an existing job), then the model, the ComfyUI workflow, the
-  test scenes with **Quick**, **Standard** or **Thorough**, and where it runs. It reads the workflow, says which files it
+  test scenes with **Quick**, **Standard** or **Thorough**, and where it runs (this PC, a rented vast.ai machine, or
+  a vast.ai instance you already rent). It reads the workflow, says which files it
   found, and names what is still missing. **Check the plan** shows the plan (for vast.ai the offer and the cost estimate,
   without renting); **Start** runs it. **Advanced** in each step has every other setting, and any other `mqo` command.
   - Job files are saved in `job-files` in the app's data folder (another folder can be chosen under **Advanced**). An
@@ -47,7 +48,8 @@ From a terminal: `python -m mqo app`.
 - **Stop** stops a job as Ctrl+C would: a vast.ai run destroys its instance before it ends. **End at once** is for
   a job that does not stop; for a vast.ai run the app then looks for the job's instance on your account for about
   3 minutes and destroys it (the run's own reaper does too, once it has started). If you quit during that time, the
-  search goes on at the next start.
+  search goes on at the next start. A job on your own instance is different: both buttons end the job there and leave
+  the instance running.
 - Starting a vast.ai run, or running one again, asks first and shows its spend and time limits. The same job cannot
   run twice at once.
 - **vast.ai**: every instance on your account, the balance and what you are spending now, with the job each
@@ -155,9 +157,24 @@ the vast.ai console after a run that ended badly. Always try `--dry-run` first t
 estimated cost.
 
 For a program that starts `mqo`: `MQO_SSH_KEY` names the private key file `ssh` and `scp` use (default:
-their own choice), `vast.label` in the job sets the instance's exact label, and
+their own choice; on Windows these are Windows' own programs when it has them, also in Git Bash),
+`vast.label` in the job sets the instance's exact label, and
 `MQO_REAPER_MUST_OUTLIVE=1` refuses a rental when Windows would end the backup on your PC together
 with that program.
+
+## Your own vast.ai instance
+
+To use a machine you already rent, choose **My vast.ai instance** under **Where** in **New job** (in a job file:
+`"target": "instance"` and `vast.instance_id`). The list shows your instances; one that this program rented (its label
+starts with `mqo-`), that a job here is using, or that is not running cannot be chosen.
+
+- The instance is **never stopped or destroyed**. It keeps costing money after the job until you stop it on vast.ai.
+- **Most money for this job** and **Most hours** end the job, not the instance.
+- The job works only in its own folder, `/root/mqo-own/<run>`. The folder is deleted once all results are on this PC;
+  after a failure it stays, and the log names it.
+- **Stop** ends the job on the instance. **End at once**, or a crash, makes the app try to end it and say on the job
+  whether that worked. It also ends by itself at its time limit.
+- It needs your vast.ai key (to list your instances) and the SSH key the instance accepts.
 
 ## Comparing with an all-int8 model
 

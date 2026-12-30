@@ -13,7 +13,6 @@ Environment for a program that starts this one:
 """
 import base64
 import contextlib
-import copy
 import gzip
 import json
 import math
@@ -21,7 +20,7 @@ import os
 import re
 import shlex
 import shutil
-import signal
+import signal  # noqa: F401 - tests reach it here
 import subprocess
 import sys
 import tempfile
@@ -31,16 +30,21 @@ from pathlib import Path
 
 import requests
 
-from mqo import sources, upload
+from mqo import sources, upload  # noqa: F401 - sources: tests and other programs reach it here
 from mqo.config import secret_sources
-from mqo.remote import reaper
+from mqo.remote import progress, reaper, transfer
+from mqo.remote.transfer import (  # noqa: F401 - shared with mqo.remote.own; still reached here under these names
+    COMPARE_CLIP_OVERHEAD_S, COMPARE_SETUP_H, COMPARE_STEP_S, COMPARE_TAG, COMPARE_TRIAL_OVERHEAD_S, PACKS_TOTAL_LIMIT,
+    SENS_EVAL_S, SENS_TARGETS_GUESS, _check_bucket, _check_recipe_model, _check_remote_sources, _held_note, _hours,
+    _known_size, _last_line, _local_model, _machine_id, _model_dir, _move_tree, _no_interrupts, _plan_recipe, _positive,
+    _rental_tokens, _say_uploads, _segment, _send_tokens, _sensitivity_hours, _signal_guard, _ssh_opts, plan_inputs,
+    split_keys)
 
 BASE = reaper.BASE
 CREATE_BREAKAWAY_FROM_JOB = 0x01000000
 IMAGE = "pytorch/pytorch:2.9.1-cuda13.0-cudnn9-devel"
 REMOTE = "/root/mqo-work"
 ONSTART_LIMIT = 4000  # vast.ai limits onstart to 4048 characters
-PACKS_TOTAL_LIMIT = 800 * 1024 * 1024
 GRACE_S = 300
 LABEL = re.compile(r"mqo-[A-Za-z0-9._-]{1,80}")
 SSH_START_S = 600  # sshd of a new rental gets this long to answer (or 30 tries, whichever ends first)
@@ -48,12 +52,6 @@ SSH_FAILS = 6  # polls in a row without an answer over ssh before vast.ai is ask
 DOWN_CHECKS = 3  # answers in a row that say the machine is down before the run gives up on it (one can be a blip)
 SSH_DEAD_S = 1800  # the machine runs, or its host is offline and may come back, but ssh does not answer for this long: give up
 FIND_TRIES = 20  # after an interrupted rental request: about a minute of looking for the instance
-# Planning estimate for compare jobs (the step time is MiniMax H3 bf16 on an RTX PRO 6000, 832x480, 124 frames).
-COMPARE_SETUP_H = 0.6
-COMPARE_STEP_S = 3.0
-COMPARE_CLIP_OVERHEAD_S = 45.0
-COMPARE_TRIAL_OVERHEAD_S = 90.0
-COMPARE_TAG = re.compile(r"[A-Za-z0-9_-]{1,64}")
 COMPARE_TAG_TRIES = 3
 COMPARE_COPY_S = 120  # a stalled clip copy must not hide a failed or finished job for long
 COMPARE_SALVAGE_S = 300  # all clip copies of a failed job together
@@ -136,18 +134,6 @@ def _pick_offer(eligible, favorites):
     return min(close, key=lambda o: float(o["dph_total"])) if close else best
 
 
-def _machine_id(offer):
-    """The offer's vast.ai machine_id as a positive int, or None."""
-    value = offer.get("machine_id")
-    if isinstance(value, bool):
-        return None
-    try:
-        number = int(value)
-    except (TypeError, ValueError):
-        return None
-    return number if number > 0 else None
-
-
 def _offer(job, key):
     v = job.get("vast", {})
     names = v.get("gpu_names") or ["RTX 5090"]
@@ -211,95 +197,21 @@ def _offer(job, key):
     return _pick_offer(eligible, _machine_ids(job, "favorite_machines") - ignored)
 
 
-def _hours(job):
-    """Rough planning estimate: one setup hour plus 2 minutes per calibration step/sample.
-
-    A compare job: setup, every clip, and (when trial_steps is set) one short trial per model."""
-    if job.get("compare") is not None:
-        from mqo import compare
-        plan = compare.validate_compare(job)
-        hours = COMPARE_SETUP_H + compare.clip_count(plan) * (plan["steps"] * COMPARE_STEP_S + COMPARE_CLIP_OVERHEAD_S) / 3600
-        if plan.get("trial_steps"):
-            hours += len(plan["models"]) * (plan["trial_steps"] * COMPARE_STEP_S + COMPARE_TRIAL_OVERHEAD_S) / 3600
-        return hours
-    c = job.get("calibration", {})
-    samples = max(1, len(c.get("prompts", [])), len(c.get("seeds", [])))  # as in calibrate.run_calibration
-    return 1 + samples * max(1, int(c.get("steps", 8))) / 30 + _sensitivity_hours(job)
-
-
-# Planning estimate for the model-output test (measure.sensitivity): the model is not read before renting, so
-# the target count is a guess per granularity (MiniMax H3 has about 100 groups, FLUX.2 klein about 80).
-SENS_TARGETS_GUESS = {"group": 120, "linear": 400, "block": 60}
-SENS_EVAL_S = 3.0  # one conditional model evaluation plus quantizing the target, on a large GPU
-
-
-def _sensitivity_hours(job) -> float:
-    raw = (job.get("measure") or {}).get("sensitivity")
-    if raw is None or raw is False:
-        return 0.0  # the common case needs no torch import ({} is on: validate_config applies the defaults)
-    from mqo import sensitivity
-
-    cfg = sensitivity.validate_config(job)
-    if cfg is None:
-        return 0.0
-    evals = SENS_TARGETS_GUESS[cfg["granularity"]] * len(cfg["formats"]) * cfg["steps"] * cfg["runs"]
-    return evals * SENS_EVAL_S / 3600
-
-
-def _ssh_opts(known_hosts):
-    key = os.environ.get("MQO_SSH_KEY")
-    return ((["-i", key, "-o", "IdentitiesOnly=yes"] if key else [])
-            + ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15",
-               "-o", "StrictHostKeyChecking=accept-new", "-o", "UserKnownHostsFile=\"%s\"" % (known_hosts or os.devnull)])  # quoted: ssh splits the value on spaces
-
-
 # The instance writes UTF-8 (progress bars included). Windows would decode it as cp1252, fail on some characters and
 # return no text at all, so a finished job would never be seen as complete.
 _TEXT = {"capture_output": True, "text": True, "encoding": "utf-8", "errors": "replace"}
 
 
 def _ssh(host, port, command, *, check=True, timeout=60, known_hosts=None):
-    return subprocess.run(["ssh"] + _ssh_opts(known_hosts) + ["-p", str(port), "root@" + host, command],
+    return subprocess.run([transfer.ssh_program("ssh")] + _ssh_opts(known_hosts) + ["-p", str(port), "root@" + host, command],
                           check=check, timeout=timeout, **_TEXT)
 
 
 def _scp(host, port, source, target, *, recursive=False, check=True, timeout=3600, known_hosts=None):
-    args = ["scp"] + _ssh_opts(known_hosts) + ["-P", str(port)]
+    args = [transfer.ssh_program("scp")] + _ssh_opts(known_hosts) + ["-P", str(port)]
     if recursive:
         args.append("-r")
     return subprocess.run(args + ["--", str(source), str(target)], check=check, timeout=timeout, **_TEXT)
-
-
-def _last_line(result):
-    """The last thing ssh or scp said on stderr: the reason, after any banner of the machine. '' when it said nothing."""
-    lines = [line.strip() for line in str(getattr(result, "stderr", None) or "").splitlines()]
-    return next((line[:300] for line in reversed(lines) if line and not line.startswith("Warning: Permanently added")), "")
-
-
-def _move_tree(source, target):
-    """Move the files of a folder into ``target``; a file that is there already is replaced. On one drive this takes no
-    extra space or time, which matters for a model while the rental is still paid for. When a file cannot simply be
-    moved (another drive) it is copied under a temporary name first, so a full disk never leaves half a model under
-    its final name."""
-    target.mkdir(parents=True, exist_ok=True)
-    for item in sorted(source.iterdir()):
-        to = target / item.name
-        if item.is_dir():
-            _move_tree(item, to)
-            continue
-        try:
-            os.replace(item, to)
-        except OSError:
-            part = to.with_name(to.name + ".part")
-            try:
-                shutil.copy2(item, part)
-                os.replace(part, to)
-            except BaseException:
-                with contextlib.suppress(OSError):
-                    part.unlink(missing_ok=True)
-                raise
-            with contextlib.suppress(OSError):  # it arrived; the staging folder is removed as a whole later
-                item.unlink()
 
 
 def _label(job, run_id):
@@ -314,249 +226,13 @@ def _label(job, run_id):
     return f"mqo-{name}-{run_id}"
 
 
-def _segment(value, what):
-    if (not isinstance(value, str) or not value or value in (".", "..")
-            or any(c in value for c in "/\\\0") or any(ord(c) < 32 for c in value)):
-        raise ValueError(f"Invalid {what}: must be a single path segment")
-    return value
-
-
-def _local_model(comfy_root, folder, name):
-    _segment(folder, "comfy_folder")
-    _segment(name, "file name")
-    base = (Path(comfy_root).expanduser() / "models").resolve()
-    path = (base / folder / name).resolve()
-    try:
-        path.relative_to(base)
-    except ValueError:
-        raise ValueError("Local model path escapes the ComfyUI models folder") from None
-    if not path.is_file():
-        raise FileNotFoundError("Local model file not found: " + name)
-    return path
-
-
-def _send_tokens(job):
-    """``vast.send_tokens`` (default true): whether HF_TOKEN and CIVITAI_TOKEN go to the instance."""
-    send = (job.get("vast") or {}).get("send_tokens", True)
-    if not isinstance(send, bool):
-        raise ValueError("vast.send_tokens must be true or false")
-    if not send and (job.get("build") or {}).get("upload"):
-        raise ValueError("vast.send_tokens false cannot be used with build.upload: the upload needs HF_TOKEN")
-    return send
-
-
-def _model_dir(job_path, job):
-    """``output.model_dir`` as a full path (relative to the job file, like every path in it), or None when not set."""
-    model_dir = (job.get("output") or {}).get("model_dir")
-    return job_path.parent / Path(model_dir).expanduser() if model_dir else None
-
-
-def _plan_recipe(job_path, job, model_file):
-    """The recipe file of a job that builds a mix. It is read here, because the rental uses it only after the whole
-    measurement: a missing or unusable one must fail before anything is rented. ``model_file``: the model, when it is
-    on this PC."""
-    from mqo import build, pipeline  # only for such a job: they import torch
-
-    path = pipeline.recipe_path_for(job, job_path.parent)
-    recipe = build.load_recipe(path)
-    if not (recipe.get("model") or {}).get("sha256"):
-        raise ValueError("the recipe has no model.sha256, so the rental could not check it against the model")
-    model_dir = _model_dir(job_path, job)
-    if model_file is not None and model_dir is not None:  # the mix is copied to this folder at the end
-        build.refuse_source(model_file, pipeline.mixed_output_path(job, recipe, model_dir, job_path.parent))
-    return path
-
-
-def _check_recipe_model(remote_job, uploads):
-    """Before renting: a model that is uploaded must be the one the recipe was made for. One that the rental downloads
-    itself is checked there, before the calibration."""
-    files = {remote_path: local for local, remote_path in uploads}
-    recipe, model = files.get(remote_job.get("recipe")), files.get((remote_job.get("model") or {}).get("source"))
-    if recipe is None or model is None:
-        return
-    from mqo import build
-    from mqo.inspect_model import file_sha256
-
-    print(f"Checking that the recipe was made for {model.name}", flush=True)
-    build.check_model(build.load_recipe(recipe), file_sha256(model), model.name)
-
-
 def _plan_inputs(job_path, job):
-    """Validate local inputs and build the remote job. Returns (remote_job, workflow, uploads)."""
-    _send_tokens(job)
-    remote_job = copy.deepcopy(job)
-    remote_job["target"] = "local"
-    remote_job["local"] = {"comfy_root": "/root/ComfyUI", "cuda_device": 0, "load_custom_nodes": True}
-    remote_job["output"] = {"dir": REMOTE + "/results", "model_dir": REMOTE + "/models"}
-    if job.get("compare") is not None:
-        from mqo import compare
-        for entry in compare.validate_compare(job)["models"]:  # a bad block fails before anything is rented
-            if not str(entry["source"]).startswith(("hf:", "hf-bucket:")):
-                raise ValueError("compare models on vast must use hf: or hf-bucket: sources")
-        remote_job["output"]["work_dir"] = REMOTE + "/compare-work"  # outside results: the large frames are not copied
-    if remote_job.get("build") is not None:
-        plan = upload.validate_build(remote_job)  # a bad build block fails before anything is rented
-        if not plan["upload"]:
-            raise ValueError("a vast job with build needs build.upload: built models are not copied back")
-        # Not under models/: retrieve() copies a non-empty models folder to this PC.
-        remote_job["output"]["build_dir"] = REMOTE + "/build"
-    workflow = (job_path.parent / job["workflow"]).resolve()
-    if not workflow.is_file():
-        raise FileNotFoundError("Workflow file not found")
-    remote_job["workflow"] = REMOTE + "/workflow.json"
-    uploads = []
-    from mqo import packs
-    pack_specs = job.get("custom_node_packs", [])
-    if not isinstance(pack_specs, list):
-        raise ValueError("custom_node_packs must be a list")
-    remote_packs, seen, total = [], set(), 0
-    for entry in pack_specs:
-        if not isinstance(entry, dict):
-            raise ValueError("custom_node_packs entries must be objects")
-        name = _segment(entry.get("name"), "pack name")
-        if not re.fullmatch(r"[A-Za-z0-9_.-]+", name):
-            raise ValueError("pack name contains unsafe characters")
-        if name.lower() in seen:
-            raise ValueError("duplicate custom node pack name: " + name)
-        seen.add(name.lower())
-        source = entry.get("source")
-        if not isinstance(source, str) or not Path(source).is_absolute():
-            raise ValueError("pack source must be an absolute path")
-        path = Path(source).resolve()
-        if not (path.is_dir() or (path.is_file() and path.suffix == '.py')):
-            raise ValueError("pack source must be an existing folder or .py file")
-        if (path.stem if path.is_file() else path.name) != name:
-            raise ValueError("pack name and source name must match")
-        method, files, problem = packs.pack_files(path)
-        if problem:
-            raise ValueError(problem)
-        base = path.parent if method == 'file' else path
-        total += sum((base / f).stat().st_size for f in files)
-        remote_packs.append({"name": name, "archive": f"{REMOTE}/packs/{name}.tar.gz", "single_file": method == 'file'})
-    if total > PACKS_TOTAL_LIMIT:
-        raise ValueError("custom node packs exceed the 800 MB total limit")
-    if remote_packs:
-        remote_job["custom_node_packs"] = remote_packs
-    else:
-        remote_job.pop("custom_node_packs", None)
-    has_model = remote_job.get("model") is not None
-    model_file = None
-    if not has_model and job.get("compare") is None:
-        raise ValueError("job.model is required")
-    for index, item in enumerate(([remote_job["model"]] if has_model else []) + remote_job.get("extra_files", [])):
-        source = item["source"]
-        if source.startswith(("hf:", "hf-bucket:")):
-            continue
-        if source.startswith(("civitai:", "http://", "https://")):
-            version = sources._version(source)
-            if not version:
-                raise ValueError("Unsupported remote source URL")
-            item["source"] = "civitai:" + version  # no query string, userinfo or token reaches the remote job
-            continue
-        if source == "local":
-            root = (job.get("local") or {}).get("comfy_root")
-            if not root:
-                raise ValueError("local.comfy_root is required for local sources")
-            local = _local_model(root, "diffusion_models" if has_model and index == 0 else item.get("comfy_folder"), item.get("name"))
-        else:
-            local = Path(source).expanduser()
-            if not local.is_absolute():
-                local = job_path.parent / local
-            local = local.resolve()
-            if not local.is_file():
-                raise FileNotFoundError("Input file not found: " + local.name)
-        if has_model and index == 0:
-            model_file = local
-        filename = _segment(item["name"] if item.get("name") is not None else local.name, "input name")
-        remote_path = f"{REMOTE}/inputs/{index}/{filename}"
-        item["source"] = remote_path
-        uploads.append((local, remote_path))
-    specs = sources.input_file_specs(job)
-    for index, (item, (source, name)) in enumerate(zip(remote_job.get("input_files") or [], specs)):
-        if source.startswith(("hf:", "hf-bucket:")):
-            continue
-        if source.startswith(("civitai:", "http://", "https://")):
-            raise ValueError("input_files sources must be a file, hf: or hf-bucket:")
-        local = Path(source).expanduser()
-        if not local.is_absolute():
-            local = job_path.parent / local
-        local = local.resolve()
-        if not local.is_file():
-            raise FileNotFoundError("Input file not found: " + name)
-        remote_path = f"{REMOTE}/inputs/input_{index}_{name}"  # never the numeric names above; name is a plain file name
-        item["source"] = remote_path
-        uploads.append((local, remote_path))
-    if job.get("recipe"):
-        remote_job["recipe"] = REMOTE + "/inputs/recipe.json"
-        uploads.append((_plan_recipe(job_path, job, model_file), remote_job["recipe"]))
-    return remote_job, workflow, uploads
+    """See mqo.remote.transfer.plan_inputs; with the folders of a rental."""
+    return plan_inputs(job_path, job, REMOTE, "/root/ComfyUI", packs_limit=PACKS_TOTAL_LIMIT)
 
 
 def _keys():
-    """The keys and the names only the launcher's Settings hold, from one read, so the two always agree."""
-    found = secret_sources()
-    return {k: v for k, (v, _) in found.items()}, {k for k, (_, src) in found.items() if src == "launcher"}
-
-
-def _rental_tokens(secrets, held):
-    """The tokens a rental gets. One that only the launcher's Settings holds stays on this PC (see mqo.config)."""
-    return {k: ("" if k in held else secrets.get(k) or "") for k in ("HF_TOKEN", "CIVITAI_TOKEN")}
-
-
-def _held_note(name, sent, secrets):
-    """Why the rental has no ``name`` although this PC has one, or ''."""
-    if secrets.get(name) and not sent.get(name):
-        return f"; the {name} saved in the launcher is not sent to a rental: put {name} in the .env file to send it"
-    return ""
-
-
-def _check_remote_sources(job, secrets, held):
-    """Before renting: every hf:/civitai: source the instance will download must exist and be fetchable there."""
-    wanted = []
-    if isinstance(job.get("model"), dict):
-        wanted.append(job["model"].get("source"))
-    wanted.extend(item.get("source") for item in job.get("extra_files") or [] if isinstance(item, dict))
-    wanted.extend(source for source, _ in sources.input_file_specs(job) if source.startswith("hf:"))
-    wanted = [s for s in dict.fromkeys(wanted) if isinstance(s, str)]
-    tokens = _send_tokens(job)  # what the rental will have
-    sent = _rental_tokens(secrets, held) if tokens else {}
-    bad = []
-    for result in sources.probe_sources(wanted, use_tokens=sent if tokens else False):
-        status, detail, source = result["status"], result["detail"], sources.shown_source(result["source"])
-        if status == "unreachable":
-            print(f"Source not checked: {source} ({detail})")
-        elif status in ("not-found", "denied", "invalid"):
-            if status == "denied" and not tokens:
-                detail += "; the rental gets no tokens (send tokens is off)"
-            elif status in ("denied", "not-found"):
-                detail += _held_note("HF_TOKEN" if result["source"].startswith("hf:") else "CIVITAI_TOKEN", sent, secrets)
-            bad.append(f"{source} ({status.replace('-', ' ')}: {detail})")
-    if bad:
-        raise ValueError("Remote sources not usable: " + "; ".join(bad))
-
-
-def _check_bucket(remote_job):
-    """Before renting: the bucket must be writable and none of the output names may exist there.
-
-    Checked again on the instance. Skipped with a note when this PC's huggingface_hub has no bucket support.
-    """
-    plan = upload.validate_build(remote_job)
-    if plan is None or not plan["upload"] or remote_job.get("model") is None:
-        return
-    try:
-        uploader = upload.open_uploader(plan["upload"])
-    except RuntimeError as exc:
-        print(f"Bucket not checked before renting: {exc}")
-        return
-    source, name = remote_job["model"]["source"], remote_job["model"].get("name")
-    if source.startswith(("hf:", "hf-bucket:")):
-        name = name or source
-    elif not source.startswith(("civitai:", "http://", "https://")):
-        name = source
-    if name:  # a Civitai file name is only known after the download
-        for target in plan["targets"]:
-            uploader.refuse_existing(upload.output_name(Path(name.rsplit("/", 1)[-1]).stem, target))
-    uploader.probe()
+    return split_keys(secret_sources())
 
 
 def _onstart():
@@ -710,27 +386,14 @@ def _start_reaper(instance, key, marker, deadline, log_path):
             return subprocess.Popen(command, stdout=log, creationflags=hidden, **kwargs)
 
 
-@contextlib.contextmanager
-def _no_interrupts():
-    """Ctrl+C, Ctrl+Break and SIGTERM do nothing inside: the DELETE and its confirmation must not be cut short."""
-    saved = {}
-    try:  # from the first change on: a signal while the others are still being set must not leave one ignored
-        for name in ("SIGINT", "SIGBREAK", "SIGTERM", "SIGHUP"):
-            if hasattr(signal, name):
-                with contextlib.suppress(ValueError, OSError):  # not the main thread
-                    signum = getattr(signal, name)
-                    saved[signum] = signal.getsignal(signum)
-                    signal.signal(signum, signal.SIG_IGN)
-        yield
-    finally:
-        for signum, old in saved.items():
-            with contextlib.suppress(Exception):
-                signal.signal(signum, old)
-
-
 def _destroy(instance, key, marker):
     """Destroy with retries; shields the DELETE from Ctrl+C. Raises if it could not be confirmed."""
     pending, ok = None, False
+    try:
+        with _no_interrupts():
+            progress.step_soon("deleting the machine")
+    except BaseException as exc:  # an interrupt must not come between here and the destroy
+        pending = exc
     for _ in range(5):
         try:
             with _no_interrupts():
@@ -741,40 +404,12 @@ def _destroy(instance, key, marker):
     if ok:
         with contextlib.suppress(OSError):
             Path(marker).write_text("destroyed", encoding="utf-8")
+        progress.step_soon("the machine is deleted")
     if pending is not None:
         raise pending
     if not ok:
         raise RuntimeError(f"Destroy failed for instance {instance}; run: {reaper.manual_command(instance)}")
     return ok
-
-
-@contextlib.contextmanager
-def _signal_guard():
-    """Turn SIGTERM/SIGHUP into SystemExit so cleanup runs."""
-    saved = {}
-
-    def handler(signum, frame):
-        raise SystemExit(128 + signum)
-    try:
-        for name in ("SIGTERM", "SIGHUP"):
-            if hasattr(signal, name):
-                saved[getattr(signal, name)] = signal.signal(getattr(signal, name), handler)
-    except ValueError:  # not the main thread
-        pass
-    try:
-        yield
-    finally:
-        for signum, old in saved.items():
-            with contextlib.suppress(Exception):
-                signal.signal(signum, old)
-
-
-def _positive(value):
-    try:
-        number = float(value)
-    except (TypeError, ValueError):
-        return None
-    return number if math.isfinite(number) and number > 0 else None
 
 
 def run_vast(job_path, job, out_dir, *, dry_run=False):
@@ -793,14 +428,15 @@ def run_vast(job_path, job, out_dir, *, dry_run=False):
     sent = _rental_tokens(secrets, held) if _send_tokens(job) else {"HF_TOKEN": "", "CIVITAI_TOKEN": ""}
     if (job.get("build") or {}).get("upload") and _held_note("HF_TOKEN", sent, secrets):
         raise ValueError("build.upload needs HF_TOKEN on the rental" + _held_note("HF_TOKEN", sent, secrets))
-    _check_remote_sources(job, secrets, held)
+    sizes = _check_remote_sources(job, secrets, held)
     if not dry_run:
         _check_recipe_model(remote_job, uploads)  # reads the whole model file, so before an offer is picked
     offer = _offer(job, key)
-    rate, estimate = float(offer["dph_total"]), _hours(job)
+    rate, estimate = float(offer["dph_total"]), _hours(job, _known_size(job, workflow, remote_job, uploads, sizes))
     machine_id = _machine_id(offer)
     machine_note = f", machine {machine_id}" if machine_id is not None else ""
     print(f"Offer {offer['id']}: {offer['gpu_name']}, ${rate:.3f}/hour; estimate {estimate:.2f} hours, ${rate * estimate:.2f} (limit ${max_cost:.2f}){machine_note}")
+    _say_uploads(uploads, estimate, min(max_hours, max_cost / rate))
     if dry_run:
         return out_dir
     if rate * estimate > max_cost:
@@ -880,6 +516,26 @@ def run_vast(job_path, job, out_dir, *, dry_run=False):
             time.sleep(min(10, max(remaining(), 0)))
         raise RuntimeError("SSH to the instance never became available" + (f": {why}" if why else ""))
 
+    def upload_progress(n, name, plain, size):
+        """While file ``n`` is copied: its size on the machine so far (asked over an ssh of its own, which only reads)."""
+        ask = [transfer.ssh_program("ssh")] + _ssh_opts(known_hosts) + ["-p", str(port), "root@" + host, "stat -c %s -- " + plain]
+
+        def look(watch):
+            done = watch.number(ask)
+            return None if done is None else progress.upload_line(n, len(uploads), name, done, size)
+        return progress.Watch(look)
+
+    def copy_progress(name):
+        """While a folder of results is copied: what is here so far, and its whole size once the machine said it."""
+        ask = [transfer.ssh_program("ssh")] + _ssh_opts(known_hosts) + ["-p", str(port), "root@" + host, f"du -sb -- {REMOTE}/{name}"]
+        whole = []
+
+        def look(watch):
+            if not whole:
+                whole.extend(n for n in [watch.number(ask)] if n)
+            return progress.copy_line(name, progress.folder_bytes(stage / name), whole[0] if whole else None)
+        return progress.Watch(look)
+
     stage = out_dir / f".mqo-{run_id}.part"
 
     def fetch(name, target, *, required=None, attempts=3):
@@ -887,7 +543,8 @@ def run_vast(job_path, job, out_dir, *, dry_run=False):
         nonlocal trouble
         for _ in range(attempts):
             stage.mkdir(parents=True, exist_ok=True)
-            result = copy_file(f"root@{host}:{REMOTE}/{name}", stage, recursive=True, check=False, per=None)
+            with copy_progress(name):
+                result = copy_file(f"root@{host}:{REMOTE}/{name}", stage, recursive=True, check=False, per=None)
             got = stage / name
             if result.returncode == 0 and got.is_dir() and (required is None or (got / required).is_file()):
                 _move_tree(got, target)
@@ -1020,8 +677,10 @@ def run_vast(job_path, job, out_dir, *, dry_run=False):
             print(f"Vast instance {instance} created ({label})", flush=True)
             marker.write_text("active", encoding="utf-8")
             keep_backup()
+            progress.step("waiting for the machine")
             failures = 0
             rate_known = False
+            said = None
             while True:
                 if remaining() <= 0:
                     capped = True
@@ -1047,6 +706,10 @@ def run_vast(job_path, job, out_dir, *, dry_run=False):
                     print(f"Instance rate ${rate:.3f}/hour (used for the spend cap)")
                 if info.get("actual_status") in ("exited", "offline", "unknown"):
                     raise RuntimeError("Vast instance failed to start")
+                words = progress.plain(info.get("status_msg") or info.get("actual_status"))
+                if words and words != said and info.get("actual_status") != "running":
+                    said = words
+                    progress.step(f"waiting for the machine: {words}")
                 host, port = info.get("ssh_host"), info.get("ssh_port")
                 if info.get("actual_status") == "running" and host and port:
                     ready = True
@@ -1054,6 +717,7 @@ def run_vast(job_path, job, out_dir, *, dry_run=False):
                 time.sleep(min(10, max(remaining(), 0)))
             if ready and not capped:
                 try:
+                    progress.step("connecting")
                     wait_for_ssh()
                     with tempfile.TemporaryDirectory() as tmp:
                         remote("mkdir -p " + REMOTE + "/inputs " + REMOTE + "/packs")
@@ -1065,7 +729,11 @@ def run_vast(job_path, job, out_dir, *, dry_run=False):
                             # with a quoted mv.
                             plain = f"{REMOTE}/inputs/.upload-{n}"
                             remote("mkdir -p " + shlex.quote(remote_path.rsplit("/", 1)[0]))
-                            copy_file(local, f"root@{host}:{plain}", per=None)
+                            size = progress.file_bytes(local)
+                            progress.step(progress.upload_line(n + 1, len(uploads), local.name, 0, size))
+                            with upload_progress(n + 1, local.name, plain, size):
+                                copy_file(local, f"root@{host}:{plain}", per=None)
+                            progress.step(progress.upload_line(n + 1, len(uploads), local.name, size, size))
                             remote(f"mv -f -- {shlex.quote(plain)} {shlex.quote(remote_path)}")
                         from mqo import packs
                         total = 0
@@ -1089,14 +757,15 @@ def run_vast(job_path, job, out_dir, *, dry_run=False):
                         job_file.write_text(json.dumps(remote_job), encoding="utf-8")
                         copy_file(job_file, f"root@{host}:{REMOTE}/job.json")
                         remote("touch " + REMOTE + "/ready")
-                    previous = ""
+                    progress.step("installing")
+                    log = progress.Follower()
                     watch = _MachineWatch(instance, key)
                     while True:
                         if remaining() <= 0:
                             raise _CapReached()
                         keep_backup()
                         try:
-                            result = remote(f"cat {REMOTE}/status 2>/dev/null; tail -n 20 {REMOTE}/progress.log 2>/dev/null", check=False)
+                            result = remote(f"cat {REMOTE}/status 2>/dev/null; tail -n {progress.TAIL_LINES} {REMOTE}/progress.log 2>/dev/null", check=False)
                         except RuntimeError:
                             result = None
                         # 255 is ssh's own failure; any other code comes from the command (no progress.log yet, say).
@@ -1105,10 +774,11 @@ def run_vast(job_path, job, out_dir, *, dry_run=False):
                         else:
                             watch.answered()
                         if result is not None:
-                            if result.stdout != previous:
-                                print(result.stdout, end="")
-                                previous = result.stdout
                             status = result.stdout.splitlines()[0] if result.stdout else ""
+                            if status in progress.STATUS:
+                                log.show(status, result.stdout.split("\n", 1)[1] if "\n" in result.stdout else "")
+                            elif result.returncode != 255:
+                                log.show("", result.stdout)
                             if status == "running" and compare_job:
                                 sync_compare()  # finished models are copied now: a cap or failure must not lose them
                             elif status == "running" and not report_early:
@@ -1129,6 +799,7 @@ def run_vast(job_path, job, out_dir, *, dry_run=False):
                     if success and not capped:
                         # Success: copy results (bounded by the remaining budget), then destroy.
                         try:
+                            progress.step("copying results")
                             retrieved = retrieve()
                         except Exception as exc:
                             trouble = ("the time or spend limit was reached" if isinstance(exc, _CapReached)

@@ -214,7 +214,9 @@
   // Goals that edit a job file; the others start one command with a few fields.
   const usesJob = (st) => st.goal === 'run' || st.goal === 'depth' || (st.goal === 'open' && st.origin.kind === 'file');
   const actionOf = (st) => (st.goal === 'depth' ? 'depth' : st.goal === 'open' ? st.action : 'run');
+  // Only a rental rents. remote: the files are uploaded to another machine (a rental, or one the user already rents).
   const rents = (action, job, forceLocal) => action === 'run' && job.target === 'vast' && !forceLocal;
+  const remote = (job) => job.target === 'vast' || job.target === 'instance';
 
   // ---- the run folder ----
   // The server keeps an absolute folder the changes set, and otherwise picks one for a new file or a copy.
@@ -247,7 +249,7 @@
     verify: { enabled: 1, seeds: 1, lpips: 1, references: 1, seed_floor: 1 },
     depth: { steps: 1, runs: 1, set_runs: 1, max_drop: 1, protect: 1 },
     output: { dir: 1, model_dir: 1 }, local: { comfy_root: 1, cuda_device: 1 },
-    vast: { gpu_names: 1, min_vram_gb: 1, max_dph: 1, max_total_usd: 1, max_hours: 1, disk_gb: 1, comfy_repo: 1, comfy_ref: 1 },
+    vast: { instance_id: 1, gpu_names: 1, min_vram_gb: 1, max_dph: 1, max_total_usd: 1, max_hours: 1, disk_gb: 1, comfy_repo: 1, comfy_ref: 1 },
   };
   function hiddenSettings(job, shown = SHOWN, head = '') {
     const out = [];
@@ -292,7 +294,7 @@
       ch = setValue(st.base, ch, ['local', 'cuda_device'], gpus[0].index, ch.length);
     }
     const wf = st.workflow;
-    if (st.goal === 'run' && job.target === 'vast' && wf && wf.ok) {
+    if (st.goal === 'run' && remote(job) && wf && wf.ok) {
       // st.own holds the files the user took out again.
       for (const f of wf.files || []) {
         const item = { comfy_folder: f.comfy_folder, name: f.name, source: f.local_path };
@@ -317,6 +319,7 @@
     goal: null, mix: null, action: 'run', origin: { kind: 'new' }, base: null, changes: [], plain: freshPlain(), own: {}, nameTouched: false,
     outTouched: false, openInfo: null, info: null, infoError: '', model: null, models: {}, workflow: null, check: null, checkError: '',
     keys: {}, seq: {}, waiting: {}, bad: {}, saving: false, frozen: 0, conflict: null, offer: null, sets: null, open: {}, sheet: false,
+    account: null,  // the vast.ai instances, as /api/vast answered
   });
   let G = fresh();
   let rootEl = null;
@@ -387,6 +390,22 @@
     timer = setTimeout(sync, 300);
   }
 
+  // The user's vast.ai instances, for "My vast.ai instance": asked once, and again by Refresh.
+  async function loadAccount(again) {
+    if (G.waiting.account || (G.account && !again)) return;
+    const state = G;
+    G.waiting.account = true;
+    draw();
+    let reply;
+    try { reply = await api('/api/vast'); } catch (e) { reply = { instances: [], error: e.message }; }
+    if (state !== G) return;
+    G.waiting.account = false;
+    G.account = reply;
+    if (!again) return draw();
+    forget('check');  // the app has just looked at the account again
+    sync();
+  }
+
   // One request per kind; a late answer to an older question is dropped.
   async function ask(kind, key, path, body) {
     if (G.keys[kind] === key) return;
@@ -437,6 +456,7 @@
     if (!G.base || G.offer) return;
     const j = job();
     const origin = G.origin;
+    if (usesJob(G) && actionOf(G) === 'run' && j.target === 'instance') loadAccount();
     const source = modelSource();
     if (source) ask('model', modelKey(), '/api/guide/model', usesJob(G) ? { source, origin } : { source });
     else forget('model');
@@ -838,18 +858,21 @@
       let out = '';
       if (action === 'depth') out += '<p class="rz-setting__hint" data-k="pc-only">The block test always runs on this PC.</p>';
       else if (onPc) out += '<p class="rz-setting__hint" data-k="pc-only">This always runs on this PC.</p>';
-      else out += choices('Where to run', 'target', [['local', 'This PC', 'Uses your own graphics card.'], ['vast', 'vast.ai', 'Rents a graphics card by the hour. It costs money.']], j.target === 'vast' ? 'vast' : 'local');
+      else out += choices('Where to run', 'target', [['local', 'This PC', 'Uses your own graphics card.'], ['vast', 'vast.ai', 'Rents a graphics card by the hour. It costs money.'], ['instance', 'My vast.ai instance', 'Uses a machine you already rent. It is never stopped or destroyed.']], remote(j) ? j.target : 'local');
       const vast = !onPc && j.target === 'vast';
-      if (vast && G.origin.kind === 'file') out += `<label class="rz-check" data-k="force"><input type="checkbox" data-key="force" data-plain="forceLocal" ${G.plain.forceLocal ? 'checked' : ''}><span class="rz-check__box">${ic('tick')}</span><span><span class="rz-check__label">Run on this PC instead</span><span class="rz-check__hint">Ignores the vast.ai settings and waits in the local queue.</span></span></label>`;
+      const mine = !onPc && j.target === 'instance';
+      if ((vast || mine) && G.origin.kind === 'file') out += `<label class="rz-check" data-k="force"><input type="checkbox" data-key="force" data-plain="forceLocal" ${G.plain.forceLocal ? 'checked' : ''}><span class="rz-check__box">${ic('tick')}</span><span><span class="rz-check__label">Run on this PC instead</span><span class="rz-check__hint">Ignores the vast.ai settings and waits in the local queue.</span></span></label>`;
       if (vast) {
         if (info.vast_key === false) out += notice('warn', 'A vast.ai key is needed. Add it in Settings.', '<button type="button" class="rz-status__go" data-act="settings" data-key="settings">Go to Settings</button>');
         out += `<div class="rz-settings" data-k="vast">${listField(j, ['vast', 'gpu_names'], 'Graphics cards', 'Names, separated by commas.', 'names')}
           ${numberField(j, ['vast', 'max_total_usd'], 'Most money in total (USD)', '', 'num')}${numberField(j, ['vast', 'max_dph'], 'Most per hour (USD)', '', 'num')}
           ${numberField(j, ['vast', 'max_hours'], 'Most hours', 'Empty means 4.', 'num')}</div>`;
       }
-      if (!vast || G.plain.forceLocal) out += gpuChoice(j, info);
-      return out + advanced('where', numberField(j, ['vast', 'min_vram_gb'], 'Smallest graphics memory to rent (GB)', '', 'num') +
-        numberField(j, ['vast', 'disk_gb'], 'Disk to rent (GB)', '', 'num') + textField(j, ['vast', 'comfy_repo'], 'ComfyUI code address', '') +
+      if (mine) out += ownInstance(j, info);
+      if ((vast || mine) && !G.plain.forceLocal) out += problems().filter((p) => p.step === 'where' && p.level === 'warn').map((p, i) => `<div data-k="warn${i}">${notice('warn', esc(p.text))}</div>`).join('');
+      if ((!vast && !mine) || G.plain.forceLocal) out += gpuChoice(j, info);
+      return out + advanced('where', (mine ? '' : numberField(j, ['vast', 'min_vram_gb'], 'Smallest graphics memory to rent (GB)', '', 'num') +
+        numberField(j, ['vast', 'disk_gb'], 'Disk to rent (GB)', '', 'num')) + textField(j, ['vast', 'comfy_repo'], 'ComfyUI code address', '') +
         textField(j, ['vast', 'comfy_ref'], 'ComfyUI version (branch, tag or commit)', ''));
     },
     blocks() {
@@ -929,7 +952,7 @@
       let more = '';
       if (!f.local_path) {
         more = field({ key: `missing:${f.comfy_folder}/${f.name}`, label: `Where is ${f.name}?`, plain: `file:${f.comfy_folder}/${f.name}`, value: at >= 0 ? extra[at].source : '', help: 'A file on this PC or a Hugging Face or Civitai address.' });
-      } else if (at < 0 && G.origin.kind === 'file' && j.target === 'vast') {
+      } else if (at < 0 && G.origin.kind === 'file' && remote(j)) {
         more = `<button type="button" class="rz-btn rz-btn--sm rz-btn--secondary" data-act="add-file" data-value="${esc(f.comfy_folder + '/' + f.name)}" data-key="add-file:${esc(f.name)}">${ic('plus')}Add to the files to upload</button>`;
       }
       row(KIND[f.comfy_folder] || f.comfy_folder, f.name, !!f.local_path || at >= 0, more);
@@ -938,7 +961,7 @@
       const at = inputIn(inputs, f.name);
       let more = '';
       if (!f.local_path) more = field({ key: `missing-input:${f.name}`, label: `Where is ${f.name}?`, plain: `input:${f.name}`, value: at >= 0 ? inputs[at].source : '', browse: 'file' });
-      else if (at < 0 && G.origin.kind === 'file' && j.target === 'vast') more = `<button type="button" class="rz-btn rz-btn--sm rz-btn--secondary" data-act="add-input" data-value="${esc(f.name)}" data-key="add-input:${esc(f.name)}">${ic('plus')}Add to the files to upload</button>`;
+      else if (at < 0 && G.origin.kind === 'file' && remote(j)) more = `<button type="button" class="rz-btn rz-btn--sm rz-btn--secondary" data-act="add-input" data-value="${esc(f.name)}" data-key="add-input:${esc(f.name)}">${ic('plus')}Add to the files to upload</button>`;
       row('Input image', f.name, !!f.local_path || at >= 0, more);
     });
     let pick = '';
@@ -979,6 +1002,39 @@
     numberField(j, ['depth', 'max_drop'], 'Most blocks to remove in one group', 'Empty means 16.') +
     field({ key: 'protect', label: 'Protected blocks', path: ['depth', 'protect'], type: 'protect', value: protectText(get(j, ['depth', 'protect'])), help: 'Never removed automatically. Numbers, or <span class="mono">single_blocks:2-4</span>. Empty means block 0.' });
 
+  // "My vast.ai instance": which one, the limits of the job, and that the machine stays on.
+  function ownInstance(j, info) {
+    const chosen = get(j, ['vast', 'instance_id']);
+    let list = '';
+    if (info.vast_key === false) {
+      list = notice('warn', 'A vast.ai key is needed to see your instances. Add it in Settings.', '<button type="button" class="rz-status__go" data-act="settings" data-key="settings">Go to Settings</button>');
+    } else list = instanceList(chosen);
+    return `<div data-k="own"><p class="g-label">Which instance?</p><div data-k="own-list">${list}</div></div>
+      <div data-k="own-refresh"><button type="button" class="rz-btn rz-btn--sm rz-btn--secondary" data-act="account" data-key="account" ${G.waiting.account ? 'disabled' : ''}>${ic('refresh')}Refresh</button></div>
+      <div class="rz-settings" data-k="own-limits">${numberField(j, ['vast', 'max_total_usd'], 'Most money for this job (USD)', 'The job stops here. The instance stays on.', 'num')}
+        ${numberField(j, ['vast', 'max_hours'], 'Most hours', 'The job stops here. The instance stays on.', 'num')}</div>
+      <div data-k="own-cost">${notice('warn', 'Your instance keeps costing money after the job, until you stop it on vast.ai.')}</div>`;
+  }
+  function instanceList(chosen) {
+    const a = G.account;
+    if (!a || G.waiting.account) return notice('wait', 'Reading your vast.ai account…');
+    const all = Array.isArray(a.instances) ? a.instances : [];
+    if (a.error && !all.length) return notice('error', esc(a.error));
+    const sorted = all.slice().sort((x, y) => (x.why_not ? 1 : 0) - (y.why_not ? 1 : 0));  // those that can be used first
+    const firstFree = sorted.find((i) => !i.why_not);
+    const item = (i) => {
+      const on = !i.why_not && i.id === chosen;
+      const card = `${i.num_gpus > 1 ? i.num_gpus + '× ' : ''}${i.gpu_name || 'Graphics card not known'}`;
+      const state = String(i.status_msg || i.actual_status || i.cur_state || '').slice(0, 80);
+      return `<button type="button" role="radio" aria-checked="${on}" tabindex="${on || (i === firstFree && !sorted.some((x) => !x.why_not && x.id === chosen)) ? 0 : -1}" class="rz-choice rz-choice--sm g-set" data-act="instance" data-value="${esc(i.id)}" data-key="instance:${esc(i.id)}" data-k="i${esc(i.id)}" ${i.why_not ? 'disabled' : ''}><b>${esc(card)}</b><span>$${Number(i.dph_total || 0).toFixed(3)}/hour</span><span class="mono">${esc(i.label ? `${i.label} (instance ${i.id})` : `Instance ${i.id}`)}</span>${state ? `<span>${esc(state)}</span>` : ''}${i.why_not ? `<span>Cannot be used: ${esc(i.why_not)}.</span>` : ''}</button>`;
+    };
+    let out = '';
+    if (!all.some((i) => i.actual_status === 'running')) out += `<div data-k="none">${notice('wait', 'No instance of yours is running. Start one on vast.ai, then press Refresh.')}</div>`;
+    if (chosen && !all.some((i) => i.id === chosen)) out += `<div data-k="gone">${notice('warn', `Instance ${esc(chosen)}, chosen before, is not on your account any more.`)}</div>`;
+    if (sorted.length) out += `<div class="g-sets" role="radiogroup" aria-label="Your instances" data-k="instances">${sorted.map(item).join('')}</div>`;
+    return out;
+  }
+
   function gpuChoice(j, info) {
     const gpus = info.gpus || [];
     const cur = get(j, ['local', 'cuda_device']);
@@ -1004,6 +1060,11 @@
       }
       case 'where': {
         if (actionOf(G) === 'run' && j.target === 'vast' && !p.forceLocal) return 'vast.ai';
+        if (actionOf(G) === 'run' && j.target === 'instance' && !p.forceLocal) {
+          const id = get(j, ['vast', 'instance_id']);
+          const inst = ((G.account || {}).instances || []).find((i) => i.id === id);
+          return id ? `Your instance ${id}${inst && inst.gpu_name ? `, ${inst.gpu_name}` : ''}` : '';
+        }
         const idx = get(j, ['local', 'cuda_device']);
         const gpu = (((G.info || {}).gpus) || []).find((g) => g.index === idx);
         return gpu ? gpu.name : idx === undefined || idx === null ? (blocking().some((x) => x.step === 'where') ? 'Choose a card' : 'This PC') : `This PC, card ${numText(idx)}`;
@@ -1254,7 +1315,15 @@
     goal: chooseGoal,
     mix: (v) => edit(() => { G.mix = v; }),
     action: (v) => edit(() => { G.action = v; }),
-    target: (v) => edit(() => set(['target'], v)),
+    target: (v) => {
+      edit(() => {
+        set(['target'], v);
+        if (v !== 'instance') set(['vast', 'instance_id'], undefined);  // only that choice names an instance
+      });
+      if (v === 'instance') loadAccount(true);
+    },
+    instance: (v) => edit(() => set(['vast', 'instance_id'], Number(v))),
+    account: () => loadAccount(true),
     gpu: (v) => edit(() => set(['local', 'cuda_device'], Number(v))),
     level: (v) => { if (v !== 'custom') edit(() => { G.changes = applyLevel(G.info, actionOf(G), v, G.base, G.changes, G.frozen); G.bad = {}; }); },
     set: (v) => edit(() => { G.plain.drop = G.sets[Number(v)].drop; suggest(); }),
@@ -1319,7 +1388,7 @@
       const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
       if (!step) return;
       e.preventDefault();
-      const all = Array.from(radioEl.closest('[role="radiogroup"]').querySelectorAll('[role="radio"]'));
+      const all = Array.from(radioEl.closest('[role="radiogroup"]').querySelectorAll('[role="radio"]:not([disabled])'));
       const next = all[(all.indexOf(radioEl) + step + all.length) % all.length];
       next.focus();
       next.click();
@@ -1334,6 +1403,7 @@
       <div class="g-layout"><div class="g-cards" data-region="cards"></div><aside class="rz-ticket g-ticket" data-region="ticket" aria-label="Your job"></aside></div></div>`;
     rootEl = v.querySelector('#guide-root');
     attach(rootEl);
+    G.account = null;  // the account is looked at again on each visit
     lookForOffer();
     draw();
     loadInfo();
