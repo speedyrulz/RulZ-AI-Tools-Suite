@@ -14,8 +14,8 @@
   :root, :root[data-theme="dark"] {
     --bg: #050505; --panel: #0c0c0e; --panel-2: #141417; --hover: #1c1c21;
     --text: #f2f2f3; --muted: #a3a3ab; --faint: #82828c; --border: #232328; --border-strong: #34343b;
-    --accent: #ed000d; --accent-hover: #ff2633; --accent-fg: #ffffff; --accent-text: #ff6b72; --accent-soft: rgba(237, 0, 13, .13);
-    --link: #ff5961; --good: #4ade80; --warn: #fbbf24;
+    --accent: #ed000d; --accent-hover: #cd010c; --accent-fg: #ffffff; --accent-text: #ff6b72; --accent-soft: rgba(237, 0, 13, .13);
+    --link: #ff5961; --good: #4ade80; --warn: #fbbf24; --ok-text: #86efac; --warn-text: #fcd679;
     --warn-bg: #2a1a0c; --warn-border: #8a5a1f; --bad: #ff8a8e; --chip: #141417;
     --shadow: none; color-scheme: dark;
   }
@@ -23,7 +23,7 @@
     --bg: #ffffff; --panel: #f5f5f7; --panel-2: #ebebef; --hover: #e2e2e7;
     --text: #111114; --muted: #5f6068; --faint: #68696f; --border: #d9d9de; --border-strong: #c4c4cb;
     --accent: #ed000d; --accent-hover: #c8000b; --accent-fg: #ffffff; --accent-text: #c8000b; --accent-soft: rgba(237, 0, 13, .08);
-    --link: #d0000b; --good: #15803d; --warn: #a16207;
+    --link: #d0000b; --good: #15803d; --warn: #a16207; --ok-text: #166534; --warn-text: #8a5300;
     --warn-bg: #fff4d6; --warn-border: #e8c15a; --bad: #b4000a; --chip: #ebebef;
     --shadow: 0 1px 2px rgba(0,0,0,.06); color-scheme: light;
   }
@@ -94,8 +94,9 @@
   .hidden { display: none !important; }
   .status-line { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 12px; }
   .pill { padding: 2px 10px; border-radius: 999px; background: var(--chip); font-size: 13px; font-weight: 600; }
-  .pill.running { color: var(--accent-text); } .pill.paused { color: var(--warn); }
-  .pill.done { color: var(--good); } .pill.failed, .pill.cancelled { color: var(--bad); }
+  .pill.running { color: var(--accent-text); } .pill.paused { color: var(--warn-text); }
+  .pill.done { color: var(--ok-text); } .pill.failed, .pill.cancelled { color: var(--bad); }
+  .pill svg { width: 12px; height: 12px; margin-right: 4px; vertical-align: -1px; }
   .stats { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 8px; margin-bottom: 12px; }
   .stat { background: var(--chip); border-radius: 8px; padding: 8px 10px; }
   .stat b { display: block; font-size: 20px; }
@@ -127,10 +128,10 @@
   .results-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 12px; }
   .results-head h2 { margin: 0; overflow-wrap: anywhere; }
   .history { display: flex; flex-direction: column; gap: 6px; }
-  .hrow { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border: 1px solid var(--border);
+  .hrow { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 8px 10px; border: 1px solid var(--border);
           border-radius: 8px; background: var(--bg); }
-  .hinfo { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: 14px; }
-  .pill.interrupted { color: var(--warn); }
+  .hinfo { flex: 1 1 200px; min-width: 0; overflow-wrap: anywhere; font-size: 14px; }
+  .pill.interrupted { color: var(--warn-text); }
   details { margin-top: 12px; font-size: 13px; }
   details ul { margin: 6px 0 0; padding-left: 18px; color: var(--muted); max-height: 220px; overflow: auto; }
   details li { overflow-wrap: anywhere; }
@@ -161,7 +162,7 @@
   .mark-row { display: flex; gap: 6px; margin-top: auto; padding-top: 6px; }
   .mark-row button { height: 30px; padding: 0 6px; font-size: 13px; border-radius: 6px; flex: 1 1 0; min-width: 0; gap: 4px; white-space: nowrap; }
   .mark-row button.mark-right[aria-pressed="true"], .mark-row button.mark-right[aria-pressed="true"]:hover:not(:disabled) {
-    border-color: var(--good); color: var(--good); background: var(--chip); }
+    border-color: var(--good); color: var(--ok-text); background: var(--chip); }
   .mark-row button.mark-wrong[aria-pressed="true"], .mark-row button.mark-wrong[aria-pressed="true"]:hover:not(:disabled) {
     border-color: var(--bad); color: var(--bad); background: var(--chip); }
   .side-by-side { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
@@ -175,7 +176,7 @@
           border-radius: 8px; background: var(--bg); }
   .qinfo { flex: 1; min-width: 0; overflow-wrap: anywhere; }
   .qrow > button { height: 30px; padding: 0 10px; font-size: 13px; border-radius: 6px; }
-  .pill.waiting { color: var(--muted); } .pill.skipped { color: var(--warn); }
+  .pill.waiting { color: var(--muted); } .pill.skipped { color: var(--warn-text); }
   .hrow .hbtns { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
   .hrow .hbtns > button { height: 32px; padding: 0 12px; border-radius: 6px; font-size: 13px; }
   #signinPanel { margin-top: 0; font-size: 14px; }
@@ -192,7 +193,7 @@
               text-decoration: underline; border-radius: 4px; }
   .link-btn:hover:not(:disabled):not(.primary) { background: none; border-color: transparent; }
   progress.bar { width: 100%; height: 10px; display: block; margin: 8px 0; accent-color: var(--accent); }
-  .export-note { margin: 8px 0; }
+  .export-note { margin: 8px 0; overflow-wrap: anywhere; }  /* a long target folder has no spaces */
   .slider select { width: auto; }
   /* Removed pictures (1.19.0): dimmed, with their buttons and the "Removed" label left clear; no Remove while a search runs */
   .card.removed .thumb, .card.removed .meta > :not(.links):not(.mark-row):not(.pill) { opacity: .45; }
@@ -228,9 +229,14 @@
     <strong id="engineBannerTitle">The model isn't running.</strong>
     <div id="engineBannerText">Start it, then try again:</div>
     <code id="engineBannerCmd">powershell -ExecutionPolicy Bypass -File image_detection\scripts\start_llama_server.ps1</code>
+    <div id="engineBannerWhere" class="hint">Run this in a PowerShell window opened in the Image Crawler folder (the one with Start Image Crawler.bat).</div>
   </div>
 
   <section class="panel" id="setup">
+    <div id="lockedNote" class="banner hidden" role="status">
+      <span id="lockedText"></span>
+      <button id="unlockBtn" type="button" class="hidden">New search</button>
+    </div>
     <h2>1. What to look for</h2>
     <div class="source" role="radiogroup" aria-label="Where to look">
       <label><input type="radio" name="source" value="web" checked> A website</label>
@@ -653,6 +659,11 @@
       <button class="d-gen" type="button">Generate checklist</button>
       <button class="d-remove" type="button">Remove</button>
     </div>
+    <div class="d-ask inline-form hidden" role="group">
+      <span class="d-ask-text ask" role="status"></span>
+      <button class="d-ask-ok" type="button"></button>
+      <button class="d-ask-no" type="button"></button>
+    </div>
     <div class="d-gen-error error hidden"></div>
   </div>
 </template>
@@ -791,6 +802,7 @@
   function engineDown(down, title, text, command = true) {
     show($("engineBanner"), down);
     show($("engineBannerCmd"), command);  // it starts the model, not this app
+    show($("engineBannerWhere"), command);
     if (down) {
       $("engineBannerTitle").textContent = title || "The model isn't running.";
       $("engineBannerText").textContent = text || "Start it, then try again:";
@@ -850,6 +862,9 @@
       key, seq: 0, pendingReplace: null, wrap, block,
       label: q(wrap, "d-label"), prompt: q(wrap, "d-prompt"), genBtn: q(wrap, "d-gen"),
       removeBtn: q(wrap, "d-remove"), genError: q(wrap, "d-gen-error"),
+      filled: "",  // the checklist as the app last put it there or saved it: anything else was typed
+      askBox: q(wrap, "d-ask"), askText: q(wrap, "d-ask-text"), askOk: q(wrap, "d-ask-ok"), askNo: q(wrap, "d-ask-no"),
+      askThen: null, askFrom: null,
       title: q(block, "r-title"), rubric: q(block, "r-rubric"), tagId: q(block, "r-tag"),
       threshold: q(block, "r-threshold"), saveName: q(block, "r-save-name"), saveBtn: q(block, "r-save"),
       replaceForm: q(block, "r-replace-form"), replaceAsk: q(block, "r-replace-ask"),
@@ -864,10 +879,23 @@
       input.id = `${name}-${key}`;
       lab.setAttribute("for", input.id);
     }
-    r.genBtn.addEventListener("click", () => generate(r));
-    r.prompt.addEventListener("keydown", (e) => { if (e.key === "Enter") r.genBtn.click(); });
+    r.genBtn.addEventListener("click", () => {
+      if (!edited(r) || !r.prompt.value.trim()) { closeAsk(r); generate(r); return; }
+      ask(r, r.genBtn, "Replace the checklist you edited with a new one from the model?", "Replace", "Keep editing",
+          () => generate(r));
+    });
+    // preventDefault: the question opens on its safe button, which the same Enter must not press
+    r.prompt.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); r.genBtn.click(); } });
     r.prompt.addEventListener("input", renumberRows);
-    r.removeBtn.addEventListener("click", () => removeRow(r));
+    r.removeBtn.addEventListener("click", () => {
+      if (!edited(r)) { removeRow(r); return; }
+      ask(r, r.removeBtn, "Remove this description and its checklist? Your changes to the checklist are lost.",
+          "Remove", "Keep it", () => removeRow(r));
+    });
+    r.askOk.addEventListener("click", () => { const then = r.askThen; closeAsk(r); if (then) then(); });
+    const keep = () => { const from = r.askFrom; closeAsk(r); from.focus(); };
+    r.askNo.addEventListener("click", keep);
+    r.askBox.addEventListener("keydown", (e) => { if (e.key === "Escape") keep(); });
     r.saveBtn.addEventListener("click", () => saveChecklist(r, false));
     r.saveName.addEventListener("input", () => { r.pendingReplace = null; show(r.replaceForm, false); });  // the question was about the old name
     r.saveName.addEventListener("keydown", (e) => { if (e.key === "Enter") r.saveBtn.click(); });
@@ -881,6 +909,19 @@
     renumberRows();
     return r;
   }
+
+  const edited = (r) => !!r.rubric.value.trim() && r.rubric.value !== r.filled;
+  // The question under a row, asked before a typed checklist is dropped. It opens on the button that keeps it.
+  function ask(r, from, text, ok, no, then) {
+    r.askFrom = from;
+    r.askThen = then;
+    r.askText.textContent = text;
+    r.askOk.textContent = ok;
+    r.askNo.textContent = no;
+    show(r.askBox, true);
+    r.askNo.focus();
+  }
+  function closeAsk(r) { r.askThen = null; show(r.askBox, false); }
 
   function removeRow(r) {
     if (rows.length <= 1) return;
@@ -909,6 +950,7 @@
   }
 
   function stopWaitingForGeneration(r) {
+    closeAsk(r);  // the question was about the row as it was
     r.seq++;  // an older generation that finishes late is ignored
     r.genBtn.disabled = false;
     r.genBtn.textContent = "Generate checklist";
@@ -920,6 +962,7 @@
     setError(r.genError, "");
     if (!prompt) { setError(r.genError, "Describe the images you want first."); return; }
     const seq = ++r.seq;
+    const had = [r.genBtn, r.askOk, document.body].includes(document.activeElement);  // askOk: confirmed, then hidden
     r.genBtn.disabled = true;
     r.genBtn.textContent = "Generating…";
     r.prompt.readOnly = true;  // the checklist is for this description: it cannot change while the model writes it
@@ -934,6 +977,7 @@
         r.genBtn.disabled = false;
         r.genBtn.textContent = "Generate checklist";
         r.prompt.readOnly = false;
+        if (had) refocus(r.genBtn);  // after a failure; a checklist that came has the keyboard already
       }
     }
   }
@@ -941,6 +985,8 @@
   // A row's step 2 with a checklist in it: just generated, or picked from the saved ones (no model call).
   function fillChecklist(r, rubric, id, threshold, saveAs) {
     r.rubric.value = rubric;
+    r.filled = r.rubric.value;  // as the box holds it (line ends)
+    closeAsk(r);
     r.tagId.value = uniqueId(id, r);
     r.threshold.value = threshold;
     r.saveName.value = saveAs;
@@ -1015,6 +1061,7 @@
     if (target === null) return;
     if (!name) { setError($("savedError"), "Type the new name."); return; }
     if (name.length > 80) { setError($("savedError"), "The name can be at most 80 characters."); return; }
+    const had = document.activeElement === $("renameOkBtn") || document.activeElement === $("renameInput");
     $("renameOkBtn").disabled = true;
     try {
       const r = await api("/api/checklists/rename", { method: "POST", body: JSON.stringify({ name: target, new_name: name }) });
@@ -1023,6 +1070,8 @@
       setError($("savedError"), e.message);
     } finally {
       $("renameOkBtn").disabled = false;
+      // the form closed (on to the button that opened it), or it stayed with its reason
+      if (had) refocus($("renameForm").classList.contains("hidden") ? $("renameSavedBtn") : $("renameOkBtn"));
     }
   });
   $("renameInput").addEventListener("keydown", (e) => {
@@ -1044,6 +1093,7 @@
   $("deleteOkBtn").addEventListener("click", async () => {
     const target = deleteTarget;
     if (target === null) return;
+    const had = document.activeElement === $("deleteOkBtn");
     $("deleteOkBtn").disabled = true;
     try {
       await api("/api/checklists/delete", { method: "POST", body: JSON.stringify({ name: target }) });
@@ -1052,6 +1102,10 @@
       setError($("savedError"), e.message);
     } finally {
       $("deleteOkBtn").disabled = false;
+      if (had) {  // the last one deleted: the whole box is gone, so on to the first description
+        refocus($("savedBox").classList.contains("hidden") ? rows[0].prompt
+                : $("deleteForm").classList.contains("hidden") ? $("deleteSavedBtn") : $("deleteOkBtn"));
+      }
     }
   });
 
@@ -1068,9 +1122,11 @@
     if (name.length > 80) { setError(r.saveError, "The name can be at most 80 characters."); return; }
     if (!prompt || prompt.length > 300) { setError(r.saveError, "The description must be 1 to 300 characters."); return; }
     if (!rubric || rubric.length > 2000) { setError(r.saveError, "The checklist must be 1 to 2000 characters."); return; }
+    const had = [r.saveBtn, r.saveName, r.replaceOk].includes(document.activeElement);
     r.saveBtn.disabled = true;
     try {
       const res = await api("/api/checklists", { method: "POST", body: JSON.stringify({ name, prompt, tag_id, rubric, overwrite }) });
+      if (r.rubric.value.trim() === rubric) r.filled = r.rubric.value;  // saved: nothing typed would be lost
       show(r.replaceForm, false);
       r.pendingReplace = null;
       r.saveNote.textContent = `Saved as '${res.name}'.`;
@@ -1086,6 +1142,7 @@
       }
     } finally {
       r.saveBtn.disabled = false;
+      if (had) refocus(r.saveBtn);
     }
   }
   loadSaved();
@@ -1100,6 +1157,7 @@
       stopWaitingForGeneration(r);
       r.prompt.value = t.prompt || "";
       r.rubric.value = t.rubric || "";
+      r.filled = r.rubric.value;  // the search's own folder has it
       r.tagId.value = t.id || "";
       r.threshold.value = t.threshold ?? opts.threshold ?? 0.7;
       r.saveName.value = cut(t.prompt || t.id || "", 80);
@@ -1151,11 +1209,12 @@
       const id = r.tagId.value.trim(), rubric = r.rubric.value.trim(), rawThreshold = r.threshold.value.trim();
       const threshold = Number(rawThreshold);
       if (!rubric) return `${which} has no checklist yet: generate one${rows.length > 1 ? " or remove it" : ""}.`;
-      if (rubric.length > 2000) return `${which}: the checklist can be at most 2000 characters.`;
-      if (!TAG_ID_RE.test(id)) return `${which}: the tag name must be lowercase letters, digits and underscores (at most 64), starting with a letter or digit.`;
+      const of = rows.length > 1 ? `description ${i + 1}` : "the description";
+      if (rubric.length > 2000) return `The checklist of ${of} can be at most 2000 characters.`;
+      if (!TAG_ID_RE.test(id)) return `The tag name of ${of} must be lowercase letters, digits and underscores (at most 64), starting with a letter or digit.`;
       if (seen.has(id)) return `Two descriptions have the tag name '${id}'. Give each its own.`;
       // an empty box is Number("") = 0, which would save everything: refuse it, never send 0
-      if (rawThreshold === "" || !(threshold >= 0 && threshold <= 1)) return `${which}: the confidence must be between 0 and 1.`;
+      if (rawThreshold === "" || !(threshold >= 0 && threshold <= 1)) return `The confidence of ${of} must be between 0 and 1.`;
       seen.add(id);
       tags.push({ id, rubric, threshold, prompt: cut(r.prompt.value.trim(), 300) });
     }
@@ -1243,11 +1302,13 @@
 
   $("queueBtn").addEventListener("click", async () => {
     if ($("queueBtn").disabled) return;
+    const had = document.activeElement === $("queueBtn");
+    const free = () => { $("queueBtn").disabled = false; if (had) refocus($("queueBtn")); };
     $("queueBtn").disabled = true;
     const okQueue = await signinChecked();
-    if (!okQueue) { $("queueBtn").disabled = false; if (okQueue === false) signinNote(); return; }
+    if (!okQueue) { free(); if (okQueue === false) signinNote(); return; }
     const req = buildRequest();
-    if (!req) { $("queueBtn").disabled = false; return; }
+    if (!req) { free(); return; }
     try {
       await api("/api/queue", { method: "POST", body: JSON.stringify(req.body) });
       $("startNote").textContent = "Added to the queue.";
@@ -1256,7 +1317,7 @@
     } catch (e) {
       setError($("startError"), e.message);
     } finally {
-      $("queueBtn").disabled = false;
+      free();
     }
   });
 
@@ -1327,8 +1388,9 @@
     // A checklist still being generated would fill its row (and turn Generate back on) during the
     // search: its answer is ignored from now on.
     rows.forEach(stopWaitingForGeneration);
-    $("setup").querySelectorAll("input:not(#notifyChk), textarea, button, select").forEach(e => e.disabled = true);
+    $("setup").querySelectorAll("input:not(#notifyChk), textarea, button:not(#unlockBtn), select").forEach(e => e.disabled = true);
     setupLocked = true;  // a sign-in check that answers late must not turn Load more back on
+    paintLocked();
     renderStats({});
     $("progress").scrollIntoView({ behavior: "smooth", block: "start" });
     if (!testRun) setTimeout(loadHistory, 1500);  // the new run's folder now exists
@@ -1390,15 +1452,14 @@
     const had = focusRun || [$("pauseBtn"), $("resumeBtn"), $("cancelBtn")].includes(document.activeElement);
     focusRun = false;
     status = s;
-    const pill = $("statusPill");
-    pill.className = `pill ${s}`;
-    pill.textContent = STATUS_TEXT[s] || s;
+    paintPill($("statusPill"), s, STATUS_TEXT[s] || s);
     $("statusMsg").textContent = message || "";
     const final = FINAL.has(s);
     show($("pauseBtn"), s === "running" || s === "starting");
     show($("resumeBtn"), s === "paused");
     show($("cancelBtn"), !final);
     show($("newBtn"), final && !testRun);
+    paintLocked();
     if (view.live) renderCounts();
     renderProgress();
     paintSamples();
@@ -1567,8 +1628,9 @@
       const keep = !card.item.error && passed.length > 0 && (all ? passed.every(Boolean) : passed.some(Boolean));
       if (card.item.error) failed++;
       else if (keep) kept++;
-      card.pill.className = `pill ${card.item.error ? "failed" : keep ? "done" : ""}`;
-      card.pill.textContent = card.item.error ? "Not checked" : keep ? "Would be kept" : "Not kept";
+      paintPill(card.pill, card.item.error ? "failed" : keep ? "done" : "",
+                card.item.error ? "Not checked" : keep ? "Would be kept" : "Not kept",
+                card.item.error ? "alert" : keep ? "check" : "x");
     }
 
     const n = testRun.cards.size, over = FINAL.has(status);
@@ -1703,13 +1765,26 @@
     paintNotify();   // off where this browser cannot notify
     setupLocked = false;
     paintLoadMore();  // off with a saved sign-in
+    paintLocked();
   }
-  $("newBtn").addEventListener("click", () => {
+  // Why steps 1 and 2 are off, and the way out once the search is over.
+  function paintLocked() {
+    show($("lockedNote"), setupLocked);
+    const over = FINAL.has(status);
+    const text = over ? "These are the settings of the current search. Press New search to change them. "
+                      : `Steps 1 and 2 are locked while this ${testRun ? "test" : "search"} runs.`;
+    if ($("lockedText").textContent !== text) $("lockedText").textContent = text;
+    show($("unlockBtn"), over && !testRun);
+  }
+  function newSearch() {
     enableSetup();
     progressCleared = true;
     renderProgress();
     $("setup").scrollIntoView({ behavior: "smooth", block: "start" });
-  });
+    rows[0].prompt.focus({ preventScroll: true });
+  }
+  $("newBtn").addEventListener("click", newSearch);
+  $("unlockBtn").addEventListener("click", newSearch);
 
   // ---- results -----------------------------------------------------------------------------
   // The grid shows either the current search (live) or a past one from the history list. With several
@@ -2026,13 +2101,13 @@
     // A chip chosen: that description's confidence and evidence; else the match's own (best or weakest).
     const own = view.chip !== null ? (m.tags || {})[view.chip] : null;
     const head = own || m;
-    meta.append(el("span", { class: "conf" }, `${Math.round(headConfidence(m) * 100)}% confident`),
+    meta.append(el("span", { class: "conf" }, `Confidence ${headConfidence(m).toFixed(2)}`),
                 el("span", { class: "evidence" }, head.evidence || ""));
     if (view.tags.length > 1) {
       const got = passedTags(m);
       if (got.length) {
         meta.append(el("span", { class: "matched" },
-          `Matched: ${got.map(g => `${tagLabel(g.tag)} ${Math.round(g.confidence * 100)}%`).join(" · ")}`));
+          `Matched: ${got.map(g => `${tagLabel(g.tag)} ${g.confidence.toFixed(2)}`).join(" · ")}`));
       }
     }
     if (sizeText(m)) meta.append(el("span", { class: "dims" }, sizeText(m)));
@@ -2121,7 +2196,18 @@
     pause: '<rect x="14" y="4" width="4" height="16" rx="1"/><rect x="6" y="4" width="4" height="16" rx="1"/>',
     play: '<polygon points="6 3 20 12 6 21 6 3"/>',
     skipForward: '<polygon points="5 4 15 12 5 20 5 4"/><line x1="19" x2="19" y1="5" y2="19"/>',
+    check: '<path d="M20 6 9 17l-5-5"/>',
+    alert: '<circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/>',
+    clock: '<circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>',
   };
+  const STATE_ICON = { starting: "play", running: "play", paused: "pause", done: "check", failed: "alert",
+                       cancelled: "x", interrupted: "alert", waiting: "clock", skipped: "skipForward" };
+  // A status badge: always an icon and a word.
+  function paintPill(pill, state, word, name = STATE_ICON[state]) {
+    pill.className = `pill ${state}`;
+    pill.replaceChildren(...(name ? [icon(name)] : []), word);
+    return pill;
+  }
   const drawnIcons = {};  // each is read from its markup once and then copied: Review shows two on every picture
   function icon(name) {  // fixed markup from ICONS above, never page or search text
     if (!drawnIcons[name]) {
@@ -2166,6 +2252,16 @@
   }
   $("tabMatches").addEventListener("click", () => selectTab("matches"));
   $("tabReview").addEventListener("click", () => selectTab("review"));
+  // The arrow keys, Home and End move between the two tabs, as the tab role promises.
+  $("resultsTabs").addEventListener("keydown", (e) => {
+    const tabs = ["matches", "review"];
+    const to = { ArrowLeft: tabs.indexOf(tab) + 1, ArrowRight: tabs.indexOf(tab) + 1, Home: 0, End: 1 }[e.key];
+    if (to === undefined) return;
+    e.preventDefault();
+    const next = tabs[to % 2];
+    selectTab(next);
+    $(next === "review" ? "tabReview" : "tabMatches").focus();
+  });
 
   // Until this search's review is read (or when it can't be), nothing of the one shown before may stay on screen.
   function clearReview() {
@@ -2254,13 +2350,13 @@
     if (shownUrl !== fileUrl) img.addEventListener("error", () => { img.src = `${fileUrl}?thumb=1`; }, { once: true });
     thumb.append(img);
     const meta = el("div", { class: "meta" });
-    const conf = Math.round(Number(r.confidence) * 100);
-    meta.append(el("span", { class: "conf" }, kind === "match" ? `${conf}% confident` : `Said ${r.match ? "yes" : "no"}, ${conf}% sure`),
+    const conf = Number(r.confidence).toFixed(2);
+    meta.append(el("span", { class: "conf" }, kind === "match" ? `Confidence ${conf}` : `Said ${r.match ? "yes" : "no"}, confidence ${conf}`),
                 el("span", { class: "evidence" }, r.evidence || ""));
     if (sizeText(entry)) meta.append(el("span", { class: "dims" }, sizeText(entry)));
     if (kind === "match" && view.removed.has(key)) {  // still markable: a mark says what it is, not that it is wanted
       c.classList.add("removed");
-      meta.append(el("span", { class: "pill" }, "Removed"));
+      meta.append(paintPill(el("span"), "", "Removed", "x"));
     }
     meta.append(markRow(key));
     c.append(thumb, meta);
@@ -2436,6 +2532,7 @@
   $("suggestBtn").addEventListener("click", async () => {
     const r = review, tag = reviewTag();
     setError($("reviewError"), "");
+    const had = document.activeElement === $("suggestBtn");
     r.busy = r.suggesting = true;
     $("suggestBtn").disabled = true;
     $("suggestBtn").textContent = "Suggesting…";
@@ -2454,6 +2551,7 @@
     } finally {
       r.busy = r.suggesting = false;
       if (review === r) { const note = $("suggestNote").textContent; updateTeach(); $("suggestNote").textContent = note; }
+      if (had && review === r) refocus($("suggestBtn"));
     }
   });
 
@@ -2467,24 +2565,27 @@
     }));
     const bad = tags.find(t => !t.rubric || t.rubric.length > 2000);
     if (bad) { setError($("reviewError"), `The checklist for '${bad.id}' must be 1 to 2000 characters.`); return; }
+    const had = document.activeElement === $("recheckBtn");
     r.busy = true;
     $("recheckBtn").disabled = true;
     $("suggestBtn").disabled = true;
     try {
       const res = await api(`/api/history/${encodeURIComponent(r.name)}/recheck`, { method: "POST", body: JSON.stringify({ tags }) });
-      await watchRun(res.run_id);
+      if (await watchRun(res.run_id)) focusRun = had;  // on to the new search's Pause once that is there
+      else if (had) refocus($("tabMatches"));
     } catch (e) {
       reviewFailed(r, e.message, `Couldn't re-check ${r.name}: ${e.message}`);
     } finally {
       r.busy = false;
       if (review === r) updateTeach();
+      if (had && review === r && !focusRun) refocus($("recheckBtn"));
     }
   });
 
   // A search that was just started by the server (a re-run, a re-check, the queue): watch it live, or if it is
   // already over, open it from Past searches.
   async function watchRun(id) {
-    if (await resumeWatching(id)) return;
+    if (await resumeWatching(id)) return true;  // watched live
     try {
       const run = await api(`/api/runs/${id}`);
       await openByName(folderName(run.folder));
@@ -2552,7 +2653,7 @@
       const info = el("div", { class: "qinfo" });
       info.append(el("b", {}, it.label));
       if (it.error) info.append(el("div", { class: "hint" }, it.error));
-      row.append(el("span", { class: `pill ${it.state}` }, QUEUE_STATE[it.state] || it.state), info);
+      row.append(paintPill(el("span"), it.state, QUEUE_STATE[it.state] || it.state), info);
       const add = (b, fk, fn) => { b.dataset.fk = `${fk}-${it.id}`; b.addEventListener("click", fn); row.append(b); };
       if (it.state === "waiting") {
         add(iconButton("arrowUp", "Up"), "up", () => queueAction("move", { id: it.id, direction: "up" }));
@@ -2568,6 +2669,7 @@
     if (focus) {
       const again = [...document.querySelectorAll("#queuePanel [data-fk]")].find(b => b.dataset.fk === focus && !b.disabled);
       if (again) again.focus();
+      else refocus($("queuePauseBtn"));  // removed, or Clear finished has nothing left: not on to the page
     }
   }
   $("queuePauseBtn").addEventListener("click", () => queueAction(queue.paused ? "resume" : "pause"));
@@ -2816,6 +2918,7 @@
       forget.addEventListener("click", async () => {
         if (!confirm(`Forget the saved sign-in for ${s.site}?`)) return;
         setError($("signinError"), "");
+        const at = [...$("signinList").querySelectorAll("button")].indexOf(forget);
         forget.disabled = true;
         try {
           await api("/api/signins/forget", { method: "POST", body: JSON.stringify({ site: s.site }) });
@@ -2827,6 +2930,8 @@
         }
         await loadSignins();
         checkSignin();
+        const left = $("signinList").querySelectorAll("button");  // on to the one that moved up
+        refocus(left[Math.min(at, left.length - 1)] || $("signinUrl"));
       });
       row.append(info, forget);
       return row;
@@ -2835,6 +2940,7 @@
 
   async function signinAction(path, body, button) {
     setError($("signinError"), "");
+    const had = document.activeElement === button;
     button.disabled = true;
     let started = false;
     try {
@@ -2852,6 +2958,9 @@
     }
     await refreshSigninState();
     if (!path.endsWith("/start")) { await loadSignins(); checkSignin(); }
+    // the button pressed, else (turned off or hidden) the next one of this task
+    const to = [button, $("signinSaveBtn"), $("signinUrl")].find(b => !b.disabled && b.getClientRects().length);
+    if (had && to) refocus(to);
   }
   $("signinStartBtn").addEventListener("click", () => {
     const url = $("signinUrl").value.trim();
@@ -2939,7 +3048,10 @@
   $("exCrop").addEventListener("change", refreshEstimate);
   $("exLeaveOut").addEventListener("change", refreshEstimate);
 
+  // Read once: after that the window holds what was typed in it, closed and opened again.
+  let exSettingsRead = false;
   async function loadExportSettings() {
+    if (exSettingsRead) return;
     try {
       const s = await api("/api/export-settings");
       defaultPrompt = s.default_caption_prompt || "";
@@ -2950,6 +3062,7 @@
       $("exCrop").checked = !!s.crop_square;
       $("exRecord").checked = !!s.record_sources;
       $("exPrompt").value = s.caption_prompt || defaultPrompt;
+      exSettingsRead = true;
     } catch { /* the form keeps its defaults */ }
   }
 
@@ -2987,11 +3100,11 @@
   $("exPromptReset").addEventListener("click", () => { $("exPrompt").value = defaultPrompt; });
   wirePicker("exBrowse", "exTarget", "exError");
 
-  // The left-out list of a finished export of several searches: offered then, and asked for when it is opened.
+  // The left-out list of a finished export: offered then, and asked for when it is opened.
   let exLeftRead = null;  // the export whose list is on screen (or on its way)
-  function paintLeftOut(j, several) {
+  function paintLeftOut(j) {
     const box = $("exLeftBox");
-    const on = several && !exActive(j.status) && j.left_out > 0;
+    const on = !exActive(j.status) && j.left_out > 0;
     const id = on ? j.id : "";
     if ((box.dataset.job || "") !== id) {
       box.dataset.job = id;
@@ -3059,7 +3172,7 @@
       $("exStatus").textContent = `${j.done} of ${total} done · ${j.written} written · skipped: ${sk.small || 0} small, ` +
         `${sk.refused || 0} refused, ${sk.failed || 0} failed`;
     }
-    paintLeftOut(j, several);
+    paintLeftOut(j);
     $("exMessage").textContent = j.message || "";
     // a Cancel button that was pressed is disabled, and the browser may have taken the focus from it by now
     const lost = [$("exCancel"), $("exportDialog"), document.body].includes(document.activeElement);
@@ -3101,6 +3214,7 @@
     if (opts.resize_long_edge !== null && !(opts.resize_long_edge >= 64 && opts.resize_long_edge <= 16384)) {
       setError($("exError"), "Resize long edge to a value from 64 to 16384, or leave it empty."); return;
     }
+    const had = $("exportDialog").contains(document.activeElement);
     $("exStart").disabled = true;
     try {
       let r;
@@ -3138,6 +3252,7 @@
       if (ctx === exCtx) setError($("exError"), e.message);  // else the window was opened for something else meanwhile
     } finally {
       $("exStart").disabled = false;
+      if (had && $("exportDialog").open) refocus($("exStart"));  // refused: not on to the page behind
     }
   });
   $("exCancel").addEventListener("click", async () => {
@@ -3160,6 +3275,7 @@
   $("sendBtn").addEventListener("click", async () => {
     const name = view.name;
     if (!name) return;
+    const had = document.activeElement === $("sendBtn");
     $("sendBtn").disabled = true;
     sendSay("Asking the launcher…");
     try {
@@ -3173,20 +3289,25 @@
       sendSay(`Couldn't send: ${e.message}`);
     } finally {
       $("sendBtn").disabled = false;
+      if (had) refocus($("sendBtn"));
     }
   });
 
   async function rerunNew(it, btn) {
     show($("historyError"), false);
+    const had = document.activeElement === btn;
+    let watched = false;
     btn.disabled = true;
     try {
       const r = await api(`/api/history/${encodeURIComponent(it.id)}/rerun-new`, { method: "POST" });
-      await watchRun(r.run_id);
+      watched = await watchRun(r.run_id);
+      if (watched) focusRun = had;  // on to its Pause once that is there
     } catch (e) {
       $("historyError").textContent = `Couldn't start it: ${e.message}`;
       show($("historyError"), true);
     } finally {
       btn.disabled = false;
+      if (had && !watched) refocus(btn.isConnected ? btn : $("historyRefresh"));
     }
   }
 
@@ -3212,6 +3333,7 @@
   // A Browse button: the PC's own folder picker, into a text box.
   function wirePicker(buttonId, inputId, errorId) {
     $(buttonId).addEventListener("click", async () => {
+      const had = document.activeElement === $(buttonId);
       $(buttonId).disabled = true;
       try {
         const r = await api("/api/pick-folder", { method: "POST" });
@@ -3220,6 +3342,7 @@
         setError($(errorId), `${e.message} Type or paste the folder path instead.`);
       } finally {
         $(buttonId).disabled = false;
+        if (had) refocus($(buttonId));
       }
     });
   }
@@ -3262,7 +3385,7 @@
       const info = el("div", { class: "hinfo" });
       info.append(el("b", {}, whatText(it)), el("span", { class: "hint" }, ` in ${where(it)}`),
                   el("div", { class: "hint" }, `${when} · ${it.matches} match${it.matches === 1 ? "" : "es"}`));
-      const pill = el("span", { class: `pill ${it.status}` }, HISTORY_STATUS[it.status] || it.status);
+      const pill = paintPill(el("span"), it.status, HISTORY_STATUS[it.status] || it.status);
       const btn = el("button", {}, "View");
       btn.addEventListener("click", () => openHistory(it));
       const btns = el("div", { class: "hbtns" });
