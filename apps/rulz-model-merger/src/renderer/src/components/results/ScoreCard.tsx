@@ -68,6 +68,7 @@ export function ScoreCard({ job }: { job: GridJob }) {
       </div>
 
       {ref && action && !running && action.disabled && <p className="mt-3 text-xs text-muted">{action.disabled}</p>}
+      {ref && action && !running && !action.disabled && action.rerenderDisabled && <p className="mt-3 text-xs text-muted">Render again is off: {action.rerenderDisabled}</p>}
       {ref?.kind === 'pureA' && <p className="mt-3 text-xs text-muted">{PURE_A_NOTE}</p>}
       {ref && action && !running && action.note && <p className="mt-3 text-xs text-muted">{action.note}</p>}
 
