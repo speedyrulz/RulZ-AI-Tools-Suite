@@ -37,7 +37,7 @@ Since 0.18.0, the **Reverse engineering** button in the top bar (and a card on a
 - **Practice**: the RE training kit's tasks, with how often each was tried and solved.
   - Filter by family or by **Not solved yet**.
   - **Start** has the Suite copy the task's program into a fresh work folder.
-  - When the agent finishes, its `ANSWER:` line is checked, and ✅ or ❌ (with the right answer) shows in the chat.
+  - When the agent finishes, its `ANSWER:` line is checked, and the chat says whether it was solved or failed (with the right answer).
   - Since 0.22.0 this tab also has the kit folder, family tiles, batch runs and a scoreboard; see [below](#practice-tasks-and-batch-runs).
 - **Done**: every RE session the Suite knows, both its own chats and other apps' tasks, with kind, grade, source and tool rounds. Filter by grade.
 

@@ -121,7 +121,7 @@ The project's name is at the top, with the model in use underneath it. Tap the m
 
 **Message actions** (0.15.0): the ⋮ button beside a message, or pressing and holding it, opens a sheet. **Copy** puts its text on the phone's clipboard. **Delete** asks first; deleting a request also deletes your notes and the replies to it, and a request that changed files must be undone first. On your latest request, when no task runs, **Run again** and **Edit and run again** first undo that task's file changes, then run it again. Since 0.28.4 the back button keeps a request you were editing and goes to the menu. Delete, Run again and Edit need RulZ Coding Agent 0.12.0; Copy works with any version. See [Working with messages](Coding-Agent-Projects-and-Tasks#working-with-messages).
 
-**Quick prompts** (0.15.0): a row of chips above the message box. **Save** keeps what you typed; tap a chip to put its text in the box (on a new line when the box already has text; nothing is sent). Press and hold a chip, or turn on the pencil, to edit or delete it. One list of up to 30, kept on the phone for every project and computer.
+**Quick prompts** (0.15.0): a row of chips above the message box. **Save** keeps what you typed; tap a chip to put its text in the box (on a new line when the box already has text; nothing is sent). Press and hold a chip, or turn on the pencil, to edit or delete it (**Undo** brings a deleted one back). One list of up to 30, kept on the phone for every project and computer.
 
 Above the message box a bar offers a [reload](Coding-Agent-Model-Settings#settings-per-mode) when the model runs with other settings than its Coding settings. Models on a rented computer are marked **On a rental**.
 
