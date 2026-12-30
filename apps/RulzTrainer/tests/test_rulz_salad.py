@@ -234,6 +234,19 @@ def test_what_stands_in_the_way_is_said(change, said):
         cloud.connect()
 
 
+@pytest.mark.parametrize("change", [{"boot": b"", "outer_error": b"Permission denied (publickey)."},
+                                    {"inner": b"", "inner_error": b"Permission denied (publickey)."}, {"fail": [http(401)]}])
+def test_a_refused_key_is_told_from_a_machine_that_is_not_ready(change):
+    cloud = Cloud()
+    vars(cloud).update(change)
+    with pytest.raises(salad.Refused):
+        cloud.connect()
+    cloud = Cloud(state="downloading")
+    with pytest.raises(salad.SaladError) as e:
+        cloud.connect()
+    assert not isinstance(e.value, salad.Refused)
+
+
 def test_an_ssh_that_hangs_or_is_missing_says_so():
     cloud = Cloud()
     for error, said in ((subprocess.TimeoutExpired("ssh", 1), "did not answer"), (FileNotFoundError(), "OpenSSH")):
@@ -329,7 +342,8 @@ def test_waiting_for_a_run_ends_when_its_machine_is_gone(cloud, monkeypatch, cap
     dropped_once(monkeypatch)
     monkeypatch.setattr(remote.time, "sleep", lambda s: pytest.fail("it waited on"))
     assert remote.main(["--instance", GROUP, "wait", "job"]) == 3
-    assert "another machine, with an empty disk" in capsys.readouterr().err
+    said = capsys.readouterr().err
+    assert "another machine, with an empty disk" in said and "bills until you stop it in the Portal" in said
 
 
 def test_connect_says_that_the_machine_is_another_one(cloud, monkeypatch, capsys):

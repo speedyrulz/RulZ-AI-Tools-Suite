@@ -43,7 +43,7 @@ function pythonReason(run) {
 function apiReason(text) {
   if (/\/asks\/[^\s'"]/.test(text) && /vast\.ai/.test(text)) return RENT
   // SaladCloud: a start, but also a new group that starts by itself, and replicas raised from 0. So every change but a stop.
-  if (/api\.salad\.com/.test(text) && !/\/stop\b/.test(text) && /\b(POST|PUT|PATCH)\b|\s(-d|--data\S*|--json|-body)\b/i.test(text)) return SALAD
+  if (/api\.salad\.com/.test(text) && (/\/(re)?start\b/.test(text) || !/\/stop\b/.test(text)) && /\b(POST|PUT|PATCH)\b|\s(-d|--data\S*|--json|-body)\b/i.test(text)) return SALAD
   if (/vast\.ai\S*\/instances\//.test(text) && /\bPUT\b/i.test(text) && /running/.test(text)) return RENT
   return ''
 }

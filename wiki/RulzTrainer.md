@@ -148,7 +148,8 @@ The newest versions in short. The boxes under the table hold the details and eve
   - Each release now also builds a ready-made image of the Trainer for SaladCloud (5.2 GB to download). It holds no models, keys
     or datasets, and nobody can connect to it without the key its owner sets.
   - `scripts/vast/rulz_remote.py --instance salad:GROUP` reaches a machine of a SaladCloud group that was started by hand: status,
-    upload, start, log and download. It checks that it talks to the machine SaladCloud names, and it never starts or stops one.
+    upload, start, log and download. It checks that it talks to the machine SaladCloud names, and it never starts or stops one:
+    **such a group bills until you stop it in SaladCloud's Portal**, also when its run has ended.
   - vast.ai works as before. SaladCloud's connections and downloads are kept in a folder of their own.
   - Tested in Docker and with a stand-in for SaladCloud's connection. Not yet tested on a real SaladCloud machine or with a GPU.
 - **5.35.1: fixes from a UI and UX audit.**

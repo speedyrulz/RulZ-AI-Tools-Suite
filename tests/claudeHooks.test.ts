@@ -50,6 +50,7 @@ describe('gpu-approval', () => {
     "curl -X POST https://api.salad.com/api/public/organizations/o/projects/p/containers/g/start -H 'Salad-Api-Key: k'",
     `curl https://api.salad.com/api/public/organizations/o/projects/p/containers -d '{"autostart_policy": true}'`,
     `curl -X PATCH https://api.salad.com/api/public/organizations/o/projects/p/containers/g --json '{"replicas": 1}'`,
+    "python -c \"import requests; b='https://api.salad.com/api/public/organizations/o/projects/p/containers/g'; requests.post(b+'/stop'); requests.post(b+'/start')\"",
     "python -c \"import requests; requests.post('https://api.salad.com/api/public/organizations/o/projects/p/containers/g/start')\"",
     "curl -s http://127.0.0.1:8188/prompt -d @w.json"
   ])('asks before: %s', (command) => expect(gpu(command)).toBe('ask'))

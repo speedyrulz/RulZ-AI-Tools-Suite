@@ -49,6 +49,10 @@ class SaladError(Exception):
     """No machine, or no safe way in. The message is safe to show: never the API key."""
 
 
+class Refused(SaladError):
+    """A key was refused: waiting does not help, and another machine would refuse it too."""
+
+
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     """urllib would send the API key along to wherever a redirect points."""
 
@@ -83,7 +87,7 @@ class Api:
                     raise SaladError("SaladCloud does not know this group (HTTP 404). Check its name, "
                                      "SALAD_ORGANIZATION and SALAD_PROJECT.") from None
                 if e.code in (401, 403):
-                    raise SaladError(f"SaladCloud refused the API key (HTTP {e.code}).") from None
+                    raise Refused(f"SaladCloud refused the API key (HTTP {e.code}).") from None
                 said = f"SaladCloud answered HTTP {e.code}"
                 if e.code != 429 and e.code < 500:
                     raise SaladError(said + ".") from None
@@ -249,8 +253,8 @@ def look(command: list[str], run) -> tuple[bytes, bytes]:
 def read_boot(out: bytes, err: bytes) -> dict:
     """The image's boot.json from an answer of SaladCloud's ssh (its exit status and its two outputs mean nothing)."""
     if b"Permission denied" in out + err:
-        raise SaladError("SaladCloud refused your ssh key. Save its public part in the Portal under SSH Keys (Ed25519 or "
-                         "RSA, one per user), or name the right key with --key.")
+        raise Refused("SaladCloud refused your ssh key. Save its public part in the Portal under SSH Keys (Ed25519 or "
+                      "RSA, one per user), or name the right key with --key.")
     found = re.search(rb"\{.*\}", out, re.S)
     try:
         boot = json.loads(found.group()) if found else None
@@ -320,9 +324,10 @@ def find_connection(wanted: str, key: str | None, api: Api | None = None, run=ru
         out, err = look(ssh_command(conn, key, first=first) + ["echo rulz-ok"], run)
         conn["disk"] = disk_name(first)
         if b"rulz-ok" not in out or not conn["disk"]:
+            denied = b"Permission denied" in err
             why = "it refused the key. RULZ_PUBKEY in the group must be the public part of the key you use" \
-                if b"Permission denied" in err else (err.decode("utf-8", "replace").strip()[-200:] or "no answer")
-            raise SaladError(f"The machine's own ssh did not let this PC in: {why}.")
+                if denied else (err.decode("utf-8", "replace").strip()[-200:] or "no answer")
+            raise (Refused if denied else SaladError)(f"The machine's own ssh did not let this PC in: {why}.")
         os.replace(first, known_file(conn, "inner"))
     finally:
         first.unlink(missing_ok=True)
