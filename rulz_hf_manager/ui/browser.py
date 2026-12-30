@@ -538,7 +538,7 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
                                                                                ui.notify('Copied id'))) \
                                 .props('flat round dense size=sm aria-label="Copy id"').tooltip('Copy id')
                         badges = ui.row().classes('items-center gap-1')
-                with ui.row().classes('items-center gap-1 no-wrap ml-auto'):
+                with ui.row().classes('items-center gap-1 no-wrap ml-auto rz-repo-actions'):
                     if not is_bucket:
                         branch_select = ui.select([fs.revision or 'main'], value=fs.revision or 'main',
                                                   label='Branch').props('outlined dense options-dense').classes('w-40')

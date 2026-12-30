@@ -30,7 +30,8 @@ async def dashboard_page() -> None:
                     .props('outlined dense').classes('w-64')
                 ns_select.tooltip('Your account and organizations. Type any username to browse their public repos.')
                 kind_toggle = ui.toggle({'all': 'All', **{k: hub.KIND_LABEL[k] + 's' for k in hub.KINDS}},
-                                        value='all').props('no-caps rounded unelevated toggle-color=primary')
+                                        value='all').props('no-caps rounded unelevated toggle-color=primary') \
+                    .classes('rz-kind-toggle')
                 search = ui.input(placeholder='Filter by name...').props('outlined dense clearable') \
                     .classes('w-60').style('flex: 999 1 150px; max-width: 240px')  # it gives way to Actions beside it
                 with search.add_slot('prepend'):

@@ -2143,7 +2143,7 @@ async def vast_page() -> None:
 
         # ------------------------------------------------------------------ command prompt
         with ui.card().classes('rulz-card w-full p-5 gap-3') as prompt_card:
-            with ui.row().classes('w-full items-center gap-3 no-wrap'):
+            with ui.row().classes('w-full items-center gap-3 no-wrap rz-prompt-head'):
                 ui.icon('terminal').classes('rz-sec-icon')
                 ui.label('Command prompt').classes('rz-title')
                 ui.space()
