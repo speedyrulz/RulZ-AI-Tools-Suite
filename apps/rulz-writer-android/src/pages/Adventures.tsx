@@ -167,7 +167,7 @@ export function Adventures() {
         }
       >
         <div className="px-4 pb-4">
-          <Input aria-label="Title" value={title} onChange={(e) => setTitle(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && saveName()} />
+          <Input aria-label="Title" value={title} onChange={(e) => setTitle(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && !e.nativeEvent.isComposing && saveName()} />
         </div>
       </Sheet>
     </div>

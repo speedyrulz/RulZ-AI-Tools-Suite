@@ -294,7 +294,10 @@ describe('S17, S18, S19, S20, R2: adventures and new entries', () => {
     const rename = elements(page.draw()).find((e) => e.props.label === 'Rename Library')
     expect(rename.props.children.type).toBe(Pencil)
     rename.props.onClick()
-    byLabel(page.draw(), 'Title').props.onKeyDown({ key: 'Enter' })
+    // Enter that only accepts a suggestion of the keyboard is not the end of the name.
+    byLabel(page.draw(), 'Title').props.onKeyDown({ key: 'Enter', nativeEvent: { isComposing: true } })
+    expect(update).not.toHaveBeenCalled()
+    byLabel(page.draw(), 'Title').props.onKeyDown({ key: 'Enter', nativeEvent: { isComposing: false } })
     expect(update).toHaveBeenCalledWith('a', { title: 'Library' })
   })
   it('New adventure says what Start still needs', () => {
@@ -314,9 +317,11 @@ describe('S17, S18, S19, S20, R2: adventures and new entries', () => {
     const form = mount(sheet.type, { ...sheet.props, open: true })
     const box = (): any => elements(form.draw()).find((e) => e.type === Input)
     box().props.onChange({ target: { value: 'Mara' } })
-    box().props.onKeyDown({ key: 'Enter' })
+    box().props.onKeyDown({ key: 'Enter', nativeEvent: { isComposing: true } })
+    expect(made).not.toHaveBeenCalled()
+    box().props.onKeyDown({ key: 'Enter', nativeEvent: { isComposing: false } })
     // A second press while the first is on its way makes no second entry.
-    box().props.onKeyDown({ key: 'Enter' })
+    box().props.onKeyDown({ key: 'Enter', nativeEvent: { isComposing: false } })
     expect(made).toHaveBeenCalledTimes(1)
   })
 })

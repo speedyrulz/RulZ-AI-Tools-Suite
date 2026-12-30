@@ -108,7 +108,7 @@ function NewEntrySheet({ open, onOpenChange, onCreated }: { open: boolean; onOpe
     >
       <div className="space-y-4 px-4 pb-4">
         <Field label="Name">
-          <Input autoFocus value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && void create()} placeholder="Mara Venn" />
+          <Input autoFocus value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && !e.nativeEvent.isComposing && void create()} placeholder="Mara Venn" />
         </Field>
         <Field label="Kind">
           <Select value={kind} onChange={(e) => setKind(e.target.value as BibleKind)}>
