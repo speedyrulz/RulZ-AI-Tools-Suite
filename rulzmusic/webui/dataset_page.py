@@ -25,7 +25,6 @@ from .widgets import card, folder_input, page_title
 
 ROWS_SHOWN = 100
 DUPLICATES_SHOWN = 20
-SONG_GRID_STYLE = "grid-template-columns: minmax(120px, 2fr) 56px minmax(80px, 3fr) 64px 96px 118px 96px 84px"
 
 
 def encode_config_text(form: dict, dataset_dir: str, out_dir: str, hf_cache_dir: str = "") -> str:
@@ -152,7 +151,8 @@ def build() -> None:
                 prep_badge = StatusBadge("none")
                 prep_state = ui.label("").classes("text-sm rz-num rulz-muted")
             prep_status_row.set_visibility(False)
-            prep_bar = ui.linear_progress(value=0, show_value=False).props("rounded size=8px")
+            prep_bar = ui.linear_progress(value=0, show_value=False) \
+                    .props('rounded size=8px aria-label="Preparation progress"')
             prep_bar.set_visibility(False)
             prep_note = ui.label("").classes("text-sm rz-warn")
 
@@ -180,7 +180,7 @@ def build() -> None:
                 count = ui.label("").classes("rz-hint")
                 ui.space()
                 held_out_info = ui.label("").classes("text-sm rulz-muted rz-num").mark("held-out-summary")
-            with ui.row().classes("rz-song-head rz-song-cols").style(SONG_GRID_STYLE):
+            with ui.row().classes("rz-song-head rz-song-cols"):
                 for head in ("File", "Length", "Caption", "Lyrics", "BPM / key", "Prepared", "Held out", "Exclude"):
                     ui.label(head)
             container = ui.column().classes("w-full gap-0")
@@ -366,7 +366,7 @@ def build() -> None:
             data["current_fns"][row["rel"]] = mine
             with ui.expansion().props("dense").classes("rz-song w-full") as exp:
                 with exp.add_slot("header"):
-                    with ui.element("div").classes("rz-song-head").style(SONG_GRID_STYLE):
+                    with ui.element("div").classes("rz-song-head"):
                         heads["rel"] = ui.label(row["rel"]).classes("rulz-mono")
                         heads["len"] = ui.label(dataset.fmt_clock(row["duration"])).classes("rz-num rulz-muted")
                         heads["caption"] = ui.label("").classes("rulz-muted")

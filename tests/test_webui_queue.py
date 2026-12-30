@@ -753,6 +753,8 @@ async def test_add_on_the_train_page_while_a_run_trains_then_use_the_card(env, m
         user.find(marker="queue-pause").click()
         assert await wait_until(lambda: not env.q.view()["paused"])
         user.find(marker="queue-remove-one-2").click()
+        await user.should_see("Remove one-2 from the queue?", retries=40)
+        user.find(marker="confirm-ok").click()
         assert await wait_until(lambda: list(env.states()) == ["one"])
         user.find(marker="queue-other-gpu").click()
         assert await wait_until(lambda: env.q.view()["other_gpu"])
