@@ -2,9 +2,11 @@
 // "fit unknown" said as it is), then all offers with the schema-driven filters in a side panel (a sheet on a phone); the
 // rent confirm shows price, disk, credit hours, warnings and the ssh key before anything is sent.
 import { useCallback, useEffect, useRef, useState } from 'react'
+import type { RefObject } from 'react'
 import * as I from './icons'
 import { ApiError } from './api'
-import { CheckBox, Dialog } from './ui'
+import { CheckBox, Dialog, useModal } from './ui'
+import { useMedia, PHONE_QUERY } from './useMedia'
 import { toast } from './toast'
 import { useKept } from './kept'
 import {
@@ -143,12 +145,22 @@ function Control({ def, value, onChange, cat }: { def: FilterDef; value: unknown
   )
 }
 
-function FiltersPanel(props: { schema: FiltersAnswer; values: FilterValues; onChange: (v: FilterValues) => void; onSearch: () => void; onSave: () => void; disabled: boolean; open: boolean; onClose: () => void }) {
+/** While it is there, the filters are a modal (see useModal): a part of its own, because a hook cannot be switched on and off. */
+function SheetModal({ box, onClose }: { box: RefObject<HTMLElement | null>; onClose: () => void }) {
+  useModal(box, onClose)
+  return null
+}
+
+/** Beside the offers on a wide page; on a phone a sheet over the page, which behaves as a dialog. */
+export function FiltersPanel(props: { schema: FiltersAnswer; values: FilterValues; onChange: (v: FilterValues) => void; onSearch: () => void; onSave: () => void; disabled: boolean; open: boolean; onClose: () => void }) {
   const { schema, values } = props
   const groups = groupFilters(schema.filters, schema.groups)
   const n = changedCount(schema.filters, values, schema.defaults)
+  const box = useRef<HTMLElement>(null)
+  const sheet = useMedia(PHONE_QUERY) && props.open
   return (
-    <aside className="gp-filters" data-open={props.open || undefined} aria-label="Filters">
+    <aside className="gp-filters" data-open={props.open || undefined} aria-label="Filters" ref={box} role={sheet ? 'dialog' : undefined} aria-modal={sheet || undefined}>
+      {sheet && <SheetModal box={box} onClose={props.onClose} />}
       <div className="gp-filters__h">
         <b>Filters</b>{n > 0 && <span className="rz-badge rz-badge--sm">{n} changed</span>}
         <span className="grow" />

@@ -44,6 +44,6 @@ describe('the badge of a best file', () => {
 
 describe('the bars of the GPUs cards', () => {
   it('give their fill a width (an inline fill has none)', () => {
-    expect(css('gpus.css')).toMatch(/\.gp-run__bar > \.rz-progress__fill,\s*\.gp-send__bar > \.rz-progress__fill \{[^}]*display: block/)
+    expect(css('gpus.css')).toMatch(/\.gp-run__bar > \.rz-progress__fill,\s*\.gp-send__bar > \.rz-progress__fill, \.gp-disk__bar > \.rz-progress__fill \{[^}]*display: block/)
   })
 })

@@ -82,6 +82,7 @@ The newest versions in short. The boxes under the table hold the details and eve
 
 | Version | What changed |
 | --- | --- |
+| 5.35.3 | Three fixes to the screens: the disk bar on GPUs shows how full the disk is, the filters of Rent work with the keyboard on a phone, and Runs shows Best likeness in full on a tablet. |
 | 5.35.2 | The classic UI: after you answer a question with the keyboard, the focus is back on the button that asked it instead of at the top of the page. |
 | 5.35.1 | Fixes to the screens: removing a waiting run asks first, the keyboard keeps its place when a page changes, and colours that said the wrong thing. |
 | 5.35.0 | **Workflows: a rented machine that is far too slow is replaced.** A training no longer uses up its paid hours on the download of the model. |
@@ -142,6 +143,12 @@ The newest versions in short. The boxes under the table hold the details and eve
 
 <details><summary>Details of 5.x and 4.170</summary>
 
+- **5.35.3: three fixes to the screens.**
+  - GPUs: the disk bar under This PC was always empty. It now fills as far as the disk is used.
+  - GPUs > Rent on a phone: the filters take the keyboard focus and keep it, Escape closes them, and the focus goes back to the Filters button.
+  - Runs in a window between 700 and 900 pixels wide: Best likeness and the queue's Clear button are no longer cut off. A waiting run's
+    buttons stand two by two there, and below 820 pixels the progress ring makes room (the percent stays).
+  - Checked in a browser with made-up runs, not on a real phone or tablet.
 - **5.35.1: fixes from a UI and UX audit.**
   - Removing one waiting run, from this PC's queue or the Fleet queue, asks first. It was gone at one click before.
   - A page opens at its top, and the keyboard goes on from it. The browser tab no longer keeps the name of a run you left.
