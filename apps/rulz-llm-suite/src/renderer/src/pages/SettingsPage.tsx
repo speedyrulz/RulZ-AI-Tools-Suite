@@ -41,9 +41,16 @@ const SECTIONS = [
 ] as const
 type SectionId = (typeof SECTIONS)[number][0]
 
+/** The "On this page" buttons: scrolls there and takes the focus along, so the next Tab goes on inside the section. */
+export function jumpToSection(id: string): void {
+  const section = document.getElementById(`settings-${id}`)
+  section?.scrollIntoView({ block: 'start' })
+  section?.focus({ preventScroll: true })
+}
+
 function Card({ id, title, description, children }: { id: SectionId; title: string; description?: string; children: ReactNode }) {
   return (
-    <section id={`settings-${id}`} aria-labelledby={`settings-${id}-title`} className="scroll-mt-4 rounded-xl border border-border bg-panel p-5">
+    <section id={`settings-${id}`} tabIndex={-1} aria-labelledby={`settings-${id}-title`} className="scroll-mt-4 rounded-xl border border-border bg-panel p-5">
       <h2 id={`settings-${id}-title`} className="font-[family-name:var(--font-display)] text-sm font-semibold">
         {title}
       </h2>
@@ -94,7 +101,7 @@ export function SettingsPage() {
               <button
                 key={id}
                 type="button"
-                onClick={() => document.getElementById(`settings-${id}`)?.scrollIntoView({ block: 'start' })}
+                onClick={() => jumpToSection(id)}
                 className="h-7 rounded-full border border-border px-2.5 text-xs text-muted hover:border-border-strong hover:bg-hover hover:text-text"
               >
                 {title}

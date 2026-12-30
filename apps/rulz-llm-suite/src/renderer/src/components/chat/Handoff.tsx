@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react'
+import { runningPercent } from '../../lib/format'
 import { HANDOFF_THRESHOLD, useChat } from '../../stores/chat'
 import { useModels } from '../../stores/models'
 import { Button, Dialog, ProgressBar } from '../ui'
@@ -100,7 +101,7 @@ export function HandoffDialogs() {
           {handoff?.status === 'error' && <div className="rounded-md border border-danger/40 bg-danger/10 p-2 text-xs whitespace-pre-wrap text-danger">{handoff.error}</div>}
           {handoff?.promptProgress !== null && handoff?.promptProgress !== undefined && (
             <div className="flex items-center gap-2 text-xs text-muted">
-              Reading the chat… {Math.round(handoff.promptProgress * 100)}%
+              Reading the chat… {runningPercent(handoff.promptProgress)}%
               <ProgressBar value={handoff.promptProgress} className="flex-1" />
             </div>
           )}

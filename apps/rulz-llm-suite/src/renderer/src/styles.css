@@ -15,6 +15,9 @@
   --faint: #68696f;
   --accent: #ed000d;
   --accent-hover: #c8000b;
+  /* Behind white text on a hovered red button. */
+  --accent-fill-hover: #c8000b;
+  --ok-text: #166534;
   --accent-soft: rgb(237 0 13 / 0.08);
   --accent-fg: #ffffff;
   --danger: #d4161c;
@@ -50,6 +53,8 @@
   --faint: #82828c;
   --accent: #ed000d;
   --accent-hover: #ff2633;
+  --accent-fill-hover: #cd010c;
+  --ok-text: #86efac;
   --accent-soft: rgb(237 0 13 / 0.13);
   --accent-fg: #ffffff;
   --danger: #ff5a5f;
@@ -84,6 +89,8 @@
   --color-faint: var(--faint);
   --color-accent: var(--accent);
   --color-accent-hover: var(--accent-hover);
+  --color-accent-fill-hover: var(--accent-fill-hover);
+  --color-ok-text: var(--ok-text);
   --color-track: var(--track);
   --color-accent-soft: var(--accent-soft);
   --color-accent-fg: var(--accent-fg);
@@ -321,6 +328,11 @@ select {
   overflow-y: hidden;
 }
 
+/* A dialog covers the message box and has its own buttons at the bottom: toasts go back to the corner (App.tsx). */
+body:has([role='dialog']) {
+  --composer-height: 0px;
+}
+
 /* ---------- Code highlighting (highlight.js classes) ---------- */
 .hljs {
   color: var(--text);
@@ -334,7 +346,7 @@ select {
 .hljs-selector-tag,
 .hljs-literal,
 .hljs-doctag {
-  color: #c026d3;
+  color: #a21caf;
 }
 .hljs-string,
 .hljs-regexp,

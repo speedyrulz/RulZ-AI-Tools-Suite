@@ -22,6 +22,20 @@ export type VerdictEntry = { status: 'loading' } | { status: 'ready'; verdict: D
 /** The download entries that are not finished (waiting, running, paused, verifying, failed). */
 export const isActiveDownload = (d: Pick<DiscoverDownload, 'state'>): boolean => d.state !== 'done' && d.state !== 'cancelled'
 
+const SUMMARY_WORDS: [string, DiscoverDownload['state'][]][] = [
+  ['running', ['downloading', 'verifying']],
+  ['paused', ['paused']],
+  ['failed', ['failed']],
+  ['queued', ['queued']]
+]
+
+/** "2 running, 1 paused": the unfinished downloads by what each is doing. */
+export const downloadSummary = (downloads: Pick<DiscoverDownload, 'state'>[]): string =>
+  SUMMARY_WORDS.map(([word, states]) => [downloads.filter((d) => states.includes(d.state)).length, word])
+    .filter(([n]) => n)
+    .map(([n, word]) => `${n} ${word}`)
+    .join(', ')
+
 interface DiscoverStore {
   // Search
   query: string

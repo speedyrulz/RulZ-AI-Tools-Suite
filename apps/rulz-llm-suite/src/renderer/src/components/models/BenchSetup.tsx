@@ -237,7 +237,7 @@ export function BenchSetup({ model }: { model: ModelEntry }) {
         <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-[12.5px]">
           <span className="flex items-center gap-1.5">
             Prompt length
-            <Select className="h-7.5 w-28 text-xs" value={form.promptTokens} onChange={(e) => set('promptTokens', Number(e.target.value))}>
+            <Select aria-label="Prompt length" className="h-7.5 w-28 text-xs" value={form.promptTokens} onChange={(e) => set('promptTokens', Number(e.target.value))}>
               {[...new Set<number>([...BENCH_PROMPT_TOKENS, form.promptTokens])].sort((a, b) => a - b).map((n) => (
                 <option key={n} value={n}>
                   {n} tokens
@@ -247,11 +247,11 @@ export function BenchSetup({ model }: { model: ModelEntry }) {
           </span>
           <span className="flex items-center gap-1.5">
             Generated tokens
-            <NumberInput className="w-20" value={form.genTokens} min={8} max={4096} onChange={(v) => set('genTokens', v ?? form.genTokens)} />
+            <NumberInput aria-label="Generated tokens" className="w-20" value={form.genTokens} min={8} max={4096} onChange={(v) => set('genTokens', v ?? form.genTokens)} />
           </span>
           <span className="flex items-center gap-1.5">
             Repeats
-            <NumberInput className="w-14" value={form.repeats} min={1} max={10} onChange={(v) => set('repeats', v ?? form.repeats)} />
+            <NumberInput aria-label="Repeats" className="w-14" value={form.repeats} min={1} max={10} onChange={(v) => set('repeats', v ?? form.repeats)} />
           </span>
           <label className="flex items-center gap-1.5">
             <Switch checked={form.skipLikelyOom} onCheckedChange={(v) => set('skipLikelyOom', v)} /> Skip combinations the estimate says won’t fit

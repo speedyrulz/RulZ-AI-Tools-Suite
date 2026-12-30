@@ -107,7 +107,7 @@ function NewRun() {
       <Field label="Name">
         <Input value={title} maxLength={120} placeholder="Customer replies, polite" onChange={(e) => setTitle(e.target.value)} />
       </Field>
-      <Field label="Inputs" hint={source ? `${rows.length.toLocaleString()} rows from ${source.split(/[\\/]/).pop()} · columns: ${cols.join(', ')}` : `One input per line (${rows.length.toLocaleString()}), or import a .jsonl, .csv or .txt file. Use them in the prompt as {{input}}.`}>
+      <Field label="Inputs" hint={source ? `${rows.length.toLocaleString()} rows from ${source.split(/[\\/]/).pop()} · columns: ${cols.join(', ')}` : `One input per line (${rows.length.toLocaleString()} so far), or import a .jsonl, .csv or .txt file. Use them in the prompt as {{input}}.`}>
         {source ? (
           <div className="flex items-center gap-2 rounded-md border border-border px-3 py-2 text-xs">
             <span className="min-w-0 flex-1 truncate">{source}</span>
@@ -306,7 +306,7 @@ function RunView({ run }: { run: DatasetRun }) {
             ...judgeFilters(!!run.judge, outdated.size > 0, filter)
           ] as [Filter, string][]
         ).map(([k, label]) => (
-          <button key={k} onClick={() => setFilter(k)} className={cn('rounded px-2 py-1', filter === k ? 'bg-hover text-text' : 'text-muted hover:text-text')}>
+          <button key={k} aria-pressed={filter === k} onClick={() => setFilter(k)} className={cn('rounded px-2 py-1', filter === k ? 'bg-hover text-text' : 'text-muted hover:text-text')}>
             {label}
           </button>
         ))}

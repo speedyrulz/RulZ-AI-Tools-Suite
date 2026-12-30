@@ -17,7 +17,7 @@ export function stampLabel(stamp: string): string {
 }
 
 /** Snapshots of one file with a preview and Restore (a normal edit, saved with a snapshot of the text it replaces). */
-export function HistoryDialog({ path, open, onOpenChange }: { path: string; open: boolean; onOpenChange: (open: boolean) => void }) {
+export function HistoryDialog({ path, name, open, onOpenChange }: { path: string; name: string; open: boolean; onOpenChange: (open: boolean) => void }) {
   const folder = useNovel((s) => s.folder)
   const [items, setItems] = useState<NovelHistoryItem[] | null>(null)
   const [chosen, setChosen] = useState<NovelHistoryItem | null>(null)
@@ -58,7 +58,7 @@ export function HistoryDialog({ path, open, onOpenChange }: { path: string; open
         onOpenChange={onOpenChange}
         className="w-[min(820px,calc(100vw-32px))]"
         title="History"
-        description={`Earlier versions of ${path}. Restoring keeps the text it replaces in the history too.`}
+        description={`Earlier versions of ${name}. Restoring keeps the text it replaces in the history too.`}
         footer={
           <>
             <Button variant="ghost" onClick={() => onOpenChange(false)}>
@@ -82,7 +82,7 @@ export function HistoryDialog({ path, open, onOpenChange }: { path: string; open
                 className={`block w-full rounded-md px-2.5 py-1.5 text-left text-[13px] hover:bg-hover ${chosen?.snapshot === it.snapshot ? 'bg-hover text-text' : 'text-body'}`}
               >
                 <div>{stampLabel(it.stamp)}</div>
-                <div className="text-[11px] text-faint">{formatBytes(it.bytes)}</div>
+                <div className={`text-[11px] ${chosen?.snapshot === it.snapshot ? 'text-muted' : 'text-faint'}`}>{formatBytes(it.bytes)}</div>
               </button>
             ))}
           </div>

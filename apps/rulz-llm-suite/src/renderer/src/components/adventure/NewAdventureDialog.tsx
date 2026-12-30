@@ -3,10 +3,14 @@ import type { AdventureSetup, AdventureStarter } from '@shared/adventure'
 import type { NovelProjectSummary } from '@shared/novel'
 import { cleanSetup, emptySetup, LENGTH_LABELS, setupFromStarter, setupProblem } from '../../lib/adventure'
 import { loadDialogData, useAdventure } from '../../stores/adventure'
+import { ConfirmDialog } from '../remote/ConfirmDialog'
 import { Button, Dialog, Field, Input, NumberInput, Select, Textarea } from '../ui'
 import { Segmented } from './parts'
 
 type Tab = 'idea' | 'project'
+/** What the user writes; the rest of the form is a click to choose again. */
+const WRITTEN = ['title', 'genre', 'premise', 'character', 'tone'] as const
+
 type ModelOption = { id: string; name: string; loaded: boolean }
 
 export function NewAdventureDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
@@ -17,11 +21,16 @@ export function NewAdventureDialog({ open, onOpenChange }: { open: boolean; onOp
   const [models, setModels] = useState<ModelOption[]>([])
   const [projects, setProjects] = useState<NovelProjectSummary[]>([])
   const [busy, setBusy] = useState(false)
+  // The text the app itself put in the form (a starter idea, a project's title): closing loses nothing of the user's.
+  const [given, setGiven] = useState<AdventureSetup>(emptySetup)
+  const [asking, setAsking] = useState(false)
 
   useEffect(() => {
     if (!open) return
     setTab('idea')
     setForm(emptySetup())
+    setGiven(emptySetup())
+    setAsking(false)
     setFolder(null)
     setBusy(false)
     let alive = true
@@ -40,10 +49,25 @@ export function NewAdventureDialog({ open, onOpenChange }: { open: boolean; onOp
   const fromProject = tab === 'project'
   const problem = setupProblem(form, fromProject, folder)
 
+  const changed = WRITTEN.some((k) => form[k].trim() !== given[k].trim())
+
+  /** Fills in the form from the app's side. */
+  const give = (next: AdventureSetup): void => {
+    setForm(next)
+    if (!changed) setGiven(next)
+  }
+
   const pickProject = (f: string): void => {
     setFolder(f || null)
     const p = projects.find((x) => x.folder === f)
-    if (p && !form.title.trim()) patch({ title: p.title })
+    if (p && !form.title.trim()) give({ ...form, title: p.title })
+  }
+
+  /** Esc, a click outside, the X and Cancel: what was typed is not thrown away without a question. */
+  const leave = (): void => {
+    if (busy) return
+    if (changed) setAsking(true)
+    else onOpenChange(false)
   }
 
   const start = async (): Promise<void> => {
@@ -55,15 +79,16 @@ export function NewAdventureDialog({ open, onOpenChange }: { open: boolean; onOp
   }
 
   return (
+    <>
     <Dialog
       open={open}
-      onOpenChange={(v) => !busy && onOpenChange(v)}
+      onOpenChange={(v) => (v ? onOpenChange(v) : leave())}
       title="New adventure"
       className="w-[min(640px,calc(100vw-32px))]"
       footer={
         <>
           {problem && <span className="mr-auto self-center text-xs text-faint">{problem}</span>}
-          <Button variant="ghost" onClick={() => onOpenChange(false)} disabled={busy}>
+          <Button variant="ghost" onClick={leave} disabled={busy}>
             Cancel
           </Button>
           <Button variant="primary" disabled={!!problem || busy} title="Start (Ctrl+Enter)" onClick={() => void start()}>
@@ -109,7 +134,7 @@ export function NewAdventureDialog({ open, onOpenChange }: { open: boolean; onOp
               <div className="text-xs font-semibold text-faint">Starter ideas</div>
               <div className="flex flex-wrap gap-1.5">
                 {starters.map((s) => (
-                  <Button key={s.id} size="sm" variant="secondary" title="Fills in the form; you can change anything" onClick={() => setForm((f) => setupFromStarter(f, s))}>
+                  <Button key={s.id} size="sm" variant="secondary" title="Fills in the form; you can change anything" onClick={() => give(setupFromStarter(form, s))}>
                     {s.title}
                   </Button>
                 ))}
@@ -173,5 +198,19 @@ export function NewAdventureDialog({ open, onOpenChange }: { open: boolean; onOp
         </div>
       </div>
     </Dialog>
+    <ConfirmDialog
+      open={open && asking}
+      title="Discard your changes?"
+      lines={['What you typed for this adventure is not saved. If you go on, it is lost.']}
+      confirmLabel="Discard"
+      cancelLabel="Keep editing"
+      variant="danger"
+      onCancel={() => setAsking(false)}
+      onConfirm={() => {
+        setAsking(false)
+        onOpenChange(false)
+      }}
+    />
+    </>
   )
 }

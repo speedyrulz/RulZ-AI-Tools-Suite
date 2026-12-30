@@ -1,5 +1,5 @@
 import { LoaderCircle, Plus, Sparkles, Trash2, X } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import type { ReGenerateProgress, RePracticeInfo } from '@shared/types'
 import { Button, Field, Input, NumberInput, Select } from '../ui'
@@ -41,6 +41,13 @@ export function PracticeSets({
 }) {
   const [open, setOpen] = useState(false)
   const [removing, setRemoving] = useState(false)
+  // The form takes the focus when it opens; "New set…" gets it back when the form closes.
+  const newButton = useRef<HTMLButtonElement>(null)
+  const wasOpen = useRef(false)
+  useEffect(() => {
+    if (wasOpen.current && !open) newButton.current?.focus()
+    wasOpen.current = open
+  }, [open])
   const [removeBusy, setRemoveBusy] = useState(false)
   const current = info.sets.find((s) => s.id === setId)
 
@@ -59,7 +66,7 @@ export function PracticeSets({
             </Select>
           </>
         )}
-        <Button onClick={() => setOpen((v) => !v)} disabled={open}>
+        <Button ref={newButton} onClick={() => setOpen((v) => !v)} disabled={open}>
           <Plus size={14} /> New set…
         </Button>
         {current && current.id !== 'original' && (
@@ -180,7 +187,7 @@ function NewSetForm({ onClose, onDone }: { onClose: () => void; onDone: (info: R
       </div>
       <div className="grid gap-3 sm:grid-cols-[1fr_auto_auto]">
         <Field label="Label">
-          <Input value={label} maxLength={80} disabled={running} placeholder="e.g. Round 2" onChange={(e) => setLabel(e.target.value)} />
+          <Input autoFocus value={label} maxLength={80} disabled={running} placeholder="e.g. Round 2" onChange={(e) => setLabel(e.target.value)} />
         </Field>
         <Field label="Tasks per family">
           <NumberInput value={perFamily} onChange={setPerFamily} min={1} max={50} step={1} disabled={running} />

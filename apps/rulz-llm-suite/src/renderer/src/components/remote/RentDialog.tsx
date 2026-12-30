@@ -297,17 +297,19 @@ export function RentDialog({ state, onClose }: { state: RemoteState; onClose: ()
         ) : rows.length === 0 ? (
           <p className="py-6 text-center text-sm text-muted">No offer matches. Lower the video memory, reliability or download speed, or raise the price limit.</p>
         ) : (
-          <table className="w-full table-fixed text-[12px]">
-            <thead className="text-left text-[10.5px] tracking-wide text-faint uppercase">
+          /* overflow-x-auto: a narrower window scrolls the table instead of squeezing the GPU name away. */
+          <div className="overflow-x-auto">
+          <table className="w-full min-w-[940px] table-fixed text-[12px]">
+            <thead className="text-left text-xs tracking-wide text-faint uppercase">
               <tr>
                 <th className="py-1.5 font-medium">GPU</th>
-                <SortTh k="vram" sort={sort} onSort={sortBy} className="w-20">
+                <SortTh k="vram" sort={sort} onSort={sortBy} className="w-16">
                   VRAM
                 </SortTh>
-                <SortTh k="price" sort={sort} onSort={sortBy} className="w-20">
+                <SortTh k="price" sort={sort} onSort={sortBy} className="w-18">
                   $/hour
                 </SortTh>
-                <SortTh k="value" sort={sort} onSort={sortBy} className="w-28">
+                <SortTh k="value" sort={sort} onSort={sortBy} className="w-26">
                   DLPerf/$/hr
                 </SortTh>
                 <SortTh k="reliability" sort={sort} onSort={sortBy} className="w-20">
@@ -316,10 +318,10 @@ export function RentDialog({ state, onClose }: { state: RemoteState; onClose: ()
                 <SortTh k="down" sort={sort} onSort={sortBy} className="w-24">
                   Down Mbps
                 </SortTh>
-                <th className="w-28 py-1.5 font-medium">Traffic $/GB</th>
-                <th className="w-32 py-1.5 font-medium">Location</th>
-                <th className="w-16 py-1.5 font-medium">Max days</th>
-                <th className="w-44" />
+                <th className="w-24 py-1.5 font-medium">Traffic $/GB</th>
+                <th className="w-20 py-1.5 font-medium">Location</th>
+                <th className="w-14 py-1.5 font-medium">Max days</th>
+                <th className="w-52" />
               </tr>
             </thead>
             <tbody>
@@ -376,6 +378,7 @@ export function RentDialog({ state, onClose }: { state: RemoteState; onClose: ()
               ))}
             </tbody>
           </table>
+          </div>
         )}
         {ignoreNote && <p className="mt-2 text-xs text-warn">{ignoreNote}</p>}
         {found && found.hidden.length > 0 && (

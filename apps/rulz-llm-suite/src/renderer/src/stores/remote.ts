@@ -26,6 +26,8 @@ interface RemoteStore {
   /** Keys of the calls in flight (see callKey). */
   inflight: Record<string, true>
   init: () => Promise<void>
+  /** Reads the state again, for the page's "Try again" after the first read failed. */
+  reload: () => Promise<void>
   /** Runs a channel; the new state replaces the old. Null (after a toast) on failure or when the same call is already running. */
   run: <K extends RemoteStateChannel>(channel: K, ...args: Parameters<IpcInvoke[K]>) => Promise<RemoteState | null>
 }
@@ -46,6 +48,17 @@ export const useRemote = create<RemoteStore>((set, get) => ({
       toast.error(`Could not read the vast.ai state: ${errorMessage(e)}`)
     }
   }),
+
+  reload: async () => {
+    set({ loaded: false })
+    try {
+      const state = await invoke('remote:state')
+      set((s) => ({ ...newer(s.state, state), loaded: true }))
+    } catch (e) {
+      set({ loaded: true })
+      toast.error(`Could not read the vast.ai state: ${errorMessage(e)}`)
+    }
+  },
 
   run: async (channel, ...args) => {
     const key = callKey(channel, args)

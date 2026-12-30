@@ -2,7 +2,7 @@ import { ArrowUpFromLine, ChevronDown, Cpu, FileText, LoaderCircle, MemoryStick,
 import { isBasalt, isLlamaInstance } from '@shared/basalt'
 import { SAVING_CHATS_STAGE } from '@shared/defaults'
 import type { LoadedInstance } from '@shared/types'
-import { cn, formatBytes } from '../../lib/format'
+import { cn, formatBytes, runningPercent } from '../../lib/format'
 import { isDarkTheme, useApp } from '../../stores/app'
 import { useModels } from '../../stores/models'
 import { BasaltBadge } from '../models/BasaltBadge'
@@ -88,12 +88,12 @@ function InstanceChip({ inst, active }: { inst: LoadedInstance; active: boolean 
           {isBasalt(inst) && <BasaltBadge compact />}
         </span>
         {loading ? (
-          <span className="flex w-40 items-center gap-1.5 text-[10px] text-muted">
+          <span className="flex w-40 items-center gap-1.5 text-xs text-muted">
             <ProgressBar value={inst.progress} className="flex-1" />
-            {Math.round(inst.progress * 100)}%
+            {runningPercent(inst.progress)}%
           </span>
         ) : (
-          <span className="text-[10px] text-muted">
+          <span className="text-xs text-muted">
             {inst.status === 'stopping' ? (inst.cloud ? 'Disconnecting…' : inst.stage === SAVING_CHATS_STAGE ? `${SAVING_CHATS_STAGE}…` : 'Unloading…') : `${inst.cloud ? 'OpenRouter · ' : ''}${inst.contextLength ? `${inst.contextLength.toLocaleString()} ctx` : 'Ready'}${inst.hasVision ? ' · vision' : ''}${freed ? ' · VRAM freed' : ''}`}
           </span>
         )}

@@ -21,7 +21,7 @@ A cloud model is only used when you choose it. Closing your local model does not
 **The key**
 
 - It is kept encrypted for your Windows account. It is never read from an environment variable or another file, and only sent to openrouter.ai.
-- **Forget saved** removes the key from this app and disconnects the OpenRouter models.
+- **Forget saved** removes the key from this app and disconnects the OpenRouter models. It asks first.
 
 **The Account card**
 

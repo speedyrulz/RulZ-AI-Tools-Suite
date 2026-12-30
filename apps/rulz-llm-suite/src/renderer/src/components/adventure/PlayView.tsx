@@ -40,6 +40,11 @@ export function PlayView() {
   const [confirm, setConfirm] = useState<{ kind: 'choices' | 'delete'; id: string } | null>(null)
   const [typed, setTyped] = useState('')
   const scroller = useRef<HTMLDivElement>(null)
+  const back = useRef<HTMLButtonElement>(null)
+  // Opening an adventure takes away the button that was pressed.
+  useEffect(() => {
+    if (!document.activeElement || document.activeElement === document.body) back.current?.focus({ preventScroll: true })
+  }, [])
   const endRef = useRef<HTMLDivElement>(null)
   /** False while the reader has scrolled up from the end. */
   const pinned = useRef(true)
@@ -123,7 +128,7 @@ export function PlayView() {
   return (
     <div className="flex h-full flex-col">
       <header className="flex items-center gap-2 border-b border-border px-4 py-2">
-        <IconButton label="All adventures" onClick={() => store.close()}>
+        <IconButton ref={back} label="All adventures" onClick={() => store.close()}>
           <ArrowLeft size={17} />
         </IconButton>
         <h1 className="min-w-0 flex-1 truncate font-[family-name:var(--font-display)] text-[15px] font-semibold">{adv.setup.title}</h1>

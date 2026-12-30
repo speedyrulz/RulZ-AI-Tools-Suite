@@ -41,7 +41,7 @@ export function SlashMenu({ items, active, onPick, onHover }: { items: SavedProm
           </div>
         ))
       )}
-      <div className="border-t border-border px-3 py-1 text-[10px] text-faint">↑ ↓ to choose · Enter or Tab to use · Esc to close</div>
+      <div className="border-t border-border px-3 py-1 text-[11px] text-faint">↑ ↓ to choose · Enter or Tab to use · Esc to close</div>
     </div>
   )
 }
@@ -197,7 +197,7 @@ export function PromptLibraryDialog() {
         </>
       }
     >
-      <div className="flex h-[52vh] min-h-72 gap-4">
+      <div className="flex h-[52vh] min-h-72 gap-4 p-5">
         <div className="flex w-56 shrink-0 flex-col gap-2">
           <Button size="sm" onClick={() => leave(() => pick(null))}>
             <Plus size={13} /> New prompt

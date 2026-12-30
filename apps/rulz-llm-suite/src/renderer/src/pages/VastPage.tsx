@@ -20,8 +20,9 @@ export function VastPage() {
 
   if (!state) {
     return (
-      <div className="flex h-full items-center justify-center px-6 text-center text-sm text-muted">
-        {loaded ? 'The vast.ai state could not be read. Press Ctrl+9 again later, or restart the app.' : 'Reading the vast.ai state…'}
+      <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center text-sm text-muted">
+        {loaded ? 'The vast.ai state could not be read. Try again, or restart the app.' : 'Reading the vast.ai state…'}
+        {loaded && <Button onClick={() => void useRemote.getState().reload()}>Try again</Button>}
       </div>
     )
   }

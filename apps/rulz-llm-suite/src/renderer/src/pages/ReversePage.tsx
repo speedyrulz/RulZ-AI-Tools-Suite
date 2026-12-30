@@ -590,7 +590,7 @@ function TaskChips({ tasks, byTask }: { tasks: RePracticeInfo['tasks']; byTask: 
         const st = TASK_STATUS[r?.status ?? 'new']
         return (
           <Tooltip key={t.id} content={r ? `${st.label}, ${r.attempts} session${r.attempts === 1 ? '' : 's'}` : st.label}>
-            <span className={cn('rounded-md border px-1.5 py-0.5 font-mono text-[10.5px]', st.className)}>
+            <span className={cn('rounded-md border px-1.5 py-0.5 font-mono text-[11.5px]', st.className)}>
               {t.id}
               <span className="sr-only">: {st.label}</span>
             </span>
@@ -666,7 +666,7 @@ const SessionTr = memo(function SessionTr({
           <span className="truncate">{title}</span>
           {client && <Badge tone="accent">{client}</Badge>}
         </div>
-        <div className="truncate font-mono text-[10.5px] text-faint" title={target}>
+        <div className="truncate font-mono text-xs text-faint" title={target}>
           {target ? baseName(target) : ''} · {when}
         </div>
       </td>
@@ -798,7 +798,7 @@ function Sessions() {
       ) : (
         <div className="max-h-96 overflow-y-auto rounded-lg border border-border">
           <table className="w-full text-[12px]">
-            <thead className="sticky top-0 bg-panel-2 text-[10.5px] tracking-wide text-faint uppercase">
+            <thead className="sticky top-0 bg-panel-2 text-xs tracking-wide text-faint uppercase">
               <tr>
                 <th className="px-3 py-1.5 text-left font-medium">Session</th>
                 <th className="px-2 py-1.5 text-right font-medium">Recorded</th>
@@ -875,7 +875,7 @@ function Sessions() {
           <span className="flex items-center gap-1.5">
             Per practice task, at most
             <span className="w-16">
-              <NumberInput value={maxPerTask} min={0} max={100} onChange={(v) => setMaxPerTask(v ?? 0)} />
+              <NumberInput aria-label="Per practice task, at most" value={maxPerTask} min={0} max={100} onChange={(v) => setMaxPerTask(v ?? 0)} />
             </span>
           </span>
           {(models.size > 1 || skip.length > 0) && (
