@@ -255,6 +255,7 @@ At startup (if the update check is on) the launcher checks its own latest GitHub
 
 | Version | What changed |
 | --- | --- |
+| 1.65.4 | The pages of RulZ Image Organizer, Image Crawler, Image Grid, Image Tournament, Pose and Body Match and Workflow to Bucket Helper have the updated descriptions of their new versions. The launcher itself works as before. |
 | 1.65.3 | The pages of RulZ Music Trainer, LLM Trainer, Training Captioner, Clip Extractor, Image Preparer, HF Manager, Model Library and ComfyUI Launcher have the updated descriptions of their new versions. The launcher itself works as before. |
 | 1.65.2 | The page of RulZ File Manager has the updated description of its version 0.7.6. The launcher itself works as before. |
 | 1.65.1 | **Fixes from an audit of the screens and the keyboard use.** In a small window the name in the top bar no longer breaks over three lines, and the Workflows window uses its full width and no longer scrolls sideways on the review pages. The keyboard: the item you are on in a menu has a red ring, **Page Down** scrolls an app's page as soon as it opens, and the Help panel of Workflows can be scrolled. Each app on the home page is read out by its name, with its own Launch, Update and Install button. A click on the words of a setting turns its switch. The red button gets darker under the mouse, so its text stays readable, and nothing slides when Windows' animation effects are off. |
