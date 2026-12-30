@@ -16,6 +16,12 @@ dragged straight onto ComfyUI's page.
 
 ## Recent versions
 
+**0.9.4**: fixes from an audit of the screens. The app asks before quitting while a batch is running, because the matches you
+have not saved would be lost. In a small window the left column scrolls instead of drawing controls over each other, and
+the new look shows **Analyse** without scrolling. The keyboard goes along when **Analyse** turns into **Stop** and back, and
+lists show where you are. Messages about unreadable files, new libraries and removed folders are plainer, and screen
+readers hear what each result and batch row shows.
+
 **0.9.3**: a new install downloads about 175 MB less and takes about 460 MB less disk space, because parts of Qt that the
 app never used are left out. A copy you already have keeps what it has.
 

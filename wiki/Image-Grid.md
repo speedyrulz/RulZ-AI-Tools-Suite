@@ -63,6 +63,7 @@ it, and you can label the rows and columns ("Step 500", "Step 1000", "CFG 4"…)
 
 | Version | Highlights |
 | --- | --- |
+| **1.14.4** | Fixes from an audit of the screens. Pictures can be moved with the keyboard: **Alt+arrow keys**, or *Move* in the right-click menu. The new look fits its smallest window: the title, the zoom and **Add images** are no longer cut off. Hold the mouse over the status line to read all of it. Screen readers say the look choices, the text box of the edit dialogs and the title of each question. |
 | **1.14.3** | Internal clean-up from an audit: unused code removed. Nothing looks or works differently. |
 | **1.14.2** | Fixes from an audit of the screens. Pictures can be selected with the arrow keys, Home and End, and the Menu key or Shift+F10 opens their menu. In the old look every toolbar button stays in view in a narrow window, **Remove** is off until a picture is selected, and drop-downs show when they have the keyboard. Fields have names for screen readers. |
 | **1.14.1** | Fixes from an audit: with two windows open, each keeps the options you changed in the other one. **From folders** no longer makes a grid that is too big to save, and says what to choose instead. Large grids with several lines of text react faster. |
