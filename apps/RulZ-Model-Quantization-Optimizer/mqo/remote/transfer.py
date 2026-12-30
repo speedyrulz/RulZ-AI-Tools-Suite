@@ -43,13 +43,18 @@ def _known_size(job, workflow, remote_job, uploads, found):
     return size if size and not _makes_video(workflow) else None
 
 
-def _say_uploads(uploads):
+def _say_uploads(uploads, estimate=0.0, limit_h=math.inf):
     """The files that must go from this PC to the machine, and about how long that takes: a number of its own, not part
-    of the estimate, because nobody knows how fast this PC's connection is."""
+    of the estimate, because nobody knows how fast this PC's connection is. So it is also no reason to refuse the job,
+    but with the ``estimate`` it may not fit in the hours that the job's limits allow, and that is said."""
     size = sum(progress.file_bytes(local) for local, _ in uploads)
     if size:
         progress.step(f"to upload: {len(uploads)} file(s), {size} bytes, about {size * 8 / (UPLOAD_MBIT_S * 1e6) / 3600:.2f} "
                       f"hours at {UPLOAD_MBIT_S} Mbit/s (a guess)")
+        hours = size * 8 / (UPLOAD_MBIT_S * 1e6) / 3600
+        if hours + estimate > limit_h:
+            print(f"[mqo] warning: the upload may take {hours:.2f} hours and the job {estimate:.2f} hours, but the limits end it "
+                  f"after {limit_h:.2f} hours, finished or not", flush=True)
 
 
 def ssh_program(name, windows=os.name == "nt"):

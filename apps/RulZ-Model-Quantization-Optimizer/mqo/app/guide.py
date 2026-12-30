@@ -940,8 +940,9 @@ class _Check:
                 pass
         return found
 
-    def check_remote_time(self):
-        """Files to upload while the machine costs money, and whether the job is likely to fit in its most hours."""
+    def check_remote_time(self, price=None):
+        """Files to upload while the machine costs money, and whether the job is likely to fit in its limits. ``price``: the
+        most an hour costs, when that is known."""
         from ..remote import estimate
 
         uploads = self.uploads()
@@ -954,9 +955,14 @@ class _Check:
                                f"first: {names}. That is {_size_text(total)} in all, {_time_text(upload_h)} at "
                                f"{estimate.UPLOAD_MBIT_S} Mbit/s (a guess at your upload speed). {machine} costs money "
                                "meanwhile. A model that can be downloaded from Hugging Face or Civitai starts much sooner.")
-        limit = _obj(self.job.get("vast")).get("max_hours", 4)
+        vast = _obj(self.job.get("vast"))
+        limit, usd = vast.get("max_hours", 4), vast.get("max_total_usd")
         if type(limit) not in (int, float) or not limit > 0:
             return
+        said = f"Most hours is {limit:g}"
+        if all(type(n) in (int, float) and n > 0 for n in (usd, price)) and usd / price < limit:
+            limit = usd / price
+            said = f"The most in total, ${usd:g}, is used up in {_time_text(limit)} at ${price:.2f} an hour"
         model = self.model_file()
         if model is None and _obj(self.job.get("model")).get("source") == "local":
             model = _in_comfy(self.job, "diffusion_models", str(_obj(self.job.get("model")).get("name") or ""))
@@ -970,28 +976,28 @@ class _Check:
             return
         if limit < hours + upload_h:
             guess = "" if size else " This is a rough guess that is often too high: the size of the model is not known yet, or it makes video."
-            self.warn("where", f"Most hours is {limit:g}, but the job is expected to need {_time_text(hours)}"
+            self.warn("where", f"{said}, but the job is expected to need {_time_text(hours)}"
                                f"{f' and the upload {_time_text(upload_h)} more' if total >= SAY_UPLOAD_BYTES else ''}. At the "
                                f"limit it is stopped, finished or not.{guess}")
 
     def check_vast(self):
         self.check_key_and_limits(("max_dph", "price per hour"), ("max_total_usd", "total cost"), ("max_hours", "hours"))
-        self.check_remote_time()
+        self.check_remote_time(_obj(self.job.get("vast")).get("max_dph"))
 
     def check_own_instance(self):
         """A run on a machine the user rents: its limits stop the job, and the machine must be there and running."""
         self.check_key_and_limits(("max_total_usd", "total cost"), ("max_hours", "hours"))
-        self.check_remote_time()
         wanted = jobs_mod.own_instance_id(self.job)
+        instances, error = self.account() if wanted is not None and _vast_key() and self.account is not None else (None, None)
+        inst = next((i for i in instances or [] if i.get("id") == wanted), None)
+        self.check_remote_time((inst or {}).get("dph_total"))
         if wanted is None:
             return self.block("where", "Choose your vast.ai instance.")
         if not _vast_key() or self.account is None:
             return None
-        instances, error = self.account()
         if instances is None:
             return self.warn("where", f"Your vast.ai account could not be read, so instance {wanted} was not checked "
                                       f"({error}).")
-        inst = next((i for i in instances if i.get("id") == wanted), None)
         if inst is None:
             return self.block("where", f"Instance {wanted} is not on your vast.ai account any more. Choose another one.")
         why = instance_refusal(inst, self.claimed)

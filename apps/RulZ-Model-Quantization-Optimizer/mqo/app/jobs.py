@@ -833,7 +833,7 @@ class JobManager:
 
         def fits(label: str) -> bool:
             """A label this job gives: the one its file names, or its prefix and a run id."""
-            return label == fixed if fixed else (
+            return (label == fixed and label.startswith("mqo-")) if fixed else (  # the runner refuses any other label
                 label.startswith(prefix) and re.fullmatch(r"[0-9a-f]{8}", label[len(prefix):]) is not None)
 
         def note(state: str) -> None:

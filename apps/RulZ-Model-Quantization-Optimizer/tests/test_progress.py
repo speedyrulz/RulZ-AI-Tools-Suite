@@ -236,6 +236,9 @@ class EstimateTest(unittest.TestCase):
             self.assertEqual(printed(lambda: transfer._say_uploads([])), [])
             with patch.object(progress, "file_bytes", return_value=self.SIZE):
                 self.assertIn("26280000000 bytes, about 2.92 hours", printed(lambda: transfer._say_uploads([(model, "x")]))[0])
+                said = printed(lambda: transfer._say_uploads([(model, "x")], 0.33, 1.67))
+                self.assertIn("upload may take 2.92 hours and the job 0.33 hours, but the limits end it after 1.67 hours", said[1])
+                self.assertEqual(len(printed(lambda: transfer._say_uploads([(model, "x")], 0.33, 4))), 1)
 
 
 if __name__ == "__main__":

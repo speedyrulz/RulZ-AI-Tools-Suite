@@ -436,7 +436,7 @@ def run_vast(job_path, job, out_dir, *, dry_run=False):
     machine_id = _machine_id(offer)
     machine_note = f", machine {machine_id}" if machine_id is not None else ""
     print(f"Offer {offer['id']}: {offer['gpu_name']}, ${rate:.3f}/hour; estimate {estimate:.2f} hours, ${rate * estimate:.2f} (limit ${max_cost:.2f}){machine_note}")
-    _say_uploads(uploads)
+    _say_uploads(uploads, estimate, min(max_hours, max_cost / rate))
     if dry_run:
         return out_dir
     if rate * estimate > max_cost:
