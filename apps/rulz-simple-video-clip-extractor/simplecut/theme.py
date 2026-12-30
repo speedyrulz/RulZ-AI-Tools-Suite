@@ -45,7 +45,8 @@ PALETTES = {
         DIS_TEXT="#55555c", DIS_BG="#0f0f12", DIS_BORDER="#1a1a1e", DIS_INPUT_BG="#0a0a0c",
         DIS_MENU="#5a5a62",
         FILL_HOVER="#cd010c",  # hovered filled red button: darker, white on #ff2633 is only 3.8:1
-        PRIMARY_DIS_BG="#6d0309", PRIMARY_DIS_TEXT="#b79a9c", PRIMARY_DIS_BORDER="#6d0309",
+        # disabled primary: the guide's accent-disabled-bg and accent-disabled-fg (readable, not faded)
+        PRIMARY_DIS_BG="#5c0a0f", PRIMARY_DIS_TEXT="#f0b4b7", PRIMARY_DIS_BORDER="#5c0a0f",
         INDICATOR_BORDER="#34343b",
         # timeline (QColor accepts #AARRGGBB)
         TL_BAR="#1c1c20", TL_BAR_BORDER="#34343a", TL_TICK="#cdcdd4", TL_MARK="#ffffff",
@@ -74,8 +75,7 @@ PALETTES = {
         DIS_TEXT="#a3a3ab", DIS_BG="#f3f3f5", DIS_BORDER="#e3e3e8", DIS_INPUT_BG="#f7f7f9",
         DIS_MENU="#a3a3ab",
         FILL_HOVER="#c8000b",
-        # disabled primary: the compact look's 45% fade of the button over the page (as the dark theme's)
-        PRIMARY_DIS_BG="#f78c92", PRIMARY_DIS_TEXT="#ffffff", PRIMARY_DIS_BORDER="#f78c92",
+        PRIMARY_DIS_BG="#f7c1c4", PRIMARY_DIS_TEXT="#7d1017", PRIMARY_DIS_BORDER="#f7c1c4",
         INDICATOR_BORDER="#c4c4cb",
         TL_BAR="#ebebef", TL_BAR_BORDER="#c9c9cf", TL_TICK="#5f6068", TL_MARK="#111114",
         TL_INOUT="#55ed000d", TL_SEL="#4ced000d",

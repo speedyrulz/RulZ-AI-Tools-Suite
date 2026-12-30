@@ -17,7 +17,7 @@ from test_core import APP  # noqa: F401  (sets up Qt, the settings file and sys.
 from test_audit_2026_12_27_uiux import dark, repair, spoken, window  # noqa: F401
 
 from PySide6.QtCore import QEvent, QPointF, QRectF, Qt  # noqa: E402
-from PySide6.QtGui import QColor, QImage, QKeyEvent, QPainter  # noqa: E402
+from PySide6.QtGui import QImage, QKeyEvent, QPainter  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QDialog, QLineEdit, QMessageBox, QPushButton, QScrollArea, QStyle  # noqa: E402
 from PySide6.QtWidgets import QStyleOptionButton  # noqa: E402
@@ -305,12 +305,10 @@ def test_a_hovered_red_button_keeps_its_label_readable(window, mode, colour):
     assert img.pixelColor(8, img.height() // 2).name() == colour
 
 
-def test_the_light_disabled_export_button_is_a_45_percent_fade(window):
+def test_the_light_disabled_export_button_uses_the_guides_disabled_fill(window):
     theme.apply_mode(APP, theme.LIGHT)
     window.b_export.setEnabled(False)
-    got = QColor(fill_of(window.b_export))
-    want = [0.45 * c + 0.55 * 255 for c in (0xed, 0x00, 0x0d)]     # accent at 45% over the page
-    assert all(abs(a - b) <= 2 for a, b in zip((got.red(), got.green(), got.blue()), want)), got.name()
+    assert fill_of(window.b_export) == "#f7c1c4"                    # accent-disabled-bg
 
 
 # ------------------------------------------------------------------ words and names

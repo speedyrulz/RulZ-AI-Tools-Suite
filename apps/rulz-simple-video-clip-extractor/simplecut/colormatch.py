@@ -321,7 +321,8 @@ class SampleView(QWidget):
     def __init__(self, title: str):
         super().__init__()
         self.title = title
-        self.setMinimumSize(300, 240)
+        # (never narrower than the title painted above the picture: it would be cut off at both ends)
+        self.setMinimumSize(max(300, self.fontMetrics().horizontalAdvance(title) + 8), 240)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self.rgb: np.ndarray | None = None
         self._pix: QPixmap | None = None
@@ -527,6 +528,9 @@ class ColorMatchDialog(QDialog):
         self.v_view = SampleView("Video frame: drag a box over the person's skin")
         self.r_view = SampleView("Reference photo: drag a box over the same person's skin")
         self.out_view = ResultView("Result")
+        widest = max(self.v_view.minimumWidth(), self.r_view.minimumWidth())
+        for view in (self.v_view, self.r_view, self.out_view):   # (the three pictures stay the same size)
+            view.setMinimumWidth(widest)
         self.v_view.set_image(self.frame_rgb)
         self.v_view.boxChanged.connect(self._recompute)
         self.r_view.boxChanged.connect(self._recompute)
@@ -573,6 +577,8 @@ class ColorMatchDialog(QDialog):
         self.stats_label = QLabel("Load a reference photo, then drag a box over the skin in each image "
                                   "(no box = whole image).")
         self.stats_label.setWordWrap(True)
+        # (room for the two lines of the numbers: without it the rows below cover the pictures at the smallest size)
+        self.stats_label.setMinimumHeight(2 * self.stats_label.fontMetrics().lineSpacing())
         lay.addWidget(self.stats_label)
 
         btns = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
