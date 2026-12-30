@@ -257,3 +257,14 @@ async def test_the_coming_later_goals_keep_readable_text(env):  # noqa: F811
         note = next(iter(user.find(content="Coming later.").elements))
         box = note.parent_slot.parent
         assert "opacity" not in box._style
+
+
+@pytest.mark.anyio
+async def test_the_logo_and_the_readme_link_still_open_a_new_tab_with_ctrl(env):  # noqa: F811
+    async with simulate() as user:
+        await user.open("/settings")
+        links = [e for e in user.find(kind=ui.link).elements if e.props["href"] in ("/", "/readme")]
+        assert len(links) == 2
+        for link in links:
+            [listener] = [e for e in link._event_listeners.values() if e.type.startswith("click")]
+            assert "exact" in listener.to_dict()["modifiers"]  # Ctrl, Shift and the middle button stay the browser's
