@@ -253,9 +253,9 @@ def test_delete_leaves_what_changed_since_the_search(mem, kind):
     assert paths(done.changed) == ['b/krea.safetensors'] and paths(done.gone) == ['a/krea.safetensors']
     assert set(FILES) - set(api.files) == {'a/deep/er/Krea_V2.safetensors', 'a/krea.safetensors'}
     assert 'c/krea.safetensors' in api.files and len(api.commits) == 1
-    assert search.deleted_text(done) == ('Deleted 1 file(s)', (
-        '1 file(s) changed on the Hub since the search and were left, e.g. "b/krea.safetensors". '
-        '1 file(s) were gone already, e.g. "a/krea.safetensors".'))
+    assert search.deleted_text(done) == ('Deleted 1 file', (
+        '1 file changed on the Hub since the search and was left, e.g. "b/krea.safetensors". '
+        '1 file was gone already, e.g. "a/krea.safetensors".'))
 
 
 @pytest.mark.parametrize('kind', ['model', 'bucket'])
@@ -280,7 +280,7 @@ def test_a_commit_in_the_middle_of_a_delete_stops_all_of_it(mem):
 
 def test_deleted_text_of_a_pull_request():
     done = hub.Deleted([hub.Entry('a', False)], [], [])
-    assert search.deleted_text(done, True) == ('Opened a pull request that deletes 1 file(s)', '')
+    assert search.deleted_text(done, True) == ('Opened a pull request that deletes 1 file', '')
 
 
 def test_a_transfer_of_found_files_writes_them_into_their_folders(mem, tmp_path):

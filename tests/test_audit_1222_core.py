@@ -154,7 +154,7 @@ def test_a_file_written_during_a_bucket_move_is_kept(monkeypatch):
     b.after_copy = lambda: b.files.update(a='newer')
     monkeypatch.setattr(hub, 'api', lambda: b)
     plan = [(hub.Entry(n, False, xet_hash=h), 'd/' + n) for n, h in (('a', '1'), ('b', '2'))]
-    with pytest.raises(RuntimeError, match='1 file.s. changed'):
+    with pytest.raises(RuntimeError, match='1 file changed'):
         hub.BucketFS('bucket', 'u/b').move(plan)
     assert b.files == {'a': 'newer', 'd/a': '1', 'd/b': '2'}
 

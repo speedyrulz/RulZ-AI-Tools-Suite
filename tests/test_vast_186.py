@@ -58,8 +58,8 @@ def test_the_send_dialog_reads_the_instance_afresh(monkeypatch):
         task = asyncio.create_task(dialog())
         await asyncio.sleep(0.05)
         await page.settle()
-        line = [t for t in page.texts() if 'transfer(s) running' in t]
-        assert line == [f'RTX | {hub.human_size(7 * 2 ** 30)} free | 2 transfer(s) running'], page.texts()
+        line = [t for t in page.texts() if 'transfers running' in t]
+        assert line == [f'RTX | {hub.human_size(7 * 2 ** 30)} free | 2 transfers running'], page.texts()
         assert seen_while_reading == ['Checking the instance...']
         task.cancel()  # the test client has no browser to close the dialog
         with pytest.raises(asyncio.CancelledError):

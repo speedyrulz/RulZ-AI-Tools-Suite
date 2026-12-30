@@ -204,7 +204,7 @@ def test_ticks_stay_when_another_folder_is_opened(world):
         await tick('b.txt')
         await world.send(table, 'enter', {'path': '/workspace/out', 'is_dir': True, 'name': 'out'})
         assert [r['name'] for r in table.rows] == ['a.png'] and table.selected == []
-        assert world.shown('1 hidden item(s) here are not shown.')
+        assert world.shown('1 hidden item here is not shown.')
         await tick('a.png')
         assert world.shown('2 ticked')
         await world.send(table, 'enter', {'path': '/workspace', 'is_dir': True, 'name': ''})
@@ -221,7 +221,7 @@ def test_hidden_files_are_shown_and_wanted_together(world):
         table = world.page.find(common.KeySelectTable)[0]
         with world.page.client:
             world.one(ui.checkbox, 'Hidden files too').value = True
-        assert [r['name'] for r in table.rows] == ['a.png', '.x'] and not world.shown('hidden item(s)')
+        assert [r['name'] for r in table.rows] == ['a.png', '.x'] and not world.shown('hidden item')
         assert len(world.sent('ls')) == 1  # no second ssh login for it
         await world.send(table, 'enter', {'path': '/workspace/out/.x', 'is_dir': False, 'name': '.x'})
         await world.page.press(world.page.button('Next'))
@@ -233,7 +233,7 @@ def test_the_picker_says_what_a_tick_on_all_does_not_cover():
     rows, notes = vast_page.listing_rows(ls(dirs=['d'], files=['ok', '.env', 'bad\ufffd'], more=True, unreadable=2),
                                          False)
     assert [r['name'] for r in rows] == ['d', 'ok'] and rows[1]['path'] == '/workspace/ok'
-    assert 'too many items' in notes[0] and notes[1].startswith('1 hidden') and notes[2].startswith('3 item(s) cannot')
+    assert 'too many items' in notes[0] and notes[1].startswith('1 hidden') and notes[2].startswith('3 items cannot')
     assert vast_page.listing_rows(ls(files=['ok']), False)[1] == []
 
 
@@ -267,7 +267,7 @@ def test_a_double_click_starts_one_save_with_what_the_dialog_showed(world):
     async def main():
         task = await world.dialog(on_started=lambda: started.append(1))
         assert world.shown('Left out, NOT saved') and world.shown('/workspace/.ssh: It is never uploaded')
-        assert world.shown('1 hidden files or folders: out/.x')
+        assert world.shown('1 hidden file or folder: out/.x')
         assert world.shown('Your normal Hugging Face token goes to the instance')
         await world.set(world.one(ui.input, 'Folder there'), 'runs/1')
         assert world.save.enabled
@@ -451,7 +451,7 @@ def test_hidden_files_are_read_again_and_take_the_ticks_back(world):
         await world.set(public, True)
         await world.set(replace, True)
         await world.set(world.one(ui.checkbox, 'Save hidden files too'), True)
-        assert world.shown('3 file(s)') and public.value is False and replace.value is False
+        assert world.shown('3 files') and public.value is False and replace.value is False
         assert [a['hidden'] for _, a in world.sent('scan')] == [False, True]
         await world.set(public, True)
         await world.set(replace, True)
@@ -587,7 +587,7 @@ def test_check_again_after_a_change_in_settings(world, monkeypatch):
         await double_click(world.page.button('Check again'))
         await world.wait(lambda: world.save.enabled)
         assert forced.count(True) == 1 and len(world.sent('scan')) == 2  # one more look, and one that asks the Hub anew
-        assert world.shown('2 file(s)') and world.shown('Your normal Hugging Face token goes')
+        assert world.shown('2 files') and world.shown('Your normal Hugging Face token goes')
         assert world.one(ui.select, 'Your models').value == 'bucket:me/bucket'
         assert world.page.button('Check again').enabled
         await world.page.press(world.save)
@@ -659,13 +659,13 @@ def card(st: dict) -> tuple[list[str], list[str], list]:
 
 def test_only_a_proven_save_is_called_saved():
     texts, buttons, _ = card({**BASE, 'state': 'done', 'verified': 5, 'verified_at': time.time(), 'left_out': LEFT})
-    assert 'saved' in texts and any(t.startswith('All 5 files (100 B) are on the Hub and match') for t in texts)
-    assert 'NOT saved: 1 links to folders: out/models/' in texts and buttons == []
+    assert 'Saved' in texts and any(t.startswith('All 5 files (100 B) are on the Hub and match') for t in texts)
+    assert 'NOT saved: 1 link to a folder: out/models/' in texts and buttons == []
     assert not any('safe' in t.lower() for t in texts)
     for broken in ({'verified': 4, 'verified_at': 1.0}, {'verified': 5, 'verified_at': None}, {}):
         texts, buttons, _ = card({**BASE, 'state': 'done', **broken})
-        assert 'not checked' in texts and buttons == ['Retry'] and not any('All 5' in t for t in texts)
-        assert not any('saved' in t for t in texts), texts
+        assert 'Not checked' in texts and buttons == ['Retry'] and not any('All 5' in t for t in texts)
+        assert 'Saved' not in texts and not any('saved' in t for t in texts), texts
 
 
 def test_a_save_with_something_left_out_has_no_green_tick():
@@ -732,7 +732,7 @@ def test_newer_files_are_on_the_card_of_a_finished_save():
     texts, _, _ = card({**st, 'newer': {'count': 2, 'names': ['out/n1', 'out/n2']}})
     (note,) = [t for t in texts if 'NOT saved' in t]
     assert note.startswith('NOT saved: 2 newer files, made or finished after the list was made (')
-    assert 'out/n1, out/n2. Start a new save for them.\nNOT saved: 1 links to folders' in note
+    assert 'out/n1, out/n2. Start a new save for them.\nNOT saved: 1 link to a folder' in note
     assert any('Files made after the list, or changed after the check, are not included.' in t for t in texts)
     texts, _, _ = card({**st, 'left_out': {}, 'newer': {'error': 'x'}})
     assert any(t.startswith('New files could not be checked: any file made after') for t in texts)
@@ -953,4 +953,4 @@ def test_the_picker_uses_what_the_helper_lists(tmp_path):
     (tmp_path / 'a.txt').write_text('hello')
     rows, notes = vast_page.listing_rows(remote_agent.cmd_ls({'path': str(tmp_path), 'hidden': True}), False)
     assert [(r['name'], r['is_dir'], r.get('size')) for r in rows] == [('out', True, None), ('a.txt', False, 5)]
-    assert notes == ['1 hidden item(s) here are not shown.']
+    assert notes == ['1 hidden item here is not shown.']

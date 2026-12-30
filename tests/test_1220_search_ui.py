@@ -200,9 +200,9 @@ def test_enter_searches_every_folder(tab, look, kind, no_ui_warnings):  # noqa: 
         await page.search('krea')
         assert page.paths() == KREA and [r['name'] for r in page.table.rows] == [r['path'] for r in page.table.rows]
         whole = 'the whole bucket' if kind == 'bucket' else 'the whole repo'
-        assert page.banner() == f'3 file(s) match "krea" in {whole} | 6 file(s) searched'
+        assert page.banner() == f'3 files match "krea" in {whole} | 6 files searched'
         assert page.box.value == '', 'the box filters the results from now on'
-        assert page.footer().startswith('3 file(s) found, 12 B')
+        assert page.footer().startswith('3 files found, 12 B')
         for text in ('Upload', 'New folder', 'Move', 'Copy', 'Copy to'):
             assert page.starts(text) is None, text
         assert page.starts('Search all folders') and page.starts('Tick all 3')
@@ -244,7 +244,7 @@ def test_limits_are_told_and_never_look_complete(tab, monkeypatch):
         assert 'Stopped after 7 files, so there can be more matches' in page.banner()
         page.api.page, page.api.broken_page = 5, 1
         await page.search('f0')
-        assert page.banner().startswith('2 match(es) so far')
+        assert page.banner().startswith('2 matches so far')
         assert 'broke off after 2 files' in page.banner() and 'the line is down' in page.banner()
     run(main)
 
@@ -260,7 +260,7 @@ def test_stop_shows_what_was_found_at_once(tab):
         await page.press(page.button('Stop'))
         await asyncio.wait_for(task, 5)  # although the Hub does not answer
         assert len(page.paths()) == 9 and 'Stopped after 9 files' in page.banner()
-        assert page.banner().startswith('9 match(es) so far for "f"')
+        assert page.banner().startswith('9 matches so far for "f"')
         page.api.gate.set()
     run(main)
 
@@ -285,7 +285,7 @@ def test_hidden_files_are_not_in_the_results(tab):
         config.get().show_hidden = False
         await page.start()
         await page.search('krea')
-        assert page.paths() == KREA and '1 match(es) in hidden files are left out' in page.banner()
+        assert page.paths() == KREA and '1 match in hidden files is left out' in page.banner()
     run(main)
 
 
@@ -316,7 +316,7 @@ def test_tick_all_ticks_what_the_filter_shows_and_actions_touch_only_that(tab):
         page.box.value = 'B/*'
         assert page.shown() == ['b/krea.safetensors']
         assert page.starts('Delete 1') and page.starts('Send 1 to vast.ai')
-        assert page.footer() == ('1 of 3 pass the filter  |  1 (5 B) ticked  |  2 more ticked file(s) are hidden by '
+        assert page.footer() == ('1 of 3 pass the filter  |  1 (5 B) ticked  |  2 more ticked files are hidden by '
                                  'the filter: nothing happens to them')
         await page.menu('Add to the vast.ai transfer list')
         assert [s.paths for s in vast_page.BASKET] == [['b/krea.safetensors']]
@@ -345,14 +345,14 @@ def test_delete_touches_only_the_ticked_files_that_are_seen(tab, kind):
         task = asyncio.ensure_future(page.press(page.starts('Delete 2')))
         dialog = await page.question()
         text = page.texts(dialog)
-        assert 'Delete 2 file(s), 7 B?' in text and KREA[0] in text and KREA[1] in text and KREA[2] not in text
+        assert 'Delete 2 files, 7 B?' in text and KREA[0] in text and KREA[1] in text and KREA[2] not in text
         page.box.value = ''  # nothing done meanwhile changes what was asked
         await page.answer(dialog, 'Delete')
         await task
         await page.done()
         assert set(FILES) - set(page.api.files) == set(KREA[:2])
-        assert page.paths() == ['b/krea.safetensors'] and 'Deleted 2 file(s)' in page.said
-        assert '1 file(s) match "krea"' in page.banner(), 'the results stay on the screen, up to date'
+        assert page.paths() == ['b/krea.safetensors'] and 'Deleted 2 files' in page.said
+        assert '1 file matches "krea"' in page.banner(), 'the results stay on the screen, up to date'
     run(main)
 
 
@@ -369,8 +369,8 @@ def test_a_file_that_changed_since_the_search_is_not_deleted(tab, kind):
         await task
         await page.done()
         assert page.api.files['b/krea.safetensors'] == b'THREE' and page.paths() == ['b/krea.safetensors']
-        left = '1 file(s) changed on the Hub since the search and were left, e.g. "b/krea.safetensors".'
-        assert left in page.said and 'Deleted 2 file(s)' in page.said and manager.jobs[0].warning == left
+        left = '1 file changed on the Hub since the search and was left, e.g. "b/krea.safetensors".'
+        assert left in page.said and 'Deleted 2 files' in page.said and manager.jobs[0].warning == left
         assert not page.table.selected, 'the tick was for the file as it was'
     run(main)
 
@@ -411,7 +411,7 @@ def test_a_folder_that_is_open_is_deleted_as_before(tab):
         page.tick('a')
         task = asyncio.ensure_future(page.press(page.starts('Delete')))
         dialog = await page.question()
-        assert 'Delete 1 item(s)?' in page.texts(dialog) and 'a/' in page.texts(dialog)
+        assert 'Delete 1 item?' in page.texts(dialog) and 'a/' in page.texts(dialog)
         await page.answer(dialog, 'Delete')
         await task
         await page.done()
@@ -639,7 +639,7 @@ def test_a_small_repo_is_searched_again_after_a_change(tab, kind):
         page.api.files['0/krea.new'] = b'new'
         changed_file(page)
         await page.done()
-        assert page.paths() == sorted([*KREA, '0/krea.new']) and '4 file(s) match' in page.banner()
+        assert page.paths() == sorted([*KREA, '0/krea.new']) and '4 files match' in page.banner()
         assert page.box.value == 'krea.' and page.shown() == ['0/krea.new', 'a/krea.safetensors', 'b/krea.safetensors']
         assert [r['path'] for r in page.table.selected] == ['a/krea.safetensors'], 'the other one changed'
         assert page.table.selected[0]['n'] == page.table.rows.index(page.table.selected[0])
@@ -757,7 +757,7 @@ def test_a_search_that_fails_leaves_the_old_results_marked_as_old(tab):
         assert page.said[-1] == 'Could not search: Network problem: the line is down'
         page.api.broken_page = None
         await page.press(page.button('Search again'))
-        assert '6 file(s) searched' in page.banner()
+        assert '6 files searched' in page.banner()
     run(main)
 
 
@@ -774,7 +774,7 @@ def test_refresh_during_a_first_search_is_no_change(tab, monkeypatch):
         page.api.hold = None
         page.api.gate.set()
         await task
-        assert '30 file(s) searched' in page.banner() and 'changed' not in page.banner()
+        assert '30 files searched' in page.banner() and 'changed' not in page.banner()
         assert page.api.calls.count('page') == 4 and 'info' not in page.api.calls, 'one search'
     run(main)
 
@@ -896,13 +896,13 @@ def test_a_commit_in_the_middle_of_a_delete_is_told_and_delete_works_again(tab):
         await page.press(page.starts('Tick all 3'))
         page.api.before_commit = lambda: page.api.files.update({'c/krea.new': b'new'})
         await page.delete()
-        assert page.said[-1] == ('Delete 3 item(s) from u/r failed: The repo got a new commit meanwhile, so nothing '
+        assert page.said[-1] == ('Delete 3 items from u/r failed: The repo got a new commit meanwhile, so nothing '
                                  'was deleted. Press Delete again.')
         assert set(page.api.files) == {*FILES, 'c/krea.new'} and page.paths() == sorted([*KREA, 'c/krea.new'])
         page.api.before_commit = lambda: None
         await asyncio.sleep(0.65)  # the guard against a double click
         await page.delete('Delete 3')
-        assert page.paths() == ['c/krea.new'] and 'Deleted 3 file(s)' in page.said
+        assert page.paths() == ['c/krea.new'] and 'Deleted 3 files' in page.said
     run(main)
 
 
@@ -1046,7 +1046,7 @@ def test_a_look_that_waits_shows_the_bar_again_after_a_failed_search(tab):
         assert page.loading(), 'the rows are still old'
         page.api.broken_page = None
         await look
-        assert not page.loading() and '6 file(s) searched' in page.banner()
+        assert not page.loading() and '6 files searched' in page.banner()
     run(main)
 
 
@@ -1073,10 +1073,10 @@ def test_a_new_search_says_that_it_dropped_the_ticks(tab):
         await page.start()
         page.tick('a')
         await page.search('krea')
-        assert page.said == ['These are new results: your 1 tick(s) were dropped']
+        assert page.said == ['These are new results: your 1 tick was dropped']
         await page.press(page.starts('Tick all 3'))
         await page.search('notes')
-        assert page.said[1:] == ['These are new results: your 3 tick(s) were dropped']
+        assert page.said[1:] == ['These are new results: your 3 ticks were dropped']
         assert not page.table.selected and page.paths() == ['b/notes.txt']
         await page.search('krea')
         await page.press(page.starts('Tick all 3'))

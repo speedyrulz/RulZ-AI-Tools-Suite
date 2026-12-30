@@ -161,7 +161,7 @@ def _note_pr(found: Found, job: Job) -> None:
 
 def _note_changed(found: Found, redo: dict, what: str) -> None:
     if found.digest != redo['digest']:
-        found.cautions.append(f'The folder has changed since the last try: it had {redo["count"]} file(s), '
+        found.cautions.append(f'The folder has changed since the last try: it had {hub.plural(redo["count"], "file")}, '
                               f'{hub.human_size(redo["size"])}, and has {found.count}, {hub.human_size(found.size)} '
                               f'now. {what}')
 
@@ -220,15 +220,17 @@ def look_upload(job: Job) -> Found:
         # They stay on the list as they were: a drive can be back at the next Retry.
         found.kept = [[src, d, size, changed] for d in found.gone
                       for src, size, changed in [before.get(d) or (now[d][0], None, None)]]
-        found.cautions.append((f'{len(found.gone)} file(s) are gone from this computer and are left out:', found.gone))
+        found.cautions.append((f'{hub.plural(len(found.gone), "file")} {"is" if len(found.gone) == 1 else "are"} gone from this computer '
+                               f'and {"is" if len(found.gone) == 1 else "are"} left out:', found.gone))
     if redo['card'] and (unlisted := sorted(d for d, there in others.items() if there)):
-        found.cautions.append((f'{len(unlisted)} file(s) are no longer in the model card and are left out:', unlisted))
+        found.cautions.append((f'{hub.plural(len(unlisted), "file")} {"is" if len(unlisted) == 1 else "are"} no longer in the model card '
+                               f'and {"is" if len(unlisted) == 1 else "are"} left out:', unlisted))
     left_out = set(redo['left_out'])
     if back := sorted(d for _, d in found.pairs if d in left_out):
-        found.notes.append(f'{len(back)} file(s) that the last try left out are there again, e.g. "{back[0]}".')
+        found.notes.append(f'{hub.plural(len(back), "file")} that the last try left out {"is" if len(back) == 1 else "are"} there again, e.g. "{back[0]}".')
     if changed := sorted(d for _, d in found.pairs if d in before and now[d][1:] != before[d][1:]):
-        found.cautions.append(f'{len(changed)} file(s) changed since the last try, e.g. "{changed[0]}". They are '
-                              'uploaded as they are now.')
+        found.cautions.append(f'{hub.plural(len(changed), "file")} changed since the last try, e.g. "{changed[0]}". '
+                              f'{"It is uploaded as it is" if len(changed) == 1 else "They are uploaded as they are"} now.')
     _note_pr(found, job)
     found.public = _public_note(redo['kind'], redo['repo_id'])
     return found
@@ -319,7 +321,7 @@ async def ask_download(client: Client, job: Job, found: Found) -> None:
         return
     if found.gone:
         size = hub.human_size(sum(f.size or 0 for f in found.files))
-        if not await confirm('Retry this download?', f'From: {redo["repo_id"]}\n{len(found.files)} file(s), {size}\n'
+        if not await confirm('Retry this download?', f'From: {redo["repo_id"]}\n{hub.plural(len(found.files), "file")}, {size}\n'
                              f'To: {target}', ok_label='Download', warning=found.cautions):
             return
     measure = space.bucket_need if found.fs.is_bucket else space.repo_need
@@ -343,8 +345,8 @@ async def ask_upload(client: Client, job: Job, found: Found) -> None:
     again = unfinished.make('upload', redo['kind'], redo['repo_id'], redo['revision'], files=files, message=message,
                             create_pr=create_pr, card=redo['card'], left_out=[row[1] for row in found.kept])
     await _start(client, job, _spec(redo, 'upload', pairs=found.pairs, message=message, create_pr=create_pr),
-                 title=f'Upload {n} file(s) to {redo["repo_id"]}', redo=again,
-                 success=f'Uploaded {n} file(s) to {redo["repo_id"]}', changes=(redo['kind'], redo['repo_id']))
+                 title=f'Upload {hub.plural(n, "file")} to {redo["repo_id"]}', redo=again,
+                 success=f'Uploaded {hub.plural(n, "file")} to {redo["repo_id"]}', changes=(redo['kind'], redo['repo_id']))
 
 
 async def ask_push(client: Client, job: Job, found: Found) -> None:
@@ -354,7 +356,9 @@ async def ask_push(client: Client, job: Job, found: Found) -> None:
     if redo['create_pr']:
         text += '\nAs a pull request'
     if found.replaced:
-        text += f'\n{len(found.replaced)} file(s) are there already. Those that differ are replaced:'
+        one = len(found.replaced) == 1
+        text += (f'\n{hub.plural(len(found.replaced), "file")} {"is" if one else "are"} there already. '
+                 f'{"It is replaced if it differs:" if one else "Those that differ are replaced:"}')
     if not await confirm('Retry this push?', text, ok_label=label, ok_color=color, items=found.replaced,
                          warning=[found.public or '', *found.cautions]):
         return
@@ -377,7 +381,8 @@ async def ask_sync(client: Client, job: Job, found: Found) -> None:
                 .classes('whitespace-pre-line')
             ops = show_plan(found.plan)
             if replaced := sum(op.reason != 'new file' for op in ops):
-                warning_row(f'{replaced} file(s) are there already and are replaced. A bucket keeps no earlier '
+                warning_row(f'{hub.plural(replaced, "file")} {"is" if replaced == 1 else "are"} there already and '
+                            f'{"is" if replaced == 1 else "are"} replaced. A bucket keeps no earlier '
                             'version.')
             for text in (found.public, *found.cautions):
                 if text:
@@ -398,10 +403,11 @@ async def ask_copy(client: Client, job: Job, found: Found) -> None:
     redo, room = job.redo, (0, '')
     kind, repo_id = redo['dest_kind'], redo['dest_id']
     size = hub.human_size(sum(f.size or 0 for f in found.files))
-    text = (f'From: {redo["repo_id"]}\n{len(found.files)} file(s), {size}\n'
+    text = (f'From: {redo["repo_id"]}\n{hub.plural(len(found.files), "file")}, {size}\n'
             f'To: {hub.KIND_LABEL[kind].lower()} {repo_id} / {redo["dest_folder"] or "(root)"}')
     if found.replaced:
-        text += f'\n{len(found.replaced)} file(s) are there already and are replaced:'
+        verb = 'is' if len(found.replaced) == 1 else 'are'
+        text += f'\n{hub.plural(len(found.replaced), "file")} {verb} there already and {verb} replaced:'
     if not await confirm('Retry this copy?', text, ok_label='Copy', items=found.replaced,
                          warning=[found.public or '', *found.cautions]):
         return

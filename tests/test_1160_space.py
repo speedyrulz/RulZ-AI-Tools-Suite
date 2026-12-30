@@ -75,7 +75,7 @@ def test_the_text_says_every_number():
     folder = Path('/d/models')
     text = space.describe(space.Need(3 * GB, GB, 2), folder, 2 * GB, 4 * GB)
     for part in (hub.human_size(3 * GB), str(folder), f'{hub.human_size(2 * GB)} is free',
-                 f'{hub.human_size(GB)} is already there', '2 file(s) of unknown size',
+                 f'{hub.human_size(GB)} is already there', '2 files of unknown size',
                  f'still need {hub.human_size(4 * GB)}'):
         assert part in text, (part, text)
 

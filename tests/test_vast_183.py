@@ -365,7 +365,7 @@ def test_plan_still_takes_three_tuples():
 def test_describe_outcome_counts_skipped_and_replaced(st, tail):
     done = {'state': 'done', 'files_done': 12, 'files_total': 12, 'bytes_total': int(3.1 * 1024 ** 3),
             'dest': '/workspace', **st}
-    assert vast.describe_outcome(done) == '12 file(s), 3.1 GB on the instance in /workspace' + tail
+    assert vast.describe_outcome(done) == '12 files, 3.1 GB on the instance in /workspace' + tail
 
 
 def test_card_line_shows_replaced():

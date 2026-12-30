@@ -46,23 +46,28 @@ async def create_dialog(namespaces: list[str], default_namespace: str = '', defa
         error = ui.label().classes('rz-err text-sm')
 
         async def create() -> None:
-            repo_id = f'{ns.value}/{(name.value or "").strip()}'
-            if msg := _id_error(repo_id):
-                error.text = msg
+            typed = (name.value or '').strip()
+            repo_id = f'{ns.value}/{typed}'
+            if _id_error(repo_id):  # owner and name are two fields here: speak of the name only
+                error.text = ('The name can only use letters, digits, "-", "_" and ".".' if typed else
+                              'Enter a name (letters, digits, "-", "_" and ".").')
                 return
+            chosen = kind.value  # what is created, however the buttons are clicked while it is
             btn.props('loading')
+            kind.disable()
             try:
-                await run.io_bound(hub.create_repo, kind.value, repo_id, private.value, sdk.value)
+                await run.io_bound(hub.create_repo, chosen, repo_id, private.value, sdk.value)
             except Exception as e:  # noqa: BLE001
                 if dialog.is_deleted:  # closed while creating: nothing to show the error in
                     notify_error(e)
                     return
                 error.text = hub.friendly_error(e)
                 btn.props(remove='loading')
+                kind.enable()
                 return
             dialog.submit(True)
-            notify_ok(f'Created {hub.KIND_LABEL[kind.value].lower()} {repo_id}')
-            ui.navigate.to(browse_url(kind.value, repo_id))
+            notify_ok(f'Created {hub.KIND_LABEL[chosen].lower()} {repo_id}')
+            ui.navigate.to(browse_url(chosen, repo_id))
         name.on('keydown.enter', create)
         with ui.row().classes('w-full justify-end gap-2'):
             ui.button('Cancel', on_click=lambda: dialog.submit(False)).props('flat')

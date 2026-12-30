@@ -328,7 +328,7 @@ def test_the_delete_dialog_lists_300_names_at_most(monkeypatch):
         await asyncio.sleep(0.05)
         dialog = page.dialogs()[0]
         texts = [e.text for e in dialog.descendants() if isinstance(e, ui.label)]
-        assert 'Delete 1000 item(s)?' in texts and '... and 700 more' in texts
+        assert 'Delete 1,000 items?' in texts and '... and 700 more' in texts
         assert len([t for t in texts if t.endswith('.bin')]) == 300
         await page.close(dialog, None)
         await task

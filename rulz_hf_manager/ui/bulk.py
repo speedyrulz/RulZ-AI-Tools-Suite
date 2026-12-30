@@ -273,6 +273,7 @@ async def working(client: Client, items: list[Item], work: Callable[[bulk.Stop, 
             ui.card().classes('rulz-card w-[460px] max-w-[95vw] gap-3'):
         ui.label('Looking at the repos on the Hub...').classes('text-lg font-semibold')
         bar = ui.linear_progress(value=0, show_value=False).props('rounded size=6px')
+        bar.props['aria-label'] = 'Looking at the repos on the Hub'
         label = ui.label().classes('text-sm rulz-muted ellipsis w-full')
         with ui.row().classes('w-full justify-end'):
             ui.button('Cancel', on_click=cancel).props('flat')
@@ -330,11 +331,11 @@ def _texts(action: str, items: list[Item]) -> tuple[str, list[str]]:
                 f'{config.get().effective_download_dir()}', [])
     if action == 'public':
         return ('Public: anyone on the internet can see and download them.',
-                [f'{protected} protected Space(s): the app is open to all already, now the code is too.']
+                [f'{hub.plural(protected, "protected Space")}: the app is open to all already, now the code is too.']
                 if protected else [])
     return ('Private: only you (and your organization) can see them.\nThis is sent for every repo below, also for '
             'those that look private here, and then checked.',
-            [f'{protected} protected Space(s): the app, open to all until now, is closed to others too.']
+            [f'{hub.plural(protected, "protected Space")}: the app, open to all until now, is closed to others too.']
             if protected else [])
 
 

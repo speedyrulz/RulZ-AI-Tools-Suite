@@ -109,13 +109,14 @@ class Search:
 def deleted_text(done: hub.Deleted, create_pr: bool = False) -> tuple[str, str]:
     """(what was deleted, what was left and why) after ``delete_as_listed``."""
     n = len(done.files)
-    text = f'Deleted {n:,} file(s)' if n else 'Nothing was deleted'
+    text = f'Deleted {hub.plural(n, "file")}' if n else 'Nothing was deleted'
     if n and create_pr:
-        text = f'Opened a pull request that deletes {n:,} file(s)'
+        text = f'Opened a pull request that deletes {hub.plural(n, "file")}'
     left = []
     if done.changed:
-        left.append(f'{len(done.changed):,} file(s) changed on the Hub since the search and were left, e.g. '
+        left.append(f'{hub.plural(len(done.changed), "file")} changed on the Hub since the search and '
+                    f'{"was" if len(done.changed) == 1 else "were"} left, e.g. '
                     f'"{done.changed[0].path}".')
     if done.gone:
-        left.append(f'{len(done.gone):,} file(s) were gone already, e.g. "{done.gone[0].path}".')
+        left.append(f'{hub.plural(len(done.gone), "file")} {"was" if len(done.gone) == 1 else "were"} gone already, e.g. "{done.gone[0].path}".')
     return text, ' '.join(left)

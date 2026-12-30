@@ -10,7 +10,7 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from .hub import Entry, download_groups, human_size, local_target, long_path
+from .hub import Entry, download_groups, human_size, local_target, long_path, plural
 from .platform_utils import Room
 
 __all__ = ['MARGIN', 'Need', 'Room', 'browser_need', 'bucket_need', 'describe', 'planned_need', 'repo_need', 'short',
@@ -98,7 +98,7 @@ def describe(need: Need, folder: Path, free: int, others: int = 0) -> str:
     if need.present:
         lines.append(f'{human_size(need.present)} is already there and not counted.')
     if need.unknown:
-        lines.append(f'{need.unknown} file(s) of unknown size are not counted.')
+        lines.append(f'{plural(need.unknown, "file")} of unknown size {"is" if need.unknown == 1 else "are"} not counted.')
     if others:
         lines.append(f'Other running downloads still need {human_size(others)}.')
     lines.append(f'The app keeps {human_size(MARGIN)} spare.')
