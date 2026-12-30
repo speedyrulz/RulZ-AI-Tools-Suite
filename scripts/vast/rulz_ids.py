@@ -10,6 +10,8 @@
 Standard library only."""
 from __future__ import annotations
 
+import re
+
 
 class VastIds:
     """vast.ai: a whole number."""
@@ -20,3 +22,26 @@ class VastIds:
 
 
 VAST = VastIds()
+
+
+class SaladIds:
+    """SaladCloud: `salad:<container group name>`, a text that no vast.ai manager takes (docs/saladcloud-plan.md)."""
+
+    PREFIX = "salad:"
+    NAME = re.compile(r"[a-z][a-z0-9-]{0,61}[a-z0-9]")  # as SaladCloud's API takes a group's name
+
+    def parse(self, v) -> str:
+        if not isinstance(v, str) or not v.startswith(self.PREFIX) or not self.NAME.fullmatch(v[len(self.PREFIX):]):
+            raise ValueError(f"not a SaladCloud id (salad:<group name>): {str(v)[:80]!r}")
+        return v
+
+    sort = parse
+
+    def name(self, v) -> str:
+        return self.parse(v)[len(self.PREFIX):]
+
+    def path(self, v) -> str:
+        return f"salad-{self.name(v)}"
+
+
+SALAD = SaladIds()
