@@ -52,6 +52,33 @@ test('a part written again keeps the focus on the same control, else on the one 
   assert.equal(doc.activeElement, null);  // focus elsewhere is left alone
 });
 
+test('a vast.ai instance that is gone hands the focus to Refresh, which is outside the table', () => {
+  const { doc, box } = page();
+  const refresh = { focus() { doc.activeElement = this; } };
+  const found = { '#vast-refresh': refresh };
+  const { setHTML } = load(cut('const byKey', '// ---- shell ----'), { document: doc, window: {}, $: (s) => found[s] || null });
+  box.querySelector = () => null;  // neither that button nor Refresh is in the table
+  setHTML(box, buttons('destroy:1'), '#vast-refresh');
+  box.kids[0].focus();
+  setHTML(box, buttons('other'), '#vast-refresh');
+  assert.equal(doc.activeElement, refresh);
+});
+
+test('a dialog whose button is gone gives the focus to the buttons that took its place', () => {
+  const doc = { activeElement: null, addEventListener() {}, removeEventListener() {} };
+  const el = () => ({ dataset: {}, disabled: false, isConnected: true, on: {}, focus() { doc.activeElement = this; }, addEventListener(t, f) { this.on[t] = f; } });
+  const again = el(), cancel = el(), row = el();
+  const actions = { isConnected: true, querySelector: () => again };
+  const stop = Object.assign(el(), { dataset: { k: 'stop' }, closest: (s) => (s === '#d-actions' ? actions : null) });
+  const found = { '#overlay': { innerHTML: '', querySelectorAll: () => [] }, '[data-x="cancel"]': cancel, '[data-x="ok"]': el(), '.scrim': el() };
+  const { confirmDialog } = load(cut('function confirmDialog', 'function railCard'), { document: doc, $: (s) => found[s] || (s.startsWith('.job-row') ? row : null), byKey: () => null, esc: String, toast() {} });
+  stop.focus();
+  confirmDialog({ title: 't', body: '', ok: 'Stop', action: async () => {} });
+  stop.isConnected = false;  // the job ended behind the question: Run again is there instead
+  cancel.on.click();
+  assert.equal(doc.activeElement, again);
+});
+
 test('a dialog keeps Tab inside and gives the focus back to what opened it', async () => {
   const doc = { activeElement: null, keys: null, addEventListener(t, f) { this.keys = f; }, removeEventListener() { this.keys = null; } };
   const el = (name) => ({ name, dataset: {}, disabled: false, isConnected: true, on: {}, focus() { doc.activeElement = this; }, addEventListener(t, f) { this.on[t] = f; } });
