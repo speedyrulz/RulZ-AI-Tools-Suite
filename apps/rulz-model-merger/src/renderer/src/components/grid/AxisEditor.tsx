@@ -52,13 +52,13 @@ export function AxisValuesEditor({ side, kind }: { side: AxisSide; kind: GridAxi
       {kind === 'blockRatio' && <BlockPicker side={side} />}
       <div className="grid grid-cols-3 gap-3">
         <Field label="From">
-          <NumberInput ariaLabel={side === 'y' ? 'From (second setting)' : undefined} value={from} min={range.min} max={range.max} step={0.05} onCommit={(v) => setRange({ from: v })} />
+          <NumberInput ariaLabel={side === 'y' ? 'From (second setting)' : 'From'} value={from} min={range.min} max={range.max} step={0.05} onCommit={(v) => setRange({ from: v })} />
         </Field>
         <Field label="To">
-          <NumberInput ariaLabel={side === 'y' ? 'To (second setting)' : undefined} value={to} min={range.min} max={range.max} step={0.05} onCommit={(v) => setRange({ to: v })} />
+          <NumberInput ariaLabel={side === 'y' ? 'To (second setting)' : 'To'} value={to} min={range.min} max={range.max} step={0.05} onCommit={(v) => setRange({ to: v })} />
         </Field>
         <Field label="Steps">
-          <NumberInput ariaLabel={side === 'y' ? 'Steps (second setting)' : undefined} value={steps} min={GRID_MIN_VALUES} max={GRID_MAX_VALUES} step={1} onCommit={(v) => setRange({ steps: v })} />
+          <NumberInput ariaLabel={side === 'y' ? 'Steps (second setting)' : 'Steps'} value={steps} min={GRID_MIN_VALUES} max={GRID_MAX_VALUES} step={1} onCommit={(v) => setRange({ steps: v })} />
         </Field>
       </div>
       <Field

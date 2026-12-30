@@ -1,5 +1,5 @@
 import { Loader2 } from 'lucide-react'
-import { cn } from '../../lib/format'
+import { cn, runningPercent } from '../../lib/format'
 import { jobFraction } from '../../lib/loraMerge'
 
 /** "Computing: layer 3 of 40." with its bar, for the two tables of the LoRA page. */
@@ -19,7 +19,7 @@ export function LayerProgress({ progress }: { progress: { done: number; total: n
         aria-label="Layers done"
         aria-valuemin={0}
         aria-valuemax={100}
-        aria-valuenow={frac === null ? undefined : Math.round(frac * 100)}
+        aria-valuenow={frac === null ? undefined : runningPercent(frac)}
       >
         <div className={cn('h-full bg-accent transition-[width]', frac === null && 'w-1/3 animate-pulse')} style={frac === null ? undefined : { width: `${frac * 100}%` }} />
       </div>

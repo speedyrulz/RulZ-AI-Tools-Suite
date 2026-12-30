@@ -1,6 +1,6 @@
 import { Copy } from 'lucide-react'
 import type { LoraMergeJob } from '@shared/loraMerge'
-import { cn } from '../../lib/format'
+import { cn, runningPercent } from '../../lib/format'
 import { LORA_JOB_STATUS, energyText, formatRankRange, formatSize, jobFraction, loraJobIsActive, recipeSummary, verifyLine } from '../../lib/loraMerge'
 import { formatElapsed, jobElapsed } from '../../lib/merge'
 import { useLoraMerge } from '../../stores/loraMerge'
@@ -46,7 +46,7 @@ function JobRow({ job, now }: { job: LoraMergeJob; now: number }) {
             aria-label="Layers done"
             aria-valuemin={0}
             aria-valuemax={100}
-            aria-valuenow={frac === null ? undefined : Math.round(frac * 100)}
+            aria-valuenow={frac === null ? undefined : runningPercent(frac)}
           >
             <div className={cn('h-full bg-accent transition-[width]', frac === null && 'w-1/3 animate-pulse')} style={frac === null ? undefined : { width: `${frac * 100}%` }} />
           </div>
@@ -67,7 +67,7 @@ function JobRow({ job, now }: { job: LoraMergeJob; now: number }) {
             {formatSize(out.sizeBytes)}, rank {formatRankRange(out.rank).slice(1)}, {out.modules.toLocaleString('en-US')} layers
           </p>
           {out.energyKept && <p className="text-[13px] text-muted">{energyText(out.energyKept)}</p>}
-          {verify && <p className={cn('text-[13px]', verify.tone === 'ok' ? 'text-ok' : 'text-warn-text')}>{verify.text}</p>}
+          {verify && <p className={cn('text-[13px]', verify.tone === 'ok' ? 'text-ok-text' : 'text-warn-text')}>{verify.text}</p>}
           <TryLoraButton entry={{ kind: 'loraMerge', job }} />
         </div>
       )}

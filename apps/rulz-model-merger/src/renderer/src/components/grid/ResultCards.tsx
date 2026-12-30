@@ -2,7 +2,7 @@ import { FolderOpen, Image as ImageIcon, Images, Loader2, RefreshCw, Save } from
 import { useEffect, useState } from 'react'
 import { axisLabel, gridRowLabel, recipeForCell, recipeForValue, type GridCell, type GridCellRef, type GridJob } from '@shared/grid'
 import { call } from '../../lib/api'
-import { cn } from '../../lib/format'
+import { cn, runningPercent } from '../../lib/format'
 import { GRID_STATUS, cellAt, cellPlaceText, cellsToFetch, clampPage, columnValueUnavailable, cellFraction, cellsDone, doneImageKeys, formatDate, gridDims, gridDimsText, hasFailedImages, imageKey, loraFilesNote, missingImages, pageCells, pageForGrid, pickShownGrid, promptHeader, seedText } from '../../lib/grid'
 import { pageRows, yRowLabel } from '../../lib/results'
 import { saveGridImage } from '../results/actions'
@@ -42,7 +42,7 @@ function CellView({ job, cell }: { job: GridJob; cell: GridCell | undefined }) {
           aria-label="Image progress"
           aria-valuemin={0}
           aria-valuemax={100}
-          aria-valuenow={frac === null ? undefined : Math.round(frac * 100)}
+          aria-valuenow={frac === null ? undefined : runningPercent(frac)}
         >
           <div className={cn('h-full bg-accent transition-[width]', frac === null && 'w-1/3 animate-pulse')} style={frac === null ? undefined : { width: `${frac * 100}%` }} />
         </div>

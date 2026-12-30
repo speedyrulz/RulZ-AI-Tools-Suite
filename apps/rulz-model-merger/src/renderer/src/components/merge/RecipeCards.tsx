@@ -157,7 +157,7 @@ function BlockControls({ check, recipe }: { check: MergeCheck | null; recipe: Me
             <Badge tone={node.match !== null && node.match >= BLOCK_NODE_FIT ? 'ok' : 'warn'}>
               {node.match === null ? 'Fit with A unknown' : `Fits A: ${Math.round(node.match * 100)}%`}
             </Badge>
-            <span className="text-xs text-faint">{node.activeInputs.length} blocks in this model. A block you do not touch uses the share of A below.</span>
+            <span className="text-xs text-faint">{node.activeInputs.length} blocks in this model. A block you do not touch uses the share of A above.</span>
           </div>
           <div className="flex flex-wrap items-center gap-3">
             <div className="w-72 max-w-full">

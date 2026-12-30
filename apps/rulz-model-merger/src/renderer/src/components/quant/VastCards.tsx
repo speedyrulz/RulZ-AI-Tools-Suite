@@ -473,8 +473,8 @@ export function VastRunDetails({ job, active }: { job: QuantMeasureJob; active: 
       {rental?.offer?.machineId ? <IgnoreMachineButton machineId={rental.offer.machineId} gpu={rental.offer.gpuName} dph={rental.rate ?? rental.offer.dph} /> : null}
       {notice && (
         <div className="flex flex-wrap items-center gap-2">
-          <p className={notice.tone === 'ok' ? 'inline-flex items-center gap-1.5 text-[13px] font-medium text-ok' : 'text-[13px] break-words text-danger-text'}>
-            {notice.tone === 'ok' && <CheckCircle2 size={14} />}
+          <p className={notice.tone === 'ok' ? 'inline-flex items-center gap-1.5 text-[13px] font-medium text-ok-text' : 'text-[13px] break-words text-danger-text'}>
+            {notice.tone === 'ok' && <CheckCircle2 size={14} className="text-ok" />}
             {notice.tone === 'danger' && <AlertTriangle size={14} className="mt-0.5 inline shrink-0" />}
             {notice.text}
           </p>

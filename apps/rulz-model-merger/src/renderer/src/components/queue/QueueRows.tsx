@@ -1,3 +1,4 @@
+import { runningPercent } from '../../lib/format'
 import { AlertTriangle, ArrowDown, ArrowUp, RotateCcw, Trash2 } from 'lucide-react'
 import { queueEntryIsBusy, type QueueEntry } from '@shared/queue'
 import { QUEUE_KIND_LABEL, QUEUE_STATUS, canRetry, queueEntrySummary, queuePosition } from '../../lib/queue'
@@ -42,7 +43,7 @@ function useEntryFraction(e: QueueEntry): number | null {
 }
 
 function Progress({ fraction }: { fraction: number }) {
-  const pct = Math.round(fraction * 100)
+  const pct = runningPercent(fraction)
   return (
     <div className="flex items-center gap-2" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct} aria-label="Progress of the job">
       <div className="h-1.5 w-40 overflow-hidden rounded-full bg-subtle">
@@ -70,8 +71,9 @@ export function QueueRow({ entry, entries }: { entry: QueueEntry; entries: Queue
   const last = waitingIds[waitingIds.length - 1] === entry.id
 
   return (
-    <li className="flex items-start gap-4 border-b border-border py-3 last:border-b-0">
-      <span className="mt-0.5 w-6 shrink-0 text-right text-[13px] text-muted tabular-nums" aria-label={position ? `Position ${position}` : 'Ended'}>
+    <li data-row={entry.id} className="flex items-start gap-4 border-b border-border py-3 last:border-b-0">
+      <span className="mt-0.5 w-6 shrink-0 text-right text-[13px] text-muted tabular-nums">
+        <span className="sr-only">{position ? 'Position ' : 'Ended'}</span>
         {position ?? ''}
       </span>
       <div className="min-w-0 flex-1 space-y-1">
@@ -97,25 +99,25 @@ export function QueueRow({ entry, entries }: { entry: QueueEntry; entries: Queue
         {waiting && (
           <>
             <Tooltip content="Move up">
-              <Button size="sm" aria-label={`Move ${entry.title} up`} disabled={first || !!locked} onClick={() => void move(entry.id, -1)}>
+              <Button size="sm" data-act="up" aria-label={`Move ${entry.title} up`} disabled={first || !!locked} onClick={() => void move(entry.id, -1)}>
                 <ArrowUp size={14} />
               </Button>
             </Tooltip>
             <Tooltip content="Move down">
-              <Button size="sm" aria-label={`Move ${entry.title} down`} disabled={last || !!locked} onClick={() => void move(entry.id, 1)}>
+              <Button size="sm" data-act="down" aria-label={`Move ${entry.title} down`} disabled={last || !!locked} onClick={() => void move(entry.id, 1)}>
                 <ArrowDown size={14} />
               </Button>
             </Tooltip>
           </>
         )}
         {canRetry(entry) && (
-          <Button size="sm" disabled={!!locked} onClick={() => void retry(entry.id)}>
+          <Button size="sm" data-act="retry" aria-label={`${entry.status === 'done' ? 'Run again' : 'Try again'}, ${entry.title}`} disabled={!!locked} onClick={() => void retry(entry.id)}>
             <RotateCcw size={14} />
             {entry.status === 'done' ? 'Run again' : 'Try again'}
           </Button>
         )}
         {!busy && (
-          <Button size="sm" disabled={!!locked} onClick={() => void remove(entry.id)}>
+          <Button size="sm" data-act="remove" aria-label={`Remove ${entry.title}`} disabled={!!locked} onClick={() => void remove(entry.id)}>
             <Trash2 size={14} />
             Remove
           </Button>
