@@ -180,7 +180,8 @@ measured, so speeds are examples. Still open: question 3 for RTX 40 and 50, and 
 - **Connection:** `scripts/vast/rulz_salad.py` finds the machine of a group that was started by hand, compares its host key
   with SaladCloud's fingerprint (a difference ends it) and builds the nested ssh command. It only reads from the API.
   `rulz_remote.py --instance salad:<group name>` then works as for vast.ai: `status`, `push`, `start`, `log`, `pull` and
-  the rest. When the group got another machine, the command stops and says so: the new disk is empty.
+  the rest. It never ends the billing: a group that was started by hand runs until it is stopped in the Portal, and `connect` and
+  `wait` say so. When the group got another machine, the command stops and says so: the new disk is empty.
 - **After a move** to another machine, or onto a new disk, the next command (`wait` too) ends and says that the runs there are
   gone. A disk is known by its ssh host key, which the image makes at the first boot on it; a command never reaches another
   one. Each disk's downloads have a folder of their own, so a run of the same name does not replace the old one's files.

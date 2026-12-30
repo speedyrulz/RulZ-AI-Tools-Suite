@@ -499,6 +499,7 @@ class Trial:
         self.samples: list[dict] = []
         self.replicas = self.spelling = None  # (the group's, as last read; how the API spells the schedule's fields)
         self.limit, self.deadline = minutes * 60, None  # the deadline is set at the start
+        self.check_price = None  # called before every start: raises when it is over what was agreed to
         self.started = True  # go() clears it: a group this program never started cannot bill
         self.report: dict = {"group": name, "results": {}, "timeline": []}
         self.seen = self.last = None
@@ -610,6 +611,8 @@ class Trial:
             # this PC is off.
             if self.left() < 120 or (self.safety and self.salad_time() > self.safety - 120):
                 raise TrialError("The time limit was reached: no machine is started.")
+            if self.check_price:
+                self.check_price()
             save_state(self.name, False, self.api.place)
             self.began = self.now()
             self.api.do(self.name, "start")
@@ -967,11 +970,16 @@ class Trial:
         self.set_end(self.safety)
         self.wait("no instance with an ssh address", self.address, 300, NodeError)
 
+        refused = 0
+
         def ready() -> dict | None:
-            nonlocal said
+            nonlocal said, refused
             try:
                 conn = self.within(rulz_salad.find_connection, f"salad:{self.name}", self.key.as_posix(), api=reader)
             except rulz_salad.SaladError as e:
+                refused = refused + 1 if isinstance(e, rulz_salad.Refused) else 0
+                if refused >= 8:  # (a while: the key may take a moment to reach the machine) no other machine would take it
+                    raise TrialError(str(e)) from None
                 if str(e) != said:
                     said = str(e)
                     self.note(f"  {said}")
@@ -1064,6 +1072,8 @@ class Trial:
                     raise ValueError(f"the run could not be read any more: {why}")
                 continue
             job, lost = json.loads(answer.stdout), 0
+            if job["state"] == "queued" and job.get("paused"):  # (what a run that cannot start leaves behind)
+                raise ValueError("the run did not start: the machine's queue is paused")
             line = f"{job['state']} {job.get('stage') or ''} step {job.get('step')}/{job.get('total')}"
             if line != said:
                 said = line
@@ -1139,7 +1149,8 @@ class Trial:
         text = json.dumps(self.report)
         for host in self.hosts:
             text = text.replace(host, "<address>")
-        return json.loads(re.sub(r"(?<![\d.])\d{1,3}(\.\d{1,3}){3}(?![\d.])", "<address>", text))  # (in an error's text)
+        # one in an error's text too; not WSL's kernel, 5.15.167.4-microsoft
+        return json.loads(re.sub(r"(?<![\d.])\d{1,3}(\.\d{1,3}){3}(?![\d.-])", "<address>", text))
 
     def nested_works(self) -> bool:
         got = self.report["results"]["nested_ssh"]
@@ -1317,6 +1328,12 @@ def cmd_run(api: Api, args, ask=input) -> int:
     print("Keep this window open until it says the group is stopped: closing it skips the stop.")
     with awake():
         trial = Trial(api, name, key, args.max_minutes)
+
+        def check_price() -> None:
+            now = price_of(pick_gpu(api.gpu_classes(), str(gpu["id"])), args.priority)
+            if now > price:
+                raise TrialError(f"The price is ${now} per hour now, not ${price}: no machine is started.")
+        trial.check_price = check_price
         report = (trial.go(schedule_body(name, gpu, args), steps=trial.schedule_steps) if timed else
                   trial.go(app_body(name, gpu, args, pubkey), steps=trial.app_steps) if app else
                   trial.go(group_body(name, gpu, args, pubkey), not args.no_stop_test))
@@ -1405,7 +1422,7 @@ def parser() -> argparse.ArgumentParser:
     for cmd, image in ((run, IMAGE), (timed, SMALL_IMAGE), (app, f"{APP_IMAGE}:{app_version()}")):
         cmd.add_argument("--gpu", required=True, help="a GPU's name or id, as `check` lists it")
         cmd.add_argument("--priority", choices=PRIORITIES, default="high")
-        cmd.add_argument("--max-minutes", type=bounded(75 if cmd is timed else 15, 120), default=90)
+        cmd.add_argument("--max-minutes", type=bounded({timed: 75, app: 60}.get(cmd, 15), 120), default=90)
         cmd.add_argument("--max-dollars", type=dollars, default=Decimal("1.00"))
         cmd.add_argument("--image", default=image)
         cmd.add_argument("--spend", action="store_true", help="really run it (asks once more)")

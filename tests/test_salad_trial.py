@@ -785,7 +785,9 @@ class AppCloud(Timed):
                 raise rr.Unreachable("the connection was lost")
             if now == "moved":
                 raise rr.Moved(rr.MOVED)
-            out = json.dumps({"state": now[0], "step": now[1], "total": st.APP_STEPS, "error": None}).encode()
+            state = "queued" if now[0] == "paused" else now[0]
+            out = json.dumps({"state": state, "paused": now[0] == "paused", "step": now[1], "total": st.APP_STEPS,
+                              "error": None}).encode()
         elif args[0] == "log":
             out = b"line one\nthe last line\n"
         return subprocess.CompletedProcess(args, code, out, err)
@@ -847,6 +849,8 @@ def test_the_group_runs_the_image_of_this_version_with_its_own_command():
     body = st.app_body("n", GPU, args, "ssh-ed25519 AAAA")
     assert args.image == f"{st.APP_IMAGE}:{st.app_version()}" == body["container"]["image"]
     assert "command" not in body["container"] and body["container"]["environment_variables"] == {"RULZ_PUBKEY": "ssh-ed25519 AAAA"}
+    with pytest.raises(SystemExit):  # too short for the download of the image, the models and the training
+        st.parser().parse_args(["app", "--gpu", "RTX 3090", "--max-minutes", "45"])
     assert body["autostart_policy"] is False and body["replicas"] == 1 and args.priority == "high" and not args.spend
 
 
@@ -860,6 +864,7 @@ def test_without_saladclouds_own_stop_the_app_test_never_starts(monkeypatch):
     ({"refuse": "no such dataset"}, "training", "no such dataset"), ({"polls": [("error", 3)]}, "training", "did not finish"),
     ({"polls": [("done", 3)]}, "training", "did not finish"), ({"polls": [None]}, "training", "could not be read any more"),
     ({"polls": [("running", 3), "moved", ("running", 0)]}, "training", "another machine"),
+    ({"polls": [("queued", 0), ("paused", 0)]}, "training", "queue is paused"),
     ({"damaged": True}, "download", "not whole")])
 def test_what_fails_in_the_app_is_a_result_and_the_machine_is_stopped(monkeypatch, kw, failed, said):
     cloud = AppCloud(**kw)
@@ -940,6 +945,44 @@ def test_a_machines_address_is_in_no_report(monkeypatch):
     cloud.connect = refused
     report = on_app(monkeypatch, cloud)
     assert "Connection refused" in json.dumps(report) and "203.0.113.9" not in json.dumps(report) and report["stopped"]
+
+
+def test_a_refused_key_ends_it_on_the_first_machine(monkeypatch):
+    cloud = AppCloud()
+
+    def refused(wanted, key, api=None):
+        cloud.sleep(3)
+        raise rs.Refused("SaladCloud refused your ssh key.")
+    cloud.connect = refused
+    report = on_app(monkeypatch, cloud)
+    assert "refused your ssh key" in report["ended"] and cloud.calls.count("POST start") == 1 and report["stopped"]
+    assert report["running_s"] < 120
+
+
+def test_a_price_that_rose_starts_nothing(monkeypatch, tmp_path, capsys):
+    cloud, _ = run_cli(monkeypatch, tmp_path, [])
+    args = st.parser().parse_args(["--key", str(tmp_path / "id_ed25519"), "run", "--gpu", "3090", "--spend"])
+
+    def yes(_):
+        monkeypatch.setitem(GPU, "prices", [{"priority": "high", "price": "0.26"}])
+        return "yes"
+    monkeypatch.setattr(st.time, "sleep", cloud.sleep)
+    assert st.cmd_run(st.Api(KEY, "o", "p", opener=cloud.open, sleep=cloud.sleep), args, ask=yes) == 1
+    assert "$0.26 per hour now, not $0.25" in capsys.readouterr().out and "POST start" not in cloud.calls
+    assert st.load_state()["stopped"] is True
+
+
+def test_the_report_keeps_the_kernels_version():
+    cloud = Cloud()
+    answer = cloud.answer
+
+    def kernel(command, data):
+        done = answer(command, data)
+        done.stdout = done.stdout.replace(b'{"ok": 1}', b'{"kernel": "5.15.167.4-microsoft-standard-WSL2", "at": "10.1.2.3"}')
+        return done
+    cloud.answer = kernel
+    text = json.dumps(trial(cloud, False))
+    assert "5.15.167.4-microsoft" in text and "10.1.2.3" not in text
 
 
 def test_the_key_is_sent_to_no_other_address():

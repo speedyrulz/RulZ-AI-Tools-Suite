@@ -97,6 +97,7 @@ class Moved(Unreachable):
     """SaladCloud put the group on another machine or disk: what the old one held is gone."""
 
 
+BILLS = "This SaladCloud group bills until you stop it in the Portal, also when no run is left on it."
 MOVED = ("SaladCloud has moved this group to another machine, with an empty disk: what the old one held (runs, datasets, "
          "models) is gone. The next call uses the new machine.")
 
@@ -454,6 +455,8 @@ def cmd_connect(args) -> int:
         print(f"[waiting] {problem}", file=sys.stderr, flush=True)
         time.sleep(20)
     more = ("problems", "checked") if is_salad(conn["id"]) else ()
+    if more:
+        print(f"[billing] {BILLS}", file=sys.stderr)
     print(json.dumps({"connected": {k: conn.get(k) for k in ("id", "gpu", "dollars_per_hour", "route", "host", "port",
                                                              *more)},
                       "trainer": Remote(args.instance, args.key, args.dir).agent_json("status")}, indent=1))
@@ -1023,6 +1026,14 @@ def cmd_sync(args) -> int:
 def cmd_wait(args) -> int:
     """Block until a job ends, printing its progress. Exit 0 when it finished, 1 when it failed, 2 at --timeout, 3 when
     the instance stays out of reach for --max-down seconds. Survives dropped connections."""
+    try:
+        return wait_for_job(args)
+    finally:
+        if is_salad(getattr(args, "instance", None)):  # (nobody else stops it: no boot timer, no Fleet)
+            print(f"[billing] {BILLS}", file=sys.stderr)
+
+
+def wait_for_job(args) -> int:
     deadline = time.time() + args.timeout if args.timeout else None
     down_since, last = None, None
     while True:
