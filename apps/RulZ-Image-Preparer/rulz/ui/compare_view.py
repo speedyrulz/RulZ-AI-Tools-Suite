@@ -443,13 +443,11 @@ class CompareView(QWidget):
             p.drawPolyline([QPointF(x + d * 4, c.y() - 5), tip, QPointF(x + d * 4, c.y() + 5)])
 
     # ---- keys ------------------------------------------------------------
-    def keyPressEvent(self, e):
-        # plain Left and Right open the previous and next picture (editor_page.py)
-        if self.mode == SLIDER and e.modifiers() == Qt.ShiftModifier and e.key() in (Qt.Key_Left, Qt.Key_Right):
-            self._split = max(0.0, min(1.0, self._split + (0.05 if e.key() == Qt.Key_Right else -0.05)))
+    def move_divider(self, step: int):
+        """Shift+Left and Shift+Right (editor_page.py): the slider's divider, a twentieth of the width."""
+        if self.mode == SLIDER:
+            self._split = max(0.0, min(1.0, self._split + 0.05 * step))
             self.update()
-            return
-        super().keyPressEvent(e)
 
     # ---- mouse -----------------------------------------------------------
     def _near_split(self, pos: QPointF) -> bool:
