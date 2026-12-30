@@ -12,7 +12,7 @@ import type { Store } from '../store'
 export function AddBoxButton(props: { store: Store; adding: boolean }): React.JSX.Element {
   const { store, adding } = props
   return (
-    <button type="button" className={`rz-btn rz-btn--sm ${adding ? 'rz-btn--outline' : 'rz-btn--secondary'}`} aria-pressed={adding} title={adding ? 'Stop adding a box (Esc)' : 'Add a box (B)'} onClick={() => store.arm(!adding)}>
+    <button type="button" className={`rz-btn rz-btn--sm ${adding ? 'rz-btn--outline' : 'rz-btn--secondary'}`} aria-pressed={adding} title={adding ? 'Stop adding a box (Esc)' : 'Add a box (B)'} onClick={(e) => store.pressAdd(e.detail === 0)}>
       {adding ? <X className="rz-icon" aria-hidden /> : <SquareDashedMousePointer className="rz-icon" aria-hidden />}
       {adding ? 'Cancel' : 'Add box'}
     </button>

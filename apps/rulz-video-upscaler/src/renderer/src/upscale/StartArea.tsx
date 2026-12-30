@@ -56,8 +56,8 @@ export function RunningJob(props: { store: Store; s: State; job: Job; otherSourc
   )
 }
 
-function EndedJob(props: { store: Store; job: Job }): React.JSX.Element {
-  const { store, job } = props
+function EndedJob(props: { store: Store; job: Job; otherSource: boolean }): React.JSX.Element {
+  const { store, job, otherSource } = props
   const close = <button type="button" className="rz-iconbtn rz-iconbtn--sm vu-job__close" aria-label="Close this message" title="Close" onClick={() => store.closeJob()}><X className="rz-icon" aria-hidden /></button>
   if (job.state === 'done') {
     const id = job.resultId
@@ -75,7 +75,7 @@ function EndedJob(props: { store: Store; job: Job }): React.JSX.Element {
   return (
     <div className="vu-ended">
       <Status tone={job.state === 'error' ? 'error' : 'warn'} role={job.state === 'error' ? 'alert' : 'status'}>
-        <b>{jobTitle(job)}.</b> {endText(job)}
+        <b>{jobTitle(job)}.</b> {otherSource && `This was ${job.sourceName}. `}{endText(job)}
         {job.state === 'error' && <button type="button" className="rz-status__go" onClick={() => store.showLog()}>Show the log</button>}
       </Status>
       {close}
@@ -86,20 +86,21 @@ function EndedJob(props: { store: Store; job: Job }): React.JSX.Element {
 export function StartArea(props: { store: Store; s: State; app: AppState; source: OpenSource; project: Project }): React.JSX.Element {
   const { store, s, app, source, project } = props
   const { job } = app
+  const otherSource = job !== null && job.sourceStamp !== source.info.stamp
   if (job && isActive(job)) {
-    return <div className="vu-panel__foot"><RunningJob store={store} s={s} job={job} otherSource={job.sourceStamp !== source.info.stamp} /></div>
+    return <div className="vu-panel__foot"><RunningJob store={store} s={s} job={job} otherSource={otherSource} /></div>
   }
   const check = startCheck(app, project)
   const note = check.ok ? downloadNote(app.engine, project.mode) : null
   return (
     <div className="vu-panel__foot">
-      {job && s.closedJob !== job.id && <EndedJob store={store} job={job} />}
+      {job && s.closedJob !== job.id && !(otherSource && job.state === 'stopped') && <EndedJob store={store} job={job} otherSource={otherSource} />}
       <p className="vu-sum">{summary(source.info, project)}</p>
       {check.ok ? note && <p className="vu-hint">{note}</p> : (
         <Status tone="warn">
           {check.reason}
           {check.fix === 'engine' && <button type="button" className="rz-status__go" onClick={() => store.go('engine')}>Go to the Engine page</button>}
-          {check.fix === 'box' && <button type="button" className="rz-status__go" onClick={() => store.arm(true)}>Add a box</button>}
+          {check.fix === 'box' && <button type="button" className="rz-status__go" onClick={(e) => store.pressAdd(e.detail === 0)}>Add a box</button>}
         </Status>
       )}
       <button type="button" className="rz-btn rz-btn--primary rz-btn--lg vu-wide" disabled={!check.ok || s.starting} title="Start (Ctrl+Enter)" onClick={() => void store.start()}>

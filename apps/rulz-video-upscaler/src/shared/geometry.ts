@@ -1,10 +1,11 @@
 // The engine's own arithmetic, so the window shows exactly what a render will do.
 // Same rules as engine/upscaler/refine/{areas,recipes,shots}.py. tests/fixtures/geometry.json checks both sides.
-import type { Box, SizeId } from './types'
+import type { Box, Clock, Project, SizeId } from './types'
 
 export const MIN_SHOT = 17
 /** The most frames an HDR render takes (engine/upscaler/job.py). */
 export const HDR_LONGEST = 2993
+export const MAX_BOXES = 1000
 export const SIZES: Record<SizeId, { label: string; width: number; height: number }> = {
   fullhd: { label: 'Full HD', width: 1920, height: 1088 },
   '2k': { label: '2K', width: 2048, height: 1152 }
@@ -83,6 +84,42 @@ export interface Shot {
 
 export function shotsOf(cuts: readonly number[], frames: number): Shot[] {
   return cuts.map((start, index) => ({ start, end: cuts[index + 1] ?? frames }))
+}
+
+/** What `counted` says does not matter here. */
+export type Times = Pick<Clock, 'frames' | 'fps' | 'start'>
+
+export const clockOf = ({ frames, fps, start, counted }: Clock): Clock => ({ frames, fps, start, counted })
+
+const sameSpeed = (a: Times, b: Times): boolean => a.fps === b.fps && a.start === b.start
+export const sameClock = (a: Times, b: Times): boolean => sameSpeed(a, b) && a.frames === b.frames
+
+/** The frame of another clock that shows what this frame shows. The first one stays the first one. */
+export function frameIn(from: Times, to: Times, frame: number): number {
+  if (frame <= 0) return 0
+  const there = sameSpeed(from, to) || !(from.fps > 0 && to.fps > 0) ? frame : Math.floor((from.start + (frame + 0.5) / from.fps - to.start) * to.fps)
+  return clip(there, 0, Math.max(to.frames - 1, 0))
+}
+
+/** The same cuts and boxes by another clock: every one stays at the picture it was made on, and in its shot. */
+export function retime<T extends Pick<Project, 'cuts' | 'skipped' | 'boxes'>>(project: T, from: Times, to: Times): T {
+  if (sameClock(from, to)) return project
+  const rate = to.fps / from.fps
+  const cutIn = (cut: number): number =>
+    cut <= 0 || sameSpeed(from, to) || !(from.fps > 0 && to.fps > 0) ? cut : Math.max(0, Math.floor(cut * rate + (from.start - to.start) * to.fps + 0.5 * Math.min(rate, 1)))
+  const old = project.cuts ?? [0]
+  const moved = old.map(cutIn)
+  const keyIn = (frame: number): number => {
+    const shot = Math.max(0, old.findLastIndex((cut) => cut <= frame))
+    return Math.max(0, Math.min(Math.max(frameIn(from, to, frame), moved[shot] ?? 0), (moved[shot + 1] ?? to.frames) - 1, to.frames - 1))
+  }
+  const cuts = project.cuts && cleanCuts(moved, to.frames)
+  return {
+    ...project,
+    cuts,
+    skipped: project.skipped.map(cutIn).filter((s) => !!cuts?.includes(s)),
+    boxes: project.boxes.map((b) => ({ ...b, keys: Object.fromEntries(keyFrames(b).map((f) => [String(keyIn(f)), b.keys[String(f)] as [number, number]])) }))
+  }
 }
 
 export const keyFrames = (box: Pick<Box, 'keys'>): number[] =>

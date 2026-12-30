@@ -1,11 +1,10 @@
 // What the person set up for each source, kept by the source's stamp in projects.json, so that opening a file again brings
 // it back. A project that comes from the window or from the file is checked field by field.
-import { cleanCuts } from '@shared/geometry'
-import type { Box, How, Mode, Photo, Project, SizeId, SourceInfo, Speed } from '@shared/types'
+import { cleanCuts, clockOf, MAX_BOXES, retime, sameClock } from '@shared/geometry'
+import type { Box, Clock, How, Mode, Photo, Project, SizeId, SourceInfo, Speed } from '@shared/types'
 import { isRecord, JsonFile } from './files'
 
 const KEEP = 200
-const MAX_BOXES = 50
 const MODES: readonly Mode[] = ['upscale', 'objects', 'hdr']
 const SPEEDS: readonly Speed[] = ['fast', 'full']
 const SIZE_IDS: readonly SizeId[] = ['fullhd', '2k']
@@ -33,11 +32,17 @@ const options = (v: unknown, image: boolean): Options => {
 
 export type FindPhoto = (id: unknown, name: unknown) => Promise<Photo | null>
 
-async function cleanBox(given: unknown, info: SourceInfo, findPhoto: FindPhoto): Promise<Box | null> {
+/** The clock a project was made by; without one it is the source's. */
+function cleanClock(v: unknown, info: SourceInfo): Clock {
+  if (!isRecord(v) || !isNumber(v.frames) || v.frames < 1 || !isNumber(v.fps) || v.fps <= 0 || !isNumber(v.start) || v.start < 0) return clockOf(info)
+  return { frames: Math.trunc(v.frames), fps: v.fps, start: v.start, counted: v.counted === true }
+}
+
+async function cleanBox(given: unknown, info: SourceInfo, frames: number, findPhoto: FindPhoto): Promise<Box | null> {
   if (!isRecord(given) || typeof given.id !== 'string' || !/^[\w-]{1,64}$/.test(given.id) || !isRecord(given.keys)) return null
   const keys: Box['keys'] = {}
   for (const [frame, at] of Object.entries(given.keys)) {
-    if (!/^\d{1,9}$/.test(frame) || Number(frame) >= Math.max(info.frames, 1) || !Array.isArray(at) || !isNumber(at[0]) || !isNumber(at[1])) continue
+    if (!/^\d{1,9}$/.test(frame) || Number(frame) >= Math.max(frames, 1) || !Array.isArray(at) || !isNumber(at[0]) || !isNumber(at[1])) continue
     keys[String(Number(frame))] = [between(at[0], 0, info.width, 0), between(at[1], 0, info.height, 0)]
   }
   if (Object.keys(keys).length === 0) return null
@@ -53,25 +58,32 @@ async function cleanBox(given: unknown, info: SourceInfo, findPhoto: FindPhoto):
   }
 }
 
-/** A clean copy of a project for this source; what is not usable in it is left out. */
+/** A clean copy of a project for this source and its clock; what is not usable in it is left out. */
 export async function cleanProject(given: unknown, info: SourceInfo, findPhoto: FindPhoto): Promise<Project> {
   const v = isRecord(given) ? given : {}
   const numbers = (list: unknown): number[] | null => (Array.isArray(list) ? list.filter(isNumber).slice(0, 100_000) : null)
   const found = info.kind === 'image' ? [0] : numbers(v.cuts)
-  const cuts = found && cleanCuts(found, info.frames)
+  const clock = info.kind === 'image' ? clockOf(info) : cleanClock(v.clock, info)
+  const cuts = found && cleanCuts(found, clock.frames)
   const boxes: Box[] = []
   for (const one of Array.isArray(v.boxes) ? v.boxes.slice(0, MAX_BOXES) : []) {
-    const box = await cleanBox(one, info, findPhoto)
+    const box = await cleanBox(one, info, clock.frames, findPhoto)
     if (box && !boxes.some((b) => b.id === box.id)) boxes.push(box)
   }
-  return {
+  const project: Project = {
     stamp: info.stamp,
+    clock: { ...clockOf(info), counted: info.counted || (clock.counted && sameClock(clock, info)) },
     ...options(v, info.kind === 'image'),
     cuts,
-    skipped: [...new Set(numbers(v.skipped) ?? [])].filter((s) => !!cuts?.includes(s)),
+    // A single shot has no tick to switch it on again.
+    skipped: cuts && cuts.length > 1 ? [...new Set(numbers(v.skipped) ?? [])].filter((s) => cuts.includes(s)) : [],
     boxes
   }
+  return withoutLone(retime(project, clock, info))
 }
+
+/** The only shot there is cannot be left out: the window shows no tick for it. */
+export const withoutLone = (project: Project): Project => (project.cuts && project.cuts.length < 2 && project.skipped.length > 0 ? { ...project, skipped: [] } : project)
 
 interface Saved {
   projects: Record<string, unknown>[]
@@ -89,10 +101,13 @@ export class Projects {
     this.saved = { projects: list.filter((p) => isRecord(p) && typeof p.stamp === 'string').slice(-KEEP), last: isRecord(read) ? read.last : null }
   }
 
-  /** The kept project of a source, or a new one with the options used last. */
-  open(info: SourceInfo, findPhoto: FindPhoto): Promise<Project> {
-    const kept = this.saved.projects.findLast((p) => p.stamp === info.stamp)
-    return cleanProject(kept ?? this.saved.last, info, findPhoto)
+  /** The kept project of a source, or a new one with the options used last. The clock of a file that was looked at before is
+   *  better than what the file says now. */
+  async open(told: SourceInfo, findPhoto: FindPhoto): Promise<{ info: SourceInfo; project: Project }> {
+    const kept = this.saved.projects.findLast((p) => p.stamp === told.stamp)
+    const clock = cleanClock(kept?.clock, told)
+    const info = !told.counted && clock.counted ? { ...told, ...clock, counted: false, seconds: clock.frames / clock.fps } : told
+    return { info, project: await cleanProject(kept ?? this.saved.last, info, findPhoto) }
   }
 
   /** Kept in memory at once; rejects when the file could not be written. */

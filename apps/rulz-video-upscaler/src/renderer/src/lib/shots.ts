@@ -36,7 +36,8 @@ export function joinWithBefore(project: Project, index: number): Edit {
   const cuts = cutsOf(project)
   const start = cuts[index]
   if (index <= 0 || start === undefined) return { ok: false, message: 'This is the first shot, so there is no cut before it.' }
-  return { ok: true, project: { ...project, cuts: cuts.filter((c) => c !== start), skipped: project.skipped.filter((s) => s !== start) } }
+  // The only shot there is shows no tick, so it cannot stay left out.
+  return { ok: true, project: { ...project, cuts: cuts.filter((c) => c !== start), skipped: cuts.length === 2 ? [] : project.skipped.filter((s) => s !== start) } }
 }
 
 export function toggleShot(project: Project, start: number): Project {

@@ -49,6 +49,16 @@ describe('undo and redo', () => {
     h.push(at(0), 'drag:1', 1)
     expect(h.canUndo).toBe(true)
   })
+  it('changes every step, also those that were taken back', () => {
+    const h = new History()
+    h.push(at(0), null, 0)
+    h.push(at(1), null, 1)
+    h.undo(at(2))
+    h.map((step) => ({ ...step, skipped: [7] }))
+    expect(h.redo(at(1))).toEqual({ ...at(2), skipped: [7] })
+    h.undo(at(2))
+    expect(h.undo(at(1))).toEqual({ ...at(0), skipped: [7] })
+  })
   it('keeps the last hundred', () => {
     const h = new History()
     for (let i = 0; i < 150; i++) h.push(at(i), null, i)

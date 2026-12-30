@@ -1,6 +1,7 @@
 // An in-memory stand-in for main, for working on the window in a plain browser. ?scene= picks what it starts with, ?theme= the
 // theme. Loaded only when there is no real `window.upscaler`.
 import { LICENCES, type Answer, type Api, type AppState, type Box, type Job, type OpenSource, type Project, type Result, type SourceInfo } from '@shared/types'
+import { clockOf } from '@shared/geometry'
 import type { Store } from '../store'
 import { clip, DEMO, picture } from './demo'
 
@@ -21,7 +22,7 @@ const still: SourceInfo = { ...video, path: 'C:\\Pictures\\shop.png', name: 'sho
 const boat: Box = { id: 'b1', name: 'Boat', text: 'An orange fishing boat with a white cabin', photo: null, size: 0.24, trust: 1, moves: true, keys: { '0': [205, 500], '30': [482, 500], '59': [752, 500] } }
 const sign: Box = { id: 'b2', name: 'Shop sign', text: 'A round green sign with the word OPEN', photo: null, size: 0.3, trust: 0.8, moves: false, keys: { '60': [930, 210] } }
 
-const project = (info: SourceInfo, patch: Partial<Project> = {}): Project => ({ stamp: info.stamp, mode: 'upscale', speed: 'fast', size: 'fullhd', how: 'one', cuts: info.kind === 'video' ? DEMO.cuts : [0], skipped: [], boxes: [], ...patch })
+const project = (info: SourceInfo, patch: Partial<Project> = {}): Project => ({ stamp: info.stamp, clock: clockOf(info), mode: 'upscale', speed: 'fast', size: 'fullhd', how: 'one', cuts: info.kind === 'video' ? DEMO.cuts : [0], skipped: [], boxes: [], ...patch })
 
 const job = (patch: Partial<Job> = {}): Job => ({
   id: 'j1', state: 'running', stage: 'The whole picture', detail: 'Drawing detail, step 3 of 8', progress: 0.42, elapsed: 130, left: 178, part: { n: 1, of: 3 }, shot: { n: 1, of: 2 },
@@ -41,7 +42,7 @@ export async function makeFakeApi(): Promise<Api> {
     { name: 'Shot 2: Shop sign', width: 0.3, points: [[0.42, 0.727, 0.29], [0.75, 0.727, 0.29]] as [number, number, number][] }
   ]
   const result = (n: number, patch: Partial<Result> = {}): Result => ({
-    id: `r${n}`, name: `harbor-and-shop_fullhd${n > 1 ? `_${n}` : ''}.mp4`, kind: 'video', mode: 'upscale', speed: 'fast', size: 'fullhd', width: 1920, height: 1088, hdr: false,
+    id: `r${n}`, name: `harbor-and-shop_fullhd${n > 1 ? `_${n}` : ''}.mp4`, kind: 'video', mode: 'upscale', speed: 'fast', size: 'fullhd', width: 1920, height: 1088, hdr: false, fps: DEMO.fps,
     created: Date.UTC(2026, 11, 30, 14, 5) - n * 7_300_000, seconds: 318 + n * 95, files: [{ name: `harbor-and-shop_fullhd${n > 1 ? `_${n}` : ''}.mp4`, path: 'C:\\Videos\\RulZ Video Upscaler\\a.mp4', url: after, exists: true }],
     before: { name: video.name, url: before, exists: true }, spots, thumb: picture([20, 80, 125][n % 3] ?? 80, 480, false), note: null, ...patch
   })

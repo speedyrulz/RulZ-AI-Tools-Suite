@@ -1,0 +1,119 @@
+// The pages as React draws them, without layout: what they say and which keys they know.
+import { act } from 'react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { AppState } from '@shared/types'
+import type { Store as StoreType } from '@renderer/store'
+import { app, fakeApi, info, job, project, result, source, type FakeApi } from './make'
+import { miniDom, type MiniNode } from './miniDom'
+
+let root: MiniNode
+let fake: FakeApi
+let store: StoreType
+let done: () => void = () => undefined
+
+async function open(first: AppState): Promise<void> {
+  root = miniDom({ devicePixelRatio: 1 })
+  vi.stubGlobal('requestAnimationFrame', () => 1)
+  vi.stubGlobal('cancelAnimationFrame', () => undefined)
+  const { createRoot } = await import('react-dom/client')
+  const { Store } = await import('@renderer/store')
+  const { App } = await import('@renderer/App')
+  fake = fakeApi(first)
+  store = new Store(fake.api, first)
+  const react = createRoot(root as unknown as Element)
+  await act(async () => react.render(<App store={store} />))
+  done = () => act(() => react.unmount())
+}
+const text = (selector: string): string => root.querySelector(selector)?.textContent ?? ''
+const key = (name: string, more: object = {}, at: MiniNode = root): Promise<void> => act(async () => void at.key(name, more))
+
+beforeEach(() => vi.resetModules())
+afterEach(() => {
+  done()
+  vi.unstubAllGlobals()
+})
+
+describe('the foot of the Upscale page', () => {
+  it('names the file when another one did not finish', async () => {
+    await open(app({ job: job({ state: 'error', error: 'The disk is full.', sourceName: 'film.mkv', sourceStamp: 'film-1' }) }))
+    expect(text('.vu-ended')).toContain('This was film.mkv. The disk is full.')
+  })
+  it('does not name the file that is open', async () => {
+    await open(app({ job: job({ state: 'error', error: 'The disk is full.' }) }))
+    expect(text('.vu-ended')).not.toContain('This was')
+  })
+  it('says nothing about another file that was stopped', async () => {
+    await open(app({ job: job({ state: 'stopped', sourceStamp: 'film-1' }) }))
+    expect(root.querySelector('.vu-ended')).toBeNull()
+    await act(async () => store.take(app({ seq: 2, job: job({ state: 'stopped' }) })))
+    expect(root.querySelector('.vu-ended')).not.toBeNull()
+  })
+})
+
+describe('the shots', () => {
+  it('say when the cuts could not be looked for', async () => {
+    await open(app({ source: source({ project: project({ cuts: null }) }) }))
+    expect(text('.vu-shots')).toContain('Press Look for cuts again.')
+    await act(async () => store.take(app({ seq: 2, source: source({ revision: 2, project: project({ cuts: [0] }) }) })))
+    expect(text('.vu-shots')).toContain('No cuts were found.')
+  })
+})
+
+describe('Enter while a box is being added', () => {
+  const boxes = (): number => store.getState().project!.boxes.length
+  it('makes it, also after a click on a button, but not on a button that was reached with Tab', async () => {
+    await open(app())
+    await key('b')
+    await key('Enter')
+    expect(boxes()).toBe(1)
+    await key('b')
+    await act(async () => void root.fire('pointerdown'))
+    await key('Enter', {}, root.named('Undo')!)
+    expect(boxes()).toBe(2)
+    await key('b')
+    await key('Tab')
+    await key('Enter', {}, root.named('Undo')!)
+    expect(boxes()).toBe(2)
+    await key('Enter')
+    expect(boxes()).toBe(3)
+    await key('Enter')
+    expect(boxes()).toBe(3)
+  })
+})
+
+describe('the comparison', () => {
+  const after = (): MiniNode => root.querySelector('[aria-label="After"]')!
+  const compare = (more: Parameters<typeof result>[0] = {}): Promise<void> => open(app({ results: [result(more)] })).then(() => act(async () => store.compare('r1')))
+  it('moves the zoomed picture with Ctrl and the arrows', async () => {
+    await compare()
+    for (let i = 0; i < 4; i++) await key('+')
+    const old = { ...after().style }
+    await key('ArrowRight', { ctrlKey: true })
+    await key('ArrowUp', { ctrlKey: true })
+    expect(parseFloat(String(after().style.left))).toBeCloseTo(parseFloat(String(old.left)) - 80)
+    expect(parseFloat(String(after().style.top))).toBeGreaterThan(parseFloat(String(old.top)))
+  })
+  it('shows no half of a picture, and no word about HDR, when the result cannot be shown', async () => {
+    await compare({ hdr: true })
+    expect(text('.vu-cmp__notes')).toContain('This file is HDR')
+    await act(async () => void after().fire('error'))
+    expect(root.querySelector('[aria-label="Before"]')).toBeNull()
+    expect(text('.vu-cmp')).toContain('cannot be shown here')
+    expect(text('.vu-cmp__notes')).not.toContain('HDR')
+  })
+  it('shows all of the result when only the original cannot be shown', async () => {
+    await compare()
+    await act(async () => void root.querySelector('[aria-label="Before"]')!.fire('error'))
+    expect(after().parentNode!.style.clipPath ?? '').toBe('')
+    expect(root.querySelector('[data-wipe]')).toBeNull()
+  })
+  it('steps by the frames of the result, whatever is open', async () => {
+    const { PairPlayer } = await import('@renderer/lib/sync')
+    const made: unknown[] = []
+    vi.spyOn(PairPlayer.prototype, 'pause').mockImplementation(function (this: { frameTime: number }) { made.push(this.frameTime) } as never)
+    await open(app({ source: source({ info: info({ fps: 60 }) }), results: [result({ fps: 25 })] }))
+    await act(async () => store.compare('r1'))
+    await act(async () => store.backToResults())
+    expect(made).toContain(1 / 25)
+  })
+})

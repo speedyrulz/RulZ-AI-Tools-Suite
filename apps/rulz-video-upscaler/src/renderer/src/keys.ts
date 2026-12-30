@@ -41,14 +41,14 @@ export interface KeyLike {
 }
 
 export type Command =
-  | { do: 'open' | 'start' | 'undo' | 'redo' | 'play' | 'deselect' | 'removeBox' | 'addBox' | 'cut' }
+  | { do: 'open' | 'start' | 'undo' | 'redo' | 'play' | 'deselect' | 'removeBox' | 'addBox' | 'placeBox' | 'cut' }
   | { do: 'step'; frames: number }
   | { do: 'nudge'; dx: number; dy: number; far: boolean }
 
 const DIRECTIONS: Record<string, [number, number]> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }
 
-/** The command of a key on the Upscale page, or null. */
-export function upscaleCommand(e: KeyLike, boxChosen: boolean): Command | null {
+/** The command of a key on the Upscale page, or null. `adding`: "Add box" is on. */
+export function upscaleCommand(e: KeyLike, boxChosen: boolean, adding = false): Command | null {
   if (e.altKey || e.metaKey) return null
   const key = e.key.length === 1 ? e.key.toLowerCase() : e.key
   if (e.ctrlKey) {
@@ -67,6 +67,7 @@ export function upscaleCommand(e: KeyLike, boxChosen: boolean): Command | null {
   if (key === 'Escape') return { do: 'deselect' }
   if (key === 'Delete') return { do: 'removeBox' }
   if (e.shiftKey) return null
+  if (key === 'Enter' && adding) return { do: 'placeBox' }
   if (key === 'o') return { do: 'open' }
   if (key === 'b') return { do: 'addBox' }
   if (key === 'c') return { do: 'cut' }

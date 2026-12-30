@@ -2,7 +2,7 @@
 // videos, because loading WanGP is slow.
 import { spawn, type ChildProcess } from 'node:child_process'
 import { EventEmitter } from 'node:events'
-import { codeOf, UserError } from '../errors'
+import { codeOf, EngineEnded, UserError } from '../errors'
 import { isRecord } from '../files'
 import { explainExit } from './failure'
 import { killTree } from './kill'
@@ -123,7 +123,7 @@ export class EngineHost extends EventEmitter<HostEvents> {
     return me.ready.then(
       () =>
         new Promise((done, failed) => {
-          if (this.now !== me) return failed(new UserError('The engine was closed.'))
+          if (this.now !== me) return failed(new EngineEnded('The engine was closed.'))
           const id = this.nextId++
           const timer =
             timeoutMs === null
@@ -246,7 +246,7 @@ export class EngineHost extends EventEmitter<HostEvents> {
     const why = me.wanted ? 'The engine was closed.' : explainExit(code, this.lines, 'while it was working')
     for (const w of me.waiting.values()) {
       if (w.timer) clearTimeout(w.timer)
-      w.failed(new UserError(why))
+      w.failed(new EngineEnded(why))
     }
     me.waiting.clear()
     this.say(me.wanted ? 'The engine was closed.' : `The engine ended with exit code ${code}.`)

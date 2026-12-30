@@ -31,8 +31,9 @@ def _near(fps, stated, within):
 
 def clock(times, stated=0.0):
     """times: seconds, one for every picture. -> (frames per second, time of the first picture, steady).
-    Steady: every picture is less than half a frame away from a steady clock, so each one counts once. A video that is not
-    steady is read as if it were: at its usual rate, each picture held or left out so that it stays with its sound."""
+    Steady: every picture is less than half a frame and a tenth of a second away from a steady clock, so each one counts
+    once. A video that is not steady is read as if it were: at its usual rate, each picture held or left out so that it stays
+    with its sound. A slow one, such as a slide show, is read ten times a second."""
     times = np.maximum.accumulate(np.asarray(times, float))
     count, first = len(times), float(times[0])
     if count < 2 or times[-1] <= first:
@@ -43,7 +44,7 @@ def clock(times, stated=0.0):
         best = _straight(times, fitted)[0]
         for fps in [*_near(fitted, stated, 0.01 if count > 30 else 0.05), fitted]:
             strays, start = _straight(times, fps)
-            if strays < 0.9 and strays < best + 0.15:
+            if strays < 0.9 and strays / fps < 0.2 and strays < best + 0.15:  # a slide show's half a picture is long
                 return fps, first if abs(start - first) * fps < 0.1 else start, True
     # The rate it keeps up for a second where it is at its fastest. Not the shortest gap: a stutter is followed by a rush.
     ends = np.minimum(np.searchsorted(times, times[:-1] + 1.0), count - 1)
@@ -51,12 +52,12 @@ def clock(times, stated=0.0):
     some = spans > min(0.5, (times[-1] - first) / 2)
     fast = float(np.percentile((ends - np.arange(count - 1))[some] / spans[some], 90))
     fits = _near(fast, stated, 0.04)
-    return fits[0] if fits else min(fast, 60.0), first, False
+    return fits[0] if fits else min(max(fast, 10.0), 60.0), first, False
 
 
 def held(times, fps, last=0.0):
-    """The picture that is shown at every frame of a steady clock, by its number, exactly as ffmpeg's fps filter picks it.
-    last: how long the last picture stays."""
+    """The picture that is shown at every frame of a steady clock, by its number, as ffmpeg's fps filter picks it. Only the
+    last one differs: the filter can leave it out, here it always has a frame. last: how long it stays."""
     times = np.maximum.accumulate(np.asarray(times, float))
     exact = float(Fraction(rate(fps)))
     places = np.floor((times - times[0]) * exact + 0.5 + 1e-6).astype(int)

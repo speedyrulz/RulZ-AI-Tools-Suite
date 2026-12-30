@@ -161,6 +161,22 @@ describe('the frame on the stage', () => {
     player.seek(9999)
     expect(player.getState().frame).toBe(129)
   })
+  it('keeps the picture on the stage when its frames got other numbers', () => {
+    player.seek(60) // shown from 2.5 s on
+    video.found()
+    player.resize(180, 30, 0.1)
+    expect(player.getState().frame).toBe(72)
+    expect(video.searches.at(-1)).toBeCloseTo(0.1 + 72.5 / 30)
+    const searches = video.searches.length
+    video.found()
+    player.resize(180, 30, 0.1)
+    expect(video.searches).toHaveLength(searches)
+    player.play()
+    player.resize(144, 24)
+    expect(player.getState()).toMatchObject({ frame: 60, playing: true })
+    video.show(3)
+    expect(player.getState().frame).toBe(72)
+  })
   it('keeps the sound off for the next video', () => {
     player.setMuted(true)
     const other = new Video()

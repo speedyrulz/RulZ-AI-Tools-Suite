@@ -177,6 +177,7 @@ export class MiniNode {
     if (active === this) active = null
   }
   select(): void {}
+  scrollIntoView(): void {}
   /** A click, on a control that can be pressed. */
   click(): void {
     if (this.hasAttribute('disabled')) throw new Error(`disabled: ${this.textContent}`)
@@ -217,7 +218,7 @@ export function miniDom(win: object = {}): MiniNode {
     document: doc,
     HTMLIFrameElement: class {},
     getSelection: () => ({}),
-    matchMedia: () => ({ matches: false, addEventListener: () => undefined }),
+    matchMedia: () => ({ matches: false, addEventListener: () => undefined, removeEventListener: () => undefined }),
     addEventListener: (type: string, fn: Listener) => void (windowListeners[type] ??= []).push(fn),
     removeEventListener: (type: string, fn: Listener) => void (windowListeners[type] = (windowListeners[type] ?? []).filter((f) => f !== fn)),
     dispatchEvent: (e: MiniEvent) => (windowListeners[e.type] ?? []).forEach((fn) => fn(e)),

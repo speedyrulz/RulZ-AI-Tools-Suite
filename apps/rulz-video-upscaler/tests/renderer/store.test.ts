@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { MAX_BOXES } from '@shared/geometry'
 import type { AppState, Project } from '@shared/types'
 import { Store } from '@renderer/store'
 import { app, box, engine, fakeApi, info, job, project, result, settle, source, type FakeApi } from './make'
@@ -59,6 +60,56 @@ describe('states from main', () => {
     store.addBoxAt([640, 360])
     fake.push(app({ seq: 2, source: source({ revision: 2, project: project({ cuts: [0, 72] }) }) }))
     expect(store.getState().project).toMatchObject({ cuts: [0, 72], boxes: [{ name: 'Box 1' }] })
+  })
+  it('keeps everything at its picture when the frames of the video got other numbers', async () => {
+    const early = { frames: 72, fps: 12, start: 0, counted: false }
+    begin(app({ source: source({ looking: true, info: info(early), project: project({ clock: early, cuts: null, boxes: [box({ moves: true, keys: { '30': [1, 1] } })] }) }) }))
+    store.player.seek(30)
+    store.patchBox('b1', { name: 'Sail' })
+    store.moveBox('b1', [640, 360], null)
+    const counted = source({ revision: 2, project: project({ boxes: [box({ moves: true, keys: { '61': [1, 1] } })] }) })
+    fake.push(app({ seq: 2, source: counted }))
+    const { project: now } = store.getState()
+    expect(now).toMatchObject({ clock: { frames: 144, fps: 24, counted: true }, cuts: [0, 60, 108], boxes: [{ name: 'Sail', keys: { '61': [640, 360] } }] })
+    expect(store.player.getState().frame).toBe(61)
+    store.undo()
+    expect(store.getState().project!.boxes[0]!.keys).toEqual({ '61': [1, 1] })
+    store.undo()
+    expect(store.getState().project).toMatchObject({ cuts: [0, 60, 108], boxes: [{ name: 'Boat', keys: { '61': [1, 1] } }] })
+    store.redo()
+    expect(store.getState().project!.boxes[0]).toMatchObject({ name: 'Sail', keys: { '61': [1, 1] } })
+  })
+  it('asks for the pictures of the shots again when their frames got other numbers', async () => {
+    let first: (a: { ok: true; value: string[] }) => void = () => undefined
+    fake.answers.thumbs = () => new Promise((done) => (first = done))
+    fake.push(app({ seq: 2, source: source({ revision: 2, project: project({ cuts: [0, 72] }) }) }))
+    delete fake.answers.thumbs
+    const clock = { frames: 288, fps: 48, start: 0, counted: true }
+    fake.push(app({ seq: 3, source: source({ revision: 3, info: info(clock), project: project({ clock, cuts: [0, 72] }) }) }))
+    await settle()
+    first({ ok: true, value: ['old', 'old'] })
+    await settle()
+    expect(store.getState().thumbs).toEqual({ 36: 't36', 180: 't180' })
+  })
+  it('keeps a shot left out that was switched off while its known cuts were looked at once more', () => {
+    begin(app({ source: source({ looking: true }) }))
+    store.toggleShot(60)
+    fake.push(app({ seq: 2, source: source({ revision: 2 }) }))
+    expect(store.getState().project).toMatchObject({ cuts: [0, 60, 108], skipped: [60] })
+  })
+  it('can take back "Look for cuts again", and a step from before the cuts were found leaves them there', () => {
+    begin(app({ source: source({ looking: true, project: project({ cuts: null }) }) }))
+    store.addBoxAt([640, 360])
+    fake.push(app({ seq: 2, source: source({ revision: 2 }) }))
+    store.undo()
+    expect(store.getState().project).toMatchObject({ cuts: [0, 60, 108], boxes: [] })
+    store.toggleShot(60)
+    // Looking again: first the cuts are gone, then there are others.
+    fake.push(app({ seq: 3, source: source({ looking: true, revision: 3, project: project({ cuts: null }) }) }))
+    fake.push(app({ seq: 4, source: source({ revision: 4, project: project({ cuts: [0, 72] }) }) }))
+    expect(store.getState().project).toMatchObject({ cuts: [0, 72], skipped: [] })
+    store.undo()
+    expect(store.getState().project).toMatchObject({ cuts: [0, 60, 108], skipped: [60] })
   })
   it('starts clean with another file', () => {
     store.addBoxAt([640, 360])
@@ -176,6 +227,36 @@ describe('boxes', () => {
     await store.pickPhoto('b1')
     expect(store.getState().project!.boxes[0]!.photo).toEqual(photo)
   })
+  it('do not get a photo that was chosen for another file', async () => {
+    begin(app({ source: source({ project: project({ boxes: [box()] }) }) }))
+    fake.answers.pickPhoto = () => {
+      fake.push(app({ seq: 2, source: source({ info: info({ stamp: 'other' }), project: project({ stamp: 'other', boxes: [box()] }) }) }))
+      return Promise.resolve({ ok: true, value: { id: 'p1.png', name: 'boat.png', url: 'upscaler://p1' } })
+    }
+    await store.pickPhoto('b1')
+    expect(store.getState().project).toMatchObject({ stamp: 'other', boxes: [{ photo: null }] })
+  })
+  it('can be made without a mouse', () => {
+    store.pressAdd(false)
+    expect(store.getState()).toMatchObject({ adding: true, project: { boxes: [] } })
+    store.command({ do: 'placeBox' })
+    store.pressAdd(true)
+    const { adding, boxId, project: now } = store.getState()
+    expect({ adding, boxId }).toEqual({ adding: false, boxId: 'b2' })
+    // The second one lies beside the first, so that both can be seen.
+    expect(now!.boxes.map((b) => b.keys['0'])).toEqual([[640, 360], [693, 360]])
+    store.pressAdd(false)
+    store.pressAdd(true) // "Cancel"
+    expect(store.getState()).toMatchObject({ adding: false, project: { boxes: [{}, {}] } })
+  })
+  it('say when there are as many as a project holds', () => {
+    const boxes = Array.from({ length: MAX_BOXES }, (_v, i) => box({ id: `b${i + 1}` }))
+    begin(app({ source: source({ project: project({ boxes }) }) }))
+    store.addBoxAt([640, 360])
+    store.copyBox('b1', 1)
+    expect(store.getState().project!.boxes).toHaveLength(MAX_BOXES)
+    expect(texts()).toEqual([`A project holds up to ${MAX_BOXES} boxes. Remove one first.`])
+  })
   it('are copied to another shot and say so', () => {
     begin(app({ source: source({ project: project({ boxes: [box()] }) }) }))
     store.copyBox('b1', 1)
@@ -289,6 +370,11 @@ describe('a render', () => {
     fake.push(app({ seq: 5, job: job({ id: 'j2', state: 'error', error: 'The disk is full.' }) }))
     fake.push(app({ seq: 6, job: job({ id: 'j2', state: 'error', error: 'The disk is full.' }) }))
     expect(texts()).toEqual(['clip.mp4 did not finish. The disk is full.'])
+  })
+  it('tells on the first page too when no file is open any more', () => {
+    fake.push(app({ seq: 2, job: job(), source: null }))
+    fake.push(app({ seq: 3, job: job({ state: 'done' }), source: null }))
+    expect(texts()).toEqual(['clip.mp4 is finished. You find it on the Results page.'])
   })
 })
 

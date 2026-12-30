@@ -2,14 +2,14 @@
 // engine that come for a source that is not open any more are dropped.
 import { promises as fs } from 'node:fs'
 import { basename, extname } from 'node:path'
-import { cleanCuts } from '@shared/geometry'
+import { cleanCuts, clockOf, retime } from '@shared/geometry'
 import type { OpenSource, Photo, Project, SourceInfo } from '@shared/types'
 import type { EngineControl } from './engine/control'
-import { fileProblem, UserError } from './errors'
+import { EngineEnded, fileProblem, UserError } from './errors'
 import { isFile, isFullPath, isRecord } from './files'
 import type { MediaFiles } from './media'
 import type { Photos } from './photos'
-import { cleanProject, type Projects } from './projects'
+import { cleanProject, withoutLone, type Projects } from './projects'
 import type { AppStore } from './store'
 
 export const VIDEO_TYPES = ['mp4', 'mov', 'mkv', 'webm', 'avi', 'm4v', 'wmv', 'mpg', 'mpeg', 'ts', 'm2ts', 'gif']
@@ -97,8 +97,8 @@ export class Sources {
         throw new UserError(fileProblem(e, `${name} could not be opened`))
       })
       if (!found.isFile()) throw new UserError(`${name} is a folder. Choose a video or a picture.`)
-      const info = readInfo(await this.d.engine.ask('open', { path }, 3 * 60_000))
-      const project = await this.d.projects.open(info, this.findPhoto)
+      const told = readInfo(await this.d.engine.ask('open', { path }, 3 * 60_000))
+      const { info, project } = await this.d.projects.open(told, this.findPhoto)
       if (mine === this.opens) this.show(info, project)
     } catch (e) {
       // The person already opened something else, so nobody waits for this answer.
@@ -130,12 +130,23 @@ export class Sources {
     if (!url) void this.makeCopy(turn, info)
   }
 
+  /** Asks for something that takes long. The engine can end meanwhile, for example with a render that was stopped: a new one
+   *  starts by itself and is asked once more. */
+  private async askLong(turn: number, cmd: 'cuts' | 'preview', path: string): Promise<unknown> {
+    try {
+      return await this.d.engine.ask(cmd, { path }, null)
+    } catch (e) {
+      if (turn !== this.turn || !(e instanceof EngineEnded)) throw e
+      return this.d.engine.ask(cmd, { path }, null)
+    }
+  }
+
   private async lookForCuts(turn: number, info: SourceInfo): Promise<void> {
     let cuts: number[] | null = null
     // What a file says about its frames can be wrong. This look counts them, so the shortest clip needs it too.
     let counted = info
     try {
-      const answer = info.kind === 'image' ? { cuts: [0] } : await this.d.engine.ask('cuts', { path: info.path }, null)
+      const answer = info.kind === 'image' ? { cuts: [0] } : await this.askLong(turn, 'cuts', info.path)
       if (isRecord(answer) && Array.isArray(answer.cuts)) {
         if (isNumber(answer.frames) && answer.frames >= 1) {
           const frames = Math.trunc(answer.frames)
@@ -149,9 +160,9 @@ export class Sources {
     }
     if (turn !== this.turn || !this.now) return
     if (!cuts) return this.set({ looking: false })
+    const now = retime(this.now.project, this.now.project.clock, counted)
     // Cuts that are there already may have been changed by the person.
-    const shots = this.now.project.cuts ? cleanCuts(this.now.project.cuts, counted.frames) : cuts
-    const project: Project = { ...this.now.project, cuts: shots, skipped: this.now.project.skipped.filter((s) => shots.includes(s)) }
+    const project = withoutLone({ ...now, clock: clockOf(counted), cuts: now.cuts ?? cuts, skipped: now.cuts ? now.skipped : [] })
     this.known.set(info.stamp, counted)
     this.set({ info: counted, looking: false, project, revision: ++this.revision })
     await this.d.projects.save(project).catch(() => undefined)
@@ -160,7 +171,7 @@ export class Sources {
   private async makeCopy(turn: number, info: SourceInfo): Promise<void> {
     let file: string | null = null
     try {
-      const answer = await this.d.engine.ask('preview', { path: info.path }, null)
+      const answer = await this.askLong(turn, 'preview', info.path)
       if (isRecord(answer) && isFullPath(answer.file)) file = answer.file
     } catch {
       /* shown as failed */
@@ -193,7 +204,7 @@ export class Sources {
     const project = await cleanProject(given, info, this.findPhoto)
     if (this.now?.info.stamp === info.stamp) {
       // Cuts that were found while the window was still sending its copy are not lost.
-      project.cuts ??= this.now.project.cuts
+      if (!project.cuts) Object.assign(project, { cuts: this.now.project.cuts, skipped: this.now.project.skipped })
       this.set({ project })
     }
     await this.d.projects.save(project).catch((e) => {

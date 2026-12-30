@@ -44,4 +44,8 @@ describe('cutting and joining', () => {
     expect(edit.ok && edit.project).toMatchObject({ cuts: [0, 108], skipped: [] })
     expect(joinWithBefore(p, 0).ok).toBe(false)
   })
+  it('does not leave out the only shot that is left', () => {
+    const edit = joinWithBefore(project({ cuts: [0, 60], skipped: [0] }), 1)
+    expect(edit.ok && edit.project).toMatchObject({ cuts: [0], skipped: [] })
+  })
 })

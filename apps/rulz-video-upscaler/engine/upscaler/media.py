@@ -24,6 +24,8 @@ from .timing import rate
 
 IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff")
 VIDEO_EXTENSIONS = (".mp4", ".m4v", ".mov", ".mkv", ".webm", ".avi", ".mpg", ".mpeg", ".ts", ".m2ts", ".wmv", ".flv", ".gif")
+PIECES = (".ts", ".m2ts", ".mpg", ".mpeg")  # kinds that can be stuck together, each piece with a clock of its own
+LEAP = 10.0  # seconds: ffmpeg takes a longer gap between two pictures of these for a new clock too
 EXACT = "flags=bicubic+accurate_rnd+full_chroma_int+full_chroma_inp"
 TO_YUV = f"scale=out_color_matrix=bt601:out_range=tv:{EXACT}"
 # HDR (PQ or HLG) to normal colours. npl: the brightness that becomes white.
@@ -118,7 +120,8 @@ class Clip:
     height: int
     frames: int
     fps: float
-    start: float = 0.0  # when its first picture is shown, in seconds from the start of the file: the sound may start earlier
+    zero: float = 0.0  # the earliest time in the file: a piece of a recording may start at 5 seconds
+    start: float = 0.0  # when its first picture is shown, in seconds after `zero`: the sound may start earlier
     steady: bool = True  # else it is read as if it were, see timing.clock
     interlaced: bool = False
     hdr: bool = False
@@ -234,7 +237,7 @@ def probe(path):
     width, height = width // 2 * 2, height // 2 * 2
     if width < 32 or height < 32:
         raise UserError(f"Could not read {name}. It may be damaged, or of a kind that cannot be read here.")
-    clip = Clip(str(path), width, height, max(frames or round(seen["seconds"] * fps), 1), fps,
+    clip = Clip(str(path), width, height, max(frames or round(seen["seconds"] * fps), 1), fps, seen["start"],
                 hdr=any(word in line for word in HDR_TRANSFERS), tags=colour_tags(pixels, height), audio=bool(seen["audio"]),
                 codec=codec.group(0) if codec else "", pixels=pixels)
     if clip.hdr:
@@ -248,7 +251,6 @@ def look(clip, count=None, see=lambda small: None, size=(48, 27)):
     """Read the pictures of a video, all or the first `count`, and hand a small BGR copy of each to `see`.
     -> (the clip as it really is, the number of the picture that belongs to each of its frames). For a steady video those are
     0, 1, 2 ...; `frames_of` and `picture_at` give the same pictures for the same frames."""
-    seen = _describe(clip.path)
     chain = f"showinfo=checksum=0,idet,scale={size[0]}:{size[1]}:flags=area,format=bgr24"
     reader = start(["-loglevel", "info", "-nostats", "-nostdin", "-copyts", "-i", clip.path, "-map", "0:v:0", "-fps_mode", "passthrough",
                     *(["-frames:v", str(count)] if count else []), "-vf", chain, "-f", "rawvideo", "-"],
@@ -292,7 +294,7 @@ def look(clip, count=None, see=lambda small: None, size=(48, 27)):
         raise UserError(f"Could not read {os.path.basename(clip.path)}. It may be damaged, or of a kind that cannot be read here.")
     times, usual = [], 1 / clip.fps
     for at, _, _ in facts:  # one without a time follows the one before
-        times.append(float(at * ticks) - seen["start"] if at is not None else times[-1] + usual if times else 0.0)
+        times.append(float(at * ticks) - clip.zero if at is not None else times[-1] + usual if times else 0.0)
     fps, first, steady = timing.clock(times, clip.fps)
     shown = np.arange(len(times)) if steady else timing.held(times, fps, float((facts[-1][1] or 0) * ticks))
     return dataclasses.replace(clip, frames=len(shown), fps=fps, start=first if first > 0.002 else 0.0, steady=steady,
@@ -310,8 +312,51 @@ def packets(path):
     return int(found[-1]) if found else 0
 
 
+def clock_leaps(path):
+    """Whether the clock of a recording goes back, or far ahead, on its way: pieces that were stuck together, or a broadcast
+    with a break. Reads the file without looking at the pictures."""
+    reader = start(["-nostdin", "-copyts", "-i", str(path), "-map", "0:v:0", "-c", "copy", "-f", "framecrc", "-"], stdin=subprocess.DEVNULL,
+                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    ticks, before, stuck = Fraction(1, 90000), None, 0
+    try:
+        for line in iter(reader.stdout.readline, b""):
+            unit = re.match(rb"#tb 0: (\d+)/(\d+)", line)
+            if unit:
+                ticks = Fraction(int(unit.group(1)), int(unit.group(2)))
+            packet = re.match(rb"0, *(-?\d+),", line)
+            if packet:
+                at = int(packet.group(1))
+                stuck = stuck + 1 if at == before else 0  # ffmpeg writes no time that goes back: it holds the last one
+                if stuck > 2 or before is not None and (at - before) * ticks > LEAP:
+                    return True
+                before = at
+        return False
+    finally:
+        reader.stdout.close()
+        reader.kill()
+        reader.wait()
+        ended(reader)
+
+
+def with_one_clock(path, target):
+    """A copy of such a recording, not encoded again, in which ffmpeg put the pieces one after the other."""
+    part = f"{os.path.splitext(target)[0]}.part.mkv"
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    try:
+        for sound in ("copy", "pcm_s24le"):  # MKV does not take the sound of every disc as it is
+            if run(["-fflags", "+genpts", "-i", str(path), "-map", "0:v:0", "-map", "0:a?", "-c:v", "copy", "-c:a", sound, part])[0]:
+                replace(part, target)
+                return target
+    finally:
+        if os.path.isfile(part):
+            remove(part)
+    return str(path)
+
+
 def playable(clip):
-    """Chromium, which draws the app's window, plays this file itself."""
+    """Chromium, which draws the app's window, plays this file itself, and at the times the engine counts by."""
+    if clip.zero * clip.fps >= 0.25:  # Chromium keeps the file's own times, and only moves those before 0
+        return False
     kind = os.path.splitext(clip.path)[1].lower()
     plain = clip.pixels.startswith(("yuv420p(", "yuvj420p")) or clip.pixels == "yuv420p"
     if clip.hdr or not plain:
@@ -420,11 +465,11 @@ def _read(clip, before=(), count=None, clock=""):
 def picture_at(clip, frame):
     """One picture of a video, by its number, without reading all that comes before: the last one shown before the middle of
     that frame's time."""
-    end = clip.start + (frame + 0.5) / clip.fps
-    for back in (max(2 / clip.fps, 0.25), 10.0, end):  # a picture can stand still for long
+    end = clip.start + (frame + 0.502) / clip.fps  # a bit more than the middle: ffmpeg rounds it, and an AVI knows whole frames only
+    for back in (max(2 / clip.fps, 0.25), 3.0, 10.0, end):  # a picture can stand still for long, and TS files are entered late
         begin = max(end - back, 0.0)
         picture = None
-        for picture in _read(clip, ["-copyts", "-ss", f"{begin:.6f}", "-t", f"{end - begin:.6f}"]):
+        for picture in _read(clip, ["-copyts", *(["-ss", f"{begin:.6f}"] if begin else [])], clock=f"trim=end={end + clip.zero:.6f}"):
             pass
         if picture is not None or not begin or frame >= clip.frames:
             return picture
@@ -445,8 +490,10 @@ def frames_of(clip, count=None):
                 return
     finally:
         pictures.close()
-    for _ in range(0 if clip.steady or not seen else count - seen):  # the last picture stays for a while
-        yield last
+    if seen and not clip.steady and seen < count:  # the last picture stays for a while, and ffmpeg may have left it out
+        ending = picture_at(clip, clip.frames - 1)
+        for _ in range(count - seen):
+            yield last if ending is None else ending
 
 
 def resize(image, width, height):
@@ -534,7 +581,7 @@ def seal(video, target, source, fps, tags=None, sound=True, start=0.0, sound_fro
     """The last step: the finished pictures (not encoded again) with the sound of the original, the original's frame rate and
     the right colour note. start: when the first picture is shown, counted from the start of the source, so that a sound that
     starts earlier or later stays in its place. sound_from, seconds: only that part of the sound. made_at: the frame rate the
-    pictures were saved at, when it is not the original's. tell: hears a sentence when sound had to be left out.
+    pictures were saved at, when it is not the original's. tell: hears a sentence when sound had to be left out or got fewer channels.
     WanGP's notes in the file, with folder names in them, are left out."""
     target = str(target)
     part = f"{os.path.splitext(target)[0]}.part.mp4"
@@ -558,32 +605,44 @@ def seal(video, target, source, fps, tags=None, sound=True, start=0.0, sound_fro
     if steps:
         note += ["-bsf:v", ",".join(steps)]
     seen = _describe(source) if sound else {"audio": []}
-    tracks = [*enumerate(seen["audio"])]
+    tracks = [(track, codec, "") for track, codec in enumerate(seen["audio"])]
 
     def write(tracks, copy):
         args = [*base]
         if tracks and sound_from is None:
             args += ["-itsoffset", f"{-seen['start']:.6f}", "-i", str(source)]
         elif tracks:
-            args += ["-ss", f"{sound_from:.6f}", "-t", f"{seconds:.6f}", "-i", str(source),
-                     "-af", f"asetpts=PTS-{sound_from + seen['start']:.6f}/TB"]
+            args += ["-ss", f"{sound_from:.6f}", "-t", f"{seconds:.6f}", "-i", str(source)]
         args += ["-map", "0:v:0", "-c:v", "copy"]
-        for place, (track, codec) in enumerate(tracks):
-            kept = copy and codec in IN_MP4 and sound_from is None
+        for place, (track, codec, fewer) in enumerate(tracks):
+            kept = copy and codec in IN_MP4 and sound_from is None and not fewer
+            chain = [f"asetpts=PTS-{sound_from + seen['start']:.6f}/TB"] if sound_from is not None else []
+            chain += [fewer] if fewer else []
             args += ["-map", f"1:a:{track}", f"-c:a:{place}", *(["copy"] if kept else ["aac", f"-b:a:{place}", "256k"])]
+            args += [f"-filter:a:{place}", ",".join(chain)] if chain else []
         return run([*args, *note, part])[0] and os.path.isfile(part) and os.path.getsize(part)
+
+    def way(track):
+        """How a sound track can be written: as it is, as two channels, only its first one, or not at all (None)."""
+        return next((fewer for fewer in ("", "aformat=channel_layouts=stereo", "pan=mono|c0=c0")
+                     if run(["-t", "1", "-i", str(source), "-map", f"0:a:{track}", *(["-af", fewer] if fewer else []), "-c:a", "aac", "-f", "null", "-"])[0]), None)
 
     try:
         worked = write(tracks, True) or tracks and write(tracks, False)
-        if not worked and tracks:  # one of them may be of a kind nobody reads, like the second one of new iPhones
-            tracks = [track for track in tracks if run(["-t", "1", "-i", str(source), "-map", f"0:a:{track[0]}", "-f", "null", "-"])[0]]
-            worked = tracks and (write(tracks, True) or write(tracks, False)) or write([], False)
+        if not worked and tracks:  # one of them may be of a kind nobody reads, like the second one of new iPhones, or have 16 channels
+            tracks = [(track, codec, fewer) for track, codec, _ in tracks for fewer in [way(track)] if fewer is not None]
+            worked = tracks and (write(tracks, True) or write(tracks, False))
+            if not worked:
+                tracks = []
+                worked = write([], False)
         if worked:
             lost = len(seen["audio"]) - len(tracks)
             if lost:
                 tell("The sound could not be read, so the result has none." if not tracks else
                      f"{lost} of the {lost + len(tracks)} sound tracks could not be read. The result has the others." if len(tracks) > 1 or lost > 1
                      else "One of the two sound tracks could not be read. The result has the other one.")
+            if any(fewer for _, _, fewer in tracks):
+                tell("The sound has more channels than the result can hold, so it has fewer there.")
             replace(part, target)
             return target
     finally:
@@ -612,7 +671,8 @@ def thumbs(path, frames, width, folder, clip=None):
     if todo:
         clip = clip or probe(path)
         # OpenCV is quicker, but it finds a frame by the rate the file names
-        cap = None if clip.hdr or clip.interlaced or not clip.steady or clip.start * clip.fps > 0.4 else cv2.VideoCapture(clip.path)
+        slow = clip.hdr or clip.interlaced or not clip.steady or clip.start * clip.fps > 0.4 or os.path.splitext(clip.path)[1].lower() in PIECES
+        cap = None if slow else cv2.VideoCapture(clip.path)
         try:
             if cap is not None and abs((cap.get(cv2.CAP_PROP_FPS) or 0) / clip.fps - 1) > 0.002:
                 cap.release()
@@ -650,7 +710,8 @@ def preview(path, target, check=lambda: None, clip=None):
         f"scale={width}:{height}:in_color_matrix=bt601:out_color_matrix=bt601:out_range=tv:{EXACT},format=yuv420p"
     part = f"{os.path.splitext(target)[0]}.{threading.get_ident()}.part.mp4"  # an ended one may still hold its file for a moment
     os.makedirs(os.path.dirname(target), exist_ok=True)
-    common = ["-copyts", "-itsoffset", f"{-_describe(clip.path)['start']:.6f}", "-i", clip.path, "-map", "0:v:0", "-fps_mode", "passthrough", "-vf", chain, "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+    common = ["-copyts", "-itsoffset", f"{-clip.zero:.6f}", "-i", clip.path, "-map", "0:v:0", "-fps_mode", "passthrough", "-vf", chain,
+              "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
               "-g", "24", "-bsf:v", f"h264_metadata=matrix_coefficients={matrix}:colour_primaries={primaries}:transfer_characteristics={transfer}",
               "-map_metadata", "-1", "-movflags", "+faststart"]
     try:

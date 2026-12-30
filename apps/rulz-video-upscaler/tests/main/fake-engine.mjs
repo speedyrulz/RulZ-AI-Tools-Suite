@@ -1,6 +1,6 @@
 // A stand-in for engine/service.py that speaks its protocol (docs/engine-protocol.md) without Python or WanGP. The variable
 // FAKE_ENGINE holds a JSON object that changes what it does; see `how` below.
-import { mkdirSync, statSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { basename, extname, join } from 'node:path'
 import { createInterface } from 'node:readline'
 
@@ -11,6 +11,8 @@ const how = {
   job: 'done',
   /** Milliseconds before cuts and preview are answered. */
   slow: 0,
+  /** How often the engine ends instead of answering cuts. */
+  ends: 0,
   held: true,
   ...JSON.parse(process.env.FAKE_ENGINE ?? '{}')
 }
@@ -87,6 +89,11 @@ const commands = {
     }
   },
   async cuts() {
+    const before = readdirSync(work).filter((name) => name.startsWith('ended-')).length
+    if (before < how.ends) {
+      file(`ended-${before}`)
+      process.exit(5)
+    }
     await wait(how.slow)
     // The last one is too close to the end for a shot of its own.
     return { cuts: [0, 120, 235], frames: how.counted ?? 240, ...how.clock }

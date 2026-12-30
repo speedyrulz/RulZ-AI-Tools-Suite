@@ -92,7 +92,9 @@ A box is cut out of the picture, enlarged, refined on its own and laid back with
 - When the frame rate changes along the way, as in phone videos in dim light or recordings of a screen, the result has a
   steady one and everything stays with its sound.
 - Interlaced video from tapes, DVDs and camcorders gets whole pictures first.
+- Recordings that are made of several parts, as from a TV or a camcorder, are read as one.
 - A sound track that cannot be read is left out, and the app says so. The second track of new iPhones (Spatial Audio) is one.
+  Sound with very many channels gets fewer, which the app says too.
 
 </details>
 
@@ -105,12 +107,23 @@ A box is cut out of the picture, enlarged, refined on its own and laid back with
 | Ctrl+Enter | Start |
 | Space | Play and pause |
 | Left, Right | One frame back or forward, with Shift 10 frames |
-| B | Add a box |
+| B | Add a box: click on the thing, or press Enter for one in the middle |
 | Arrows, with a box chosen | Move the box, with Shift further |
 | Delete | Remove the chosen box |
 | Esc | Choose no box |
 | C | Cut here: the frame you see starts a new shot |
 | Ctrl+Z, Ctrl+Y | Undo, redo |
+
+In the comparison:
+
+| Key | What it does |
+| --- | --- |
+| Space | Play and pause both |
+| Left, Right | One frame back or forward, with Shift 10 frames |
+| + and - | Zoom in and out |
+| 0 | The whole picture |
+| Ctrl+Arrows | Move the zoomed picture |
+| Esc | The whole picture, then back to the results |
 
 </details>
 

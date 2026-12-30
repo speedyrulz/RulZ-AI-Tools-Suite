@@ -4,6 +4,9 @@ import type { Answer } from '@shared/types'
 /** A message written for the person. Everything else that is thrown is a fault of the app. */
 export class UserError extends Error {}
 
+/** The engine ended before it answered. */
+export class EngineEnded extends UserError {}
+
 export const codeOf = (e: unknown): string => String((e as NodeJS.ErrnoException | null)?.code ?? '')
 
 export const sentence = (e: unknown): string => {

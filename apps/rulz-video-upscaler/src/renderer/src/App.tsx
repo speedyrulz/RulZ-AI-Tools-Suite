@@ -4,7 +4,7 @@ import { Upload } from 'lucide-react'
 import { Dialogs } from './dialogs/Dialogs'
 import { EnginePage } from './engine/EnginePage'
 import { useTheme } from './hooks'
-import { belongsToTarget, upscaleCommand } from './keys'
+import { belongsToTarget, isTextField, upscaleCommand } from './keys'
 import { Rail } from './Rail'
 import { ResultsPage } from './results/ResultsPage'
 import type { Store } from './store'
@@ -36,10 +36,14 @@ function useKeys(store: Store): void {
       const s = store.getState()
       if (e.defaultPrevented || s.dialog || s.page !== 'upscale') return
       const target = e.target as HTMLElement | null
-      const command = upscaleCommand(e, store.boxOnStage() !== null && !target?.matches?.('[data-frames]'))
+      const command = upscaleCommand(e, store.boxOnStage() !== null && !target?.matches?.('[data-frames]'), s.adding)
       if (!command) return
       // Ctrl+Enter starts from anywhere, also out of a text box. Every other key belongs to the text while someone types.
-      if (command.do !== 'start' && belongsToTarget(target, e.key, document.documentElement.dataset.focusBy === 'mouse')) return
+      const byMouse = document.documentElement.dataset.focusBy === 'mouse'
+      if (command.do !== 'start' && belongsToTarget(target, e.key, byMouse)) {
+        // Enter makes the box, unless someone went to a button with Tab.
+        if (command.do !== 'placeBox' || isTextField(target) || !byMouse) return
+      }
       if (!s.project && command.do !== 'open') return
       e.preventDefault()
       store.command(command)

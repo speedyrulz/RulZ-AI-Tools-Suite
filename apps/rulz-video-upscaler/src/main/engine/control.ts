@@ -300,7 +300,7 @@ export class EngineControl {
     const stop = new AbortController()
     const worked = this.state.status === 'ready'
     this.installLog = []
-    this.set({ status: 'installing', outcome: null, install: { text: 'Starting', step: 0, steps: 0, done: null, total: null } })
+    this.set({ status: 'installing', outcome: null, install: null })
     this.d.awake('install', true)
     const inPlace = readInstalled(s.engineDir)?.dir === wanted
     const done = this.runInstall(s.engineDir, generation, { inPlace, worked }, stop.signal)

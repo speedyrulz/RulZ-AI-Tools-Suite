@@ -17,7 +17,8 @@ type Drag = { kind: 'move'; box: Box; grab: [number, number]; from: [number, num
 let gesture = 0
 
 /** One frame as a still picture, for files the window cannot play (yet). */
-function useStill(store: Store, on: boolean, stamp: string): string | null {
+function useStill(store: Store, on: boolean, info: OpenSource['info']): string | null {
+  const { stamp, fps, start } = info
   const [still, setStill] = useState<{ stamp: string; url: string | null }>({ stamp: '', url: null })
   const frame = useFromFrame(store.player, (f) => (on ? f : -1))
   useEffect(() => {
@@ -33,8 +34,15 @@ function useStill(store: Store, on: boolean, stamp: string): string | null {
       gone = true
       clearTimeout(timer)
     }
-  }, [store, on, stamp, frame])
+    // The same number is another picture when the video got another clock.
+  }, [store, on, stamp, frame, fps, start])
   return still.stamp === stamp ? still.url : null
+}
+
+/** In the middle third of an element, both ways. */
+function inMiddle(el: HTMLElement, at: { clientX: number; clientY: number }): boolean {
+  const r = el.getBoundingClientRect()
+  return Math.abs(at.clientX - r.left - r.width / 2) < r.width / 6 && Math.abs(at.clientY - r.top - r.height / 2) < r.height / 6
 }
 
 function BoxView(props: { box: Box; frame: number; shot: Shot; info: OpenSource['info']; chosen: boolean; store: Store }): React.JSX.Element {
@@ -60,7 +68,7 @@ function BoxView(props: { box: Box; frame: number; shot: Shot; info: OpenSource[
     >
       <span className={`vu-box__name${rect.y / info.height < 0.12 ? ' is-inside' : ''}`}>
         {hasKey && <i className="vu-key" aria-hidden />}
-        {box.name || 'No name'}
+        <span className="vu-cut">{box.name || 'No name'}</span>
       </span>
       {chosen && CORNERS.map((c) => <i key={c} className={`vu-box__corner vu-box__corner--${c}`} data-corner={c} aria-hidden />)}
     </div>
@@ -79,7 +87,7 @@ export function Stage(props: { store: Store; source: OpenSource; project: Projec
   const size = useSize(view)
   const fit = fitRect(size.w, size.h, info.width, info.height)
   const plays = url !== null && broken !== url
-  const still = useStill(store, info.kind === 'video' && !plays, info.stamp)
+  const still = useStill(store, info.kind === 'video' && !plays, info)
 
   const index = shotAt(shots, frame)
   const shot = shots[index] ?? { start: 0, end: info.frames }
@@ -89,21 +97,21 @@ export function Stage(props: { store: Store; source: OpenSource; project: Projec
 
   const down = (e: ReactPointerEvent<HTMLDivElement>): void => {
     if (e.button !== 0 || !usesBoxes(project.mode)) return
-    const target = e.target as HTMLElement
-    const id = target.closest<HTMLElement>('[data-box]')?.dataset.box
-    const box = boxes.find((b) => b.id === id)
-    if (!box) {
-      if (adding) {
-        e.preventDefault()
-        store.addBoxAt(point(e))
-      } else store.chooseBox(null)
-      return
+    if (adding) {
+      // Also on a box that is there: things can lie on each other.
+      e.preventDefault()
+      return store.addBoxAt(point(e))
     }
+    const target = e.target as HTMLElement
+    const el = target.closest<HTMLElement>('[data-box]')
+    const box = boxes.find((b) => b.id === el?.dataset.box)
+    if (!el || !box) return store.chooseBox(null)
     store.player.pause()
     store.chooseBox(box.id)
     const middle = shownMiddle(info, centreAt(box, frame, shot), box.size)
     const tag = `drag-${++gesture}`
-    if (target.dataset.corner) drag.current = { kind: 'size', box, middle, tag }
+    // The corners of a small box lie over all of it, so its middle still moves it.
+    if (target.dataset.corner && !inMiddle(el, e)) drag.current = { kind: 'size', box, middle, tag }
     else {
       const at = point(e)
       drag.current = { kind: 'move', box, grab: [at[0] - middle[0], at[1] - middle[1]], from: [e.clientX, e.clientY], tag, moved: false }
@@ -140,7 +148,8 @@ export function Stage(props: { store: Store; source: OpenSource; project: Projec
         onPointerCancel={up}
         onLostPointerCapture={up}
         onDoubleClick={(e) => {
-          if (!(e.target as HTMLElement).closest('[data-box]')) store.addBoxAt(point(e))
+          // The first press took the mouse for the whole picture, so the event does not say what is under it.
+          if (!document.elementFromPoint(e.clientX, e.clientY)?.closest('[data-box]')) store.addBoxAt(point(e))
         }}
       >
         {info.kind === 'image' ? (
@@ -155,7 +164,7 @@ export function Stage(props: { store: Store; source: OpenSource; project: Projec
         ))}
       </div>
       <div className="vu-stage__notes">
-        {adding && <p className="vu-tag vu-tag--strong">Click on the thing you want to box. Esc ends it.</p>}
+        {adding && <p className="vu-tag vu-tag--strong">Click on the thing you want to box, or press Enter. Esc ends it.</p>}
         {usesShots(project.mode) && !isIncluded(project, shot) && shots.length > 1 && <p className="vu-tag">This shot is left as it is</p>}
         {info.kind === 'video' && !plays && (
           <p className="vu-tag">{source.preview === 'making' ? 'Making a small copy so it can play here' : 'This file cannot play here, but it can be rendered'}</p>

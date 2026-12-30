@@ -418,7 +418,7 @@ class Job:
             chosen = [index for index in chosen if boxes.get(index)]
             if not chosen:
                 raise UserError("Nothing to refine yet: draw a box around a face or an object in a shot that is turned on.")
-        stamp = media.stamp_of(source.path)
+        stamp = media.stamp_of(spec["source"])  # not that of `source`: it can be a copy with one clock
         whole = len(all_shots) == 1
         files, clips, plans = {}, {}, {}
         for index in chosen:
@@ -480,7 +480,7 @@ class Job:
             final = self._joined(source, parts, self._temp("joined.mp4"))
         saved = media.seal(final, self._free(folder, name), source.path, source.fps, None if hdr else source.tags, source.audio,
                            source.start, made_at=made_at, tell=self._tell)
-        return self._result([saved], source.path, spots)
+        return self._result([saved], spec["source"], spots)
 
     def _tell(self, text):
         if text not in self.notes:
@@ -514,7 +514,8 @@ class Job:
     def _before(self, source, start, end, cut):
         """The first shot as it was, as a file of its own to compare with."""
         clip = media.probe(cut)
-        target = self.work.path("previews", f"before_{digest(media.stamp_of(source.path), start, end)}.mp4")
+        stamp = media.stamp_of(self.spec["source"])
+        target = self.work.path("previews", f"before_{digest(stamp, start, end)}.mp4")
         if not target.is_file():
             plain = shots.join(source, [(start, end, clip.path)], str(self._temp("before.mp4")))
             media.seal(plain, target, source.path, source.fps, source.tags, source.audio, sound_from=source.start + start / source.fps,

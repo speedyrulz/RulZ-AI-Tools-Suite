@@ -171,7 +171,7 @@ export class Jobs {
     if (now.size !== info.bytes) throw new UserError(`${info.name} was changed since you opened it. Open it again, then start.`)
     await mustBeWritable(output, 'the results')
     const free = await freeBytes(output)
-    if (free !== null && free < OUTPUT_FREE) throw new UserError(`Less than 2 GB are free on the drive of ${output}. Free some space or choose another output folder.`)
+    if (free !== null && free < OUTPUT_FREE) throw new UserError(`Less than 2 GB are free on the drive of ${output}. Free some space, or choose another folder for results in Settings.`)
     const { engineDir } = this.d.settings.get()
     const work = await freeBytes(engineDir)
     if (work !== null && work < WORK_FREE) throw new UserError(`Less than 5 GB are free on the drive of ${engineDir}, where the finished parts are kept. Free some space or delete kept parts on the Engine page.`)
@@ -222,6 +222,7 @@ export class Jobs {
           width: isNumber(given.width) ? given.width : 0,
           height: isNumber(given.height) ? given.height : 0,
           hdr: given.hdr === true,
+          fps: kind === 'video' ? info.fps : null,
           created: Date.now(),
           seconds: Math.round(now.elapsed ?? 0),
           files,

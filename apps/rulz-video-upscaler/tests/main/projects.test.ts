@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, truncateSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { MAX_BOXES } from '@shared/geometry'
 import type { Project, SourceInfo } from '@shared/types'
 import { MediaFiles } from '../../src/main/media'
 import { Photos } from '../../src/main/photos'
@@ -10,13 +11,14 @@ import { put, tempFolder } from './helpers'
 const info = (change: Partial<SourceInfo> = {}): SourceInfo => ({
   path: '/a.mp4', name: 'a.mp4', kind: 'video', width: 1280, height: 720, frames: 240, fps: 24, start: 0, seconds: 10, counted: true, audio: true, hdr: false, playable: true, bytes: 5, stamp: 'a.mp4|5|1', ...change
 })
+const clock = { frames: 240, fps: 24, start: 0, counted: true }
 const none = async (): Promise<null> => null
 const box = { id: 'b1', name: 'Face', text: 'a face', photo: null, size: 0.2, trust: 1, moves: true, keys: { '0': [640, 200], '96': [700, 210] } }
 const PNG = Buffer.from('89504e470d0a1a0a00', 'hex')
 
 describe('a project from the window', () => {
   it('stays as it is when it is fine', async () => {
-    const project = { stamp: 'a.mp4|5|1', mode: 'objects', speed: 'full', size: '2k', how: 'apart', cuts: [0, 120], skipped: [120], boxes: [box] }
+    const project = { stamp: 'a.mp4|5|1', clock, mode: 'objects', speed: 'full', size: '2k', how: 'apart', cuts: [0, 120], skipped: [120], boxes: [box] }
     expect(await cleanProject(project, info(), none)).toEqual(project)
   })
 
@@ -46,14 +48,49 @@ describe('a project from the window', () => {
   })
 })
 
+describe('a project by another clock', () => {
+  const quick = { frames: 120, fps: 12, start: 0, counted: false }
+  it('is worked out for the clock of the source', async () => {
+    const given = { stamp: 'a.mp4|5|1', clock: quick, cuts: [0, 60], skipped: [60], boxes: [{ ...box, keys: { '0': [1, 1], '48': [2, 2], '119': [3, 3], '120': [4, 4] } }] }
+    const clean = await cleanProject(given, info(), none)
+    expect(clean).toMatchObject({ clock, cuts: [0, 120], skipped: [120] })
+    expect(clean.boxes[0]!.keys).toEqual({ '0': [1, 1], '97': [2, 2], '239': [3, 3] })
+  })
+  it('goes by the source when its own clock makes no sense', async () => {
+    for (const bad of [null, 5, {}, { ...quick, fps: 0 }, { ...quick, frames: -1 }, { ...quick, start: 'x' }]) expect((await cleanProject({ clock: bad, cuts: [0, 60] }, info(), none)).cuts).toEqual([0, 60])
+  })
+  it('gives the clock to a file that was looked at before, and keeps it for the next time too', async () => {
+    const path = join(tempFolder(), 'projects.json')
+    const projects = new Projects(path)
+    await projects.save(await cleanProject({ cuts: [0, 120], boxes: [{ ...box, keys: { '235': [1, 1] } }] }, info(), none))
+    const told = info({ frames: 100, fps: 12, seconds: 100 / 12, counted: false })
+    const opened = await projects.open(told, none)
+    expect(opened).toMatchObject({ info: { frames: 240, fps: 24, seconds: 10, counted: false }, project: { clock, cuts: [0, 120], boxes: [{ keys: { '235': [1, 1] } }] } })
+    await projects.save(await cleanProject(opened.project, opened.info, none))
+    expect(await new Projects(path).open(told, none)).toEqual(opened)
+  })
+})
+
+describe('the only shot', () => {
+  it('is never left out', async () => {
+    expect((await cleanProject({ cuts: [0], skipped: [0] }, info(), none)).skipped).toEqual([])
+    expect((await cleanProject({ cuts: [0, 235], skipped: [0] }, info(), none)).skipped).toEqual([])
+  })
+})
+
+it('holds as many boxes as the window lets someone make', async () => {
+  const boxes = Array.from({ length: MAX_BOXES + 5 }, (_v, i) => ({ ...box, id: `b${i}` }))
+  expect((await cleanProject({ cuts: [0], boxes }, info(), none)).boxes).toHaveLength(MAX_BOXES)
+})
+
 describe('kept projects', () => {
   it('come back for the same file, and a new file starts with the options used last', async () => {
     const path = join(tempFolder(), 'projects.json')
     const project = await cleanProject({ mode: 'objects', size: '2k', cuts: [0, 120], boxes: [box] }, info(), none)
     await new Projects(path).save(project)
     const again = new Projects(path)
-    expect(await again.open(info(), none)).toEqual(project)
-    expect(await again.open(info({ stamp: 'b' }), none)).toEqual({ stamp: 'b', mode: 'objects', speed: 'fast', size: '2k', how: 'one', cuts: null, skipped: [], boxes: [] })
+    expect(await again.open(info(), none)).toEqual({ info: info(), project })
+    expect((await again.open(info({ stamp: 'b' }), none)).project).toEqual({ stamp: 'b', clock, mode: 'objects', speed: 'fast', size: '2k', how: 'one', cuts: null, skipped: [], boxes: [] })
   })
 
   it('are the last 200', async () => {
@@ -70,7 +107,7 @@ describe('kept projects', () => {
   it('survive a damaged file', async () => {
     const path = put(join(tempFolder(), 'projects.json'), 'nonsense')
     const projects = new Projects(path)
-    expect((await projects.open(info(), none)).mode).toBe('upscale')
+    expect((await projects.open(info(), none)).project.mode).toBe('upscale')
     expect(projects.usedPhotos()).toBeNull() // nobody knows, so none is deleted
     const locked = join(tempFolder(), 'projects.json')
     mkdirSync(locked) // there, but it cannot be read

@@ -22,7 +22,7 @@ async function open(first: AppState): Promise<void> {
   store = new Store(fake.api, first)
   function Page(): React.JSX.Element {
     const s = useSyncExternalStore(store.subscribe, store.getState)
-    return <><button type="button">Start</button><Dialogs store={store} s={s} /></>
+    return <><main id="vu-page" tabIndex={-1}><button type="button">Start</button>{s.app.results.map((r) => <button key={r.id} type="button">{r.name}</button>)}</main><Dialogs store={store} s={s} /></>
   }
   const react = createRoot(root as unknown as Element)
   await act(async () => react.render(<Page />))
@@ -88,6 +88,16 @@ describe('the focus', () => {
 })
 
 describe('removing a result', () => {
+  it('gives the focus to the page when the button that asked is gone', async () => {
+    await open(app({ results: [result()] }))
+    root.named('clip_fullhd.mp4')!.focus()
+    await act(async () => store.openDialog({ kind: 'remove', id: 'r1' }))
+    await act(async () => {
+      store.take(app({ seq: 2, results: [] }))
+      store.openDialog(null)
+    })
+    expect(focused()!.getAttribute('id')).toBe('vu-page')
+  })
   it('keeps the file unless its own button is pressed', async () => {
     await open(app({ results: [result()] }))
     await act(async () => store.openDialog({ kind: 'remove', id: 'r1' }))

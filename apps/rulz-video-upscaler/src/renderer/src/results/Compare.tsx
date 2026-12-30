@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, 
 import { ArrowLeft, ChevronsLeftRight, Columns2, FileVideo, FlipHorizontal2, FolderOpen, LocateFixed, Pause, Play, StepBack, StepForward, Trash2, Volume2, VolumeX, ZoomIn, ZoomOut } from 'lucide-react'
 import type { Result, Spot } from '@shared/types'
 import { useSize } from '../hooks'
-import { belongsToTarget } from '../keys'
+import { belongsToTarget, isTextField } from '../keys'
 import { clampWipe, fitScale, panBy, placeOf, scaleOf, spotTime, viewOfSpot, WHOLE, zoomAt, zoomTo, type View } from '../lib/compare'
 import { dateText, timeText } from '../lib/format'
 import { PairPlayer } from '../lib/sync'
@@ -13,6 +13,9 @@ import { resultFacts } from './ResultsPage'
 
 type Look = 'wipe' | 'side'
 const GAP = 8
+/** Ctrl and an arrow look at what lies there. */
+const PAN: Record<string, [number, number]> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }
+const PAN_STEP = 80
 
 /** The pair player drawn into React: where it is and whether it plays, read once for every picture of the screen. */
 function usePair(video: boolean, fps: number | null): { player: PairPlayer; time: number; duration: number; playing: boolean; muted: boolean; lead: (el: HTMLVideoElement | null) => void; follow: (el: HTMLVideoElement | null) => void; setMuted: (m: boolean) => void } {
@@ -56,16 +59,15 @@ export function Compare(props: { store: Store; result: Result }): React.JSX.Elem
   const file = r.files[0]
   const after = file?.exists ? file.url : null
   const before = r.before.exists ? r.before.url : null
-  const both = after !== null && before !== null
   const [look, setLook] = useState<Look>('wipe')
   const [wipe, setWipe] = useState(0.5)
   const [view, setView] = useState<View>(WHOLE)
   const [grabbing, setGrabbing] = useState(false)
   const [broken, setBroken] = useState<{ before?: true; after?: true }>({})
+  const shown = after !== null && !broken.after
+  const both = shown && before !== null && !broken.before
   const [which, setWhich] = useState(0)
-  // A result does not say how many frames a second it has, but mostly the video it was made from is still open.
-  const open = store.getState().app.source?.info
-  const pair = usePair(video && after !== null, open?.name === r.before.name ? open.fps : null)
+  const pair = usePair(video && after !== null, r.fps)
   const stage = useRef<HTMLDivElement>(null)
   const size = useSize(stage)
   const side = look === 'side' && both
@@ -118,6 +120,7 @@ export function Compare(props: { store: Store; result: Result }): React.JSX.Elem
   }
 
   const wipeKey = (e: ReactKeyboardEvent): void => {
+    if (e.ctrlKey) return // moves the picture
     const to = { ArrowLeft: wipe - (e.shiftKey ? 0.1 : 0.02), ArrowRight: wipe + (e.shiftKey ? 0.1 : 0.02), Home: 0, End: 1 }[e.key]
     if (to === undefined) return
     e.preventDefault()
@@ -130,6 +133,11 @@ export function Compare(props: { store: Store; result: Result }): React.JSX.Elem
   const dialogOpen = store.getState().dialog !== null
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
+      const way = PAN[e.key]
+      if (way && e.ctrlKey && !e.altKey && !e.metaKey && !e.defaultPrevented && !dialogOpen && !isTextField(e.target as HTMLElement | null)) {
+        e.preventDefault()
+        return setView((v) => panBy(v, pane, media, -way[0] * PAN_STEP, -way[1] * PAN_STEP))
+      }
       if (e.defaultPrevented || dialogOpen || e.ctrlKey || e.altKey || e.metaKey || belongsToTarget(e.target as HTMLElement | null, e.key, document.documentElement.dataset.focusBy === 'mouse')) return
       const step = e.shiftKey ? 10 : 1
       const act: Record<string, () => void> = {
@@ -143,7 +151,7 @@ export function Compare(props: { store: Store; result: Result }): React.JSX.Elem
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [player, zoom, store, whole, dialogOpen])
+  }, [player, zoom, store, whole, dialogOpen, pane, media])
 
   const goTo = (spot: Spot): void => {
     const now = pair.duration > 0 ? pair.time / pair.duration : 0
@@ -208,29 +216,29 @@ export function Compare(props: { store: Store; result: Result }): React.JSX.Elem
         onPointerCancel={up}
         onDoubleClick={() => setView(WHOLE)}
       >
-        {before && !broken.before && (
+        {both && (
           <div className="vu-cmp__pane" style={paneStyle(false)}>
             {video ? <video ref={pair.follow} src={before} style={mediaStyle} className="vu-media" muted playsInline preload="auto" aria-label="Before" onError={() => setBroken((b) => ({ ...b, before: true }))} />
               : <img src={before} style={mediaStyle} className="vu-media" alt="Before" draggable={false} onError={() => setBroken((b) => ({ ...b, before: true }))} />}
             <span className="vu-tag vu-cmp__tag vu-cmp__tag--before" hidden={!side && wipe < 0.08}>Before</span>
           </div>
         )}
-        {after && !broken.after && (
+        {shown && (
           <div className="vu-cmp__pane" style={paneStyle(true)}>
             {video ? <video ref={pair.lead} src={after} style={mediaStyle} className="vu-media" playsInline preload="auto" aria-label="After" onError={() => setBroken((b) => ({ ...b, after: true }))} />
               : <img src={after} style={mediaStyle} className="vu-media" alt="After" draggable={false} onError={() => setBroken((b) => ({ ...b, after: true }))} />}
             {both && <span className="vu-tag vu-cmp__tag vu-cmp__tag--after" hidden={!side && wipe > 0.92}>After</span>}
           </div>
         )}
-        {both && !side && !broken.before && !broken.after && (
+        {both && !side && (
           <div className="vu-wipe" style={{ left: `${wipe * 100}%` }} data-wipe role="slider" tabIndex={0} aria-label="Line between before and after" aria-orientation="horizontal" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(wipe * 100)} onKeyDown={wipeKey}>
             <span className="vu-wipe__knob"><ChevronsLeftRight className="rz-icon" aria-hidden /></span>
           </div>
         )}
-        {(after === null || broken.after) && <div className="vu-cmp__none"><p>{problem}</p></div>}
+        {!shown && <div className="vu-cmp__none"><p>{problem}</p></div>}
       </div>
 
-      {video && after && !broken.after && (
+      {video && shown && (
         <div className="vu-transport">
           <input
             type="range" className="vu-range" data-frames min={0} max={pair.duration || 1} step={0.001} value={Math.min(pair.time, pair.duration)} disabled={pair.duration === 0}
@@ -252,9 +260,9 @@ export function Compare(props: { store: Store; result: Result }): React.JSX.Elem
         </div>
       )}
       <div className="vu-cmp__notes">
-        {problem && after !== null && !broken.after && <Status tone="warn">{problem}</Status>}
-        {r.files.length > 1 && <p className="vu-hint">The comparison shows the first of the {r.files.length} files.</p>}
-        {r.hdr && <p className="vu-hint">This file is HDR. Here it looks paler than on an HDR screen, so press Play to see it in your player.</p>}
+        {problem && shown && <Status tone="warn">{problem}</Status>}
+        {r.files.length > 1 && shown && <p className="vu-hint">The comparison shows the first of the {r.files.length} files.</p>}
+        {r.hdr && shown && <p className="vu-hint">This file is HDR. Here it looks paler than on an HDR screen, so press Play to see it in your player.</p>}
         {r.note && <p className="vu-hint">{r.note}</p>}
       </div>
     </div>

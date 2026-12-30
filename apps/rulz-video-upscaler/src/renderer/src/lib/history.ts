@@ -44,6 +44,12 @@ export class History {
     return next
   }
 
+  /** Changes every step, for example when the frames of the video got other numbers. */
+  map(change: (step: Snapshot) => Snapshot): void {
+    this.past = this.past.map(change)
+    this.future = this.future.map(change)
+  }
+
   clear(): void {
     this.past = []
     this.future = []

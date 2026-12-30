@@ -1,5 +1,6 @@
 // The video on the stage: which frame is shown, playing, and stepping. Its own small store, so a running video redraws the few
 // parts that follow the frame and not the whole window.
+import { frameIn, sameClock, type Times } from '@shared/geometry'
 
 export interface VideoLike {
   currentTime: number
@@ -27,9 +28,7 @@ export class Player {
   private state: PlayerState = { frame: 0, playing: false, muted: false }
   private readonly listeners = new Set<() => void>()
   private video: VideoLike | null = null
-  private frames = 1
-  private fps = 24
-  private start = 0
+  private clock: Times = { frames: 1, fps: 24, start: 0 }
   private wanted: number | null = null
   private raf = 0
   private callback = 0
@@ -56,16 +55,21 @@ export class Player {
     this.set({ frame: 0, playing: false })
   }
 
-  /** The same source, counted anew: what a file says about its frames can be wrong. */
+  /** The same source, counted anew: what a file says about its frames can be wrong. The picture on the stage stays there. */
   resize(frames: number, fps: number, start = 0): void {
+    const old = this.clock
     this.count(frames, fps, start)
-    if (this.state.frame >= this.frames) this.seek(this.frames - 1)
+    if (sameClock(old, this.clock)) return
+    this.set({ frame: frameIn(old, this.clock, this.state.frame) })
+    if (!this.state.playing) this.go(this.state.frame)
   }
 
   private count(frames: number, fps: number, start: number): void {
-    this.frames = Math.max(1, frames)
-    this.fps = fps > 0 ? fps : 24
-    this.start = start
+    this.clock = { frames: Math.max(1, frames), fps: fps > 0 ? fps : 24, start }
+  }
+
+  private get frames(): number {
+    return this.clock.frames
   }
 
   attach = (video: VideoLike | null): void => {
@@ -115,7 +119,7 @@ export class Player {
       return
     }
     this.wanted = null
-    video.currentTime = timeOfFrame(frame, this.fps, this.start)
+    video.currentTime = timeOfFrame(frame, this.clock.fps, this.clock.start)
   }
 
   private clamp = (frame: number): number => Math.min(Math.max(Math.round(frame), 0), this.frames - 1)
@@ -173,14 +177,14 @@ export class Player {
     if (video.requestVideoFrameCallback) {
       this.callback = video.requestVideoFrameCallback((_now, shown) => {
         if (!this.state.playing) return
-        this.set({ frame: this.clamp((shown.mediaTime - this.start) * this.fps) })
+        this.set({ frame: this.clamp((shown.mediaTime - this.clock.start) * this.clock.fps) })
         this.watch()
       })
       return
     }
     this.raf = requestAnimationFrame(() => {
       if (!this.state.playing) return
-      this.set({ frame: this.clamp(Math.floor((video.currentTime - this.start) * this.fps + 0.001)) })
+      this.set({ frame: this.clamp(Math.floor((video.currentTime - this.clock.start) * this.clock.fps + 0.001)) })
       this.watch()
     })
   }

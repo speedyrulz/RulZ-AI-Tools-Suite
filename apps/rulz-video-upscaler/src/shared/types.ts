@@ -51,9 +51,14 @@ export interface Box {
   keys: Record<string, [number, number]>
 }
 
+/** What a frame number means: how many there are, how many a second, and when the first one is shown. */
+export type Clock = Pick<SourceInfo, 'frames' | 'fps' | 'start' | 'counted'>
+
 /** What the person set up for one source. Kept, so opening the file again brings it back. */
 export interface Project {
   stamp: string
+  /** The clock that its frame numbers go by. The one a file tells can be wrong, and then they are worked out anew (retime). */
+  clock: Clock
   mode: Mode
   speed: Speed
   size: SizeId
@@ -136,6 +141,8 @@ export interface Result {
   width: number
   height: number
   hdr: boolean
+  /** Frames a second. null: not known, or a picture. */
+  fps: number | null
   created: number
   seconds: number
   files: ResultFile[]

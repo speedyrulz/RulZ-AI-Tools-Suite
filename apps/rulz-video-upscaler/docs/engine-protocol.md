@@ -71,7 +71,8 @@ A command is `{"id":n,"cmd":"...", ...}`. Commands that look at a video run besi
 pictures and `cuts` by all of them; `counted` tells whether that happened already. `start` is when the first frame is shown, in
 seconds: the sound can start earlier. Frame *n* is the picture that is on the screen in the middle of its time, at
 `start + (n + 0.5) / fps`. For a video whose frame rate changes, `fps` is its usual rate, and a picture that stands longer counts
-as several frames. All commands, boxes and cuts count frames this way.
+as several frames. All commands, boxes and cuts count frames this way. The numbers of a video that was not counted yet are those
+of its first look, so the app works them out anew when `cuts` answers with another clock.
 
 ### job (in `start`)
 

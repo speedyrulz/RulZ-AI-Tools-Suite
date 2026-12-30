@@ -64,7 +64,10 @@ function useModal(box: RefObject<HTMLElement | null>, onClose: () => void): void
       const wasTop = stack[stack.length - 1] === me
       stack.splice(stack.indexOf(me), 1)
       refreshInert()
-      if (wasTop && back?.isConnected) back.focus?.()
+      if (!wasTop) return
+      if (back?.isConnected) back.focus?.()
+      // What had the focus can be gone with the dialog's work, such as the result that was removed.
+      if (stack.length === 0 && (!document.activeElement || document.activeElement === document.body)) document.getElementById('vu-page')?.focus()
     }
   }, [box])
 }

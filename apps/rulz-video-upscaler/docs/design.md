@@ -79,10 +79,15 @@ stores what the person set up.
 - **The real speed**: files are often wrong about their frame rate (film on a DVD, recordings made by a browser, GIFs), so it is
   worked out from the times of the pictures. A video whose rate changes along the way (phones in dim light, recorded screens,
   damaged files) is read by a steady clock at its usual rate: a picture that stands longer counts as several frames, so
-  everything stays with its sound. The result says so. Sound that starts before or after the picture keeps its place.
+  everything stays with its sound. The result says so. Slides that stand for seconds are read at 10 frames a second. Sound that
+  starts before or after the picture keeps its place.
+- **Recordings made of parts** (`.ts`, `.m2ts`, `.mpg`: TV, camcorders, files stuck together) can have a clock that starts over
+  on the way. The engine then works on a copy with one clock, not encoded again, in the work folder.
+- **Frame numbers**: a file is shown before all of it was read, and its clock can turn out to be another one. The project knows
+  the clock it was made by, and `retime` moves its cuts, boxes and undo steps to the same pictures (src/shared/geometry.ts).
 - **Interlaced video** (tapes, DVDs, camcorders) is turned into whole pictures first, one for two halves.
 - **Sound tracks**: AAC, MP3, AC-3 and ALAC are copied as they are, others become AAC. A track that cannot be read, like the
-  second one of new iPhones, is left out, and the result says so.
+  second one of new iPhones, is left out, and the result says so. Sound with more channels than AAC takes becomes stereo.
 - **Kept parts**: a finished shot or box is kept. Starting again only renders what changed, also after a stop or a crash.
 
 Limits: sides are multiples of 64, an odd side of a source loses one row of pixels, HDR takes up to 2993 frames in one go

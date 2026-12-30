@@ -53,7 +53,7 @@ export function Shots(props: { store: Store; source: OpenSource; project: Projec
         </ul>
       ) : (
         <p className="vu-hint vu-shots__one">
-          {looking ? 'You can already add boxes. The shots appear here in a moment.' : 'No cuts were found. If there is one, go to the first frame after it and press Cut here.'}
+          {looking ? 'You can already add boxes. The shots appear here in a moment.' : !project.cuts ? 'The cuts could not be looked for. Press Look for cuts again.' : 'No cuts were found. If there is one, go to the first frame after it and press Cut here.'}
         </p>
       )}
     </section>

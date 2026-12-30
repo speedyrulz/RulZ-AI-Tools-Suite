@@ -68,6 +68,45 @@ describe('opening', () => {
     expect(source(again)).toMatchObject({ info: { counted: true }, project: { cuts: [0, 60], skipped: [60] } })
   })
 
+  it('keeps everything at its picture when the look finds another clock', async () => {
+    const a = await startApp({ how: { known: false, slow: 80, told: { frames: 120, fps: 12 }, counted: 240, clock: { fps: 24 } } })
+    await a.call('openDropped', clip(a.root))
+    const early = { ...source(a).project, mode: 'objects', boxes: [{ ...box, keys: { 60: [640, 360] } }] }
+    expect(early.clock).toEqual({ frames: 120, fps: 12, start: 0, counted: false })
+    expect((await a.call('saveProject', early)).ok).toBe(true)
+    await settled(a)
+    expect(source(a)).toMatchObject({ info: { frames: 240, fps: 24 }, project: { clock: { frames: 240, fps: 24, start: 0, counted: true }, cuts: [0, 120], boxes: [{ keys: { 121: [640, 360] } }] } })
+    // What the window sent before it knew the new clock comes a little later.
+    expect((await a.call('saveProject', { ...early, size: '2k' })).ok).toBe(true)
+    expect(source(a).project).toMatchObject({ size: '2k', cuts: [0, 120], boxes: [{ keys: { 121: [640, 360] } }] })
+  })
+
+  it('knows the clock of a video it looked at before', async () => {
+    const how = { known: false, slow: 60, told: { frames: 120, fps: 12 }, counted: 240, clock: { fps: 24 } }
+    const a = await startApp({ how })
+    const path = await opened(a)
+    await a.call('saveProject', { ...source(a).project, cuts: [0, 60], boxes: [{ ...box, keys: { 239: [1, 1] } }] })
+    await a.app.shutdown()
+    const again = await startApp({ root: a.root, how })
+    await again.call('openDropped', path)
+    const same = { info: { frames: 240, fps: 24, seconds: 10 }, project: { cuts: [0, 60], boxes: [{ keys: { 239: [1, 1] } }] } }
+    expect(source(again)).toMatchObject({ looking: true, ...same })
+    await settled(again)
+    expect(source(again)).toMatchObject({ looking: false, ...same })
+  })
+
+  it('looks once more when the engine ended meanwhile, and says it when that does not help', async () => {
+    const a = await startApp({ how: { ends: 1 } })
+    await opened(a)
+    expect(source(a).project.cuts).toEqual([0, 120])
+    const b = await startApp({ how: { ends: 2 } })
+    await opened(b)
+    expect(source(b)).toMatchObject({ looking: false, project: { cuts: null } })
+    expect((await b.call('findCuts')).ok).toBe(true)
+    await settled(b)
+    expect(source(b).project.cuts).toEqual([0, 120])
+  })
+
   it('makes a copy to play when the window cannot play the file', async () => {
     const a = await startApp({ how: { slow: 60 } })
     await a.call('openDropped', clip(a.root, 'clip.mkv'))
@@ -208,7 +247,7 @@ describe('a render', () => {
     expect(await start()).toMatch(/was changed since you opened it/)
     disk.free = 1e9
     await opened(a, 'other.mp4')
-    expect(await start()).toMatch(/Less than 2 GB are free/)
+    expect(await start()).toMatch(/Less than 2 GB are free.* choose another folder for results in Settings\.$/)
     disk.free = 3e9
     expect(await start()).toMatch(/Less than 5 GB are free/)
     disk.free = 500e9
@@ -238,6 +277,7 @@ describe('a render', () => {
       kind: 'video',
       seconds: 90,
       width: 1920,
+      fps: 24,
       files: [{ path: join(a.root, 'out', 'clip_fullhd.mp4'), exists: true, url: expect.stringMatching(/^upscaler-media:/) }],
       before: { name: 'clip.mp4', exists: true, url: expect.stringMatching(/^upscaler-media:/) },
       spots: [{ name: 'Face', width: 0.2, points: [[0, 0.5, 0.5]] }],

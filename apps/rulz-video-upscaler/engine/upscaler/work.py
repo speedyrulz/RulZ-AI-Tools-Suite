@@ -41,6 +41,8 @@ class Work:
         self._lock = threading.RLock()  # the cuts file
         self._looking = {}  # stamp -> the lock of the one who is reading that video
         self._clips = {}  # stamp -> what a first look told about it
+        self._mending = {}  # stamp -> the lock of the one who looks at its clock
+        self._leaps = {}  # stamp -> whether its clock leaps
 
     def path(self, kind, *names):
         assert kind in FOLDERS
@@ -74,14 +76,29 @@ class Work:
         usable = isinstance(known, dict) and isinstance(known.get("cuts"), list) and all(isinstance(known.get(key), kind) for key, kind in MEASURED.items())
         return known if usable and known["frames"] > 0 and known["fps"] > 0 else None
 
+    def readable(self, path):
+        """The file to read: this one, or a copy with one clock when it is made of pieces."""
+        if os.path.splitext(path)[1].lower() not in media.PIECES:
+            return path
+        stamp = media.stamp_of(path)
+        copy = self.path("previews", f"{plain_name(os.path.basename(path))}_{digest(stamp)}_whole.mkv")
+        with self._lock:
+            own = self._mending.setdefault(stamp, threading.Lock())
+        with own:
+            if copy.is_file():
+                return str(copy)
+            if stamp not in self._leaps:
+                self._leaps[stamp] = media.clock_leaps(path)
+            return media.with_one_clock(path, str(copy)) if self._leaps[stamp] else path
+
     def clip(self, path):
         """-> (the video as well as it is known by now, whether all of it was looked at)"""
-        stamp = media.stamp_of(path)
+        stamp, file = media.stamp_of(path), self.readable(path)
         known = self._known(stamp)
         with self._lock:
             clip = self._clips.get(stamp)
-        if clip is None or clip.path != path:
-            clip = media.probe(path) if known else media.quick_look(path)
+        if clip is None or clip.path != file:
+            clip = media.probe(file) if known else media.quick_look(file)
             with self._lock:
                 self._clips = dict([*self._clips.items(), (stamp, clip)][-20:])
         return (dataclasses.replace(clip, **{key: known[key] for key in MEASURED}) if known else clip), bool(known)
@@ -100,7 +117,7 @@ class Work:
         with own:
             known = self._known(stamp)
             if not known:
-                cuts, clip = shots.find_cuts(media.probe(path), check)
+                cuts, clip = shots.find_cuts(media.probe(self.readable(path)), check)
                 known = {"cuts": cuts, **{key: kind(getattr(clip, key)) for key, kind in MEASURED.items()}}
                 with self._lock:
                     everything = self._all_cuts()
@@ -115,8 +132,11 @@ class Work:
 
     def thumbs(self, path, frames, width):
         path = os.path.abspath(path)
-        folder = self.path("thumbs", f"{plain_name(os.path.basename(path))}_{digest(media.stamp_of(path))}")
-        return media.thumbs(path, frames, width, str(folder), None if media.is_image(path) else self.clip(path)[0])
+        clip = None if media.is_image(path) else self.clip(path)[0]
+        # The number of a frame says something else once the whole video was looked at.
+        clock = [] if clip is None else [clip.fps, clip.start, clip.steady]
+        folder = self.path("thumbs", f"{plain_name(os.path.basename(path))}_{digest(media.stamp_of(path), *clock)}")
+        return media.thumbs(path, frames, width, str(folder), clip)
 
     def preview(self, path, check=lambda: None):
         path = os.path.abspath(path)

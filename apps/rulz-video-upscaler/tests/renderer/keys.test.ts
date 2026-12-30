@@ -35,6 +35,10 @@ describe('keys on the Upscale page', () => {
     expect(upscaleCommand(press('x'), false)).toBeNull()
     expect(upscaleCommand(press('Enter'), false)).toBeNull()
   })
+  it('make a box with Enter while one is being added', () => {
+    expect(upscaleCommand(press('Enter'), false, true)).toEqual({ do: 'placeBox' })
+    expect(upscaleCommand(press('Enter', { ctrlKey: true }), false, true)).toEqual({ do: 'start' })
+  })
 })
 
 describe('when a key belongs to what has the focus', () => {

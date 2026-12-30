@@ -29,6 +29,7 @@ FILM = 24000 / 1001
     (np.round(np.arange(300) / 30, 3) + 0.8, 0, 30, 0.8, True),  # thousandths, and a late start
     (np.arange(75) * 7 // 1 / 105, 16.67, 15, 0, True),
     (np.arange(20) * 1.5, 0.67, 1 / 1.5, 0, True),  # a slide show
+    ([0, 3, 7, 12, 15, 19, 24, 27], 0.25, 10, 0, False),  # one whose slides stay for 3 to 5 seconds
     (np.arange(3000) / 29.983, 29.98, 29.983, 0, True),
     ((np.arange(300) * 100 // 3 + np.tile([0, 14], 150)) / 1000, 60, 30, None, True),  # a browser's recording
     (np.concatenate([np.arange(150) / 30, 5 + np.arange(30) / 6]), 18, 30, 0, False),  # a screen that stands still in the second half
@@ -97,6 +98,48 @@ def test_half_pictures_become_whole_ones(tmp_path, work):
     assert not work.cuts(whole)[1].interlaced
 
 
+def test_small_pictures_show_the_frame_that_was_asked_for(tmp_path, work):
+    """ffmpeg enters TS files too late, and in a pause no picture starts for seconds."""
+    wanted = [0, 1, 45, 90, 135, 299]
+    for name in ("steady.ts", "steady.m2ts", "steady.mpg", "steady.avi"):
+        kind = ["-c:v", "mpeg2video", "-q:v", "2"] if name.endswith("mpg") else ["-c:v", "libx264"]
+        path = beeping(tmp_path / name, "-map", "0:v", "-map", "1:a", *kind, "-g", "60", "-c:a", "mp2")
+        files = work.thumbs(path, wanted, 320)
+        assert [number_of(media.read_image(file)) for file in files] == wanted, name
+    pause = changing(tmp_path / "pause.mp4", "select='lt(n,100)+gte(n,250)'")
+    clip = work.cuts(pause)[1]
+    assert (clip.frames, clip.fps) == (300, 30)
+    files = work.thumbs(pause, [99, 120, 200, 249, 250], 320)
+    assert [number_of(media.read_image(file)) for file in files] == [99, 99, 99, 99, 250]
+
+
+def test_the_last_picture_is_not_lost(tmp_path, work):
+    """ffmpeg's fps filter leaves a picture out that is shown for less than half a frame at the end."""
+    path = changing(tmp_path / "end.mkv", "select='lt(n,20)+gt(n,20)*not(mod(n,2))*lt(n,293)+eq(n,299)'")
+    clip = work.cuts(path)[1]
+    shown = [number_of(frame) for frame in media.frames_of(clip)]
+    assert not clip.steady and shown[-1] == 299 and number_of(media.picture_at(clip, clip.frames - 1)) == 299
+
+
+def test_small_pictures_of_a_first_look_are_not_used_after_the_count(tmp_path, work):
+    path = changing(tmp_path / "dark.mp4", "select='lt(n,150)*not(mod(n,2))+gte(n,150)'")  # 15 pictures a second, then 30
+    assert work.describe(path)["fps"] == 15 and not work.describe(path)["counted"]
+    assert number_of(media.read_image(work.thumbs(path, [60], 320)[0])) == 120
+    work.cuts(path)
+    assert work.describe(path)["fps"] == 30
+    assert number_of(media.read_image(work.thumbs(path, [60], 320)[0])) == 60
+
+
+def test_the_window_gets_a_copy_when_the_files_clock_starts_late(tmp_path, work):
+    plain = beeping(tmp_path / "plain.mp4")
+    pieces = str(tmp_path / "piece%d.mp4")
+    assert media.run(["-i", plain, "-c", "copy", "-f", "segment", "-segment_time", "4", pieces])[0]
+    first, second = work.describe(plain), work.describe(pieces % 1)
+    assert first["playable"] and media.probe(pieces % 1).zero > 1 and not second["playable"] and second["start"] < 0.1
+    copy = media.probe(work.preview(pieces % 1))
+    assert copy.zero < 0.01 and media.playable(copy)
+
+
 def test_a_damaged_spot_does_not_end_the_video(tmp_path, work):
     path = beeping(tmp_path / "bad.mp4", "-map", "0:v", "-c:v", "libx264", "-g", "30", "-an")
     with open(path, "r+b") as file:
@@ -154,6 +197,42 @@ def test_a_changing_video_stays_with_its_sound(bench, tmp_path):  # noqa: F811
     assert near(heard(joined["files"][0]), [60, 150, 240])
 
 
+def pieces(tmp_path, kind, *second):
+    """Two recordings stuck together, byte for byte. second: how the clock of the second one starts."""
+    plain = beeping(tmp_path / "plain.mp4")
+    coded = ["-c:v", "mpeg2video", "-q:v", "2", "-c:a", "mp2"] if kind == "mpg" else ["-c:v", "libx264", "-g", "30", "-c:a", "aac"]
+    joined = tmp_path / f"joined.{kind}"
+    with open(joined, "wb") as file:
+        for part, (cut, when) in enumerate([(["-t", "5"], []), (["-ss", "5"], second)]):
+            made = tmp_path / f"{part}.{kind}"
+            assert media.run([*cut, "-i", plain, *coded, *when, str(made)])[0]
+            file.write(made.read_bytes())
+    return str(joined)
+
+
+@pytest.mark.parametrize("kind, second", [("ts", ()), ("mpg", ()), ("ts", ("-output_ts_offset", "60")), ("ts", ("-output_ts_offset", "6000"))])
+def test_a_recording_made_of_pieces_stays_whole(bench, tmp_path, kind, second):  # noqa: F811
+    source = pieces(tmp_path, kind, *second)
+    told = bench.work.describe(source)
+    assert abs(told["frames"] - 300) < 4 and told["path"] == source and not told["playable"]
+    result = bench.done(source)
+    shown = [number_of(frame) for frame in frames(result["files"][0])]
+    assert abs(len(shown) - 300) < 4 and set(range(300)) - set(shown) <= {149, 150}
+    assert near(heard(result["files"][0]), [60, 150, 240], 2) and result["before"] == source
+    assert near(heard(bench.work.preview(source)), [60, 150, 240], 2)
+    files = bench.work.thumbs(source, [10, 200], 320)
+    assert near([number_of(media.read_image(file)) for file in files], [10, 200])
+    bench.work.clear()  # the copy with one clock is made again
+    assert number_of(media.read_image(bench.work.thumbs(source, [200], 320)[0])) in (199, 200, 201)
+
+
+def test_slides_stay_with_the_words_about_them(bench, tmp_path):  # noqa: F811
+    source = changing(tmp_path / "slides.mp4", "select='eq(n,0)+eq(n,50)+eq(n,140)+eq(n,170)+eq(n,260)'")
+    result = bench.done(source)
+    assert near(heard(result["files"][0]), [50, 140, 170], 0)
+    assert result["note"] == "The video does not run evenly. The result has a steady 10 frames per second."
+
+
 def test_a_slow_gif_stays_slow(bench, tmp_path, video):  # noqa: F811
     source = str(tmp_path / "slides.gif")
     assert media.run(["-i", video((20,)), "-vf", "setpts=N*1.5/TB", "-fps_mode", "passthrough", source])[0]
@@ -181,6 +260,27 @@ def test_sound_that_cannot_be_read_is_left_out_alone(bench, tmp_path):  # noqa: 
     assert near(heard(result["files"][0]), [60, 150, 240])
     assert result["note"] == "One of the two sound tracks could not be read. The result has the other one."
     result = bench.done(with_a_second_track(tmp_path, 0, 1))
+    assert not media.probe(result["files"][0]).audio and result["note"] == "The sound could not be read, so the result has none."
+
+
+@pytest.mark.parametrize("layout", ["5.1.4", "9.1.6"])
+def test_sound_with_many_channels_is_not_lost(bench, tmp_path, layout):  # noqa: F811
+    plain = beeping(tmp_path / "plain.mp4")
+    source = str(tmp_path / "many.mov")
+    assert media.run(["-i", plain, "-map", "0:v", "-map", "0:a", "-map", "0:a", "-c:v", "copy", "-c:a:0", "aac", "-c:a:1", "pcm_s16le",
+                      "-filter:a:1", f"aformat=channel_layouts={layout}", source])[0]
+    result = bench.done(source)
+    assert media._describe(result["files"][0])["audio"] == ["aac", "aac"] and near(heard(result["files"][0]), [60, 150, 240])
+    apart = bench.done(source, how="apart", cuts=[0, 100, 200])
+    assert near(heard(apart["files"][1]), [150])
+    assert result["note"] == apart["note"] == "The sound has more channels than the result can hold, so it has fewer there."
+
+
+def test_sound_that_cannot_be_written_is_told(bench, tmp_path, monkeypatch):  # noqa: F811
+    source, run = beeping(tmp_path / "plain.mp4"), media.run
+    monkeypatch.setattr(media, "IN_MP4", ())
+    monkeypatch.setattr(media, "run", lambda args, *more: (False, "") if "aac" in args and "null" not in args else run(args, *more))
+    result = bench.done(source)
     assert not media.probe(result["files"][0]).audio and result["note"] == "The sound could not be read, so the result has none."
 
 

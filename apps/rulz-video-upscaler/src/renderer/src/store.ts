@@ -1,14 +1,14 @@
 // The window's state: main's last state, the window's own copy of the open project, and what is only on the screen (page, chosen
 // box, open dialog, messages). Main stays the owner of everything that is kept.
-import { centreAt, keyFrames, shotOfBox, type Shot } from '@shared/geometry'
-import { LICENCES, type Answer, type Api, type AppState, type Box, type FolderKind, type LinkId, type Project, type SettingsPatch } from '@shared/types'
-import { addBox, boxOf, copyBox, dropKey, patchBox, placeBox, removeBox, setMoves } from './lib/boxes'
+import { centreAt, clockOf, keyFrames, MAX_BOXES, retime, sameClock, shotOfBox, type Shot } from '@shared/geometry'
+import { LICENCES, type Answer, type Api, type AppState, type Box, type FolderKind, type LinkId, type Photo, type Project, type SettingsPatch } from '@shared/types'
+import { addBox, boxesIn, boxOf, copyBox, dropKey, patchBox, placeBox, removeBox, setMoves } from './lib/boxes'
 import { History, snapshotOf, type Snapshot } from './lib/history'
 import { isActive, startCheck, usesBoxes } from './lib/jobtext'
 import { Player } from './lib/player'
 import { Saver } from './lib/saver'
 import { cutAt, joinWithBefore, pictureFrame, shotAt, shotList, toggleShot, type Edit } from './lib/shots'
-import { clampBox, nudgeStep } from './lib/stage'
+import { clampBox, nudgeStep, shownMiddle } from './lib/stage'
 import type { Command } from './keys'
 
 export type Page = 'upscale' | 'results' | 'engine'
@@ -118,7 +118,7 @@ export class Store {
   private openSource(app: AppState): void {
     this.saver.drop()
     this.history.clear()
-    this.asked.clear()
+    this.asked = new Set()
     const source = app.source
     if (source) this.player.open(source.info.frames, source.info.fps, source.info.start)
     this.set({ app, project: source?.project ?? null, canUndo: false, canRedo: false, boxId: null, adding: false, thumbs: {}, page: source ? 'upscale' : this.state.page })
@@ -127,12 +127,23 @@ export class Store {
 
   /** Main changed the project of the same file. What the person changed in the meantime and main does not have yet stays. */
   private adopt(app: AppState, theirs: Project): void {
-    const mine = this.state.project
-    const project = mine && this.saver.dirty ? { ...mine, cuts: theirs.cuts, skipped: theirs.skipped } : theirs
+    const old = this.file
+    const info = app.source?.info
+    let mine = this.state.project
+    let { thumbs } = this.state
+    if (mine && old && info && !sameClock(old, info)) {
+      // The whole video was looked at and its frames got other numbers. Everything stays at the picture it belongs to.
+      mine = { ...retime(mine, old, info), clock: clockOf(info) }
+      this.history.map((step) => retime(step, old, info))
+      this.asked = new Set()
+      thumbs = {}
+    }
+    const same = mine?.cuts?.join() === theirs.cuts?.join()
+    const project = mine && this.saver.dirty ? { ...mine, cuts: theirs.cuts, skipped: same ? mine.skipped : theirs.skipped } : theirs
     // Looking for the cuts again forgets the corrections, so it can be taken back like any other change.
-    if (mine?.cuts && theirs.cuts && mine.cuts.join() !== theirs.cuts.join()) this.history.push(snapshotOf(mine), null, this.now())
+    if (mine?.cuts && !same) this.history.push(snapshotOf(mine), null, this.now())
     const boxId = boxOf(project, this.state.boxId)?.id ?? null
-    this.set({ app, project, boxId, canUndo: this.history.canUndo, canRedo: this.history.canRedo })
+    this.set({ app, project, boxId, thumbs, canUndo: this.history.canUndo, canRedo: this.history.canRedo })
     if (project !== theirs) this.saver.change(project)
     this.wantThumbs()
   }
@@ -141,7 +152,7 @@ export class Store {
     const job = app.job
     if (!job) return
     if (this.state.stopAsked && (!isActive(job) || this.state.stopAsked.job !== job.id)) this.set({ stopAsked: null })
-    if (!isActive(job) && old.job?.id === job.id && isActive(old.job) && this.state.page !== 'upscale') {
+    if (!isActive(job) && old.job?.id === job.id && isActive(old.job) && (this.state.page !== 'upscale' || !app.source)) {
       if (job.state === 'done') this.info(`${job.sourceName} is finished. You find it on the Results page.`)
       if (job.state === 'error') this.error(`${job.sourceName} did not finish. ${job.error ?? 'The log on the Engine page says more.'}`)
     }
@@ -259,14 +270,14 @@ export class Store {
   }
 
   private async loadThumbs(frames: number[]): Promise<void> {
-    const missing = frames.filter((f) => !this.asked.has(f))
-    if (missing.length === 0) return
-    missing.forEach((f) => this.asked.add(f))
-    const stamp = this.state.app.source?.info.stamp
+    // Another set is there for another file, and when the frames got other numbers: then nobody wants these pictures any more.
+    const { asked } = this
+    const missing = frames.filter((f) => !asked.has(f))
+    missing.forEach((f) => asked.add(f))
     for (let at = 0; at < missing.length; at += THUMBS_AT_ONCE) {
       const group = missing.slice(at, at + THUMBS_AT_ONCE)
       const answer = await this.api.thumbs(group, THUMB_WIDTH).catch(() => null)
-      if (this.state.app.source?.info.stamp !== stamp) return
+      if (asked !== this.asked) return
       const got = answer?.ok ? answer.value : []
       this.set({ thumbs: { ...this.state.thumbs, ...Object.fromEntries(group.map((f, i) => [f, got[i] ?? null])) } })
     }
@@ -311,7 +322,8 @@ export class Store {
   private restore(s: Snapshot | null): void {
     const { project } = this.state
     if (!s || !project) return
-    const next = { ...project, ...s }
+    // Steps from before the cuts were found do not know them.
+    const next = { ...project, ...s, ...(s.cuts ? {} : { cuts: project.cuts, skipped: project.skipped }) }
     this.put(next, { boxId: boxOf(next, this.state.boxId)?.id ?? null })
     this.wantThumbs()
   }
@@ -373,9 +385,36 @@ export class Store {
     this.set({ adding, boxId: adding ? null : this.state.boxId })
   }
 
+  /** "Add box" was pressed. Nobody can point into the picture with the keyboard, so then the box is made at once. */
+  pressAdd(byKeyboard: boolean): void {
+    if (byKeyboard && !this.state.adding) this.addBoxInMiddle()
+    else this.arm(!this.state.adding)
+  }
+
+  /** A box in the middle of the picture, or beside the one that is there already. */
+  addBoxInMiddle(): void {
+    const { project } = this.state
+    const { file } = this
+    if (!project || !file) return
+    const { frame } = this.player.getState()
+    const shots = this.shots()
+    const index = shotAt(shots, frame)
+    const taken = boxesIn(project, shots, index).map((b) => shownMiddle(file, centreAt(b, frame, shots[index] as Shot), b.size))
+    const step = file.width / 24
+    let at: [number, number] = [file.width / 2, file.height / 2]
+    while (at[0] < file.width * 0.85 && taken.some(([x, y]) => Math.hypot(x - at[0], y - at[1]) < step / 2)) at = [at[0] + step, at[1]]
+    this.addBoxAt(at)
+  }
+
+  private full(project: Project): boolean {
+    if (project.boxes.length < MAX_BOXES) return false
+    this.info(`A project holds up to ${MAX_BOXES} boxes. Remove one first.`)
+    return true
+  }
+
   addBoxAt(centre: [number, number]): void {
     const { project } = this.state
-    if (!project || !this.file || !usesBoxes(project.mode)) return
+    if (!project || !this.file || !usesBoxes(project.mode) || this.full(project)) return
     this.player.pause()
     const made = addBox(project, this.file, this.player.getState().frame, centre)
     this.edit(made.project, null, { boxId: made.id, adding: false })
@@ -427,7 +466,7 @@ export class Store {
     const shots = this.shots()
     const from = box ? shots[shotOfBox(box, shots)] : undefined
     const target = shots[to]
-    if (!project || !box || !from || !target) return
+    if (!project || !box || !from || !target || this.full(project)) return
     const made = copyBox(project, id, from, target)
     if (!made) return
     this.edit(made.project, null)
@@ -438,14 +477,19 @@ export class Store {
     if (this.state.project) this.edit(removeBox(this.state.project, id), null, { boxId: this.state.boxId === id ? null : this.state.boxId })
   }
 
-  async pickPhoto(id: string): Promise<void> {
-    const a = await this.run(this.api.pickPhoto())
-    if (a.ok && a.value) this.patchBox(id, { photo: a.value })
+  pickPhoto(id: string): Promise<void> {
+    return this.takePhoto(id, () => this.api.pickPhoto())
   }
 
-  async dropPhoto(id: string, file: File): Promise<void> {
-    const a = await this.run(this.api.dropPhoto(file))
-    if (a.ok) this.patchBox(id, { photo: a.value })
+  dropPhoto(id: string, file: File): Promise<void> {
+    return this.takePhoto(id, () => this.api.dropPhoto(file))
+  }
+
+  private async takePhoto(id: string, ask: () => Promise<Answer<Photo | null>>): Promise<void> {
+    const stamp = this.file?.stamp
+    const a = await this.run(ask())
+    // Another file can be open by now, and its first box has the same id.
+    if (a.ok && a.value && this.file?.stamp === stamp) this.patchBox(id, { photo: a.value })
   }
 
   // ---------- rendering ----------
@@ -535,6 +579,8 @@ export class Store {
       }
       case 'addBox':
         return this.arm(!this.state.adding)
+      case 'placeBox':
+        return this.addBoxInMiddle()
       case 'cut':
         return this.cutHere()
     }
