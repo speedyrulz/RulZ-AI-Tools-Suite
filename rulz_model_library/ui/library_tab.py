@@ -21,7 +21,6 @@ from .common import (
     copy_path,
     copy_text,
     flag_label,
-    focus_element,
     name_dialog,
     flag_tone,
     fmt_date,
@@ -35,6 +34,7 @@ from .common import (
     page_slot,
     pickle_icon,
     preview_url,
+    refocus_element,
     show_links,
 )
 
@@ -1769,7 +1769,7 @@ class LibraryTab:
     def _focus_in_panel(self, key: str, name: str) -> None:
         """The panel was drawn again: the control the user was on is a new one."""
         if self.selected_key == key:
-            focus_element(getattr(self, name, None))
+            refocus_element(getattr(self, name, None))
 
     async def _save_note(self, key: str, box: Any, loud: bool, gen: int | None = None) -> None:
         """Save the note box (when it left the field, or Save was pressed). Nothing is written when the text is what is
