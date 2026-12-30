@@ -94,18 +94,19 @@ export function Dialog(props: { title: string; desc?: string; id?: string; child
 
 /** A panel that slides in from the right, up to 480 px wide (the whole width on a phone). */
 export function SidePanel(props: { title: string; id?: string; children: ReactNode; onClose: () => void }): React.JSX.Element {
-  const box = useRef<HTMLElement>(null)
+  const box = useRef<HTMLDivElement>(null)
   useModal(box, props.onClose)
   const id = props.id ?? 'panel'
   return (
     <div className="fl-scrim fl-scrim--side" onMouseDown={(e) => { if (e.target === e.currentTarget) props.onClose() }}>
-      <aside className="fl-side-panel" role="dialog" aria-modal="true" aria-labelledby={`${id}-t`} ref={box}>
+      <div className="fl-side-panel" role="dialog" aria-modal="true" aria-labelledby={`${id}-t`} ref={box}>
         <div className="fl-side-panel__head">
           <h2 id={`${id}-t`} className="fl-side-panel__t">{props.title}</h2>
           <button type="button" className="rz-iconbtn" aria-label="Close" onClick={props.onClose}><I.X className="rz-icon" aria-hidden /></button>
         </div>
-        <div className="fl-side-panel__body">{props.children}</div>
-      </aside>
+        {/* A Tab stop: a long text without buttons could not be scrolled with the keyboard. */}
+        <div className="fl-side-panel__body" tabIndex={0} role="group" aria-labelledby={`${id}-t`}>{props.children}</div>
+      </div>
     </div>
   )
 }

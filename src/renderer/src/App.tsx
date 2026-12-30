@@ -226,6 +226,11 @@ export function App() {
     opened.current = null
     openedFromStep.current = false
   }, [showing, maintenanceOpen, rentalsOpen])
+  // The button that was pressed (a card, All apps) went with its page and took the keyboard focus along: the page that
+  // came has it then, so that Page Down scrolls it and Tab starts in it, not at the top bar.
+  useLayoutEffect(() => {
+    if (document.activeElement === document.body) scroller.current?.focus({ preventScroll: true })
+  }, [loaded, showing, maintenanceOpen, rentalsOpen])
 
   // The recent order is held still: a launch sends the app list again with a new time, and if the tiles followed it at
   // once, the app just started would jump to first place between the two clicks of a double-click and the second click
@@ -355,7 +360,7 @@ export function App() {
           input.focus()
           input.setSelectionRange(input.value.length, input.value.length)
         }
-      } else if (e.key === 'Escape') {
+      } else if (e.key === 'Escape' && !e.isComposing) {
         // On an app's page: back to the list, search results included. On the list: clear the search, wherever
         // the cursor is; with nothing to clear, leave the search box.
         if (useApps.getState().selectedId || maintenanceNow.current || rentalsNow.current) {
@@ -405,7 +410,7 @@ export function App() {
       <div className="sr-only" aria-live="polite">
         {highlighted && enterHint ? (enterHint === 'launch' ? `Enter launches ${highlighted.app.name}` : `Enter opens the page of ${highlighted.app.name}`) : ''}
       </div>
-      <div ref={scroller} data-scroller className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]">
+      <main ref={scroller} data-scroller tabIndex={-1} className="min-h-0 flex-1 overflow-y-auto outline-none [scrollbar-gutter:stable]">
         {!loaded ? (
           <div className="flex h-full items-center justify-center text-faint">
             <Loader2 className="size-6 animate-spin" />
@@ -439,7 +444,7 @@ export function App() {
             enterHint={enterHint}
           />
         )}
-      </div>
+      </main>
 
       <InstallDialog
         view={installing}

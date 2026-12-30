@@ -118,7 +118,7 @@ export function JobNewsPanel({
                     </span>
                     <span className="mt-0.5 flex items-center gap-2">
                       <span className="min-w-0 truncate text-[13px] font-medium text-text">{itemTitle(i, name)}</span>
-                      {fresh.current.has(i.id) && <Badge tone="accent">New</Badge>}
+                      {fresh.current.has(i.id) && <Badge tone="accent" className="bg-panel">New</Badge>}
                     </span>
                     <span className="mt-0.5 block text-xs text-faint tabular-nums">{detailParts(i, now).join(' · ')}</span>
                   </span>

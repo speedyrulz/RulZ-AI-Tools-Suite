@@ -67,6 +67,10 @@ function CheckRowView({ row }: { row: CheckRow }) {
   )
 }
 
+/** "1 of 1 app needs a look." / "2 of 9 apps need a look." */
+export const problemsText = (problems: number, all: number): string =>
+  `${problems} of ${all} ${all === 1 ? 'app' : 'apps'} ${problems === 1 ? 'needs' : 'need'} a look.`
+
 function HealthCheck() {
   const [rows, setRows] = useState<CheckRow[]>([])
   const [running, setRunning] = useState(false)
@@ -140,7 +144,7 @@ function HealthCheck() {
       )}
       {done && !failed && !running && (
         <p className="border-t border-border px-6 py-3 text-[13px] text-muted" aria-live="polite">
-          {problems === 0 ? 'No problems found.' : `${problems} of ${rows.length} apps need a look.`}
+          {problems === 0 ? 'No problems found.' : problemsText(problems, rows.length)}
         </p>
       )}
       {rows.map((r) => (

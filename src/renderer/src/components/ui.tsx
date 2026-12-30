@@ -76,9 +76,19 @@ export function Badge({ children, tone = 'neutral', className }: { children: Rea
   )
 }
 
-export function ProgressBar({ value, className }: { value: number | null; className?: string }) {
+/** `label` says what is measured and makes it a progress bar for screen readers. Left out where something around it does. */
+export function ProgressBar({ value, className, label }: { value: number | null; className?: string; label?: string }) {
+  const named = label
+    ? {
+        role: 'progressbar',
+        'aria-label': label,
+        'aria-valuemin': 0,
+        'aria-valuemax': 100,
+        'aria-valuenow': value === null ? undefined : Math.round(Math.max(0, Math.min(1, value)) * 100)
+      }
+    : {}
   return (
-    <div className={cn('h-1.5 overflow-hidden rounded-full bg-track', className)}>
+    <div {...named} className={cn('h-1.5 overflow-hidden rounded-full bg-track', className)}>
       {value === null ? (
         <div className="progress-stripes h-full w-full rounded-full bg-accent/80" />
       ) : (
@@ -237,6 +247,7 @@ export function MenuContent({ children, align = 'end' }: { children: ReactNode; 
   )
 }
 
+// The item the arrow keys are on has the focus ring: its background alone is 1.1:1 from the menu's. Not under the mouse.
 export function MenuItem({
   children,
   onSelect,
@@ -255,7 +266,7 @@ export function MenuItem({
       disabled={disabled}
       onSelect={onSelect}
       className={cn(
-        'flex cursor-pointer items-center gap-2.5 rounded-md px-2.5 py-2 text-[13px] outline-none select-none',
+        'flex cursor-pointer items-center gap-2.5 rounded-md px-2.5 py-2 text-[13px] -outline-offset-2 select-none hover:outline-none',
         'data-[disabled]:cursor-not-allowed data-[disabled]:opacity-40 data-[highlighted]:bg-hover',
         danger ? 'text-danger-text' : 'text-text'
       )}
@@ -275,7 +286,7 @@ export function MenuRadioItem({ children, value, hint }: { children: ReactNode; 
     <RMenu.RadioItem
       value={value}
       className={cn(
-        'flex cursor-pointer items-center gap-2.5 rounded-md px-2.5 py-2 text-[13px] text-text outline-none select-none',
+        'flex cursor-pointer items-center gap-2.5 rounded-md px-2.5 py-2 text-[13px] text-text -outline-offset-2 select-none hover:outline-none',
         'data-[disabled]:cursor-not-allowed data-[disabled]:opacity-40 data-[highlighted]:bg-hover'
       )}
     >

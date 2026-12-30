@@ -163,7 +163,7 @@ export function AppTile({ view, onOpen, onInstall, enterHint }: ItemProps) {
         <div id={statusId} className="flex min-h-6 w-full min-w-0 max-w-full">
           {live ? (
             <div className="flex w-full min-w-24 flex-col gap-1">
-              <ProgressBar value={live.progress} />
+              <ProgressBar value={live.progress} label={live.label} />
               <span className="truncate text-xs text-muted tabular-nums" title={live.label}>
                 {live.label}
                 {jobDetail(live) ? ` ${jobDetail(live)}` : ''}
