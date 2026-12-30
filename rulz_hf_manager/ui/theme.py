@@ -324,6 +324,26 @@ body.body--light { --rz-accent-dis-bg: #f7c1c4; --rz-accent-dis-fg: #7d1017; }
 '''
 
 
+# A dialog here is deleted as soon as it is answered, before Quasar can give the keyboard focus back to what opened it:
+# the focus fell to the top of the page. This gives it back when a dialog leaves the page.
+FOCUS_BACK_HEAD = """<script>
+(() => {
+  let last = null;
+  const openers = new WeakMap();
+  const box = (n) => n.nodeType === 1 && n.id.startsWith("q-portal--dialog");
+  document.addEventListener("focusin", (e) => { last = e.target; });
+  document.addEventListener("pointerdown", () => { last = null; }, true);  // a click on something else than a control
+  document.addEventListener("DOMContentLoaded", () => new MutationObserver((changes) => changes.forEach((c) => {
+    c.addedNodes.forEach((n) => { if (box(n) && !n.contains(last)) openers.set(n, last); });
+    c.removedNodes.forEach((n) => {
+      const opener = box(n) && openers.get(n);
+      if (opener?.isConnected && document.activeElement === document.body) opener.focus({ preventScroll: true });
+    });
+  })).observe(document.body, { childList: true }));
+})();
+</script>"""
+
+
 def setup() -> None:
     """Once per process, before the first page: the logo files, the brand colors and the stylesheet."""
     app.add_static_files(STATIC_URL, STATIC)
@@ -334,6 +354,7 @@ def setup() -> None:
     ui.add_css(FIXES_CSS, shared=True)
     # A screen reader set to another language reads the English pages with the wrong voice without this.
     ui.add_head_html('<script>document.documentElement.lang = "en"</script>', shared=True)
+    ui.add_head_html(FOCUS_BACK_HEAD, shared=True)
 
 
 def saved_dark() -> bool | None:
