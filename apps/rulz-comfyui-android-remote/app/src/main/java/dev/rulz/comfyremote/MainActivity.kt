@@ -58,8 +58,11 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        // The permission to read files another app shared ends with this activity.
-        if (isFinishing) vm.clearShared()
+        // The permission to read files another app shared ends with this activity, and so does an unanswered question.
+        if (isFinishing) {
+            vm.clearShared()
+            vm.dismissCancelAsk()
+        }
         super.onDestroy()
     }
 
@@ -72,6 +75,7 @@ class MainActivity : ComponentActivity() {
                 intent.getStringExtra(RunNotifications.EXTRA_JOB)?.let(vm::openJob)
                 intent.getStringExtra(RunNotifications.EXTRA_RUN)?.let(vm::openRun)
             }
+            RunNotifications.ACTION_ASK_CANCEL -> intent.getStringExtra(RunNotifications.EXTRA_JOB)?.let(vm::askCancel)
             Intent.ACTION_SEND -> IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)?.let { vm.receiveShared(listOf(it)) }
             Intent.ACTION_SEND_MULTIPLE -> IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)?.let { vm.receiveShared(it) }
         }

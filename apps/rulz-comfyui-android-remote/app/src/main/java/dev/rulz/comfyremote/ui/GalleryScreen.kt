@@ -34,6 +34,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -102,7 +103,9 @@ fun GalleryScreen(vm: AppViewModel, workflowId: String?) {
                 items(gallery.jobs, key = { it.id }) { job ->
                     Box(Modifier.aspectRatio(1f).clip(RoundedCornerShape(6.dp)).clickable { vm.open(Screen.Job(job.id)) }) {
                         JobThumb(vm.images, job, 256, Modifier.fillMaxSize())
-                        if (job.status != "completed") Badge(if (job.status == "failed") "failed" else job.status, Modifier.align(Alignment.BottomStart))
+                        // A tile that already says "Failed" must not have the badge say it again.
+                        val said = if (jobLabel(job).spoken == "Failed") Modifier.clearAndSetSemantics {} else Modifier
+                        if (job.status != "completed") Badge(if (job.status == "failed") "failed" else job.status, said.align(Alignment.BottomStart))
                         if (job.outputsCount > 1) Badge("${job.outputsCount}", Modifier.align(Alignment.TopEnd))
                     }
                 }
@@ -152,23 +155,7 @@ fun JobThumb(loader: ImageLoader?, job: JobRow, maxPx: Int, modifier: Modifier =
         RemoteImage(loader, loader?.thumbnailUrl(file), maxPx, file.filename, modifier)
         return
     }
-    val label =
-        when {
-            file != null && preview.kind == JobOutput.File.Kind.VIDEO -> "▶ " + file.filename
-            file != null && preview.kind == JobOutput.File.Kind.AUDIO -> "♪ " + file.filename
-            file != null -> file.filename
-            preview?.content != null -> preview.content.orEmpty()
-            job.status == "failed" -> "✕"
-            else -> "—"
-        }
     Box(modifier.background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
-        Text(
-            label,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 4,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(4.dp),
-        )
+        TileText(jobLabel(job), Modifier.padding(4.dp), MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
