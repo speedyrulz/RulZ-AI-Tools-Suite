@@ -256,6 +256,8 @@ class ResultsModel(QAbstractListModel):
             return self.folds.get(entry.path)
         if role == Qt.ItemDataRole.DisplayRole:
             return os.path.basename(entry.path)
+        if role == Qt.ItemDataRole.AccessibleTextRole:
+            return tile_words(entry, self.mark_of(entry), self.folds.get(entry.path))
         if role == Qt.ItemDataRole.ToolTipRole:
             who = person_words(entry)
             lines = [entry.path, *([f"Matched: {who}"] if who else [])]
@@ -265,6 +267,21 @@ class ResultsModel(QAbstractListModel):
                 lines += [word for word, on in words if on]
             return "\n".join(lines)
         return None
+
+
+def tile_words(entry: RankedEntry, mark: Mark | None, folded: int | None) -> str:
+    """What a tile shows, as one sentence for a screen reader: it is all painted."""
+    facing = "n/a" if entry.facing is None else f"{round(entry.facing)}"
+    words = [os.path.basename(entry.path), f"score {round(entry.total)}",
+             f"pose {round(entry.pose)}", f"facing {facing}"]
+    if entry.mirrored:
+        words.append("mirrored")
+    words.append(limbs_line(entry))
+    if mark is not None:
+        words += [word for word, on in (("pinned", mark.pinned), ("hidden", mark.hidden), ("used", mark.used)) if on]
+    if folded and folded > 1:
+        words.append(f"{folded - 1} more like it")  # as the tile's "+4" badge
+    return ", ".join(words)
 
 
 def _card(item: QRectF) -> QRectF:
@@ -593,6 +610,8 @@ class ResultsPanel(QFrame):
         self._place: tuple[int, str | None, set[str], int] | None = None
         self.drag_mime_provider: Callable[[RankedEntry], QMimeData | None] | None = None
         self.grid = DragGrid()
+        self.grid.setObjectName("resultsGrid")
+        self.grid.setAccessibleName("Matches")
         self.grid.drag_wanted.connect(self._on_drag_wanted)
         self.grid.mark_key.connect(self._on_mark_key)
         self.grid.similar_wanted.connect(lambda index: self.open_similar(index.data(EntryRole).path))
@@ -627,8 +646,11 @@ class ResultsPanel(QFrame):
         self.group_table = QTableWidget(0, 3)
         self.group_table.setTabKeyNavigation(False)  # Tab leaves the table; the arrow keys move in it
         self.group_table.setHorizontalHeaderLabels(["File", "Folder", "Detail"])
-        self.group_table.horizontalHeader().setStretchLastSection(True)
         self.group_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        for column in (1, 2):  # Folder and Detail share the rest
+            self.group_table.horizontalHeader().setSectionResizeMode(column, QHeaderView.ResizeMode.Stretch)
+        self.group_table.setTextElideMode(Qt.TextElideMode.ElideMiddle)
+        self.group_table.setWordWrap(False)  # wrapping would cut a path (no spaces) down to "C:..."
         self.group_table.verticalHeader().setVisible(False)
         self.group_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.group_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -706,6 +728,10 @@ class ResultsPanel(QFrame):
         if text != self._summary:
             self._summary = text
             self.summary_changed.emit(text)
+
+    def set_empty_primary(self, primary: bool) -> None:
+        """Whether the empty page's button is the view's primary one (the library's Analyse may be)."""
+        self.empty_button.setVariant("primary" if primary else "secondary")
 
     def _show_empty(self, text: str, action: tuple | None = None) -> None:
         self.empty.setText(text)
@@ -1198,6 +1224,7 @@ class ResultsPanel(QFrame):
         if self._filled == (key, entries) and self.group_table.rowCount() == len(entries):
             return  # set_filters does not change the groups: nothing to refill
         table = self.group_table
+        table.setAccessibleName(_CHIP_TITLES.get(key, key))
         header = table.horizontalHeader()
         # ResizeToContents on column 0 measures the whole column after every row added (quadratic):
         # fill with a fixed mode and updates off, then measure once.
@@ -1206,9 +1233,11 @@ class ResultsPanel(QFrame):
         try:
             table.setRowCount(len(entries))
             for row, entry in enumerate(entries):
-                table.setItem(row, 0, QTableWidgetItem(os.path.basename(entry.path)))
-                table.setItem(row, 1, QTableWidgetItem(os.path.dirname(entry.path)))
-                table.setItem(row, 2, QTableWidgetItem(entry.error or ""))
+                for column, text in enumerate((os.path.basename(entry.path), os.path.dirname(entry.path),
+                                               entry.error or "")):
+                    item = QTableWidgetItem(text)
+                    item.setToolTip(text)
+                    table.setItem(row, column, item)
             table.resizeColumnToContents(0)
         finally:
             header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)

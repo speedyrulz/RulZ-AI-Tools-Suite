@@ -12,6 +12,7 @@ from __future__ import annotations
 from PySide6.QtCore import QRectF, Qt, QTimer
 from PySide6.QtGui import QFontMetrics, QKeySequence, QPainter, QPen, QShortcut
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QScrollArea, QVBoxLayout, QWidget
+from shiboken6 import isValid
 
 from .. import theme
 from ..layout import UiLayout
@@ -61,7 +62,7 @@ class RunRing(QWidget):
             pen.setCapStyle(Qt.PenCapStyle.RoundCap)
             p.setPen(pen)
             p.drawArc(rect, 90 * 16, -round(360 * 16 * min(1.0, self._done / self._total)))
-            percent = f"{round(100 * self._done / self._total)}"
+            percent = f"{100 * self._done // self._total}"
         else:
             percent = "…"
         p.setPen(theme.colour("text"))
@@ -85,6 +86,37 @@ class _Root(QWidget):
         self._frame.restyle()
 
 
+class _SidePanel(QFrame):
+    """A side panel lies over the page, so Tab stays among its own controls until it is closed."""
+
+    scroll: QScrollArea | None = None
+
+    def focusNextPrevChild(self, next: bool) -> bool:  # noqa: N802, A002
+        stops = self._tab_stops()
+        if not stops:
+            return super().focusNextPrevChild(next)
+        current = self.window().focusWidget()
+        if current in stops:
+            at = (stops.index(current) + (1 if next else -1)) % len(stops)
+        else:
+            at = 0 if next else -1
+        target = stops[at]
+        target.setFocus(Qt.FocusReason.TabFocusReason if next else Qt.FocusReason.BacktabFocusReason)
+        body = None if self.scroll is None else self.scroll.widget()
+        if body is not None and body.isAncestorOf(target):
+            self.scroll.ensureWidgetVisible(target)
+        return True
+
+    def _tab_stops(self) -> list[QWidget]:
+        stops, widget = [], self.nextInFocusChain()
+        while widget is not None and widget is not self:
+            if (self.isAncestorOf(widget) and widget.isVisibleTo(self) and widget.isEnabled()
+                    and widget.focusProxy() is None and widget.focusPolicy() & Qt.FocusPolicy.TabFocus):
+                stops.append(widget)
+            widget = widget.nextInFocusChain()
+        return stops
+
+
 class NewLayout(UiLayout):
     new_look = True
 
@@ -92,6 +124,7 @@ class NewLayout(UiLayout):
         super().__init__(window)
         self.side_kind: str | None = None  # "settings" or "help" while a side panel is open
         self.side_section: QWidget | None = None
+        self._side_opener: QWidget | None = None  # has the keyboard again when the panel closes
 
     # -- building ---------------------------------------------------------------------------
     def build(self) -> QWidget:
@@ -211,7 +244,7 @@ class NewLayout(UiLayout):
         return body
 
     def _build_side(self, root: QWidget) -> QWidget:
-        side = QFrame(root)
+        side = _SidePanel(root)
         side.setObjectName("sidePanel")
         side.setVisible(False)
         self.side = side
@@ -226,7 +259,8 @@ class NewLayout(UiLayout):
         head_row.addWidget(self.side_title, 1)
         head_row.addWidget(self.side_close)
         col.addWidget(head)
-        self.side_scroll = QScrollArea()
+        self.side_scroll = side.scroll = QScrollArea()
+        self.side_scroll.setObjectName("sideScroll")  # it takes focus (Help scrolls) and shows it
         self.side_scroll.setWidgetResizable(True)
         self.side_scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.side_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -320,7 +354,10 @@ class NewLayout(UiLayout):
 
     def open_side(self, which: str) -> bool:
         w = self.window
-        self.close_side()
+        focused = w.focusWidget()
+        if focused is not None and not self.side.isAncestorOf(focused):
+            self._side_opener = focused  # (kept when one panel replaces the other from inside)
+        self.close_side(restore=False)
         if which == "settings":
             section = SettingsSection(w)
             title = "Settings"
@@ -340,10 +377,13 @@ class NewLayout(UiLayout):
         self.side_close.setFocus(Qt.FocusReason.OtherFocusReason)
         return True
 
-    def close_side(self) -> None:
+    def close_side(self, *_clicked, restore: bool = True) -> None:
         if self.side_section is None:
             return
+        focused = self.window.focusWidget()
+        had_focus = focused is not None and self.side.isAncestorOf(focused)
         section = self.side_section
+        kind = self.side_kind
         self.side_kind = self.side_section = None
         self.side.setVisible(False)
         closing = getattr(section, "closing", None)
@@ -353,6 +393,11 @@ class NewLayout(UiLayout):
         section.deleteLater()
         if self.toast.isVisible():
             self._place_toast()
+        if restore and had_focus:
+            opener = self._side_opener
+            if opener is None or not isValid(opener) or not opener.isVisible():
+                opener = self.window.settings_button if kind == "settings" else self.help_button
+            opener.setFocus(Qt.FocusReason.OtherFocusReason)
 
     def restyle(self) -> None:
         """After a page-size switch: the fixed sizes of the frame."""

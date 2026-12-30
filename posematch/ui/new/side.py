@@ -53,6 +53,8 @@ class SettingsSection(SettingsDialog):
         index = self.body.indexOf(self.idle_spin)
         self.footer.setContentsMargins(0, int(theme.SPACE["space-2"]), 0, int(theme.SPACE["space-3"]))
         self.body.insertLayout(index + 1, self.footer)
+        QWidget.setTabOrder(self.idle_spin, self.apply_button)
+        QWidget.setTabOrder(self.apply_button, self.new_files_switch)
 
     def _hide_theme_box(self) -> None:
         self.theme_combo.setVisible(False)

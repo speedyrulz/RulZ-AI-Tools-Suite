@@ -30,7 +30,7 @@ from PySide6.QtCore import (
     Qt,
     Signal,
 )
-from PySide6.QtGui import QFontMetrics, QImage, QPainter, QPen
+from PySide6.QtGui import QAccessible, QAccessibleEvent, QFontMetrics, QImage, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QListView,
@@ -84,11 +84,38 @@ def _same(path: str) -> str:
     return os.path.normcase(os.path.abspath(path))
 
 
+def row_words(item: Item, place: int | None) -> str:
+    """What a row shows, for a screen reader: it is all painted. ``place`` is where the keys are
+    in it (CHOOSER or a tile number from 0), None for a row that is not the current one."""
+    words = [os.path.basename(item.path)]
+    row = item.row
+    if row is None:
+        words.append(item.waiting)
+    elif not row.entries:
+        words.append(row.error or "")
+    else:
+        matches = [f"match {n + 1}: {os.path.basename(e.path)}, score {round(e.total)}, "
+                   f"{'mirrored, ' if e.mirrored else ''}{'left out' if n + 1 in item.left_out else 'picked'}"
+                   for n, e in enumerate(row.entries)]
+        if place is not None and 0 <= place < len(matches):
+            words.append(f"on {matches[place]}")
+            words.append(f"{len(matches)} {'match' if len(matches) == 1 else 'matches'} in this row")
+        else:
+            words += matches
+    if row is not None and len(row.people) > 1:
+        who = f"person {(row.person if item.asked is None else item.asked) + 1} of {len(row.people)}"
+        words.append(f"on the choice of person, {who}" if place == CHOOSER else who)
+    if item.note:
+        words.append(item.note)
+    return ". ".join(word.rstrip(".") for word in words if word)
+
+
 class BatchModel(QAbstractListModel):
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
         self.items: list[Item] = []
         self._known: set[str] = set()
+        self.place_of: Callable[[int], int | None] = lambda _row: None  # the view's, for the words
 
     def rowCount(self, parent: QModelIndex = QModelIndex()) -> int:  # noqa: N802
         return 0 if parent.isValid() else len(self.items)
@@ -98,8 +125,10 @@ class BatchModel(QAbstractListModel):
             return None
         if role == ItemRole:
             return self.items[index.row()]
-        if role in (Qt.ItemDataRole.DisplayRole, Qt.ItemDataRole.AccessibleTextRole):
+        if role == Qt.ItemDataRole.DisplayRole:
             return os.path.basename(self.items[index.row()].path)
+        if role == Qt.ItemDataRole.AccessibleTextRole:
+            return row_words(self.items[index.row()], self.place_of(index.row()))
         return None
 
     def add(self, paths: list[str]) -> tuple[int, int]:
@@ -299,6 +328,8 @@ class BatchList(QListView):
         self.menu: QMenu | None = None
         self._layout_due = False  # a changed row waits for the next layout
         self.setModel(self.batch)
+        self.batch.place_of = lambda row: self._place(row) if row == self.currentIndex().row() else None
+        self.setAccessibleName("Batch images and their matches")
         self.setItemDelegate(_RowDelegate(self))
         self.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
         self.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -581,6 +612,13 @@ class BatchList(QListView):
         item.left_out ^= {rank}
         self.batch.changed(row)
         self.picks_changed.emit()
+        self._announce(row)
+
+    def _announce(self, row: int) -> None:
+        """Tell a screen reader that a row's words changed: the current index stays where it is."""
+        event = QAccessibleEvent(self, QAccessible.Event.NameChanged)
+        event.setChild(row)
+        QAccessible.updateAccessibility(event)
 
     def _make_current(self, row: int) -> None:
         """Move the keyboard's row without scrolling to it."""
@@ -697,6 +735,7 @@ class BatchList(QListView):
                 self.column = stops[min(max(at, 0), len(stops) - 1)]
                 self._show_place()
                 self.viewport().update()
+                self._announce(row)
         elif key in (Qt.Key.Key_Space, Qt.Key.Key_Return, Qt.Key.Key_Enter):
             if column is not None:
                 self.column = column

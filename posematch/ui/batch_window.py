@@ -4,7 +4,7 @@ one go (docs/library.md section 15).
 One non-modal window, made when it is first opened and kept after it is closed. The batch itself
 runs on the host's engine thread; the rows are ``batch_list.py``; which files are saved under which
 names is ``batch.py``. Closing this window never stops a batch: the main window's note then shows
-how far it is. Closing the main window stops it (``shutdown``).
+how far it is. Closing the main window asks first, then stops it (``shutdown``).
 """
 
 from __future__ import annotations
@@ -96,6 +96,7 @@ class BatchWindow(QDialog):
         self._main_note = ""  # what this window last wrote in the main window's note
         self._drag_waiting: str | None = None  # a flipped drag that found its copy not ready yet
         self._closed = False
+        self._after_stop = None  # where Qt put the keyboard when the pressed Stop went off
 
         self._build()
         self._connect()
@@ -365,7 +366,9 @@ class BatchWindow(QDialog):
     def stop(self) -> None:
         if self.running:
             self._window.host.stop_batch()
+            had_focus = self.focusWidget() is self.stop_button
             self.stop_button.setEnabled(False)  # the image being analysed is finished
+            self._after_stop = self.focusWidget() if had_focus else None
             self.progress.setLabel("Stopping after this image…")
 
     def _mine(self, token) -> bool:
@@ -480,6 +483,11 @@ class BatchWindow(QDialog):
         """Set every control as things are now."""
         if self._closed:
             return
+        # Start and Stop take each other's place: the keyboard goes with it.
+        had_focus = self.focusWidget() in (self.start_button, self.stop_button)
+        if not self.running and self._after_stop is not None:
+            had_focus = had_focus or self.focusWidget() is self._after_stop  # not moved on since Stop
+            self._after_stop = None
         items = self.list.batch.items
         panel = self._window.library_panel
         library = panel.current_library()
@@ -513,6 +521,9 @@ class BatchWindow(QDialog):
         self.summary.setText(text)
         self.summary.setVisible(bool(text))
         self._sync_footer()
+        if had_focus:
+            target = self.stop_button if self.running else self.start_button
+            (target if target.isEnabled() else self.add_button).setFocus(Qt.FocusReason.OtherFocusReason)
 
     def _picks(self) -> list[tuple[int, int]]:
         return [(item.row.index, rank) for item in self.list.batch.items if item.row is not None
