@@ -524,9 +524,13 @@ describe('the engine page', () => {
     mkdirSync(more)
     const a = await startApp({ settings: { extraModels: more }, deps: { run: async (command) => ({ code: 0, stdout: /nvidia-smi/.test(command) ? `${CARD}\n1, GPU-bbbb, NVIDIA GeForce RTX 5090, 32607, 591.44, 12.0` : '', lines: [], error: null, timedOut: false }) } })
     await a.call('setSettings', { gpu: 'GPU-aaaa' })
+    vi.stubEnv('HF_HOME', join(root, 'of another program'))
     await opened(a)
-    const { args } = (await a.app.host.request('echo', { text: 'x' })) as { args: string[] }
+    vi.unstubAllEnvs()
+    const { args, hub } = (await a.app.host.request('echo', { text: 'x' })) as { args: string[]; hub: string[] }
     const engine = join(a.root, 'engine')
+    // Downloads leave nothing in the Hugging Face folder that another program uses.
+    expect(hub).toEqual(['.', 'hub', 'xet'].map((f) => join(engine, 'huggingface', f)))
     expect(args.slice(0, 4)).toEqual(['-I', '-u', '-X', 'utf8'])
     expect(args[4]).toBe(join(ENGINE_CODE, 'service.py'))
     expect(args.slice(5)).toEqual(['--work', join(engine, 'work'), '--wangp', a.state().engine.folder, '--config', join(engine, 'config'), '--models', join(engine, 'models'), '--loras', join(engine, 'loras'), '--shared-models', more])

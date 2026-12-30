@@ -15,7 +15,7 @@ import type { Setup } from '../wangp/pins'
 import { tryPython } from '../wangp/probe'
 import type { Run } from '../wangp/run'
 import { placesFor } from '../wangp/steps'
-import { pythonEnv, withPath } from './env'
+import { hubEnv, pythonEnv, withPath } from './env'
 import type { EngineHost, EngineSpec } from './host'
 import { system32 } from './kill'
 
@@ -242,7 +242,7 @@ export class EngineControl {
       for (const models of new Set(launch.sharedModels)) args.push('--shared-models', models)
       if (launch.sharedLoras) args.push('--shared-loras', launch.sharedLoras)
     }
-    return { command: launch.python, args, cwd: folder('work'), env: withPath(pythonEnv(launch.cudaVars), launch.path) }
+    return { command: launch.python, args, cwd: folder('work'), env: withPath(pythonEnv({ ...launch.cudaVars, ...hubEnv(folder('huggingface')) }), launch.path) }
   }
 
   /** Has the engine running, with the settings of now. Throws a sentence when it is not set up. */

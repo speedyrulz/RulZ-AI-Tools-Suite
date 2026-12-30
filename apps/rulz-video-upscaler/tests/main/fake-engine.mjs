@@ -127,7 +127,7 @@ const commands = {
   },
   usage: () => ({ bytes: 12345 }),
   clear: () => ({ bytes: 12345 }),
-  echo: ({ text }) => ({ text, args }),
+  echo: ({ text }) => ({ text, args, hub: [process.env.HF_HOME, process.env.HF_HUB_CACHE, process.env.HF_XET_CACHE] }),
   never: () => new Promise(() => undefined),
   exit: () => process.exit(7)
 }

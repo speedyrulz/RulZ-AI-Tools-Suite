@@ -36,7 +36,7 @@ API and replaces some functions of its LTX-2 code while it runs. So the app need
 ### Where WanGP comes from
 
 1. **The app installs its own** (default): it downloads one fixed WanGP version and a Python of its own into a folder the
-   person picks. Nothing else on the PC is changed. WanGP's code is never part of our setup program or repository, its licence
+   person picks. Nothing else on the PC is changed, also not the Hugging Face folder of other programs. WanGP's code is never part of our setup program or repository, its licence
    asks for that to be handled separately.
 2. **A WanGP you have**: the app looks for its Python environment and version and uses them as they are. It installs and
    updates nothing there and keeps its own settings file. Models there are found and used; missing ones go to the app's own
