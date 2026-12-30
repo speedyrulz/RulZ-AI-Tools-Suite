@@ -78,6 +78,9 @@ it('"Remember this" adds the message to the notes, and only Save keeps it', asyn
   await page.getByText('That is already in your list.').waitFor()
   await box.fill('x'.repeat(4000))
   await page.getByRole('button', { name: 'Cancel' }).click()
+  // Changed notes are not dropped without a question.
+  await page.getByRole('button', { name: 'Discard' }).click()
+  await box.waitFor({ state: 'detached' })
 })
 
 it('a task that ends behind another window flashes the taskbar button; in front it does not', async () => {

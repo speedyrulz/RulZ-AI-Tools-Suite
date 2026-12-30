@@ -163,6 +163,15 @@ const STATUS_WORD: Partial<Record<Step['status'], string>> = {
   skipped: 'Skipped'
 }
 
+const STATUS_NAME: Record<Step['status'], string> = {
+  running: 'Working on this',
+  done: 'Done',
+  error: 'Didn’t work',
+  waiting: 'Waiting for your OK',
+  refused: 'Not allowed',
+  skipped: 'Skipped'
+}
+
 /** Kept as is while other steps change (command output arrives for the running one only). */
 const StepRow = memo(function StepRow({ step }: { step: Step }) {
   const [open, setOpen] = useState(false)
@@ -179,10 +188,12 @@ const StepRow = memo(function StepRow({ step }: { step: Step }) {
           <StepIcon status={step.status} />
         </span>
         <span className="min-w-0 flex-1">
+          {/* The icon says the state to the eye; these words say it where no note below does. */}
+          {!(STATUS_WORD[step.status] && !step.note) && <span className="sr-only">{STATUS_NAME[step.status]}: </span>}
           <span className="block text-[13px] leading-snug">{step.title}</span>
           {note && step.status !== 'done' && step.status !== 'running' && <span className="block text-[11px] text-faint">{note}</span>}
         </span>
-        <ChevronRight size={13} className={cn('mt-1 shrink-0 text-faint transition-transform', open && 'rotate-90')} aria-label="Show details" />
+        <ChevronRight size={13} className={cn('mt-1 shrink-0 text-faint transition-transform', open && 'rotate-90')} aria-hidden />
       </button>
       {open && (
         <div className="space-y-1.5 px-2 pb-2">

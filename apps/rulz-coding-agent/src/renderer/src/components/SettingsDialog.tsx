@@ -31,7 +31,7 @@ function ExtraTools() {
     const s = info.servers.find((x) => x.name === name)
     if (!s) return 'starts when I first need it'
     if (s.state === 'starting') return 'starting…'
-    if (s.state === 'connected') return `running, ${s.tools} tools`
+    if (s.state === 'connected') return `running, ${s.tools} ${s.tools === 1 ? 'tool' : 'tools'}`
     return `couldn't start: ${s.error ?? 'unknown problem'}`
   }
   const allRunning = info.configured.every((n) => info.servers.find((s) => s.name === n)?.state === 'connected')

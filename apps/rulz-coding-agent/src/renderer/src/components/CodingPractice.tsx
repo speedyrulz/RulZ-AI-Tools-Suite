@@ -268,12 +268,18 @@ function RunList({ state, kit, onState }: { state: CodingState; kit: CodingKit; 
       try {
         onState(await invoke('coding:delete', id))
         setConfirmId(null)
+        // The removed row took the focus with it.
+        setTimeout(() => document.querySelector<HTMLElement>('[data-run-row]')?.focus(), 0)
       } catch (e) {
         toast.error(errorMessage(e))
       }
     },
     [onState]
   )
+  const keep = (id: string): void => {
+    setConfirmId(null)
+    setTimeout(() => document.querySelector<HTMLElement>(`[data-run-trash="${id}"]`)?.focus(), 0)
+  }
   if (!state.runs.length) return null
   return (
     <div className="space-y-2">
@@ -286,7 +292,7 @@ function RunList({ state, kit, onState }: { state: CodingState; kit: CodingKit; 
           return (
             <div key={run.id}>
               <div className="flex items-center gap-2 px-3 py-2">
-                <button className="flex min-w-0 flex-1 items-center gap-2 text-left" aria-expanded={expanded} onClick={() => setOpenId(expanded ? null : run.id)}>
+                <button className="flex min-w-0 flex-1 items-center gap-2 text-left" data-run-row aria-expanded={expanded} onClick={() => setOpenId(expanded ? null : run.id)}>
                   {expanded ? <ChevronDown size={14} className="shrink-0 text-muted" /> : <ChevronRight size={14} className="shrink-0 text-muted" />}
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2 text-[13px]">
@@ -304,15 +310,16 @@ function RunList({ state, kit, onState }: { state: CodingState; kit: CodingKit; 
                 </button>
                 {confirmId === run.id ? (
                   <div className="flex shrink-0 items-center gap-1">
+                    <span className="max-w-36 pr-1 text-[12px]">Remove this run and its folders?</span>
                     <Button size="sm" variant="danger" onClick={() => void remove(run.id)}>
                       Remove
                     </Button>
-                    <Button size="sm" variant="ghost" onClick={() => setConfirmId(null)}>
+                    <Button size="sm" variant="ghost" autoFocus onClick={() => keep(run.id)}>
                       Keep
                     </Button>
                   </div>
                 ) : (
-                  <IconButton label={isActive ? 'Running now' : 'Remove run and its folders'} disabled={isActive} onClick={() => setConfirmId(run.id)}>
+                  <IconButton label={isActive ? 'Running now' : 'Remove run and its folders'} data-run-trash={run.id} disabled={isActive} onClick={() => setConfirmId(run.id)}>
                     <Trash2 size={15} />
                   </IconButton>
                 )}
