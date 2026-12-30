@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 import { loadPref, savePref } from '../lib/native'
-import { addQuickPrompt, deleteQuickPrompt, editQuickPrompt, sanitizeQuickPrompts, type QuickPrompt, type QuickPromptResult } from '../lib/quickPrompts'
+import { addQuickPrompt, deleteQuickPrompt, editQuickPrompt, restoreQuickPrompt, sanitizeQuickPrompts, type QuickPrompt, type QuickPromptResult } from '../lib/quickPrompts'
 
 // One list for every project and computer, kept on the phone.
 
@@ -14,6 +14,8 @@ interface QuickPromptsStore {
   add: (text: string) => string | null
   edit: (id: string, text: string) => string | null
   remove: (id: string) => void
+  /** Undoes a removal. Returns the reason when it was turned down. */
+  restore: (prompt: QuickPrompt, index: number) => string | null
 }
 
 export const useQuickPrompts = create<QuickPromptsStore>((set, get) => {
@@ -46,6 +48,7 @@ export const useQuickPrompts = create<QuickPromptsStore>((set, get) => {
       const items = deleteQuickPrompt(get().items, id)
       set({ items })
       void savePref(PREF, items)
-    }
+    },
+    restore: (prompt, index) => apply(restoreQuickPrompt(get().items, prompt, index))
   }
 })

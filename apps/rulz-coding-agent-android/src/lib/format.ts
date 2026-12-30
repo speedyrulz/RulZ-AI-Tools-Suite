@@ -17,6 +17,11 @@ export function formatBytes(bytes: number | null | undefined, digits = 1): strin
   return `${v.toFixed(i >= 3 ? digits : 0)} ${units[i]}`
 }
 
+/** "1 task", "2 tasks". */
+export function plural(n: number, word: string): string {
+  return `${n} ${word}${n === 1 ? '' : 's'}`
+}
+
 export function formatNumber(n: number | null | undefined): string {
   if (n === null || n === undefined || !Number.isFinite(n)) return '—'
   return n.toLocaleString('en-US')

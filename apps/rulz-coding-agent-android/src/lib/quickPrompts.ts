@@ -51,6 +51,13 @@ export function deleteQuickPrompt(list: QuickPrompt[], id: string): QuickPrompt[
   return list.filter((p) => p.id !== id)
 }
 
+/** Puts a deleted prompt back where it was; turned down when the same text was saved again or the list is full. */
+export function restoreQuickPrompt(list: QuickPrompt[], prompt: QuickPrompt, index: number): QuickPromptResult {
+  if (list.some((p) => p.id === prompt.id || key(p.text) === key(prompt.text))) return { ok: false, reason: 'You already saved that.' }
+  if (list.length >= MAX_QUICK_PROMPTS) return { ok: false, reason: `You can save up to ${MAX_QUICK_PROMPTS} quick prompts. Delete one first.` }
+  return { ok: true, list: [...list.slice(0, index), prompt, ...list.slice(index)] }
+}
+
 /** What tapping a chip does to the box: an empty box takes the prompt; a box with text gets the prompt added on a new line. Never sends. */
 export function withQuickPrompt(current: string, prompt: string): string {
   if (!current.trim()) return prompt

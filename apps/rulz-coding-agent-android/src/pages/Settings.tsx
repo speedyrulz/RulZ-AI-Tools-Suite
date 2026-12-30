@@ -9,7 +9,7 @@ import { SavedBox } from '../components/SavedBox'
 import { Button, Field, IconButton, Input, Sheet, Switch, Textarea, TopBar } from '../components/ui'
 import { toast } from 'sonner'
 import { errorMessage, invoke, on } from '../lib/api'
-import { cn, relativeTime } from '../lib/format'
+import { cn, plural, relativeTime } from '../lib/format'
 import { isNative } from '../lib/native'
 import { openLink } from '../lib/openLink'
 import { inIntRange } from '../lib/uiLogic'
@@ -67,7 +67,7 @@ function ExtraTools() {
     const s = info.servers.find((x) => x.name === name)
     if (!s) return 'starts when I first need it'
     if (s.state === 'starting') return 'starting…'
-    if (s.state === 'connected') return `running, ${s.tools} tools`
+    if (s.state === 'connected') return `running, ${plural(s.tools, 'tool')}`
     return `couldn't start: ${s.error ?? 'unknown problem'}`
   }
   const allRunning = info.configured.every((n) => info.servers.find((s) => s.name === n)?.state === 'connected')
