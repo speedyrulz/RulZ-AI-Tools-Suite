@@ -117,6 +117,7 @@ def test_a_repaired_and_a_replaced_input_get_their_new_picture(qapp, ready, tmp_
     Path(paths[0]).write_bytes(good)
     Image.new("RGB", (96, 144), (0, 0, 255)).save(paths[1])
     batch.start_button.click()
+    batch.discard_dialog.confirm_button.click()  # the first run's picks were not saved
     assert pictures.get(paths[1]) is old  # shown until the new one is there: nothing goes blank
     finished(qapp, batch)
     pump(qapp, lambda: pictures.get(paths[0]) is not None, timeout=10, what="the picture of the repaired file")

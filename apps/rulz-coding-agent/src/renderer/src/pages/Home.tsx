@@ -10,12 +10,12 @@ import { relativeTime } from '../lib/format'
 import { isDarkTheme, useApp } from '../stores/app'
 import { useWorkspace } from '../stores/workspace'
 
-export function ThemeToggle() {
+export function ThemeToggle({ className }: { className?: string }) {
   const theme = useApp((s) => s.settings?.theme ?? 'dark')
   const setTheme = useApp((s) => s.setTheme)
   const dark = isDarkTheme(theme)
   return (
-    <IconButton label={dark ? 'Switch to light mode' : 'Switch to dark mode'} onClick={() => void setTheme(dark ? 'light' : 'dark')}>
+    <IconButton className={className} label={dark ? 'Switch to light mode' : 'Switch to dark mode'} onClick={() => void setTheme(dark ? 'light' : 'dark')}>
       {dark ? <Sun size={17} /> : <Moon size={17} />}
     </IconButton>
   )

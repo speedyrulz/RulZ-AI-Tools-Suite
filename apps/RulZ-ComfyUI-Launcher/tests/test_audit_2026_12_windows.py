@@ -2,12 +2,12 @@
 from __future__ import annotations
 
 import ctypes
+import json
 import os
 import shutil
 import subprocess
 import sys
 import threading
-import time
 from pathlib import Path
 
 import pytest
@@ -89,17 +89,15 @@ def test_a_failed_start_from_source_shows_a_box(tmp_path):
     package.mkdir()
     (package / "__init__.py").write_text("")
     (package / "app.py").write_text("import a_module_that_is_not_installed\n")
-    user32 = ctypes.WinDLL("user32")
-    user32.FindWindowW.restype = ctypes.c_void_p
-    proc = subprocess.Popen([str(pythonw), str(tmp_path / "main.pyw")], cwd=tmp_path)
-    try:
-        end, box = time.monotonic() + 30, None
-        while not box and proc.poll() is None and time.monotonic() < end:
-            time.sleep(0.1)
-            box = user32.FindWindowW(None, ctypes.c_wchar_p("RulZ ComfyUI Launcher"))
-        assert box, f"no box (exit code {proc.poll()})"
-        user32.PostMessageW(ctypes.c_void_p(box), 0x10, None, None)   # WM_CLOSE
-        assert proc.wait(30) == 1
-    finally:
-        if proc.poll() is None:
-            proc.kill()
+    # The real pythonw runs the real main.pyw; only Windows' MessageBoxW is replaced, so no box lands on the desktop.
+    (tmp_path / "run.py").write_text(
+        "import ctypes, json, runpy\n"
+        "def box(*args):\n"
+        "    with open('box.json', 'w', encoding='utf-8') as out:\n"
+        "        json.dump(args, out)\n"
+        "ctypes.windll.user32.MessageBoxW = box\n"
+        "runpy.run_path('main.pyw', run_name='__main__')\n", encoding="utf-8")
+    assert subprocess.run([str(pythonw), "run.py"], cwd=tmp_path, timeout=30).returncode == 1
+    owner, text, title, flags = json.loads((tmp_path / "box.json").read_text(encoding="utf-8"))
+    assert (owner, title, flags) == (None, "RulZ ComfyUI Launcher", 0x10)   # the error icon
+    assert "a_module_that_is_not_installed" in text

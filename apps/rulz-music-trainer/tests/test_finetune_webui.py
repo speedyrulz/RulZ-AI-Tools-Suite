@@ -65,13 +65,13 @@ def test_config_round_trips_through_yaml_into_the_trainers_config(tmp_path):
 
 
 @pytest.mark.parametrize("over, words", [
-    ({"ft_window_steps": 3}, "window_steps"),
-    ({"ft_extract_ranks": "0"}, "extract_ranks"),
+    ({"ft_window_steps": 3}, "Steps per window"),
+    ({"ft_extract_ranks": "0"}, "Extract LoRA ranks"),
     ({"ft_extract_ranks": "a, b"}, "extract ranks"),
     ({"ft_extract_ranks": "8, 8"}, "distinct"),
-    ({"ft_anchor": -1}, "anchor"),
+    ({"ft_anchor": -1}, "Anchor"),
     ({"ft_window_gb": "x"}, "window gb"),
-    ({"ft_optimizer": "sgd"}, "optimizer"),
+    ({"ft_optimizer": "sgd"}, "Optimizer"),
 ])
 def test_bad_fine_tune_settings_are_refused_with_a_sentence(tmp_path, over, words):
     f = form(tmp_path)

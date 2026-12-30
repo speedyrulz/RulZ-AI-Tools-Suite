@@ -142,6 +142,8 @@ def readme_text(bucket_id: str, workflow_file: str, n_models: int, packs: list[d
     uri = f"hf://buckets/{bucket_id}"
     pk = "\n".join(f"- `{p['name']}`" + (f" ({p['repo']})" if p["repo"] else " (uploaded in this bucket)")
                    for p in packs) or "- none"
+    one = n_models == 1
+    models = f"{n_models} model file{'' if one else 's'}, {'' if one else 'each '}in the folder its loader expects"
     return f"""# {bucket_id.split('/')[-1]}
 
 ComfyUI models, workflow and custom node installer, built from `{workflow_file}`.
@@ -160,7 +162,7 @@ ComfyUI is not at `/workspace/ComfyUI` or your python is not `python`. Restart C
 
 ## Contents
 
-- `ComfyUI/models/...`: {n_models} model file(s), each in the folder its loader expects
+- `ComfyUI/models/...`: {models}
 - `ComfyUI/user/default/workflows/{workflow_file}`: the workflow
 - `ComfyUI/custom_nodes/install_custom_nodes.sh`: installs these custom node packs:
 {pk}

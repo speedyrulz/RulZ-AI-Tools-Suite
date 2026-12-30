@@ -25,6 +25,11 @@ from .widgets import card, folder_input, page_title
 
 ROWS_SHOWN = 100
 DUPLICATES_SHOWN = 20
+# a click on a song's row, but not on its checkboxes or its arrow (they do their own thing) or inside the open song
+ROW_CLICK = """(e) => {
+  const head = e.currentTarget.querySelector(".q-expansion-item__container > .q-item");
+  if (head?.contains(e.target) && !e.target.closest(".q-checkbox, .q-item__section--side")) emit();
+}"""
 
 
 def encode_config_text(form: dict, dataset_dir: str, out_dir: str, hf_cache_dir: str = "") -> str:
@@ -364,8 +369,15 @@ def build() -> None:
             view: dict = {"current": lambda: {}, "editor": None, "stems_shown": None, "stems_box": None}
             mine = lambda: view["current"]()  # noqa: E731 (also this row's identity: a redraw puts a new one in place)
             data["current_fns"][row["rel"]] = mine
-            with ui.expansion().props("dense").classes("rz-song w-full") as exp:
+            # only the arrow is the button: a header that is one would hold the checkboxes inside a button. A click
+            # anywhere else on the row still opens the song (the handler below).
+            with ui.expansion().props('dense expand-icon-toggle header-class="q-hoverable cursor-pointer relative-position"') \
+                    .classes("rz-song w-full") as exp:
+                exp._props["toggle-aria-label"] = f"Details of {row['rel']}"  # noqa: SLF001 (a name may hold quotes)
+                # (.capture: Quasar keeps plain "click" for its own header, which is not clickable now)
+                exp.on("click.capture", lambda: exp.set_value(not exp.value), js_handler=ROW_CLICK)
                 with exp.add_slot("header"):
+                    ui.element("div").classes("q-focus-helper")  # Quasar's shade under the pointer
                     with ui.element("div").classes("rz-song-head"):
                         heads["rel"] = ui.label(row["rel"]).classes("rulz-mono")
                         heads["len"] = ui.label(dataset.fmt_clock(row["duration"])).classes("rz-num rulz-muted")

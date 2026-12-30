@@ -1,6 +1,7 @@
 import { BIG_CHANNELS } from './bigChannels'
 import { PHONE_FEATURE_WORDS, PHONE_PROTOCOL, type PhoneEventChannel, type PhoneEvents, type PhoneInvoke, type PhoneInvokeChannel } from '@shared/phone'
 import { socketUrl, type Computer } from './computers'
+import { phoneAnswer, phoneWords } from './phoneWords'
 
 // The phone's end of the connection to RulZ LLM Suite on the computer (the message format is in
 // src/shared/phone.ts; the desktop's end is in its src/main/phone/).
@@ -265,8 +266,8 @@ export class RemoteLink {
           if (!p) return
           this.pending.delete(String(msg.id))
           clearTimeout(p.timer)
-          if (msg.ok) p.resolve(msg.value)
-          else p.reject(new RemoteError(String(msg.error ?? 'Something went wrong on your computer.')))
+          if (msg.ok) p.resolve(phoneAnswer(msg.value))
+          else p.reject(new RemoteError(phoneWords(String(msg.error ?? 'Something went wrong on your computer.'))))
           break
         }
         case 'event':

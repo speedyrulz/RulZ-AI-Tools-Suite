@@ -13,6 +13,7 @@ It runs on Windows and you use it in your browser. A ComfyUI inside WSL works to
 
 ## Recent versions
 
+- **0.2.9**: the README written to the bucket says *1 model file* or *2 model files* instead of *model file(s)*.
 - **0.2.8**: fixes from an audit of the screens. An error says what happened and what to do, instead of `{}` or *Failed to
   fetch*. Before adding to an existing bucket, the question says which files are replaced. The page fits a narrow window,
   and the line beside **Build bucket** says when the build has ended and how many errors it had. The keyboard stays on

@@ -4,6 +4,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { Entry } from '@shared/types'
 import type { RenameState } from './store'
 import { splitName } from './format'
+import { scrollIntoView } from './virtual'
 
 export function RenameField(props: {
   entry: Entry
@@ -31,6 +32,22 @@ export function RenameField(props: {
     const over = box.right - (list.getBoundingClientRect().left + list.clientWidth * scale)
     if (over > 0) el.style.left = `${-Math.ceil(over / scale)}px`
   })
+
+  // Under the last names in view the message would start below the list: a failed save scrolls the list just far enough
+  // to show the field and its message. Nothing moves when they are in view, and the focus and the cursor stay.
+  useLayoutEffect(() => {
+    const el = message.current
+    const input = ref.current
+    const list = el?.closest<HTMLElement>('.fm-scroll')
+    if (!el || !input || !list) return
+    const view = list.getBoundingClientRect()
+    const scale = view.height / list.offsetHeight || 1 // the page size zooms the screen's pixels
+    const head = list.querySelector<HTMLElement>('.fm-head')?.offsetHeight ?? 0 // the column headings cover the top
+    const top = list.scrollTop + (input.getBoundingClientRect().top - view.top) / scale - head
+    const height = (el.getBoundingClientRect().bottom - input.getBoundingClientRect().top) / scale
+    const next = scrollIntoView(list.scrollTop, list.clientHeight - head, top, height)
+    if (next !== list.scrollTop) list.scrollTop = next
+  }, [state.error, state.nonce])
 
   useEffect(() => {
     const el = ref.current

@@ -39,6 +39,7 @@ All pages are listed in the sidebar. [Keyboard Shortcuts](LLM-Suite-Keyboard-Sho
 
 | Version | Highlights |
 | --- | --- |
+| **0.109.3** | In a small window the model box in the top bar no longer slides under the vast.ai cost and OpenRouter labels, and **Eject** can be reached again in most cases. Long model names are cut short there; point at one to see the whole name. At the smallest width with OpenRouter connected, **Eject** still needs a sideways scroll. |
 | **0.109.2** | Fixes from a second audit of the screens. A second turn in **Compare** no longer crashes the page. Editing an adventure passage asks before your changes are thrown away, and forgetting a saved key asks first. In a small window the rent offers, My Models and the vast.ai machine lists no longer squeeze columns or buttons out of sight. The keyboard focus stays put after the model picker, label editing and the Settings section buttons. Green words, small table text and coloured messages are easier to read, and screen readers hear names for the benchmark settings, sort buttons and grades. |
 | **0.109.1** | **Stop using it** on your own vast.ai instance switches auto-stop off on that instance first, and tells you if it could not. |
 | **0.109.0** | **[Basalt](LLM-Suite-Basalt)**, a second engine for models on RTX 50-series cards. Install it in **Settings → Basalt**, download its `.basalt` models in **Discover**, and use them in chats, Writing, the API server and benchmarks like any other model. llama.cpp models work as before. |

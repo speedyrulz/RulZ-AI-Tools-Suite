@@ -134,6 +134,7 @@ Since 0.19.0 the phone keeps a copy of every project you open while the computer
 
 | Version | Highlights |
 | --- | --- |
+| **0.24.8** (2026-12-30) | With a keyboard, opening a project puts you on its back button, and going back puts you on that project in the list. Messages from the computer say **Write** tab where they spoke of the Editor, which the phone does not have. Not tried on a real phone. |
 | **0.24.7** (2026-12-30) | **Fixes from an audit of the screens.** The Interview tab no longer crashes on newer phones, and clearing an interview asks first. The story bible opens in focus mode. Adventure **Settings** asks before dropping your changes, and New adventure says what Start still needs. Closing a sheet puts the focus back where you were, and screen readers hear the names of the fields and which options are chosen. Clearer wording, and green labels that are easier to read in the light theme. Not tried on a real phone. |
 | **0.24.6** (2026-12-28) | **Fixes from an audit.** Text you typed in **Guided** and didn't save is kept on the phone, also when Android closes the app. Sheets ask before typed text is thrown away. Scanning the QR code again after a new address keeps your unsent texts. A long story on a slow line loads instead of being cut off. When the phone is full, the app says that your text could not be kept. |
 | **0.24.5** (2026-12-28) | Fixes from an audit of the screens: the two changes above, easier to read warnings in the light theme, and names on fields and the open tab for screen readers. |

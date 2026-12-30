@@ -36,6 +36,16 @@ def chain_tab_order(after: QWidget, widgets) -> None:
         after = widget
 
 
+def tab_to_ticked(group: QButtonGroup) -> None:
+    """Tab stops at the ticked radio button of ``group`` only, and the arrow keys move from there. Qt does this by
+    itself only when a tick moves on from another button, not for the first tick set from code (Tab then stopped at
+    the first button, whatever was ticked). With nothing ticked, every button stays in the Tab order."""
+    ticked = next((button for button in group.buttons() if button.isChecked()), None)
+    for button in group.buttons():
+        reached = ticked is None or button is ticked
+        button.setFocusPolicy(Qt.FocusPolicy.TabFocus if reached else Qt.FocusPolicy.NoFocus)
+
+
 class NoWheelComboBox(QComboBox):
     """A combo box that does not change when the page is scrolled over it."""
 
@@ -696,8 +706,9 @@ class GpuSelector(QWidget):
             self._grid.addWidget(bar, row, 2)
             self._grid.addWidget(usage, row, 3)
             self._rows[uuid] = {"check": check, "primary": primary, "usage": usage, "bar": bar}
-        chain_tab_order(list(self._mode_buttons.values())[-1],
-                        [r[key] for r in self._rows.values() for key in ("check", "primary")])
+        last_mode = list(self._mode_buttons.values())[-1]
+        last_mode.setFocusPolicy(Qt.FocusPolicy.TabFocus)   # Qt ignores a setTabOrder after a button Tab skips
+        chain_tab_order(last_mode, [r[key] for r in self._rows.values() for key in ("check", "primary")])
         self._load()
 
     def _load(self):
@@ -737,6 +748,8 @@ class GpuSelector(QWidget):
             row["primary"].setChecked(selecting and is_chosen and chosen[0] == uuid and len(chosen) > 1)
         self._primary_group.setExclusive(True)
         self._loading = False
+        tab_to_ticked(self._mode_group)
+        tab_to_ticked(self._primary_group)
 
         if not profile:
             self._hint.setText("")

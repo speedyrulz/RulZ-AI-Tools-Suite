@@ -379,7 +379,8 @@ export function Badge({
 }) {
   const tones = {
     neutral: 'bg-subtle text-muted border-subtle-border',
-    accent: 'bg-accent-soft text-accent-text border-accent/40',
+    // the accent-soft wash over panel, also on a panel-2 row (a queued or LoRA row), where it would leave 4.4:1
+    accent: 'bg-panel bg-[linear-gradient(var(--accent-soft),var(--accent-soft))] text-accent-text border-accent/40',
     warn: 'bg-warn/10 text-warn-text border-warn/25',
     danger: 'bg-danger-bg text-danger-text border-danger-border',
     ok: 'bg-ok/10 text-ok-text border-ok/25'
@@ -509,7 +510,7 @@ export function Chip({
       className={cn(
         'inline-flex h-7 items-center gap-1 rounded-full border px-3 text-[12px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45',
         active
-          ? 'border-accent/40 bg-accent-soft text-accent-text'
+          ? 'border-accent/40 bg-panel bg-[linear-gradient(var(--accent-soft),var(--accent-soft))] text-accent-text' // over panel, as Badge
           : 'border-border bg-panel-2 text-muted hover:border-border-strong hover:bg-hover hover:text-text'
       )}
     >

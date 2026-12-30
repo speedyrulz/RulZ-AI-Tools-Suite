@@ -6,6 +6,7 @@ import { Button, IconButton, Input, Sheet, Spinner, TopBar } from '../components
 import { WaitingTexts } from '../components/WaitingTexts'
 import { formatNumber, relativeTime, counted } from '../lib/format'
 import { streak, wordsToday } from '../lib/goals'
+import { byKey, keepPlace, placeRef } from '../lib/keyPlace'
 import { canOpenFromCopy, FROM_COPY_LINE, newThingsHint, NOT_ON_PHONE } from '../lib/waiting'
 import { useGoals } from '../stores/goals'
 import { useLink } from '../stores/link'
@@ -59,10 +60,14 @@ export function Projects() {
 
   useEffect(() => void loadList(), [loadList])
 
-  const open = async (folder: string): Promise<void> => {
+  /** `keys`: opened with a key, so the keyboard's place goes to the opened page's back button. */
+  const open = async (folder: string, keys: boolean): Promise<void> => {
     setOpening(folder)
     try {
-      if (await useProject.getState().open(folder)) go('workspace')
+      if (await useProject.getState().open(folder)) {
+        keepPlace(keys ? 'back' : null)
+        go('workspace')
+      }
     } finally {
       setOpening(null)
     }
@@ -73,7 +78,7 @@ export function Projects() {
   // Where the owner was last. Not shown when that project is gone, or another one is in its folder now.
   const lastProject = last && projects.find((p) => p.folder === last.folder && (last.projectId === undefined || p.id === last.projectId))
 
-  const create = async (): Promise<void> => {
+  const create = async (keys = false): Promise<void> => {
     if (creatingNow.current || busy || !title.trim()) return
     creatingNow.current = true
     setBusy(true)
@@ -81,6 +86,7 @@ export function Projects() {
       if (await useProject.getState().create(title)) {
         setCreating(false)
         setTitle('')
+        keepPlace(keys ? 'back' : null)
         go('workspace')
       }
     } finally {
@@ -109,7 +115,7 @@ export function Projects() {
       <div className="px-safe pb-safe min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto max-w-lg space-y-3 px-4 py-4">
           {last && lastProject && (
-            <button className="flex w-full items-center gap-3 rounded-2xl border border-border bg-panel px-4 py-3.5 text-left active:bg-hover disabled:opacity-60" disabled={!!opening || noCopyOf(last.folder)} onClick={() => void open(last.folder)}>
+            <button className="flex w-full items-center gap-3 rounded-2xl border border-border bg-panel px-4 py-3.5 text-left active:bg-hover disabled:opacity-60" disabled={!!opening || noCopyOf(last.folder)} onClick={(e) => void open(last.folder, byKey(e))}>
               <PenLine size={21} className="shrink-0 text-accent" />
               <span className="min-w-0 flex-1">
                 <span className="block truncate text-[16px] font-medium">Continue</span>
@@ -132,7 +138,7 @@ export function Projects() {
           {projects.map((p) => {
             const noCopy = noCopyOf(p.folder)
             return (
-            <button key={p.folder} className="flex w-full items-center gap-3 rounded-2xl border border-border bg-panel px-4 py-3.5 text-left active:bg-hover disabled:opacity-60" disabled={!!opening || noCopy} onClick={() => void open(p.folder)}>
+            <button ref={placeRef(`project:${p.folder}`)} key={p.folder} className="flex w-full items-center gap-3 rounded-2xl border border-border bg-panel px-4 py-3.5 text-left active:bg-hover disabled:opacity-60" disabled={!!opening || noCopy} onClick={(e) => void open(p.folder, byKey(e))}>
               <BookOpen size={21} className="shrink-0 text-accent" />
               <span className="min-w-0 flex-1">
                 <span className="block truncate text-[16px] font-medium">{p.title}</span>
@@ -154,7 +160,7 @@ export function Projects() {
         footer={
           <>
             <Button onClick={() => setCreating(false)}>Cancel</Button>
-            <Button variant="primary" disabled={!title.trim() || busy} onClick={() => void create()}>
+            <Button variant="primary" disabled={!title.trim() || busy} onClick={(e) => void create(byKey(e))}>
               Create
             </Button>
           </>

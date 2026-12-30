@@ -52,6 +52,7 @@ While phone access is on, closing RulZ Render's window hides it in the tray, so 
 
 | Version | Highlights |
 | --- | --- |
+| **0.1.11** (2026-12-30) | When you cancel a job or a batch with a keyboard, the focus goes on to the next job or to the heading of the batch instead of being lost. Not tried on a real phone. |
 | **0.1.10** (2026-12-30) | Fixes from an audit of the screens. The notice that the app is reconnecting no longer covers the Start button. **Use these settings** offers **Undo**, so a prompt you typed is not lost. Cancelling a job that has started asks first. Details show model names instead of internal ids, and a waiting job says why only once. Easier to read in the light theme, and clearer for screen readers and keyboards. Not tried on a real phone. |
 | **0.1.9** (2026-12-28) | Fixes from an audit. Sending or fetching a file on weak mobile data is no longer cut off. After a fast scroll the pictures you look at load first, and the gallery stays where it was after a reconnect. Without a connection the phone no longer retries many times a second, and new models appear without a restart. |
 | **0.1.8** (2026-12-27) | Fixes from an audit of the screens: **Forget this computer** in Settings asks first and says that the Create and Video settings saved on the phone are deleted too, a line says that a tap turns a trigger word off or on, and warnings are easier to read in the light theme. |

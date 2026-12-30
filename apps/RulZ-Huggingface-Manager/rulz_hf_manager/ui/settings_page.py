@@ -49,7 +49,7 @@ async def settings_page() -> None:
             ui.markdown('Create one at [huggingface.co/settings/tokens](https://huggingface.co/settings/tokens). '
                         'Choose **Write** access (or a fine-grained token with write permissions on your repos) '
                         'so you can upload, move and delete files. The token is stored only on this computer '
-                        f'in `{config.settings_path()}`.').classes('text-sm')
+                        f'in `{config.settings_path()}`.').classes('text-sm rz-breaks')
             source_row = ui.row().classes('items-center gap-2 text-sm')
             with ui.row().classes('w-full items-center gap-2 no-wrap'):
                 # The saved token itself never goes to the browser (with "Whole network" anyone on the LAN could
@@ -347,7 +347,7 @@ async def settings_page() -> None:
                 ui.icon('dns').classes('rz-sec-icon')
                 ui.label('Server').classes('rz-title')
             ui.label('Changes here apply the next time you start the app.').classes('text-sm rulz-muted')
-            with ui.row().classes('items-center gap-3'):
+            with ui.row().classes('w-full items-center gap-3'):   # w-full: a box in it can be no wider than the card
                 port = ui.number('Port', value=s.port, min=1024, max=65535, precision=0) \
                     .props('outlined dense').classes('w-32')
                 hosts = {'127.0.0.1': 'This computer only (recommended)',
@@ -355,7 +355,7 @@ async def settings_page() -> None:
                 if s.host and s.host not in hosts:  # set in the file: shown as it is, and kept when only the port changes
                     hosts[s.host] = f'{s.host} (from the settings file)'
                 host = ui.select(hosts, value=s.host or '127.0.0.1',
-                                 label='Listen on').props('outlined dense').classes('w-96')
+                                 label='Listen on').props('outlined dense').classes('w-96 max-w-full')
 
                 def save_server() -> None:
                     if save_settings(port=int(port.value or 8765), host=host.value):
@@ -363,7 +363,7 @@ async def settings_page() -> None:
                 ui.button('Save', icon='save', on_click=save_server).props('flat no-caps')
             with ui.column().classes('gap-0 text-sm rulz-muted'):
                 ui.label(f'RulZ Huggingface Manager {__version__}  /  running on {platform_label()}')
-                ui.label(f'Settings file: {config.settings_path()}').classes('rulz-mono')
+                ui.label(f'Settings file: {config.settings_path()}').classes('rulz-mono rz-breaks')
                 try:
                     import huggingface_hub
                     import nicegui

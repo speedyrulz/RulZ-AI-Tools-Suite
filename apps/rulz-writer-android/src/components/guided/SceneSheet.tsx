@@ -24,6 +24,7 @@ import {
   type DraftField
 } from '../../lib/guidedScene'
 import { cn, counted } from '../../lib/format'
+import { phoneWords } from '../../lib/phoneWords'
 import { useGuided } from '../../stores/guided'
 import { useGuidedScene } from '../../stores/guidedScene'
 import { useProject } from '../../stores/project'
@@ -233,7 +234,7 @@ function SceneBody() {
       {view.damaged ? (
         <Damaged message={view.damaged} />
       ) : !sceneUsable(openId) ? (
-        <Line tone="warn">{GUIDED_SCENE_BAD_ID_MESSAGE}</Line>
+        <Line tone="warn">{phoneWords(GUIDED_SCENE_BAD_ID_MESSAGE)}</Line>
       ) : step === null || (step === 'questions' && view.rounds.length === 0 && view.index?.plans.length === 0 && view.index?.versions.length === 0) ? (
         <NotStarted />
       ) : step === 'questions' ? (

@@ -776,6 +776,8 @@ Notes on the app's own server: GPU numbers, custom node packs, memory, extra opt
 
 ## Recent versions
 
+- **0.38.3:** On the Queue page the keyboard focus is no longer lost after **Start queue**, **Keep going**, **Pause after this
+  job** or **Clear finished**. Results says on screen why **Render again** is off.
 - **0.38.2:** Fixes from an audit of the screens. A running job no longer shows 100% before it is done, and an empty form no
   longer opens with red error text. Results says on screen why a button is off. The keyboard focus stays in the list
   after you move or remove a queue, history or LoRA row, and each page opens at the top. Screen readers hear which model

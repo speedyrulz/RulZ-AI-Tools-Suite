@@ -139,10 +139,10 @@ function TopBar() {
   const label = (text: string) => <span className="hidden min-[1840px]:inline">{text}</span>
 
   return (
-    <header className="flex h-14 shrink-0 items-center gap-1.5 min-[1100px]:gap-3 border-b border-border bg-panel px-3">
+    <header className="flex h-14 shrink-0 items-center gap-1.5 min-[1280px]:gap-3 border-b border-border bg-panel px-3">
       <Tooltip content={tip('Back to your projects')}>
         <button
-          className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-muted hover:bg-hover hover:text-text disabled:opacity-40"
+          className="flex shrink-0 items-center gap-2 rounded-lg px-2 py-1.5 text-muted hover:bg-hover hover:text-text disabled:opacity-40"
           onClick={() => void close()}
           disabled={busy}
           aria-label="Back to your projects"
@@ -157,15 +157,20 @@ function TopBar() {
       </div>
       <ModelChip />
       <div className="flex-1" />
-      {appRunning ? (
-        <Button variant="danger" className="h-9.5 px-4 text-sm" onClick={() => void stopRun()}>
-          <Square size={14} fill="currentColor" /> Stop my app
-        </Button>
-      ) : (
-        <Button variant="primary" className="h-9.5 px-4 text-sm" onClick={() => void startRun()} disabled={running}>
-          <Play size={15} fill="currentColor" /> Run my app
-        </Button>
-      )}
+      {/* Below 1100 px the button keeps only its icon, so the project and model names have the room. */}
+      <Tooltip content={appRunning ? 'Stop my app' : 'Run my app'}>
+        <span>
+          {appRunning ? (
+            <Button variant="danger" className="h-9.5 px-4 text-sm" aria-label="Stop my app" onClick={() => void stopRun()}>
+              <Square size={14} fill="currentColor" /> <span className="max-[1099px]:hidden">Stop my app</span>
+            </Button>
+          ) : (
+            <Button variant="primary" className="h-9.5 px-4 text-sm" aria-label="Run my app" onClick={() => void startRun()} disabled={running}>
+              <Play size={15} fill="currentColor" /> <span className="max-[1099px]:hidden">Run my app</span>
+            </Button>
+          )}
+        </span>
+      </Tooltip>
       <Tooltip content={tip('Make your app into a file you can give to other people')}>
         <span>
           <Button className="h-9.5 px-3 text-sm" aria-label="Share my app" disabled={busy} onClick={() => setConfirmShare(true)}>
@@ -251,8 +256,8 @@ function TopBar() {
           <p>This can take a few minutes, and the first time I may need to download packaging tools. I'll ask before running commands, as usual.</p>
         </div>
       </Dialog>
-      <ThemeToggle />
-      <IconButton label="Settings" onClick={() => setSettingsOpen(true)}>
+      <ThemeToggle className="shrink-0" />
+      <IconButton className="shrink-0" label="Settings" onClick={() => setSettingsOpen(true)}>
         <Settings size={17} />
       </IconButton>
       <Dialog

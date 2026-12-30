@@ -27,7 +27,7 @@ namespace RulZ.ImageTournament
         // keys: shown at the right, for actions that have a key; the key itself is MainForm's.
         public ToolStripMenuItem Add(string text, string keys, EventHandler click)
         {
-            var item = new ToolStripMenuItem(text.Replace("&", "&&")) { ShortcutKeyDisplayString = keys, ForeColor = Theme.Text, Padding = _itemPadding };
+            var item = new Item(text.Replace("&", "&&")) { ShortcutKeyDisplayString = keys, ForeColor = Theme.Text, Padding = _itemPadding };
             item.Click += click;
             Items.Add(item);
             return item;
@@ -37,7 +37,7 @@ namespace RulZ.ImageTournament
         public ToolStripMenuItem Add(ToolStripMenuItem under, string text, EventHandler click)
         {
             if (under == null) return Add(text, null, click);
-            var item = new ToolStripMenuItem(text.Replace("&", "&&")) { ForeColor = Theme.Text, Padding = _itemPadding };
+            var item = new Item(text.Replace("&", "&&")) { ForeColor = Theme.Text, Padding = _itemPadding };
             item.Click += click;
             under.DropDownItems.Add(item);
             return item;
@@ -69,6 +69,20 @@ namespace RulZ.ImageTournament
         {
             base.Dispose(disposing);
             if (disposing && _font != null) _font.Dispose();
+        }
+
+        // The menu's MinimumSize widens the menu but not its items, so the highlight (and what a click hits) ended after
+        // the longest text. An item is at least as wide as its menu is made to be.
+        sealed class Item : ToolStripMenuItem
+        {
+            public Item(string text) : base(text) { }
+
+            public override Size GetPreferredSize(Size constrainingSize)
+            {
+                Size size = base.GetPreferredSize(constrainingSize);
+                if (Owner != null) size.Width = Math.Max(size.Width, Owner.MinimumSize.Width);
+                return size;
+            }
         }
 
         sealed class MenuRenderer : ToolStripProfessionalRenderer

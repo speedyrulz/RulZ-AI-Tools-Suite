@@ -8,6 +8,8 @@ from a measurement and compare the result with the original.
 
 ## Recent versions
 
+- **0.7.4**: In a narrow window the **Destroy** button on the vast.ai page stays in sight at the right edge of the table, so
+  you no longer have to scroll sideways for it. Measuring and building are unchanged.
 - **0.7.3**: Fixes from an audit of the screens. The Jobs and vast.ai pages keep your keyboard place while they refresh, and
   a dialog keeps Tab inside and gives the focus back. The bars of a calibration and a block test no longer look finished
   while the last run is still going. Verify and Mix summary values are no longer cut off. Status words are easier to read

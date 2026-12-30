@@ -292,6 +292,15 @@ table.grid th { text-align: left; font-weight: 600; color: var(--c-muted); font-
 table.grid td { padding: var(--space-3); border-bottom: 1px solid var(--c-border); vertical-align: middle; }
 table.grid tr:last-child td { border-bottom: 0; }
 .table-wrap { overflow: auto; border-radius: var(--radius-xl); border: 1px solid var(--c-border); background: var(--c-panel); }
+/* Where the table is wider than the window it scrolls sideways: its last column, Destroy, stays at the right edge, so a
+   machine that costs money is always within reach. */
+@media (max-width: 1099px) {
+  table.grid tr > :last-child { position: sticky; right: 0; }
+  table.grid td:last-child { background: var(--c-panel); }
+  /* A line of its own: a border or shadow on a cell of a collapsed table is not drawn where the cell is held. */
+  table.grid tr > :last-child::before { content: ""; position: absolute; top: 0; bottom: 0; left: 0; width: 1px; background: var(--c-border); }
+  .table-wrap { scroll-padding-right: 144px; }
+}
 
 /* ---- dialog ---- */
 .scrim { position: fixed; inset: 0; background: var(--scrim); backdrop-filter: blur(2px); display: flex;

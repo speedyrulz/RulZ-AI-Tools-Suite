@@ -61,13 +61,13 @@ def test_hf_cache_goes_under_model(tmp_path):
 
 @pytest.mark.parametrize("over,text", [
     ({"rank": 0}, "rank"),
-    ({"lr_scheduler": "bogus"}, "lr_scheduler"),
-    ({"caption_dropout": 1.5}, "caption_dropout"),
-    ({"grad_accum": 0}, "grad_accum"),
+    ({"lr_scheduler": "bogus"}, "Scheduler"),
+    ({"caption_dropout": 1.5}, "Caption dropout"),
+    ({"grad_accum": 0}, "Gradient accumulation"),
     ({"steps": 0}, "steps"),
     ({"lr": 0}, "Learning rate"),
     ({"warmup_steps": 99999}, "warm-up"),
-    ({"max_seconds": 0}, "max_seconds"),
+    ({"max_seconds": 0}, "Crop length"),
     ({"variant": "huge"}, "variant"),
     ({"rank": None}, "rank"),
     ({"steps": 10.5}, "steps"),
