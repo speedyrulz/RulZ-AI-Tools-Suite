@@ -3,8 +3,8 @@ controls and results column. **Try the new UI** in the top bar switches to the n
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
+from PySide6.QtCore import QEvent, Qt
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QScrollArea, QVBoxLayout, QWidget
 
 from .. import theme
 from ..layout import UiLayout
@@ -13,6 +13,52 @@ from ..widgets import Badge, BrandMark, Button, IconButton, Label
 APP_NAME = "Pose and Body Match"  # the user confirmed this top bar title (2026-12-07)
 LEFT_COLUMN_WIDTH = 400
 NOTE_WIDTH = 420  # the top bar's note for hand-over results
+DROP_HEIGHT, DROP_HEIGHT_LEAST = 230, 170  # the input picture's least height, and in a short window
+
+
+class _Column(QScrollArea):
+    """A column that scrolls only when its panels no longer fit at their smallest. (A resizable
+    scroll area would ask for their preferred height and scroll where they still fit.) In a short
+    window the input picture (``zone``) gives up some height first."""
+
+    def __init__(self, zone: QWidget) -> None:
+        super().__init__()
+        self.zone = zone
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self.fit()
+
+    def eventFilter(self, watched, event) -> bool:  # noqa: N802
+        if watched is self.widget() and event.type() == QEvent.Type.LayoutRequest:
+            watched.layout().activate()
+            self.fit()
+        return super().eventFilter(watched, event)
+
+    def fit(self) -> None:
+        body = self.widget()
+        if body is None or not body.isAncestorOf(self.zone):
+            return  # the look was switched: the picture is in the other frame now, which sizes it
+        height = self.height()
+        width = self.width()
+        full = self._need(width) + DROP_HEIGHT - self.zone.minimumHeight()
+        lower = max(DROP_HEIGHT_LEAST, min(DROP_HEIGHT, DROP_HEIGHT - (full - height)))
+        need = full - (DROP_HEIGHT - lower)
+        if lower != self.zone.minimumHeight():
+            self.zone.setMinimumHeight(lower)
+        if need > height:  # the scroll bar takes its room, and the text wraps in what is left
+            width -= self.verticalScrollBar().sizeHint().width()
+            need = self._need(width)
+        body.resize(width, max(need, height))
+
+    def _need(self, width: int) -> int:
+        """The smallest height of the panels at this width, their wrapped texts included."""
+        column = self.widget().layout()
+        total = column.spacing() * (column.count() - 1)
+        for index in range(column.count()):
+            panel = column.itemAt(index).widget()
+            total += max(panel.minimumSizeHint().height(), panel.layout().totalMinimumHeightForWidth(width))
+        return total
 
 
 class OldLayout(UiLayout):
@@ -76,8 +122,16 @@ class OldLayout(UiLayout):
         row.setContentsMargins(pad, pad, pad, pad)
         row.setSpacing(pad)
 
+        # The input and the library; in a small window the column scrolls rather than squeezing
+        # them into each other.
+        self.left = _Column(w.input_panel.drop_zone)
+        self.left.setObjectName("leftColumn")
+        self.left.setFrameShape(QFrame.Shape.NoFrame)
+        self.left.setFocusPolicy(Qt.FocusPolicy.NoFocus)  # Tab goes to the controls, which scroll into view
+        self.left.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.left.setFixedWidth(LEFT_COLUMN_WIDTH)
         left = QWidget()
-        left.setFixedWidth(LEFT_COLUMN_WIDTH)
+        left.setObjectName("sideBody")  # transparent
         left_col = QVBoxLayout(left)
         left_col.setContentsMargins(0, 0, 0, 0)
         left_col.setSpacing(pad)
@@ -91,6 +145,8 @@ class OldLayout(UiLayout):
         main_col.addWidget(w.controls)
         main_col.addWidget(w.results, 1)
 
-        row.addWidget(left)
+        self.left.setWidget(left)
+        self.left.viewport().setAutoFillBackground(False)
+        row.addWidget(self.left)
         row.addWidget(main, 1)
         return body

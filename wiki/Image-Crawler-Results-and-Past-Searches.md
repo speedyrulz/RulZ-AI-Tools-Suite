@@ -193,6 +193,7 @@ Good to know:
 - The export runs in the background with progress and **Cancel**. Expect about 3 seconds per picture on the GPU (about
   3.5 seconds with crop).
 - Exports can only be started on this PC itself.
+- When pictures were left out (too small, no caption or unreadable), **Pictures left out** lists them and why.
 
 **Save a source record file** (since 1.20.0, off by default) also writes `dataset-sources.json` into the folder: the
 search, address and confidence of each picture, and what was left out and why. The addresses are web addresses, or file

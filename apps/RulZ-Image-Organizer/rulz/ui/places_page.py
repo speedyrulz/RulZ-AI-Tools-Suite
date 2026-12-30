@@ -13,8 +13,8 @@ from PySide6.QtWidgets import QHBoxLayout, QMenu, QPushButton, QStackedWidget, Q
 from .. import config, places
 from . import theme
 from .bgquery import BackgroundQuery
-from .common import (SelectionBar, button, button_text, ctx_items, label, menu_action, month_sections, plural,
-                     show_menu)
+from .common import (SelectionBar, alt_left_goes_back, back_key, button, button_text, ctx_items, label, menu_action,
+                     month_sections, plural, show_menu)
 from .date_dialog import change_date
 from .slideshow import ids_to_play, play_button
 from .tilegrid import Section, Tile, TileGrid
@@ -135,8 +135,9 @@ class PlacesOverview(QWidget):
         elif ov.unread and not ov.groups:
             none = f"{plural(ov.no_location, 'photo')} without a location. " if ov.no_location else ""
             self.grid.set_empty("Still reading your photos",
-                                f"{none}RulZ has not read where {plural(ov.unread, 'photo')} were taken yet. A scan "
-                                "reads them: it starts with the app, or press F5.")
+                                f"{none}RulZ has not read where {plural(ov.unread, 'photo')} "
+                                f"{'was' if ov.unread == 1 else 'were'} taken yet. A scan reads that: it starts with the "
+                                "app, or press F5.")
         else:
             how_many = f"{plural(ov.no_location, 'photo')} without a location. " if ov.no_location else ""
             self.grid.set_empty("No photo has a location",
@@ -169,8 +170,10 @@ class PlaceDetail(QWidget):
         theme.set_icon(back, "back", "text", 18)
         back.setProperty("flat", True)
         back.setToolTip("Back to Places")
+        back.setAccessibleName("Back to Places")
         back.setCursor(Qt.PointingHandCursor)
         back.clicked.connect(owner.back)
+        alt_left_goes_back(self, owner.back)
         head.addWidget(back, 0, Qt.AlignTop)
         col = QVBoxLayout()
         col.setSpacing(2)
@@ -211,6 +214,10 @@ class PlaceDetail(QWidget):
         self.sel_bar.cleared.connect(self.grid.clear_selection)
         self.grid.set_empty("Looking at your photos…", "")
         lay.addWidget(self.grid, 1)
+
+    def keyPressEvent(self, e):
+        if not back_key(self, e, self.owner.back):
+            super().keyPressEvent(e)
 
     def stop(self):
         self._stop.set()

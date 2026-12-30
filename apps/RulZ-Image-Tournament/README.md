@@ -123,7 +123,7 @@ Images you add during a tournament join the end of the current round. Images you
 | Move the split line | Drag the red divider | |
 | Flip view: one image at a time in the same spot | **More > Flip view** | `X`, then hold `X` to see the other image |
 | Show the settings each image was made with | **More > Show generation settings** (a checkbox in the new look's Settings) | `I` |
-| Show in Explorer, copy path, copy image, copy settings | Right-click an image | |
+| Show in Explorer, copy path, copy image, copy settings | Right-click an image | `Menu` key, `Shift`+`F10` |
 | Add images / folder | **Add Images…**, **Add Folder…**, or drag and drop | `Ctrl+O`, `Ctrl+Shift+O` |
 
 Zoom and pan stay in sync. Both images show the same spot measured as a fraction of each image's size from its center, so images of different resolutions still line up. From 300% zoom up, true pixels are shown without smoothing.

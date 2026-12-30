@@ -261,7 +261,7 @@ tag "rose", `rose` finds the tag, not Rose Smith.
 | Enter | open |
 | Space | select (Shift + arrows extends the selection) |
 | Menu key or Shift+F10 | open the menu |
-| Esc | clear the selection |
+| Esc | clear the selection; with nothing selected, go back from a person, an album, a place, Unsorted faces or Duplicates (Alt+Left does too) |
 
 </details>
 

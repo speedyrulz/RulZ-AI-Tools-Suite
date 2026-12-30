@@ -138,9 +138,13 @@ def load_image(path: str | Path) -> np.ndarray:
     except Exception as exc:  # Pillow raises many different types
         # Pillow's own errors about damaged or unknown content are OSErrors without an errno.
         temporary = isinstance(exc, MemoryError) or (isinstance(exc, OSError) and exc.errno is not None)
-        raise ImageReadError(
-            f"{p.name}: cannot read image ({type(exc).__name__}: {exc})", temporary=temporary
-        ) from exc
+        if isinstance(exc, MemoryError):
+            problem = "there was not enough memory to open it"
+        elif temporary:
+            problem = f"the file could not be opened ({exc.strerror or 'the system gave no reason'})"
+        else:
+            problem = "this is not an image the app can read, or it is damaged"
+        raise ImageReadError(f"{p.name}: {problem}", temporary=temporary) from exc
 
 
 def scan_images(folder: str | Path, recursive: bool = True) -> list[Path]:

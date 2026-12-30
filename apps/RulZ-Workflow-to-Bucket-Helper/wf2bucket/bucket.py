@@ -83,8 +83,8 @@ def _upload_pack(api, bucket_id, item, existing):
             failed += len(todo[i:i + 200])
             last = str(e)
     if failed:
-        raise RuntimeError(f"{failed} of {len(todo)} files failed to upload: {last[:300]}")
-    return "done", f"uploaded {len(todo)} of {len(files)} files"
+        raise RuntimeError(f"{failed} of {len(todo)} file{'' if len(todo) == 1 else 's'} failed to upload: {last[:300]}")
+    return "done", f"uploaded {len(todo)} of {len(files)} file{'' if len(files) == 1 else 's'}"
 
 
 def _run_item(api: HfApi, bucket_id: str, item: dict, existing: dict, analysis: dict, plan: dict):
@@ -160,7 +160,7 @@ def start_job(token: str | None, plan: dict, analysis: dict) -> str:
            "items": [{**i, "status": "pending", "message": ""} for i in plan["items"]]}
     with _LOCK:
         if any(j["state"] == "running" for j in JOBS.values()):
-            raise JobBusy("a build is already running; wait for it to finish")
+            raise JobBusy("A build is already running. Wait for it to finish.")
         JOBS[jid] = job
     threading.Thread(target=_worker, args=(job, token, plan, analysis), daemon=True).start()
     return jid

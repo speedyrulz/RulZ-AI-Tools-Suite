@@ -13,6 +13,10 @@ It runs on Windows and you use it in your browser. A ComfyUI inside WSL works to
 
 ## Recent versions
 
+- **0.2.8**: fixes from an audit of the screens. An error says what happened and what to do, instead of `{}` or *Failed to
+  fetch*. Before adding to an existing bucket, the question says which files are replaced. The page fits a narrow window,
+  and the line beside **Build bucket** says when the build has ended and how many errors it had. The keyboard stays on
+  **Analyze**, **Find** and **Verify SHA256** after they finish, and screen readers hear results and errors.
 - **0.2.7**: models in any repository of **Comfy-Org** are found by their file name, also when the repository has a quite
   different name (such as those in `Comfy-Org/MiniMax-H3`), so they are copied on Hugging Face instead of uploaded from
   your PC. The packs that an H3 Music Video or Nexus node has switched on, such as Spectrum, are in the pack list.

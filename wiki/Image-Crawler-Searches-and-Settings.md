@@ -46,6 +46,7 @@ They are kept in `checklists.json` in the app's folder. If that file is ever dam
 One search can look for up to 8 things at once. Click **Add another description** under the first one; each
 description gets its own **Generate checklist**, checklist, tag name and **Save if confidence**. **Remove** takes a
 description out. Tag names must all be different (the app adds `_2`, `_3` to generated ones that clash).
+If you changed a checklist, **Remove** and **Generate checklist** ask before they drop it.
 
 With more than one description, choose **Keep a picture when**:
 

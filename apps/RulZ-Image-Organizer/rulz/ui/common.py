@@ -12,7 +12,7 @@ from PySide6.QtCore import QEvent, QRect, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import (QColor, QFont, QFontMetrics, QImageReader, QKeySequence, QPainter, QPainterPath, QPixmap,
                            QShortcut)
 from PySide6.QtWidgets import (QButtonGroup, QFrame, QHBoxLayout, QLabel, QLayout, QPushButton, QScrollArea,
-                               QSizePolicy, QWidget)
+                               QSizePolicy, QStyle, QStyleOptionButton, QStylePainter, QWidget)
 
 from .. import config
 from ..dates import month_key
@@ -34,12 +34,70 @@ def button(text: str = "", icon: str | None = None, *, primary=False, flat=False
             b.setProperty(prop, True)
     if tooltip:
         b.setToolTip(tooltip)
+        if not text:
+            b.setAccessibleName(tooltip)  # a button with only an icon
     return b
 
 
 def button_text(name: str) -> str:
     """A name as the text of a button or menu entry, where a single "&" would vanish and make an Alt shortcut."""
     return name.replace("&", "&&")
+
+
+def back_key(page: QWidget, e, back) -> bool:
+    """Esc on a page under another page goes back. In full screen it leaves full screen first (the window does
+    that)."""
+    if e.key() != Qt.Key_Escape or e.modifiers() or page.window().windowState() & Qt.WindowFullScreen:
+        return False
+    back()
+    return True
+
+
+def alt_left_goes_back(page: QWidget, back) -> None:
+    """Alt+Left on the page or anything in it: a shortcut, as a focused button keeps the arrow keys for itself."""
+    QShortcut(QKeySequence("Alt+Left"), page, context=Qt.WidgetWithChildrenShortcut).activated.connect(back)
+
+
+class TitleButton(QPushButton):
+    """The name at the top of a person's or an album's page; a click renames. A long name is shortened on screen
+    (``text()`` keeps all of it, and the tooltip shows it), so it never makes the window wider."""
+
+    STYLE = "font-size: 24px; font-weight: 600; text-align: left; padding: 2px 6px; min-height: 32px;"
+
+    def __init__(self):
+        super().__init__()
+        self.setProperty("flat", True)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
+        self.set_title("")
+
+    def set_title(self, text: str, muted: bool = False) -> None:
+        self.setText(button_text(text))
+        theme.set_style(self, "QPushButton { %s color: %%(%s)s; }" % (self.STYLE, "muted" if muted else "text")
+                        + " QPushButton:focus { padding: 0 4px; }")
+        self._tip()
+
+    def _shown(self) -> str:
+        return self.fontMetrics().elidedText(self.text(), Qt.ElideRight, max(0, self.width() - 12),  # the padding
+                                             Qt.TextShowMnemonic)
+
+    def _tip(self) -> None:
+        full = self.text().replace("&&", "&")
+        cut = self._shown() != self.text()
+        self.setToolTip(f"<qt>{html.escape(full)}<br>Click to rename</qt>" if cut else "Click to rename")
+
+    def minimumSizeHint(self):
+        return QSize(80, super().minimumSizeHint().height())
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._tip()
+
+    def paintEvent(self, e):
+        option = QStyleOptionButton()
+        self.initStyleOption(option)
+        option.text = self._shown()
+        QStylePainter(self).drawControl(QStyle.CE_PushButton, option)
 
 
 def menu_action(menu, icon_name: str, text: str, slot=None, token: str = "text", size: int = 20):

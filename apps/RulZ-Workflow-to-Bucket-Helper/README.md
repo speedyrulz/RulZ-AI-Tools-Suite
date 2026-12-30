@@ -57,7 +57,7 @@ Up to 0.1.0 the app ran inside WSL. Now it runs on Windows, so:
 - **Hugging Face login**: the token from `hf auth login` is used by default. On Windows run
   `.venv\Scripts\hf.exe auth login` in the app folder once (any Hugging Face login on Windows works, and so does the
   `HF_TOKEN` environment variable). A token pasted into the page is sent in an `X-HF-Token` header per request, kept
-  only in the browser (localStorage, if "remember" is ticked) and never written to disk or logged by the backend.
+  only in the browser (localStorage, if "Remember token" is ticked) and never written to disk or logged by the backend.
 - **Custom node versions**: read from each pack's `.git` folder, with Git when it is installed and as plain text
   when it is not (or when Git refuses a folder inside WSL as "dubious ownership"; that check is never turned off).
 - **Only its own page**: the app answers only its own page at <http://localhost:7865> (or 127.0.0.1). Other web pages
@@ -85,7 +85,7 @@ Up to 0.1.0 the app ran inside WSL. Now it runs on Windows, so:
    Gated repos need a per-item licence tick.
 
 Custom node code is not copied when a pack has a git repo. A pack found only locally with no git remote is uploaded
-(without `.git`, `__pycache__`, `*.pyc`) and its requirements are installed by the script. Untick "pin custom node
+(without `.git`, `__pycache__`, `*.pyc`) and its requirements are installed by the script. Untick "Pin custom node
 versions" to clone the latest instead of the pinned commit.
 
 ## CLI dry run

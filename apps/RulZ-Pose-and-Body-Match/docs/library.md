@@ -634,7 +634,7 @@ Nothing is written and no image is changed.
 - **The window** (`posematch/ui/batch_window.py`, its rows in `batch_list.py`) opens with the input
   panel's Batch button or with several dropped images; files that are not images are left out and
   counted. It is not modal, and closing it leaves the batch running while the main window shows how
-  far it is. While a batch runs the main window searches as usual, but analysing, clearing saved
+  far it is. Closing the main window during a batch asks first. While a batch runs the main window searches as usual, but analysing, clearing saved
   results and changing libraries are off. The settings are those of the moment Start is pressed
   (`batch_settings`), grouping too, so "Matches per image" then counts groups. Every match starts picked. Changing the library or the
   engine, or clearing the list, calls `forget_batch`, so no row can be matched again. Save picks

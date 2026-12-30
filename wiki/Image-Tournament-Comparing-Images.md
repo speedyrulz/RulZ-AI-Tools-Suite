@@ -57,4 +57,4 @@ Turn on **Show generation settings** (under **More**, or in the new look's Setti
 
 ## An image's menu
 
-Right-click an image for **Show in Explorer**, **Copy path** and **Copy image**, and **Copy settings** for an image that has [generation settings](#generation-settings). The image copy is the whole image at its full size; transparent parts turn white. The menu is off during a match while names are hidden.
+Right-click an image for **Show in Explorer**, **Copy path** and **Copy image**, and **Copy settings** for an image that has [generation settings](#generation-settings). The image copy is the whole image at its full size; transparent parts turn white. The `Menu` key or `Shift`+`F10` opens the same menu from the keyboard; during a match it first asks for **Left image** or **Right image**, except in Flip view, where it is the menu of the image you see. The menu is off during a match while names are hidden.

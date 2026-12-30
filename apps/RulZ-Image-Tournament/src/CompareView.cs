@@ -246,6 +246,10 @@ namespace RulZ.ImageTournament
             if (_stillOf != null) DrawAhead();
         }
 
+        // The images on screen, for the keyboard's menu; RightImage is null when only one is shown.
+        public LoadedImage LeftImage { get { return _left; } }
+        public LoadedImage RightImage { get { return IsPair ? _right : null; } }
+
         // The image drawn under a point, also one that couldn't be opened; null outside any.
         public LoadedImage ImageAt(Point p)
         {

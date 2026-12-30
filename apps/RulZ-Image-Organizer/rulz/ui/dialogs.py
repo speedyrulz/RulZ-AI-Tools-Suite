@@ -9,7 +9,8 @@ from typing import Callable
 from PySide6.QtCore import QObject, QPoint, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (QAbstractButton, QApplication, QCheckBox, QDialog, QFileDialog, QFrame, QHBoxLayout,
-                               QLabel, QLineEdit, QListWidget, QListWidgetItem, QScrollArea, QVBoxLayout, QWidget)
+                               QLabel, QLineEdit, QListWidget, QListWidgetItem, QScrollArea, QStyledItemDelegate,
+                               QVBoxLayout, QWidget)
 
 from .. import dates, export, transfer
 from ..db import AlbumNameTaken, BirthdaysDiffer, Database, Person
@@ -347,6 +348,7 @@ class _ExportDialog(_Base):
         library = self.db.path
         self._check.start(lambda: _with_library(library, _export_base), self._default_found)
         self._update()
+        _fit(self)
 
     def _default_found(self, base):
         self.path.setPlaceholderText("Choose a folder…")
@@ -372,6 +374,7 @@ class _ExportDialog(_Base):
         self.checking.hide()
         self.path_error.hide()  # looked at again when Export is pressed
         self._update()
+        _fit(self)
 
     def _accept(self):
         """Export was pressed: the folder must be outside the library. Looked at once; _finish runs when it is."""
@@ -384,12 +387,14 @@ class _ExportDialog(_Base):
         if self._check.busy:  # no answer yet
             self.checking.show()
             self._update()
+            _fit(self)
 
     def _checked(self, dest: str, problem):
         self.checking.hide()
         self._update()
         self.path_error.setText(problem or "")
         self.path_error.setVisible(bool(problem))
+        _fit(self)
         if not problem and self.ok.isEnabled():  # options changed meanwhile may have left nothing to export
             self._remember(dest)
             self._finish(dest)
@@ -522,6 +527,29 @@ def ask_family_export(parent, db: Database, person: Person) -> str | None:
     return dlg.result_value if run(dlg) else None
 
 
+ROW_TAIL = Qt.UserRole + 1  # what stays whole at the end of a picker row: the number of photos
+
+
+class _NameRows(QStyledItemDelegate):
+    """A row too long for the list shortens its name, not what comes after the name."""
+
+    def initStyleOption(self, option, index):
+        super().initStyleOption(option, index)
+        tail = index.data(ROW_TAIL)
+        if tail:
+            fm = option.fontMetrics
+            icon = max(self.parent().iconSize().width(), 24)
+            room = option.rect.width() - icon - 28 - fm.horizontalAdvance(tail)
+            option.text = fm.elidedText(option.text[:-len(tail)], Qt.ElideRight, max(40, room)) + tail
+
+    def sizeHint(self, option, index):
+        return QSize(0, super().sizeHint(option, index).height())  # as wide as the list, never wider
+
+
+def _no_sideways(lst: QListWidget) -> None:
+    lst.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)  # the theme draws none: a long row was cut off unseen
+
+
 class _ListPicker(_Base):
     """Pick a row of a list, or type a name in the box above it. ``result_value`` is what was picked: (what, value).
 
@@ -543,6 +571,8 @@ class _ListPicker(_Base):
         self.lay.addWidget(self.search)
         self.list = QListWidget()
         self.list.setMinimumHeight(height)
+        self.list.setItemDelegate(_NameRows(self.list))
+        _no_sideways(self.list)
         self.lay.addWidget(self.list)
         self.search.textChanged.connect(self._fill)
         self.search.returnPressed.connect(self._enter)
@@ -603,6 +633,7 @@ class PersonPicker(_ListPicker):
         self._icon_timer.timeout.connect(self._show_icons)
         self.list.verticalScrollBar().valueChanged.connect(lambda _: self._icon_timer.start())
         self._fill("")
+        _fit(self)
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
@@ -636,9 +667,10 @@ class PersonPicker(_ListPicker):
             if q and q not in (p.name or "").lower():
                 continue
             name = p.name or "Unnamed person"
-            it = QListWidgetItem(self._icons.get(p.id, self._placeholder),
-                                 f"{name}   ·   {plural(p.photo_count, 'photo')}"
-                                 + ("   (hidden)" if p.hidden else ""))
+            tail = f"   ·   {plural(p.photo_count, 'photo')}" + ("   (hidden)" if p.hidden else "")
+            it = QListWidgetItem(self._icons.get(p.id, self._placeholder), name + tail)
+            it.setData(ROW_TAIL, tail)
+            it.setToolTip(name)
             it.setData(Qt.UserRole, p.id)
             self.list.addItem(it)
         self._icon_timer.start()
@@ -749,7 +781,9 @@ def merge_people(parent, db: Database, person_ids: list[int]) -> int | None:
             if p.name:
                 it = QListWidgetItem(QIcon(circle_pixmap(face_image(p.cover_face_id), 32)), p.name)
                 it.setData(Qt.UserRole, p.id)
+                it.setToolTip(p.name)
                 lst.addItem(it)
+        _no_sideways(lst)
         lst.setCurrentRow(0)
         dlg.lay.addWidget(lst)
         dlg.add_buttons("Merge")
@@ -801,6 +835,7 @@ class AlbumPicker(_ListPicker):
                          "Filter albums, or type a new name…", 280)
         self.albums = db.albums()
         self._fill("")
+        _fit(self)
 
     def _fill(self, text: str):
         self.list.clear()
@@ -813,8 +848,10 @@ class AlbumPicker(_ListPicker):
         for a in self.albums:
             if q and q not in a.name.casefold():
                 continue
-            it = QListWidgetItem(theme.icon("album", theme.C["text"], 22),
-                                 f"{a.name}   ·   {plural(a.photo_count, 'photo')}")
+            tail = f"   ·   {plural(a.photo_count, 'photo')}"
+            it = QListWidgetItem(theme.icon("album", theme.C["text"], 22), a.name + tail)
+            it.setData(ROW_TAIL, tail)
+            it.setToolTip(a.name)
             it.setData(Qt.UserRole, a.id)
             self.list.addItem(it)
         if not self.list.count():
@@ -875,7 +912,8 @@ def _plain(text: str, muted: bool = False) -> QLabel:
 def _fit(dlg: _Base) -> None:
     """Make the window as high as its wrapped text needs: Qt doesn't work that out for a window by itself, and the
     text was cut off."""
-    width = dlg.minimumWidth()
+    width = dlg.width() if dlg.isVisible() else dlg.minimumWidth()
+    dlg.setMinimumHeight(0)  # a line that has gone makes the window lower again
     dlg.lay.activate()
     height = dlg.lay.totalHeightForWidth(width)
     dlg.resize(width, height)

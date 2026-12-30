@@ -9,6 +9,7 @@ using System.Windows.Automation;
 using System.Windows.Automation.Peers;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
@@ -90,6 +91,7 @@ namespace RulZImageGrid
         int dragIndex = -1;
         bool dragging;
         Point dragStart;
+        bool movedWithAlt; // a tile was moved with Alt held, which has not been let go yet
 
         internal static readonly (string Name, Color Color, bool Transparent)[] Backgrounds =
         {
@@ -104,8 +106,11 @@ namespace RulZImageGrid
         internal static readonly string[] CropNames = CropShapes.All.Select(s => s.W == 0 ? "Off" : s.Name).ToArray();
         internal static readonly string[] RowHeightNames = { "Same for every row", "Fit each row" };
 
-        internal const string StartHint =
+        const string OldStartHint =
             "Drag images onto the window or click Add Images… Drag tiles to rearrange. Double-click a header or a file name to change it.";
+        // Shorter: the new look's status line shares its bar with the zoom, and its empty grid says how to add images.
+        const string NewStartHint = "Drag tiles to rearrange. Double-click a label or name to edit it.";
+        internal static string StartHint => Theme.NewLook ? NewStartHint : OldStartHint;
 
         public MainWindow(Settings settings)
         {
@@ -124,6 +129,8 @@ namespace RulZImageGrid
             WindowStartupLocation = WindowStartupLocation.CenterScreen;
             AllowDrop = true;
             statusText.Text = StartHint;
+            // The line is cut off where the window is narrow, or the path long: the tool tip has all of it.
+            statusText.SetBinding(ToolTipProperty, new Binding("Text") { Source = statusText });
 
             // ── canvas area (both looks place this scroller) ──
             canvasHolder = new Border
@@ -164,6 +171,13 @@ namespace RulZImageGrid
             {
                 // As it is let go: a menu that is open by then closes on that.
                 if (e.Key == Key.Apps) e.Handled = OpenTileMenu();
+                // Alt let go after Alt+arrow: Windows never saw the arrow, so it would open the window's own menu.
+                var let = e.Key == Key.System ? e.SystemKey : e.Key;
+                if (movedWithAlt && (let == Key.LeftAlt || let == Key.RightAlt))
+                {
+                    movedWithAlt = false;
+                    e.Handled = true;
+                }
             };
             canvas.GotKeyboardFocus += (s, e) =>
             {
@@ -172,7 +186,7 @@ namespace RulZImageGrid
             };
             canvas.LostKeyboardFocus += (s, e) =>
             {
-                focusedByKeys = false;
+                focusedByKeys = movedWithAlt = false;
                 ShowSelection();
             };
             canvas.LostMouseCapture += (s, e) => { if (dragIndex >= 0) EndDrag(); };
@@ -219,6 +233,7 @@ namespace RulZImageGrid
             Theme.ScaleContent(this);
             ApplyZoom();
             Rebuild();
+            if (statusText.Text == OldStartHint || statusText.Text == NewStartHint) statusText.Text = StartHint; // the other look's
             ui.OnSelectionChanged(selected >= 0);
             ui.OnLoadingChanged(loading > 0);
             if (autoFit) Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(FitZoom));
@@ -1311,7 +1326,7 @@ namespace RulZImageGrid
             return true;
         }
 
-        /// <summary>The arrow keys, Home and End select a tile; Shift+F10 opens its right-click menu, as the Menu key does.</summary>
+        /// <summary>The arrow keys, Home and End select a tile, with Alt they move it; Shift+F10 opens its right-click menu, as the Menu key does.</summary>
         void Canvas_KeyDown(object sender, KeyEventArgs e)
         {
             if (dragIndex >= 0 || cells.Count == 0) return;
@@ -1320,19 +1335,19 @@ namespace RulZImageGrid
                 e.Handled = OpenTileMenu();
                 return;
             }
-            if (Keyboard.Modifiers != ModifierKeys.None) return;
-            int last = cells.Count - 1, cols = layout.Cols, to;
-            switch (e.Key)
+            // With Alt held the key arrives as Key.System.
+            if (e.Key == Key.System && Keyboard.Modifiers == ModifierKeys.Alt && IsArrow(e.SystemKey))
             {
-                case Key.Left: to = Math.Max(0, selected - 1); break;
-                case Key.Right: to = Math.Min(last, selected + 1); break;
-                case Key.Up: to = selected >= cols ? selected - cols : Math.Max(0, selected); break;
-                // Above the end of a shorter last row, down goes to its last tile.
-                case Key.Down: to = selected < 0 ? 0 : selected / cols < last / cols ? Math.Min(last, selected + cols) : selected; break;
-                case Key.Home: to = 0; break;
-                case Key.End: to = last; break;
-                default: return;
+                if (selected >= 0 && selected < cells.Count) MoveBy(cells[selected].Id, e.SystemKey);
+                movedWithAlt = e.Handled = true;
+                return;
             }
+            if (Keyboard.Modifiers != ModifierKeys.None) return;
+            int last = cells.Count - 1, to;
+            if (e.Key == Key.Home) to = 0;
+            else if (e.Key == Key.End) to = last;
+            else if (IsArrow(e.Key)) to = selected < 0 ? 0 : Neighbour(selected, e.Key);
+            else return;
             var slot = layout.SlotRect(to);
             // No tile that way, and this one is larger than the view: the arrow keys scroll it.
             if (to == selected && e.Key != Key.Home && e.Key != Key.End
@@ -1340,6 +1355,35 @@ namespace RulZImageGrid
             if (to != selected) Select(to);
             canvas.BringIntoView(slot);
             e.Handled = true;
+        }
+
+        static bool IsArrow(Key key) => key == Key.Left || key == Key.Right || key == Key.Up || key == Key.Down;
+
+        /// <summary>The slot an arrow key leads to from a slot; the slot itself where there is none that way.</summary>
+        int Neighbour(int idx, Key way)
+        {
+            int last = cells.Count - 1, cols = layout.Cols;
+            switch (way)
+            {
+                case Key.Left: return Math.Max(0, idx - 1);
+                case Key.Right: return Math.Min(last, idx + 1);
+                case Key.Up: return idx >= cols ? idx - cols : idx;
+                // Above the end of a shorter last row, down goes to its last tile.
+                case Key.Down: return idx / cols < last / cols ? Math.Min(last, idx + cols) : idx;
+                default: return idx;
+            }
+        }
+
+        /// <summary>Moves an image one slot over, as dragging its tile there does (Alt+arrow keys, and the tile's menu).</summary>
+        void MoveBy(int id, Key way)
+        {
+            int from = IndexOf(id);
+            if (dragIndex >= 0 || from < 0 || cells[from].IsEmpty) return; // as with the mouse: an empty slot is not dragged
+            int target = Neighbour(from, way);
+            if (target == from) return;
+            MoveTile(from, target);
+            canvas.UpdateLayout();
+            canvas.BringIntoView(layout.SlotRect(selected));
         }
 
         void PositionOutline(Rectangle rect, int idx, double thickness)
@@ -1540,6 +1584,10 @@ namespace RulZImageGrid
             }
             if (S.ShowCaptions) Add("Edit text", "", () => EditText(cell.Id));
             if (S.ShowCaptions && cell.Text != null) Add("Use the file name again", "", () => SetText(cell.Id, null));
+            int at = IndexOf(cell.Id);
+            foreach (var way in new[] { Key.Left, Key.Right, Key.Up, Key.Down })
+                if (at >= 0 && Neighbour(at, way) != at) // only the ways it can go
+                    Add("Move " + way.ToString().ToLowerInvariant(), "Alt+" + way, () => MoveBy(cell.Id, way));
             // With Keep rows and columns on, removing always leaves a gap: one item says so.
             if (!S.KeepPlaces) Add("Remove from grid", "Del", RemoveSelected);
             Add("Remove and leave a gap", S.KeepPlaces ? "Del" : "", () => LeaveGap(cell.Id));

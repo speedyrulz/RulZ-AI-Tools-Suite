@@ -86,7 +86,7 @@ class VerifyReq(BaseModel):
 
 def _analysis(aid: str) -> dict:
     if aid not in ANALYSES:
-        raise HTTPException(404, "unknown analysis (a server restart clears them); analyze again")
+        raise HTTPException(404, "The app was started again since you analyzed. Press Analyze workflow again.")
     return ANALYSES[aid]
 
 
@@ -107,7 +107,7 @@ def _user(token: str | None) -> str:
 
 def _name(name: str) -> str:
     if not NAME_RE.match(name):
-        raise HTTPException(400, "bucket name: 2-96 chars, letters, digits, dot, underscore or dash")
+        raise HTTPException(400, "Bucket name: use 2 to 96 letters, digits, dots, underscores or dashes, starting with a letter or digit.")
     return name
 
 
@@ -138,7 +138,7 @@ def whoami(x_hf_token: str | None = Header(None)):
     try:
         return bucket.whoami(x_hf_token)
     except Exception as e:
-        raise _login_error("not logged in", e, x_hf_token)
+        raise _login_error("Not logged in", e, x_hf_token)
 
 
 @app.post("/api/analyze")
@@ -184,14 +184,14 @@ def build_ep(req: BuildReq, x_hf_token: str | None = Header(None)):
     """Builds exactly the stored plan the user reviewed (by plan id); nothing else is accepted."""
     stored = PLANS.get(req.plan_id)
     if not stored:
-        raise HTTPException(404, "unknown plan; generate the plan again")
+        raise HTTPException(404, "The app was started again since this plan was made. Press Analyze workflow again.")
     plan, an = stored["plan"], _analysis(stored["analysis_id"])
     if plan["errors"]:
         raise HTTPException(400, "; ".join(plan["errors"]))
     if _user(x_hf_token) != plan["bucket_id"].split("/")[0]:
-        raise HTTPException(409, "the Hugging Face account changed since the plan; generate the plan again")
+        raise HTTPException(409, "The Hugging Face account changed since the plan. Press Show plan again.")
     if bucket.bucket_exists(bucket.make_api(x_hf_token), plan["bucket_id"]) and not req.add_to_existing:
-        raise HTTPException(409, f"bucket {plan['bucket_id']} already exists; confirm adding to it")
+        raise HTTPException(409, f"Bucket {plan['bucket_id']} already exists. Press Build bucket again to add to it.")
     try:
         return {"job_id": bucket.start_job(x_hf_token, copy.deepcopy(plan), an)}
     except bucket.JobBusy as e:

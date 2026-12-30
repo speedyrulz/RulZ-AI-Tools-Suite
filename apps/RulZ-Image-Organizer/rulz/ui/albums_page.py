@@ -7,8 +7,8 @@ from PySide6.QtWidgets import QHBoxLayout, QMenu, QPushButton, QStackedWidget, Q
 from .. import config
 from ..db import AlbumNameTaken
 from . import dialogs, theme
-from .common import (SelectionBar, button, button_text, ctx_items, label, menu_action, month_sections, plural,
-                     show_menu)
+from .common import (SelectionBar, TitleButton, alt_left_goes_back, back_key, button, ctx_items, label, menu_action,
+                     month_sections, plural, show_menu)
 from .date_dialog import change_date
 from .slideshow import ids_to_play, play_button
 from .tilegrid import Section, Tile, TileGrid
@@ -42,6 +42,7 @@ class AlbumsPage(QStackedWidget):
     def back(self):
         self.setCurrentWidget(self.overview)
         self.overview.refresh()
+        self.overview.grid.setFocus()
 
 
 class AlbumsOverview(QWidget):
@@ -127,17 +128,15 @@ class AlbumPage(QWidget):
         theme.set_icon(back, "back", "text", 18)
         back.setProperty("flat", True)
         back.setToolTip("Back to Albums")
+        back.setAccessibleName("Back to Albums")
         back.setCursor(Qt.PointingHandCursor)
         back.clicked.connect(owner.back)
+        alt_left_goes_back(self, owner.back)
         head.addWidget(back, 0, Qt.AlignTop)
         col = QVBoxLayout()
         col.setSpacing(2)
         name_row = QHBoxLayout()
-        self.name = QPushButton()
-        self.name.setProperty("flat", True)
-        self.name.setCursor(Qt.PointingHandCursor)
-        self.name.setStyleSheet("font-size: 24px; font-weight: 600; text-align: left; padding: 2px 6px;")
-        self.name.setToolTip("Click to rename")
+        self.name = TitleButton()
         self.name.clicked.connect(lambda: self.rename(self.album_id))
         name_row.addWidget(self.name)
         name_row.addStretch(1)
@@ -182,12 +181,16 @@ class AlbumPage(QWidget):
         self.sel_bar.cleared.connect(self.grid.clear_selection)
         lay.addWidget(self.grid, 1)
 
+    def keyPressEvent(self, e):
+        if not back_key(self, e, self.owner.back):
+            super().keyPressEvent(e)
+
     # ---- data -----------------------------------------------------------------
     def refresh(self, reset_scroll: bool = False) -> bool:
         a = self.ctx.db.album(self.album_id) if self.album_id else None
         if a is None:
             return False
-        self.name.setText(button_text(a.name))
+        self.name.set_title(a.name)
         self.sub.setText(ctx_items(self.ctx, a.photo_count) if a.photo_count else "No photos yet")
         key = (a.id, self.ctx.data_version)
         if self._shown != key or reset_scroll:

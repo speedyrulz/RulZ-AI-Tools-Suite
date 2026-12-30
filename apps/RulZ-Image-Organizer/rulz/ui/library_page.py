@@ -199,6 +199,7 @@ class LibraryPage(QWidget):
         srow = QHBoxLayout()
         srow.addWidget(label("Looser", "Muted"))
         self.slider = QSlider(Qt.Horizontal)
+        self.slider.setAccessibleName("Face grouping strictness")
         self.slider.setRange(30, 55)
         self.slider.setPageStep(2)
         self.slider.valueChanged.connect(self._slider_moved)

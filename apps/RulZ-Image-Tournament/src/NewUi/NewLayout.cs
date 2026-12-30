@@ -87,6 +87,14 @@ namespace RulZ.ImageTournament
             return true;
         }
 
+        // A panel covers part of the window: Tab goes round its own controls, so the focus is never out of sight.
+        public override bool HandleTab(bool forward)
+        {
+            if (_openPanel == null) return false;
+            _openPanel.SelectNextControl(Form.ActiveControl, forward, true, true, true);
+            return true;
+        }
+
         // ---------- Building ----------
 
         public override void Build()
@@ -360,6 +368,7 @@ namespace RulZ.ImageTournament
             _folderLabel = s.Add(new NText { Text = "Losers folder", Font = NM.Semi(18), Tone = NTone.Text }, 24);
             var row = s.Add(new HRow(), 8);
             _folder = new NField();
+            _folder.Box.AccessibleName = "Losers folder";
             _folder.Box.HandleCreated += delegate
             {
                 NativeMethods.SendMessage(_folder.Box.Handle, NativeMethods.EM_SETCUEBANNER, (IntPtr)1, "Losers");
@@ -421,7 +430,7 @@ namespace RulZ.ImageTournament
 
         SidePanel BuildHelpPanel()
         {
-            var panel = new SidePanel("Help", _tips);
+            var panel = new SidePanel("Help", _tips) { KeysScroll = true };
             panel.CloseClicked += delegate { ClosePanel(); };
             var s = panel.Stack;
             Section(s, "Keys and mouse", null, 0);
@@ -439,7 +448,7 @@ namespace RulZ.ImageTournament
                 new[] { "Move the split line", "Drag the red divider" },
                 new[] { "Flip view", "X, then hold X for the other image" },
                 new[] { "Show generation settings", "I" },
-                new[] { "An image's menu", "Right-click it" },
+                new[] { "An image's menu", "Right-click, Menu key or Shift+F10" },
                 new[] { "Add images", "Ctrl+O, or drop them on the window" },
                 new[] { "Add a folder", "Ctrl+Shift+O" },
                 new[] { "Close this panel", "Esc" },
@@ -622,8 +631,8 @@ namespace RulZ.ImageTournament
             if (s.HasMatch)
             {
                 _title.Text = string.Format(CultureInfo.CurrentCulture, "Round {0} · Match {1} of {2}", s.Round, s.MatchInRound, s.MatchesInRound);
-                _line.Text = string.Format(CultureInfo.CurrentCulture, "{0} images left · {1} of {2} matches decided{3}",
-                    s.Remaining, s.MatchesPlayed, s.TotalMatches, bye != null ? " · Bye this round: " + bye : "");
+                _line.Text = string.Format(CultureInfo.CurrentCulture, "{0} images left · {1} of {2} {4} decided{3}",
+                    s.Remaining, s.MatchesPlayed, s.TotalMatches, bye != null ? " · Bye this round: " + bye : "", Matches(s.TotalMatches));
                 _left.Text = "Keep left";
                 _right.Text = "Keep right";
                 _left.Icon = "chevron-left";
@@ -637,7 +646,7 @@ namespace RulZ.ImageTournament
             {
                 _title.Text = "Champion: " + Path.GetFileName(s.Champion);
                 _line.Text = s.SendNote ?? (s.MatchesPlayed > 0
-                    ? string.Format(CultureInfo.CurrentCulture, "Decided in {0} matches. Add more images to challenge it.", s.MatchesPlayed)
+                    ? string.Format(CultureInfo.CurrentCulture, "Decided in {0} {1}. Add more images to challenge it.", s.MatchesPlayed, Matches(s.MatchesPlayed))
                     : "Add more images to challenge it.");
                 _left.Text = "Show in Explorer";
                 _left.Icon = "folder-open";
@@ -668,7 +677,7 @@ namespace RulZ.ImageTournament
             _ring.Visible = !empty;
             int percent = _ring.Percent;
             _ring.AccessibleName = s.HasMatch
-                ? string.Format(CultureInfo.CurrentCulture, "Tournament progress: {0} of {1} matches decided", s.MatchesPlayed, s.TotalMatches)
+                ? string.Format(CultureInfo.CurrentCulture, "Tournament progress: {0} of {1} {2} decided", s.MatchesPlayed, s.TotalMatches, Matches(s.TotalMatches))
                 : "Tournament decided";
             _ring.AccessibleDescription = percent + "%";
             _tips.SetToolTip(_ring, _ring.AccessibleName);
@@ -787,6 +796,7 @@ namespace RulZ.ImageTournament
             public readonly Panel Body;
             public readonly VStack Stack;
             public event EventHandler CloseClicked;
+            public bool KeysScroll; // the body has nothing to tab to: the arrow and page keys scroll it
 
             public SidePanel(string title, ToolTip tips)
             {
@@ -815,6 +825,28 @@ namespace RulZ.ImageTournament
             }
 
             public void FocusFirst() { _close.Focus(); }
+
+            protected override bool ProcessDialogKey(Keys keyData)
+            {
+                if (KeysScroll && Body.VerticalScroll.Visible)
+                {
+                    int at = -Body.AutoScrollPosition.Y, line = NM.Px(48), page = Math.Max(line, Body.ClientSize.Height - line);
+                    int to;
+                    switch (keyData)
+                    {
+                        case Keys.Up: to = at - line; break;
+                        case Keys.Down: to = at + line; break;
+                        case Keys.PageUp: to = at - page; break;
+                        case Keys.PageDown: to = at + page; break;
+                        case Keys.Home: to = 0; break;
+                        case Keys.End: to = Stack.Height; break;
+                        default: return base.ProcessDialogKey(keyData);
+                    }
+                    Body.AutoScrollPosition = new Point(0, Math.Max(0, to));
+                    return true;
+                }
+                return base.ProcessDialogKey(keyData);
+            }
 
             protected override void OnLayout(LayoutEventArgs levent)
             {

@@ -65,6 +65,7 @@ static partial class WindowTests
         FileTests(dir, files);
         ClipboardWindowTests(dir);
         UiuxAuditTests(files);
+        UiuxAuditTests2(files);
         DialogFrames();
     }
 
