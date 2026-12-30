@@ -26,6 +26,7 @@ import { ReloadBar } from '../components/ReloadBar'
 import { Badge, Button, Dialog, DropdownMenu, IconButton, Kbd, Select, Textarea, Tooltip } from '../components/ui'
 import { errorMessage, invoke } from '../lib/api'
 import { EARLIER_MARGIN, EARLIER_STEP, hiddenAtFirst, SHOW_ALL_EVENT, thoughtPieces } from '../lib/conversation'
+import { whenFocusIsLost } from '../lib/focus'
 import { cn } from '../lib/format'
 import { activeModelId, chosenRentalGone, useApp } from '../stores/app'
 import { chipsOf, useAttachments } from '../stores/attachments'
@@ -772,7 +773,7 @@ function EditRequest({ item, onClose }: { item: Extract<TimelineItem, { kind: 'u
     // The editor stays open when the call fails (redo shows the error), so the edited text is not lost.
     if (await redo(item.taskId, text)) {
       onClose()
-      window.dispatchEvent(new Event(FOCUS_EVENT))
+      whenFocusIsLost(() => window.dispatchEvent(new Event(FOCUS_EVENT)))
     }
   }
   return (

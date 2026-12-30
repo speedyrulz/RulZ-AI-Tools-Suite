@@ -4,6 +4,7 @@ import { toast } from 'sonner'
 import { averageTaskMs, CODING_GPU_NOTE, CODING_MINUTES_PER_TASK, codingScoreboard, MAX_CODING_ATTEMPTS, planCodingRun, scoreText, summarizeCodingRun } from '@shared/coding'
 import type { CodingItem, CodingItemStatus, CodingKit, CodingRun, CodingSelection, CodingState } from '@shared/types'
 import { errorMessage, invoke, on } from '../lib/api'
+import { whenFocusIsLost } from '../lib/focus'
 import { formatDuration, relativeTime } from '../lib/format'
 import { activeModelId, useApp } from '../stores/app'
 import { modelLabel, OffMachineConsent } from './common'
@@ -269,7 +270,7 @@ function RunList({ state, kit, onState }: { state: CodingState; kit: CodingKit; 
         onState(await invoke('coding:delete', id))
         setConfirmId(null)
         // The removed row took the focus with it.
-        setTimeout(() => document.querySelector<HTMLElement>('[data-run-row]')?.focus(), 0)
+        whenFocusIsLost(() => document.querySelector<HTMLElement>('[data-run-row]')?.focus())
       } catch (e) {
         toast.error(errorMessage(e))
       }

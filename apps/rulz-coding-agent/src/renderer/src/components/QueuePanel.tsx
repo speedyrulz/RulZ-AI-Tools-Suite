@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react'
 import { CLOUD_NOTE, cloudText, RENTAL_NOTE } from '@shared/modes'
 import type { QueueItem } from '@shared/types'
 import { SHOW_ALL_EVENT } from '../lib/conversation'
+import { whenFocusIsLost } from '../lib/focus'
 import { cn } from '../lib/format'
 import { activeModelId, useApp } from '../stores/app'
 import { queueFinished, queueWaiting, useQueue } from '../stores/queue'
@@ -24,12 +25,12 @@ const STATUS: Record<QueueItem['status'], { label: string; icon: typeof Clock; t
 
 /** Once the list has been drawn again: the focus to the first of these that can be pressed. */
 function focusLater(...selectors: string[]): void {
-  setTimeout(() => {
+  whenFocusIsLost(() => {
     for (const s of selectors) {
       const el = document.querySelector<HTMLElement>(s)
       if (el) return el.focus()
     }
-  }, 0)
+  })
 }
 
 /** Scrolls the conversation to the request a queued item started, and shows its task in the side panel. */
@@ -79,7 +80,7 @@ export function QueuePanel() {
     // The store holds new objects after the change, so the rows are matched by id.
     const near = rest.find((r) => items.findIndex((x) => x.id === r.id) > at) ?? rest.at(-1)
     if (near) focusLater(`[data-queue-remove="${near.id}"]`)
-    else window.dispatchEvent(new Event(FOCUS_EVENT))
+    else whenFocusIsLost(() => window.dispatchEvent(new Event(FOCUS_EVENT)))
   }
 
   const doStart = async (yes: boolean): Promise<void> => {

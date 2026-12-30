@@ -229,6 +229,20 @@ describe('the queue (S4, S8)', () => {
     await settle()
     expect(focused()).toBe(bin('b'))
   })
+
+  it('leaves the focus alone when the owner went on while the answer was on its way', async () => {
+    const three = [item('a', 'waiting'), item('b', 'waiting'), item('c', 'waiting')]
+    let answer = (): void => undefined
+    handlers['queue:remove'] = () => new Promise((r) => { answer = () => r({ projectPath: PROJECT.path, items: three.slice(1), state: 'idle' }) })
+    await queue(three)
+    await act(() => row('a').querySelector('[aria-label="Remove from the queue"]')!.click())
+    const elsewhere = row('c').querySelector('[aria-label="Move up"]')!
+    await act(() => elsewhere.focus())
+    await act(() => answer())
+    await settle()
+    expect(row('a')).toBeUndefined()
+    expect(focused()).toBe(elsewhere)
+  })
 })
 
 describe('the step list (S6)', () => {
@@ -296,6 +310,22 @@ describe('the projects list (S10)', () => {
     expect(focused()?.textContent).toContain('Two')
     await remove()
     expect(focused()?.getAttribute('placeholder')).toContain('Project name')
+  })
+
+  it('does not take the focus from a field the owner went to meanwhile', async () => {
+    let answer = (): void => undefined
+    handlers['projects:recent'] = () => [project('One'), project('Two')]
+    handlers['projects:forget'] = () => new Promise((r) => { answer = () => r([project('Two')]) })
+    await app()
+    const { Home } = await load('pages/Home.tsx')
+    await mount(h(Home))
+    await settle()
+    await press('Remove from this list (the folder is kept)')
+    const name = root.querySelectorAll('input').find((i) => i.getAttribute('placeholder')?.includes('Project name'))!
+    await act(() => name.focus())
+    await act(() => answer())
+    await settle()
+    expect(focused()).toBe(name)
   })
 })
 

@@ -5,6 +5,7 @@ import type { ProjectInfo } from '@shared/types'
 import { LogoWordmark } from '../components/Logo'
 import { Button, IconButton, Input } from '../components/ui'
 import { errorMessage, invoke } from '../lib/api'
+import { whenFocusIsLost } from '../lib/focus'
 import { relativeTime } from '../lib/format'
 import { isDarkTheme, useApp } from '../stores/app'
 import { useWorkspace } from '../stores/workspace'
@@ -45,11 +46,11 @@ export function Home() {
       (left) => {
         setRecent(left)
         // Its button went with it: the project that moved into its place, or the name field once none is left.
-        setTimeout(() => {
+        whenFocusIsLost(() => {
           const rows = list.current?.querySelectorAll<HTMLElement>('[data-project]')
           const next = rows?.length ? rows[Math.min(at, rows.length - 1)] : nameBox.current
           next?.focus()
-        }, 0)
+        })
       },
       (e) => toast.error(errorMessage(e))
     )
