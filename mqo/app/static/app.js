@@ -576,6 +576,11 @@ async function renderVast(v, force) {
       const b = e.target.closest('[data-destroy]');
       if (b) askDestroy(v, S.vast.instances.find((i) => String(i.id) === b.dataset.destroy));
     });
+    // A job link reached by keyboard comes out from under the held Destroy column (app.css): the browser leaves a
+    // control that is only covered where it is. Not for a click, which would move the link from under the pointer.
+    $('#vast-body', v).addEventListener('focusin', (e) => {
+      if (e.target.matches('[data-job]:focus-visible')) e.target.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    });
     force = true;
   }
   if (force || !S.vast || Date.now() - S.vastTimer > 15000) {
