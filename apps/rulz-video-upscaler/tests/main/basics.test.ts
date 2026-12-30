@@ -88,6 +88,11 @@ describe('the engine folder', () => {
     expect(await engineFolderIn(root)).toBe(join(root, 'RulZ Video Upscaler Engine'))
     put(join(root, 'state.json'))
     expect(await engineFolderIn(root)).toBe(root)
+    // An install that did not get to its end.
+    const begun = tempFolder()
+    put(join(begun, 'cache', 'x'))
+    put(join(begun, 'wangp-0a1b2c3', 'wgp.py'))
+    expect(await engineFolderIn(begun)).toBe(begun)
   })
 
   it('refuses long paths, the program folder, network drives and folders without write access', async () => {

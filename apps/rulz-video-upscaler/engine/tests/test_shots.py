@@ -11,6 +11,34 @@ def test_hard_cuts_are_found(video):
     assert shots.find_cuts(source) == ([0, 30, 70], source) and source.frames == 95
 
 
+def test_a_cut_between_dark_shots_is_found(tmp_path):
+    with media.Writer(tmp_path / "dark.mp4", 320, 180, 24.0, crf=6, preset="veryfast") as writer:
+        for index in range(60):
+            picture = np.full((180, 320, 3), 3, np.uint8)
+            lit = slice(20, 160) if index < 30 else slice(160, 300)
+            picture[:, lit] = 24
+            picture[100:110, 10 + index:20 + index] = 40
+            writer.write(picture)
+    assert shots.find_cuts(media.probe(tmp_path / "dark.mp4"))[0] == [0, 30]
+
+
+# Measured in a film trailer: the jump, the median and the most of the 6 before and of the 6 after, how bright it is
+# before and after.
+@pytest.mark.parametrize("jump, before, after, light, cut", [
+    (11.3, (0.3, 0.4), (0.2, 0.3), (14.0, 12.9), True),        # a dark shot to a dark shot
+    (8.7, (0, 0), (0, 0), (0.5, 8.8), True),                   # a title to the next one
+    (41.6, (6.1, 7.3), (2.7, 3.4), (37.9, 63.4), True),
+    (9.4, (8.8, 9.2), (1.2, 1.5), (123.7, 133.1), False),      # the end of a fade
+    (11.2, (8.3, 10.7), (3.0, 5.5), (103.3, 108.0), False),    # fast movement
+    (18.5, (14.3, 17.7), (14.0, 17.7), (109.1, 107.0), False),
+    (7.4, (3.7, 5.9), (3.0, 5.8), (53.5, 53.2), False),
+    (11.3, (0.3, 0.4), (0.2, 0.3), (90.0, 95.0), False),       # a word that appears in a still picture
+])
+def test_what_counts_as_a_cut(jump, before, after, light, cut):
+    six = [[middle] * 5 + [most] for middle, most in (before, after)]
+    assert shots.is_cut([0.0, *six[0], jump, *six[1]], [light[0]] * 7 + [light[1]] * 7, 7) is cut
+
+
 def test_a_steady_shot_has_no_cut(video):
     assert shots.find_cuts(media.probe(video((60,))))[0] == [0]
 

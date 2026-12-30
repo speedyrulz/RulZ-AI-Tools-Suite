@@ -4,6 +4,7 @@ import { promises as fs } from 'node:fs'
 import { basename, join } from 'node:path'
 import { UserError } from './errors'
 import { isAtOrInside } from './files'
+import { isInstallFolder } from './wangp/pins'
 
 /** Not the name of the app: its setup would install into a folder of that name, and an update empties the app's folder. */
 export const FOLDER_NAME = 'RulZ Video Upscaler Engine'
@@ -22,11 +23,12 @@ export async function mustBeWritable(folder: string, what: string): Promise<void
   await fs.rm(probe, { force: true }).catch(() => undefined)
 }
 
-/** The folder a drive or a filled folder leads to: the engine never mixes its files with others. */
+/** The folder a drive or a filled folder leads to: the engine never mixes its files with others. One that an install was begun in
+ * is the engine's own, so the next try finds what was downloaded. */
 export async function engineFolderIn(picked: string): Promise<string> {
   if (basename(picked).toLowerCase() === FOLDER_NAME.toLowerCase()) return picked
   const names: string[] = await fs.readdir(picked).catch(() => [])
-  return names.length === 0 || names.includes('state.json') ? picked : join(picked, FOLDER_NAME)
+  return names.length === 0 || names.includes('state.json') || names.some(isInstallFolder) ? picked : join(picked, FOLDER_NAME)
 }
 
 export interface EngineFolderRules {

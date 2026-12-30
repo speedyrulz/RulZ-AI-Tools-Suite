@@ -9,6 +9,7 @@ from ..errors import UserError
 
 MIN_SHOT = 17  # frames: shorter than this is not a shot (a flash, a glitch) and the model needs a few frames anyway
 SMALL = (48, 27)
+CUT, DARK_CUT = 14, 8  # how much the small pictures change at a cut, of 255; dark shots differ less
 # LTX counts time in seconds and knows clips of 24 to 30 pictures per second. A shot of another speed is handed over as
 # if it had one of these; every picture stays, and the finished video gets the original's speed back.
 SLOWEST, FASTEST = 24.0, 30.0
@@ -37,27 +38,31 @@ def shots_of(cuts, total):
     return [(start, (cuts[index + 1] if index + 1 < len(cuts) else total)) for index, start in enumerate(cuts)]
 
 
+def is_cut(jumps, light, index):
+    """jumps: how much every picture differs from the one before. light: how bright every picture is. A small jump is only a
+    cut between dark pictures, and when it stands out clearly: a subtitle, or the end of a fade, is none."""
+    jump, around = jumps[index], jumps[max(index - 6, 1):index] + jumps[index + 1:index + 7]
+    if jump < CUT and (jump < DARK_CUT or jump < (light[index - 1] + light[index]) / 4 or jump < 2 * max(around, default=0)):
+        return False
+    return not around or (jump >= max(around) and jump > 2.5 * float(np.median(around)) + 4)
+
+
 def find_cuts(clip, check=lambda: None):
     """(cuts, the clip as it really is). A cut is a picture that differs from the one before far more than its neighbours do:
     a hard cut. Slow fades are not found; the person adds those by hand."""
-    jumps, before = [], None
+    jumps, light, before = [], [], None
 
     def see(small):
         nonlocal before
         small = small.astype(np.float32)
         jumps.append(0.0 if before is None else float(np.abs(small - before).mean()))
+        light.append(float(small.mean()))
         before = small
         check()
 
     clip, shown = media.look(clip, see=see, size=SMALL)
-    cuts = []
-    for index in range(1, len(jumps)):
-        jump = jumps[index]
-        if jump < 14:
-            continue
-        around = jumps[max(index - 6, 1):index] + jumps[index + 1:index + 7]
-        if not around or (jump >= max(around) and jump > 2.5 * float(np.median(around)) + 4):
-            cuts.append(int(np.searchsorted(shown, index)))  # the first frame that shows this picture
+    # searchsorted: the first frame that shows this picture
+    cuts = [int(np.searchsorted(shown, index)) for index in range(1, len(jumps)) if is_cut(jumps, light, index)]
     return clean_cuts(cuts, clip.frames), clip
 
 

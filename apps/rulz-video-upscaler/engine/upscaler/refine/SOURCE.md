@@ -9,7 +9,7 @@ The "Morpho" part of [crisalida-studio](https://github.com/Arturogpj/crisalida-s
 | `hdr_two_phase.py` | `refine/hdr_two_phase.py` | The sampler call and the guides were written again |
 | `areas.py` | `refine/area_refine.py`, `refine/tile_prompts_ui.py` | Boxes, soft edges and photos as they were; reading and writing videos moved to `../media.py`, with exact colours |
 | `recipes.py` | `refine/tile_prompts_ui.py`, `refine/area_refine.py` | Same settings, seed and sizes. The frame rate of the clip is kept instead of 24, and a box's words are cleaned |
-| `shots.py` | `refine/shots.py` | Same cut finder. Shots of any speed; shots left out are read from the original instead of being cut |
+| `shots.py` | `refine/shots.py` | The cut finder also finds cuts between dark shots. Shots of any speed; shots left out are read from the original instead of being cut |
 
 `../job.py` does what `refine/runner.py` did, without the page, the finish steps and TaoMate.
 
