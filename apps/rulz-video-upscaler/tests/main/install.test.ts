@@ -7,7 +7,7 @@ import { Installer, readInstalled, stateFile, Stopped, uvProblem, type Installer
 import { Setup, type Pins } from '../../src/main/wangp/pins'
 import { Runner, type Run } from '../../src/main/wangp/run'
 import { placesFor } from '../../src/main/wangp/steps'
-import { CARD, ENGINE_CODE, installInto, pcWith, put, ran, startApp, tempFolder, TRIED, until } from './helpers'
+import { CARD, clip, ENGINE_CODE, installInto, pcWith, put, ran, startApp, tempFolder, TRIED, until } from './helpers'
 
 vi.mock('../../src/main/files', async (load) => ({ ...(await load<typeof import('../../src/main/files')>()), freeBytes: async () => 500e9 }))
 
@@ -31,8 +31,8 @@ interface Bench {
   progress: InstallProgress[]
   lines: string[]
   stop: AbortController
-  /** Turns a step into a failure: its name -> what it does instead. */
-  instead: Map<string, () => unknown>
+  /** Turns a step into a failure: its name -> what it does instead. An unzip gets its folder. */
+  instead: Map<string, (folder?: string) => unknown>
   installer: Installer
   install: (generation?: '20' | '30' | '40' | '50') => ReturnType<Installer['install']>
 }
@@ -71,7 +71,7 @@ function bench(change?: (pins: Pins) => void): Bench {
     if (name === 'uv') put(placesFor(engineDir, 'x', setup.pins.uv.version).uv.replace(join(engineDir, 'uv', setup.pins.uv.version), folder))
     if (name === 'ffmpeg') for (const f of ['bin/ffmpeg.exe', 'bin/ffprobe.exe', 'bin/ffplay.exe', 'LICENSE']) put(join(folder, f))
     if (name === 'wangp') for (const f of setup.pins.wangp.files) put(join(folder, f), f === 'wgp.py' ? `WanGP_version = "${setup.pins.wangp.version}"` : '{}')
-    instead.get(`unzip ${name}`)?.()
+    instead.get(`unzip ${name}`)?.(folder)
   }
   const installer = new Installer({ setup, run, fetch: fetcher, unzip })
   const b: Bench = {
@@ -156,6 +156,20 @@ describe('an install', () => {
     expect(readInstalled(b.engineDir)).not.toBeNull()
   })
 
+  it('that is repaired stays as it was when WanGP cannot be downloaded again', async () => {
+    const b = bench()
+    const { installed } = await b.install()
+    const root = join(b.engineDir, installed.dir)
+    rmSync(join(root, b.setup.pins.wangp.files.find((f) => f !== 'wgp.py')!))
+    b.instead.set('get wangp', () => Promise.reject(new TypeError('fetch failed')))
+    await expect(b.install()).rejects.toThrow(/connection to codeload.github.com was lost/)
+    expect(readInstalled(b.engineDir)).toEqual(installed)
+    expect(existsSync(join(root, 'wgp.py')) && existsSync(placesFor(b.engineDir, installed.dir, b.setup.pins.uv.version).python)).toBe(true)
+    b.instead.clear()
+    await b.install()
+    expect(readInstalled(b.engineDir)).toEqual(installed)
+  })
+
   it.each(['get uv', 'get wangp', 'venv', 'torch', 'kernels-30', 'check'])('can be stopped at: %s', async (step) => {
     const b = bench()
     b.instead.set(step, () => b.stop.abort())
@@ -176,7 +190,7 @@ describe('an install', () => {
     await expect(refused.install()).rejects.toThrow('WanGP could not be downloaded: codeload.github.com answered 503. Try again later.')
 
     const other = bench()
-    other.instead.set('unzip wangp', () => writeFileSync(join(other.engineDir, other.setup.folderFor('40'), 'wgp.py'), 'WanGP_version = "30.0"'))
+    other.instead.set('unzip wangp', (folder) => writeFileSync(join(folder!, 'wgp.py'), 'WanGP_version = "30.0"'))
     await expect(other.install()).rejects.toThrow(/not version 24\.11 or not complete/)
 
     const offline = bench()
@@ -245,6 +259,33 @@ describe('installing from the engine page', () => {
     expect(a.state().engine).toMatchObject({ status: 'missing', install: null, outcome: { ok: false, message: expect.stringMatching(/^Stopped\./) } })
     expect(a.app.busy).toBeNull()
     expect(a.used).toEqual([['keepAwake', 'install true'], ['keepAwake', 'install false']])
+  })
+
+  it('starts no engine from the folder that is being repaired', async () => {
+    const root = tempFolder()
+    installInto(join(root, 'engine'), { device: null })
+    put(join(root, 'data', 'settings.json'), JSON.stringify({ licences: { ltx: null, wangp: '2.0' } }))
+    const hang = (async (_url: string, { signal }: { signal: AbortSignal }) => new Promise((_done, failed) => signal.addEventListener('abort', () => failed(signal.reason)))) as unknown as typeof fetch
+    const a = await startApp({ root, deps: { fetch: hang } })
+    expect(a.state().engine.status).toBe('broken')
+    expect((await a.call('install')).ok).toBe(true)
+    for (const call of [a.call('openDropped', clip(root)), a.call('measureParts')]) expect((await call).message).toMatch(/being installed\. Try again when that is done/)
+    expect(a.app.host.running).toBe(false)
+    await a.call('cancelInstall')
+    await until(() => a.state().engine.outcome)
+    expect(a.state().engine).toMatchObject({ status: 'broken', outcome: { ok: false, message: 'Stopped. WanGP 24.11 stays as it was.' } })
+  })
+
+  it('says what is wrong with the folder in words', async () => {
+    const a = await startApp({ bare: true })
+    put(join(a.root, 'engine'), 'a file where the folder should be')
+    expect((await a.call('install')).ok).toBe(true)
+    await until(() => a.state().engine.outcome)
+    expect(a.state().engine.outcome!.message).toMatch(/^The engine could not be installed: /)
+
+    const away = await startApp({ bare: true, deps: { platform: 'win32', folders: { outputDir: 'Z:\\out', engineDir: 'Z:\\RulZ Video Upscaler Engine' } } })
+    expect(away.state().engine).toMatchObject({ status: 'broken', problem: 'The drive Z:\\ with the engine folder is not there. Connect it and check again, or choose another engine folder.' })
+    expect((await away.call('install')).message).toMatch(/The drive Z:/)
   })
 
   it('leaves the old version in use when it fails', async () => {

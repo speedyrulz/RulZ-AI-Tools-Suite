@@ -2,7 +2,7 @@
 // project as it was at the start, so the person can close the source or open another one meanwhile.
 import { promises as fs } from 'node:fs'
 import { basename } from 'node:path'
-import { cleanCuts } from '@shared/geometry'
+import { cleanCuts, HDR_LONGEST } from '@shared/geometry'
 import type { Download, Job, JobState, Project, SourceInfo } from '@shared/types'
 import type { EngineControl } from './engine/control'
 import { explainExit } from './engine/failure'
@@ -113,7 +113,8 @@ export class Jobs {
     if (project.mode === 'objects' && project.boxes.length === 0) throw new UserError('Refine objects needs at least one box. Draw a box around what should become sharper, then start again.')
     if (project.mode === 'hdr' && info.kind === 'image') throw new UserError('HDR works with videos only. Choose Upscale for a picture.')
     if (project.mode === 'hdr' && info.hdr) throw new UserError('This video is HDR already. Choose Upscale.')
-    if (cuts.every((c) => project.skipped.includes(c))) throw new UserError('Every shot is left out, so there is nothing to render. Switch at least one shot on.')
+    if (project.mode === 'hdr' && info.frames > HDR_LONGEST) throw new UserError(`HDR takes videos of up to ${HDR_LONGEST} frames, and this one has ${info.frames}. Shorten it in another program first.`)
+    if (project.mode !== 'hdr' && cuts.every((c) => project.skipped.includes(c))) throw new UserError('Every shot is left out, so there is nothing to render. Switch at least one shot on.')
 
     let finish: () => void = () => undefined
     const over = new Promise<void>((done) => (finish = done))
@@ -225,7 +226,7 @@ export class Jobs {
           seconds: Math.round(now.elapsed ?? 0),
           files,
           playable: given.playable !== false,
-          before: { name: info.name, path: compare === info.path ? (work.copy ?? compare) : compare },
+          before: { name: info.name, path: compare === info.path ? (work.copy ?? compare) : compare, source: info.path },
           spots: cleanSpots(given.spots),
           note
         },
@@ -236,7 +237,7 @@ export class Jobs {
       console.error('RulZ Video Upscaler: the results could not be saved:', e)
     }
     this.d.store.update({ results: this.d.results.view() })
-    this.d.engine.modelsAreThere()
+    this.d.engine.modelsAreThere(project.mode)
     this.close({ ...now, state: 'done', progress: 1, left: null, download: null, resultId: id, note }, true)
   }
 

@@ -32,6 +32,25 @@ def test_memory_profile(ram, vram, profile):
     assert wangp.memory_profile(ram, vram) == profile
 
 
+def test_loras_the_person_has_are_lent_to_the_own_folder(tmp_path, monkeypatch):
+    theirs, ours = tmp_path / "theirs", tmp_path / "ours"
+    (theirs / "ltx2").mkdir(parents=True)
+    ours.mkdir()
+    link = wangp.Wangp(loras=str(ours), shared_loras=str(theirs))
+    link.wgp = SimpleNamespace(get_lora_dir=lambda model: str(ours / "ltx2"), get_lora_local_path=lambda folder, url: os.path.join(folder, os.path.basename(url)))
+    assert not link._lora_file(recipes.REFINE_LORA).exists()  # nobody has it: it is downloaded
+    for url in (recipes.REFINE_LORA, recipes.HDR_LORA):
+        (theirs / "ltx2" / os.path.basename(url)).write_text(url)
+    lent = link._lora_file(recipes.REFINE_LORA)
+    assert lent.parent == ours / "ltx2" and lent.samefile(theirs / "ltx2" / lent.name)
+
+    def another_drive(*args):
+        raise OSError("another drive")
+    monkeypatch.setattr(os, "link", another_drive)
+    copied = link._lora_file(recipes.HDR_LORA)
+    assert copied.read_text() == recipes.HDR_LORA and os.listdir(ours / "ltx2").count(copied.name) == 1 and len(os.listdir(ours / "ltx2")) == 2
+
+
 def test_folders_of_others_are_only_read(tmp_path):
     """In its own process, because the protection stays on."""
     theirs, ours = tmp_path / "theirs", tmp_path / "ours"
@@ -58,6 +77,37 @@ os.remove(j(ours, "b")); shutil.move(j(ours, "c"), j(ours, "moved")); shutil.rmt
     shutil.rmtree(theirs)
 
 
+def test_the_apps_own_folders_may_lie_inside_a_folder_that_is_only_read(tmp_path):
+    """Someone who picks the WanGP folder, or one around it, for the engine and for the results."""
+    theirs = tmp_path / "Wan2GP"
+    ours, results = theirs / "Engine", theirs / "results"
+    for folder in (theirs / "ckpts", ours / "models", ours / "work" / "wangp", results):
+        folder.mkdir(parents=True)
+    for file in (theirs / "ckpts" / "old", ours / "models" / "new.incomplete", ours / "work" / "wangp" / "made.mp4"):
+        file.write_text("x")
+    code = """
+import os, shutil, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import numpy as np
+from upscaler import job, media, wangp
+from upscaler.work import Work
+theirs = Path(sys.argv[2])
+ours = theirs / "Engine"
+work = Work(ours / "work")
+wangp.protect([theirs], own=(ours / "models", work.folder))
+os.remove(theirs / "ckpts" / "old"); shutil.rmtree(theirs / "ckpts"); shutil.rmtree(theirs)
+shutil.move(ours / "models" / "new.incomplete", ours / "models" / "new")
+work.keep(work.path("wangp", "made.mp4"), "part")
+job.can_write(theirs / "results")
+media.save_image(np.zeros((16, 16, 3), np.uint8), theirs / "results" / "a.png")
+"""
+    done = subprocess.run([sys.executable, "-I", "-B", "-c", code, str(ENGINE), str(theirs)], capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    files = sorted(file.relative_to(theirs).as_posix() for file in theirs.rglob("*") if file.is_file())
+    assert files == ["Engine/models/new", "Engine/work/parts/part.mp4", "ckpts/old", "results/a.png"]
+
+
 def test_a_wangp_that_changed_is_noticed():
     missing = wangp.problems({"wgp": SimpleNamespace(server_config={}, generate_media=lambda fps: fps)})
     assert "wgp.release_model" in missing and "shared.api.WanGPSession" in missing
@@ -66,13 +116,19 @@ def test_a_wangp_that_changed_is_noticed():
 
 @pytest.mark.parametrize("said, told", [
     ("CUDA out of memory. Tried to allocate 2 GiB", "graphics card ran out"), ("not enough VRAM", "graphics card ran out"),
-    ("Your RAM is full", "ran out of memory (RAM)"), ("Unable to download x", "could not be downloaded"),
+    ("Your RAM is full", "ran out of memory (RAM)"), ("[enforce fail] DefaultCPUAllocator: not enough memory: you tried to allocate 6 bytes", "ran out of memory (RAM)"),
+    ("Unable to allocate 11.6 GiB for an array with shape (993, 1088)", "ran out of memory (RAM)"), ("Unable to download x", "could not be downloaded"),
     ("Something\nwith lines", "WanGP stopped with an error: Something. The log"), ("", "no reason given"),
     ("\"The generation has encountered an error (ValueError in a.py:5 b): 'Bad (very) shape'. The full traceback is in the WanGP console.\"",
      "WanGP stopped with an error: Bad (very) shape. The log on the Engine page"),
 ])
 def test_errors_say_what_to_do(said, told):
     assert told in wangp.plain_error(said)
+
+
+def test_hdr_is_not_told_to_cut_a_shot():
+    for said in ("CUDA out of memory", "Your RAM is full"):
+        assert "shot" in wangp.plain_error(said) and "shot" not in wangp.plain_error(said, hdr=True)
 
 
 @pytest.mark.parametrize("text, words", [

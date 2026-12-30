@@ -26,6 +26,7 @@ ul { padding: 0; list-style: none; }
 .vu-skip:focus { transform: none; }
 
 /* ---------- the frame ---------- */
+:root { --panel-width: 372px; }
 #root { height: 100vh; display: grid; grid-template-columns: var(--rail-width-collapsed) minmax(0, 1fr); }
 .vu-rail { min-height: 0; position: relative; z-index: 30; }
 .vu-rail .rz-rail { height: 100%; }
@@ -80,14 +81,15 @@ ul { padding: 0; list-style: none; }
 .vu-option[aria-checked="true"] .vu-option__text { color: var(--body); }
 
 /* ---------- Upscale, with a file open ---------- */
-.vu-work { height: 100%; display: grid; grid-template-columns: minmax(0, 1fr) 372px; }
+.vu-work { height: 100%; display: grid; grid-template-columns: minmax(0, 1fr) var(--panel-width); }
 .vu-main { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; min-height: 0; padding: var(--space-3) var(--space-4) var(--space-3); }
 .vu-head { display: flex; align-items: center; gap: var(--space-2); flex: none; min-height: 48px; }
 .vu-head__name { font: var(--text-comfortable-label); color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .vu-head__facts { font: var(--text-caption); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
 
 .vu-stage { position: relative; flex: 1 1 0; min-height: 120px; overflow: hidden; border-radius: var(--radius-lg); background: var(--media-bg); }
-.vu-pic { position: absolute; touch-action: none; user-select: none; }
+.vu-pic { --edge: color-mix(in srgb, var(--bg) 85%, transparent); position: absolute; touch-action: none; user-select: none; }
+[data-theme="light"] .vu-pic { --edge: color-mix(in srgb, var(--text) 75%, transparent); }
 .vu-pic.is-adding, .vu-pic.is-adding .vu-box { cursor: crosshair; }
 .vu-pic.is-move, .vu-pic.is-move .vu-box { cursor: grabbing; }
 .vu-media { position: absolute; inset: 0; display: block; width: 100%; height: 100%; object-fit: fill; }
@@ -95,10 +97,10 @@ ul { padding: 0; list-style: none; }
 .vu-tag { padding: var(--space-1) var(--space-3); border-radius: var(--radius-md); background: color-mix(in srgb, var(--panel) 88%, transparent); color: var(--text); font: var(--text-ui); }
 .vu-tag--strong { background: var(--accent); color: var(--accent-fg); font-weight: 600; }
 
-/* White with a dark edge, so a box shows on any picture; the chosen one is red. */
-.vu-box { position: absolute; border: 2px solid var(--accent-fg); border-radius: 2px; box-shadow: 0 0 0 1px var(--shadow), inset 0 0 0 1px var(--shadow); cursor: grab; }
+/* White with a dark edge in both themes, so a box shows on any picture; the chosen one is red. */
+.vu-box { position: absolute; border: 2px solid var(--accent-fg); border-radius: 2px; box-shadow: 0 0 0 1px var(--edge), inset 0 0 0 1px var(--edge); cursor: grab; }
 .vu-box.is-chosen { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent-fg), inset 0 0 0 1px var(--accent-fg); z-index: 1; }
-.vu-box:focus-visible { outline: 2px solid var(--accent-fg); outline-offset: 3px; }
+.vu-box:focus-visible { outline: 2px solid var(--accent-fg); outline-offset: 3px; box-shadow: 0 0 0 7px var(--edge), inset 0 0 0 1px var(--edge); }
 .vu-box__name { position: absolute; left: -2px; bottom: calc(100% + 4px); display: flex; align-items: center; gap: var(--space-1\.5); max-width: max(100%, 160px); padding: 0 var(--space-2); border-radius: var(--radius-sm); background: var(--panel); color: var(--text); font: var(--text-caption); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .vu-box__name.is-inside { bottom: auto; top: 4px; left: 4px; }
 .vu-box__corner { position: absolute; width: 14px; height: 14px; border: 2px solid var(--accent); border-radius: 3px; background: var(--accent-fg); }
@@ -300,15 +302,19 @@ ul { padding: 0; list-style: none; }
 .vu-set + .vu-set { padding-top: var(--space-4); border-top: 1px solid var(--border); }
 .vu-set .vu-folder { width: 100%; }
 .vu-log { margin: 0; padding: var(--space-3); border-radius: var(--radius-lg); background: var(--code-bg); color: var(--body); font: var(--text-code); white-space: pre-wrap; overflow-wrap: anywhere; overflow: auto; height: min(56vh, 560px); }
-.vu-toasts { position: fixed; left: calc(var(--rail-width-collapsed) + var(--space-4)); bottom: var(--space-4); z-index: 120; display: flex; flex-direction: column; gap: var(--space-2); }
+.vu-toasts { position: fixed; right: var(--space-6); bottom: var(--space-6); z-index: 120; display: flex; flex-direction: column; align-items: flex-end; gap: var(--space-2); }
+/* Over the picture where there is one, as everything around it has buttons. */
+body:has(.vu-work) .vu-toasts { left: var(--rail-width-collapsed); right: var(--panel-width); top: 88px; bottom: auto; align-items: center; pointer-events: none; }
+body:has(.vu-compare) .vu-toasts { left: var(--rail-width-collapsed); right: 0; top: 144px; bottom: auto; align-items: center; pointer-events: none; }
+.vu-toasts > * { pointer-events: auto; }
 
 @media (max-width: 1180px) {
-  .vu-work { grid-template-columns: minmax(0, 1fr) 360px; }
+  :root { --panel-width: 360px; }
   .vu-time--frame { display: none; }
   .vu-page { padding-inline: var(--space-6); }
 }
 @media (min-width: 1700px) {
-  .vu-work { grid-template-columns: minmax(0, 1fr) 420px; }
+  :root { --panel-width: 420px; }
   .vu-shot { width: 152px; }
 }
 /* a low window: the picture gets the room */

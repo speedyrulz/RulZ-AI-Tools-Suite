@@ -3,6 +3,8 @@
 import type { Box, SizeId } from './types'
 
 export const MIN_SHOT = 17
+/** The most frames an HDR render takes (engine/upscaler/job.py). */
+export const HDR_LONGEST = 2993
 export const SIZES: Record<SizeId, { label: string; width: number; height: number }> = {
   fullhd: { label: 'Full HD', width: 1920, height: 1088 },
   '2k': { label: '2K', width: 2048, height: 1152 }

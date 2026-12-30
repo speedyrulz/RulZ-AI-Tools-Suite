@@ -32,7 +32,7 @@ class StandIn:
         return "24.11"
 
     def missing_models(self):
-        return [("ltx-2.5.safetensors", 23_000_000_000), ("refine.safetensors", None)]
+        return [("ltx-2.5.safetensors", 23_000_000_000), ("refine.safetensors", None)], [("hdr.safetensors", 1_310_000_000)]
 
     def release(self):
         self.held = False
@@ -58,7 +58,9 @@ class StandIn:
         on_download(None)
         windows = recipes.passes(guide.frames)
         for window in range(1, windows + 1):
-            for percent, words in ((10, "Loading Model"), (18, "Encoding Prompt"), (40, "Denoising First Pass"), (80, "Denoising Second Pass"), (90, "VAE Decoding")):
+            passes = [(40, "Denoising")] if settings["guidance_phases"] == 1 else [
+                (20, "Denoising First Phase"), (76, "Denoising First Phase"), (95, "VAE Decoding"), (20, "Denoising Second Phase"), (63, "Denoising Second Phase")]
+            for percent, words in ((10, "Loading Model"), (18, "Encoding Prompt"), *passes, (95, "VAE Decoding")):  # as WanGP 24.11 counts
                 if stopping():
                     raise Stopped()
                 time.sleep(self.step)
@@ -92,7 +94,7 @@ def main():
     sys.argv[1:] = rest
     from upscaler import wangp
 
-    def instead(folder, config, models, loras, shared, output):
+    def instead(folder, config, models, loras, shared, output, shared_loras=None, work=None):
         return StandIn(output, own.shrink, own.step)
     wangp.Wangp = instead
     service.main()

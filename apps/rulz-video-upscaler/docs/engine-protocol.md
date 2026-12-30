@@ -5,7 +5,7 @@ Everything the engine or WanGP prints goes to the error output, which the app ke
 
 ```
 <python> -I -u -X utf8 <engine>/service.py --work <folder>
-         [--wangp <folder> --config <folder> --models <folder> --loras <folder> [--shared-models <folder>]...]
+         [--wangp <folder> --config <folder> --models <folder> --loras <folder> [--shared-models <folder>]... [--shared-loras <folder>]]
 ```
 
 - `--work`: where kept parts, cut shots, small pictures and previews go. Made when missing.
@@ -14,6 +14,8 @@ Everything the engine or WanGP prints goes to the error output, which the app ke
 - `--models`: where model files are looked for first and where missing ones are downloaded to. `--loras`: the same for LoRAs.
 - `--shared-models`: more folders to find models in, for example those of a WanGP the person has. WanGP tidies up old model
   files when it starts; the engine keeps it from doing that in these folders.
+- `--shared-loras`: the LoRA folder of a WanGP the person has. The engine links the LoRAs it needs from there into `--loras`
+  (or copies them, from another drive), because WanGP also writes next to the LoRAs it uses.
 
 The app chooses the graphics card with `CUDA_VISIBLE_DEVICES` (nvidia-smi's index, with `CUDA_DEVICE_ORDER=PCI_BUS_ID`).
 
@@ -43,11 +45,12 @@ A command is `{"id":n,"cmd":"...", ...}`. Commands that look at a video run besi
 | Command | Fields | Result |
 | --- | --- | --- |
 | `open` | `path` | `source`, see below |
-| `cuts` | `path` | `{"cuts":[0,120],"frames":240}`: first frame of every shot, always starting with 0. Kept, so asking again is quick |
+| `cuts` | `path` (a video) | `{"cuts":[0,120],"frames":240,"fps":24.0,"start":0.0,"seconds":10.0}`: first frame of every shot, always starting with 0, and the clock of the video, now that all of it was read. Kept, so asking again is quick |
 | `thumbs` | `path`, `frames`, `width` | `{"files":[...]}`: one JPEG path per frame asked for, `null` where it could not be read |
-| `preview` | `path` | `{"file":"..."}`: a small H.264 copy with the same frames, for files the window cannot play |
+| `preview` | `path` | `{"file":"..."}`: a small H.264 copy with the same pictures at the same times, for files the window cannot play |
+| `forget` | `path` | `{}`: nobody waits for the `cuts` and the `preview` of this file any more. Those that run or wait are ended and answer with an error |
 | `warm` | | `{"version":"24.11"}`: loads WanGP. Slow the first time |
-| `models` | | loads WanGP, then `{"state":"missing|partial|ready","missing":[{"name":"...","bytes":n|null}]}` |
+| `models` | | loads WanGP, then `{"state":"missing|partial|ready","missing":[{"name":"...","bytes":n|null}],"hdr":[...]}`. `hdr`: what only an HDR render downloads; it does not count for `state` |
 | `start` | `job` | `{"job":"<id>"}`; the rest comes as events |
 | `stop` | | `{"stopping":true|false}` |
 | `release` | | gives the graphics memory back: `{"held":false}`. `busy` while a render runs |
@@ -58,11 +61,17 @@ A command is `{"id":n,"cmd":"...", ...}`. Commands that look at a video run besi
 
 ```json
 {"path":"C:\\clips\\a.mp4","name":"a.mp4","kind":"video","width":1280,"height":720,"frames":240,"fps":24.0,
- "seconds":10.0,"audio":true,"hdr":false,"playable":true,"bytes":1234567,"stamp":"a.mp4|1234567|1767100000"}
+ "start":0.0,"seconds":10.0,"counted":false,"audio":true,"hdr":false,"playable":true,"bytes":1234567,
+ "stamp":"a.mp4|1234567|1767100000"}
 ```
 
-`kind` is `video` or `image` (then `frames` is 1). `frames` is what the file says about itself until
-`cuts` counted them; from then on it is the counted number. `playable` says whether the window can play the file itself.
+`kind` is `video` or `image` (then `frames` is 1). `playable` says whether the window can play the file itself.
+
+`frames`, `fps`, `start` and `seconds` are the video's clock. A file is often wrong about them, so `open` goes by the first
+pictures and `cuts` by all of them; `counted` tells whether that happened already. `start` is when the first frame is shown, in
+seconds: the sound can start earlier. Frame *n* is the picture that is on the screen in the middle of its time, at
+`start + (n + 0.5) / fps`. For a video whose frame rate changes, `fps` is its usual rate, and a picture that stands longer counts
+as several frames. All commands, boxes and cuts count frames this way.
 
 ### job (in `start`)
 

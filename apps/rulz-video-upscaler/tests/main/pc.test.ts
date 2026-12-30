@@ -61,15 +61,15 @@ describe('what the PC needs', () => {
     expect(failing({ card: { ...card, driver: '579.99' } })).toEqual(['fail driver'])
     expect(failing({ card: { ...card, driver: '' } })).toEqual(['fail driver'])
     expect(failing({ pickedIsGone: true })).toEqual(['warn gpu'])
-    expect(failing({ freeBytes: 19e9 })).toEqual(['fail space'])
-    expect(failing({ freeBytes: 64e9 })).toEqual(['warn space'])
+    expect(failing({ freeBytes: 11e9 })).toEqual(['fail space'])
+    expect(failing({ freeBytes: 54e9 })).toEqual(['warn space'])
     expect(failing({ engineDir: `D:\\${'x'.repeat(97)}` })).toEqual(['fail path'])
     expect(failing({ missingRuntime: ['msvcp140.dll'] })).toEqual(['fail vcredist'])
   })
 
   it('no longer asks for the space of the program once it is installed', () => {
-    expect(failing({ freeBytes: 15e9, installed: true })).toEqual([])
-    expect(failing({ freeBytes: 15e9, ownCopy: false })).toEqual([])
+    expect(failing({ freeBytes: 10e9, installed: true })).toEqual([])
+    expect(failing({ freeBytes: 10e9, ownCopy: false })).toEqual([])
     expect(failing({ freeBytes: 3e9, installed: true })).toEqual(['warn space'])
   })
 

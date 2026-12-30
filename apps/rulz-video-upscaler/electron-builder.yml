@@ -20,6 +20,8 @@ extraResources:
       - '!setup/make_lock.py'
       - '!**/__pycache__/**'
       - '!**/*.pyc'
+  - from: LICENSE
+    to: LICENSE.txt
   - from: THIRD_PARTY_NOTICES.md
     to: THIRD_PARTY_NOTICES.md
 win:

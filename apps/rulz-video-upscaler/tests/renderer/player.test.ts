@@ -141,6 +141,26 @@ describe('the frame on the stage', () => {
     player.seek(100)
     expect(player.getState().frame).toBe(19)
   })
+  it('knows that the picture can start after the sound', () => {
+    player.open(300, 30, 0.8)
+    player.seek(30)
+    expect(video.searches.at(-1)).toBeCloseTo(0.8 + 30.5 / 30)
+    video.found()
+    player.play()
+    video.show(0.8 + 45 / 30)
+    expect(player.getState().frame).toBe(45)
+    video.show(0.2) // still black
+    expect(player.getState().frame).toBe(0)
+  })
+  it('stays inside when the frames of the file are counted anew', () => {
+    player.seek(140)
+    player.resize(144, 24)
+    expect(player.getState().frame).toBe(140)
+    player.resize(130, 24)
+    expect(player.getState().frame).toBe(129)
+    player.seek(9999)
+    expect(player.getState().frame).toBe(129)
+  })
   it('keeps the sound off for the next video', () => {
     player.setMuted(true)
     const other = new Video()

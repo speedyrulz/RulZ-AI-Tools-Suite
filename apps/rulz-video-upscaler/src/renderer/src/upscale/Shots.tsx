@@ -5,6 +5,7 @@ import type { Shot } from '@shared/geometry'
 import type { OpenSource, Project } from '@shared/types'
 import { useFromFrame } from '../hooks'
 import { countText, lengthText } from '../lib/format'
+import { usesShots } from '../lib/jobtext'
 import { isIncluded, pictureFrame, shotAt } from '../lib/shots'
 import type { Store } from '../store'
 
@@ -17,7 +18,8 @@ export function Shots(props: { store: Store; source: OpenSource; project: Projec
     const item = list.current?.children[current] as HTMLElement | undefined
     item?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
   }, [current])
-  const out = shots.filter((s) => !isIncluded(project, s)).length
+  const choose = usesShots(project.mode)
+  const out = choose ? shots.filter((s) => !isIncluded(project, s)).length : 0
   const several = shots.length > 1
   const title = looking ? 'Looking for the cuts' : several ? `${countText(shots.length, 'shot')}${out > 0 ? `, ${out} left out` : ''}` : 'One shot'
   return (
@@ -33,16 +35,18 @@ export function Shots(props: { store: Store; source: OpenSource; project: Projec
         <ul className="vu-shots__list" ref={list}>
           {shots.map((shot, i) => {
             const picture = thumbs[pictureFrame(shot)]
-            const on = isIncluded(project, shot)
+            const on = !choose || isIncluded(project, shot)
             return (
               <li key={shot.start} className={`vu-shot${on ? '' : ' is-out'}`} aria-current={i === current ? 'true' : undefined}>
                 <button type="button" className="vu-shot__go" aria-label={`Shot ${i + 1}, ${lengthText((shot.end - shot.start) / info.fps)}. Go to it.`} onClick={() => store.player.seek(shot.start)}>
                   <span className="vu-shot__pic">{picture && <img src={picture} alt="" draggable={false} />}</span>
                   <span className="vu-shot__text"><b>{i + 1}</b><span>{lengthText((shot.end - shot.start) / info.fps)}</span></span>
                 </button>
-                <button type="button" role="checkbox" className="rz-check__box vu-shot__tick" aria-checked={on} aria-label={`Render shot ${i + 1}`} title={on ? 'Leave this shot out' : 'Render this shot'} onClick={() => store.toggleShot(shot.start)}>
-                  {on && <Check className="rz-icon" aria-hidden />}
-                </button>
+                {choose && (
+                  <button type="button" role="checkbox" className="rz-check__box vu-shot__tick" aria-checked={on} aria-label={`Render shot ${i + 1}`} title={on ? 'Leave this shot out' : 'Render this shot'} onClick={() => store.toggleShot(shot.start)}>
+                    {on && <Check className="rz-icon" aria-hidden />}
+                  </button>
+                )}
               </li>
             )
           })}

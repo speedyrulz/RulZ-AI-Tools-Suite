@@ -2,7 +2,7 @@
 import type { Answer, Api, AppState, Box, EngineState, Job, OpenSource, Project, Result, SourceInfo } from '@shared/types'
 
 export const info = (more: Partial<SourceInfo> = {}): SourceInfo => ({
-  path: 'C:\\Videos\\clip.mp4', name: 'clip.mp4', kind: 'video', width: 1280, height: 720, frames: 144, fps: 24, seconds: 6, audio: true, hdr: false, playable: true, bytes: 2e6, stamp: 'clip-1', ...more
+  path: 'C:\\Videos\\clip.mp4', name: 'clip.mp4', kind: 'video', width: 1280, height: 720, frames: 144, fps: 24, start: 0, seconds: 6, counted: true, audio: true, hdr: false, playable: true, bytes: 2e6, stamp: 'clip-1', ...more
 })
 
 export const picture = (more: Partial<SourceInfo> = {}): SourceInfo => info({ name: 'photo.png', kind: 'image', frames: 1, fps: 0, seconds: 0, audio: false, stamp: 'photo-1', ...more })
@@ -12,7 +12,7 @@ export const project = (more: Partial<Project> = {}): Project => ({ stamp: 'clip
 export const box = (more: Partial<Box> = {}): Box => ({ id: 'b1', name: 'Boat', text: '', photo: null, size: 0.25, trust: 1, moves: false, keys: { '0': [640, 360] }, ...more })
 
 export const engine = (more: Partial<EngineState> = {}): EngineState => ({
-  status: 'ready', source: 'app', folder: 'C:\\Engine\\wangp', version: '25.0', tested: true, problem: null, checks: [], gpus: [], install: null, outcome: null, models: 'ready', modelsMissing: [], running: false,
+  status: 'ready', source: 'app', folder: 'C:\\Engine\\wangp', version: '25.0', tested: true, problem: null, checks: [], gpus: [], install: null, outcome: null, models: 'ready', modelsMissing: [], hdrMissing: [], running: false,
   busy: null, held: false, partsBytes: null, updateReady: false, ...more
 })
 

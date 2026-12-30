@@ -53,6 +53,8 @@ export interface State {
 }
 
 const THUMB_WIDTH = 240
+/** Small pictures asked for at once, so the first ones of a long video are there soon. */
+const THUMBS_AT_ONCE = 24
 
 export class Store {
   private state: State
@@ -104,10 +106,10 @@ export class Store {
     const b = app.source
     if (a?.info.stamp !== b?.info.stamp || a?.info.path !== b?.info.path) {
       this.openSource(app)
-    } else if (a && b && a.revision !== b.revision) {
-      this.adopt(app, b.project)
     } else {
-      this.set({ app })
+      if (b) this.player.resize(b.info.frames, b.info.fps, b.info.start)
+      if (a && b && a.revision !== b.revision) this.adopt(app, b.project)
+      else this.set({ app })
     }
     this.watchJob(old, app)
   }
@@ -118,7 +120,7 @@ export class Store {
     this.history.clear()
     this.asked.clear()
     const source = app.source
-    if (source) this.player.open(source.info.frames, source.info.fps)
+    if (source) this.player.open(source.info.frames, source.info.fps, source.info.start)
     this.set({ app, project: source?.project ?? null, canUndo: false, canRedo: false, boxId: null, adding: false, thumbs: {}, page: source ? 'upscale' : this.state.page })
     this.wantThumbs()
   }
@@ -252,7 +254,8 @@ export class Store {
   private wantThumbs(): void {
     const { project, app } = this.state
     if (!app.source || app.source.info.kind !== 'video' || !project?.cuts) return
-    void this.loadThumbs(shotList(project, app.source.info).map(pictureFrame))
+    const shots = shotList(project, app.source.info)
+    if (shots.length > 1) void this.loadThumbs(shots.map(pictureFrame))
   }
 
   private async loadThumbs(frames: number[]): Promise<void> {
@@ -260,10 +263,13 @@ export class Store {
     if (missing.length === 0) return
     missing.forEach((f) => this.asked.add(f))
     const stamp = this.state.app.source?.info.stamp
-    const answer = await this.api.thumbs(missing, THUMB_WIDTH).catch(() => null)
-    if (this.state.app.source?.info.stamp !== stamp) return
-    const got = answer?.ok ? answer.value : []
-    this.set({ thumbs: { ...this.state.thumbs, ...Object.fromEntries(missing.map((f, i) => [f, got[i] ?? null])) } })
+    for (let at = 0; at < missing.length; at += THUMBS_AT_ONCE) {
+      const group = missing.slice(at, at + THUMBS_AT_ONCE)
+      const answer = await this.api.thumbs(group, THUMB_WIDTH).catch(() => null)
+      if (this.state.app.source?.info.stamp !== stamp) return
+      const got = answer?.ok ? answer.value : []
+      this.set({ thumbs: { ...this.state.thumbs, ...Object.fromEntries(group.map((f, i) => [f, got[i] ?? null])) } })
+    }
   }
 
   // ---------- changing the project ----------

@@ -7,12 +7,12 @@ from upscaler.refine import areas, shots
 
 
 def test_hard_cuts_are_found(video):
-    cuts, total = shots.find_cuts(media.probe(video((30, 40, 25))))
-    assert (cuts, total) == ([0, 30, 70], 95)
+    source = media.probe(video((30, 40, 25)))
+    assert shots.find_cuts(source) == ([0, 30, 70], source) and source.frames == 95
 
 
 def test_a_steady_shot_has_no_cut(video):
-    assert shots.find_cuts(media.probe(video((60,)))) == ([0], 60)
+    assert shots.find_cuts(media.probe(video((60,))))[0] == [0]
 
 
 @pytest.mark.parametrize("frames, length", [(1, 17), (17, 17), (18, 25), (25, 25), (30, 33), (481, 481)])

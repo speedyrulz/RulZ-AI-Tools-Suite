@@ -1,5 +1,5 @@
 // The state of the engine and of the models in one sentence each.
-import type { EngineState, Gpu } from '@shared/types'
+import type { Check, EngineState, Gpu, LinkId } from '@shared/types'
 import { missingBytes } from './jobtext'
 import { bytesText } from './format'
 
@@ -21,36 +21,48 @@ export function engineSentence(engine: EngineState): Sentence {
     default: {
       const version = engine.version ? `WanGP ${engine.version}` : 'WanGP'
       return engine.tested
-        ? { tone: 'ok', text: `Ready. ${version} is set up and was tested with this app.` }
-        : { tone: 'warn', text: `Ready, but ${version} was not tested with this app. If a render fails, let the app install its own.` }
+        ? { tone: 'ok', text: `Ready. ${version} is set up, the version this app was made for.` }
+        : { tone: 'warn', text: `Ready, but this app was made for another version than ${version}. If a render fails, let the app install its own.` }
     }
   }
 }
 
-export function modelsSentence(engine: Pick<EngineState, 'models' | 'modelsMissing'>): Sentence {
+function hdrRest(missing: EngineState['hdrMissing']): string {
+  if (missing?.length === 0) return ''
+  const bytes = missing ? missingBytes(missing) : null
+  return missing ? `, except one for HDR${bytes === null ? '' : ` (${bytesText(bytes)})`}. The first HDR render downloads it` : '. The first HDR render may download one more'
+}
+
+export function modelsSentence(engine: Pick<EngineState, 'models' | 'modelsMissing' | 'hdrMissing'>): Sentence {
   switch (engine.models) {
     case 'checking':
       return { tone: 'wait', text: 'Looking for the models. The first time this takes a minute or two.' }
     case 'missing':
     case 'partial': {
-      const bytes = missingBytes(engine)
+      const bytes = missingBytes(engine.modelsMissing)
       const size = bytes === null ? '' : ` (${bytesText(bytes)})`
       const what = engine.models === 'missing' ? 'The models are not on this PC yet' : 'Some of the models are still missing'
       return { tone: 'warn', text: `${what}${size}. They are downloaded when you start your first render.` }
     }
     case 'ready':
-      return { tone: 'ok', text: 'All models are on this PC.' }
+      return { tone: 'ok', text: `All models are on this PC${hdrRest(engine.hdrMissing)}.` }
     default:
       return { tone: 'wait', text: 'Not looked for yet. The first render downloads what is missing.' }
   }
 }
 
-/** What the button that sets the engine up is called, or null when there is nothing to install. */
+/** What the button that sets the engine up is called, or null when the app installs nothing. */
 export function installLabel(engine: Pick<EngineState, 'status' | 'source' | 'updateReady'>): string | null {
   if (engine.source !== 'app' || engine.status === 'installing') return null
   if (engine.status === 'missing') return 'Install the engine'
-  if (engine.status === 'broken') return 'Install it again'
-  return engine.updateReady ? 'Update the engine' : null
+  return engine.status === 'ready' && engine.updateReady ? 'Update the engine' : 'Install it again'
+}
+
+/** Where to get what a check misses, or null. */
+export function checkLink(check: Check): { link: LinkId; text: string } | null {
+  if (check.status === 'ok') return null
+  if (check.id === 'driver' || (check.id === 'gpu' && /driver/i.test(check.text))) return { link: 'driver', text: 'Get the driver from NVIDIA' }
+  return check.id === 'vcredist' ? { link: 'vcredist', text: 'Get it from Microsoft' } : null
 }
 
 export const gpuText = (gpu: Gpu): string => `${gpu.name}, ${Math.round(gpu.memoryMb / 1024)} GB`

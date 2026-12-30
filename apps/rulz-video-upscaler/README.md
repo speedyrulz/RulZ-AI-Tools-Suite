@@ -4,7 +4,7 @@ A Windows app that makes videos and pictures bigger and sharper on your own NVID
 press Start, then compare before and after. Nothing is uploaded: the work is done on your PC. Part of the RulZ AI Tools
 family.
 
-**Not tested with a real render yet:** this first version was checked without a graphics card: no real render was tested yet.
+**Please note:** this first version was checked without a graphics card: no real render was tested yet.
 
 **[Download](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/releases)** (or install it from the [RulZ AI Tools Suite](https://github.com/speedyrulz/RulZ-AI-Tools-Suite) launcher, under **Video**) · **[Wiki](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Video-Upscaler)**
 
@@ -17,7 +17,7 @@ family.
 - **Windows 10 or 11** (64-bit).
 - **An NVIDIA RTX card with driver 580 or newer.** How much graphics memory is enough is not known yet. The people who made
   the engine measured it on an RTX 4080 Super with 16 GB. When a shot does not fit, choose Full HD or cut the shot in two.
-- **About 60 GB of free disk space:** about 15 GB for WanGP, the program that does the rendering, and its Python, and about
+- **About 55 GB of free disk space:** about 10 GB for WanGP, the program that does the rendering, and its Python, and about
   43 GB for the models. Finished parts and results come on top.
 - **Microsoft's Visual C++ runtime.** Most PCs have it. The app checks for it and has a link to it.
 - **An internet connection for the setup.** After that the app works without one.
@@ -37,7 +37,7 @@ The setup program holds only the app. The engine and the models are set up from 
 1. Set up the engine in one of the two ways below. You read and accept WanGP's license first.
 2. Open a video or a picture, or drop one on the window.
 3. Press Start. The first time, you read and accept the license of the models, and WanGP then downloads them, about 43 GB.
-   Later renders start without that.
+   Later renders start without that. The first HDR render downloads 1.3 GB more.
 
 ![The engine page with the graphics card, the engine and the models](docs/screenshots/03-engine.png)
 
@@ -48,7 +48,7 @@ DeepBeepMeep.
 
 | | The app installs its own (default) | You use the WanGP you have |
 | --- | --- | --- |
-| What happens | The app downloads one fixed WanGP version and a private Python into a folder you pick | You pick your WanGP folder, and the app uses its Python environment as it is |
+| What happens | The app downloads one fixed WanGP version into a folder you pick, with a Python of its own | You pick your WanGP folder, and the app uses its Python environment as it is |
 | Your PC | Nothing outside that folder is changed | Nothing in your WanGP is installed, updated or set differently. The app keeps settings of its own |
 | Models | Downloaded into the app's folder | Models you already have are found and used, so nothing is downloaded twice |
 | Version | The one the engine was written for: 24.11 | Other versions work only while the parts of WanGP that the engine changes are still the same. The app checks that and tells you |
@@ -61,7 +61,8 @@ You can also name one more folder with models. The app only reads it.
 
 - **Upscale:** the whole picture is redrawn with finer detail, and boxes get extra care.
 - **Refine objects:** only what is inside your boxes is redrawn. The rest of the picture and its size stay as they are.
-- **HDR (experimental):** turns a normal video into HDR10. Boxes and the choice between Fast and Full do not count here.
+- **HDR (experimental):** turns a normal video into HDR10. It always takes the whole video, 17 to 2993 frames, and makes one
+  file of it: boxes, shots and the choice between Fast and Full do not count here.
 
 ### Size and speed
 
@@ -69,6 +70,8 @@ You can also name one more folder with models. The app only reads it.
 | --- | --- | --- |
 | **Full HD** | 1920 x 1088 | The clip keeps its shape and gets about the same number of pixels |
 | **2K** | 2048 x 1152 | The same |
+
+A file that is bigger than that comes out smaller, and the app says so before you start. Refine objects keeps the size it has.
 
 - **Fast** works in two passes: a draft at half size, then the last steps at full size.
 - **Full** does every step at full size and takes longer.
@@ -84,7 +87,7 @@ with a soft edge.
 - **Name, words and photo:** say in a few words what is in the box, and add a photo of it if you have one. They only touch
   what is inside the box.
 - **Size:** from 5% of the picture's width to all of it. A box always has the shape 16:9. Keep it snug around the subject.
-- **Moves:** place the box on a few frames and it glides between them, so it follows its subject.
+- **Follows it:** place the box on a few frames and it glides between them, so it stays on a subject that moves.
 - **How closely it keeps to the video:** lower follows your words and photo more, and can also change a face more.
 
 ### Shots
@@ -104,6 +107,15 @@ A still picture works the same way and comes out as a PNG.
 Before and after with a wipe line or side by side, with zoom and one timeline for both. The results stay in a list, with
 buttons to play a file, show it in its folder or open it as a new source.
 
+### Speed and sound
+
+- The result has every frame, the speed and the sound of the original. The app works out the speed from the pictures
+  themselves, because DVDs, GIFs and recordings made by a browser often name a wrong one.
+- When the frame rate changes along the way, as in phone videos in dim light or recordings of a screen, the result has a
+  steady one and everything stays with its sound.
+- Interlaced video from tapes, DVDs and camcorders gets whole pictures first.
+- A sound track that cannot be read is left out, and the app says so. The second track of new iPhones (Spatial Audio) is one.
+
 ## Your files are safe
 
 - **The source file is never changed or replaced.** Results go to the output folder under a new name, and nothing there is
@@ -115,13 +127,19 @@ buttons to play a file, show it in its folder or open it as a new source.
 - **Your settings, the engine and the models are not in the app's own folder**, so an update does not touch them. When you
   remove the app, delete the engine folder yourself to get its space back.
 
-## Settings
+## What you can set
 
-- The folder for results, the folder for the engine and one more folder with models.
+In the **Settings** window:
+
+- The dark or the light theme, or the one Windows uses.
+- The folder for results, and one more folder with models.
+
+On the **Engine** page:
+
+- Where WanGP comes from, and the folder for the engine, the models and the kept parts.
 - The graphics card to use. Without a choice it is the one with the most memory.
 - How long the models stay in graphics memory after a render: not at all, 5 minutes, 15 minutes or 1 hour. A longer time makes
   the next render start faster, but other programs cannot use that memory meanwhile.
-- The dark or the light theme, or the one Windows uses.
 
 With the RulZ AI Tools Suite launcher running, a Windows notification tells you when a render of a minute or more ends.
 

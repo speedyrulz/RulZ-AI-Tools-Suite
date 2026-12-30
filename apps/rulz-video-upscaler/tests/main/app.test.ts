@@ -2,7 +2,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync
 import { basename, join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import type { Job, OpenSource, Photo, Result } from '@shared/types'
-import { CARD, clip, ENGINE_CODE, installInto, put, startApp, tempFolder, until, type TestApp } from './helpers'
+import { CARD, clip, ENGINE_CODE, installInto, pcWith, put, startApp, tempFolder, until, type TestApp } from './helpers'
 
 const disk = vi.hoisted(() => ({ free: 500e9 }))
 vi.mock('../../src/main/files', async (load) => ({ ...(await load<typeof import('../../src/main/files')>()), freeBytes: async () => disk.free }))
@@ -50,6 +50,24 @@ describe('opening', () => {
     expect(source(a).project.boxes[0].keys).toEqual({ 250: [100, 100] })
   })
 
+  it('looks at a video whose length and speed the file does not tell, also one that seems to be a single frame', async () => {
+    const a = await startApp({ how: { told: { frames: 1, fps: 24, seconds: 0.04 }, counted: 300, clock: { fps: 30, start: 0.8 }, known: false } })
+    await opened(a)
+    expect(source(a)).toMatchObject({ info: { frames: 300, fps: 30, start: 0.8, seconds: 10, counted: true }, project: { cuts: [0, 120, 235] } })
+  })
+
+  it('keeps the shots of a known video when its frames are counted once more', async () => {
+    const a = await startApp()
+    const path = await opened(a)
+    await a.call('saveProject', { ...source(a).project, cuts: [0, 60], skipped: [60] })
+    await a.app.shutdown()
+    const again = await startApp({ root: a.root, how: { known: false, slow: 60 } })
+    await again.call('openDropped', path)
+    expect(source(again)).toMatchObject({ looking: true, info: { counted: false }, project: { cuts: [0, 60] } })
+    await settled(again)
+    expect(source(again)).toMatchObject({ info: { counted: true }, project: { cuts: [0, 60], skipped: [60] } })
+  })
+
   it('makes a copy to play when the window cannot play the file', async () => {
     const a = await startApp({ how: { slow: 60 } })
     await a.call('openDropped', clip(a.root, 'clip.mkv'))
@@ -80,6 +98,34 @@ describe('opening', () => {
     expect((await a.call('openDropped', '')).message).toMatch(/not a file on this PC/)
     expect(source(a).info.name).toBe('clip.mp4')
     expect(a.state().opening).toBeNull()
+  })
+
+  it('goes on with the open file when a wrong one is dropped', async () => {
+    const a = await startApp({ how: { slow: 80 } })
+    await a.call('openDropped', clip(a.root, 'clip.mkv'))
+    expect(source(a)).toMatchObject({ looking: true, preview: 'making' })
+    for (const wrong of ['notes.txt', 'broken.mp4']) expect((await a.call('openDropped', clip(a.root, wrong))).ok).toBe(false)
+    await settled(a)
+    expect(source(a)).toMatchObject({ project: { cuts: [0, 120] }, preview: 'ready' })
+
+    // Also while the good one is still being opened.
+    const good = a.call('openDropped', clip(a.root, 'good.mp4'))
+    expect((await a.call('openDropped', clip(a.root, 'notes.txt'))).ok).toBe(false)
+    expect((await good).ok).toBe(true)
+    expect(source(a).info.name).toBe('good.mp4')
+    expect(a.state().opening).toBeNull()
+  })
+
+  it('tells the engine what nobody waits for any more', async () => {
+    const a = await startApp()
+    await opened(a, 'one.mkv')
+    await opened(a, 'two.mp4')
+    await a.call('closeSource')
+    await until(() => a.app.host.log().includes('forgets two.mp4'))
+    expect(a.app.host.log().filter((line) => line.startsWith('forgets'))).toEqual(['forgets one.mkv', 'forgets two.mp4'])
+    await a.app.host.close()
+    await a.call('closeSource')
+    expect(a.app.host.running).toBe(false)
   })
 
   it('belongs to the newest file, whatever the engine still answers', async () => {
@@ -227,6 +273,10 @@ describe('a render', () => {
     await a.call('closeSource')
     await until(() => a.state().results.length)
     expect(a.state().results[0].before).toMatchObject({ name: 'clip.mkv', exists: true, url: expect.stringMatching(/^upscaler-media:/) })
+    // Without the copy it cannot be shown, but the original is still there.
+    rmSync(join(a.root, 'engine', 'work', 'preview.mp4'))
+    await a.app.lookAtResults()
+    expect(a.state().results[0].before).toEqual({ name: 'clip.mkv', exists: true, url: null })
   })
 
   it('stops when asked', async () => {
@@ -365,18 +415,52 @@ describe('the engine page', () => {
     expect((await startApp({ root: old })).state().engine).toMatchObject({ status: 'ready', updateReady: true })
   })
 
+  it('asks for another install only when the card needs other parts', async () => {
+    const root = tempFolder()
+    installInto(join(root, 'engine'), { generation: '30' })
+    const a = await startApp({ root })
+    expect(a.state().engine).toMatchObject({ status: 'ready', updateReady: false })
+    expect(a.state().engine.checks.map((c) => c.id)).not.toContain('generation')
+    const other = await startApp({ root, deps: { run: pcWith('0, GPU-bbbb, NVIDIA GeForce RTX 5090, 32607, 591.44, 12.0') } })
+    expect(other.state().engine.updateReady).toBe(true)
+    expect(other.state().engine.checks.map((c) => c.id)).toContain('generation')
+  })
+
+  it('says it in words when Windows refuses the program', async () => {
+    const refuse = (): never => {
+      throw Object.assign(new Error('spawn UNKNOWN'), { code: 'UNKNOWN' })
+    }
+    const a = await startApp({ deps: { host: { spawn: refuse } } })
+    expect((await a.call('openDropped', clip(a.root))).message).toBe('The engine could not be started (UNKNOWN). A virus scanner may have blocked it. Check the engine on the Engine page.')
+  })
+
   it('looks for the models and lists what is missing', async () => {
     const a = await startApp()
     const looking = a.call('checkModels')
     await until(() => a.state().engine.models === 'checking')
     expect((await a.call('checkModels')).message).toMatch(/busy/)
     expect((await looking).ok).toBe(true)
-    expect(a.state().engine).toMatchObject({ models: 'partial', busy: null, held: true, modelsMissing: [{ name: 'a.safetensors', bytes: 5 }, { name: 'b.safetensors', bytes: null }] })
+    expect(a.state().engine).toMatchObject({ models: 'partial', busy: null, held: true, modelsMissing: [{ name: 'a.safetensors', bytes: 5 }, { name: 'b.safetensors', bytes: null }], hdrMissing: [{ name: 'h.safetensors', bytes: 3 }] })
     expect((await a.call('releaseMemory')).ok).toBe(true)
     expect(a.state().engine.held).toBe(false)
     await a.call('measureParts')
     expect(a.state().engine.partsBytes).toBe(12345)
     expect((await a.call('engineLog')).value).toContain('WanGP says hello')
+  })
+
+  it('makes HDR of the whole video, whatever shots are left out, and then has the model for it', async () => {
+    const a = await startApp()
+    await opened(a)
+    await a.call('checkModels')
+    await a.call('saveProject', { ...source(a).project, mode: 'hdr', skipped: [0, 120] })
+    expect((await a.call('start')).ok).toBe(true)
+    await over(a)
+    expect(a.state().engine).toMatchObject({ models: 'ready', modelsMissing: [], hdrMissing: [] })
+
+    const long = await startApp({ how: { counted: 2994 } })
+    await opened(long)
+    await long.call('saveProject', { ...source(long).project, mode: 'hdr' })
+    expect((await long.call('start')).message).toMatch(/up to 2993 frames, and this one has 2994/)
   })
 
   it('gives the graphics memory back after a render, as set', async () => {

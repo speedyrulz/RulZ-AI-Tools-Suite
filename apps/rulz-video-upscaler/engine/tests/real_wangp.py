@@ -98,7 +98,7 @@ def without_the_model(link):
         ltx2.LTX2.generate = generate
         patch()
     ltx_tiled.apply_patches = patches
-    assert link.load() == wangp.TESTED, f"this is WanGP {link.version}, the engine says it was tested with {wangp.TESTED}"
+    assert link.load() == wangp.TESTED, f"this is WanGP {link.version}, the engine was made for {wangp.TESTED}"
     import wgp
     from models.ltx2.ltx2 import LTX2
 
@@ -250,9 +250,9 @@ def main():
     media.use_wangp(asked.wangp)
     link = wangp.Wangp(asked.wangp, folder / "config", folder / "models", folder / "loras", [], work.path("wangp"))
     without_the_model(link)
-    missing = link.missing_models()
-    failed = [] if len(missing) > 5 else ["missing_models"]
-    print(f"{len(missing)} model files would be downloaded")
+    missing, only_hdr = link.missing_models()
+    failed = [] if len(missing) > 5 and [name for name, size in only_hdr] == [os.path.basename(link.wgp.get_model_def(recipes.MODEL)["ltx2_lora_hdr"])] else ["missing_models"]
+    print(f"{len(missing)} model files would be downloaded, and for HDR {only_hdr}")
     bench = Bench(folder, link, work)
     for name in asked.jobs or JOBS:
         began = time.monotonic()

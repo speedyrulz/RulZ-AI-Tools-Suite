@@ -1,3 +1,5 @@
+# Contains work from LTX-2 (https://github.com/Lightricks/LTX-2), Copyright (c) 2025 Lightricks, Apache License 2.0.
+# Changed by Crisálida Pictures (MIT License) for crisalida-studio and again for RulZ Video Upscaler. See THIRD_PARTY_NOTICES.md.
 """Per-step tiled fusion for the LTX-2.5 detail IC-LoRAs (Refine Details, Restore) in WanGP.
 
 Lightricks trained these IC-LoRAs on fixed windows (Refine Details 1024x576, Restore 960x544) and runs them above that size with

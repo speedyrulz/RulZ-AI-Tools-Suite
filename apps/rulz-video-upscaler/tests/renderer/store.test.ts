@@ -48,6 +48,12 @@ describe('states from main', () => {
     store.undo()
     expect(store.getState().project?.cuts).toEqual([0, 60, 108])
   })
+  it('knows the frames that were counted while looking for the cuts', () => {
+    fake.push(app({ seq: 2, source: source({ revision: 2, info: info({ frames: 130 }), project: project({ cuts: [0, 72] }) }) }))
+    store.player.seek(9999)
+    expect(store.player.getState().frame).toBe(129)
+    expect(store.shots().at(-1)).toEqual({ start: 72, end: 130 })
+  })
   it('keeps what was just typed when the cuts are found in the same moment', () => {
     begin(app({ source: source({ looking: true, project: project({ cuts: null }) }) }))
     store.addBoxAt([640, 360])
@@ -200,6 +206,13 @@ describe('shots', () => {
     store.cutHere()
     await settle()
     expect(fake.calls.filter((c) => c[0] === 'thumbs').at(-1)![1]).toEqual([15, 45])
+  })
+  it('come in groups for a video with many shots', async () => {
+    const cuts = Array.from({ length: 60 }, (_v, i) => i * 20)
+    begin(app({ source: source({ info: info({ frames: 1200 }), project: project({ cuts }) }) }))
+    for (let i = 0; i < 5; i++) await settle()
+    expect(fake.calls.filter((c) => c[0] === 'thumbs').map((c) => (c[1] as number[]).length)).toEqual([24, 24, 12])
+    expect(Object.keys(store.getState().thumbs)).toHaveLength(60)
   })
   it('do not show the pictures of a file that was closed', async () => {
     fake.push(app({ seq: 2, source: null }))

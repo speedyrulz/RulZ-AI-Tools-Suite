@@ -1,10 +1,10 @@
 // The engine as the window sees it: whether it is set up, what the PC lacks, the install, the models and the graphics
 // memory. It also knows how the engine's process has to be started.
 import { promises as fs } from 'node:fs'
-import { join } from 'node:path'
-import type { Check, EngineState } from '@shared/types'
-import { sentence, UserError } from '../errors'
-import { freeBytes, isFile, isRecord } from '../files'
+import { join, posix, win32 } from 'node:path'
+import type { Check, EngineState, MissingModel, Mode } from '@shared/types'
+import { fileProblem, sentence, UserError } from '../errors'
+import { freeBytes, isFile, isFolder, isRecord } from '../files'
 import type { SettingsStore } from '../settings'
 import type { AppStore } from '../store'
 import { MODELS_TEXT, preflight, PROGRAM_BYTES, type Facts } from '../wangp/checks'
@@ -24,6 +24,7 @@ const INSTALL_LINES = 1000
 /** WanGP loads slowly the first time. */
 const LOAD_MS = 20 * 60_000
 const RUNTIME = ['vcruntime140_1.dll', 'msvcp140.dll']
+const NO_MODELS_KNOWN: Pick<EngineState, 'models' | 'modelsMissing' | 'hdrMissing'> = { models: 'unknown', modelsMissing: [], hdrMissing: null }
 
 export const EMPTY_ENGINE: EngineState = {
   status: 'missing',
@@ -38,6 +39,7 @@ export const EMPTY_ENGINE: EngineState = {
   outcome: null,
   models: 'unknown',
   modelsMissing: [],
+  hdrMissing: null,
   running: false,
   busy: null,
   held: false,
@@ -51,9 +53,9 @@ interface Launch {
   path: string[]
   /** null: it can look at videos but not render. */
   wangp: string | null
-  /** The person's LoRA folder, when it is the one to use. */
-  loras: string | null
   sharedModels: string[]
+  /** The LoRA folder of the person's WanGP: the engine only takes from it. */
+  sharedLoras: string | null
   cudaVars: Record<string, string>
 }
 
@@ -81,7 +83,8 @@ export class EngineControl {
   private launch: Launch | null = null
   private why: string | null = null
   private card: Card | null = null
-  private work: { stop: AbortController; done: Promise<void> } | null = null
+  /** The install that runs. `inPlace`: it replaces the files of the engine in use. */
+  private work: { stop: AbortController; done: Promise<void>; inPlace: boolean } | null = null
   private installLog: string[] = []
   private looks: Promise<unknown> = Promise.resolve()
   private releaseTimer: NodeJS.Timeout | null = null
@@ -151,7 +154,7 @@ export class EngineControl {
       try {
         const w = await detectOwn(s.ownWangp!, { run, pins: setup.pins, python: devPython ?? undefined, platform: this.platform })
         found = { folder: w.root, version: w.version, tested: w.tested }
-        launch = { python: w.python, path: w.path, wangp: w.root, loras: w.loras, sharedModels: [...w.models, ...sharedModels], cudaVars }
+        launch = { python: w.python, path: w.path, wangp: w.root, sharedModels: [...w.models, ...sharedModels], sharedLoras: w.loras, cudaVars }
         checks = w.checks
       } catch (e) {
         problem = sentence(e)
@@ -161,12 +164,15 @@ export class EngineControl {
       const places = placesFor(s.engineDir, installed.dir, setup.pins.uv.version, this.platform)
       problem = devPython ? null : await installProblem(places, setup)
       found = { folder: places.root, version: installed.version, tested: setup.pins.wangp.tested.includes(installed.version) }
-      if (!problem) launch = { python: devPython ?? places.python, path: [], wangp: places.root, loras: null, sharedModels, cudaVars }
+      if (!problem) launch = { python: devPython ?? places.python, path: [], wangp: places.root, sharedModels, sharedLoras: null, cudaVars }
       checks = [{ id: 'version', status: 'ok', text: `WanGP ${installed.version}, installed by this app.` }]
-      if (card?.generation && card.generation !== installed.generation)
+      // Cards of different kinds can need the same parts.
+      if (card?.generation && setup.folderFor(card.generation) !== installed.dir)
         checks.push({ id: 'generation', status: 'warn', text: `The engine was installed for an RTX ${installed.generation} card. Install it again so that it fits ${card.name}.` })
     }
-    if (!launch && devPython) launch = { python: devPython, path: [], wangp: null, loras: null, sharedModels: [], cudaVars }
+    const root = (this.platform === 'win32' ? win32 : posix).parse(s.engineDir).root
+    if (!(await isFolder(root))) checks.push({ id: 'folder', status: 'fail', text: `The drive ${root} with the engine folder is not there. Connect it and check again, or choose another engine folder.` })
+    if (!launch && devPython) launch = { python: devPython, path: [], wangp: null, sharedModels: [], sharedLoras: null, cudaVars }
 
     const facts: Facts = {
       cards,
@@ -187,7 +193,7 @@ export class EngineControl {
     this.card = card
     this.launch = launch
     const failed = checks.find((c) => c.status === 'fail')
-    const setUp = own || installed !== null
+    const setUp = own || installed !== null || failed?.id === 'folder'
     this.why = !setUp ? null : (failed?.text ?? null)
     this.set({
       ...found,
@@ -232,8 +238,9 @@ export class EngineControl {
     await fs.mkdir(folder('work'), { recursive: true })
     const args = ['-I', '-u', '-X', 'utf8', join(this.d.engineCode, 'service.py'), '--work', folder('work')]
     if (launch.wangp) {
-      args.push('--wangp', launch.wangp, '--config', folder('config'), '--models', folder('models'), '--loras', launch.loras ?? folder('loras'))
+      args.push('--wangp', launch.wangp, '--config', folder('config'), '--models', folder('models'), '--loras', folder('loras'))
       for (const models of new Set(launch.sharedModels)) args.push('--shared-models', models)
+      if (launch.sharedLoras) args.push('--shared-loras', launch.sharedLoras)
     }
     return { command: launch.python, args, cwd: folder('work'), env: withPath(pythonEnv(launch.cudaVars), launch.path) }
   }
@@ -244,7 +251,7 @@ export class EngineControl {
     if (this.closed) throw new UserError('The app is closing.')
     // A render goes on with the settings it was started with.
     if (!forRender && this.d.rendering() && this.d.host.running) return
-    if (this.work && !this.launch) throw new UserError('The engine is being installed. Try again when that is done.')
+    if (this.work && (this.work.inPlace || !this.launch)) throw new UserError('The engine is being installed. Try again when that is done.')
     if (!this.launch) throw new UserError(this.why ?? NOT_SET_UP)
     const spec = await this.spec(this.launch).catch((e) => {
       throw new UserError(`The engine folder cannot be used. ${sentence(e)}`)
@@ -265,6 +272,11 @@ export class EngineControl {
     return this.d.host.request(cmd, fields, timeoutMs)
   }
 
+  /** Tells the engine something it needs only while it runs. */
+  mention(cmd: string, fields: Record<string, unknown>): void {
+    if (this.d.host.running) this.d.host.request(cmd, fields).catch(() => undefined)
+  }
+
   // ---------- Install ----------
 
   /** Starts the install in the background; it ends in `outcome`. Throws a sentence when it cannot start. */
@@ -279,27 +291,28 @@ export class EngineControl {
     if (!s.licences.wangp) throw new UserError('Read and agree to the WanGP license on the Engine page first.')
     if (this.d.rendering()) throw new UserError('A render is running. Install when it is finished.')
     const generation = this.card?.generation
-    const stops = this.state.checks.find((c) => c.status === 'fail' && ['gpu', 'driver', 'path', 'vcredist'].includes(c.id))
+    const stops = this.state.checks.find((c) => c.status === 'fail' && ['gpu', 'driver', 'folder', 'path', 'vcredist'].includes(c.id))
     if (stops || !generation) throw new UserError(stops?.text ?? 'No NVIDIA card was found. The engine needs an NVIDIA RTX card.')
     const wanted = this.d.setup.folderFor(generation)
     if (free !== null && free < PROGRAM_BYTES && readInstalled(s.engineDir)?.dir !== wanted)
       throw new UserError(`Only ${Math.floor(free / 1e9)} GB are free on the drive of the engine folder, and the install needs ${PROGRAM_BYTES / 1e9} GB. Free some space or choose a folder on another drive.`)
 
     const stop = new AbortController()
+    const worked = this.state.status === 'ready'
     this.installLog = []
     this.set({ status: 'installing', outcome: null, install: { text: 'Starting', step: 0, steps: 0, done: null, total: null } })
     this.d.awake('install', true)
-    const done = this.runInstall(s.engineDir, generation, wanted, stop.signal)
-    this.work = { stop, done }
+    const inPlace = readInstalled(s.engineDir)?.dir === wanted
+    const done = this.runInstall(s.engineDir, generation, { inPlace, worked }, stop.signal)
+    this.work = { stop, done, inPlace }
   }
 
-  private async runInstall(engineDir: string, generation: NonNullable<Card['generation']>, wanted: string, signal: AbortSignal): Promise<void> {
-    const before = readInstalled(engineDir)
+  private async runInstall(engineDir: string, generation: NonNullable<Card['generation']>, before: { inPlace: boolean; worked: boolean }, signal: AbortSignal): Promise<void> {
     let outcome: { ok: boolean; message: string }
     try {
       await fs.mkdir(engineDir, { recursive: true })
-      // The version in use is repaired in place, and Windows changes no file that a program runs from.
-      if (before?.dir === wanted) await this.d.host.close()
+      // Windows changes no file that a program runs from.
+      if (before.inPlace) await this.d.host.close()
       const { installed, tried } = await this.d.installer.install({
         engineDir,
         generation,
@@ -315,17 +328,18 @@ export class EngineControl {
       void this.d.installer.tidy(engineDir)
     } catch (e) {
       const still = readInstalled(engineDir)
-      if (e instanceof Stopped) outcome = { ok: false, message: still ? `Stopped. WanGP ${still.version} stays as it was.` : 'Stopped. What was downloaded is kept, so the next install goes on from there.' }
+      const kept = still ? ` WanGP ${still.version} stays ${before.worked ? 'in use' : 'as it was'}.` : null
+      if (e instanceof Stopped) outcome = { ok: false, message: still ? `Stopped.${kept}` : 'Stopped. What was downloaded is kept, so the next install goes on from there.' }
       else {
         if (!(e instanceof UserError)) console.error('RulZ Video Upscaler: the install failed:', e)
-        outcome = { ok: false, message: `${sentence(e)}${still ? ` WanGP ${still.version} stays in use.` : ''}` }
+        outcome = { ok: false, message: `${e instanceof UserError ? e.message : fileProblem(e, 'The engine could not be installed')}${kept ?? ''}` }
       }
     }
     this.note(outcome.message)
     this.work = null
     this.d.awake('install', false)
     if (!this.closed) await this.look().catch(() => undefined)
-    this.set({ install: null, outcome, models: 'unknown', modelsMissing: [] })
+    this.set({ install: null, outcome, ...NO_MODELS_KNOWN })
     this.d.store.flush()
   }
 
@@ -350,7 +364,7 @@ export class EngineControl {
   /** The engine folder or the WanGP to use changed: what was known counts no more. */
   async changed(): Promise<void> {
     await this.d.host.close()
-    this.set({ models: 'unknown', modelsMissing: [], partsBytes: null })
+    this.set({ ...NO_MODELS_KNOWN, partsBytes: null })
     await this.look()
   }
 
@@ -365,13 +379,13 @@ export class EngineControl {
     try {
       const answer = await this.ask('models', {}, LOAD_MS)
       const given = isRecord(answer) ? answer : {}
-      const missing = Array.isArray(given.missing) ? given.missing : []
       this.set({
         models: (['missing', 'partial', 'ready'] as const).find((m) => m === given.state) ?? 'unknown',
-        modelsMissing: missing.flatMap((m) => (isRecord(m) && typeof m.name === 'string' ? [{ name: m.name, bytes: typeof m.bytes === 'number' ? m.bytes : null }] : []))
+        modelsMissing: missingModels(given.missing),
+        hdrMissing: missingModels(given.hdr)
       })
     } catch (e) {
-      this.set({ models: 'unknown', modelsMissing: [] })
+      this.set(NO_MODELS_KNOWN)
       throw e
     } finally {
       this.set({ busy: null })
@@ -380,8 +394,8 @@ export class EngineControl {
   }
 
   /** A render downloaded what was missing. */
-  modelsAreThere(): void {
-    this.set({ models: 'ready', modelsMissing: [] })
+  modelsAreThere(mode: Mode): void {
+    this.set({ models: 'ready', modelsMissing: [], ...(mode === 'hdr' ? { hdrMissing: [] } : {}) })
   }
 
   async release(): Promise<void> {
@@ -421,6 +435,9 @@ export class EngineControl {
     await Promise.all([work?.done, this.d.host.dispose()])
   }
 }
+
+const missingModels = (list: unknown): MissingModel[] =>
+  (Array.isArray(list) ? list : []).flatMap((m) => (isRecord(m) && typeof m.name === 'string' ? [{ name: m.name, bytes: typeof m.bytes === 'number' ? m.bytes : null }] : []))
 
 const bytesOf = (answer: unknown): number | null => (isRecord(answer) && typeof answer.bytes === 'number' ? answer.bytes : null)
 

@@ -37,7 +37,7 @@ export function RunningJob(props: { store: Store; s: State; job: Job; otherSourc
       <p className="vu-job__line"><span>{job.detail}</span></p>
       {d && (
         <div className="vu-job__download">
-          <p className="vu-job__line"><span>Downloading a model</span><span>{speedText(d.speed)}</span></p>
+          <p className="vu-job__line"><span>Downloading</span><span>{speedText(d.speed)}</span></p>
           <Progress label="Progress of the download" share={d.total ? d.done / d.total : null} />
           <p className="vu-job__line"><span className="vu-cut" title={d.name}>{d.name}</span><span className="vu-job__size">{bytesOf(d.done, d.total)}</span></p>
         </div>
@@ -90,7 +90,7 @@ export function StartArea(props: { store: Store; s: State; app: AppState; source
     return <div className="vu-panel__foot"><RunningJob store={store} s={s} job={job} otherSource={job.sourceStamp !== source.info.stamp} /></div>
   }
   const check = startCheck(app, project)
-  const note = check.ok ? downloadNote(app.engine) : null
+  const note = check.ok ? downloadNote(app.engine, project.mode) : null
   return (
     <div className="vu-panel__foot">
       {job && s.closedJob !== job.id && <EndedJob store={store} job={job} />}

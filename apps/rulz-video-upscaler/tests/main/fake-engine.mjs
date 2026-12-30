@@ -75,7 +75,10 @@ const commands = {
       height: 720,
       frames: image ? 1 : 240,
       fps: 24,
+      start: 0,
       seconds: 10,
+      counted: how.known ?? true,
+      ...how.told,
       audio: !image,
       hdr: false,
       playable: extname(path) !== '.mkv',
@@ -86,17 +89,21 @@ const commands = {
   async cuts() {
     await wait(how.slow)
     // The last one is too close to the end for a shot of its own.
-    return { cuts: [0, 120, 235], frames: how.counted ?? 240 }
+    return { cuts: [0, 120, 235], frames: how.counted ?? 240, ...how.clock }
   },
   thumbs: ({ frames, width }) => ({ files: frames.map((f) => (f === 13 ? null : file(`thumb-${f}-${width}.jpg`))) }),
   async preview() {
     await wait(how.slow)
     return { file: file('preview.mp4') }
   },
+  forget({ path }) {
+    process.stderr.write(`forgets ${basename(path)}\n`)
+    return {}
+  },
   warm: () => ({ version: '24.11' }),
   models: () => {
     say({ event: 'engine', loaded: true, held: how.held })
-    return { state: 'partial', missing: [{ name: 'a.safetensors', bytes: 5 }, { name: 'b.safetensors', bytes: null }] }
+    return { state: 'partial', missing: [{ name: 'a.safetensors', bytes: 5 }, { name: 'b.safetensors', bytes: null }], hdr: [{ name: 'h.safetensors', bytes: 3 }] }
   },
   start({ job }) {
     if (running) fail('busy', 'A render is running.')

@@ -20,8 +20,8 @@ export interface PlayerState {
   muted: boolean
 }
 
-/** A place inside a frame that rounding cannot turn into the one beside it. */
-export const timeOfFrame = (frame: number, fps: number): number => (frame + 0.5) / fps
+/** A place inside a frame that rounding cannot turn into the one beside it. start: when the first frame is shown. */
+export const timeOfFrame = (frame: number, fps: number, start = 0): number => start + (frame + 0.5) / fps
 
 export class Player {
   private state: PlayerState = { frame: 0, playing: false, muted: false }
@@ -29,6 +29,7 @@ export class Player {
   private video: VideoLike | null = null
   private frames = 1
   private fps = 24
+  private start = 0
   private wanted: number | null = null
   private raf = 0
   private callback = 0
@@ -48,12 +49,23 @@ export class Player {
   }
 
   /** Another source. */
-  open(frames: number, fps: number): void {
+  open(frames: number, fps: number, start = 0): void {
     this.stopWatching()
-    this.frames = Math.max(1, frames)
-    this.fps = fps > 0 ? fps : 24
+    this.count(frames, fps, start)
     this.wanted = null
     this.set({ frame: 0, playing: false })
+  }
+
+  /** The same source, counted anew: what a file says about its frames can be wrong. */
+  resize(frames: number, fps: number, start = 0): void {
+    this.count(frames, fps, start)
+    if (this.state.frame >= this.frames) this.seek(this.frames - 1)
+  }
+
+  private count(frames: number, fps: number, start: number): void {
+    this.frames = Math.max(1, frames)
+    this.fps = fps > 0 ? fps : 24
+    this.start = start
   }
 
   attach = (video: VideoLike | null): void => {
@@ -103,7 +115,7 @@ export class Player {
       return
     }
     this.wanted = null
-    video.currentTime = timeOfFrame(frame, this.fps)
+    video.currentTime = timeOfFrame(frame, this.fps, this.start)
   }
 
   private clamp = (frame: number): number => Math.min(Math.max(Math.round(frame), 0), this.frames - 1)
@@ -161,14 +173,14 @@ export class Player {
     if (video.requestVideoFrameCallback) {
       this.callback = video.requestVideoFrameCallback((_now, shown) => {
         if (!this.state.playing) return
-        this.set({ frame: this.clamp(shown.mediaTime * this.fps) })
+        this.set({ frame: this.clamp((shown.mediaTime - this.start) * this.fps) })
         this.watch()
       })
       return
     }
     this.raf = requestAnimationFrame(() => {
       if (!this.state.playing) return
-      this.set({ frame: Math.min(Math.floor(video.currentTime * this.fps + 0.001), this.frames - 1) })
+      this.set({ frame: this.clamp(Math.floor((video.currentTime - this.start) * this.fps + 0.001)) })
       this.watch()
     })
   }

@@ -14,7 +14,7 @@ const theme = params.get('theme') === 'light' ? 'light' : 'dark'
 
 const video: SourceInfo = {
   path: 'C:\\Videos\\harbor-and-shop.mp4', name: 'harbor-and-shop.mp4', kind: 'video', width: DEMO.width, height: DEMO.height, frames: DEMO.frames,
-  fps: DEMO.fps, seconds: DEMO.frames / DEMO.fps, audio: true, hdr: false, playable: true, bytes: 4_812_345, stamp: 'harbor-and-shop.mp4|4812345|1'
+  fps: DEMO.fps, start: 0, seconds: DEMO.frames / DEMO.fps, counted: true, audio: true, hdr: false, playable: true, bytes: 4_812_345, stamp: 'harbor-and-shop.mp4|4812345|1'
 }
 const still: SourceInfo = { ...video, path: 'C:\\Pictures\\shop.png', name: 'shop.png', kind: 'image', frames: 1, seconds: 0, audio: false, bytes: 812_345, stamp: 'shop.png|812345|1' }
 
@@ -75,6 +75,7 @@ export async function makeFakeApi(): Promise<Api> {
       install: scene === 'installing' ? { text: 'Downloading the Python packages', step: 4, steps: 7, done: 1.31 * GB, total: 3.94 * GB } : null,
       outcome: null, models: scene === 'open' || own ? 'partial' : engineOff ? 'unknown' : 'ready',
       modelsMissing: scene === 'open' || own ? [{ name: 'ltx-2.5-22b-distilled-int8.safetensors', bytes: 19.48 * GB }, { name: 'gemma4-12b-ltx-v1-int8.safetensors', bytes: 12.92 * GB }, { name: 'refine-details-1.0.safetensors', bytes: 1.31 * GB }] : [],
+      hdrMissing: engineOff ? null : [{ name: 'ltx-2.5-22b-ic-lora-sdr-to-hdr-1.0.safetensors', bytes: 1.31 * GB }],
       running: !engineOff, busy: null, held: scene === 'engine', partsBytes: engineOff ? null : 2.4 * GB, updateReady: false
     },
     source:

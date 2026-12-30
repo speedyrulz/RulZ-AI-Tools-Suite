@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { boxesToDo, downloadNote, endText, hdrProblem, jobLeft, jobPlace, jobTitle, missingBytes, percent, resultSize, startCheck, summary } from '@renderer/lib/jobtext'
+import { boxesToDo, downloadNote, endText, hdrProblem, jobLeft, jobPlace, jobTitle, missingBytes, percent, resultSize, smallerNote, startCheck, summary } from '@renderer/lib/jobtext'
 import { app, box, engine, info, job, picture, project, source } from './make'
 
 describe('what a render will do', () => {
@@ -13,9 +13,16 @@ describe('what a render will do', () => {
   it('keeps the size of the source when only the boxes are redrawn', () => {
     expect(resultSize(info(), project({ mode: 'objects', size: '2k' }))).toEqual({ width: 1280, height: 720 })
   })
-  it('does not count boxes for HDR', () => {
+  it('says when the result is smaller than the file', () => {
+    const big = info({ width: 3840, height: 2160 })
+    expect(smallerNote(big, project())).toBe('This is smaller than your file (3840 x 2160). Refine objects keeps the size it has.')
+    expect(smallerNote(big, project({ mode: 'hdr' }))).toBe('This is smaller than your file (3840 x 2160).')
+    expect(smallerNote(big, project({ mode: 'objects' }))).toBeNull()
+    for (const [width, height] of [[1280, 720], [1920, 1080], [1080, 1920]] as const) expect(smallerNote(info({ width, height }), project())).toBeNull()
+  })
+  it('takes the whole video for HDR', () => {
     expect(boxesToDo(info(), project({ mode: 'hdr', boxes: [box()] }))).toBe(0)
-    expect(summary(info(), project({ mode: 'hdr', boxes: [box()] }))).toBe('3 shots, 1920 x 1088')
+    expect(summary(info(), project({ mode: 'hdr', boxes: [box()] }))).toBe('The whole video, 1920 x 1088')
   })
 })
 
@@ -40,6 +47,14 @@ describe('whether Start can be pressed', () => {
     expect(check({}, project({ mode: 'objects', boxes: [box()], skipped: [0] }))).toMatchObject({ ok: false, fix: 'box', reason: expect.stringContaining('left out') })
     expect(check({}, project({ mode: 'objects', boxes: [box()] }))).toEqual({ ok: true })
   })
+  it('leaves no shot out of HDR, but has a limit there', () => {
+    expect(check({}, project({ mode: 'hdr', skipped: [0, 60, 108] }))).toEqual({ ok: true })
+    const long = source({ info: info({ frames: 2994, seconds: 124.75 }) })
+    expect(check({ source: long }, project({ mode: 'hdr' }))).toEqual({ ok: false, fix: null, reason: 'HDR takes videos of up to 2993 frames, 2:05 for this one. Shorten it in another program first.' })
+    const short = source({ info: info({ frames: 16, seconds: 0.7 }) })
+    expect(check({ source: short }, project({ mode: 'hdr' }))).toMatchObject({ ok: false, reason: 'HDR needs a video of at least 17 frames.' })
+    expect(check({ source: long })).toEqual({ ok: true })
+  })
   it('has no HDR for pictures', () => {
     expect(hdrProblem(picture())).toContain('videos only')
     expect(hdrProblem(info())).toBeNull()
@@ -49,11 +64,18 @@ describe('whether Start can be pressed', () => {
 describe('what is downloaded first', () => {
   it('adds the sizes up when all are known', () => {
     const modelsMissing = [{ name: 'a', bytes: 19.5e9 }, { name: 'b', bytes: 1.3e9 }]
-    expect(missingBytes({ modelsMissing })).toBe(20.8e9)
-    expect(downloadNote({ models: 'partial', modelsMissing })).toContain('20.8 GB')
-    expect(downloadNote({ models: 'partial', modelsMissing: [{ name: 'a', bytes: null }] })).not.toContain('GB')
-    expect(downloadNote({ models: 'missing', modelsMissing: [] })).toContain('about 43 GB')
-    expect(downloadNote({ models: 'ready', modelsMissing: [] })).toBeNull()
+    expect(missingBytes(modelsMissing)).toBe(20.8e9)
+    expect(downloadNote(engine({ models: 'partial', modelsMissing }), 'upscale')).toContain('20.8 GB')
+    expect(downloadNote(engine({ models: 'partial', modelsMissing: [{ name: 'a', bytes: null }] }), 'upscale')).not.toContain('GB')
+    expect(downloadNote(engine({ models: 'missing', modelsMissing: [] }), 'upscale')).toContain('about 43 GB')
+    expect(downloadNote(engine(), 'hdr')).toBeNull()
+  })
+  it('names the model that only HDR needs', () => {
+    const hdrMissing = [{ name: 'h', bytes: 1.3e9 }]
+    expect(downloadNote(engine({ hdrMissing }), 'hdr')).toBe('The model for HDR is downloaded first: 1.3 GB, only this one time.')
+    expect(downloadNote(engine({ hdrMissing }), 'upscale')).toBeNull()
+    expect(downloadNote(engine({ hdrMissing, models: 'partial', modelsMissing: [{ name: 'a', bytes: 2e9 }] }), 'hdr')).toContain('3.3 GB')
+    expect(downloadNote(engine({ hdrMissing: null }), 'hdr')).toBeNull()
   })
 })
 

@@ -1,9 +1,7 @@
 """Shots: find the hard cuts, cut each shot to its own file and join the finished shots back into one video.
 No model work. The joined video has exactly the frames, speed and sound of the original."""
-import dataclasses
 import os
 
-import cv2
 import numpy as np
 
 from .. import media
@@ -40,43 +38,27 @@ def shots_of(cuts, total):
 
 
 def find_cuts(clip, check=lambda: None):
-    """(cuts, number of frames really read). A cut is a frame that differs from the one before far more than its
-    neighbours do: a hard cut. Slow fades are not found; the person adds those by hand."""
-    jumps, before = [0.0], None
+    """(cuts, the clip as it really is). A cut is a picture that differs from the one before far more than its neighbours do:
+    a hard cut. Slow fades are not found; the person adds those by hand."""
+    jumps, before = [], None
 
-    def look(frame):
+    def see(small):
         nonlocal before
-        small = cv2.resize(frame, SMALL, interpolation=cv2.INTER_AREA).astype(np.float32)
-        if before is not None:
-            jumps.append(float(np.abs(small - before).mean()))
+        small = small.astype(np.float32)
+        jumps.append(0.0 if before is None else float(np.abs(small - before).mean()))
         before = small
+        check()
 
-    cap = cv2.VideoCapture(clip.path)
-    try:
-        while True:
-            ok, frame = cap.read()
-            if not ok:
-                break
-            look(frame)
-            check()
-    finally:
-        cap.release()
-    if before is None:
-        for frame in media.frames_of(clip):
-            look(frame)
-            check()
-    total = len(jumps) if before is not None else 0
-    if not total:
-        raise UserError(f"Could not read {os.path.basename(clip.path)}. It may be damaged, or of a kind that cannot be read here.")
+    clip, shown = media.look(clip, see=see, size=SMALL)
     cuts = []
-    for index in range(1, total):
+    for index in range(1, len(jumps)):
         jump = jumps[index]
         if jump < 14:
             continue
         around = jumps[max(index - 6, 1):index] + jumps[index + 1:index + 7]
         if not around or (jump >= max(around) and jump > 2.5 * float(np.median(around)) + 4):
-            cuts.append(index)
-    return clean_cuts(cuts, total), total
+            cuts.append(int(np.searchsorted(shown, index)))  # the first frame that shows this picture
+    return clean_cuts(cuts, clip.frames), clip
 
 
 def cut_shots(clip, shots, files, pad=True, on_frame=lambda index: None):
@@ -161,8 +143,3 @@ def join(clip, parts, target, on_frame=lambda index: None):
         if own is not None:
             own.close()
     return str(target)
-
-
-def part_of(clip, frames):
-    """The same file, but only so many of its frames count."""
-    return dataclasses.replace(clip, frames=frames)

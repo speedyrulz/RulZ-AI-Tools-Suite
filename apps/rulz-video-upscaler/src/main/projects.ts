@@ -107,7 +107,9 @@ export class Projects {
     return this.file.write(this.saved)
   }
 
-  usedPhotos(): Set<string> {
+  /** null when that is not known: the saved projects were damaged, and whoever repairs them needs their photos. */
+  usedPhotos(): Set<string> | null {
+    if (this.file.damaged) return null
     const boxes = this.saved.projects.flatMap((p) => (Array.isArray(p.boxes) ? p.boxes : []))
     return new Set(boxes.flatMap((b) => (isRecord(b) && isRecord(b.photo) && typeof b.photo.id === 'string' ? [b.photo.id] : [])))
   }

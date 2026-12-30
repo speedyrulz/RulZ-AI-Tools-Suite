@@ -14,7 +14,11 @@ export interface SourceInfo {
   height: number
   frames: number
   fps: number
+  /** When the first frame is shown, in seconds: the sound can start earlier. */
+  start: number
   seconds: number
+  /** The engine looked at every frame. Before that, frames, fps and start are what the file says and its first seconds show. */
+  counted: boolean
   audio: boolean
   hdr: boolean
   /** The window can play the file itself. */
@@ -166,7 +170,13 @@ export interface InstallProgress {
   total: number | null
 }
 
+/** Of the models every render needs. */
 export type ModelsState = 'unknown' | 'checking' | 'missing' | 'partial' | 'ready'
+
+export interface MissingModel {
+  name: string
+  bytes: number | null
+}
 
 export interface EngineState {
   /** missing: nothing set up yet. broken: set up, but it cannot be used (`problem` says why). */
@@ -176,7 +186,7 @@ export interface EngineState {
   /** WanGP's folder. */
   folder: string | null
   version: string | null
-  /** This version was tested with the engine. */
+  /** The engine was written for this version and checked with it. */
   tested: boolean
   problem: string | null
   checks: Check[]
@@ -185,7 +195,9 @@ export interface EngineState {
   /** How the last install or change ended. */
   outcome: { ok: boolean; message: string } | null
   models: ModelsState
-  modelsMissing: { name: string; bytes: number | null }[]
+  modelsMissing: MissingModel[]
+  /** What only an HDR render needs and is not here yet. null: not looked for. */
+  hdrMissing: MissingModel[] | null
   /** The engine process runs. */
   running: boolean
   /** WanGP is being loaded, or a check runs. */

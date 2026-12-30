@@ -13,5 +13,6 @@ The "Morpho" part of [crisalida-studio](https://github.com/Arturogpj/crisalida-s
 
 `../job.py` does what `refine/runner.py` did, without the page, the finish steps and TaoMate.
 
-`ltx_tiled.py` is itself a port of Lightricks' `TiledDiffusionModel` from [LTX-2](https://github.com/Lightricks/LTX-2)
-to WanGP's LTX code.
+Two files also contain work from [LTX-2](https://github.com/Lightricks/LTX-2), Copyright (c) 2025 Lightricks, Apache License 2.0
+(its text is in `THIRD_PARTY_NOTICES.md`): `ltx_tiled.py` is a port of `TiledDiffusionModel` to WanGP's LTX code, and
+`hdr_two_phase.py` follows the HDR conversion in WanGP's `hdr_ic_lora.py`.

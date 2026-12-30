@@ -7,8 +7,13 @@ import sys
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+
+from upscaler import media
+from upscaler.errors import Stopped
+from upscaler.protocol import Service
 
 HERE = Path(__file__).resolve().parent
 
@@ -84,7 +89,7 @@ def test_looking_at_a_video(engine, video):
     assert one.hello["event"] == "hello" and one.hello["protocol"] == 1 and one.hello["pid"] > 0
     path = video((30, 30), name="Zoë.mp4")
     assert one.result("open", path=path)["name"] == "Zoë.mp4"
-    assert one.result("cuts", path=path) == {"cuts": [0, 30], "frames": 60}
+    assert one.result("cuts", path=path) == {"cuts": [0, 30], "frames": 60, "fps": 24.0, "start": 0.0, "seconds": 2.5}
     files = one.result("thumbs", path=path, frames=[0, 500], width=80)["files"]
     assert os.path.isfile(files[0]) and files[1] is None
     assert os.path.isfile(one.result("preview", path=path)["file"])
@@ -92,12 +97,52 @@ def test_looking_at_a_video(engine, video):
     assert one.close() == 0
 
 
-def test_the_counted_frames_win_over_the_note_in_the_file(video, work):
+def test_what_was_measured_wins_over_the_notes_in_the_file(video, work):
     path = video((30, 30))
     told = work.describe(path)
-    assert (told["frames"], told["seconds"]) == (60, 2.5)
-    work._cuts_file.write_text(json.dumps({told["stamp"]: {"cuts": [0, 30], "frames": 48}}), encoding="utf-8")
-    assert work.describe(path) == {**told, "frames": 48, "seconds": 2.0}
+    assert (told["frames"], told["seconds"], told["counted"]) == (60, 2.5, False)
+    found = {"cuts": [0, 30], "frames": 48, "fps": 12.0, "start": 0.5, "steady": True, "interlaced": False}
+    work._cuts_file.write_text(json.dumps({told["stamp"]: found}), encoding="utf-8")
+    assert work.describe(path) == {**told, "frames": 48, "fps": 12.0, "start": 0.5, "seconds": 4.0, "counted": True}
+    work._cuts_file.write_text(json.dumps({told["stamp"]: {"cuts": [0, 30], "frames": 48}}), encoding="utf-8")  # of an earlier version
+    assert work.describe(path) == told
+
+
+def test_a_file_opens_while_long_looks_run_and_these_end_when_nobody_waits():
+    said = queue.Queue()
+
+    def look(path, check):
+        while True:
+            check()
+            time.sleep(0.01)
+    service = Service(SimpleNamespace(cuts=look, preview=look, describe=lambda path: {"path": path}), SimpleNamespace(), None, None)
+    service.say = said.put
+    for number, cmd in enumerate(("cuts", "preview", "cuts")):  # two run, the third waits for one of them
+        service.handle(json.dumps({"id": number, "cmd": cmd, "path": "/long.mkv"}))
+    service.handle('{"id": 7, "cmd": "open", "path": "/short.mp4"}')
+    assert said.get(timeout=20) == {"id": 7, "ok": True, "result": {"path": "/short.mp4"}}
+    service.handle('{"id": 8, "cmd": "forget", "path": "/other.mkv"}')
+    service.handle('{"id": 9, "cmd": "forget", "path": "/long.mkv"}')
+    answers = {line["id"]: line["ok"] for line in (said.get(timeout=20) for _ in range(5))}
+    assert answers == {8: True, 9: True, 0: False, 1: False, 2: False} and not service.looks
+
+
+def test_ffmpeg_ends_when_it_is_told_to():
+    endless = ["-re", "-f", "lavfi", "-i", "testsrc=duration=60", "-f", "null", "-"]
+    began = time.monotonic()
+
+    def check():
+        raise Stopped()
+    with pytest.raises(Stopped):
+        media.run(endless, check)
+    ends = []
+    one = threading.Thread(target=lambda: ends.append(media.run(endless)[0]))
+    one.start()
+    while not media._running:
+        time.sleep(0.01)
+    media.end_all()  # the app is closing
+    one.join(20)
+    assert ends == [False] and not media._running and time.monotonic() - began < 20
 
 
 def test_what_goes_wrong_has_a_kind(engine, tmp_path):
@@ -125,7 +170,8 @@ def test_a_render(engine, video, tmp_path):
     assert end["id"] == number and end["state"] == "done" and os.path.isfile(end["result"]["files"][0])
     assert {"event": "engine", "loaded": True, "held": True} in one.events
     assert one.result("release") == {"held": False}
-    assert one.result("models")["state"] == "partial"
+    models = one.result("models")
+    assert models["state"] == "partial" and models["hdr"] == [{"name": "hdr.safetensors", "bytes": 1_310_000_000}]
     assert "printed by a library" in (tmp_path / "engine.log").read_text(encoding="utf-8")
 
 

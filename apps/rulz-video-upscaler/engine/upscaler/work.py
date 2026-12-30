@@ -1,4 +1,5 @@
 """The work folder: finished parts that a later start uses again, cut shots, small pictures and previews."""
+import dataclasses
 import hashlib
 import json
 import os
@@ -12,6 +13,7 @@ from .errors import UserError
 from .refine import shots
 
 FOLDERS = ("parts", "shots", "thumbs", "previews", "wangp")
+MEASURED = {"frames": int, "fps": float, "start": float, "steady": bool, "interlaced": bool}  # of a Clip: only a look at all of it tells
 
 
 def digest(*facts):
@@ -30,9 +32,15 @@ class Work:
             self.folder.mkdir(parents=True, exist_ok=True)
         except OSError as error:
             raise UserError(f"Could not make the folder {self.folder}: {error.strerror or error}.") from None
+        for part in self.folder.glob("*/*.part.*"):  # half a file of an engine that was ended: nobody uses it again
+            try:
+                part.unlink()
+            except OSError:
+                pass
         self._cuts_file = self.folder / "cuts.json"
         self._lock = threading.RLock()  # the cuts file
         self._looking = {}  # stamp -> the lock of the one who is reading that video
+        self._clips = {}  # stamp -> what a first look told about it
 
     def path(self, kind, *names):
         assert kind in FOLDERS
@@ -63,48 +71,58 @@ class Work:
         """What was found in this video before, else None."""
         with self._lock:
             known = self._all_cuts().get(stamp)
-        usable = isinstance(known, dict) and isinstance(known.get("frames"), int) and known["frames"] > 0 and isinstance(known.get("cuts"), list)
-        return known if usable else None
+        usable = isinstance(known, dict) and isinstance(known.get("cuts"), list) and all(isinstance(known.get(key), kind) for key, kind in MEASURED.items())
+        return known if usable and known["frames"] > 0 and known["fps"] > 0 else None
+
+    def clip(self, path):
+        """-> (the video as well as it is known by now, whether all of it was looked at)"""
+        stamp = media.stamp_of(path)
+        known = self._known(stamp)
+        with self._lock:
+            clip = self._clips.get(stamp)
+        if clip is None or clip.path != path:
+            clip = media.probe(path) if known else media.quick_look(path)
+            with self._lock:
+                self._clips = dict([*self._clips.items(), (stamp, clip)][-20:])
+        return (dataclasses.replace(clip, **{key: known[key] for key in MEASURED}) if known else clip), bool(known)
 
     def describe(self, path):
-        """The `source` of the protocol. A file's own note about its number of frames can be wrong, so the count from the look
-        for cuts wins."""
-        source = media.describe(path)
-        known = self._known(source["stamp"])
-        if known and known["frames"] != source["frames"]:
-            source |= {"frames": known["frames"], "seconds": round(known["frames"] / source["fps"], 3)}
-        return source
+        """The `source` of the protocol."""
+        path = os.path.abspath(path)
+        media.stamp_of(path)
+        return media.describe(path, *(() if media.is_image(path) else self.clip(path)))
 
     def cuts(self, path, check=lambda: None):
-        """(cuts, number of frames really in the video)"""
+        """(cuts, the video as it really is)"""
         stamp = media.stamp_of(path)
         with self._lock:
             own = self._looking.setdefault(stamp, threading.Lock())
         with own:
             known = self._known(stamp)
-            if known:
-                return [int(cut) for cut in known["cuts"]], known["frames"]
-            cuts, frames = ([0], 1) if media.is_image(path) else shots.find_cuts(media.probe(path), check)
-            with self._lock:
-                everything = self._all_cuts()
-                everything.pop(stamp, None)
-                everything[stamp] = {"cuts": cuts, "frames": frames}
-                part = self._cuts_file.with_suffix(".part")
-                part.write_text(json.dumps(dict(list(everything.items())[-200:])), encoding="utf-8")
-                os.replace(part, self._cuts_file)
-            return cuts, frames
+            if not known:
+                cuts, clip = shots.find_cuts(media.probe(path), check)
+                known = {"cuts": cuts, **{key: kind(getattr(clip, key)) for key, kind in MEASURED.items()}}
+                with self._lock:
+                    everything = self._all_cuts()
+                    everything.pop(stamp, None)
+                    everything[stamp] = known
+                    part = self._cuts_file.with_suffix(".part")
+                    part.write_text(json.dumps(dict(list(everything.items())[-200:])), encoding="utf-8")
+                    os.replace(part, self._cuts_file)
+            return [int(cut) for cut in known["cuts"]], self.clip(path)[0]
 
     # ---- pictures for the window ----
 
     def thumbs(self, path, frames, width):
         path = os.path.abspath(path)
         folder = self.path("thumbs", f"{plain_name(os.path.basename(path))}_{digest(media.stamp_of(path))}")
-        return media.thumbs(path, frames, width, str(folder))
+        return media.thumbs(path, frames, width, str(folder), None if media.is_image(path) else self.clip(path)[0])
 
-    def preview(self, path):
+    def preview(self, path, check=lambda: None):
         path = os.path.abspath(path)
         suffix = ".jpg" if media.is_image(path) else ".mp4"
-        return media.preview(path, str(self.path("previews", f"{plain_name(os.path.basename(path))}_{digest(media.stamp_of(path))}{suffix}")))
+        clip = None if media.is_image(path) else self.clip(path)[0]
+        return media.preview(path, str(self.path("previews", f"{plain_name(os.path.basename(path))}_{digest(media.stamp_of(path))}{suffix}")), check, clip)
 
     # ---- size and clearing ----
 

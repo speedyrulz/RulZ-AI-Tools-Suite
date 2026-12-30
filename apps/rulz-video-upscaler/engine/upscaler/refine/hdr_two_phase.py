@@ -1,3 +1,5 @@
+# Contains work from LTX-2 (https://github.com/Lightricks/LTX-2), Copyright (c) 2025 Lightricks, Apache License 2.0.
+# Changed by Crisálida Pictures (MIT License) for crisalida-studio and again for RulZ Video Upscaler. See THIRD_PARTY_NOTICES.md.
 """HDR in 2 phases with windows, for WanGP's LTX-2.5 "Convert SDR to HDR (IC-LoRA)" mode (experimental).
 
 WanGP converts SDR to HDR in one phase: the 8 distilled steps on the whole frame at full size

@@ -58,7 +58,8 @@ export class Photos {
   }
 
   /** Deletes the photos no project uses. */
-  async tidy(used: ReadonlySet<string>): Promise<void> {
+  async tidy(used: ReadonlySet<string> | null): Promise<void> {
+    if (!used) return
     for (const name of await fs.readdir(this.folder).catch(() => [] as string[])) {
       if (ID.test(name) && !used.has(name)) await fs.rm(join(this.folder, name), { force: true }).catch(() => undefined)
     }

@@ -5,7 +5,8 @@ import { basename, join } from 'node:path'
 import { UserError } from './errors'
 import { isAtOrInside } from './files'
 
-export const FOLDER_NAME = 'RulZ Video Upscaler'
+/** Not the name of the app: its setup would install into a folder of that name, and an update empties the app's folder. */
+export const FOLDER_NAME = 'RulZ Video Upscaler Engine'
 /** Longer paths would push files of PyTorch over the 260 characters Windows allows by default. */
 export const MAX_ENGINE_PATH = 99
 

@@ -4,7 +4,7 @@ import { areaBox, centreAt, type Shot } from '@shared/geometry'
 import type { Box, OpenSource, Project } from '@shared/types'
 import { useFromFrame, usePlayer, useSize } from '../hooks'
 import { boxesIn } from '../lib/boxes'
-import { usesBoxes } from '../lib/jobtext'
+import { usesBoxes, usesShots } from '../lib/jobtext'
 import { isIncluded, shotAt } from '../lib/shots'
 import { fitRect, percentRect, shownMiddle, sizeFromCorner, toSource } from '../lib/stage'
 import type { Store } from '../store'
@@ -156,7 +156,7 @@ export function Stage(props: { store: Store; source: OpenSource; project: Projec
       </div>
       <div className="vu-stage__notes">
         {adding && <p className="vu-tag vu-tag--strong">Click on the thing you want to box. Esc ends it.</p>}
-        {!isIncluded(project, shot) && shots.length > 1 && <p className="vu-tag">This shot is left as it is</p>}
+        {usesShots(project.mode) && !isIncluded(project, shot) && shots.length > 1 && <p className="vu-tag">This shot is left as it is</p>}
         {info.kind === 'video' && !plays && (
           <p className="vu-tag">{source.preview === 'making' ? 'Making a small copy so it can play here' : 'This file cannot play here, but it can be rendered'}</p>
         )}

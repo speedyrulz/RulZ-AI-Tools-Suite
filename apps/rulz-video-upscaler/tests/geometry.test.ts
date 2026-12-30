@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { areaBox, centreAt, cleanCuts, madeSize, renderSize } from '@shared/geometry'
+import { areaBox, centreAt, cleanCuts, HDR_LONGEST, madeSize, renderSize } from '@shared/geometry'
 import type { SizeId } from '@shared/types'
 
 // The same answers check the engine (engine/tests/test_geometry.py): the window has to show what a render will do.
@@ -36,5 +36,9 @@ describe('the arithmetic the window shares with the engine', () => {
     const [x, y] = centreAt({ keys, moves }, frame, { start: shot[0], end: shot[1] })
     expect(x).toBeCloseTo(centre[0], 9)
     expect(y).toBeCloseTo(centre[1], 9)
+  })
+
+  it('knows the longest video for HDR', () => {
+    expect(readFileSync(join(__dirname, '..', 'engine', 'upscaler', 'job.py'), 'utf8')).toContain(`\nHDR_LONGEST = ${HDR_LONGEST} `)
   })
 })

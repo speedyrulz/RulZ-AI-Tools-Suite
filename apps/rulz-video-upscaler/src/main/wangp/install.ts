@@ -108,8 +108,7 @@ export class Installer {
       await this.getUv(places, work, job, next('Downloading the installer'))
       await this.getSource(places, work, job, next(`Downloading WanGP ${pins.wangp.version}`))
       await this.getFfmpeg(places, work, job, next('Downloading FFmpeg'))
-      // The version in use is repaired in its own folder. From here on it does not work until the end.
-      if (readInstalled(job.engineDir)?.dir === dir) await fs.rm(stateFile(job.engineDir).path, { force: true })
+      await this.outOfUse(places)
       // An environment that was only half made can look complete, so it is always made anew. uv has the downloads.
       await removeAll(places.environment)
       for (const command of list) await this.command(command, job, next(command.text))
@@ -128,6 +127,11 @@ export class Installer {
     } finally {
       await removeAll(work).catch(() => undefined)
     }
+  }
+
+  /** The version in use is repaired in its own folder. From here on it does not work until the end. */
+  private async outOfUse(places: Places): Promise<void> {
+    if (join(places.engineDir, readInstalled(places.engineDir)?.dir ?? '') === places.root) await fs.rm(stateFile(places.engineDir).path, { force: true })
   }
 
   /** Deletes what a stopped install left behind and the versions that are not in use. */
@@ -162,18 +166,20 @@ export class Installer {
 
   private async getSource(places: Places, work: string, job: InstallJob, tell: (done: number, total: number) => void): Promise<void> {
     const { wangp } = this.d.setup.pins
-    const complete = async (): Promise<boolean> => {
-      if (versionOf(places.root) !== wangp.version) return false
-      for (const file of wangp.files) if (!(await isFile(join(places.root, file)))) return false
+    const complete = async (root: string): Promise<boolean> => {
+      if (versionOf(root) !== wangp.version) return false
+      for (const file of wangp.files) if (!(await isFile(join(root, file)))) return false
       return true
     }
-    const mark = join(places.root, COMPLETE)
-    if ((await isFile(mark)) && (await complete())) return
-    await removeAll(places.root)
+    if ((await isFile(join(places.root, COMPLETE))) && (await complete(places.root))) return
+    const unpacked = join(work, 'wangp')
     // GitHub packs this archive anew at times, so it has no lasting checksum. It is asked for by its commit.
-    await this.fetchZip('WanGP', { url: wangp.url, bytes: wangp.bytes }, places.root, 1, work, job, tell)
-    if (!(await complete())) throw new UserError(`The download of WanGP is not version ${wangp.version} or not complete. Try again. If it happens again, install the newest version of this app.`)
-    await fs.writeFile(mark, wangp.commit)
+    await this.fetchZip('WanGP', { url: wangp.url, bytes: wangp.bytes }, unpacked, 1, work, job, tell)
+    if (!(await complete(unpacked))) throw new UserError(`The download of WanGP is not version ${wangp.version} or not complete. Try again. If it happens again, install the newest version of this app.`)
+    await fs.writeFile(join(unpacked, COMPLETE), wangp.commit)
+    await this.outOfUse(places)
+    await removeAll(places.root)
+    await move(unpacked, places.root)
   }
 
   /** WanGP would download the newest FFmpeg by itself at its first start; it uses these files when they are there. */

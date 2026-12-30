@@ -1,9 +1,9 @@
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { DETAILS_LORA, detectOwn, type DetectDeps, type OwnWangp } from '../../src/main/wangp/detect'
+import { detectOwn, type DetectDeps, type OwnWangp } from '../../src/main/wangp/detect'
 import type { Run } from '../../src/main/wangp/run'
-import { CARD, pcWith, put, ran, setup, startApp, tempFolder } from './helpers'
+import { CARD, clip, pcWith, put, ran, setup, startApp, tempFolder, until } from './helpers'
 
 const python = (folder: string, conda = false): string => (process.platform === 'win32' ? join(folder, ...(conda ? [] : ['Scripts']), 'python.exe') : join(folder, 'bin', 'python'))
 
@@ -97,10 +97,10 @@ describe('a WanGP the person has', () => {
     put(python(join(root, 'env_uv')))
     const far = tempFolder()
     mkdirSync(join(root, 'models here'))
-    writeFileSync(join(root, 'wgp_config.json'), JSON.stringify({ checkpoints_paths: [far, 'models here', join(far, 'gone'), 5, ''], loras_root: far }))
+    writeFileSync(join(root, 'wgp_config.json'), JSON.stringify({ checkpoints_paths: [far, 'models here', join(far, 'gone'), 5, ''], loras_root: join(far, 'loras') }))
     expect(await look(root)).toMatchObject({ models: [far, join(root, 'models here')], loras: null })
-    put(join(far, DETAILS_LORA))
-    expect((await look(root)).loras).toBe(far)
+    mkdirSync(join(far, 'loras'))
+    expect((await look(root)).loras).toBe(join(far, 'loras'))
     mkdirSync(join(root, 'ckpts'))
     rmSync(join(root, 'wgp_config.json'))
     expect((await look(root)).models).toEqual([join(root, 'ckpts'), root])
@@ -109,11 +109,13 @@ describe('a WanGP the person has', () => {
 
 describe('using it in the app', () => {
   it('needs no install, and goes back to the copy of the app', async () => {
-    const a = await startApp({ deps: { run: pcWith(CARD, inspect()) } })
+    let looks = 0
+    let wait: Promise<unknown> = Promise.resolve()
+    const a = await startApp({ deps: { run: pcWith(CARD, async (...call) => (looks++, await wait, inspect()(...call))) } })
     const root = join(a.root, 'mine')
     wangp(join(root, 'app'))
     put(python(join(root, 'app', 'env_uv')))
-    put(join(root, 'app', 'loras', DETAILS_LORA))
+    mkdirSync(join(root, 'app', 'loras'))
     a.answers.folder = root
     expect(await a.call('pickFolder', 'wangp')).toEqual({ ok: true, value: join(root, 'app') })
     expect(a.state()).toMatchObject({ settings: { engineSource: 'own', ownWangp: join(root, 'app') }, engine: { status: 'ready', source: 'own', folder: join(root, 'app'), updateReady: false } })
@@ -122,7 +124,23 @@ describe('using it in the app', () => {
     await a.app.engine.start()
     const { args } = (await a.app.host.request('echo', { text: '' })) as { args: string[] }
     const engine = join(a.root, 'engine')
-    expect(args.slice(args.indexOf('--wangp'))).toEqual(['--wangp', join(root, 'app'), '--config', join(engine, 'config'), '--models', join(engine, 'models'), '--loras', join(root, 'app', 'loras'), '--shared-models', join(root, 'app')])
+    expect(args.slice(args.indexOf('--wangp'))).toEqual(['--wangp', join(root, 'app'), '--config', join(engine, 'config'), '--models', join(engine, 'models'), '--loras', join(engine, 'loras'), '--shared-models', join(root, 'app'), '--shared-loras', join(root, 'app', 'loras')])
+
+    // A render that was started while the app looked at the folder goes on.
+    await a.call('clearFolder', 'wangp')
+    await a.call('openDropped', clip(a.root))
+    await until(() => !a.state().source!.looking)
+    let goOn: (value?: unknown) => void = () => undefined
+    wait = new Promise((done) => (goOn = done))
+    looks = 0
+    const pick = a.call('pickFolder', 'wangp')
+    await until(() => looks)
+    expect((await a.call('start')).ok).toBe(true)
+    goOn()
+    expect((await pick).message).toMatch(/A render is running/)
+    expect(a.state().settings.engineSource).toBe('app')
+    await until(() => a.state().job?.state === 'done')
+    expect((await a.call('pickFolder', 'wangp')).ok).toBe(true)
 
     rmSync(join(root, 'app', 'wgp.py'))
     await a.call('checkEngine')

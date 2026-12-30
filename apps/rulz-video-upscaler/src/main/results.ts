@@ -24,8 +24,8 @@ export interface KeptResult {
   files: string[]
   /** The window can play the files. */
   playable: boolean
-  /** The name to show for the source, and the file to compare with. */
-  before: { name: string; path: string }
+  /** The name to show for the source, the file to compare with, and the source itself: the first can be a copy in the work folder. */
+  before: { name: string; path: string; source: string }
   spots: Spot[]
   /** Name of the picture in the thumbs folder. */
   thumb: string | null
@@ -47,7 +47,7 @@ export function cleanSpots(given: unknown): Spot[] {
 function cleanResult(v: unknown): KeptResult[] {
   if (!isRecord(v) || typeof v.id !== 'string' || !/^[\w-]{1,64}$/.test(v.id) || !Array.isArray(v.files) || !isRecord(v.before)) return []
   const files = v.files.filter((f) => isFullPath(f))
-  const { name, path } = v.before
+  const { name, path, source } = v.before
   if (files.length === 0 || typeof name !== 'string' || !isFullPath(path)) return []
   const number = (n: unknown): number => (isNumber(n) ? n : 0)
   return [
@@ -65,7 +65,7 @@ function cleanResult(v: unknown): KeptResult[] {
       seconds: number(v.seconds),
       files,
       playable: v.playable !== false,
-      before: { name, path },
+      before: { name, path, source: isFullPath(source) ? source : path },
       spots: cleanSpots(v.spots),
       thumb: typeof v.thumb === 'string' && /^[\w-]{1,64}\.jpg$/.test(v.thumb) ? v.thumb : null,
       note: typeof v.note === 'string' ? v.note : null
@@ -94,7 +94,7 @@ export class Results {
 
   /** Looks which files are still there. */
   async look(): Promise<void> {
-    const paths = new Set(this.kept.flatMap((r) => [...r.files, r.before.path]))
+    const paths = new Set(this.kept.flatMap((r) => [...r.files, r.before.path, r.before.source]))
     const found = await Promise.all([...paths].map(async (p) => ((await isFile(p)) ? [p] : [])))
     this.there = new Set(found.flat())
   }
@@ -106,7 +106,7 @@ export class Results {
       return {
         ...r,
         files: files.map((path) => ({ name: basename(path), path, url: url(path, playable), exists: this.there.has(path) })),
-        before: { name: before.name, url: url(before.path), exists: this.there.has(before.path) },
+        before: { name: before.name, url: url(before.path), exists: this.there.has(before.path) || this.there.has(before.source) },
         thumb: thumb && this.d.media.add(join(this.d.thumbs, thumb), `result:${r.id}`, true)
       }
     })

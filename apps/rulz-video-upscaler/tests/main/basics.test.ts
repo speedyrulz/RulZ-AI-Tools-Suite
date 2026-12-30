@@ -85,7 +85,7 @@ describe('the engine folder', () => {
     const root = tempFolder()
     expect(await engineFolderIn(root)).toBe(root)
     put(join(root, 'photo.png'))
-    expect(await engineFolderIn(root)).toBe(join(root, 'RulZ Video Upscaler'))
+    expect(await engineFolderIn(root)).toBe(join(root, 'RulZ Video Upscaler Engine'))
     put(join(root, 'state.json'))
     expect(await engineFolderIn(root)).toBe(root)
   })

@@ -1,7 +1,7 @@
 // What a render will do and what it is doing, in words.
-import { madeSize, shotOfBox } from '@shared/geometry'
-import type { AppState, EngineState, Job, Mode, Project, SourceInfo } from '@shared/types'
-import { bytesText, countText, leftText, sizeText, stem } from './format'
+import { HDR_LONGEST, madeSize, MIN_SHOT, shotOfBox } from '@shared/geometry'
+import type { AppState, EngineState, Job, MissingModel, Mode, Project, SourceInfo } from '@shared/types'
+import { bytesText, countText, leftText, lengthText, sizeText, stem } from './format'
 import { includedShots, shotList } from './shots'
 
 export const MODE_NAMES: Record<Mode, string> = { upscale: 'Upscale', objects: 'Refine objects', hdr: 'HDR' }
@@ -10,6 +10,8 @@ export const MODE_NAMES: Record<Mode, string> = { upscale: 'Upscale', objects: '
 export const usesSize = (mode: Mode): boolean => mode !== 'objects'
 export const usesSpeed = (mode: Mode): boolean => mode === 'upscale'
 export const usesBoxes = (mode: Mode): boolean => mode !== 'hdr'
+/** HDR takes the whole video and makes one file of it. */
+export const usesShots = (mode: Mode): boolean => mode !== 'hdr'
 
 /** Why HDR cannot be chosen for this file, or null. */
 export function hdrProblem(info: Pick<SourceInfo, 'kind' | 'hdr'>): string | null {
@@ -21,6 +23,13 @@ export function hdrProblem(info: Pick<SourceInfo, 'kind' | 'hdr'>): string | nul
 export const resultSize = (info: SourceInfo, project: Pick<Project, 'mode' | 'size'>): { width: number; height: number } =>
   usesSize(project.mode) ? madeSize(info.width, info.height, project.size) : { width: info.width, height: info.height }
 
+/** What to know when the result has clearly fewer pixels than the file, or null. */
+export function smallerNote(info: SourceInfo, project: Pick<Project, 'mode' | 'size'>): string | null {
+  const made = resultSize(info, project)
+  if (made.width * made.height > info.width * info.height * 0.95) return null
+  return `This is smaller than your file (${sizeText(info)}).${project.mode === 'upscale' ? ' Refine objects keeps the size it has.' : ''}`
+}
+
 /** The boxes that will be rendered: those in shots that are not left out. */
 export function boxesToDo(info: SourceInfo, project: Project): number {
   if (!usesBoxes(project.mode)) return 0
@@ -30,9 +39,10 @@ export function boxesToDo(info: SourceInfo, project: Project): number {
 
 /** "2 shots, 1 box, 1920 x 1088" */
 export function summary(info: SourceInfo, project: Project): string {
+  if (!usesShots(project.mode)) return `The whole video, ${sizeText(resultSize(info, project))}`
   const boxes = boxesToDo(info, project)
   const parts = [info.kind === 'image' ? '1 picture' : countText(includedShots(project, info).length, 'shot')]
-  if (usesBoxes(project.mode)) parts.push(boxes === 0 ? 'no boxes' : countText(boxes, 'box', 'boxes'))
+  parts.push(boxes === 0 ? 'no boxes' : countText(boxes, 'box', 'boxes'))
   parts.push(sizeText(resultSize(info, project)))
   return parts.join(', ')
 }
@@ -50,10 +60,13 @@ export function startCheck(app: Pick<AppState, 'engine' | 'source' | 'job'>, pro
   if (app.engine.status === 'broken') return no('The engine cannot be used right now.', 'engine')
   if (isActive(app.job)) return no('Another render is running. Wait for it to finish, or stop it.')
   if (app.source.looking) return no('The app is still looking for the cuts. This takes a moment.')
-  if (includedShots(project, app.source.info).length === 0) return no('Every shot is left out. Tick at least one of the shots under the picture.')
+  if (usesShots(project.mode) && includedShots(project, app.source.info).length === 0) return no('Every shot is left out. Tick at least one of the shots under the picture.')
   if (project.mode === 'hdr') {
     const problem = hdrProblem(app.source.info)
     if (problem) return no(`${problem} Choose Upscale or Refine objects.`)
+    const { frames, fps } = app.source.info
+    if (frames < MIN_SHOT) return no(`HDR needs a video of at least ${MIN_SHOT} frames.`)
+    if (frames > HDR_LONGEST) return no(`HDR takes videos of up to ${HDR_LONGEST} frames, ${lengthText(HDR_LONGEST / fps)} for this one. Shorten it in another program first.`)
   }
   if (project.mode === 'objects' && boxesToDo(app.source.info, project) === 0) {
     return project.boxes.length === 0 ? no('Add a box first. Only what is inside a box is changed.', 'box') : no('All boxes are in shots that are left out. Tick one of those shots, or add a box.', 'box')
@@ -62,15 +75,20 @@ export function startCheck(app: Pick<AppState, 'engine' | 'source' | 'job'>, pro
 }
 
 /** Bytes of the models that still have to be downloaded, or null when a size is not known. */
-export function missingBytes(engine: Pick<EngineState, 'modelsMissing'>): number | null {
-  if (engine.modelsMissing.length === 0 || engine.modelsMissing.some((m) => m.bytes === null)) return null
-  return engine.modelsMissing.reduce((sum, m) => sum + (m.bytes ?? 0), 0)
+export function missingBytes(models: readonly MissingModel[]): number | null {
+  if (models.length === 0 || models.some((m) => m.bytes === null)) return null
+  return models.reduce((sum, m) => sum + (m.bytes ?? 0), 0)
 }
 
 /** What pressing Start downloads first, or null. */
-export function downloadNote(engine: Pick<EngineState, 'models' | 'modelsMissing'>): string | null {
+export function downloadNote(engine: Pick<EngineState, 'models' | 'modelsMissing' | 'hdrMissing'>, mode: Mode): string | null {
+  const forHdr = mode === 'hdr' ? (engine.hdrMissing ?? []) : []
+  if (engine.models === 'ready' && forHdr.length > 0) {
+    const bytes = missingBytes(forHdr)
+    return `The model for HDR is downloaded first${bytes === null ? '' : `: ${bytesText(bytes)}`}, only this one time.`
+  }
   if (engine.models !== 'missing' && engine.models !== 'partial') return null
-  const bytes = missingBytes(engine)
+  const bytes = missingBytes([...engine.modelsMissing, ...forHdr])
   const size = bytes === null ? (engine.models === 'missing' ? 'about 43 GB' : null) : bytesText(bytes)
   return size ? `The models are downloaded first: ${size}, only this one time.` : 'The missing models are downloaded first, only this one time.'
 }

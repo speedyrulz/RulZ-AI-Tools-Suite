@@ -1,9 +1,10 @@
 // Every dialog of the window. The store says which one is open.
-import { useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { Copy, ExternalLink, FolderOpen, Monitor, Moon, Sun } from 'lucide-react'
 import type { FolderKind, LinkId } from '@shared/types'
 import { bytesText } from '../lib/format'
 import type { DialogState, State, Store } from '../store'
+import { copyText } from '../ui/copy'
 import { Dialog } from '../ui/modal'
 import { Segments, Status } from '../ui/parts'
 
@@ -52,7 +53,7 @@ function LicenseDialog(props: { store: Store; which: 'ltx' | 'wangp'; busy: bool
       id="vu-license" title={l.title} onClose={() => store.openDialog(null)}
       foot={
         <>
-          <button type="button" className="rz-btn rz-btn--ghost" onClick={() => store.openDialog(null)}>Not now</button>
+          <button type="button" className="rz-btn rz-btn--ghost" data-autofocus onClick={() => store.openDialog(null)}>Not now</button>
           <button type="button" className="rz-btn rz-btn--primary" disabled={busy} onClick={() => void store.agree(which)}>{l.go}</button>
         </>
       }
@@ -112,9 +113,14 @@ function SettingsDialog(props: { store: Store; s: State }): React.JSX.Element {
 function LogDialog(props: { store: Store; dialog: Extract<DialogState, { kind: 'log' }> }): React.JSX.Element {
   const { store, dialog } = props
   const [copied, setCopied] = useState<'no' | 'yes' | 'failed'>('no')
+  const pre = useRef<HTMLPreElement>(null)
   const text = (dialog.lines ?? []).join('\n')
+  // The newest lines are at the end.
+  useLayoutEffect(() => {
+    if (pre.current) pre.current.scrollTop = pre.current.scrollHeight
+  }, [text])
   const copy = (): void => {
-    navigator.clipboard.writeText(text).then(() => setCopied('yes'), () => setCopied('failed'))
+    if (pre.current) void copyText(pre.current).then((worked) => setCopied(worked ? 'yes' : 'failed'))
   }
   return (
     <Dialog
@@ -130,7 +136,7 @@ function LogDialog(props: { store: Store; dialog: Extract<DialogState, { kind: '
       {dialog.problem ? <Status tone="error">{dialog.problem}</Status>
         : dialog.lines === null ? <p className="vu-hint">Reading the log.</p>
           : text === '' ? <p className="vu-hint">The log is empty. It fills up when the engine runs.</p>
-            : <pre className="vu-log" tabIndex={0} aria-label="Log" ref={(el) => { if (el) el.scrollTop = el.scrollHeight }}>{text}</pre>}
+            : <pre className="vu-log" tabIndex={0} aria-label="Log" ref={pre}>{text}</pre>}
     </Dialog>
   )
 }
@@ -168,7 +174,7 @@ function ClearDialog(props: { store: Store; bytes: number | null }): React.JSX.E
         </>
       }
     >
-      <p className="vu-p">{bytes ? `This frees ${bytesText(bytes)}. ` : ''}Your results and your own files stay. If you render one of these videos again, every shot is made anew.</p>
+      <p className="vu-p">{bytes ? `This frees ${bytesText(bytes)}. ` : ''}Your results and your own files stay. If you render one of these videos again, every shot is made anew. Older results may lose the picture of before in the comparison, when Windows cannot play the original here.</p>
     </Dialog>
   )
 }

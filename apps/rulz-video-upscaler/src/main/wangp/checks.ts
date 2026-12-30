@@ -5,9 +5,10 @@ import { MAX_ENGINE_PATH } from '../folders'
 import type { Card } from './gpus'
 
 const GB = 1e9
-export const PROGRAM_BYTES = 20 * GB
+/** Measured on Windows: 7.6 GB for an RTX 20, 9 GB for an RTX 40 or 50. */
+export const PROGRAM_BYTES = 12 * GB
 /** The program and the models of the first render. */
-export const ALL_BYTES = 65 * GB
+export const ALL_BYTES = 55 * GB
 export const MODELS_TEXT = 'about 43 GB'
 
 export interface Facts {

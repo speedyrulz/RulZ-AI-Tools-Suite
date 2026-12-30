@@ -1,9 +1,9 @@
 // The right column: what to do with the open file, and at its foot the Start button or the running render.
 import { FileVideo, Files, ImageUpscale, SquareDashed, SunMedium } from 'lucide-react'
-import { madeSize, SIZES, type Shot } from '@shared/geometry'
+import { HDR_LONGEST, madeSize, SIZES, type Shot } from '@shared/geometry'
 import type { AppState, How, Mode, OpenSource, Project, SizeId, Speed } from '@shared/types'
 import { sizeText } from '../lib/format'
-import { hdrProblem, usesBoxes, usesSize, usesSpeed } from '../lib/jobtext'
+import { hdrProblem, smallerNote, usesBoxes, usesShots, usesSize, usesSpeed } from '../lib/jobtext'
 import type { State, Store } from '../store'
 import { Options } from '../ui/parts'
 import { Boxes } from './Boxes'
@@ -13,7 +13,8 @@ export function Panel(props: { store: Store; s: State; app: AppState; source: Op
   const { store, s, app, source, project, shots } = props
   const { info } = source
   const made = (size: SizeId): string => sizeText(madeSize(info.width, info.height, size))
-  const several = shots.length > 1
+  const several = shots.length > 1 && usesShots(project.mode)
+  const smaller = smallerNote(info, project)
   return (
     <aside className="vu-panel" aria-label="What to do">
       <div className="vu-panel__scroll">
@@ -35,6 +36,7 @@ export function Panel(props: { store: Store; s: State; app: AppState; source: Op
               label="Size" labelledBy="vu-size-h" row value={project.size} onPick={(size) => store.choose({ size })}
               options={(['fullhd', '2k'] as const).map((id) => ({ value: id, title: SIZES[id].label, text: made(id) }))}
             />
+            {smaller && <p className="vu-hint">{smaller}</p>}
           </section>
         ) : (
           <section className="vu-section" aria-labelledby="vu-size-h">
@@ -70,8 +72,8 @@ export function Panel(props: { store: Store; s: State; app: AppState; source: Op
           <Boxes store={store} source={source} project={project} shots={shots} boxId={s.boxId} adding={s.adding} />
         ) : (
           <section className="vu-section" aria-labelledby="vu-boxes-h">
-            <h2 id="vu-boxes-h">Boxes</h2>
-            <p className="vu-hint">HDR always works on the whole picture, so boxes are hidden here. They are kept and come back with the other two choices.</p>
+            <h2 id="vu-boxes-h">Boxes and shots</h2>
+            <p className="vu-hint">HDR always turns the whole video into one file, up to {HDR_LONGEST} frames. Your boxes and the shots you left out come back with the other two choices.</p>
           </section>
         )}
       </div>

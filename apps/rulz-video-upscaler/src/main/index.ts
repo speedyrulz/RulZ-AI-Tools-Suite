@@ -206,7 +206,7 @@ async function main(): Promise<void> {
     version: app.getVersion(),
     dataDir: app.getPath('userData'),
     folders: {
-      outputDir: join(videosFolder(), FOLDER_NAME),
+      outputDir: join(videosFolder(), NAME),
       engineDir: join(process.env.LOCALAPPDATA ?? app.getPath('userData'), FOLDER_NAME)
     },
     engineCode: app.isPackaged ? join(process.resourcesPath, 'engine') : join(app.getAppPath(), 'engine'),

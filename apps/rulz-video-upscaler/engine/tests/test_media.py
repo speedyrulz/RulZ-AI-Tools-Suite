@@ -125,7 +125,7 @@ def test_see_through_parts_become_white(tmp_path):
 
 
 def test_frame_rates():
-    assert [media.rate(fps) for fps in (24, 24000 / 1001, 29.97002997, 25.0, 12.5)] == ["24", "24000/1001", "30000/1001", "25", "12.500000"]
+    assert [media.rate(fps) for fps in (24, 24000 / 1001, 29.97002997, 25.0, 12.5)] == ["24", "24000/1001", "30000/1001", "25", "25/2"]
 
 
 def test_a_failed_write_leaves_nothing(tmp_path):

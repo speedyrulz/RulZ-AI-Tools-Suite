@@ -2,7 +2,7 @@
 // videos, because loading WanGP is slow.
 import { spawn, type ChildProcess } from 'node:child_process'
 import { EventEmitter } from 'node:events'
-import { UserError } from '../errors'
+import { codeOf, UserError } from '../errors'
 import { isRecord } from '../files'
 import { explainExit } from './failure'
 import { killTree } from './kill'
@@ -175,6 +175,7 @@ export class EngineHost extends EventEmitter<HostEvents> {
 
   private begin(spec: EngineSpec): Running {
     this.say(`Starting ${spec.command}`)
+    const child = this.spawn(spec)
     let hello: () => void = () => undefined
     let noHello: (e: Error) => void = () => undefined
     const ready = new Promise<void>((done, failed) => {
@@ -183,7 +184,6 @@ export class EngineHost extends EventEmitter<HostEvents> {
     })
     // Whoever waits for it gets the failure; without anyone waiting it is no crash of the app.
     ready.catch(() => undefined)
-    const child = this.d.spawn(spec)
     let over: () => void = () => undefined
     const me: Running = { child, key: keyOf(spec), ready, gone: new Promise((done) => (over = done)), waiting: new Map(), wanted: false }
 
@@ -222,12 +222,22 @@ export class EngineHost extends EventEmitter<HostEvents> {
     child.once('error', (e) => {
       if (child.pid !== undefined) return
       this.say(String(e))
-      end(null, `The engine could not be started (${(e as NodeJS.ErrnoException).code ?? e.message}). A virus scanner may have blocked it. Check the engine on the Engine page.`)
+      end(null, notStarted(e))
     })
     child.once('close', (code) => end(code))
     // A program the engine started can hold its output open after it is gone.
     child.once('exit', (code) => setTimeout(() => end(code), 1000).unref())
     return me
+  }
+
+  /** Windows refuses some programs at once and not with an event. */
+  private spawn(spec: EngineSpec): ChildProcess {
+    try {
+      return this.d.spawn(spec)
+    } catch (e) {
+      this.say(String(e))
+      throw new UserError(notStarted(e))
+    }
   }
 
   private finish(me: Running, code: number | null): void {
@@ -264,6 +274,8 @@ export class EngineHost extends EventEmitter<HostEvents> {
     if (this.lines.length > LOG_LINES) this.lines.splice(0, this.lines.length - LOG_LINES)
   }
 }
+
+const notStarted = (e: unknown): string => `The engine could not be started (${codeOf(e) || String(e)}). A virus scanner may have blocked it. Check the engine on the Engine page.`
 
 const keyOf = (spec: EngineSpec): string => JSON.stringify([spec.command, spec.args, spec.cwd, Object.entries(spec.env).filter(([k]) => /^(CUDA|PATH$)/i.test(k))])
 

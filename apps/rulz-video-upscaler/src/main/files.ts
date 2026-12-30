@@ -40,7 +40,7 @@ export async function writeAtomic(file: string, data: string | Uint8Array): Prom
   await fs.mkdir(dirname(file), { recursive: true })
   const temp = join(dirname(file), `.${basename(file)}.${randomBytes(4).toString('hex')}.new`)
   try {
-    await fs.writeFile(temp, data)
+    await fs.writeFile(temp, data, { flush: true })
     await move(temp, file)
   } catch (e) {
     await fs.rm(temp, { force: true }).catch(() => undefined)
@@ -51,6 +51,8 @@ export async function writeAtomic(file: string, data: string | Uint8Array): Prom
 /** One JSON file of the app. Writes run one after the other, so the last one wins. */
 export class JsonFile {
   private last: Promise<void> = Promise.resolve()
+  /** What was in the file could not be read. */
+  damaged = false
 
   constructor(readonly path: string) {}
 
@@ -59,7 +61,8 @@ export class JsonFile {
     let text: string
     try {
       text = readFileSync(this.path, 'utf8')
-    } catch {
+    } catch (e) {
+      this.damaged ||= (e as NodeJS.ErrnoException).code !== 'ENOENT'
       return null
     }
     try {
@@ -71,6 +74,7 @@ export class JsonFile {
   }
 
   keepDamaged(): void {
+    this.damaged = true
     try {
       copyFileSync(this.path, `${this.path}.bak`)
     } catch {

@@ -2,7 +2,7 @@
 // engine that come for a source that is not open any more are dropped.
 import { promises as fs } from 'node:fs'
 import { basename, extname } from 'node:path'
-import { cleanCuts, MIN_SHOT } from '@shared/geometry'
+import { cleanCuts } from '@shared/geometry'
 import type { OpenSource, Photo, Project, SourceInfo } from '@shared/types'
 import type { EngineControl } from './engine/control'
 import { fileProblem, UserError } from './errors'
@@ -20,7 +20,7 @@ const MAX_THUMBS = 400
 
 export interface SourcesDeps {
   store: AppStore
-  engine: Pick<EngineControl, 'ask'>
+  engine: Pick<EngineControl, 'ask' | 'mention'>
   media: MediaFiles
   projects: Projects
   photos: Photos
@@ -41,7 +41,9 @@ export function readInfo(v: unknown): SourceInfo {
     height: number('height'),
     frames: Math.max(1, Math.trunc(number('frames'))),
     fps: number('fps'),
+    start: isNumber(v.start) ? Math.max(0, v.start) : 0,
     seconds: number('seconds'),
+    counted: v.counted === true,
     audio: v.audio === true,
     hdr: v.hdr === true,
     playable: v.playable === true,
@@ -51,7 +53,9 @@ export function readInfo(v: unknown): SourceInfo {
 }
 
 export class Sources {
-  /** Counts the opens; an answer with an older number is not wanted any more. */
+  /** Counts the opens: only the newest one is shown when its answer comes. */
+  private opens = 0
+  /** Counts the sources that were shown; an answer about an earlier one is not wanted any more. */
   private turn = 0
   /** The small copy of a source the window cannot play. */
   private copy: string | null = null
@@ -84,9 +88,9 @@ export class Sources {
 
   async open(path: string): Promise<void> {
     const name = basename(path)
-    const turn = ++this.turn
     const type = extname(path).slice(1).toLowerCase()
     if (![...VIDEO_TYPES, ...PICTURE_TYPES].includes(type)) throw new UserError(`The app cannot open ${name}. Choose a video such as MP4, MOV or MKV, or a picture such as PNG or JPG.`)
+    const mine = ++this.opens
     this.d.store.update({ opening: name })
     try {
       const found = await fs.stat(path).catch((e) => {
@@ -95,24 +99,30 @@ export class Sources {
       if (!found.isFile()) throw new UserError(`${name} is a folder. Choose a video or a picture.`)
       const info = readInfo(await this.d.engine.ask('open', { path }, 3 * 60_000))
       const project = await this.d.projects.open(info, this.findPhoto)
-      if (turn !== this.turn) return
-      this.show(turn, info, project)
+      if (mine === this.opens) this.show(info, project)
     } catch (e) {
       // The person already opened something else, so nobody waits for this answer.
-      if (turn === this.turn) throw e
+      if (mine === this.opens) throw e
     } finally {
-      if (turn === this.turn) this.d.store.update({ opening: null })
+      if (mine === this.opens) this.d.store.update({ opening: null })
     }
   }
 
-  private show(turn: number, info: SourceInfo, project: Project): void {
+  /** The source of now makes room: nothing more is wanted from the engine for it. */
+  private leave(): number {
+    if (this.now) this.d.engine.mention('forget', { path: this.now.info.path })
     this.d.media.drop(GROUP)
     this.copy = null
+    return ++this.turn
+  }
+
+  private show(info: SourceInfo, project: Project): void {
+    const turn = this.leave()
     this.known.delete(info.stamp)
     this.known.set(info.stamp, info)
     if (this.known.size > 20) this.known.delete([...this.known.keys()][0])
     const url = info.playable ? this.d.media.add(info.path, GROUP) : null
-    const looking = project.cuts === null
+    const looking = project.cuts === null || !info.counted
     this.d.store.update({
       source: { info, url, preview: url ? 'none' : 'making', looking, project, revision: ++this.revision }
     })
@@ -122,22 +132,26 @@ export class Sources {
 
   private async lookForCuts(turn: number, info: SourceInfo): Promise<void> {
     let cuts: number[] | null = null
-    let { frames } = info
+    // What a file says about its frames can be wrong. This look counts them, so the shortest clip needs it too.
+    let counted = info
     try {
-      // A clip too short for two shots needs no look.
-      const answer = info.frames < 2 * MIN_SHOT ? { cuts: [0] } : await this.d.engine.ask('cuts', { path: info.path }, null)
+      const answer = info.kind === 'image' ? { cuts: [0] } : await this.d.engine.ask('cuts', { path: info.path }, null)
       if (isRecord(answer) && Array.isArray(answer.cuts)) {
-        if (isNumber(answer.frames) && answer.frames >= 1) frames = Math.trunc(answer.frames)
-        cuts = cleanCuts(answer.cuts.filter(isNumber), frames)
+        if (isNumber(answer.frames) && answer.frames >= 1) {
+          const frames = Math.trunc(answer.frames)
+          const fps = isNumber(answer.fps) && answer.fps > 0 ? answer.fps : info.fps
+          counted = { ...info, frames, fps, seconds: fps > 0 ? frames / fps : info.seconds, start: isNumber(answer.start) ? Math.max(0, answer.start) : info.start, counted: true }
+        }
+        cuts = cleanCuts(answer.cuts.filter(isNumber), counted.frames)
       }
     } catch {
       /* The window offers to look again, and a render of the whole clip as one shot still works. */
     }
     if (turn !== this.turn || !this.now) return
     if (!cuts) return this.set({ looking: false })
-    const project: Project = { ...this.now.project, cuts, skipped: this.now.project.skipped.filter((s) => cuts.includes(s)) }
-    // A file's own note about its number of frames can be wrong. The look for cuts counted them.
-    const counted: SourceInfo = frames === info.frames ? info : { ...info, frames, seconds: info.fps > 0 ? frames / info.fps : info.seconds }
+    // Cuts that are there already may have been changed by the person.
+    const shots = this.now.project.cuts ? cleanCuts(this.now.project.cuts, counted.frames) : cuts
+    const project: Project = { ...this.now.project, cuts: shots, skipped: this.now.project.skipped.filter((s) => shots.includes(s)) }
     this.known.set(info.stamp, counted)
     this.set({ info: counted, looking: false, project, revision: ++this.revision })
     await this.d.projects.save(project).catch(() => undefined)
@@ -167,9 +181,8 @@ export class Sources {
   }
 
   close(): void {
-    this.turn++
-    this.copy = null
-    this.d.media.drop(GROUP)
+    this.opens++
+    this.leave()
     this.d.store.update({ source: null, opening: null })
   }
 

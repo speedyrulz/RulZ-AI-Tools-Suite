@@ -6,6 +6,7 @@ from .ltx_tiled import SPATIAL_SCALE, TILE_LONG, TILE_MODES, TILE_SHORT, _axis_t
 
 MODEL = "ltx2_25_22B_distilled"
 REFINE_LORA = "https://huggingface.co/DeepBeepMeep/LTX-2/resolve/main/ltx-2.5-22b-ic-lora-refine-details-1.0.safetensors"
+HDR_LORA = "https://huggingface.co/DeepBeepMeep/LTX-2/resolve/main/ltx-2.5-22b-ic-lora-sdr-to-hdr-1.0.safetensors"  # WanGP adds it itself
 DECODER = "vae=NAD Diffusion Decoder"
 SEED = 78355457
 WINDOW, OVERLAP = 481, 17  # frames of one pass of the model; a longer clip is made in several, which overlap

@@ -214,6 +214,7 @@ export class App {
     if (kind === 'models') await this.change({ extraModels: picked })
     else {
       const { root } = await detectOwn(picked, { run: this.d.run, pins: this.setup.pins, python: this.d.devPython ?? undefined, platform: this.d.platform })
+      this.notNow()
       await this.change({ ownWangp: root, engineSource: 'own' })
     }
     await this.engine.changed()
@@ -225,6 +226,7 @@ export class App {
     const folder = await engineFolderIn(picked)
     if (folder === old) return folder
     await checkEngineFolder(folder, { installDir: this.d.installDir, platform: this.d.platform, realPath: this.d.realPath })
+    this.notNow()
     await this.change({ engineDir: folder })
     await this.engine.changed()
     const left = await fs.readdir(old).catch(() => [] as string[])

@@ -19,6 +19,8 @@ TESTED = "24.11"
 VIDEOS = (".mp4", ".mkv", ".mov", ".webm")
 OUT_OF_MEMORY = ("The graphics card ran out of memory. Pick Full HD instead of 2K, use a shorter shot (cut it in two), or close other programs "
                  "that use the card, then start again. Finished parts are kept.")
+OUT_OF_MEMORY_HDR = ("The graphics card ran out of memory. HDR takes the whole video at once: pick Full HD instead of 2K, close other programs that "
+                     "use the card, or shorten the video in another program, then start again.")
 # What the engine replaces or calls inside WanGP. All of it has to be there before anything is replaced.
 NEEDED = {
     "shared.api": ("WanGPSession", "_GENERATION_LOCK"),
@@ -86,18 +88,23 @@ def memory_profile(ram, vram):
     return 5
 
 
-def protect(folders):
+def protect(folders, own=()):
     """WanGP deletes models it calls old and moves LoRAs to their folder, in every models folder it is given. Folders that are
-    not the app's own are only read: such a call does nothing there. Stays on, because the LoRAs are moved during a render."""
-    roots = [os.path.normcase(os.path.realpath(folder)) + os.sep for folder in folders]
-    if not roots:
+    not the app's own are only read: such a call does nothing there. Stays on, because the LoRAs are moved during a render.
+    The app's own folders may lie inside such a folder, or the other way round: the innermost one counts."""
+    def real(path):
+        return os.path.normcase(os.path.realpath(os.fspath(path))).rstrip(os.sep) + os.sep
+    foreign = {**{real(folder): True for folder in folders}, **{real(folder): False for folder in own}}
+    if not any(foreign.values()):
         return
 
     def inside(path):
         try:
-            return (os.path.normcase(os.path.realpath(os.fspath(path))) + os.sep).startswith(tuple(roots))
+            path = real(path)
         except (TypeError, ValueError, OSError):
             return False
+        around = [root for root in foreign if path.startswith(root)]
+        return bool(around) and foreign[max(around, key=len)]
 
     def guard(owner, name, paths):
         original = getattr(owner, name)
@@ -134,12 +141,14 @@ def problems(modules):
 
 
 class Wangp:
-    def __init__(self, folder=None, config=None, models=None, loras=None, shared=(), output=None, on_change=lambda: None):
+    def __init__(self, folder=None, config=None, models=None, loras=None, shared=(), output=None, on_change=lambda: None, shared_loras=None, work=None):
         self.folder = Path(folder).resolve() if folder else None
         self.config = Path(config).resolve() if config else None
         self.models, self.loras = models and Path(models).resolve(), loras and Path(loras).resolve()
         self.shared = [Path(item).resolve() for item in shared]
+        self.shared_loras = Path(shared_loras).resolve() if shared_loras else None
         self.output = Path(output).resolve() if output else None
+        self.work = Path(work).resolve() if work else self.output  # the folder of the kept parts, with the output inside
         self.on_change = on_change
         self.session = self.wgp = self.version = None
         self._broken = None
@@ -163,7 +172,7 @@ class Wangp:
             kept = {}
         profile = memory_profile(computer_memory(), card_memory())
         kept.update({
-            "checkpoints_paths": [str(self.models), *map(str, self.shared)], "loras_root": str(self.loras),
+            "checkpoints_paths": list(dict.fromkeys(map(str, [self.models, *self.shared]))), "loras_root": str(self.loras),
             "save_path": str(self.output), "image_save_path": str(self.output), "audio_save_path": str(self.output), "mesh_save_path": str(self.output),
             "video_profile": profile, "image_profile": profile, "audio_profile": 3, "attention_mode": "auto", "compile": "disabled",
             "transformer_quantization": "int8", "text_encoder_quantization": "int8", "vae_config": 0, "fit_canvas": 0,
@@ -208,7 +217,7 @@ class Wangp:
         if "CUDA" in text or "NVIDIA" in text.upper():
             return "No NVIDIA card that WanGP can use was found. Update the NVIDIA driver, restart the PC and try again."
         if isinstance(error, ImportError):
-            return f"A part of WanGP is missing or does not start ({text.splitlines()[0][:160] if text else 'unknown'}). Repair the engine on the Engine page."
+            return f"A part of WanGP is missing or does not start ({text.splitlines()[0][:160] if text else 'unknown'}). Set the engine up again on the Engine page."
         return f"WanGP did not start: {(text.splitlines() or [type(error).__name__])[0][:200]}. The log has the details."
 
     def _load(self):
@@ -216,7 +225,7 @@ class Wangp:
         os.environ.setdefault("OPENBLAS_NUM_THREADS", "8")
         os.environ.setdefault("GRADIO_ANALYTICS_ENABLED", "False")
         os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
-        protect(self.shared)
+        protect(self.shared + [folder for folder in (self.shared_loras,) if folder], own=(self.config, self.models, self.loras, self.work))
         os.chdir(self.folder)
         sys.path.insert(0, str(self.folder))
         print(f"[engine] loading WanGP {self.version} from {self.folder}, memory profile {profile}")
@@ -225,6 +234,7 @@ class Wangp:
         session.ensure_ready()
         import wgp
         import importlib
+        wgp.loras_cache_file = str(self.config / "loras_url_cache_v2.json")  # it writes that file, and the folder may be the person's own WanGP
         modules = {}
         for name in NEEDED:
             try:
@@ -234,15 +244,35 @@ class Wangp:
         missing = problems(modules)
         if missing:
             print(f"[engine] not found in this WanGP: {', '.join(missing)}")
-            raise UserError(f"This WanGP ({self.version}) does not fit RulZ Video Upscaler, which was tested with {TESTED}. "
+            raise UserError(f"This WanGP ({self.version}) does not fit RulZ Video Upscaler, which was made for {TESTED}. "
                             "Let the app install its own on the Engine page.")
         ltx_tiled.apply_patches()
         self.session, self.wgp = session, wgp
 
     # ---- models ----
 
+    def _lora_file(self, url):
+        """Where a LoRA belongs in the app's own folder. One that the person has already is lent to it from there: WanGP writes
+        next to the LoRAs it uses, so it is never given a folder that is not the app's."""
+        own = Path(self.wgp.get_lora_local_path(self.wgp.get_lora_dir(recipes.MODEL), url)).resolve()
+        if own.is_file() or not self.shared_loras or not own.is_relative_to(self.loras):
+            return own
+        theirs = self.shared_loras / own.relative_to(self.loras)
+        try:
+            if theirs.is_file():
+                own.parent.mkdir(parents=True, exist_ok=True)
+                try:
+                    os.link(theirs, own)
+                except OSError:  # another drive
+                    part = own.with_name(own.name + ".part")
+                    shutil.copyfile(theirs, part)
+                    os.replace(part, own)
+        except OSError as error:  # then it is downloaded
+            print(f"[engine] could not use {theirs}: {error}")
+        return own
+
     def missing_models(self):
-        """[(name, bytes or None)] of the files a render would download."""
+        """-> two lists of (name, bytes or None): what every render would download, and what only HDR needs."""
         self.load()
         from shared.utils import download_space
         wanted = {"model_type": recipes.MODEL, "config": recipes.DECODER, "overrides": ""}
@@ -250,20 +280,21 @@ class Wangp:
             plan.collecting = []
             download_space.plan_model(self.wgp, wanted, {})
             files = {os.path.normcase(os.path.abspath(file.path)): file for file in plan.collecting}
-        lora = self.wgp.get_lora_local_path(self.wgp.get_lora_dir(recipes.MODEL), recipes.REFINE_LORA)
-        if not os.path.isfile(lora):
-            files[os.path.normcase(os.path.abspath(lora))] = download_space.File.source(recipes.REFINE_LORA, lora)
-        files = [file for file in files.values() if not os.path.isfile(file.path)]
+        only_hdr = {}
+        for url, where in ((recipes.REFINE_LORA, files), (recipes.HDR_LORA, only_hdr)):
+            lora = str(self._lora_file(url))
+            where[os.path.normcase(lora)] = download_space.File.source(url, lora)
+        files, only_hdr = ([file for file in some.values() if not os.path.isfile(file.path)] for some in (files, only_hdr))
         try:
-            sizes = download_space._metadata(files, None) if files else {}
+            sizes = download_space._metadata(files + only_hdr, None) if files or only_hdr else {}
         except Exception as error:  # no internet: the names are enough
             print(f"[engine] sizes of the model files: {error}")
             sizes = {}
-        found = []
-        for file in files:
+
+        def said(file):
             size = sizes.get((file.repo, file.remote) if file.repo else file.url)
-            found.append((os.path.basename(file.path), size[0] if size else None))
-        return found
+            return os.path.basename(file.path), size[0] if size else None
+        return [said(file) for file in files], [said(file) for file in only_hdr]
 
     def release(self):
         """Give the graphics memory back."""
@@ -280,6 +311,8 @@ class Wangp:
     def render(self, settings, how, on_status, on_download, stopping):
         """Run one recipe -> the finished video file. how: what ltx_tiled has to know (`own_job`). stopping() -> True ends it."""
         self.load()
+        for lora in (*settings["activated_loras"], *((recipes.HDR_LORA,) if "&" in settings["video_prompt_type"] else ())):
+            self._lora_file(lora)
         last = {"error": None}
 
         def careful(function):
@@ -322,17 +355,17 @@ class Wangp:
             return files[-1]
         errors = list(result.errors or [])
         last["error"] = str(getattr(errors[0], "message", errors[0])) if errors else "WanGP returned no video."
-        raise UserError(plain_error(last["error"]))
+        raise UserError(plain_error(last["error"], hdr="&" in settings["video_prompt_type"]))
 
 
-def plain_error(text):
+def plain_error(text, hdr=False):
     """WanGP's message as a sentence that says what to do."""
     print(f"[engine] WanGP: {text}")
     low = text.lower()
     if "vram" in low or "out of memory" in low or "outofmemory" in low:
-        return OUT_OF_MEMORY
-    if "perc_reserved_mem_max" in low or "ram" in low.split():
-        return "The PC ran out of memory (RAM). Close other programs or use a shorter shot, then start again. Finished parts are kept."
+        return OUT_OF_MEMORY_HDR if hdr else OUT_OF_MEMORY
+    if "perc_reserved_mem_max" in low or "ram" in low.split() or any(words in low for words in ("not enough memory", "unable to allocate", "memoryerror", "winerror 1455")):
+        return f"The PC ran out of memory (RAM). Close other programs or use a shorter {'video' if hdr else 'shot'}, then start again. Finished parts are kept."
     if "insufficient space" in low:
         return f"There is not enough space for the models. {text.split('. ', 1)[-1]}"
     if "unable to download" in low or "could not be downloaded" in low or "connection" in low:

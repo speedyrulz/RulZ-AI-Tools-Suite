@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync, statSync, truncateSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, truncateSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import type { Project, SourceInfo } from '@shared/types'
@@ -8,7 +8,7 @@ import { cleanProject, Projects } from '../../src/main/projects'
 import { put, tempFolder } from './helpers'
 
 const info = (change: Partial<SourceInfo> = {}): SourceInfo => ({
-  path: '/a.mp4', name: 'a.mp4', kind: 'video', width: 1280, height: 720, frames: 240, fps: 24, seconds: 10, audio: true, hdr: false, playable: true, bytes: 5, stamp: 'a.mp4|5|1', ...change
+  path: '/a.mp4', name: 'a.mp4', kind: 'video', width: 1280, height: 720, frames: 240, fps: 24, start: 0, seconds: 10, counted: true, audio: true, hdr: false, playable: true, bytes: 5, stamp: 'a.mp4|5|1', ...change
 })
 const none = async (): Promise<null> => null
 const box = { id: 'b1', name: 'Face', text: 'a face', photo: null, size: 0.2, trust: 1, moves: true, keys: { '0': [640, 200], '96': [700, 210] } }
@@ -69,7 +69,13 @@ describe('kept projects', () => {
 
   it('survive a damaged file', async () => {
     const path = put(join(tempFolder(), 'projects.json'), 'nonsense')
-    expect((await new Projects(path).open(info(), none)).mode).toBe('upscale')
+    const projects = new Projects(path)
+    expect((await projects.open(info(), none)).mode).toBe('upscale')
+    expect(projects.usedPhotos()).toBeNull() // nobody knows, so none is deleted
+    const locked = join(tempFolder(), 'projects.json')
+    mkdirSync(locked) // there, but it cannot be read
+    expect(new Projects(locked).usedPhotos()).toBeNull()
+    expect(new Projects(join(tempFolder(), 'projects.json')).usedPhotos()).toEqual(new Set())
     expect(existsSync(`${path}.bak`)).toBe(true)
   })
 })

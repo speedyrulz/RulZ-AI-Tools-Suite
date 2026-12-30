@@ -23,6 +23,7 @@ def read_arguments(args):
     parser.add_argument("--models", help="folder where models are looked for first and downloaded to")
     parser.add_argument("--loras", help="the same for LoRAs")
     parser.add_argument("--shared-models", action="append", default=[], help="another folder to find models in; only read")
+    parser.add_argument("--shared-loras", help="another folder to find LoRAs in; only read")
     found = parser.parse_args(args)
     if found.wangp and not (found.config and found.models and found.loras):
         parser.error("--wangp needs --config, --models and --loras")
@@ -53,7 +54,8 @@ def main():
     except UserError as error:
         sys.exit(f"{error}")
     media.use_wangp(arguments.wangp)
-    wangp = Wangp(arguments.wangp, arguments.config, arguments.models, arguments.loras, arguments.shared_models, work.path("wangp"))
+    wangp = Wangp(arguments.wangp, arguments.config, arguments.models, arguments.loras, arguments.shared_models, work.path("wangp"),
+                  shared_loras=arguments.shared_loras, work=work.folder)
     # Its own handle on the input: what WanGP starts must not read the app's commands.
     commands = os.fdopen(os.dup(sys.stdin.fileno()), "rb")
     nothing = os.open(os.devnull, os.O_RDONLY)

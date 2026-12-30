@@ -16,6 +16,7 @@ import numpy as np
 from . import media
 from .errors import Stopped, UserError, sentence
 from .refine import areas, recipes, shots
+from .wangp import computer_memory
 from .work import digest
 
 MODES = ("upscale", "objects", "hdr")
@@ -24,6 +25,7 @@ HOW = ("one", "apart")
 RECIPE = 1  # goes up when the same settings give another picture: parts kept from before are then not used
 STILL_FRAMES = 17
 LARGEST_STILL = 4096
+MEMORY_FOR_THE_REST = 8  # GB for Windows and the model while an HDR video is made
 HDR_LONGEST = 2993  # WanGP keeps an HDR video in memory until it is complete, and takes 3000 frames at most
 
 
@@ -76,7 +78,7 @@ def can_write(folder):
     try:
         trial.parent.mkdir(parents=True, exist_ok=True)
         trial.write_bytes(b"")
-        trial.unlink()
+        media.remove(trial)
     except OSError as error:
         raise UserError(f"Could not write to the folder {folder}: {error.strerror or error}. Pick another folder in Settings.") from None
 
@@ -143,9 +145,15 @@ class Progress:
             self.change(**facts)
 
 
-def share_of_render(percent):
-    """WanGP's 0 to 98 by phase -> how much of the time has passed. Loading and reading the words take little of it."""
-    points = ((0, 0.0), (22, 0.08), (88, 0.86), (98, 1.0))
+def share_of_render(percent, windows=None, second=False):
+    """WanGP's 0 to 98 by phase -> how much of the time has passed. Loading and reading the words take little of it.
+    windows: of the second pass, when there are two. WanGP lets both passes run from 20 to 85, with a 95 at the end of each, so
+    only its words tell which one it is (`second`). The first is 8 steps over one window, the second 3 steps over this many."""
+    points = ((0, 0.0), (20, 0.08), (85, 0.86), (98, 1.0))
+    if windows:
+        total = 14 + 3 * windows  # as in Job._weight: 2 to read, 8 for the first pass, 4 to make the pictures
+        read, first, both = 2 / total, 10 / total, 1 - 4 / total
+        points = ((0, first), (20, first), (85, both), (95, both), (98, 1.0)) if second else ((0, 0.0), (20, read), (85, first), (98, first))
     for (x0, y0), (x1, y1) in zip(points, points[1:]):
         if percent <= x1:
             return y0 + (y1 - y0) * (max(percent, x0) - x0) / (x1 - x0)
@@ -185,6 +193,7 @@ class Job:
         self.over = threading.Event()
         self.progress = Progress(self.id, emit)
         self.picture = None  # the source, when it is a picture
+        self.notes = []  # sentences for the person, shown with the result
         if self.spec["mode"] == "objects" and not self.spec["boxes"]:
             raise UserError("Nothing to refine yet: draw a box around a face or an object first.")
         can_write(self.spec["output"])
@@ -245,20 +254,26 @@ class Job:
 
     # ---- the parts that need the model ----
 
-    def _render(self, settings, how, frames):
-        """One WanGP job with its progress shown. -> the file it made"""
+    def _render(self, settings, how, frames, second_pass=None):
+        """One WanGP job with its progress shown. -> the file it made. second_pass: its windows, when there is one."""
         windows = recipes.passes(frames)
-        best = 0.0
+        best, window, second = 0.0, 0, False
 
         def on_status(text, update):
-            nonlocal best
-            self.progress.change(detail=plain_status(text, update) or self.progress.view["detail"])
+            nonlocal best, window, second
+            said = plain_status(text, update)
             if update is None:
+                self.progress.change(detail=said or self.progress.view["detail"])
                 return
             percent = float(getattr(update, "progress", 0) or 0)
             count = max(int(getattr(update, "window_count", 0) or 0) or windows, 1) if percent > 22 else windows
             number = min(max(int(getattr(update, "window_index", 1) or 1), 1), count)
-            best = max(best, (number - 1 + share_of_render(percent)) / count)
+            low = str(text or "").lower()
+            window, second = number, second and window == number or "second p" in low or "phase 2" in low
+            if second_pass and not second and low.startswith("vae decoding"):  # the last step of the first pass says so too
+                said = "Enlarging the draft"
+            self.progress.change(detail=said or self.progress.view["detail"])
+            best = max(best, (number - 1 + share_of_render(percent, second_pass, second)) / count)
             self.progress.at(best, making=percent >= 20, **({"download": None} if percent > 22 else {}))
 
         def on_download(report):
@@ -335,8 +350,9 @@ class Job:
         hdr = self.spec["mode"] == "hdr"
         settings = recipes.room_settings(clip.path, clip.frames, width, height, self.spec["speed"], hdr)
         picture = str(self._temp(f"{key}.png")) if still else None
-        made = self._render(settings, {"kind": "room", "tiles": recipes.FULL_TILES if hdr else recipes.tiles_for(self.spec["speed"]),
-                                       "still": picture}, clip.frames)
+        tiles = recipes.FULL_TILES if hdr else recipes.tiles_for(self.spec["speed"])
+        made = self._render(settings, {"kind": "room", "tiles": tiles, "still": picture}, clip.frames,
+                            recipes.windows_of(width, height, tiles) if settings["guidance_phases"] == 2 else None)
         return self._picture_of(made, picture) if still else made
 
     def _box(self, clip, key, box, still):
@@ -369,17 +385,30 @@ class Job:
 
     # ---- a video ----
 
+    def _room_for_hdr(self, source, frames):
+        """WanGP keeps every finished HDR picture in the PC's memory until the last one is made, 6 bytes for a pixel."""
+        width, height = recipes.made_size(source.width, source.height, self.spec["size"])
+        need, there = frames * width * height * 6 / 1024 ** 3, computer_memory()
+        if there and need > there - MEMORY_FOR_THE_REST:
+            fits = max(int((there - MEMORY_FOR_THE_REST) / need * frames / source.fps), 0)
+            raise UserError(f"HDR keeps the whole video in the PC's memory: this one needs about {need:.0f} GB, and the PC has {there:.0f} GB. "
+                            + (f"About {fits} seconds of it fit. Shorten it in another program first" if fits else "Use a PC with more memory")
+                            + (", or pick Full HD." if self.spec["size"] == "2k" else "."))
+
     def _video(self):
         spec, work = self.spec, self.work
         self.progress.change(state="running", stage="Looking at the video")
-        source = media.probe(spec["source"])
         hdr = spec["mode"] == "hdr"
-        if hdr and source.hdr:
+        if hdr and media.probe(spec["source"]).hdr:
             raise UserError("This video is already HDR.")
-        _, total = work.cuts(source.path, self.check)
+        _, source = work.cuts(spec["source"], self.check)
+        total = source.frames
+        if hdr and total < shots.MIN_SHOT:
+            raise UserError(f"HDR needs a video of at least {shots.MIN_SHOT} frames.")
         if hdr and total > HDR_LONGEST:
-            raise UserError(f"HDR takes videos of up to {HDR_LONGEST} frames, {int(HDR_LONGEST / source.fps)} seconds for this one. Cut it shorter first.")
-        source = shots.part_of(source, total)
+            raise UserError(f"HDR takes videos of up to {HDR_LONGEST} frames, {int(HDR_LONGEST / source.fps)} seconds for this one. Shorten it in another program first.")
+        if hdr:
+            self._room_for_hdr(source, total)
         all_shots = [(0, total)] if hdr else shots.shots_of(shots.clean_cuts(spec["cuts"], total), total)
         chosen = [index for index, (start, _) in enumerate(all_shots) if hdr or len(all_shots) == 1 or start not in spec["skipped"]]
         if not chosen:
@@ -413,7 +442,12 @@ class Job:
             finished[index] = str(room) if not refined else self._together(clips[index], room, refined, str(self._temp(f"shot{index}.mp4")))
         self.progress.change(shot=None, part=None)
         name, folder = self._name(), Path(spec["output"])
-        note = "The video was HDR. The result has normal colors." if source.hdr and not hdr else None
+        if source.hdr and not hdr:
+            self.notes.append("The video was HDR. The result has normal colors.")
+        if source.interlaced:
+            self.notes.append("The video was interlaced. The result has whole pictures.")
+        if not source.steady:
+            self.notes.append(f"The video does not run evenly. The result has a steady {source.fps:.4g} frames per second.")
 
         if spec["how"] == "apart" and not whole:
             made, before = [], None
@@ -422,17 +456,19 @@ class Job:
                 self.progress.step((end - start) * 0.3, stage="Saving the shots", detail="")
                 single = self._joined(source, [(start, end, finished[index])], self._temp(f"apart{index}.mp4"))
                 made.append(media.seal(single, self._free(folder, f"{name}_shot{index + 1:02d}"), source.path, source.fps, source.tags,
-                                       source.audio, start / source.fps, (end - start) / source.fps))
+                                       source.audio, sound_from=source.start + start / source.fps, seconds=(end - start) / source.fps, tell=self._tell))
                 if before is None:
                     before = self._before(source, start, end, files[index])
                     spots = [recipes.spots(source.width, source.height, end - start, box) for box in boxes.get(index, [])]
-            return self._result(made, before, spots, note)
+            return self._result(made, before, spots)
 
+        # A picture that starts after the sound does so in the result too, and the boxes are found by the share of the time.
+        late = source.start * source.fps
         for index in chosen:
             start, end = all_shots[index]
             for box in boxes.get(index, []):
                 shown = dict(box, name=f"Shot {index + 1}: {box['name']}") if not whole else box
-                spots.append(recipes.spots(source.width, source.height, end - start, shown, start, total))
+                spots.append(recipes.spots(source.width, source.height, end - start, shown, late + start, late + total))
         final = finished[chosen[0]]
         self.progress.step(total * 0.3, stage="Saving", detail="")
         made_at = None
@@ -442,8 +478,13 @@ class Job:
         else:
             parts = [(start, end, finished.get(index)) for index, (start, end) in enumerate(all_shots)]
             final = self._joined(source, parts, self._temp("joined.mp4"))
-        saved = media.seal(final, self._free(folder, name), source.path, source.fps, None if hdr else source.tags, source.audio, made_at=made_at)
-        return self._result([saved], source.path, spots, note)
+        saved = media.seal(final, self._free(folder, name), source.path, source.fps, None if hdr else source.tags, source.audio,
+                           source.start, made_at=made_at, tell=self._tell)
+        return self._result([saved], source.path, spots)
+
+    def _tell(self, text):
+        if text not in self.notes:
+            self.notes.append(text)
 
     def _budget(self, plans, clips, source, joined):
         """Weigh all steps, so the bar knows how much there is."""
@@ -476,7 +517,8 @@ class Job:
         target = self.work.path("previews", f"before_{digest(media.stamp_of(source.path), start, end)}.mp4")
         if not target.is_file():
             plain = shots.join(source, [(start, end, clip.path)], str(self._temp("before.mp4")))
-            media.seal(plain, target, source.path, source.fps, source.tags, source.audio, start / source.fps, (end - start) / source.fps)
+            media.seal(plain, target, source.path, source.fps, source.tags, source.audio, sound_from=source.start + start / source.fps,
+                       seconds=(end - start) / source.fps)
         return str(target)
 
     # ---- a picture ----
@@ -532,7 +574,7 @@ class Job:
             file, number = folder / f"{name} ({number}){suffix}", number + 1
         return str(file)
 
-    def _result(self, files, before, spots, note):
+    def _result(self, files, before, spots):
         clip = media.probe(files[0])
         return {"files": files, "before": before, "kind": "video", "width": clip.width, "height": clip.height, "hdr": clip.hdr,
-                "playable": media.playable(clip), "spots": spots, "note": note}
+                "playable": media.playable(clip), "spots": spots, "note": " ".join(self.notes) or None}

@@ -16,19 +16,21 @@ WAIT = "A render is running. Wait until it is finished, or press Stop."
 
 
 class Service:
-    """Looking at videos happens on two side threads. Everything that touches WanGP happens on the main thread, one thing
-    after the other: that is where its modules expect to be loaded."""
+    """Looking at videos happens on side threads; what takes long has its own, so that opening a file never waits for it.
+    Everything that touches WanGP happens on the main thread, one thing after the other: that is where its modules expect to be
+    loaded."""
 
     def __init__(self, work, wangp, out, lines):
         self.work, self.wangp, self.out, self.lines = work, wangp, out, lines
         self.out_lock = threading.Lock()
         self.heavy = queue.Queue()
-        self.side = ThreadPoolExecutor(2, thread_name_prefix="look")
+        self.side, self.pictures, self.long = (ThreadPoolExecutor(size, thread_name_prefix=name) for name, size in (("open", 2), ("thumbs", 1), ("look", 2)))
+        self.looks = []  # the commands for cuts and previews that are not answered yet
         self.job = None
         wangp.on_change = self.tell_engine
-        self.quick = {"open": lambda c: self.work.describe(self.text(c, "path")), "cuts": self.cuts, "preview": self.preview,
-                      "thumbs": lambda c: {"files": self.work.thumbs(self.text(c, "path"), self.numbers(c, "frames"), self.number(c, "width"))},
-                      "usage": lambda c: {"bytes": self.work.usage()}}
+        self.quick = {"open": (self.side, lambda c: self.work.describe(self.text(c, "path"))), "usage": (self.side, lambda c: {"bytes": self.work.usage()}),
+                      "thumbs": (self.pictures, lambda c: {"files": self.work.thumbs(self.text(c, "path"), self.numbers(c, "frames"), self.number(c, "width"))}),
+                      "cuts": (self.long, self.cuts), "preview": (self.long, self.preview)}
         self.slow = {"warm": lambda c: {"version": self.wangp.load()}, "models": self.models, "release": lambda c: {"held": self.wangp.release()},
                      "clear": lambda c: {"bytes": self.work.clear()}}
 
@@ -85,18 +87,34 @@ class Service:
 
     # ---- commands ----
 
+    def looking(self, command, look):
+        """One long look at a video, which `forget` can end."""
+        def check():
+            if command.get("forgotten"):
+                raise Stopped()
+        try:
+            check()
+            return look(os.path.abspath(self.text(command, "path")), check)
+        finally:
+            self.looks.remove(command)
+
     def cuts(self, command):
-        cuts, frames = self.work.cuts(os.path.abspath(self.text(command, "path")))
-        return {"cuts": cuts, "frames": frames}
+        cuts, clip = self.looking(command, self.work.cuts)
+        return {"cuts": cuts, **media.clock_facts(clip)}
 
     def preview(self, command):
-        return {"file": self.work.preview(self.text(command, "path"))}
+        return {"file": self.looking(command, self.work.preview)}
+
+    def forget(self, command):
+        for look in [*self.looks]:
+            if look.get("path") == command.get("path"):
+                look["forgotten"] = True
 
     def models(self, command):
         self.wangp.load()
-        missing = self.wangp.missing_models()
-        return {"state": "ready" if not missing else "partial" if len(missing) <= 2 else "missing",
-                "missing": [{"name": name, "bytes": size} for name, size in missing]}
+        missing, only_hdr = self.wangp.missing_models()
+        named = [[{"name": name, "bytes": size} for name, size in some] for some in (missing, only_hdr)]
+        return {"state": "ready" if not missing else "partial" if len(missing) <= 2 else "missing", "missing": named[0], "hdr": named[1]}
 
     def running(self):
         return self.job is not None and not self.job.over.is_set()
@@ -121,13 +139,16 @@ class Service:
             print(f"[engine] not a command: {line[:200]!r}")
             return
         if name in self.quick:
-            self.side.submit(self.answer, number, self.quick[name], command)
+            threads, function = self.quick[name]
+            if threads is self.long:
+                self.looks.append(command)
+            threads.submit(self.answer, number, function, command)
         elif name in self.slow:
             if self.running():
                 self.say({"id": number, "ok": False, "error": {"kind": "busy", "message": WAIT}})
             else:
                 self.heavy.put(lambda: self.answer(number, self.slow[name], command))
-        elif name in ("start", "stop"):
+        elif name in ("start", "stop", "forget"):
             self.answer(number, getattr(self, name), command)
         else:
             self.say({"id": number, "ok": False, "error": {"kind": "bug", "message": f"The engine does not know the command {name}. Restart the app."}})

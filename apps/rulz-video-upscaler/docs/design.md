@@ -35,7 +35,7 @@ API and replaces some functions of its LTX-2 code while it runs. So the app need
 
 ### Where WanGP comes from
 
-1. **The app installs its own** (default): it downloads one fixed WanGP version and a private Python into a folder the
+1. **The app installs its own** (default): it downloads one fixed WanGP version and a Python of its own into a folder the
    person picks. Nothing else on the PC is changed. WanGP's code is never part of our setup program or repository, its licence
    asks for that to be handled separately.
 2. **A WanGP you have**: the app looks for its Python environment and version and uses them as they are. It installs and
@@ -69,14 +69,20 @@ stores what the person set up.
 - **Boxes**: a box around a face, a sign or an object. Its part is cut out, enlarged to one full window, refined with its own
   words and photo, and laid back with a soft edge. A box can follow its subject: place it on a few frames, it glides between.
 - **Refine objects**: only the boxes, the rest of the picture stays as it is.
-- **HDR**: turns a normal clip into HDR10 (experimental).
+- **HDR**: turns a normal clip into HDR10 (experimental). Always the whole clip into one file, 17 to 2993 frames.
 - **Shots**: hard cuts are found, can be corrected, and each shot is rendered on its own and joined with the original sound.
   Shots can be left out, or saved as separate files.
 - **Pictures**: a still picture works the same way and comes out as a PNG.
 - **Compare**: before and after with a wipe line or side by side, zoom, one timeline.
 - **Speed and sound**: every frame stays, and so do the original's frame rate and sound. The model knows 24 to 30 frames per
-  second, so a clip of 60 is handed over as if it had 30 and gets its own rate back at the end, without encoding again. A video
-  whose frame rate changes along the way comes out with a steady one.
+  second, so a clip of 60 is handed over as if it had 30 and gets its own rate back at the end, without encoding again.
+- **The real speed**: files are often wrong about their frame rate (film on a DVD, recordings made by a browser, GIFs), so it is
+  worked out from the times of the pictures. A video whose rate changes along the way (phones in dim light, recorded screens,
+  damaged files) is read by a steady clock at its usual rate: a picture that stands longer counts as several frames, so
+  everything stays with its sound. The result says so. Sound that starts before or after the picture keeps its place.
+- **Interlaced video** (tapes, DVDs, camcorders) is turned into whole pictures first, one for two halves.
+- **Sound tracks**: AAC, MP3, AC-3 and ALAC are copied as they are, others become AAC. A track that cannot be read, like the
+  second one of new iPhones, is left out, and the result says so.
 - **Kept parts**: a finished shot or box is kept. Starting again only renders what changed, also after a stop or a crash.
 
 Limits: sides are multiples of 64, an odd side of a source loses one row of pixels, HDR takes up to 2993 frames in one go
@@ -85,8 +91,9 @@ Limits: sides are multiples of 64, an odd side of a source loses one row of pixe
 ### Colours
 
 The YUV numbers of a file are taken as BT.601 on the way in and on the way out, whatever the file says, with ffmpeg's exact
-conversion. That keeps the numbers as they are over several rounds of saving. What they mean (BT.709 for most videos) is
-written on the finished file. HDR sources are turned into normal colours first, and the result says so.
+conversion. That keeps the numbers as they are over several rounds of saving, except for the very strongest BT.709 colours:
+pure green, red, blue or magenta come out a little weaker. What the numbers mean (BT.709 for most videos) is written on the
+finished file. HDR sources are turned into normal colours first, and the result says so.
 
 ### Left out of the first version
 

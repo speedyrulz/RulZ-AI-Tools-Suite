@@ -12,6 +12,7 @@ from upscaler import job as jobs
 from upscaler import media
 from upscaler.errors import UserError
 from upscaler.job import Job
+from upscaler.work import Work
 
 
 class Bench:
@@ -279,10 +280,46 @@ def test_hdr_says_what_it_cannot_do(bench, video, tmp_path, monkeypatch):
     assert "up to 20 frames" in bench.run(video(), mode="hdr")["error"]
 
 
+def test_halves_of_an_ended_engine_go_away(tmp_path):
+    for name in ("previews/a.12.part.mp4", "shots/b.part.mp4", "parts/whole.mp4"):
+        (tmp_path / name).parent.mkdir(exist_ok=True)
+        (tmp_path / name).write_text("x")
+    Work(tmp_path)
+    assert [file.name for file in tmp_path.rglob("*") if file.is_file()] == ["whole.mp4"]
+
+
+def test_hdr_needs_the_pcs_memory(bench, video, monkeypatch):
+    monkeypatch.setattr(jobs, "HDR_LONGEST", 3000)
+    monkeypatch.setattr(jobs, "computer_memory", lambda: 8.5)  # 60 frames of 1920x1088 need 0.7 GB
+    said = bench.run(video((30, 30)), mode="hdr", size="fullhd")["error"]
+    assert "needs about 1 GB, and the PC has 8 GB. About 1 seconds of it fit" in said and "Full HD" not in said
+    assert "pick Full HD" in bench.run(video((30, 30)), mode="hdr", size="2k")["error"]
+    monkeypatch.setattr(jobs, "computer_memory", lambda: None)
+    assert bench.run(video((30, 30)), mode="hdr")["state"] == "done"
+
+
+@pytest.mark.parametrize("windows, first, second", [(4, 0.38, 0.85), (6, 0.31, 0.88), (9, 0.24, 0.90)])
+def test_the_second_pass_counts_by_its_windows(windows, first, second):
+    share = [jobs.share_of_render(percent, windows) for percent in (0, 20, 85, 95)] + [jobs.share_of_render(percent, windows, True) for percent in (20, 85, 95, 98, 100)]
+    assert share == sorted(share) and (share[0], share[-1]) == (0.0, 1.0)
+    assert share[2] == share[3] == share[4] == pytest.approx(first, abs=0.01) and share[5] == share[6] == pytest.approx(second, abs=0.05)
+    assert [jobs.share_of_render(percent) for percent in (20, 85, 98)] == [0.08, 0.86, 1.0]
+
+
+def test_the_end_of_the_first_pass_is_not_the_end(bench, video):
+    """WanGP says "VAE Decoding" and 95 at the end of both passes."""
+    bench.model.step = 0.25
+    bench.done(video((60,)))
+    at = {}
+    for event in bench.events:
+        at.setdefault(event["detail"], event["progress"])
+    assert at["Enlarging the draft"] < 0.4 < at["Turning it into pictures"]
+
+
 # ---- what the person is told ----
 
 def test_progress_goes_forward_to_the_end(bench, video):
-    bench.model.step = 0.05
+    bench.model.step = 0.21  # the app is told five times a second
     bench.done(video((30, 30)), cuts=[0, 30], boxes=[box()])
     progress = [event["progress"] for event in bench.events]
     assert progress == sorted(progress) and progress[-1] == 1.0 and 0.2 < progress[len(progress) // 2] < 0.95

@@ -1,9 +1,9 @@
 // The engine: where it comes from, whether it works, the models, the graphics card and what is kept on the disk.
 import { useEffect } from 'react'
 import { CircleAlert, CircleCheck, CircleX, Download, FileText, FolderSearch, MemoryStick, PackageOpen, RefreshCw, ScanSearch, Trash2, type LucideIcon } from 'lucide-react'
-import type { Check, CheckStatus, EngineState, LinkId, Settings } from '@shared/types'
+import type { Check, CheckStatus, EngineState, Settings } from '@shared/types'
 import { LinkButton, FolderRow } from '../dialogs/Dialogs'
-import { biggestGpu, engineSentence, gpuText, installLabel, KEEP_CHOICES, modelsSentence } from '../lib/enginetext'
+import { biggestGpu, checkLink, engineSentence, gpuText, installLabel, KEEP_CHOICES, modelsSentence } from '../lib/enginetext'
 import { bytesOf, bytesText } from '../lib/format'
 import { isActive } from '../lib/jobtext'
 import type { State, Store } from '../store'
@@ -15,20 +15,12 @@ const MARKS: Record<CheckStatus, { icon: LucideIcon; word: string }> = {
   fail: { icon: CircleX, word: 'Has to be fixed' }
 }
 
-/** Where to get what a check misses. */
-function linkFor(check: Check): { link: LinkId; text: string } | null {
-  if (check.status === 'ok') return null
-  if (/driver|gpu|cuda/i.test(check.id)) return { link: 'driver', text: 'Get the driver from NVIDIA' }
-  if (/vc|redist|runtime/i.test(check.id)) return { link: 'vcredist', text: 'Get it from Microsoft' }
-  return null
-}
-
 function Checks(props: { store: Store; checks: Check[] }): React.JSX.Element {
   return (
     <ul className="vu-checks">
       {props.checks.map((c) => {
         const { icon: Icon, word } = MARKS[c.status]
-        const link = linkFor(c)
+        const link = checkLink(c)
         return (
           <li key={c.id} className={`vu-check vu-check--${c.status}`}>
             <Icon className="rz-icon" aria-hidden />
@@ -57,14 +49,14 @@ function Setup(props: { store: Store; engine: EngineState; settings: Settings; b
           void (way === 'own' ? store.pickFolder('wangp') : store.run(store.api.clearFolder('wangp')))
         }}
         options={[
-          { value: 'app', title: 'Let the app install its own', icon: PackageOpen, text: 'WanGP and a private Python go into one folder. Nothing else on this PC is changed. Needs about 15 GB.', off: installing && own ? 'Not while something is being installed.' : null },
+          { value: 'app', title: 'Let the app install its own', icon: PackageOpen, text: 'WanGP goes into one folder, with a Python of its own. Nothing else on this PC is changed. Needs about 10\u00a0GB.', off: installing && own ? 'Not while something is being installed.' : null },
           { value: 'own', title: 'Use a WanGP I have', icon: FolderSearch, text: 'The app uses it as it is and changes nothing in it.', off: installing && !own ? 'Not while something is being installed.' : null }
         ]}
       />
       {own && <FolderRow store={store} label="Your WanGP folder" hint="The folder that has wgp.py in it." path={settings.ownWangp} kind="wangp" disabled={blocked} />}
       <FolderRow
         store={store} label={own ? 'Folder for models and kept parts' : 'Folder for the engine, the models and kept parts'}
-        hint={own ? 'What your WanGP does not have goes here: up to about 43 GB of models, and the parts of your renders.' : 'Choose a fast drive with about 60 GB free: 15 GB for the engine and about 43 GB for the models.'}
+        hint={own ? 'What your WanGP does not have goes here: up to about 43\u00a0GB of models, and the parts of your renders.' : 'Choose a fast drive with about 55\u00a0GB free: 10\u00a0GB for the engine and 43\u00a0GB for the models.'}
         path={settings.engineDir} kind="engine" disabled={blocked}
       />
       {installing && (
@@ -90,6 +82,7 @@ export function EnginePage(props: { store: Store; s: State }): React.JSX.Element
   const { engine, settings, job } = s.app
   const sentence = engineSentence(engine)
   const models = modelsSentence(engine)
+  const missing = [...engine.modelsMissing, ...(engine.hdrMissing ?? [])]
   const ready = engine.status === 'ready'
   const installing = engine.status === 'installing'
   const rendering = isActive(job)
@@ -121,9 +114,9 @@ export function EnginePage(props: { store: Store; s: State }): React.JSX.Element
           <section className="rz-panelcard" aria-labelledby="vu-models-h">
             <h2 className="vu-card__h" id="vu-models-h">Models</h2>
             <Status tone={models.tone} busy={engine.models === 'checking'} role="status">{models.text}</Status>
-            {engine.modelsMissing.length > 0 && (
+            {missing.length > 0 && (
               <ul className="vu-missing" aria-label="Missing models">
-                {engine.modelsMissing.map((m) => <li key={m.name}><span className="vu-cut" title={m.name}>{m.name}</span><span>{m.bytes === null ? 'size not known' : bytesText(m.bytes)}</span></li>)}
+                {missing.map((m) => <li key={m.name}><span className="vu-cut" title={m.name}>{m.name}</span><span>{m.bytes === null ? 'size not known' : bytesText(m.bytes)}</span></li>)}
               </ul>
             )}
             <button type="button" className="rz-btn rz-btn--secondary vu-start" disabled={!ready || rendering || engine.models === 'checking'} onClick={() => void store.run(store.api.checkModels())}><ScanSearch className="rz-icon" aria-hidden />Check models</button>

@@ -10,7 +10,6 @@ import { versionOf } from './install'
 import type { Run } from './run'
 
 /** The LoRA every upscale needs. Where it is, WanGP finds and keeps its LoRAs. */
-export const DETAILS_LORA = join('ltx2', 'ltx-2.5-22b-ic-lora-refine-details-1.0.safetensors')
 
 export interface OwnWangp {
   /** The folder with wgp.py. */
@@ -117,12 +116,12 @@ async function ownFolders(root: string): Promise<{ models: string[]; loras: stri
     if (!models.includes(folder) && (await isFolder(folder))) models.push(folder)
   }
   const loras = full(typeof given.loras_root === 'string' && given.loras_root.trim() ? given.loras_root : 'loras')
-  return { models, loras: (await isFile(join(loras, DETAILS_LORA))) ? loras : null }
+  return { models, loras: (await isFolder(loras)) ? loras : null }
 }
 
 function versionCheck(version: string, pins: Pins): Check {
-  if (pins.wangp.tested.includes(version)) return { id: 'version', status: 'ok', text: `WanGP ${version}, which was tested with this app.` }
-  return { id: 'version', status: 'warn', text: `WanGP ${version} was not tested with this app, which was made for ${pins.wangp.version}. It may work. If a render fails, use the copy the app installs.` }
+  if (pins.wangp.tested.includes(version)) return { id: 'version', status: 'ok', text: `WanGP ${version}, the version this app was made for.` }
+  return { id: 'version', status: 'warn', text: `This is WanGP ${version}, and this app was made for ${pins.wangp.version}. It may work. If a render fails, use the copy the app installs.` }
 }
 
 function pythonChecks(found: Inspected, pins: Pins): Check[] {
