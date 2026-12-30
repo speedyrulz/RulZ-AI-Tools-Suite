@@ -78,6 +78,27 @@ def check_config(trainer: Any, cfg: dict, header: str) -> tuple[bool, str]:
         shutil.rmtree(folder, ignore_errors=True)
 
 
+LONG_SUMMARY = 260  # letters: a longer model summary is cut in the new look, where it stands in a narrow column
+
+
+def summary_text(text: str) -> None:
+    """The model's summary. In the new look a long one shows its first lines and a More button; the old look has the
+    width for all of it."""
+    label = ui.label(text).classes("text-sm")
+    if len(text) <= LONG_SUMMARY:
+        return
+    label.classes("rz-clamp")
+
+    def flip() -> None:
+        more = "rz-clamp" in label.classes
+        label.classes(remove="rz-clamp") if more else label.classes(add="rz-clamp")
+        btn.set_text("Less" if more else "More")
+        btn.props(f'aria-expanded={"true" if more else "false"}')
+
+    btn = common.ghost_button("More", on_click=flip, small=True).classes("rz-new-only self-start rz-more") \
+        .props("aria-expanded=false")
+
+
 def _missing_folders(folders: list[Path]) -> list[str]:
     """The folders that are not there. A sleeping network share can take long to answer: call it off the UI thread."""
     return [str(f) for f in folders if not f.is_dir()]
@@ -440,7 +461,7 @@ def build(state: AppState) -> None:
                 if not m:
                     ui.label("No knowledge for this model.").classes("rulz-muted")
                     return
-                ui.label(m.summary or "").classes("text-sm")
+                summary_text(m.summary or "")
                 if m.facts:
                     with ui.expansion(f"Facts ({len(m.facts)})", icon="fact_check").classes("w-full"):
                         for f in m.facts:
@@ -649,13 +670,13 @@ def build(state: AppState) -> None:
             target = ui.toggle({"local": "This PC", "vast": "vast.ai"}, value=_one_of(last.get("target"), ("vast",), "local")) \
                 .props("no-caps unelevated")
             vram = ui.number(label="GPU memory (GB)", value=last.get("vram_gb"), min=0, format="%.0f") \
-                .props("outlined dense").classes("w-40")
+                .props("outlined dense").classes("w-48")
             detect = common.ghost_button("Detect", "memory", small=True)
             ui.label("Likeness: most faithful identity. Balanced: identity that still follows prompts, clothes and "
                      "scenes. Quick test: a fast first try.").classes("text-xs rulz-muted w-full")
-        base_cfg = ui.input(label="Base config (optional): a RulZ AI Trainer config.yaml whose model and hardware "
-                                  "settings are kept", value=last.get("base_config", "")) \
-            .props("outlined dense clearable").classes("w-full max-w-3xl")
+        base_cfg = common.hinted(ui.input(label="Base config (optional)", value=last.get("base_config", ""))
+                                 .props("outlined dense clearable").classes("w-full max-w-3xl"),
+                                 "A RulZ AI Trainer config.yaml whose model and hardware settings are kept.")
 
         async def detect_vram() -> None:
             v = await common.io(common.detect_vram_gb)
@@ -1127,7 +1148,7 @@ def build(state: AppState) -> None:
         """Show what would change and, on yes, check it with the trainer. Returns (the new recommendation, a note when
         it could not be checked) or None."""
         busy = {"on": False}
-        with ui.dialog() as dialog, ui.card().classes("rulz-card gap-3 p-4"):
+        with common.named_dialog(title) as dialog, ui.card().classes("rulz-card gap-3 p-4"):
             dialogs.append(dialog)
             ui.label(title).classes("rz-dialog-title")
             body()
@@ -1522,7 +1543,8 @@ def build(state: AppState) -> None:
                     "seeds": seeds, "entry": sent, "sent_ok": set(), "both_notes": both_notes, "both_est": both_est,
                     "header": header(rec) + f"\nRace of {key}: {', '.join(names)}"}
 
-        with ui.dialog() as dialog, ui.card().classes("rulz-card gap-3 p-4").style("width: 720px; max-width: 92vw"):
+        with common.named_dialog(f"Race these: {key}") as dialog, \
+                ui.card().classes("rulz-card gap-3 p-4").style("width: 720px; max-width: 92vw"):
             dialogs.append(dialog)
             ui.label(f"Race these: {key}").classes("rz-dialog-title")
             ui.label(f"The recommendation uses {key} = {common.fmt_value(current.value) if current else '?'} (the "
@@ -1536,7 +1558,7 @@ def build(state: AppState) -> None:
             second_cb = ui.checkbox(RACE_SECOND_LINE, value=False)
             plan_box = ui.column().classes("w-full gap-1")
             ui.label(RACE_WEAK_LINE).classes("text-sm")
-            with ui.row().classes("w-full justify-end gap-2 flex-wrap"):
+            with ui.row().classes("w-full justify-end gap-2 flex-wrap rz-dialog-foot"):
                 common.secondary_button("Cancel", on_click=lambda: dialog.submit(None)).props("autofocus")
                 for kind, text, icon in (("save", "Save race config", "save"), ("validate", "Validate", "rule"),
                                          ("local", "Queue locally", "playlist_add"),

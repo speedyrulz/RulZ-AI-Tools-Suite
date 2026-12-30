@@ -109,7 +109,7 @@ class PeopleCard:
         if entry is None:
             return
         with self.card:
-            with ui.dialog() as dialog, ui.card().classes("rulz-card gap-3 p-4"):
+            with common.named_dialog("Rename this person") as dialog, ui.card().classes("rulz-card gap-3 p-4"):
                 ui.label("Rename this person").classes("rz-dialog-title")
                 name = ui.input(label="Name", value=entry["name"]).props("outlined dense autofocus").classes("w-80")
                 with ui.row().classes("w-full justify-end gap-2"):

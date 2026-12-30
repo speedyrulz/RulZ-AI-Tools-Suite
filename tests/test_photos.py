@@ -402,7 +402,7 @@ def test_the_list_sits_under_memorized_and_asks_for_the_folder_once(env, look_na
     async def scenario(h):
         await open_run(h)
         labels = h.labels('runs')
-        memorized = next(i for i, t in enumerate(labels) if t.startswith('memorized:'))
+        memorized = next(i for i, t in enumerate(labels) if t.startswith('Copies training photos:'))
         assert labels.index(photos_section.TITLE) > memorized
         assert photos_section.NO_PICTURE['no_folder'] in labels
         assert 'Closest match in 1 probe above the copy limit: step 100.' in labels

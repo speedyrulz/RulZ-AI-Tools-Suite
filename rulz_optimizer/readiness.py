@@ -12,6 +12,7 @@ import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .dataset_scan import duplicates_line, small_line
 from .recommend import CLIP_MODELS, JSON_CAPTION_MODELS, NO_VRAM_WARNING
 from .yourruns import GUESS_WARNING
 
@@ -177,8 +178,8 @@ def _from_scan(scan, knowledge, model_id: str, warned: list, add) -> None:
     if not scan.images and not scan.videos:
         add(FIX, "No images or videos found.", "No images or videos found.")
         return
-    standard = re.compile(r"^(No images or videos found\.|\d+ images have a side below 512 pixels\."
-                          r"|\d+ possible duplicate pairs found\.)$")
+    standard = re.compile(r"^(No images or videos found\.|\d+ images? ha(?:ve|s) a side below 512 pixels\."
+                          r"|\d+ possible duplicate pairs? found\.)$")
     unread = [w for w in scan.warnings if not standard.match(w)]
     if unread:
         add(LOOK, f"The scan could not read {_count(len(unread), 'file or folder', 'files or folders')}.")
@@ -205,9 +206,9 @@ def _from_scan(scan, knowledge, model_id: str, warned: list, add) -> None:
     several = len(scan.folders) > 1
     if scan.small:
         names = _names(scan.small[:FILES_LISTED], several)
-        line = f"{len(scan.small)} images have a side below 512 pixels."
+        line = small_line(len(scan.small))
         add(LOOK, line, line, files=names, more=len(scan.small) - len(names), short="small photos")
     if scan.duplicates:
         names = [" and ".join(_names(pair, several)) for pair in scan.duplicates[:FILES_LISTED]]
-        line = f"{len(scan.duplicates)} possible duplicate pairs found."
+        line = duplicates_line(len(scan.duplicates))
         add(LOOK, line, line, files=names, more=len(scan.duplicates) - len(names), short="possible duplicates")

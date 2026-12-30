@@ -57,7 +57,7 @@ def test_ticks_are_saved_and_restored_after_switching_and_reopening(env, look):
 
     async def scenario(h):
         base, a, b = two_runs(h)
-        h.field('Another folder to search (a run folder or a folder of runs)', ui.input, 'runs').set_value(str(base))
+        h.field('Another folder to search', ui.input, 'runs').set_value(str(base))
         h.click(h.els(ui.button, lambda e: e.text == 'Find runs' and 'rz-run-only' not in e.classes, 'runs')[0])
         select = h.field('Run', ui.select, 'runs')
         await wait_for(lambda: bool(select.options), what='the run list')
@@ -176,7 +176,7 @@ def test_the_flaw_list_follows_ticks_review_and_mark(env, look):
         write_record('runA_v2', parent, 'runA')  # its fix is for plastic_skin
         flaws.change(key_of(parent), {'burned': True}, True)
         marks.set_mark(key_of(parent), 'good')
-        h.field('Another folder to search (a run folder or a folder of runs)', ui.input, 'runs').set_value(str(base))
+        h.field('Another folder to search', ui.input, 'runs').set_value(str(base))
         h.click(h.els(ui.button, lambda e: e.text == 'Find runs' and 'rz-run-only' not in e.classes, 'runs')[0])
         select = h.field('Run', ui.select, 'runs')
         await wait_for(lambda: bool(select.options), what='the run list')
@@ -255,7 +255,7 @@ def test_unreadable_ticks_of_the_new_run_are_said_under_the_comparison(env, look
             return real(k)
 
         env.monkeypatch.setattr(flaws, 'get', get)
-        h.field('Another folder to search (a run folder or a folder of runs)', ui.input, 'runs').set_value(str(base))
+        h.field('Another folder to search', ui.input, 'runs').set_value(str(base))
         h.click(h.els(ui.button, lambda e: e.text == 'Find runs' and 'rz-run-only' not in e.classes, 'runs')[0])
         select = h.field('Run', ui.select, 'runs')
         await wait_for(lambda: bool(select.options), what='the run list')

@@ -153,7 +153,7 @@ def image_element(src: str, alt: str, **attrs: Any) -> ui.element:
 def conf_chip(conf: str | None) -> ui.element:
     conf = (conf or "GUESS").upper()
     word, icon = CONF_LOOK.get(conf, (conf.capitalize(), "help_outline"))
-    chip = ui.element("span").classes(f"rz-conf {conf}")
+    chip = ui.element("span").classes(f"rz-conf {conf}").props("role=img")  # a name needs a role to be read
     chip.props["aria-label"] = CONF_HELP.get(conf, word)
     with chip:
         ui.icon(icon)
@@ -165,7 +165,7 @@ def conf_chip(conf: str | None) -> ui.element:
 def your_run_chip(job: str) -> ui.element:
     """The chip of a setting copied from one of the user's runs (a word and an icon, neutral): it is not a rating."""
     tip = f"Copied from your run {job}" if job else "Copied from your run"
-    chip = ui.element("span").classes("rz-conf YOURRUN")
+    chip = ui.element("span").classes("rz-conf YOURRUN").props("role=img")
     chip.props["aria-label"] = tip
     with chip:
         ui.icon("person")
@@ -177,7 +177,7 @@ def your_run_chip(job: str) -> ui.element:
 def your_race_chip() -> ui.element:
     """The chip of a setting taken from one of the user's own races: a word and an icon, not a rating."""
     tip = "Taken from your race of this setting on this person"
-    chip = ui.element("span").classes("rz-conf YOURRUN")
+    chip = ui.element("span").classes("rz-conf YOURRUN").props("role=img")
     chip.props["aria-label"] = tip
     with chip:
         ui.icon("compare_arrows")
@@ -187,10 +187,15 @@ def your_race_chip() -> ui.element:
 
 
 # Buttons: one primary (red) per view, secondary (panel-2 with a border) for the other actions, ghost for quiet ones.
+SHORT_BUTTON = 30  # letters: up to here a button stays on one line, so its icon never ends up above its words
+
+
 def _button(text: str, icon: str | None, on_click: Callable | None, kind: str, small: bool) -> ui.button:
     btn = ui.button(text, icon=icon, on_click=on_click, color=None).props("unelevated no-caps" if kind == "primary"
                                                                           else "flat no-caps")
     btn.classes(f"rz-{kind}" + (" rz-sm" if small else ""))
+    if len(text) <= SHORT_BUTTON:
+        btn.props("no-wrap")
     return btn
 
 
@@ -276,6 +281,43 @@ def fmt_num(v: Any, digits: int = 3) -> str:
         return str(v)
 
 
+def fmt_score(v: Any, scale: str = "") -> str:
+    """A likeness score: one decimal on the 0 to 100 scale, three for the raw 0 to 1 scores. `scale` is
+    ProbePoint.scale; without it the size of the number tells."""
+    try:
+        hundred = scale == "norm" or (scale != "raw" and abs(float(v)) > 2)
+    except (TypeError, ValueError):
+        hundred = False
+    return fmt_num(v, 1 if hundred else 3)
+
+
+def plural(n: int, one: str, many: str = "") -> str:
+    """"1 run folder", "3 run folders"."""
+    return f"{n} {one if n == 1 else many or one + 's'}"
+
+
+OP_WORDS = {"mul": "\u00d7", "add": "+", "min": "at most", "max": "at least"}  # min keeps the smaller of the two values
+
+
+def change_words(key: str, op: str | None, value: Any) -> str:
+    """What a fix does to a setting: "learning_rate \u00d7 0.5", "steps at most 1500", "rank = 32"."""
+    text = fmt_value(value)
+    if op == "add" and text.startswith("-"):
+        return f"{key} - {text[1:]}"
+    return f"{key} {OP_WORDS.get(op or '', op or '=')} {text}"
+
+
+# findings the knowledge base has no entry for
+FINDING_NAMES = {"alpha_lr": "Learning rate for this rank and alpha",
+                 "alpha_lr_off": "Learning rate far from the recommended one"}
+
+
+def symptom_name(knowledge: Any, sid: str) -> str:
+    """A symptom in words: the knowledge base's label, else its id without the underscores."""
+    known = knowledge.symptoms.get(sid) if knowledge else None
+    return known.label if known else FINDING_NAMES.get(sid) or sid.replace("_", " ").capitalize()
+
+
 def fmt_value(v: Any) -> str:
     text = str(v)
     return text if len(text) <= 160 else text[:157] + "..."
@@ -314,7 +356,7 @@ class Output:
     """A message area under a button row: the last result of an action, in plain text."""
 
     def __init__(self) -> None:
-        self.label = ui.label("").classes("rz-pre w-full")
+        self.label = ui.label("").classes("rz-pre w-full").props("role=status")  # a screen reader says it
         self.label.set_visibility(False)
 
     def show(self, text: str, ok: bool | None = None) -> None:
@@ -490,9 +532,16 @@ def job_name_problem(name: str) -> str | None:
     return None
 
 
+def named_dialog(name: str) -> ui.dialog:
+    """A dialog a screen reader can name: `name` is its title."""
+    dialog = ui.dialog()
+    dialog.props["aria-label"] = name  # set as it is: a file name in it is not parsed as a property
+    return dialog
+
+
 async def confirm(question: str, yes: str, detail: str = "", no: str = "Cancel") -> bool:
     """A small question with two buttons. Cancel is the default (it has the focus) and Esc closes the dialog as Cancel."""
-    with ui.dialog() as dialog, ui.card().classes("rulz-card gap-3 p-4"):
+    with named_dialog(question) as dialog, ui.card().classes("rulz-card gap-3 p-4"):
         ui.label(question).classes("rz-dialog-title")
         if detail:
             ui.label(detail).classes("text-sm rulz-muted rz-pre")
@@ -689,7 +738,7 @@ def frame(switch_look: Callable[[bool], Any] | None = None) -> Iterator[PageLook
         with ui.row().classes("rz-header-row items-center gap-3 no-wrap"):
             ui.element("img").props(f'src="{LOGO_DARK}" alt="RulZ"').classes("rz-logo rz-dark-only")
             ui.element("img").props(f'src="{LOGO_LIGHT}" alt="RulZ"').classes("rz-logo rz-light-only")
-            ui.label("AI Trainer Optimizer").classes("rz-wordmark gt-xs")
+            ui.label("AI Trainer Optimizer").classes("rz-wordmark gt-xs").props("role=heading aria-level=1")
             ui.space()
             ui.label(f"v{__version__}").classes("text-xs rulz-muted tabular-nums")
             if switch_look is not None:
@@ -743,6 +792,8 @@ def build_main_page() -> None:
                 make()
 
         tabs.on_value_change(lambda e: build_waiting(e.value))
+        # every tab is on the one page: without this it opens as far down as the one before was scrolled
+        tabs.on_value_change(lambda _: ui.run_javascript("window.scrollTo(0, 0)"))
         with ui.tab_panels(tabs, value="recommend", animated=False).classes("w-full").style("background: transparent"):
             builders = {"recommend": recommend_page.build, "runs": runs_page.build, "advisor": advisor_page.build,
                         "knowledge": knowledge_page.build, "settings": settings_page.build}
@@ -769,6 +820,8 @@ def switch_look(state: AppState, new: bool, rail_slot: Any = None, save: bool = 
             from .new.frame import remember_run
             remember_run(str(state.run.path))
         settings.save_quietly()
+    if state.look is not None:
+        state.look.notify()  # the chart's colours and letters differ between the looks
     ui.run_javascript(f"window.rzLook && window.rzLook({'true' if new else 'false'})")
     if state.frame is not None:
         state.frame.shown(new)
@@ -818,6 +871,15 @@ def _build_into(panel: ui.element, build: Callable[[AppState], None], state: App
         build(state)
 
 
+def hinted(field: ui.element, text: str) -> Any:
+    """Print a line of help under a field (and tie it to the field for a screen reader): a long label is cut off."""
+    with ui.column().classes("w-full gap-1") as box:
+        hint = ui.label(text).classes("text-xs rulz-muted")
+    field.move(box, target_index=0)
+    field.props["aria-describedby"] = hint.html_id
+    return field
+
+
 def section(title: str, icon: str, subtitle: str = "", step: int | None = None, view: str = "",
             anchor: str = "") -> ui.card:
     """A titled card; use as a context manager. Its icon is Material in the old look and Lucide in the new one; `step`
@@ -838,9 +900,9 @@ def section(title: str, icon: str, subtitle: str = "", step: int | None = None, 
             else:
                 ui.icon(icon).classes("rz-sec-icon")
             if step is not None:
-                ui.label(str(step)).classes("rz-step-no rz-new-only").props(f'aria-label="Step {step}"')
+                ui.label(str(step)).classes("rz-step-no rz-new-only").props(f'role=img aria-label="Step {step}"')
             with ui.column().classes("gap-0 min-w-0"):
-                ui.label(title).classes("rz-title")
+                ui.label(title).classes("rz-title").props("role=heading aria-level=2")
                 if subtitle:
                     ui.label(subtitle).classes("rz-tagline")
     return card
