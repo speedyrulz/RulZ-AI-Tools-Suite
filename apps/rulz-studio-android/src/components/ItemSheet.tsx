@@ -139,7 +139,9 @@ function Detail({ id, close }: { id: string; close: () => void }) {
   }
 
   const aspect = item.width > 0 && item.height > 0 ? `${item.width} / ${item.height}` : '1 / 1'
-  const rows = detailRows(item)
+  const rows = detailRows(item, recipe && recipe.variants.length > 1 ? recipe.variants.find((v) => v.id === item.settings.variantId)?.label : undefined)
+  // A model slot by the name Create gives it; when the recipe is gone, another recipe with the same slot names it.
+  const slotName = (slot: string): string => [recipe, ...recipes].flatMap((r) => r?.modelSlots ?? []).find((m) => m.slot === slot)?.label ?? slot
   const models = Object.entries(item.settings.models)
   return (
     <div className="px-safe space-y-4 pb-6">
@@ -163,13 +165,13 @@ function Detail({ id, close }: { id: string; close: () => void }) {
       <div className="mx-auto max-w-lg space-y-4 px-4">
         {progress !== null && (
           <div className="space-y-1">
-            <ProgressBar value={progress} />
+            <ProgressBar value={progress} label="Download" />
             <p className="text-[12px] text-faint tabular-nums">
               Downloading {formatBytes(progress * item.bytes)} of {formatBytes(item.bytes)}
             </p>
           </div>
         )}
-        {error && <p className="rounded-lg border border-danger-border bg-danger-bg p-3 text-[13px] text-danger-text">{error}</p>}
+        {error && <p role="alert" className="rounded-lg border border-danger-border bg-danger-bg p-3 text-[13px] text-danger-text">{error}</p>}
 
         <div className="flex items-center justify-between gap-2">
           <Stars value={item.rating} onChange={(n) => void rate(n)} />
@@ -210,7 +212,7 @@ function Detail({ id, close }: { id: string; close: () => void }) {
               <dd className="min-w-0 space-y-0.5 break-words">
                 {models.map(([slot, file]) => (
                   <div key={slot}>
-                    <span className="text-faint">{slot}: </span>
+                    <span className="text-faint">{slotName(slot)}: </span>
                     {splitFile(file).name}
                   </div>
                 ))}

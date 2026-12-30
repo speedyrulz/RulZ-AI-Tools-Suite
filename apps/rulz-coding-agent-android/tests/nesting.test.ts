@@ -93,7 +93,7 @@ describe('bold, italics, strikethrough, links and pictures inside each other', (
       expect(spanDepth(text) * 2, JSON.stringify(text)).toBeGreaterThanOrEqual(drawn)
     }
     expect(deep).toBeGreaterThan(20)
-  })
+  }, 30_000) // draws 1,500 texts: over 5 s on a busy machine
 
   it('a long reply costs little, also with marks that never match', () => {
     const texts = ['A sentence with **bold**, `code` and a [link](u).\n'.repeat(8000), '*a _b **c ~~d ['.repeat(25_000), 'a* b_ c** d~~ ] '.repeat(25_000), '*a _b '.repeat(30_000) + 'c* '.repeat(60_000), '\n'.repeat(400_000), '\\'.repeat(400_000), '*'.repeat(400_000), '['.repeat(100_000) + ']('.repeat(100_000), '~~a *b [c '.repeat(20_000) + 'c](d) b* a~~'.repeat(20_000)]

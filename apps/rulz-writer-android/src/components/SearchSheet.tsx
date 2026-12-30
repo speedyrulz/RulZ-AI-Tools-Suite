@@ -28,7 +28,7 @@ function Chip({ on, onClick, children }: { on: boolean; onClick: () => void; chi
 
 /** A snippet with the match marked. */
 function SnippetText({ s, tone = 'accent' }: { s: Snippet; tone?: 'accent' | 'old' | 'new' }) {
-  const mark = tone === 'old' ? 'bg-danger/10 text-danger-text' : tone === 'new' ? 'bg-ok/15 text-ok' : 'bg-accent-soft text-text'
+  const mark = tone === 'old' ? 'bg-danger/10 text-danger-text' : tone === 'new' ? 'bg-ok/15 text-ok-text' : 'bg-accent-soft text-text'
   return (
     <span className="text-[14px] leading-relaxed break-words text-muted">
       {s.before}

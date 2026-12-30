@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { useRef, type ReactNode } from 'react'
 import { Button, Dialog } from '../ui'
 
 /**
@@ -11,6 +11,7 @@ export function ConfirmDialog({
   lines,
   warnings,
   confirmLabel,
+  cancelLabel = 'Cancel',
   variant = 'secondary',
   busy,
   onConfirm,
@@ -22,21 +23,24 @@ export function ConfirmDialog({
   lines: string[]
   warnings?: string[]
   confirmLabel: string
+  cancelLabel?: string
   variant?: 'primary' | 'secondary' | 'danger'
   busy?: boolean
   onConfirm: () => void
   onCancel: () => void
   children?: ReactNode
 }) {
+  const cancel = useRef<HTMLButtonElement>(null)
   return (
     <Dialog
+      initialFocus={cancel}
       open={open}
       onOpenChange={(o) => !o && onCancel()}
       title={title}
       footer={
         <>
-          <Button autoFocus variant="ghost" onClick={onCancel}>
-            Cancel
+          <Button ref={cancel} autoFocus variant="ghost" onClick={onCancel}>
+            {cancelLabel}
           </Button>
           <Button type="button" variant={variant} disabled={busy} onClick={onConfirm}>
             {confirmLabel}

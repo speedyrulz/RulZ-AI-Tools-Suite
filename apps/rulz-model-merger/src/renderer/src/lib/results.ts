@@ -119,6 +119,21 @@ export function saveGridImageReason(job: GridJob, starredOnly: boolean): string 
   return starredOnly && job.request.axisY ? 'Turn off Starred only to save a page as one image.' : null
 }
 
+/** The lines on the Results page that say why buttons are off, one for each reason: a button that is off takes no focus, so
+ *  its tooltip is never seen from the keyboard. `buttons` are [label, reason or null], in the order on the page. */
+export function offNotes(buttons: [string, string | null][]): string[] {
+  const byReason = new Map<string, string[]>()
+  for (const [label, reason] of buttons) {
+    if (reason === null) continue
+    const text = /[.!?]$/.test(reason) ? reason : `${reason}.`
+    byReason.set(text, [...(byReason.get(text) ?? []), label])
+  }
+  return [...byReason].map(([reason, labels]) => {
+    const names = labels.length > 1 ? `${labels.slice(0, -1).join(', ')} and ${labels[labels.length - 1]}` : labels[0]
+    return `${names} ${labels.length > 1 ? 'are' : 'is'} off: ${reason}`
+  })
+}
+
 export type Direction = 'left' | 'right' | 'up' | 'down'
 
 /** The cell next to `from` in a direction; at an edge it stays where it is. */

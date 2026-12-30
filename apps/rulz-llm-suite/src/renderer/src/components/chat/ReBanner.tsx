@@ -1,4 +1,4 @@
-import { Binary, CircleDot, ListChecks, SkipForward } from 'lucide-react'
+import { Binary, Check, CircleDot, ListChecks, SkipForward } from 'lucide-react'
 import type { Conversation, ReOutcome } from '@shared/types'
 import { cn } from '../../lib/format'
 import { openFolder } from '../../lib/openFolder'
@@ -8,9 +8,9 @@ import { isPoolChat, useChat } from '../../stores/chat'
 import { Badge, Button, Tooltip } from '../ui'
 
 export const OUTCOMES: { value: Exclude<ReOutcome, 'unrated'>; label: string; tone: string }[] = [
-  { value: 'solved', label: 'Solved', tone: 'border-ok/40 bg-ok/15 text-ok' },
-  { value: 'partial', label: 'Partial', tone: 'border-warn/40 bg-warn/15 text-warn' },
-  { value: 'failed', label: 'Failed', tone: 'border-danger/40 bg-danger/15 text-danger' }
+  { value: 'solved', label: 'Solved', tone: 'border-ok/40 bg-ok/15 text-ok-text' },
+  { value: 'partial', label: 'Partial', tone: 'border-warn/40 bg-warn/15 text-warn-text' },
+  { value: 'failed', label: 'Failed', tone: 'border-danger/40 bg-danger/15 text-danger-text' }
 ]
 
 /** Grade buttons; clicking the current grade clears it. */
@@ -34,12 +34,14 @@ export function OutcomeButtons({
         <button
           key={o.value}
           onClick={() => set(outcome === o.value ? 'unrated' : o.value)}
+          aria-pressed={outcome === o.value}
           className={cn(
-            'rounded border font-medium transition-colors',
-            size === 'sm' ? 'px-1.5 py-px text-[10.5px]' : 'px-2 py-0.5 text-[11px]',
+            'inline-flex items-center gap-0.5 rounded border font-medium transition-colors',
+            size === 'sm' ? 'px-1.5 py-px text-[11.5px]' : 'px-2 py-0.5 text-[11px]',
             outcome === o.value ? o.tone : 'border-border text-muted hover:bg-hover hover:text-text'
           )}
         >
+          {outcome === o.value && <Check size={11} aria-hidden />}
           {o.label}
         </button>
       ))}

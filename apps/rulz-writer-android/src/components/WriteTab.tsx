@@ -4,7 +4,7 @@ import { toast } from 'sonner'
 import { findScene } from '@shared/novelOutline'
 import { wordCount } from '@shared/novelText'
 import { copyText } from '../lib/clipboard'
-import { cn, formatNumber } from '../lib/format'
+import { cn, formatNumber, counted as countOf } from '../lib/format'
 import { neighbourScene, scenePath } from '../lib/outlineOps'
 import { NO_VOICE_MESSAGE, startReading, textToRead } from '../lib/speech'
 import { actionProblem, findAction, PROSE_ACTIONS, type EditorSnapshot } from '../lib/runs'
@@ -38,8 +38,8 @@ export function snapshotNow(snap: SceneSnapshot, b: { folder: string; path: stri
 
 /** The words of a text. Counted a moment after the key is on screen, and only when the text is another one. */
 function WordCount({ text }: { text: string }) {
-  const counted = useDeferredValue(text)
-  return useMemo(() => formatNumber(wordCount(counted)), [counted])
+  const deferred = useDeferredValue(text)
+  return useMemo(() => countOf(wordCount(deferred), 'word'), [deferred])
 }
 
 /** The scene editor with the AI actions under it. */
@@ -47,6 +47,7 @@ export function WriteTab() {
   const state = useProject((s) => s.state)
   const sceneId = useUi((s) => s.sceneId)
   const setScene = useUi((s) => s.setScene)
+  const focused = useUi((s) => s.focus)
   const setOutlineOpen = useUi((s) => s.setOutlineOpen)
   const buffer = useScene((s) => s.buffer)
   const canUndo = useScene((s) => s.canUndo)
@@ -116,12 +117,13 @@ export function WriteTab() {
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="flex items-center gap-1 border-b border-border pr-2">
+      {/* In focus mode the "Leave focus mode" button sits over the right end of this row. */}
+      <div className={cn('flex items-center gap-1 border-b border-border', focused ? 'pr-14' : 'pr-2')}>
         <button className="flex min-w-0 flex-1 items-center gap-2 py-2 pr-2 pl-4 text-left active:bg-hover" onClick={() => setOutlineOpen(true)}>
           <div className="min-w-0 flex-1">
             <div className="truncate text-[16px] font-medium">{scene.title}</div>
             <div className="truncate text-[12.5px] text-faint">
-              {chapter.title} · <WordCount text={buffer?.text ?? ''} /> words
+              {chapter.title} · <WordCount text={buffer?.text ?? ''} />
               {scene.targetWords ? ` of about ${formatNumber(scene.targetWords)}` : ''}
             </div>
           </div>
@@ -150,6 +152,7 @@ export function WriteTab() {
           <EditorBanners store={useScene} />
           <BufferTextarea
             store={useScene}
+            label="Scene text"
             taRef={ta}
             keepPlace
             onSelection={(start, end) => { const p = useScene.getState().buffer?.path; if (p) sel.current = { path: p, start, end } }}
@@ -241,7 +244,7 @@ function ActionSheet({ snap, onClose }: { snap: SceneSnapshot | null; onClose: (
       open={!!snap}
       onOpenChange={(o) => !o && onClose()}
       title="Write with AI"
-      description={selected > 0 ? `${selected} characters selected` : 'Nothing selected: actions that need a passage are off. Select text in the scene first.'}
+      description={selected > 0 ? `${countOf(selected, 'character')} selected` : 'Nothing selected: actions that need a passage are off. Select text in the scene first.'}
       footer={
         <>
           <Button onClick={onClose}>Cancel</Button>
@@ -252,13 +255,14 @@ function ActionSheet({ snap, onClose }: { snap: SceneSnapshot | null; onClose: (
       }
     >
       <div className="space-y-4 px-4 pb-4">
-        <div className="grid grid-cols-2 gap-2">
+        <div role="group" aria-label="Action" className="grid grid-cols-2 gap-2">
           {PROSE_ACTIONS.map((a) => {
             const off = !!snap && a.needsSelection && selected === 0
             return (
               <button
                 key={a.id}
                 disabled={off}
+                aria-pressed={a.id === actionId}
                 onClick={() => setActionId(a.id)}
                 className={cn(
                   'rounded-xl border px-3 py-2.5 text-left text-[14px] disabled:opacity-40',
@@ -278,7 +282,7 @@ function ActionSheet({ snap, onClose }: { snap: SceneSnapshot | null; onClose: (
         <Field label="Alternatives" hint="How many versions to write. More takes longer.">
           <div className="flex gap-1.5">
             {[1, 2, 3, 4].map((n) => (
-              <button key={n} className={cn('h-11 w-12 rounded-lg border text-[15px]', n === alts ? 'border-accent bg-accent-soft' : 'border-border text-muted active:bg-hover')} onClick={() => setAlts(n)}>
+              <button key={n} aria-pressed={n === alts} className={cn('h-11 w-12 rounded-lg border text-[15px]', n === alts ? 'border-accent bg-accent-soft' : 'border-border text-muted active:bg-hover')} onClick={() => setAlts(n)}>
                 {n}
               </button>
             ))}

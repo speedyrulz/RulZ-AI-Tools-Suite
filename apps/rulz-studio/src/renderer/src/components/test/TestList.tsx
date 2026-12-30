@@ -60,7 +60,7 @@ function TestRow({ status, focused }: { status: TestStatus; focused: boolean }) 
           {formatDateTime(run.createdAt)} - {run.cols.length} x {run.rows.length}
         </div>
         <div className="flex items-center gap-3">
-          <ProgressBar value={p.total ? settled / p.total : 0} className="max-w-64" />
+          <ProgressBar value={p.total ? settled / p.total : 0} label={`Progress of ${run.spec.name}`} className="max-w-64" />
           <span className="text-xs text-muted tabular-nums">
             {p.done} / {p.total} done{p.lost > 0 ? `, ${p.lost} cancelled or gone` : ''}
           </span>

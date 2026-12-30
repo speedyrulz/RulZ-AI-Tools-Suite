@@ -413,7 +413,7 @@ const ItemRow = memo(
             {i.taskId}
             {multi && <span className="text-faint"> · try {i.attempt}</span>}
           </div>
-          <div className="truncate text-[10.5px] text-faint">
+          <div className="truncate text-xs text-faint">
             {i.family} · {i.tier}
             {i.host ? ` · ${i.host}` : model ? ` · ${model}` : ''}
           </div>
@@ -456,7 +456,7 @@ function ItemRows({ run }: { run: BatchRun }) {
   return (
     <div className="max-h-80 overflow-y-auto rounded-lg border border-border">
       <table className="w-full table-fixed text-[12px]">
-        <thead className="sticky top-0 bg-panel-2 text-[10.5px] tracking-wide text-faint uppercase">
+        <thead className="sticky top-0 bg-panel-2 text-xs tracking-wide text-faint uppercase">
           <tr>
             <th className="px-3 py-1.5 text-left font-medium">Task</th>
             <th className="w-48 px-2 py-1.5 text-left font-medium">Result</th>
@@ -517,7 +517,7 @@ function RunRow({ run }: { run: BatchRun }) {
                   </Tooltip>
                 )}
               </span>
-              <span className="block truncate text-[10.5px] text-faint" title={run.modelId ?? ''}>
+              <span className="block truncate text-xs text-faint" title={run.modelId ?? ''}>
                 {run.label ? `${modelsName} · ` : ''}
                 {runAdapterLabel(run) ? `${runAdapterLabel(run)} · ` : ''}
                 {run.contextLength ? `${formatTokens(run.contextLength)} context · ` : ''}
@@ -526,11 +526,11 @@ function RunRow({ run }: { run: BatchRun }) {
                 {relativeTime(run.createdAt)}
               </span>
               {perModel.length > 0 && (
-                <span className="block truncate text-[10.5px] text-muted tabular-nums">
+                <span className="block truncate text-xs text-muted tabular-nums">
                   {perModel.map((m) => `${baseName(m.modelName || m.modelId)} ${pct(m.summary)} ${m.summary.solved}/${m.summary.scored}`).join(' · ')}
                 </span>
               )}
-              {run.status === 'stopped' && run.stopReason && <span className="block truncate text-[10.5px] text-warn">Stopped itself: {run.stopReason}</span>}
+              {run.status === 'stopped' && run.stopReason && <span className="block truncate text-xs text-warn">Stopped itself: {run.stopReason}</span>}
             </span>
           </button>
         </td>
@@ -557,7 +557,7 @@ function RunRow({ run }: { run: BatchRun }) {
             <Tooltip content="Estimated rental cost of the run, and the cost for each task it solved.">
               <span>
                 {money(run.cost)}
-                {costPerSolved(run.cost, s.solved) !== null && <span className="block text-[10.5px] text-faint">{money(costPerSolved(run.cost, s.solved))} per solved</span>}
+                {costPerSolved(run.cost, s.solved) !== null && <span className="block text-xs text-faint">{money(costPerSolved(run.cost, s.solved))} per solved</span>}
               </span>
             </Tooltip>
           )}
@@ -680,7 +680,7 @@ export function BatchResults() {
         </div>
         <div className="max-h-[32rem] overflow-y-auto rounded-lg border border-border">
           <table className="w-full table-fixed text-[12px]">
-            <thead className="sticky top-0 z-10 bg-panel-2 text-[10.5px] tracking-wide text-faint uppercase">
+            <thead className="sticky top-0 z-10 bg-panel-2 text-xs tracking-wide text-faint uppercase">
               <tr>
                 <th className="px-3 py-1.5 text-left font-medium">Run</th>
                 <th className="w-24 px-2 py-1.5 text-right font-medium">Solved</th>

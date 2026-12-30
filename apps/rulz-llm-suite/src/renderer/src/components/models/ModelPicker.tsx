@@ -20,7 +20,7 @@ import { useApp } from '../../stores/app'
 import { useChat } from '../../stores/chat'
 import { modeDefaultsOf, useModels } from '../../stores/models'
 import { loadRemoteModel, useRemote } from '../../stores/remote'
-import { Badge, Button, Field, Select, Switch, Tooltip } from '../ui'
+import { Badge, Button, Field, Select, Switch, Tooltip, useFocusReturn } from '../ui'
 import { BasaltBadge } from './BasaltBadge'
 import { CloudPanel } from './CloudPanel'
 import { EstimateView, FitBadge, useEstimate } from './EstimateView'
@@ -33,6 +33,7 @@ export function ModelPicker() {
   const open = useApp((s) => s.pickerOpen)
   const preselect = useApp((s) => s.pickerModelId)
   const close = useApp((s) => s.closePicker)
+  const returnFocus = useFocusReturn(open)
   return (
     <>
     {/* Opened by a load after the picker has closed, so it lives out here (VRAM-aware auto-unload). */}
@@ -40,7 +41,7 @@ export function ModelPicker() {
     <DialogPrimitive.Root open={open} onOpenChange={(o) => !o && close()}>
       <DialogPrimitive.Portal>
         <DialogPrimitive.Overlay className="fixed inset-0 z-40 bg-scrim backdrop-blur-[2px]" />
-        <DialogPrimitive.Content className="fixed top-[6vh] left-1/2 z-50 flex h-[84vh] w-[min(1060px,calc(100vw-32px))] -translate-x-1/2 overflow-hidden rounded-xl border border-border bg-panel shadow-[0_30px_80px_-20px_var(--shadow)] focus:outline-none">
+        <DialogPrimitive.Content onCloseAutoFocus={returnFocus} className="fixed top-[6vh] left-1/2 z-50 flex h-[84vh] w-[min(1060px,calc(100vw-32px))] -translate-x-1/2 overflow-hidden rounded-xl border border-border bg-panel shadow-[0_30px_80px_-20px_var(--shadow)] focus:outline-none">
           <DialogPrimitive.Title className="sr-only">Load a model</DialogPrimitive.Title>
           <DialogPrimitive.Description className="sr-only">Choose a model and its load settings</DialogPrimitive.Description>
           {open && <PickerBody preselect={preselect} onDone={close} />}

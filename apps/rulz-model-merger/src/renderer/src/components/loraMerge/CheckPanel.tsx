@@ -80,7 +80,7 @@ export function CheckPanel({
           </ul>
           <Totals check={check} />
           <CheckIssues problems={check.problems} warnings={check.warnings} />
-          {check.problems.length === 0 && check.warnings.length === 0 && <p className="text-[13px] text-ok">These LoRAs can be merged.</p>}
+          {check.problems.length === 0 && check.warnings.length === 0 && <p className="text-[13px] text-ok-text">These LoRAs can be merged.</p>}
         </div>
       )}
     </Card>

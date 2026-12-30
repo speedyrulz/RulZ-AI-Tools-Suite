@@ -379,7 +379,7 @@ describe('the book', () => {
     const p = preview({ chapters: [{ chapterId: 'c1', heading: 'Chapter 1', scenes: [{ sceneId: 's1', label: 'Chapter 1, Scene 1', source: 'changed', approvalId: A1, fileHash: 'fh9', words: 1 }] }] })
     expect(lib.bookShown(p)).toEqual({ s1: { approvalId: A1, fileHash: 'fh9' } })
     expect(lib.bookAsk(p).changed).toEqual(['Chapter 1, Scene 1'])
-    expect(lib.bookAskLine(lib.bookAsk(p))).toMatch(/changed in the Editor/)
+    expect(lib.bookAskLine(lib.bookAsk(p))).toMatch(/changed on the Write tab/)
     expect(lib.bookAskLine(lib.bookAsk(preview()))).toBeNull()
   })
 

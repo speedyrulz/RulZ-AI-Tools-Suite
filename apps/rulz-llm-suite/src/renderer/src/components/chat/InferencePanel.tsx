@@ -483,7 +483,7 @@ export function InferencePanel() {
           </div>
         }
       >
-        <Select value={current.presetId ?? ''} onChange={(e) => applyPreset(e.target.value || null)}>
+        <Select aria-label="Preset" value={current.presetId ?? ''} onChange={(e) => applyPreset(e.target.value || null)}>
           <option value="">No preset</option>
           {presets.map((p) => (
             <option key={p.id} value={p.id}>

@@ -85,7 +85,7 @@ export function BenchmarkView({ model, onBack }: { model: ModelEntry; onBack: ()
   return (
     <div className="flex h-full min-w-0 flex-col">
       <div className="flex items-center gap-3 border-b border-border px-6 py-4">
-        <Button size="sm" onClick={onBack}>
+        <Button size="sm" autoFocus onClick={onBack}>
           <ArrowLeft size={14} /> Back
         </Button>
         <div className="min-w-0 flex-1">

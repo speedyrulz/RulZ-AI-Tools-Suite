@@ -1,12 +1,17 @@
 import { AlertTriangle, ArrowLeft, FileText, Folder, Loader2, RefreshCw, Search, ServerOff, Workflow } from 'lucide-react'
-import { useMemo } from 'react'
+import { useEffect, useMemo, useRef } from 'react'
 import { serverLabel } from '../../lib/create'
+import { focusLost } from '../../lib/pageKeys'
 import { cn } from '../../lib/format'
 import { REFUSED_TITLES, dateText, filterList, folderOf } from '../../lib/workflows'
 import { selectOnlineIds, useServers } from '../../stores/servers'
 import { useWorkflows } from '../../stores/workflows'
 import { WorkflowRentalNote } from '../rental/CardLine'
 import { Button, Card, EmptyState, Field, IconButton, Input, PageTitle, Select } from '../ui'
+
+/** Where the focus goes when the page changes between the list and a workflow: into the form after a row was opened, and
+ *  back to that row after Back. Nothing moves when the page is only shown again. */
+export const workflowFocus = { intoForm: false, row: '' }
 
 /** The page before a workflow is open: pick a server, find a workflow, open it. */
 export function WorkflowList() {
@@ -25,6 +30,24 @@ export function WorkflowList() {
   const noServer = online.length === 0
   const serverOnline = online.includes(serverId)
   const busy = list.status === 'loading'
+  const rows = useRef(new Map<string, HTMLButtonElement>())
+  const clicked = useRef('')
+
+  useEffect(() => {
+    rows.current.get(workflowFocus.row)?.focus()
+    workflowFocus.row = ''
+    // left while a workflow was still opening: nothing is moved into its form later
+    return () => {
+      const s = useWorkflows.getState()
+      if (!s.open && !s.refused) workflowFocus.intoForm = false
+    }
+  }, [])
+  // The row was off while its workflow was read. If it could not be opened, the focus goes back to it.
+  useEffect(() => {
+    if (opening !== null || !clicked.current) return
+    if (focusLost()) rows.current.get(clicked.current)?.focus()
+    clicked.current = ''
+  }, [opening])
 
   return (
     <div className="mx-auto max-w-3xl space-y-6 p-8">
@@ -95,8 +118,16 @@ export function WorkflowList() {
                   <li key={e.path}>
                     <button
                       type="button"
+                      ref={(el) => {
+                        if (el) rows.current.set(e.path, el)
+                        else rows.current.delete(e.path)
+                      }}
                       disabled={opening !== null}
-                      onClick={() => void openWorkflow(e.path)}
+                      onClick={() => {
+                        clicked.current = e.path
+                        workflowFocus.intoForm = true
+                        void openWorkflow(e.path)
+                      }}
                       className="flex w-full items-center gap-3 rounded-xl border border-border bg-panel px-4 py-3 text-left transition-colors hover:border-border-strong hover:bg-hover disabled:cursor-not-allowed disabled:opacity-45"
                     >
                       {isOpening ? <Loader2 size={16} className="shrink-0 animate-spin text-muted" /> : <FileText size={16} className="shrink-0 text-muted" />}
@@ -126,11 +157,25 @@ export function WorkflowList() {
 export function RefusedView() {
   const refused = useWorkflows((s) => s.refused)
   const back = useWorkflows((s) => s.back)
+  const backButton = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    if (!workflowFocus.intoForm) return
+    workflowFocus.intoForm = false
+    backButton.current?.focus()
+  }, [])
   if (!refused) return null
   return (
     <div className="mx-auto max-w-3xl space-y-6 p-8">
       <div>
-        <Button size="sm" variant="ghost" onClick={back}>
+        <Button
+          ref={backButton}
+          size="sm"
+          variant="ghost"
+          onClick={() => {
+            workflowFocus.row = refused.path
+            back()
+          }}
+        >
           <ArrowLeft size={14} />
           Back to the list
         </Button>

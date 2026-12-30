@@ -63,7 +63,7 @@ export const Input = forwardRef<HTMLInputElement, InputHTMLAttributes<HTMLInputE
     <input
       ref={ref}
       className={cn(
-        'h-8.5 w-full rounded-lg border border-border bg-panel px-2.5 text-[13px] placeholder:text-faint focus:border-accent focus:outline-none',
+        'h-8.5 w-full rounded-lg border border-border bg-panel px-2.5 text-[13px] placeholder:text-faint focus:border-accent focus:ring-1 focus:ring-accent focus:ring-inset focus:outline-none',
         className
       )}
       {...props}
@@ -77,7 +77,7 @@ export const Textarea = forwardRef<HTMLTextAreaElement, TextareaHTMLAttributes<H
       <textarea
         ref={ref}
         className={cn(
-          'w-full resize-y rounded-lg border border-border bg-panel px-2.5 py-2 text-[13px] leading-relaxed placeholder:text-faint focus:border-accent focus:outline-none',
+          'w-full resize-y rounded-lg border border-border bg-panel px-2.5 py-2 text-[13px] leading-relaxed placeholder:text-faint focus:border-accent focus:ring-1 focus:ring-accent focus:ring-inset focus:outline-none',
           className
         )}
         {...props}
@@ -90,7 +90,7 @@ export function Select({ className, children, ...props }: SelectHTMLAttributes<H
   return (
     <select
       className={cn(
-        'h-8.5 w-full rounded-lg border border-border bg-panel px-2 text-[13px] focus:border-accent focus:outline-none',
+        'h-8.5 w-full rounded-lg border border-border bg-panel px-2 text-[13px] focus:border-accent focus:ring-1 focus:ring-accent focus:ring-inset focus:outline-none',
         className
       )}
       {...props}
@@ -157,7 +157,8 @@ export function Dialog({
   children,
   className,
   footer,
-  keepOnFocusOutside
+  keepOnFocusOutside,
+  stacked
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -168,6 +169,8 @@ export function Dialog({
   footer?: ReactNode
   /** Don't close when something else on the page takes focus (e.g. a field that autofocuses after startup). */
   keepOnFocusOutside?: boolean
+  /** A question over another dialog: its shade covers that dialog too. */
+  stacked?: boolean
 }) {
   // What had the focus before it opened. Read here: a field in the dialog may take the focus before any effect runs.
   const opener = useRef<Element | null>(null)
@@ -194,7 +197,7 @@ export function Dialog({
   return (
     <DialogPrimitive.Root open={open} onOpenChange={change}>
       <DialogPrimitive.Portal>
-        <DialogPrimitive.Overlay className="fixed inset-0 z-40 bg-scrim backdrop-blur-[2px]" />
+        <DialogPrimitive.Overlay className={cn('fixed inset-0 z-40 bg-scrim backdrop-blur-[2px]', stacked && 'z-50')} />
         <DialogPrimitive.Content
           className={cn(
             'fixed top-1/2 left-1/2 z-50 flex max-h-[88vh] w-[min(560px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 flex-col rounded-xl border border-border bg-panel shadow-[0_30px_80px_-20px_var(--shadow)] focus:outline-none',

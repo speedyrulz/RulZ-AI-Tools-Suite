@@ -148,6 +148,7 @@ export function App() {
       <Toaster
         theme={theme === 'light' ? 'light' : theme === 'system' ? 'system' : 'dark'}
         position="bottom-right"
+        offset={{ bottom: 'calc(var(--composer-height, 0px) + 24px)' }}
         richColors
         closeButton
         toastOptions={{ style: { whiteSpace: 'pre-wrap' } }}

@@ -5,13 +5,14 @@ click, keep it up to date and start it, all from one window.
 
 ![The launcher's home page](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/docs/screenshots/home-dark.png)
 
-**Latest version: 1.65.1**. Since 1.65.1 it has fixes from an audit of its screens and keyboard use. Since 1.65.0 [Workflows](Workflows) is on for everyone: its button is in the top bar. Since 1.64.0 a workflow can also write the captions on a rented vast.ai machine. Since 1.63.0 a workflow whose training you stopped shows the LoRA files it saved until then. Since 1.62.6 it has speed fixes from an audit. Since 1.62.3 it has fixes from an audit of its screens. Since 1.62.1 the health check also reads the CUDA version of newer NVIDIA drivers. Since 1.62.0 Workflows (preview) can train and test on a rented vast.ai machine, within a spending limit you type. It needs RulZ AI Trainer 5.26.0. 1.61.0 can update an app that is open, install the apps of a settings backup, warn about vast.ai credit and keep the PC awake during jobs.
+**Latest version: 1.65.2**. Since 1.65.1 it has fixes from an audit of its screens and keyboard use. Since 1.65.0 [Workflows](Workflows) is on for everyone: its button is in the top bar. Since 1.64.0 a workflow can also write the captions on a rented vast.ai machine. Since 1.63.0 a workflow whose training you stopped shows the LoRA files it saved until then. Since 1.62.6 it has speed fixes from an audit. Since 1.62.3 it has fixes from an audit of its screens. Since 1.62.1 the health check also reads the CUDA version of newer NVIDIA drivers. Since 1.62.0 Workflows (preview) can train and test on a rented vast.ai machine, within a spending limit you type. It needs RulZ AI Trainer 5.26.0. 1.61.0 can update an app that is open, install the apps of a settings backup, warn about vast.ai credit and keep the PC awake during jobs.
 
 What changed in every version is in the [release history](Settings-and-Launcher-Updates#release-history).
 
 <details>
 <summary>What changed in recent launcher versions</summary>
 
+- **1.65.2**: updated description of RulZ File Manager.
 - **1.65.1**: fixes for small windows, keyboard use and readable colours.
 - **1.65.0**: [Workflows](Workflows) is no longer a preview: its button is in the top bar for everyone, and a setting hides it.
 - **1.64.0**: Workflows (preview) can write the captions on a rented vast.ai machine of its own. It needs Training Captioner 2.15.0.

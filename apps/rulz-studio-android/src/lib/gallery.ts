@@ -75,14 +75,23 @@ export function isExtendedClip(item: Pick<PhoneItem, 'settings'>): boolean {
   return typeof clip === 'string' && clip !== ''
 }
 
+/** A tile's name for a screen reader: many pictures share a recipe, so the start of the prompt and the rating too. */
+export function tileName(item: Pick<PhoneItem, 'kind' | 'recipeLabel' | 'rating' | 'settings'>): string {
+  const p = item.settings.values.prompt
+  const prompt = typeof p === 'string' ? p.trim().replace(/\s+/g, ' ') : ''
+  const start = prompt.length > 40 ? `${prompt.slice(0, 40).replace(/\s+\S*$/, '')}…` : prompt
+  return [`Open ${item.kind === 'video' ? 'clip, ' : ''}${item.recipeLabel}`, start, item.rating > 0 ? `rated ${item.rating} ${item.rating === 1 ? 'star' : 'stars'}` : ''].filter(Boolean).join(', ')
+}
+
 /** The plain settings of a picture, in reading order; models and LoRAs are listed separately by the view. */
-export function detailRows(item: PhoneItem): DetailRow[] {
+/** `variant`: the name of the recipe variant, when there is more than one to tell apart. */
+export function detailRows(item: PhoneItem, variant?: string): DetailRow[] {
   const v = item.settings.values
   const rows: DetailRow[] = []
   const add = (label: string, value: string | number | undefined): void => {
     if (value !== undefined && value !== '') rows.push({ label, value: String(value) })
   }
-  add('Recipe', `${item.recipeLabel} (${item.settings.variantId})`)
+  add('Recipe', variant ? `${item.recipeLabel} (${variant})` : item.recipeLabel)
   add('Prompt', v.prompt)
   add('Prompt sent', item.sentPrompt !== v.prompt ? item.sentPrompt : undefined)
   add('Negative prompt', v.negative)

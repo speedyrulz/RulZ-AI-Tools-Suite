@@ -1,6 +1,7 @@
 import { ArrowLeft } from 'lucide-react'
 import { useEffect, useState, type ReactNode } from 'react'
 import { ForgetComputerSheet } from '../components/ForgetComputer'
+import { LinkBanner } from '../components/LinkStatus'
 import { Button, Field, IconButton, Input, Switch, TopBar } from '../components/ui'
 import { cn, relativeTime } from '../lib/format'
 import { isNative } from '../lib/native'
@@ -60,8 +61,8 @@ function Notifications() {
           )}
         </div>
       )}
-      {prefs.finished && isNative && !prefs.background && <p className="text-[13px] text-warn">Without the background connection, a batch that finishes while the app is closed is announced when you open it again.</p>}
-      {backgroundError && <p className="text-[13px] text-danger">{backgroundError}</p>}
+      {prefs.finished && isNative && !prefs.background && <p className="text-[13px] text-warn-text">Without the background connection, a batch that finishes while the app is closed is announced when you open it again.</p>}
+      {backgroundError && <p className="text-[13px] text-danger-text">{backgroundError}</p>}
       {prefs.finished && isNative && prefs.background && unrestricted === false && (
         <div className="space-y-2 text-[13px] text-muted">
           <p>If notifications stop after the phone has been locked a while, let RulZ Render run without battery limits.</p>
@@ -76,7 +77,7 @@ function Notifications() {
         </Button>
       )}
       {last && (
-        <p className={cn('text-[12px]', last.error ? 'text-danger' : 'text-faint')}>
+        <p className={cn('text-[12px]', last.error ? 'text-danger-text' : 'text-faint')}>
           Last notification: “{last.title}”, {relativeTime(last.at)}
           {last.error ? `, didn't show: ${last.error}` : '.'}
         </p>
@@ -113,7 +114,7 @@ export function Settings() {
             <Field label="Look">
               <div className="flex flex-wrap gap-1.5">
                 {THEMES.map((t) => (
-                  <Button key={t.value} size="sm" variant={theme === t.value ? 'primary' : 'secondary'} onClick={() => void setTheme(t.value)}>
+                  <Button key={t.value} size="sm" aria-pressed={theme === t.value} variant={theme === t.value ? 'primary' : 'secondary'} onClick={() => void setTheme(t.value)}>
                     {t.label}
                   </Button>
                 ))}
@@ -126,7 +127,7 @@ export function Settings() {
               <div className="flex flex-wrap gap-2">
                 <Button onClick={() => select(null)}>Switch computer</Button>
                 {computer && (
-                  <Button variant="ghost" className="text-danger" onClick={() => setForgetting(true)}>
+                  <Button variant="ghost" className="text-danger-text" onClick={() => setForgetting(true)}>
                     Forget this computer
                   </Button>
                 )}
@@ -136,6 +137,7 @@ export function Settings() {
           </Section>
         </div>
       </div>
+      <LinkBanner className="mb-[calc(var(--safe-area-inset-bottom,0px)+8px)]" />
       <ForgetComputerSheet computer={forgetting && computer ? computer : null} onClose={() => setForgetting(false)} />
     </div>
   )

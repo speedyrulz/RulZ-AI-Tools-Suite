@@ -3,14 +3,14 @@ import { memo, useEffect, useLayoutEffect, useRef, useState, type ComponentProps
 import type { PlaceRef } from '@shared/chatSearch'
 import { withVersion, type ChatMessage, type GenerationStats } from '@shared/types'
 import { costText } from '../../lib/cloud'
-import { cn, formatBytes, formatDuration, formatNumber } from '../../lib/format'
+import { cn, formatBytes, formatDuration, formatNumber, runningPercent } from '../../lib/format'
 import { versionSpot, type VersionSpot } from '../../lib/replyVersions'
 import { useApp } from '../../stores/app'
 import { toast } from 'sonner'
 import { chatBenchRefusal, isChatBusy, isPoolChat, isWritingHere, useChat } from '../../stores/chat'
 import { useModels } from '../../stores/models'
 import { usePrompts } from '../../stores/prompts'
-import { Button, IconButton, ProgressBar, Textarea, Tooltip } from '../ui'
+import { Button, IconButton, ProgressBar, Textarea, Tooltip, useFocusAfter } from '../ui'
 import { JumpContext, Markdown } from './Markdown'
 import { splitThink, ThinkingBlock } from './ThinkingBlock'
 import { TokenProbsView } from './TokenProbs'
@@ -44,21 +44,22 @@ function ReadAloudButton({ id, text, disabled }: { id: string; text: string; dis
 }
 
 function StatsLine({ stats }: { stats: GenerationStats }) {
-  const parts: [string, string][] = []
+  // [name for the tooltip, value, the word shown before a value that does not say what it is]
+  const parts: [string, string, string?][] = []
   if (stats.tokensPerSecond) parts.push(['Speed', `${stats.tokensPerSecond.toFixed(1)} tok/s`])
-  if (stats.predictedTokens) parts.push(['Generated', `${formatNumber(stats.predictedTokens)} tokens`])
-  if (stats.ttftMs !== undefined) parts.push(['Time to first token', formatDuration(stats.ttftMs)])
+  if (stats.predictedTokens) parts.push(['Generated', `${formatNumber(stats.predictedTokens)} tokens`, 'reply'])
+  if (stats.ttftMs !== undefined) parts.push(['Time to first token', formatDuration(stats.ttftMs), 'first token'])
   if (stats.promptTokens) {
-    parts.push(['Prompt', `${formatNumber(stats.promptTokens)} tokens${stats.cachedTokens ? ` (${formatNumber(stats.cachedTokens)} cached)` : ''}`])
+    parts.push(['Prompt', `${formatNumber(stats.promptTokens)} tokens${stats.cachedTokens ? ` (${formatNumber(stats.cachedTokens)} cached)` : ''}`, 'prompt'])
   }
   const cost = costText(stats.costMicro)
   if (cost) parts.push(['Cost at OpenRouter', cost])
   if (stats.stopReason) parts.push(['Stop reason', STOP_REASONS[stats.stopReason] ?? stats.stopReason])
   return (
     <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-faint">
-      {parts.map(([label, value]) => (
+      {parts.map(([label, value, word]) => (
         <Tooltip key={label} content={label}>
-          <span className="tabular-nums">{value}</span>
+          <span className="tabular-nums">{word ? `${word} ${value}` : value}</span>
         </Tooltip>
       ))}
       {stats.modelName && <span className="truncate">{stats.modelName}</span>}
@@ -136,6 +137,9 @@ export const MessageItem = memo(function MessageItem({
   reveal?: PlaceRef | null
 }) {
   const [editing, setEditing] = useState(false)
+  // Back to Edit once the editor has closed.
+  const editButton = useRef<HTMLButtonElement>(null)
+  useFocusAfter(editing, () => editButton.current)
   const [copied, setCopied] = useState(false)
   const [showProbs, setShowProbs] = useState(false)
   // The version of the reply on screen; null = the one in the chat. A reply being written in this chat goes back to that one.
@@ -198,7 +202,7 @@ export const MessageItem = memo(function MessageItem({
       {/* These act on the reply in the chat, so another version on screen has none of them. */}
       {!other && (
         <>
-          <IconButton size="sm" label="Edit" onClick={() => setEditing(true)} disabled={streaming || poolOwned}>
+          <IconButton ref={editButton} size="sm" label="Edit" onClick={() => setEditing(true)} disabled={streaming || poolOwned}>
             <Pencil size={13} />
           </IconButton>
           <IdleButton size="sm" label={isUser ? 'Resend' : 'Regenerate'} onClick={() => void regenerate(message.id)} disabled={poolOwned}>
@@ -287,7 +291,7 @@ export const MessageItem = memo(function MessageItem({
       {waiting &&
         (promptProgress !== null ? (
           <div className="flex items-center gap-2 text-xs text-muted">
-            Processing prompt… {Math.round(promptProgress * 100)}%
+            Processing prompt… {runningPercent(promptProgress)}%
             <ProgressBar value={promptProgress} className="w-40" />
           </div>
         ) : (

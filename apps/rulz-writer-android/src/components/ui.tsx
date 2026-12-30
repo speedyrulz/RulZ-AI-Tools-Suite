@@ -1,7 +1,7 @@
 import * as DialogPrimitive from '@radix-ui/react-dialog'
 import * as SwitchPrimitive from '@radix-ui/react-switch'
 import { ArrowLeft, X } from 'lucide-react'
-import { forwardRef, useEffect, useRef, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from 'react'
+import { Children, cloneElement, forwardRef, isValidElement, useEffect, useRef, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from 'react'
 import { cn } from '../lib/format'
 import { ReadingBar } from './ReadAloud'
 import { useUi } from '../stores/ui'
@@ -60,7 +60,7 @@ export const Input = forwardRef<HTMLInputElement, InputHTMLAttributes<HTMLInputE
     <input
       ref={ref}
       className={cn(
-        'h-11 w-full rounded-lg border border-border bg-panel px-3 text-[15px] placeholder:text-faint focus:border-accent focus:outline-none',
+        'h-11 w-full rounded-lg border border-border bg-panel px-3 text-[15px] placeholder:text-faint focus:border-accent focus:ring-1 focus:ring-accent focus:outline-none',
         className
       )}
       {...props}
@@ -73,7 +73,7 @@ export const Textarea = forwardRef<HTMLTextAreaElement, TextareaHTMLAttributes<H
     <textarea
       ref={ref}
       className={cn(
-        'w-full resize-none rounded-lg border border-border bg-panel-2 px-3 py-2.5 text-[15px] leading-relaxed placeholder:text-faint focus:border-accent focus:outline-none',
+        'w-full resize-none rounded-lg border border-border bg-panel-2 px-3 py-2.5 text-[15px] leading-relaxed placeholder:text-faint focus:border-accent focus:ring-1 focus:ring-accent focus:outline-none',
         className
       )}
       {...props}
@@ -83,7 +83,7 @@ export const Textarea = forwardRef<HTMLTextAreaElement, TextareaHTMLAttributes<H
 
 export function Select({ className, children, ...props }: SelectHTMLAttributes<HTMLSelectElement>) {
   return (
-    <select className={cn('h-11 w-full rounded-lg border border-border bg-panel-2 px-2.5 text-[15px] focus:border-accent focus:outline-none', className)} {...props}>
+    <select className={cn('h-11 w-full rounded-lg border border-border bg-panel-2 px-2.5 text-[15px] focus:border-accent focus:ring-1 focus:ring-accent focus:outline-none', className)} {...props}>
       {children}
     </select>
   )
@@ -121,6 +121,26 @@ export function sheetShown(s: { open: boolean; captureOpen: boolean; inCapture: 
   return s.inCapture || !s.captureOpen ? s.open : s.open && s.onScreen
 }
 
+/** For each open sheet: what opened it, so a sheet opened from inside it can fall back to that. */
+const openersOf = new WeakMap<Element, HTMLElement[]>()
+
+function openersFrom(el: Element | null | undefined): HTMLElement[] {
+  if (!el || el === document.body) return []
+  const host = el.closest('[role=dialog]')
+  return [el as HTMLElement, ...((host && openersOf.get(host)) || [])]
+}
+
+/**
+ * Where focus goes when a sheet closes: what opened it, or (when that is gone or off) what opened the sheet it was in.
+ * Null when there is no such thing, or when another sheet has the focus by now.
+ */
+export function focusAfterClose(openers: HTMLElement[], active: Element | null): HTMLElement | null {
+  const to = openers.find((e) => e.isConnected && !(e as HTMLButtonElement).disabled)
+  if (!to) return null
+  const other = active?.closest('[role=dialog]')
+  return other && other !== to.closest('[role=dialog]') ? null : to
+}
+
 /**
  * A sheet that slides up from the bottom of the screen (the phone's version of the computer's dialogs).
  *
@@ -139,7 +159,8 @@ export function Sheet({
   footer,
   full,
   dismissable = true,
-  inCapture = false
+  inCapture = false,
+  fallbackFocus
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -153,12 +174,17 @@ export function Sheet({
   dismissable?: boolean
   /** Part of the quick note layer: shown while that layer is open. */
   inCapture?: boolean
+  /** Takes the focus when what opened the sheet cannot (it was switched off or removed by the sheet). */
+  fallbackFocus?: () => HTMLElement | null | undefined
 }) {
   const captureOpen = useUi((s) => s.captureOpen)
   /** Whether the sheet was on screen at the last commit. */
   const onScreen = useRef(false)
   // Under the quick note layer, only a sheet that is already on screen stays; one that would appear waits.
   const shown = sheetShown({ open, captureOpen, inCapture, onScreen: onScreen.current })
+  // Read while drawing: by the time an effect runs, the focus is inside the sheet already.
+  const openers = useRef<HTMLElement[]>([])
+  if (shown && !onScreen.current && typeof document !== 'undefined') openers.current = openersFrom(document.activeElement)
   useEffect(() => {
     onScreen.current = shown
   })
@@ -167,6 +193,15 @@ export function Sheet({
       <DialogPrimitive.Portal>
         <DialogPrimitive.Overlay className="fixed inset-0 z-40 bg-scrim backdrop-blur-[2px]" />
         <DialogPrimitive.Content
+          ref={(el: HTMLDivElement | null) => {
+            if (el) openersOf.set(el, openers.current)
+          }}
+          // There is no button the sheet belongs to (it is opened by state), so the focus is put back by hand.
+          onCloseAutoFocus={(e) => {
+            e.preventDefault()
+            ;(focusAfterClose(openers.current, document.activeElement) ?? fallbackFocus?.())?.focus()
+          }}
+          {...(description ? {} : { 'aria-describedby': undefined })}
           className={cn(
             'sheet pb-safe fixed inset-x-0 bottom-0 z-50 flex flex-col border-t border-border bg-panel shadow-[0_30px_80px_-20px_var(--shadow)] focus:outline-none',
             full ? 'pt-safe top-0' : 'max-h-[90dvh] rounded-t-2xl'
@@ -183,11 +218,7 @@ export function Sheet({
             )}
             <div className={cn('min-w-0 flex-1', full && dismissable && 'pt-2.5')}>
               <DialogPrimitive.Title className="font-[family-name:var(--font-display)] text-[17px] font-semibold break-words">{title}</DialogPrimitive.Title>
-              {description ? (
-                <DialogPrimitive.Description className="mt-0.5 text-[13px] text-muted">{description}</DialogPrimitive.Description>
-              ) : (
-                <DialogPrimitive.Description className="sr-only">{typeof title === 'string' ? title : 'Dialog'}</DialogPrimitive.Description>
-              )}
+              {description ? <DialogPrimitive.Description className="mt-0.5 text-[13px] text-muted">{description}</DialogPrimitive.Description> : null}
             </div>
             {!full && dismissable && (
               <DialogPrimitive.Close className="-mr-2 inline-flex size-11 shrink-0 items-center justify-center rounded-full text-muted active:bg-hover" aria-label="Close">
@@ -211,11 +242,30 @@ export function Badge({ children, tone = 'neutral', className }: { children: Rea
     accent: 'bg-accent-soft text-accent-text border-accent/40',
     warn: 'bg-warn/10 text-warn-text border-warn/25',
     danger: 'bg-danger/10 text-danger-text border-danger/30',
-    ok: 'bg-ok/10 text-ok border-ok/25'
+    ok: 'bg-ok/10 text-ok-text border-ok/25'
   }
   return (
     <span className={cn('inline-flex h-6 items-center gap-1 rounded-full border px-2.5 text-[11.5px] font-medium whitespace-nowrap', tones[tone], className)}>{children}</span>
   )
+}
+
+/**
+ * A label above a control is drawn as plain text, so its words are passed on for a screen reader: to the box or list
+ * under it, or (`group`) to the set of buttons there. A wrapping <label> would not do: a tap on it presses the first
+ * button inside.
+ */
+export function nameControls(label: ReactNode, children: ReactNode): { children: ReactNode; group: string | undefined } {
+  if (typeof label !== 'string') return { children, group: undefined }
+  let own = false
+  const named = Children.map(children, (child) => {
+    if (!isValidElement<Record<string, unknown>>(child)) return child
+    // A child with a name or a role of its own needs no group around it.
+    if (child.props.role || child.props.label) own = true
+    if (child.type !== Input && child.type !== Textarea && child.type !== Select) return child
+    own = true
+    return child.props['aria-label'] || child.props['aria-labelledby'] ? child : cloneElement(child, { 'aria-label': label })
+  })
+  return { children: named, group: own ? undefined : label }
 }
 
 export function Field({ label, hint, children, inline }: { label: ReactNode; hint?: ReactNode; children: ReactNode; inline?: boolean }) {
@@ -230,13 +280,14 @@ export function Field({ label, hint, children, inline }: { label: ReactNode; hin
       </div>
     )
   }
+  const named = nameControls(label, children)
   return (
-    <div className="space-y-1.5">
+    <div className="space-y-1.5" role={named.group ? 'group' : undefined} aria-label={named.group}>
       <div>
         <div className="text-[15px] font-medium">{label}</div>
         {hint && <div className="text-[12px] text-faint">{hint}</div>}
       </div>
-      {children}
+      {named.children}
     </div>
   )
 }

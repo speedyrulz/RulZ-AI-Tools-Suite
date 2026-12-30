@@ -1,6 +1,6 @@
 // The frame around the list: the rail, the two toolbar rows with the address bar and search, the folder sidebar and
 // the status bar.
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ChevronRight, CircleHelp, Disc, FileText, Film, Folder, FolderOpen, PinOff, SquareArrowOutUpRight, HardDrive, House, Image as ImageIcon, Monitor, Moon, Music, Network, Search, Settings as SettingsIcon, Sun, Download, X, Usb, ArrowUpDown } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { ICON_SIZES, ICON_STEP, viewOf, type Drive, type PlaceId } from '@shared/types'
@@ -15,7 +15,7 @@ import markLight from './assets/mark-light.png'
 export function actionToItem(a: Action, c: ActionContext): MenuItem {
   return {
     id: a.id, label: a.label, icon: a.icon, keyText: keyText(a) || undefined, danger: a.danger, disabled: !isEnabled(a, c),
-    checked: a.checked ? a.checked(c) : undefined, onSelect: () => a.run(c)
+    note: a.note?.(c), checked: a.checked ? a.checked(c) : undefined, onSelect: () => a.run(c)
   }
 }
 
@@ -186,15 +186,47 @@ function AddressBar(props: { s: FMState; store: FileManagerStore }): React.JSX.E
   const { s, store } = props
   const strip = useRef<HTMLDivElement>(null)
   const crumbs = s.folder ? breadcrumbs(s.folder) : []
+  // a path too long for the bar: a button lists the folders above, as those on the left are out of sight
+  const [long, setLong] = useState(false)
+  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null)
+  const more = useRef<HTMLButtonElement>(null)
 
+  useLayoutEffect(() => {
+    const el = strip.current
+    if (!el) return
+    const fit = (): void => {
+      // the button takes room itself: without that the bar would flip between with and without it
+      setLong(el.scrollWidth > el.clientWidth + (more.current?.offsetWidth || 0))
+      el.scrollLeft = el.scrollWidth
+    }
+    fit()
+    const seen = new ResizeObserver(fit)
+    seen.observe(el)
+    return () => seen.disconnect()
+  }, [s.folder, s.addressEditing])
+  // the strip got narrower by the button: its end stays in sight
   useEffect(() => {
     const el = strip.current
     if (el) el.scrollLeft = el.scrollWidth
-  }, [s.folder, s.addressEditing])
+  }, [long])
 
   if (s.addressEditing) return <AddressField s={s} store={store} />
   return (
     <nav className="fm-address" aria-label="Address" onMouseDown={(e) => { if (e.target === e.currentTarget || (e.target as HTMLElement).classList.contains('fm-address__strip') || (e.target as HTMLElement).classList.contains('fm-address__fill')) { e.preventDefault(); store.setAddressEditing(true) } }}>
+      {long && crumbs.length > 1 && (
+        <button type="button" ref={more} className="fm-crumb__btn fm-address__more" aria-label="Folders above" title="Folders above" aria-haspopup="menu" aria-expanded={menu !== null}
+          onClick={(e) => { const r = e.currentTarget.getBoundingClientRect(); setMenu({ x: r.left, y: r.bottom + 4 }) }}>…</button>
+      )}
+      {menu && (
+        <Menu
+          items={crumbs.slice(0, -1).map((c) => ({ id: c.path, label: c.label, icon: Folder, onSelect: () => { void store.navigate(c.path); store.requestFocus('list') } }))}
+          x={menu.x}
+          y={menu.y}
+          zoom={s.settings.zoom / 100}
+          label="Folders above"
+          onClose={() => { setMenu(null); more.current?.focus() }}
+        />
+      )}
       <div className="fm-address__strip" ref={strip}>
         {crumbs.map((c, i) => (
           <span className="fm-crumb" key={c.path}>

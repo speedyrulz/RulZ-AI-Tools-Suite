@@ -458,9 +458,10 @@ function FieldRow({ field }: { field: GuidedField }) {
         </Select>
       )}
       {field.size === 'line' ? (
-        <Input value={shown} disabled={form.readOnly} onChange={(e) => setValue(field.id, e.target.value)} />
+        <Input aria-label={field.label} value={shown} disabled={form.readOnly} onChange={(e) => setValue(field.id, e.target.value)} />
       ) : (
         <Textarea
+          aria-label={field.label}
           rows={field.id === 'summary' ? 4 : 3}
           value={shown}
           disabled={form.readOnly}
@@ -633,7 +634,7 @@ function AssistSheet() {
                 <Button className="w-full" disabled={running} onClick={() => void assist('sample')}>
                   Show me a sample
                 </Button>
-                <Textarea rows={4} placeholder="Paste a page of writing you like" value={pasted} onChange={(e) => setPasted(e.target.value)} />
+                <Textarea aria-label="A page of writing you like" rows={4} placeholder="Paste a page of writing you like" value={pasted} onChange={(e) => setPasted(e.target.value)} />
                 <Button className="w-full" disabled={running || pasted.trim() === ''} onClick={() => void assist('describeStyle', { pasted })}>
                   Describe my style
                 </Button>
@@ -718,7 +719,7 @@ function JobResult({ job, onUseAll }: { job: GuidedJob; onUseAll: () => void }) 
         <div key={i} className="space-y-1.5">
           <div className="text-[14.5px] font-medium">{q.question}</div>
           {q.suggestion && answers[i] !== q.suggestion && <SuggestionChip text={q.suggestion} onUse={() => setAnswer(i, q.suggestion)} />}
-          <Textarea rows={2} value={answers[i] ?? ''} onChange={(e) => setAnswer(i, e.target.value)} />
+          <Textarea aria-label={q.question} rows={2} value={answers[i] ?? ''} onChange={(e) => setAnswer(i, e.target.value)} />
         </div>
       ))}
       <Button className="w-full" disabled={running || answers.every((a) => a.trim() === '')} onClick={() => void fillFromAnswers()}>

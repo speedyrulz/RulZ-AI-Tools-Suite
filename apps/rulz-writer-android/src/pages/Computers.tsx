@@ -160,7 +160,7 @@ export function Connecting() {
           <>
             <h1 className="font-[family-name:var(--font-display)] text-[18px] font-semibold">{problem?.title ?? `Connecting to ${name}…`}</h1>
             {problem?.text && <p className="text-[15px] text-muted">{problem.text}</p>}
-            {state.kind === 'connecting' && state.error && <p className="text-[13px] text-faint">{state.error}</p>}
+            {state.kind === 'connecting' && state.error && state.error !== `${problem?.title}.` && <p className="text-[13px] text-faint">{state.error}</p>}
           </>
         )}
         <div className="flex flex-col gap-2 pt-2">

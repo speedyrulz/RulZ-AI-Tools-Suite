@@ -6,7 +6,7 @@ import { fillPrompt, matchPrompts, promptFields, slashQuery, type SavedPrompt } 
 import { isOfficeFile } from '@shared/office'
 import { isPdfFile } from '@shared/pdf'
 import { cancelPdfRead, filesToAttachments, officeToAttachment, pdfToAttachment } from '../../lib/attachments'
-import { formatBytes, uid } from '../../lib/format'
+import { formatBytes, runningPercent, uid } from '../../lib/format'
 import { modelOffer } from '../../lib/modes'
 import { useApp } from '../../stores/app'
 import { chatBenchRefusal, isPoolChat, useChat } from '../../stores/chat'
@@ -167,7 +167,7 @@ export const Composer = forwardRef<ComposerHandle>(function Composer(_props, ref
   else if (inst?.status === 'ready' && inst.cloud) status = <>Chatting with <span className="text-muted">{inst.modelName}</span>. Your messages go to OpenRouter.</>
   else if (inst?.status === 'ready') status = <>Chatting with <span className="text-muted">{inst.modelName}</span>{inst.host ? <> on vast.ai ({inst.host.label}){inst.reconnecting ? ', reconnecting' : ''}</> : null}</>
   else if (inst?.status === 'loading' && inst.cloud) status = <>Connecting {inst.modelName} at OpenRouter…</>
-  else if (inst?.status === 'loading') status = <>Loading {inst.modelName}… {Math.round(inst.progress * 100)}%</>
+  else if (inst?.status === 'loading') status = <>Loading {inst.modelName}… {runningPercent(inst.progress)}%</>
   else if (model?.cloud) status = <>Sending will connect <span className="text-muted">{model.name}</span> at OpenRouter. Your messages go there.</>
   else if (model) status = <>Sending will load <span className="text-muted">{model.name}</span> with its saved settings</>
   else
@@ -187,8 +187,22 @@ export const Composer = forwardRef<ComposerHandle>(function Composer(_props, ref
     else void m.ensure(offer.model.id, 'chat', undefined, { askToUnload: true })
   }
 
+  // Toasts open above the message box, not over Send and Stop (App.tsx reads the height).
+  const box = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const el = box.current
+    if (!el || typeof ResizeObserver === 'undefined') return
+    const style = document.documentElement.style
+    const watch = new ResizeObserver(() => style.setProperty('--composer-height', `${el.offsetHeight}px`))
+    watch.observe(el)
+    return () => {
+      watch.disconnect()
+      style.removeProperty('--composer-height')
+    }
+  }, [])
+
   return (
-    <div className="mx-auto w-full max-w-3xl px-6 pb-4">
+    <div ref={box} className="mx-auto w-full max-w-3xl px-6 pb-4">
       {queued.length > 0 && (
         <div className="mb-2 flex flex-col gap-1.5">
           {queued.map((q) => (
@@ -224,7 +238,7 @@ export const Composer = forwardRef<ComposerHandle>(function Composer(_props, ref
                 <LoaderCircle size={15} className="ml-1 animate-spin text-muted" />
                 <div className="max-w-40">
                   <div className="truncate">{p.name}</div>
-                  <div className="text-[10px] text-faint">{p.status}</div>
+                  <div className="text-xs text-faint">{p.status}</div>
                 </div>
                 <button
                   aria-label={`Stop reading ${p.name}`}
@@ -248,7 +262,7 @@ export const Composer = forwardRef<ComposerHandle>(function Composer(_props, ref
                 )}
                 <div className="max-w-40">
                   <div className="truncate">{a.name}</div>
-                  <div className="text-[10px] text-faint">{formatBytes(a.sizeBytes)}</div>
+                  <div className="text-xs text-faint">{formatBytes(a.sizeBytes)}</div>
                 </div>
                 <button
                   aria-label={`Remove ${a.name}`}
@@ -351,7 +365,7 @@ export const Composer = forwardRef<ComposerHandle>(function Composer(_props, ref
               <IconButton
                 label="Send now: stop the reply, keep its thinking, and continue with your note (Enter)"
                 onClick={() => submit('now')}
-                className="bg-accent text-accent-fg hover:bg-accent-hover hover:text-accent-fg"
+                className="bg-accent text-accent-fg hover:bg-accent-fill-hover hover:text-accent-fg"
               >
                 <CornerDownRight size={16} />
               </IconButton>
@@ -366,7 +380,7 @@ export const Composer = forwardRef<ComposerHandle>(function Composer(_props, ref
               label="Send (Enter)"
               onClick={() => submit()}
               disabled={!canSend}
-              className="bg-accent text-accent-fg hover:bg-accent-hover hover:text-accent-fg"
+              className="bg-accent text-accent-fg hover:bg-accent-fill-hover hover:text-accent-fg"
             >
               {autoLoading ? <LoaderCircle size={16} className="animate-spin" /> : <ArrowUp size={17} />}
             </IconButton>

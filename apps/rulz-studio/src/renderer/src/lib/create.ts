@@ -69,6 +69,11 @@ const FAMILY_NAMES: Record<string, string> = {
   'moss-image': 'MOSS Image'
 }
 
+/** The name of a recipe's model slot as the pages say it ('Text encoder'); the id when the recipe is not installed. */
+export function slotLabel(recipe: { modelSlots: { slot: string; label: string }[] } | undefined, slot: string): string {
+  return recipe?.modelSlots.find((s) => s.slot === slot)?.label ?? slot
+}
+
 export function familyLabel(family: Family | undefined): string {
   if (!family) return 'unknown family'
   return FAMILY_NAMES[family] ?? family

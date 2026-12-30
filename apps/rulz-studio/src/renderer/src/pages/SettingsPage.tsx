@@ -90,7 +90,16 @@ function ServersCard() {
   const [saving, setSaving] = useState(false)
   // set at once, so a second click in the same tick (before the re-render) is ignored
   const addInFlight = useRef(false)
-  const canAdd = name.trim() !== '' && /^https?:\/\/\S+$/i.test(url.trim())
+  const goodAddress = /^https?:\/\/\S+$/i.test(url.trim())
+  const badAddress = url.trim() !== '' && !goodAddress
+  const canAdd = name.trim() !== '' && goodAddress
+  // The small Add server button is not there while the two boxes are: once it is back, it takes over their focus.
+  const addButton = useRef<HTMLButtonElement>(null)
+  const wasAdding = useRef(false)
+  useEffect(() => {
+    if (wasAdding.current && !adding) addButton.current?.focus()
+    wasAdding.current = adding
+  }, [adding])
 
   return (
     <Card
@@ -131,7 +140,15 @@ function ServersCard() {
                 </>
               )}
               {s.source === 'manual' && (
-                <Button size="sm" variant="danger" onClick={() => void remove(s.id)}>
+                <Button
+                  size="sm"
+                  variant="danger"
+                  onClick={() => {
+                    void remove(s.id)
+                    // this button goes away with its server
+                    addButton.current?.focus()
+                  }}
+                >
                   <Trash2 size={14} />
                   Remove
                 </Button>
@@ -145,10 +162,14 @@ function ServersCard() {
       {adding ? (
         <div className="mt-4 flex flex-wrap items-end gap-3">
           <Field label="Name">
-            <Input aria-label="Server name" placeholder="Studio PC (:8188)" value={name} onChange={(e) => setName(e.target.value)} />
+            <Input autoFocus aria-label="Server name" placeholder="Studio PC (:8188)" value={name} onChange={(e) => setName(e.target.value)} />
           </Field>
           <Field label="Address">
-            <Input aria-label="Server address" placeholder="http://127.0.0.1:8188" value={url} onChange={(e) => setUrl(e.target.value)} />
+            <Input
+              aria-label="Server address"
+              aria-describedby={badAddress ? 'server-address-hint' : undefined}
+              placeholder="http://127.0.0.1:8188"
+              value={url} onChange={(e) => setUrl(e.target.value)} />
           </Field>
           <Button
             disabled={!canAdd || saving}
@@ -173,9 +194,14 @@ function ServersCard() {
           <Button variant="ghost" onClick={() => setAdding(false)}>
             Cancel
           </Button>
+          {badAddress && (
+            <p id="server-address-hint" className="w-full text-xs text-warn-text">
+              Use an address like http://127.0.0.1:8188
+            </p>
+          )}
         </div>
       ) : (
-        <Button className="mt-4" size="sm" onClick={() => setAdding(true)}>
+        <Button ref={addButton} className="mt-4" size="sm" onClick={() => setAdding(true)}>
           <Plus size={14} />
           Add server
         </Button>

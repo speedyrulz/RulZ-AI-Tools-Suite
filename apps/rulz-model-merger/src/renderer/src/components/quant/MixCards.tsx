@@ -493,12 +493,12 @@ function Legend({ heat, formats }: { heat: HeatMode; formats: QuantFormat[] }) {
     <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted">
       {formats.map((f) => (
         <span key={f} className="inline-flex items-center gap-1.5">
-          <span className={cn('inline-flex size-5 items-center justify-center rounded text-[10px] font-medium', FORMAT_CELL_CLASS[f])}>{FORMAT_BITS[f]}</span>
+          <span className={cn('inline-flex size-5 items-center justify-center rounded text-[11px] font-medium', FORMAT_CELL_CLASS[f])}>{FORMAT_BITS[f]}</span>
           {FORMAT_NAME[f]}
         </span>
       ))}
       <span className="inline-flex items-center gap-1.5">
-        <span className="inline-flex size-5 items-center justify-center rounded border border-border bg-panel-2 text-[10px]" style={{ boxShadow: PIN_RING }}>
+        <span className="inline-flex size-5 items-center justify-center rounded border border-border bg-panel-2 text-[11px]" style={{ boxShadow: PIN_RING }}>
           8
         </span>
         pinned

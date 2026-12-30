@@ -48,8 +48,8 @@ function Row({ title, ok, missing, children }: { title: string; ok: boolean; mis
           {title}
         </div>
         {ok ? (
-          <span className="inline-flex items-center gap-1.5 text-[13px] font-medium text-ok">
-            <CheckCircle2 size={14} aria-hidden />
+          <span className="inline-flex items-center gap-1.5 text-[13px] font-medium text-ok-text">
+            <CheckCircle2 size={14} className="text-ok" aria-hidden />
             Saved
           </span>
         ) : missing ? (

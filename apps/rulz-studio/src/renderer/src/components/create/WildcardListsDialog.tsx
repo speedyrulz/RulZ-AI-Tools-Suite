@@ -67,7 +67,7 @@ export function WildcardListsBody({ dirtyRef }: { dirtyRef?: MutableRefObject<bo
       </p>
       <div className="grid gap-5 md:grid-cols-[220px_1fr]">
         <div className="space-y-2">
-          <Button size="sm" className="w-full" onClick={() => ask(dirty, () => choose(''))}>
+          <Button autoFocus size="sm" className="w-full" onClick={() => ask(dirty, () => choose(''))}>
             <Plus size={14} />
             New list
           </Button>

@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useRef, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { newestLeaf, siblingsOf, type Adventure, type AdventureNode, type AdventureSetup } from '@shared/adventure'
 import type { PhoneModel } from '@shared/phone'
 import { mapRows } from '../../lib/adventureMap'
 import { useAutoRead } from '../../stores/adventureRead'
+import { EditSheet } from '../EditSheet'
 import { Button, Field, Sheet, Switch } from '../ui'
 import { SetupFields } from '../../pages/Adventures'
 
@@ -135,6 +136,9 @@ function MapButton({ here, inPath, indent, onClick, children }: {
   )
 }
 
+/** The fields Save sends. */
+const SAVED_SETTINGS = ['title', 'genre', 'tone', 'length', 'choiceCount', 'modelId', 'temperature'] as const
+
 export function SettingsSheet({ setup, setSetup, models, saving, onClose, onSave }: {
   setup: AdventureSetup
   setSetup: (setup: AdventureSetup) => void
@@ -144,8 +148,11 @@ export function SettingsSheet({ setup, setSetup, models, saving, onClose, onSave
   onSave: () => void
 }) {
   const autoRead = useAutoRead()
+  // As the sheet was opened: what differs from this was changed here.
+  const [opened] = useState(setup)
+  const changed = SAVED_SETTINGS.some((key) => setup[key] !== opened[key])
   return (
-    <Sheet open onOpenChange={(value) => !value && onClose()} title="Settings">
+    <EditSheet changed={changed} busy={saving} onClose={onClose} title="Settings">
       <fieldset disabled={saving} className="m-0 min-w-0 space-y-4 border-0 px-4 pb-4">
         <Field inline label="Read new passages aloud" hint="For passages you start on this phone. Choices are not read. Takes effect at once.">
           <Switch label="Read new passages aloud" checked={autoRead.on} onCheckedChange={autoRead.set} />
@@ -153,6 +160,6 @@ export function SettingsSheet({ setup, setSetup, models, saving, onClose, onSave
         <SetupFields setup={setup} setSetup={setSetup} models={models} />
         <Button variant="primary" className="w-full" onClick={onSave}>{saving ? 'Saving…' : 'Save'}</Button>
       </fieldset>
-    </Sheet>
+    </EditSheet>
   )
 }

@@ -508,6 +508,14 @@ describe('37: the model sheet', () => {
     button(tree, 'A').props.onClick()
     expect(updateSettings).toHaveBeenCalledWith({ model: 'A' })
   })
+  it('says how large the memory is, which the header leaves out on a narrow phone', () => {
+    useApp.setState({ connection: { status: 'connected', url: '', models: [{ id: 'A' }] } as any })
+    changed(state(A))
+    useWorkspace.setState({ context: { used: 16384, size: 32768 } as any })
+    const line = mount(inside(inside(Workspace, 'Header'), 'ModelLine'))
+    const sheet = elements(line.draw()).find((e: any) => 'memory' in e.props)
+    expect(sheet.props.memory).toMatch(/^50% of its 3\dK memory is in use\.$/)
+  })
 })
 
 describe('a request whose answer was lost', () => {

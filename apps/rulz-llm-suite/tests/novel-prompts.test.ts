@@ -548,7 +548,7 @@ describe('parseCheckReply', () => {
   })
 
   it('throws for text that is not the expected JSON, and the Result variant reports it', () => {
-    expect(() => parseCheckReply('not json')).toThrow(/not valid JSON/)
+    expect(() => parseCheckReply('not json')).toThrow(/could not be read/)
     expect(() => parseCheckReply('{"findings": "none"}')).toThrow(/wrong shape/)
     expect(() => parseCheckReply('{"other": []}')).toThrow()
     expect(parseCheckReplyResult('nope').ok).toBe(false)

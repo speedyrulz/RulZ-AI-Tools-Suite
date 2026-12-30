@@ -71,12 +71,12 @@ export function useModal(box: RefObject<HTMLElement | null>, onClose: () => void
 }
 
 /** A modal dialog in the guide's Dialog look. Escape and a click on the scrim close it. */
-export function Dialog(props: { title: string; id: string; children?: ReactNode; foot: ReactNode; onClose: () => void }): React.JSX.Element {
+export function Dialog(props: { title: string; id: string; describedBy?: string; children?: ReactNode; foot: ReactNode; onClose: () => void }): React.JSX.Element {
   const box = useRef<HTMLDivElement>(null)
   useModal(box, props.onClose)
   return (
     <div className="fm-scrim" onMouseDown={(e) => { if (e.target === e.currentTarget) props.onClose() }}>
-      <div className="rz-dialog fm-dialog" role="dialog" aria-modal="true" aria-labelledby={`${props.id}-t`} ref={box}>
+      <div className="rz-dialog fm-dialog" role="dialog" aria-modal="true" aria-labelledby={`${props.id}-t`} aria-describedby={props.describedBy} ref={box}>
         <div className="rz-dialog__head">
           <div className="fm-grow">
             <h2 className="rz-dialog__title" id={`${props.id}-t`}>{props.title}</h2>

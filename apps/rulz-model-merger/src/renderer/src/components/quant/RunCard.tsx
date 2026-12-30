@@ -1,7 +1,7 @@
 import { Copy, ShieldCheck } from 'lucide-react'
 import { useLayoutEffect, useMemo, useRef } from 'react'
 import type { QuantJob } from '@shared/quant'
-import { cn } from '../../lib/format'
+import { cn, runningPercent } from '../../lib/format'
 import { formatElapsed, jobElapsed } from '../../lib/merge'
 import {
   QUANT_JOB_STATUS,
@@ -120,7 +120,7 @@ function Current({ job, now }: { job: QuantJob; now: number }) {
             <div className="mb-1 flex justify-between text-xs text-muted">
               <span>{stageText(job)}</span>
               {job.progress && job.stage === 'build' && job.progress.total > 0 && (
-                <span className="tabular-nums">{Math.round((frac ?? 0) * 100)}%</span>
+                <span className="tabular-nums">{runningPercent(frac ?? 0)}%</span>
               )}
             </div>
             <div
@@ -129,7 +129,7 @@ function Current({ job, now }: { job: QuantJob; now: number }) {
               aria-label="Layers done"
               aria-valuemin={0}
               aria-valuemax={100}
-              aria-valuenow={frac === null ? undefined : Math.round(frac * 100)}
+              aria-valuenow={frac === null ? undefined : runningPercent(frac)}
             >
               <div className={cn('h-full bg-accent transition-[width]', frac === null && 'w-1/3 animate-pulse')} style={frac === null ? undefined : { width: `${frac * 100}%` }} />
             </div>

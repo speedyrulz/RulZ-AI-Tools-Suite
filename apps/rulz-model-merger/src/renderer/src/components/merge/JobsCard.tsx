@@ -1,7 +1,7 @@
 import { Copy, Diff, FolderInput, Shrink } from 'lucide-react'
 import { useState } from 'react'
 import type { MergeJob } from '@shared/merge'
-import { cn } from '../../lib/format'
+import { cn, runningPercent } from '../../lib/format'
 import {
   JOB_STATUS,
   formatBytesGiB,
@@ -36,7 +36,7 @@ function LoraResult({ verify, hasLoras }: { verify: NonNullable<NonNullable<Merg
   return (
     <>
       {res && (
-        <p className={cn('text-[13px]', res.tone === 'ok' ? 'text-ok' : 'text-warn-text')} title={res.tone === 'warn' && sample ? sample : undefined}>
+        <p className={cn('text-[13px]', res.tone === 'ok' ? 'text-ok-text' : 'text-warn-text')} title={res.tone === 'warn' && sample ? sample : undefined}>
           {res.text}
         </p>
       )}
@@ -90,9 +90,10 @@ function JobRow({ job, now }: { job: MergeJob; now: number }) {
           <div
             className="h-1.5 overflow-hidden rounded-full bg-border"
             role="progressbar"
+            aria-label={`Progress of ${job.recipe.outputName}`}
             aria-valuemin={0}
             aria-valuemax={100}
-            aria-valuenow={frac === null ? undefined : Math.round(frac * 100)}
+            aria-valuenow={frac === null ? undefined : runningPercent(frac)}
           >
             <div
               className={cn('h-full bg-accent transition-[width]', frac === null && 'w-1/3 animate-pulse')}
@@ -115,7 +116,7 @@ function JobRow({ job, now }: { job: MergeJob; now: number }) {
             </IconButton>
           </div>
           {out.sizeBytes !== null && <p className="text-xs text-faint">{formatBytesGiB(out.sizeBytes)}</p>}
-          {out.verify && <p className={cn('text-[13px]', out.verify.ok ? 'text-ok' : 'text-danger-text')}>{verifyText(out.verify)}</p>}
+          {out.verify && <p className={cn('text-[13px]', out.verify.ok ? 'text-ok-text' : 'text-danger-text')}>{verifyText(out.verify)}</p>}
           {out.verify && <LoraResult verify={out.verify} hasLoras={(job.recipe.loras ?? []).some((l) => l.name)} />}
           {!job.own && job.status === 'done' && (job.recipe.loras ?? []).some((l) => l.name) && (
             <p className="text-[13px] text-muted">Whether every LoRA weight was applied is only known on the app's own server.</p>

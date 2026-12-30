@@ -5,7 +5,7 @@ import { ArrowLeft, RefreshCw, TriangleAlert } from 'lucide-react'
 import { contextItems, Rail, Sidebar, StatusBar, Toolbar } from './Chrome'
 import { QuestionDialog, SettingsDialog, Toasts } from './Dialogs'
 import { FileList, ListNote } from './FileList'
-import { baseName } from './breadcrumbs'
+import { baseName, samePath } from './breadcrumbs'
 import { useDrop } from './drop'
 import { shouldIgnoreKey } from './keys'
 import type { FileManagerStore } from './store'
@@ -93,13 +93,13 @@ export function App(props: { store: FileManagerStore; thumbs: ThumbLoader }): Re
     if (s.focusRequest.target === 'search') (el as HTMLInputElement | null)?.select()
   }, [s.focusRequest, store])
 
-  // What had the focus went away with the old folder (the address field, a button of the error note): the keys go to
+  // What had the focus went away (with the old folder, a dismissed message, a finished job's Cancel): the keys go to
   // the list, or to the error's first button. The error also takes them from the list and its column headings, which it covers.
   useEffect(() => {
     const at = document.activeElement
     if (!s.ready || (at !== null && at !== document.body && !(s.error && at.closest('#fm-list')))) return
     listOrError(s.error)?.focus({ preventScroll: true })
-  }, [s.ready, s.folder, s.error, view])
+  }, [s.ready, s.folder, s.error, view, s.toasts.length, s.progress === null])
 
   // the window title follows the folder
   useEffect(() => {
@@ -143,7 +143,7 @@ export function App(props: { store: FileManagerStore; thumbs: ThumbLoader }): Re
                   <div className="fm-error__actions">
                     <button type="button" className="rz-btn rz-btn--secondary" data-autofocus onClick={() => store.dismissError()}>
                       <ArrowLeft className="rz-icon" aria-hidden />
-                      {s.folder ? `Back to ${baseName(s.folder)}` : 'Go to your home folder'}
+                      {!s.folder || (samePath(err.path, s.folder) && s.parent === null) ? 'Go to your home folder' : samePath(err.path, s.folder) ? 'Go to the folder above' : `Back to ${baseName(s.folder)}`}
                     </button>
                     <button type="button" className="rz-btn rz-btn--ghost" onClick={() => store.retryError()}>
                       <RefreshCw className="rz-icon" aria-hidden />

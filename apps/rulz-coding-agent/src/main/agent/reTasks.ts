@@ -34,7 +34,7 @@ export function reTask(req: Exclude<ReStartRequest, { kind: 'practice' }>, proje
     if (!req.goal.trim()) throw new Error('Say what to find out.')
     return {
       text: `This is a reverse-engineering task. ${STATIC_ONLY}\n\n${fill(req.goal, target)}\n\nWhen you are done, explain what you found with the functions, addresses and evidence for each claim, and say what you could not confirm. If I asked for a specific value, end with one line in exactly this form:\nANSWER: <value>`,
-      shown: `🔍 Reverse engineering ${baseName(target)}: ${fill(req.goal, target).split('\n').at(-1)!.slice(0, 160)}`,
+      shown: `Reverse engineering ${baseName(target)}: ${fill(req.goal, target).split('\n').at(-1)!.slice(0, 160)}`,
       info: { kind: 'analyse', target, goal: req.goal.trim(), record }
     }
   }
@@ -57,7 +57,7 @@ export function reTask(req: Exclude<ReStartRequest, { kind: 'practice' }>, proje
       '- Add a README.md saying how to build and run it, what is reproduced and what is a guess or not done, plus tests or test vectors where you found them.\n' +
       '- Where the evidence runs out, say so instead of inventing behaviour. Never write into the target or its folder.\n\n' +
       'When you are done, summarise what you built, how faithful it is, and what is still missing.',
-    shown: `🧬 Clone ${full ? 'all of' : 'pieces of'} ${baseName(target)}${req.language ? ` in ${req.language}` : ''}${!full ? `: ${details.split('\n')[0].slice(0, 140)}` : ''}`,
+    shown: `Clone ${full ? 'all of' : 'pieces of'} ${baseName(target)}${req.language ? ` in ${req.language}` : ''}${!full ? `: ${details.split('\n')[0].slice(0, 140)}` : ''}`,
     info: { kind: full ? 'clone-full' : 'clone-pieces', target, goal: full ? `Clone the whole program${details ? `. ${details}` : ''}` : `Clone: ${details}`, record, ...(req.language ? { language: req.language } : {}) }
   }
 }
@@ -94,7 +94,7 @@ export function practiceTask(
 ): ReTaskText {
   return {
     text: `This is a reverse-engineering practice task with one right answer. ${STATIC_ONLY}\n\n${prep.prompt}\n\nEnd your reply with one line in exactly this form:\nANSWER: <value>`,
-    shown: `🎯 Practice ${taskId} (${prep.family} · ${prep.tier})`,
+    shown: `Practice ${taskId} (${prep.family} · ${prep.tier})`,
     info: { kind: 'practice', target: prep.target, goal: prep.prompt, record, practice: { taskId, family: prep.family, tier: prep.tier }, ...(skills ? { skills: true } : {}) }
   }
 }

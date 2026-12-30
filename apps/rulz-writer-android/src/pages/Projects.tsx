@@ -4,7 +4,7 @@ import { CaptureQueue } from '../components/CaptureQueue'
 import { LogoMark } from '../components/Logo'
 import { Button, IconButton, Input, Sheet, Spinner, TopBar } from '../components/ui'
 import { WaitingTexts } from '../components/WaitingTexts'
-import { formatNumber, relativeTime } from '../lib/format'
+import { formatNumber, relativeTime, counted } from '../lib/format'
 import { streak, wordsToday } from '../lib/goals'
 import { canOpenFromCopy, FROM_COPY_LINE, newThingsHint, NOT_ON_PHONE } from '../lib/waiting'
 import { useGoals } from '../stores/goals'
@@ -137,7 +137,7 @@ export function Projects() {
               <span className="min-w-0 flex-1">
                 <span className="block truncate text-[16px] font-medium">{p.title}</span>
                 <span className="block truncate text-[13px] text-faint">
-                  {noCopy ? NOT_ON_PHONE : `${formatNumber(p.words)} words · ${relativeTime(Date.parse(p.updatedAt) || 0)}`}
+                  {noCopy ? NOT_ON_PHONE : `${counted(p.words, 'word')} · ${relativeTime(Date.parse(p.updatedAt) || 0)}`}
                 </span>
               </span>
               {opening === p.folder && <Spinner className="text-accent" />}

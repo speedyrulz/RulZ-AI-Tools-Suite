@@ -1,7 +1,7 @@
 import { AlertTriangle } from 'lucide-react'
 import type { GridJob } from '@shared/grid'
 import { cellFraction } from '../../lib/grid'
-import { cn } from '../../lib/format'
+import { cn, runningPercent } from '../../lib/format'
 import { laneText } from '../../lib/twoGpu'
 
 /** A sweep on two cards: what each card does and how far its running image is, and why Model A alone is missing (when it is).
@@ -24,7 +24,7 @@ export function LanesPanel({ job }: { job: GridJob }) {
                 aria-label={`Image progress on GPU ${lane.card.index}`}
                 aria-valuemin={0}
                 aria-valuemax={100}
-                aria-valuenow={frac === null ? undefined : Math.round(frac * 100)}
+                aria-valuenow={frac === null ? undefined : runningPercent(frac)}
               >
                 <div className={cn('h-full bg-accent transition-[width]', frac === null && 'w-1/3 animate-pulse')} style={frac === null ? undefined : { width: `${frac * 100}%` }} />
               </div>

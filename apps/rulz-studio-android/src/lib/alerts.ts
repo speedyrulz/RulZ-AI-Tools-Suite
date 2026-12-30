@@ -21,7 +21,7 @@ export interface StatusInput {
 
 /** What the ongoing notification says. */
 export function statusLine(s: StatusInput): { title: string; text: string } {
-  if (s.link === 'connecting') return { title: `Reconnecting to ${s.computer}…`, text: 'I keep trying. Notifications resume once connected.' }
+  if (s.link === 'connecting') return { title: `Reconnecting to ${s.computer}…`, text: 'The app keeps trying. Notifications resume once connected.' }
   if (s.link === 'stopped') return { title: `Not connected to ${s.computer}`, text: 'Open the app to see why.' }
   if (s.active > 0) {
     // Jobs, not pictures: they may be clips.

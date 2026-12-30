@@ -20,6 +20,7 @@ export function QuestionDialog(props: { s: FMState; store: FileManagerStore }): 
       key={s.dialogNonce}
       id="fm-question"
       title={d.title}
+      describedBy={d.paragraphs ? 'fm-question-d' : undefined}
       onClose={() => store.answerDialog(d.cancelId)}
       foot={d.buttons.map((b) => (
         <button key={b.id} type="button" className={BUTTON_CLASS[b.kind]} data-autofocus={b.autofocus ? '' : undefined} onClick={() => store.answerDialog(b.id)}>
@@ -27,7 +28,7 @@ export function QuestionDialog(props: { s: FMState; store: FileManagerStore }): 
         </button>
       ))}
     >
-      {d.paragraphs?.map((p) => <p key={p} className="fm-dialog__p">{p}</p>)}
+      {d.paragraphs && <div id="fm-question-d">{d.paragraphs.map((p) => <p key={p} className="fm-dialog__p">{p}</p>)}</div>}
       {d.list && (
         <ul className="fm-dialog__list" tabIndex={0} aria-label="Details">
           {d.list.map((l, i) => (
@@ -100,7 +101,7 @@ export function Toasts(props: { s: FMState; store: FileManagerStore }): React.JS
   return (
     <div className="fm-toasts" aria-live="polite" aria-atomic="false">
       {s.toasts.map((t) => (
-        <div key={t.id} className={`rz-toast${t.tone === 'error' ? ' rz-toast--error' : ''}`} role={t.tone === 'error' ? 'alert' : 'status'}>
+        <div key={t.id} className={`rz-toast${t.tone === 'error' ? ' rz-toast--error' : ''}`}>
           <span>{t.text}</span>
           <button type="button" className="rz-iconbtn rz-iconbtn--sm" aria-label="Dismiss" onClick={() => store.dismissToast(t.id)}><X className="rz-icon" aria-hidden /></button>
         </div>

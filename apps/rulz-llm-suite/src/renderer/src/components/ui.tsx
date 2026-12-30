@@ -4,7 +4,7 @@ import * as SliderPrimitive from '@radix-ui/react-slider'
 import * as SwitchPrimitive from '@radix-ui/react-switch'
 import * as TooltipPrimitive from '@radix-ui/react-tooltip'
 import { X } from 'lucide-react'
-import { createContext, forwardRef, useContext, useEffect, useId, useRef, useState, type ButtonHTMLAttributes, type KeyboardEvent, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from 'react'
+import { createContext, forwardRef, useContext, useEffect, useId, useRef, useState, type ButtonHTMLAttributes, type KeyboardEvent, type InputHTMLAttributes, type ReactNode, type RefObject, type SelectHTMLAttributes, type TextareaHTMLAttributes } from 'react'
 import { cn } from '../lib/format'
 import { clampTo } from '../lib/auditHelpers'
 import { parseNumberDraft } from '../lib/input'
@@ -30,7 +30,7 @@ function useFieldAria(props: { 'aria-label'?: string; 'aria-labelledby'?: string
 type Variant = 'primary' | 'secondary' | 'ghost' | 'outline' | 'danger'
 
 const VARIANTS: Record<Variant, string> = {
-  primary: 'bg-accent text-accent-fg hover:bg-accent-hover font-medium shadow-[0_6px_20px_-8px_rgb(237_0_13/0.8)] disabled:shadow-none',
+  primary: 'bg-accent text-accent-fg hover:bg-accent-fill-hover font-medium shadow-[0_6px_20px_-8px_rgb(237_0_13/0.8)] disabled:shadow-none',
   secondary: 'bg-panel-2 text-text border border-border hover:bg-hover hover:border-border-strong',
   outline: 'border border-accent/70 text-link hover:bg-accent-soft hover:border-accent',
   ghost: 'hover:bg-hover text-muted hover:text-text',
@@ -98,7 +98,7 @@ export const Input = forwardRef<HTMLInputElement, InputHTMLAttributes<HTMLInputE
       ref={ref}
       {...aria}
       className={cn(
-        'h-8.5 w-full rounded-lg border border-border bg-panel px-2.5 text-[13px] placeholder:text-faint focus:border-accent focus:outline-none disabled:pointer-events-none disabled:opacity-45',
+        'h-8.5 w-full rounded-lg border border-border bg-panel px-2.5 text-[13px] placeholder:text-faint focus:border-accent focus:ring-1 focus:ring-accent focus:outline-none disabled:pointer-events-none disabled:opacity-45',
         className
       )}
       {...props}
@@ -114,7 +114,7 @@ export const Textarea = forwardRef<HTMLTextAreaElement, TextareaHTMLAttributes<H
         ref={ref}
         {...aria}
         className={cn(
-          'w-full resize-y rounded-lg border border-border bg-panel px-2.5 py-2 text-[13px] leading-relaxed placeholder:text-faint focus:border-accent focus:outline-none',
+          'w-full resize-y rounded-lg border border-border bg-panel px-2.5 py-2 text-[13px] leading-relaxed placeholder:text-faint focus:border-accent focus:ring-1 focus:ring-accent focus:outline-none',
           className
         )}
         {...props}
@@ -129,7 +129,7 @@ export function Select({ className, children, ...props }: SelectHTMLAttributes<H
     <select
       {...aria}
       className={cn(
-        'h-8.5 w-full rounded-lg border border-border bg-panel px-2 text-[13px] focus:border-accent focus:outline-none',
+        'h-8.5 w-full rounded-lg border border-border bg-panel px-2 text-[13px] focus:border-accent focus:ring-1 focus:ring-accent focus:outline-none',
         className
       )}
       {...props}
@@ -226,6 +226,36 @@ export function Tooltip({ content, children, side = 'top' }: { content: ReactNod
 
 export const TooltipProvider = TooltipPrimitive.Provider
 
+/**
+ * For a Radix dialog that has no trigger: give what this returns to its content's onCloseAutoFocus, and the focus goes back
+ * to what had it before the dialog opened. Whatever took the focus meanwhile keeps it.
+ */
+export function useFocusReturn(open: boolean): (e: Event) => void {
+  // What had the focus before the dialog. Read while drawing: a field with autoFocus takes it before any effect runs.
+  const opener = useRef<Element | null>(null)
+  const wasOpen = useRef(false)
+  if (open !== wasOpen.current) {
+    wasOpen.current = open
+    if (open && typeof document !== 'undefined') opener.current = document.activeElement
+  }
+  return (e) => {
+    // Radix gives the focus back only to a trigger.
+    e.preventDefault()
+    const el = opener.current
+    if (el?.isConnected && (!document.activeElement || document.activeElement === document.body)) (el as HTMLElement).focus({ preventScroll: true })
+  }
+}
+
+/** When something that was open closes and the focus went with it, gives the focus to what `target` returns. */
+export function useFocusAfter(open: boolean, target: () => HTMLElement | null | undefined): void {
+  const was = useRef(open)
+  useEffect(() => {
+    const closed = was.current && !open
+    was.current = open
+    if (closed && (!document.activeElement || document.activeElement === document.body)) target()?.focus({ preventScroll: true })
+  }, [open])
+}
+
 export function Dialog({
   open,
   onOpenChange,
@@ -235,7 +265,8 @@ export function Dialog({
   className,
   footer,
   keepOnFocusOutside,
-  focusSelf
+  focusSelf,
+  initialFocus
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -251,22 +282,19 @@ export function Dialog({
    * answer it. Give the question itself: when the next one takes its place, the focus leaves the button that answered the last.
    */
   focusSelf?: object
+  /** What has the focus at the start. autoFocus is not enough in a dialog over a dialog: the one below takes the focus back. */
+  initialFocus?: RefObject<HTMLElement | null>
 }) {
   const content = useRef<HTMLDivElement>(null)
-  // What had the focus before the dialog. Read while drawing: a field with autoFocus takes it before any effect runs.
-  const opener = useRef<Element | null>(null)
-  const wasOpen = useRef(false)
-  if (open !== wasOpen.current) {
-    wasOpen.current = open
-    if (open && typeof document !== 'undefined') opener.current = document.activeElement
-  }
+  const returnFocus = useFocusReturn(open)
   useEffect(() => {
     if (open && focusSelf) content.current?.focus()
   }, [focusSelf])
   return (
     <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
       <DialogPrimitive.Portal>
-        <DialogPrimitive.Overlay className="fixed inset-0 z-40 bg-scrim backdrop-blur-[2px]" />
+        {/* A click beside the dialog leaves the focus in the field it was in, for when the dialog asks first. */}
+        <DialogPrimitive.Overlay className="fixed inset-0 z-40 bg-scrim backdrop-blur-[2px]" onMouseDown={(e) => e.preventDefault()} />
         <DialogPrimitive.Content
           ref={content}
           className={cn(
@@ -275,19 +303,14 @@ export function Dialog({
           )}
           aria-describedby={undefined}
           onOpenAutoFocus={
-            focusSelf
+            focusSelf || initialFocus
               ? (e) => {
                   e.preventDefault()
-                  ;(e.currentTarget as HTMLElement).focus()
+                  ;(initialFocus?.current ?? (e.currentTarget as HTMLElement)).focus()
                 }
               : undefined
           }
-          onCloseAutoFocus={(e) => {
-            // Radix gives the focus back only to a trigger, and these dialogs have none. Whatever took it meanwhile keeps it.
-            e.preventDefault()
-            const el = opener.current
-            if (el?.isConnected && (!document.activeElement || document.activeElement === document.body)) (el as HTMLElement).focus({ preventScroll: true })
-          }}
+          onCloseAutoFocus={returnFocus}
           onFocusOutside={keepOnFocusOutside ? (e) => e.preventDefault() : undefined}
         >
           <div className="flex items-start justify-between gap-4 border-b border-border px-5 py-3.5">
@@ -317,16 +340,34 @@ export interface MenuItem {
   onSelect: () => void
   danger?: boolean
   disabled?: boolean
+  /**
+   * For an item that opens a field, a view or a dialog: it runs once the menu has closed and the focus is back on the menu's
+   * button. What it opens can then take the focus, and a dialog returns it to that button when it closes.
+   */
+  takesFocus?: boolean
 }
 
 export function DropdownMenu({ trigger, items, align = 'end' }: { trigger: ReactNode; items: (MenuItem | 'sep')[]; align?: 'start' | 'end' }) {
+  /** The chosen item that takes the focus, until the menu has closed. */
+  const chosen = useRef<(() => void) | null>(null)
+  const button = useRef<HTMLButtonElement>(null)
   return (
     <Menu.Root>
-      <Menu.Trigger asChild>{trigger}</Menu.Trigger>
+      <Menu.Trigger asChild ref={button}>
+        {trigger}
+      </Menu.Trigger>
       <Menu.Portal>
         <Menu.Content
           align={align}
           sideOffset={4}
+          onCloseAutoFocus={(e) => {
+            const run = chosen.current
+            if (!run) return
+            chosen.current = null
+            e.preventDefault()
+            button.current?.focus({ preventScroll: true })
+            run()
+          }}
           className="z-50 min-w-44 rounded-lg border border-border bg-panel-2 p-1 shadow-[0_16px_40px_-10px_var(--shadow)]"
         >
           {items.map((item, i) =>
@@ -336,7 +377,7 @@ export function DropdownMenu({ trigger, items, align = 'end' }: { trigger: React
               <Menu.Item
                 key={i}
                 disabled={item.disabled}
-                onSelect={item.onSelect}
+                onSelect={item.takesFocus ? () => void (chosen.current = item.onSelect) : item.onSelect}
                 className={cn(
                   'flex cursor-default items-center gap-2 rounded-md px-2 py-1.5 text-[13px] outline-none data-[disabled]:opacity-40 data-[highlighted]:bg-hover',
                   item.danger && 'text-danger-text'
@@ -359,7 +400,7 @@ export function Badge({ children, tone = 'neutral', className }: { children: Rea
     accent: 'bg-accent-soft text-accent-text border-accent/40',
     warn: 'bg-warn/10 text-warn-text border-warn/25',
     danger: 'bg-danger-bg text-danger-text border-danger-border',
-    ok: 'bg-ok/10 text-ok border-ok/25'
+    ok: 'bg-ok/10 text-ok-text border-ok/25 [&>svg]:text-ok'
   }
   return (
     <span className={cn('inline-flex h-6 items-center gap-1 rounded-full border px-2.5 text-[11.5px] font-medium whitespace-nowrap', tones[tone], className)}>
@@ -454,8 +495,10 @@ export function NumberInput({
   max,
   step,
   className,
-  disabled
+  disabled,
+  'aria-label': ariaLabel
 }: {
+  'aria-label'?: string
   value: number | null
   onChange: (v: number | null) => void
   placeholder?: string
@@ -492,6 +535,7 @@ export function NumberInput({
       max={max}
       step={step}
       disabled={disabled}
+      aria-label={ariaLabel}
       onChange={(e) => setDraft(e.target.value)}
       onBlur={commit}
       onKeyDown={(e) => {

@@ -48,6 +48,8 @@ export interface ActionContext {
   readonly pinned: boolean | null
   /** The folder that Git pull would work in is in a Git repo, and no pull runs there. */
   readonly canPull: boolean
+  /** Why Git pull cannot run there, once that is known. */
+  readonly pullNote?: string
   readonly commands: Commands
 }
 
@@ -69,6 +71,8 @@ export interface Action {
   when(c: ActionContext): boolean
   /** An action that applies but cannot run yet is shown dimmed. */
   enabled?(c: ActionContext): boolean
+  /** A few words in the menu beside the name, such as why it is dimmed. */
+  note?(c: ActionContext): string | undefined
   /** For a choice among several (sort key, view): is this one the current one? */
   checked?(c: ActionContext): boolean
   run(c: ActionContext): void
@@ -124,7 +128,7 @@ export const ACTIONS: readonly Action[] = [
   { id: 'unpin', label: 'Unpin from sidebar', icon: PinOff, keys: [], group: 'path', surfaces: ['item-menu', 'folder-menu'], when: (c) => c.pinned === true, run: (c) => c.commands.pin(false) },
   {
     id: 'git-pull', label: 'Git pull', icon: GitBranch, keys: [], group: 'git', surfaces: ['item-menu', 'folder-menu'],
-    when: (c) => oneFolder(c.selection, c.folder) !== null, enabled: (c) => c.canPull, run: (c) => c.commands.gitPull()
+    when: (c) => oneFolder(c.selection, c.folder) !== null, enabled: (c) => c.canPull, note: (c) => c.pullNote, run: (c) => c.commands.gitPull()
   },
   { id: 'new-window', label: 'New window', icon: SquareArrowOutUpRight, keys: ['Ctrl+N'], group: 'new', surfaces: [], when: hasFolder, run: (c) => c.commands.newWindow() },
   { id: 'find', label: 'Search in this folder', icon: Search, keys: ['Ctrl+F', 'F3'], group: 'find', surfaces: [], when: hasFolder, run: (c) => c.commands.focusSearch() },

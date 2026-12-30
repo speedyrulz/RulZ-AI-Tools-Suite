@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useEffect, useLayoutEffect, useRef } from 'react'
 import { Toaster } from 'sonner'
 import { FinishMissingDialog } from './components/grid/FinishMissing'
 import { NavRail } from './components/shell/NavRail'
@@ -61,6 +61,12 @@ export function App() {
   const init = useApp((s) => s.init)
   const setTheme = useApp((s) => s.setTheme)
 
+  // One scroll area serves every page: a new page starts at its top, not where the last one was left.
+  const main = useRef<HTMLElement>(null)
+  useLayoutEffect(() => {
+    if (main.current) main.current.scrollTop = 0
+  }, [page])
+
   useEffect(() => init(), [init])
   // Merge jobs are followed for the whole session, also while another page is open.
   useEffect(() => useMerge.getState().init(), [])
@@ -97,7 +103,7 @@ export function App() {
         <TopBar />
         <div className="flex min-h-0 flex-1">
           <NavRail />
-          <main className="min-w-0 flex-1 overflow-y-auto">
+          <main ref={main} className="min-w-0 flex-1 overflow-y-auto">
             <div className="mx-auto max-w-[1280px] p-8">{ready ? <CurrentPage page={page} /> : <p className="text-[13px] text-muted">Loading your settings.</p>}</div>
           </main>
         </div>

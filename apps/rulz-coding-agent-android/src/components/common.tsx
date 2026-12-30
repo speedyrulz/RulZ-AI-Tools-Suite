@@ -37,7 +37,7 @@ export const sortedModels = (models: ModelInfo[]): ModelInfo[] =>
 export function ModelSelect({ models, value, onChange }: { models: ModelInfo[]; value: string; onChange: (id: string) => void }) {
   const sorted = sortedModels(models)
   return (
-    <Select value={value} onChange={(e) => onChange(e.target.value)}>
+    <Select aria-label="AI model" value={value} onChange={(e) => onChange(e.target.value)}>
       {!models.some((m) => m.id === value) && <option value={value}>{value ? modelLabel(value) : 'Choose a model'}</option>}
       {sorted.map((m) => (
         <option key={m.id} value={m.id}>

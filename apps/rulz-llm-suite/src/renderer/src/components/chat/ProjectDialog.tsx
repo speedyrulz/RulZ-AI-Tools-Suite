@@ -5,12 +5,25 @@ import { useApp } from '../../stores/app'
 import { folderNameProblem, useChat } from '../../stores/chat'
 import { useModels } from '../../stores/models'
 import { useRag } from '../../stores/rag'
+import { ConfirmDialog } from '../remote/ConfirmDialog'
 import { Button, Dialog, Field, Input, Select, Textarea } from '../ui'
+
+/** What a saved project holds: empty settings are left out. */
+function cleanProject(p: FolderProject, ragFolders: string[]): FolderProject {
+  return {
+    ...(p.instructions?.trim() ? { instructions: p.instructions.trim() } : {}),
+    ...(p.presetId ? { presetId: p.presetId } : {}),
+    ...(ragFolders.length ? { ragFolders } : {}),
+    ...(p.modelId ? { modelId: p.modelId } : {})
+  }
+}
 
 /** The project settings of a chat folder: what the chats started in it begin with. Mounted while it is open. */
 export function ProjectDialog({ folder, onClose }: { folder: string; onClose: () => void }) {
   const [draft, setDraft] = useState<FolderProject>(() => useChat.getState().folderProjects.get(folder) ?? {})
   const [saving, setSaving] = useState(false)
+  const [began] = useState(draft)
+  const [asking, setAsking] = useState(false)
   const saveFolderProject = useChat((s) => s.saveFolderProject)
   const presets = useChat((s) => s.presets)
   const models = useModels((s) => s.models)
@@ -25,26 +38,32 @@ export function ProjectDialog({ folder, onClose }: { folder: string; onClose: ()
     setSaving(true)
     // Document folders that were removed from the app are dropped; not before the list is there.
     const ragFolders = documentsLoaded ? ticked.filter((id) => documents.some((d) => d.id === id)) : ticked
-    const next: FolderProject = {
-      ...(draft.instructions?.trim() ? { instructions: draft.instructions.trim() } : {}),
-      ...(draft.presetId ? { presetId: draft.presetId } : {}),
-      ...(ragFolders.length ? { ragFolders } : {}),
-      ...(draft.modelId ? { modelId: draft.modelId } : {})
-    }
+    const next = cleanProject(draft, ragFolders)
     const saved = await saveFolderProject(folder, Object.keys(next).length ? next : null)
     setSaving(false)
     if (saved) onClose()
   }
 
+  // The order the folders were ticked in is not a change.
+  const settings = (p: FolderProject): string => JSON.stringify(cleanProject(p, [...(p.ragFolders ?? [])].sort()))
+
+  /** Esc, a click outside, the X and Cancel: what was changed is not thrown away without a question. */
+  const leave = (): void => {
+    if (saving) return
+    if (settings(draft) !== settings(began)) setAsking(true)
+    else onClose()
+  }
+
   return (
+    <>
     <Dialog
       open
-      onOpenChange={(open) => !open && onClose()}
+      onOpenChange={(open) => !open && leave()}
       title={`Project settings: ${folder}`}
       description="New chats in this folder start with these settings. Existing chats do not change, unless you choose Apply project settings in a chat's menu."
       footer={
         <>
-          <Button variant="ghost" onClick={onClose}>
+          <Button variant="ghost" onClick={leave}>
             Cancel
           </Button>
           <Button variant="primary" disabled={saving} onClick={() => void save()}>
@@ -114,6 +133,17 @@ export function ProjectDialog({ folder, onClose }: { folder: string; onClose: ()
         </Field>
       </div>
     </Dialog>
+    <ConfirmDialog
+      open={asking}
+      title="Discard your changes?"
+      lines={[`Your changes to the settings of "${folder}" are not saved. If you go on, they are lost.`]}
+      confirmLabel="Discard"
+      cancelLabel="Keep editing"
+      variant="danger"
+      onCancel={() => setAsking(false)}
+      onConfirm={onClose}
+    />
+    </>
   )
 }
 
