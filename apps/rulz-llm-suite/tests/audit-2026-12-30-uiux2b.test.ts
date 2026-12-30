@@ -386,3 +386,17 @@ describe('names, words and sizes', () => {
     expect(ratio(rgb(colour), rgb(tokens(':root')['code-bg']))).toBeGreaterThanOrEqual(4.5)
   })
 })
+
+describe('a scroll that answers with a promise, as newer Chromium versions do', () => {
+  it('does not break Compare when a turn is added', async () => {
+    Object.assign(MiniNode.prototype, { scrollIntoView: () => Promise.resolve() })
+    const reply = { status: 'done', text: 'Hi', reasoning: '', error: null, ms: 1, tokens: 1, tokensPerSecond: 1, finish: 'stop' }
+    const turn = { id: 't', prompt: 'Hello there', flip: false, a: reply, b: reply, vote: 'a', judge: null }
+    const session = { format: 1, id: 's', title: 'T', createdAt: '', updatedAt: '', blind: false, a: { label: 'One' }, b: { label: 'Two' }, turns: [] as Props[] }
+    const { SessionView } = await load('components/compare/SessionView.tsx')
+    await show(createElement(SessionView, { session }))
+    await show(createElement(SessionView, { session: { ...session, turns: [turn] } }))
+    await show(createElement(SessionView, { session: { ...session, turns: [turn, { ...turn, id: 'u', prompt: 'And again' }] } }))
+    expect(box.textContent).toContain('And again')
+  })
+})
