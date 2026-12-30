@@ -194,6 +194,9 @@ select {
 .md > :first-child {
   margin-top: 0;
 }
+.md > :last-child {
+  margin-bottom: 0;
+}
 .md p,
 .md ul,
 .md ol,
