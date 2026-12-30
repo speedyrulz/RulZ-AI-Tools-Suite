@@ -893,7 +893,7 @@
     },
     review(j) {
       const probs = problems();
-      const link = (p) => `<li class="g-problem g-problem--${p.level}" data-k="${esc(p.step + p.text)}">${ic('alert')}<span>${esc(p.text)} <button type="button" class="g-link" data-act="goto" data-value="${p.step}" data-key="goto:${p.step}:${esc(p.text)}">Go to ${esc(STEP_NAMES[p.step])}</button></span></li>`;
+      const link = (p) => `<li class="g-problem g-problem--${p.level}" data-k="${esc(p.step + p.text)}">${ic('alert')}<span>${esc(p.text)} <button type="button" class="g-link" data-act="goto" data-value="${p.step}" ${p.text === 'The job has no name.' ? 'data-field="name" ' : ''}data-key="goto:${p.step}:${esc(p.text)}">Go to ${esc(STEP_NAMES[p.step])}</button></span></li>`;
       let out = `<dl class="g-facts" data-k="summary">${rows(j).map((r) => `<dt>${esc(r.name)}</dt><dd>${esc(r.value || 'Not set')}</dd>`).join('')}</dl>`;
       if (probs.length) out += `<ul class="g-problems" data-k="problems">${probs.map(link).join('')}</ul>`;
       if (usesJob(G)) {
@@ -1236,14 +1236,18 @@
     if (G.goal === 'prune' && !G.outTouched) G.plain.out = suggestOut(G.plain.model, countBlocks(G.plain.drop));
   }
 
-  function goTo(step) {
+  function goTo(step, button) {
     const card = rootEl && rootEl.querySelector(`#g-card-${step}`);
     if (!card) return;
     G.sheet = false;
     draw();
     const calm = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    card.scrollIntoView({ behavior: calm ? 'auto' : 'smooth', block: 'start' });
-    card.querySelector('h2').focus({ preventScroll: true });
+    // The problem "The job has no name" leads to the name field, which is under Advanced.
+    const name = button?.dataset.field === 'name' && card.querySelector('input[data-key="name"]');
+    if (name) name.closest('details').open = G.open.goal = true;
+    // The field is near the end of a long card, so it is the field that is brought into view.
+    (name || card).scrollIntoView({ behavior: calm ? 'auto' : 'smooth', block: name ? 'center' : 'start' });
+    (name || card.querySelector('h2')).focus({ preventScroll: true });
   }
 
   const ACTS = {
@@ -1307,7 +1311,7 @@
       const b = e.target.closest('[data-act]');
       if (!b || b.disabled) return;
       if (b.dataset.act === 'browse') return pickPath(rootEl.querySelector('#' + CSS.escape(b.dataset.for)), b.dataset.kind, 'Choose a file');
-      ACTS[b.dataset.act](b.dataset.value);
+      ACTS[b.dataset.act](b.dataset.value, b);
     });
     el.addEventListener('keydown', (e) => {
       const radioEl = e.target.closest && e.target.closest('[role="radio"]');
@@ -1341,7 +1345,7 @@
   }
 
   window.Guide = {
-    render, poll, begin,
+    render, poll, begin, morph,
     open: (path) => unlessEdited(async () => { if (await openFile(path)) setPage('new'); }),
     // for the tests
     pure: { equal, get, applyChanges, fromServer, setValue, addItem, removeItem, setList, intValue, levelName, applyLevel, levelText,
