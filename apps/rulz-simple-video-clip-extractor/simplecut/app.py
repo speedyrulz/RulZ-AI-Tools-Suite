@@ -4839,7 +4839,7 @@ class MainWindow(QMainWindow):
                 what = f"{len(gone)} clips" + (f" and {notes} note{'s' if notes != 1 else ''}" if notes else "")
             if not self._confirm_removal(what) or self.clips is not clips:
                 return
-        self._remove_clips(entries)
+        self._remove_clips(gone)   # (not a clip whose export ended while the question was open: it was not named)
 
     def _confirm_removal(self, what: str) -> bool:
         return QMessageBox.question(self, "Clip list", f"Remove {what} from the list?\n\nFiles already exported "

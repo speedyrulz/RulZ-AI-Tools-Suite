@@ -149,6 +149,19 @@ def test_removing_one_clip_without_a_note_asks_nothing(window, monkeypatch):
     assert w.clips.entries == entries[1:] and not texts
 
 
+def test_a_clip_that_finishes_behind_the_question_is_not_removed(window, monkeypatch):
+    w = window
+    running, waiting, other = with_clips(w, monkeypatch, "a note", "", "")
+    running.status = appmod.RUNNING
+
+    def question(*_a, **_k):
+        running.status = appmod.DONE      # (its export ends while the question is open)
+        return QMessageBox.Yes
+    monkeypatch.setattr(QMessageBox, "question", staticmethod(question))
+    w.clip_panel.removeRequested.emit([running, waiting, other])
+    assert w.clips.entries == [running]
+
+
 # ------------------------------------------------------------------ the note
 @pytest.mark.parametrize("leave", ["escape", "close", "cancel"])
 def test_a_changed_note_is_asked_about(monkeypatch, leave):
