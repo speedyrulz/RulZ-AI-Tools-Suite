@@ -308,7 +308,7 @@ class RunTests(VastBase):
             self.run_job(Api(self.log), scp=scp)
         self.assertGreaterEqual(self.steps(out).count("upload 1/1 model.safetensors 0/1 bytes"), 2)
         self.assertEqual(self.destroyed, [42])
-        self.assertEqual((asked[0][0], asked[0][-1].split(" -- ")[0]), ("ssh", "stat -c %s"))
+        self.assertEqual((Path(asked[0][0]).stem, asked[0][-1].split(" -- ")[0]), ("ssh", "stat -c %s"))
         self.assertTrue(all(a[-1].startswith(("stat -c %s -- ", "du -sb -- ")) for a in asked))  # it only reads
 
     def test_a_question_that_fails_changes_nothing(self):

@@ -32,7 +32,7 @@ import requests
 
 from mqo import sources, upload  # noqa: F401 - sources: tests and other programs reach it here
 from mqo.config import secret_sources
-from mqo.remote import progress, reaper
+from mqo.remote import progress, reaper, transfer
 from mqo.remote.transfer import (  # noqa: F401 - shared with mqo.remote.own; still reached here under these names
     COMPARE_CLIP_OVERHEAD_S, COMPARE_SETUP_H, COMPARE_STEP_S, COMPARE_TAG, COMPARE_TRIAL_OVERHEAD_S, PACKS_TOTAL_LIMIT,
     SENS_EVAL_S, SENS_TARGETS_GUESS, _check_bucket, _check_recipe_model, _check_remote_sources, _held_note, _hours,
@@ -203,12 +203,12 @@ _TEXT = {"capture_output": True, "text": True, "encoding": "utf-8", "errors": "r
 
 
 def _ssh(host, port, command, *, check=True, timeout=60, known_hosts=None):
-    return subprocess.run(["ssh"] + _ssh_opts(known_hosts) + ["-p", str(port), "root@" + host, command],
+    return subprocess.run([transfer.ssh_program("ssh")] + _ssh_opts(known_hosts) + ["-p", str(port), "root@" + host, command],
                           check=check, timeout=timeout, **_TEXT)
 
 
 def _scp(host, port, source, target, *, recursive=False, check=True, timeout=3600, known_hosts=None):
-    args = ["scp"] + _ssh_opts(known_hosts) + ["-P", str(port)]
+    args = [transfer.ssh_program("scp")] + _ssh_opts(known_hosts) + ["-P", str(port)]
     if recursive:
         args.append("-r")
     return subprocess.run(args + ["--", str(source), str(target)], check=check, timeout=timeout, **_TEXT)
@@ -518,7 +518,7 @@ def run_vast(job_path, job, out_dir, *, dry_run=False):
 
     def upload_progress(n, name, plain, size):
         """While file ``n`` is copied: its size on the machine so far (asked over an ssh of its own, which only reads)."""
-        ask = ["ssh"] + _ssh_opts(known_hosts) + ["-p", str(port), "root@" + host, "stat -c %s -- " + plain]
+        ask = [transfer.ssh_program("ssh")] + _ssh_opts(known_hosts) + ["-p", str(port), "root@" + host, "stat -c %s -- " + plain]
 
         def look(watch):
             done = watch.number(ask)
@@ -527,7 +527,7 @@ def run_vast(job_path, job, out_dir, *, dry_run=False):
 
     def copy_progress(name):
         """While a folder of results is copied: what is here so far, and its whole size once the machine said it."""
-        ask = ["ssh"] + _ssh_opts(known_hosts) + ["-p", str(port), "root@" + host, f"du -sb -- {REMOTE}/{name}"]
+        ask = [transfer.ssh_program("ssh")] + _ssh_opts(known_hosts) + ["-p", str(port), "root@" + host, f"du -sb -- {REMOTE}/{name}"]
         whole = []
 
         def look(watch):
