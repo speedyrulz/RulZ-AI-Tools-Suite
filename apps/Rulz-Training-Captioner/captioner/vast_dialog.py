@@ -1,13 +1,15 @@
 """Caption on vast.ai: pick the images, model and offer, the hour cap and what happens at the end."""
 import threading
 
-from PySide6.QtCore import QObject, Qt, Signal
-from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QComboBox, QDialog, QFormLayout, QHBoxLayout,
-                               QHeaderView, QLabel, QLineEdit, QMessageBox, QPushButton, QRadioButton, QSpinBox,
+from PySide6.QtCore import QObject, QSize, Qt, Signal
+from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QComboBox, QDialog, QFormLayout, QFrame, QHBoxLayout,
+                               QHeaderView, QLabel, QLineEdit, QMessageBox, QPushButton, QRadioButton, QScrollArea,
+                               QSizePolicy, QSpinBox,
                                QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
-from . import ignore_ui, vast, vast_ignore
+from . import ignore_ui, theme, vast, vast_ignore
 
+SEARCH_FIRST = "Search offers, then pick one to rent."
 STOP_NOTE = ("A stopped instance keeps billing for its disk, and may not start again if its GPU gets rented "
              "by someone else.")
 COLUMNS = ["GPU", "Count", "VRAM per GPU", "VRAM total", "$/h", "Location", "Reliability", "Download",
@@ -16,6 +18,27 @@ COLUMNS = ["GPU", "Count", "VRAM per GPU", "VRAM total", "$/h", "Location", "Rel
 
 def _gpu_label(row):
     return f"{row['n']}x {row['gpu']}" if row["n"] > 1 else row["gpu"]
+
+
+class _FormScroll(QScrollArea):
+    """The choices above the offers: whole when there is room, scrolled when the offers would get too little."""
+
+    def __init__(self, form):
+        super().__init__()
+        self.setWidgetResizable(True)
+        self.setFrameShape(QFrame.NoFrame)
+        self.setFocusPolicy(Qt.NoFocus)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
+        self.setWidget(form)
+        for w in (self.viewport(), form):
+            w.setAutoFillBackground(False)
+
+    def sizeHint(self):
+        return self.widget().sizeHint()
+
+    def minimumSizeHint(self):
+        return QSize(self.widget().minimumSizeHint().width(), 120)
 
 
 class _Bridge(QObject):
@@ -42,13 +65,16 @@ class VastDialog(QDialog):
         self.saved_key = None   # a key pasted and saved here: the window stores it in Settings
         lay = QVBoxLayout(self)
 
-        form = QFormLayout()
+        choices = QWidget()
+        form = QFormLayout(choices)
+        form.setContentsMargins(0, 0, 0, 0)
         self.key_status = QLabel()
         self.key_edit = QLineEdit()
         self.key_edit.setEchoMode(QLineEdit.Password)
         self.key_edit.setPlaceholderText("Paste a vast.ai API key to save it in Settings")
-        save = QPushButton("Save key")
+        save = self._button("Save key")
         save.clicked.connect(self._save_key)
+        self.key_edit.returnPressed.connect(self._save_key)
         row = QHBoxLayout()
         row.addWidget(self.key_edit, 1)
         row.addWidget(save)
@@ -66,7 +92,7 @@ class VastDialog(QDialog):
             self.which.setCurrentIndex(1)
         form.addRow("Images", self.which)
         if n_clips:  # video clips are never sent: the instance's model reads one picture per request
-            note = QLabel(f"vast.ai captions images only: {n_clips:,} video clip(s) left out.")
+            note = QLabel(f"vast.ai captions images only: {theme.plural(n_clips, 'video clip')} left out.")
             note.setWordWrap(True)
             form.addRow("", note)
 
@@ -102,6 +128,7 @@ class VastDialog(QDialog):
         self.cap.setValue(6)
         self.cap.setSuffix(" h")
         form.addRow("Hour cap", self.cap)
+        theme.pad_spins(self.slots, self.ctx, self.cap)
         self.r_destroy = QRadioButton("Destroy when finished (recommended)")
         self.r_stop = QRadioButton("Stop when finished")
         self.r_destroy.setChecked(True)
@@ -117,7 +144,7 @@ class VastDialog(QDialog):
         after.addWidget(self.r_destroy)
         after.addLayout(stop_row)
         form.addRow("After the run", self._wrap(after))
-        lay.addLayout(form)
+        lay.addWidget(_FormScroll(choices), 100)  # the choices first; the offers take what is left
 
         info = QLabel(f"The instance stops itself {vast.IDLE_MINUTES} minutes after captioning ends if this app has "
                       "lost contact (the captions stay on its disk to download later), and always at the hour cap. "
@@ -125,12 +152,12 @@ class VastDialog(QDialog):
         info.setWordWrap(True)
         lay.addWidget(info)
         top = QHBoxLayout()
-        self.search_btn = QPushButton("Search offers")
+        self.search_btn = self._button("Search offers")
         self.search_btn.clicked.connect(self.search)
         top.addWidget(self.search_btn)
-        self.search_note = QLabel("")
+        self.search_note = QLabel(SEARCH_FIRST)
         top.addWidget(self.search_note, 1)
-        self.hidden_btn = QPushButton("")
+        self.hidden_btn = self._button("")
         self.hidden_btn.setFlat(True)
         self.hidden_btn.setVisible(False)
         self.hidden_btn.clicked.connect(self._toggle_hidden)
@@ -145,13 +172,14 @@ class VastDialog(QDialog):
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.itemSelectionChanged.connect(self._update_buttons)
+        self._size_rows()
         lay.addWidget(self.table, 1)
         buttons = QHBoxLayout()
         buttons.addStretch(1)
-        self.rent_btn = QPushButton("Rent and caption")
+        self.rent_btn = self._button("Rent and caption")
         self.rent_btn.setObjectName("primary")
         self.rent_btn.clicked.connect(self._rent)
-        cancel = QPushButton("Cancel")
+        cancel = self._button("Cancel")
         cancel.clicked.connect(self.reject)
         buttons.addWidget(cancel)
         buttons.addWidget(self.rent_btn)
@@ -162,6 +190,33 @@ class VastDialog(QDialog):
                     self.c_repo.textChanged, self.c_file.textChanged, self.c_mmproj.textChanged):
             sig.connect(lambda *_: self._clear_offers())
         self._show_key()
+
+    def _size_rows(self):
+        """Rows as tall as their buttons, and room for four of them."""
+        probe = QPushButton("Ignore", self.table)
+        probe.ensurePolished()
+        row = max(probe.sizeHint().height(), probe.minimumHeight(), self.table.fontMetrics().height() + 8) + 2
+        probe.hide()
+        probe.deleteLater()
+        self.table.verticalHeader().setDefaultSectionSize(row)
+        self.table.horizontalHeader().ensurePolished()
+        self.table.setMinimumHeight(self.table.horizontalHeader().sizeHint().height() + 4 * row
+                                    + 2 * self.table.frameWidth())
+
+    @staticmethod
+    def _button(text):
+        """No button is the dialog's default: Enter in a field must not press one (see keyPressEvent)."""
+        b = QPushButton(text)
+        b.setAutoDefault(False)
+        return b
+
+    def keyPressEvent(self, e):
+        """Enter presses the button that has the focus, as in any dialog."""
+        focus = self.focusWidget()
+        if e.key() in (Qt.Key_Return, Qt.Key_Enter) and isinstance(focus, QPushButton):
+            focus.click()
+            return
+        super().keyPressEvent(e)
 
     @staticmethod
     def _wrap(layout):
@@ -202,7 +257,7 @@ class VastDialog(QDialog):
             self.search_btn.setEnabled(True)
         self.rows, self.hidden = [], []
         self.table.setRowCount(0)
-        self.search_note.setText("")
+        self.search_note.setText(SEARCH_FIRST)
         self.hidden_btn.setVisible(False)
         self._update_buttons()
 
@@ -255,7 +310,7 @@ class VastDialog(QDialog):
             self._searching = None
         self.search_btn.setEnabled(True)
         if err:
-            self.search_note.setText("")
+            self.search_note.setText(SEARCH_FIRST)
             QMessageBox.warning(self, "Search offers", err)
             return
         self.model, self.rows, self.hidden = model, rows, hidden
@@ -290,16 +345,19 @@ class VastDialog(QDialog):
                     item.setToolTip(ignore_ui.HIDDEN_TEXT)
                 self.table.setItem(i, j, item)
             if not is_hidden:
-                star = QPushButton("\u2605" if r.get("favorite") else "\u2606")  # filled / outline star
+                star = self._button("\u2605" if r.get("favorite") else "\u2606")  # filled / outline star
                 star.setFlat(True)
                 star.setToolTip("Remove favorite" if r.get("favorite") else "Favorite")
                 star.clicked.connect(lambda _=False, row=r: self._toggle_favorite(row))
+                star.setAccessibleName(f"{star.toolTip()}, {_gpu_label(r)}, ${r['dph']:.3f}/h")
                 self.table.setCellWidget(i, last - 1, star)
-            b = QPushButton("Un-ignore" if is_hidden else "Ignore")
+            b = self._button("Un-ignore" if is_hidden else "Ignore")
             b.setToolTip(ignore_ui.HIDDEN_TEXT if is_hidden else "Never offer this machine again (any RulZ app)")
             b.clicked.connect(lambda _=False, row=r, h=is_hidden: self._un_ignore(row) if h else self._ignore(row))
+            b.setAccessibleName(f"{b.text()}, {_gpu_label(r)}, ${r['dph']:.3f}/h")
             self.table.setCellWidget(i, last, b)
-        self.search_note.setText(f"{len(rows)} offer(s) hold the whole model on GPU" if rows else
+        holding = theme.plural(len(rows), "offer holds", "offers hold")
+        self.search_note.setText(f"{holding} the whole model on GPU. Pick one to rent." if rows else
                                  "No offer holds this model on GPU right now. Try fewer parallel requests, a "
                                  "smaller context or a smaller model.")
         self.hidden_btn.setVisible(bool(hidden))

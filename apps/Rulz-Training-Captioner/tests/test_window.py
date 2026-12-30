@@ -43,7 +43,7 @@ def test_adding_folders_runs_in_the_background(win, boxes, tmp_path):
     assert sorted(paths[:2]) == sorted([top_png, top_jpg])
     assert win.model.items[2]["caption"] == "a cat"
     assert boxes == ["Files share a caption file"]  # top.png + top.jpg
-    assert "Added 5 image(s)" in win.statusBar().currentMessage()
+    assert "Added 5 images" in win.statusBar().currentMessage()
 
 
 def test_clear_list_drops_a_scan_still_running(win, tmp_path):

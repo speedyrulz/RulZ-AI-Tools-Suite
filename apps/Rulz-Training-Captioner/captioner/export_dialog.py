@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (QCheckBox, QDialog, QFileDialog, QFormLayout, QHB
                                QLineEdit, QProgressBar, QPushButton, QRadioButton, QSpinBox,
                                QTableWidget, QTableWidgetItem, QVBoxLayout)
 
-from . import export, rulz_sendto
+from . import export, rulz_sendto, theme
 
 REPEATS_NOTE = ("A folder with a repeat count above 1 is exported as N_name (for example 10_anna). RulZ Trainer "
                 "reads those names only when its Folder repeats setting is on (it is off by default); Kohya and "
@@ -156,6 +156,8 @@ class ExportDialog(QDialog):
         self.table.setEditTriggers(QTableWidget.NoEditTriggers)
         self.table.setSelectionMode(QTableWidget.NoSelection)
         self.table.setMinimumHeight(130)
+        self.table.setWordWrap(False)
+        self.table.setTextElideMode(Qt.ElideMiddle)
         head = self.table.horizontalHeader()
         head.setSectionResizeMode(0, QHeaderView.Stretch)
         head.setSectionResizeMode(3, QHeaderView.ResizeToContents)
@@ -264,8 +266,8 @@ class ExportDialog(QDialog):
 
     # ------------------------------------------------------------------ what is shown
     def _scope_texts(self):
-        self.r_all.setText(f"All {len(self.items):,} listed image(s)")
-        self.r_selected.setText(f"Only the {len(self.selected):,} selected image(s)")
+        self.r_all.setText(f"All {theme.plural(len(self.items), 'listed image')}")
+        self.r_selected.setText("Only the " + theme.plural(len(self.selected), "selected image"))
         self.r_selected.setEnabled(bool(self.selected))
 
     def set_items(self, items, selected=None, selected_only=False):
@@ -313,7 +315,7 @@ class ExportDialog(QDialog):
             left.append(f"{plan.left_flagged:,} flagged by the caption check")
         if plan.left_unchecked:
             left.append(f"{plan.left_unchecked:,} not checked")
-        self.summary.setText(f"{plan.count:,} image(s) with captions will be exported"
+        self.summary.setText(f"{theme.plural(plan.count, 'image')} with captions will be exported"
                              + (f". Left out: {', '.join(left)}." if left else "."))
         notes = []
         if any(self.repeats.get(f[0], 1) > 1 for f in plan.folders):
@@ -326,8 +328,8 @@ class ExportDialog(QDialog):
                          + (f" (and {len(own) - 1} more like it)" if len(own) > 1 else "")
                          + ". Set another count to replace it.")
         if plan.not_trainer:
-            notes.append(f"{plan.not_trainer:,} image(s) are of a type RulZ Trainer skips (it reads png, jpg, "
-                         "jpeg, webp and bmp images and mp4, mov, webm, mkv, avi and m4v clips); they are copied anyway.")
+            notes.append(f"{theme.plural(plan.not_trainer, 'image is', 'images are')} of a type RulZ Trainer skips (it reads png, jpg, "
+                         "jpeg, webp and bmp images and mp4, mov, webm, mkv, avi and m4v clips); copied anyway.")
         self.notes.setText("\n".join(notes))
         if self.trainer:
             self.trainer_label.setText(f"RulZ Trainer: {self.trainer}")
@@ -373,13 +375,16 @@ class ExportDialog(QDialog):
             self.rows = []
             self.table.setRowCount(len(keys))
             for r, (key, shown, count, name) in enumerate(plan.folders):
-                self.table.setItem(r, 0, QTableWidgetItem(shown))
+                folder = QTableWidgetItem(shown)
+                folder.setToolTip(shown)  # a long path is cut in the middle
+                self.table.setItem(r, 0, folder)
                 n = QTableWidgetItem(f"{count:,}")
                 n.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
                 self.table.setItem(r, 1, n)
                 spin = QSpinBox()
                 spin.setRange(1, export.MAX_REPEAT)
                 spin.setValue(self.repeats.get(key, 1))
+                theme.pad_spins(spin)
                 spin.setToolTip("Repeat count: above 1 the folder is exported as N_name.")
                 spin.valueChanged.connect(lambda v, key=key: self._repeat_changed(key, v))
                 self.table.setCellWidget(r, 2, spin)
@@ -508,7 +513,7 @@ class ExportDialog(QDialog):
         self._end()
         self.finished_path = path
         p = self.plan
-        lines = [f"Exported {p.count:,} image(s) with their captions to {path}"]
+        lines = [f"Exported {theme.plural(p.count, 'image with its caption', 'images with their captions')} to {path}"]
         left = []
         if p.left_nocaption:
             left.append(f"{p.left_nocaption:,} without a caption")
@@ -542,7 +547,7 @@ class ExportDialog(QDialog):
         if running or self._busy_at_open:
             why.append("captioning was still running")
         if failed:
-            why.append(f"{failed:,} image(s) failed to caption")
+            why.append(f"{theme.plural(failed, 'image')} failed to caption")
         self._send_note = f"The dataset may be incomplete: {' and '.join(why)}." if why else ""
         self.send_label.setText(self._send_note)
         self.send_label.setVisible(bool(why))

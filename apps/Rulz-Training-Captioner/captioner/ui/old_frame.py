@@ -84,22 +84,6 @@ class OldFrame:
         tb.widgetForAction(w.a_cap_all).setObjectName("primary")
         tb.addSeparator()
         tb.addAction(w.a_settings)
-        tb.addSeparator()
-        # the window's controls sit in a holder of this toolbar: taking them out again leaves the toolbar's own
-        # widget actions nothing of the window's to delete
-        holder = QWidget()
-        row = QHBoxLayout(holder)
-        row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(4)
-        row.addWidget(QLabel(" Show: "))
-        row.addWidget(w.filter_box)
-        row.addWidget(w.search)
-        row.addWidget(QLabel("  Thumbnails: "))
-        row.addWidget(w.thumb_slider)
-        for c in (w.filter_box, w.search, w.thumb_slider):
-            c.show()
-        tb.addWidget(holder)
-        self._holders.append((holder, (w.filter_box, w.search, w.thumb_slider)))
         spacer = QWidget()
         spacer.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         tb.addWidget(spacer)
@@ -110,29 +94,36 @@ class OldFrame:
         tb.addWidget(self.try_new)
 
     def _view_toolbar(self):
-        """A second row: sort, and the problem to show under Needs review (the first row is full)."""
+        """A second row: the filter, the search, the thumbnail size and the sort (the first row is full)."""
         w = self.w
         w.addToolBarBreak()
         tb = self.view_bar = QToolBar("Sort and filter")
         tb.setMovable(False)
         w.addToolBar(tb)
-        holder = QWidget()
-        row = QHBoxLayout(holder)
-        row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(4)
-        row.addWidget(QLabel(" Sort: "))
-        controls = (w.sort_box, w.sort_again_btn, w.reason_box)
-        for c in controls:
-            row.addWidget(c)
-            c.show()
-        row.addStretch(1)
+        # the window's controls sit in holders of this toolbar: taking them out again leaves the toolbar's own
+        # widget actions nothing of the window's to delete. Two of them: a narrow window moves only the sort away.
+        for parts in ((" Show: ", w.filter_box, w.search, "  Thumbnails: ", w.thumb_slider),
+                      ("  Sort: ", w.sort_box, w.sort_again_btn, w.reason_box)):
+            holder = QWidget()
+            row = QHBoxLayout(holder)
+            row.setContentsMargins(0, 0, 0, 0)
+            row.setSpacing(4)
+            controls = []
+            for part in parts:
+                if isinstance(part, str):
+                    row.addWidget(QLabel(part))
+                else:
+                    row.addWidget(part)
+                    part.show()
+                    controls.append(part)
+            tb.addWidget(holder)
+            self._holders.append((holder, tuple(controls)))
+        row.addStretch(1)  # the spare room goes to the end of the row, not between a label and its control
         holder.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
-        tb.addWidget(holder)
-        self._holders.append((holder, controls))
 
     def _docks(self):
         w = self.w
-        dock = self.prompt_dock = QDockWidget("Captioning Prompt", w)
+        dock = self.prompt_dock = QDockWidget("Captioning prompt", w)
         dock.setFeatures(QDockWidget.DockWidgetMovable | QDockWidget.DockWidgetFloatable)
         dock.setWidget(w.prompt_widget)
         w.prompt_widget.show()

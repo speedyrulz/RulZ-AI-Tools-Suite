@@ -1,6 +1,6 @@
 # Prompts
 
-The caption style comes entirely from the prompt you send with each image. The **Captioning Prompt** panel on the left holds two parts:
+The caption style comes entirely from the prompt you send with each image. The **Captioning prompt** panel on the left holds two parts:
 
 | Field | What it is |
 | --- | --- |
@@ -25,23 +25,23 @@ The drop-down at the top lists your saved prompts. Six are included:
 Buttons under the editor:
 
 - **Save**: overwrite the selected prompt with the current text
-- **Save As…**: store the current text under a new name (since 2.8.4 it asks before replacing another prompt)
+- **Save as…**: store the current text under a new name (since 2.8.4 it asks before replacing another prompt)
 - **Delete**: remove the selected prompt (asks first)
 - **More** (new look: the **…** button) ▸ **Add built-in prompts** (since 2.12.0): adds the included prompts your list lacks. An update never adds them by itself
 
 Prompts live in `%APPDATA%\RulzCaptioner\prompts.json`. You can back them up or share the file. The last prompt you used is selected on the next start.
 
-> Changing the text without saving still works for the current run. It simply isn't stored until you press **Save** or **Save As…**.
+> Changing the text without saving still works for the current run. It simply isn't stored until you press **Save** or **Save as…**.
 
 ## Prompts that remember their settings (2.12.0)
 
 A prompt for tags often needs other settings than one for full sentences. Tick **Also remember these settings** in
-**Save As…** to keep these with the prompt: caption prefix and suffix, max new tokens, temperature, one line, image size
+**Save as…** to keep these with the prompt: caption prefix and suffix, max new tokens, temperature, one line, image size
 and required words. Such a prompt shows "+ settings" behind its name.
 
 - **Picking** the prompt sets them all, and the status bar and the log say what changed. Picking it again sets them again.
 - **More** (new look: the **…** button) ▸ **Put back the settings from before** undoes that, until the app closes.
-- **Save** on such a prompt also updates its settings. If you did not pick it since the app started, it asks first. **Save As…** under the same name with the box unticked removes them.
+- **Save** on such a prompt also updates its settings. If you did not pick it since the app started, it asks first. **Save as…** under the same name with the box unticked removes them.
 - Starting the app, saving or deleting a prompt never changes your settings, and neither does the mouse wheel.
 - The trigger word is not part of it: it belongs to the dataset.
 - **Re-caption flagged** takes only the prompt's max new tokens. **Compare prompts**, **Folder settings** and workflows in
@@ -111,7 +111,7 @@ Tick **Override** next to a field to set it for that folder; a field left untick
   parent folders of the listed ones, so one setting can cover several subfolders.
 - The folder's trigger word fills `{trigger}` for its images, in the prompts, the prefix and suffix and the
   required words.
-- They apply everywhere a caption is made or checked: **Caption All** and **Caption Selected**, **Caption on
+- They apply everywhere a caption is made or checked: **Caption all** and **Caption selected**, **Caption on
   vast.ai** (also when results are read after a restart), **Preview** (which says which folder's settings apply)
   and the [caption check](Training-Captioner-Using-the-Grid#needs-review-caption-check).
 - They are kept in the app's own settings, keyed by the folder's path. Nothing is written into your dataset
@@ -140,7 +140,7 @@ exactly what would be saved.
 - **Match your trainer.** Natural-language trainers (Flux, Qwen-Image, SD3 style) like full sentences; SDXL/Pony-style trainers often want tags.
 - **Describe what you want the model to *not* learn as part of the subject.** For a character LoRA, caption clothing and setting but not the fixed traits.
 - **Keep it short.** Small models follow a few clear rules better than a page of them.
-- **Test on a few images first.** Select 3–5 images, press **Caption Selected**, tweak the prompt, repeat.
+- **Test on a few images first.** Select 3–5 images, press **Caption selected**, tweak the prompt, repeat.
 - **Length is capped** by *Max new tokens* in [Settings](Training-Captioner-Settings-Reference#generation-tab). Raise it for long paragraphs.
 
 ## Example prompts

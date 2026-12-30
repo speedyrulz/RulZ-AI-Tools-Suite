@@ -52,6 +52,31 @@ def set_look(new, page=None):
         style.set_page(page)
 
 
+def where(old, new):
+    """The name of a place in the look in use: the new look has no menu bar, so messages name its buttons and panels."""
+    return new if NEW else old
+
+
+def plural(n, one, many=None):
+    """"1 image", "1,234 images"."""
+    return f"{n:,} {one if n == 1 else many or one + 's'}"
+
+
+def primary_hover(colour):
+    """A filled red button under the mouse: the dark theme's gets darker, white on the brighter red is under 4.5:1."""
+    return "#cd010c" if colour.lower() == "#ff2633" else colour
+
+
+def pad_spins(*spins):
+    """The new look's spin boxes: keep the value off the border (the stylesheet's padding does not reach it)."""
+    if not NEW:
+        return
+    from .ui.new import style
+    for s in spins:
+        s.lineEdit().setTextMargins(style.px(14), 0, style.px(4), 0)
+        s.setMinimumWidth(s.sizeHint().width() + style.px(18))
+
+
 def colors(mode=None):
     if NEW:  # the old names, in the new look's colours
         from .ui.new import style
@@ -136,6 +161,7 @@ def _url(name):  # write it in quotes: Qt drops the rest of the sheet at an "ü"
 
 def stylesheet(c):
     RED, RED_HOVER, RED_DARK = c["RED"], c["RED_HOVER"], c["RED_DARK"]
+    PRIMARY_HOVER = primary_hover(RED_HOVER)
     BG, PANEL, CARD, BASE, BORDER = c["BG"], c["PANEL"], c["CARD"], c["BASE"], c["BORDER"]
     TEXT, MUTED = c["TEXT"], c["MUTED"]
     HOVER, STRONG_B, PRESSED, SELECT = c["HOVER"], c["BORDER_STRONG"], c["PRESSED"], c["SELECT"]
@@ -157,7 +183,8 @@ QToolButton:pressed {{ background: {SELECT}; }}
 QToolButton:focus {{ border: 2px solid {RED}; padding: 4px 9px; }}
 QToolButton:disabled {{ color: {c["TB_DISABLED"]}; }}
 QToolButton#primary {{ background: {RED}; color: white; font-weight: 600; }}
-QToolButton#primary:hover {{ background: {RED_HOVER}; border-color: {RED_HOVER}; }}
+QToolBarExtension, QToolBarExtension:focus {{ padding: 0; }}
+QToolButton#primary:hover {{ background: {PRIMARY_HOVER}; border-color: {PRIMARY_HOVER}; }}
 QToolButton#primary:pressed {{ background: {PRESSED}; }}
 QToolButton#primary:focus {{ border: 2px solid {c["STRONG"]}; }}
 QToolButton#primary:disabled {{ background: {RED_DARK}; color: {c["PRIMARY_DISABLED_TEXT"]}; }}
@@ -174,7 +201,7 @@ QPushButton:pressed {{ background: {SELECT}; }}
 QPushButton:focus {{ border: 2px solid {RED}; padding: 5px 13px; }}
 QPushButton:disabled {{ color: {c["DISABLED"]}; }}
 QPushButton:default, QPushButton#primary {{ background: {RED}; border-color: {RED}; color: white; font-weight: 600; }}
-QPushButton:default:hover, QPushButton#primary:hover {{ background: {RED_HOVER}; border-color: {RED_HOVER}; }}
+QPushButton:default:hover, QPushButton#primary:hover {{ background: {PRIMARY_HOVER}; border-color: {PRIMARY_HOVER}; }}
 QPushButton:default:pressed, QPushButton#primary:pressed {{ background: {PRESSED}; border-color: {PRESSED}; }}
 QPushButton:default:focus, QPushButton#primary:focus {{ border: 2px solid {c["STRONG"]}; padding: 5px 13px; }}
 QPushButton:default:disabled, QPushButton#primary:disabled {{ background: {RED_DARK}; border-color: {RED_DARK}; color: {c["PRIMARY_DISABLED_TEXT"]}; }}

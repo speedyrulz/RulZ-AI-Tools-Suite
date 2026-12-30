@@ -1,7 +1,7 @@
 """Remove banned words from many captions at once, after a preview."""
 from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QLabel, QPlainTextEdit, QRadioButton, QVBoxLayout)
 
-from . import edits
+from . import edits, theme
 
 PREVIEW_MAX = 100  # captions listed in the preview (the count above it is for all of them)
 
@@ -25,8 +25,8 @@ class RemoveBannedDialog(QDialog):
                        + ", ".join(self.words) + ". Nothing else is changed; the words go, and the commas "
                        "and spaces around them are tidied up.")
         intro.setWordWrap(True)
-        self.r_selected = QRadioButton(f"The {selected:,} selected image(s)")
-        self.r_shown = QRadioButton(f"All {shown:,} image(s) shown in the grid")
+        self.r_selected = QRadioButton("The " + theme.plural(selected, "selected image"))
+        self.r_shown = QRadioButton(f"All {theme.plural(shown, 'image')} shown in the grid")
         self.r_selected.setEnabled(selected > 0)
         (self.r_selected if selected > 1 else self.r_shown).setChecked(True)
         self.note = QLabel()
@@ -41,6 +41,8 @@ class RemoveBannedDialog(QDialog):
         self.remove_btn.setObjectName("primary")
         self.remove_btn.setDefault(True)
         self.remove_btn.clicked.connect(self.run)
+        # Close would take Enter from the default button and close the dialog with nothing done
+        self.buttons.button(QDialogButtonBox.Close).setAutoDefault(False)
         self.buttons.rejected.connect(self.reject)
 
         lay = QVBoxLayout(self)
@@ -70,7 +72,7 @@ class RemoveBannedDialog(QDialog):
         changes, preview, removed, empty, total = self.plan()
         self.shown = changes
         self.remove_btn.setEnabled(bool(changes))
-        now = (f"{len(changes):,} of {total:,} caption(s) would change ({removed:,} word(s) removed)."
+        now = (f"{len(changes):,} of {theme.plural(total, 'caption')} would change ({theme.plural(removed, 'word')} removed)."
                if changes else f"No caption of the {total:,} looked at has a banned word.")
         if empty:
             now += f" {len(empty):,} would be empty, skipped."
@@ -92,10 +94,10 @@ class RemoveBannedDialog(QDialog):
             self.last = "Cancelled: nothing was changed."
             return self.count()
         changed, errors, skipped = result
-        self.last = f"Changed {changed:,} caption(s). Ctrl+Z in the main window takes it back."
+        self.last = f"Changed {theme.plural(changed, 'caption')}. Ctrl+Z in the main window takes it back."
         if errors:
-            self.last += f" {len(errors):,} couldn't be saved (see View \u25b8 Log)."
+            self.last += f" {len(errors):,} couldn't be saved (see {theme.where('View ▸ Log', 'the Log panel')})."
         if skipped:
             self.last += (f" {len(skipped):,} left as they are: another program changed the caption file since "
-                          "it was loaded (see View \u25b8 Log; the caption shown is the one on disk now).")
+                          f"it was loaded (see {theme.where('View ▸ Log', 'the Log panel')}; the caption shown is the one on disk now).")
         self.count()

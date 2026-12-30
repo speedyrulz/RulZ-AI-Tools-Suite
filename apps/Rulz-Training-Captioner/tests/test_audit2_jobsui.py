@@ -176,7 +176,7 @@ def test_a_duplicate_is_not_replaced_by_a_refusal_with_more_problems(step):
     items = step.go()
     assert step.asked.count("0001") == 2
     assert step.text("0001") == SAME[0]
-    assert items["0001"]["caption"]["problems"] == ["The same caption as 1 other image(s)"]
+    assert items["0001"]["caption"]["problems"] == ["The same caption as 1 other image."]
 
 
 def test_a_second_answer_cut_at_the_token_limit_is_weighed_with_that_problem(step):
@@ -430,7 +430,7 @@ def test_a_dead_server_does_not_hide_the_one_that_runs(new, monkeypatch):
     f.open_side("activity")
     monkeypatch.setattr(new.servers, "procs", [(Proc(), None), (Proc(1), None)])
     f._poll()
-    assert f.act_servers.text() == "1 local server(s) loaded."
+    assert f.act_servers.text() == "1 local server loaded."
     assert f.act_stop_srv.isEnabled() and f.act_start_srv.isEnabled()  # Start brings the missing one back
     assert f.ring.servers
     monkeypatch.setattr(new.servers, "procs", [(Proc(1), None), (Proc(1), None)])
@@ -446,7 +446,7 @@ def test_activity_sees_a_vast_run_end_while_it_is_open(new, monkeypatch):
     f = new.frame
     assert isinstance(f, NewFrame)
     f.open_side("activity")
-    assert f.act_vast.text().startswith("1 open run(s)") and f.act_vast_btn.isEnabled()
+    assert f.act_vast.text().startswith("1 open run") and f.act_vast_btn.isEnabled()
     runs.clear()
     polls = round(5000 / frame_mod.POLL_MS)
     for _ in range(polls):  # five seconds' worth

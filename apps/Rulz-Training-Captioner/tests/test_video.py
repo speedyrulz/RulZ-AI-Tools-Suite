@@ -587,7 +587,7 @@ def test_window_lists_clips_warns_about_shared_caption_and_counts_them(win, boxe
     assert sorted(os.path.basename(it["path"]) for it in win.model.items) == ["clip.jpg", "clip.mp4", "solo.webm"]
     assert boxes == ["Files share a caption file"]
     msg = win.statusBar().currentMessage()
-    assert "Added 3 file(s)" in msg and "2 of them video clip(s)" in msg
+    assert "Added 3 files" in msg and "2 of them video clips" in msg
 
 
 def test_the_grid_role_tells_clips_from_images(win, tmp_path):
@@ -685,12 +685,12 @@ def test_compare_leaves_clips_out_and_says_how_many(win, tmp_path, monkeypatch):
     win.compare_prompts()
     dlg = _FakeCompare.made[0]
     assert [os.path.basename(p) for p in dlg.paths] == ["b.png"]
-    assert "2 clip(s) left out" in dlg.title and "2 clip(s)" in win.statusBar().currentMessage()
+    assert "2 clips left out" in dlg.title and "2 clips" in win.statusBar().currentMessage()
     _select_rows(win, {"a.mp4", "c.mkv"})  # only clips: nothing to compare
     _FakeCompare.made.clear()
     win.compare_prompts()
     assert _FakeCompare.made == [] and "images only" in win.statusBar().currentMessage()
-    assert "2 clip(s)" in win.statusBar().currentMessage()
+    assert "2 clips" in win.statusBar().currentMessage()
 
 
 def test_vast_dialog_says_clips_are_left_out(win, tmp_path, monkeypatch):
@@ -783,7 +783,7 @@ def test_the_preview_shows_the_frames_the_model_gets(win, tmp_path):
             QApplication.processEvents()
             time.sleep(0.02)
         assert len(w.view.frames) == 3
-        assert "3 frame(s)" in w.clip_note.text()
+        assert "3 frames" in w.clip_note.text()
     finally:
         w.close()
         w.deleteLater()

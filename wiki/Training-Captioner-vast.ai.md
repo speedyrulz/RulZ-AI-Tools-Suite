@@ -33,7 +33,7 @@ What you need:
 
 | In the dialog | Default | Notes |
 | --- | --- | --- |
-| Images | | All shown, or the selected ones. *Skip images that already have a caption* applies as for **Caption All**. Video clips are left out and counted |
+| Images | | All shown, or the selected ones. *Skip images that already have a caption* applies as for **Caption all**. Video clips are left out and counted |
 | Model | | One per VRAM size (below), or a custom one |
 | Parallel requests | 4 | 2 for the models above 48 GB and for a custom model |
 | Context per request | 4096 | |

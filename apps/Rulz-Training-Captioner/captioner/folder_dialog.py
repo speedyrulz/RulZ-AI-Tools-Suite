@@ -5,7 +5,8 @@ from collections import Counter
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
-                               QListWidget, QListWidgetItem, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget)
+                               QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit, QPushButton, QVBoxLayout,
+                               QWidget)
 
 from . import folder_settings as fs
 
@@ -22,7 +23,7 @@ class FolderSettingsDialog(QDialog):
     def __init__(self, table, folders, main, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Folder settings")
-        self.setMinimumSize(820, 560)
+        self.setMinimumSize(820, 0)  # the height is what the contents need
         self.main = {k: str((main or {}).get(k, "") or "") for k in fs.FIELDS}
         self.table = table if isinstance(table, dict) else {}
         self.order, self.shown, self.counts, self.work = [], {}, {}, {}
@@ -54,6 +55,7 @@ class FolderSettingsDialog(QDialog):
         self._set_depths()
         self.current = None
         self._loading = False
+        self._kept = {}  # (folder, field) -> the text of an Override that was unticked, for ticking it again
 
         intro = QLabel("Give a folder its own prompts, prefix, suffix or trigger word. A field you do not "
                        "override uses the main setting.")
@@ -74,10 +76,12 @@ class FolderSettingsDialog(QDialog):
         grid.setColumnStretch(1, 1)
         for row, f in enumerate(fs.FIELDS):
             box = QCheckBox("Override")
+            box.setAccessibleName(f"Override {fs.LABELS[f].lower()}")
             box.toggled.connect(lambda on, f=f: self._toggled(f, on))
             ed = QPlainTextEdit() if f in MULTILINE else QLineEdit()
             if f in MULTILINE:
                 ed.setMinimumHeight(90)
+                ed.setTabChangesFocus(True)
                 ed.textChanged.connect(lambda f=f: self._edited(f))
             else:
                 ed.textChanged.connect(lambda _t, f=f: self._edited(f))
@@ -125,6 +129,35 @@ class FolderSettingsDialog(QDialog):
             self.list.setCurrentRow(0)
         else:
             self._select(-1)
+        self._opened_with = self.result_table()
+
+    def _fit_height(self):
+        """No smaller than the contents: Qt's own minimum leaves wrapped texts out, and the fields overlapped."""
+        need = self.layout().totalMinimumHeightForWidth(self.width())
+        if need > 0:
+            self.setMinimumHeight(need)
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._fit_height()
+
+    # ------------------------------------------------------------------ closing
+    def reject(self):
+        """Esc, Cancel and the close button: ask before edits are dropped."""
+        if self.isVisible() and self.result_table() != self._opened_with and not self._ask_discard():
+            return
+        super().reject()
+
+    def _ask_discard(self):
+        box = QMessageBox(QMessageBox.Question, "Discard your changes?",
+                          "The changes to the folder settings are not saved yet.", parent=self)
+        keep = box.addButton("Keep editing", QMessageBox.RejectRole)
+        discard = box.addButton("Discard", QMessageBox.DestructiveRole)
+        box.setDefaultButton(keep)
+        box.setEscapeButton(keep)
+        box.exec()
+        box.deleteLater()
+        return box.clickedButton() is discard
 
     # ------------------------------------------------------------------ list
     def _text_of(self, k):
@@ -169,6 +202,8 @@ class FolderSettingsDialog(QDialog):
             self.empty.setVisible(k is None)
             self.remove_btn.setEnabled(k is not None and bool(self.work[k]))
             self.folder_label.setText(self.shown[k] if k else "")
+            if self.isVisible():
+                self._fit_height()
             for f in fs.FIELDS:
                 on = k is not None and f in self.work[k]
                 self.checks[f].setChecked(on)
@@ -193,11 +228,12 @@ class FolderSettingsDialog(QDialog):
         k = self.current
         self._loading = True
         try:
-            if on:  # starts as the main value, so the user changes what they want different
-                self.work[k][f] = self.main[f]
-                self._show(f, self.main[f], True)
+            if on:  # starts as the main value, so the user changes what they want different; or as it was unticked
+                value = self.work[k][f] = self._kept.get((k, f), self.main[f])
+                self._show(f, value, True)
             else:
-                self.work[k].pop(f, None)
+                if f in self.work[k]:
+                    self._kept[k, f] = self.work[k].pop(f)
                 self._show(f, self.main[f], False)
         finally:
             self._loading = False
@@ -218,6 +254,8 @@ class FolderSettingsDialog(QDialog):
         if k is None:
             return
         self.work[k] = {}
+        for f in fs.FIELDS:
+            self._kept.pop((k, f), None)
         row = self.order.index(k)
         if self.counts[k] == 0:  # no longer in the list and no settings: it leaves
             self.order.pop(row)

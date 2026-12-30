@@ -655,7 +655,7 @@ def test_errors_never_count_as_captions(tmp_path):
         got = collect(e)
         start_engine(e, job_for(paths, after=after, run_id="r-" + after))
         assert api.destroyed == [] and api.stopped == [4242], after
-        assert "1 image(s) got no caption" in e.stop_reason
+        assert "1 image got no caption" in e.stop_reason
         assert run_of("r-" + after)["state"] == "stopped"  # open: offered again, never "kept" silently
         assert got["failed"] == [(paths[1], "HTTP 500: boom")]
 

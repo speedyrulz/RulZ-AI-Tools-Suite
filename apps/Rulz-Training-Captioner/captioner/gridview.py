@@ -1,11 +1,12 @@
 """Thumbnail grid with an inline editable caption box under every image."""
 from PySide6.QtCore import QModelIndex, QPoint, QRect, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QFontMetrics, QPainter, QPen, QTextCursor
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen, QTextCursor
 from PySide6.QtWidgets import (QAbstractItemView, QListView, QPlainTextEdit, QStyle,
                                QStyledItemDelegate)
 
 from . import theme
-from .model import BUSY, ERROR, QUEUED, CheckedRole, IsVideoRole, ReviewRole, StatusRole, UnsavedRole
+from .model import (BUSY, ERROR, QUEUED, STATUS_WORDS, CheckedRole, IsVideoRole, ReviewRole, StatusRole,
+                    UnsavedRole)
 
 PAD = 8
 NAME_H = 18
@@ -52,6 +53,10 @@ class CardDelegate(QStyledItemDelegate):
 
     def caption_rect(self, card):
         return QRect(card.left() + self.pad, card.bottom() - self.pad - self.caption_h + 1, card.width() - 2 * self.pad, self.caption_h)
+
+    @staticmethod
+    def status_word(status):
+        return STATUS_WORDS.get(status, "")
 
     def paint(self, p, option, index):
         p.save()
@@ -124,6 +129,19 @@ class CardDelegate(QStyledItemDelegate):
         p.setPen(QPen(QColor(255, 255, 255, 220), 1.5))
         p.setBrush(QColor(colour))
         p.drawEllipse(tr.left() + 4, tr.top() + 4, 12, 12)
+        word = self.status_word(status)
+        if word:  # not by the dot's colour alone
+            bf = p.font()
+            small = QFont(bf)
+            small.setPointSizeF(max(7.0, bf.pointSizeF() - 1))
+            p.setFont(small)
+            br = QRect(tr.left() + 4, tr.top() + 22, QFontMetrics(small).horizontalAdvance(word) + 12, 18)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(0, 0, 0, 200))
+            p.drawRoundedRect(br, 4, 4)
+            p.setPen(QColor("white"))
+            p.drawText(br, Qt.AlignCenter, word)
+            p.setFont(bf)
 
         # "needs review" mark: the caption check found something (the tooltip says what)
         review = index.data(ReviewRole)
@@ -274,7 +292,7 @@ class ImageGrid(QListView):
             p.setPen(self.palette().placeholderText().color())
             tr = QRect(r.left(), r.center().y() + lg.height() // 2, r.width(), 50)
             p.drawText(tr, Qt.AlignHCenter | Qt.AlignTop,
-                       "Drop images, video clips or folders here\nor use Add Images… / Add Folder…")
+                       "Drop images, video clips or folders here\nor use Add images… / Add folder…")
             p.end()
 
     def set_thumb_size(self, n):

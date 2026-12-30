@@ -956,11 +956,11 @@ class VastEngine(QObject):
             self.log.emit(f"vast.ai: no caption for {run['ids'][ident]['path']}")
         why = []
         if failed:
-            why.append(f"{len(failed)} image(s) got no caption (see the log)")
+            why.append(f"{len(failed)} image{'' if len(failed) == 1 else 's'} got no caption (see the log)")
         if missing:
-            why.append(f"{len(missing)} image(s) have no result on this PC yet")
+            why.append(f"{len(missing)} image{' has' if len(missing) == 1 else 's have'} no result on this PC yet")
         if self._unwritten:
-            why.append(f"{len(self._unwritten)} caption(s) could not be written on this PC (see the log)")
+            why.append(f"{len(self._unwritten)} caption{'' if len(self._unwritten) == 1 else 's'} could not be written on this PC (see the log)")
         elif not handled:
             why.append("not every caption was written yet")
         detail = ("; ".join(why) + ". ") if why else ""
