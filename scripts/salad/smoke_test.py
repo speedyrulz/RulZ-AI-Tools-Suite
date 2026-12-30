@@ -78,7 +78,11 @@ def checks(name: str, folder: Path) -> None:
     salad.HOME = folder / "home"
     salad.outer_command = lambda *a, **k: ["docker", "exec", "-i", name, *salad.SSHD.split()]
     conn = {"id": GROUP, "route": salad.ROUTE, "host": "-", "port": 1, "allocation": name}
+    learned = folder / "learned"  # (what find_connection does at the first contact)
+    subprocess.run([*salad.ssh_command(conn, str(key), first=learned), "true"], check=True)
+    conn["disk"] = salad.disk_name(learned)
     salad.known_file(conn, "inner").parent.mkdir(parents=True)
+    learned.replace(salad.known_file(conn, "inner"))
     machine = remote.Remote(GROUP, str(key), remote.REMOTE_DIR, conn=conn, remember=False)
 
     done = machine.run("echo out; echo err >&2; exit 7")

@@ -181,13 +181,14 @@ measured, so speeds are examples. Still open: question 3 for RTX 40 and 50, and 
   with SaladCloud's fingerprint (a difference ends it) and builds the nested ssh command. It only reads from the API.
   `rulz_remote.py --instance salad:<group name>` then works as for vast.ai: `status`, `push`, `start`, `log`, `pull` and
   the rest. When the group got another machine, the command stops and says so: the new disk is empty.
-- **After a move** to another machine, or onto a new disk, the first command (`wait` too) ends and says that the runs there are
-  gone. Each machine's downloads have a folder of their own, so a run of the same name does not replace the old one's files.
+- **After a move** to another machine, or onto a new disk, the next command (`wait` too) ends and says that the runs there are
+  gone. A disk is known by its ssh host key, which the image makes at the first boot on it; a command never reaches another
+  one. Each disk's downloads have a folder of their own, so a run of the same name does not replace the old one's files.
 - **Apart from vast.ai's:** connections, host keys and downloads are in `~/.rulz_salad`, never in `~/.rulz_vast`.
 - **Checked so far:** the image in Docker, and the whole way (upload, start, log, download) through a stand-in for
   SaladCloud's ssh on Linux. **Not on SaladCloud, not on a GPU.**
 - **Still to run, paid, by the owner:** `python scripts/salad_trial.py app --gpu "RTX 3090 (24 GB)" --spend`. It uses the
-  published image, trains MOSS-Image for 20 steps, compares the downloaded files and stops the group. SaladCloud's own
+  published image, trains MOSS-Image for 20 steps, downloads the run beside its report, compares the files and stops the group. SaladCloud's own
   schedule is the second stop: set before the start, and again once a machine runs, which is the case that run 6 proved. It
   also measures how long our image takes to start.
 - **Prices:** a GPU group pays only the GPU's price; CPU and RAM are included (SaladCloud's billing page, 2026-12-30).

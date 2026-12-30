@@ -51,6 +51,7 @@ class Cloud:
         self.classes = [{"id": "g-1", "name": "RTX 3090 (24 GB)", "prices": [{"priority": "high", "price": "0.20"},
                                                                              {"priority": "low", "price": "0.05"}]}]
         self.boot, self.inner, self.offered = json.dumps(BOOT).encode(), b"rulz-ok\n", HOST_KEY
+        self.disk = "ZGlzayAx"  # the machine's own host key, made at the first boot on its disk
         self.outer_error, self.inner_error = b"", b""
         self.calls, self.sshs, self.fail = [], [], []
 
@@ -62,10 +63,21 @@ class Cloud:
         return io.BytesIO(json.dumps({"instances": self.rows} if url.endswith("/instances") else
                                      {"items": self.classes} if url.endswith("/gpu-classes") else self.group).encode())
 
+    def move(self):
+        """SaladCloud starts the group on another machine."""
+        self.row.update(id="i-2", machine_id="m-2")
+        self.disk = "ZGlzayAy"
+
     def ssh(self, command, data=None, timeout=None):
         self.sshs.append(command)
+        known = next(a for a in command if a.startswith("UserKnownHostsFile=")).split("=", 1)[1].strip('"')
+        if command[-1] != f"cat {salad.BOOT_FILE}":
+            shown = Path(known).read_text(encoding="utf-8").split()[2] if Path(known).is_file() else None
+            if "StrictHostKeyChecking=accept-new" in command and shown is None:
+                Path(known).write_text(f"my-group ssh-ed25519 {self.disk}\n", encoding="utf-8")
+            elif shown != self.disk:
+                return subprocess.CompletedProcess(command, 255, b"", b"Host key verification failed.\n")
         if command[-1] == f"cat {salad.BOOT_FILE}":
-            known = next(a for a in command if a.startswith("UserKnownHostsFile=")).split("=", 1)[1].strip('"')
             if self.offered:
                 Path(known).write_text(f"[203.0.113.9]:2222 ssh-ed25519 {self.offered}\n", encoding="utf-8")
             return subprocess.CompletedProcess(command, 1, self.boot, self.outer_error)  # (its status is always 1)
@@ -157,7 +169,7 @@ def test_a_checked_connection_and_its_ssh_command():
     cloud = Cloud()
     conn = cloud.connect()
     assert conn == {"id": GROUP, "route": "salad", "host": "203.0.113.9", "port": 2222, "allocation": "i-1",
-                    "machine": "m-1", "gpu": "RTX 3090 (24 GB)", "dollars_per_hour": 0.2, "problems": [], "checked": True}
+                    "disk": conn["disk"], "gpu": "RTX 3090 (24 GB)", "dollars_per_hour": 0.2, "problems": [], "checked": True}
     command = remote.ssh_command(conn, "C:/keys/id")
     proxy = next(a for a in command if a.startswith("ProxyCommand="))
     assert command[-1] == "root@my-group" and "BatchMode=yes" in command and command.count("C:/keys/id") == 1
@@ -165,8 +177,10 @@ def test_a_checked_connection_and_its_ssh_command():
     assert '"StrictHostKeyChecking=yes"' in proxy  # only the key that SaladCloud named
     assert '"UserKnownHostsFile=\\"' in proxy  # (this folder has a space in its name)
     assert "BatchMode=yes" not in remote.ssh_command(conn, None, batch=False)
-    kept = salad.known_file(conn, "outer")
-    assert HOST_KEY in kept.read_text(encoding="utf-8") and [p.name for p in kept.parent.iterdir()] == [kept.name]
+    outer, inner = salad.known_file(conn, "outer"), salad.known_file(conn, "inner")
+    assert HOST_KEY in outer.read_text(encoding="utf-8") and cloud.disk in inner.read_text(encoding="utf-8")
+    assert {*outer.parent.iterdir()} == {outer, inner}
+    assert "StrictHostKeyChecking=yes" in command and salad.known_option(inner) in command  # no other disk either
 
 
 @pytest.mark.parametrize("form", [PRINT, PRINT + "=", SHA.hexdigest().upper(), "256 " + PRINT + " root (ED25519)",
@@ -254,6 +268,9 @@ def test_the_connection_is_kept_apart_from_vasts_and_read_again(cloud):
     assert not remote.CONNECTION.exists() and remote.saved_connection(None) is None and remote.saved_connection(7) is None
     salad.known_file(first, "outer").unlink()  # without the checked host key the saved route is worth nothing
     assert remote.saved_connection(GROUP) is None
+    assert remote.Remote(GROUP, None, "/w").conn == first and remote.saved_connection(GROUP) == first
+    salad.known_file(first, "inner").unlink()
+    assert remote.saved_connection(GROUP) is None
 
 
 def test_a_salad_error_is_an_unreachable_instance(cloud, capsys):
@@ -284,7 +301,7 @@ def test_a_dropped_connection_to_the_same_machine_is_tried_again(cloud, monkeypa
 def test_a_replaced_machine_is_never_taken_for_the_old_one(cloud, monkeypatch):
     """Its disk is empty: a command meant for the old one would find no run, or write into nothing."""
     machine = remote.Remote(GROUP, None, "/w")
-    cloud.row.update(id="i-2", machine_id="m-2")
+    cloud.move()
     ran = dropped_once(monkeypatch)
     with pytest.raises(remote.Unreachable, match="another machine, with an empty disk"):
         machine.run("ls")
@@ -292,29 +309,23 @@ def test_a_replaced_machine_is_never_taken_for_the_old_one(cloud, monkeypatch):
     assert remote.Remote(GROUP, None, "/w").conn["allocation"] == "i-2"  # the next call uses the new one
 
 
-def test_the_same_instance_on_another_machine_is_a_move_too(cloud, monkeypatch):
-    machine = remote.Remote(GROUP, None, "/w")
-    cloud.row["machine_id"] = "m-2"
-    dropped_once(monkeypatch)
-    with pytest.raises(remote.Moved):
-        machine.run("ls")
-
-
-def test_a_new_disk_under_the_same_machine_is_said_once_and_then_used(cloud):
-    first = remote.Remote(GROUP, None, "/w").conn
-    inner = salad.known_file(first, "inner")
-    inner.write_text("the old disk's key", encoding="utf-8")
-    cloud.inner, cloud.inner_error = b"", b"Host key verification failed.\n"
-    with pytest.raises(remote.Moved, match="new, empty disk"):
-        remote.find_connection(GROUP, None)
-    assert not inner.exists() and salad.known_file(first, "outer").exists()
-    cloud.inner, cloud.inner_error = b"rulz-ok\n", b""
-    assert remote.find_connection(GROUP, None) == first
+def test_a_new_disk_under_the_same_instance_is_a_move_too_for_everybody(cloud, monkeypatch):
+    """Two programs know the old disk. Neither may reach the new one as if it were the old."""
+    monkeypatch.setattr(salad, "run_with_files", cloud.ssh)
+    one, two = remote.Remote(GROUP, None, "/w"), remote.Remote(GROUP, None, "/w")
+    assert one.run("ls").returncode == 0
+    cloud.disk = "ZGlzayAy"
+    for machine in (one, two):
+        old = machine.conn["disk"]
+        with pytest.raises(remote.Moved, match="empty disk"):
+            machine.run("ls")
+        assert machine.conn["disk"] != old and machine.run("ls").returncode == 0  # said once, then used
+    assert one.run("start", retry=False).returncode == 0
 
 
 def test_waiting_for_a_run_ends_when_its_machine_is_gone(cloud, monkeypatch, capsys):
     remote.Remote(GROUP, None, "/w")
-    cloud.row.update(id="i-2", machine_id="m-2")
+    cloud.move()
     dropped_once(monkeypatch)
     monkeypatch.setattr(remote.time, "sleep", lambda s: pytest.fail("it waited on"))
     assert remote.main(["--instance", GROUP, "wait", "job"]) == 3
@@ -323,11 +334,12 @@ def test_waiting_for_a_run_ends_when_its_machine_is_gone(cloud, monkeypatch, cap
 
 def test_connect_says_that_the_machine_is_another_one(cloud, monkeypatch, capsys):
     monkeypatch.setattr(remote.Remote, "agent_json", lambda self, *a: {})
-    monkeypatch.setattr(remote.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, b"", b""))
+    there = [0, 1, 0]
+    monkeypatch.setattr(remote.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, there.pop(0), b"", b""))
     connect = ["--instance", GROUP, "connect"]
     assert remote.main(connect) == 0 and "[moved]" not in capsys.readouterr().err
-    cloud.row.update(id="i-2", machine_id="m-2")
-    assert remote.main(connect) == 0 and "[moved]" in capsys.readouterr().err
+    cloud.move()
+    assert remote.main(connect) == 3 and "[moved]" in capsys.readouterr().err  # also when the trainer is not there yet
     assert remote.main(connect) == 0 and "[moved]" not in capsys.readouterr().err
 
 
@@ -362,5 +374,5 @@ def test_a_pull_lands_in_a_folder_of_that_machine(cloud, monkeypatch):
     seen = []
     monkeypatch.setattr(remote, "pull_and_report", lambda args, listing, dest: seen.append(dest) or 0)
     assert remote.cmd_pull(args) == 0 and seen[0].parent == salad.HOME / "runs" / "my-group"
-    machine.conn = dict(machine.conn, allocation="i-2")  # the same job name there must not replace the old one's files
+    machine.conn = dict(machine.conn, disk="another")  # the same job name there must not replace the old one's files
     assert remote.cmd_pull(args) == 0 and seen[1].parent == seen[0].parent and seen[1] != seen[0]
