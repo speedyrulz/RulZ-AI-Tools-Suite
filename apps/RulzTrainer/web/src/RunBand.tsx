@@ -43,7 +43,7 @@ export function RunBand(props: BandProps & { state: string; stage: string; child
 }
 
 /** One line for the views that do not show the band: the same words, with a bar in place of the ring. */
-export function RunLine({ m, meta, queuedText }: BandProps) {
+export function RunLine({ m, meta, queuedText, state }: BandProps & { state?: string }) {
   if (m.kind === 'queued') {
     return (
       <div className="rp-line">
@@ -53,7 +53,7 @@ export function RunLine({ m, meta, queuedText }: BandProps) {
     )
   }
   return (
-    <div className="rp-line">
+    <div className="rp-line" data-state={state}>
       <b className="rz-tnum">{m.headline}</b>
       <div className="rz-progress" role="progressbar" aria-label={m.label} aria-valuenow={m.pct ?? undefined} aria-valuemin={0} aria-valuemax={100}>
         {m.kind === 'busy'

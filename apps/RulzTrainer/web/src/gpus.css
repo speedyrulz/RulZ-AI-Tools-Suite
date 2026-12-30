@@ -18,7 +18,7 @@
 .gp-note { display: flex; align-items: flex-start; flex-wrap: wrap; gap: var(--space-2); margin: 0; padding: var(--space-2) var(--space-3); border-radius: var(--radius-lg); border: 1px solid var(--border-strong); background: var(--panel-2); color: var(--muted); font: var(--text-ui); }
 .gp-note .rz-icon { flex: none; margin-top: 1px; }
 .gp-note > span { flex: 1 1 200px; min-width: 0; }
-.gp-note--warn { border-color: var(--warn); background: var(--banner-bg); color: var(--banner-text); }
+.gp-note--warn { border-color: var(--warn); background: var(--warn-bg); color: var(--warn-text); }
 .gp-err { display: flex; align-items: flex-start; gap: var(--space-2); margin: 0; padding: var(--space-2) var(--space-3); border-radius: var(--radius-lg); border: 1px solid var(--danger-border); background: var(--danger-bg); color: var(--danger-text); font: var(--text-ui); overflow-wrap: anywhere; }
 .gp-err .rz-icon { flex: none; margin-top: 1px; }
 

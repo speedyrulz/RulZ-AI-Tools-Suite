@@ -60,7 +60,7 @@ export function ThisPc() {
       <div className="gp-pcrow">
         {disks.map((d) => (
           <span key={d.label} className="gp-small gp-disk" title={d.text}>
-            <span className="rz-faint">{d.label}</span> {d.text}
+            <span className="rz-faint">Disk ({d.label})</span> {d.text}
             <span className="rz-progress gp-disk__bar" role="progressbar" aria-label={`${d.label} used`} aria-valuenow={Math.round(d.usedFrac * 100)}><span className="rz-progress__fill" style={{ width: `${Math.round(d.usedFrac * 100)}%` }} /></span>
           </span>
         ))}
@@ -106,7 +106,7 @@ export function GpusPage() {
   const acct = useAccount(!onInstance)
   const [tab, setTab] = useKept<Tab>('gpus:tab', 'instances')
   useEffect(() => {
-    document.title = 'GPUs - RulZ AI Tools'
+    document.title = 'GPUs - RulZ AI Trainer'
   }, [])
   const a = acct.data
   const local = a?.local ?? false
@@ -117,9 +117,9 @@ export function GpusPage() {
       <h1 className="rz-h1"><I.Cpu className="rz-icon rz-icon-lg" aria-hidden />GPUs</h1>
       <p className="rz-lede">This PC and your vast.ai machines: free memory and disk, renting, spend and what the Fleet does by itself.</p>
       <ThisPc />
-      {onInstance && <p className="gp-note"><I.Info className="rz-icon" aria-hidden />Renting and the Fleet are managed from the PC that rents these instances.</p>}
+      {onInstance && <p className="gp-note"><I.Info className="rz-icon" aria-hidden /><span>Renting and the Fleet are managed from the PC that rents these instances.</span></p>}
       {!onInstance && acct.loaded && !vast && (
-        <p className="gp-note"><I.Info className="rz-icon" aria-hidden />{a?.why || (acct.missing ? 'vast.ai is not available on this server.' : 'vast.ai is not set up here.')}</p>
+        <p className="gp-note"><I.Info className="rz-icon" aria-hidden /><span>{a?.why || (acct.missing ? 'vast.ai is not available on this server.' : 'vast.ai is not set up here.')}</span></p>
       )}
       {vast && (
         <>

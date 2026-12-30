@@ -19,7 +19,7 @@ import { CheckBox, MenuItem, PopMenu, StateBadge } from './ui'
 import { ApiError, getJson, sendJson } from './api'
 import { toast } from './toast'
 import { useKept } from './kept'
-import { ClearQueueDialog, QueueAgainDialog, RemoveDialog, RenameDialog } from './RunDialogs'
+import { ClearQueueDialog, QueueAgainDialog, RemoveDialog, RemoveWaitingDialog, RenameDialog } from './RunDialogs'
 import { useLocalViewer } from './useDatasets'
 import { followImport, importCalls, LOCAL_ONLY_TEXT, type ImportJob } from './runsParityModel'
 import { openRunInTrain } from './trainActions'
@@ -275,6 +275,8 @@ export function RunsPage() {
   const [againIds, setAgainIds] = useState<string[]>([])
   const [busy, setBusy] = useState(false)
   const [dragging, setDragging] = useState<string | null>(null)
+  /** The waiting run whose Remove was pressed (asked first). */
+  const [unqueue, setUnqueue] = useState<string | null>(null)
   const inFlight = useRef(false)
   const fleet = useFleetTopic()
   const fq = useFleetQueue(true)
@@ -334,7 +336,7 @@ export function RunsPage() {
     parts,
     loadParts,
     move: (entry, to) => queueCall(() => sendJson('POST', `/api/v1/queue/${encodeURIComponent(entry)}/move`, { to })),
-    remove: (entry) => queueCall(() => sendJson('DELETE', `/api/v1/queue/${encodeURIComponent(entry)}`))
+    remove: setUnqueue
   }
   function queueCall(fn: () => Promise<unknown>): void {
     if (inFlight.current) return
@@ -430,7 +432,7 @@ export function RunsPage() {
           <input type="search" placeholder="Search runs" aria-label="Search runs" value={filter.q} onChange={(e) => setFilter({ ...filter, q: e.target.value })} />
         </label>
         <span className="grow rn-desktop-only" />
-        <span className="rn-sel rn-desktop-only">{n ? `${n} ticked` : 'Tick runs to rename or remove them'}</span>
+        <span className="rn-sel rn-desktop-only">{n ? `${n} ticked` : 'Tick runs to compare, rename or remove them'}</span>
         <button type="button" className="rz-btn rz-btn--secondary rn-desktop-only" disabled={!canRename} title={canRename ? 'Name the ticked run' : 'Tick one saved run to name it'} onClick={() => setDialog('rename')}><I.Pencil className="rz-icon" aria-hidden />Rename</button>
         <button type="button" className="rz-btn rz-btn--secondary rn-desktop-only" disabled={againTicked.length === 0} title={againTicked.length ? 'Queue the ticked runs again, on this PC or on the Fleet' : 'Tick runs that can be queued again'} onClick={() => queueAgainFor(againTicked)}><I.ListPlus className="rz-icon" aria-hidden />Queue again</button>
         <button type="button" className="rz-btn rz-btn--secondary rn-desktop-only" disabled={!canRemove} title={canRemove ? 'Remove the ticked runs from the list (their files stay)' : 'Tick runs that are not running to remove them from the list'} onClick={() => setDialog('remove')}><I.Trash className="rz-icon" aria-hidden />Remove</button>
@@ -460,7 +462,7 @@ export function RunsPage() {
             <thead>
               <tr>
                 <th><CheckBox checked={allTicked} onChange={flipAll} label="Tick all shown runs" /></th>
-                <th>Name</th><th>State</th><th>Progress</th><th>Best likeness</th><th><span className="rz-sr">Queue actions</span></th>
+                <th>Name</th><th>State</th><th>Progress</th><th>Best likeness</th><th><span className="rz-sr">Actions</span></th>
               </tr>
             </thead>
             <tbody>
@@ -507,6 +509,7 @@ export function RunsPage() {
       {dialog === 'rename' && tickedItems[0]?.row && <RenameDialog id={tickedItems[0].id} current={tickedItems[0].row.label} onClose={() => setDialog(null)} onDone={afterRemove} />}
       {dialog === 'remove' && <RemoveDialog items={tickedItems.map(removeItem)} hasVast={tickedItems.some((it) => it.row?.kind !== 'fleet' && /vast/i.test(it.row?.where.place ?? ''))} onClose={() => setDialog(null)} onDone={afterRemove} />}
       {dialog === 'again' && <QueueAgainDialog ids={againIds} names={names} vast={againVast} onClose={() => setDialog(null)} onDone={reload} />}
+      {unqueue && <RemoveWaitingDialog name={all.find((it) => it.queue?.entry === unqueue)?.name ?? 'this run'} onClose={() => setUnqueue(null)} onRemove={() => queueCall(() => sendJson('DELETE', `/api/v1/queue/${encodeURIComponent(unqueue)}`).then(() => toast('Removed from the queue.')))} />}
       {dialog === 'clear' && <ClearQueueDialog onClose={() => setDialog(null)} onDone={reload} />}
       {fleetDlg?.what === 'download' && (
         <DownloadKindsDialog

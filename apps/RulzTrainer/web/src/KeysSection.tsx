@@ -69,7 +69,7 @@ function KeyRow({ def, st, onChanged }: { def: { id: KeyName; label: string }; s
     <div className="kd-row" role="group" aria-label={def.label}>
       <div className="kd-row__head">
         <span className="kd-row__name">{def.label}</span>
-        <span className={`rz-badge rz-badge--sm${st.set ? ' rz-badge--accent' : ''}`}>{st.set ? 'Set' : 'Not set'}</span>
+        <span className={`rz-badge rz-badge--sm${st.set ? ' rz-badge--ok' : ''}`}>{st.set ? 'Set' : 'Not set'}</span>
       </div>
       <p className="cv-hint kd-line">{st.line}</p>
       <div className="kd-row__ctl">

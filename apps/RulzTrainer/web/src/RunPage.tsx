@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { AppLink } from './components'
 import { AskButtons } from './AskButtons'
 import { Overview } from './Overview'
@@ -8,7 +8,7 @@ import { MapsView } from './MapsView'
 import { LogView } from './LogView'
 import { FilesView, NO_FILES_REASON } from './FilesView'
 import { RunSettingsView } from './RunSettingsView'
-import { QueueAgainDialog, RemoveDialog, RenameDialog } from './RunDialogs'
+import { QueueAgainDialog, RemoveDialog, RemoveWaitingDialog, RenameDialog } from './RunDialogs'
 import { RemotePanel, RemoteSummary } from './RemotePanel'
 import { RunDownloadDialog, StopRunDialog } from './RemoteDialogs'
 import { ForgetRunDialog, RemoveFleetRunsDialog } from './FleetDialogs'
@@ -74,7 +74,7 @@ export function RunPage({ id, view }: { id: string; view: View }) {
   useEffect(() => {
     if (answer?.files) reloadSaved()
   }, [state, answer?.files, reloadSaved])
-  const [dialog, setDialog] = useState<'rename' | 'remove' | 'again' | null>(null)
+  const [dialog, setDialog] = useState<'rename' | 'remove' | 'again' | 'unqueue' | null>(null)
   /** A run on a vast.ai instance: Stop run, Download now, and for an ended one Forget and Remove with files. */
   const [fdlg, setFdlg] = useState<'stop' | 'download' | 'forget' | 'removefiles' | null>(null)
   const gpus = useGpus(isLive && view === 'overview' && !remote)
@@ -90,6 +90,14 @@ export function RunPage({ id, view }: { id: string; view: View }) {
   useEffect(() => {
     if (!isLive) setBusy(null)
   }, [isLive])
+
+  // a phone's views are one row that scrolls sideways: the open one is brought into sight
+  const tabs = useRef<HTMLElement>(null)
+  useEffect(() => {
+    const nav = tabs.current
+    const open = nav?.querySelector<HTMLElement>('[aria-current="page"]')
+    if (nav && open && nav.scrollWidth > nav.clientWidth) nav.scrollLeft = Math.max(0, open.offsetLeft - nav.offsetLeft - (nav.clientWidth - open.offsetWidth) / 2)
+  }, [view, q.notFound])
 
   const name = row?.name || queueRow?.label || queueRow?.job || row?.job || (answer ? 'Run' : 'Loading the run')
   // (a run on an instance: the instance's own status.json, else the Fleet's summary, which the list's row may lag behind)
@@ -154,7 +162,7 @@ export function RunPage({ id, view }: { id: string; view: View }) {
       items.push(
         { label: 'Move up in the queue', icon: 'ArrowUp', disabled: !q || q.position <= 0, onClick: () => queueCall(() => sendJson('POST', `/api/v1/queue/${encodeURIComponent(entry)}/move`, { to: (q?.position ?? 1) - 1 }), 'Moved up in the queue.') },
         { label: 'Move down in the queue', icon: 'ArrowDown', disabled: !q || q.position >= count - 1, onClick: () => queueCall(() => sendJson('POST', `/api/v1/queue/${encodeURIComponent(entry)}/move`, { to: (q?.position ?? 0) + 1 }), 'Moved down in the queue.') },
-        { label: 'Remove from the queue', icon: 'Trash', danger: true, onClick: () => queueCall(() => sendJson('DELETE', `/api/v1/queue/${encodeURIComponent(entry)}`), 'Removed from the queue.', true) }
+        { label: 'Remove from the queue', icon: 'Trash', danger: true, onClick: () => setDialog('unqueue') }
       )
       return items
     }
@@ -193,6 +201,7 @@ export function RunPage({ id, view }: { id: string; view: View }) {
   if (q.notFound) {
     return (
       <div className="rp rp-missing">
+        <h1 className="rp-title">Run not found</h1>
         <div className="rp-empty rp-empty--page"><I.Info className="rz-icon" aria-hidden /><span>This run is not in the list any more. It may have been removed.</span></div>
         <AppLink href={RUNS_HREF} className="rz-btn rz-btn--secondary"><I.ArrowLeft className="rz-icon" aria-hidden />Back to Runs</AppLink>
       </div>
@@ -260,14 +269,14 @@ export function RunPage({ id, view }: { id: string; view: View }) {
           </div>
         )}
         {remote && <RemotePanel remote={remote} since={row?.started ?? null} />}
-        <nav className="rp-tabs" aria-label="Run views">
+        <nav className="rp-tabs" aria-label="Run views" ref={tabs}>
           {VIEWS.map((v) => {
             const Icon = VIEW_ICON[v]
             return <AppLink key={v} href={runHref(canonical ?? id, v)} className="rp-tab" current={v === view}><Icon className="rz-icon" aria-hidden />{VIEW_LABEL[v]}</AppLink>
           })}
         </nav>
         {!wholeOverview && (band
-          ? <RunLine m={band} meta={meta} queuedText={startsLine} />
+          ? <RunLine m={band} meta={meta} queuedText={startsLine} state={state ?? undefined} />
           : <div className="rp-line"><span className="rp-note">{q.error ? `The run could not be read: ${q.error}` : 'Loading the run.'}</span></div>)}
       </div>
       <div className="rp-body" aria-label={VIEW_LABEL[view]}>
@@ -289,6 +298,10 @@ export function RunPage({ id, view }: { id: string; view: View }) {
         {answer && view === 'files' && <FilesView answer={answer} isLive={isLive} job={row?.job ?? queueRow?.job ?? ''} />}
         {answer && view === 'settings' && state && <RunSettingsView id={answer.canonical} state={state} />}
       </div>
+      {dialog === 'unqueue' && answer && <RemoveWaitingDialog name={name} onClose={() => setDialog(null)} onRemove={() => {
+        const entry = queueRow?.entry ?? answer.canonical.replace(/^queue:/, '')
+        queueCall(() => sendJson('DELETE', `/api/v1/queue/${encodeURIComponent(entry)}`), 'Removed from the queue.', true)
+      }} />}
       {dialog === 'rename' && answer && <RenameDialog id={answer.canonical} current={row?.label ?? ''} onClose={() => setDialog(null)} onDone={list.reload} />}
       {dialog === 'again' && answer && <QueueAgainDialog ids={[answer.canonical]} names={{ [answer.canonical]: row?.name ?? name }} onClose={() => setDialog(null)} onDone={list.reload} />}
       {dialog === 'remove' && answer && <RemoveDialog items={[{ id: answer.canonical, name: row?.name ?? name, running: false }]} hasVast={/vast/i.test(row?.where.place ?? '')} onClose={() => setDialog(null)} onDone={() => navigate(RUNS_HREF)} />}

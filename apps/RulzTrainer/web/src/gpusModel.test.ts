@@ -428,7 +428,7 @@ describe('cards from the Fleet topic', () => {
     expect(stateLook(inst({ stopping: true })).label).toBe('Stopping')
     expect(stateLook(inst({ on_account: false })).tone).toBe('danger')
     expect(stateLook(inst({ update_job: { state: 'going', message: '', started: 1, ended: null } })).label).toBe('Updating')
-    expect(stateLook(overlayFleet([inst()], topic)[0])).toEqual({ label: 'Training', tone: 'accent' })
+    expect(stateLook(overlayFleet([inst()], topic)[0])).toEqual({ label: 'Training', tone: 'ok' })
     expect(stateLook(inst({ in_fleet: false, fleet: null })).label).toBe('Running')
   })
 })

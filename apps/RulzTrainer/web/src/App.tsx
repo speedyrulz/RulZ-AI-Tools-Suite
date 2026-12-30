@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { usePath } from './nav'
 import { placeFromPath, PLACES } from './router'
 import { useSnapshot } from './store'
@@ -22,7 +22,7 @@ import { Toasts } from './Toasts'
 import { SettingsPage } from './SettingsPage'
 import { TrainPage } from './TrainPage'
 import { DatasetsRoute } from './DatasetsPage'
-import { parseRoute } from './route'
+import { pageKey, parseRoute } from './route'
 import { ModelCleanupHost } from './ModelsPanel'
 import { SentFolders } from './SentFolders'
 
@@ -58,9 +58,30 @@ export function App() {
   const onTrain = route.page === 'place' && place === 'train'
   // The Settings page belongs to no place: the rail highlights none of them.
   const shownPlace = onSettings ? null : place
+  const onRun = route.page === 'run'
   useEffect(() => {
-    document.title = `${onSettings ? 'Settings' : PLACES.find((p) => p.id === place)?.label ?? 'Train'} - RulZ AI Trainer`
-  }, [place, onSettings])
+    // (a run's page names the tab itself, after the run)
+    if (!onRun) document.title = `${onSettings ? 'Settings' : PLACES.find((p) => p.id === place)?.label ?? 'Train'} - RulZ AI Trainer`
+  }, [place, onSettings, onRun])
+
+  // Another page: it starts at its top (every page scrolls in the same box), and the keyboard goes on from the page when
+  // what had the focus is gone with the old one. A run's views are one page.
+  const page = pageKey(path)
+  const lastPage = useRef(page)
+  const moved = useRef(false)
+  useLayoutEffect(() => {
+    if (lastPage.current === page) return
+    lastPage.current = page
+    moved.current = true
+    const main = document.getElementById('rz-main')
+    if (main) main.scrollTop = 0
+  }, [page])
+  useEffect(() => {
+    if (!moved.current) return
+    moved.current = false
+    const at = document.activeElement
+    if (!at || at === document.body) document.getElementById('rz-main')?.focus({ preventScroll: true })
+  }, [page])
 
   const pickTheme = useCallback((next: Theme) => {
     setTheme(next)
