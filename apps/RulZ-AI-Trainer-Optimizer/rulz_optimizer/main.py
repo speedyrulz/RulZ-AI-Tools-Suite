@@ -219,6 +219,7 @@ def main(argv: list[str] | None = None) -> None:
         title=APP_NAME,
         favicon=theme.FAVICON,
         dark=theme.saved_dark(),
+        language="en-US",  # <html lang>: a screen reader reads the page in English
         reload=False,
         show=not args.no_browser,
         show_welcome_message=False,

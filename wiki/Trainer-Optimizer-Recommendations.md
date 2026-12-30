@@ -171,7 +171,7 @@ How sure the recommendation is, from measured to guessed, shown as a word and an
 <summary>More details</summary>
 
 Each row and each fact carries one of six ratings. The chip shows a word and an icon, so the rating never depends on
-colour alone. Hover a chip for its meaning.
+colour alone. Hover a chip for its meaning; the **Knowledge** tab prints them all.
 
 | Code | Chip | Meaning |
 | --- | --- | --- |

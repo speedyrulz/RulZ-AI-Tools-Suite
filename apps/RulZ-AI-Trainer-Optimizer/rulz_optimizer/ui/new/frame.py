@@ -77,6 +77,7 @@ class NewFrame:
         self._rings: list[tuple[Any, Any]] = []
         self._place_of_newest = ""
         self._trainer: tuple[Any, Any, Any, Any] | None = None
+        self._trainer_card: Any = None
         self._zoom_slider: Any = None
         self._zoom_label: Any = None
 
@@ -123,9 +124,9 @@ class NewFrame:
         return b
 
     def _ring(self) -> Any:
-        with ui.element("div").classes("rz-run-ring") as box:
+        with ui.element("button").classes("rz-run-ring").props('type=button aria-label="Working"') as box:
             ring = ui.circular_progress(value=None, show_value=False, size="40px", color="primary") \
-                .props('indeterminate aria-label="Working"')
+                .props('indeterminate aria-hidden=true')
             tip = ui.tooltip("").classes("rz-rail-tip")
         box.on("click", lambda _=None: self.go(self._place_of_newest or "recommend"))
         box.set_visibility(False)
@@ -156,7 +157,7 @@ class NewFrame:
                         ui.tooltip(name).classes("rz-rail-tip").props('anchor="center right" self="center left"')
                     row.on("click", lambda _=None, k=key: self.go(k))
                     self.places[key] = row
-            self._recent = ui.element("div").classes("rz-pins rz-wide-only").props('aria-label="Recent runs"')
+            self._recent = ui.element("div").classes("rz-pins rz-wide-only").props('role=group aria-label="Recent runs"')
             self.render_recent()
             ui.element("div").classes("rz-rail-fill")
             self._build_run_card()
@@ -203,6 +204,7 @@ class NewFrame:
             return
         self._recent_sig = sig
         self._recent.clear()
+        self._recent.set_visibility(bool(recent))
         with self._recent:
             if not recent:
                 return
@@ -266,13 +268,16 @@ class NewFrame:
             sub = f"{newest.label} · {sub}"
         self._run_title.set_text(title)
         self._run_sub.set_text(sub)
-        for _box, tip in self._rings:
+        for box, tip in self._rings:
             tip.set_text(f"{title} ({sub})")
+            name = f"{title}. Open {where}" if where else title  # without the seconds, which would be read out again
+            if box.props.get("aria-label") != name:
+                box.props["aria-label"] = name
 
     # ------------------------------------------------------------------ the trainer card
 
     def _build_trainer_card(self) -> None:
-        with ui.element("button").classes("rz-trainer").props('type=button aria-label="RulZ AI Trainer"') as card:
+        with ui.element("button").classes("rz-trainer").props('type=button') as card:
             dot = ui.element("span").classes("rz-dot")
             with ui.element("div").classes("rz-wide-only"):
                 name = ui.label("RulZ AI Trainer").classes("rz-trainer-name")
@@ -280,6 +285,12 @@ class NewFrame:
             tip = ui.tooltip("RulZ AI Trainer").classes("rz-rail-tip")
         card.on("click", lambda _=None: self.go("settings"))
         self._trainer = (dot, name, detail, tip)
+        self._name_trainer_card(card, name.text, detail.text)
+        self._trainer_card = card
+
+    @staticmethod
+    def _name_trainer_card(card: Any, name: str, detail: str) -> None:
+        card.props["aria-label"] = f"{name} {detail}"  # the narrow rail shows only the dot
 
     async def refresh_trainer(self) -> None:
         if self._trainer is None:
@@ -298,6 +309,7 @@ class NewFrame:
         name.set_text(name_text)
         detail.set_text(detail_text)
         tip.set_text(f"{name_text}: {detail_text}")
+        self._name_trainer_card(self._trainer_card, name_text, detail_text)
 
     # ------------------------------------------------------------------ keys
 
@@ -394,7 +406,7 @@ def head(title: str, sub: str = "") -> tuple[Any, Any, Any]:
     line, the actions box)."""
     with ui.element("div").classes("rz-page-head"):
         with ui.element("div").classes("rz-head-left"):
-            title_el = ui.label(title).classes("rz-h1").props('role=heading aria-level=1')
+            title_el = ui.label(title).classes("rz-h1").props('role=heading aria-level=1 tabindex=-1')
             sub_label = ui.label(sub).classes("rz-page-sub")
         sub_label.set_visibility(bool(sub))
         actions = ui.element("div").classes("rz-head-actions")

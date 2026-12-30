@@ -40,7 +40,7 @@ near-duplicates, missing captions, a missing or odd trigger word, one outfit in 
 informational: the recommendation does not change settings because of it. If the knowledge files had problems when they
 were loaded, a **Problems in the knowledge base** section at the top lists them, naming the file or the knowledge entry (for example a model's rule) each one is in.
 
-Hover a chip for what the rating means.
+The tab opens on the model you picked on **Recommend**. What each rating means is printed under the model picker.
 
 ## How much evidence each model has
 

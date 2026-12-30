@@ -291,7 +291,7 @@ def test_the_page_shows_the_usable_step_and_copies_it(env, tmp_path, look):
         await open_page(h, base, 'r')
         text = h.labels('runs')
         assert 'Best usable step' in text
-        assert 'Usable: Step 400, combined score 60.000.' in text
+        assert 'Usable: Step 400, combined score 60.0.' in text
         assert any(t.startswith('Best scoring step: 800') and 'copies a training photo' in t for t in text)
         assert any(t.startswith('Went wrong after step 400') and 'from step 600' in t for t in text)
         assert any('peaked at step 400' in t for t in text)
@@ -314,7 +314,7 @@ def test_the_shorter_run_hides_while_a_learning_rate_fix_is_ticked(env):
             boxes = [b for b in all_els(h, ui.checkbox) if not b.text]  # the hidden row too
             return [(b, [x.text for x in b.parent_slot.parent.descendants() if isinstance(x, ui.label)]) for b in boxes]
 
-        offer, texts = next((b, t) for b, t in rows() if 'shorter run' in t)
+        offer, texts = next((b, t) for b, t in rows() if 'Shorter run' in t)
         row = offer.parent_slot.parent
         assert not offer.value and 'Optional, not ticked for you' in texts
         rate = next(b for b, texts in rows() if any(t.startswith('learning_rate') for t in texts))
