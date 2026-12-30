@@ -310,6 +310,10 @@ def downscale(img: QImage, max_side: int = WORK_MAX) -> QImage:
 
 
 # ----------------------------------------------------------------- widgets
+BOX_KEYS = ("Drag to draw the sample box. With the keyboard: arrows make and move it, Shift+arrows resize it, "
+            "Delete removes it.")
+
+
 class SampleView(QWidget):
     """Shows an image; drag to draw the sample box. Highlights detected skin inside it."""
     boxChanged = Signal()
@@ -326,6 +330,10 @@ class SampleView(QWidget):
         self.show_mask = True
         self._press: QPointF | None = None
         self._disp = QRectF()
+        self.setFocusPolicy(Qt.StrongFocus)
+        self.setAccessibleName(title)
+        self.setAccessibleDescription(BOX_KEYS)
+        self.setToolTip(BOX_KEYS)
 
     def set_image(self, rgb: np.ndarray | None):
         self.rgb = rgb
@@ -388,6 +396,30 @@ class SampleView(QWidget):
             self.update()
             self.boxChanged.emit()
 
+    def keyPressEvent(self, e):
+        """The sample box by keyboard: see BOX_KEYS."""
+        step = {Qt.Key_Left: (-1, 0), Qt.Key_Right: (1, 0), Qt.Key_Up: (0, -1), Qt.Key_Down: (0, 1)}.get(e.key())
+        mods = e.modifiers() & ~Qt.KeypadModifier
+        if self._pix is not None and self.box is not None and e.key() in (Qt.Key_Delete, Qt.Key_Backspace):
+            self.box = None
+        elif self._pix is None or step is None or mods not in (Qt.NoModifier, Qt.ShiftModifier):
+            return super().keyPressEvent(e)
+        else:
+            W, H = self._pix.width(), self._pix.height()
+            if self.box is None:   # the first press: a box in the middle
+                self.box = QRectF(W * 0.375, H * 0.375, W * 0.25, H * 0.25)
+            else:
+                dx, dy = step[0] * max(W // 50, 1), step[1] * max(H // 50, 1)
+                r = QRectF(self.box)
+                if mods & Qt.ShiftModifier:
+                    r.setWidth(min(max(r.width() + dx, 4), W - r.x()))
+                    r.setHeight(min(max(r.height() + dy, 4), H - r.y()))
+                else:
+                    r.moveTo(min(max(r.x() + dx, 0), W - r.width()), min(max(r.y() + dy, 0), H - r.height()))
+                self.box = r
+        self.update()
+        self.boxChanged.emit()
+
     def resizeEvent(self, e):
         super().resizeEvent(e)
         self._layout()
@@ -401,6 +433,7 @@ class SampleView(QWidget):
         if self._pix is None:
             p.setPen(theme.Q_MUTED)
             p.drawText(self.rect().adjusted(0, 18, 0, 0), Qt.AlignCenter, "No image")
+            self._paint_focus(p)
             p.end()
             return
         p.setRenderHint(QPainter.SmoothPixmapTransform)
@@ -417,7 +450,15 @@ class SampleView(QWidget):
             p.setOpacity(0.6)
             p.drawPixmap(self._disp.toRect(), self._overlay)
             p.setOpacity(1.0)
+        self._paint_focus(p)
         p.end()
+
+    def _paint_focus(self, p: QPainter):
+        if self.hasFocus():
+            p.setOpacity(1.0)
+            p.setBrush(Qt.NoBrush)
+            p.setPen(QPen(theme.Q_RED, 2))
+            p.drawRect(self.rect().adjusted(1, 1, -1, -1))
 
 
 class ResultView(QWidget):

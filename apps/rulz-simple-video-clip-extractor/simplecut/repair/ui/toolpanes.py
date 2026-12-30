@@ -125,7 +125,7 @@ class WarpPane(ToolPane):
 
     def __init__(self, color: QColor):
         super().__init__("grid4")
-        lay, self.swatch = color_row("Grid Color", color)
+        lay, self.swatch = color_row("Grid color", color)
         self.add(lay)
         self.add(label("Mode"))
         self.modes = SegmentedButtons([("free", "warp_free", "", "Free transform"),

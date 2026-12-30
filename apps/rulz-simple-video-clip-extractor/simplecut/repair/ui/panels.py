@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import math
 
-from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtCore import QEvent, QSize, Qt, Signal
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QHBoxLayout, QInputDialog, QLabel, QMessageBox, QScrollArea,
                                QSpinBox, QToolButton, QVBoxLayout, QWidget)
 
@@ -17,7 +17,7 @@ from .widgets import BubbleSlider, CollapsiblePanel, SegmentedButtons, label, ro
 
 ASPECTS = [("unconstrained", "Unconstrained"), ("preserve", "Preserve"), ("16/9", "16/9"), ("5/4", "5/4"),
            ("5/2", "5/2"), ("2/1", "2/1"), ("3/2", "3/2"), ("4/3", "4/3"), ("1/1", "1/1")]
-AUTO_MODES = [("both", "Verticals & Horizontals"), ("verticals", "Verticals only"), ("horizontals", "Horizontals only")]
+AUTO_MODES = [("both", "Verticals & horizontals"), ("verticals", "Verticals only"), ("horizontals", "Horizontals only")]
 
 
 class BasePanel(CollapsiblePanel):
@@ -161,7 +161,7 @@ class VolumePanel(BasePanel):
 
     def __init__(self, ctl):
         super().__init__(ctl, "Volume deformation", has_more=False)
-        self.tools = SegmentedButtons([("hv", "volume_hv", "", "Horizontal / Vertical"),
+        self.tools = SegmentedButtons([("hv", "volume_hv", "", "Horizontal / vertical"),
                                        ("diagonal", "volume_diag", "", "Diagonal (spherical)")],
                                       size=QSize(46, 26), icon_px=20)
         self.tools.toggled.connect(self._tool)
@@ -229,9 +229,9 @@ class PerspectivePanel(BasePanel):
         lb = label("Auto correct")
         lb.setFixedWidth(120)
         self.add(row(lb, self.mode_combo))
-        self.up_down = self.slider("Up / Down", -125, 125, 0, "up_down")
-        self.left_right = self.slider("Left / Right", -125, 125, 0, "left_right")
-        self.ratio = self.slider("H / V Ratio", -100, 100, 0, "hv_ratio")
+        self.up_down = self.slider("Up / down", -125, 125, 0, "up_down")
+        self.left_right = self.slider("Left / right", -125, 125, 0, "left_right")
+        self.ratio = self.slider("H / V ratio", -100, 100, 0, "hv_ratio")
         for w in (self.up_down, self.left_right, self.ratio):
             self.add_more(w)
 
@@ -301,7 +301,7 @@ class WarpPanel(BasePanel):
         self.rows.setAccessibleName("Grid rows")
         self.cols.setAccessibleName("Grid columns")
         self.link.setAccessibleName("Link rows and columns")
-        lbl = label("Rows & Columns")
+        lbl = label("Rows & columns")
         al.addLayout(row(lbl, None, self.rows, self.link, self.cols))
         self.subdivide = text_button("Subdivide", checkable=False, tip="Double the grid density")
         self.merge = text_button("Merge", checkable=False, tip="Halve the grid density")
@@ -397,9 +397,9 @@ class CropPanel(BasePanel):
         for key, text in ASPECTS:
             self.aspect.addItem(text, key)
         self.aspect.insertSeparator(self.aspect.count())
-        self.aspect.addItem("Add Custom…", "add_custom")
+        self.aspect.addItem("Add custom…", "add_custom")
         self.aspect.currentIndexChanged.connect(self._aspect)
-        lb = label("Aspect Ratio")
+        lb = label("Aspect ratio")
         lb.setFixedWidth(120)
         self.add(row(lb, self.aspect))
         self.constrain = QCheckBox("Constrain to image")
@@ -576,6 +576,24 @@ class SettingsDock(QWidget):
         cl.addStretch(1)
         scroll.setWidget(contents)
         lay.addWidget(scroll, 1)
+        self._scroll = scroll
+        contents.installEventFilter(self)
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        self._fit_width()
+
+    def eventFilter(self, obj, ev):
+        if ev.type() == QEvent.LayoutRequest and self.isVisible():
+            self._fit_width()
+        return super().eventFilter(obj, ev)
+
+    def _fit_width(self):
+        """Wide enough for the sections and the scroll bar: with Windows' fonts they need more than 324 px, and
+        nothing scrolls sideways."""
+        need = self._scroll.widget().minimumSizeHint().width() + self._scroll.verticalScrollBar().sizeHint().width()
+        if need > self.width() or self.maximumWidth() < need:
+            self.setFixedWidth(need)
 
     def load(self):
         for p in self.panels.values():

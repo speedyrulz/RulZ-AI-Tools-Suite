@@ -53,7 +53,7 @@ QWidget#toolPane {{ background: {t.PANEL}; border-top: 1px solid {t.RED}; }}
 QFrame#toolPaneDivider {{ background: {t.BORDER}; }}
 QPushButton[toolPane="true"] {{ min-width: 90px; }}
 QPushButton#applyButton {{ background: {t.RED}; border-color: {t.RED_HOVER}; color: #ffffff; font-weight: bold; }}
-QPushButton#applyButton:hover {{ background: {t.RED_HOVER}; }}
+QPushButton#applyButton:hover {{ background: {t.FILL_HOVER}; }}
 QWidget#floatingOptions {{ background: {_rgba(t.PANEL, 240)}; border: 1px solid {t.RED}; border-radius: 4px; }}
 QLabel#floatingTitle {{ font-weight: bold; color: {t.ACCENT_TEXT}; }}
 QLabel#sizeLabel {{ color: {t.MUTED}; }}

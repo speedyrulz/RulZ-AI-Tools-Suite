@@ -95,7 +95,8 @@ def _note(text: str = "", indent: int = 0) -> QLabel:
 
 class FillDialog(QDialog):
     """Scenes -> Fill with clips. `sources` are (key, label, enabled, why not) and
-    `count(key, gap, limit)` gives (clips that would be added, ranges too short for one). With something to skip it
+    `count(key, gap, limit)` gives (clips that would be added, ranges too short for one), and may give a third
+    number: the clips that are in the list already. With something to skip it
     is `count(key, gap, limit, kinds)`, and `left_out(key, kinds)` gives the words for how much that is.
     `read(kind)` starts the read that a kind needs; set_skip() says what can be skipped, before and while the dialog
     is open."""
@@ -224,12 +225,15 @@ class FillDialog(QDialog):
         """Say how many clips the choices give."""
         key, gap, limit = self.choice()
         skip = self.skip()
-        clips, short = self._count(key, gap, limit, *([skip] if skip else [])) if key else (0, 0)
+        clips, short, *already = self._count(key, gap, limit, *([skip] if skip else [])) if key else (0, 0)
         many = f"{clips} clip" if clips == 1 else f"{clips} clips"
         text = f"Adds {many}"
         if short:
             what = "scene" if key == "scenes" else "range"
             text += f" ({short} {what} is too short)" if short == 1 else f" ({short} {what}s are too short)"
+        if already and already[0]:
+            there = "clip is" if already[0] == 1 else "clips are"
+            text += f" ({already[0]} {there} already in the list)"
         if key and skip and self._left_out is not None:
             text += self._left_out(key, skip)
         self.summary.setText(text)
