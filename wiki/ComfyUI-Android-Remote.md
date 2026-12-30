@@ -6,6 +6,10 @@ live sampling preview and progress, then the results.
 
 ## Recent versions
 
+- **0.1.6**: fixes from a second audit of the screens. **Reuse settings** and **Reset all values to the server's** can be
+  taken back with **Undo**. **Cancel** on a running job asks first, and a cancel that fails says so. **Reset layout** and
+  clearing a list of several images ask first. Errors on the run screen are scrolled into view, and an empty list says why
+  it is empty. More buttons, sliders, switches and fields have names for screen readers.
 - **0.1.5**: fixes from an audit. After a short loss of Wi-Fi the app notices the silence and reconnects. A run is sent
   once, also when the connection breaks as you tap **Run**, and **Run** x32 keeps every run. A seed from a separate
   Primitive node shows and changes after each run. What you type while a run is being sent stays. Turning the phone keeps
