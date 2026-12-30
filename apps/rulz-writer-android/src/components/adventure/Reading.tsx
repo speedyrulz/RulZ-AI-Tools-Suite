@@ -36,7 +36,7 @@ export const PassageCard = memo(function PassageCard({ node, next, chips, speaki
 })
 
 const CHIP_TONES: Record<Chip['kind'], string> = {
-  add: 'border-ok/25 bg-ok/10 text-ok',
+  add: 'border-ok/25 bg-ok/10 text-ok-text',
   remove: 'border-subtle-border bg-subtle text-muted',
   change: 'border-subtle-border bg-subtle text-text'
 }

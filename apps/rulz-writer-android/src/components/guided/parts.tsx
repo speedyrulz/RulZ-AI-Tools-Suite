@@ -1,6 +1,7 @@
 import { ArrowLeft, Check } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { cn } from '../../lib/format'
+import { nameControls } from '../ui'
 
 // Small pieces the Guided tab's screens share (the same look as the S1 checklist and wizard screens).
 
@@ -48,13 +49,14 @@ export function PresentChips({ people, present, onToggle }: { people: { id: stri
 }
 
 export function Row({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
+  const named = nameControls(label, children)
   return (
-    <div className="space-y-1.5">
+    <div className="space-y-1.5" role={named.group ? 'group' : undefined} aria-label={named.group}>
       <div>
         <div className="text-[15px] font-medium">{label}</div>
         {hint && <div className="text-[12px] text-faint">{hint}</div>}
       </div>
-      {children}
+      {named.children}
     </div>
   )
 }

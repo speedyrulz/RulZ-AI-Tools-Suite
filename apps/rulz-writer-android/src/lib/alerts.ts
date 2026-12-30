@@ -4,6 +4,7 @@ import type { GuidedSceneJobKind } from '@shared/guidedScene'
 import type { WritingJob } from '@shared/phone'
 import { jobLine } from './jobs'
 import type { Watched } from './jobWatch'
+import { counted } from './format'
 
 // Which writing events become phone notifications. Kept free of the phone's plugins so it can be tested.
 
@@ -122,13 +123,13 @@ function resultLine(job: WritingJob): string {
     case 'summary':
       return clip(r.reply.summary.replace(/\s+/g, ' ').trim())
     case 'chapters':
-      return `${r.reply.chapters.length} chapters proposed.`
+      return `${counted(r.reply.chapters.length, 'chapter')} proposed.`
     case 'scenes':
-      return `${r.reply.scenes.length} scenes proposed.`
+      return `${counted(r.reply.scenes.length, 'scene')} proposed.`
     case 'check':
       return r.findings.length ? `${r.findings.length} possible problems found.` : 'Nothing found.'
     case 'state':
-      return r.items.length ? `${r.items.length} changes to the tracked state proposed.` : 'No changes proposed.'
+      return r.items.length ? `${counted(r.items.length, 'change')} to the tracked state proposed.` : 'No changes proposed.'
     case 'interview':
       return clip(r.reply.replace(/\s+/g, ' ').trim())
   }

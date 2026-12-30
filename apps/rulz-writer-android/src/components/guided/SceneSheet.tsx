@@ -23,7 +23,7 @@ import {
   sceneWhere,
   type DraftField
 } from '../../lib/guidedScene'
-import { cn } from '../../lib/format'
+import { cn, counted } from '../../lib/format'
 import { useGuided } from '../../stores/guided'
 import { useGuidedScene } from '../../stores/guidedScene'
 import { useProject } from '../../stores/project'
@@ -258,8 +258,8 @@ function Damaged({ message }: { message: string }) {
     <Card>
       <p className="text-[15px] font-medium">The guided file of this scene is damaged</p>
       <Line>{message}</Line>
-      <Line tone="faint">Other scenes and the Editor keep working. Fix or remove the scene's guided folder on the computer.</Line>
-      <Button onClick={openInEditor}>Open in the Editor</Button>
+      <Line tone="faint">Other scenes and the Write tab keep working. Fix or remove the scene's guided folder on the computer.</Line>
+      <Button onClick={openInEditor}>Open on the Write tab</Button>
     </Card>
   )
 }
@@ -279,12 +279,12 @@ function NotStarted() {
       {hasText ? (
         <>
           <p className="text-[15px] font-medium">{GUIDED_SCENE_HAS_TEXT_MESSAGE}</p>
-          <Line>It has {view.file.words.toLocaleString('en-US')} words, written in the Editor. You can review that text here, or start with questions anyway; the text stays in the file until you approve a version over it.</Line>
+          <Line>It has {counted(view.file.words, 'word')}, written on the Write tab. You can review that text here, or start with questions anyway; the text stays in the file until you approve a version over it.</Line>
           <Button variant="primary" className="w-full" onClick={() => void reviewFile()}>
             Review the text it has
           </Button>
           <Button className="w-full" onClick={openInEditor}>
-            Open in the Editor
+            Open on the Write tab
           </Button>
           <Button className="w-full" disabled={!can('startQuestions')} onClick={() => void startQuestions()}>
             Start questions anyway
@@ -410,7 +410,7 @@ function ApproveConflictSheet() {
       footer={
         <>
           <Button onClick={clear}>Keep the file</Button>
-          <Button onClick={openInEditor}>Open in the Editor</Button>
+          <Button onClick={openInEditor}>Open on the Write tab</Button>
           {conflict?.canForce && (
             <Button
               variant="danger"
@@ -430,7 +430,7 @@ function ApproveConflictSheet() {
       <div className="space-y-3 px-4 pb-4">
         {conflict?.disk && (
           <div className="space-y-1">
-            <p className="text-[14px] font-medium">The file now ({conflict.disk.words.toLocaleString('en-US')} words)</p>
+            <p className="text-[14px] font-medium">The file now ({counted(conflict.disk.words, 'word')})</p>
             <p className="max-h-40 overflow-y-auto rounded-lg border border-border bg-panel-2 p-2 text-[13.5px] whitespace-pre-wrap text-muted">{preview(conflict.disk.text)}</p>
           </div>
         )}

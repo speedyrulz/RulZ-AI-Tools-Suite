@@ -176,7 +176,7 @@ export function Workspace() {
         >
           <ArrowLeft size={21} />
         </IconButton>
-        <button className="min-w-0 flex-1 rounded-lg px-1 py-1 text-left active:bg-hover" onClick={() => setOutlineOpen(true)}>
+        <button className="min-w-0 flex-1 rounded-lg py-1 text-left active:bg-hover" onClick={() => setOutlineOpen(true)}>
           <div className="truncate font-[family-name:var(--font-display)] text-[16px] font-semibold">{state.project.title}</div>
           <div className="truncate text-[12px] text-faint">{found ? `${found.chapterTitle} · ${found.scene.title}` : 'Choose a scene'}</div>
         </button>
@@ -189,7 +189,8 @@ export function Workspace() {
         <IconButton label="Search the project" onClick={() => setSearchOpen(true)}>
           <Search size={20} />
         </IconButton>
-        <IconButton label="Chapters and scenes" onClick={() => setOutlineOpen(true)}>
+        {/* On a narrow phone the Write tab leaves this to the title and the scene's own row, so the project name fits. */}
+        <IconButton label="Chapters and scenes" className={tab === 'write' ? 'max-[430px]:hidden' : undefined} onClick={() => setOutlineOpen(true)}>
           <ListTree size={20} />
         </IconButton>
         <IconButton label="Settings" onClick={() => go('settings')}>
