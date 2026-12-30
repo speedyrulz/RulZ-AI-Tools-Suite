@@ -59,7 +59,7 @@ describe('categories', () => {
     // An update only counts for an app that is installed.
     expect(c.updates).toBe(1)
     expect(c.categories.reduce((n, x) => n + x.count, 0)).toBe(CATALOG.length)
-    expect(c.categories.find((x) => x.name === 'Video')?.count).toBe(1)
+    expect(c.categories.find((x) => x.name === 'Video')?.count).toBe(2)
   })
 })
 
@@ -83,7 +83,9 @@ describe('arrangeHome', () => {
   })
 
   it('leaves out a category whose apps are all installed', () => {
-    const sections = arrangeHome(views(['clip-extractor']), 'all', '')
+    const one = arrangeHome(views(['clip-extractor']), 'all', '')
+    expect(ids(one.find((s) => s.title === 'Video')!.views)).toEqual(['rulz-video-upscaler'])
+    const sections = arrangeHome(views(['clip-extractor', 'rulz-video-upscaler']), 'all', '')
     expect(sections.map((s) => s.title)).not.toContain('Video')
     expect(arrangeHome(views(CATALOG.map((a) => a.id)), 'all', '').map((s) => s.title)).toEqual(['Installed'])
   })

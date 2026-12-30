@@ -7,5 +7,6 @@
 *.ico binary
 *.gz binary
 apps/rulz-model-merger/engine/** text eol=lf
+apps/rulz-video-upscaler/engine/** text=auto eol=lf
 # The wiki pages are published byte for byte (wiki-sync.yml); pages keep their own line endings.
 wiki/** -text

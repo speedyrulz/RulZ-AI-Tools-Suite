@@ -3,7 +3,15 @@
 import { findApp } from './catalog'
 
 /** The catalog ids of the apps that write job notes (the contract's writers). */
-export const JOB_APPS = ['rulz-trainer', 'music-trainer', 'llm-trainer', 'training-captioner', 'rulz-studio', 'model-merger'] as const
+export const JOB_APPS = [
+  'rulz-trainer',
+  'music-trainer',
+  'llm-trainer',
+  'training-captioner',
+  'rulz-studio',
+  'model-merger',
+  'rulz-video-upscaler'
+] as const
 
 export const DAY_MS = 24 * 3600 * 1000
 /** A note older than this is dropped; the list and the remembered keys keep an item this long. */

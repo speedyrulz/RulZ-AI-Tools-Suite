@@ -17,7 +17,7 @@ describe('categories', () => {
     ['Datasets', ['training-captioner', 'image-preparer']],
     ['Models', ['model-library', 'hf-manager', 'quantization-optimizer']],
     ['Images', ['image-organizer', 'image-tournament', 'rulz-image-crawler', 'image-grid', 'pose-match']],
-    ['Video', ['clip-extractor']],
+    ['Video', ['clip-extractor', 'rulz-video-upscaler']],
     ['LLM', ['llm-suite', 'coding-agent']],
     ['ComfyUI', ['comfyui-launcher', 'model-merger', 'rulz-studio', 'workflow-to-bucket']],
     ['Files', ['file-manager']]

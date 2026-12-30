@@ -44,6 +44,8 @@ describe('gpu-approval', () => {
     'python scripts/vast/rulz_remote.py ssh -- python -m rulztrainer.train c.yaml',
     'ssh -p 22 root@host "cd /workspace && python -m mqo run job.json"',
     'accelerate launch train.py',
+    'python -I -u -X utf8 apps/rulz-video-upscaler/engine/service.py --work w --wangp WanGP --config c --models m --loras l',
+    'cd apps/rulz-video-upscaler/engine && python service.py --work=w --wangp=WanGP < render.txt',
     "curl -s http://127.0.0.1:8188/prompt -d @w.json"
   ])('asks before: %s', (command) => expect(gpu(command)).toBe('ask'))
 
@@ -58,6 +60,8 @@ describe('gpu-approval', () => {
     'echo ok # vastai create instance 1',
     'python -m mqo run job.json --dry-run',
     'python -m mqo inspect model.safetensors',
+    'python apps/rulz-video-upscaler/engine/service.py --work w',
+    'python -m pytest -q apps/rulz-video-upscaler/engine/tests',
     'python -m pytest tests/test_vast.py',
     'python scripts/vast/rulz_remote.py status',
     'python scripts/vast/rulz_fleet.py queue',
@@ -67,6 +71,7 @@ describe('gpu-approval', () => {
   it('reads PowerShell', () => {
     expect(gpu("& 'C:\\venv\\Scripts\\python.exe' -m mqo run job.json", 'PowerShell')).toBe('ask')
     expect(gpu('Start-Process python -ArgumentList "-m","mqo","run","job.json"', 'PowerShell')).toBe('ask')
+    expect(gpu("& 'D:\\RulZ\\python.exe' -u C:\\app\\engine\\service.py --work w --wangp D:\\RulZ\\WanGP", 'PowerShell')).toBe('ask')
     expect(gpu('Get-Content C:\\ai\\job.json; python -m mqo inspect C:\\ai\\m.safetensors', 'PowerShell')).toBe('none')
   })
 })

@@ -77,9 +77,9 @@ git push origin image-organizer-v1.3.0
 The tag prefixes are `rulz-trainer-v`, `music-trainer-v`, `llm-trainer-v`, `trainer-optimizer-v`, `training-captioner-v`,
 `image-preparer-v`, `hf-manager-v`, `model-library-v`, `image-organizer-v`, `image-tournament-v`,
 `rulz-image-crawler-v`, `image-grid-v`, `pose-match-v`, `clip-extractor-v`, `llm-suite-v`, `coding-agent-v`, `comfyui-launcher-v`,
-`model-merger-v`, `rulz-studio-v` (RulZ Render), `file-manager-v`, `workflow-to-bucket-v`, `quantization-optimizer-v`,
-`coding-agent-android-v`, `writer-android-v`, `studio-android-v` and `comfyui-android-remote-v`. The launcher's own releases use plain `v1.2.3`
-tags and are the only ones marked *Latest*.
+`model-merger-v`, `rulz-studio-v` (RulZ Render), `file-manager-v`, `rulz-video-upscaler-v`, `workflow-to-bucket-v`,
+`quantization-optimizer-v`, `coding-agent-android-v`, `writer-android-v`, `studio-android-v` and
+`comfyui-android-remote-v`. The launcher's own releases use plain `v1.2.3` tags and are the only ones marked *Latest*.
 
 - **Push app tags one at a time.** GitHub starts no workflow for any of them when more than three tags arrive in one
   push.
@@ -165,6 +165,7 @@ README into `catalog/` and add 2–4 screenshots.
    apps in the *plan* job, an entry in the *Describe the app* step (`kind` is `source`, `python`, `dotnet`,
    `electron` or `android`) and, if the version is not read from a `package.json`, a line in *Read the version in the
    source*. A source app goes in `app-branches.yml` too.
+   The app's id must not start with `v`: a tag that starts with `v` is taken for the launcher's.
 4. Add it to `tools/sync_catalog.py` (and `tools/make_app_icons.py`, which makes its icon), then run
    `npm run sync-catalog` to copy its README, README images and icon into `catalog/<id>/`.
 5. Put 2–4 screenshots in `catalog/<id>/screenshots/` (`01-…` is the card thumbnail).

@@ -30,6 +30,8 @@ function pythonReason(run) {
     return ['start', 'test-start', 'continue'].includes(verb) || (verb === 'queue' && ['add', 'resume'].includes(action)) ? QUEUE : ''
   }
   if (/(^|\/)(spikes\/gpu\/[^/]+|scripts\/bench\w*)\.py$/.test(path)) return RUN
+  // Video Upscaler's engine. Without a WanGP folder it can only look at videos.
+  if (file === 'service.py' && run.args.some((a) => /^--wangp(=|$)/.test(a))) return RUN
   // rulztrainer/train.py is the module rulztrainer.train
   const module = run.module ?? path.replace(/\.py$/, '').split('/').slice(-2).join('.')
   const uses = Object.hasOwn(MODULES, module) && MODULES[module]

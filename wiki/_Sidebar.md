@@ -396,3 +396,12 @@
 [README (full reference)](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/blob/main/apps/rulz-simple-video-clip-extractor/README.md#readme)
 
 </details>
+
+<details>
+<summary>RulZ Video Upscaler</summary>
+
+- [[Overview|Video-Upscaler]]
+
+[README (full reference)](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/blob/main/apps/rulz-video-upscaler/README.md#readme)
+
+</details>
