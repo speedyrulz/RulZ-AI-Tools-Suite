@@ -369,7 +369,7 @@ class RunController(
 
     private fun setValues(changes: Map<ValueKey, JsonElement>) {
         val workflow = base ?: return
-        withdrawUndo()
+        if (changes.isNotEmpty()) withdrawUndo() // a run that moves no seed on changes nothing
         for ((key, value) in changes) {
             val serverValue = WorkflowEditor.valueOf(workflow, key) ?: JsonNull
             if (value == serverValue) stored.remove(key)

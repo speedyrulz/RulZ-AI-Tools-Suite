@@ -144,15 +144,17 @@ fun RunScreen(vm: AppViewModel, path: String) {
         val open = rememberSaveable(path, saver = listSaver(save = { it.toList() }, restore = { it.toMutableStateList() })) { mutableStateListOf<String>() }
         // What just happened is said below the live card, which may be far above where the user is.
         val list = rememberLazyListState()
-        val messages = listOfNotNull(state.info, state.queueError, state.notice)
+        val messages = listOfNotNull(state.queueError?.let { "queueError" to it }, state.notice?.let { "notice" to it }, state.info?.let { "info" to it })
         var seen by rememberSaveable(path) { mutableStateOf(ArrayList<String>()) }
         LaunchedEffect(messages) {
-            val new = messages.any { it !in seen }
-            seen = ArrayList(messages)
-            if (new) {
+            val new = messages.firstOrNull { it.second !in seen }?.first
+            seen = ArrayList(messages.map { it.second })
+            if (new != null) {
                 withFrameNanos {} // the list takes the new item in first
                 // Not when it is already in sight: that would push the live card away for nothing.
-                if (list.layoutInfo.visibleItemsInfo.none { it.index == 1 }) list.animateScrollToItem(1)
+                if (list.layoutInfo.visibleItemsInfo.none { it.key == new }) {
+                    list.animateScrollToItem(messageRow(new, state, shared = shared.isNotEmpty() && state.layout != null))
+                }
             }
         }
         // The window is not resized for the keyboard (edge to edge), so the list makes room itself;
@@ -480,3 +482,11 @@ private fun Warnings(warnings: List<ConversionIssue>) {
         if (open) for (w in warnings) Text("• ${w.message}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
+
+/** Where the card with this key is in the run screen's list: the cards above it are only there when they have something to say. */
+internal fun messageRow(key: String, state: RunUiState, shared: Boolean): Int =
+    listOf(
+        "live" to true, "info" to (state.info != null), "shared" to shared, "loading" to state.loading,
+        "loadError" to (state.loadError != null), "problems" to state.problems.isNotEmpty(),
+        "queueError" to (state.queueError != null), "uploading" to (state.uploading != null), "notice" to (state.notice != null),
+    ).filter { it.second }.indexOfFirst { it.first == key }.coerceAtLeast(0)

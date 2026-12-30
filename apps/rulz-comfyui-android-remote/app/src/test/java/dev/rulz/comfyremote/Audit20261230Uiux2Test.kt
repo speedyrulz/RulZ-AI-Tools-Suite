@@ -8,6 +8,7 @@ import dev.rulz.comfy.client.jsonObjectOf
 import dev.rulz.comfy.core.ServerAddress
 import dev.rulz.comfyremote.ui.asksBeforeCancel
 import dev.rulz.comfyremote.ui.galleryFooter
+import dev.rulz.comfyremote.ui.messageRow
 import dev.rulz.comfyremote.ui.nothingToPick
 import dev.rulz.comfyremote.ui.previewFrames
 import dev.rulz.comfyremote.ui.searchFiles
@@ -147,6 +148,29 @@ class Audit20261230Uiux2Test {
         assertFalse(controller.state.value.canUndo, "undo would throw away what was just typed")
         withContext(main) { controller.undo() }
         assertEquals(listOf("typed.safetensors"), values(controller.state.value))
+    }
+
+    @Test
+    fun aRunThatChangesNoValueKeepsTheUndo() = runBlocking {
+        val controller = open()
+        controller.type("b.safetensors")
+        withContext(main) { controller.resetAll() }
+        withContext(main) { controller.run() }
+        controller.until { !it.queueing && it.runs.size == 1 }
+        assertTrue(controller.state.value.canUndo)
+        withContext(main) { controller.undo() }
+        assertEquals(listOf("b.safetensors"), values(controller.state.value))
+    }
+
+    @Test
+    fun aNewMessageIsFoundBelowTheOtherCards() {
+        val state = RunUiState(loading = false, info = "All values are back.", queueError = "Refused", uploading = "Uploading", notice = "Upload failed")
+        // The live card is 0, what changed is 1.
+        assertEquals(1, messageRow("info", state, shared = false))
+        assertEquals(2, messageRow("queueError", state, shared = false))
+        assertEquals(3, messageRow("queueError", state, shared = true))
+        assertEquals(4, messageRow("notice", state, shared = false))
+        assertEquals(1, messageRow("notice", RunUiState(loading = false, notice = "Upload failed"), shared = false))
     }
 
     @Test
