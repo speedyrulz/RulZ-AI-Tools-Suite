@@ -368,12 +368,14 @@ class Captions:
         """The lines about captions for the message at the end, each starting on a new line."""
         lines = []
         if self.copied:
-            lines.append(f"Copied {self.copied} caption file(s) with them.")
+            lines.append(f"Copied {self.copied} caption file{'' if self.copied == 1 else 's'} too.")
         if self.kept:
-            lines.append(f"Kept {self.kept} caption file(s) already in the folder.")
+            lines.append(f"Kept {self.kept} caption file{'' if self.kept == 1 else 's'} already in the folder.")
         if self.left:
-            lines.append(f"{self.left} picture(s) had no caption of their own; a caption file with their name was "
-                         "already in the folder and was left as it is.")
+            lines.append("1 picture had no caption of its own; a caption file with its name was already in the "
+                         "folder and was left as it is." if self.left == 1 else
+                         f"{self.left} pictures had no caption of their own; caption files with their names were "
+                         "already in the folder and were left as they are.")
         return "".join("\n" + line for line in lines)
 
 

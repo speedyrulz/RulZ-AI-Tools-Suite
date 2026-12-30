@@ -59,7 +59,7 @@ export function SelfUpdateDialog() {
             <Loader2 className="size-4 animate-spin text-accent" />
             {progress < 1 ? 'Downloading the update…' : 'Installing. The launcher will close and reopen.'}
           </p>
-          <ProgressBar value={progress < 1 ? progress : null} />
+          <ProgressBar value={progress < 1 ? progress : null} label={progress < 1 ? 'Downloading the update' : 'Installing the update'} />
         </div>
       ) : (
         <div className="space-y-3 text-[13px] text-muted">

@@ -157,7 +157,7 @@ export function EntryEditor({ entryId }: { entryId: string }) {
           onChange={(body) => write({ body })}
         />
       </div>
-      <HistoryDialog path={path} open={historyOpen} onOpenChange={setHistoryOpen} />
+      <HistoryDialog path={path} name={`“${entry.name}”`} open={historyOpen} onOpenChange={setHistoryOpen} />
     </div>
   )
 }

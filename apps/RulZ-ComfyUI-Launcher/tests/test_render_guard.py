@@ -1509,7 +1509,7 @@ def test_a_name_in_the_close_box_is_not_read_as_html(rig, monkeypatch):
     r.read(a, True)
     box = CloseBox(monkeypatch)
     r.w.close()
-    assert "'<b>A</b><br>' is rendering" in box.text and "job.\n\nInstances" in box.text
+    assert "'<b>A</b><br>' is rendering" in box.text and "job.\n\nServers" in box.text
     plain = Qt.TextFormat.PlainText
     assert box.formats["qt_msgbox_label"] == plain and box.formats["qt_msgbox_informativelabel"] == plain
 
@@ -1521,7 +1521,7 @@ def test_the_close_box_without_anything_to_lose_is_as_before(rig, monkeypatch):
     r.w._tray = Tray()
     box = CloseBox(monkeypatch)
     r.w.close()
-    assert box.text == "Instances belong to the launcher: they stop when it exits."
+    assert box.text == "Servers belong to the launcher: they stop when it exits."
     assert box.default is None
 
 

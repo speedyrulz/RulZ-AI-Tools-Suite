@@ -1,7 +1,7 @@
 import { ChevronDown, Clapperboard, Images, Camera, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { VIDEO_MAX_SECONDS, VIDEO_MIN_SECONDS } from '@shared/video'
-import { Card, Chip, EmptyState, NumberInput, ProgressBar, Segmented } from '../components/controls'
+import { Card, Chip, EmptyState, NumberInput, ProgressBar, Segmented, runningPercent } from '../components/controls'
 import { CardChoice, LoadingNote, LoraStack, SeedField, StartBar } from '../components/CreateParts'
 import { GalleryGrid, Thumb } from '../components/Pictures'
 import { TabPage } from '../components/TabPage'
@@ -42,7 +42,7 @@ function GalleryPicker({ open, onOpenChange }: { open: boolean; onOpenChange: (o
     if (open && !loaded) void reload()
   }, [open, loaded, reload])
   return (
-    <Sheet open={open} onOpenChange={onOpenChange} title="Pick a picture from the Gallery" description={total ? `${total} pictures` : undefined} full>
+    <Sheet open={open} onOpenChange={onOpenChange} title="Pick a picture from the Gallery" description={total ? `${total} ${total === 1 ? 'picture' : 'pictures'}` : undefined} full>
       <GalleryGrid
         store={usePicker}
         onOpen={(item) => {
@@ -88,7 +88,7 @@ function StartFrameCard() {
         )}
         {uploading !== null && (
           <div className="space-y-1">
-            <ProgressBar value={uploading} />
+            <ProgressBar value={uploading} label="Sending the photo" />
             <p className="text-[12px] text-faint">Sending the photo to the computer…</p>
           </div>
         )}
@@ -301,7 +301,7 @@ export function Video() {
             checks={checks}
             gpu={form.gpu}
             blocker={blocker}
-            busyText={uploading !== null ? `Sending the photo… ${Math.round(uploading * 100)}%` : null}
+            busyText={uploading !== null ? `Sending the photo… ${runningPercent(uploading)}%` : null}
             submitting={submitting}
             onStart={() => void start()}
             icon={<Clapperboard size={17} />}

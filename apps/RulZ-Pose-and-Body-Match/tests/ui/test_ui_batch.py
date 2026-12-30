@@ -311,6 +311,7 @@ def test_after_the_library_or_the_list_changes_no_row_is_matched_again(qapp, rea
     assert batch.list.menu is None
     del forgotten[:]
     batch.clear_button.click()
+    batch.discard_dialog.confirm_button.click()  # the picks were not saved
     assert forgotten and not batch.list.batch.items and batch.summary.isHidden()
 
 
@@ -507,8 +508,9 @@ def test_closing_the_app_stops_it_at_once(qapp, ready, tmp_path):
     engine.step(1)
     pump(qapp, engine.waiting_for(2), what="the second image")
     engine.step(10)
+    assert not window.close()  # it asks first (2026-12-30): the unsaved matches would be lost
     start = time.monotonic()
-    window.close()
+    window.quit_dialog.confirm_button.click()
     assert time.monotonic() - start < 5
     assert not batch.isVisible() and not window.host._engine_thread.is_alive()
     rows = [item.row for item in batch.list.batch.items]
@@ -728,6 +730,7 @@ def test_rows_not_reached_are_short(qapp, ready, tmp_path):
     assert batch.list.batch.items[3].row is None
     assert view.visualRect(view.batch.index(3)).height() < full
     batch.start_button.click()  # and full again in the next batch
+    batch.discard_dialog.confirm_button.click()  # the finished rows' picks were not saved
     assert not any(item.unreached for item in view.batch.items)
     engine.step(10)
     finished(qapp, batch)
@@ -826,6 +829,7 @@ def test_with_grouping_on_a_row_has_no_two_similar_matches(qapp, ready, tmp_path
     window.controls.search.limit_slider.setValue(90)
     assert (batch.batch_settings().group, batch.batch_settings().group_limit) == (True, 90.0)
     batch.start_button.click()
+    batch.discard_dialog.confirm_button.click()  # the first batch's picks were not saved
     finished(qapp, batch)
     assert bursts() == 1
 
@@ -883,6 +887,7 @@ def test_after_results_start_is_called_start_again(qapp, ready, tmp_path):
     assert batch.start_hint.isVisible()
     assert batch.start_hint.text() == "Start again matches every image anew and picks every match."
     batch.clear_button.click()
+    batch.discard_dialog.confirm_button.click()  # the picks were not saved
     assert batch.start_button.text() == "Start" and batch.start_hint.text() == "Add images to match."
 
 
@@ -1054,4 +1059,5 @@ def test_clear_drops_the_input_pictures(qapp, ready, tmp_path):
     batch = run_batch(qapp, window, images(tmp_path, 2))
     pump(qapp, lambda: len(batch.list.inputs) > 0, what="an input's picture")
     batch.clear_button.click()
+    batch.discard_dialog.confirm_button.click()  # the picks were not saved
     assert len(batch.list.inputs) == 0

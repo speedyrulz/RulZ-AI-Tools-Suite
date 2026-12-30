@@ -152,7 +152,7 @@ export function ReadyScreen() {
               Scene settings
             </Button>
               <Button className="w-full" variant="ghost" disabled={!ready.ready || !ready.start} onClick={startWriting}>
-              Write in the Editor instead
+              Use the Write tab instead
             </Button>
           </>
         ) : (

@@ -290,6 +290,71 @@ FOCUS_CSS = r'''
 }
 '''
 
+# Fixes to what both looks share (audit of 30 December 2026). A sheet of its own, as FOCUS_CSS, so CSS stays the one the
+# old look had.
+FIXES_CSS = r'''
+:root { --rz-accent-dis-bg: #5c0a0f; --rz-accent-dis-fg: #f0b4b7; }
+body.body--light { --rz-accent-dis-bg: #f7c1c4; --rz-accent-dis-fg: #7d1017; }
+/* Quasar fades the tab that is not picked: its grey text then has less than 4.5:1 on white. */
+.rz-tabs .q-tab { opacity: 1; }
+/* A long repo name takes lines of its own instead of pushing every row's buttons off the table. */
+.rz-repo-name { display: inline-block; width: max-content; max-width: 24ch; min-width: 14ch; white-space: normal;
+  overflow-wrap: anywhere; }
+@layer theme {
+  /* White on the guide's green and amber is under 2:1. */
+  .q-notification.bg-positive, .q-badge.bg-positive, .q-notification.bg-warning, .q-btn.bg-warning {
+    color: #0c0c0e !important;
+  }
+  /* A main button that cannot be pressed yet has its own colours; it does not fade. */
+  .q-btn.bg-primary.disabled:not(.q-btn--flat):not(.q-btn--outline),
+  .q-btn.bg-primary:disabled:not(.q-btn--flat):not(.q-btn--outline) {
+    opacity: 1 !important; background: var(--rz-accent-dis-bg) !important; color: var(--rz-accent-dis-fg) !important;
+  }
+  /* Dark: the red button gets darker under the mouse (86% of the red over the page), so its white text stays clear. */
+  body.body--dark:not(.rz-new) .q-btn.bg-primary:not(.q-btn--flat):not(.q-btn--outline):not(.disabled):not(.q-btn-group .q-btn):hover {
+    background: #cd010c !important;
+  }
+}
+/* Under 1024px the header's page buttons show their icon only, so that the vast.ai page stays one click away. */
+@media (max-width: 1023px) {
+  @layer theme { .q-btn.rz-nav-btn .block { display: none !important; } }
+  .q-btn.rz-nav-btn { padding: 4px 8px; }
+  .q-btn.rz-nav-btn .q-icon { margin-right: 0; }
+}
+/* Nothing makes a page scroll sideways: a long path or token address breaks, and on a phone-wide window the rows that
+   did not fit get narrower or take a second line. */
+.rz-breaks, .rz-breaks code { overflow-wrap: anywhere; }
+@media (max-width: 599px) {
+  .rz-kind-toggle:not(.rz-type-chips) .q-btn { padding-left: 8px; padding-right: 8px; }
+  .row.rz-repo-actions { max-width: 100%; min-width: 0; }
+  .row.rz-repo-actions > .q-select { min-width: 0; flex-shrink: 1; }
+  .row.rz-prompt-head { flex-wrap: wrap; }
+}
+'''
+
+
+# A dialog here is deleted as soon as it is answered, before Quasar can give the keyboard focus back to what opened it:
+# the focus fell to the top of the page. This gives it back when a dialog leaves the page.
+FOCUS_BACK_HEAD = """<script>
+(() => {
+  let last = null;
+  const openers = new WeakMap();
+  const box = (n) => n.nodeType === 1 && n.id.startsWith("q-portal--dialog");
+  document.addEventListener("focusin", (e) => { last = e.target; });
+  document.addEventListener("pointerdown", (e) => {  // clicked: only what has the focus already gets no focusin
+    const at = document.activeElement;
+    last = at && at !== document.body && at.contains(e.target) ? at : null;
+  }, true);
+  document.addEventListener("DOMContentLoaded", () => new MutationObserver((changes) => changes.forEach((c) => {
+    c.addedNodes.forEach((n) => { if (box(n) && !n.contains(last)) openers.set(n, last); });
+    c.removedNodes.forEach((n) => {
+      const opener = box(n) && openers.get(n);
+      if (opener?.isConnected && document.activeElement === document.body) opener.focus({ preventScroll: true });
+    });
+  })).observe(document.body, { childList: true }));
+})();
+</script>"""
+
 
 def setup() -> None:
     """Once per process, before the first page: the logo files, the brand colors and the stylesheet."""
@@ -298,6 +363,10 @@ def setup() -> None:
                positive='#4ade80', negative='#ff5a5f', info='#3F3F46', warning='#fbbf24')
     ui.add_css(CSS, shared=True)
     ui.add_css(FOCUS_CSS, shared=True)
+    ui.add_css(FIXES_CSS, shared=True)
+    # A screen reader set to another language reads the English pages with the wrong voice without this.
+    ui.add_head_html('<script>document.documentElement.lang = "en"</script>', shared=True)
+    ui.add_head_html(FOCUS_BACK_HEAD, shared=True)
 
 
 def saved_dark() -> bool | None:

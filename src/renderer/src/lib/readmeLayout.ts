@@ -23,12 +23,15 @@ export function layOutInParts(md: HTMLElement): () => void {
   return () => cancelIdleCallback(idle)
 }
 
+/** Slides there, or jumps when Windows' "Animation effects" switch is off. */
+export const scrollBehavior = (): ScrollBehavior => (globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth')
+
 /** Scrolls to the heading (or anything else) with this id in the README inside `box`. False when it is not there. */
 export function scrollToId(box: HTMLElement | null, id: string): boolean {
   const target = box?.querySelector(`.md [id="${CSS.escape(id)}"]`)
   if (!target) return false
   // (with guessed heights on the way it would end beside the target)
   target.closest('.md')?.classList.remove(IN_PARTS)
-  target.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  target.scrollIntoView({ behavior: scrollBehavior(), block: 'start' })
   return true
 }

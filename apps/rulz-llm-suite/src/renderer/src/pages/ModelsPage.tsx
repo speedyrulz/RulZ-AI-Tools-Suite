@@ -55,6 +55,8 @@ export function ModelsPage() {
   const [benchId, setBenchId] = useState<string | null>(null)
   // Set by "Edit label…": the details panel opens with the label's name field focused.
   const [labelFocus, setLabelFocus] = useState(0)
+  // The row to focus when the benchmark view has closed.
+  const returnTo = useRef<string | null>(null)
   const updates = useModelUpdates((s) => s.report)
   const checkUpdates = useModelUpdates((s) => s.check)
   useEffect(() => void useModelUpdates.getState().init(), [])
@@ -89,19 +91,21 @@ export function ModelsPage() {
   }
 
   const benchModel = benchId ? models.find((m) => m.id === benchId) : undefined
-  if (benchModel) return <BenchmarkView key={benchModel.id} model={benchModel} onBack={() => setBenchId(null)} />
+  if (benchModel) return <BenchmarkView key={benchModel.id} model={benchModel} onBack={() => ((returnTo.current = benchModel.id), setBenchId(null))} />
 
   return (
     <div className="flex h-full">
       <div className="flex min-w-0 flex-1 flex-col">
-        <div className="flex items-center gap-3 border-b border-border px-6 py-4">
-          <div className="min-w-0 flex-1">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-border px-6 py-4">
+          {/* The buttons go to a second line before the title has less than this. */}
+          <div className="min-w-64 flex-1">
             <h1 className="font-[family-name:var(--font-display)] text-base font-semibold">My Models</h1>
             <div className="truncate text-xs text-muted">
               {updateCount > 0 && <span className="text-accent-text">{updateCount} update{updateCount === 1 ? '' : 's'} on Hugging Face · </span>}
               {localModels.length} models · {formatBytes(totalSize)}{models.length - cloudCount > localModels.length ? ` · ${models.length - cloudCount - localModels.length} on vast.ai` : ''}{cloudCount > 0 ? ` · ${cloudCount} at OpenRouter` : ''} · <span className="font-mono">{settings?.modelsDir}</span>
             </div>
           </div>
+          <div className="flex flex-wrap items-center justify-end gap-2">
           <Button size="sm" onClick={() => settings && void openFolder(settings.modelsDir)}>
             <FolderOpen size={14} /> Open folder
           </Button>
@@ -131,6 +135,7 @@ export function ModelsPage() {
           <Button size="sm" onClick={() => void doRescan()} disabled={scanning}>
             <RefreshCw size={14} className={scanning ? 'animate-spin' : undefined} /> Rescan
           </Button>
+          </div>
         </div>
 
         <div className="flex items-center gap-3 px-6 py-3">
@@ -144,6 +149,7 @@ export function ModelsPage() {
               <button
                 key={k}
                 onClick={() => setSort(k)}
+                aria-pressed={sort === k}
                 className={cn('rounded px-2 py-1 capitalize', sort === k ? 'bg-hover text-text' : 'hover:text-text')}
               >
                 {k}
@@ -169,7 +175,8 @@ export function ModelsPage() {
           ) : models.length === 0 ? (
             <div className="py-16 text-center text-sm text-muted">No .gguf or .basalt models found in this folder.</div>
           ) : (
-            <table className="w-full table-fixed border-separate border-spacing-0 text-[13px]">
+            /* The fixed columns take 560px: narrower than this the model names had no room at all, so the table scrolls. */
+            <table className="w-full min-w-[740px] table-fixed border-separate border-spacing-0 text-[13px]">
               <thead className="sticky top-0 z-10 bg-bg text-left text-xs text-faint">
                 <tr>
                   <th className="border-b border-border py-2 pl-3 font-medium">Model</th>
@@ -243,6 +250,11 @@ export function ModelsPage() {
                       </tr>
                     )}
                     <tr
+                      ref={(el) => {
+                        if (!el || returnTo.current !== m.id) return
+                        returnTo.current = null
+                        el.focus()
+                      }}
                       onClick={() => setSelectedId(m.id)}
                       // Keyboard: Tab reaches each row, Enter or Space opens its details (the mouse does it with a click).
                       tabIndex={0}
@@ -325,6 +337,7 @@ export function ModelsPage() {
                               {
                                 label: label ? 'Edit label…' : 'Add a label…',
                                 icon: <Tag size={13} />,
+                                takesFocus: true,
                                 onSelect: () => {
                                   setSelectedId(m.id)
                                   setLabelFocus((n) => n + 1)
@@ -332,11 +345,11 @@ export function ModelsPage() {
                               },
                               ...(!m.remote && !m.cloud
                                 ? ([
-                                    { label: 'Benchmark load settings…', icon: <Gauge size={13} />, onSelect: () => setBenchId(m.id), disabled: !!m.error },
-                                    ...(isLlamaModel(m) ? [{ label: 'Quantize…', icon: <Minimize2 size={13} />, onSelect: () => setQuantize({ modelId: m.id }), disabled: !!m.error }] : []),
+                                    { label: 'Benchmark load settings…', icon: <Gauge size={13} />, onSelect: () => setBenchId(m.id), disabled: !!m.error, takesFocus: true },
+                                    ...(isLlamaModel(m) ? [{ label: 'Quantize…', takesFocus: true, icon: <Minimize2 size={13} />, onSelect: () => setQuantize({ modelId: m.id }), disabled: !!m.error }] : []),
                                     { label: 'Show in Explorer', icon: <FolderOpen size={13} />, onSelect: () => void invoke('shell:showItem', m.path) },
                                     'sep',
-                                    { label: 'Move to Recycle Bin…', icon: <Trash2 size={13} />, onSelect: () => setTrashTarget(m), danger: true }
+                                    { label: 'Move to Recycle Bin…', takesFocus: true, icon: <Trash2 size={13} />, onSelect: () => setTrashTarget(m), danger: true }
                                   ] satisfies (MenuItem | 'sep')[])
                                 : [])
                             ]}
@@ -355,14 +368,14 @@ export function ModelsPage() {
       </div>
 
       {selected && (
-        <ModelDetails key={selected.id} model={selected} focusLabel={labelFocus} onClose={() => setSelectedId(null)} onBenchmark={() => setBenchId(selected.id)} />
+        <ModelDetails key={selected.id} model={selected} focusLabel={labelFocus} onLabelFocused={() => setLabelFocus(0)} onClose={() => setSelectedId(null)} onBenchmark={() => setBenchId(selected.id)} />
       )}
 
       <Dialog
         open={!!trashTarget}
         onOpenChange={(o) => !o && setTrashTarget(null)}
         title="Move model to the Recycle Bin?"
-        description={trashTarget ? `${trashTarget.files.length} file(s), ${formatBytes(trashTarget.sizeBytes)}. You can restore them from the Recycle Bin.` : undefined}
+        description={trashTarget ? `${trashTarget.files.length === 1 ? '1 file' : `${trashTarget.files.length} files`}, ${formatBytes(trashTarget.sizeBytes)}. You can restore ${trashTarget.files.length === 1 ? 'it' : 'them'} from the Recycle Bin.` : undefined}
         footer={
           <>
             <Button variant="ghost" onClick={() => setTrashTarget(null)}>
@@ -436,7 +449,7 @@ function AdaptersSection({ adapters, models, onTrash }: { adapters: AdapterEntry
       <h2 id="adapters-heading" className="mb-2 font-[family-name:var(--font-display)] text-[13px] font-semibold">
         Adapters <span className="font-normal text-faint tabular-nums">· {adapters.length}</span>
       </h2>
-      <table className="w-full table-fixed border-separate border-spacing-0 text-[13px]">
+      <table className="w-full min-w-[640px] table-fixed border-separate border-spacing-0 text-[13px]">
         <thead className="text-left text-xs text-faint">
           <tr>
             <th className="border-b border-border py-2 pl-3 font-medium">Adapter</th>
@@ -484,7 +497,7 @@ function AdaptersSection({ adapters, models, onTrash }: { adapters: AdapterEntry
   )
 }
 
-function ModelDetails({ model, focusLabel, onClose, onBenchmark }: { model: ModelEntry; focusLabel: number; onClose: () => void; onBenchmark: () => void }) {
+function ModelDetails({ model, focusLabel, onLabelFocused, onClose, onBenchmark }: { model: ModelEntry; focusLabel: number; onLabelFocused: () => void; onClose: () => void; onBenchmark: () => void }) {
   const settings = useApp((s) => s.settings)
   const label = useModels((s) => labelOf(s.labels, model.id))
   const labelRef = useRef<HTMLInputElement>(null)
@@ -492,6 +505,8 @@ function ModelDetails({ model, focusLabel, onClose, onBenchmark }: { model: Mode
     if (!focusLabel) return
     labelRef.current?.scrollIntoView({ block: 'nearest' })
     labelRef.current?.focus()
+    // Asked for once: choosing another model later leaves the focus where it is.
+    onLabelFocused()
   }, [focusLabel])
   const [config, setConfig] = useState<LoadConfig | null>(null)
   const [custom, setCustom] = useState(false)

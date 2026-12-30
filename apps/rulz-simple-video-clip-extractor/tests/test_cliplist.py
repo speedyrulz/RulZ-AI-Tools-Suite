@@ -724,7 +724,7 @@ def test_export_list_runs_in_the_background_and_holds_the_other_exports(window, 
         settings().remove("output_dir")
 
 
-def test_the_status_bar_cancel_and_closing_the_app_stop_a_batch(clip, tmp_path, fake_jobs):
+def test_the_status_bar_cancel_and_closing_the_app_stop_a_batch(clip, tmp_path, fake_jobs, monkeypatch):
     from simplecut.app import MainWindow
     w = MainWindow()
     try:
@@ -744,6 +744,7 @@ def test_the_status_bar_cancel_and_closing_the_app_stop_a_batch(clip, tmp_path, 
         w.export_list()
         assert w.batch.running
     finally:
+        monkeypatch.setattr(QMessageBox, "question", staticmethod(lambda *a, **k: QMessageBox.Yes))  # "Quit and stop?"
         w.close()                                            # closing cancels and leaves the list for next time
         w.deleteLater()
         APP.processEvents()

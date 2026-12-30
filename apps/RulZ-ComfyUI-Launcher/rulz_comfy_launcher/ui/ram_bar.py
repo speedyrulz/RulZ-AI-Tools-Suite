@@ -78,8 +78,8 @@ class RamBar(QWidget):
             self._text.setText("no reading")
             self._bar.setVisible(False)
             self.setToolTip("No reading yet.\n" + (
-                "Read from /proc/meminfo inside WSL while an instance is active." if self._wsl
-                else "Read from Windows while an instance is active."))
+                "Read from /proc/meminfo inside WSL while a server is running." if self._wsl
+                else "Read from Windows while a server is running."))
         else:
             if self._stale:
                 text_token, bar_token = "faint", "faint"

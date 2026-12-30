@@ -196,15 +196,15 @@ function MachineTable({
         <p className="text-sm text-muted">{empty}</p>
       ) : (
         <table className="w-full table-fixed text-[12px]">
-          <thead className="text-left text-[10.5px] tracking-wide text-faint uppercase">
+          <thead className="text-left text-xs tracking-wide text-faint uppercase">
             <tr>
-              <th className="w-24 py-1.5 font-medium">Machine</th>
-              <th className="w-32 py-1.5 font-medium">GPU</th>
+              <th className="w-20 py-1.5 font-medium">Machine</th>
+              <th className="w-28 py-1.5 font-medium">GPU</th>
               {showPrice && <th className="w-20 py-1.5 font-medium">$/hour seen</th>}
               <th className="py-1.5 font-medium">Note</th>
-              <th className="w-24 py-1.5 font-medium">Added</th>
-              <th className="w-32 py-1.5 font-medium">By</th>
-              <th className="w-32" />
+              <th className="w-22 py-1.5 font-medium">Added</th>
+              <th className="w-24 py-1.5 font-medium">By</th>
+              <th className="w-28" />
             </tr>
           </thead>
           <tbody>
@@ -219,7 +219,9 @@ function MachineTable({
                   {m.note || '—'}
                 </td>
                 <td className="tabular-nums">{dateOf(m.added)}</td>
-                <td className="truncate pr-2">{ignoredAppName(m.app)}</td>
+                <td className="truncate pr-2" title={ignoredAppName(m.app)}>
+                  {ignoredAppName(m.app)}
+                </td>
                 <td className="py-1 text-right">
                   <Button size="sm" variant="ghost" disabled={busy === `${prefix}${m.machineId}`} onClick={() => onAction(m)}>
                     {action}

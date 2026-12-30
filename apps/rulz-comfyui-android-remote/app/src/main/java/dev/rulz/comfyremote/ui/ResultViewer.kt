@@ -21,6 +21,19 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.border
+import androidx.compose.foundation.focusable
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -146,7 +159,7 @@ fun ResultViewer(vm: AppViewModel, items: List<ResultItem>, start: Int, onClose:
                         when (item) {
                             is ResultItem.Media -> item.output.file.filename
                             is ResultItem.Compare -> "Before / after · drag the line"
-                            is ResultItem.Text -> "Text from node ${item.nodeId}"
+                            is ResultItem.Text -> "Text result"
                         },
                         color = Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
@@ -186,12 +199,12 @@ fun ResultTile(loader: ImageLoader?, item: ResultItem, maxPx: Int, modifier: Mod
         else -> {
             val label =
                 when (item) {
-                    is ResultItem.Media -> (if (item.output.kind == JobOutput.File.Kind.VIDEO) "▶ " else if (item.output.kind == JobOutput.File.Kind.AUDIO) "♪ " else "") + item.output.file.filename
-                    is ResultItem.Text -> item.text
-                    is ResultItem.Compare -> ""
+                    is ResultItem.Media -> mediaLabel(item.output.kind, item.output.file.filename)
+                    is ResultItem.Text -> TileLabel(item.text)
+                    is ResultItem.Compare -> TileLabel("")
                 }
             Box(modifier.background(MaterialTheme.colorScheme.secondaryContainer), contentAlignment = Alignment.Center) {
-                Text(label, style = MaterialTheme.typography.labelSmall, maxLines = 4, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(6.dp))
+                TileText(label, Modifier.padding(6.dp))
             }
         }
     }
@@ -268,8 +281,30 @@ private fun ZoomableImage(loader: ImageLoader?, file: OutputFile) {
 @Composable
 fun CompareView(loader: ImageLoader?, before: OutputFile, after: OutputFile, modifier: Modifier = Modifier) {
     var fraction by rememberSaveable { mutableFloatStateOf(0.5f) }
+    var focused by remember { mutableStateOf(false) }
     Box(
         modifier
+            // The line for a keyboard, a switch or a screen reader, which cannot drag.
+            .semantics {
+                contentDescription = "Before and after divider"
+                progressBarRangeInfo = ProgressBarRangeInfo(fraction, 0f..1f)
+                setProgress {
+                    fraction = it.coerceIn(0f, 1f)
+                    true
+                }
+            }
+            .onFocusChanged { focused = it.isFocused }
+            .onKeyEvent { event ->
+                val step = when (event.key) {
+                    Key.DirectionLeft -> -0.05f
+                    Key.DirectionRight -> 0.05f
+                    else -> return@onKeyEvent false
+                }
+                if (event.type == KeyEventType.KeyDown) fraction = (fraction + step).coerceIn(0f, 1f)
+                true
+            }
+            .border(2.dp, if (focused) MaterialTheme.colorScheme.primary else Color.Transparent)
+            .focusable()
             .pointerInput(Unit) { detectTapGestures { fraction = (it.x / size.width).coerceIn(0f, 1f) } }
             .pointerInput(Unit) {
                 detectHorizontalDragGestures { change, _ ->

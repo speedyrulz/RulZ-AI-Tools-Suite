@@ -15,13 +15,17 @@ from ..scanner import unparked
 from . import dialogs, theme
 from .bgquery import BackgroundQuery
 from .birthday import BornLine, add_ages, edit_birthday
-from .common import (SelectionBar, Segmented, button, button_text, circle_pixmap, ctx_items, face_image, h_scroll,
-                     label, menu_action, month_sections, only_tiles, open_default, photo_tile, plural,
+from .common import (SelectionBar, Segmented, TitleButton, alt_left_goes_back, back_key, button, button_text,
+                     circle_pixmap, ctx_items, face_image, h_scroll, label, menu_action, month_sections, only_tiles,
+                     open_default, photo_tile, plural,
                      show_in_explorer, show_menu, year_sections)
 from .merge_card import MergeCard
 from .slideshow import ids_to_play, play_button
 from .split_view import SplitPage
 from .tilegrid import Section, Tile, TileGrid
+
+
+ALIKE = "The number on each face shows how alike it looks."
 
 
 class PeoplePage(QStackedWidget):
@@ -61,6 +65,7 @@ class PeoplePage(QStackedWidget):
     def back(self):
         self.setCurrentWidget(self.overview)
         self.overview.refresh()
+        self.overview.grid.setFocus()
 
     def show_person(self):
         """From the split view back to the person it was opened from."""
@@ -294,6 +299,7 @@ class _CompanionCard(QFrame):
         self.setFocusPolicy(Qt.TabFocus)
         self.setFixedWidth(self.WIDTH)
         self.setToolTip(f"Show the photos with {who} and {c.name}")
+        self.setAccessibleName(f"{c.name}, {plural(c.shared, 'photo')}")
         lay = QVBoxLayout(self)
         lay.setContentsMargins(4, 6, 4, 6)
         lay.setSpacing(2)
@@ -339,7 +345,9 @@ class OftenWith(QWidget):
         self.row.setContentsMargins(0, 0, 0, 0)
         self.row.setSpacing(6)
         self.row.addStretch(1)
-        lay.addWidget(h_scroll(self.host, 112 + 12))
+        strip = h_scroll(self.host, 112 + 12)
+        strip.setFocusPolicy(Qt.NoFocus)  # Tab goes to the cards, not to the strip around them
+        lay.addWidget(strip)
         self.cards: list[_CompanionCard] = []
 
     def set_companions(self, companions: list[Companion], who: str) -> None:
@@ -394,8 +402,10 @@ class PersonPage(QWidget):
         theme.set_icon(back, "back", "text", 18)
         back.setProperty("flat", True)
         back.setToolTip("Back to People")
+        back.setAccessibleName("Back to People")
         back.setCursor(Qt.PointingHandCursor)
         back.clicked.connect(owner.back)
+        alt_left_goes_back(self, owner.back)
         head.addWidget(back, 0, Qt.AlignTop)
         self.avatar = QLabel()
         self.avatar.setFixedSize(76, 76)
@@ -403,11 +413,7 @@ class PersonPage(QWidget):
         col = QVBoxLayout()
         col.setSpacing(2)
         name_row = QHBoxLayout()
-        self.name = QPushButton()
-        self.name.setProperty("flat", True)
-        self.name.setCursor(Qt.PointingHandCursor)
-        self.name.setStyleSheet("font-size: 24px; font-weight: 600; text-align: left; padding: 2px 6px;")
-        self.name.setToolTip("Click to rename")
+        self.name = TitleButton()
         self.name.clicked.connect(self._rename)
         name_row.addWidget(self.name)
         name_row.addStretch(1)
@@ -544,6 +550,10 @@ class PersonPage(QWidget):
         lay.addWidget(self.stack, 1)
 
     # ---- data -----------------------------------------------------------------
+    def keyPressEvent(self, e):
+        if not back_key(self, e, self.owner.back):
+            super().keyPressEvent(e)
+
     def _p(self):
         return self.ctx.db.person(self.person_id) if self.person_id else None
 
@@ -586,9 +596,7 @@ class PersonPage(QWidget):
         p = self._p()
         if p is None or p.face_count == 0:
             return False
-        self.name.setText(button_text(p.name) if p.name else "Add a name")
-        self.name.setStyleSheet("font-size: 24px; font-weight: 600; text-align: left; padding: 2px 6px;"
-                                + ("" if p.name else f"color: {theme.C['muted']};"))
+        self.name.set_title(p.name or "Add a name", muted=not p.name)
         born = f"Born {dates.text(p.born, weekday=False)}".replace(" ", "\u00a0") if p.born else ""  # kept together
         self.sub.setText(f"{ctx_items(self.ctx, p.photo_count)} · {plural(p.face_count, 'face')}"
                          + (f" · {born}" if born else "") + (" · hidden from People" if p.hidden else ""))
@@ -672,6 +680,11 @@ class PersonPage(QWidget):
             return
         self.often.set_companions(found, name)
         self.often.setVisible(bool(found))
+        # Cards made now would come after the grid in the Tab order; they are drawn above the tabs.
+        before = self.born_line.button
+        for card in self.often.cards:
+            QWidget.setTabOrder(before, card)
+            before = card
 
     def _show_together(self, other: str):
         p = self._p()
@@ -781,7 +794,7 @@ class PersonPage(QWidget):
 
     def _suggested(self, person_id: int, data: "_PersonData", found: list[tuple[int, float]]):
         self._sug_asked = None
-        data.suggestion_tiles = [Tile(key=fid, image=face_image(fid), badge=f"{round(score * 100)}%")
+        data.suggestion_tiles = [Tile(key=fid, image=face_image(fid), badge=f"{round(score * 100)}%", tip=ALIKE)
                                  for fid, score in found]
         if person_id == self.person_id:
             if self.stack.currentIndex() == self.TAB_SUGGEST:
@@ -809,7 +822,7 @@ class PersonPage(QWidget):
         self.tab_hint.setText([
             "",
             faces,
-            f"Unassigned faces that might be {who}. Select the right ones and confirm.",
+            f"Unassigned faces that might be {who}. Select the right ones and confirm. {ALIKE}",
             f"The photos of {who} by year, newest first. Click one to open it with {who}'s face marked.",
         ][i])
         self.tab_hint.setVisible(bool(self.tab_hint.text()))

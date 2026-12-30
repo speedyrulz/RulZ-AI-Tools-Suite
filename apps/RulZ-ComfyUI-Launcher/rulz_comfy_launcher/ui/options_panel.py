@@ -10,7 +10,7 @@ from ..model import OptionState
 from ..options import (CATEGORY_ORDER, MANAGED_OPTIONS, UNKNOWN_CATEGORY, Catalog, OptionSpec,
                        unknown_spec)
 from . import theme
-from .widgets import CollapsibleSection, NoWheelComboBox
+from .widgets import CollapsibleSection, NoWheelComboBox, chain_tab_order
 
 
 def _placeholder(spec: OptionSpec, windows: bool = False) -> str:
@@ -82,6 +82,10 @@ class OptionRow(QWidget):
                     grid.addWidget(self.edit, 0, 1, Qt.AlignmentFlag.AlignLeft)
                 else:
                     grid.addWidget(self.edit, 0, 1)
+
+        for field in (self.combo, self.edit):
+            if field is not None:
+                field.setAccessibleName(f"Value for {spec.name}")
 
         help_text = spec.help
         self.help = QLabel(help_text)
@@ -189,6 +193,7 @@ class OptionsPanel(QWidget):
 
         bar = QHBoxLayout()
         self.search = QLineEdit()
+        self.search.setAccessibleName("Search options")
         self.search.setPlaceholderText("Search options, for example vram, attention, preview ...")
         self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(self._apply_filter)
@@ -316,6 +321,8 @@ class OptionsPanel(QWidget):
             section.button.toggled.connect(lambda checked, c=category: checked and self._ensure_built(c))
             self._host_layout.addWidget(section)
 
+        # The headers first: the rows of a section are chained after its header when they are made.
+        chain_tab_order(self.refresh_button, [section.button for section in self._sections.values()])
         for category, section in self._sections.items():
             has_enabled = self._count_on(category) > 0
             section.set_expanded(has_enabled or (category in expanded and not first_build))
@@ -346,6 +353,8 @@ class OptionsPanel(QWidget):
                 row.setVisible(False)
             self._rows[spec.name] = row
             rows.append(row)
+        chain_tab_order(section.button, [w for row in rows for w in (row.check, row.combo, row.edit)
+                                         if w is not None])
         section.content.setVisible(shown)
 
     def _is_on(self, name: str) -> bool:

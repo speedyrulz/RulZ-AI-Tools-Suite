@@ -152,12 +152,12 @@ export function FiltersView({ filter, onChange }: { filter: RentalOfferFilter; o
   )
 }
 
-export function LimitsFields({ limits, onChange }: { limits: RentalLimits; onChange: (patch: Partial<RentalLimits>) => void }) {
+export function LimitsFields({ limits, onChange, autoFocus }: { limits: RentalLimits; onChange: (patch: Partial<RentalLimits>) => void; autoFocus?: boolean }) {
   return (
     <div className="space-y-3">
       <div className="grid gap-4 sm:grid-cols-2">
         <Field label="Hours">
-          <NumberInput ariaLabel="Limit in hours" value={limits.hours} min={0.25} max={RENTAL_MAX_HOURS} step={0.25} onCommit={(v) => onChange({ hours: v })} />
+          <NumberInput autoFocus={autoFocus} ariaLabel="Limit in hours" value={limits.hours} min={0.25} max={RENTAL_MAX_HOURS} step={0.25} onCommit={(v) => onChange({ hours: v })} />
         </Field>
         <Field label="Dollars">
           <NumberInput ariaLabel="Limit in dollars" value={limits.dollars} min={0.1} max={RENTAL_MAX_DOLLARS} step={0.5} onCommit={(v) => onChange({ dollars: v })} />

@@ -95,6 +95,8 @@ class CompareView(QWidget):
         super().__init__(parent)
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.StrongFocus)
+        self.setAccessibleName("Before and after")
+        self.setAccessibleDescription("In Slider view, Shift+Left and Shift+Right move the divider.")
         self.setMinimumSize(200, 200)
         self._orig: QPixmap | None = None
         self._proc: QPixmap | None = None
@@ -439,6 +441,13 @@ class CompareView(QWidget):
         for d in (-1, 1):  # little arrows
             tip = QPointF(x + d * 9, c.y())
             p.drawPolyline([QPointF(x + d * 4, c.y() - 5), tip, QPointF(x + d * 4, c.y() + 5)])
+
+    # ---- keys ------------------------------------------------------------
+    def move_divider(self, step: int):
+        """Shift+Left and Shift+Right (editor_page.py): the slider's divider, a twentieth of the width."""
+        if self.mode == SLIDER:
+            self._split = max(0.0, min(1.0, self._split + 0.05 * step))
+            self.update()
 
     # ---- mouse -----------------------------------------------------------
     def _near_split(self, pos: QPointF) -> bool:

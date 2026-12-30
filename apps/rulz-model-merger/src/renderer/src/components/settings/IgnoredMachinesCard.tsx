@@ -32,7 +32,7 @@ function Row({ m, favorite, busy, onRemove }: { m: VastMachine; favorite: boolea
         </p>
         {m.note && <p className="break-words text-muted">{m.note}</p>}
       </div>
-      <Button size="sm" variant="ghost" disabled={busy} onClick={onRemove}>
+      <Button size="sm" variant="ghost" aria-label={`${favorite ? 'Remove favorite' : 'Un-ignore'} machine ${m.machineId}`} disabled={busy} onClick={onRemove}>
         {favorite ? 'Remove favorite' : 'Un-ignore'}
       </Button>
     </li>

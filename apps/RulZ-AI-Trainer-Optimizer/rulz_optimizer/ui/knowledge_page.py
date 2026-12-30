@@ -27,7 +27,7 @@ def setting_rows(k: Any, model_id: str, settings_map: dict) -> list[tuple[str, s
     rows = []
     for key, s in settings_map.items():
         srcs = common.source_texts(k, model_id, s.sources)
-        value = common.fmt_value(s.value) + (f" ({s.op})" if s.op else "")
+        value = common.change_words("", s.op, s.value).strip() if s.op else common.fmt_value(s.value)
         rows.append((key, value, s.why or "", s.confidence, "; ".join(srcs)))
     return rows
 
@@ -77,14 +77,19 @@ def build(state: AppState) -> None:
     with common.section("Knowledge base", "menu_book",
                         "Read-only. What the recommendation is built from, with its confidence and sources."):
         options = {mid: f"{m.name} ({mid})" for mid, m in knowledge.models.items()}
-        pick = ui.select(options, value=next(iter(options), None), label="Model") \
+
+        def page_model() -> str | None:
+            """The model picked on Recommend, when the knowledge base has it."""
+            return state.model_id if state.model_id in options else None
+
+        pick = ui.select(options, value=page_model() or next(iter(options), None), label="Model") \
             .props("outlined dense").classes("w-full max-w-xl")
         head["pick"] = pick
-        legend = ui.row().classes("gap-3 items-center")
-        with legend:
-            for conf in common.CONF_HELP:
-                common.conf_chip(conf)
-            ui.label("Hover a chip for what it means.").classes("text-xs rulz-muted")
+        ui.label("What the ratings mean").classes("text-sm font-semibold")
+        with ui.element("div").classes("grid gap-x-3 gap-y-2 items-center").style("grid-template-columns: auto 1fr"):
+            for conf, meaning in common.CONF_HELP.items():
+                common.conf_chip(conf).classes("justify-self-start")
+                ui.label(meaning).classes("text-sm rulz-muted")
     box = ui.column().classes("w-full gap-3")
 
     def show() -> None:
@@ -142,7 +147,7 @@ def build(state: AppState) -> None:
                         if fl.causes:
                             ui.label("Causes: " + ", ".join(fl.causes)).classes("text-xs rulz-muted")
                         for fix in fl.fixes:
-                            parts = [f"{k} {s.op or '='} {common.fmt_value(s.value)}" for k, s in (fix.set or {}).items()]
+                            parts = [common.change_words(k, s.op, s.value) for k, s in (fix.set or {}).items()]
                             with ui.row().classes("items-start gap-2 no-wrap"):
                                 common.conf_chip(fix.confidence)
                                 ui.label("; ".join(parts + ([fix.action] if fix.action else []))
@@ -238,5 +243,15 @@ def build(state: AppState) -> None:
         el.move(main)
 
     pick.on_value_change(lambda _: (show(), show_gaps()))
+    followed = {"model": page_model()}  # the model Recommend had when this tab was last opened
+
+    def opened(tab: Any) -> None:
+        """Opening the tab shows the model now picked on Recommend; a model picked here stays while that one does."""
+        if tab == "knowledge" and page_model() not in (None, followed["model"]):
+            followed["model"] = page_model()
+            pick.set_value(followed["model"])
+
+    if state.tabs is not None:
+        state.tabs.on_value_change(lambda e: opened(e.value))
     show()
     show_gaps()

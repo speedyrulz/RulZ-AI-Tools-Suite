@@ -270,7 +270,7 @@ export function ProjectPanel() {
       >
         <p className="text-[11px] text-faint">Voice, rules and anything else the model should follow. Sent with every request, so keep it short.</p>
         <StyleEditor readOnly={blocked} />
-        <HistoryDialog path={STYLE_PATH} open={historyOpen} onOpenChange={setHistoryOpen} />
+        <HistoryDialog path={STYLE_PATH} name="the style guide" open={historyOpen} onOpenChange={setHistoryOpen} />
       </PanelSection>
 
       <PanelSection title="Outline">
@@ -279,7 +279,7 @@ export function ProjectPanel() {
           <DraftInput value={note} onCommit={setNote} placeholder="A heist on a river ferry, five days, bitter ending" />
         </Field>
         <div className="flex items-center gap-2">
-          <NumberInput className="w-14" value={chapters} min={1} max={60} step={1} onChange={(v) => setChapters(v === null ? null : Math.min(60, Math.max(1, Math.round(v))))} />
+          <NumberInput aria-label="Chapters to plan" className="w-14" value={chapters} min={1} max={60} step={1} onChange={(v) => setChapters(v === null ? null : Math.min(60, Math.max(1, Math.round(v))))} />
           <span className="text-[13px] text-muted">chapters</span>
           <div className="flex-1" />
           <Button size="sm" disabled={busy || !chapters} onClick={() => void store.planChapters(chapters ?? 8, note)}>

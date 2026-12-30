@@ -32,8 +32,8 @@ GOALS = (("Style LoRA", "palette", True, "Teach the model the sound of a set of 
 
 def settings_summary(rec: dict) -> str:
     extra = f", {rec['base_precision']} base weights" if rec.get("base_precision", "bf16") != "bf16" else ""
-    return (f"rank {rec['rank']}, alpha {rec['alpha']:g}, lr {rec['lr']:g}, {rec['lr_scheduler']}, "
-            f"warm-up {rec['warmup_steps']} steps, {rec['steps']} steps, grad_accum {rec['grad_accum']}, "
+    return (f"rank {rec['rank']}, alpha {rec['alpha']:g}, learning rate {rec['lr']:g}, {rec['lr_scheduler']}, "
+            f"warm-up {rec['warmup_steps']} steps, {rec['steps']} steps, gradient accumulation {rec['grad_accum']}, "
             f"crop {rec['max_seconds']:g} s, save and sample every {rec['save_every']} steps{extra}")
 
 
@@ -152,13 +152,12 @@ def build() -> None:
         with card("4  Goal", "flag"):
             with ui.row().classes("gap-3 w-full"):
                 for name, icon, enabled, note in GOALS:
-                    box = ui.column().classes("rz-metric gap-0").style("flex: 1 1 200px" + ("" if enabled else "; opacity: .5"))
-                    if enabled:
-                        box.style("border-color: var(--rz-red)")
+                    box = ui.column().classes("rz-metric gap-0").style("flex: 1 1 200px")
+                    box.style("border-color: var(--rz-red)" if enabled else "border-style: dashed")
                     with box:
                         with ui.row().classes("items-center gap-2"):
-                            ui.icon(icon)
-                            ui.label(name).classes("font-semibold")
+                            ui.icon(icon).style("" if enabled else "opacity: .5")  # the words stay readable
+                            ui.label(name).classes("font-semibold" + ("" if enabled else " rulz-muted"))
                             if enabled:
                                 ui.icon("check_circle").classes("rz-ok")
                         ui.label(note).classes("rz-hint")

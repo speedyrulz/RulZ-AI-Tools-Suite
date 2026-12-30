@@ -2939,9 +2939,9 @@ export class ProjectSession {
       // Stop must not wait for the server's answer (up to a minute): the client takes no signal, so the wait is cut here.
       const r = await abortable(this.deps.client.gradePractice(p.taskId, task.re!.target, reply), signal)
       Object.assign(p, { answer: r.answer, expected: r.expected, passed: r.passed })
-      if (r.passed) this.notice(`✅ Practice solved: **${r.answer}** is right.`, 'ok', task.id)
-      else if (!r.answer) this.notice(`❌ No \`ANSWER:\` line in the reply, so the practice task counts as failed. The answer was **${r.expected}**.`, 'warn', task.id)
-      else this.notice(`❌ Practice failed: the answer given was **${r.answer}**, the right one is **${r.expected}**.`, 'warn', task.id)
+      if (r.passed) this.notice(`Practice solved: **${r.answer}** is right.`, 'ok', task.id)
+      else if (!r.answer) this.notice(`No \`ANSWER:\` line in the reply, so the practice task counts as failed. The answer was **${r.expected}**.`, 'warn', task.id)
+      else this.notice(`Practice failed: the answer given was **${r.answer}**, the right one is **${r.expected}**.`, 'warn', task.id)
       if (this.recorded(task)) {
         await this.deps.client.describeReSession(`agent-${task.id}`, {
           outcome: r.passed ? 'solved' : 'failed',

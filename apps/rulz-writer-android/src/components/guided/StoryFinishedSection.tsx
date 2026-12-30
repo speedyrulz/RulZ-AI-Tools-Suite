@@ -6,6 +6,7 @@ import { useGuided } from '../../stores/guided'
 import { useGuidedScene } from '../../stores/guidedScene'
 import { Badge, Button, Field, Input, Select, Sheet, Spinner } from '../ui'
 import { Card, Line } from './SceneSheet'
+import { counted } from '../../lib/format'
 
 /**
  * Story finished (design 12.7 "Phone"): every scene is approved. Export the book: share it as Markdown or text through
@@ -106,7 +107,7 @@ function BookSheet() {
   const req = { changed, author, language }
 
   return (
-    <Sheet open onOpenChange={(o) => !o && setBookOpen(false)} full title="Export the book" description={book ? `${book.title} · ${book.words.toLocaleString('en-US')} words` : undefined}>
+    <Sheet open onOpenChange={(o) => !o && setBookOpen(false)} full title="Export the book" description={book ? `${book.title} · ${counted(book.words, 'word')}` : undefined}>
       <div className="mx-auto max-w-lg space-y-4 px-4 pb-8">
         {loading && !book && (
           <div className="flex items-center gap-2 text-sm text-faint">
@@ -127,7 +128,7 @@ function BookSheet() {
               </Line>
             ))}
             <Line tone="faint">
-              {book.chapters.length} chapter{book.chapters.length === 1 ? '' : 's'}, {book.chars.toLocaleString('en-US')} characters.
+              {book.chapters.length} chapter{book.chapters.length === 1 ? '' : 's'}, {counted(book.chars, 'character')}.
             </Line>
 
             <Field label="Author" hint="Written into the book. Leave empty for none.">

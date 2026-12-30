@@ -177,14 +177,14 @@ export function ChapterRow({ info, total }: { info: ChapterRowInfo; total: numbe
   const items: (MenuItem | 'sep')[] = [
     { label: 'Move up', icon: <ArrowUp size={13} />, disabled: index === 0, onSelect: () => void store.patch([{ op: 'moveChapter', chapterId: chapter.id, index: index - 1 }]) },
     { label: 'Move down', icon: <ArrowDown size={13} />, disabled: index === total - 1, onSelect: () => void store.patch([{ op: 'moveChapter', chapterId: chapter.id, index: index + 1 }]) },
-    ...(guide ? [{ label: ACT_TEXT.actMenu, icon: <Layers size={13} />, disabled: blocked, onSelect: () => setActForm(true) } satisfies MenuItem] : []),
+    ...(guide ? [{ label: ACT_TEXT.actMenu, takesFocus: true, icon: <Layers size={13} />, disabled: blocked, onSelect: () => setActForm(true) } satisfies MenuItem] : []),
     'sep',
-    { label: 'Redo with a note…', icon: <Pencil size={13} />, disabled: !canRedo || planOff, onSelect: () => plans.openDialog({ kind: 'redo', chapterId: chapter.id }) },
-    { label: state === 'planned' ? 'Plan scenes again…' : 'Plan scenes…', icon: <ListTree size={13} />, disabled: !canPlanScenes || planOff, onSelect: () => plans.openDialog({ kind: 'scenes', chapterId: chapter.id }) },
-    { label: 'Scenes per chapter…', icon: <Hash size={13} />, disabled: !canPlanScenes || planDamaged, onSelect: () => setScenesForm(true) },
-    { label: 'Add scene…', icon: <Plus size={13} />, disabled: blocked, onSelect: () => setAdding(true) },
+    { label: 'Redo with a note…', takesFocus: true, icon: <Pencil size={13} />, disabled: !canRedo || planOff, onSelect: () => plans.openDialog({ kind: 'redo', chapterId: chapter.id }) },
+    { label: state === 'planned' ? 'Plan scenes again…' : 'Plan scenes…', takesFocus: true, icon: <ListTree size={13} />, disabled: !canPlanScenes || planOff, onSelect: () => plans.openDialog({ kind: 'scenes', chapterId: chapter.id }) },
+    { label: 'Scenes per chapter…', takesFocus: true, icon: <Hash size={13} />, disabled: !canPlanScenes || planDamaged, onSelect: () => setScenesForm(true) },
+    { label: 'Add scene…', takesFocus: true, icon: <Plus size={13} />, disabled: blocked, onSelect: () => setAdding(true) },
     'sep',
-    { label: 'Remove chapter…', icon: <Trash2 size={13} />, danger: true, onSelect: () => setRemoving({ kind: 'chapter', id: chapter.id, label: chapter.title, words }) }
+    { label: 'Remove chapter…', takesFocus: true, icon: <Trash2 size={13} />, danger: true, onSelect: () => setRemoving({ kind: 'chapter', id: chapter.id, label: chapter.title, words }) }
   ]
   const tone = state === 'written' ? 'ok' : state === 'planned' ? 'accent' : 'neutral'
   return (

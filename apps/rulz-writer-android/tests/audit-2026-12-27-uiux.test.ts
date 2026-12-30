@@ -218,6 +218,7 @@ describe('10, 13: a writing project', () => {
   const OUTLINE = { chapters: [{ id: 'c1', title: 'One', scenes: [{ id: 's1', title: 'Start', beats: '', words: 0 }] }] }
   const fact = { id: 'f1', entity: 'e1', kind: 'location', value: 'the harbour', about: null, from: 's1', until: null }
   const statePatch = vi.fn(async () => true)
+  const remove = 'Remove this fact, e1: location — the harbour'
   beforeEach(() => {
     statePatch.mockClear()
     useProject.setState({ state: { folder: 'F', project: { title: 'P' }, bible: [], missing: [], state: { facts: [fact] }, outline: OUTLINE } as any, statePatch: statePatch as any })
@@ -226,19 +227,19 @@ describe('10, 13: a writing project', () => {
   const factSection = (): any => elements(mount(StateTab).draw()).find((e) => 'canEnd' in e.props).type
   it('asks before a fact is removed', () => {
     const section = mount(factSection(), { title: 'True after this scene', empty: '', facts: [fact], sceneId: 's1', canEnd: true })
-    byLabel(section.draw(), 'Remove this fact').props.onClick()
+    byLabel(section.draw(), remove).props.onClick()
     expect(statePatch).not.toHaveBeenCalled()
     expect(text(section.draw())).toMatch(/End here/)
     expect(elements(section.draw()).some((e) => e.props.open && text(e).includes('the harbour'))).toBe(true)
     button(section.draw(), 'Cancel').props.onClick()
     expect(elements(section.draw()).some((e) => e.props.open)).toBe(false)
-    byLabel(section.draw(), 'Remove this fact').props.onClick()
+    byLabel(section.draw(), remove).props.onClick()
     button(section.draw(), 'Remove').props.onClick()
     expect(statePatch).toHaveBeenCalledTimes(1)
   })
   it('does not name "End here" where there is no such button', () => {
     const section = mount(factSection(), { title: 'Ended in this scene', empty: '', facts: [fact], sceneId: 's1', canEnd: false })
-    byLabel(section.draw(), 'Remove this fact').props.onClick()
+    byLabel(section.draw(), remove).props.onClick()
     expect(text(section.draw())).not.toMatch(/End here/)
   })
   it('the open tab is told to a screen reader', () => {

@@ -23,12 +23,12 @@ function BrokenRow({ entry, onDeleteGrid }: RowProps) {
       <p className="text-[13px] text-danger-text">This entry could not be read.</p>
       {canAct &&
         (kind === 'grid' ? (
-          <Button size="sm" variant="ghost" onClick={() => onDeleteGrid(id)}>
+          <Button size="sm" variant="ghost" data-act="remove" onClick={() => onDeleteGrid(id)}>
             <Trash2 size={14} />
             Delete grid
           </Button>
         ) : (
-          <Button size="sm" variant="ghost" onClick={() => void useHistory.getState().remove(entry)}>
+          <Button size="sm" variant="ghost" data-act="remove" onClick={() => void useHistory.getState().remove(entry)}>
             <Trash2 size={14} />
             Remove from history
           </Button>
@@ -54,6 +54,8 @@ function ReadableRow({ entry, onDeleteGrid }: RowProps) {
   const st = entryStatus(entry)
   const output = entryOutput(entry)
   const running = entry.kind === 'grid' && entry.job.status === 'running'
+  // Every row has the same buttons: a screen reader is told which entry each belongs to.
+  const of = `${entryKindLabel(entry)} ${entryDate(entry)}`
   const { reopen, rerun, remove, openInResults } = useHistory.getState()
   // Rows out of sight are not laid out or painted. 92 px is the usual height without padding and border.
   return (
@@ -70,14 +72,14 @@ function ReadableRow({ entry, onDeleteGrid }: RowProps) {
         </p>
       )}
       <div className="flex flex-wrap items-center gap-2">
-        <Button size="sm" disabled={running} onClick={() => void reopen(entry)}>
+        <Button size="sm" aria-label={`Reopen, ${of}`} disabled={running} onClick={() => void reopen(entry)}>
           <RotateCcw size={14} />
           Reopen
         </Button>
         {isMixBuild(entry) ? (
           <span className="text-xs text-muted">{MIX_RERUN_TEXT}</span>
         ) : (
-          <Button size="sm" disabled={running} onClick={() => void rerun(entry)}>
+          <Button size="sm" aria-label={`Re-run, ${of}`} disabled={running} onClick={() => void rerun(entry)}>
             <Play size={14} />
             Re-run
           </Button>
@@ -85,22 +87,22 @@ function ReadableRow({ entry, onDeleteGrid }: RowProps) {
         {(entry.kind === 'loraMerge' || entry.kind === 'extract') && <TryLoraButton entry={entry} />}
         {entry.kind === 'grid' ? (
           <>
-            <Button size="sm" disabled={running} onClick={() => void openInResults(entry.job.id)}>
+            <Button size="sm" aria-label={`Open in Results, ${of}`} disabled={running} onClick={() => void openInResults(entry.job.id)}>
               <Images size={14} />
               Open in Results
             </Button>
             <FinishMissingButton job={entry.job} />
-            <Button size="sm" onClick={() => void call('grid:openFolder', entry.job.id)}>
+            <Button size="sm" aria-label={`Open folder, ${of}`} onClick={() => void call('grid:openFolder', entry.job.id)}>
               <FolderOpen size={14} />
               Open folder
             </Button>
-            <Button size="sm" variant="ghost" disabled={running} onClick={() => onDeleteGrid(entry.job.id)}>
+            <Button size="sm" variant="ghost" data-act="remove" aria-label={`Delete grid, ${of}`} disabled={running} onClick={() => onDeleteGrid(entry.job.id)}>
               <Trash2 size={14} />
               Delete grid
             </Button>
           </>
         ) : (
-          <Button size="sm" variant="ghost" onClick={() => void remove(entry)}>
+          <Button size="sm" variant="ghost" data-act="remove" aria-label={`Remove from history, ${of}`} onClick={() => void remove(entry)}>
             <Trash2 size={14} />
             Remove from history
           </Button>

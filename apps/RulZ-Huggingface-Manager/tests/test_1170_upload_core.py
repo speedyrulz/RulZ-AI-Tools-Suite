@@ -470,7 +470,7 @@ def test_a_part_that_never_gets_through(bucket):
     bucket.api.on['batch'] = [part] * 9
     st = bucket.start(*'ab')
     assert st['state'] == 'error' and why(st, 'b') == 'name not allowed' and st['files_done'] == 1
-    assert len(bucket.api.sent()) == 4 and st['error'].startswith('1 of 2 file(s) are not saved.')
+    assert len(bucket.api.sent()) == 4 and st['error'].startswith('1 of 2 files is not saved.')
 
 
 def test_the_answer_was_lost_but_the_files_got_there(save):
@@ -500,7 +500,7 @@ def test_what_was_decided_before_a_failure_stays_decided(bucket):
     bucket.api.on['ask'] = [None, None, None, fails(503)]
     st = bucket.start('a', 'b', replace=True)
     assert [f['file'] for f in st['failed']] == ['a'] and st['files_done'] == 1 and bucket.api.sent()[1] == ['b']
-    assert st['error'].startswith('1 of 2 file(s) are not saved')
+    assert st['error'].startswith('1 of 2 files is not saved')
 
 
 @pytest.mark.parametrize('status', [401, 403])
@@ -512,7 +512,7 @@ def test_a_refused_token_stops_at_once(save, status, monkeypatch):
     save.api.on['batch' if save.kind == 'bucket' else 'commit'] = [fails(status, f'no write access for {TOKEN}')] * 9
     st = save.start('a', 'b')
     assert st['state'] == 'error' and len(save.api.sent()) == 1
-    assert st['error'].endswith('no write access for hf_***\n2 of 2 file(s) are not saved.')
+    assert st['error'].endswith('no write access for hf_***\n2 of 2 files are not saved.')
     assert st['error'].startswith('Hugging Face does not')
 
 
@@ -552,7 +552,7 @@ def test_done_needs_every_file_checked(save, monkeypatch):
     save.put('b', b'\0b')
     monkeypatch.setattr(remote_agent.Uploader, 'batches', lambda self: [['a']])  # b is forgotten
     st = save.start('a', 'b')
-    assert st['state'] == 'error' and '1 of 2 file(s) are not saved' in st['error']
+    assert st['state'] == 'error' and '1 of 2 files is not saved' in st['error']
 
 
 def test_a_full_disk_is_said_so(save):
@@ -1148,7 +1148,7 @@ def test_the_outcome_says_what_was_checked_and_what_was_left(save):
     listed = time.strftime('%Y-%m-%d %H:%M', time.localtime(LISTED))
     assert lines[0].startswith(f'All 1 files listed at {listed} (2 B) are on the Hub and match the instance, checked ')
     assert 'Files made after the list, or changed after the check, are not included.' in lines[0]
-    assert st['dest'] in lines[0] and lines[1:] == ['NOT saved: 1 links to folders: out/link/']
+    assert st['dest'] in lines[0] and lines[1:] == ['NOT saved: 1 link to a folder: out/link/']
     for broken in ({'verified': 0}, {'verified_at': None}, {'files_total': 0}):
         assert vast.verified_note({**st, **broken}) == ''
         with pytest.raises(vast.VastError):

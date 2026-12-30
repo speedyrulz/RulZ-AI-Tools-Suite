@@ -95,7 +95,17 @@ namespace RulZ.ImageTournament
                 TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl | TextFormatFlags.NoPrefix).Height + NM.Px(6);
             Rectangle screen = Screen.FromPoint(Cursor.Position).WorkingArea;
             int maxBody = (int)(screen.Height * 0.86) - y - NM.Px(48 + 20 + 24 + 20);
-            if (bodyH > maxBody) { bodyH = Math.Max(NM.Px(60), maxBody); _body.ScrollBars = ScrollBars.Vertical; }
+            if (bodyH > maxBody)
+            {
+                bodyH = Math.Max(NM.Px(60), maxBody);
+                _body.ScrollBars = ScrollBars.Vertical;
+                _body.TabStop = true; // to scroll it by keys
+                _body.AccessibleName = _title.Text;
+                _body.HandleCreated += delegate { NM.ThemeScrollBars(_body); };
+                _body.Select(0, 0); // or coming to it selects the whole text
+                _body.GotFocus += delegate { Invalidate(); };
+                _body.LostFocus += delegate { Invalidate(); };
+            }
             _body.Bounds = new Rectangle(padX, y, inner, bodyH);
             y = _body.Bottom + NM.Px(24);
 
@@ -152,6 +162,12 @@ namespace RulZ.ImageTournament
             if (_n.Dangerous) color = p.DangerText;
             int titleLine = TextRenderer.MeasureText("Ag", _title.Font).Height;
             Icons.Draw(g, icon, new RectangleF(NM.Px(24), _title.Top + (titleLine - IconPx) / 2f, IconPx, IconPx), color);
+            if (_body.TabStop && _body.Focused)
+                using (var ring = new Pen(p.Accent, 2f * NM.Dpi))
+                {
+                    Rectangle r = Rectangle.Inflate(_body.Bounds, NM.Px(4), NM.Px(4));
+                    g.DrawRectangle(ring, r);
+                }
         }
 
         // Dragged by its top area, as a title bar would be.

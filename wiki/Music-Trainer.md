@@ -377,7 +377,7 @@ You can add runs while something else is running. The app has to stay open; the 
   failed and names them, unless you ticked **Train anyway when songs could not be prepared**. Songs that were added while
   a prepared run waited are prepared before it starts.
 - **The Run queue card on the Monitor** shows each run and why the queue waits, with buttons to move, remove, **Pause** and
-  **Resume**, and **Stop** on a run that is being prepared.
+  **Resume**, and **Stop** on a run that is being prepared. Removing a run that has not started asks first.
 - **It waits for the GPU:** for any other job of the app, and while Render on this PC has a model loaded. With **Also
   start while Render on this PC works on another GPU** ticked, only a render on the GPU that trains is waited for, or on one that
   cannot be told apart from it.
@@ -1200,6 +1200,16 @@ a LoRA, LoKr or DoRA run goes on from its last checkpoint like this.
 
 ## Recent versions
 
+- **0.33.10:** **Small fixes from an audit of the screens.** Leaving **Settings** with unsaved changes by the browser's
+  Back button, a reload or closing the tab now asks first, notification channels included. Messages about wrong settings
+  use the names of the fields on the page instead of names such as `grad_accum`. On the Dataset page the arrow of a song
+  is a button of its own, so **Held out** and **Exclude** work better with a screen reader; a click on the row still opens
+  the song.
+- **0.33.9:** **Fixes from an audit of the screens.** Leaving **Settings** with unsaved changes asks first, and so does
+  removing a queued run that has not started. The 1, 2, 3, F and Space keys no longer act while a question is open over
+  the player. Why **Start training** is greyed out shows next to the button. The song table fits a half-screen window, and
+  Fleet fields no longer draw their label over the hint. Compare opens on two different renders. After you answer a
+  question the keyboard focus is back on the button that asked it, and dialogs and bars have names for screen readers.
 - **0.33.8:** **Speed fixes from an audit, for the graphics card.** **Prepare** finds the BPM on the GPU instead of the
   processor: BPM and key of 11 songs (about 18 minutes of music) took 20 seconds instead of 64 on an RTX 3090, with the
   same BPM for every song. For **ACE-Step 1.5** songs are encoded without loading the whole model: with the 2B model that

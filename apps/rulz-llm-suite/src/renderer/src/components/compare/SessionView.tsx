@@ -148,7 +148,10 @@ export function SessionView({ session }: { session: CompareSession }) {
   // A blind session shows who is who turn by turn; Continue (which names the candidates) waits until every turn is voted or skipped.
   const everyRevealed = allRevealed(session)
   const mayContinue = !running && everyRevealed
-  useEffect(() => end.current?.scrollIntoView({ block: 'nearest' }), [session.turns.length])
+  useEffect(() => {
+    // In braces: newer Chromium answers with a promise, which React would take for a clean-up and crash on.
+    end.current?.scrollIntoView({ block: 'nearest' })
+  }, [session.turns.length])
   const submit = (): void => {
     if (!text.trim() || running) return
     // The text goes only when the turn ran; any refusal (the model is busy, a blind compare needs its models loaded) keeps it.

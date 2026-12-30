@@ -191,7 +191,7 @@ apps in one file, and puts them back on this PC or another one.
 ![The restore list](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/docs/screenshots/settings-restore.png)
 
 1. Press **Back up settings** and choose where to save the file. Not in an app's settings folder: the launcher refuses that.
-2. Press **Restore...** and open the file. Apps from the backup that are missing on this PC are listed with a tick:
+2. Press **Restore…** and open the file. Apps from the backup that are missing on this PC are listed with a tick:
    **Install** installs the ticked ones, one after another (see [Installing the apps of a backup](#installing-the-apps-of-a-backup)).
    Installed apps must be closed. Some must have been started once, so that their settings exist: the list says which and
    has **Start it** for them. Close the app again, then choose **Check again**.
@@ -255,6 +255,11 @@ At startup (if the update check is on) the launcher checks its own latest GitHub
 
 | Version | What changed |
 | --- | --- |
+| 1.65.5 | The page of RulZ Pose and Body Match has the updated description of its version 0.9.5. The launcher itself works as before. |
+| 1.65.4 | The pages of RulZ Image Organizer, Image Crawler, Image Grid, Image Tournament, Pose and Body Match and Workflow to Bucket Helper have the updated descriptions of their new versions. The launcher itself works as before. |
+| 1.65.3 | The pages of RulZ Music Trainer, LLM Trainer, Training Captioner, Clip Extractor, Image Preparer, HF Manager, Model Library and ComfyUI Launcher have the updated descriptions of their new versions. The launcher itself works as before. |
+| 1.65.2 | The page of RulZ File Manager has the updated description of its version 0.7.6. The launcher itself works as before. |
+| 1.65.1 | **Fixes from an audit of the screens and the keyboard use.** In a small window the name in the top bar no longer breaks over three lines, and the Workflows window uses its full width and no longer scrolls sideways on the review pages. The keyboard: the item you are on in a menu has a red ring, **Page Down** scrolls an app's page as soon as it opens, and the Help panel of Workflows can be scrolled. Each app on the home page is read out by its name, with its own Launch, Update and Install button. A click on the words of a setting turns its switch. The red button gets darker under the mouse, so its text stays readable, and nothing slides when Windows' animation effects are off. |
 | 1.65.0 | **[Workflows](Workflows) is on for everyone.** Its button is in the top bar without turning anything on, and it is no longer called a preview. **Workflows** in Settings hides the button; if you had turned the preview on and off again, it stays off. In a narrow window with **Update all** in the bar the button shows only its icon. The [Workflows](Workflows#what-has-not-been-tried-yet) page says what has not been tried on real vast.ai machines. |
 | 1.64.0 | **[Workflows (preview)](Workflows#training-on-a-rented-machine) can write the captions on a rented vast.ai machine**, on a machine of its own before the training. You choose the model and what may be rented; the spending limit has to cover both machines at their most expensive. It needs Training Captioner 2.15.0. Also fixed: when a workflow ends more than one machine, the one that still runs is ended first. |
 | 1.63.3 | **Updated description of RulZ Model Quantization Optimizer**, whose **New job** page is now a step-by-step guide. |

@@ -67,6 +67,8 @@ def windows():
     yield made
     for w in made:
         w.close()
+        if w.quit_dialog is not None:  # a test left a batch's picks unsaved: answer the question
+            w.quit_dialog.confirm_button.click()
         assert not w.host._engine_thread.is_alive() and not w.host._score_thread.is_alive()
     # Delete the windows for real: a closed window that lives on is re-styled by every theme switch
     # in every later test, which makes the whole session slow.

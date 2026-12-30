@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react'
 import type { GridTemplateInfo } from '@shared/grid'
 import { MEASURE_MAX_PROMPTS, type QuantDevice, type QuantMeasureIssue } from '@shared/quant'
 import type { GpuInfo, ServerDevice } from '@shared/types'
-import { cn } from '../../lib/format'
+import { cn, runningPercent } from '../../lib/format'
 import { formatElapsed } from '../../lib/merge'
 import { formatBytes } from '../../lib/quant'
 import {
@@ -183,7 +183,8 @@ export function CalibrationCard() {
             </Button>
           </div>
         </Field>
-        {pe && <p className="text-[13px] text-danger-text">{pe}</p>}
+        {/* Nothing typed yet is not an error: say what to do, in the quiet colour. */}
+        {pe && (form.prompts.every((p) => p.trim() === '') ? <p className="text-[13px] text-muted">Type a prompt to start.</p> : <p className="text-[13px] text-danger-text">{pe}</p>)}
         <div className="max-w-md">
           <Field label="Seeds" hint="1 to 8 whole numbers, separated by commas. Prompts and seeds are paired: the runs equal whichever list is longer.">
             <DebouncedInput aria-label="Seeds" className="tabular-nums" value={form.seedsText} delay={250} onCommit={(t) => patchForm({ seedsText: t })} />
@@ -354,7 +355,7 @@ export function ExtraFiles({ files }: { files: Array<{ comfyFolder: string; name
                 {f.found ? <CheckCircle2 size={14} className="mt-0.5 shrink-0 text-ok" /> : <X size={14} className="mt-0.5 shrink-0 text-danger-text" />}
                 <span className="min-w-0 break-all">
                   <span className="text-faint">{f.comfyFolder}/</span>
-                  {f.name} <span className={f.found ? 'text-ok' : 'text-danger-text'}>{f.found ? 'found' : 'missing'}</span>
+                  {f.name} <span className={f.found ? 'text-ok-text' : 'text-danger-text'}>{f.found ? 'found' : 'missing'}</span>
                 </span>
               </li>
             ))}
@@ -409,8 +410,8 @@ export function MeasureCheckCard() {
             ))}
             <ExtraFiles files={check.extraFiles} />
             {confirmCodes(check).length === 0 && check.issues.every((i) => i.level === 'info') && !checking && (
-              <p className="inline-flex items-center gap-1.5 text-[13px] text-ok">
-                <CheckCircle2 size={14} />
+              <p className="inline-flex items-center gap-1.5 text-[13px] text-ok-text">
+                <CheckCircle2 size={14} className="text-ok" />
                 Nothing blocks the measurement.
               </p>
             )}
@@ -458,7 +459,7 @@ function MeasureCurrent({ now }: { now: number }) {
           <div className="mt-3">
             <div className="mb-1 flex justify-between text-xs text-muted">
               <span>{measureStageText(job)}</span>
-              {frac !== null && <span className="tabular-nums">{Math.round(frac * 100)}%</span>}
+              {frac !== null && <span className="tabular-nums">{runningPercent(frac)}%</span>}
             </div>
             <div
               className="h-1.5 overflow-hidden rounded-full bg-border"
@@ -466,7 +467,7 @@ function MeasureCurrent({ now }: { now: number }) {
               aria-label="Measurement progress"
               aria-valuemin={0}
               aria-valuemax={100}
-              aria-valuenow={frac === null ? undefined : Math.round(frac * 100)}
+              aria-valuenow={frac === null ? undefined : runningPercent(frac)}
             >
               <div className={cn('h-full bg-accent transition-[width]', frac === null && 'w-1/3 animate-pulse')} style={frac === null ? undefined : { width: `${frac * 100}%` }} />
             </div>
@@ -476,8 +477,8 @@ function MeasureCurrent({ now }: { now: number }) {
         {job.error && <p className="mt-3 text-[13px] break-words text-danger-text">{job.error}</p>}
         {job.status === 'done' && (
           <div className="mt-3 space-y-2">
-            <p className="inline-flex items-center gap-1.5 text-[13px] font-medium text-ok">
-              <CheckCircle2 size={14} />
+            <p className="inline-flex items-center gap-1.5 text-[13px] font-medium text-ok-text">
+              <CheckCircle2 size={14} className="text-ok" />
               Report ready
             </p>
             <div className="flex flex-wrap items-center gap-2">

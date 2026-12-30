@@ -503,7 +503,7 @@ def test_everything_that_is_no_longer_on_the_hub_is_named(tab, op, button, kind)
     async def go():
         texts = await answer(tab, tab.open(), button)
         assert 'No longer on the Hub and left out (3 of the 5 chosen):' in texts
-        assert 'gone-1/\ngone-2/\ngone.bin' in texts and any('2 file(s), 6 B' in t for t in texts)
+        assert 'gone-1/\ngone-2/\ngone.bin' in texts and any('2 files, 6 B' in t for t in texts)
     asyncio.run(go())
     assert [e['path'] for e in tab.ran[0]['args']['entries']] == ['keep', 'a.bin']
 
@@ -610,16 +610,16 @@ def test_an_upload_asks_with_everything_looked_up_again(tab, tmp_path, private, 
     async def go():
         client = tab.open()
         texts = await answer(tab, client, 'Upload')
-        assert texts[:3] == ['Retry this upload?', '2 file(s), 3 B from this computer', 'Destination: u/m / lora']
-        for part in ('1 file(s) are gone from this computer and are left out:', 'lora/gone.bin',
-                     '1 file(s) changed since the last try, e.g. "lora/edited.bin". They are uploaded as they are '
+        assert texts[:3] == ['Retry this upload?', '2 files, 3 B from this computer', 'Destination: u/m / lora']
+        for part in ('1 file is gone from this computer and is left out:', 'lora/gone.bin',
+                     '1 file changed since the last try, e.g. "lora/edited.bin". It is uploaded as it is '
                      'now.',
-                     '1 file(s) already exist and will be overwritten.', retry.SECOND_PR):
+                     '1 file already exists and will be overwritten.', retry.SECOND_PR):
             assert part in texts
         assert [t for t in texts if 'public' in t] == ([text] if text else [])
     asyncio.run(go())
     (new,), (spec,) = manager.jobs, tab.ran
-    assert new is not old and new.title == 'Upload 2 file(s) to u/m' and new.status == 'done'
+    assert new is not old and new.title == 'Upload 2 files to u/m' and new.status == 'done'
     assert spec['args'] == {'pairs': [[f[0], f[1]] for f in files[:2]], 'message': 'My words', 'create_pr': True}
 
 
@@ -683,14 +683,14 @@ def test_files_that_are_gone_are_tried_again_by_the_next_retry(tab, tmp_path, mo
 
     async def go():
         texts = await answer(tab, tab.open(), 'Upload')
-        assert '2 file(s) are gone from this computer and are left out:' in texts and 'lora/b.bin\nlora/c.bin' in texts
+        assert '2 files are gone from this computer and are left out:' in texts and 'lora/b.bin\nlora/c.bin' in texts
         (job,) = manager.jobs
         assert sorted(job.redo['files']) == files and job.redo['left_out'] == ['lora/b.bin', 'lora/c.bin']
         assert unfinished.checked(job.redo)
         (away / 'b.bin').rename(tmp_path / 'f/b.bin')
         texts = await answer(tab, tab.open(), 'Upload')  # one of them is back
-        assert '1 file(s) that the last try left out are there again, e.g. "lora/b.bin".' in texts
-        assert '1 file(s) are gone from this computer and are left out:' in texts and 'lora/c.bin' in texts
+        assert '1 file that the last try left out is there again, e.g. "lora/b.bin".' in texts
+        assert '1 file is gone from this computer and is left out:' in texts and 'lora/c.bin' in texts
         assert not any('changed' in t for t in texts)
         assert manager.jobs[0].redo['left_out'] == ['lora/c.bin']
     asyncio.run(go())
@@ -731,9 +731,9 @@ def test_a_model_card_is_read_and_checked_again(tab, tmp_path, monkeypatch):
         client = tab.open()
         task = tab.press(client)
         texts = await tab.question(client)
-        assert '1 file(s), 1 B from a model card' in texts and 'The image holds a prompt.' in texts
+        assert '1 file, 1 B from a model card' in texts and 'The image holds a prompt.' in texts
         # b.bin is still in the folder, but the card does not name it any more
-        assert '1 file(s) are no longer in the model card and are left out:' in texts and 'lora/b.bin' in texts
+        assert '1 file is no longer in the model card and is left out:' in texts and 'lora/b.bin' in texts
         assert not any('gone from this computer' in t for t in texts)
         assert not tab.buttons(client, 'Upload')[-1].enabled  # until "Upload anyway" is ticked
         tab.press(client, 'Cancel')
@@ -774,11 +774,11 @@ def test_a_push_asks_again_and_says_when_the_folder_changed(tab, tmp_path, edite
     async def go():
         texts = await answer(tab, tab.open(), 'Push')
         assert texts[0] == 'Retry this push?'
-        assert f'From: {tmp_path / "run"}\n2 file(s), 3 B\nTo: u/m / d' in texts[1] and 'As a pull request' in texts[1]
-        assert '1 file(s) are there already' in texts[1] and 'd/a.bin' in texts and 'd/b.bin' not in texts
+        assert f'From: {tmp_path / "run"}\n2 files, 3 B\nTo: u/m / d' in texts[1] and 'As a pull request' in texts[1]
+        assert '1 file is there already' in texts[1] and 'd/a.bin' in texts and 'd/b.bin' not in texts
         assert 'This repo is public: anyone can see these files.' in texts and retry.SECOND_PR in texts
         changed = [t for t in texts if t.startswith('The folder has changed')]
-        assert changed == (['The folder has changed since the last try: it had 2 file(s), 3 B, and has 2, 3 B now. '
+        assert changed == (['The folder has changed since the last try: it had 2 files, 3 B, and has 2, 3 B now. '
                             'It is pushed as it is now.'] if edited else [])
     asyncio.run(go())
     assert tab.ran[0]['args'] == {'local_dir': str(tmp_path / 'run'), 'dest': 'd', 'message': 'm', 'mirror': False,
@@ -841,10 +841,10 @@ def test_a_sync_is_planned_again_and_shown(tab, tmp_path, changed):
         task = tab.press(client)
         texts = await tab.question(client)
         assert f'From: {tmp_path}\nTo: u/m / d' in texts and '2 uploads' in texts
-        assert '1 file(s) are there already and are replaced. A bucket keeps no earlier version.' in texts
+        assert '1 file is there already and is replaced. A bucket keeps no earlier version.' in texts
         assert 'This bucket is public: anyone can see these files.' in texts
         assert [t for t in texts if 'changed' in t] == ([
-            'The folder has changed since the last try: it had 3 file(s), 5 B, and has 3, 3 B now. What is '
+            'The folder has changed since the last try: it had 3 files, 5 B, and has 3, 3 B now. What is '
             'missing in the bucket is looked at as the folder is now.'] if changed else [])
         table = next(e for e in client.elements.values() if isinstance(e, ui.table))
         assert [r['path'] for r in table.rows] == ['new.bin', 'old.bin'] and len(plans()) == 1
@@ -883,7 +883,7 @@ def test_a_sync_that_would_delete_now_is_refused(tab, tmp_path):
                                  'connected?'),
     ([op('skip', 'a')], state(op('upload', 'a')), 'The preview found nothing to upload from {}.'),
     ([op('skip', 'a')], state(op('upload', 'a'), op('upload', 'b')),
-     'The preview found nothing to upload from {}. The folder has changed since the last try: it had 2 file(s), 2 B, '
+     'The preview found nothing to upload from {}. The folder has changed since the last try: it had 2 files, 2 B, '
      'and has 1, 1 B now. What is missing in the bucket is looked at as the folder is now.')])
 def test_a_sync_with_nothing_to_upload_keeps_its_card(tab, tmp_path, planned, args, text):
     """The folder of a drive that is off can be there and empty: the user must not think that all of it is uploaded."""
@@ -976,8 +976,8 @@ def test_a_copy_asks_with_the_target_and_what_is_there(tab):
 
     async def go():
         texts = await answer(tab, tab.open(), 'Copy')
-        assert texts[1] == ('From: u/m\n3 file(s), 10 B\nTo: bucket u/b / x\n'
-                            '1 file(s) are there already and are replaced:') and 'x/a.bin' in texts
+        assert texts[1] == ('From: u/m\n3 files, 10 B\nTo: bucket u/b / x\n'
+                            '1 file is there already and is replaced:') and 'x/a.bin' in texts
         assert 'This bucket is public: anyone can see these files.' in texts
     asyncio.run(go())
     args = tab.ran[0]['args']

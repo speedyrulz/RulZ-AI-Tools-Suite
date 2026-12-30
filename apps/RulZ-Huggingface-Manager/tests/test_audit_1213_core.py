@@ -154,7 +154,7 @@ def test_b3_mirror_deletes_only_files_unchanged_since_the_plan(monkeypatch, tmp_
     now = {'same.bin': 'b1', 'changed.bin': 'NEW'}  # gone.bin was removed by someone else already
     commits, lookups = _mirror(monkeypatch, tmp_path, remote, now)
     assert commits[0][0] == ['same.bin']
-    assert '1 file(s)' in commits[0][1] and '1 kept' in commits[0][1]
+    assert '1 file' in commits[0][1] and '1 kept' in commits[0][1]
     assert lookups[0] == ('head', None)
     assert set(lookups[1][0]) == set(remote) and lookups[1][1] == 'HEAD1'  # looked at the head commit
     assert commits[0][4] == 'HEAD1'  # and the deletion names it: a change made after the look is refused

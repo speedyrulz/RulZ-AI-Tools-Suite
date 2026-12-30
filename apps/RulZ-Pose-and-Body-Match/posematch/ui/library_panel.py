@@ -11,8 +11,18 @@ import sqlite3
 import threading
 from pathlib import Path
 
-from PySide6.QtCore import QPoint, Qt, Signal
-from PySide6.QtWidgets import QComboBox, QFrame, QHBoxLayout, QListWidget, QMenu, QVBoxLayout, QWidget
+from PySide6.QtCore import QPoint, Qt, QTimer, Signal
+from PySide6.QtWidgets import (
+    QComboBox,
+    QFrame,
+    QHBoxLayout,
+    QListWidget,
+    QListWidgetItem,
+    QMenu,
+    QScrollArea,
+    QVBoxLayout,
+    QWidget,
+)
 
 from posematch.library import LibraryError, remove_library, remove_source
 from posematch.library.check import CheckResult
@@ -46,6 +56,7 @@ class LibraryPanel(QFrame):
     stop_requested = Signal()
     removing_changed = Signal(bool)  # a library is being removed in the background, or that ended
     remove_failed = Signal()  # the library is still there; removing_changed(False) came before
+    analyse_primary_changed = Signal(bool)  # whether Analyse is the view's main action
     _removed = Signal(object)  # from the removing thread: the exception, or None
 
     def __init__(self, data_dir: str | Path, settings: Settings, engine_id: str, engine_name: str, parent: QWidget | None = None) -> None:
@@ -77,6 +88,7 @@ class LibraryPanel(QFrame):
 
         pick = QHBoxLayout()
         self.combo = QComboBox()
+        self.combo.setAccessibleName("Library")
         # Its width does not follow the longest library name (the tooltip has the whole name).
         self.combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.combo.setMinimumContentsLength(7)
@@ -93,6 +105,10 @@ class LibraryPanel(QFrame):
 
         self.sources = QListWidget()
         self.sources.setObjectName("sourceList")
+        self.sources.setAccessibleName("Library folders and files")
+        # A long path keeps its drive and its own name; the tooltip has all of it.
+        self.sources.setTextElideMode(Qt.TextElideMode.ElideMiddle)
+        self.sources.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.sources.setMinimumHeight(70)
         self.sources.setMaximumHeight(110)
         col.addWidget(self.sources)
@@ -106,7 +122,7 @@ class LibraryPanel(QFrame):
         edit.addStretch(1)
         col.addLayout(edit)
 
-        run = QHBoxLayout()
+        run = self._run_row = QHBoxLayout()
         self.analyse_button = Button("Analyse", "primary", "md", icon="play")
         self.stop_button = Button("Stop", "secondary", "md", icon="square")
         self.stop_button.setVisible(False)
@@ -152,6 +168,26 @@ class LibraryPanel(QFrame):
         self.more_button.setVisible(new)
         self.show_new_files(self._new_files)  # its words differ; sizes the source list too
         self.sources.setMaximumHeight(theme.pick(110, 132))
+        self._place_run(new)
+
+    def _place_run(self, new: bool) -> None:
+        """The new look has Analyse, its progress and what a run said above the folder list, so they
+        are in view at the window's start size; the old look keeps them under the folder buttons.
+        Tab follows."""
+        col = self.layout()
+        block = (self.unchecked_note, self.progress, self.current_file, self.summary, self.message)
+        col.removeItem(self._run_row)
+        for widget in block:
+            col.removeWidget(widget)
+        at = col.indexOf(self.sources) if new else col.count() - 1  # (the last item is the stretch)
+        col.insertLayout(at, self._run_row)
+        for offset, widget in enumerate(block, 1):
+            col.insertWidget(at + offset, widget)
+        edit = (self.sources, self.add_button, self.remove_source_button, self.remove_library_button)
+        run = (self.analyse_button, self.stop_button)
+        order = (self.new_button, *run, *edit) if new else (self.new_button, *edit, *run)
+        for before, after in zip(order, order[1:]):
+            QWidget.setTabOrder(before, after)
 
     def _size_sources(self) -> None:
         """The old look's left column does not scroll and is tight in a small window: while the
@@ -245,10 +281,18 @@ class LibraryPanel(QFrame):
             self.info.setText("No library yet. Create one from a folder of reference images.")
             return
         done = info.valid_by_engine.get(self._engine_id, 0)
-        self.info.setText(f"{done} of {info.members} analysed for {engine_label(self._engine_name)}")
+        if info.members:
+            self.info.setText(f"{done} of {info.members} analysed for {engine_label(self._engine_name)}")
+        elif info.sources:
+            self.info.setText("No images listed yet. Press Analyse to find the images in your folders.")
+        else:
+            self.info.setText("This library has no folders or files. Press Add.")
         for s in info.sources:
             suffix = " (with subfolders)" if s.recursive else ""
-            self.sources.addItem(f"{s.kind}: {s.path}{suffix}")
+            text = f"{s.kind.capitalize()}: {s.path}{suffix}"
+            item = QListWidgetItem(text)
+            item.setToolTip(text)
+            self.sources.addItem(item)
         others = sorted(e for e, n in info.valid_by_engine.items() if e != self._engine_id and n)
         if done == 0 and others:
             self.hint.setText(
@@ -260,6 +304,20 @@ class LibraryPanel(QFrame):
     def _show_error(self, text: str) -> None:
         self.message.setText(text)
         self.message.setVisible(bool(text))
+        if text:
+            self._bring_into_view(self.message)
+
+    def _bring_into_view(self, widget: QWidget) -> None:
+        """Scroll the column so a line that just appeared can be seen (a short window scrolls it).
+        It waits for the layout to have placed the line."""
+        def scroll() -> None:
+            area = self.parentWidget()
+            while area is not None and not isinstance(area, QScrollArea):
+                area = area.parentWidget()
+            if area is not None and not widget.isHidden():
+                area.ensureWidgetVisible(widget, 0, theme.px(8))
+
+        QTimer.singleShot(0, self, scroll)
 
     def analysed_count(self) -> int:
         """How many images of the chosen library have a saved analysis for the engine."""
@@ -286,6 +344,25 @@ class LibraryPanel(QFrame):
         self.remove_library_button.setEnabled(idle and has)
         self.more_button.setEnabled(idle and has)
         self.analyse_button.setEnabled(idle and has)
+        self._sync_primary()
+
+    def analyse_is_primary(self) -> bool:
+        """Whether Analyse is the view's one primary button. The old look always has it so. The new
+        look gives that up when there is no library, or when the check says nothing is new: then the
+        button on the empty results is the next step."""
+        if not theme.NEW_LOOK:
+            return True
+        if self._info() is None:
+            return False
+        found = self._new_files
+        nothing_new = (found is not None and not found.new and not found.changed
+                       and not found.unchecked and self.analysed_count() > 0)
+        return self._running or not nothing_new
+
+    def _sync_primary(self) -> None:
+        primary = self.analyse_is_primary()
+        self.analyse_button.setVariant("primary" if primary else "secondary")
+        self.analyse_primary_changed.emit(primary)
 
     def _on_combo(self, _index: int) -> None:
         self._show_info()
@@ -342,6 +419,11 @@ class LibraryPanel(QFrame):
             return
         self._show_error("")
         self._reread_after_edit()
+        # The pressed button goes off with the selection: say what happened and give the keyboard Add.
+        self.summary.setText(f"Removed that {source.kind} from the library. No files were deleted.")
+        self.summary.setVisible(True)
+        self.add_button.setFocus(Qt.FocusReason.OtherFocusReason)
+        self._bring_into_view(self.summary)
 
     def confirm_remove_library(self) -> None:
         name = self.current_library()
@@ -430,6 +512,8 @@ class LibraryPanel(QFrame):
         return self._running
 
     def set_running(self, running: bool) -> None:
+        # Analyse and Stop take each other's place: the keyboard goes with it.
+        had_focus = self.window().focusWidget() in (self.analyse_button, self.stop_button)
         self._running = running
         self.analyse_button.setVisible(not running)
         self.stop_button.setVisible(running)
@@ -442,11 +526,14 @@ class LibraryPanel(QFrame):
             self.current_file.setText("")
             self.summary.setVisible(False)
             self._show_error("")
+            self._bring_into_view(self.current_file)  # with Stop and the bar over it
         self._sync_buttons()
+        if had_focus:
+            (self.stop_button if running else self.analyse_button).setFocus(Qt.FocusReason.OtherFocusReason)
 
     def show_progress(self, done: int, total: int, path: str) -> None:
         self.progress.setValue(done / total if total else 1.0)
-        self.progress.setLabel(f"{done} of {total}  ·  {round(100 * done / total) if total else 100}%")
+        self.progress.setLabel(f"{done} of {total}  ·  {100 * done // total if total else 100}%")
         self.current_file.setText(Path(path).name)
         self.current_file.setToolTip(Path(path).name)
 
@@ -463,12 +550,14 @@ class LibraryPanel(QFrame):
         self.unchecked_note.setToolTip(f"<qt>{html.escape(text)}</qt>" if text else "")
         self.unchecked_note.setVisible(bool(text))
         self._size_sources()
+        self._sync_primary()
 
     def show_summary(self, summary: IndexSummary) -> None:
         a = summary.analysed
         text = (
             f"Analysed now: {a.get('ok', 0)} with a person, {a.get('no_person', 0)} without, "
-            f"{a.get('unreadable', 0)} unreadable, {a.get('engine_error', 0)} engine errors. "
+            f"{a.get('unreadable', 0)} unreadable, "
+            f"{a.get('engine_error', 0)} engine {'error' if a.get('engine_error', 0) == 1 else 'errors'}. "
             f"Took {summary.seconds:.1f} s"
         )
         if summary.model_load_s is not None:
@@ -476,14 +565,16 @@ class LibraryPanel(QFrame):
         text += "."
         skipped = self._skipped(summary)
         if summary.to_do == 0 and not summary.stopped:
-            text = (f"Nothing new to analyse ({summary.already_valid} files already analysed)." if skipped
-                    else f"Everything was already analysed ({summary.already_valid} files).")
+            files = f"{summary.already_valid} {'file' if summary.already_valid == 1 else 'files'}"
+            text = (f"Nothing new to analyse ({files} already analysed)." if skipped
+                    else f"Everything was already analysed ({files}).")
         text = " ".join([text, *skipped])
         if summary.stopped:
             text += " Stopped early: press Analyse to continue where it left off."
         self.summary.setText(text)
         self.summary.setVisible(True)
         self.refresh()
+        self._bring_into_view(self.summary)
 
     @staticmethod
     def _skipped(summary: IndexSummary) -> list[str]:

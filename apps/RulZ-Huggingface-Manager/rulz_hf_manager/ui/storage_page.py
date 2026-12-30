@@ -148,6 +148,7 @@ class StorageView:
         with self.box, ui.card().classes('rulz-card w-full p-4 gap-3'):
             ui.label('Looking at the repo on the Hub...').classes('text-lg font-semibold').props('role=status')
             bar = ui.linear_progress(value=0, show_value=False).props('rounded size=6px')
+            bar.props['aria-label'] = 'Looking at the repo on the Hub'
             with ui.row().classes('w-full items-center gap-3'):
                 label = ui.label().classes('text-sm rulz-muted flex-1 min-w-0')
                 ui.button('Cancel', on_click=self.cancel).props('flat')

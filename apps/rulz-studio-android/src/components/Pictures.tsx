@@ -2,6 +2,7 @@ import { Clapperboard, ImageOff, Star } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { PhoneItem } from '@shared/phone'
 import { cn } from '../lib/format'
+import { tileName } from '../lib/gallery'
 import { watchNear } from '../lib/near'
 import { link } from '../lib/remote'
 import { PictureCache } from '../lib/thumbs'
@@ -78,7 +79,7 @@ export function GalleryGrid({ store, onOpen }: { store: GalleryStore; onOpen: (i
     <div>
       <div className="grid grid-cols-3 gap-1 p-1">
         {items.map((item) => (
-          <button key={item.id} type="button" className="relative aspect-square overflow-hidden rounded-md bg-panel-2 active:opacity-80" onClick={() => onOpen(item)} aria-label={`Open ${item.recipeLabel}`}>
+          <button key={item.id} type="button" className="relative aspect-square overflow-hidden rounded-md bg-panel-2 active:opacity-80" onClick={() => onOpen(item)} aria-label={tileName(item)}>
             <Thumb id={item.id} className="size-full" video={item.kind === 'video'} />
             {item.kind === 'video' && (
               <span className="absolute bottom-1 left-1 inline-flex items-center gap-1 rounded bg-black/65 px-1.5 py-0.5 text-[11px] text-white">

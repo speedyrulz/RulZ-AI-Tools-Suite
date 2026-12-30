@@ -1,4 +1,5 @@
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
@@ -10,7 +11,7 @@ namespace RulZImageGrid
     // The dialog itself previews the selected look. Closing it without pressing Continue means Dark.
     public sealed class ChooseLookDialog : Window
     {
-        readonly Border darkCard, lightCard;
+        readonly RadioButton darkCard, lightCard;
         Palette selected = Palette.Dark;
         bool confirmed;
 
@@ -26,6 +27,7 @@ namespace RulZImageGrid
         {
             Theme.Attach(this);
             Title = "RulZ Image Grid";
+            AutomationProperties.SetName(this, "Choose your look"); // a screen reader says the question, not the app's name
             Icon = Theme.AppIcon();
             SizeToContent = SizeToContent.WidthAndHeight;
             ResizeMode = ResizeMode.NoResize;
@@ -44,7 +46,7 @@ namespace RulZImageGrid
 
             root.Children.Add(Ui.Dim(new TextBlock
             {
-                Text = "You can change this later with the \"Light mode\" checkbox at the right end of the toolbar.",
+                Text = "Click a look, or choose with the left and right arrow keys. You can change this later with the \"Light mode\" checkbox at the right end of the toolbar.",
                 TextWrapping = TextWrapping.Wrap,
                 MaxWidth = 520,
                 HorizontalAlignment = HorizontalAlignment.Left,
@@ -62,8 +64,9 @@ namespace RulZImageGrid
 
             PreviewKeyDown += (s, e) =>
             {
-                if (e.Key == Key.Left) { Pick(Palette.Dark); e.Handled = true; }
-                else if (e.Key == Key.Right) { Pick(Palette.Light); e.Handled = true; }
+                // The focus goes with the choice, so a screen reader says which one it is now.
+                if (e.Key == Key.Left) { Pick(Palette.Dark); darkCard.Focus(); e.Handled = true; }
+                else if (e.Key == Key.Right) { Pick(Palette.Light); lightCard.Focus(); e.Handled = true; }
                 else if (e.Key == Key.Escape) Close();
             };
             Loaded += (s, e) => { Activate(); go.Focus(); };
@@ -74,13 +77,14 @@ namespace RulZImageGrid
         {
             selected = p;
             Theme.Apply(p);
+            (p == Palette.Dark ? darkCard : lightCard).IsChecked = true;
             Frame(darkCard, p == Palette.Dark);
             Frame(lightCard, p == Palette.Light);
         }
 
-        static void Frame(Border card, bool on)
+        static void Frame(RadioButton card, bool on)
         {
-            card.SetResourceReference(Border.BorderBrushProperty, on ? "Accent" : "Border");
+            card.SetResourceReference(BorderBrushProperty, on ? "Accent" : "Border");
             card.BorderThickness = new Thickness(on ? 3 : 1);
             card.Padding = new Thickness(on ? 12 : 14);
         }
@@ -92,7 +96,7 @@ namespace RulZImageGrid
         }
 
         // A selectable card with a tiny drawing of the app in its palette.
-        Border Card(Palette look, string name)
+        RadioButton Card(Palette look, string name)
         {
             var stack = new StackPanel();
             stack.Children.Add(Preview(look));
@@ -104,14 +108,38 @@ namespace RulZImageGrid
                 HorizontalAlignment = HorizontalAlignment.Center,
                 Margin = new Thickness(0, 10, 0, 0),
             });
-            var card = new Border { Child = stack, CornerRadius = new CornerRadius(8), Cursor = Cursors.Hand };
-            card.SetResourceReference(Border.BackgroundProperty, "Panel");
-            card.MouseLeftButtonDown += (s, e) =>
-            {
-                Pick(look);
-                if (e.ClickCount == 2) Finish();
-            };
+            var card = new RadioButton { Content = stack, Template = CardTemplate(), Cursor = Cursors.Hand, FocusVisualStyle = FocusRing() };
+            card.SetResourceReference(BackgroundProperty, "Panel");
+            AutomationProperties.SetName(card, System.Text.RegularExpressions.Regex.Replace(name, " +", " "));
+            card.Checked += (s, e) => Pick(look);
+            card.MouseDoubleClick += (s, e) => Finish();
             return card;
+        }
+
+        /// <summary>A card is its own frame: no round mark beside it.</summary>
+        static ControlTemplate CardTemplate()
+        {
+            var frame = new FrameworkElementFactory(typeof(Border));
+            frame.SetValue(Border.CornerRadiusProperty, new CornerRadius(8));
+            foreach (var p in new[] { Border.BackgroundProperty, Border.BorderBrushProperty, Border.BorderThicknessProperty, Border.PaddingProperty })
+                frame.SetValue(p, new TemplateBindingExtension(p == Border.BackgroundProperty ? BackgroundProperty
+                    : p == Border.BorderBrushProperty ? BorderBrushProperty : p == Border.BorderThicknessProperty ? BorderThicknessProperty : (DependencyProperty)PaddingProperty));
+            frame.AppendChild(new FrameworkElementFactory(typeof(ContentPresenter)));
+            return new ControlTemplate(typeof(RadioButton)) { VisualTree = frame };
+        }
+
+        /// <summary>A 2px ring just outside the card that has the keyboard focus.</summary>
+        static Style FocusRing()
+        {
+            var ring = new FrameworkElementFactory(typeof(System.Windows.Shapes.Rectangle));
+            ring.SetResourceReference(System.Windows.Shapes.Shape.StrokeProperty, "Accent");
+            ring.SetValue(System.Windows.Shapes.Shape.StrokeThicknessProperty, 2.0);
+            ring.SetValue(System.Windows.Shapes.Rectangle.RadiusXProperty, 11.0);
+            ring.SetValue(System.Windows.Shapes.Rectangle.RadiusYProperty, 11.0);
+            ring.SetValue(MarginProperty, new Thickness(-4));
+            var style = new Style(typeof(Control));
+            style.Setters.Add(new Setter(TemplateProperty, new ControlTemplate(typeof(Control)) { VisualTree = ring }));
+            return style;
         }
 
         static FrameworkElement Preview(Palette p)

@@ -1,6 +1,6 @@
 import * as Collapsible from '@radix-ui/react-collapsible'
 import { ChevronRight, CircleAlert, CircleCheck, KeyRound, RefreshCw } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { RemoteState } from '@shared/remote'
 import { money } from '../../lib/remote'
 import { isBusy, isChannelBusy, useRemote } from '../../stores/remote'
@@ -26,6 +26,8 @@ export function SecretField({
   forgetTitle?: string
 }) {
   const [value, setValue] = useState('')
+  const [asking, setAsking] = useState(false)
+  const input = useRef<HTMLInputElement>(null)
   return (
     <Field label={label} hint={source ? `Comes from: ${source}` : 'Not set'}>
       <form
@@ -37,14 +39,28 @@ export function SecretField({
           setValue('')
         }}
       >
-        <Input type="password" autoComplete="off" spellCheck={false} aria-label={label} placeholder={placeholder} value={value} onChange={(e) => setValue(e.target.value)} />
+        <Input ref={input} type="password" autoComplete="off" spellCheck={false} aria-label={label} placeholder={placeholder} value={value} onChange={(e) => setValue(e.target.value)} />
         <Button type="submit" disabled={!value.trim() || saving}>
           Save
         </Button>
-        <Button type="button" variant="ghost" disabled={saving} onClick={onForget} title={forgetTitle}>
+        <Button type="button" variant="ghost" disabled={saving} onClick={() => (source.startsWith('saved in this app') ? setAsking(true) : onForget())} title={forgetTitle}>
           Forget saved
         </Button>
       </form>
+      <ConfirmDialog
+        open={asking}
+        title={`Forget the saved ${label}?`}
+        lines={[forgetTitle, 'To use it here again, you have to paste it again.']}
+        confirmLabel="Forget it"
+        variant="danger"
+        onCancel={() => setAsking(false)}
+        onConfirm={() => {
+          setAsking(false)
+          onForget()
+          // "Forget saved" is disabled while this runs: the focus goes to the box for a new one.
+          setTimeout(() => input.current?.focus())
+        }}
+      />
     </Field>
   )
 }

@@ -360,6 +360,7 @@ export function BufferTextarea({
   taRef,
   className,
   placeholder,
+  label,
   onSelection,
   onRetry,
   keepPlace = false
@@ -368,6 +369,8 @@ export function BufferTextarea({
   taRef?: RefObject<HTMLTextAreaElement | null>
   className?: string
   placeholder?: string
+  /** What the box is, for a screen reader. */
+  label: string
   /** The selection as it was last seen (a button tap can collapse it before the tap is handled). */
   onSelection?: (start: number, end: number) => void
   /** Opens the file again after it could not be opened (the message says why, with a button for this). */
@@ -416,11 +419,12 @@ export function BufferTextarea({
   return (
     <Textarea
       ref={ref}
-      className={cn('min-h-0 flex-1 resize-none rounded-none border-0 bg-bg px-4 py-3 focus:border-0', className)}
+      className={cn('min-h-0 flex-1 resize-none rounded-none border-0 bg-bg px-4 py-3 focus:border-0 focus:ring-0', className)}
       style={readingStyle(textSize, lineSpacing)}
       value={buffer.text}
       readOnly={buffer.readOnly || locked}
       placeholder={placeholder}
+      aria-label={label}
       spellCheck
       onChange={(e) => {
         store.getState().edit(e.target.value)

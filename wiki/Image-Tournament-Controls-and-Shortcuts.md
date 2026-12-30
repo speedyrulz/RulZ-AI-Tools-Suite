@@ -15,7 +15,7 @@
 | Move the split divider | Drag the red divider | |
 | Flip view | **More > Flip view** | `X`; then hold `X` to see the other image |
 | Show the [generation settings](Image-Tournament-Comparing-Images#generation-settings) | **More > Show generation settings** (a checkbox in the new look's Settings) | `I` |
-| Show in Explorer, copy path, copy image, copy settings | Right-click an image | |
+| Show in Explorer, copy path, copy image, copy settings | Right-click an image | `Menu` key, `Shift`+`F10` |
 | Add images | **Add Images…**, or drag and drop | `Ctrl+O` |
 | Add a folder | **Add Folder…**, or drag and drop | `Ctrl+Shift+O` |
 

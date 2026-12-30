@@ -43,12 +43,13 @@ and pairing code, and the last forms) is kept in the app's private storage and l
 - **Video**: the same for the MiniMax H3 video recipes. A clip can start from text, or from a start frame: a picture
   from the Gallery, or a photo from the phone (it is scaled on the phone to the recipe's largest size, never above 2048
   pixels, saved as PNG and sent to the computer in pieces).
-- **Queue**: the live job list with progress, why a job waits, and errors. Cancel one job or a whole batch. Jobs started
-  on the computer show here too, and you can cancel them from the phone.
+- **Queue**: the live job list with progress, why a job waits, and errors. Cancel one job or a whole batch; it asks first
+  for a whole batch and for a job that has started. Jobs started on the computer show here too, and you can cancel them
+  from the phone.
 - **Gallery**: a grid with endless scrolling. Filter by words in the prompt, pictures or videos, a minimum rating; sort
   newest, oldest or best rated. Open a picture for its settings and rating stars, **Share** (the original is
   downloaded to the phone's cache, then the Android share sheet opens), **Use these settings** (fills Create or
-  Video), and **Use as video start**. A clip is downloaded with a progress bar, then played in the app.
+  Video; **Undo** brings your own form back), and **Use as video start**. A clip is downloaded with a progress bar, then played in the app.
 - **Notifications**: "Batch finished: 6 pictures" or "2 of 6 failed", once per batch, whether it was started on the
   phone or the computer. A batch that finishes while the app is open on screen and connected is not announced (you
   see it finish); batches that finished while the phone was asleep, offline or the app was closed are announced when

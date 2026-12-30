@@ -722,7 +722,7 @@ class _Check:
                 self.block("review", f"The job file is damaged: {key!r} should be a list of files.")
                 return self.problems
         if not str(job.get("name") or "").strip():
-            self.warn("review", "The job has no name.")
+            self.warn("goal", "The job has no name.")
         if self.compare:
             self.check_compare()
         else:

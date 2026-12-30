@@ -61,6 +61,7 @@ class _Card(QFrame):
         self.mode = mode
         self._by_key = False  # the focus came from Tab: only then the ring is drawn, not when the dialog opens
         self.setObjectName("lookCard")
+        self.setAccessibleName(title)
         self.setCursor(Qt.PointingHandCursor)
         self.setFocusPolicy(Qt.StrongFocus)
         v = QVBoxLayout(self)
@@ -74,6 +75,7 @@ class _Card(QFrame):
 
     def set_selected(self, on):
         self.setProperty("selected", on)
+        self.setAccessibleDescription("Selected" if on else "")
         self.style().unpolish(self)
         self.style().polish(self)
 
@@ -130,7 +132,7 @@ class ChooseLookDialog(QDialog):
             row.addWidget(card)
             self.cards[mode] = card
         v.addLayout(row)
-        note = QLabel("You can change this any time in View ▸ Light mode.")
+        note = QLabel(f"You can change this any time in {theme.where('View ▸ Light mode', 'Settings')}.")
         note.setObjectName("lookNote")
         v.addWidget(note)
         btns = QHBoxLayout()

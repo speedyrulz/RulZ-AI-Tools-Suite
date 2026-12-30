@@ -5,6 +5,7 @@ import errno
 import html
 import math
 import os
+import re
 import sqlite3
 import threading
 from datetime import datetime
@@ -12,8 +13,8 @@ from datetime import datetime
 import numpy as np
 from PySide6.QtCore import (QEvent, QObject, QPoint, QPointF, QRect, QRectF, QRunnable, QSize, Qt, QThreadPool, QTimer,
                             Signal)
-from PySide6.QtGui import (QColor, QContextMenuEvent, QFont, QFontMetrics, QGuiApplication, QImage, QPainter, QPen,
-                           QPixmap)
+from PySide6.QtGui import (QColor, QContextMenuEvent, QFont, QFontMetrics, QGuiApplication, QImage, QKeySequence,
+                           QPainter, QPen, QPixmap, QTextDocumentFragment)
 from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel, QMenu, QScrollArea, QSizePolicy, QSlider, QToolButton,
                                QVBoxLayout, QWidget)
 
@@ -205,6 +206,8 @@ class ImageCanvas(QWidget):
 
     def _nav_button(self, glyph: str, step: int) -> QToolButton:
         b = QToolButton(self)
+        b.setToolTip("Previous" if step < 0 else "Next")
+        b.setAccessibleName(b.toolTip())
         b.setIcon(theme.icon(glyph, "#ffffff", 22))
         b.setFixedSize(48, 48)
         b.setCursor(Qt.PointingHandCursor)
@@ -427,7 +430,9 @@ class ImageCanvas(QWidget):
         p.fillRect(self.rect(), QColor("#0a0a0b"))
         if self.image.isNull():
             p.setPen(QColor("#9aa0b0"))
-            p.drawText(self.rect(), Qt.AlignCenter, self.message or "")
+            # clear of the arrows at both sides, on as many lines as it needs
+            p.drawText(self.rect().adjusted(80, 0, -80, 0), Qt.AlignCenter | Qt.TextWordWrap,
+                       _breakable(self.message or ""))
             return
         ir = self.image_rect()
         dpr = self.devicePixelRatioF()
@@ -458,7 +463,12 @@ class ImageCanvas(QWidget):
                 p.drawRoundedRect(r, 6, 6)
                 text = face.person_name or ("Unnamed" if face.person_id else "Who's this?")
                 tw = fm.horizontalAdvance(text) + 14
-                tag = QRectF(r.center().x() - tw / 2, r.bottom() + 6, tw, 22)
+                left = r.center().x() - tw / 2
+                if r.right() > 0 and r.left() < self.width():  # a face in view: its whole name is in view too
+                    tw = min(tw, self.width() - 8)
+                    left = max(4.0, min(r.center().x() - tw / 2, self.width() - tw - 4))
+                    text = fm.elidedText(text, Qt.ElideRight, int(tw) - 14)
+                tag = QRectF(left, r.bottom() + 6, tw, 22)
                 p.setPen(Qt.NoPen)
                 p.setBrush(accent if hot else QColor(0, 0, 0, 170))
                 p.drawRoundedRect(tag, 11, 11)
@@ -658,11 +668,17 @@ class _PersonRow(QFrame):
             t.setToolTip("Estimated automatically")
             col.addWidget(t)
         self.lay.addLayout(col, 1)
+        self._said = (second_line, " · ".join(tags))
+        self._name_for_readers("")
+
+    def _name_for_readers(self, age: str) -> None:
+        self.setAccessibleName(", ".join(x for x in (self.name.text(), age, *self._said) if x))
 
     def set_age(self, age: str) -> None:
         """Say how old they are here ("": nothing to say)."""
         self.age.setText(age)
         self.age.setVisible(bool(age))
+        self._name_for_readers(age)
 
 
 class FaceRow(_PersonRow):
@@ -708,6 +724,52 @@ class _PosterJob(QRunnable):
                 self.sig.done.emit(self.gen, None, None, str(e))
             except RuntimeError:  # the viewer was destroyed meanwhile
                 pass
+
+
+ZW = "\u200b"  # a place where a line may break, drawn as nothing
+
+
+def _breakable(text: str) -> str:
+    """A path with places to break it: it has no spaces, and ran past the edge of what shows it. A name can hold a ZW
+    of its own (rare): that one is doubled, so ``_unbroken`` can tell it from a place to break."""
+    text = text.replace(ZW, ZW * 2)
+    text = re.sub(r"([\\/_.])", "\\1" + ZW, text)
+    return re.sub("([^ \\\\/_.\\-\u200b]{20})(?=[^ ])", "\\1" + ZW, text)
+
+
+def _unbroken(text: str) -> str:
+    return re.sub(ZW + "+", lambda m: ZW * (len(m[0]) // 2), text)
+
+
+class _DetailsLabel(QLabel):
+    """The facts about the photo. Its path can break anywhere it needs to; ``text()`` and what is copied have none
+    of the marks that allow it."""
+
+    def text(self) -> str:
+        return _unbroken(super().text())
+
+    def _select_all(self) -> None:
+        shown = QTextDocumentFragment.fromHtml(super().text()).toPlainText()
+        self.setSelection(0, len(shown))
+
+    def _copy(self) -> None:
+        picked = _unbroken(self.selectedText()).replace("\u2028", "\n").replace("\u2029", "\n")
+        QApplication.clipboard().setText(picked.replace("\xa0", " "))
+
+    def keyPressEvent(self, e):
+        if e.matches(QKeySequence.Copy):
+            self._copy()
+            return
+        if e.matches(QKeySequence.SelectAll):
+            self._select_all()
+            return
+        super().keyPressEvent(e)
+
+    def contextMenuEvent(self, e):
+        menu = QMenu(self)
+        menu.addAction("Copy", self._copy).setEnabled(self.hasSelectedText())
+        menu.addAction("Select all", self._select_all)
+        show_menu(menu, e.globalPos())
 
 
 class SeekBar(QWidget):
@@ -825,6 +887,7 @@ class AppearanceRow(_PersonRow):
         self.more.setFocusPolicy(Qt.NoFocus)
         self.more.setCursor(Qt.PointingHandCursor)
         self.more.setToolTip("Correct who this is (or right-click, or the menu key)")
+        self.more.setAccessibleName("Correct who this is")
         self.more.clicked.connect(lambda: self.menu_wanted.emit(self.face, self.more.mapToGlobal(
             self.more.rect().bottomLeft())))
         self.lay.addWidget(self.more)
@@ -955,6 +1018,7 @@ class ViewerPage(QWidget):
         self.faces_btn.setChecked(True)
         self.add_btn = self._tool("add_person", "Tag a face that wasn't found (drag a box)", self._toggle_add,
                                   checkable=True)
+        self.add_btn.setAccessibleName("Tag face")
         self.info_btn = self._tool("info", "Info (I)", self._toggle_info, checkable=True)
         self.info_btn.setChecked(True)
         self.fav_btn = self._tool("heart", "Favourite (H)", self._toggle_favorite, checkable=True)
@@ -990,7 +1054,7 @@ class ViewerPage(QWidget):
         h = QLabel("Info")
         h.setObjectName("H2")
         il.addWidget(h)
-        self.details = QLabel()
+        self.details = _DetailsLabel()
         self.details.setWordWrap(True)
         self.details.setTextFormat(Qt.RichText)
         self.details.setTextInteractionFlags(Qt.TextSelectableByMouse | Qt.LinksAccessibleByMouse)
@@ -1069,6 +1133,7 @@ class ViewerPage(QWidget):
         b = QToolButton()
         b.setIcon(theme.icon(glyph, "#f2f3f7", 18))
         b.setToolTip(tip)
+        b.setAccessibleName(tip.split(" (")[0])  # without the shortcut
         b.setCheckable(checkable)
         b.setFixedSize(38, 38)
         b.setCursor(Qt.PointingHandCursor)
@@ -1221,7 +1286,12 @@ class ViewerPage(QWidget):
         self.unsetCursor()
         self.pil = pil
         if img is None:
-            self.canvas.message = f"Can't open this photo\n{err}"
+            ph = self._photo()
+            why = ("The file is missing. It may have been moved or deleted, or its drive is not connected."
+                   if err.startswith("[Errno 2]") else
+                   "The file could not be read. It may be damaged, or Windows won't let it be opened.")
+            self.canvas.message = "\n".join(x for x in ("Can't open this photo", why,
+                                                        unparked(ph.path) if ph is not None else "") if x)
             self.canvas.set_image(QPixmap())
         else:
             self.canvas.message = ""
@@ -1495,6 +1565,7 @@ class ViewerPage(QWidget):
         playing = self._playing
         self.play_btn.setIcon(theme.icon("pause" if playing else "play", "#ffffff", 18))
         self.play_btn.setToolTip("Pause (Space)" if playing else "Play (Space)")
+        self.play_btn.setAccessibleName("Pause" if playing else "Play")
 
     def _set_clock(self, ms: int) -> None:
         total = self._duration
@@ -1592,6 +1663,7 @@ class ViewerPage(QWidget):
         off = self._player is not None and (self._player.muted() or self.volume.value() == 0)
         self.mute_btn.setIcon(theme.icon("mute" if off else "volume", "#f2f3f7", 18))
         self.mute_btn.setToolTip("Unmute (M)" if off else "Mute (M)")
+        self.mute_btn.setAccessibleName("Unmute" if off else "Mute")
 
     def _video_people_hint(self, ph, faces: list) -> str:
         if faces:
@@ -1613,6 +1685,7 @@ class ViewerPage(QWidget):
         self.album_btn.setEnabled(enabled)
         self.fav_btn.setIcon(theme.icon("heart_fill" if on else "heart", "#f2f3f7", 18))
         self.fav_btn.setToolTip("Remove from favourites (H)" if on else "Add to favourites (H)")
+        self.fav_btn.setAccessibleName("Remove from favourites" if on else "Add to favourites")
 
     def _toggle_favorite(self):
         ph = self._photo()
@@ -1650,9 +1723,9 @@ class ViewerPage(QWidget):
             f"<b>{taken}</b>{mark}<br>"
             f"<span style='color:{theme.C['muted']}'>{facts}</span><br>{where}<br>"
             # as they are on disk: "&amp;" in a name is no "&", and two spaces stay two
-            f"<span style='white-space:pre-wrap'>{html.escape(os.path.basename(ph.path))}</span><br>"
+            f"<span style='white-space:pre-wrap'>{html.escape(_breakable(os.path.basename(ph.path)))}</span><br>"
             f"<span style='color:{theme.C['muted']}; white-space:pre-wrap'>"
-            f"{html.escape(os.path.dirname(unparked(ph.path)))}</span>")
+            f"{html.escape(_breakable(os.path.dirname(unparked(ph.path))))}</span>")
 
     def _place_html(self, ph) -> str:
         """Where the photo was taken, as a link to that place on the Places page ("" when it has no position, or the
@@ -1669,7 +1742,7 @@ class ViewerPage(QWidget):
         if place is None:
             return ""
         return (f"<a href='place:{html.escape(place.key, quote=True)}' "
-                f"style='color:{theme.C['accent']}; text-decoration:none'>"
+                f"style='color:{theme.C['accent_text']}; text-decoration:none'>"
                 f"{html.escape(places.place_line(place))}</a><br>")
 
     def _open_place(self, href: str):
@@ -1712,7 +1785,7 @@ class ViewerPage(QWidget):
         self.ai_section.setVisible(ph is not None and (has or self._ai_mode != "off"))
         if not self.ai_section.isVisibleTo(self.info):
             return
-        accent, muted = theme.C["accent"], theme.C["muted"]
+        accent, muted = theme.C["accent_text"], theme.C["muted"]
         tags = info["tags"]
         if tags is None:
             self.ai_tags.setText(f"<span style='color:{muted}'>Not tagged yet.</span>")

@@ -47,7 +47,7 @@ Total workers = (servers) × (concurrent requests).
 
 ## When the servers close
 
-The servers stay loaded between runs and close when you choose **Server ▸ Stop Servers** or close the app. Since 1.3.0 they also close if the app crashes or is ended from Task Manager, so they never keep holding VRAM. Since 1.4.0 stopping them is almost instant (it used to take most of a second per server), so changing a setting and captioning again restarts the servers sooner.
+The servers stay loaded between runs and close when you choose **Server ▸ Stop servers** or close the app. Since 1.3.0 they also close if the app crashes or is ended from Task Manager, so they never keep holding VRAM. Since 1.4.0 stopping them is almost instant (it used to take most of a second per server), so changing a setting and captioning again restarts the servers sooner.
 
 ## Rented GPUs
 

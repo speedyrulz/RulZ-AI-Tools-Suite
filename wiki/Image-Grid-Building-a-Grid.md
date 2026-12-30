@@ -81,7 +81,9 @@ more, choose the other.
     any gaps. It goes by file name, even where you changed the text under a picture.
 - Click a picture to select it. The bar at the bottom shows its name, size and where it is on your PC. Click an
   empty spot to deselect. Without a mouse, press **Tab** until the grid is outlined, then use the **arrow keys**,
-  **Home** and **End**; the **Menu key** or **Shift+F10** opens the right-click menu (1.14.2+).
+  **Home** and **End**; the **Menu key** or **Shift+F10** opens the right-click menu (1.14.2+). **Alt+arrow keys** (1.14.4+) move
+  the selected picture one place, as dragging it does; the right-click menu has *Move left*, *right*, *up* and *down*
+  too.
 - **Remove** (or **Delete**) takes the selected picture out of the grid. **Delete** does nothing while you're
   holding a picture to drag it. **Right-click** a picture for *Edit text*, *Remove from grid*, *Remove and leave a gap*,
   *Show in File Explorer* (which tells you if the file has gone), [Mark a detail…](#details) and, while there is one,

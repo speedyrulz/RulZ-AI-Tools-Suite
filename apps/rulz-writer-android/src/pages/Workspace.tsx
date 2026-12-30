@@ -16,6 +16,7 @@ import { StateTab } from '../components/StateTab'
 import { WriteTab } from '../components/WriteTab'
 import { Button, IconButton, Sheet, TopBar } from '../components/ui'
 import { cn } from '../lib/format'
+import { byKey, keepPlace, placeRef } from '../lib/keyPlace'
 import { flatScenes, scenePath, stillOpenAfterRefusal } from '../lib/outlineOps'
 import { needsTab } from '../lib/waiting'
 import { hasUnsent } from '../stores/draftSync'
@@ -169,14 +170,18 @@ export function Workspace() {
       <>
       <TopBar>
         <IconButton
+          ref={placeRef('back')}
           label="Back to projects"
-          onClick={async () => {
+          onClick={async (e) => {
+            // Asked for before leaving: the list is drawn as soon as the project is closed.
+            keepPlace(byKey(e) ? `project:${state.folder}` : null)
             if (await leaveProject()) go('projects')
+            else keepPlace(null)
           }}
         >
           <ArrowLeft size={21} />
         </IconButton>
-        <button className="min-w-0 flex-1 rounded-lg px-1 py-1 text-left active:bg-hover" onClick={() => setOutlineOpen(true)}>
+        <button className="min-w-0 flex-1 rounded-lg py-1 text-left active:bg-hover" onClick={() => setOutlineOpen(true)}>
           <div className="truncate font-[family-name:var(--font-display)] text-[16px] font-semibold">{state.project.title}</div>
           <div className="truncate text-[12px] text-faint">{found ? `${found.chapterTitle} · ${found.scene.title}` : 'Choose a scene'}</div>
         </button>
@@ -189,7 +194,8 @@ export function Workspace() {
         <IconButton label="Search the project" onClick={() => setSearchOpen(true)}>
           <Search size={20} />
         </IconButton>
-        <IconButton label="Chapters and scenes" onClick={() => setOutlineOpen(true)}>
+        {/* On a narrow phone the Write tab leaves this to the title and the scene's own row, so the project name fits. */}
+        <IconButton label="Chapters and scenes" className={tab === 'write' ? 'max-[430px]:hidden' : undefined} onClick={() => setOutlineOpen(true)}>
           <ListTree size={20} />
         </IconButton>
         <IconButton label="Settings" onClick={() => go('settings')}>

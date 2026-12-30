@@ -268,7 +268,7 @@ def test_a_jobs_captions_are_undone_together(win, tmp_path):
     assert win.a_undo.isEnabled() and win.a_undo.text() == "Undo captioning (2)"
     win.undo()
     assert _file(tmp_path, 0) == "old" and _file(tmp_path, 1) is None
-    assert "Undid captioning: 2 caption(s)" in win.statusBar().currentMessage()
+    assert "Undid captioning: 2 captions" in win.statusBar().currentMessage()
     assert not win.a_undo.isEnabled() and win.a_redo.text() == "Redo captioning (2)"
     win.redo()
     assert _file(tmp_path, 0) == _file(tmp_path, 1) == "from the model"
@@ -323,13 +323,13 @@ def test_find_and_replace_dialog_counts_then_changes(win, tmp_path):
     d.find_box.setText("cat")
     d.text_box.setText("fox")
     d.count()
-    assert d.note.text() == "3 match(es) in 2 of 4 caption(s)." and d.apply_btn.isEnabled()
+    assert d.note.text() == "3 matches in 2 of 4 captions." and d.apply_btn.isEnabled()
     d.words.setChecked(True)
     d.count()
-    assert d.note.text() == "2 match(es) in 1 of 4 caption(s)."
+    assert d.note.text() == "2 matches in 1 of 4 captions."
     d.run()
     assert [_file(tmp_path, i) for i in range(4)] == ["a fox and a fox", "a dog", "category", None]
-    assert d.note.text().startswith("Changed 1 caption(s).") and "0 match(es)" in d.note.text()
+    assert d.note.text().startswith("Changed 1 caption.") and "0 matches" in d.note.text()
     assert not d.apply_btn.isEnabled()
     assert win.a_undo.text() == "Undo find and replace"
     win.undo()
@@ -350,7 +350,7 @@ def test_add_text_dialog_applies_to_the_selected_images(win, tmp_path):
     assert d.r_selected.isChecked() and not d.form.isRowVisible(d.find_box)
     d.text_box.setText("ohwx, ")
     d.count()
-    assert d.note.text().startswith("1 of 3 caption(s) get the text.")  # not the empty one or the one that has it
+    assert d.note.text().startswith("1 of 3 captions gets the text.")  # not the empty one or the one that has it
     d.run()
     assert [_file(tmp_path, i) for i in range(4)] == ["ohwx, a man", "a woman", "ohwx, a dog", None]
     d.r_shown.setChecked(True)

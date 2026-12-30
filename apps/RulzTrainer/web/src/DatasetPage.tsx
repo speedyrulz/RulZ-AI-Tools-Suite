@@ -393,6 +393,7 @@ export function DatasetPage({ id, panel, onClose }: { id: string; panel?: boolea
     return (
       <div className="ds ds--page">
         <PageBar panel={panel} onBack={askClose} title="Dataset" />
+        {!panel && <h1 className="ds-h1">{lst.error ? 'Dataset' : 'Dataset not found'}</h1>}
         <div className="rp-empty rp-empty--page" role="alert"><I.Error className="rz-icon" aria-hidden /><span>{lst.error ?? 'No such dataset: it is not in the list.'}</span></div>
       </div>
     )

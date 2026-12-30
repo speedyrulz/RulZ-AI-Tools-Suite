@@ -157,7 +157,7 @@ def make_run(base: Path, name: str) -> Path:
 
 
 async def find_runs(h, base):
-    h.field('Another folder to search (a run folder or a folder of runs)', ui.input, 'runs').set_value(str(base))
+    h.field('Another folder to search', ui.input, 'runs').set_value(str(base))
     h.click(h.button('Find runs', 'runs'))
     select = h.field('Run', ui.select, 'runs')
     await wait_for(lambda: bool(select.options), what='the run list')
@@ -389,7 +389,7 @@ def test_b9_a_render_error_shows_the_banner_not_half_a_page(env):
     base.mkdir()
     make_run(base, 'runA')
 
-    def boom(run, light=False):
+    def boom(run, light=False, new=False):
         raise ValueError('chart exploded')
 
     env.monkeypatch.setattr(runs_page, 'chart_options', boom)

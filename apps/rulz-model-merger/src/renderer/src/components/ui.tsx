@@ -422,7 +422,7 @@ export function Dialog({
     <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
       <DialogPrimitive.Portal>
         <DialogPrimitive.Overlay className="fixed inset-0 z-40 bg-scrim backdrop-blur-[2px]" />
-        <DialogPrimitive.Content onCloseAutoFocus={giveBack} className="fixed top-1/2 left-1/2 z-50 flex max-h-[88vh] w-[min(520px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 flex-col rounded-xl border border-border bg-panel focus:outline-none">
+        <DialogPrimitive.Content aria-describedby={undefined} onCloseAutoFocus={giveBack} className="fixed top-1/2 left-1/2 z-50 flex max-h-[88vh] w-[min(520px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 flex-col rounded-xl border border-border bg-panel focus:outline-none">
           <DialogMark />
           <div className="flex items-start justify-between gap-4 border-b border-border px-5 py-4">
             <DialogPrimitive.Title className="font-[family-name:var(--font-display)] text-lg font-semibold">{title}</DialogPrimitive.Title>
@@ -430,7 +430,6 @@ export function Dialog({
               <X size={16} />
             </DialogPrimitive.Close>
           </div>
-          <DialogPrimitive.Description className="sr-only">{typeof title === 'string' ? title : 'Dialog'}</DialogPrimitive.Description>
           <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">{children}</div>
           {footer && <div className="flex justify-end gap-2 border-t border-border px-5 py-3">{footer}</div>}
         </DialogPrimitive.Content>
@@ -450,10 +449,11 @@ export function Badge({
 }) {
   const tones = {
     neutral: 'bg-subtle text-muted border-subtle-border',
-    accent: 'bg-accent-soft text-accent-text border-accent/40',
+    // The wash lies on the panel colour, also on a darker row, so that the words stay at 4.5:1.
+    accent: 'bg-panel bg-[image:linear-gradient(var(--accent-soft),var(--accent-soft))] text-accent-text border-accent/40',
     warn: 'bg-warn/10 text-warn-text border-warn/25',
     danger: 'bg-danger-bg text-danger-text border-danger-border',
-    ok: 'bg-ok/10 text-ok border-ok/25'
+    ok: 'bg-ok/10 text-ok-text border-ok/25'
   }
   return (
     <span className={cn('inline-flex h-6 items-center gap-1 rounded-full border px-2.5 text-xs font-medium whitespace-nowrap', tones[tone], className)}>
@@ -470,11 +470,11 @@ export type StatusTone = 'ok' | 'warn' | 'danger' | 'idle'
 
 /** A status always shows a word and an icon. */
 export function StatusChip({ tone, label, busy }: { tone: StatusTone; label: string; busy?: boolean }) {
-  const color = tone === 'ok' ? 'text-ok' : tone === 'warn' ? 'text-warn-text' : tone === 'danger' ? 'text-danger-text' : 'text-muted'
+  const color = tone === 'ok' ? 'text-ok-text' : tone === 'warn' ? 'text-warn-text' : tone === 'danger' ? 'text-danger-text' : 'text-muted'
   const Icon = busy ? Loader2 : tone === 'ok' ? CheckCircle2 : tone === 'idle' ? Circle : AlertTriangle
   return (
     <span className={cn('inline-flex items-center gap-1.5 text-[13px] font-medium', color)}>
-      <Icon size={14} className={cn(busy && 'animate-spin')} />
+      <Icon size={14} className={cn(tone === 'ok' && !busy && 'text-ok', busy && 'animate-spin')} />
       {label}
     </span>
   )

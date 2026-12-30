@@ -20,14 +20,14 @@ try:
     import cv2
 except ImportError:  # OpenCV is optional (an old source-install .venv): numpy does the colour tables then
     cv2 = None
-from PySide6.QtCore import QBuffer, Qt, QTimer, QThread, Signal, QRect, QEvent, QUrl, QElapsedTimer, QIODevice, QRectF, QSaveFile
+from PySide6.QtCore import QBuffer, QSize, Qt, QTimer, QThread, Signal, QRect, QEvent, QUrl, QElapsedTimer, QIODevice, QRectF, QSaveFile
 from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput
 from PySide6.QtGui import QImage, QKeySequence, QAction, QActionGroup, QShortcut, QTransform
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QLabel, QPushButton, QVBoxLayout,
     QHBoxLayout, QFileDialog, QMessageBox, QDialog, QDialogButtonBox,
     QComboBox, QSpinBox, QDoubleSpinBox, QRadioButton, QLineEdit,
-    QProgressBar, QStyle, QFrame, QSlider,
+    QProgressBar, QStyle, QFrame, QSlider, QBoxLayout,
 )
 
 from .probe import VideoInfo, needs_clock_check, avi_reordered, probe_streams, scan_keyframes, have_ffmpeg
@@ -334,6 +334,46 @@ class VideoStep:
     skipped: list[str]           # the files passed over on the way, which could not be opened
 
 
+class WrapRow(QFrame):
+    """A row of controls in two parts: side by side while there is room, else the second under the first. The row is
+    only as wide as its wider part at the least, so the window fits a small or scaled screen."""
+
+    def __init__(self, first: QHBoxLayout, second: QHBoxLayout, flush: bool = False):
+        """flush: no margins of its own (a row straight in the window's layout)."""
+        super().__init__()
+        self._parts = first, second
+        box = QBoxLayout(QBoxLayout.LeftToRight, self)
+        if flush:
+            box.setContentsMargins(0, 0, 0, 0)
+        box.addLayout(first)
+        box.addLayout(second, 1)
+
+    def minimumSizeHint(self) -> QSize:
+        box = self.layout()
+        m = box.contentsMargins()
+        return QSize(max(p.minimumSize().width() for p in self._parts) + m.left() + m.right(),
+                     box.minimumSize().height())
+
+    def _arrange(self):
+        box = self.layout()
+        m = box.contentsMargins()
+        need = sum(p.minimumSize().width() for p in self._parts) + box.spacing() + m.left() + m.right()
+        way = QBoxLayout.TopToBottom if self.width() < need else QBoxLayout.LeftToRight
+        if way != box.direction():
+            box.setDirection(way)
+            self.updateGeometry()
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._arrange()
+
+    def event(self, ev):
+        done = super().event(ev)
+        if ev.type() == QEvent.LayoutRequest:   # (a label grew, a box appeared)
+            self._arrange()
+        return done
+
+
 class LoopRange(NamedTuple):
     """What Loop plays, in absolute seconds."""
     start: float                 # a seek here finds the first frame
@@ -343,7 +383,8 @@ class LoopRange(NamedTuple):
 
 MS_CONTAINERS = {"matroska", "webm", "flv", "asf"}   # (ffprobe's names) frame times in whole milliseconds
 SCENE_EPS = 1e-4   # seconds: a decoded frame's time and a scene cut's are the same frame times
-NO_FFMPEG = "ffmpeg / ffprobe were not found on PATH. Install them (e.g. `winget install Gyan.FFmpeg`)."
+NO_FFMPEG = ("ffmpeg / ffprobe were not found on PATH. Install them, for example with this command:\n\n"
+             "winget install Gyan.FFmpeg")
 BATCH_BUSY = "The clip list is being exported; wait for it to finish or cancel it first."
 FRAMES_BUSY = "PNG frames are being written; wait for them to finish or cancel them first."
 DATASET_BUSY = "A dataset is being written; wait for it to finish or cancel it first."
@@ -471,6 +512,7 @@ class ExportDialog(QDialog):
 
         row = QHBoxLayout()
         self.out_path = QLineEdit()
+        self.out_path.setAccessibleName("Output file")
         self.out_path.textChanged.connect(self._update_extra_note)
         browse = self.browse = QPushButton("Browse…")
         browse.clicked.connect(self._browse)
@@ -795,6 +837,7 @@ class MainWindow(QMainWindow):
 
         # --- widgets
         self.view = VideoView()
+        self.view.setAccessibleName("Video")
         self.view.cropChanged.connect(self._crop_changed)
         # Fixed-length mode shows a second, look-only view to the right of the main one: the last
         # frame of the clip as it is selected now. It has a decoder of its own, so finding that
@@ -897,7 +940,7 @@ class MainWindow(QMainWindow):
         self.clip_panel.goRequested.connect(self.goto_clip)
         self.clip_panel.loadRequested.connect(self.load_clip)
         self.clip_panel.replaceRequested.connect(self.replace_clip)
-        self.clip_panel.removeRequested.connect(self._remove_clips)
+        self.clip_panel.removeRequested.connect(self._ask_remove_clips)
         self.clip_panel.resetRequested.connect(self._reset_clips)
         self.clip_panel.clearRequested.connect(self._clear_clips)
         self.clip_panel.exportRequested.connect(self.export_list)
@@ -945,7 +988,8 @@ class MainWindow(QMainWindow):
 
         # crop controls
         self.b_crop = btn("Crop  [C]", "Toggle crop box. Drag inside to move, drag edges/corners to resize, "
-                          "drag outside to draw a new box.", self._toggle_crop, checkable=True)
+                          "drag outside to draw a new box. With the keyboard (focus on the video): Alt+arrows move "
+                          "it, Alt+Shift+arrows resize it.", self._toggle_crop, checkable=True)
         self._aspect_pick_expands = True   # off only while Preferences re-applies the default
         self.aspect_combo = QComboBox()
         self.aspect_combo.addItems(list(ASPECT_PRESETS.keys()))
@@ -1051,6 +1095,7 @@ class MainWindow(QMainWindow):
                        (self.in_label, 200), (self.out_label, 200)):
             lab.setMinimumWidth(w)
 
+        # Each control row is two parts, one under the other when the window is too narrow for both (WrapRow)
         controls = QHBoxLayout()
         for b in (self.b_start, self.b_prev_scene, self.b_prev_kf, self.b_prev, self.b_play,
                   self.b_next, self.b_next_kf, self.b_next_scene, self.b_end):
@@ -1064,13 +1109,13 @@ class MainWindow(QMainWindow):
         controls.addWidget(self.vol_slider)
         controls.addWidget(self.b_loop)
         controls.addStretch(1)
-        controls.addWidget(self.b_rotate)
-        controls.addWidget(self.b_flip)
-        controls.addWidget(self.rot_label)
-        controls.addWidget(self.b_snap)
-        # (here, not beside the export buttons below: that row is the one that sets the window's
-        # smallest width, and this one has room)
-        controls.addWidget(self.b_add)
+        frame_tools = QHBoxLayout()
+        frame_tools.addStretch(1)
+        frame_tools.addWidget(self.b_rotate)
+        frame_tools.addWidget(self.b_flip)
+        frame_tools.addWidget(self.rot_label)
+        frame_tools.addWidget(self.b_snap)
+        frame_tools.addWidget(self.b_add)
 
         marks = QHBoxLayout()
         marks.addWidget(self.b_in)
@@ -1080,15 +1125,17 @@ class MainWindow(QMainWindow):
         marks.addWidget(self.out_label)
         marks.addSpacing(16)
         marks.addWidget(self.b_clear)
-        marks.addSpacing(24)
+        marks.addSpacing(16)
         marks.addWidget(self.b_fixed)
         marks.addWidget(self.len_sec)
         marks.addWidget(self.len_frames)
         marks.addStretch(1)
-        marks.addWidget(self.b_last)
-        marks.addWidget(self.b_frames)
-        marks.addWidget(self.b_quick)
-        marks.addWidget(self.b_export)
+        exports = QHBoxLayout()
+        exports.addStretch(1)
+        exports.addWidget(self.b_last)
+        exports.addWidget(self.b_frames)
+        exports.addWidget(self.b_quick)
+        exports.addWidget(self.b_export)
 
         crop_row = QHBoxLayout()
         crop_row.addWidget(self.b_crop)
@@ -1108,18 +1155,19 @@ class MainWindow(QMainWindow):
         crop_row.addSpacing(12)
         crop_row.addWidget(self.crop_label)
         crop_row.addStretch(1)
-        # (in this row, not beside ◀S S▶: the playback row would then set the window's smallest width)
-        crop_row.addWidget(self.b_scenes)
-        crop_row.addSpacing(12)
-        crop_row.addWidget(self.b_repair)
-        crop_row.addWidget(self.repair_label)
-        crop_row.addWidget(self.b_repair_clear)
-        crop_row.addSpacing(12)
-        crop_row.addWidget(self.b_match)
-        crop_row.addWidget(self.color_label)
-        crop_row.addWidget(self.b_match_clear)
-        self.crop_panel = QFrame()
-        self.crop_panel.setLayout(crop_row)
+        picture_tools = QHBoxLayout()
+        picture_tools.addStretch(1)
+        # (in this row, not beside ◀S S▶: the playback row has enough)
+        picture_tools.addWidget(self.b_scenes)
+        picture_tools.addSpacing(12)
+        picture_tools.addWidget(self.b_repair)
+        picture_tools.addWidget(self.repair_label)
+        picture_tools.addWidget(self.b_repair_clear)
+        picture_tools.addSpacing(12)
+        picture_tools.addWidget(self.b_match)
+        picture_tools.addWidget(self.color_label)
+        picture_tools.addWidget(self.b_match_clear)
+        self.crop_panel = WrapRow(crop_row, picture_tools)
 
         root = QWidget()
         lay = QVBoxLayout(root)
@@ -1134,8 +1182,8 @@ class MainWindow(QMainWindow):
         bars.addWidget(self.timeline)
         bars.addWidget(self.wave)
         lay.addLayout(bars)
-        lay.addLayout(controls)
-        lay.addLayout(marks)
+        lay.addWidget(WrapRow(controls, frame_tools, flush=True))
+        lay.addWidget(WrapRow(marks, exports, flush=True))
         sel_row = QHBoxLayout()
         sel_row.addWidget(QLabel("Move clip"))
         sel_row.addSpacing(8)
@@ -1146,17 +1194,17 @@ class MainWindow(QMainWindow):
         sel_row.addWidget(self.b_sel_here)
         sel_row.addWidget(self.b_sel_next_clip)
         sel_row.addWidget(self.b_sel_rewind)
+        sel_row.addStretch(1)   # (under each other, the buttons stay as wide as they are side by side)
         sel_row.addSpacing(16)
-        # (here, not beside the length boxes: that row sets the window's smallest width)
-        sel_row.addWidget(QLabel("Frames for"))
-        sel_row.addWidget(self.model_combo)
-        sel_row.addWidget(self.model_rate)
-        sel_row.addSpacing(16)
-        sel_row.addWidget(QLabel("Selection:"))
-        sel_row.addWidget(self.sel_label)
-        sel_row.addStretch(1)
-        self.sel_panel = QFrame()
-        self.sel_panel.setLayout(sel_row)
+        model_row = QHBoxLayout()
+        model_row.addWidget(QLabel("Frames for"))
+        model_row.addWidget(self.model_combo)
+        model_row.addWidget(self.model_rate)
+        model_row.addSpacing(16)
+        model_row.addWidget(QLabel("Selection:"))
+        model_row.addWidget(self.sel_label)
+        model_row.addStretch(1)
+        self.sel_panel = WrapRow(sel_row, model_row)
         self.sel_panel.setVisible(False)
         lay.addWidget(self.sel_panel)
         lay.addWidget(self.crop_panel)
@@ -1283,8 +1331,7 @@ class MainWindow(QMainWindow):
         self._crop_panel_enabled(False)
         self._setup_focus()
         if not have_ffmpeg():
-            QMessageBox.warning(self, "ffmpeg not found",
-                                "ffmpeg / ffprobe were not found on PATH. Install them (e.g. `winget install Gyan.FFmpeg`).")
+            QMessageBox.warning(self, "ffmpeg not found", NO_FFMPEG)
 
     # ------------------------------------------------------------------ open
     # ------------------------------------------------------------------ focus
@@ -4552,9 +4599,9 @@ class MainWindow(QMainWindow):
             self._load_sound()   # (with the strip hidden nobody has looked for it yet)
         plan, known = self._fill_planner(), (self.scene_scores, self.envelope)
 
-        def count(source: str, gap: int, limit: int, skip: frozenset = frozenset()) -> tuple[int, int]:
-            new, _already, short = plan(source, gap, limit, skip)
-            return len(new), short
+        def count(source: str, gap: int, limit: int, skip: frozenset = frozenset()) -> tuple[int, int, int]:
+            new, already, short = plan(source, gap, limit, skip)
+            return len(new), short, already
 
         clips, token = self.clips, self._video_token
 
@@ -4777,14 +4824,37 @@ class MainWindow(QMainWindow):
         self._save_clips()
         self._refresh_clips()
 
+    def _ask_remove_clips(self, entries):
+        """Remove, or Delete on the list. There is no undo: several clips, or a typed note, are asked about first.
+        One clip without a note is quick to mark again."""
+        clips = self.clips
+        gone = [e for e in entries if e.status != RUNNING]
+        notes = sum(bool(e.note) for e in gone)
+        if clips is None or not gone:
+            return
+        if len(gone) > 1 or notes:
+            if len(gone) == 1:
+                what = "the clip and its note"
+            else:
+                what = f"{len(gone)} clips" + (f" and {notes} note{'s' if notes != 1 else ''}" if notes else "")
+            if not self._confirm_removal(what) or self.clips is not clips:
+                return
+        self._remove_clips(gone)   # (not a clip whose export ended while the question was open: it was not named)
+
+    def _confirm_removal(self, what: str) -> bool:
+        return QMessageBox.question(self, "Clip list", f"Remove {what} from the list?\n\nFiles already exported "
+                                    "are kept.", QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes
+
     def _clear_clips(self):
         if self.clips is None or not self.clips.entries:
             return
         clips = self.clips
         n = len(clips)
+        notes = sum(bool(e.note) for e in clips.entries)
         what = f"all {n} clips" if n > 1 else "the clip"
-        if QMessageBox.question(self, "Clip list", f"Remove {what} from the list?\n\nFiles already exported "
-                                "are kept.", QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+        if notes:
+            what += f" and {notes} note{'s' if notes != 1 else ''}" if n > 1 else " and its note"
+        if not self._confirm_removal(what):
             return
         if self.clips is not clips:
             return   # another video finished opening behind the question, which was not about its list
@@ -4898,6 +4968,11 @@ class MainWindow(QMainWindow):
         dlg.deleteLater()   # (it and its job hold the export's remap tables and frames otherwise)
 
     def closeEvent(self, e):
+        if self._exporting() and QMessageBox.question(
+                self, "Quit", "An export or copy is still running. Quitting stops it, and the file being written is "
+                "removed.\n\nQuit and stop it?", QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            e.ignore()
+            return
         self.stop()
         if self.batch.running:   # the clips not written yet stay in their lists for next time
             self.batch.cancel()

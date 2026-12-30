@@ -475,18 +475,46 @@ namespace RulZ.ImageTournament
         void ShowImageMenu(Point at)
         {
             LoadedImage image = _view.ImageAt(at);
-            // Not while a pick moves the file, and not where the names are hidden.
-            if (image == null || _busy || Stopping || _blind && _t.HasMatch) return;
+            ThemedMenu menu = image == null ? null : NewImageMenu();
+            if (menu == null) return;
+            AddImageItems(menu, null, image);
+            menu.Show(_view, at);
+        }
+
+        // The Menu key and Shift+F10 have no pointer to say which image is meant: a pair's menu has one for each side.
+        void ShowImageMenuByKey()
+        {
+            LoadedImage left = _view.LeftImage, right = _view.RightImage;
+            ThemedMenu menu = left == null ? null : NewImageMenu();
+            if (menu == null) return;
+            if (right == null) AddImageItems(menu, null, left);
+            else
+            {
+                AddImageItems(menu, menu.AddSubmenu("Left image"), left);
+                AddImageItems(menu, menu.AddSubmenu("Right image"), right);
+            }
+            menu.Show(_view, new Point(_view.Width / 2, _view.Height / 2));
+            menu.Items[0].Select();
+        }
+
+        // Null while a pick moves the file, and where the names are hidden.
+        ThemedMenu NewImageMenu()
+        {
+            if (_busy || Stopping || _blind && _t.HasMatch) return null;
             if (_menu != null) _menu.Dispose();
             var menu = new ThemedMenu(_layout is NewLayout);
             _menu = menu;
+            return menu;
+        }
+
+        void AddImageItems(ThemedMenu menu, ToolStripMenuItem under, LoadedImage image)
+        {
             string path = image.Path;
-            menu.Add("Show in Explorer", null, delegate { if (!_busy) ShowInExplorer(path); });
-            menu.Add("Copy path", null, delegate { CopyToClipboard("the path", () => path); });
-            if (image.Bitmap != null) menu.Add("Copy image", null, delegate { CopyToClipboard("the image", () => _view.CopyOf(image)); });
+            menu.Add(under, "Show in Explorer", delegate { if (!_busy) ShowInExplorer(path); });
+            menu.Add(under, "Copy path", delegate { CopyToClipboard("the path", () => path); });
+            if (image.Bitmap != null) menu.Add(under, "Copy image", delegate { CopyToClipboard("the image", () => _view.CopyOf(image)); });
             GenerationInfo made = image.Generation;
-            if (made != null && made.Problem == null) menu.Add("Copy settings", null, delegate { CopyToClipboard("the settings", () => SettingsText(made)); });
-            menu.Show(_view, at);
+            if (made != null && made.Problem == null) menu.Add(under, "Copy settings", delegate { CopyToClipboard("the settings", () => SettingsText(made)); });
         }
 
         // Every value in full, one "Label: value" line each (a prompt may have several lines of its own).
@@ -899,8 +927,8 @@ namespace RulZ.ImageTournament
                 // The answer is usually Resume: its first pair is decoded while the question is read. ShowCurrent uses it, or
                 // frees it when another pair comes first; the other answers free it here.
                 Preload(new[] { saved.Left, saved.Right });
-                string where = string.Format("Round {0}, {1} images still in the running, {2} of {3} matches decided.",
-                    saved.Round, saved.Remaining, saved.MatchesPlayed, saved.TotalMatches);
+                string where = string.Format("Round {0}, {1} images still in the running, {2} of {3} {4} decided.",
+                    saved.Round, saved.Remaining, saved.MatchesPlayed, saved.TotalMatches, UiLayout.Matches(saved.TotalMatches));
                 var answer = Ask(new Notice
                 {
                     Title = "Resume your previous tournament?",
@@ -2324,6 +2352,11 @@ namespace RulZ.ImageTournament
             _view.ShowOther = false;
         }
 
+        protected override bool ProcessTabKey(bool forward)
+        {
+            return _layout.HandleTab(forward) || base.ProcessTabKey(forward);
+        }
+
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
         {
             if (keyData == Keys.Escape && _layout.HandleEscape()) return true;
@@ -2351,6 +2384,10 @@ namespace RulZ.ImageTournament
                 case Keys.B:
                     if (!_t.HasMatch) break;
                     if (!KeyRouting.IsRepeat(msg)) KeepBoth();
+                    return true;
+                case Keys.Apps:
+                case Keys.Shift | Keys.F10:
+                    if (!KeyRouting.IsRepeat(msg)) ShowImageMenuByKey();
                     return true;
                 case Keys.Control | Keys.Z:
                 case Keys.Back:

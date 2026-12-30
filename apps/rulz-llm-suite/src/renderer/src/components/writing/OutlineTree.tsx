@@ -4,7 +4,7 @@ import type { NovelChapter, NovelOutline, NovelScene, OutlineOp } from '@shared/
 import { cn, formatNumber } from '../../lib/format'
 import { scenePath } from '../../lib/novelRun'
 import { liveWords, useNovel, type PatchResult } from '../../stores/novel'
-import { Button, DropdownMenu, IconButton, Input, Tooltip, type MenuItem } from '../ui'
+import { Button, DropdownMenu, IconButton, Input, Tooltip, useFocusAfter, type MenuItem } from '../ui'
 import { ConfirmDialog, NameDialog, STATUS_LABELS, StatusIcon } from './common'
 import { sceneMove, sceneNudge } from './outlineMoves'
 
@@ -27,6 +27,10 @@ export function OutlineTree() {
   const [adding, setAdding] = useState<{ chapterId: string | null } | null>(null)
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set())
   const [dropAt, setDropAt] = useState<string | null>(null)
+  const tree = useRef<HTMLDivElement>(null)
+  const renamed = useRef<string | null>(null)
+  if (renaming) renamed.current = renaming.id
+  useFocusAfter(!!renaming, () => tree.current?.querySelector<HTMLElement>(`[data-title="${renamed.current}"]`))
   const sceneActions = useMemo<SceneActions>(() => {
     const change = (make: (outline: NovelOutline) => OutlineOp | null): void => {
       const { state, patch } = useNovel.getState()
@@ -93,13 +97,13 @@ export function OutlineTree() {
           <Plus size={14} />
         </IconButton>
       </div>
-      <div className="space-y-0.5 px-2 pb-2" role="tree" aria-label="Outline">
+      <div ref={tree} className="space-y-0.5 px-2 pb-2" role="tree" aria-label="Outline">
         {outline.chapters.length === 0 && <div className="px-2 py-3 text-xs text-faint">No chapters yet.</div>}
         {outline.chapters.map((chapter, ci) => {
           const open = !collapsed.has(chapter.id)
           const chapterItems: (MenuItem | 'sep')[] = [
-            { label: 'Rename', icon: <Pencil size={13} />, onSelect: () => setRenaming({ kind: 'chapter', id: chapter.id }) },
-            { label: 'Add scene', icon: <FilePlus2 size={13} />, onSelect: () => setAdding({ chapterId: chapter.id }) },
+            { label: 'Rename', icon: <Pencil size={13} />, takesFocus: true, onSelect: () => setRenaming({ kind: 'chapter', id: chapter.id }) },
+            { label: 'Add scene', icon: <FilePlus2 size={13} />, takesFocus: true, onSelect: () => setAdding({ chapterId: chapter.id }) },
             { label: 'Check chapter', icon: <ScanSearch size={13} />, disabled: checking || !!pending, onSelect: () => void store.checkChapter(chapter.id) },
             { label: 'Move up', icon: <ArrowUp size={13} />, disabled: ci === 0, onSelect: () => void store.patch([{ op: 'moveChapter', chapterId: chapter.id, index: ci - 1 }]) },
             { label: 'Move down', icon: <ArrowDown size={13} />, disabled: ci === outline.chapters.length - 1, onSelect: () => void store.patch([{ op: 'moveChapter', chapterId: chapter.id, index: ci + 1 }]) },
@@ -108,6 +112,7 @@ export function OutlineTree() {
               label: 'Delete chapter…',
               icon: <Trash2 size={13} />,
               danger: true,
+              takesFocus: true,
               disabled: outline.chapters.length <= 1,
               onSelect: () => setDeleting({ kind: 'chapter', id: chapter.id, label: chapter.title, detail: `${chapter.scenes.length} ${chapter.scenes.length === 1 ? 'scene' : 'scenes'}` })
             }
@@ -144,6 +149,7 @@ export function OutlineTree() {
                   </div>
                 ) : (
                   <button
+                    data-title={chapter.id}
                     className="flex min-w-0 flex-1 items-center gap-1 rounded-md px-1.5 py-1.5 text-left text-[13px] font-medium hover:bg-hover"
                     onClick={() => toggle(chapter.id)}
                     aria-label={`${open ? 'Collapse' : 'Expand'} ${chapter.title}`}
@@ -172,7 +178,7 @@ export function OutlineTree() {
                 />
               </div>
               {open && (
-                <div className="ml-3 space-y-px border-l border-border pl-1">
+                <div role="group" className="ml-3 space-y-px border-l border-border pl-1">
                   {chapter.scenes.map((scene, si) => (
                     <SceneRow
                       key={scene.id}
@@ -359,7 +365,7 @@ const SceneRow = memo(function SceneRow({
   const missing = useNovel((s) => s.state?.missing.includes(path) ?? false)
   const dirty = useNovel((s) => !!s.buffers[path]?.dirty)
   const menu: (MenuItem | 'sep')[] = [
-    { label: 'Rename', icon: <Pencil size={13} />, onSelect: () => actions.startRename(scene.id) },
+    { label: 'Rename', icon: <Pencil size={13} />, takesFocus: true, onSelect: () => actions.startRename(scene.id) },
     { label: 'Move up', icon: <ArrowUp size={13} />, disabled: first, onSelect: () => actions.nudge(scene.id, -1) },
     { label: 'Move down', icon: <ArrowDown size={13} />, disabled: last, onSelect: () => actions.nudge(scene.id, 1) },
     ...(chapters.length > 1
@@ -371,7 +377,7 @@ const SceneRow = memo(function SceneRow({
         ]
       : []),
     'sep' as const,
-    { label: 'Delete scene…', icon: <Trash2 size={13} />, danger: true, disabled: only, onSelect: () => actions.askDelete(scene) }
+    { label: 'Delete scene…', icon: <Trash2 size={13} />, danger: true, takesFocus: true, disabled: only, onSelect: () => actions.askDelete(scene) }
   ]
   return (
     <div
@@ -407,7 +413,7 @@ const SceneRow = memo(function SceneRow({
           <RenameInput value={scene.title} onCommit={(v, was) => actions.rename(scene.id, v, was)} onCancel={actions.endRename} />
         </div>
       ) : (
-        <button className="flex min-w-0 flex-1 items-center gap-1.5 py-1.5 pr-1 text-left text-[13px]" onClick={() => void useNovel.getState().selectScene(scene.id)}>
+        <button data-title={scene.id} className="flex min-w-0 flex-1 items-center gap-1.5 py-1.5 pr-1 text-left text-[13px]" onClick={() => void useNovel.getState().selectScene(scene.id)}>
           <Tooltip content={STATUS_LABELS[scene.status]}>
             <span className="shrink-0" aria-label={`Status: ${STATUS_LABELS[scene.status]}`}>
               <StatusIcon status={scene.status} />
@@ -419,10 +425,10 @@ const SceneRow = memo(function SceneRow({
               <AlertTriangle size={12} /> File missing
             </span>
           )}
-          {dirty && <span className="shrink-0 text-[11px] text-faint">edited</span>}
+          {dirty && <span className={cn('shrink-0 text-[11px]', selected ? 'text-muted' : 'text-faint group-hover:text-muted')}>edited</span>}
         </button>
       )}
-      <span className="shrink-0 pr-1 text-[11px] text-faint tabular-nums">{formatNumber(words)}</span>
+      <span className={cn('shrink-0 pr-1 text-[11px] tabular-nums', selected ? 'text-muted' : 'text-faint group-hover:text-muted')}>{formatNumber(words)}</span>
       <DropdownMenu
         trigger={
           <button className="rounded p-1 text-faint opacity-0 group-hover:opacity-100 hover:bg-hover hover:text-text focus-visible:opacity-100 data-[state=open]:opacity-100" aria-label={`Options for ${scene.title}`} disabled={blocked}>

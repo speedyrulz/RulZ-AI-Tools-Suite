@@ -1,7 +1,7 @@
 import { Check } from 'lucide-react'
 import { useEffect, useMemo } from 'react'
 import { draftKey, inRange, paragraphsOf, tapParagraph, versionLabel } from '../../lib/guidedScene'
-import { cn } from '../../lib/format'
+import { cn, counted } from '../../lib/format'
 import { useGuidedScene } from '../../stores/guidedScene'
 import { Badge, Button } from '../ui'
 import { Card, ConflictNote, DraftArea, Line, useScene } from './SceneSheet'
@@ -61,7 +61,7 @@ export function ReviewSection() {
         <Card>
           <div className="flex flex-wrap items-center gap-2">
             <Badge tone={meta.finish === 'stopped' ? 'warn' : 'neutral'}>{versionLabel(meta)}</Badge>
-            <span className="text-[12.5px] text-faint">{meta.words.toLocaleString('en-US')} words</span>
+            <span className="text-[12.5px] text-faint">{counted(meta.words, 'word')}</span>
           </div>
           {planTime && <Line tone="faint">From the plan of {new Date(planTime).toLocaleString()}</Line>}
           {meta.finish === 'stopped' && <Line tone="warn">This version was stopped or cut off. Read it, then approve it, change it or write it again.</Line>}

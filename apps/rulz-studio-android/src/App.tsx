@@ -148,6 +148,7 @@ function Main() {
           <Gallery />
         </div>
       </div>
+      <LinkBanner />
       <NavBar />
     </div>
   )
@@ -196,7 +197,6 @@ export function App() {
   return (
     <>
       {page}
-      {ready && currentId && <LinkBanner />}
       {ready && currentId && <ItemSheet />}
       <Sheet
         open={!!pairing}

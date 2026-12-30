@@ -106,7 +106,7 @@ class AICard(QFrame):
         self.cap_path.setStyleSheet("font-size: 12px;")
         self.cap_path.setTextInteractionFlags(Qt.TextSelectableByMouse)
         note = label(CAPTIONER_NOTE, wrap=True)
-        theme.set_style(note, "color: %(accent)s; font-size: 12px;")
+        theme.set_style(note, "color: %(accent_text)s; font-size: 12px;")
         cl.addWidget(self.cap_text)
         cl.addWidget(self.cap_path)
         cl.addWidget(note)

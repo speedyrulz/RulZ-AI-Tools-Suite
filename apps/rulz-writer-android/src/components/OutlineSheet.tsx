@@ -5,7 +5,7 @@ import type { NovelChapter, NovelScene, SceneStatus } from '@shared/novel'
 import { findChapter, findScene } from '@shared/novelOutline'
 import { chapterOfKey, skippedLine } from '../lib/chapterListen'
 import { scenePath, SCENE_STATUSES, addChapterOps, addSceneOps, chapterEdit, moveChapterOps, moveProblem, moveSceneOps, renameChapterEdit, renameSceneEdit, sceneEdit, setBeatsEdit, setStatusOps, statusLabel, type OutlineEdit } from '../lib/outlineOps'
-import { cn, formatNumber } from '../lib/format'
+import { cn, formatNumber, counted } from '../lib/format'
 import { filterOutline, type FilteredChapter } from '../lib/outlineFilter'
 import { stopReading, useSpeech } from '../lib/speech'
 import { needsComputerLine } from '../lib/waiting'
@@ -134,7 +134,7 @@ const ChapterList = memo(function ChapterList({
             <ChevronRight size={15} className="shrink-0 text-faint" />
             <span className="min-w-0 flex-1 truncate text-[15px]">{scene.title}</span>
             <UnsentMark folder={folder} path={scenePath(scene)} />
-            <span className="shrink-0 text-[12px] text-faint">{formatNumber(words[scenePath(scene)] ?? 0)} w</span>
+            <span className={cn('shrink-0 text-[12px]', scene.id === sceneId ? 'text-muted' : 'text-faint')}>{formatNumber(words[scenePath(scene)] ?? 0)} w</span>
             <Badge tone={statusTone(scene.status)}>{statusLabel(scene.status)}</Badge>
           </button>
           <IconButton label={`Options for ${scene.title}`} disabled={fromCopy} onClick={() => onMenu({ kind: 'scene', id: scene.id })}>
@@ -333,7 +333,7 @@ export function OutlineSheet() {
               </div>
               {filtering && (
                 <p className="px-1 pt-1.5 text-[12.5px] text-faint" role="status">
-                  {formatNumber(list.shown)} of {formatNumber(list.total)} scenes
+                  {formatNumber(list.shown)} of {counted(list.total, 'scene')}
                 </p>
               )}
             </div>
@@ -525,7 +525,7 @@ function AskSheet({
           </>
         )}
         {ask?.kind === 'delete-scene' && <p className="text-[15px] text-muted">The scene’s text goes to this project’s trash on the computer. You can restore it from Trash. A chapter always keeps at least one scene.</p>}
-        {ask?.kind === 'delete-chapter' && <p className="text-[15px] text-muted">The chapter and its {sceneCount(ask.id)} scenes go to this project’s trash on the computer. You can restore them from Trash.</p>}
+        {ask?.kind === 'delete-chapter' && <p className="text-[15px] text-muted">The chapter and its {counted(sceneCount(ask.id), 'scene')} go to this project’s trash on the computer. You can restore them from Trash.</p>}
       </div>
     </EditSheet>
   )
@@ -557,7 +557,7 @@ function TrashSheet({ open, onOpenChange }: { open: boolean; onOpenChange: (o: b
   }, [open, load, tries])
   const line = trashLine(status, trash.length)
   return (
-    <Sheet open={open} onOpenChange={onOpenChange} title="Trash" description="Deleted scenes and chapters. The computer keeps them until the trash is emptied there.">
+    <Sheet open={open} onOpenChange={onOpenChange} title="Trash" description="Deleted scenes, chapters and story bible entries. The computer keeps them until the trash is emptied there.">
       <div className="space-y-2 px-4 pb-5">
         {line && <p className="py-6 text-center text-[14px] text-faint">{line}</p>}
         {status === 'failed' && (

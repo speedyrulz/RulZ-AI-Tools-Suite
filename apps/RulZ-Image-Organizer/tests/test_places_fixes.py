@@ -643,7 +643,7 @@ def test_b2_10_the_empty_state_gives_both_numbers(qapp, window, tmp_path):
     window.navigate(window.PLACES)
     grid = window.places.overview.grid
     _wait(qapp, lambda: grid.empty_title == "Still reading your photos")
-    assert "2 photos without a location" in grid.empty_text and "where 1 photo were taken" in grid.empty_text
+    assert "2 photos without a location" in grid.empty_text and "where 1 photo was taken" in grid.empty_text
 
 
 def test_b3_1_a_person_typed_without_the_accents_is_found_next_to_another_name(db):

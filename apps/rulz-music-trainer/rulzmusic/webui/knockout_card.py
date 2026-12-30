@@ -11,7 +11,7 @@ from nicegui import run, ui
 
 from . import knockout
 from .frame import confirm
-from .theme import button
+from .theme import button, focus_later
 from .widgets import card
 
 SKIPPED = "A render is missing or cannot be read, so that song was skipped."
@@ -258,6 +258,7 @@ def build_knockout_card(*, root, view: dict, keep_row: Callable[[str, int, ui.bu
                 .classes("text-sm rz-num").mark("ko-progress")
             with card(f"{leg['probe']} (seed {leg['seed']})", "music_note"):
                 player = cp.ComparePlayer(urls, ["X", "Y"], gains, True).mark("ko-player")
+                focus_later(player, " button")  # the button that started or voted is gone: Play is next
                 ui.label(cp.LEVEL_NOTE).classes("rz-hint")
                 ui.label(cp.KEYS_NOTE).classes("rz-hint")
                 player.on("vote", lambda e: vote(str(e.args)))

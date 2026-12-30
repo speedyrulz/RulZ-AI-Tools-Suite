@@ -322,7 +322,7 @@ export function Run({ view, onDraft }: { view: RunView; onDraft: SetDraft }): Re
         current: s.id === here.id && !allDone, onClick: () => document.getElementById(`step-${s.id}`)?.scrollIntoView({ block: 'center' })
       }
     }),
-    { id: 'finish', name: `${w.steps.length + 1} Finish`, value: allDone ? 'Done' : restsRented(view) ? 'Not started' : 'Waiting', icon: stepIcon('flag'), tint: 'neutral' as const, state: allDone ? ('done' as const) : ('wait' as const), current: false, onClick: () => document.getElementById('step-finish')?.scrollIntoView({ block: 'center' }) }
+    { id: 'finish', name: 'Finish', value: allDone ? 'Done' : restsRented(view) ? 'Not started' : 'Waiting', icon: stepIcon('flag'), tint: 'neutral' as const, state: allDone ? ('done' as const) : ('wait' as const), current: false, onClick: () => document.getElementById('step-finish')?.scrollIntoView({ block: 'center' }) }
   ]
 
   const line = view.lost ? null : machineLine(view, rented, now)

@@ -2,10 +2,13 @@
 // that hang, crash, hide, start themselves again or wait at a box.
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { isBackgroundMode } from '../../src/main/backgroundMode'
 
 const PRELOAD = `const { contextBridge, ipcRenderer } = require('electron')
 contextBridge.exposeInMainWorld('api', { call: (name, ...args) => ipcRenderer.invoke(name, ...args), sync: (name) => ipcRenderer.sendSync(name) })
 `
+// RULZ_BACKGROUND (an agent runs the tests on somebody's computer): the windows are outside the screen and don't take the keyboard.
+const BACKGROUND = isBackgroundMode()
 const START = `const { app, BrowserWindow, ipcMain, dialog } = require('electron')
 const fs = require('node:fs')
 const path = require('node:path')
@@ -15,7 +18,10 @@ const note = (pid) => fs.appendFileSync(pids, pid + '\\n')
 note(process.pid)
 let win
 const open = (page = 'index.html', o = {}) => {
-  const w = new BrowserWindow({ width: 600, height: 400, webPreferences: { preload: path.join(__dirname, 'preload.cjs') }, ...o })
+  const w = new BrowserWindow({ width: 600, height: 400, webPreferences: { preload: path.join(__dirname, 'preload.cjs') }, ...o${BACKGROUND ? ', x: -4000, y: -4000, show: false' : ''} })
+  if (${BACKGROUND} && o.show !== false) w.showInactive()
+  // '': a window without a page.
+  if (!page) return w
   if (/^\\w+:/.test(page)) w.loadURL(page).catch(() => {})
   else w.loadFile(page).catch(() => {})
   return w
@@ -40,6 +46,18 @@ export function writeApp(base: string, name: string, files: AppFiles): string {
   writeFileSync(join(dir, 'index.html'), `<!doctype html><meta charset="utf-8"><title>${name}</title>${files.body ?? '<button>Go</button>'}`)
   return dir
 }
+
+/** An address of the app's own that takes `ms` to answer (as a slow computer or server does), or to hang up without an answer. */
+const slowServer = (ms: number, answer: string, use: string): string => `
+const server = require('node:net').createServer((c) => {
+  c.on('error', () => {})
+  c.once('data', () => setTimeout(() => ${answer}, ${ms}))
+})
+server.listen(0, '127.0.0.1', () => { const slow = 'http://127.0.0.1:' + server.address().port + '/'; app.whenReady().then(() => { ${use} }) })
+`
+const HANG_UP = 'c.destroy()'
+const ANSWER = "c.end('HTTP/1.1 200 OK\\r\\nContent-Type: text/html\\r\\nConnection: close\\r\\n\\r\\n<title>Slow</title><p>Here at last</p>')"
+const NO_CONTENT = "c.end('HTTP/1.1 204 No Content\\r\\nConnection: close\\r\\n\\r\\n')"
 
 const button = (label: string, code: string): string => `<button onclick="${code.replace(/"/g, '&quot;')}">${label}</button>`
 const show = "document.getElementById('out').textContent = "
@@ -163,6 +181,20 @@ ipcMain.handle('exit', () => { process.exit(5) })
   },
   NoPage: { main: "app.whenReady().then(() => { win = open('gone.html') })" },
   NoServer: { main: "app.whenReady().then(() => { win = open('http://localhost:9/') })" },
+  FailsLate: { main: slowServer(4500, HANG_UP, 'win = open(slow)') },
+  LoadsLate: { main: slowServer(4500, ANSWER, 'win = open(slow)') },
+  SecondFailsLate: { main: slowServer(4500, HANG_UP, "win = open(); ipcMain.handle('second', () => { open(slow) })"), body: button('Second', "api.call('second')") },
+  StaysBlank: { main: "app.whenReady().then(() => { win = open('about:blank') })" },
+  NoContent: { main: slowServer(500, NO_CONTENT, 'win = open(slow)') },
+  LoadsNothing: { main: "app.whenReady().then(() => { win = open('') })" },
+  NeverAnswers: { main: slowServer(600_000, HANG_UP, "win = open(''); setTimeout(() => win.loadURL(slow).catch(() => {}), 500)") },
+  // The page comes a while after the window, so the check knows the window before its page.
+  FailsAfterwards: { main: "app.whenReady().then(() => { win = open(''); setTimeout(() => win.loadFile('gone.html').catch(() => {}), 800) })" },
+  LoadsAfterwards: { main: "app.whenReady().then(() => { win = open(''); setTimeout(() => win.loadFile('index.html').catch(() => {}), 800) })", body: '<p>Fine</p><iframe src="no-such-frame.html"></iframe>' },
+  SecondFailsAfterwards: {
+    main: "app.whenReady().then(() => { win = open() })\nipcMain.handle('second', () => { const w = open(''); setTimeout(() => w.loadFile('gone.html').catch(() => {}), 800) })",
+    body: button('Second', "api.call('second')")
+  },
   ThrowsAtStart: { main: "throw new Error('bad start')" },
   OneCopy: {
     main: `

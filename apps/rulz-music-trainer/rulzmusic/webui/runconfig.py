@@ -263,27 +263,69 @@ def recommend(gpu_gb: float | None, songs: int, variant: str = "base", family: s
 # Form -> config
 # ----------------------------------------------------------------------------------------------------------------
 
+# config key -> the field as the Train page calls it (without the unit or the "0 = Auto" in brackets)
+FIELD_LABELS = {
+    "lr": "Learning rate", "grad_accum": "Gradient accumulation", "lr_scheduler": "Scheduler",
+    "caption_dropout": "Caption dropout", "max_seconds": "Crop length", "warmup_steps": "Warm-up steps",
+    "save_every": "Save every", "ema_decay": "Weight average (EMA decay)", "lokr_factor": "LoKr factor",
+    "base_precision": "Base weights", "audio_source": "Train on", "loudness_lufs": "Loudness target",
+    "section_crops": "Section crops", "gradient_checkpointing": "Gradient checkpointing",
+    "finetune.window_gb": "Window size", "finetune.reserve_gb": "Reserve", "finetune.anchor": "Anchor",
+    "finetune.window_steps": "Steps per window", "finetune.extract_ranks": "Extract LoRA ranks",
+    "finetune.optimizer": "Optimizer", "finetune.resume": "Continue from a delta",
+    "finetune.save_delta": "Keep the delta file",
+}
+# keys with no field of their own: in words
+_KEY_WORDS = {"batch_size": "batch size", "timestep_mode": "timestep mode", "timestep_shift": "timestep shift",
+              "cache_max_seconds": "cache length"}
+_KEY_NAMES = {**FIELD_LABELS, **_KEY_WORDS}
+del _KEY_NAMES["lr"]  # two letters: only where a message starts with it
+# whole keys only, so that a folder or a file name that holds one stays as it is
+_KEY_RE = re.compile(r"(?<![\w.\\/-])(" + "|".join(map(re.escape, _KEY_NAMES)) + r")(?![\w\\/-]|\.\w)")
+_PATH_START = re.compile(r"(?<!\w)[A-Za-z]:[\\/]|\\\\|(?<![\w.])/(?=\w)")
+
+
+def plain_keys(text: Any) -> str:
+    """A trainer message as a page shows it: config keys and family ids replaced by the names on the screen. The
+    raised text stays as it is for the command line and the logs."""
+    text = str(text or "")
+    if text.startswith("unknown "):  # lists the keys of a file somebody wrote: they are what to look for there
+        return text
+    # what follows the start of a path may still be the path (a folder name with spaces): it stays as it is
+    path = _PATH_START.search(text)
+    end = path.start() if path else len(text)
+    text = _KEY_RE.sub(lambda m: _KEY_NAMES[m.group(1)], text[:end]) + text[end:]
+    text = re.sub(r"^lr (?=must )", f"{FIELD_LABELS['lr']} ", text)
+    return re.sub(r"^(acestep15|stableaudio3|yue2|heartmula)(?= (?:trains|has) )",
+                  lambda m: FAMILY_LABELS[m.group(1)], text)
+
+
+def _field(key: str) -> str:
+    """A form key as the Train page calls the field."""
+    return FIELD_LABELS.get(key, key.replace("_", " "))
+
+
 def _int(form: dict, key: str) -> int:
     value = form.get(key)
     if isinstance(value, bool):
-        raise ValueError(f"{key.replace('_', ' ')} must be a whole number")
+        raise ValueError(f"{_field(key)} must be a whole number")
     try:
         number = float(value)
     except (TypeError, ValueError):
-        raise ValueError(f"{key.replace('_', ' ')} must be a whole number") from None
+        raise ValueError(f"{_field(key)} must be a whole number") from None
     if not math.isfinite(number) or number != int(number):
-        raise ValueError(f"{key.replace('_', ' ')} must be a whole number")
+        raise ValueError(f"{_field(key)} must be a whole number")
     return int(number)
 
 
 def _float(form: dict, key: str) -> float:
     value = form.get(key)
     if isinstance(value, bool):
-        raise ValueError(f"{key.replace('_', ' ')} must be a number")
+        raise ValueError(f"{_field(key)} must be a number")
     try:
         return float(value)
     except (TypeError, ValueError):
-        raise ValueError(f"{key.replace('_', ' ')} must be a number") from None
+        raise ValueError(f"{_field(key)} must be a number") from None
 
 
 def _optional_float(form: dict, key: str) -> float | None:
@@ -291,11 +333,11 @@ def _optional_float(form: dict, key: str) -> float | None:
     if value is None or (isinstance(value, str) and not value.strip()):
         return None
     if isinstance(value, bool):
-        raise ValueError(f"{key.replace('_', ' ')} must be a number")
+        raise ValueError(f"{_field(key)} must be a number")
     try:
         return float(value)
     except (TypeError, ValueError):
-        raise ValueError(f"{key.replace('_', ' ')} must be a number") from None
+        raise ValueError(f"{_field(key)} must be a number") from None
 
 
 def output_root_of(form: dict) -> Path:
@@ -724,11 +766,11 @@ def validate_config(cfg: dict) -> list[str]:
         loop = LoopConfig.from_dict({**(cfg.get("train") or {}), "output_dir": str(Path(cfg.get("output_dir") or ".") / "checkpoints")})
         check_loop_for_family(family, loop)
         if family == "stableaudio3" and loop.batch_size != 1:
-            raise ValueError("stableaudio3 trains with batch_size 1; raise grad_accum instead")
+            raise ValueError("stableaudio3 trains with batch_size 1; raise Gradient accumulation instead")
         if loop.steps < 1:
             errors.append("steps must be at least 1")
         if loop.lr <= 0:
-            errors.append("lr must be above 0")
+            errors.append("Learning rate must be above 0")
         if loop.warmup_steps < 0 or loop.warmup_steps > loop.steps:
             errors.append("warm-up must be between 0 and the number of steps")
         if loop.save_every < 0:
@@ -821,7 +863,9 @@ def validate(form: dict, hf_cache_dir: str = "", check_folders: bool = True) -> 
         return errors + [str(e)], None
     if not check_folders and not cfg["dataset"]:
         cfg["dataset"] = "(dataset)"
-    errors += [e for e in validate_config(cfg) if e not in errors and not e.startswith("missing config keys")]
+    for error in validate_config(cfg):
+        if not error.startswith("missing config keys") and (shown := plain_keys(error)) not in errors:
+            errors.append(shown)
     if cfg["family"] == "yue2" and not cfg["model"]["license_accepted"]:  # a loaded or remembered form
         errors.append(YUE2_LICENSE_NEEDED)
     return errors, cfg
@@ -845,4 +889,5 @@ __all__ = ["ADAPTERS", "ADAPTER_LABELS", "AUDIO_SOURCES", "BASE_PRECISIONS",
            "TRAIN_VARIANTS", "TRAIN_VARIANT_LABELS", "VARIANTS", "DELTA_NAME", "FINETUNE_EXPLAIN",
            "FINETUNE_OPTIMIZERS", "FINETUNE_OPTIMIZER_LABELS", "apply_finetune_switch", "finetune_of", "list_deltas",
            "race_refusal", "ranks_of", "clean_form", "form_from_config", "form_defaults", "job_dir_of", "prompts_of", "recommend", "sa3_adapters", "sa3_max_seconds", "sa3_variants", "scores_of",
-           "seeds_of", "to_config", "to_yaml", "validate", "validate_config"]
+           "seeds_of", "to_config", "to_yaml", "validate", "validate_config",
+           "FIELD_LABELS", "plain_keys"]

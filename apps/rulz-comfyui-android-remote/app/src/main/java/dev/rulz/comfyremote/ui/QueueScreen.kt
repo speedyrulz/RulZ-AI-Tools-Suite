@@ -29,6 +29,11 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -58,6 +63,7 @@ fun QueueScreen(vm: AppViewModel) {
     val mine = vm.queuedHere()
     val names by vm.workflowIds.collectAsStateWithLifecycle()
     val server by vm.server.collectAsStateWithLifecycle()
+    var stopping by rememberSaveable { mutableStateOf<String?>(null) }
     LaunchedEffect(server.connectedTo) { vm.refreshQueue() }
 
     Scaffold(
@@ -86,10 +92,14 @@ fun QueueScreen(vm: AppViewModel) {
                 } else {
                     activeHeader(queue)?.let { header -> item { Header(header) } }
                 }
-                items(queue.active, key = { "a:" + it.id }) { job -> JobItem(vm, job, names[job.workflowId], job.id in mine) }
+                items(queue.active, key = { "a:" + it.id }) { job ->
+                    JobItem(vm, job, names[job.workflowId], job.id in mine) {
+                        if (asksBeforeCancel(job.status)) stopping = job.id else vm.cancelJob(job.id)
+                    }
+                }
                 if (queue.recent.isNotEmpty()) {
                     item { Header("Recently finished") }
-                    items(queue.recent, key = { "r:" + it.id }) { job -> JobItem(vm, job, names[job.workflowId], job.id in mine) }
+                    items(queue.recent, key = { "r:" + it.id }) { job -> JobItem(vm, job, names[job.workflowId], job.id in mine) {} }
                     item { TextButton(onClick = { vm.open(Screen.Gallery()) }, modifier = Modifier.padding(horizontal = 8.dp)) { Text("All finished jobs") } }
                 }
                 item {
@@ -103,6 +113,10 @@ fun QueueScreen(vm: AppViewModel) {
             }
         }
     }
+    // Gone by itself when the job ends while it is asked about.
+    queue.active.firstOrNull { it.id == stopping && asksBeforeCancel(it.status) }?.let { job ->
+        StopRunQuestion(jobTitle(job, names[job.workflowId]), onStop = { vm.cancelJob(job.id) }, onDismiss = { stopping = null })
+    }
 }
 
 @Composable
@@ -111,7 +125,7 @@ private fun Header(text: String) {
 }
 
 @Composable
-private fun JobItem(vm: AppViewModel, job: JobRow, path: String?, fromThisPhone: Boolean) {
+private fun JobItem(vm: AppViewModel, job: JobRow, path: String?, fromThisPhone: Boolean, onCancel: () -> Unit) {
     val name = jobTitle(job, path)
     Row(
         Modifier.fillMaxWidth().clickable { vm.open(Screen.Job(job.id)) }.padding(horizontal = 16.dp, vertical = 8.dp),
@@ -136,7 +150,7 @@ private fun JobItem(vm: AppViewModel, job: JobRow, path: String?, fromThisPhone:
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        if (job.isActive) TextButton(onClick = { vm.cancelJob(job.id) }) { Text("Cancel") }
+        if (job.isActive) TextButton(onClick = onCancel, modifier = Modifier.semantics { contentDescription = "Cancel, $name" }) { Text("Cancel") }
     }
     HorizontalDivider()
 }

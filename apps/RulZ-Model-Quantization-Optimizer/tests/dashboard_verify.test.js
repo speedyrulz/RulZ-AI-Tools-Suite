@@ -352,9 +352,9 @@ test('report view: made-up layers are marked on the heatmap, the inspector and t
   const ex = buildExampleReport();
   assert.equal(loadReportObject(ex, '', true), true);
   // header line about the model-output test, and the warning banner count
-  assert.match($('hdr-sensitivity').textContent, /^Model-output test: group granularity, 4 sampled step\(s\) of 8, formats int8_convrot, w6a8, nvfp4; noise floor 0\.00400; \d+ group\(s\): 0 not_called, 0 failed\.$/);
+  assert.match($('hdr-sensitivity').textContent, /^Model-output test: group granularity, 4 sampled steps of 8, formats int8_convrot, w6a8, nvfp4; noise floor 0\.00400; \d+ groups: 0 never run, 0 failed\.$/);
   assert.equal($('hdr-sensitivity').hidden, false);
-  assert.match($('report-warnings').textContent, /2 layer\(s\) were measured on made-up inputs/);
+  assert.match($('report-warnings').textContent, /2 layers were measured on made-up inputs/);
   // heatmap: dashed class and a ~ after the format letter, only on the two made-up layers
   const marked = state.hmCells.filter((c) => / synthetic/.test(c.btn.className));
   assert.deepEqual(Array.from(marked.map((c) => c.layer.name)).sort(), ['double_blocks.6.txt_mlp.0', 'double_blocks.7.txt_attn.qkv']);
@@ -500,10 +500,10 @@ test('review fixes: job warnings for the model-output test and the similarity fl
   $('job-sens-enabled').checked = false;
   // the floor seed (seed + 1000) must not be a verify seed
   $('job-verify-seed-floor').checked = true; $('job-verify-seeds').value = '11, 12, 1011';
-  assert.match(warn(), /Similarity floor: the floor seed \(seed \+ 1000\) of verify seed\(s\) 11 is also a verify seed/);
+  assert.match(warn(), /Similarity floor: the floor seed \(seed \+ 1000\) of verify seed 11 is also a verify seed/);
   $('job-verify-seed-floor').checked = false; assert.doesNotMatch(warn(), /Similarity floor/);
   $('job-verify-seed-floor').checked = true; $('job-verify-seeds').value = '11, 12, 13'; assert.doesNotMatch(warn(), /Similarity floor/);
-  $('job-verify-seeds').value = '5, 1005, 1, 1001'; assert.match(warn(), /verify seed\(s\) 5, 1/);
+  $('job-verify-seeds').value = '5, 1005, 1, 1001'; assert.match(warn(), /verify seeds 5, 1/);
 });
 
 test('job builder: w6a8 is a measure format, and a loaded job keeps its own list', () => {

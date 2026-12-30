@@ -16,6 +16,15 @@ dragged straight onto ComfyUI's page.
 
 ## Recent versions
 
+**0.9.5**: quitting asks first when a batch has ended and you have not saved its picks, and so do **Start again** and
+**Clear** in the Batch window. Nothing is asked when everything you picked has been saved.
+
+**0.9.4**: fixes from an audit of the screens. The app asks before quitting while a batch is running, because the matches you
+have not saved would be lost. In a small window the left column scrolls instead of drawing controls over each other, and
+the new look shows **Analyse** without scrolling. The keyboard goes along when **Analyse** turns into **Stop** and back, and
+lists show where you are. Messages about unreadable files, new libraries and removed folders are plainer, and screen
+readers hear what each result and batch row shows.
+
 **0.9.3**: a new install downloads about 175 MB less and takes about 460 MB less disk space, because parts of Qt that the
 app never used are left out. A copy you already have keeps what it has.
 
@@ -314,6 +323,8 @@ click **Batch**.
 - Every match starts picked. Click one to leave it out, or double-click it to compare.
 - **Save picks** names each copy after its input, the match's number and the reference. Nothing is overwritten.
 - **Stop** keeps the finished rows. Closing the Batch window does not stop the batch.
+- Closing the app during a batch asks first: it stops the batch, and matches you have not saved are lost.
+- Once a batch has ended, closing the app, **Start again** and **Clear** ask first while there are picked matches you have not saved.
 - Analysing, clearing saved results and changing libraries are off until the batch ends.
 
 </details>

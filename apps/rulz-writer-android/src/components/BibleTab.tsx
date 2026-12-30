@@ -78,7 +78,7 @@ function NewEntrySheet({ open, onOpenChange, onCreated }: { open: boolean; onOpe
   const [busy, setBusy] = useState(false)
   const create = async (): Promise<void> => {
     const folder = useProject.getState().state?.folder
-    if (!folder || !name.trim()) return
+    if (!folder || !name.trim() || busy) return
     setBusy(true)
     try {
       const entry = await link.invoke('novel:createEntry', folder, name.trim(), kind)
@@ -108,7 +108,7 @@ function NewEntrySheet({ open, onOpenChange, onCreated }: { open: boolean; onOpe
     >
       <div className="space-y-4 px-4 pb-4">
         <Field label="Name">
-          <Input autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder="Mara Venn" />
+          <Input autoFocus value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && !e.nativeEvent.isComposing && void create()} placeholder="Mara Venn" />
         </Field>
         <Field label="Kind">
           <Select value={kind} onChange={(e) => setKind(e.target.value as BibleKind)}>
@@ -214,7 +214,7 @@ function EntrySheet({ id, onClose, onStillOpen }: { id: string | null; onClose: 
           {fromCopy && <WhyOff className="px-4 pb-1">{entrySheetLine(entry?.kind === 'character')}</WhyOff>}
           <EditorBanners store={useEntry} />
           {entry?.problems.length ? <p className="px-4 pt-2 text-[12.5px] text-warn">{entry.problems.join(' ')}</p> : null}
-          <BufferTextarea store={useEntry} className="min-h-[30dvh]" onRetry={() => state && void useEntry.getState().open(state.folder, entryPath(id!))} />
+          <BufferTextarea store={useEntry} label="Entry text" className="min-h-[30dvh]" onRetry={() => state && void useEntry.getState().open(state.folder, entryPath(id!))} />
           {buffer && <p className="px-4 py-2 text-[12px] text-faint">The lines between the dashes at the top set the name, aliases and when the AI sees this entry. Change them with care.</p>}
         </div>
       </Sheet>
@@ -245,7 +245,7 @@ function EntrySheet({ id, onClose, onStillOpen }: { id: string | null; onClose: 
           </>
         }
       >
-        <p className="px-4 pb-4 text-[15px] text-muted">This removes the entry from the story bible on the computer.</p>
+        <p className="px-4 pb-4 text-[15px] text-muted">The entry goes to this project’s trash on the computer. You can restore it from Trash, under Chapters and scenes.</p>
       </Sheet>
     </>
   )

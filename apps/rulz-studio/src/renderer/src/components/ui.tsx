@@ -80,7 +80,7 @@ export const Input = forwardRef<HTMLInputElement, InputHTMLAttributes<HTMLInputE
     <input
       ref={ref}
       className={cn(
-        'h-9 w-full rounded-lg border border-border bg-panel px-3 text-[13px] placeholder:text-faint focus:border-accent focus:outline-none disabled:cursor-not-allowed disabled:opacity-45',
+        'h-9 w-full rounded-lg border border-border bg-panel px-3 text-[13px] placeholder:text-faint focus:border-accent focus:ring-1 focus:ring-accent focus:outline-none disabled:cursor-not-allowed disabled:opacity-45',
         className
       )}
       {...props}
@@ -97,7 +97,8 @@ export function NumberInput({
   step,
   disabled,
   className,
-  ariaLabel
+  ariaLabel,
+  autoFocus
 }: {
   value: number
   onCommit: (v: number) => void
@@ -107,6 +108,7 @@ export function NumberInput({
   disabled?: boolean
   className?: string
   ariaLabel?: string
+  autoFocus?: boolean
 }) {
   const [draft, setDraft] = useState<string | null>(null)
   // Read by the unmount cleanup, which only sees the first render's values.
@@ -127,6 +129,7 @@ export function NumberInput({
     <Input
       type="number"
       aria-label={ariaLabel}
+      autoFocus={autoFocus}
       className={cn('tabular-nums', className)}
       value={draft ?? value}
       min={min}
@@ -332,6 +335,13 @@ export function Dialog({
         <DialogPrimitive.Overlay className="fixed inset-0 z-40 bg-scrim backdrop-blur-[2px]" />
         <DialogPrimitive.Content
           onCloseAutoFocus={returnFocus ? giveBack : undefined}
+          // Over another window, autoFocus is too early: the window below still holds the focus. Asked again here.
+          onOpenAutoFocus={(e) => {
+            const first = (e.currentTarget as HTMLElement | null)?.querySelector<HTMLElement>('[data-autofocus]')
+            if (!first) return
+            e.preventDefault()
+            first.focus()
+          }}
           // A click on a Send to message (a LoRA arrived while this window is open) must not close this window
           onInteractOutside={(e) => {
             const target = e.target
@@ -369,10 +379,11 @@ export function Badge({
 }) {
   const tones = {
     neutral: 'bg-subtle text-muted border-subtle-border',
-    accent: 'bg-accent-soft text-accent-text border-accent/40',
+    // the accent-soft wash over panel, also on a panel-2 row (a queued or LoRA row), where it would leave 4.4:1
+    accent: 'bg-panel bg-[linear-gradient(var(--accent-soft),var(--accent-soft))] text-accent-text border-accent/40',
     warn: 'bg-warn/10 text-warn-text border-warn/25',
     danger: 'bg-danger-bg text-danger-text border-danger-border',
-    ok: 'bg-ok/10 text-ok border-ok/25'
+    ok: 'bg-ok/10 text-ok-text border-ok/25'
   }
   return (
     <span className={cn('inline-flex h-6 items-center gap-1 rounded-full border px-2.5 text-[11.5px] font-medium whitespace-nowrap', tones[tone], className)}>
@@ -385,11 +396,12 @@ export type StatusTone = 'ok' | 'warn' | 'danger' | 'idle'
 
 /** A status always shows a word and an icon. */
 export function StatusChip({ tone, label, busy }: { tone: StatusTone; label: string; busy?: boolean }) {
-  const color = tone === 'ok' ? 'text-ok' : tone === 'warn' ? 'text-warn-text' : tone === 'danger' ? 'text-danger-text' : 'text-muted'
+  // the word takes the text colour, which reads on a light panel; a green icon keeps the plain green
+  const color = tone === 'ok' ? 'text-ok-text' : tone === 'warn' ? 'text-warn-text' : tone === 'danger' ? 'text-danger-text' : 'text-muted'
   const Icon = busy ? Loader2 : tone === 'ok' ? CheckCircle2 : tone === 'idle' ? Circle : AlertTriangle
   return (
     <span className={cn('inline-flex items-center gap-1.5 text-[13px] font-medium', color)}>
-      <Icon size={14} className={cn(busy && 'animate-spin')} />
+      <Icon size={14} className={cn(tone === 'ok' && 'text-ok', busy && 'animate-spin')} />
       {label}
     </span>
   )
@@ -435,7 +447,7 @@ export function Textarea({ className, ...props }: TextareaHTMLAttributes<HTMLTex
   return (
     <textarea
       className={cn(
-        'w-full resize-y rounded-lg border border-border bg-panel px-3 py-2 text-[13px] leading-5 placeholder:text-faint focus:border-accent focus:outline-none disabled:cursor-not-allowed disabled:opacity-45',
+        'w-full resize-y rounded-lg border border-border bg-panel px-3 py-2 text-[13px] leading-5 placeholder:text-faint focus:border-accent focus:ring-1 focus:ring-accent focus:outline-none disabled:cursor-not-allowed disabled:opacity-45',
         className
       )}
       {...props}
@@ -447,7 +459,7 @@ export function Select({ className, children, ...props }: SelectHTMLAttributes<H
   return (
     <select
       className={cn(
-        'h-9 w-full rounded-lg border border-border bg-panel px-3 text-[13px] hover:border-border-strong focus:border-accent focus:outline-none disabled:cursor-not-allowed disabled:opacity-45',
+        'h-9 w-full rounded-lg border border-border bg-panel px-3 text-[13px] hover:border-border-strong focus:border-accent focus:ring-1 focus:ring-accent focus:outline-none disabled:cursor-not-allowed disabled:opacity-45',
         className
       )}
       {...props}
@@ -457,11 +469,13 @@ export function Select({ className, children, ...props }: SelectHTMLAttributes<H
   )
 }
 
-export function ProgressBar({ value, className }: { value: number; className?: string }) {
-  const pct = Math.round(Math.min(1, Math.max(0, value)) * 100)
+export function ProgressBar({ value, label, className }: { value: number; label: string; className?: string }) {
+  // Rounded down, so 100% is only read when it is done (the small addend keeps 0.29 from reading 28).
+  const pct = Math.floor(Math.min(1, Math.max(0, value)) * 100 + 1e-9)
   return (
     <div
       role="progressbar"
+      aria-label={label}
       aria-valuenow={pct}
       aria-valuemin={0}
       aria-valuemax={100}
@@ -496,7 +510,7 @@ export function Chip({
       className={cn(
         'inline-flex h-7 items-center gap-1 rounded-full border px-3 text-[12px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45',
         active
-          ? 'border-accent/40 bg-accent-soft text-accent-text'
+          ? 'border-accent/40 bg-panel bg-[linear-gradient(var(--accent-soft),var(--accent-soft))] text-accent-text' // over panel, as Badge
           : 'border-border bg-panel-2 text-muted hover:border-border-strong hover:bg-hover hover:text-text'
       )}
     >
@@ -535,7 +549,10 @@ export function ConfirmDialog({
       title={title}
       footer={
         <>
-          <Button onClick={() => onOpenChange(false)}>{cancelLabel}</Button>
+          {/* the question starts on the answer that changes nothing */}
+          <Button autoFocus data-autofocus onClick={() => onOpenChange(false)}>
+            {cancelLabel}
+          </Button>
           <Button
             variant={danger ? 'danger' : 'secondary'}
             onClick={() => {

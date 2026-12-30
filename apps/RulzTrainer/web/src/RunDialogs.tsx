@@ -369,6 +369,21 @@ export function QueueAgainDialog({ ids, names, vast = false, onClose, onDone }: 
   )
 }
 
+/** Asked before one waiting run is taken out of a queue: nothing keeps its settings, so it cannot be brought back. */
+export function RemoveWaitingDialog({ name, queue = 'queue', onClose, onRemove }: { name: string; queue?: 'queue' | 'Fleet queue'; onClose: () => void; onRemove: () => void }) {
+  return (
+    <Dialog
+      title={`Remove ${name} from the ${queue}?`}
+      desc="It has not started. To run it later you have to set it up and queue it again."
+      onClose={onClose}
+      foot={<>
+        <button type="button" className="rz-btn rz-btn--secondary" data-autofocus onClick={onClose}>Keep it</button>
+        <button type="button" className="rz-btn rz-btn--danger" onClick={() => { onClose(); onRemove() }}>Remove it</button>
+      </>}
+    />
+  )
+}
+
 export function ClearQueueDialog({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
   const [busy, setBusy] = useState(false)
   const go = async () => {

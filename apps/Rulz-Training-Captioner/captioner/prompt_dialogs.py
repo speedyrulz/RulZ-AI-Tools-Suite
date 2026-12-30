@@ -6,6 +6,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, 
                                QLineEdit, QPlainTextEdit, QSpinBox, QStyle, QStyleOptionComboBox, QStylePainter,
                                QVBoxLayout)
 
+from . import theme
 from .wheel import guard_combo
 
 CURRENT = "Current prompt"
@@ -213,6 +214,7 @@ class RecaptionDialog(QDialog):
         self.tokens.setValue(max(16, min(8192, int(max_tokens))))
         form.addRow("Prompt", self.prompt)
         form.addRow("Max new tokens", self.tokens)
+        theme.pad_spins(self.tokens)
         lay.addLayout(form)
         self.set_note = QLabel("Only the max new tokens of this prompt's settings are used here. The prefix, suffix "
                                "and the rest keep the main settings.")

@@ -43,8 +43,9 @@ def build(state: AppState) -> None:
 
     with common.section("RulZ AI Trainer", "dns", "The install this app validates and queues configs in.",
                         anchor="rz-set-trainer"):
-        trainer_in = ui.input(label="RulZ AI Trainer folder (empty: look next to this app)", value=cfg.trainer_dir) \
-            .props("outlined dense clearable").classes("w-full max-w-3xl")
+        trainer_in = common.hinted(ui.input(label="RulZ AI Trainer folder", value=cfg.trainer_dir)
+                                   .props("outlined dense clearable").classes("w-full max-w-3xl"),
+                                   "Leave it empty to look next to this app.")
         trainer_label = ui.label("").classes("text-sm")
 
         def show_trainer() -> None:
@@ -76,17 +77,18 @@ def build(state: AppState) -> None:
 
     with common.section("Folders", "folder", "Where configs are saved and where runs are searched.",
                         anchor="rz-set-folders"):
-        export_in = ui.input(label="Export folder (empty: the trainer's configs folder, else Documents)",
-                             value=cfg.export_dir).props("outlined dense clearable").classes("w-full max-w-3xl")
+        export_in = common.hinted(ui.input(label="Export folder", value=cfg.export_dir)
+                                  .props("outlined dense clearable").classes("w-full max-w-3xl"),
+                                  "Leave it empty for the trainer's configs folder, or Documents without a trainer.")
         export_now = ui.label(f"Currently: {common.export_dir()}").classes("text-xs rulz-muted")
-        roots_in = ui.textarea(label="Extra folders to search for runs (one per line)",
-                               value="\n".join(cfg.run_roots)).props("outlined autogrow").classes("w-full max-w-3xl")
+        roots_in = common.hinted(ui.textarea(label="Extra folders to search for runs", value="\n".join(cfg.run_roots))
+                                 .props("outlined autogrow").classes("w-full max-w-3xl"), "One folder per line.")
         ui.label("The Runs tab always searches the trainer's output folder and the downloaded vast.ai runs (the folder "
                  "chosen on the trainer's Fleet page, ~/.rulz_vast/runs and ~/.rulz_vast/fleet/runs).").classes("text-xs rulz-muted")
 
     with common.section("Knowledge base", "menu_book", anchor="rz-set-knowledge"):
         k, err = common.get_knowledge()
-        ui.label(err if err else f"Loaded {len(k.models)} model file(s).").classes("text-sm")
+        ui.label(err if err else f"Loaded {common.plural(len(k.models), 'model file')}.").classes("text-sm")
 
         async def reload_knowledge() -> None:
             reload_btn.disable()
@@ -97,14 +99,6 @@ def build(state: AppState) -> None:
             ui.notify(e or "Knowledge base reloaded. Reload the page to see it.", type="warning" if e else "positive")
 
         reload_btn = common.secondary_button("Reload knowledge", "refresh", reload_knowledge, small=True)
-
-    def build_appearance() -> None:
-        with common.section("Appearance", "visibility", "Applies at once, without Save settings.",
-                            anchor="rz-set-look"):
-            if state.frame is not None:
-                state.frame.appearance()
-
-    common.new_part(state, build_appearance)
 
     def save() -> None:
         cfg.trainer_dir = common.clean_path(trainer_in.value or "")
@@ -130,3 +124,11 @@ def build(state: AppState) -> None:
 
     common.primary_button("Save settings", "save", save)
     ui.label(f"Settings file: {settings.settings_path()}").classes("text-xs rulz-muted")
+
+    def build_appearance() -> None:
+        with common.section("Appearance", "visibility", "Applies at once, without Save settings.",
+                            anchor="rz-set-look"):
+            if state.frame is not None:
+                state.frame.appearance()
+
+    common.new_part(state, build_appearance)  # under Save settings, which does not save it

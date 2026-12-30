@@ -12,6 +12,10 @@ type Listener = (e: MiniEvent) => void
 
 let active: MiniNode | null = null
 
+/** A backslash in a selector starts an escape, as in a browser: `\a` is a line break, `\m` is an m. */
+const unescaped = (text: string): string =>
+  text.replace(/\\([0-9a-f]{1,6})\s?|\\(.)/gi, (_all, hex: string | undefined, char: string) => (hex ? String.fromCodePoint(parseInt(hex, 16)) : char))
+
 /** One selector without a comma, such as `.a [b="c"]` or `button`. */
 function fits(node: MiniNode, selector: string): boolean {
   const parts = selector.trim().split(/\s+(?![^[]*\])/)
@@ -21,7 +25,7 @@ function fits(node: MiniNode, selector: string): boolean {
     if (p[0] === '#') return node.getAttribute('id') === p.slice(1)
     if (p[0] !== '[') return node.nodeName === p.toUpperCase()
     const [name, value] = p.slice(1, -1).split('=')
-    return value === undefined ? node.hasAttribute(name!) : node.getAttribute(name!) === value.replace(/^"|"$/g, '')
+    return value === undefined ? node.hasAttribute(name!) : node.getAttribute(name!) === unescaped(value.replace(/^"|"$/g, ''))
   })
   if (!own || (last.includes(':not(:disabled)') && node.hasAttribute('disabled'))) return false
   if (parts.length === 0) return true
@@ -101,6 +105,7 @@ export class MiniNode {
   }
   setAttribute(name: string, value: unknown): void {
     this.attributes[name] = String(value)
+    if (name.startsWith('data-')) this.dataset[name.slice(5).replace(/-(.)/g, (_all, c: string) => c.toUpperCase())] = String(value)
   }
   removeAttribute(name: string): void {
     delete this.attributes[name]

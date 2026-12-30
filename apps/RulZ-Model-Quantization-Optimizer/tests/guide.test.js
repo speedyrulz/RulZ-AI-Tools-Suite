@@ -629,18 +629,19 @@ test('the page text for a run on the user\'s own instance never says it is destr
 test('the vast.ai page: Destroy says when the instance is one picked for a job', async () => {
   const app = fs.readFileSync(path.join(statics, 'app.js'), 'utf8');
   const dialogs = [];
-  const button = { dataset: { destroy: '4711' }, addEventListener: (_e, fn) => { button.click = fn; } };
-  const body = { innerHTML: '', querySelectorAll: (sel) => (sel === '[data-destroy]' ? [button] : []) };
+  const button = { dataset: { destroy: '4711' } };
+  const on = {};
+  const body = { innerHTML: '', addEventListener: (e, fn) => { on[e] = fn; } };
   const account = { instances: [{ id: 4711, label: null, gpu_name: 'RTX 5090', actual_status: 'running', dph_total: 0.4, ours: false, job: null,
     picked: { id: 'j', name: 'mine <1>', status: 'running' } }], balance: 1, error: null };
-  const cache = { '#vast-root': {}, '#count-vast': {}, '#vast-body': body };
+  const cache = { '#vast-refresh': { addEventListener() {} }, '#count-vast': {}, '#vast-body': body };
   const context = { S: { page: 'vast', vast: account, vastTimer: Date.now() }, $: (sel) => cache[sel], api: async () => account, setPage() {},
     esc: (s) => String(s ?? '').replace(/</g, '&lt;'), icon: () => '', money: (v) => `$${v}`, tile: () => '', statusBadge: (s) => s,
-    isActive: (j) => j.status === 'running', confirmDialog: (d) => dialogs.push(d) };
+    isActive: (j) => j.status === 'running', confirmDialog: (d) => dialogs.push(d), setHTML: (el, html) => { el.innerHTML = html; } };
   vm.createContext(context);
   vm.runInContext(app.slice(app.indexOf('async function renderVast'), app.indexOf('// Settings')), context);
   await context.renderVast({});
   assert.match(body.innerHTML, /mine &lt;1>[^]*your instance/);
-  button.click();
+  on.click({ target: { closest: (sel) => (sel === '[data-destroy]' ? button : null) } });
   assert.match(dialogs[0].body, /your own instance: you picked it for the job <b>mine &lt;1><\/b>[^]*still using it/);
 });

@@ -250,7 +250,10 @@ Every match starts picked. Click the ones you do not want, then press **Save pic
 - An image without a person, or one that cannot be read, says so in its row; the others go on. **Stop**
   ends the batch after the image it is at and keeps the finished rows.
 - You can close the Batch window and search as usual meanwhile. Analysing, clearing saved results and
-  changing libraries are off until the batch ends.
+  changing libraries are off until the batch ends. Closing the app during a batch asks first: it stops the batch,
+  and matches you have not saved are lost.
+- Once a batch has ended, closing the app, **Start again** and **Clear** ask first while there are picked matches
+  you have not saved.
 - **Save picks** names each copy after its input, the match's number and the reference, for example
   `portrait__1__pose_04.png`. Nothing is overwritten. Mirrored matches are saved flipped, unless you
   switch that off.

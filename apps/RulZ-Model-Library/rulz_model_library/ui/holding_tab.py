@@ -10,7 +10,7 @@ from nicegui import background_tasks, run, ui
 
 from ..space import not_checked
 from .actions import REASON_LABELS, ActionDialogs, holding_days
-from .common import Pages, TypedSearch, fmt_date, fmt_size, in_slot, notify_error
+from .common import Pages, TypedSearch, fmt_date, fmt_size, in_slot, name_dialog, notify_error
 
 HISTORY_COLUMNS: list[dict[str, Any]] = [
     {'name': 'when', 'label': 'When', 'field': 'when', 'align': 'left'},
@@ -323,6 +323,7 @@ class HoldingTab:
             return
         rows = history_rows(list(raw or []))
         with ui.dialog() as dialog, ui.card().classes('rulz-card p-4 gap-3 w-[1100px] max-w-[96vw]'):
+            name_dialog(dialog, 'History of file actions')
             ui.label('History of file actions').classes('rz-title')
             ui.label('Newest first, the last 500 actions. This list only shows what was done; it changes nothing.') \
                 .classes('text-xs rulz-muted')

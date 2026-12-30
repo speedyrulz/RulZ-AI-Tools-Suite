@@ -327,7 +327,7 @@ function RestoreDialog({ initial, onClose }: { initial: RestorePreview; onClose:
 
   const close = (): void => {
     if (locked) return
-    // Forgets the file and how the batch ended, so that Restore... asks for a file again. A running batch is kept.
+    // Forgets the file and how the batch ended, so that Restore… asks for a file again. A running batch is kept.
     useApps.getState().closeBackup(preview.backupId)
     onClose(phase === 'done')
   }
@@ -736,14 +736,14 @@ export function SettingsBackup() {
           </Button>
           <Button variant="secondary" disabled={working} onClick={open}>
             {opening ? <Loader2 className="size-4 animate-spin" /> : <ArchiveRestore className="size-4" />}
-            {opening ? 'Opening…' : 'Restore...'}
+            {opening ? 'Opening…' : 'Restore…'}
           </Button>
         </>
       }
     >
       {installedCount === 0 && !batch && (
         <p className="border-t border-border px-6 py-4 text-[13px] text-faint">
-          No apps are installed yet. Choose Restore... to install the apps that a backup lists.
+          No apps are installed yet. Choose Restore… to install the apps that a backup lists.
         </p>
       )}
       {batch && (

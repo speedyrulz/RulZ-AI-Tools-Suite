@@ -25,7 +25,7 @@ from . import presets, queue_view, runconfig, start_view, state
 from .data_page import show_problem, step_shape_lines, step_shape_of
 from .frame import choose, confirm, frame, notify_error, notify_ok
 from .jobs import (check_dir, job_name_error, job_taken, safe_job_name, suggest_free_name, tail_lines)
-from .theme import button
+from .theme import button, named
 from .widgets import bound_fields, card, file_input, folder_input, page_title, set_hint
 
 DATA_FIELDS = {"sources", "max_tokens", "long_sessions", "held_out_every", "held_out_ids", "text_window",
@@ -321,7 +321,7 @@ def fit_summary(fit: dict | None) -> dict[str, Any] | None:
         "allocated": memory_text(peak, limit), "reserved": memory_text(reserved, limit) if reserved is not None else None,
         "free": memory_text(fit.get("free_gb")) if fit.get("free_gb") is not None else None,
         "kept": fit.get("kept_blocks"), "seconds": sec, "tokens": tokens, "tokens_per_s": speed,
-        "advice": advice_lines(fit.get("advice")),
+        "advice": [runconfig.plain_keys(a) for a in advice_lines(fit.get("advice"))],
         "mode": mode_name(fit.get("mode")) if fit.get("mode") not in (None, "one") else "",
         "cards": _fit_cards(fit),
     }
@@ -403,8 +403,11 @@ def _plan_rows(plan: dict) -> list[tuple[str, str]]:
         rows.append(("Settings", f"{plan.get('base_format', '?')}, up to {plan.get('max_tokens', '?'):,} tokens"
                      if isinstance(plan.get("max_tokens"), int) else str(plan.get("base_format"))))
     if plan.get("budget_gb") is not None:
-        rows.append(("Memory budget", f"{fmt_gib(plan['budget_gb'], 2)} GiB" + (f" ({plan['budget_source']})"
-                                                                              if plan.get("budget_source") else "")))
+        source = str(plan.get("budget_source") or "")
+        if source.startswith("memory.vram_limit_gb"):  # the key, maybe with "(card 0 has 3 GiB free)" after it
+            rest = source.removeprefix("memory.vram_limit_gb").strip().removeprefix("(").removesuffix(")")
+            source = "set by Memory limit" + (f"; {rest}" if rest else "")
+        rows.append(("Memory budget", f"{fmt_gib(plan['budget_gb'], 2)} GiB" + (f" ({source})" if source else "")))
     for fmt, f in (plan.get("per_format") or {}).items():
         if isinstance(f, dict):
             rows.append((str(fmt), f"weights {fmt_gib(f.get('weights_gb'))} GiB, peak about "
@@ -463,7 +466,8 @@ def plan_summary(plan: dict | None, base_format: str | None = None) -> dict[str,
         suggestion = f"Suggestion: {sug}"
     return {"fits": fits, "rows": rows, "suggestion": suggestion, "caption": PLAN_CAPTION,
             "cards": _plan_card_rows(plan),
-            "advice": advice_lines(plan.get("advice")) + advice_lines(plan.get("warnings"))}
+            "advice": [runconfig.plain_keys(a)
+                       for a in advice_lines(plan.get("advice")) + advice_lines(plan.get("warnings"))]}
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -612,7 +616,7 @@ def build() -> None:
 
         async def save_as() -> None:
             with ui.dialog() as dialog, ui.card().classes("rulz-card w-[520px] max-w-[95vw] gap-3 p-5"):
-                ui.label("Save as a preset").classes("text-lg font-semibold")
+                named(dialog, ui.label("Save as a preset").classes("text-lg font-semibold"))
                 name_in = ui.input("Preset name", value=preset_sel.value or "").props("outlined dense autofocus") \
                     .classes("w-full").mark("preset-name")
 
@@ -824,7 +828,7 @@ def build() -> None:
                 probes_editor = ui.textarea(
                     "Prompts (one per line, or JSONL rows)",
                     placeholder="Explain what a stack frame is.\nSummarize the difference between a process and a thread.",
-                ).props("outlined dense rows=4").classes("w-full rulz-mono").mark("inline-probes-editor")
+                ).props("outlined dense rows=4 stack-label input-class=rulz-mono").classes("w-full").mark("inline-probes-editor")
                 with ui.row().classes("items-center gap-3"):
                     save_probes_btn = button("Save probes file", icon="save").mark("save-probes-btn")
                     probes_save_note = ui.label("").classes("rz-hint rulz-mono")

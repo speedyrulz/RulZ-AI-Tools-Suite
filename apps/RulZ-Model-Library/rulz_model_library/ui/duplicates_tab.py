@@ -9,8 +9,8 @@ from typing import Any
 from nicegui import run, ui
 
 from .actions import BUSY_TEXT, ActionDialogs, action_block_reason
-from .common import (LongList, Pages, copy_path, fmt_date, fmt_size, in_slot, notify_error, notify_ok,
-                     open_in_explorer)
+from .common import (LongList, Pages, copy_path, fmt_date, fmt_size, focus_element, in_slot, notify_error,
+                     notify_ok, open_in_explorer)
 
 
 class DuplicatesTab:
@@ -28,6 +28,7 @@ class DuplicatesTab:
         self._list_box: Any = None
         self.lazy = False  # True (the page): nothing is drawn before the tab is opened, which refreshes it
         self._del_btns: list[tuple[Any, Any]] = []  # the drawn buttons only `busy` turns off, with their tooltip
+        self._keep_buttons: list[tuple[str, bool, Any]] = []  # (sha256, kept, button) in the order drawn
         self._drawn_sig: Any = None  # what the cards show now: they are only rebuilt when this changes
         self._kept_open = False  # the kept section stays as the user left it over a redraw
         self._pages, self._kept_pages = Pages(), Pages()
@@ -101,6 +102,7 @@ class DuplicatesTab:
             return  # nothing changed (the page's poll comes every second): the cards stay as they are
         self._drawn_sig = sig
         self._del_btns = []
+        self._keep_buttons = []
         self._list_box.clear()
         with self._list_box:
             if locked:
@@ -173,6 +175,7 @@ class DuplicatesTab:
         else:
             btn = ui.button('Keep these on purpose', icon='bookmark_add', color=None)
         btn.props('outline dense no-caps size=sm').classes('keep-btn')
+        self._keep_buttons.append((sha, is_kept, btn))
         if locked:
             btn.disable()
             btn.tooltip(locked)
@@ -196,6 +199,9 @@ class DuplicatesTab:
         if not btn.enabled:
             return
         btn.disable()  # one save per click: the card is drawn again below
+        sha = args[0]
+        place = [s for s, kept, _b in self._keep_buttons if not kept]
+        place = place.index(sha) if sha in place else None  # None: it was a kept group
         try:
             await run.io_bound(call, *args)
         except ValueError as exc:
@@ -210,6 +216,16 @@ class DuplicatesTab:
         with await self._list.fresh(), in_slot(self._list_box):
             self._drawn_sig = None  # also after a refusal: the button of an unchanged card is on again
             self.refresh()
+            self._focus_after_keep(sha, place)
+
+    def _focus_after_keep(self, sha: str, place: int | None) -> None:
+        """The card left its list: on to the group that took its place, or, after Stop keeping, to the group itself."""
+        open_groups = [b for _s, kept, b in self._keep_buttons if not kept]
+        if place is None:
+            first = [b for s, _kept, b in self._keep_buttons if s == sha]
+        else:
+            first = open_groups[place:] + open_groups[:place][::-1]
+        focus_element(*first, *open_groups, self._list_box)
 
     def _file_row(self, rec: dict[str, Any], copies: int) -> None:
         key = rec['key']

@@ -39,7 +39,7 @@ export function IntentsBar({ intents, onChanged }: { intents: Intent[]; onChange
   }
   return (
     <section className="gp-intents" aria-label="Rents still open">
-      <p className="gp-note"><I.Warn className="rz-icon" aria-hidden />A rent has no clear answer yet. It may exist. No other rent is possible until it is found or dismissed.</p>
+      <p className="gp-note"><I.Warn className="rz-icon" aria-hidden /><span>A rent has no clear answer yet. It may exist. No other rent is possible until it is found or dismissed.</span></p>
       <ul className="gp-list">
         {intents.map((i) => (
           <li key={i.label} className="gp-intent">
@@ -154,7 +154,7 @@ function FiltersPanel(props: { schema: FiltersAnswer; values: FilterValues; onCh
         <span className="grow" />
         <button type="button" className="rz-iconbtn gp-filters__x" aria-label="Close the filters" title="Close the filters" onClick={props.onClose}><I.X className="rz-icon" aria-hidden /></button>
       </div>
-      {props.disabled && <p className="gp-note"><I.Info className="rz-icon" aria-hidden />With Fits this run, the run's needs and your saved search decide. Change the saved search here under All offers.</p>}
+      {props.disabled && <p className="gp-note"><I.Info className="rz-icon" aria-hidden /><span>With Fits this run, the run's needs and your saved search decide. Change the saved search here under All offers.</span></p>}
       <div className="gp-filters__body">
         {groups.map((g, k) => (
           <details key={g.group} open={k === 0 || g.items.some((d) => isChanged(d, values, schema.defaults))}>
@@ -280,8 +280,8 @@ export function RentPanel({ local, intents, onChanged, onRented }: { local: bool
             </>}
           </p>
         )}
-        {!local && <p className="gp-note"><I.Info className="rz-icon" aria-hidden />You can look at offers here. Renting is only from a browser on this PC.</p>}
-        {mode === 'fit' && needs && <p className="gp-note"><I.Info className="rz-icon" aria-hidden />{needs}</p>}
+        {!local && <p className="gp-note"><I.Info className="rz-icon" aria-hidden /><span>You can look at offers here. Renting is only from a browser on this PC.</span></p>}
+        {mode === 'fit' && needs && <p className="gp-note"><I.Info className="rz-icon" aria-hidden /><span>{needs}</span></p>}
         {res.loading && <p className="gp-note" role="status">Searching vast.ai ...</p>}
         {res.error && <p className="gp-err" role="alert"><I.Error className="rz-icon" aria-hidden />{res.error}</p>}
         {ans && !res.loading && (
@@ -405,14 +405,14 @@ export function RentDialog({ offer, onClose, onRented, onSearchAgain, onChanged 
             )}
             {p.templates_error && <p className="gp-small gp-bad">{p.templates_error}</p>}
             {ssh && (
-              <p className={`gp-note${ssh.ok ? '' : ' gp-note--warn'}`}>{ssh.ok ? <I.Check className="rz-icon" aria-hidden /> : <I.Warn className="rz-icon" aria-hidden />}{ssh.text}
+              <p className={`gp-note${ssh.ok ? '' : ' gp-note--warn'}`}>{ssh.ok ? <I.Check className="rz-icon" aria-hidden /> : <I.Warn className="rz-icon" aria-hidden />}<span>{ssh.text}</span>
                 {!ssh.ok && p.ssh === 'not_on_account' && <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" disabled={busy || !localOk} title={!localOk ? 'Only from a browser on this PC.' : undefined} onClick={addKey}>Add it to my account</button>}
               </p>
             )}
-            {blocked.map((b) => <p key={b} className="gp-note gp-note--warn"><I.Warn className="rz-icon" aria-hidden />{b}</p>)}
+            {blocked.map((b) => <p key={b} className="gp-note gp-note--warn"><I.Warn className="rz-icon" aria-hidden /><span>{b}</span></p>)}
           </>
         )}
-        {note && <p className={note.tone === 'error' ? 'gp-err' : 'gp-note gp-note--warn'} role="alert">{note.tone === 'error' ? <I.Error className="rz-icon" aria-hidden /> : <I.Warn className="rz-icon" aria-hidden />}{note.text}</p>}
+        {note && <p className={note.tone === 'error' ? 'gp-err' : 'gp-note gp-note--warn'} role="alert">{note.tone === 'error' ? <I.Error className="rz-icon" aria-hidden /> : <I.Warn className="rz-icon" aria-hidden />}<span>{note.text}</span></p>}
       </div>
     </Dialog>
   )

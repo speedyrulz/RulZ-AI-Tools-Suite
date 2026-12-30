@@ -92,7 +92,8 @@ export function ModelSelect({
       <button
         ref={trigger}
         type="button"
-        aria-label={label}
+        // The name says which file is picked too: a label here replaces the button's text for a screen reader.
+        aria-label={`${label}: ${value || 'none chosen'}`}
         aria-haspopup="listbox"
         aria-expanded={open}
         disabled={disabled}

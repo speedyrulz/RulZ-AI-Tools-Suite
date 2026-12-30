@@ -49,47 +49,39 @@ export function LooksBar() {
     }
   }
 
-  if (looks.length === 0) {
-    return (
-      <Card title="Look">
-        <div className="space-y-3">
-          <p className="text-[13px] text-muted">Save this page's model, settings and LoRAs as a look, and use them again with any prompt.</p>
-          <Button size="sm" onClick={() => setSaveOpen(true)}>
-            <Save size={14} />
-            Save look
-          </Button>
-        </div>
-      </Card>
-    )
-  }
-
+  // One card for both states, so the Save look button stays the same element: the first save gives the focus back to it.
+  const empty = looks.length === 0
   return (
     <Card title="Look">
       <div className="space-y-3">
-        <Field
-          label={
-            <span className="flex items-center gap-2">
-              Choose a look
-              {current && changed && <Badge tone="warn">changed</Badge>}
-            </span>
-          }
-        >
-          <Select
-            aria-label="Choose a look"
-            value={current?.id ?? ''}
-            onChange={(e) => {
-              const look = looks.find((l) => l.id === e.target.value)
-              if (look) void applyLook(look)
-            }}
+        {empty ? (
+          <p className="text-[13px] text-muted">Save this page's model, settings and LoRAs as a look, and use them again with any prompt.</p>
+        ) : (
+          <Field
+            label={
+              <span className="flex items-center gap-2">
+                Choose a look
+                {current && changed && <Badge tone="warn">changed</Badge>}
+              </span>
+            }
           >
-            <option value="">No look chosen</option>
-            {looks.map((l) => (
-              <option key={l.id} value={l.id}>
-                {l.name}
-              </option>
-            ))}
-          </Select>
-        </Field>
+            <Select
+              aria-label="Choose a look"
+              value={current?.id ?? ''}
+              onChange={(e) => {
+                const look = looks.find((l) => l.id === e.target.value)
+                if (look) void applyLook(look)
+              }}
+            >
+              <option value="">No look chosen</option>
+              {looks.map((l) => (
+                <option key={l.id} value={l.id}>
+                  {l.name}
+                </option>
+              ))}
+            </Select>
+          </Field>
+        )}
         <div className="flex flex-wrap items-center gap-2">
           <Button size="sm" onClick={() => setSaveOpen(true)}>
             <Save size={14} />
@@ -101,17 +93,19 @@ export function LooksBar() {
               Update look
             </Button>
           )}
-          {canUndo && (
+          {!empty && canUndo && (
             <Button size="sm" variant="ghost" onClick={undoLook}>
               <Undo2 size={14} />
               Undo
             </Button>
           )}
-          <IconButton label="Manage looks" onClick={() => setManageOpen(true)}>
-            <Settings2 size={16} />
-          </IconButton>
+          {!empty && (
+            <IconButton label="Manage looks" onClick={() => setManageOpen(true)}>
+              <Settings2 size={16} />
+            </IconButton>
+          )}
         </div>
-        {notes.length > 0 && (
+        {!empty && notes.length > 0 && (
           <div className="space-y-1 text-xs text-warn-text" aria-label="About this look">
             {notes.map((n) => (
               <p key={n} className="flex items-start gap-1.5">

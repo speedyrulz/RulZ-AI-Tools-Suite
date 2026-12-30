@@ -1,6 +1,7 @@
 import { Mic, Send, Square, Trash2 } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { interviewKey, voiceNoteBlock } from '../../lib/novelRun'
+import { runningPercent } from '../../lib/format'
 import { entryPath, sceneOf, useNovel } from '../../stores/novel'
 import { Button, Select, Textarea } from '../ui'
 import { PanelSection } from './common'
@@ -81,7 +82,7 @@ export function InterviewPanel() {
           )}
           {thinking && (
             <li className="rounded-md border border-border bg-panel-2 px-3 py-2 text-[13px] whitespace-pre-wrap text-muted" role="status">
-              {gen?.text || (gen?.phase === 'waiting' && gen.progress !== null ? `Reading the prompt… ${Math.round(gen.progress * 100)}%` : 'Thinking…')}
+              {gen?.text || (gen?.phase === 'waiting' && gen.progress !== null ? `Reading the prompt… ${runningPercent(gen.progress)}%` : 'Thinking…')}
             </li>
           )}
         </ul>

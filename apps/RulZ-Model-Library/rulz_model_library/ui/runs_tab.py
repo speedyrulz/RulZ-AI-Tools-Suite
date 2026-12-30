@@ -1,4 +1,4 @@
-"""Runs tab (0.9.0): the RulZ Trainer runs that made several files, with the epochs to keep ticked.
+"""Runs tab (0.9.0): the RulZ Trainer runs that made several files, with the files to keep ticked.
 
 Each run lists its files in step order with the picture next to the file and the run's sample pictures. The epochs
 left unticked go to Holding through the shared batch dialog (at least one stays ticked).
@@ -147,7 +147,10 @@ def likeness_text(score: dict[str, Any]) -> str:
     return text
 
 
-def number_label(f: dict[str, Any]) -> str:
+def number_label(f: dict[str, Any], job: str = '') -> str:
+    stem = str(f.get('name') or '').rsplit('.', 1)[0]
+    if job and stem in (job, f'{job}_final'):  # the Trainer's last save
+        return 'Final'
     if f.get('step') is not None:
         return f'Step {int(f["step"]):,}'
     if f.get('epoch') is not None:
@@ -181,7 +184,7 @@ class RunsTab:
         with ui.column().classes('w-full gap-3'):
             with ui.row().classes('w-full items-start gap-2 rz-banner info no-wrap'):
                 ui.icon('info')
-                ui.label('RulZ Trainer runs that saved several files. Tick the epochs to keep; the others go to '
+                ui.label('RulZ Trainer runs that saved several files. Tick the files to keep; the others go to '
                          'Holding, where each can be restored one at a time.').classes('text-sm')
             with ui.row().classes('w-full items-center justify-between gap-2'):
                 self._summary = ui.label('').classes('text-xs rulz-muted')
@@ -291,7 +294,7 @@ class RunsTab:
                 ui.label(f'{len(files)} files').classes('text-xs rulz-muted').style(TABULAR)
             ui.separator()
             for f in files:
-                self._render_file(rid, f)
+                self._render_file(rid, f, str(r.get('job') or ''))
             with ui.row().classes('w-full items-center justify-between gap-2 pt-1 flex-wrap'):
                 self._counts[rid] = ui.label('').classes('text-xs rulz-muted').style(TABULAR)
                 self._buttons[rid] = ui.button('Move the others to Holding', icon='inventory', color=None,
@@ -301,7 +304,7 @@ class RunsTab:
                     self._tips[rid] = ui.tooltip('')
         self._update_run(rid)
 
-    def _render_file(self, rid: str, f: dict[str, Any]) -> None:
+    def _render_file(self, rid: str, f: dict[str, Any], job: str = '') -> None:
         key = f['key']
         with ui.row().classes('w-full items-start gap-3 py-1 rz-file-row no-wrap'):
             if elsewhere(f):  # kept unless the user ticks it: "Move this copy too"
@@ -310,10 +313,11 @@ class RunsTab:
                 cb.on_value_change(lambda e, run_id=rid, k=key: self._on_extra(run_id, k, bool(e.value)))
             else:
                 cb = ui.checkbox(value=key in self.kept.get(rid, set())).props('dense').classes('epoch-tick')
+                cb.props['aria-label'] = f"Keep {f.get('name')}"
                 cb.on_value_change(lambda e, run_id=rid, k=key, box=cb: self._on_tick(run_id, k, bool(e.value), box))
             with ui.column().classes('gap-1 min-w-0 flex-1'):
                 with ui.row().classes('items-center gap-2 flex-wrap'):
-                    ui.label(number_label(f)).classes('text-sm font-semibold').style(TABULAR)
+                    ui.label(number_label(f, job)).classes('text-sm font-semibold').style(TABULAR)
                     ui.label(str(f.get('name') or '')).classes('text-sm break-all')
                     found = f.get('found') or ('same file elsewhere' if elsewhere(f) else 'in the run folder')
                     ui.label(found.capitalize()).classes('rz-badge rz-muted found-badge')
@@ -400,6 +404,6 @@ class RunsTab:
         if not keys:
             return
         self.actions.open_batch(
-            keys, None, title='Move the other epochs to Holding',
+            keys, None, title='Move the other files to Holding',
             intro=[f'Run {next((r.get("job") for r in self.runs if r["run_id"] == rid), rid)}: the ticked files stay '
                    'where they are.'])

@@ -4,7 +4,8 @@ one go (docs/library.md section 15).
 One non-modal window, made when it is first opened and kept after it is closed. The batch itself
 runs on the host's engine thread; the rows are ``batch_list.py``; which files are saved under which
 names is ``batch.py``. Closing this window never stops a batch: the main window's note then shows
-how far it is. Closing the main window stops it (``shutdown``).
+how far it is. Closing the main window asks first, then stops it (``shutdown``). Once it has ended,
+closing the main window, Start again and Clear ask while there are picks that no save has written.
 """
 
 from __future__ import annotations
@@ -35,6 +36,7 @@ from . import handover, theme
 from .batch import pick_items
 from .batch_list import BatchList
 from .compare import CompareContext, CompareWindow
+from .dialogs import ConfirmDialog
 from .errors import HostError
 from .names import engine_label
 from .shortlist import ALREADY_SAVING, SAVE_FLIPPED_TEXT, STOP_TEXT
@@ -70,6 +72,11 @@ def _count(number: int, one: str, many: str) -> str:
     return f"{number} {one if number == 1 else many}"
 
 
+def _match_key(rank: int, entry) -> tuple[int, str, bool]:
+    """What tells one saved match of an input from another (another person can give others)."""
+    return rank, entry.path, entry.mirrored
+
+
 class BatchWindow(QDialog):
     running_changed = Signal(bool)  # a batch started, or ended in any way
 
@@ -87,6 +94,7 @@ class BatchWindow(QDialog):
         self.compare: CompareWindow | None = None
         self.file_dialog: QFileDialog | None = None
         self.menu: QMenu | None = None
+        self.discard_dialog: ConfirmDialog | None = None  # before unsaved picks are replaced or cleared
         self._tokens = itertools.count(1)
         self._token = 0  # of the batch whose rows are shown
         self._settings: BatchSettings | None = None  # as that batch was started
@@ -96,6 +104,7 @@ class BatchWindow(QDialog):
         self._main_note = ""  # what this window last wrote in the main window's note
         self._drag_waiting: str | None = None  # a flipped drag that found its copy not ready yet
         self._closed = False
+        self._after_stop = None  # where Qt put the keyboard when the pressed Stop went off
 
         self._build()
         self._connect()
@@ -195,9 +204,9 @@ class BatchWindow(QDialog):
 
     def _connect(self) -> None:
         self.add_button.clicked.connect(self.browse)
-        self.clear_button.clicked.connect(self.clear)
+        self.clear_button.clicked.connect(self.ask_clear)
         self.top_n_spin.valueChanged.connect(self._on_top_n)
-        self.start_button.clicked.connect(self.start)
+        self.start_button.clicked.connect(self.ask_start)
         self.stop_button.clicked.connect(self.stop)
         self.pick_all_button.clicked.connect(lambda _checked=False: self.pick_all(True))
         self.leave_all_button.clicked.connect(lambda _checked=False: self.pick_all(False))
@@ -275,6 +284,48 @@ class BatchWindow(QDialog):
         if files and event.source() is None:  # (not a result dragged out of this app)
             event.acceptProposedAction()
             self.add_files(files)
+
+    # -- picks that no save has written ---------------------------------------------------------
+    def unsaved_words(self) -> str:
+        """"2 images have matches that are not saved.", "" when every pick has been saved."""
+        number = sum(
+            1 for item in self.list.batch.items if item.row is not None and any(
+                rank not in item.left_out and _match_key(rank, entry) not in item.saved
+                for rank, entry in enumerate(item.row.entries, 1)))
+        if not number:
+            return ""
+        return f"{_count(number, 'image has', 'images have')} matches that are not saved."
+
+    def _unless_unsaved(self, title: str, then_what: str, confirm_text: str, action) -> None:
+        """Do ``action``, asking first when it would lose picks that are not saved."""
+        unsaved = self.unsaved_words()
+        if not unsaved:
+            action()
+            return
+        if self.discard_dialog is not None:
+            return
+        dialog = ConfirmDialog(title, f"{unsaved} {then_what}", confirm_text, danger=True, parent=self)
+
+        def finished(_result: int) -> None:
+            self.discard_dialog = None
+            dialog.deleteLater()
+
+        dialog.finished.connect(finished)
+        dialog.accepted.connect(action)
+        self.discard_dialog = dialog
+        dialog.open()
+
+    def ask_start(self) -> None:
+        if self.running or self.why_not():
+            self.sync()
+            return
+        self._unless_unsaved("Start again without saving?", "Starting again replaces them.",
+                             "Start without saving", self.start)
+
+    def ask_clear(self) -> None:
+        if not self.running:
+            self._unless_unsaved("Clear without saving?", "Clearing removes them.",
+                                 "Clear without saving", self.clear)
 
     def clear(self) -> None:
         if self.running:
@@ -365,7 +416,9 @@ class BatchWindow(QDialog):
     def stop(self) -> None:
         if self.running:
             self._window.host.stop_batch()
+            had_focus = self.focusWidget() is self.stop_button
             self.stop_button.setEnabled(False)  # the image being analysed is finished
+            self._after_stop = self.focusWidget() if had_focus else None
             self.progress.setLabel("Stopping after this image…")
 
     def _mine(self, token) -> bool:
@@ -480,6 +533,11 @@ class BatchWindow(QDialog):
         """Set every control as things are now."""
         if self._closed:
             return
+        # Start and Stop take each other's place: the keyboard goes with it.
+        had_focus = self.focusWidget() in (self.start_button, self.stop_button)
+        if not self.running and self._after_stop is not None:
+            had_focus = had_focus or self.focusWidget() is self._after_stop  # not moved on since Stop
+            self._after_stop = None
         items = self.list.batch.items
         panel = self._window.library_panel
         library = panel.current_library()
@@ -513,6 +571,9 @@ class BatchWindow(QDialog):
         self.summary.setText(text)
         self.summary.setVisible(bool(text))
         self._sync_footer()
+        if had_focus:
+            target = self.stop_button if self.running else self.start_button
+            (target if target.isEnabled() else self.add_button).setFocus(Qt.FocusReason.OtherFocusReason)
 
     def _picks(self) -> list[tuple[int, int]]:
         return [(item.row.index, rank) for item in self.list.batch.items if item.row is not None
@@ -708,6 +769,9 @@ class BatchWindow(QDialog):
             return
         self._stop_save = stop
         keys = {entry.path: entry.key for row in rows for entry in row.entries}
+        # in the order of ``items``: which pick of which input each one is
+        picked = [(item, _match_key(rank, entry)) for item in self.list.batch.items if item.row is not None
+                  for rank, entry in enumerate(item.row.entries, 1) if rank not in item.left_out]
 
         def progress(done: int, total: int) -> None:
             if not self._closed:
@@ -715,6 +779,9 @@ class BatchWindow(QDialog):
 
         def done(result: handover.SeveralResult) -> None:
             window.shortlist.release_saving()
+            for n, _path in result.saved:  # not the failed ones, nor those a stop left out
+                item, key = picked[n]
+                item.saved.add(key)
             window.shortlist.mark_used(list(dict.fromkeys(keys[items[n].path] for n, _path in result.saved)))
             if self._closed:
                 return

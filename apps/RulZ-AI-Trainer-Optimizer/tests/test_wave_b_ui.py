@@ -106,7 +106,7 @@ def test_child_run_shows_did_the_fix_work_with_the_verdict(env):
         assert 'Compared with runA, the run this config was made from.' in labels
         assert any(t.startswith('Better') for t in labels)
         assert 'Fixes applied' in labels
-        assert any('learning_rate mul 0.5' in t for t in labels)
+        assert any('learning_rate × 0.5' in t for t in labels)
         assert any(t.startswith('Settings that differ') for t in [e.props.get('label') or '' for e in
                                                                    h.els(ui.expansion, None, 'runs')])
         assert "To overlay both runs' likeness, open them on RulZ AI Trainer's Previous Runs page." in labels

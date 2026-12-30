@@ -16,9 +16,9 @@ from .runconfig import (ADAPTER_LABELS, AUDIO_SOURCES, BASE_PRECISIONS, DEFAULT_
                         form_defaults, list_deltas, race_refusal, ranks_of, PROBE_SCORES, SA3_ADAPTER_LABELS, SA3_VARIANT_LABELS, SCHEDULERS, SCORE_LABELS,
                         TRAIN_VARIANTS, TRAIN_VARIANT_LABELS, job_dir_of, output_root_of, run_config_fields, sa3_adapters,
                         sa3_max_seconds, sa3_variants, to_config, to_yaml, validate, YUE2_DEFAULTS,
-                        HEARTMULA_DEFAULTS, SA3_LICENSE_NEEDED)
+                        HEARTMULA_DEFAULTS, SA3_LICENSE_NEEDED, plain_keys)
 from ..runfolder import has_settings
-from .theme import button
+from .theme import button, named
 from .widgets import bound_fields, card, folder_input, page_title, set_hint
 
 SA3_HINT = ("Stable Audio 3 makes instrumental music and sound effects; lyrics are not used. "
@@ -308,6 +308,9 @@ def build() -> None:
             if unaccepted and is_sa3 and not remote:  # a send opens the licence dialog itself
                 errors = errors + [SA3_LICENSE_NEEDED]
             show_banner_errors(errors)
+            more = f" ({len(errors) - 1} more at the top of the page)" if len(errors) > 1 else ""
+            blocked.set_text(f"Cannot start yet: {errors[0]}{more}" if errors else "")
+            blocked.set_visibility(bool(errors))
             busy = st.jobs.is_running() or st.prep.is_running() or is_race_running()
             probes_on = bool(form.get("probes_enabled", True))
             start.set_text("Send to vast.ai" if remote else "Start training")
@@ -426,7 +429,7 @@ def build() -> None:
 
         async def confirm_yue2_license() -> bool:
             with ui.dialog() as dialog, ui.card().classes("max-w-xl"):
-                ui.label("YuE2 is non-commercial").classes("text-lg")
+                named(dialog, ui.label("YuE2 is non-commercial").classes("text-lg"))
                 ui.label("YuE2-3B's weights are under CC BY-NC 4.0: a LoRA trained on them, and the songs made with "
                          "it, may not be used commercially. The first run downloads about 8 GB (the ComfyUI bf16 "
                          "checkpoint, MERT-v2-FullSong and the community tokenizer head).").classes("rz-hint")
@@ -505,7 +508,7 @@ def build() -> None:
 
         async def save_preset() -> None:
             with ui.dialog() as dialog, ui.card().classes("max-w-xl"):
-                ui.label("Save as preset").classes("text-lg")
+                named(dialog, ui.label("Save as preset").classes("text-lg"))
                 ui.label("A preset keeps the settings, not the run name, dataset, output folder or Race group, so it "
                          "works on any dataset.").classes("rz-hint")
                 preset_name = ui.input("Preset name", validation={"Enter a name.": lambda v: bool(str(v or "").strip())}) \
@@ -731,7 +734,7 @@ def build() -> None:
                 extract_btn.enable()
                 extract_results.clear()
                 with extract_results:
-                    ui.label(f"Wrote {len(paths)} file(s):").classes("text-sm")
+                    ui.label(f"Wrote {len(paths)} file{'' if len(paths) == 1 else 's'}:").classes("text-sm")
                     for p in paths:
                         ui.label(str(p)).classes("rulz-mono text-sm")
 
@@ -835,7 +838,7 @@ def build() -> None:
                         race_setting_sel.mark("race-setting")
                     with ui.column().classes("flex-1 gap-1"):
                         race_values_in = text("Values", "race_values", "2 to 4 values, comma separated")
-                        race_values_in.props('placeholder="2 to 4 values, comma separated"')
+                        race_values_in.props('stack-label placeholder="2 to 4 values, comma separated"')
                         race_values_in.mark("race-values")
                 race_note_label = ui.label("").classes("rz-hint rz-faint").mark("race-setting-note")
                 ui.label("2 to 4 values, comma separated").classes("rz-hint rz-faint")
@@ -859,6 +862,7 @@ def build() -> None:
                 fleet_btn = button("Add to the fleet queue", icon="dns", kind="secondary").mark("add-to-fleet")
                 fleet_btn.set_visibility(False)
             running_note = ui.label("").classes("text-sm rz-warn")
+        blocked = ui.label("").classes("text-sm rz-err").mark("start-blocked")  # the banner is a long way up
         time_label = ui.label("").classes("rz-hint").mark("time-estimate")
         queue_box = ui.column().classes("w-full gap-1")  # not on a vast.ai instance: the queue is this PC's
         with queue_box:
@@ -880,7 +884,7 @@ def build() -> None:
             try:
                 name, paused = await run.io_bound(st.queue.add, cfg, choices, bool(queue_anyway.value))
             except (OSError, ValueError) as e:
-                notify_error(e)
+                notify_error(plain_keys(e))
                 return
             notify_ok(f"Added {name} to the queue."
                       + (" The queue is paused: press Resume on the Monitor." if paused else ""))
@@ -978,8 +982,8 @@ def build() -> None:
                     raise JobError("Race runner is not configured.")
                 race_job.start(race_dir)
             except (ValueError, JobError) as e:
-                show_banner_errors([str(e)])
-                notify_error(e)
+                show_banner_errors([plain_keys(e)])
+                notify_error(plain_keys(e))
                 return
             except OSError as e:
                 msg = f"Could not start the race: {e}"
@@ -1023,8 +1027,8 @@ def build() -> None:
                 try:
                     race_spec = build_race_spec(cfg, race)
                 except ValueError as e:
-                    show_banner_errors([str(e)])
-                    notify_error(e)
+                    show_banner_errors([plain_keys(e)])
+                    notify_error(plain_keys(e))
                     return
             if str(form.get("family") or "acestep15") == "stableaudio3" and not bool(st.settings.sa3_license_accepted):
                 await open_license_dialog(st)

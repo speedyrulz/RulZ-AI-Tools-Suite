@@ -131,6 +131,8 @@ class MainWindow(QMainWindow):
         self.flipped_copies = handover.FlippedCopies(self.data_dir, self)
         self.compare: CompareWindow | None = None  # made when a result is first opened
         self.batch_window: BatchWindow | None = None  # made when it is first opened
+        self.quit_dialog: ConfirmDialog | None = None  # "Stop the batch and quit?"
+        self._quit_confirmed = False
         self._drag_waiting: str | None = None  # a flipped drag that found its copy not ready yet
 
         # The engine thread. It loads nothing until a search or an index run asks for it.
@@ -209,6 +211,9 @@ class MainWindow(QMainWindow):
         self.controls = ControlsPanel(self.settings, self._save_settings)
         self.results = ResultsPanel()
         self.results.empty_action_provider = self._empty_action
+        self.library_panel.analyse_primary_changed.connect(
+            lambda primary: self.results.set_empty_primary(not primary or not theme.NEW_LOOK))
+        self.results.set_empty_primary(not theme.NEW_LOOK or not self.library_panel.analyse_is_primary())
         self.results.reset_requested.connect(self.controls.search.reset)
         self.results.facing_counts_changed.connect(self.controls.set_facing_counts)
         self.controls.search.expanded_changed.connect(self.results.set_counting)
@@ -370,7 +375,39 @@ class MainWindow(QMainWindow):
         self.library_panel.set_batch_running(running)
         self._sync_clear_button()
 
+    def _ask_quit(self) -> None:
+        """A batch's matches live only in the Batch window: ask before quitting stops a running one,
+        or loses picks of an ended one that were not saved."""
+        if self.isMinimized():
+            self.showNormal()  # (closed from the taskbar: the question has to be seen)
+        if self.quit_dialog is not None:
+            return
+        if self.batch_window.running:
+            dialog = ConfirmDialog(
+                "Stop the batch and quit?",
+                "A batch is still running. Quitting stops it, and the matches you have not saved are lost.",
+                "Stop and quit", danger=True, parent=self,
+            )
+        else:
+            dialog = ConfirmDialog(
+                "Quit without saving the batch?",
+                f"{self.batch_window.unsaved_words()} Quitting loses them.",
+                "Quit without saving", danger=True, parent=self,
+            )
+        dialog.accepted.connect(self._quit_anyway)
+        self._adopt_dialog("quit_dialog", dialog)
+        dialog.open()
+
+    def _quit_anyway(self) -> None:
+        self._quit_confirmed = True
+        self.close()
+
     def closeEvent(self, event) -> None:  # noqa: N802
+        batch = self.batch_window
+        if batch is not None and not self._quit_confirmed and (batch.running or batch.unsaved_words()):
+            event.ignore()  # before anything is shut down
+            self._ask_quit()
+            return
         self.new_files.close()  # never waited for: it may hang on a drive
         self.results.similar.close()  # quick: a run is cancelled
         self.controls.flush_pending()

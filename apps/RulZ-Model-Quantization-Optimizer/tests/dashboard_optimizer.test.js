@@ -109,7 +109,7 @@ test('layers ComfyUI recognises a model by never get nvfp4, also from an old rep
     state.overrides['label_emb.0.0'] = 'nvfp4'; computeAssignments(); assert.deepEqual(plain(state.assignments), want);
   }
   const old = smallReport(names.map(n => layer(n, 1000, .01, 5)));
-  assert.ok(normalizeReport(old).warnings.some(w => w.startsWith(WIDTH_NAMES.length + ' layer(s) can no longer be nvfp4')));
+  assert.ok(normalizeReport(old).warnings.some(w => w.startsWith(WIDTH_NAMES.length + ' layers can no longer be nvfp4')));
   assert.ok(!normalizeReport(old).warnings.some(w => w.includes('can no longer be nvfp4')), 'nothing left to take out');
 });
 
@@ -245,7 +245,7 @@ test('made-up inputs: never moved to nvfp4 unless allowed, in both modes; a pin 
   }
   // the report warning names the count, and only synthetic counts
   const r = smallReport([layer('A', 10, .01, 0), layer('S', 10, .01, 0), layer('T', 10, .01, 0)]); r.layers[1].error_source = 'synthetic'; r.layers[2].error_source = 'synthetic';
-  assert.match(normalizeReport(r).warnings.join(' '), /^2 layer\(s\) were measured on made-up inputs/);
+  assert.match(normalizeReport(r).warnings.join(' '), /^2 layers were measured on made-up inputs/);
   r.layers.forEach(l => { l.error_source = 'captured'; }); assert.doesNotMatch(normalizeReport(r).warnings.join(' '), /made-up/);
 });
 
@@ -299,7 +299,7 @@ test('under the model score a layer without model_mse is never moved (pins still
   state.metric = 'model'; state.mode = 'error_budget'; state.modelBudget = 10; computeAssignments();
   assert.deepEqual(plain(state.assignments), { M: 'int8_convrot', N: 'int8_convrot', B0: 'nvfp4', OK: 'nvfp4' });
   context.api.stubViews(); updateSummaryAndRecipe();
-  assert.match(elements['metric-note'].textContent, /^2 layer\(s\) have no model score/); assert.equal(elements['metric-note'].hidden, false);
+  assert.match(elements['metric-note'].textContent, /^2 layers have no model score/); assert.equal(elements['metric-note'].hidden, false);
   state.metric = 'layer'; computeAssignments(); updateSummaryAndRecipe(); assert.equal(elements['metric-note'].hidden, true);
 });
 
@@ -365,8 +365,8 @@ test('example report: model scores with a different depth pattern, two made-up l
   assert.equal(ex.layers.filter(l => l.error_source === 'synthetic').length, 2);
   assert.ok(ex.layers.every(l => l.error_source === 'synthetic' || l.error_source === 'captured'));
   assert.ok(ex.layers.every(l => typeof l.error.int8_convrot.model_mse === 'number' && l.model_status === 'measured'));
-  assert.match(normalizeReport(ex).warnings.join(' '), /^2 layer\(s\) were measured on made-up inputs/);
-  assert.match(context.api.sensitivityLine(ex.sensitivity), /^Model-output test: group granularity, 4 sampled step\(s\) of 8, formats int8_convrot, w6a8, nvfp4; noise floor 0\.00400; \d+ group\(s\): 0 not_called, 0 failed\.$/);
+  assert.match(normalizeReport(ex).warnings.join(' '), /^2 layers were measured on made-up inputs/);
+  assert.match(context.api.sensitivityLine(ex.sensitivity), /^Model-output test: group granularity, 4 sampled steps of 8, formats int8_convrot, w6a8, nvfp4; noise floor 0\.00400; \d+ groups: 0 never run, 0 failed\.$/);
   // no noise floor (null, missing, junk) adds nothing
   for (const nf of [null, undefined, 'x', {}, { rel_l2: null }, { rel_l2: 'a' }]) {
     const sens = Object.assign({}, ex.sensitivity, { noise_floor: nf });
@@ -374,7 +374,7 @@ test('example report: model scores with a different depth pattern, two made-up l
   }
   assert.match(context.api.sensitivityLine(Object.assign({}, ex.sensitivity, { noise_floor: { rel_l2: 0.0004 } })), /formats int8_convrot, w6a8, nvfp4; noise floor 4\.00e-4; \d+ group/);
   assert.equal(context.api.sensitivityLine(null), ''); assert.equal(context.api.sensitivityLine(undefined), '');
-  assert.match(context.api.sensitivityLine({ granularity: 'linear', steps: [0], formats: ['nvfp4'], groups: [{ status: 'not_called' }, { status: 'failed' }, { status: 'failed' }, null] }), /1 sampled step\(s\), formats nvfp4; 4 group\(s\): 1 not_called, 2 failed/);
+  assert.match(context.api.sensitivityLine({ granularity: 'linear', steps: [0], formats: ['nvfp4'], groups: [{ status: 'not_called' }, { status: 'failed' }, { status: 'failed' }, null] }), /1 sampled step, formats nvfp4; 4 groups: 1 never run, 2 failed/);
   // the layer score is exactly what it was (no extra prng draws): spot check a few values
   const again = context.api.buildExampleReport(); assert.deepEqual(plain(again), plain(ex));
   assert.equal(context.api.loadReportObject(ex, '', true), true);
@@ -534,7 +534,7 @@ test('w6a8: width layers lose both smaller formats, never leaving an empty list'
   const name = 'label_emb.0.0';
   const report = (allowed) => ({ schema: 'mqo/1', kind: 'report', layers: [{ name, allowed }] });
   const a = report(['bf16', 'int8_convrot', 'w6a8', 'nvfp4']);
-  assert.match(normalizeReport(a).warnings.join(' '), /1 layer\(s\) cannot be w6a8 or nvfp4/);
+  assert.match(normalizeReport(a).warnings.join(' '), /1 layer cannot be w6a8 or nvfp4/);
   assert.deepEqual(plain(a.layers[0].allowed), ['bf16', 'int8_convrot']);
   const b = report(['nvfp4', 'w6a8']); normalizeReport(b);
   assert.deepEqual(plain(b.layers[0].allowed), ['nvfp4', 'w6a8']);

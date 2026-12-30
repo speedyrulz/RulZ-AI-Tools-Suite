@@ -1,5 +1,6 @@
 // Page addresses of phase 2: /app/runs, /app/runs/<id>[/<view>], /app/settings (docs/new-ui-contract.md, "Pages").
 
+import { placeFromPath } from './router'
 import { isTestAddress, parseTestPath } from './testRoute'
 
 export const VIEWS = ['overview', 'pictures', 'charts', 'maps', 'log', 'files', 'settings'] as const
@@ -40,6 +41,15 @@ export function parseRoute(path: string): Route {
   const v = (seg[2] ?? 'overview').toLowerCase()
   const view = (VIEWS as readonly string[]).includes(v) ? (v as View) : 'overview'
   return { page: 'run', id, view }
+}
+
+/** What counts as one page for the scroll position and the focus: a run is one page whichever view it shows, and Train is
+ *  one page whichever section is open. */
+export function pageKey(path: string): string {
+  const r = parseRoute(path)
+  if (r.page === 'run') return `run:${r.id}`
+  if (r.page === 'place' && placeFromPath(path) === 'train') return 'train'
+  return path.replace(/\/+$/, '')
 }
 
 export function runHref(id: string, view: View = 'overview'): string {

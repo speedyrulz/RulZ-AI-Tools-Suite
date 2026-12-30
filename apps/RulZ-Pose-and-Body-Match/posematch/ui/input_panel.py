@@ -383,7 +383,8 @@ class InputPanel(QFrame):
         """The card's padding and the drop zone's height in the old or the new look."""
         pad = 20 if new else 14  # space-5 in the new look, space-3.5 in the old
         theme.set_margins(self.layout(), pad, pad, pad, pad, 16 if new else 12)
-        self.drop_zone.setMinimumHeight(theme.pick(230, 220))
+        # The new look's column scrolls: a lower picture keeps Analyse in view under it in a small window.
+        self.drop_zone.setMinimumHeight(theme.pick(230, 160))
         # The new look's column is too narrow for a third button beside the title: Batch goes under
         # the picture there.
         if new:

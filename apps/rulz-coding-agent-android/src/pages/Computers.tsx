@@ -102,7 +102,7 @@ function computerStateLine(c: Pick<Computer, 'name' | 'denied'>, s: WatchSummary
   if (state === 'waiting') return { text: `Waiting for you${where}`, tone: 'text-warn-text' }
   if (state === 'paused') return { text: `Paused${where}`, tone: 'text-warn-text' }
   if (state === 'working') return { text: `Working${where}`, tone: 'text-accent-text' }
-  return { text: s.project ? `Idle${where}` : 'Idle, no project open', tone: 'text-ok' }
+  return { text: s.project ? `Idle${where}` : 'Idle, no project open', tone: 'text-ok-text' }
 }
 
 function ComputerState({ computer }: { computer: Computer }) {
@@ -228,7 +228,7 @@ export function Connecting() {
           <>
             <h1 className="font-[family-name:var(--font-display)] text-[18px] font-semibold">{problem?.title ?? `Connecting to ${name}…`}</h1>
             {problem?.text && <p className="text-[15px] text-muted">{problem.text}</p>}
-            {state.kind === 'connecting' && state.error && <p className="text-[13px] text-faint">{state.error}</p>}
+            {state.kind === 'connecting' && state.error && state.error !== `${problem?.title}.` && <p className="text-[13px] text-faint">{state.error}</p>}
           </>
         )}
         <div className="flex flex-col gap-2 pt-2">

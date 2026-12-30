@@ -161,6 +161,7 @@ choice, and Esc goes back to the video.
 | Rotate 90° clockwise | Rotate 90° ⟳ | R |
 | Flip horizontally | Flip ↔ | F |
 | Toggle crop box | Crop | C |
+| Move / resize the crop box | (focus on the video) | Alt+arrows / Alt+Shift+arrows |
 | Match colour to reference photo | Match colour… | B |
 | Distortion repair ([keys in its window](#distortion-repair)) | Distortion repair… | D |
 | Show or hide the sound waveform | View → Show sound waveform | W |
@@ -390,7 +391,9 @@ length (see [Crop](#crop)).
 Press **C** (or the Crop button) to show a crop box over the video. Drag
 inside the box to move it, drag an edge or corner to resize it, or drag
 outside it to draw a new box. The size and position (in source pixels, after
-rotation) are shown above the box and in the crop panel.
+rotation) are shown above the box and in the crop panel. With the keyboard, with
+the focus on the video, **Alt+arrows** move the box and **Alt+Shift+arrows**
+resize it (right and down make it larger); hold a key down to go faster.
 
 - **Aspect** locks the box shape: Free, 16:9, 9:16, 4:3, 3:4, 1:1, 21:9,
   2.39:1, 3:2, 2:3, or Custom (type `W:H`, e.g. `5:4`, or a decimal).
@@ -434,7 +437,8 @@ rotation) are shown above the box and in the crop panel.
 2. Choose a reference photo of the same person (JPEG, PNG, HEIC and most other
    formats).
 3. Drag a box over the person's skin in each image; face or cheek works best. No
-   box means the whole image.
+   box means the whole image. With the keyboard, Tab to an image: the arrow keys
+   make and move the box, Shift+arrows resize it and Delete removes it.
 4. Check the Result panel, which shows the corrected frame live. The line below
    it shows the skin averages before, in the reference, and after.
 5. Press **Apply**. The preview, frame PNGs and every export now use the
@@ -755,7 +759,8 @@ set the length (and a [video model](#frames-for-a-video-model)) first.
   the end shows the first failure, and the next Export list tries the failed
   clips again.
 - Cancel stops the clip being written, deletes its partial file and leaves the
-  clips not written yet in the list. Closing the app does the same.
+  clips not written yet in the list. Closing the app does the same, and asks
+  first.
 - Right after opening a large video, Export list asks you to try again in a
   moment while the keyframes are still being read (the status bar says "finding
   keyframes…"): it needs them to tell which clips can be cut losslessly.
@@ -778,7 +783,8 @@ set the length (and a [video model](#frames-for-a-video-model)) first.
   - A queued clip, or one being written, can't be replaced, and nothing changes
     if another listed clip is already the same.
 - **Remove** takes the selected clips out of the list and **Clear** empties it.
-  Exported files are never deleted.
+  **Clear** always asks first, and **Remove** asks when more than one clip or a
+  note would be lost. Exported files are never deleted.
 - **Export again** (right-click a clip) puts a saved or failed clip back in
   line. Adding a selection that is already listed does not list it twice (a
   saved one is queued again).
@@ -791,7 +797,7 @@ set the length (and a [video model](#frames-for-a-video-model)) first.
 - **Note…** (right-click one or more clips) gives them a text, such as what is
   seen or heard, for the captions of a
   [training dataset](#export-as-a-training-dataset). Ctrl+Enter or OK accepts,
-  Esc cancels. With several clips selected, the note goes to all of them. A clip
+  Esc cancels (and asks first if you changed the note). With several clips selected, the note goes to all of them. A clip
   with a note shows "note" under what is applied; hover the row to read it. You
   can edit notes while the list exports.
 - **Export as dataset…** and **Save sound as WAV** (right-click one or more

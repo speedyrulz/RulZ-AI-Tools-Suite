@@ -60,9 +60,9 @@ def describe(found: Search, place: str) -> tuple[str, list[str]]:
     if found.matched > shown:
         title = f'Showing {"the first " if shown else ""}{shown:,} of {found.matched:,} matches for {what}'
     elif found.ended != 'all':  # never as if this were all there is
-        title = f'{shown:,} match(es) so far for {what}' if shown else f'No match so far for {what}'
+        title = f'{hub.plural(shown, "match", "matches")} so far for {what}' if shown else f'No match so far for {what}'
     else:
-        title = f'{shown:,} file(s) match {what}' if shown else f'No file matches {what}'
+        title = f'{hub.plural(shown, "file")} {"matches" if shown == 1 else "match"} {what}' if shown else f'No file matches {what}'
     notes = []
     if found.ended == 'limit':
         notes.append(f'Stopped after {found.scanned:,} files, so there can be more matches. '
@@ -80,7 +80,8 @@ def describe(found: Search, place: str) -> tuple[str, list[str]]:
     elif found.outdated:
         notes.append('Files were changed since this search. New ones are not in the list.')
     if found.hidden:
-        notes.append(f'{found.hidden:,} match(es) in hidden files are left out (see Settings).')
+        notes.append(f'{hub.plural(found.hidden, "match", "matches")} in hidden files {"is" if found.hidden == 1 else "are"} '
+                     'left out (see Settings).')
     return title, notes
 
 
@@ -188,7 +189,7 @@ class SearchView:
         table, state = self.table, self.state
         before = {e.path: content(e) for e in self.found.found} if keep and self.found else {}
         if not keep and (dropped := len(table.selected)):  # Enter comes easily, as if it belonged to the filter
-            ui.notify(f'These are new results: your {dropped:,} tick(s) were dropped', type='info')
+            ui.notify(f'These are new results: your {hub.plural(dropped, "tick")} {"was" if dropped == 1 else "were"} dropped', type='info')
         self.found, self.running, self._again, self._shown_at = new, None, None, changes
         state['listing'] = state.get('listing', 0) + 1  # a folder listing or dates still on their way are dropped
         state['entries'], state['entries_folder'] = {e.path: e for e in new.found}, None
@@ -364,13 +365,14 @@ class SearchView:
             self._tick_all.set_text(f'Untick all {len(shown):,}' if shown and len(ticked) == len(shown)
                                     else f'Tick all {len(shown):,}' if shown else 'Tick all')
             self._tick_all.set_enabled(bool(shown))
-        text = f'{len(shown):,} file(s) found, {hub.human_size(sum(r["size"] or 0 for r in shown))}'
+        text = f'{hub.plural(len(shown), "file")} found, {hub.human_size(sum(r["size"] or 0 for r in shown))}'
         if self._visible is not None:
             text = f'{len(shown):,} of {len(self.table.rows):,} pass the filter'
         if ticked:
             text += f'  |  {amount([r["size"] for r in ticked])} ticked'
         if away := len(self.table.selected) - len(ticked):
-            text += f'  |  {away:,} more ticked file(s) are hidden by the filter: nothing happens to them'
+            text += (f'  |  {away:,} more ticked file{" is" if away == 1 else "s are"} hidden by the filter: '
+                         f'nothing happens to {"it" if away == 1 else "them"}')
         return text
 
     # ---------------------------------------------------------------- the banner
@@ -402,7 +404,7 @@ class SearchView:
                     for note in notes:
                         ui.label(note).classes('text-sm rz-warn break-words w-full')
                     if self.found.complete:
-                        ui.label(f'{self.found.scanned:,} file(s) searched').classes('text-xs rulz-muted')
+                        ui.label(f'{hub.plural(self.found.scanned, "file")} searched').classes('text-xs rulz-muted')
                 buttons = ui.row().classes('items-center gap-1 no-wrap')
                 with buttons:
                     if self.found.outdated:
@@ -417,7 +419,7 @@ class SearchView:
         self.changed()  # Tick all is a new button
 
     def _so_far(self) -> str:
-        return f'{self.running.scanned:,} files, {self.running.matched:,} match(es)' if self.running else ''
+        return f'{hub.plural(self.running.scanned, "file")}, {hub.plural(self.running.matched, "match", "matches")}' if self.running else ''
 
     def _show_progress(self) -> None:
         if self._progress and not self._progress.is_deleted:

@@ -40,7 +40,7 @@ export function Viewer({ items, index, onIndex, onClose }: { items: ViewerItem[]
         <b className="rp-view__cap">{it.caption}</b>
         {it.score && <span className="rz-muted rz-tnum">{it.score}</span>}
         <span className="grow" />
-        <span className="rz-faint rz-tnum">{index + 1} of {items.length}</span>
+        <span className="rz-faint rz-tnum rp-view__count">{index + 1} of {items.length}</span>
         <button type="button" className="rz-iconbtn" aria-label="Close the viewer" title="Close the viewer" data-autofocus onClick={onClose}><I.X className="rz-icon" aria-hidden /></button>
       </div>
       <div className="rp-view__stage" onClick={(e) => { if (e.target === e.currentTarget) onClose() }}>

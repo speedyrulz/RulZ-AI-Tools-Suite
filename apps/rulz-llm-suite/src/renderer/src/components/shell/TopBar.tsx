@@ -2,7 +2,7 @@ import { ArrowUpFromLine, ChevronDown, Cpu, FileText, LoaderCircle, MemoryStick,
 import { isBasalt, isLlamaInstance } from '@shared/basalt'
 import { SAVING_CHATS_STAGE } from '@shared/defaults'
 import type { LoadedInstance } from '@shared/types'
-import { cn, formatBytes } from '../../lib/format'
+import { cn, formatBytes, runningPercent } from '../../lib/format'
 import { isDarkTheme, useApp } from '../../stores/app'
 import { useModels } from '../../stores/models'
 import { BasaltBadge } from '../models/BasaltBadge'
@@ -22,7 +22,10 @@ export function TopBar() {
       <div className="flex min-w-0 flex-1 items-center gap-2">
         <button
           onClick={() => openPicker()}
-          className="flex h-9 max-w-[460px] min-w-[300px] items-center gap-2.5 rounded-lg border border-border bg-panel-2 px-3 text-left transition-colors hover:border-accent/60"
+          // The model's whole name, for when the box is too narrow to show it.
+          title={active?.modelName}
+          // In a narrow window the box gives way, so that the loaded model's Eject and the chips beside it stay in reach.
+          className="flex h-9 max-w-[460px] min-w-[min(300px,max(100%_-_13.75rem,6.5rem))] shrink-4 items-center gap-2.5 overflow-hidden rounded-lg border border-border bg-panel-2 px-3 text-left transition-colors hover:border-accent/60"
         >
           {active?.status === 'loading' ? (
             <LoaderCircle size={15} className="shrink-0 animate-spin text-accent" />
@@ -35,7 +38,9 @@ export function TopBar() {
           {active?.host && <HostBadge host={active.host} reconnecting={active.reconnecting} compact />}
           {active?.cloud && <CloudBadge compact />}
           {active && isBasalt(active) && <BasaltBadge compact />}
-          <Kbd>Ctrl+L</Kbd>
+          <span className="shrink-0 max-xl:hidden">
+            <Kbd>Ctrl+L</Kbd>
+          </span>
           <ChevronDown size={14} className="shrink-0 text-faint" />
         </button>
         <div className="flex min-w-0 items-center gap-1.5 overflow-x-auto">
@@ -76,24 +81,24 @@ function InstanceChip({ inst, active }: { inst: LoadedInstance; active: boolean 
   return (
     <div
       className={cn(
-        'group flex h-9 shrink-0 items-center gap-1 rounded-lg border pr-1 pl-2.5 text-xs transition-colors',
+        'group flex h-9 min-w-34 items-center gap-1 rounded-lg border pr-1 pl-2.5 text-xs transition-colors',
         active ? 'border-accent/50 bg-accent-soft/60' : 'border-border bg-panel-2'
       )}
     >
-      <button className="flex max-w-56 min-w-0 flex-col items-start" onClick={() => setActive(inst.modelId)}>
-        <span className="flex max-w-56 items-center gap-1.5">
+      <button title={inst.modelName} className="flex max-w-56 min-w-0 flex-col items-start overflow-hidden" onClick={() => setActive(inst.modelId)}>
+        <span className="flex max-w-full items-center gap-1.5">
           <span className="truncate font-medium">{inst.modelName}</span>
           {inst.host && <HostBadge host={inst.host} reconnecting={inst.reconnecting} compact />}
           {inst.cloud && <CloudBadge compact />}
           {isBasalt(inst) && <BasaltBadge compact />}
         </span>
         {loading ? (
-          <span className="flex w-40 items-center gap-1.5 text-[10px] text-muted">
+          <span className="flex w-40 max-w-full items-center gap-1.5 text-xs text-muted">
             <ProgressBar value={inst.progress} className="flex-1" />
-            {Math.round(inst.progress * 100)}%
+            {runningPercent(inst.progress)}%
           </span>
         ) : (
-          <span className="text-[10px] text-muted">
+          <span className="max-w-full truncate text-xs text-muted">
             {inst.status === 'stopping' ? (inst.cloud ? 'Disconnecting…' : inst.stage === SAVING_CHATS_STAGE ? `${SAVING_CHATS_STAGE}…` : 'Unloading…') : `${inst.cloud ? 'OpenRouter · ' : ''}${inst.contextLength ? `${inst.contextLength.toLocaleString()} ctx` : 'Ready'}${inst.hasVision ? ' · vision' : ''}${freed ? ' · VRAM freed' : ''}`}
           </span>
         )}
@@ -101,6 +106,7 @@ function InstanceChip({ inst, active }: { inst: LoadedInstance; active: boolean 
       {cache && (
         <IconButton
           size="sm"
+          className="shrink-0"
           label={moeBusy ? (freed ? 'Taking VRAM back…' : 'Freeing VRAM…') : freed ? 'Take VRAM back' : `Free VRAM (${formatBytes(cache.configuredMiB * 1024 ** 2)})`}
           active={freed}
           disabled={moeBusy}
@@ -110,11 +116,11 @@ function InstanceChip({ inst, active }: { inst: LoadedInstance; active: boolean 
         </IconButton>
       )}
       {!inst.cloud && (
-        <IconButton size="sm" label="Server log" onClick={() => showLog(inst.instanceId)}>
+        <IconButton size="sm" className="shrink-0" label="Server log" onClick={() => showLog(inst.instanceId)}>
           <FileText size={13} />
         </IconButton>
       )}
-      <IconButton size="sm" label={loading ? (inst.cloud ? 'Cancel connecting' : 'Cancel loading') : inst.cloud ? 'Disconnect' : 'Eject'} onClick={() => void unload(inst.instanceId)} disabled={inst.status === 'stopping'}>
+      <IconButton size="sm" className="shrink-0" label={loading ? (inst.cloud ? 'Cancel connecting' : 'Cancel loading') : inst.cloud ? 'Disconnect' : 'Eject'} onClick={() => void unload(inst.instanceId)} disabled={inst.status === 'stopping'}>
         <ArrowUpFromLine size={14} />
       </IconButton>
     </div>

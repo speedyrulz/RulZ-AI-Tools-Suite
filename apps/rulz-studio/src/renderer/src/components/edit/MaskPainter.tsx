@@ -2,6 +2,7 @@ import { Eraser, FlipHorizontal, Paintbrush, Trash2, Undo2 } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { api } from '../../lib/api'
 import { notifyInfo } from '../../lib/notify'
+import { dialogOpen } from '../../lib/pageKeys'
 import { useEdit } from '../../stores/edit'
 import { Button, Segmented } from '../ui'
 import type { MaskBuffer } from './maskBuffer'
@@ -148,6 +149,7 @@ export function MaskPainter() {
         if (stale) return
         useEdit.setState({ pendingMask: null })
         markMask()
+        useEdit.getState().keptMask()
         redraw()
       })
       .catch(() => {
@@ -173,7 +175,8 @@ export function MaskPainter() {
   // Ctrl+Z, except while a text box has the keys.
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
-      if (!(e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === 'z')) return
+      // behind a dialog the painter is out of sight: a stroke taken back there cannot be brought back
+      if (!(e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === 'z') || dialogOpen()) return
       const t = e.target as HTMLElement | null
       if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return
       e.preventDefault()

@@ -690,7 +690,7 @@ class PreviewWindow(QDialog):
     def _load_clip(self, path):
         """The frames the model will see, cut off the UI thread by the same code that feeds the request."""
         n, side = self._clip_settings()
-        self.clip_note.setText(f"Video clip: the model is sent these {n} frame(s) in one request, in time order "
+        self.clip_note.setText(f"Video clip: the model is sent these {n} frame{'' if n == 1 else 's'} in one request, in time order "
                                "(left to right, top to bottom). No playback.")
         self.clip_note.setVisible(True)
         self.view.set_message("Cutting frames…")

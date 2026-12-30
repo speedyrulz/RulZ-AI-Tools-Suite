@@ -147,7 +147,7 @@ nothing, and the training log says so.
 **Add to queue** on the Train page keeps a run with its settings and starts it by itself once nothing else
 uses the cards: no training, fit check, export or Task scores, and enough free memory, so it also waits for a model loaded
 in another program. The **Run queue** card on the Monitor page shows what is waiting and why. There you can change the
-order, remove runs, pause the queue or press **Start anyway** when only the free memory is in the way.
+order, remove runs (it asks first), pause the queue or press **Start anyway** when only the free memory is in the way.
 
 - After a restart of the app the queue is paused until you press **Continue**. It also pauses after a run that vanished
   without a message, after three failed runs in a row, and when you stop a run and choose to pause.
@@ -286,7 +286,7 @@ The defaults suit an 8B model on a 16 GB card. The Train and Data pages write th
 
 </details>
 
-A setting the trainer cannot use is refused, and the message names its key: an unknown key, a number that is not finite
+A setting the trainer cannot use is refused, and the message names its key (the WebUI names the field): an unknown key, a number that is not finite
 (`.nan`, `.inf`), or a fraction where a whole number is needed (`rank: 4.7`; `4.0` is read as 4). Only
 `train.max_grad_norm` may be `.inf`, which means no clipping.
 
@@ -958,6 +958,13 @@ never touches the adapter the trainer wrote to `<run folder>/export`.
 
 ## Recent versions
 
+- **0.15.7:** Leaving **Settings** with unsaved changes by the browser's Back button, a reload or closing the tab now asks
+  first. Before, only the links in the app asked.
+- **0.15.6:** **Fixes from an audit of the screens.** **Settings** asks before you leave with changes you have not saved,
+  and removing a run from the queue asks first. Error messages use the names you see on screen instead of configuration
+  keys. The keyboard focus stays put after moving, removing, undoing and stopping, and dialogs and fields have names for
+  screen readers. Hints and hover colours are easier to read, a long status line stays on the page and a chart label is no
+  longer cut off.
 - **0.15.5:** **Speed fixes from an audit.** Your data is prepared once: after a data check, a fit check or a run, the
   next fit check or run on the same data and settings takes the [prepared data](LLM-Trainer#prepared-data) from one
   shared folder. Loading 6.4 million tokens takes 1.6 s instead of 10.3 s of processor time. A file of conversations of

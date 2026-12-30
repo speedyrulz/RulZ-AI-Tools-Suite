@@ -377,7 +377,7 @@ def test_the_same_refusal_for_every_file_stops_soon(repo):
     st = repo.start(*names)
     assert st['state'] == 'error' and len(repo.api.sent()) <= 12 and st['failed_count'] == 3
     assert '3 files in a row were refused for the same reason' in st['error']
-    assert 'no more commits in this repo' in st['error'] and '64 of 64 file(s) are not saved.' in st['error']
+    assert 'no more commits in this repo' in st['error'] and '64 of 64 files are not saved.' in st['error']
     repo.api.on['commit'] = []
     assert repo.retry()['state'] == 'done'
 
@@ -395,7 +395,7 @@ def test_three_bad_files_do_not_keep_the_others_from_being_saved_for_good(repo):
     assert st['state'] == 'error' and [f['file'] for f in st['failed']] == names[:3]
     st = repo.retry()  # these three come last now
     assert st['state'] == 'error' and st['files_done'] == 4 and set(names[3:]) <= set(repo.api.files)
-    assert st['error'].startswith('3 of 7 file(s)')  # nothing was left to stop for
+    assert st['error'].startswith('3 of 7 files')  # nothing was left to stop for
 
 
 def test_more_than_fifty_failures_are_counted(bucket):

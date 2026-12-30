@@ -63,6 +63,9 @@ export function InterviewTab() {
   const [sending, setSending] = useState(false)
   const [note, setNote] = useState<VoiceNote | null>(null)
   const end = useRef<HTMLDivElement>(null)
+  /** The character whose conversation is about to be cleared. */
+  const [clearing, setClearing] = useState<{ folder: string; id: string; name: string } | null>(null)
+  const picker = useRef<HTMLDivElement>(null)
 
   const characters = state?.bible.filter((e) => e.kind === 'character') ?? []
   const current = characters.find((c) => c.id === characterId) ?? characters[0]
@@ -70,7 +73,10 @@ export function InterviewTab() {
   const turns = chats[key] ?? []
   const busy = !!waiting[key]
 
-  useEffect(() => end.current?.scrollIntoView({ block: 'end' }), [turns.length, busy])
+  // A block body: newer WebViews return a promise from scrollIntoView, which React would call as the effect's clean-up.
+  useEffect(() => {
+    end.current?.scrollIntoView({ block: 'end' })
+  }, [turns.length, busy])
 
   if (!state) return null
   if (!current) return <p className="px-6 py-10 text-center text-[14px] text-faint">Add a character to the story bible to interview them.</p>
@@ -89,7 +95,7 @@ export function InterviewTab() {
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="flex items-center gap-2 border-b border-border px-3 py-2">
+      <div ref={picker} className="flex items-center gap-2 border-b border-border px-3 py-2">
         <Select className="flex-1" value={current.id} onChange={(e) => setCharacter(e.target.value)} aria-label="Character">
           {characters.map((c) => (
             <option key={c.id} value={c.id}>
@@ -97,7 +103,7 @@ export function InterviewTab() {
             </option>
           ))}
         </Select>
-        <Button size="sm" variant="ghost" disabled={turns.length === 0} aria-label="Clear the conversation" onClick={() => useInterview.getState().clear(state.folder, current.id)}>
+        <Button size="sm" variant="ghost" disabled={turns.length === 0} aria-label="Clear the conversation" onClick={() => setClearing({ folder: state.folder, id: current.id, name: current.name })}>
           <Trash2 size={16} />
         </Button>
       </div>
@@ -131,6 +137,29 @@ export function InterviewTab() {
         </Button>
       </div>
       <VoiceSheet note={note} setNote={setNote} />
+      <Sheet
+        open={clearing !== null}
+        onOpenChange={(o) => !o && setClearing(null)}
+        title={`Clear the conversation with ${clearing?.name ?? ''}?`}
+        // The button that opened this is off once the conversation is empty.
+        fallbackFocus={() => picker.current?.querySelector('select')}
+        footer={
+          <>
+            <Button onClick={() => setClearing(null)}>Cancel</Button>
+            <Button
+              variant="danger"
+              onClick={() => {
+                if (clearing) useInterview.getState().clear(clearing.folder, clearing.id)
+                setClearing(null)
+              }}
+            >
+              Clear
+            </Button>
+          </>
+        }
+      >
+        <p className="px-4 pb-4 text-[15px] text-muted">Every question and answer of this interview is removed from this phone. Voice notes you added stay.</p>
+      </Sheet>
     </div>
   )
 }
@@ -172,7 +201,7 @@ export function VoiceSheet({ note, setNote }: { note: VoiceNote | null; setNote:
       }
     >
       <div className="px-4 pb-4">
-        <Textarea rows={6} maxLength={VOICE_NOTE_MAX} value={note?.text ?? ''} onChange={(e) => note && setNote({ ...note, text: e.target.value })} />
+        <Textarea aria-label="Voice note" rows={6} maxLength={VOICE_NOTE_MAX} value={note?.text ?? ''} onChange={(e) => note && setNote({ ...note, text: e.target.value })} />
         <p className="mt-1 text-right text-[12px] text-faint">
           {length} / {VOICE_NOTE_MAX}
         </p>

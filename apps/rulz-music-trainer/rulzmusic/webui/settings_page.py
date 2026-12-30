@@ -7,7 +7,7 @@ from .. import notify
 from . import settings as settings_mod
 from . import state
 from .frame import confirm, frame, notify_error, notify_ok, request_is_local
-from .theme import button
+from .theme import button, set_unsaved
 from .widgets import card, folder_input, page_title
 
 LICENCE_LINE = "ACE-Step 1.5: model weights MIT; model code Apache-2.0."
@@ -90,11 +90,13 @@ def send_channel_test(row, local: bool, notifier=None) -> tuple[bool, str]:
     return (True, "Test message sent.") if ok else (False, f"The test message was not sent. {err}")
 
 
-def _notifications_card() -> None:
+def _notifications_card(changed):
+    """Draws the card and returns a test of whether it holds changes that are not saved. `changed` is called after
+    every edit, added or removed channel and save."""
     if not request_is_local():
         with card("Notifications", "notifications"):
             ui.label(REMOTE_NOTE).classes("text-sm")
-        return
+        return lambda: False
     rows: list[dict] = []
     with card("Notifications", "notifications"):
         ui.label(NOTIFY_HELP).classes("rz-hint")
@@ -119,16 +121,20 @@ def _notifications_card() -> None:
                              "settings after you press Update channels.", ok_label="Remove", primary=False):
                 rows.remove(row)
                 row["holder"].delete()
+                changed()
 
         def on_save() -> None:
             ok, msg = save_notifications([form_values(r) for r in rows], request_is_local())
             if not ok:
                 notify_error(msg)
                 return
+            kept.clear()
             saved = {c["id"]: c["url"] for c in notify.load(notify_path())["channels"]}
             for r in rows:  # show the masks again
                 r["saved_url"] = saved.get(r["id"], "")
                 r["url"].value = mask_url(r["saved_url"])
+            kept.extend(form_values(r) for r in rows)
+            changed()
             notify_ok(msg)
 
         def add(channel: dict) -> None:
@@ -153,13 +159,23 @@ def _notifications_card() -> None:
                         button("Send a test", icon="send", on_click=lambda r=row: on_test(r))
                         button("Remove", icon="delete", kind="ghost", on_click=lambda r=row: on_remove(r))
             rows.append(row)
+            for field in (row["kind"], row["url"], row["enabled"], *row["events"].values()):
+                field.on_value_change(lambda: changed())
+
+        def on_add() -> None:
+            if not request_is_local():
+                notify_error(REMOTE_NOTE)
+                return
+            add(notify.new_channel())
+            changed()
 
         for channel in notify.load(notify_path())["channels"]:
             add(channel)
+        kept = [form_values(r) for r in rows]  # as saved
         with ui.row().classes("w-full gap-2"):
-            button("Add channel", icon="add", on_click=lambda: add(notify.new_channel())
-                   if request_is_local() else notify_error(REMOTE_NOTE))
+            button("Add channel", icon="add", on_click=on_add)
             button("Update channels", icon="save", on_click=on_save)
+    return lambda: [form_values(r) for r in rows] != kept
 
 
 def readme_path():
@@ -183,18 +199,36 @@ def build() -> None:
                                   hint=f"Empty: {settings_mod.app_dir() / 'output'}")
             dataset_dir = folder_input("Default dataset folder", cfg.dataset_dir, title="Choose the default dataset folder")
             hf_cache = folder_input("Hugging Face cache folder", cfg.hf_cache_dir, title="Choose the Hugging Face cache folder",
-                                    hint="Passed to runs as model.hf_cache_dir. Empty: Hugging Face's default.")
+                                    hint="Empty: Hugging Face's default.")
 
         with card("This server", "dns"):
             ui.input("Host", value=st.host).props("outlined dense readonly").classes("w-64")
             ui.input("Port", value=str(st.port)).props("outlined dense readonly").classes("w-64")
             ui.label("Set with --host and --port when starting the WebUI.").classes("rz-hint")
 
-        _notifications_card()
+        channels_changed = _notifications_card(lambda: paint_unsaved())
 
         with card("Model licence", "gavel"):
             ui.label(LICENCE_LINE).classes("text-sm")
-            ui.link("Open the README", "/readme").classes("rz-link text-sm")
+            readme = ui.link("Open the README", "/readme").classes("rz-link text-sm")
+
+        def typed() -> list[str]:
+            return [(f.value or "").strip() for f in (output, dataset_dir, hf_cache)]
+
+        kept = typed()  # as saved
+
+        def paint_unsaved() -> None:
+            unsaved.set_visibility(typed() != kept)  # beside Save, which writes the folders only
+            set_unsaved(typed() != kept or channels_changed())
+
+        async def leave() -> bool:
+            if typed() == kept and not channels_changed():
+                return True
+            discard = await confirm("Discard your changes?", "The changes on this page are not saved.",
+                                    ok_label="Discard", cancel_label="Keep editing", primary=False)
+            if discard:
+                set_unsaved(False)  # asked once: the browser does not ask again
+            return discard
 
         def save() -> None:
             # Only the three folder fields are written, onto the file as it is now: this page was built earlier, and
@@ -211,9 +245,21 @@ def build() -> None:
             if now != before:  # also back to the default when cleared; else the Train page keeps a folder of its own
                 st.form["output_root"] = now
             st.dataset_dir = saved.dataset_dir or st.dataset_dir
+            kept[:] = typed()
+            paint_unsaved()
             notify_ok("Settings saved.")
 
-        button("Save", icon="save", kind="primary", on_click=save)
+        with ui.row().classes("items-center gap-3"):
+            button("Save", icon="save", kind="primary", on_click=save)
+            with ui.row().classes("rz-status warn items-center gap-1 no-wrap") as unsaved:
+                ui.icon("edit").classes("text-base")
+                ui.label("Unsaved changes")
+        for field in (output, dataset_dir, hf_cache):
+            field.on_value_change(paint_unsaved)
+        paint_unsaved()
+        look.leave = leave
+        ui.context.client.on_connect(paint_unsaved)  # again after a lost connection
+        readme.on("click.exact.prevent", lambda: look.go("/readme"))
 
 
 # Quasar shows a <summary> as a plain block: without its arrow a fold-out box looks like ordinary text.

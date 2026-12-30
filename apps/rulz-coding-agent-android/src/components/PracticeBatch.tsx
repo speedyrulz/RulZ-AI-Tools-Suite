@@ -12,7 +12,7 @@ import type { BatchItem, BatchItemStatus, BatchOptions, BatchRun, BatchState, Re
 import { toast } from 'sonner'
 import { errorMessage, invoke, on } from '../lib/api'
 import { CLOUD_BATCH_NOTE, RENTAL_NOTE } from '@shared/modes'
-import { baseName, cn, formatDuration, relativeTime } from '../lib/format'
+import { baseName, cn, formatDuration, plural, relativeTime } from '../lib/format'
 import { batchGate } from '../lib/modeLogic'
 import { skillsWanted, type SkillsAccess } from '../lib/skills'
 import { activeModelId, useApp } from '../stores/app'
@@ -397,10 +397,10 @@ function RunCard({ run, active, onStateChange }: { run: BatchRun; active: boolea
           <span className="truncate">{baseName(run.modelName || 'Unknown model')}</span>
           <span>· {relativeTime(run.createdAt)}</span>
           <span>
-            · {s.tasksSolved}/{s.tasksScored} tasks solved
+            · {s.tasksSolved}/{plural(s.tasksScored, 'task')} solved
           </span>
           <span>
-            · {s.medianRounds === null ? '—' : `${Math.round(s.medianRounds)} rounds`} · {formatDuration(s.medianMs)}
+            · {s.medianRounds === null ? '—' : plural(Math.round(s.medianRounds), 'round')} · {formatDuration(s.medianMs)}
           </span>
         </div>
       </button>
@@ -448,7 +448,7 @@ function RunCard({ run, active, onStateChange }: { run: BatchRun; active: boolea
                     <span>
                       {item.family} · {item.tier}
                     </span>
-                    {item.toolRounds !== undefined && <span>· {item.toolRounds} rounds</span>}
+                    {item.toolRounds !== undefined && <span>· {plural(item.toolRounds, 'round')}</span>}
                     {isFinished(item.status) && <span>· {formatDuration(item.ms)}</span>}
                   </div>
                   {(item.answer !== undefined || item.expected !== undefined) && item.status !== 'solved' && (

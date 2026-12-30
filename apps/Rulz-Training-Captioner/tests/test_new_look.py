@@ -81,9 +81,11 @@ def test_the_old_palette_is_unchanged():
 
 
 def test_the_old_stylesheet_is_unchanged():
-    for mode, want in ((theme.DARK, "ff63a75d73787debed3a9d7e69646a4567e5e44956ea1bac916719e4d045a27b"),
-                       (theme.LIGHT, "c1f5200b7e46e4d7ce7a6baf564bbc39785d4537ed063a76f64815c86ef870ed")):
-        # (its image paths are written in quotes since the audit of 2026-12: a path with "ü" broke the sheet)
+    for mode, want in ((theme.DARK, "7951c4c76864284a5257168844df9a833d37df9cae3acc4680b03fb311c78237"),
+                       (theme.LIGHT, "363660700638b4421ea54ef121bba8280f0d4e5bd9b4570fe687e1ba79145c84")):
+        # (its image paths are written in quotes since the audit of 2026-12: a path with "ü" broke the sheet;
+        # 2026-12-30: the toolbar's overflow button lost the padding that hid its arrow, and the dark theme's red
+        # buttons darken under the mouse)
         css = re.sub(r'url\("?[^)"]*/assets/([^)"]*)"?\)', r"url(ASSETS/\1)", theme.stylesheet(theme.PALETTES[mode]))
         assert hashlib.sha256(css.encode()).hexdigest() == want
 
@@ -137,7 +139,7 @@ def test_the_same_actions_and_shortcuts_in_both_looks(win):
     held = set(win.actions())
     assert set(win.all_actions()) <= held  # the window holds them: shortcuts work with no menu bar
     assert {a.text(): a.shortcut().toString() for a in win.all_actions()} == old
-    assert old["Caption All"] == "Ctrl+Return" and old["Settings…"] == "Ctrl+,"
+    assert old["Caption all"] == "Ctrl+Return" and old["Settings…"] == "Ctrl+,"
     win.switch_look(False)
     assert not set(win.all_actions()) & set(win.actions())
 
@@ -207,7 +209,7 @@ def test_the_empty_grid_has_add_buttons(win, tmp_path):
     win.switch_look(True)
     f = win.frame
     assert f.grid_stack.currentWidget() is f.empty and win.grid.quiet_empty
-    assert f.empty_add.objectName() == "primary"
+    assert f.empty_add.objectName() != "primary"  # one red button a view: Caption all has it
     _fill(win, tmp_path)
     assert f.grid_stack.currentWidget() is win.grid
     win.switch_look(False)

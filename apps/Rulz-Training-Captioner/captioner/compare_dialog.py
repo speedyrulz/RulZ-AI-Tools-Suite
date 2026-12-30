@@ -8,6 +8,7 @@ from PySide6.QtWidgets import (QButtonGroup, QComboBox, QDialog, QFrame, QGridLa
                                QMessageBox, QPlainTextEdit, QPushButton, QRadioButton, QScrollArea, QSpinBox,
                                QVBoxLayout, QWidget)
 
+from . import theme
 from .compare import CompareRunner
 from .wheel import guard_combo
 
@@ -52,6 +53,8 @@ class _PromptBox(QFrame):
         self.user = QPlainTextEdit()
         self.user.setPlaceholderText("User prompt")
         self.user.setFixedHeight(64)
+        for box in (self.system, self.user):
+            box.setTabChangesFocus(True)
         lay.addWidget(self.system)
         lay.addWidget(self.user)
         self.combo.currentIndexChanged.connect(self._load)
@@ -105,6 +108,7 @@ class CompareDialog(QDialog):
         self.count = QSpinBox()
         self.count.setRange(2, 3)
         self.count.setValue(2)
+        theme.pad_spins(self.count)
         top.addWidget(self.count)
         top.addStretch(1)
         lay.addLayout(top)
@@ -223,7 +227,8 @@ class CompareDialog(QDialog):
         except RuntimeError as e:
             return None, str(e)
         if not eps:
-            return None, "The model is not loaded. Start it with Server ▸ Start Servers, then Run."
+            return None, ("The model is not loaded. Start it with "
+                          f"{theme.where('Server ▸ Start servers', 'Start servers in the Activity panel')}, then Run.")
         return eps, ""
 
     def run(self):
@@ -411,8 +416,8 @@ class CompareDialog(QDialog):
         if errors or skipped:
             lines = list(errors) + [f"{n} was changed by another program or got a new caption, so it was left as it is"
                                     for n in skipped]
-            QMessageBox.warning(self, "Compare prompts", f"{changed} caption(s) saved.\n\n" + "\n".join(lines)
-                                + "\n\nThe new captions that were not saved are in View ▸ Log.")
+            QMessageBox.warning(self, "Compare prompts", f"{theme.plural(changed, 'caption')} saved.\n\n" + "\n".join(lines)
+                                + "\n\nThe new captions that were not saved are in " + theme.where("View ▸ Log", "the Log panel") + ".")
         self.accept()
 
     # ------------------------------------------------------------------ closing

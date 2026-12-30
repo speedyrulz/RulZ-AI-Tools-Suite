@@ -1,8 +1,10 @@
 import { AlertTriangle, Info, ListOrdered, Pause, Play } from 'lucide-react'
+import { useLayoutEffect, useRef, type RefObject } from 'react'
 import { queueEntryEnded } from '@shared/queue'
 import { QueueRow } from '../components/queue/QueueRows'
 import { Button, Card, PageTitle, Switch } from '../components/ui'
 import { QUEUE_EMPTY_TEXT, queueStateText, queueWaitingCount } from '../lib/queue'
+import { useRowFocus } from '../lib/rowFocus'
 import { useQueue } from '../stores/queue'
 
 /** The queue: jobs added with "Add to queue" run one after another, started here and never by themselves. */
@@ -12,6 +14,31 @@ export function QueuePage() {
   const pause = useQueue((s) => s.pause)
   const clearFinished = useQueue((s) => s.clearFinished)
   const setStop = useQueue((s) => s.setStopOnFailure)
+  const rowFocus = useRowFocus(state?.entries.map((e) => `${e.id} ${e.status}`).join() ?? '')
+  const startButton = useRef<HTMLButtonElement>(null)
+  const pauseButton = useRef<HTMLButtonElement>(null)
+  const clearButton = useRef<HTMLButtonElement>(null)
+  /** The button of the top card that was pressed while it had the focus, and the one that follows from it. */
+  const pressed = useRef<{ from: HTMLButtonElement; next: RefObject<HTMLButtonElement | null> | null } | null>(null)
+  const press = (button: EventTarget | null, next: RefObject<HTMLButtonElement | null> | null): void => {
+    pressed.current = button && button === document.activeElement ? { from: button as HTMLButtonElement, next } : null
+  }
+
+  // Its own action turns that button off (or takes it away), and the focus would fall to the page: it goes on to the
+  // button that follows, or to the list of jobs.
+  useLayoutEffect(() => {
+    const p = pressed.current
+    if (!p) return
+    // The user went somewhere else while the action ran: the focus stays there.
+    if (document.activeElement && document.activeElement !== document.body && document.activeElement !== p.from) {
+      pressed.current = null
+      return
+    }
+    if (p.from.isConnected && !p.from.matches(':disabled')) return
+    pressed.current = null
+    const next = p.next?.current
+    ;(next && !next.matches(':disabled') ? next : rowFocus.ref.current)?.focus()
+  })
 
   if (!state) return <p className="text-[13px] text-muted">Loading the queue.</p>
 
@@ -27,12 +54,29 @@ export function QueuePage() {
       <Card>
         <div className="flex flex-wrap items-center gap-4">
           {state.running ? (
-            <Button size="lg" disabled={state.pausing || locked} onClick={() => void pause()}>
+            <Button
+              ref={pauseButton}
+              size="lg"
+              disabled={state.pausing || locked}
+              onClick={() => {
+                press(pauseButton.current, startButton)
+                void pause()
+              }}
+            >
               <Pause size={18} />
               {state.pausing ? 'Pausing after this job' : 'Pause after this job'}
             </Button>
           ) : null}
-          <Button variant="primary" size="lg" disabled={startOff} onClick={() => void start()}>
+          <Button
+            ref={startButton}
+            variant="primary"
+            size="lg"
+            disabled={startOff}
+            onClick={() => {
+              press(startButton.current, pauseButton)
+              void start()
+            }}
+          >
             <Play size={18} />
             {state.running && state.pausing ? 'Keep going' : 'Start queue'}
           </Button>
@@ -43,7 +87,14 @@ export function QueuePage() {
             </label>
           </div>
           <div className="flex-1" />
-          <Button disabled={ended === 0 || locked} onClick={() => void clearFinished()}>
+          <Button
+            ref={clearButton}
+            disabled={ended === 0 || locked}
+            onClick={() => {
+              press(clearButton.current, null)
+              void clearFinished()
+            }}
+          >
             Clear finished
           </Button>
         </div>
@@ -65,18 +116,20 @@ export function QueuePage() {
       </Card>
 
       <Card title="Jobs" description={waiting > 0 ? `${waiting} ${waiting === 1 ? 'job' : 'jobs'} still to do` : undefined}>
-        {state.entries.length === 0 ? (
-          <div className="flex items-start gap-3 text-[13px] text-muted">
-            <ListOrdered size={18} className="mt-0.5 shrink-0" />
-            <p>{QUEUE_EMPTY_TEXT}</p>
-          </div>
-        ) : (
-          <ul>
-            {state.entries.map((e) => (
-              <QueueRow key={e.id} entry={e} entries={state.entries} />
-            ))}
-          </ul>
-        )}
+        <div ref={rowFocus.ref} onClickCapture={rowFocus.onClickCapture} tabIndex={-1} role="group" aria-label="Jobs">
+          {state.entries.length === 0 ? (
+            <div className="flex items-start gap-3 text-[13px] text-muted">
+              <ListOrdered size={18} className="mt-0.5 shrink-0" />
+              <p>{QUEUE_EMPTY_TEXT}</p>
+            </div>
+          ) : (
+            <ul>
+              {state.entries.map((e) => (
+                <QueueRow key={e.id} entry={e} entries={state.entries} />
+              ))}
+            </ul>
+          )}
+        </div>
       </Card>
     </div>
   )

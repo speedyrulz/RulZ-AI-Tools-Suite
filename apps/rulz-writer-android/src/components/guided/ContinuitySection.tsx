@@ -80,7 +80,7 @@ export function ContinuitySection() {
               </>
             )}
             <Button size="sm" onClick={openInEditor}>
-              Open in the Editor
+              Open on the Write tab
             </Button>
           </>
         )}

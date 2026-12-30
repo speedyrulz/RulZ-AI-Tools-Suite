@@ -738,8 +738,10 @@ class FlawSpotter:
     async def confirm(self, picked: list[Path], label: str, company: str) -> bool:
         """The send confirmation, every time: the exact images, the provider and where they go."""
         n = len(picked)
-        with ui.dialog() as dialog, ui.card().classes("rulz-card gap-3 p-4").style("max-width: 92vw"):
-            ui.label(f"Send {n} image{'s' if n != 1 else ''} to {label}?").classes("rz-dialog-title")
+        title = f"Send {common.plural(n, 'image')} to {label}?"
+        with common.named_dialog(title) as dialog, \
+                ui.card().classes("rulz-card gap-3 p-4").style("max-width: 92vw"):
+            ui.label(title).classes("rz-dialog-title")
             with ui.element("div").classes("rz-probe-grid"):
                 for img in picked:
                     url = common.probe_url(self.run.path, img)
@@ -821,7 +823,8 @@ class FlawSpotter:
                     known = self.knowledge.symptoms.get(s.id)
                     names = [picked[i - 1].name for i in s.images if 1 <= i <= len(picked)]
                     with ui.row().classes("items-start gap-2 no-wrap w-full"):
-                        self.suggested[s.id] = ui.checkbox(value=True)
+                        self.suggested[s.id] = box = ui.checkbox(value=True)
+                        box.props["aria-label"] = f"Add {known.label if known else s.id}"
                         with ui.column().classes("gap-0 min-w-0"):
                             ui.label(known.label if known else s.id).classes("text-sm font-semibold")
                             if names:
@@ -849,6 +852,12 @@ class FlawSpotter:
                 ticked += 1
         ui.notify(f"Ticked {ticked} flaw{'s' if ticked != 1 else ''} in the list above." if ticked
                   else "Nothing ticked: no suggested flaw is selected.", type="positive" if ticked else "info")
+
+
+def applied_words(key: str, stored: Any) -> str:
+    """A change as the export log holds it ("mul 0.5", "= 32"), in the words the proposal used."""
+    op, _, value = str(stored).partition(" ")
+    return common.change_words(key, op, value) if value and op in common.OP_WORDS else f"{key} {stored}"
 
 
 def lineage_section(info: tuple, knowledge: Any, flaw_compare: FlawCompare | None = None) -> None:
@@ -891,10 +900,9 @@ def lineage_section(info: tuple, knowledge: Any, flaw_compare: FlawCompare | Non
             ui.label("No fixes were ticked.").classes("text-sm rulz-muted")
         for fix in cmp.fixes:
             symptom = str(fix.get("symptom", ""))
-            known = knowledge.symptoms.get(symptom) if knowledge else None
-            words = known.label if known else symptom
+            words = common.symptom_name(knowledge, symptom)
             changes = fix.get("set") if isinstance(fix.get("set"), dict) else {}
-            text = "; ".join(f"{k} {v}" for k, v in changes.items())
+            text = "; ".join(applied_words(k, v) for k, v in changes.items())
             ui.label(f"{words}: {text}" if text else words).classes("text-sm")
         with ui.expansion(f"Settings that differ ({len(cmp.settings)})").props("dense").classes("w-full"):
             if not cmp.settings:
@@ -910,7 +918,16 @@ def lineage_section(info: tuple, knowledge: Any, flaw_compare: FlawCompare | Non
             .classes("text-xs rulz-faint")
 
 
-def chart_options(run: Any, light: bool = False) -> dict:
+def chart_words(run: Any) -> str:
+    """What the chart shows, for somebody who cannot see it."""
+    parts = []
+    for name, p in runs.best_points(run).items():
+        if p is not None:
+            parts.append(f"{name} is best at step {p.step} with {common.fmt_score(getattr(p, name), p.scale)}")
+    return "Chart of the likeness against the training step" + (": " + ", ".join(parts) if parts else "") + "."
+
+
+def chart_options(run: Any, light: bool = False, new: bool = False) -> dict:
     """ECharts options: face, body and combined likeness against step, in the colours of the current look.
 
     The colours are the --rz-* tokens read from the theme (a canvas cannot use CSS variables). Data lines never use red
@@ -918,8 +935,13 @@ def chart_options(run: Any, light: bool = False) -> dict:
     the muted tone at width 1.5, combined in the text tone at width 2.5. The markers differ too. The points are those
     of the racer that owns the result (runs.main_probes), so a race does not zigzag between its racers.
     """
+    size = 14 if new else 13  # the new look prints nothing smaller than 14
+    if new:
+        from .new.style import variables
+        colors = variables("light" if light else "dark")
+
     def tok(name: str) -> str:
-        return theme.token(name, light)
+        return colors[name] if new else theme.token(name, light)
 
     probes = runs.main_probes(run)
 
@@ -929,14 +951,14 @@ def chart_options(run: Any, light: bool = False) -> dict:
                 "lineStyle": {"color": color, "width": width, "type": dash}, "itemStyle": {"color": color}}
 
     muted, text, border = tok("muted"), tok("text"), tok("border")
-    return {
+    options = {
         "animation": False,
         "backgroundColor": "transparent",
         "textStyle": {"color": muted, "fontFamily": "Segoe UI Variable Text, Segoe UI, system-ui, sans-serif",
-                      "fontSize": 13},
+                      "fontSize": size},
         "tooltip": {"trigger": "axis", "backgroundColor": tok("menu-bg"), "borderColor": tok("border-strong"),
-                    "textStyle": {"color": text, "fontSize": 13}},
-        "legend": {"data": ["face", "body", "combined"], "top": 0, "right": 20, "textStyle": {"color": muted, "fontSize": 13}},
+                    "textStyle": {"color": text, "fontSize": size}},
+        "legend": {"data": ["face", "body", "combined"], "top": 0, "right": 20, "textStyle": {"color": muted, "fontSize": size}},
         "grid": {"left": 50, "right": 20, "top": 40, "bottom": 40},
         "xAxis": {"type": "value", "name": "step", "nameTextStyle": {"color": muted},
                   "axisLine": {"lineStyle": {"color": tok("border-strong")}}, "axisLabel": {"color": muted},
@@ -948,6 +970,12 @@ def chart_options(run: Any, light: bool = False) -> dict:
                    series("body", "body", muted, "dashed", "triangle", 1.5),
                    series("combined", "combined", text, "solid", "diamond", 2.5)],
     }
+    if new:
+        for axis in ("xAxis", "yAxis"):
+            options[axis]["axisLabel"]["fontSize"] = size
+        options["xAxis"].update(nameLocation="middle", nameGap=30, nameTextStyle={"color": muted, "fontSize": size})
+        options["grid"]["bottom"] = 52  # room for the axis name under its numbers
+    return options
 
 
 def chart_note(run: Any) -> str:
@@ -1059,12 +1087,15 @@ def build(state: AppState) -> None:
 
     def open_find() -> None:
         runs_root.classes(add="rz-find-open")
+        find_card.props('role=dialog aria-label="Find runs"')
+        ui.run_javascript(f"window.rzTrap && window.rzTrap(getHtmlElement({find_card.id}))")  # Tab stays in the panel
         extra.run_method("focus")
 
     def close_find() -> None:
         if "rz-find-open" not in runs_root.classes:
             return
         runs_root.classes(remove="rz-find-open")
+        find_card.props(remove="role aria-label")
         if head.get("find") is not None:  # the focus goes back to the button that opened the panel
             ui.run_javascript(f"getHtmlElement({head['find'].id})?.focus()")
 
@@ -1075,8 +1106,12 @@ def build(state: AppState) -> None:
     with common.section("Find runs", "folder_open",
                         "Local output folders, pulled vast.ai runs and any extra folders you add.") as find_card:
         find_card.classes("rz-find")
-        extra = ui.input(label="Another folder to search (a run folder or a folder of runs)") \
-            .props("outlined dense clearable").classes("w-full max-w-3xl")
+        # Esc from any field of the panel; an open list takes the key first
+        find_card.on("keydown", lambda _=None: close_find(), js_handler="(e) => { if (e.key === 'Escape' && "
+                     "!e.currentTarget.querySelector('[aria-expanded=\"true\"]')) emit(); }")
+        extra = common.hinted(ui.input(label="Another folder to search")
+                              .props("outlined dense clearable").classes("w-full max-w-3xl"),
+                              "A run folder or a folder of runs. Leave it empty to search the usual places.")
         extra.on("keydown.esc", lambda _=None: close_find())  # the page's Esc key is off while a field has the focus
         with ui.row().classes("items-center gap-3"):
             find_btn = common.secondary_button("Find runs", "search")
@@ -1085,7 +1120,7 @@ def build(state: AppState) -> None:
         run_select = ui.select({}, label="Run", value=None, with_input=True).props("outlined dense") \
             .classes("w-full max-w-3xl")
         run_select.set_visibility(False)
-        found_label = ui.label("").classes("text-xs rulz-muted")
+        found_label = ui.label("").classes("text-xs rulz-muted").props("role=status")
         common.new_part(state, lambda: common.secondary_button("Close", "close", close_find)
                         .classes("rz-find-close"), "w-full")
 
@@ -1110,9 +1145,9 @@ def build(state: AppState) -> None:
         options = {str(p): f"{p.name}  ({p.parent})" for p in paths}
         run_select.set_options(options, value=None)
         run_select.set_visibility(True)
-        found_label.set_text(f"{len(paths)} run folder(s) found." if paths else "No runs found in these folders.")
+        found_label.set_text(f"{common.plural(len(paths), 'run folder')} found." if paths else "No runs found in these folders.")
         if unnamed:
-            ui.notify(f"{len(unnamed)} run folder(s) left out: the name or path is not valid UTF-8 text. Rename the folder: "
+            ui.notify(f"{common.plural(len(unnamed), 'run folder')} left out: the name or path is not valid UTF-8 text. Rename the folder: "
                       + ", ".join(common.shown(p) for p in unnamed[:3]), type="warning")
 
     find_btn.on_click(find)
@@ -1210,6 +1245,9 @@ def build(state: AppState) -> None:
         runs_root.classes(add="rz-has-run")
         close_find()
         show_head()
+        if state.new and head.get("title") is not None:  # the picker is hidden now: the focus goes on to the run's name
+            head["title"].client.run_javascript(  # (this may run outside the page's slot)
+                f"window.rzFocusLost && window.rzFocusLost(getHtmlElement({head['title'].id}))")
         state.changed()
         if state.new:  # the rail's recent runs; the old look keeps none
             from .new.frame import remember_run
@@ -1244,7 +1282,8 @@ def build(state: AppState) -> None:
 
     async def ask_copy_choice(name: str, folder: str) -> str | None:
         """A file with this name but other content is already there: "keep_both", "replace" or None (cancel)."""
-        with ui.dialog() as dialog, ui.card().classes("rulz-card gap-3 p-4"):
+        with common.named_dialog("A file with this name exists") as dialog, \
+                ui.card().classes("rulz-card gap-3 p-4"):
             ui.label("A file with this name exists").classes("rz-dialog-title")
             ui.label(f"A different file named {name} is already in {folder}.").classes("text-sm rulz-muted rz-pre")
             with ui.row().classes("w-full justify-end gap-2"):
@@ -1331,20 +1370,21 @@ def build(state: AppState) -> None:
                 ui.label(err).classes("text-xs rz-warn")
             if run.probes:
                 look = state.look
-                chart = ui.echart(chart_options(run, bool(look and look.light))).classes("w-full") \
-                    .style("height: 300px")
+                chart = ui.echart(chart_options(run, bool(look and look.light), state.new)).classes("w-full") \
+                    .style("height: 300px").props("role=img")
 
                 def retheme(light: bool, chart: Any = chart) -> None:
                     if chart.is_deleted:
                         look.off(retheme)
                         return
                     chart.options.clear()
-                    chart.options.update(chart_options(run, light))
+                    chart.options.update(chart_options(run, light, state.new))
                     chart.update()
 
                 if look is not None:
                     look.on_change(retheme)
                     shown["retheme"] = retheme  # open_run takes it off again with the run
+                chart.props["aria-label"] = chart_words(run)
             else:
                 ui.label("This run has no likeness probes yet.").classes("rulz-muted")
 
@@ -1382,7 +1422,7 @@ def build(state: AppState) -> None:
                     step_key, images = best_images(run, p)
                     with ui.column().classes("gap-1 w-full"):
                         with ui.row().classes("items-center gap-3"):
-                            ui.label(f"Best {name}: step {p.step}, score {common.fmt_num(value)}"
+                            ui.label(f"Best {name}: step {p.step}, score {common.fmt_score(value, p.scale)}"
                                      + (f" | checkpoint {' and '.join(c.path.name for c in cks)}" if cks else "")) \
                                 .classes("text-sm font-semibold")
                             for ck in cks:
@@ -1439,7 +1479,7 @@ def build(state: AppState) -> None:
                 color = {"bad": "rz-err", "warn": "rz-warn"}.get(f.severity, "rulz-muted")
                 with ui.row().classes("items-start gap-2 no-wrap"):
                     ui.icon({"bad": "error", "warn": "warning"}.get(f.severity, "info")).classes(color)
-                    ui.label(f"{f.symptom}: {f.detail}").classes(f"text-sm {color}")
+                    ui.label(f"{common.symptom_name(knowledge, f.symptom)}: {f.detail}").classes(f"text-sm {color}")
                 if f.symptom == "memorized" and f is [x for x in findings if x.symptom == "memorized"][-1]:
                     photos_section.PhotoList(run, state.folders, served, lambda: opened["n"] == mine)
 
@@ -1507,7 +1547,7 @@ def build(state: AppState) -> None:
         else:
             made = diagnose.checks_made(point)
             missing = [CHECK_NAMES[c] for c in CHECK_NAMES if c not in made]
-            score = f"Step {point.step}, combined score {common.fmt_num(point.combined)}."
+            score = f"Step {point.step}, combined score {common.fmt_score(point.combined, point.scale)}."
             if not made:
                 status_line(f"Not checked: {score} Copying, bodies and prompts were not checked at this step.",
                             "help_outline", "rulz-muted")
@@ -1519,7 +1559,7 @@ def build(state: AppState) -> None:
             ui.label("It is also the best scoring step.").classes("text-sm")
         else:
             why = "; ".join(diagnose.step_problems(run, best).values())
-            ui.label(f"Best scoring step: {best.step}, combined score {common.fmt_num(best.combined)}. "
+            ui.label(f"Best scoring step: {best.step}, combined score {common.fmt_score(best.combined, best.scale)}. "
                      f"Not used because {why}.").classes("text-sm")
         if point is None:
             return
@@ -1554,7 +1594,7 @@ def build(state: AppState) -> None:
                 if not proposals:
                     ui.label("Nothing to propose for these symptoms.").classes("rulz-muted")
                 def fix_text(pr: Any) -> str:
-                    parts = [f"{k} {s.op or '='} {common.fmt_value(s.value)}" for k, s in (pr.fix.set or {}).items()]
+                    parts = [common.change_words(k, s.op, s.value) for k, s in (pr.fix.set or {}).items()]
                     return "; ".join(parts + ([pr.fix.action] if pr.fix.action else []))
 
                 def root(i: int) -> int:
@@ -1597,9 +1637,11 @@ def build(state: AppState) -> None:
                                 offered[i] = line
                             boxes[i] = ui.checkbox(value=cur["checks"][i],
                                                    on_change=lambda e, i=i: toggled(i, e.value))
+                            words = common.symptom_name(knowledge, pr.symptom)
+                            boxes[i].props["aria-label"] = f"Apply the fix for {words}: {fix_text(pr)}"
                             with ui.column().classes("gap-0 min-w-0"):
                                 with ui.row().classes("items-center gap-2"):
-                                    ui.label(pr.symptom).classes("text-sm font-semibold")
+                                    ui.label(words).classes("text-sm font-semibold")
                                     common.conf_chip(fix.confidence)
                                     if alt:
                                         ui.label("Alternative, the same setting as the fix above").classes("rz-tagline")
@@ -1835,7 +1877,7 @@ def zoom_thumb(url: str, name: str) -> None:
 
 
 def _zoom(url: str, name: str = "") -> None:
-    with ui.dialog() as dialog, ui.card().classes("rulz-card p-2"):
+    with common.named_dialog(name or "Image") as dialog, ui.card().classes("rulz-card p-2"):
         common.image_element(url, name).style("max-width: 90vw; max-height: 85vh")
         common.secondary_button("Close", on_click=dialog.close)
     dialog.on("hide", dialog.delete)  # closed by Close, Esc or a click outside: gone, so they do not pile up

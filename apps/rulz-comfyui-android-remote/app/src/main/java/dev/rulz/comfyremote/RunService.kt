@@ -14,6 +14,7 @@ import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import dev.rulz.comfy.client.JobProgress
+import dev.rulz.comfyremote.ui.asksBeforeCancel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -35,6 +36,16 @@ data class RunActivity(
 ) {
     val name: String get() = path?.substringAfterLast('/')?.removeSuffix(".json") ?: "ComfyUI"
 }
+
+/** The running run a notification's Cancel opened the app to ask about. */
+data class CancelAsk(val promptId: String, val name: String)
+
+/** The question about [promptId], or null when it is none of [open] (workflow path to a run that is not over). */
+internal fun cancelAskFor(open: List<Pair<String, PhoneRun>>, promptId: String?): CancelAsk? =
+    open.firstOrNull { it.second.progress.promptId == promptId }?.let { (path, run) -> CancelAsk(run.progress.promptId, RunActivity(path = path).name) }
+
+/** A button drawn to cancel at once still may only while the run is waiting; [phase] is the run's now. */
+internal fun cancelsAtOnce(phase: JobProgress.Phase?): Boolean = phase == JobProgress.Phase.QUEUED
 
 /** Builds and posts the app's notifications: the ongoing one of [RunService], and one per run that ended in the background. */
 class RunNotifications(private val context: Context) {
@@ -78,13 +89,19 @@ class RunNotifications(private val context: Context) {
         }
         if (preview != null && connected) builder.setLargeIcon(preview)
         if (progress != null) {
-            // The data makes the intent of one run different from another's; extras alone do not.
-            val cancel = Intent(context, RunService::class.java).setAction(ACTION_CANCEL)
-                .setData(Uri.Builder().scheme("comfyremote").authority("cancel").appendPath(progress.promptId).build())
-                .putExtra(EXTRA_JOB, progress.promptId)
-            builder.addAction(0, "Cancel", PendingIntent.getService(context, 1, cancel, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
+            // A running run is asked about, in the app: Android 12 and later let the button itself open it, not a service.
+            val cancel = if (asksBeforeCancel(progress.phase)) open(EXTRA_JOB, progress.promptId, ACTION_ASK_CANCEL, "ask-cancel") else cancelNow(progress.promptId)
+            builder.addAction(0, "Cancel", cancel)
         }
         return builder.build()
+    }
+
+    private fun cancelNow(promptId: String): PendingIntent {
+        // The data makes the intent of one run different from another's; extras alone do not.
+        val cancel = Intent(context, RunService::class.java).setAction(ACTION_CANCEL)
+            .setData(Uri.Builder().scheme("comfyremote").authority("cancel").appendPath(promptId).build())
+            .putExtra(EXTRA_JOB, promptId)
+        return PendingIntent.getService(context, 1, cancel, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
     }
 
     /** A run ended while the app was not on screen. [picture] is its first image, when it made one. */
@@ -112,12 +129,12 @@ class RunNotifications(private val context: Context) {
 
     fun update(notification: Notification) = runCatching { manager.notify(ONGOING_ID, notification) }
 
-    /** Opens the app on a run screen ([EXTRA_RUN]) or a job ([EXTRA_JOB]). */
-    private fun open(extra: String, value: String?): PendingIntent {
+    /** Opens the app on a run screen ([EXTRA_RUN]) or a job ([EXTRA_JOB]), or on the question whether to cancel one. */
+    private fun open(extra: String, value: String?, action: String = ACTION_OPEN, kind: String = extra): PendingIntent {
         val intent =
-            Intent(context, MainActivity::class.java).setAction(ACTION_OPEN)
+            Intent(context, MainActivity::class.java).setAction(action)
                 // Extras are not part of what makes two pending intents different; the data is.
-                .setData(Uri.Builder().scheme("comfyremote").authority(extra).appendPath(value.orEmpty()).build())
+                .setData(Uri.Builder().scheme("comfyremote").authority(kind).appendPath(value.orEmpty()).build())
                 .putExtra(extra, value)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         return PendingIntent.getActivity(context, 0, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
@@ -129,6 +146,7 @@ class RunNotifications(private val context: Context) {
         const val ONGOING_ID = 1
         const val ACTION_OPEN = "dev.rulz.comfyremote.OPEN"
         const val ACTION_CANCEL = "dev.rulz.comfyremote.CANCEL"
+        const val ACTION_ASK_CANCEL = "dev.rulz.comfyremote.ASK_CANCEL"
         const val EXTRA_RUN = "run"
         const val EXTRA_JOB = "job"
     }
@@ -190,7 +208,7 @@ class RunService : Service() {
         val vm = (application as ComfyApp).vm
         // Every start must be answered with startForeground, also the ones that only carry an action.
         if (stopping || !foreground(vm)) return START_NOT_STICKY
-        if (intent?.action == RunNotifications.ACTION_CANCEL) intent.getStringExtra(RunNotifications.EXTRA_JOB)?.let(vm::cancelJob)
+        if (intent?.action == RunNotifications.ACTION_CANCEL) intent.getStringExtra(RunNotifications.EXTRA_JOB)?.let(vm::cancelFromNotification)
         if (vm.activity.value.open == 0) finish()
         return START_NOT_STICKY
     }

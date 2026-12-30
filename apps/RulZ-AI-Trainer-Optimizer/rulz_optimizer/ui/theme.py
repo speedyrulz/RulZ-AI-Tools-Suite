@@ -385,8 +385,12 @@ class PageLook:
         self.dark.set_value(not light)
         if save:
             save_look(light)
+        self.notify(light)
+
+    def notify(self, light: bool | None = None) -> None:
+        """Tell the listeners to draw themselves again in the page's look."""
         for fn in list(self._listeners):  # a listener may remove itself (a chart that was deleted)
-            fn(light)
+            fn(self.light if light is None else light)
 
     def toggle(self) -> None:
         self.set(not self.light)
@@ -396,6 +400,7 @@ def choose_look(look: PageLook) -> None:
     """First start: pick Dark (the default) or Light. Picking previews it; closing the dialog keeps Dark."""
     picked = {'light': False, 'saved': False}
     with ui.dialog() as dialog, ui.card().classes('rulz-card gap-4 p-6').style('width: 540px; max-width: 94vw'):
+        dialog.props['aria-label'] = 'Choose your look'
         ui.label('Choose your look').classes('rz-dialog-title')
         ui.label('You can change it any time with the sun / moon button at the top right.') \
             .classes('text-sm rulz-muted')

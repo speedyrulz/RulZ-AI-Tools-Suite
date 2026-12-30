@@ -374,9 +374,7 @@ h1, h2, h3, h4 {
   font-family: var(--font-mono);
   font-size: 13px;
   font-weight: 600;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
 }
 
 /* Sticky Summary Bar */
@@ -2375,20 +2373,20 @@ intricate clockwork owl perched on brass gears</textarea>
     }
     const warnings = [];
     if (synthetic) {
-      warnings.push(synthetic + ' layer(s) were measured on made-up inputs (the workflow never ran them during sampling), so their error is a guess. The optimizer keeps them off ' + (listsW6a8 ? 'w6a8 and ' : '') + 'nvfp4 unless you allow it.');
+      warnings.push(plural(synthetic, 'layer') + (synthetic === 1 ? ' was' : ' were') + ' measured on made-up inputs (the workflow never ran ' + (synthetic === 1 ? 'it' : 'them') + ' during sampling), so ' + (synthetic === 1 ? 'its' : 'their') + ' error is a guess. The optimizer keeps ' + (synthetic === 1 ? 'it' : 'them') + ' off ' + (listsW6a8 ? 'w6a8 and ' : '') + 'nvfp4 unless you allow it.');
     }
     if (widthHeld) {
       warnings.push(listsW6a8
-        ? widthHeld + ' layer(s) cannot be w6a8 or nvfp4, although this report lists it: ComfyUI reads their width to recognise the model, both formats store it narrower, and the file would not load properly.'
-        : widthHeld + ' layer(s) can no longer be nvfp4, although this older report lists it: ComfyUI reads their width to recognise the model, nvfp4 stores it halved, and the file would not load properly.');
+        ? plural(widthHeld, 'layer') + ' cannot be w6a8 or nvfp4, although this report lists it: ComfyUI reads ' + (widthHeld === 1 ? 'its' : 'their') + ' width to recognise the model, both formats store it narrower, and the file would not load properly.'
+        : plural(widthHeld, 'layer') + ' can no longer be nvfp4, although this older report lists it: ComfyUI reads ' + (widthHeld === 1 ? 'its' : 'their') + ' width to recognise the model, nvfp4 stores it halved, and the file would not load properly.');
     }
     if (missingData) {
-      warnings.push(missingData + ' layer(s) lack bytes or rel_mse for an allowed format; missing values count as 0, so size and error estimates are unreliable.');
+      warnings.push(plural(missingData, 'layer') + (missingData === 1 ? ' lacks' : ' lack') + ' bytes or rel_mse for an allowed format; missing values count as 0, so size and error estimates are unreliable.');
     }
     if (!isNum(obj.baseline_step_ms) || obj.baseline_step_ms <= 0) {
       warnings.push('No usable baseline_step_ms: step-time estimate is off; layer time is shown instead when timing is available for the current mix.');
     } else if (noTime) {
-      warnings.push(noTime + ' layer(s) have no complete time_ms: step-time estimate is off.');
+      warnings.push(plural(noTime, 'layer') + (noTime === 1 ? ' has' : ' have') + ' no complete time_ms: step-time estimate is off.');
     }
     if (baselineHasOffload(obj)) {
       warnings.push('About ' + fmtGB(obj.baseline_offloaded_bytes) + ' of the model was not on the GPU when the baseline step was timed. That time probably includes moving weights between RAM and VRAM, so the step estimate for a mix that fits in VRAM is probably pessimistic.');
@@ -2866,6 +2864,9 @@ intricate clockwork owl perched on brass gears</textarea>
     };
   }
 
+  // "1 layer", "2 layers".
+  function plural(n, word) { return n + ' ' + word + (n === 1 ? '' : 's'); }
+
   // One plain line about the model-output test of a report ('' when it did not run).
   function sensitivityLine(sens) {
     if (!isObj(sens)) return '';
@@ -2880,10 +2881,10 @@ intricate clockwork owl perched on brass gears</textarea>
     const total = isNum(sens.total_steps) ? sens.total_steps : null;
     const formats = Array.isArray(sens.formats) ? sens.formats.filter(function (f) { return typeof f === 'string'; }) : [];
     return 'Model-output test: ' + (typeof sens.granularity === 'string' ? sens.granularity : '?') + ' granularity, ' +
-      (steps === null ? '?' : steps) + ' sampled step(s)' + (total === null ? '' : ' of ' + total) +
+      (steps === null ? '? sampled steps' : plural(steps, 'sampled step')) + (total === null ? '' : ' of ' + total) +
       ', formats ' + (formats.length ? formats.join(', ') : '?') + '; ' +
       (isObj(sens.noise_floor) && isNum(sens.noise_floor.rel_l2) ? 'noise floor ' + fmtScore(sens.noise_floor.rel_l2, 'model') + '; ' : '') +
-      groups.length + ' group(s): ' + notCalled + ' not_called, ' + failed + ' failed.';
+      plural(groups.length, 'group') + ': ' + notCalled + ' never run, ' + failed + ' failed.';
   }
 
   function updateHeader() {
@@ -2968,16 +2969,17 @@ intricate clockwork owl perched on brass gears</textarea>
       budgetEl.hidden = true;
     }
 
-    $('speed-note').textContent = state.speedNote;
+    // The note itself is part of what a report's mix is compared by; only the words shown count one layer as one.
+    $('speed-note').textContent = state.speedNote.replace(/(\d+) candidate layer\(s\)/, function (all, n) { return plural(Number(n), 'candidate layer'); });
     $('speed-note').hidden = !state.speedNote;
 
     const metricNote = modelScore && state.noModelScoreCount > 0
-      ? state.noModelScoreCount + ' layer(s) have no model score for ' + (state.hasW6a8 ? 'a smaller format' : 'nvfp4') + ' or for their starting format (the model-output test did not measure them), so the optimizer keeps them at their starting format. Pin them, or switch the error score to Layer output, to move them.'
+      ? plural(state.noModelScoreCount, 'layer') + (state.noModelScoreCount === 1 ? ' has' : ' have') + ' no model score for ' + (state.hasW6a8 ? 'a smaller format' : 'nvfp4') + ' or for ' + (state.noModelScoreCount === 1 ? 'its' : 'their') + ' starting format (the model-output test did not measure ' + (state.noModelScoreCount === 1 ? 'it), so the optimizer keeps it at its starting format. Pin it' : 'them), so the optimizer keeps them at their starting format. Pin them') + ', or switch the error score to Layer output, to move ' + (state.noModelScoreCount === 1 ? 'it' : 'them') + '.'
       : '';
     $('metric-note').textContent = metricNote;
     $('metric-note').hidden = !metricNote;
     const synthNote = state.syntheticHeldCount > 0
-      ? state.syntheticHeldCount + ' layer(s) were measured on made-up inputs, so the optimizer keeps them off ' + (state.hasW6a8 ? 'w6a8 and ' : '') +
+      ? plural(state.syntheticHeldCount, 'layer') + (state.syntheticHeldCount === 1 ? ' was' : ' were') + ' measured on made-up inputs, so the optimizer keeps ' + (state.syntheticHeldCount === 1 ? 'it' : 'them') + ' off ' + (state.hasW6a8 ? 'w6a8 and ' : '') +
         'nvfp4. Tick "Allow ' + (state.hasW6a8 ? 'w6a8 and ' : '') + 'nvfp4 on layers measured on made-up inputs" to let it move them; a pin always works.'
       : '';
     $('synthetic-note').textContent = synthNote;
@@ -3847,7 +3849,7 @@ intricate clockwork owl perched on brass gears</textarea>
     if (sensOn && sensRuns > calibRuns) jobWarnings.push('Model-output test: runs (' + sensRuns + ') are more than the calibration runs (' + calibRuns + ', the larger of prompts and seeds).');
     if ($('job-verify-seed-floor').checked) {
       const clash = verifySeeds.filter(function (x) { return verifySeeds.indexOf(x + 1000) !== -1; });
-      if (clash.length) jobWarnings.push('Similarity floor: the floor seed (seed + 1000) of verify seed(s) ' + clash.join(', ') + ' is also a verify seed; the engine refuses this before the model loads.');
+      if (clash.length) jobWarnings.push('Similarity floor: the floor seed (seed + 1000) of verify ' + (clash.length === 1 ? 'seed ' : 'seeds ') + clash.join(', ') + ' is also a verify seed; the engine refuses this before the model loads.');
     }
     const jw = $('job-warnings');
     if (jobWarnings.length) {

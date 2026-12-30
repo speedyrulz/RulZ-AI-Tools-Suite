@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { HistoryRow } from '../components/history/HistoryRow'
 import { Button, Card, Dialog, Input, PageTitle, Segmented } from '../components/ui'
 import { HISTORY_FILTERS, entryRowKeys, entryStatus, filterEntries } from '../lib/history'
+import { useRowFocus } from '../lib/rowFocus'
 import { useGrid } from '../stores/grid'
 import { useHistory } from '../stores/history'
 
@@ -22,6 +23,7 @@ export function HistoryPage() {
 
   const shown = useMemo(() => filterEntries(entries, filter, query), [entries, filter, query])
   const rowKeys = useMemo(() => entryRowKeys(shown), [shown])
+  const rowFocus = useRowFocus(rowKeys.join())
 
   return (
     <div className="space-y-6">
@@ -44,19 +46,21 @@ export function HistoryPage() {
             </Button>
           </div>
         )}
-        {shown.length === 0 && error && !loaded ? null : shown.length === 0 ? (
-          <p className="text-[13px] text-muted">
-            {!loaded ? 'Loading history.' : entries.length === 0 ? 'Nothing here yet. Finished merges and grids show up in this list.' : 'Nothing matches.'}
-          </p>
-        ) : (
-          <div className="space-y-2">
-            {shown.map((e, i) => (
-              <ul key={rowKeys[i]} className={e.kind === 'quantMeasure' && entryStatus(e).tone === 'danger' ? '[&>li>p:first-of-type]:text-danger-text' : undefined}>
-                <HistoryRow entry={e} onDeleteGrid={setConfirm} />
-              </ul>
-            ))}
-          </div>
-        )}
+        <div ref={rowFocus.ref} onClickCapture={rowFocus.onClickCapture} tabIndex={-1} role="group" aria-label="Entries">
+          {shown.length === 0 && error && !loaded ? null : shown.length === 0 ? (
+            <p className="text-[13px] text-muted">
+              {!loaded ? 'Loading history.' : entries.length === 0 ? 'Nothing here yet. Finished merges and grids show up in this list.' : 'Nothing matches.'}
+            </p>
+          ) : (
+            <div className="space-y-2">
+              {shown.map((e, i) => (
+                <ul key={rowKeys[i]} data-row={rowKeys[i]} className={e.kind === 'quantMeasure' && entryStatus(e).tone === 'danger' ? '[&>li>p:first-of-type]:text-danger-text' : undefined}>
+                  <HistoryRow entry={e} onDeleteGrid={setConfirm} />
+                </ul>
+              ))}
+            </div>
+          )}
+        </div>
       </Card>
       <Dialog
         open={confirm !== null}

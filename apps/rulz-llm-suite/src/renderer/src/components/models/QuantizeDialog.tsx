@@ -31,7 +31,7 @@ import {
 } from '@shared/quantize'
 import { useJobLog } from '../../hooks/useJobLog'
 import { errorMessage, invoke, on } from '../../lib/api'
-import { formatBytes } from '../../lib/format'
+import { formatBytes, runningPercent } from '../../lib/format'
 import { useModels } from '../../stores/models'
 import { Button, Dialog, Field, IconButton, Input, NumberInput, ProgressBar, Select } from '../ui'
 import { LogLines } from './LogLines'
@@ -396,9 +396,9 @@ export function QuantizeDialog({ open, modelId, onClose }: { open: boolean; mode
                       ? 'Stopped'
                       : 'Failed'}
               </span>
-              {progress.state === 'running' && progress.fraction !== null && <span className="text-xs text-muted">{Math.round(progress.fraction * 100)}%</span>}
+              {progress.state === 'running' && progress.fraction !== null && <span className="text-xs text-muted">{runningPercent(progress.fraction)}%</span>}
             </div>
-            <ProgressBar value={progress.state === 'done' ? 1 : (progress.index + (progress.fraction ?? 0)) / Math.max(1, progress.total)} tone={progress.state === 'failed' ? 'danger' : 'accent'} />
+            <ProgressBar value={progress.state === 'done' ? 1 : Math.min(0.99, (progress.index + (progress.fraction ?? 0)) / Math.max(1, progress.total))} tone={progress.state === 'failed' ? 'danger' : 'accent'} />
             {progress.error && <p className="text-xs text-danger">{progress.error}</p>}
             {measured?.state === 'failed' && <p className="text-xs text-danger">Quality was not measured{measured.results.length ? ' for every file' : ''}: {measured.error} The files themselves are complete.</p>}
             {measured?.state === 'cancelled' && <p className="text-xs text-muted">The quality measurement was stopped{measured.results.length ? ' before every file was measured' : ''}. The files themselves are complete.</p>}

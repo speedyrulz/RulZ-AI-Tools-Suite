@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any, Callable
 
 from nicegui import run, ui
 
-from ..common import fmt_size
+from ..common import fmt_size, focus_element
 from ..theme import ICON_URL, STATIC
 from . import style
 from .icons import svg
@@ -107,7 +107,8 @@ class NewFrame:
             page._render_notices()
             self._build_panels()
         self._build_help()
-        ui.keyboard(on_key=self._on_key)
+        # not the default, which ignores keys from buttons: Esc must close Help with one focused
+        ui.keyboard(on_key=self._on_key, ignore=['input', 'select', 'textarea'])
         self.set_current('library')
         ui.timer(0.2, self.refresh_meters, once=True)
         ui.timer(METER_SECONDS, self.refresh_meters)
@@ -408,7 +409,7 @@ class NewFrame:
         with ui.element('aside').classes('rz-help').props('role=dialog aria-label="Help"') as panel:
             with ui.row().classes('w-full items-center justify-between no-wrap'):
                 ui.html('<h2>Help</h2>', sanitize=False)
-                self._icon_button('x', 'Close help', self.close_help, 'rz-icon-btn')
+                self._help_close = self._icon_button('x', 'Close help', self.close_help, 'rz-icon-btn')
             for title, lines in HELP:
                 ui.html(f'<h3>{title}</h3>', sanitize=False)
                 ui.html('<ul>' + ''.join(f'<li>{line}</li>' for line in lines) + '</ul>', sanitize=False)
@@ -416,12 +417,21 @@ class NewFrame:
         self._help = panel
 
     def toggle_help(self) -> None:
-        if self._help is not None:
-            self._help.set_visibility(not self._help.visible)
+        if self._help is None:
+            return
+        if self._help.visible:
+            self.close_help()
+            return
+        self._help.client.run_javascript('window.rzHelpFrom = document.activeElement')
+        self._help.set_visibility(True)
+        focus_element(self._help_close)
 
     def close_help(self) -> None:
-        if self._help is not None:
-            self._help.set_visibility(False)
+        """The focus goes back to the button that opened the panel (the rail's or the top bar's)."""
+        if self._help is None or not self._help.visible:
+            return
+        self._help.set_visibility(False)
+        self._help.client.run_javascript('window.rzHelpFrom && window.rzHelpFrom.focus()')
 
     def _on_key(self, e: Any) -> None:
         if getattr(e.action, 'keydown', False) and getattr(e.key, 'escape', False):

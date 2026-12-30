@@ -18,7 +18,7 @@ Press **OK**.
 
 ## 2. Add images
 
-Click **Add Folder** (`Ctrl+Shift+O`), **Add Images** (`Ctrl+O`), or drag folders and images onto the window. Existing `.txt` captions are loaded and shown straight away.
+Click **Add folder** (`Ctrl+Shift+O`), **Add images** (`Ctrl+O`), or drag folders and images onto the window. Existing `.txt` captions are loaded and shown straight away.
 
 ## 3. Choose or write a prompt
 
@@ -28,10 +28,10 @@ Optional: set a **caption prefix** such as `ohwx person, ` that is put in front 
 
 ## 4. Caption
 
-Press **Caption All** (`Ctrl+Enter`). The first run loads the model onto your GPU(s), which takes from a few seconds to a minute (watch **View ▸ Log**). Captions then appear in the boxes as they finish and are written to disk immediately.
+Press **Caption all** (`Ctrl+Enter`). The first run loads the model onto your GPU(s), which takes from a few seconds to a minute (watch **View ▸ Log**). Captions then appear in the boxes as they finish and are written to disk immediately.
 
 - By default images that **already have a caption are skipped**. Untick *Skip images that already have a caption* to redo them.
-- Select some images and press **Caption Selected** to caption (and overwrite) just those.
+- Select some images and press **Caption selected** to caption (and overwrite) just those.
 - **Stop** (`Esc`) lets the requests already in flight finish, then stops. Pressed while the model is still loading, it cancels the loading.
 
 ## 5. Review and fix
@@ -44,4 +44,4 @@ Point your trainer at the same folder. Every `image.png` now has an `image.txt`.
 
 ## Freeing VRAM
 
-The model stays loaded between runs so the next batch starts instantly. Use **Server ▸ Stop Servers**, or close the app (it asks first if captioning is still running), to release VRAM.
+The model stays loaded between runs so the next batch starts instantly. Use **Server ▸ Stop servers**, or close the app (it asks first if captioning is still running), to release VRAM.

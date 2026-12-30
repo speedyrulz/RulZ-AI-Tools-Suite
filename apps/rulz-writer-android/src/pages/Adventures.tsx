@@ -1,4 +1,4 @@
-import { ArrowLeft, MoreVertical, Plus } from 'lucide-react'
+import { ArrowLeft, Pencil, Plus } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import type { Adventure, AdventureSetup, AdventureStarter } from '@shared/adventure'
@@ -6,7 +6,7 @@ import type { PhoneModel } from '@shared/phone'
 import { ModelPicker } from '../components/ModelPicker'
 import type { NovelProjectSummary } from '@shared/novel'
 import { Badge, Button, Field, IconButton, Input, Select, Sheet, Switch, Textarea, TopBar } from '../components/ui'
-import { relativeTime } from '../lib/format'
+import { relativeTime, counted } from '../lib/format'
 import { link } from '../lib/remote'
 import { adventureError, useAdventure } from '../stores/adventure'
 import { changeNewAdventure, formHere, sendNewAdventure, takeStarter, typedOver, useNewAdventure } from '../stores/newAdventure'
@@ -112,6 +112,9 @@ export function Adventures() {
   const [rename, setRename] = useState<string | null>(null)
   const [title, setTitle] = useState('')
   useEffect(() => { void load() }, [load])
+  const saveName = (): void => {
+    if (rename && title.trim()) void update(rename, { title: title.trim() }).then((ok) => ok && setRename(null))
+  }
   // An adventure still being opened is given up when the list is left for anything but playing it.
   useEffect(() => () => { if (useUi.getState().view !== 'adventure-play') useAdventure.getState().close() }, [])
   return (
@@ -135,7 +138,7 @@ export function Adventures() {
               >
                 <span className="block font-medium">{item.title} {item.ended && <Badge>Ended</Badge>}</span>
                 <span className="block text-sm text-faint">
-                  {item.genre} · {item.nodeCount} passages · {relativeTime(item.updatedAt)}
+                  {item.genre} · {counted(item.nodeCount, 'passage')} · {relativeTime(item.updatedAt)}
                   {item.worldTitle ? ` · ${item.worldTitle}` : ''}
                 </span>
               </button>
@@ -143,7 +146,7 @@ export function Adventures() {
                 setRename(item.id)
                 setTitle(item.title)
               }}>
-                <MoreVertical size={20} />
+                <Pencil size={18} />
               </IconButton>
             </div>
           ))}
@@ -157,20 +160,25 @@ export function Adventures() {
           <Button
             variant="primary"
             disabled={!title.trim()}
-            onClick={() => {
-              if (rename) void update(rename, { title: title.trim() }).then((ok) => ok && setRename(null))
-            }}
+            onClick={saveName}
           >
             Save
           </Button>
         }
       >
         <div className="px-4 pb-4">
-          <Input aria-label="Title" value={title} onChange={(e) => setTitle(e.target.value)} />
+          <Input aria-label="Title" value={title} onChange={(e) => setTitle(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && !e.nativeEvent.isComposing && saveName()} />
         </div>
       </Sheet>
     </div>
   )
+}
+
+/** What is still to be filled in before Start works, or null. */
+export function startNeeds(setup: { title: string; premise: string }, fromProject: boolean, folder: string): string | null {
+  const add = [!setup.title.trim() && 'a title', !fromProject && !setup.premise.trim() && 'a premise'].filter(Boolean).join(' and ')
+  const parts = [add && `add ${add}`, fromProject && !folder && 'choose a project'].filter(Boolean).join(' and ')
+  return parts ? `${parts[0].toUpperCase()}${parts.slice(1)} to start.` : null
 }
 
 export function AdventureNew() {
@@ -199,6 +207,7 @@ export function AdventureNew() {
       setProjects(availableProjects)
     }).catch((e) => toast.error(adventureError(e)))
   }, [])
+  const missing = startNeeds(setup, fromProject, folder)
   const start = async (): Promise<void> => {
     const answered = sendNewAdventure()
     try {
@@ -245,10 +254,11 @@ export function AdventureNew() {
             </Field>
           )}
           <SetupFields setup={setup} setSetup={(value) => changeNewAdventure({ setup: value })} models={models} full />
+          {!busy && missing && <p className="text-[13px] text-muted">{missing}</p>}
           <Button
             variant="primary"
             className="w-full"
-            disabled={busy || !setup.title.trim() || (!fromProject && !setup.premise.trim()) || (fromProject && !folder)}
+            disabled={busy || !!missing}
             onClick={() => void start()}
           >
             Start

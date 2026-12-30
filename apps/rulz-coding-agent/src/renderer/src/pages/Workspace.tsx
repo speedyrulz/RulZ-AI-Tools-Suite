@@ -26,6 +26,7 @@ import { ReloadBar } from '../components/ReloadBar'
 import { Badge, Button, Dialog, DropdownMenu, IconButton, Kbd, Select, Textarea, Tooltip } from '../components/ui'
 import { errorMessage, invoke } from '../lib/api'
 import { EARLIER_MARGIN, EARLIER_STEP, hiddenAtFirst, SHOW_ALL_EVENT, thoughtPieces } from '../lib/conversation'
+import { whenFocusIsLost } from '../lib/focus'
 import { cn } from '../lib/format'
 import { activeModelId, chosenRentalGone, useApp } from '../stores/app'
 import { chipsOf, useAttachments } from '../stores/attachments'
@@ -138,10 +139,10 @@ function TopBar() {
   const label = (text: string) => <span className="hidden min-[1840px]:inline">{text}</span>
 
   return (
-    <header className="flex h-14 shrink-0 items-center gap-1.5 min-[1100px]:gap-3 border-b border-border bg-panel px-3">
+    <header className="flex h-14 shrink-0 items-center gap-1.5 min-[1280px]:gap-3 border-b border-border bg-panel px-3">
       <Tooltip content={tip('Back to your projects')}>
         <button
-          className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-muted hover:bg-hover hover:text-text disabled:opacity-40"
+          className="flex shrink-0 items-center gap-2 rounded-lg px-2 py-1.5 text-muted hover:bg-hover hover:text-text disabled:opacity-40"
           onClick={() => void close()}
           disabled={busy}
           aria-label="Back to your projects"
@@ -150,21 +151,26 @@ function TopBar() {
           <LogoMark className="w-7" />
         </button>
       </Tooltip>
-      <div className="min-w-0">
+      <div className="min-w-[5.5rem] shrink-[8]">
         <div className="truncate text-[15px] font-semibold">{project.name}</div>
         <div className="truncate text-[11px] text-faint">{project.path}</div>
       </div>
       <ModelChip />
       <div className="flex-1" />
-      {appRunning ? (
-        <Button variant="danger" className="h-9.5 px-4 text-sm" onClick={() => void stopRun()}>
-          <Square size={14} fill="currentColor" /> Stop my app
-        </Button>
-      ) : (
-        <Button variant="primary" className="h-9.5 px-4 text-sm" onClick={() => void startRun()} disabled={running}>
-          <Play size={15} fill="currentColor" /> Run my app
-        </Button>
-      )}
+      {/* Below 1100 px the button keeps only its icon, so the project and model names have the room. */}
+      <Tooltip content={appRunning ? 'Stop my app' : 'Run my app'}>
+        <span>
+          {appRunning ? (
+            <Button variant="danger" className="h-9.5 px-4 text-sm" aria-label="Stop my app" onClick={() => void stopRun()}>
+              <Square size={14} fill="currentColor" /> <span className="max-[1099px]:hidden">Stop my app</span>
+            </Button>
+          ) : (
+            <Button variant="primary" className="h-9.5 px-4 text-sm" aria-label="Run my app" onClick={() => void startRun()} disabled={running}>
+              <Play size={15} fill="currentColor" /> <span className="max-[1099px]:hidden">Run my app</span>
+            </Button>
+          )}
+        </span>
+      </Tooltip>
       <Tooltip content={tip('Make your app into a file you can give to other people')}>
         <span>
           <Button className="h-9.5 px-3 text-sm" aria-label="Share my app" disabled={busy} onClick={() => setConfirmShare(true)}>
@@ -250,8 +256,8 @@ function TopBar() {
           <p>This can take a few minutes, and the first time I may need to download packaging tools. I'll ask before running commands, as usual.</p>
         </div>
       </Dialog>
-      <ThemeToggle />
-      <IconButton label="Settings" onClick={() => setSettingsOpen(true)}>
+      <ThemeToggle className="shrink-0" />
+      <IconButton className="shrink-0" label="Settings" onClick={() => setSettingsOpen(true)}>
         <Settings size={17} />
       </IconButton>
       <Dialog
@@ -318,6 +324,11 @@ function ModelChip() {
     status = 'Ready'
   }
 
+  // A narrow window keeps the model's name over a status that is nothing to act on; the tooltip still says it.
+  const calm = connected && !gone && !model?.cloud && !model?.rental
+  const name = id ? modelLabel(id) : 'No model'
+  const notice = gone ?? (model?.cloud ? CLOUD_NOTICE : model?.rental ? RENTAL_NOTE : undefined)
+
   const sorted = [...connection.models].sort((a, b) => Number(b.loaded) - Number(a.loaded) || a.id.localeCompare(b.id))
   return (
     <DropdownMenu
@@ -325,12 +336,12 @@ function ModelChip() {
       trigger={
         <button
           aria-label="Change the AI model"
-          title={gone ?? (model?.cloud ? CLOUD_NOTICE : model?.rental ? RENTAL_NOTE : undefined)}
+          title={notice ? `${name}. ${notice}` : `${name} (${status})`}
           className="ml-2 flex h-9 max-w-[340px] min-w-32 items-center gap-2 rounded-lg border border-border bg-panel-2 px-3 text-left transition-colors hover:border-accent/60"
         >
           {dot}
-          <span className="min-w-0 truncate text-[13px]">{id ? modelLabel(id) : 'No model'}</span>
-          <span className="max-w-[55%] shrink-0 truncate text-[11px] text-faint">{status}</span>
+          <span className="min-w-0 truncate text-[13px]">{name}</span>
+          <span className={cn('max-w-[55%] shrink-0 truncate text-[11px] text-faint', calm && 'max-[1279px]:hidden min-[1840px]:max-[2099px]:hidden')}>{status}</span>
           <ChevronDown size={13} className="shrink-0 text-faint" />
         </button>
       }
@@ -682,7 +693,7 @@ function MessageActions({ item, copyText, onEdit, onRemember }: { item: Timeline
       )}
       {canRedo && onEdit && item.kind === 'user' && (
         <>
-          <IconButton label={undoesFiles ? 'Edit and run again (undoes this task’s file changes first)' : 'Edit and run again'} onClick={onEdit}>
+          <IconButton label={undoesFiles ? 'Edit and run again (undoes this task’s file changes first)' : 'Edit and run again'} onClick={onEdit} data-edit-request>
             <Pencil size={13} />
           </IconButton>
           <IconButton label={undoesFiles ? 'Run again (undoes this task’s file changes first)' : 'Run again'} onClick={() => void redo(item.taskId)}>
@@ -747,6 +758,11 @@ function EditRequest({ item, onClose }: { item: Extract<TimelineItem, { kind: 'u
   const ref = useRef<HTMLTextAreaElement>(null)
   const redo = useWorkspace((s) => s.redo)
   const running = useBusy()
+  // Leaving without running it again: the focus goes back to the pencil that opened this.
+  const cancel = (): void => {
+    onClose()
+    setTimeout(() => document.querySelector<HTMLElement>('[data-edit-request]')?.focus(), 0)
+  }
   const task = useWorkspace((s) => s.tasks.find((t) => t.id === item.taskId))
   const undoesFiles = !!task?.files.length && !task.undone
   const stays = item.mode === 'ask' ? ' It stays a question.' : item.mode === 'plan' ? ' It stays a request for a plan.' : item.mode === 'build' ? ' It keeps the approved plan.' : ''
@@ -760,7 +776,10 @@ function EditRequest({ item, onClose }: { item: Extract<TimelineItem, { kind: 'u
   const submit = async (): Promise<void> => {
     if ((!text.trim() && !pdfCount) || running) return
     // The editor stays open when the call fails (redo shows the error), so the edited text is not lost.
-    if (await redo(item.taskId, text)) onClose()
+    if (await redo(item.taskId, text)) {
+      onClose()
+      whenFocusIsLost(() => window.dispatchEvent(new Event(FOCUS_EVENT)))
+    }
   }
   return (
     <div className="ml-auto w-[85%] space-y-2 rounded-xl border border-accent/40 bg-panel p-3">
@@ -772,7 +791,7 @@ function EditRequest({ item, onClose }: { item: Extract<TimelineItem, { kind: 'u
         onKeyDown={(e) => {
           if (e.key === 'Escape') {
             e.preventDefault() // handled here: it must not also stop a running task
-            onClose()
+            cancel()
           }
           if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) void submit()
         }}
@@ -785,7 +804,7 @@ function EditRequest({ item, onClose }: { item: Extract<TimelineItem, { kind: 'u
           {parts}
         </span>
         <div className="flex gap-2">
-          <Button size="sm" onClick={onClose}>
+          <Button size="sm" onClick={cancel}>
             Cancel
           </Button>
           <Button size="sm" variant="primary" disabled={(!text.trim() && !pdfCount) || running} onClick={() => void submit()}>
@@ -933,7 +952,7 @@ function PromptCard() {
         {helping && others.length > 0 && (
           <div className="mt-3 space-y-2">
             <div className="text-[13px] text-muted">Another model carries on this task from here. Your model setting stays as it is: the next task uses it again.</div>
-            <Select aria-label="Model to get help from" value={helper} onChange={(e) => setHelper(e.target.value)} className="h-10 text-sm">
+            <Select autoFocus aria-label="Model to get help from" value={helper} onChange={(e) => setHelper(e.target.value)} className="h-10 text-sm">
               <option value="">Choose a model</option>
               {others.map((m) => (
                 <option key={m.id} value={m.id}>
@@ -1168,7 +1187,7 @@ function Composer() {
       )}
       <div
         className={cn(
-          'rounded-xl border bg-panel p-2 transition-colors focus-within:border-accent',
+          'rounded-xl border bg-panel p-2 transition-colors focus-within:border-accent focus-within:ring-1 focus-within:ring-accent',
           answering ? 'border-accent/60' : 'border-border',
           dragging && 'border-accent ring-1 ring-accent/40'
         )}
@@ -1223,7 +1242,7 @@ function Composer() {
         />
         {/* In a narrow window the buttons move to a second line rather than past the edge. */}
         <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 px-1">
-          <div className={cn('flex flex-1 items-center gap-1', starting || toQueue ? 'min-w-40' : 'min-w-9')}>
+          <div className={cn('flex flex-auto items-center gap-1', starting || toQueue ? 'min-w-40' : 'min-w-9')}>
             <IconButton label="Attach PDFs and pictures" disabled={!canAttach || chips.length >= MAX_PDFS_PER_MESSAGE + MAX_IMAGES_PER_MESSAGE} onClick={() => void pickPdfs()}>
               <Paperclip size={16} />
             </IconButton>
@@ -1240,7 +1259,7 @@ function Composer() {
                 </div>
               </Tooltip>
             )}
-            <span className="min-w-0 truncate text-[11px] text-faint">
+            <span className="min-w-0 text-[11px] text-faint">
               {reviewing ? (
                 'Send waits for the second look.'
               ) : toQueue ? null : noting ? (

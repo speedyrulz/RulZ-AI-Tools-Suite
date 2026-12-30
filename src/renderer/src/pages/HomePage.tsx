@@ -87,9 +87,9 @@ export function HomePage({
           <div className="flex min-w-0 flex-1 items-center gap-6">
             <img src={LOGOS[theme].logo} alt="RulZ" className="h-11 shrink-0 drop-shadow-[0_8px_30px_rgb(237_0_13/0.35)]" draggable={false} />
             <div className="min-w-0">
-              <div className="font-[family-name:var(--font-display)] text-[12px] font-semibold tracking-[0.42em] text-accent-text uppercase">
+              <h1 className="font-[family-name:var(--font-display)] text-[12px] font-semibold tracking-[0.42em] text-accent-text uppercase">
                 AI Tools Suite
-              </div>
+              </h1>
               <p className="mt-1 text-[14px] leading-snug text-muted">
                 Local AI and media tools for Windows. Install, update and launch every app from one place.
               </p>
@@ -332,7 +332,7 @@ function Movable({
       }}
       onDragEnd={onDragEnd}
       onKeyDown={key}
-      className={cn('group/move relative flex flex-col [&>[data-app-id]]:flex-1 [&>[data-tile]]:flex-1', dragging && 'opacity-50')}
+      className={cn('group/move relative flex flex-col [&>[data-card]]:flex-1 [&>[data-tile]]:flex-1', dragging && 'opacity-50')}
     >
       {children}
       <span
@@ -393,7 +393,7 @@ function Count({ active, count }: { active: boolean; count: number }) {
     <span
       className={cn(
         'min-w-5 rounded-full px-1.5 text-center text-[11.5px] leading-5 tabular-nums',
-        active ? 'bg-white/20' : 'bg-subtle'
+        active ? 'bg-black/20' : 'bg-subtle'
       )}
     >
       {count}

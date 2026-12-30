@@ -101,7 +101,7 @@ class PhotosPage(QWidget):
         top.addWidget(self.count, 0, Qt.AlignBottom)
         top.addStretch(1)
         self.search = QLineEdit()
-        self.search.setPlaceholderText("Search people, expressions & AI tags, e.g. “Mom smiling, Dad”")
+        self.search.setPlaceholderText("Search people and AI tags")
         self.search.setToolTip("Words in one group describe one face; separate groups with commas.\n"
                                "Examples:  smiling   ·   Mom facing left   ·   Mom smiling, Dad   ·   looking down\n"
                                "Dates:  2019   ·   june 2019   ·   Mom 2010-2014   ·   on this day\n"

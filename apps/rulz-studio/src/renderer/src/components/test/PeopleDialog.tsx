@@ -22,6 +22,7 @@ function PathList({
   empty: string
 }) {
   const pick = useLikeness((s) => s.pick)
+  const addButton = useRef<HTMLButtonElement>(null)
   const add = async (kind: 'files' | 'folder'): Promise<void> => {
     const picked = await pick(kind)
     if (picked.length > 0) onChange(addPaths(paths, picked))
@@ -38,7 +39,11 @@ function PathList({
               type="button"
               aria-label={`Remove ${pathName(p)}`}
               className="shrink-0 rounded-md p-1 text-faint hover:bg-hover hover:text-text"
-              onClick={() => onChange(paths.filter((x) => x !== p))}
+              onClick={() => {
+                onChange(paths.filter((x) => x !== p))
+                // this button goes away with its photo
+                addButton.current?.focus()
+              }}
             >
               <X size={14} />
             </button>
@@ -47,7 +52,7 @@ function PathList({
         {paths.length === 0 && <li className="text-xs text-faint">{empty}</li>}
       </ul>
       <div className="flex flex-wrap gap-2">
-        <Button size="sm" onClick={() => void add('files')}>
+        <Button ref={addButton} size="sm" onClick={() => void add('files')}>
           <ImagePlus size={14} />
           {addFiles}
         </Button>
@@ -117,7 +122,7 @@ export function PeopleBody({ dirtyRef }: { dirtyRef?: MutableRefObject<boolean> 
       <p className="text-xs text-muted">{REFERENCE_HELP}</p>
       <div className="grid gap-5 md:grid-cols-[220px_1fr]">
         <div className="space-y-2">
-          <Button size="sm" className="w-full" onClick={() => ask(dirty, () => choose(''))}>
+          <Button autoFocus size="sm" className="w-full" onClick={() => ask(dirty, () => choose(''))}>
             <Plus size={14} />
             New person
           </Button>

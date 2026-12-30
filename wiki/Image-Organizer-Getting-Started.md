@@ -56,6 +56,7 @@ With the launcher, click **Update** on the app's card. Without it, unzip the new
 | `Ctrl+Shift+L` | Switch dark / light |
 | `Ctrl` + mouse wheel | Zoom the photo grid |
 | `Ctrl+A`, `Esc` | Select all, clear selection |
+| `Esc` or `Alt+Left` | Go back from a person, an album, a place, Unsorted faces or Duplicates (`Esc` clears a selection first) |
 | `Shift` + click | Select a range |
 | In a grid: arrow keys, `Home` / `End`, `Page Up` / `Page Down` | Move between photos or people |
 | In a grid: `Enter`, `Space`, `Shift` + arrows | Open, select or unselect, extend the selection |

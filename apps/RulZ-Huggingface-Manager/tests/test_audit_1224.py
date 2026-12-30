@@ -88,7 +88,7 @@ def test_sync_down_refuses_names_windows_cannot_store(monkeypatch, tmp_path, win
     plan = planned(('download', 'ok.bin'), ('download', 'model:v1.bin'), ('skip', 'run.'), ('delete', 'old.'))
     fs, _ = bucket(monkeypatch, plan)
     if windows:
-        with pytest.raises(ValueError, match=r'1 file\(s\) of 2 .*model:v1\.bin'):
+        with pytest.raises(ValueError, match=r'1 of 2 files .*model:v1\.bin'):
             fs.sync(str(tmp_path), '', 'down', False, None, None)
     else:
         assert fs.sync(str(tmp_path), '', 'down', False, None, None) is plan
@@ -199,6 +199,10 @@ def cannot_write(monkeypatch):
 def test_a_token_that_cannot_be_saved_says_so(monkeypatch, notes, button, typed, kept):
     page = Page(monkeypatch, '/t-nosave')
     config.get().token = 'hf_old'
+
+    async def yes(*args, **kw):  # removing the token asks first
+        return True
+    monkeypatch.setattr(settings_page, 'confirm', yes)
 
     async def main():
         await page.open(settings_page.settings_page)

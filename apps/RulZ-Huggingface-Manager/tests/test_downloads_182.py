@@ -235,7 +235,7 @@ def test_b5_nothing_written_while_an_old_file_sits_there_is_an_error(fake_hub, t
     dest = tmp_path / 'out'
     dest.mkdir()
     (dest / 'a.bin').write_bytes(b'old-and-longer')  # different size than the 3 bytes at the sha
-    with pytest.raises(Exception, match=r'2 of 2 file\(s\) were not downloaded \(first: a\.bin\)'):
+    with pytest.raises(Exception, match=r'2 of 2 files were not downloaded \(first: a\.bin\)'):
         _fs().download([hub.Entry('a.bin', False, size=3), hub.Entry('b.bin', False, size=5)], dest)
     assert _downloads(fake)  # it did try
 
@@ -274,7 +274,7 @@ def test_b5_single_file_uses_the_sha_and_is_checked(fake_hub, tmp_path):
     assert _fs().download([hub.Entry('a.bin', False, size=3)], dest) == dest
     assert _downloads(fake) == [('hf_hub_download', 'a.bin', 'abc123')]
     fake2 = fake_hub({'a.bin': 3}, writes=False)
-    with pytest.raises(Exception, match=r'1 of 1 file\(s\) were not downloaded'):
+    with pytest.raises(Exception, match=r'1 of 1 file was not downloaded'):
         _fs().download([hub.Entry('a.bin', False, size=3)], tmp_path / 'out2')
     assert fake2.calls
 
@@ -303,7 +303,7 @@ def test_b23_download_refuses_bad_names_before_downloading(fake_hub, tmp_path, m
     with pytest.raises(Exception, match=r'bad\.') as ei:
         _fs().download([hub.Entry('ok.bin', False, size=3), hub.Entry('bad.', False, size=2),
                         hub.Entry('also?.bin', False, size=1)], tmp_path / 'out')
-    assert '2 file(s)' in str(ei.value)
+    assert '2 of 3 files' in str(ei.value)
     assert not _downloads(fake)
 
 
@@ -472,7 +472,7 @@ def test_b22_bucket_to_bucket_copy_refuses_missing_hashes(monkeypatch):
         batch_bucket_files=lambda *a, **k: calls.append((a, k))))
     fs = hub.BucketFS('bucket', 'u/src')
     entries = [hub.Entry('a.bin', False, size=1, xet_hash='h1'), hub.Entry('b.bin', False, size=1, xet_hash=None)]
-    with pytest.raises(ValueError, match=r'Missing content hash for 1 file\(s\); refresh and try again\.'):
+    with pytest.raises(ValueError, match=r'Missing content hash for 1 file; refresh and try again\.'):
         fs.copy_to(entries, 'bucket', 'u/dst', '')
     assert not calls
 

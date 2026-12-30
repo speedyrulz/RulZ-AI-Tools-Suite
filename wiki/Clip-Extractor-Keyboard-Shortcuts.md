@@ -53,6 +53,8 @@ With Fixed length on, Page Up / Page Down and Shift+X move the clip box instead.
 | Rotate 90° clockwise | R |
 | Flip horizontally | F |
 | Toggle crop box | C |
+| Move the crop box (focus on the video) | Alt+arrows |
+| Resize the crop box (focus on the video) | Alt+Shift+arrows |
 | Match colour to reference photo | B |
 | Distortion repair window | D |
 | Show or hide the [sound waveform](Clip-Extractor-Sound-Waveform) | W |

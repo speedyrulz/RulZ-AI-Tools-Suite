@@ -17,7 +17,7 @@ import {
 } from './useGpus'
 
 function Missing({ what }: { what: string }) {
-  return <p className="gp-note"><I.Info className="rz-icon" aria-hidden />{what} is not available here.</p>
+  return <p className="gp-note"><I.Info className="rz-icon" aria-hidden /><span>{what} is not available here.</span></p>
 }
 
 // ---------------------------------------------------------------- spend
@@ -82,7 +82,7 @@ export function SpendPanel({ acct, onAcct }: { acct: AccountAnswer | null; onAcc
         <Stat label="Lasts about" value={hoursText(hours) || '-'} sub={perH != null ? `at ${perHour(perH)}` : undefined} />
         <Stat label="Billing now" value={perHour(perH)} sub={acct?.burn?.running != null ? `${acct.burn.running} running, ${acct.burn.stopped ?? 0} stopped` : undefined} />
       </dl>
-      {notes.map((n) => <p key={n.id} className="gp-note gp-note--warn" role="status"><I.Warn className="rz-icon" aria-hidden />{n.text}</p>)}
+      {notes.map((n) => <p key={n.id} className="gp-note gp-note--warn" role="status"><I.Warn className="rz-icon" aria-hidden /><span>{n.text}</span></p>)}
       {alerts.map((a) => (
         <p key={`${a.id}-${a.at}`} className="gp-note gp-note--warn" role="alert"><I.Warn className="rz-icon" aria-hidden /><span>{a.text}</span>
           <button type="button" className="rz-btn rz-btn--ghost rz-btn--sm" onClick={() => dismissAlert(a.id as number).then(onAcct, (e: unknown) => toast(errorText(e), 'error'))}>Dismiss</button></p>

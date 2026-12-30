@@ -358,7 +358,7 @@ function ChoiceRow({
                         <span className="truncate text-text" title={extra.path}>
                           {extra.name}
                         </span>
-                        <Badge tone="neutral" className="h-5 px-2 text-[10.5px]">
+                        <Badge tone="neutral" className="h-5 px-2">
                           {kindLabel}
                         </Badge>
                         {suggested && <span className="text-[11px] text-faint">Suggested</span>}

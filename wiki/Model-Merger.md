@@ -776,6 +776,13 @@ Notes on the app's own server: GPU numbers, custom node packs, memory, extra opt
 
 ## Recent versions
 
+- **0.38.3:** On the Queue page the keyboard focus is no longer lost after **Start queue**, **Keep going**, **Pause after this
+  job** or **Clear finished**. Results says on screen why **Render again** is off.
+- **0.38.2:** Fixes from an audit of the screens. A running job no longer shows 100% before it is done, and an empty form no
+  longer opens with red error text. Results says on screen why a button is off. The keyboard focus stays in the list
+  after you move or remove a queue, history or LoRA row, and each page opens at the top. Screen readers hear which model
+  is picked and what each list button acts on. Green text in the light theme and red buttons under the mouse in the dark
+  theme are easier to read.
 - **0.38.1:** The quantize engine is now Model Quantization Optimizer 0.7.2. It accepts a model or file address with spaces,
   a line end or quotes around it, as left by a copy and paste. Measuring and building are unchanged.
 - **0.38.0:** Quantize has a third format, **w6a8** (6 bits per weight): about 39% of bf16, close to int8 in quality. Use it

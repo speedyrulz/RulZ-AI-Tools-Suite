@@ -49,7 +49,7 @@
   --muted: #a3a3ab;
   --faint: #82828c;
   --accent: #ed000d;
-  --accent-hover: #ff2633;
+  --accent-hover: #cd010c;
   --accent-soft: rgb(237 0 13 / 0.13);
   --accent-fg: #ffffff;
   --danger: #ff5a5f;
@@ -168,6 +168,9 @@ select {
 }
 .md > :first-child {
   margin-top: 0;
+}
+.md > :last-child {
+  margin-bottom: 0;
 }
 .md p,
 .md ul,
@@ -318,7 +321,7 @@ select {
 .hljs-selector-tag,
 .hljs-literal,
 .hljs-doctag {
-  color: #c026d3;
+  color: #a21caf;
 }
 .hljs-string,
 .hljs-regexp,
@@ -397,3 +400,12 @@ select {
   background: color-mix(in srgb, var(--danger) 14%, transparent);
 }
 
+
+/* sonner's light colours for coloured messages are under 4.5:1: the words take the text colours. `html` makes this win
+   over sonner's own rule, which is added to the page later. */
+html [data-sonner-toaster][data-sonner-theme='light'] {
+  --success-text: var(--ok-text);
+  --info-text: var(--body);
+  --warning-text: var(--warn-text);
+  --error-text: var(--danger-text);
+}

@@ -15,7 +15,8 @@ from .. import clustering
 from ..db import Database
 from . import dialogs, theme
 from .bgquery import BackgroundQuery
-from .common import SelectionBar, Segmented, button, face_image, label, menu_action, plural, show_menu
+from .common import (SelectionBar, Segmented, alt_left_goes_back, back_key, button, face_image, label, menu_action,
+                     plural, show_menu)
 from .tilegrid import Section, Tile, TileGrid
 
 UNSORTED, NOT_FACES = range(2)  # the two views
@@ -99,6 +100,7 @@ class UnsortedPage(QWidget):
         self.back_btn.setToolTip("Back to People")
         self.back_btn.setAccessibleName("Back to People")
         self.back_btn.clicked.connect(lambda: self.owner.back())
+        alt_left_goes_back(self, lambda: self.owner.back())
         head.addWidget(self.back_btn)
         head.addWidget(label("Unsorted faces", "PageTitle"))
         self.count = label("", "Muted")
@@ -198,6 +200,10 @@ class UnsortedPage(QWidget):
         super().hideEvent(e)
         if not e.spontaneous():  # not a minimized window: the work goes on there
             self.stop()
+
+    def keyPressEvent(self, e):
+        if not back_key(self, e, self.owner.back):
+            super().keyPressEvent(e)
 
     def showEvent(self, e):
         super().showEvent(e)

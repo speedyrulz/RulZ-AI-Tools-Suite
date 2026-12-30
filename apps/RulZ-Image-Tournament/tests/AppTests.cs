@@ -62,6 +62,7 @@ static partial class AppTests
             SameDecodedPixels, LoadedAsBefore, FirstPageOnly, LoadMemory, WicDecoding, PicturesDrawnOnce, DrawnAhead, DrawnAheadInTheWindow, PreloadsWithinBudget, FastDrawing, SavedWhilePlaying, ResumedPairReady, MissingInOrder, NoRepeatedLayout, LogoLoadedOnce, SettingsWrittenOnChange, UndoStopsAtDeleted, OldLookFonts, Recycling, FolderDialog,
             ClosedBeforeShown, DismissedResume, UnpluggedDrive, LoserAlreadyGone, MoveToAnotherDrive, UndoDuringAScan, SendNoteCleared, ChampionFileGone, ExplorerByFullPath, ErrorTexts,
             ResumeSaysWhatNoDoes, LoserListByKeys, OldLookNames, SubfoldersHint, ChooseLookByKeys, ImageAreaFocus,
+            TabStaysInPanel, HelpScrollsByKeys, OneMatch, OneMatchToResume, NewLookFolderBoxName, ImageMenuByKeys, LongNoticeByKeys, MenusHighlightToTheirEdge,
             LaunchBat, LaunchBatFailedBuild, UninstallBat, InstallBat, InstallBatOtherAlphabet, BuildInBrackets })
         {
             _errors.Clear();

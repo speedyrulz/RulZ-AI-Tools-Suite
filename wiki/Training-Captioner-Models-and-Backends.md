@@ -51,7 +51,7 @@ llama-server.exe -m <model> --mmproj <mmproj> -ngl 99 -c <context x slots> -np <
 
 With **Disable thinking** unticked, `--reasoning off` becomes `--reasoning-budget <Thinking limit>`. Servers only listen on `127.0.0.1` (your own machine). The command line for each server is printed at the top of **View ▸ Log** (API keys and tokens in the extra args show as `***`).
 
-The servers start the first time you caption, then **stay loaded** so later batches start instantly. They are restarted automatically if you change any model, GPU or thinking setting, and stopped when you choose **Server ▸ Stop Servers** or close the app. **Server ▸ Start Servers** loads them in advance. While a job is running on them, *Start Servers* is unavailable and *Stop Servers* asks before stopping the job and the servers. They also close if the app crashes.
+The servers start the first time you caption, then **stay loaded** so later batches start instantly. They are restarted automatically if you change any model, GPU or thinking setting, and stopped when you choose **Server ▸ Stop servers** or close the app. **Server ▸ Start servers** loads them in advance. While a job is running on them, *Start servers* is unavailable and *Stop servers* asks before stopping the job and the servers. They also close if the app crashes.
 
 ### Thinking models
 
@@ -62,7 +62,7 @@ Many recent models "think" before answering. For captioning that wastes time and
 
 ## Using an external server
 
-Choose **External OpenAI-compatible server(s)** and fill in:
+Choose **External OpenAI-compatible servers** and fill in:
 
 - **Endpoint URLs**: one base URL per line, e.g. `http://127.0.0.1:1234/v1`
   - `/v1` is added unless the address ends in a version of its own. Addresses such as `…/api/v3` or `…/v1beta/openai` are used as they are (since 2.8.4).

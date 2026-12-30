@@ -27,6 +27,14 @@ th { color:var(--dim); font-weight:600; border-top:0; }
 .mono { font-family:ui-monospace,Consolas,monospace; font-size:12.5px; word-break:break-all; }
 pre { background:#0f1115; border:1px solid var(--line); border-radius:6px; padding:10px; overflow:auto; max-height:320px; }
 .hidden { display:none; }
+.scroll { overflow-x:auto; }
+/* A narrow window: each model is a block, so its two lists keep their width. */
+@media (max-width:700px) {
+  #models thead { display:none; }
+  #models tr, #models td { display:block; }
+  #models tr { border-top:1px solid var(--line); padding:4px 0; }
+  #models td { border-top:0; padding:4px 0; }
+}
 </style>
 </head>
 <body>
@@ -38,17 +46,17 @@ pre { background:#0f1115; border:1px solid var(--line); border-radius:6px; paddi
     <h2>1. Hugging Face account and ComfyUI</h2>
     <div class="row">
       <label for="token">HF token (optional)</label>
-      <input type="password" id="token" class="w" placeholder="empty = use the token from hf auth login" autocomplete="off">
-      <label><input type="checkbox" id="remember"> remember token (stored in this browser's local storage, unencrypted)</label>
+      <input type="password" id="token" class="w" placeholder="Empty = your hf auth login" autocomplete="off">
+      <label><input type="checkbox" id="remember"> Remember token (stored in this browser's local storage, unencrypted)</label>
       <button class="sec" id="btnWho">Check login</button>
-      <span id="who" class="dim"></span>
+      <span role="status" id="who" class="dim"></span>
     </div>
     <div class="row">
       <label for="comfy">ComfyUI folder</label>
       <input type="text" id="comfy" class="w" style="width:460px" spellcheck="false">
       <button class="sec" id="btnFind" title="Looks in C:\ai\ComfyUI, your home folder and the ComfyUI folders of the RulZ ComfyUI Launcher, which are inside WSL (this can start WSL)">Find</button>
       <select id="comfyFound" class="hidden" aria-label="ComfyUI folders found"></select>
-      <span id="comfyMsg" class="dim">models and custom nodes are read from here (read only)</span>
+      <span role="status" id="comfyMsg" class="dim">Models and custom nodes are read from here (read only)</span>
     </div>
   </section>
 
@@ -58,9 +66,9 @@ pre { background:#0f1115; border:1px solid var(--line); border-radius:6px; paddi
       <input type="file" id="file" aria-label="Workflow file" accept=".json,application/json">
       <label for="bucket">Bucket name</label>
       <input type="text" id="bucket" placeholder="my-workflow-bucket">
-      <label><input type="checkbox" id="pin" checked> pin custom node versions</label>
+      <label><input type="checkbox" id="pin" checked> Pin custom node versions</label>
       <button id="btnAnalyze">Analyze workflow</button>
-      <span id="status" class="dim"></span>
+      <span role="status" id="status" class="dim"></span>
     </div>
   </section>
 
@@ -68,26 +76,26 @@ pre { background:#0f1115; border:1px solid var(--line); border-radius:6px; paddi
     <section>
       <h2>3. Models</h2>
       <div class="dim" style="margin-bottom:8px">Auto-selected only when the filename matches exactly and the size equals your local file (or the workflow embeds the URL). Check every row.</div>
-      <table id="models"><thead><tr><th>Model</th><th>Folder</th><th>Source</th><th></th></tr></thead><tbody></tbody></table>
+      <div class="scroll"><table id="models"><thead><tr><th>Model</th><th>Folder</th><th>Source</th><th></th></tr></thead><tbody></tbody></table></div>
     </section>
     <section>
       <h2>4. Custom node packs</h2>
-      <table id="packs"><thead><tr><th>Use</th><th>Pack</th><th>Repository</th><th>Commit</th><th>Nodes</th></tr></thead><tbody></tbody></table>
+      <div class="scroll"><table id="packs"><thead><tr><th>Use</th><th>Pack</th><th>Repository</th><th>Commit</th><th>Nodes</th></tr></thead><tbody></tbody></table></div>
     </section>
     <section>
       <h2>5. Plan and build</h2>
       <div class="row">
         <button class="sec" id="btnPlan">Show plan (dry run)</button>
         <button id="btnBuild" disabled>Build bucket</button>
-        <span id="planStatus" class="dim">Press Show plan first: Build writes exactly what the plan lists.</span>
+        <span role="status" id="planStatus" class="dim">Press Show plan first: Build writes exactly what the plan lists.</span>
       </div>
       <div id="plan"></div>
     </section>
   </div>
   <section id="jobBox" class="hidden">
     <h2>Build progress</h2>
-    <div id="jobSummary"></div>
-    <table id="jobItems"><thead><tr><th>Destination</th><th>Size</th><th>Status</th></tr></thead><tbody></tbody></table>
+    <div role="status" id="jobSummary"></div>
+    <div class="scroll"><table id="jobItems"><thead><tr><th>Destination</th><th>Size</th><th>Status</th></tr></thead><tbody></tbody></table></div>
     <pre id="jobLog"></pre>
   </section>
 </main>
@@ -129,6 +137,22 @@ function fmt(n) {
   while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
   return n.toFixed(i ? 1 : 0) + ' ' + u[i];
 }
+const count = (n, what) => `${n} ${what}${n === 1 ? '' : 's'}`;
+// Where a value came from, in words (the server sends short ids).
+const FOLDER_FROM = { properties: 'Set in the workflow', loader: 'From the loader node', local: 'Where your copy is',
+  project: 'From the H3 project', 'node settings': "From the node's settings", unknown: 'Not known: choose one' };
+const REPO_FROM = { aux_id: 'Named in the workflow', registry: 'Found in the Comfy registry',
+  'manager-map': 'Found in the ComfyUI-Manager list', 'local-git': "From your ComfyUI's copy" };
+const COMMIT_FROM = { workflow: 'from the workflow', local: 'from your copy' };
+const SOURCE_FROM = { 'workflow-url': 'link in the workflow', manager: 'ComfyUI-Manager list', search: 'found by search' };
+// A disabled button drops the focus. Give it back if it was there and nothing else has taken it.
+let moves = 0;
+document.querySelector('main').addEventListener('focusin', () => { moves++; });
+function busy(btn) {
+  const had = document.activeElement === btn, before = moves;
+  btn.disabled = true;
+  return () => { btn.disabled = false; if (had && moves === before && document.activeElement === document.body) btn.focus({ preventScroll: true }); };
+}
 function headers() {
   const h = { 'Content-Type': 'application/json' };
   const t = $('token').value.trim();
@@ -136,9 +160,11 @@ function headers() {
   return h;
 }
 async function api(path, body) {
-  const r = await fetch(path, body === undefined ? { headers: headers() } : { method: 'POST', headers: headers(), body: JSON.stringify(body) });
+  let r;
+  try { r = await fetch(path, body === undefined ? { headers: headers() } : { method: 'POST', headers: headers(), body: JSON.stringify(body) }); }
+  catch (e) { throw new Error('The app is not reachable. Start it again.'); }
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) { const e = new Error(typeof j.detail === 'string' ? j.detail : JSON.stringify(j.detail || j)); e.status = r.status; throw e; }
+  if (!r.ok) { const e = new Error(typeof j.detail === 'string' ? j.detail : `The app answered with error ${r.status}. See the app window for details.`); e.status = r.status; throw e; }
   return j;
 }
 
@@ -159,11 +185,11 @@ $('token').onchange = () => { saveToken(); who(); };
 
 async function who() {
   const turn = ++whoTurn;
-  $('who').className = 'dim'; $('who').textContent = 'checking...';
+  $('who').className = 'dim'; $('who').textContent = 'Checking...';
   try {
     const w = await api('/api/whoami');
     if (turn !== whoTurn) return;
-    $('who').className = 'ok'; $('who').textContent = 'logged in as ' + w.name;
+    $('who').className = 'ok'; $('who').textContent = 'Logged in as ' + w.name;
     return w;
   } catch (e) { if (turn !== whoTurn) return; $('who').className = 'err'; $('who').textContent = e.message; }
 }
@@ -173,7 +199,7 @@ who();
 
 $('btnFind').onclick = async () => {
   const sel = $('comfyFound');
-  $('btnFind').disabled = true; $('comfyMsg').className = 'dim'; $('comfyMsg').textContent = 'looking (WSL can take a few seconds to start)...';
+  const done = busy($('btnFind')); $('comfyMsg').className = 'dim'; $('comfyMsg').textContent = 'Looking (WSL can take a few seconds to start)...';
   try {
     const r = await api('/api/comfy-folders', {});
     sel.innerHTML = ''; sel.classList.toggle('hidden', !r.folders.length);
@@ -183,9 +209,9 @@ $('btnFind').onclick = async () => {
     if (match) sel.value = match.path;
     else if (r.folders.length) { $('comfy').value = r.folders[0].path; resetAll(); }
     $('comfyMsg').className = r.folders.length ? 'dim' : 'warn';
-    $('comfyMsg').textContent = r.folders.length ? `found ${r.folders.length}; pick one in the list or type a folder` : 'no ComfyUI folder found; type its folder';
+    $('comfyMsg').textContent = r.folders.length ? `Found ${r.folders.length}; pick one in the list or type a folder` : 'No ComfyUI folder found; type its folder';
   } catch (e) { $('comfyMsg').className = 'err'; $('comfyMsg').textContent = e.message; }
-  $('btnFind').disabled = false;
+  done();
 };
 $('comfyFound').onchange = () => { $('comfy').value = $('comfyFound').value; resetAll(); };
 $('comfy').onchange = resetAll;
@@ -194,25 +220,25 @@ $('file').onchange = async () => {
   resetAll();
   const f = $('file').files[0]; if (!f) return;
   state.filename = f.name;
-  try { state.text = await f.text(); JSON.parse(state.text); } catch (e) { state.text = null; $('status').className = 'err'; $('status').textContent = 'not valid JSON'; return; }
+  try { state.text = await f.text(); JSON.parse(state.text); } catch (e) { state.text = null; $('status').className = 'err'; $('status').textContent = 'This file is not valid JSON.'; return; }
   if (!$('bucket').value) $('bucket').value = f.name.replace(/\.json$/i, '').toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60);
 };
 
 $('btnAnalyze').onclick = async () => {
-  if (!state.text) { $('status').className = 'err'; $('status').textContent = 'choose a workflow file first'; return; }
-  resetAll(); const turn = analysisTurn; $('btnAnalyze').disabled = true; $('status').className = 'dim'; $('status').textContent = 'analyzing (searching Hugging Face, can take a minute)...';
+  if (!state.text) { $('status').className = 'err'; $('status').textContent = 'Choose a workflow file first.'; return; }
+  resetAll(); const turn = analysisTurn, done = busy($('btnAnalyze')); $('status').className = 'dim'; $('status').textContent = 'Analyzing (searching Hugging Face, can take a minute)...';
   try {
     const r = await api('/api/analyze', { workflow_text: state.text, filename: state.filename, comfy_dir: $('comfy').value.trim() || null });
     if (turn !== analysisTurn) return;
     state.aid = r.analysis_id; state.an = r.analysis; state.sel = r.selection;
-    $('status').textContent = `${r.analysis.models.length} models, ${r.analysis.packs.length} custom node packs`;
+    $('status').textContent = `${count(r.analysis.models.length, 'model')}, ${count(r.analysis.packs.length, 'custom node pack')}`;
     render(); $('result').classList.remove('hidden');
   } catch (e) { if (turn !== analysisTurn) return; $('status').className = 'err'; $('status').textContent = e.message; }
-  $('btnAnalyze').disabled = false;
+  done();
 };
 
 function candLabel(c) {
-  return `${c.repo} / ${c.path}  (${fmt(c.size)}${c.exact ? '' : ', different name'}${c.size_match ? ', size matches' : ''}, ${c.downloads || 0} downloads${c.gated ? ', GATED' : (c.gated === null ? ', gated status unknown' : '')}, ${c.source})`;
+  return `${c.repo} / ${c.path}  (${fmt(c.size)}${c.exact ? '' : ', different name'}${c.size_match ? ', size matches' : ''}, ${count(c.downloads || 0, 'download')}${c.gated ? ', GATED' : (c.gated === null ? ', gated status unknown' : '')}, ${SOURCE_FROM[c.source] || c.source})`;
 }
 
 function render() {
@@ -224,24 +250,25 @@ function render() {
     if (m.folder && !folders.includes(m.folder)) folders.push(m.folder);
     folder.append(el('option', { value: '', textContent: '(choose)' }));
     for (const f of folders) folder.append(el('option', { value: f, textContent: f, selected: f === (s.folder || m.folder) }));
-    const choice = el('select', { ariaLabel: `Source for ${m.name}`, style: 'max-width:520px' });
+    const choice = el('select', { ariaLabel: `Source for ${m.name}`, style: 'width:100%;max-width:520px' });
     m.candidates.forEach((c, i) => choice.append(el('option', { value: 'hf:' + i, textContent: 'HF: ' + candLabel(c) })));
     if (m.local_path) choice.append(el('option', { value: 'local', textContent: `Upload from local (${fmt(m.local_size)})` }));
     choice.append(el('option', { value: 'skip', textContent: 'Skip (not in bucket)' }));
     choice.value = s.kind === 'hf' ? 'hf:' + s.candidate : s.kind;
+    const picked = el('div', { class: 'mono dim' });   // the list cuts a long line off
     const ackKey = c => `${c.repo}:${c.path}@${c.revision || ''}`;
     const ack = el('input', { type: 'checkbox', checked: false, onchange: () => { s.ack = ack.checked ? ackKey(m.candidates[s.candidate]) : null; } });
-    const ackBox = el('label', { class: 'warn' }, ack, ' gated (or gated status unknown): I checked the licence for THIS source, allow copy into a public bucket');
+    const ackBox = el('label', { class: 'warn' }, ack, ' Gated (or gated status unknown): I checked the licence for THIS source, allow copy into a public bucket');
     const verify = el('button', { class: 'sec', textContent: 'Verify SHA256', ariaLabel: `Verify SHA256 of ${m.name}` });
-    const vres = el('span', { class: 'dim' });
+    const vres = el('span', { class: 'dim', role: 'status' });
     verify.onclick = async () => {
-      vres.className = 'dim'; vres.textContent = 'hashing local file...'; verify.disabled = true;
+      const done = busy(verify); vres.className = 'dim'; vres.textContent = 'Hashing local file...';
       try {
         const v = await api('/api/verify', { analysis_id: state.aid, model_id: m.id, candidate: +choice.value.split(':')[1] });
         vres.className = v.match ? 'ok' : (v.match === false ? 'err' : 'warn');
-        vres.textContent = v.match ? 'identical' : (v.match === false ? 'DIFFERENT' : 'repo file has no sha256');
+        vres.textContent = v.match ? 'Identical' : (v.match === false ? 'Different' : 'The online file has no SHA256 to compare');
       } catch (e) { vres.className = 'err'; vres.textContent = e.message; }
-      verify.disabled = false;
+      done();
     };
     const sync = () => {
       const v = choice.value;
@@ -251,15 +278,16 @@ function render() {
       ackBox.classList.toggle('hidden', !(c && c.gated !== false));
       verify.classList.toggle('hidden', !(c && m.local_path));
       vres.textContent = '';
+      picked.textContent = c ? candLabel(c) : '';
     };
     choice.onchange = sync;
     // A local file from another place than the workflow names is a guess: say which file it is.
     const elsewhere = m.local_path && !m.local_path.replace(/\\/g, '/').endsWith(`/${m.folder}/${m.name}`) ? ': ' + m.local_path : '';
     const tr = el('tr', {},
-      el('td', { class: 'mono' }, m.name, el('div', { class: 'dim' }, 'used by ' + m.nodes.join(', '),
-        m.url ? ' | url in workflow' : '', m.local_path ? ` | local ${fmt(m.local_size)}${elsewhere}` : ' | not found locally')),
-      el('td', {}, folder, el('div', { class: 'dim' }, m.folder_source)),
-      el('td', {}, choice, m.error ? el('div', { class: 'err' }, m.error) : null, el('div', {}, ackBox)),
+      el('td', { class: 'mono' }, m.name, el('div', { class: 'dim' }, 'Used by ' + m.nodes.join(', '),
+        m.url ? ' | URL in workflow' : '', m.local_path ? ` | local ${fmt(m.local_size)}${elsewhere}` : ' | not found locally')),
+      el('td', {}, folder, el('div', { class: 'dim' }, FOLDER_FROM[m.folder_source] || '')),
+      el('td', {}, choice, picked, m.error ? el('div', { class: 'err' }, m.error) : null, el('div', {}, ackBox)),
       el('td', {}, verify, ' ', vres));
     tb.append(tr); sync();
   }
@@ -268,11 +296,11 @@ function render() {
     const s = state.sel.packs[p.id];
     const cb = el('input', { type: 'checkbox', ariaLabel: `Use ${p.name}`, checked: s.include, onchange: () => { s.include = cb.checked; } });
     let repo;
-    if (p.repo) repo = el('span', { class: 'mono' }, p.repo, el('div', { class: 'dim' }, 'resolved by ' + p.resolved_by));
-    else if (p.local_only) repo = el('span', { class: 'warn' }, 'no git remote: local folder will be uploaded to the bucket');
-    else repo = el('span', { class: 'err' }, 'not found: ' + p.warnings.join(' '));
+    if (p.repo) repo = el('span', { class: 'mono' }, p.repo, el('div', { class: 'dim' }, REPO_FROM[p.resolved_by] || ''));
+    else if (p.local_only) repo = el('span', { class: 'warn' }, 'No git remote: local folder will be uploaded to the bucket');
+    else repo = el('span', { class: 'err' }, 'Not found: ' + p.warnings.join(' '));
     pb.append(el('tr', {}, el('td', {}, cb), el('td', {}, p.name), el('td', {}, repo),
-      el('td', { class: 'mono' }, p.commit ? p.commit.slice(0, 10) + ' (' + p.commit_source + ')' : 'none'),
+      el('td', { class: 'mono' }, p.commit ? p.commit.slice(0, 10) + ' (' + (COMMIT_FROM[p.commit_source] || p.commit_source) + ')' : 'None'),
       el('td', { class: 'dim' }, p.nodes.join(', '))));
   }
   for (const w of state.an.warnings || []) pb.append(el('tr', {}, el('td', { colSpan: 5, class: 'warn' }, w)));
@@ -284,7 +312,7 @@ function body(extra = {}) {
 
 $('btnPlan').onclick = async () => {
   const turn = planTurn;
-  $('planStatus').className = 'dim'; $('planStatus').textContent = 'planning...';
+  $('planStatus').className = 'dim'; $('planStatus').textContent = 'Planning...';
   try {
     const p = await api('/api/plan', body());
     if (turn !== planTurn) return;
@@ -292,15 +320,15 @@ $('btnPlan').onclick = async () => {
     $('planStatus').textContent = '';
     const box = $('plan'); box.innerHTML = '';
     box.append(el('div', {}, 'Bucket ', el('span', { class: 'mono' }, p.bucket_uri), ' (public). Total ', fmt(p.total_bytes),
-      ': server-side copy ', fmt(p.server_copy_bytes), ', re-upload via this PC ', fmt(p.reupload_bytes), ', local upload ', fmt(p.local_upload_bytes) + (p.skipped_pack_files ? `; ${p.skipped_pack_files} pack files skipped (secrets, .git*, outside symlinks)` : '')));
+      ': server-side copy ', fmt(p.server_copy_bytes), ', re-upload via this PC ', fmt(p.reupload_bytes), ', local upload ', fmt(p.local_upload_bytes) + (p.skipped_pack_files ? `; ${count(p.skipped_pack_files, 'pack file')} skipped (secrets, .git*, outside symlinks)` : '')));
     for (const e of p.errors) box.append(el('div', { class: 'err' }, 'Problem: ' + e));
     for (const w of p.warnings) box.append(el('div', { class: 'warn' }, w));
     const t = el('table', {}, el('thead', {}, el('tr', {}, el('th', {}, 'Destination in bucket'), el('th', {}, 'How'), el('th', {}, 'Source'), el('th', {}, 'Size'))));
-    const names = { hf_copy: 'HF server-side copy', hf_copy_reupload: 'HF copy via download + re-upload', local_upload: 'upload from local', local_pack: 'upload local folder (' , workflow: 'workflow', generated: 'generated' };
+    const names = { hf_copy: 'HF server-side copy', hf_copy_reupload: 'HF copy via download + re-upload', local_upload: 'Upload from local', workflow: 'Workflow', generated: 'Generated' };
     const tb = el('tbody');
-    for (const i of p.items) tb.append(el('tr', {}, el('td', { class: 'mono' }, i.dest), el('td', {}, i.kind === 'local_pack' ? `upload local folder (${i.files} files)` : names[i.kind]),
+    for (const i of p.items) tb.append(el('tr', {}, el('td', { class: 'mono' }, i.dest), el('td', {}, i.kind === 'local_pack' ? `Upload local folder (${count(i.files, 'file')})` : names[i.kind]),
       el('td', { class: 'mono dim' }, i.real_source && i.real_source !== i.source ? i.source + '  ->  ' + i.real_source : i.source), el('td', {}, fmt(i.size))));
-    t.append(tb); box.append(t);
+    t.append(tb); box.append(el('div', { class: 'scroll' }, t));
     box.append(el('details', {}, el('summary', {}, 'install_custom_nodes.sh'), el('pre', {}, p.script)));
     box.append(el('details', {}, el('summary', {}, 'README.md'), el('pre', {}, p.readme)));
   } catch (e) { if (turn !== planTurn) return; $('planStatus').className = 'err'; $('planStatus').textContent = e.message; }
@@ -310,19 +338,24 @@ $('btnBuild').onclick = async () => {
   if (!state.plan || state.plan.errors.length) return;
   const turn = planTurn;
   const planId = state.plan.plan_id, bname = state.plan.bucket_id.split('/')[1];
-  $('planStatus').className = 'dim'; $('planStatus').textContent = 'checking bucket...';
+  $('planStatus').className = 'dim'; $('planStatus').textContent = 'Checking bucket...';
   try {
     const st = await api('/api/bucket-status?name=' + encodeURIComponent(bname));
     if (turn !== planTurn) return;
     let add = false;
     if (st.exists) {
-      if (!confirm(`Bucket ${st.bucket_id} already exists. Add to it? (nothing in it is deleted; files with the same size are skipped)`)) { $('planStatus').textContent = ''; return; }
+      if (!confirm(`Bucket ${st.bucket_id} already exists. Add to it? Files at the same path are replaced; only those known to have the same size are skipped. README.md, install_custom_nodes.sh and the workflow file are always written again. Other files stay.`)) { $('planStatus').textContent = ''; return; }
       add = true;
     } else if (!confirm(`Create PUBLIC bucket ${st.bucket_id} and write the files shown in the plan?`)) { $('planStatus').textContent = ''; return; }
     const r = await api('/api/build', { plan_id: planId, add_to_existing: add });
-    $('planStatus').textContent = 'started'; pollJob(r.job_id);
+    $('planStatus').textContent = 'Build started'; pollJob(r.job_id);
   } catch (e) { $('planStatus').className = 'err'; $('planStatus').textContent = e.message; }
 };
+
+// The line beside Build follows the build, unless something else was written there since.
+function buildEnded(text, cls) {
+  if ($('planStatus').textContent === 'Build started') { $('planStatus').className = cls; $('planStatus').textContent = text; }
+}
 
 async function pollJob(id) {
   $('jobBox').classList.remove('hidden');
@@ -330,23 +363,27 @@ async function pollJob(id) {
   let j;
   try { j = await api('/api/job/' + id); } catch (e) {
     const gone = e.status === 404;   // the app was started again and does not know the build
-    s.innerHTML = '';
-    s.append(el('div', { class: 'err' }, gone ? 'The app was started again, so this build has ended. Build again: files already in the bucket are skipped.'
-      : 'The app does not answer. If its window was closed, the build has stopped: start the app again.'));
-    if (!gone) setTimeout(() => pollJob(id), 5000);
+    const why = gone ? 'The app was started again, so this build has ended. Build again: files already in the bucket are skipped.'
+      : 'The app does not answer. If its window was closed, the build has stopped: start the app again.';
+    // Written only when it changes: a screen reader would read the same words every 5 seconds.
+    if (s.textContent !== why) { s.innerHTML = ''; s.append(el('div', { class: 'err' }, why)); }
+    if (gone) buildEnded('Build ended: see Build progress below', 'warn'); else setTimeout(() => pollJob(id), 5000);
     return;
   }
   const tb = $('jobItems').tBodies[0]; tb.innerHTML = '';
   for (const i of j.items) {
     const cls = { done: 'ok', skipped: 'dim', error: 'err', running: 'warn' }[i.status] || 'dim';
-    tb.append(el('tr', {}, el('td', { class: 'mono' }, i.dest), el('td', {}, fmt(i.size)), el('td', { class: cls }, i.status + (i.message ? ': ' + i.message : ''))));
+    tb.append(el('tr', {}, el('td', { class: 'mono' }, i.dest), el('td', {}, fmt(i.size)), el('td', { class: cls }, i.status[0].toUpperCase() + i.status.slice(1) + (i.message ? ': ' + i.message : ''))));
   }
   $('jobLog').textContent = j.log.join('\n');
   s.innerHTML = '';
   if (j.error) s.append(el('div', { class: 'err' }, j.error));
   if (j.state === 'running') { setTimeout(() => pollJob(id), 1500); return; }
+  if (j.state === 'error') buildEnded('Build failed: see Build progress below', 'err');
+  else if (j.summary && j.summary.errors) buildEnded(`Build finished with ${count(j.summary.errors, 'error')}: see Build progress below`, 'warn');
+  else buildEnded('Build finished', 'dim');
   if (j.summary) {
-    s.append(el('div', { class: j.summary.errors ? 'warn' : 'ok' }, `Finished: ${j.summary.done} written, ${j.summary.skipped} skipped, ${j.summary.errors} errors. `,
+    s.append(el('div', { class: j.summary.errors ? 'warn' : 'ok' }, `Finished: ${j.summary.done} written, ${j.summary.skipped} skipped, ${count(j.summary.errors, 'error')}. `,
       el('a', { href: j.summary.bucket_url, target: '_blank', style: 'color:var(--acc)', textContent: j.summary.bucket_url })));
   }
 }

@@ -160,7 +160,7 @@ function ScenePanelBody() {
             <Sparkles size={14} /> Summarize chapter
           </Button>
           <div className="flex-1" />
-          <NumberInput className="w-14" value={planCount} min={1} max={20} step={1} onChange={(v) => setPlanCount(v === null ? null : Math.min(20, Math.max(1, Math.round(v))))} />
+          <NumberInput aria-label="Scenes to plan" className="w-14" value={planCount} min={1} max={20} step={1} onChange={(v) => setPlanCount(v === null ? null : Math.min(20, Math.max(1, Math.round(v))))} />
           <Button size="sm" disabled={busy || !planCount} title="Ask the model to plan scenes for this chapter" onClick={() => void store.planScenes(chapter.id, planCount ?? 5, '')}>
             <ListTree size={14} /> Plan scenes
           </Button>

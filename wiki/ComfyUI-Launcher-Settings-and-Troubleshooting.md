@@ -5,7 +5,7 @@
 - **Theme:** Dark or Light. The button at the bottom left and Ctrl+Shift+L switch it too.
 - **Pause between simultaneous starts:** 3 s by default.
 - **Wait for a clean stop:** how long a server gets after Ctrl+C before it is forced; 10 s by default.
-- **Log lines kept per instance:** 5000 by default (200 to 200000).
+- **Log lines kept per server:** 5000 by default (200 to 200000).
 - **Closing the window keeps the launcher in the tray:** the close button hides the window, and **Exit** in the tray
   menu quits. While the window is in the tray, the GPU readings pause and ports are checked less often; both pick up
   again when you open the window.

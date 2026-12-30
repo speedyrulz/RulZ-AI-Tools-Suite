@@ -221,7 +221,7 @@ With **Matches** set to **Each match separately**, two faces in a picture give t
 
 - Add photos with **Add images** or drag photos or whole folders onto the window.
 - Click a photo to compare original vs. processed:
-  - **Side by side** or **Slider** (drag the divider). Press `V` to switch.
+  - **Side by side** or **Slider** (drag the divider, or press `Shift` + `←` / `→`). Press `V` to switch.
   - Scroll to zoom, drag to pan, double-click for 100% / fit. Both sides stay in sync.
   - `←` / `→` move between photos (right after you drag a slider, they nudge that slider instead; click the
     picture to go back to moving between photos), `Esc` goes back.
@@ -251,7 +251,9 @@ With **Matches** set to **Each match separately**, two faces in a picture give t
 - Captions: a `.txt` with a picture's name, in the same folder (`photo.txt` for `photo.jpg`), is copied with the
   saved picture and renamed with it. **Save all** and Auto crop both do this (except with
   [Each match separately](#one-crop-per-match)). If captions already in the output
-  folder have other text, the app asks: **Replace both**, **Keep the captions there** (the default) or **Cancel**.
+  folder have other text, the app asks: **Replace both**, **Replace pictures, keep captions** or **Cancel** (the
+  default). When no picture would be replaced, the choices are **Replace both**, **Keep the captions there** (the
+  default) or **Cancel**.
 - Camera details: cleaned-up, shadow-lifted, filled and cropped JPEG, PNG and WebP pictures keep the camera's make
   and model, the software, artist and copyright, the dates and times taken, and the exposure (shutter speed,
   aperture, ISO, exposure bias, metering, flash, focal length, lens). Everything else is left out, on
@@ -296,7 +298,8 @@ Each card shows its picture's full size. The row under the sliders has:
 number 1 is the largest). Resized or re-compressed versions of a picture are found; turned ones are not, and cropped
 ones mostly not. Different pictures with the same layout (frames of a series, portraits in one pose, screenshots) can
 look alike too, so look before you remove any. **Select all but the largest** selects them; **Remove from list** then
-takes them off the list. No file is deleted.
+takes them off the list. No file is deleted. Removing a picture that has painted areas, a crop box or its own values
+asks first.
 
 ## The list is kept
 

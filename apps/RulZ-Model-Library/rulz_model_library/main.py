@@ -383,6 +383,7 @@ def main(argv: list[str] | None = None) -> None:
             host=host,
             port=port,
             title=APP_NAME,
+            language='en-US',  # puts lang on <html>, for a screen reader's voice
             favicon=theme.FAVICON if theme.FAVICON.exists() else None,
             dark=bool(settings.dark),
             reload=False,

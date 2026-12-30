@@ -1,20 +1,21 @@
 import { FolderOpen, FolderPlus, Moon, Settings, Sun, Trophy, X } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import type { ProjectInfo } from '@shared/types'
 import { LogoWordmark } from '../components/Logo'
 import { Button, IconButton, Input } from '../components/ui'
 import { errorMessage, invoke } from '../lib/api'
+import { whenFocusIsLost } from '../lib/focus'
 import { relativeTime } from '../lib/format'
 import { isDarkTheme, useApp } from '../stores/app'
 import { useWorkspace } from '../stores/workspace'
 
-export function ThemeToggle() {
+export function ThemeToggle({ className }: { className?: string }) {
   const theme = useApp((s) => s.settings?.theme ?? 'dark')
   const setTheme = useApp((s) => s.setTheme)
   const dark = isDarkTheme(theme)
   return (
-    <IconButton label={dark ? 'Switch to light mode' : 'Switch to dark mode'} onClick={() => void setTheme(dark ? 'light' : 'dark')}>
+    <IconButton className={className} label={dark ? 'Switch to light mode' : 'Switch to dark mode'} onClick={() => void setTheme(dark ? 'light' : 'dark')}>
       {dark ? <Sun size={17} /> : <Moon size={17} />}
     </IconButton>
   )
@@ -37,6 +38,22 @@ export function Home() {
     invoke('projects:recent').then(setRecent, (e) => setListError(errorMessage(e)))
   }
   useEffect(loadRecent, [])
+
+  const nameBox = useRef<HTMLInputElement>(null)
+  const list = useRef<HTMLUListElement>(null)
+  const forget = (path: string, at: number): void =>
+    void invoke('projects:forget', path).then(
+      (left) => {
+        setRecent(left)
+        // Its button went with it: the project that moved into its place, or the name field once none is left.
+        whenFocusIsLost(() => {
+          const rows = list.current?.querySelectorAll<HTMLElement>('[data-project]')
+          const next = rows?.length ? rows[Math.min(at, rows.length - 1)] : nameBox.current
+          next?.focus()
+        })
+      },
+      (e) => toast.error(errorMessage(e))
+    )
 
   const folder = `${(parent ?? settings.projectsDir).replace(/[\\/]+$/, '')}\\${name.trim() || '…'}`
   const createProject = async (): Promise<void> => {
@@ -70,6 +87,7 @@ export function Home() {
             </h2>
             <div className="mt-4 flex gap-2">
               <Input
+                ref={nameBox}
                 placeholder="Project name, e.g. Video Upscaler"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
@@ -117,10 +135,10 @@ export function Home() {
             ) : recent.length === 0 ? (
               <p className="mt-4 text-sm text-faint">No projects yet. Create one above.</p>
             ) : (
-              <ul className="mt-3 divide-y divide-border">
-                {recent.map((p) => (
+              <ul ref={list} className="mt-3 divide-y divide-border">
+                {recent.map((p, i) => (
                   <li key={p.path} className="group flex items-center gap-3 py-1">
-                    <button className="flex min-w-0 flex-1 items-center gap-3 rounded-md px-2 py-2 text-left hover:bg-hover" onClick={() => void open(p.path)}>
+                    <button data-project className="flex min-w-0 flex-1 items-center gap-3 rounded-md px-2 py-2 text-left hover:bg-hover" onClick={() => void open(p.path)}>
                       <FolderOpen size={17} className="shrink-0 text-accent" />
                       <span className="min-w-0 flex-1">
                         <span className="block truncate text-sm font-medium">{p.name}</span>
@@ -131,7 +149,7 @@ export function Home() {
                     <IconButton
                       label="Remove from this list (the folder is kept)"
                       className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
-                      onClick={() => void invoke('projects:forget', p.path).then(setRecent, (e) => toast.error(errorMessage(e)))}
+                      onClick={() => forget(p.path, i)}
                     >
                       <X size={14} />
                     </IconButton>

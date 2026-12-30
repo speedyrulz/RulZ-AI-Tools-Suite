@@ -805,7 +805,7 @@ export function bookAsk(preview: GuidedBookPreview): { changed: string[]; unread
 
 export function bookAskLine(ask: { changed: string[]; unreadable: string[] }): string | null {
   const n = ask.changed.length
-  return n === 0 ? null : `${n} ${n === 1 ? 'scene was' : 'scenes were'} changed in the Editor after approval: ${ask.changed.join('; ')}.`
+  return n === 0 ? null : `${n} ${n === 1 ? 'scene was' : 'scenes were'} changed on the Write tab after approval: ${ask.changed.join('; ')}.`
 }
 
 export const BOOK_LANGUAGES: readonly { tag: string; label: string }[] = [

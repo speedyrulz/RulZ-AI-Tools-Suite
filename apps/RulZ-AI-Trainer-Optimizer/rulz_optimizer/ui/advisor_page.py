@@ -93,9 +93,9 @@ def build(state: AppState) -> None:
         include_rec = ui.checkbox("Include the recommendation", value=True)
         include_run = ui.checkbox("Include the run analysis", value=True)
 
-        ui.label("Questions to start from:").classes("text-xs rulz-muted")
-        question = ui.textarea(label="Your question", placeholder="Type a question or pick one above.") \
+        question = ui.textarea(label="Your question", placeholder="Type a question or pick one below.") \
             .props("outlined autogrow stack-label").classes("w-full")
+        ui.label("Questions to start from:").classes("text-xs rulz-muted")
         with ui.row().classes("gap-2 flex-wrap"):
             for q in advisor.PRESET_QUESTIONS:
                 common.secondary_button(q, on_click=lambda q=q: question.set_value(q), small=True)
@@ -137,7 +137,7 @@ def build(state: AppState) -> None:
             ask_btn = common.primary_button("Ask", "send")
             spinner = ui.spinner(size="sm")
             spinner.set_visibility(False)
-            timer_label = ui.label("").classes("text-xs rulz-muted")
+            timer_label = ui.label("").classes("text-xs rulz-muted").props("role=status")
         answer_box = ui.column().classes("w-full gap-2")
 
         async def do_ask() -> None:

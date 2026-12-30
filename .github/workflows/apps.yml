@@ -966,9 +966,9 @@ jobs:
         env:
           CUDA_VISIBLE_DEVICES: '-1'
         run: |
-          python -m unittest -v tests.test_app tests.test_audit_2026_12_28_optim_app
+          python -m unittest -v tests.test_app tests.test_audit_2026_12_28_optim_app tests.test_audit_2026_12_30_uiux2
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          node --test tests/tools_bridge.test.js tests/dashboard_verify.test.js tests/dashboard_optimizer.test.js tests/audit_2026_12_27_uiux.test.js tests/audit_2026_12_28_optim.test.js
+          node --test tests/tools_bridge.test.js tests/dashboard_verify.test.js tests/dashboard_optimizer.test.js tests/audit_2026_12_27_uiux.test.js tests/audit_2026_12_28_optim.test.js tests/audit_2026_12_30_uiux2.test.js tests/open_points_2026_12_30.test.js
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       # Trainer Optimizer's tests need no GPU, network or real AI CLI.
       - if: env.APP == 'trainer-optimizer' && env.TESTED_BEFORE != 'true'

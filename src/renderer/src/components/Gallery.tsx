@@ -30,10 +30,11 @@ export function Gallery({ images, name }: { images: string[]; name: string }) {
       <button
         type="button"
         onClick={() => setOpen(true)}
+        aria-label={`View full size: ${name} screenshot ${index + 1} of ${images.length}`}
         className="group relative block aspect-[16/9] w-full cursor-zoom-in overflow-hidden rounded-xl border border-border bg-media"
       >
         <img src={images[index]} alt={`${name} screenshot ${index + 1}`} className="h-full w-full object-contain" draggable={false} />
-        <span className="absolute right-3 bottom-3 flex items-center gap-1.5 rounded-md bg-black/70 px-2 py-1 text-xs text-white/80 opacity-0 transition-opacity group-hover:opacity-100">
+        <span className="absolute right-3 bottom-3 flex items-center gap-1.5 rounded-md bg-black/70 px-2 py-1 text-xs text-white/80 opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100">
           <Maximize2 className="size-3.5" /> View full size
         </span>
         {images.length > 1 && (
@@ -55,7 +56,7 @@ export function Gallery({ images, name }: { images: string[]; name: string }) {
               onClick={() => setIndex(i)}
               className={cn(
                 'relative aspect-[16/10] w-32 shrink-0 cursor-pointer overflow-hidden rounded-lg border-2 bg-media transition-all',
-                i === index ? 'border-accent' : 'border-transparent opacity-60 hover:opacity-100'
+                i === index ? 'border-accent' : 'border-transparent opacity-60 hover:opacity-100 focus-visible:opacity-100'
               )}
             >
               <img
@@ -96,7 +97,7 @@ export function Gallery({ images, name }: { images: string[]; name: string }) {
               <>
                 <NavArrow side="left" onClick={() => step(-1)} large />
                 <NavArrow side="right" onClick={() => step(1)} large />
-                <div className="absolute bottom-4 left-1/2 -translate-x-1/2 text-xs text-muted tabular-nums">
+                <div className="absolute bottom-4 left-1/2 -translate-x-1/2 text-xs text-white/70 tabular-nums">
                   {index + 1} / {images.length}
                 </div>
               </>
@@ -111,12 +112,12 @@ export function Gallery({ images, name }: { images: string[]; name: string }) {
 function NavArrow({ side, onClick, large }: { side: 'left' | 'right'; onClick: () => void; large?: boolean }) {
   const Icon = side === 'left' ? ChevronLeft : ChevronRight
   const label = side === 'left' ? 'Previous' : 'Next'
-  // The small ones lie on the preview, which is a button itself: a button cannot hold another one.
+  // The small ones lie on the preview, which is a button itself: a button cannot hold another one. They are for the mouse
+  // only; the pictures under the preview do the same for the keyboard and screen readers.
   const Tag = large ? 'button' : 'span'
   return (
     <Tag
-      {...(large ? { type: 'button' as const, title: `${label} (${side === 'left' ? 'Left' : 'Right'} arrow)` } : { role: 'button' })}
-      aria-label={label}
+      {...(large ? { type: 'button' as const, title: `${label} (${side === 'left' ? 'Left' : 'Right'} arrow)`, 'aria-label': label } : { 'aria-hidden': true })}
       onClick={(e) => {
         e.stopPropagation()
         onClick()

@@ -96,7 +96,7 @@ export function CheckPanel({ check, checking, ready, kind }: { check: MergeCheck
           )}
           <CheckIssues problems={check.problems} warnings={check.warnings} />
           {check.problems.length === 0 && check.warnings.length === 0 && check.compatible === true && (
-            <p className="text-[13px] text-ok">These files fit together.</p>
+            <p className="text-[13px] text-ok-text">These files fit together.</p>
           )}
         </div>
       )}

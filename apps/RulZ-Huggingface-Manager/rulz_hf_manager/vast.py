@@ -1409,7 +1409,7 @@ def start_transfer(plan: Plan, dest: str, layout: str, title: str, conn: Conn, s
     if not dest:
         raise VastError('Choose where the files should go on the instance.')
     if clashes := plan.collisions():
-        raise VastError(f'{len(clashes)} file(s) would land on the same name ({", ".join(clashes[:3])}...). '
+        raise VastError(f'{hub.plural(len(clashes), "file")} would land on the same name ({", ".join(clashes[:3])}...). '
                         'Pick "Keep the repo\'s folders" or "In a new folder named after the repo".')
     if blocked := plan.in_the_way():
         raise VastError(f'"{blocked[0]}" is a file and also the folder of another file. Choose another place for one.')
@@ -1502,6 +1502,18 @@ LEFT_OUT = {
     'special': 'not regular files',
     'internal': '.git or download cache folders',
 }
+# The same, for exactly one.
+LEFT_OUT_ONE = {
+    'protected': 'key, login or system file, which is never uploaded',
+    'secret': 'file with a Hugging Face token or a private key written in it (take it out, then save again)',
+    'linked': 'link to a folder',
+    'hidden': 'hidden file or folder',
+    'half': 'unfinished download',
+    'unreadable': 'file or folder that cannot be read',
+    'odd': 'name Hugging Face cannot store',
+    'special': 'file that is not a regular file',
+    'internal': '.git or download cache folder',
+}
 
 
 def is_upload(st: dict) -> bool:
@@ -1524,7 +1536,8 @@ def left_out_notes(left_out: dict | None) -> list[str]:
         count, names = int(entry.get('count') or 0), list(entry.get('names') or [])
         if count:
             more = ', ...' if count > len(names) else ''
-            notes.append(f'{count} {LEFT_OUT.get(why, why)}: {", ".join(names)}{more}')
+            words = LEFT_OUT_ONE if count == 1 else LEFT_OUT
+            notes.append(f'{count:,} {words.get(why, why)}: {", ".join(names)}{more}')
     return notes
 
 
@@ -1893,7 +1906,7 @@ def describe_outcome(st: dict) -> str:
     there = already_there(st)
     extra = f' ({there})' if there else ''
     if state == 'done':
-        return f'{n} file(s), {hub.human_size(st.get("bytes_total") or 0)} on the instance in {st.get("dest")}{extra}'
+        return f'{hub.plural(n, "file")}, {hub.human_size(st.get("bytes_total") or 0)} on the instance in {st.get("dest")}{extra}'
     if state == 'cancelled':
         raise TransferCancelled('Cancelled on the instance.')
     failed = st.get('failed') or []

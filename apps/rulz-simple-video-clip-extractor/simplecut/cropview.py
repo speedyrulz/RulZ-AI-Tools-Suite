@@ -14,6 +14,8 @@ from . import theme
 MIN_SIZE = 16.0      # smallest crop edge, in frame px
 HANDLE = 8           # handle half-size in widget px
 DRAG_THRESHOLD = 3
+KEY_STEP, KEY_STEP_HELD = 2, 16     # frame px per arrow press, and per repeat while the key is held down
+ARROWS = {Qt.Key_Left: (-1, 0), Qt.Key_Right: (1, 0), Qt.Key_Up: (0, -1), Qt.Key_Down: (0, 1)}
 
 
 def even(v: float) -> int:
@@ -399,6 +401,24 @@ class VideoView(QWidget):
         return QRectF(x, y, w, h)
 
     # ------------------------------------------------------------- events
+    def keyPressEvent(self, e):
+        """Alt+arrows move the crop box, Alt+Shift+arrows resize it (right and down make it larger)."""
+        step = ARROWS.get(e.key())
+        mods = e.modifiers() & ~Qt.KeypadModifier
+        if (step is None or mods not in (Qt.AltModifier, Qt.AltModifier | Qt.ShiftModifier) or not self.interactive
+                or not self.crop_enabled or self.crop is None or not self._frame_w):
+            return super().keyPressEvent(e)
+        if self._drag:   # (the mouse has the box)
+            return
+        px = KEY_STEP_HELD if e.isAutoRepeat() else KEY_STEP
+        dx, dy = step[0] * px, step[1] * px
+        mode = "move" if not mods & Qt.ShiftModifier else "e" if dx else "s"
+        self._drag = (mode, QPointF(0, 0), QRectF(self.crop))   # as a drag of that edge by so much
+        self._apply_drag(QPointF(dx, dy))
+        self._drag = None
+        self.update()
+        self.cropChanged.emit()
+
     def mousePressEvent(self, e):
         if e.button() != Qt.LeftButton:
             return

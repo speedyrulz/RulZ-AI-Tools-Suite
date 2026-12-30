@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import date
+from pathlib import Path
 
 from PySide6.QtCore import QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
@@ -135,6 +136,7 @@ class OnThisDayRow(QFrame):
             for k, (pid, path) in enumerate(photos[:PER_YEAR]):
                 t = Thumb(pid, path, pid in videos)
                 t.setToolTip(years_ago(today, year) + (f" · and {more:,} more" if k == PER_YEAR - 1 and more > 0 else ""))
+                t.setAccessibleName(f"Open {Path(path).name}, {years_ago(today, year)}")
                 t.clicked.connect(lambda at=index + k: self.opened.emit(list(self.ids), at))
                 row.addWidget(t)
             row.addStretch(1)

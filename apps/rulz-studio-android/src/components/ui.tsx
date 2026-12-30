@@ -1,7 +1,7 @@
 import * as DialogPrimitive from '@radix-ui/react-dialog'
 import * as SwitchPrimitive from '@radix-ui/react-switch'
 import { ArrowLeft, X } from 'lucide-react'
-import { forwardRef, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from 'react'
+import { forwardRef, useRef, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from 'react'
 import { cn } from '../lib/format'
 
 // The computer app's controls, sized for fingers: taller buttons and fields, dialogs as sheets from the bottom.
@@ -58,7 +58,7 @@ export const Input = forwardRef<HTMLInputElement, InputHTMLAttributes<HTMLInputE
     <input
       ref={ref}
       className={cn(
-        'h-11 w-full rounded-lg border border-border bg-panel px-3 text-[15px] placeholder:text-faint focus:border-accent focus:outline-none',
+        'h-11 w-full rounded-lg border border-border bg-panel px-3 text-[15px] placeholder:text-faint focus:border-accent focus:ring-1 focus:ring-accent focus:outline-none',
         className
       )}
       {...props}
@@ -71,7 +71,7 @@ export const Textarea = forwardRef<HTMLTextAreaElement, TextareaHTMLAttributes<H
     <textarea
       ref={ref}
       className={cn(
-        'w-full resize-none rounded-lg border border-border bg-panel-2 px-3 py-2.5 text-[15px] leading-relaxed placeholder:text-faint focus:border-accent focus:outline-none',
+        'w-full resize-none rounded-lg border border-border bg-panel-2 px-3 py-2.5 text-[15px] leading-relaxed placeholder:text-faint focus:border-accent focus:ring-1 focus:ring-accent focus:outline-none',
         className
       )}
       {...props}
@@ -81,7 +81,7 @@ export const Textarea = forwardRef<HTMLTextAreaElement, TextareaHTMLAttributes<H
 
 export function Select({ className, children, ...props }: SelectHTMLAttributes<HTMLSelectElement>) {
   return (
-    <select className={cn('h-11 w-full rounded-lg border border-border bg-panel-2 px-2.5 text-[15px] focus:border-accent focus:outline-none', className)} {...props}>
+    <select className={cn('h-11 w-full rounded-lg border border-border bg-panel-2 px-2.5 text-[15px] focus:border-accent focus:ring-1 focus:ring-accent focus:outline-none', className)} {...props}>
       {children}
     </select>
   )
@@ -136,6 +136,8 @@ export function Sheet({
   /** False keeps it open when tapping outside (questions that need an answer). */
   dismissable?: boolean
 }) {
+  // These sheets are opened by state, not by a trigger of the dialog's own, so the way back is kept here.
+  const opener = useRef<HTMLElement | null>(null)
   return (
     <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
       <DialogPrimitive.Portal>
@@ -145,6 +147,14 @@ export function Sheet({
             'sheet pb-safe fixed inset-x-0 bottom-0 z-50 flex flex-col border-t border-border bg-panel shadow-[0_30px_80px_-20px_var(--shadow)] focus:outline-none',
             full ? 'pt-safe top-0' : 'max-h-[90dvh] rounded-t-2xl'
           )}
+          onOpenAutoFocus={() => {
+            opener.current = document.activeElement as HTMLElement | null
+          }}
+          onCloseAutoFocus={(e) => {
+            if (!opener.current?.isConnected) return
+            e.preventDefault()
+            opener.current.focus()
+          }}
           onPointerDownOutside={dismissable ? undefined : (e) => e.preventDefault()}
           onInteractOutside={dismissable ? undefined : (e) => e.preventDefault()}
         >
@@ -180,10 +190,11 @@ export function Sheet({
 export function Badge({ children, tone = 'neutral', className }: { children: ReactNode; tone?: 'neutral' | 'accent' | 'warn' | 'danger' | 'ok'; className?: string }) {
   const tones = {
     neutral: 'bg-subtle text-muted border-subtle-border',
-    accent: 'bg-accent-soft text-accent-text border-accent/40',
+    // the accent-soft wash over panel, also on a panel-2 row (the running job's), where it would leave 4.4:1
+    accent: 'bg-panel bg-[linear-gradient(var(--accent-soft),var(--accent-soft))] text-accent-text border-accent/40',
     warn: 'bg-warn/10 text-warn-text border-warn/25',
     danger: 'bg-danger/10 text-danger-text border-danger/30',
-    ok: 'bg-ok/10 text-ok border-ok/25'
+    ok: 'bg-ok/10 text-ok-text border-ok/25'
   }
   return (
     <span className={cn('inline-flex h-6 items-center gap-1 rounded-full border px-2.5 text-[11.5px] font-medium whitespace-nowrap', tones[tone], className)}>{children}</span>

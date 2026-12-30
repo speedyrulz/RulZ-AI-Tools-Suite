@@ -87,7 +87,7 @@ export function VoiceSection() {
         <Button size="sm" disabled={busy} onClick={() => void get({ kind: 'whisper-build', gpu: true })}>
           <Download size={14} /> Get whisper.cpp (CUDA)
         </Button>
-        <Select className="w-72" value={pickModel} onChange={(e) => setPickModel(e.target.value)}>
+        <Select aria-label="Speech model to download" className="w-72" value={pickModel} onChange={(e) => setPickModel(e.target.value)}>
           {WHISPER_MODELS.map((m) => (
             <option key={m.file} value={m.file}>
               {m.label}

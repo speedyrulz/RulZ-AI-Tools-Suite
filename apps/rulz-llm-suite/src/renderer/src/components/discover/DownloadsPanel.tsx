@@ -15,7 +15,7 @@ import {
 import { useMemo, useState } from 'react'
 import type { DiscoverDownload, DiscoverDownloadState } from '@shared/discover'
 import { formatBytes } from '../../lib/format'
-import { isActiveDownload, useDiscover } from '../../stores/discover'
+import { downloadSummary, isActiveDownload, useDiscover } from '../../stores/discover'
 import { Badge, Button, Dialog, IconButton, ProgressBar } from '../ui'
 
 const STATE_META: Record<DiscoverDownloadState, { label: string; tone: 'neutral' | 'accent' | 'warn' | 'danger' | 'ok'; icon: typeof Clock }> = {
@@ -57,6 +57,7 @@ export function DownloadsPanel() {
   }, [downloads])
 
   const activeCount = useMemo(() => downloads.filter(isActiveDownload).length, [downloads])
+  const summary = useMemo(() => downloadSummary(downloads), [downloads])
   const finishedCount = downloads.length - activeCount
 
   if (downloads.length === 0) return null
@@ -73,7 +74,7 @@ export function DownloadsPanel() {
           <span>Downloads</span>
           <span className="font-normal text-muted tabular-nums">
             · {downloads.length} {downloads.length === 1 ? 'file' : 'files'}
-            {activeCount > 0 ? ` (${activeCount} active)` : ''}
+            {summary ? ` (${summary})` : ''}
           </span>
         </button>
 
@@ -172,11 +173,11 @@ function DownloadRow({
             {item.name}
           </span>
           {item.role !== 'model' && (
-            <Badge tone="neutral" className="h-5 px-2 text-[10.5px]">
+            <Badge tone="neutral" className="h-5 px-2">
               {item.role === 'mmproj' ? 'Projector' : 'Draft'}
             </Badge>
           )}
-          <Badge tone={meta.tone} className="h-5 px-2 text-[10.5px]">
+          <Badge tone={meta.tone} className="h-5 px-2">
             <Icon size={12} /> {meta.label}
           </Badge>
         </div>

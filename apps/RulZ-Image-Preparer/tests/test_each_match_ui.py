@@ -911,7 +911,7 @@ class NameTests(_Screen):
         self.assertEqual(len(self.said), 1)
         self.assertEqual(self.crop(dlg), first)
         self.assertEqual([t for t, _ in self.said], ["Replace files?", "Auto crop"])
-        self.assertIn("6 file(s) with the same name already exist", self.said[0][1])
+        self.assertIn("6 files with the same name already exist", self.said[0][1])
         self.no = ("Replace",)
         stamps = [p.stat().st_mtime_ns for p in self.out.iterdir()]
         self.crop(dlg)
@@ -998,7 +998,7 @@ class NameTests(_Screen):
         dlg.at_most.setValue(2)
         self.crop(dlg)
         self.assertIn("1 of the crops there has a caption. It stays as it is, and may not fit the new crop.\n\n"
-                      "2 file(s) with the same name already exist", self.said[0][1])
+                      "2 files with the same name already exist", self.said[0][1])
         self.assertIn("Check that they fit", self.said[-1][1])
         self.assertEqual((self.out / "photo_2.txt").read_bytes(), b"x")
         self.assertEqual([p.name for p in self.out.glob("*.txt")], ["photo_2.txt"])  # none copied

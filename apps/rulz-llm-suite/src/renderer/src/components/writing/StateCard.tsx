@@ -1,6 +1,6 @@
 import { Check, LoaderCircle, RefreshCw, Square, TriangleAlert, X } from 'lucide-react'
 import { wordCount } from '@shared/novelText'
-import { cn } from '../../lib/format'
+import { cn, runningPercent } from '../../lib/format'
 import { useNovel } from '../../stores/novel'
 import { Button } from '../ui'
 
@@ -23,7 +23,7 @@ export function StateCard() {
         <>
           <div className="flex items-center gap-2 text-[13px] text-body" role="status">
             <LoaderCircle size={15} className="animate-spin text-muted" aria-hidden />
-            {gen?.phase === 'waiting' && gen.progress !== null ? `Reading the prompt… ${Math.round(gen.progress * 100)}%` : gen?.text ? `Writing… ${wordCount(gen.text)} words` : 'Preparing…'}
+            {gen?.phase === 'waiting' && gen.progress !== null ? `Reading the prompt… ${runningPercent(gen.progress)}%` : gen?.text ? `Writing… ${wordCount(gen.text)} words` : 'Preparing…'}
           </div>
           <div className="flex justify-end">
             <Button size="sm" onClick={() => store.discardStateProposal()}>

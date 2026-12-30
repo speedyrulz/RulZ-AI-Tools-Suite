@@ -68,8 +68,8 @@ export function Projects() {
           <LogoMark className="w-7 shrink-0" />
           <span className="min-w-0">
             <span className="block truncate text-[16px] font-semibold">{computer?.name}</span>
-            <span className="flex items-center gap-1 text-[12px] text-ok">
-              <Laptop size={12} /> Connected
+            <span className="flex items-center gap-1 text-[12px] text-ok-text">
+              <Laptop size={12} className="text-ok" /> Connected
             </span>
           </span>
         </button>

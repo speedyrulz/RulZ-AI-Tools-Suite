@@ -15,7 +15,7 @@ from nicegui import run, ui
 
 from .. import datainspect
 from .jobs import read_json, tail_lines
-from .theme import button
+from .theme import button, named
 
 PAGE_ROWS = 25
 PART_CHARS = 20_000  # of a sample's text per "Show more": a browser stays quick with this much
@@ -131,6 +131,11 @@ def refused_and_cut(index: dict) -> list[dict]:
               "length": lost[source, line]}
              for source, line in first_left_out(index["samples"])]
     return sorted(rows, key=lambda r: (r["source"], r["line"] or 0, r["document"] or "", r["window"] or 0))
+
+
+def turns_line(count: int) -> str:
+    """One sample's trained turns that come after a shortened tool result."""
+    return f"{count:,} trained turn{'' if count == 1 else 's'} after a shortened tool result"
 
 
 def shortened_line(shortened: dict) -> str:
@@ -349,6 +354,7 @@ class InspectView:
             with ui.column().classes("w-full px-5 py-3 gap-1"):
                 with ui.row().classes("w-full items-center no-wrap gap-2"):
                     self.title = ui.label("").classes("text-lg font-semibold flex-1 min-w-0 break-all")
+                    named(self.dialog, self.title)
                     ui.button(icon="close", on_click=self.dialog.close, color=None).props(
                         'flat round dense aria-label="Close"').classes("rz-icon-btn")
                 self.meta = ui.label("").classes("rz-hint rz-num break-all")
@@ -402,7 +408,7 @@ class InspectView:
             facts.append("Its first part is left out: an earlier run trained or held it out, or it repeats another "
                          "row's" if continued(index) else "Its first part repeats another row's, so it is left out")
         if s.get("shortened"):
-            facts.append(f"{s['shortened']:,} trained turn(s) after a shortened tool result")
+            facts.append(turns_line(s["shortened"]))
         self.meta.set_text(". ".join(facts) + f". Sample ID {s['id']}")
         self.position.set_text(f"Sample {at + 1:,} of {len(self.order):,} in this list")
         self.prev.set_enabled(at > 0)

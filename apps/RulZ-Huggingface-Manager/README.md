@@ -137,7 +137,7 @@ The new look's icons are from [Lucide](https://lucide.dev) (ISC license, see `TH
 - Recent `hf` versions log in through the browser with a *temporary* OAuth token that expires after a few weeks;
   Settings shows the expiry date. For a setup that keeps working, save a regular access token.
 - Once saved, the token is never sent back to the browser: the box shows only its first and last characters
-  (`hf_...abcd`). Paste a new token to replace it, or click **Remove saved token**. The vast.ai key works the same way.
+  (`hf_...abcd`). Paste a new token to replace it, or click **Remove saved token** (it asks first). The vast.ai key works the same way.
 
 </details>
 

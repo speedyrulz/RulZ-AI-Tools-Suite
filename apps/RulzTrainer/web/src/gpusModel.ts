@@ -436,7 +436,7 @@ export function stateLook(i: VastInstance): StateLook {
   if (i.update_job?.state === 'going' || i.fleet?.updating) return { label: 'Updating', tone: 'accent' }
   if (i.fleet) {
     const s = i.fleet.state
-    const tone = s === 'running' ? 'accent' : s === 'idle' ? 'ok' : s === 'unreachable' || s === 'gone' ? 'danger' : s === 'stale' ? 'warn' : 'neutral'
+    const tone = s === 'running' ? 'ok' : s === 'idle' ? 'neutral' : s === 'unreachable' || s === 'gone' ? 'danger' : s === 'stale' ? 'warn' : 'neutral'
     return { label: FLEET_STATE_LABEL[s] ?? (s || 'Unknown'), tone }
   }
   if (i.up) return { label: 'Running', tone: 'ok' }

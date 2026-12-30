@@ -254,6 +254,37 @@ FOCUS_CSS = r'''
 }
 '''
 
+# Audit of 30 December 2026. A sheet of its own, as FOCUS_CSS is: CSS stays the one the old look had. The first cascade
+# layer ('theme') is what beats Quasar's own !important fills, and !important beats the colours app.colors() writes
+# inline on <body>, which is why the light theme's --q-* values never applied.
+FIXES_CSS = r'''
+body.body--light { --q-positive: #15803d !important; --q-warning: #a16207 !important; --q-negative: #d4161c !important; }
+@layer theme {
+  /* toasts: white on the light green and red fills could not be read */
+  .q-notification.bg-positive, .q-notification.bg-warning {
+    background: var(--rz-surface-2) !important; color: var(--rz-text) !important;
+    border: 1px solid var(--rz-border-strong) !important;
+  }
+  .q-notification.bg-negative {
+    background: var(--rz-danger-bg) !important; color: var(--rz-danger-text) !important;
+    border: 1px solid var(--rz-danger-border) !important;
+  }
+  .q-notification.bg-positive .q-notification__icon { color: var(--rz-ok) !important; }
+  .q-notification.bg-warning .q-notification__icon { color: var(--rz-warn) !important; }
+  .q-notification .q-btn { color: inherit !important; }
+  .q-badge.bg-negative { background: var(--rz-danger-bg) !important; color: var(--rz-danger-text) !important; }
+  /* dark: a red button gets darker under the pointer (white on the brighter red is 3.8:1) */
+  body:not(.body--light) .q-btn.bg-primary:not(.q-btn--flat):not(.q-btn--outline):hover { background: #cd010c !important; }
+  .rz-tabs .q-tab--inactive { opacity: 1 !important; }
+  /* new look: the picked theme is inverted, as the guide has a segmented control, not a second red button */
+  body.rz-new .rz-theme-toggle .q-btn[aria-pressed="true"] { background: var(--rz-text) !important; color: var(--rz-bg) !important; }
+}
+@media (max-width: 1000px) {
+  body:not(.rz-new) .rz-header-row { flex-wrap: wrap !important; }
+  body:not(.rz-new) .rz-header-row .q-btn { white-space: nowrap; }
+}
+'''
+
 _setup_done = False
 
 
@@ -278,6 +309,7 @@ def setup() -> None:
     ui.add_css(CSS, shared=True)
     ui.add_css(LIBRARY_TABLE_CSS, shared=True)
     ui.add_css(FOCUS_CSS, shared=True)
+    ui.add_css(FIXES_CSS, shared=True)
     _setup_done = True
 
 

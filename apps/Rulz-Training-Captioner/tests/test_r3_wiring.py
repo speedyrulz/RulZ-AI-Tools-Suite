@@ -97,7 +97,7 @@ def test_mark_and_unmark_with_the_count_and_the_filter(w, tmp_path):
     select(w, 0, 3)  # one with a caption, one without
     w.a_checked.trigger()
     assert w.model.checked(0) and not w.model.checked(3) and "1 of 3 checked" in w.stats.text()
-    assert "1 caption(s) marked" in w.statusBar().currentMessage() and "1 left out" in w.statusBar().currentMessage()
+    assert "1 caption marked" in w.statusBar().currentMessage() and "1 left out" in w.statusBar().currentMessage()
     assert w.proxy.index(0, 0).data(CheckedRole) and "Marked as checked" in w.proxy.index(0, 0).data(Qt.ToolTipRole)
     choose_filter(w, "unchecked")
     assert names(w) == ["a.png", "b.png"]

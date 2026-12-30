@@ -38,6 +38,9 @@ namespace RulZ.ImageTournament
 
         protected UiLayout(MainForm form) { Form = form; }
 
+        // The noun after a number of matches: "1 match", "2 matches".
+        internal static string Matches(int count) { return count == 1 ? "match" : "matches"; }
+
         // Adds the layout's controls to the form (the CompareView is already there, docked to fill).
         public abstract void Build();
 
@@ -78,6 +81,9 @@ namespace RulZ.ImageTournament
 
         // Esc was pressed while OwnsKeys was false; true if the layout used it.
         public virtual bool HandleEscape() { return false; }
+
+        // Tab or Shift+Tab was pressed; true if the layout moved the focus itself.
+        public virtual bool HandleTab(bool forward) { return false; }
 
         // A pick key was pressed (true: left), so the matching button can show it.
         public virtual void PickKeyPressed(bool left) { }

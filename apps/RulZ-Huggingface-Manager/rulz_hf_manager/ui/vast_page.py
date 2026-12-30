@@ -244,7 +244,7 @@ class TransferCards:
                 if upload:
                     ui.icon('upload').classes('rz-ic-muted').tooltip('From the instance to Hugging Face')
                 ui.label(st.get('title') or st.get('id')).classes('font-medium ellipsis flex-1')
-                ui.label(state_word(st)).classes('text-xs uppercase rulz-muted whitespace-nowrap')
+                ui.label(state_word(st).capitalize()).classes('text-xs rulz-muted whitespace-nowrap')
                 if s in ACTIVE_STATES:
                     ui.button('Follow', icon='visibility', on_click=lambda: follow(st['id'], follow_title(st))) \
                         .props('flat dense no-caps size=sm').tooltip('Show its progress in the Activity panel')
@@ -267,6 +267,7 @@ class TransferCards:
             if total and s not in {'done'}:
                 ref['bar'] = ui.linear_progress(value=transfer_progress(st), show_value=False) \
                     .props('rounded size=6px')
+                ref['bar'].props['aria-label'] = f'Progress of {st.get("title") or st.get("id")}'
             ref['line'] = ui.label(transfer_line(st)).classes('text-xs rulz-muted rulz-mono w-full ' + (
                 'break-words' if upload else 'ellipsis'))
             if shows_message(st):
@@ -538,7 +539,7 @@ async def pick_vast_folder(start: str = '/workspace', title: str = 'Choose a fol
             if len(files) > 300:
                 ui.label(f'... and {len(files) - 300} more files').classes('text-xs rulz-muted p-2')
             if n := r.get('unreadable'):
-                ui.label(f'{n} folder(s) not shown: their names are not valid UTF-8.') \
+                ui.label(f'{hub.plural(n, "folder")} not shown: {"its name is" if n == 1 else "their names are"} not valid UTF-8.') \
                     .classes('text-xs rulz-muted p-2')
 
     ui.timer(0.05, lambda: go(state['path']), once=True)
@@ -921,8 +922,8 @@ async def send_dialog(sources: list[vast.Source], on_started=None, kit: kits.Kit
         if not name or dialog.is_deleted:
             return
         if old := kits.get(name):
-            question = (f'There is a kit named "{old.name}" already, with {len(old.sources)} item(s). The new one has '
-                        f'{len(chosen)} item(s) and takes its place.')
+            question = (f'There is a kit named "{old.name}" already, with {hub.plural(len(old.sources), "item")}. The new one has '
+                        f'{hub.plural(len(chosen), "item")} and takes its place.')
             dropped = kit_dropped(old.sources, chosen)  # also after "Go on": the new list is the shorter one
             if n := len(places.as_table(old.overrides).keys() - where.keys()):
                 dropped.insert(0, f'the place chosen for {count(n, "file")}')
@@ -1068,7 +1069,7 @@ async def send_dialog(sources: list[vast.Source], on_started=None, kit: kits.Kit
         state['plan'] = plan
         chosen_places.show(plan, cache=layout.value == 'cache')
         skipped = f', {plan.skipped_by_filter} left out by the filter' if plan.skipped_by_filter else ''
-        summary.text = f'{len(plan.items)} file(s), {hub.human_size(plan.total)}{skipped}'
+        summary.text = f'{hub.plural(len(plan.items), "file")}, {hub.human_size(plan.total)}{skipped}'
         if plan.items:
             sample = max(plan.items, key=lambda i: i.size)
             example.text = f'e.g. {sample.repo}/{sample.path}  ->  ' + (
@@ -1171,7 +1172,7 @@ async def send_dialog(sources: list[vast.Source], on_started=None, kit: kits.Kit
             if ws.get('free') is not None:
                 bits.append(f'{hub.human_size(ws["free"])} free')
             if i.get('running'):
-                bits.append(f'{i["running"]} transfer(s) running')
+                bits.append(f'{hub.plural(i["running"], "transfer")} running')
             inst_note.text = ' | '.join(b for b in bits if b)
             render_chips(i)
             if cache_folder():
@@ -1393,9 +1394,9 @@ def listing_rows(r: dict, hidden: bool) -> tuple[list[dict], list[str]]:
         notes.append('This folder has too many items to show them all. To save everything in it, go up and tick the '
                      'folder itself.')
     if unseen:
-        notes.append(f'{unseen} hidden item(s) here are not shown.')
+        notes.append(f'{hub.plural(unseen, "hidden item")} here {"is" if unseen == 1 else "are"} not shown.')
     if odd:
-        notes.append(f'{odd} item(s) cannot be saved: their names are not valid UTF-8.')
+        notes.append(f'{hub.plural(odd, "item")} cannot be saved: {"its name is" if odd == 1 else "their names are"} not valid UTF-8.')
     return rows, notes
 
 
@@ -1465,7 +1466,7 @@ async def pick_vast_items(conn: vast.Conn) -> tuple[list[str], bool] | None:
     def show_picked() -> None:
         size = sum(r.get('size') or 0 for r in picked.values())
         dirs = sum(1 for r in picked.values() if r['is_dir'])
-        status.text = (f'{len(picked)} ticked' + (f' ({dirs} folder(s))' if dirs else '') +
+        status.text = (f'{len(picked)} ticked' + (f' ({hub.plural(dirs, "folder")})' if dirs else '') +
                        (f', {hub.human_size(size)} in files' if size else '')) if picked else 'Nothing ticked'
         next_btn.set_enabled(bool(picked))
         chips.clear()
@@ -1775,7 +1776,7 @@ async def save_dialog(conn: vast.Conn, paths: list[str], hidden: bool = False, o
             return
         files = one_of_each(found.get('files') or [])
         state.update(files=files, left=found.get('left_out') or {}, listed_at=found.get('at'), hidden=with_hidden)
-        summary.text = f'{len(files):,} file(s), {hub.human_size(sum(f["size"] for f in files))}'
+        summary.text = f'{hub.plural(len(files), "file")}, {hub.human_size(sum(f["size"] for f in files))}'
         show_left_out(found.get('blocked') or [])
         await replan()
 
@@ -2142,7 +2143,7 @@ async def vast_page() -> None:
 
         # ------------------------------------------------------------------ command prompt
         with ui.card().classes('rulz-card w-full p-5 gap-3') as prompt_card:
-            with ui.row().classes('w-full items-center gap-3 no-wrap'):
+            with ui.row().classes('w-full items-center gap-3 no-wrap rz-prompt-head'):
                 ui.icon('terminal').classes('rz-sec-icon')
                 ui.label('Command prompt').classes('rz-title')
                 ui.space()
@@ -2163,6 +2164,8 @@ async def vast_page() -> None:
                 shell_input = ui.input(placeholder='nvidia-smi, ls -la, df -h, pip list | grep torch...') \
                     .props('outlined dense autocomplete=off spellcheck=false').classes('flex-1 rulz-mono')
                 shell_run_btn = ui.button('Run', icon='play_arrow', on_click=lambda: shell_enter())
+                if not new:  # the old look shows it on the same page as Send, the one main button there
+                    shell_run_btn.props('outline')
                 shell_stop_btn = ui.button('Stop', icon='stop', color='negative', on_click=lambda: stop_shell()) \
                     .props('outline')
                 shell_stop_btn.set_visibility(False)
@@ -2189,7 +2192,7 @@ async def vast_page() -> None:
                 paste = ui.textarea(placeholder='One per line: user/model, a huggingface.co link (repo, folder or '
                                                 'file), datasets/user/name, hf://...') \
                     .props('outlined dense autogrow').classes('flex-1 rulz-mono')
-                ui.button('Add', icon='add', on_click=lambda: add_pasted())
+                ui.button('Add', icon='add', on_click=lambda: add_pasted()).props('outline no-caps')
             with ui.row().classes('w-full gap-2 items-center no-wrap'):
                 find = ui.input(placeholder='Search Hugging Face (e.g. flux, wan 2.2, qwen image)...') \
                     .props('outlined dense clearable').classes('flex-1')
@@ -2226,7 +2229,7 @@ async def vast_page() -> None:
                 ui.icon('save').classes('rz-sec-icon')
                 ui.label('Save from the instance').classes('rz-title')
                 ui.space()
-                ui.button('Pick files to save...', icon='upload', on_click=lambda: open_save())
+                ui.button('Pick files to save...', icon='upload', on_click=lambda: open_save()).props('outline no-caps')
             ui.label('Tick files and folders on the instance, such as outputs or a trained model: the instance uploads '
                      'them itself to a model, dataset or bucket of yours, then compares every file with its copy '
                      'there.').classes('text-sm rulz-muted')
@@ -2285,7 +2288,8 @@ async def vast_page() -> None:
             with ui.row().classes('w-full items-center gap-3 rz-box p-3'):
                 ui.icon('check_circle' if not error else 'error', color='positive' if not error else 'negative',
                         size='sm')
-                with ui.column().classes('gap-0 flex-1 min-w-0'):
+                # The buttons go under the text before it gets narrower than this.
+                with ui.column().classes('gap-0 flex-1 min-w-0').style('flex-basis: 260px; min-width: min(260px, 80%)'):
                     ui.label(f'Attached: {conn.title}').classes('font-semibold')
                     bits = [f'{conn.user}@{conn.host}:{conn.port} ({conn.route})']
                     if info:
@@ -2421,7 +2425,7 @@ async def vast_page() -> None:
                 with ui.row().classes('w-full items-center gap-3 rz-box px-3 py-2 no-wrap'):
                     ui.icon('memory', color='primary' if inst.running else 'grey')
                     with ui.column().classes('gap-0 flex-1 min-w-0'):
-                        ui.label(inst.title).classes('font-medium ellipsis')
+                        ui.label(inst.title).classes('w-full font-medium ellipsis')
                         bits = [inst.status or '?']
                         if inst.dollars_per_hour:
                             bits.append(f'${inst.dollars_per_hour:.3f}/h')
@@ -2429,14 +2433,14 @@ async def vast_page() -> None:
                             bits.append(f'{inst.disk_gb:.0f} GB disk')
                         if inst.image:
                             bits.append(inst.image)
-                        ui.label(' | '.join(bits)).classes('text-xs rulz-muted ellipsis')
+                        ui.label(' | '.join(bits)).classes('w-full text-xs rulz-muted ellipsis')
                     if conn and conn.instance_id == inst.id:
                         ui.badge('attached', color='positive')
                     else:
                         b = ui.button('Attach', icon='link',
                                       on_click=in_page(lambda i=inst: once.run(('attach', i.id), lambda: attach(i),
                                                                                grace=0))) \
-                            .props('no-caps')
+                            .props('no-caps' if new else 'outline no-caps')
                         b.set_enabled(inst.running)
 
     async def load_instances() -> None:
@@ -2579,9 +2583,9 @@ async def vast_page() -> None:
                         .on('click', lambda r=r: ui.navigate.to(browse_url(kind, r.id)))
                     bits = []
                     if getattr(r, 'downloads', None) is not None:
-                        bits.append(f'{r.downloads:,} downloads')
+                        bits.append(hub.plural(r.downloads, 'download'))
                     if getattr(r, 'likes', None):
-                        bits.append(f'{r.likes} likes')
+                        bits.append(hub.plural(r.likes, 'like'))
                     ui.label(' / '.join(bits)).classes('text-xs rulz-muted whitespace-nowrap')
                     button = ui.button(icon='folder_open', on_click=lambda r=r: ui.navigate.to(browse_url(kind, r.id))) \
                         .props('flat round dense size=sm').tooltip('Browse files (pick single files there)')
@@ -2633,8 +2637,8 @@ async def vast_page() -> None:
             for kit in found:
                 kit_row(kit)
             if broken:
-                ui.label(f'{broken} kit(s) cannot be read (damaged, or saved by a newer version of this app). They '
-                         'stay in the settings file.').classes('text-xs rz-warn shrink-0')
+                ui.label(f'{hub.plural(broken, "kit")} cannot be read (damaged, or saved by a newer version of this app). '
+                         f'{"It stays" if broken == 1 else "They stay"} in the settings file.').classes('text-xs rz-warn shrink-0')
 
     def kit_row(kit: kits.Kit) -> None:
         name = kit.name

@@ -27,11 +27,16 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -104,6 +109,7 @@ internal fun NumberControl(field: FormField, value: JsonElement, onValue: (JsonE
     val min = option(field, "min")
     val max = option(field, "max")
     val current = numberOf(value)
+    val name = LocalNumberBox.current?.label ?: field.name
     val span = if (min != null && max != null) max.subtract(min) else null
     val sliding = span != null && span.signum() > 0 && span <= BigDecimal(if (field.kind == FieldKind.INT) 200 else 100)
     if (sliding && min != null && max != null) {
@@ -115,7 +121,10 @@ internal fun NumberControl(field: FormField, value: JsonElement, onValue: (JsonE
                 onValueChange = { onValue(numberJson(field, snap(field, BigDecimal(it.toDouble()), min, max))) },
                 valueRange = min.toFloat()..max.toFloat(),
                 steps = steps,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).semantics {
+                    contentDescription = name
+                    stateDescription = display(value)
+                },
             )
             Spacer(Modifier.width(8.dp))
             NumberField(field, value, onValue, Modifier.width(110.dp), showRange = false)
@@ -124,13 +133,13 @@ internal fun NumberControl(field: FormField, value: JsonElement, onValue: (JsonE
         Row(verticalAlignment = Alignment.Top) {
             NumberField(field, value, onValue, Modifier.weight(1f))
             Spacer(Modifier.width(6.dp))
-            Stepper(field, current, min, max, onValue)
+            Stepper(name, field, current, min, max, onValue)
         }
     }
 }
 
 @Composable
-private fun Stepper(field: FormField, current: BigDecimal?, min: BigDecimal?, max: BigDecimal?, onValue: (JsonElement) -> Unit) {
+private fun Stepper(name: String, field: FormField, current: BigDecimal?, min: BigDecimal?, max: BigDecimal?, onValue: (JsonElement) -> Unit) {
     val step = stepOf(field)
     fun move(by: BigDecimal) {
         var next = (current ?: min ?: BigDecimal.ZERO).add(by)
@@ -139,9 +148,9 @@ private fun Stepper(field: FormField, current: BigDecimal?, min: BigDecimal?, ma
         onValue(numberJson(field, next))
     }
     Row(Modifier.padding(top = 4.dp)) {
-        OutlinedButton(onClick = { move(step.negate()) }, modifier = Modifier.size(48.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)) { Text("−") }
+        OutlinedButton(onClick = { move(step.negate()) }, modifier = Modifier.size(48.dp).semantics { contentDescription = "Decrease $name" }, contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)) { Text("−") }
         Spacer(Modifier.width(4.dp))
-        OutlinedButton(onClick = { move(step) }, modifier = Modifier.size(48.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)) { Text("+") }
+        OutlinedButton(onClick = { move(step) }, modifier = Modifier.size(48.dp).semantics { contentDescription = "Increase $name" }, contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)) { Text("+") }
     }
 }
 
@@ -161,7 +170,7 @@ internal fun SeedControl(
             IconButton(onClick = {
                 val spec = field.spec ?: return@IconButton
                 ValueControl.next(spec, value, ValueControl.RANDOMIZE, Random.Default)?.let(onValue)
-            }, modifier = Modifier.padding(top = 4.dp)) { Text("🎲", style = MaterialTheme.typography.titleLarge) }
+            }, modifier = Modifier.padding(top = 4.dp)) { Icon(Icons.Filled.Refresh, "New random seed") }
             if (mode != null) ControlMenu(mode, onControl, Modifier.padding(top = 8.dp))
         }
         if (lastUsed != null && display(lastUsed) != display(value)) {
@@ -205,7 +214,7 @@ internal fun SizeControl(
             onWidth(heightValue)
             onHeight(widthValue)
             ratio = ratio?.let { if (it.signum() > 0) BigDecimal.ONE.divide(it, 6, RoundingMode.HALF_UP) else it }
-        }, modifier = Modifier.padding(top = 4.dp)) { Text("⇄", style = MaterialTheme.typography.titleMedium) }
+        }, modifier = Modifier.padding(top = 4.dp).semantics { contentDescription = "Swap width and height" }) { Text("⇄", style = MaterialTheme.typography.titleMedium) }
         IconToggleButton(checked = ratio != null, onCheckedChange = { lock ->
             val w = numberOf(widthValue)
             val h = numberOf(heightValue)
@@ -234,7 +243,7 @@ internal fun PromptField(field: FormField, label: String, value: JsonElement, on
         minLines = 3,
         maxLines = 8,
         trailingIcon = { IconButton(onClick = { full = true }) { Icon(Icons.Filled.Edit, "Edit in full screen") } },
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().semantics { contentDescription = spokenField(label, text) },
     )
     if (full == true) {
         Dialog(onDismissRequest = { full = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
@@ -250,7 +259,7 @@ internal fun PromptField(field: FormField, label: String, value: JsonElement, on
                             setText(it)
                             onValue(JsonPrimitive(it))
                         },
-                        modifier = Modifier.fillMaxWidth().weight(1f),
+                        modifier = Modifier.fillMaxWidth().weight(1f).semantics { contentDescription = spokenField(label, text) },
                     )
                     Text("${text.length} characters", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
@@ -264,10 +273,10 @@ internal fun PromptField(field: FormField, label: String, value: JsonElement, on
 
 /** A model file: shown by name with its folder; picked from a searchable list grouped by folder. */
 @Composable
-internal fun ModelField(field: FormField, value: JsonElement, onValue: (JsonElement) -> Unit) {
+internal fun ModelField(field: FormField, label: String, value: JsonElement, onValue: (JsonElement) -> Unit) {
     var open by remember { mutableStateOf(false) }
     val path = display(value)
-    OutlinedCard(onClick = { open = true }, modifier = Modifier.fillMaxWidth()) {
+    OutlinedCard(onClick = { open = true }, modifier = Modifier.fillMaxWidth().semantics { contentDescription = spokenField(label, path) }) {
         Row(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(path.substringAfterLast('/'), style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -279,7 +288,7 @@ internal fun ModelField(field: FormField, value: JsonElement, onValue: (JsonElem
         }
     }
     if (open) {
-        ModelPicker(field.name, field.choices, value, onPick = {
+        ModelPicker(label, field.choices, value, onPick = {
             onValue(it)
             open = false
         }, onDismiss = { open = false })
@@ -303,7 +312,7 @@ private fun ModelPicker(title: String, choices: List<JsonElement>, current: Json
         OutlinedTextField(
             value = query,
             onValueChange = { query = it },
-            placeholder = { Text("Search ${choices.size} files") },
+            placeholder = { Text(searchFiles(choices.size)) },
             leadingIcon = { Icon(Icons.Filled.Search, null) },
             singleLine = true,
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
@@ -317,6 +326,7 @@ private fun ModelPicker(title: String, choices: List<JsonElement>, current: Json
             }
         }
         LazyColumn(Modifier.weight(1f)) {
+            nothingToPick(query, choices.size, shown.size)?.let { item { NothingToPick(it) } }
             for ((group, items) in shown) {
                 if (folder == null && folders.size > 1) {
                     item(key = "h:$group") {
@@ -334,13 +344,18 @@ private fun ModelPicker(title: String, choices: List<JsonElement>, current: Json
                         display(choice).substringAfterLast('/'),
                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
                         color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.fillMaxWidth().clickable { onPick(choice) }.padding(horizontal = 24.dp, vertical = 12.dp),
+                        modifier = Modifier.fillMaxWidth().selectable(selected = selected) { onPick(choice) }.padding(horizontal = 24.dp, vertical = 12.dp),
                     )
                     HorizontalDivider()
                 }
             }
         }
     }
+}
+
+@Composable
+internal fun NothingToPick(text: String) {
+    Text(text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp))
 }
 
 @Composable
@@ -411,7 +426,7 @@ private fun rememberPhonePicker(kind: MediaKind, multiple: Boolean, onPicked: (L
 
 /** An input file: the current one, a new one from the phone (uploaded), or one already on the server. */
 @Composable
-internal fun MediaField(controller: RunController, field: FormField, value: JsonElement, images: ImageLoader?, uploading: Boolean, onValue: (JsonElement) -> Unit) {
+internal fun MediaField(controller: RunController, field: FormField, label: String, value: JsonElement, images: ImageLoader?, uploading: Boolean, onValue: (JsonElement) -> Unit) {
     val kind = mediaKind(field)
     var browsing by remember { mutableStateOf(false) }
     val pick = rememberPhonePicker(kind, multiple = false) { uris -> controller.upload(uris) { _, paths -> onValue(JsonPrimitive(paths.first())) } }
@@ -428,7 +443,7 @@ internal fun MediaField(controller: RunController, field: FormField, value: Json
         }
     }
     if (browsing) {
-        ServerFiles(field.name, field.choices.map(::display), images, kind == MediaKind.IMAGE, path, onPick = {
+        ServerFiles(label, field.choices.map(::display), images, kind == MediaKind.IMAGE, path, onPick = {
             onValue(JsonPrimitive(it))
             browsing = false
         }, onDismiss = { browsing = false })
@@ -437,8 +452,9 @@ internal fun MediaField(controller: RunController, field: FormField, value: Json
 
 /** RulZ "Load Image Batch (HEIC)": the list of images still to run, one per run, as on the desktop. */
 @Composable
-internal fun ImageBatchField(controller: RunController, field: FormField, value: JsonElement, queue: List<String>, images: ImageLoader?, uploading: Boolean) {
+internal fun ImageBatchField(controller: RunController, field: FormField, label: String, value: JsonElement, queue: List<String>, images: ImageLoader?, uploading: Boolean) {
     var browsing by remember { mutableStateOf(false) }
+    var clearing by remember { mutableStateOf(false) }
     val pick = rememberPhonePicker(MediaKind.IMAGE, multiple = true) { uris -> controller.upload(uris) { _, paths -> controller.addToBatch(field, paths) } }
     val current = display(value)
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -469,11 +485,18 @@ internal fun ImageBatchField(controller: RunController, field: FormField, value:
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = pick, enabled = !uploading) { Text("Add from phone") }
             OutlinedButton(onClick = { browsing = true }) { Text("From server") }
-            if (queue.isNotEmpty()) TextButton(onClick = { controller.clearBatch(field) }) { Text("Clear list") }
+            // One image is quick to add again; a longer list is asked about.
+            if (queue.isNotEmpty()) TextButton(onClick = { if (queue.size > 1) clearing = true else controller.clearBatch(field) }) { Text("Clear list") }
         }
     }
+    if (clearing) {
+        ConfirmDialog(
+            "Clear the list?", "The ${queue.size} images leave the list. The files stay on the server.",
+            "Clear list", "Keep list", onConfirm = { controller.clearBatch(field) }, onDismiss = { clearing = false },
+        )
+    }
     if (browsing) {
-        ServerFiles(field.name, field.choices.map(::display), images, true, current, onPick = {
+        ServerFiles(label, field.choices.map(::display), images, true, current, onPick = {
             controller.addToBatch(field, listOf(it))
             browsing = false
         }, onDismiss = { browsing = false })
@@ -493,16 +516,19 @@ private fun ServerFiles(title: String, files: List<String>, images: ImageLoader?
         OutlinedTextField(
             value = query,
             onValueChange = { query = it },
-            placeholder = { Text("Search ${files.size} files") },
+            placeholder = { Text(searchFiles(files.size)) },
             leadingIcon = { Icon(Icons.Filled.Search, null) },
             singleLine = true,
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
         )
-        if (thumbnails) {
+        val nothing = nothingToPick(query, files.size, shown.size)
+        if (nothing != null) {
+            Column(Modifier.weight(1f)) { NothingToPick(nothing) }
+        } else if (thumbnails) {
             LazyVerticalGrid(GridCells.Adaptive(104.dp), Modifier.weight(1f).padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 items(shown, key = { it }) { path ->
-                    Column(Modifier.clickable { onPick(path) }) {
-                        val selected = path == current
+                    val selected = path == current
+                    Column(Modifier.selectable(selected = selected) { onPick(path) }) {
                         InputThumb(images, path, 104.dp, Modifier.aspectRatio(1f).let { if (selected) it.border(BorderStroke(3.dp, MaterialTheme.colorScheme.primary), RoundedCornerShape(8.dp)) else it })
                         Text(path.substringAfterLast('/'), style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
@@ -511,7 +537,7 @@ private fun ServerFiles(title: String, files: List<String>, images: ImageLoader?
         } else {
             LazyColumn(Modifier.weight(1f)) {
                 items(shown, key = { it }) { path ->
-                    Text(path, modifier = Modifier.fillMaxWidth().clickable { onPick(path) }.padding(horizontal = 20.dp, vertical = 12.dp))
+                    Text(path, modifier = Modifier.fillMaxWidth().selectable(selected = path == current) { onPick(path) }.padding(horizontal = 20.dp, vertical = 12.dp))
                     HorizontalDivider()
                 }
             }
@@ -535,6 +561,6 @@ internal fun ToggleRow(label: String, summary: String?, enabled: Boolean, onTogg
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        Switch(checked = enabled, onCheckedChange = onToggle)
+        Switch(checked = enabled, onCheckedChange = onToggle, modifier = Modifier.semantics { contentDescription = label })
     }
 }

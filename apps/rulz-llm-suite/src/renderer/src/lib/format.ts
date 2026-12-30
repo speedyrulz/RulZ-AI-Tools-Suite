@@ -35,6 +35,11 @@ export function formatTokens(n: number): string {
   return formatCompact(n)
 }
 
+/** The percentage of work still running: rounded down, and never 100 before it is done. */
+export function runningPercent(fraction: number): number {
+  return Math.max(0, Math.min(99, Math.floor(fraction * 100)))
+}
+
 export function formatDuration(ms: number | null | undefined): string {
   if (ms === null || ms === undefined) return '—'
   if (ms < 1000) return `${Math.round(ms)} ms`

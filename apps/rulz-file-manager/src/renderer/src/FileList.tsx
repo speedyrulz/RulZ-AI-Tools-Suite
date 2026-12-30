@@ -250,7 +250,7 @@ export function DetailsView({ s, store }: ListProps): React.JSX.Element {
           }
           const text = c === 'folder' ? store.folderOf(e) : c === 'modified' ? formatDate(e.modified) : c === 'type' ? typeName(e) : e.isFolder ? '' : formatSizeColumn(e.size)
           return (
-            <div role="gridcell" className={`fm-cell fm-cell--${c}`} key={c} title={c === 'folder' ? text : undefined}>{text}</div>
+            <div role="gridcell" className={`fm-cell fm-cell--${c}`} key={c} title={c === 'folder' || c === 'type' ? text : undefined}><span className="fm-name">{text}</span></div>
           )
         })}
       </div>

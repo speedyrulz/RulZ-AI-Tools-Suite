@@ -66,7 +66,7 @@ export function AppActions({
             </span>
             <span className="shrink-0 text-faint tabular-nums">{jobDetail(job)}</span>
           </div>
-          <ProgressBar value={job.progress} />
+          <ProgressBar value={job.progress} label={job.label} />
         </div>
         {job.action !== 'uninstall' && (
           <Button
@@ -74,6 +74,7 @@ export function AppActions({
             size="sm"
             className="px-2"
             title="Cancel"
+            aria-label={`Cancel: ${view.app.name}`}
             onClick={(e) => {
               e.stopPropagation()
               void act(() => invoke('apps:cancel', id))
@@ -95,6 +96,8 @@ export function AppActions({
         size={size}
         disabled={!available}
         title={available ? undefined : (view.latestError ?? undefined)}
+        // In the list there is one of these per app: the name tells them apart.
+        aria-label={compact && available ? `Install ${view.app.name}` : undefined}
         onClick={(e) => {
           e.stopPropagation()
           onInstall()
@@ -130,6 +133,7 @@ export function AppActions({
       <Button
         variant="primary"
         size={size}
+        aria-label={compact ? `Finish setup of ${view.app.name}` : undefined}
         onClick={(e) => {
           e.stopPropagation()
           void act(() => invoke('apps:repair', id))
@@ -150,7 +154,7 @@ export function AppActions({
           size={size}
           className={compact ? 'px-2' : undefined}
           title="Open in browser"
-          aria-label={`Open ${view.app.name} in browser`}
+          aria-label={compact ? `Open ${view.app.name} in browser` : undefined}
           onClick={(e) => {
             e.stopPropagation()
             void act(() => invoke('apps:openBrowser', id))
@@ -180,6 +184,7 @@ export function AppActions({
         <Button
           variant="outline"
           size={size}
+          aria-label={compact ? `Update ${view.app.name}` : undefined}
           onClick={(e) => {
             e.stopPropagation()
             // An app that runs is closed first, updated and opened again: that is asked.
@@ -194,6 +199,7 @@ export function AppActions({
       <Button
         variant="primary"
         size={size}
+        aria-label={compact ? `Launch ${view.app.name}` : undefined}
         onClick={(e) => {
           e.stopPropagation()
           void act(() => invoke('apps:launch', id))

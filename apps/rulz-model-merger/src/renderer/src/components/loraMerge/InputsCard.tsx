@@ -2,6 +2,7 @@ import { ArrowDown, ArrowUp, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { MAX_LORA_MERGE_INPUTS } from '@shared/loraMerge'
 import { LORA_WEIGHT_LIMIT, addRow, moveRow, namedRows, removeRow, setRow, type LoraRow } from '../../lib/loraMerge'
+import { useRowFocus } from '../../lib/rowFocus'
 import { rowKey } from '../../lib/rowKeys'
 import { useLoraMerge } from '../../stores/loraMerge'
 import { Button, Card, IconButton, NumberInput } from '../ui'
@@ -38,7 +39,7 @@ function Row({ row, index, input, count, list }: { row: LoraRow; index: number; 
   const patchRows = useLoraMerge((s) => s.patchRows)
   const n = index + 1
   return (
-    <li className="rounded-lg border border-border bg-panel-2 p-3">
+    <li data-row={rowKey(row)} className="rounded-lg border border-border bg-panel-2 p-3">
       <div className="flex items-center gap-2">
         <span className="w-5 shrink-0 text-center text-xs text-faint tabular-nums">{n}</span>
         <div className="min-w-0 flex-1">
@@ -53,13 +54,13 @@ function Row({ row, index, input, count, list }: { row: LoraRow; index: number; 
             }}
           />
         </div>
-        <IconButton label={`Move LoRA ${n} up`} disabled={index === 0} onClick={() => patchRows((r) => moveRow(r, index, -1))}>
+        <IconButton data-act="up" label={`Move LoRA ${n} up`} disabled={index === 0} onClick={() => patchRows((r) => moveRow(r, index, -1))}>
           <ArrowUp size={16} />
         </IconButton>
-        <IconButton label={`Move LoRA ${n} down`} disabled={index === count - 1} onClick={() => patchRows((r) => moveRow(r, index, 1))}>
+        <IconButton data-act="down" label={`Move LoRA ${n} down`} disabled={index === count - 1} onClick={() => patchRows((r) => moveRow(r, index, 1))}>
           <ArrowDown size={16} />
         </IconButton>
-        <IconButton label={`Remove LoRA ${n}`} onClick={() => patchRows((r) => removeRow(r, index))}>
+        <IconButton data-act="remove" label={`Remove LoRA ${n}`} onClick={() => patchRows((r) => removeRow(r, index))}>
           <Trash2 size={16} />
         </IconButton>
       </div>
@@ -80,7 +81,9 @@ export function InputsCard() {
   const loadList = useLoraMerge((s) => s.loadList)
   const patchRows = useLoraMerge((s) => s.patchRows)
   const full = rows.length >= MAX_LORA_MERGE_INPUTS
+  const rowFocus = useRowFocus(rows.map(rowKey).join())
   return (
+    <div ref={rowFocus.ref} onClickCapture={rowFocus.onClickCapture} tabIndex={-1} role="group" aria-label="LoRAs to merge">
     <Card
       title="LoRAs to merge"
       description="Each LoRA's change is multiplied by its weight and the results are added up. To shrink a single LoRA, choose Shrink to a smaller rank below and pick just that one. One LoRA can also be saved again with other block strengths."
@@ -89,7 +92,7 @@ export function InputsCard() {
           <IconButton label="Reload the LoRA list" disabled={listLoading} onClick={() => void loadList()}>
             <RefreshCw size={16} className={listLoading ? 'animate-spin' : undefined} />
           </IconButton>
-          <Button size="sm" disabled={full} onClick={() => patchRows(addRow)}>
+          <Button size="sm" data-fallback disabled={full} onClick={() => patchRows(addRow)}>
             <Plus size={14} />
             Add LoRA
           </Button>
@@ -105,5 +108,6 @@ export function InputsCard() {
       </ul>
       {full && <p className="mt-2 text-xs text-faint">At most {MAX_LORA_MERGE_INPUTS} LoRAs.</p>}
     </Card>
+    </div>
   )
 }

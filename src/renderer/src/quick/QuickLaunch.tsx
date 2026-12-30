@@ -116,6 +116,9 @@ export function QuickLaunch() {
             onKeyDown={onKey}
             placeholder="Search apps"
             aria-label="Search apps"
+            role="combobox"
+            aria-expanded={results.length > 0}
+            aria-autocomplete="list"
             aria-controls="quick-results"
             aria-activedescendant={highlight >= 0 ? `quick-${results[highlight].app.id}` : undefined}
             spellCheck={false}
@@ -123,7 +126,7 @@ export function QuickLaunch() {
           />
         </div>
         {results.length > 0 && (
-          <div id="quick-results" role="listbox" className="border-t border-border p-2">
+          <div id="quick-results" role="listbox" aria-label="Apps" className="border-t border-border p-2">
             {results.map((view, i) => (
               <div
                 key={view.app.id}

@@ -27,9 +27,31 @@ namespace RulZ.ImageTournament
         // keys: shown at the right, for actions that have a key; the key itself is MainForm's.
         public ToolStripMenuItem Add(string text, string keys, EventHandler click)
         {
-            var item = new ToolStripMenuItem(text.Replace("&", "&&")) { ShortcutKeyDisplayString = keys, ForeColor = Theme.Text, Padding = _itemPadding };
+            var item = new Item(text.Replace("&", "&&")) { ShortcutKeyDisplayString = keys, ForeColor = Theme.Text, Padding = _itemPadding };
             item.Click += click;
             Items.Add(item);
+            return item;
+        }
+
+        // An item of the menu itself, or of the submenu `under` it.
+        public ToolStripMenuItem Add(ToolStripMenuItem under, string text, EventHandler click)
+        {
+            if (under == null) return Add(text, null, click);
+            var item = new Item(text.Replace("&", "&&")) { ForeColor = Theme.Text, Padding = _itemPadding };
+            item.Click += click;
+            under.DropDownItems.Add(item);
+            return item;
+        }
+
+        // An item that opens a menu of its own (Right arrow or Enter), drawn as this one is.
+        public ToolStripMenuItem AddSubmenu(string text)
+        {
+            var item = Add(text, null, null);
+            var down = (ToolStripDropDownMenu)item.DropDown;
+            down.Renderer = Renderer;
+            down.BackColor = BackColor;
+            down.Font = Font;
+            down.ShowImageMargin = false;
             return item;
         }
 
@@ -49,9 +71,30 @@ namespace RulZ.ImageTournament
             if (disposing && _font != null) _font.Dispose();
         }
 
+        // The menu's MinimumSize widens the menu but not its items, so the highlight (and what a click hits) ended after
+        // the longest text. An item is at least as wide as its menu is made to be.
+        sealed class Item : ToolStripMenuItem
+        {
+            public Item(string text) : base(text) { }
+
+            public override Size GetPreferredSize(Size constrainingSize)
+            {
+                Size size = base.GetPreferredSize(constrainingSize);
+                if (Owner != null) size.Width = Math.Max(size.Width, Owner.MinimumSize.Width);
+                return size;
+            }
+        }
+
         sealed class MenuRenderer : ToolStripProfessionalRenderer
         {
             public MenuRenderer() : base(new Colors()) { RoundedEdges = false; }
+
+            // Black by default, like the check mark below: the arrow of a submenu in the theme's text colour.
+            protected override void OnRenderArrow(ToolStripArrowRenderEventArgs e)
+            {
+                e.ArrowColor = Theme.Text;
+                base.OnRenderArrow(e);
+            }
 
             // Windows draws a black mark, which can't be seen on the dark theme: a white one on red, as the checkboxes have.
             protected override void OnRenderItemCheck(ToolStripItemImageRenderEventArgs e)

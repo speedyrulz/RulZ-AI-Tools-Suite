@@ -74,24 +74,24 @@ The file is corrupt or in an unsupported format. The image is marked red and ski
 - With two GPUs and a model that fits on one, use **Parallel**, not **Split**.
 
 ### Some images failed
-They are marked red. Fix the cause, then select them and press **Caption Selected**.
+They are marked red. Fix the cause, then select them and press **Caption selected**.
 
 A `FAILED photo.jpg: Could not write …\photo.txt` line means the model answered but the caption file couldn't be saved: the folder is read-only, the disk is full, or a folder named `photo.txt` is in the way. Since 1.4.0 these count in the job's *N failed* total.
 
 ### `Read timed out` in the log
 The server took more than 15 minutes to answer for one image. Since 1.4.0 that image fails straight away instead of being tried three more times, which could hold it for an hour. A reply that slow usually means thinking is on or the model doesn't fit in VRAM; see *Very slow captions* above.
 
-### "… folder(s) couldn't be read"
+### "… folders couldn't be read"
 While adding images, a folder (or subfolder) couldn't be opened: no permission, or a network or USB drive that went away. The log names each one. The other folders are still added; fix access and add that folder again.
 
-### "… stopped responding; the other server(s) take over its images"
+### "… stopped responding; the others take over its images"
 In Parallel mode one llama-server stopped answering, usually because it ran out of VRAM and closed. Its images go to the other servers, so the job still finishes. Check the log for that server's last output, and lower *Context per request* or *Concurrent requests* for the next run.
 
 ### "Captioning stopped: no server responding"
 Every server stopped answering, so the app stopped the job instead of failing each remaining image one by one. The remaining images keep their old state. Check the log for the servers' last output, fix the cause (often VRAM), and caption again; *Skip images that already have a caption* carries on where it stopped.
 
 ### "Captioning is using the servers: stop it first"
-**Server ▸ Start Servers** is greyed out (and does nothing) while a job runs on the app's own servers, because restarting them would end the job. **Server ▸ Stop Servers** during a job asks first, then stops the job and the servers; the interrupted images go back to uncaptioned, not failed.
+**Server ▸ Start servers** is greyed out (and does nothing) while a job runs on the app's own servers, because restarting them would end the job. **Server ▸ Stop servers** during a job asks first, then stops the job and the servers; the interrupted images go back to uncaptioned, not failed.
 
 ## Caption on vast.ai
 
@@ -150,7 +150,7 @@ Edits are saved when you **click out of the box** (or press `Tab`). Closing the 
 Captions are written as UTF-8. Files that aren't UTF-8 are read as Windows-1252 (the usual Windows encoding for Western languages), so captions from older Windows tools load correctly, and Notepad's "Unicode" (UTF-16) files are read too (since 1.5.0). Other encodings (for example a Chinese or Japanese Windows code page) can still show odd characters; re-save those files as UTF-8.
 
 ### I captioned the wrong images
-**Caption Selected** always overwrites. Since 1.6.0 **Edit ▸ Undo** (`Ctrl+Z`) takes back the whole captioning run as one step, as long as the app stays open (it keeps the last 30 steps and forgets them when the app closes or the list is cleared). Since 2.9.0 **Captions ▸ Restore points…** brings the old captions back later too, also after the app was closed (see [Restore points and run review](Training-Captioner-Using-the-Grid#restore-points-and-run-review-290)). Points are kept for 30 days and always the last 10, so keep a backup of your `.txt` files if you need them for longer.
+**Caption selected** always overwrites. Since 1.6.0 **Edit ▸ Undo** (`Ctrl+Z`) takes back the whole captioning run as one step, as long as the app stays open (it keeps the last 30 steps and forgets them when the app closes or the list is cleared). Since 2.9.0 **Captions ▸ Restore points…** brings the old captions back later too, also after the app was closed (see [Restore points and run review](Training-Captioner-Using-the-Grid#restore-points-and-run-review-290)). Points are kept for 30 days and always the last 10, so keep a backup of your `.txt` files if you need them for longer.
 
 ## App problems
 

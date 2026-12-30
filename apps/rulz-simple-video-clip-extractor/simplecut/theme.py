@@ -44,7 +44,9 @@ PALETTES = {
         BAR="#050505",         # menu bar / status bar
         DIS_TEXT="#55555c", DIS_BG="#0f0f12", DIS_BORDER="#1a1a1e", DIS_INPUT_BG="#0a0a0c",
         DIS_MENU="#5a5a62",
-        PRIMARY_DIS_BG="#6d0309", PRIMARY_DIS_TEXT="#b79a9c", PRIMARY_DIS_BORDER="#6d0309",
+        FILL_HOVER="#cd010c",  # hovered filled red button: darker, white on #ff2633 is only 3.8:1
+        # disabled primary: the guide's accent-disabled-bg and accent-disabled-fg (readable, not faded)
+        PRIMARY_DIS_BG="#5c0a0f", PRIMARY_DIS_TEXT="#f0b4b7", PRIMARY_DIS_BORDER="#5c0a0f",
         INDICATOR_BORDER="#34343b",
         # timeline (QColor accepts #AARRGGBB)
         TL_BAR="#1c1c20", TL_BAR_BORDER="#34343a", TL_TICK="#cdcdd4", TL_MARK="#ffffff",
@@ -72,7 +74,8 @@ PALETTES = {
         BAR="#ffffff",
         DIS_TEXT="#a3a3ab", DIS_BG="#f3f3f5", DIS_BORDER="#e3e3e8", DIS_INPUT_BG="#f7f7f9",
         DIS_MENU="#a3a3ab",
-        PRIMARY_DIS_BG="#f6c9cb", PRIMARY_DIS_TEXT="#ffffff", PRIMARY_DIS_BORDER="#f1b4b7",
+        FILL_HOVER="#c8000b",
+        PRIMARY_DIS_BG="#f7c1c4", PRIMARY_DIS_TEXT="#7d1017", PRIMARY_DIS_BORDER="#f7c1c4",
         INDICATOR_BORDER="#c4c4cb",
         TL_BAR="#ebebef", TL_BAR_BORDER="#c9c9cf", TL_TICK="#5f6068", TL_MARK="#111114",
         TL_INOUT="#55ed000d", TL_SEL="#4ced000d",
@@ -208,11 +211,11 @@ QPushButton:hover {{ background: {RAISED_HOVER}; border-color: {BORDER_STRONG}; 
 QPushButton:pressed {{ background: {SELECT}; border-color: {BORDER_STRONG}; }}
 QPushButton:focus {{ border: 2px solid {RED}; padding: 5px 13px; }}
 QPushButton:checked {{ background: {RED}; border-color: {RED_HOVER}; color: #ffffff; }}
-QPushButton:checked:hover {{ background: {RED_HOVER}; }}
+QPushButton:checked:hover {{ background: {FILL_HOVER}; }}
 QPushButton:checked:focus {{ border: 2px solid {TEXT}; }}
 QPushButton:disabled {{ background: {DIS_BG}; color: {DIS_TEXT}; border-color: {DIS_BORDER}; }}
 QPushButton#primary {{ background: {RED}; border-color: {RED}; color: #ffffff; font-weight: 600; }}
-QPushButton#primary:hover {{ background: {RED_HOVER}; border-color: {RED_HOVER}; }}
+QPushButton#primary:hover {{ background: {FILL_HOVER}; border-color: {FILL_HOVER}; }}
 QPushButton#primary:pressed {{ background: {PRESSED}; border-color: {PRESSED}; }}
 QPushButton#primary:focus {{ border: 2px solid {TEXT}; padding: 5px 13px; }}
 QPushButton#primary:disabled {{

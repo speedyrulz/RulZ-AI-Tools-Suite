@@ -26,8 +26,10 @@ export function QuickCard() {
           <Field
             label="Output name"
             hint={
-              bad || outputName.trim() === '' ? (
+              bad ? (
                 <span className="text-danger-text">Use letters, digits, spaces and - _ . only, at most {QUANT_NAME_MAX} characters.</span>
+              ) : outputName.trim() === '' ? (
+                'Type a name for the new file, or pick a source to get one filled in.'
               ) : (
                 <>
                   Saved as models/diffusion_models/quantized/{outputName.trim()}.safetensors. An existing file is never overwritten.

@@ -491,7 +491,7 @@ stand-in jobs on the CPU only. It has **not been tried yet** with a real trainin
 <details>
 <summary>The queue card, waiting, failures and restarts</summary>
 
-- **The Monitor's Run queue card** shows each run and why the queue waits. Runs can be moved up or down and removed there,
+- **The Monitor's Run queue card** shows each run and why the queue waits. Runs can be moved up or down and removed there (removing one that has not started asks first),
   and **Pause** keeps new runs from starting (the one that trains or is being prepared goes on). **Stop** on a run that is
   being prepared ends its preparation.
 - **It waits for the GPU.** The next run starts when no training, race, encode, preparation, Try it render or Compare

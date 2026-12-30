@@ -76,14 +76,14 @@ export function GpuPanel({ onClose }: { onClose: () => void }) {
                 <span className="shrink-0 text-muted tabular-nums">{g.load === null ? 'load not reported' : `${g.load}% load`}</span>
               </div>
               <div className="mt-2 flex items-center gap-3">
-                <ProgressBar value={share} className="flex-1" />
+                <ProgressBar value={share} label={`Memory in use on GPU ${g.index}`} className="flex-1" />
                 <span className="shrink-0 text-muted tabular-nums">{memoryText(g)}</span>
               </div>
             </div>
           )
         })}
         <div>
-          <div className="text-xs font-medium tracking-wide text-faint uppercase">GPU apps running</div>
+          <h3 className="text-xs font-medium tracking-wide text-faint uppercase">GPU apps running</h3>
           {heavy.length ? (
             <ul className="mt-1 space-y-1">
               {heavy.map((v) => {

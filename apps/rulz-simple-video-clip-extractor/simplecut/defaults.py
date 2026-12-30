@@ -385,6 +385,8 @@ class PreferencesDialog(QDialog):
         self.fixed_frames = QSpinBox()
         self.fixed_frames.setRange(1, 10_000_000)
         self.fixed_frames.setSuffix(" frames")
+        self.fixed_seconds.setAccessibleName("Fixed length in seconds")
+        self.fixed_frames.setAccessibleName("Fixed length in frames")
         self.rb_seconds = QRadioButton("Use seconds")
         self.rb_frames = QRadioButton("Use frames")
         row = QHBoxLayout()

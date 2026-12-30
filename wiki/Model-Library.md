@@ -53,7 +53,8 @@ Found by themselves (see **Settings > Folders to scan**):
 **Detect folders** looks for the default folders again and adds any new ones. **Add folder** adds any other folder:
 pick **Windows** or **WSL** as the side, give the path (for a WSL folder a path like `/home/you/models`) and an
 optional label. A folder inside one already in the list, or one that contains it, is refused. Switching a folder
-off or removing it only changes the app's list; files on disk are never touched.
+off or removing it only changes the app's list; files on disk are never touched. **Remove** asks first: the folder's file
+hashes are forgotten, so adding it again means hashing its files again.
 
 Folders inside WSL are read by a small helper that runs inside the distro with its own `python3`. That is much
 faster than reading them from Windows through `\\wsl.localhost`: about 1 TB of model files is scanned in under a
@@ -479,7 +480,7 @@ copy to leave it where it is. Left alone are:
 - A copy that is the kept file seen through another path. Hard-linked copies show **Frees no space**.
 
 **The Runs tab** shows each RulZ Trainer run that saved at least two model files, with its job name, date, trigger
-word and model type. Each epoch has a tick: ticked ones are kept, and **Move the others to Holding** moves the rest.
+word and model type. Each file has a tick: ticked ones are kept, and **Move the others to Holding** moves the rest.
 A copy of a kept epoch found elsewhere (same SHA-256) can be ticked with **Move this copy too**.
 
 Since 0.19.0 each file on the **Runs** tab shows the likeness score RulZ AI Trainer recorded for it, and the highest of
@@ -794,6 +795,10 @@ The app tells you in these cases, mostly with a message at the top of the page.
 
 ## Recent versions
 
+- **0.21.5:** **Fixes from an audit of the screens.** Success, warning and error messages are readable in both themes.
+  Removing a folder to scan asks first, because its file hashes are forgotten. The keyboard keeps its place after common
+  actions, and the new look's Help panel takes the focus and closes with Esc. A narrow window no longer hides header
+  buttons or squeezes folder paths. Tick boxes, switches, bars and dialogs have names for screen readers.
 - **0.21.4:** **Speed fixes from an audit.** With 20,000 files, ticking a file takes about 0.14 s instead of 0.9 s, and
   turning a page about 0.1 s instead of 0.6 s. Clicking a file while others are being hashed shows its details in about
   0.1 s instead of 1 to 3 s. The **Runs** tab opens much faster with many sample pictures and shows 20 runs at a time,

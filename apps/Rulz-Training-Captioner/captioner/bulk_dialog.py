@@ -3,7 +3,7 @@ from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout,
                                QLabel, QLineEdit, QRadioButton, QVBoxLayout)
 
-from . import edits
+from . import edits, theme
 
 COUNT_DELAY_MS = 200  # the count of what would change follows the typing after this pause
 
@@ -16,7 +16,7 @@ class BulkEditDialog(QDialog):
 
     def __init__(self, captions, apply, selected, shown, action=edits.REPLACE, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Edit Captions")
+        self.setWindowTitle("Edit captions")
         self.setMinimumWidth(520)
         self.captions, self.apply_changes = captions, apply
 
@@ -32,8 +32,8 @@ class BulkEditDialog(QDialog):
         self.regex = QCheckBox("Regular expression")
         self.regex.setToolTip("Find is a Python regular expression; the replacement may use \\1, \\2… "
                               "for its groups.")
-        self.r_selected = QRadioButton(f"The {selected:,} selected image(s)")
-        self.r_shown = QRadioButton(f"All {shown:,} image(s) shown in the grid")
+        self.r_selected = QRadioButton("The " + theme.plural(selected, "selected image"))
+        self.r_shown = QRadioButton(f"All {theme.plural(shown, 'image')} shown in the grid")
         self.r_selected.setEnabled(selected > 0)
         (self.r_selected if selected > 1 else self.r_shown).setChecked(True)
         self.note = QLabel()
@@ -60,6 +60,8 @@ class BulkEditDialog(QDialog):
         self.apply_btn.setObjectName("primary")
         self.apply_btn.setDefault(True)
         self.apply_btn.clicked.connect(self.run)
+        # Close would take Enter from the default button and close the dialog with nothing done
+        self.buttons.button(QDialogButtonBox.Close).setAutoDefault(False)
         self.buttons.rejected.connect(self.reject)
 
         lay = QVBoxLayout(self)
@@ -118,9 +120,9 @@ class BulkEditDialog(QDialog):
         changes, places, total = plan
         self.apply_btn.setEnabled(bool(changes))
         if self.action.currentData() == edits.REPLACE:
-            now = f"{places:,} match(es) in {len(changes):,} of {total:,} caption(s)."
+            now = f"{theme.plural(places, 'match', 'matches')} in {len(changes):,} of {theme.plural(total, 'caption')}."
         else:
-            now = (f"{len(changes):,} of {total:,} caption(s) get the text. Empty captions and ones that "
+            now = (f"{len(changes):,} of {theme.plural(total, 'caption')} {'gets' if len(changes) == 1 else 'get'} the text. Empty captions and ones that "
                    "already have it are left as they are.")
         self.note.setText(f"{self.last}\n{now}" if self.last else now)
 
@@ -134,10 +136,10 @@ class BulkEditDialog(QDialog):
             self.last = "Cancelled: nothing was changed."
             return self.count()
         changed, errors, skipped = result
-        self.last = f"Changed {changed:,} caption(s). Ctrl+Z in the main window takes it back."
+        self.last = f"Changed {theme.plural(changed, 'caption')}. Ctrl+Z in the main window takes it back."
         if errors:
-            self.last += f" {len(errors):,} couldn't be saved (see View ▸ Log)."
+            self.last += f" {len(errors):,} couldn't be saved (see {theme.where('View ▸ Log', 'the Log panel')})."
         if skipped:
             self.last += (f" {len(skipped):,} left as they are: another program changed the caption file since "
-                          "it was loaded (see View ▸ Log; the caption shown is the one on disk now).")
+                          f"it was loaded (see {theme.where('View ▸ Log', 'the Log panel')}; the caption shown is the one on disk now).")
         self.count()
