@@ -520,6 +520,7 @@ class Trial:
         group = self.api.group(self.name)
         status = str((group.get("current_state") or {}).get("status"))
         rows = self.api.instances(self.name)
+        self.hosts |= {str(r["ssh_ip"]) for r in rows if r.get("ssh_ip")}
         self.replicas = group.get("replicas")
         now = self.now()
         if self.ran_from is not None:
@@ -604,8 +605,10 @@ class Trial:
     def begin(self, reach=None) -> dict:
         """Start the group and reach it, on another machine when one is no good. Returns the instance's row."""
         for more in (True, True, False):
-            if self.left() <= 0:  # (a slow stop of the last machine: SaladCloud's own stop may be over as well)
-                raise TrialError("The time limit was reached.")
+            # After a slow stop of the last machine, or a slow answer to the schedule. SaladCloud's own stop must still be
+            # ahead: its minute comes back only after a year, and nothing else ends a machine while this PC is off.
+            if self.left() <= 0 or (self.safety and self.salad_time() > self.safety - 60):
+                raise TrialError("The time limit was reached: no machine is started.")
             save_state(self.name, False, self.api.place)
             self.began = self.now()
             self.api.do(self.name, "start")
@@ -887,6 +890,14 @@ class Trial:
         except (TypeError, ValueError):
             raise TrialError("SaladCloud's answer has no usable time: the schedule cannot be planned safely.") from None
 
+    def set_limits(self) -> None:
+        """The time limit, and SaladCloud's own stop just after it, should this PC go off: both counted from now, and set
+        before anything bills."""
+        self.ahead = self.server_clock()
+        self.deadline = self.now() + self.limit
+        self.safety = (self.salad_time() + self.limit + 120) // 60 * 60
+        self.set_end(self.safety)
+
     def salad_time(self) -> float:
         return self.wall() + self.ahead
 
@@ -931,13 +942,10 @@ class Trial:
 
     def schedule_steps(self, body: dict) -> None:
         self.create(body)
-        self.ahead = self.server_clock()
+        self.set_limits()
         self.report["salad_clock_ahead_s"] = round(self.ahead)
-        self.safety = (self.salad_time() + self.limit + 120) // 60 * 60
-        self.set_end(self.safety)  # before anything bills
         self.result("schedule_accepted", f"yes, spelled with {self.spelling!r}")
         self.note("Starting it")
-        self.deadline = self.now() + self.limit
         self.started = True
         self.begin(lambda: self.wait("no running instance", self.running_row, NODE_WAIT, NodeError))
         self.result("start_to_running_s", round(self.now() - self.began))
@@ -952,8 +960,11 @@ class Trial:
 
         reader, said = rulz_salad.Api(self.api.key, *self.api.place.split("/"), opener=self.api.open), None
         self.wait("no running instance", self.running_row, NODE_WAIT, NodeError)
-        self.set_end(self.safety)  # again at every start: only a schedule set on a running group is known to work
-        self.hosts.add(self.wait("no instance with an ssh address", self.address, 300, NodeError)["ssh_ip"])
+        # At every start again: only a change made on a running group is known to work (run 6). A minute later each time:
+        # set_end() reads it back, and must not take the old schedule for a refused new one.
+        self.safety += 60
+        self.set_end(self.safety)
+        self.wait("no instance with an ssh address", self.address, 300, NodeError)
 
         def ready() -> dict | None:
             nonlocal said
@@ -964,7 +975,6 @@ class Trial:
                     said = str(e)
                     self.note(f"  {said}")
                 return None
-            self.hosts.add(conn["host"])
             return conn if conn["checked"] else None
         conn = self.wait("the trainer's image did not answer", ready, 600, NodeError)
         if conn["problems"]:
@@ -1000,8 +1010,6 @@ class Trial:
                 return work()
             except (SystemExit, self.remote.Unreachable, tarfile.TarError) as e:
                 raise ValueError(str(e) or type(e).__name__) from None
-            finally:
-                self.hosts.add(self.app.conn["host"])  # (it may have been looked up again)
         return test
 
     def app_answers(self) -> dict:
@@ -1045,6 +1053,8 @@ class Trial:
             try:
                 answer = self.within(self.app.agent, "poll", APP_JOB)
                 why = "" if answer.returncode == 0 else answer.stderr.decode("utf-8", "replace").strip()[-300:] or "?"
+            except self.remote.Moved:  # (the run is gone)
+                raise
             except self.remote.Unreachable as e:
                 why = str(e)
             if why:  # a lost connection is no end; a machine that was replaced does not know the run
@@ -1072,7 +1082,9 @@ class Trial:
         if wrong:
             raise ValueError(wrong)
         names, size = [f["path"] for f in listing["files"]], sum(f["size"] for f in listing["files"])
-        base, here, begun = shlex.quote(listing["base"]), self.folder / "runs", self.now()
+        # into a folder that stays: with the stop, the machine's own copy is gone
+        base, here, begun = shlex.quote(listing["base"]), HOME / self.name, self.now()
+        self.note(f"  The run's files are kept in the folder {self.name}, beside the report")
         missing = self.within(self.remote.fetch, self.app, listing["base"], names, here)
         spent = max(self.now() - begun, 0.001)
         sums = self.within(self.app.run, f"cd {base} && sha256sum -- {shlex.join(names)}", timeout=300).stdout
@@ -1088,11 +1100,8 @@ class Trial:
     def app_steps(self, body: dict) -> None:
         sys.path.insert(0, str(Path(__file__).resolve().parent / "vast"))
         self.create(body)
-        self.ahead = self.server_clock()
-        self.safety = (self.salad_time() + self.limit + 120) // 60 * 60
-        self.set_end(self.safety)  # before anything bills: SaladCloud's own stop, should this PC go off
+        self.set_limits()
         self.note("Starting it")
-        self.deadline = self.now() + self.limit
         self.started = True
         self.begin(self.reach_app)
         self.result("start_to_ready_s", round(self.now() - self.began))
@@ -1129,7 +1138,7 @@ class Trial:
         text = json.dumps(self.report)
         for host in self.hosts:
             text = text.replace(host, "<address>")
-        return json.loads(text)
+        return json.loads(re.sub(r"(?<![\d.])\d{1,3}(\.\d{1,3}){3}(?![\d.])", "<address>", text))  # (in an error's text)
 
     def nested_works(self) -> bool:
         got = self.report["results"]["nested_ssh"]

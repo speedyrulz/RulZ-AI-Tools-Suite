@@ -5,7 +5,7 @@
 #   python scripts/salad/smoke_test.py rulz-trainer-salad
 #
 # It is public: no models, keys, datasets or settings go in (Dockerfile.salad.dockerignore), and the ssh host keys are made
-# at boot. Nothing is installed at boot: a SaladCloud node could once not download an Ubuntu package.
+# at boot. Only the workflow publishes it, from a clean checkout: never push one that was built by hand. Nothing is installed at boot: a SaladCloud node could once not download an Ubuntu package.
 #
 # Not vast.ai's image (Dockerfile): that is 12 GB to download against 4.3, and here every start is a download. This base
 # is the one the trial of 2026-12-26 ran on RTX 30 cards. CUDA 12.8: RTX 30, 40 and 50 with driver 570 or newer.

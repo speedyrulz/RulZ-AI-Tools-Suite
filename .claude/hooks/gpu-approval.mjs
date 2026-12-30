@@ -31,7 +31,7 @@ function pythonReason(run) {
     if (verb === 'ssh') return reason(run.args.slice(at + 1).filter((a) => a !== '--').join(' '))
     return ['start', 'test-start', 'continue'].includes(verb) || (verb === 'queue' && ['add', 'resume'].includes(action)) ? QUEUE : ''
   }
-  if (file === 'salad_trial.py') return run.args.some((a) => /^--s/.test(a)) ? SALAD : '' // (argparse takes --spend cut short)
+  if (/^(.*\.)?salad_trial(\.py)?$/.test(run.module ?? file)) return run.args.some((a) => /^--s/.test(a)) ? SALAD : '' // (argparse takes --spend cut short)
   if (/(^|\/)(spikes\/gpu\/[^/]+|scripts\/bench\w*)\.py$/.test(path)) return RUN
   // rulztrainer/train.py is the module rulztrainer.train
   const module = run.module ?? path.replace(/\.py$/, '').split('/').slice(-2).join('.')
@@ -42,7 +42,8 @@ function pythonReason(run) {
 // A direct call: PUT /asks/ID/ rents an offer, PUT /instances/ID/ with "running" starts a stopped machine.
 function apiReason(text) {
   if (/\/asks\/[^\s'"]/.test(text) && /vast\.ai/.test(text)) return RENT
-  if (/api\.salad\.com/.test(text) && /\/containers\/[^\s'"/]+\/(start|restart)\b/.test(text)) return SALAD
+  // SaladCloud: a start, but also a new group that starts by itself, and replicas raised from 0. So every change but a stop.
+  if (/api\.salad\.com/.test(text) && !/\/stop\b/.test(text) && /\b(POST|PUT|PATCH)\b|\s(-d|--data\S*|--json|-body)\b/i.test(text)) return SALAD
   if (/vast\.ai\S*\/instances\//.test(text) && /\bPUT\b/i.test(text) && /running/.test(text)) return RENT
   return ''
 }

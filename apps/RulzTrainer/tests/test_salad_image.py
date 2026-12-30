@@ -19,15 +19,24 @@ DOCKERFILE = (REPO / "Dockerfile.salad").read_text(encoding="utf-8")
 
 def patterns(name):
     lines = (REPO / name).read_text(encoding="utf-8").splitlines()
-    return {line for line in lines if line.strip() and not line.startswith("#")}
+    return [line for line in lines if line.strip() and not line.startswith("#")]
 
 
-def test_the_public_image_leaves_out_what_the_other_one_does_and_what_git_does():
+def test_only_what_the_repository_has_goes_into_the_public_image():
+    """Settings, keys, runs or models that lie in this folder on somebody's PC are in no list of what may go in."""
     ours = patterns("Dockerfile.salad.dockerignore")
-    assert {p for p in patterns(".dockerignore") if f"**/{p}" not in ours} <= ours
-    ignored = {p for p in patterns(".gitignore") if not p.startswith((".webui_", ".rulz_settings"))}  # (wider there)
-    assert {p for p in ignored if f"**/{p}" not in ours} <= ours and {".webui_*", ".rulz_settings*"} <= ours
-    assert {"**/.env*", "**/*.pem", "**/id_*"} <= ours and {p for p in ours if p[0] == "!"} == {"!configs/example.yaml"}
+    allowed = [p for p in ours if p.startswith("!")]
+    assert ours[0] == "*" and ours[1:len(allowed)] == allowed[:-1] and allowed[-1] == "!configs/example.yaml"
+    assert ours.index("configs/*") < ours.index("!configs/example.yaml")
+    inside = ours[len(allowed):]  # what stays out of the folders that go in
+    assert {f"**/{p}" for p in patterns(".dockerignore") if "*" in p and p[0] == "*"} <= set(inside)
+    assert {"**/__pycache__/", "**/.env*", "**/*.pem", "**/*.key", "**/id_*", "**/credentials*", "web/src/"} <= set(inside)
+    done = subprocess.run(["git", "ls-files", "."], cwd=REPO, capture_output=True, text=True)
+    if done.returncode != 0 or not done.stdout:
+        pytest.skip("no git checkout")
+    top = {line.split("/")[0] for line in done.stdout.splitlines()}
+    left_out = {".claude", ".dockerignore", "Dockerfile", "Dockerfile.salad", "Dockerfile.salad.dockerignore", "tests"}
+    assert {p.strip("!/") for p in allowed[:-1]} == top - left_out
 
 
 def test_no_host_keys_in_the_image_and_no_second_torch():

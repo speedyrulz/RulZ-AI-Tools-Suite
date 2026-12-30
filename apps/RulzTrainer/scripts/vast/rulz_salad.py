@@ -49,10 +49,6 @@ class SaladError(Exception):
     """No machine, or no safe way in. The message is safe to show: never the API key."""
 
 
-class NewDisk(SaladError):
-    """The machine is there, but not with the disk it had."""
-
-
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     """urllib would send the API key along to wherever a redirect points."""
 
@@ -170,14 +166,25 @@ def plain_print(text: str) -> str:
     return bare.lower() if re.fullmatch(r"[0-9a-fA-F]{32}|[0-9a-fA-F]{64}", bare) else text
 
 
-def allocation(conn: dict) -> str:
-    """The machine under the group, as part of a file name: another one has another disk and other host keys. (Whether
-    SaladCloud's instance id alone changes with the machine is not documented.)"""
-    return hashlib.sha256(f"{conn['allocation']} {conn.get('machine')}".encode()).hexdigest()[:12]
+def short(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
 
 
 def known_file(conn: dict, which: str) -> Path:
-    return HOME / "known_hosts" / f"{SALAD.name(conn['id'])}_{allocation(conn)}_{which}"
+    """The host key of SaladCloud's ssh to this instance ("outer"), or of the machine's own sshd ("inner")."""
+    of = short(conn["allocation"]) if which == "outer" else conn["disk"]
+    return HOME / "known_hosts" / f"{SALAD.name(conn['id'])}_{of}_{which}"
+
+
+def disk_name(known: Path) -> str:
+    """Which disk this is, from the host key that ssh saw there: the image makes it at the first boot on a disk, so a
+    restart keeps it, and another machine or a new disk has another one. "" without a key."""
+    try:
+        lines = known.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return ""
+    keys = sorted(parts[2] for parts in map(str.split, lines) if len(parts) >= 3 and not parts[0].startswith("#"))
+    return short(" ".join(keys)) if keys else ""
 
 
 def known_option(path: Path) -> str:
@@ -204,14 +211,15 @@ def outer_command(conn: dict, key: str | None, command: str, known: Path, checki
             "-o", "ServerAliveCountMax=4", "-o", known_option(known), f"root@{conn['host']}", command]
 
 
-def ssh_command(conn: dict, key: str | None = None, batch: bool = True) -> list[str]:
+def ssh_command(conn: dict, key: str | None = None, batch: bool = True, first: Path | None = None) -> list[str]:
     """A real sshd (-i: one connection on stdin and stdout) with SaladCloud's ssh as the pipe. The outer host key is the one
-    find_connection compared with the API's; the inner one is learned through that connection, once per machine."""
+    find_connection compared with the API's; the inner one was learned through that connection (into `first`). So a
+    command can never end up on another disk than the one it was meant for."""
     inner = [a.replace('"', '\\"') for a in outer_command(conn, key, SSHD, known_file(conn, "outer"), "yes")]
     proxy = " ".join(f'"{a}"' for a in inner).replace("%", "%%")
     cmd = [_ssh(), *_key(key), "-o", "ConnectTimeout=30", "-o", "LogLevel=ERROR", "-o", "ServerAliveInterval=30",
-           "-o", "ServerAliveCountMax=4", "-o", "StrictHostKeyChecking=accept-new",
-           "-o", known_option(known_file(conn, "inner")), "-o", f"ProxyCommand={proxy}"]
+           "-o", "ServerAliveCountMax=4", "-o", f"StrictHostKeyChecking={'accept-new' if first else 'yes'}",
+           "-o", known_option(first or known_file(conn, "inner")), "-o", f"ProxyCommand={proxy}"]
     return cmd + (["-o", "BatchMode=yes"] if batch else []) + [f"root@{SALAD.name(conn['id'])}"]
 
 
@@ -281,7 +289,7 @@ def find_connection(wanted: str, key: str | None, api: Api | None = None, run=ru
     group = api.group(name)
     row = running_row(group, api.instances(name), name)
     conn = {"id": wanted, "route": ROUTE, "host": str(row["ssh_ip"]), "port": int(row["ssh_port"]),
-            "allocation": str(row["id"]), "machine": str(row.get("machine_id") or "")}
+            "allocation": str(row["id"])}
     want = plain_print(str(row.get("ssh_host_key_fingerprint") or ""))
     if not want:
         raise SaladError(f"SaladCloud gives no host key fingerprint for {name} yet, so nobody can tell who answers there. "
@@ -307,15 +315,16 @@ def find_connection(wanted: str, key: str | None, api: Api | None = None, run=ru
     boot = read_boot(out, err)
     if boot["ssh"] != "ok":
         raise SaladError(f"The machine is up, but its ssh is not: {str(boot['ssh'])[:300]}.")
-    out, err = look(ssh_command(conn, key) + ["echo rulz-ok"], run)
-    if b"Host key verification failed" in err:  # its own keys, made at the first boot on a disk: the disk is another one
-        known_file(conn, "inner").unlink(missing_ok=True)
-        raise NewDisk(f"The machine of {name} has a new, empty disk: what the old one held (runs, datasets, models) is gone. "
-                      "The next call uses it as it is.")
-    if b"rulz-ok" not in out:
-        why = "it refused the key. RULZ_PUBKEY in the group must be the public part of the key you use" \
-            if b"Permission denied" in err else (err.decode("utf-8", "replace").strip()[-200:] or "no answer")
-        raise SaladError(f"The machine's own ssh did not let this PC in: {why}.")
+    try:
+        out, err = look(ssh_command(conn, key, first=first) + ["echo rulz-ok"], run)
+        conn["disk"] = disk_name(first)
+        if b"rulz-ok" not in out or not conn["disk"]:
+            why = "it refused the key. RULZ_PUBKEY in the group must be the public part of the key you use" \
+                if b"Permission denied" in err else (err.decode("utf-8", "replace").strip()[-200:] or "no answer")
+            raise SaladError(f"The machine's own ssh did not let this PC in: {why}.")
+        os.replace(first, known_file(conn, "inner"))
+    finally:
+        first.unlink(missing_ok=True)
     try:
         conn["gpu"], conn["dollars_per_hour"] = price_of(group, api.gpu_classes())
     except SaladError:  # (only shown)
@@ -340,8 +349,8 @@ def saved_connection(wanted: str) -> dict | None:
     except (OSError, ValueError):
         return None
     good = isinstance(conn, dict) and conn.get("id") == wanted and conn.get("route") == ROUTE \
-        and all(conn.get(k) for k in ("host", "port", "allocation"))
-    return conn if good and known_file(conn, "outer").is_file() else None
+        and all(conn.get(k) for k in ("host", "port", "allocation", "disk"))
+    return conn if good and all(known_file(conn, which).is_file() for which in ("outer", "inner")) else None
 
 
 def save_connection(conn: dict) -> None:
@@ -353,6 +362,6 @@ def save_connection(conn: dict) -> None:
 
 
 def runs_folder(conn: dict) -> Path:
-    """Where `pull` puts the runs of this machine. After a move the same job name is another run: it must not overwrite
-    what came from the old machine, which exists nowhere else."""
-    return HOME / "runs" / SALAD.name(conn["id"]) / allocation(conn)
+    """Where `pull` puts the runs of this disk. After a move the same job name is another run: it must not overwrite what
+    came from the old one, which exists nowhere else."""
+    return HOME / "runs" / SALAD.name(conn["id"]) / conn["disk"]

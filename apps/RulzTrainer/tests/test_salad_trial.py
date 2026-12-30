@@ -753,7 +753,7 @@ class AppCloud(Timed):
         self.sleep(5)
         if not self.running:
             raise rs.SaladError("no machine")
-        return {"id": wanted, "host": "203.0.113.9", "port": 2222, "allocation": f"i{self.node}", "problems": self.problems,
+        return {"id": wanted, "host": "203.0.113.9", "port": 2222, "disk": f"d{self.node}", "problems": self.problems,
                 "checked": True}
 
     def hang(self, what):
@@ -763,8 +763,7 @@ class AppCloud(Timed):
             threading.Event().wait(20)
 
     def remote(self, instance, key, folder, conn=None, remember=True):
-        assert instance == "salad:rulz-trial-00000000" and conn["allocation"] == f"i{self.node}" and remember is False
-        self.conn = conn
+        assert instance == "salad:rulz-trial-00000000" and conn["disk"] == f"d{self.node}" and remember is False
         return self
 
     # what rulz_remote.Remote answers
@@ -784,6 +783,8 @@ class AppCloud(Timed):
             now = self.polls.pop(0) if len(self.polls) > 1 else self.polls[0]
             if now is None:
                 raise rr.Unreachable("the connection was lost")
+            if now == "moved":
+                raise rr.Moved(rr.MOVED)
             out = json.dumps({"state": now[0], "step": now[1], "total": st.APP_STEPS, "error": None}).encode()
         elif args[0] == "log":
             out = b"line one\nthe last line\n"
@@ -836,7 +837,9 @@ def test_the_apps_image_from_start_to_a_compared_download(monkeypatch):
     assert cloud.calls.index("PATCH") < cloud.calls.index("POST start")
     assert 90 * 60 <= cloud.plans[0][0] - begun <= 93 * 60
     # and the same once more on the running group, which is the case the trial of 2026-12-26 proved
-    assert "PATCH" in cloud.calls[cloud.calls.index("POST start"):] and cloud.plans[1] == cloud.plans[0]
+    assert "PATCH" in cloud.calls[cloud.calls.index("POST start"):] and cloud.plans[1] == [cloud.plans[0][0] + 60]
+    for name, data in MADE.items():  # the machine's own copy is gone with the stop
+        assert (st.HOME / "rulz-trial-00000000" / name).read_bytes() == data
 
 
 def test_the_group_runs_the_image_of_this_version_with_its_own_command():
@@ -856,6 +859,7 @@ def test_without_saladclouds_own_stop_the_app_test_never_starts(monkeypatch):
 @pytest.mark.parametrize("kw, failed, said", [
     ({"refuse": "no such dataset"}, "training", "no such dataset"), ({"polls": [("error", 3)]}, "training", "did not finish"),
     ({"polls": [("done", 3)]}, "training", "did not finish"), ({"polls": [None]}, "training", "could not be read any more"),
+    ({"polls": [("running", 3), "moved", ("running", 0)]}, "training", "another machine"),
     ({"damaged": True}, "download", "not whole")])
 def test_what_fails_in_the_app_is_a_result_and_the_machine_is_stopped(monkeypatch, kw, failed, said):
     cloud = AppCloud(**kw)
@@ -896,14 +900,31 @@ def test_no_machine_is_started_after_the_time_limit(monkeypatch):
     assert "time limit" in report["ended"] and cloud.calls.count("POST start") == 1 and report["stopped"]
 
 
-def test_the_second_stop_must_hold_on_the_running_group(monkeypatch):
+def test_no_machine_is_started_when_the_schedule_took_too_long(monkeypatch):
+    """SaladCloud takes hours to answer: its own stop, in the plan now, is over. It would come back only after a year."""
+    cloud = AppCloud()
+    opened = cloud.open
+
+    def open_(request, timeout):
+        reply = opened(request, timeout)
+        if request.get_method() == "PATCH":
+            cloud.t += 2 * 3600
+        return reply
+    cloud.open = open_
+    report = on_app(monkeypatch, cloud)
+    assert "no machine is started" in report["ended"] and "POST start" not in cloud.calls and report["stopped"]
+
+
+@pytest.mark.parametrize("lost", [True, False])
+def test_the_second_stop_must_hold_on_the_running_group(monkeypatch, lost):
     cloud = AppCloud()
     opened = cloud.open
 
     def open_(request, timeout):
         if cloud.running:
-            cloud.spelling = "?"  # (from now on it takes no schedule, and has lost the one it had)
-            cloud.group = {k: v for k, v in cloud.group.items() if "scal" not in k}
+            cloud.spelling = "?"  # (from now on it takes no schedule; what it still shows is the old one, or none)
+            if lost:
+                cloud.group = {k: v for k, v in cloud.group.items() if "scal" not in k}
         return opened(request, timeout)
     cloud.open = open_
     report = on_app(monkeypatch, cloud)
