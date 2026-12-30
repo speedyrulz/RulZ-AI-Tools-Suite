@@ -6,7 +6,7 @@ import os
 from PySide6.QtCore import QTimer
 from PySide6.QtGui import QKeySequence, QShortcut, QTextCursor
 from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
-                               QPlainTextEdit, QPushButton, QVBoxLayout)
+                               QMessageBox, QPlainTextEdit, QPushButton, QVBoxLayout)
 
 from .dataset import caption, file_stem, folder_names, next_number, prefix_problem
 from .export import bad_name_chars
@@ -35,6 +35,8 @@ class NoteDialog(QDialog):
             what += " They have different notes now; OK replaces them."
         lay.addWidget(_note(f"{what} It becomes the clip's caption in a dataset export."))
         self.edit = QPlainTextEdit(text)
+        self.edit.setAccessibleName("Note")
+        self._before = text.strip()
         self.edit.setTabChangesFocus(True)
         self.edit.moveCursor(QTextCursor.MoveOperation.End)
         lay.addWidget(self.edit, 1)
@@ -51,6 +53,14 @@ class NoteDialog(QDialog):
     def text(self) -> str:
         return self.edit.toPlainText().strip()
 
+    def reject(self):
+        """Esc, Cancel and the close box: a changed note is only thrown away after asking."""
+        if self.text() != self._before and QMessageBox.question(
+                self, "Note", "Close without saving the changes to this note?",
+                QMessageBox.Discard | QMessageBox.Cancel, QMessageBox.Cancel) != QMessageBox.Discard:
+            return
+        super().reject()
+
 
 class DatasetDialog(QDialog):
     """Export as dataset: where to, what the files are called, and what stands in front of every note. `notes` are
@@ -66,6 +76,7 @@ class DatasetDialog(QDialog):
         lay = QVBoxLayout(self)
         form = QFormLayout()
         self.folder = QLineEdit(folder)
+        self.folder.setAccessibleName("Folder")
         self.browse = QPushButton("Browse…")
         self.browse.setAutoDefault(False)
         self.browse.clicked.connect(self._browse)

@@ -16,7 +16,8 @@ from .. import previews
 from .actions import OP_LABELS, ActionDialogs
 from .backup_tab import PHASE_WORDS, BackupTab
 from .batch_dialog import ref_name, result_lists, stopped_by_user
-from .common import APP_NAME, LongList, TypedSearch, fmt_size, notify_error, notify_ok, page_slot
+from .common import (APP_NAME, LongList, TypedSearch, fmt_size, name_dialog, notify_error, notify_ok,
+                     page_slot)
 from .duplicates_tab import DuplicatesTab
 from .holding_tab import HoldingTab
 from .inbox_tab import InboxTab
@@ -979,6 +980,7 @@ class ModelLibraryPage:
     def _confirm_repair_stop(self, r: dict[str, Any]) -> None:
         page = page_slot()
         with page, ui.dialog() as dialog, ui.card().classes('rulz-card p-4 gap-3 max-w-[560px]'):
+            name_dialog(dialog, 'Stop tracking this repair?')
             ui.label('Stop tracking this repair?').classes('rz-title')
             ui.label(str(r.get('path') or '')).classes('text-xs rulz-mono rulz-muted break-all')
             for line in ('No model file is overwritten. The damaged file stays where it is now: in Holding, if it was '
@@ -1043,6 +1045,7 @@ class ModelLibraryPage:
             label = 'Start with default settings'
         page = page_slot()
         with page, ui.dialog() as dialog, ui.card().classes('rulz-card p-4 gap-3 max-w-[560px]'):
+            name_dialog(dialog, title)
             ui.label(title).classes('rz-title')
             for line in lines:
                 ui.label(line).classes('text-sm')

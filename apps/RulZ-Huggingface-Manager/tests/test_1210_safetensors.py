@@ -550,7 +550,7 @@ def test_clicking_a_safetensors_file_shows_what_is_inside(monkeypatch, server, l
         texts = page.texts()
         for expected in ('Precision', 'Training info', 'Tensors', '4.8 K', '4,800', '1,200', '<b>x</b>',
                          '<script>1</script>',
-                         'Showing the first 1,000 of 1,200 tensor(s). Search to narrow the list.'):
+                         'Showing the first 1,000 of 1,200 tensors. Search to narrow the list.'):
             assert expected in texts, expected
         assert f'{long[:200]}... ({len(long):,} characters)' in texts
         inside = list(page.dialogs()[0].descendants())  # names and values from the file are only ever plain text
@@ -563,7 +563,7 @@ def test_clicking_a_safetensors_file_shows_what_is_inside(monkeypatch, server, l
                                'tensors': '1,200'}]
         search = next(i for i in page.find(ui.input) if 'Search tensors' in (i.props.get('placeholder') or ''))
         await page.change(search, 'w.11')  # 11, 110-119, 1100-1199
-        assert len(table.rows) == 111 and '111 tensor(s) match' in page.texts()
+        assert len(table.rows) == 111 and '111 tensors match' in page.texts()
 
         def labelled(text):
             return page.find(ui.button, lambda b: b.props.get('aria-label') == text)[0]
@@ -605,7 +605,7 @@ def test_the_whole_model_of_a_part(monkeypatch, server, look):
         toggle = page.find(ui.toggle)[0]
         await page.change(toggle, 'whole')
         texts = page.texts()
-        assert '2 of 3' in texts and 'Parameters (parts read only)' in texts and '1 part(s) missing:' in texts
+        assert '2 of 3' in texts and 'Parameters (parts read only)' in texts and '1 part missing:' in texts
         assert any(t.startswith('Not the whole model: only 2 of 3') for t in texts)
         before = len(page.hub.requests)
         await page.change(toggle, 'file')
@@ -627,7 +627,7 @@ def test_a_part_that_could_not_be_read_and_a_cut_file_are_told(monkeypatch, serv
         await page.click(part(3, 3))
         await page.change(page.find(ui.toggle)[0], 'whole')
         texts = page.texts()
-        assert '1 part(s) could not be read:' in texts
+        assert '1 part could not be read:' in texts
         assert 'The tensors need more room than the file has: it is probably cut short or damaged.' in texts
     asyncio.run(main())
 
@@ -646,7 +646,7 @@ def test_a_total_that_may_leave_some_out_does_not_look_complete(monkeypatch, ser
         texts = page.texts()
         assert 'Parameters (not complete)' in texts and '2 of 2' in texts
         assert any('say that there are 3, but the index lists 2' in t for t in texts)
-        assert any(t.startswith('1 tensor(s) of the index are in none of the parts') for t in texts)
+        assert any(t.startswith('1 tensor of the index is in none of the parts') for t in texts)
         assert max(len(t) for t in texts) < 1000
     asyncio.run(main())
 

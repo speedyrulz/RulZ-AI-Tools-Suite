@@ -1018,7 +1018,7 @@ class CaptionEngine(QObject):
         if self._retire(held):
             if nxt is not None:
                 nxt[1].cancel()
-            self.warning.emit("", f"{ep['name']} stopped responding; the other server(s) take over its images. ({err})")
+            self.warning.emit("", f"{ep['name']} stopped responding; the others take over its images. ({err})")
             return True
         if self._cancel.is_set():
             # the last other server went down too and stopped the job meanwhile (it left, so the

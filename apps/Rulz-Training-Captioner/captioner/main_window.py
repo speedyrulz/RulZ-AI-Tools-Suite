@@ -45,7 +45,7 @@ SEARCH_DELAY_MS = 200
 IN_USE = ("{} in use by another open window of this app: go on there. If you see no other window, the app is still closing "
           "or left a process behind: try again in a moment, or end that process.")
 OLD_CAPTION_KEPT = ". The file may be empty or cut short now: Restore points has the old caption"
-MORE_RUNS = "\n\n{} more open run(s): Leave it shows the next one, Leave all asks again next time."
+MORE_RUNS = "\n\n{}: Leave it shows the next one, Leave all asks again next time."
 BIG_SELECTION = 500   # more selected images than this are put back by hand after a new filter (see _refilter)
 PROGRESS_FROM = 500   # more captions than this written at once get a progress dialog
 PROGRESS_EVERY = 25   # ...which is updated, and events let in, after this many
@@ -249,13 +249,13 @@ class MainWindow(QMainWindow):
         return a
 
     def _build_actions(self):
-        self.a_add = self._act("Add Images…", self.add_images, "Ctrl+O")
-        self.a_folder = self._act("Add Folder…", lambda: self.add_folder(False), "Ctrl+Shift+O")
-        self.a_folder_r = self._act("Add Folder (with subfolders)…", lambda: self.add_folder(True))
-        self.a_remove = self._act("Remove Selected", self.remove_selected, "Del")
-        self.a_clear = self._act("Clear List", self.clear_list)
-        self.a_cap_all = self._act("Caption All", lambda: self.caption("all"), "Ctrl+Return")
-        self.a_cap_sel = self._act("Caption Selected", lambda: self.caption("selected"), "Ctrl+Shift+Return")
+        self.a_add = self._act("Add images…", self.add_images, "Ctrl+O")
+        self.a_folder = self._act("Add folder…", lambda: self.add_folder(False), "Ctrl+Shift+O")
+        self.a_folder_r = self._act("Add folder (with subfolders)…", lambda: self.add_folder(True))
+        self.a_remove = self._act("Remove selected", self.remove_selected, "Del")
+        self.a_clear = self._act("Clear list", self.clear_list)
+        self.a_cap_all = self._act("Caption all", lambda: self.caption("all"), "Ctrl+Return")
+        self.a_cap_sel = self._act("Caption selected", lambda: self.caption("selected"), "Ctrl+Shift+Return")
         self.a_recap = self._act("Re-caption flagged…", self.recaption_flagged)
         self.a_vision = self._act("Check against image…", self.check_against_image)
         self.a_vision.setToolTip("The model compares captions with their images and lists what it thinks doesn't match. "
@@ -266,8 +266,8 @@ class MainWindow(QMainWindow):
         self.a_folders = self._act("Folder settings…", self.open_folder_settings)
         self.a_export = self._act("Export dataset…", self.export_dataset)
         self.a_stop = self._act("Stop", self.stop_caption, "Esc")
-        self.a_start_srv = self._act("Start Servers", self.start_servers_only)
-        self.a_stop_srv = self._act("Stop Servers", self.stop_servers)
+        self.a_start_srv = self._act("Start servers", self.start_servers_only)
+        self.a_stop_srv = self._act("Stop servers", self.stop_servers)
         self.a_settings = self._act("Settings…", self.open_settings, "Ctrl+,")
         self.a_vast = self._act("Caption on vast.ai…", self.caption_on_vast)
         self.a_vast_runs = self._act("vast.ai runs…", self.open_vast_runs)
@@ -276,8 +276,8 @@ class MainWindow(QMainWindow):
         self.a_stop.setEnabled(False)
         self.a_undo = self._act("Undo", self.undo, "Ctrl+Z")
         self.a_redo = self._act("Redo", self.redo, "Ctrl+Y")
-        self.a_replace = self._act("Find and Replace…", lambda: self.edit_captions(edits.REPLACE), "Ctrl+H")
-        self.a_add_text = self._act("Add Text to Captions…", lambda: self.edit_captions(edits.START))
+        self.a_replace = self._act("Find and replace…", lambda: self.edit_captions(edits.REPLACE), "Ctrl+H")
+        self.a_add_text = self._act("Add text to captions…", lambda: self.edit_captions(edits.START))
         self.a_remove_banned = self._act("Remove banned words…", self.remove_banned_words)
         self.a_checked = self._act("Mark as checked", self.mark_checked, "Ctrl+M")
         self.a_unchecked = self._act("Remove checked mark", self.unmark_checked, "Ctrl+Shift+M")
@@ -369,10 +369,12 @@ class MainWindow(QMainWindow):
         v.addWidget(self._section("SYSTEM PROMPT", "System prompt"))
         self.sys_edit = QPlainTextEdit()
         self.sys_edit.setAccessibleName("System prompt")
+        self.sys_edit.setTabChangesFocus(True)  # Tab moves on instead of typing a tab into the prompt
         v.addWidget(self.sys_edit, 3)
         v.addWidget(self._section("USER MESSAGE (SENT WITH EACH IMAGE)", "User message (sent with each image)"))
         self.user_edit = QPlainTextEdit()
         self.user_edit.setAccessibleName("User message")
+        self.user_edit.setTabChangesFocus(True)
         v.addWidget(self.user_edit, 1)
         hint = QLabel(placeholders.HINT)
         hint.setObjectName("hint")
@@ -385,7 +387,7 @@ class MainWindow(QMainWindow):
         self.prompt_button = {}
         for text, slot in (("Save", self.save_prompt), ("Save As…", self.save_prompt_as), ("Delete", self.delete_prompt),
                            ("Preview", self.preview_prompt)):
-            b = QPushButton(text)
+            b = QPushButton("Save as…" if text == "Save As…" else text)
             b.clicked.connect(slot)
             if text == "Save":
                 b.setObjectName("primary")
@@ -874,7 +876,8 @@ class MainWindow(QMainWindow):
         n = self.model.add_entries(entries)
         clashes = [g for g in caption_clashes(self.model.index_of) if not known.issuperset(g)] if n else []
         clips = sum(1 for e in entries if video.is_video(e["path"]))
-        msg = f"Added {n:,} image(s)" if not clips else f"Added {n:,} file(s), {clips:,} of them video clip(s)"
+        msg = (f"Added {theme.plural(n, 'image')}" if not clips
+               else f"Added {theme.plural(n, 'file')}, {clips:,} of them video clip{'' if clips == 1 else 's'}")
         if source:  # a hand-over from another app: say what came from whom, also when there was nothing to add
             if not found:
                 msg = f"There were no images in the folder {source} sent"
@@ -883,12 +886,12 @@ class MainWindow(QMainWindow):
             else:
                 msg += f" from {source}"
         if unreadable:
-            msg += f"; {len(unreadable)} folder(s) couldn't be read (see log)"
+            msg += f"; {theme.plural(len(unreadable), 'folder')} couldn't be read (see log)"
             for d in unreadable:
                 self._log(f"Couldn't read folder: {d}")
         bad = [e for e in entries if e.get("unreadable")]
         if bad:
-            msg += f"; {len(bad)} caption file(s) couldn't be read (see log)"
+            msg += f"; {theme.plural(len(bad), 'caption file')} couldn't be read (see log)"
             for e in bad:
                 self._log(f"Couldn't read {caption_path(e['path'])}, so it is left alone: {e['unreadable']}")
             self._show_log()
@@ -910,10 +913,10 @@ class MainWindow(QMainWindow):
             self._log("Shared caption file: " + " + ".join(g) + "  →  " + caption_path(g[0]))
         shown = "\n".join(line(g) for g in groups[:10])
         if len(groups) > 10:
-            shown += f"\n…and {len(groups) - 10} more (see View ▸ Log)"
+            shown += f"\n…and {len(groups) - 10} more (see {theme.where('View ▸ Log', 'the Log panel')})"
         QMessageBox.warning(
             self, "Files share a caption file",
-            f"{len(groups)} set(s) of files (images or clips) have the same name with different extensions, so "
+            f"{theme.plural(len(groups), 'set of files (images or clips) has', 'sets of files (images or clips) have')} the same name with different extensions, so "
             f"each set shares one caption file:\n\n{shown}\n\nCaptioning or editing one file overwrites the "
             "caption of the other, and a trainer can't tell which file the caption belongs to. Rename or remove "
             "the duplicates.")
@@ -1096,7 +1099,7 @@ class MainWindow(QMainWindow):
 
     def _ask_drop(self, title, ask, left):
         names = "\n".join(os.path.basename(p) for p in left[:5]) + ("\n…" if len(left) > 5 else "")
-        return QMessageBox.question(self, title, f"{len(left)} caption(s) you typed could not be saved:\n\n{names}"
+        return QMessageBox.question(self, title, f"{theme.plural(len(left), 'caption')} you typed could not be saved:\n\n{names}"
                                     f"\n\n{ask}", QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes
 
     def send_folder_to_trainer(self):
@@ -1153,16 +1156,16 @@ class MainWindow(QMainWindow):
         bare = sum(1 for it in self.model.items if not it["caption"].strip())
         lines = []
         if extra:
-            lines.append(f"{extra:,} image(s) in the folder are not in the list.")
+            lines.append(f"{theme.plural(extra, 'image in the folder is', 'images in the folder are')} not in the list.")
         if bare:
-            lines.append(f"{bare:,} listed image(s) have no caption.")
+            lines.append(f"{theme.plural(bare, 'listed image has', 'listed images have')} no caption.")
         if unreadable:
-            lines.append(f"{len(unreadable):,} folder(s) inside it could not be read.")
+            lines.append(f"{theme.plural(len(unreadable), 'folder')} inside it could not be read.")
         n = self._captions_with_trigger(others, known)
         if n:
             lines.append(f"{n:,} caption{' starts' if n == 1 else 's start'} with the trigger word. The Trainer adds "
-                         "the trigger word itself, so it would be there twice. To leave it out, use File ▸ Export "
-                         "dataset… instead and tick \"Leave the trigger word out (RulZ Trainer adds it)\".")
+                         "the trigger word itself, so it would be there twice. To leave it out, use "
+                         f"{theme.where('File', 'Export')} ▸ Export dataset… instead and tick \"Leave the trigger word out (RulZ Trainer adds it)\".")
         if lines and QMessageBox.question(
                 self, "Send to RulZ AI Trainer",
                 f"RulZ AI Trainer reads the whole folder {folder}, not only the list.\n\n" + "\n".join(lines)
@@ -1222,7 +1225,7 @@ class MainWindow(QMainWindow):
             if not self._save_open_editors():  # Qt drops an open box with its card, unsaved
                 self.statusBar().showMessage("Nothing was removed: a caption could not be saved", 8000)
                 return
-            if not self._may_drop_typed("Remove images", "Remove the image(s) and drop that text?", gone):
+            if not self._may_drop_typed("Remove images", "Remove anyway and drop that text?", gone):
                 return
             rows = [self.model.index_of[p] for p in gone if p in self.model.index_of]
             # don't spend GPU time on images that are off the list
@@ -1400,7 +1403,7 @@ class MainWindow(QMainWindow):
         self.a_export.setEnabled(n > 0)
         review = f" · {self.model.review} to review" if self.model.review else ""
         clips = self.model.clips
-        what = f"{n} files ({clips} clips)" if clips else f"{n} images"
+        what = f"{theme.plural(n, 'file')} ({theme.plural(clips, 'clip')})" if clips else theme.plural(n, "image")
         self.stats.setText(f"{what} · {c} captioned · {n - c} missing{review}{checked}"
                            + (f" · showing {shown}" if shown != n else ""))
         if self.frame is not None:
@@ -1419,7 +1422,7 @@ class MainWindow(QMainWindow):
         m.addAction("Compare prompts…", self.compare_prompts)
         m.addAction("Check against image…", lambda: self.check_against_image(True))  # these, also when it is one
         m.addAction("Export selected…", lambda: self.export_dataset(True))
-        m.addAction("Clear caption(s)", self._clear_selected_captions)
+        m.addAction("Clear caption" if len(self._selected_rows()) == 1 else "Clear captions", self._clear_selected_captions)
         can_mark, can_unmark = self._mark_choices()
         if can_mark:
             m.addAction(self.a_checked)
@@ -1436,7 +1439,7 @@ class MainWindow(QMainWindow):
         if self._edit_refused():
             return
         if not rows or QMessageBox.question(
-                self, "Clear captions", f"Empty the caption of {len(rows)} image(s)?",
+                self, "Clear captions", f"Empty the caption of {theme.plural(len(rows), 'image')}?",
                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
             return
         result = self._apply_changes([(r, "") for r in rows], "clear captions")
@@ -1444,11 +1447,11 @@ class MainWindow(QMainWindow):
             return
         _, failed, skipped = result
         if failed or skipped:
-            msg = (f"{len(failed)} caption file(s) couldn't be written (see View ▸ Log):\n\n"
+            msg = (f"{theme.plural(len(failed), 'caption file')} couldn't be written (see {theme.where('View ▸ Log', 'the Log panel')}):\n\n"
                    + "\n".join(failed[:5])) if failed else ""
             if skipped:
-                msg += (("\n\n" if msg else "") + f"{len(skipped)} caption file(s) were changed by another "
-                        "program since they were loaded and are left as they are (now shown as they are on "
+                msg += (("\n\n" if msg else "") + f"{theme.plural(len(skipped), 'caption file')} changed by another "
+                        "program since loading and left as is (now shown as on "
                         "disk):\n\n" + "\n".join(skipped[:5]))
             QMessageBox.warning(self, "Clear captions", msg)
 
@@ -1598,7 +1601,7 @@ class MainWindow(QMainWindow):
         marked = []
         self._refilter(lambda: marked.append(self.model.mark_checked(rows)))
         n, left = marked[0], len(rows) - marked[0]
-        msg = f"{n:,} caption(s) marked as checked" if n else "Nothing was marked"
+        msg = f"{theme.plural(n, 'caption')} marked as checked" if n else "Nothing was marked"
         if left:
             msg += f"; {left:,} left out (no caption, or typed text that isn't saved)"
         self.statusBar().showMessage(msg, 4000)
@@ -1607,7 +1610,7 @@ class MainWindow(QMainWindow):
         rows = self._selected_rows()
         removed = []
         self._refilter(lambda: removed.append(self.model.unmark_checked(rows)))
-        self.statusBar().showMessage(f"Checked mark removed from {removed[0]:,} caption(s)", 4000)
+        self.statusBar().showMessage(f"Checked mark removed from {theme.plural(removed[0], 'caption')}", 4000)
 
     def _marks_problem(self, msg):
         self._log(msg)
@@ -1645,7 +1648,7 @@ class MainWindow(QMainWindow):
         if result is None:
             return self.statusBar().showMessage(f"Nothing to {verb}", 3000)
         label, done, left = result
-        msg = f"{did} {label}: {done:,} caption(s)"
+        msg = f"{did} {label}: {theme.plural(done, 'caption')}"
         if left:
             msg += (f"; {left:,} left as they are (changed since, couldn't be written, typed text isn't saved yet, "
                     "or the image is off the list)")
@@ -2042,7 +2045,7 @@ class MainWindow(QMainWindow):
         self.starting = True
         self.progress.setVisible(True)
         self.progress.setRange(0, 0)
-        self.statusBar().showMessage("Loading model onto GPU(s)… (see View ▸ Log)")
+        self.statusBar().showMessage(f"Loading the model… (see {theme.where('View ▸ Log', 'the Log panel')})")
         self._show_log()
 
         ticket = self.servers.begin()  # here, so a Stop pressed from now on reaches this start
@@ -2071,7 +2074,7 @@ class MainWindow(QMainWindow):
                                          + " is using the servers: stop it first", 4000)
         elif self.servers.running() and self.server_sig == self._managed_sig():
             # same settings: reloading would only re-read the whole model from disk
-            self.statusBar().showMessage(f"{len(self.servers.endpoints)} server(s) already running", 4000)
+            self.statusBar().showMessage(f"{theme.plural(len(self.servers.endpoints), 'server')} already running", 4000)
         else:
             self.server_sig = self._managed_sig()
             self._launch_servers()
@@ -2094,7 +2097,7 @@ class MainWindow(QMainWindow):
         if not self.servers.running():  # stopped (or one died) between its health check and now
             return self._servers_cancelled()
         self.starting = False
-        self.statusBar().showMessage(f"{len(eps)} server(s) ready", 4000)
+        self.statusBar().showMessage(f"{theme.plural(len(eps), 'server')} ready", 4000)
         if self.pending_job:
             job, self.pending_job = self.pending_job, None
             self._run_engine(eps, *job)
@@ -2263,7 +2266,7 @@ class MainWindow(QMainWindow):
         n = self.engine.in_flight
         if self.engine.stopping:
             self.statusBar().showMessage(
-                (f"Stopping: waiting for {n} request(s) the server is still answering. " if n else "Stopping. ")
+                (f"Stopping: waiting for {theme.plural(n, 'request')} the server is still answering. " if n else "Stopping. ")
                 + "Captioning can start again when that is done.", 8000)
         elif self.check_run is not None:
             self.statusBar().showMessage(f"{self._doing()}: wait for it or stop it first", 4000)
@@ -2476,7 +2479,7 @@ class MainWindow(QMainWindow):
         """What went wrong in the current (or last) job so far, a few words each."""
         return ([f"{self.unread:,} answers couldn't be read" if self.unread > 1 else "1 answer couldn't be read"]
                 if self.unread else []) + ([f"{self.failures} failed"] if self.failures else []) \
-            + ([f"{self.warnings} warning(s)"] if self.warnings else [])
+            + ([theme.plural(self.warnings, "warning")] if self.warnings else [])
 
     def _check_finished(self, run, stopped):
         """A check ended: what it found, in one line. Never "fine" for a caption the model gave no answer about."""
@@ -2627,12 +2630,12 @@ class MainWindow(QMainWindow):
         self._commit_open_editors()
         rows, clips = video.split_clips(self._selected_as_shown(), lambda r: self.model.items[r]["path"])
         if clips and not rows:
-            self.statusBar().showMessage(f"Compare prompts works on images only: {clips} clip(s) left out, "
+            self.statusBar().showMessage(f"Compare prompts works on images only: {theme.plural(clips, 'clip')} left out, "
                                          "nothing to compare", 6000)
             return
         if not 1 <= len(rows) <= 4:
             self.statusBar().showMessage("Select 1 to 4 images to compare prompts on"
-                                         + (f" ({clips} clip(s) left out: Compare works on images only)" if clips else ""), 4000)
+                                         + (f" ({theme.plural(clips, 'clip')} left out: Compare works on images only)" if clips else ""), 4000)
             return
         s = self.current_settings()
         if s["backend"] == "external" and not external_endpoints(s):
@@ -2649,8 +2652,8 @@ class MainWindow(QMainWindow):
                             self._compare_endpoints, self._save_compared, s, self, **self._second_name())
         dlg.cut_saved = self._compare_cut_off
         if clips:
-            dlg.setWindowTitle(f"{dlg.windowTitle()} ({clips} clip(s) left out: Compare works on images only)")
-            self.statusBar().showMessage(f"Compare prompts left out {clips} clip(s): it works on images only", 6000)
+            dlg.setWindowTitle(f"{dlg.windowTitle()} ({theme.plural(clips, 'clip')} left out: Compare works on images only)")
+            self.statusBar().showMessage(f"Compare prompts left out {theme.plural(clips, 'clip')}: it works on images only", 6000)
         dlg.exec()
         dlg.deleteLater()
 
@@ -2976,7 +2979,7 @@ class MainWindow(QMainWindow):
         if check is not None:
             return self._check_finished(check, stopped)
         notes = [f"{self.failures} failed"] if self.failures else []
-        notes += [f"{self.warnings} warning(s)"] if self.warnings else []
+        notes += [theme.plural(self.warnings, "warning")] if self.warnings else []
         remote = self.job_engine is self.vast
         reason = self.job_engine.stop_reason
         if remote:
@@ -3017,6 +3020,11 @@ class MainWindow(QMainWindow):
                     QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
                 e.ignore()
                 return
+        if self._export_dlg is not None and self._export_dlg._running() and QMessageBox.question(
+                self, "Quit", "A dataset export is running. Quit anyway?", QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.No) != QMessageBox.Yes:
+            e.ignore()
+            return
         if not self._typed_done():  # before anything is stopped
             e.ignore()
             return
@@ -3128,7 +3136,7 @@ class MainWindow(QMainWindow):
         box.setText("Stop downloading captions and end the instance now?\n\nDestroy: the instance and every "
                     "caption not yet on this PC are gone, and billing ends.\nStop: the GPU billing ends; the disk "
                     "(with the captions) keeps billing, and the instance may not start again if its GPU gets "
-                    "rented. Server ▸ vast.ai runs can download the rest later.")
+                    f"rented. {theme.where('Server', 'vast.ai')} ▸ vast.ai runs can download the rest later.")
         destroy = box.addButton("Destroy", QMessageBox.DestructiveRole)
         stop = box.addButton("Stop", QMessageBox.AcceptRole)
         box.addButton("Keep going", QMessageBox.RejectRole)
@@ -3167,7 +3175,7 @@ class MainWindow(QMainWindow):
         if self._busy() or not key:
             QMessageBox.warning(self, "Caption on vast.ai", f"The run had already ended, so instance "
                                 f"{run.get('instance_id') or run['label']} was not destroyed; it may keep billing. Use "
-                                "Server ▸ vast.ai runs to destroy it.")
+                                f"{theme.where('Server', 'vast.ai')} ▸ vast.ai runs to destroy it.")
             return
         self._recover_vast(run, key, "destroy")
 
@@ -3187,7 +3195,8 @@ class MainWindow(QMainWindow):
         free = [r for r in runs if not vast.run_in_use(r["run_id"])]
         if len(free) < len(runs):  # said, never hidden: it may bill
             names = ", ".join(r["label"] for r in runs if r not in free)
-            text = IN_USE.format(f"{len(runs) - len(free)} open vast.ai run(s) ({names}) are")
+            text = IN_USE.format(theme.plural(len(runs) - len(free), "open vast.ai run")
+                                 + f" ({names}) {'is' if len(runs) - len(free) == 1 else 'are'}")
             self._log(text)
             if at_start:
                 self.statusBar().showMessage(text, 8000)
@@ -3205,14 +3214,14 @@ class MainWindow(QMainWindow):
         o = run.get("offer") or {}
         box = QMessageBox(self)
         box.setWindowTitle("vast.ai run still open")
-        box.setText(f"A Caption on vast.ai run is still open: {len(run.get('ids', {}))} image(s) on "
+        box.setText(f"A Caption on vast.ai run is still open: {theme.plural(len(run.get('ids', {})), 'image')} on "
                     f"{o.get('n', '?')}x {o.get('gpu', '?')} (instance {run.get('instance_id') or 'not known yet'}, "
                     f"label {run['label']}).\n\nDownload remaining captions now: the instance is started if it was "
                     "stopped and still has some, the captions are written next to the images whose caption file has "
                     "not changed since the run started, then it is destroyed or stopped as chosen at the start.\nDestroy: the "
                     "instance and the captions not yet on this PC are gone.\nLeave it: ask again next time (a "
                     "stopped instance keeps billing for its disk)."
-                    + (MORE_RUNS.format(more) if more else ""))
+                    + (MORE_RUNS.format(theme.plural(more, "more open run")) if more else ""))
         download = box.addButton("Download remaining captions now", QMessageBox.AcceptRole)
         destroy = box.addButton("Destroy", QMessageBox.DestructiveRole)
         leave = box.addButton("Leave it", QMessageBox.RejectRole)
@@ -3229,8 +3238,8 @@ class MainWindow(QMainWindow):
         if clicked not in (download, destroy):
             return clicked is leave
         if not key:
-            QMessageBox.warning(self, "vast.ai runs", "No vast.ai API key found (Server ▸ Caption on vast.ai lets "
-                                "you paste one).")
+            QMessageBox.warning(self, "vast.ai runs", f"No vast.ai API key found ({theme.where('Server', 'vast.ai')} ▸ Caption "
+                                "on vast.ai lets you paste one).")
             return
         if clicked is destroy and QMessageBox.question(
                 self, "Destroy instance", "Destroy the instance? Captions not yet on this PC are lost.",
@@ -3319,7 +3328,7 @@ class MainWindow(QMainWindow):
                     "captions are downloaded or it is destroyed as usual.\nForget this run: only after you have "
                     f"checked the vast.ai console (console.vast.ai, Instances) for the label {run['label']} and "
                     "destroyed it if it is there.\nLeave it: ask again next time."
-                    + (MORE_RUNS.format(more) if more else ""))
+                    + (MORE_RUNS.format(theme.plural(more, "more open run")) if more else ""))
         look = box.addButton("Look for it again", QMessageBox.AcceptRole)
         forget = box.addButton("Forget this run", QMessageBox.DestructiveRole)
         leave = box.addButton("Leave it", QMessageBox.RejectRole)
@@ -3340,8 +3349,8 @@ class MainWindow(QMainWindow):
         if clicked is not look:
             return clicked is leave
         if not key:
-            QMessageBox.warning(self, "vast.ai runs", "No vast.ai API key found (Server ▸ Caption on vast.ai lets "
-                                "you paste one).")
+            QMessageBox.warning(self, "vast.ai runs", f"No vast.ai API key found ({theme.where('Server', 'vast.ai')} ▸ Caption "
+                                "on vast.ai lets you paste one).")
             return
         self._recover_vast(run, key, "download")
 

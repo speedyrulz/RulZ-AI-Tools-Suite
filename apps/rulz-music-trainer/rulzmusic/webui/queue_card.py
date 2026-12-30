@@ -7,7 +7,7 @@ from nicegui import run, ui
 
 from . import state
 from .frame import confirm, notify_error
-from .theme import button
+from .theme import button, focus_later
 from .widgets import card
 
 STATES = {  # state -> (word, icon, tone)
@@ -34,7 +34,7 @@ def queue_line(view: dict[str, Any]) -> str:
 
 def build_queue_card(st: state.AppState) -> None:
     """The queue with its buttons, read again about every 2 seconds. The file is read and changed in a worker thread."""
-    shown: dict[str, Any] = {"rows": None, "other_gpu": False, "paused": False}
+    shown: dict[str, Any] = {"rows": None, "other_gpu": False, "paused": False, "removers": []}
 
     async def do(change, *args) -> None:
         try:
@@ -49,6 +49,18 @@ def build_queue_card(st: state.AppState) -> None:
                                  "written stays. The run queue is paused.", ok_label="Stop preparing", primary=False)
         if sure:
             await do(st.queue.stop_preparing, item["id"])
+
+    async def remove(item: dict[str, Any]) -> None:
+        at = next((n for n, (key, _) in enumerate(shown["removers"]) if key == item["id"]), 0)
+        with holder:  # not in the row: that is drawn again while the question is open
+            # an ended row goes at once; a run still to come takes the settings saved with it along
+            if item["state"] not in ENDED and not await confirm(
+                    f"Remove {item['name']} from the queue?", "The settings saved for this run are removed with it. "
+                    "Files already in its folder stay.", ok_label="Remove", primary=False):
+                return
+            await do(st.queue.remove, item["id"])
+            left = [b for _, b in shown["removers"]]
+            focus_later(left[min(at, len(left) - 1)] if left else pause_btn)
 
     async def refresh() -> None:
         try:
@@ -68,6 +80,7 @@ def build_queue_card(st: state.AppState) -> None:
             return
         shown["rows"] = view["items"]
         rows.clear()
+        shown["removers"] = []
         with rows:
             for item in view["items"]:
                 build_row(item)
@@ -85,13 +98,15 @@ def build_queue_card(st: state.AppState) -> None:
             for up, there, name in ((True, item["up"], "arrow_upward"), (False, item["down"], "arrow_downward")):
                 if there:
                     button(icon=name, kind="ghost", on_click=lambda up=up: do(st.queue.move, item["id"], up)) \
-                        .props(f'dense aria-label="Move {"up" if up else "down"}"') \
+                        .props(f'dense aria-label="Move {item["name"]} {"up" if up else "down"}"') \
                         .mark(f"queue-{'up' if up else 'down'}-{item['name']}")
             if item["stoppable"]:
                 button("Stop", icon="stop", on_click=lambda: stop_preparing(item)).mark(f"queue-stop-{item['name']}")
             if item["removable"]:
-                button(icon="close", kind="ghost", on_click=lambda: do(st.queue.remove, item["id"])) \
-                    .props('dense aria-label="Remove"').mark(f"queue-remove-{item['name']}")
+                remover = button(icon="close", kind="ghost", on_click=lambda: remove(item)) \
+                    .props(f'dense aria-label="Remove {item["name"]} from the queue"') \
+                    .mark(f"queue-remove-{item['name']}")
+                shown["removers"].append((item["id"], remover))
 
     with card("Run queue", "queue_music", "Runs that train one after another on this PC. The app has to stay open; the "
                                           "browser can be closed.") as holder:

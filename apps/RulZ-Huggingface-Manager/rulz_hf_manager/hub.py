@@ -1382,6 +1382,11 @@ def job_tqdm(job: Job, file_size: int):
     return JobTqdm
 
 
+def plural(n: int, one: str, many: str = '') -> str:
+    """'1 file', '2 files', '1,200 matches' (``many``: when adding "s" is not the plural)."""
+    return f'{n:,} {one if n == 1 else many or one + "s"}'
+
+
 def human_size(n: float | None) -> str:
     if n is None:
         return ''
@@ -1655,7 +1660,7 @@ class RemoteFS:
                 raise ValueError(NOTHING_TO_COPY)
             missing = [f.path for f in files if not f.xet_hash]
             if missing:  # same refusal as BucketFS._server_copy
-                raise ValueError(f'Missing content hash for {len(missing)} file(s); refresh and try again.')
+                raise ValueError(f'Missing content hash for {plural(len(missing), "file")}; refresh and try again.')
             hashes = _bucket_hashes_now(self.api, self.repo_id, [f.path for f in files])
             self.api.batch_bucket_files(dest_id, copy=[
                 ('bucket', self.repo_id, hashes[f.path], join(dest_folder, rel))
@@ -1714,14 +1719,14 @@ class RemoteFS:
                 with repo_guard.writing(dest_kind, dest_id):
                     self.api.create_commit(
                         dest_id, ops, repo_type=dest_kind, revision=dest_revision,
-                        commit_message=message or f'Copy {len(files)} file(s) from bucket {self.repo_id}')
+                        commit_message=message or f'Copy {plural(len(files), "file")} from bucket {self.repo_id}')
         else:
             files = self.expand(entries)
             plan = [(f, join(dest_folder, rel)) for f, rel in zip(files, _rel_to_selection(files, entries))]
             ops = copy_operations(self.api, self, plan, RepoFS(dest_kind, dest_id, dest_revision), cross_repo=True)
             with repo_guard.writing(dest_kind, dest_id):
                 self.api.create_commit(dest_id, ops, repo_type=dest_kind, revision=dest_revision,
-                                       commit_message=message or f'Copy {len(files)} file(s) from {self.repo_id}')
+                                       commit_message=message or f'Copy {plural(len(files), "file")} from {self.repo_id}')
 
     def _copy_files_to_bucket(self, paths: list[str], dest_id: str, dest_folder: str) -> set[str]:
         """Copy single repo files into a bucket folder in one batch each for the two kinds, with the operations
@@ -1846,7 +1851,7 @@ def _bucket_hashes_now(a: HfApi, bucket_id: str, paths: list[str], strict: bool 
            if getattr(x, 'type', 'file') == 'file' and getattr(x, 'xet_hash', None)}
     missing = [p for p in paths if p not in now]
     if strict and missing:
-        raise ValueError(f'"{missing[0]}" is no longer in the bucket ({len(missing)} of {len(paths)} file(s) missing). '
+        raise ValueError(f'"{missing[0]}" is no longer in the bucket ({len(missing)} of {plural(len(paths), "file")} missing). '
                          'Refresh the list and try again.')
     return now
 
@@ -2073,7 +2078,7 @@ class RepoFS(RemoteFS):
             if doomed:
                 note = f'; {kept} kept, changed on the Hub meanwhile' if kept else ''
                 target._commit([CommitOperationDelete(path_in_repo=p) for p in doomed],
-                               f'{message} (remove {len(doomed)} file(s) gone from the local folder{note})',
+                               f'{message} (remove {plural(len(doomed), "file")} gone from the local folder{note})',
                                create_pr and not pr, parent_commit=head or None)
         return info
 
@@ -2132,7 +2137,7 @@ class RepoFS(RemoteFS):
         if _on_windows():
             bad = [(f.path, windows_name_problem(f.path)) for f in files if windows_name_problem(f.path)]
             if bad:
-                raise ValueError(f'Nothing was downloaded: {len(bad)} file(s) of {len(files)} have names Windows '
+                raise ValueError(f'Nothing was downloaded: {len(bad)} of {plural(len(files), "file")} {"has a name" if len(bad) == 1 else "have names"} Windows '
                                  f'cannot store. First: "{bad[0][0]}": {bad[0][1]}.')
         refuse_same_names([f.path for f in files])
         if len(entries) == 1 and not entries[0].is_dir:
@@ -2156,7 +2161,7 @@ class RepoFS(RemoteFS):
             if not ok:
                 failed.append(f.path)
         if failed:
-            raise RuntimeError(f'{len(failed)} of {len(files)} file(s) were not downloaded (first: {failed[0]}).')
+            raise RuntimeError(f'{len(failed)} of {plural(len(files), "file")} {"was" if len(failed) == 1 else "were"} not downloaded (first: {failed[0]}).')
         if job and len(entries) == 1 and not entries[0].is_dir and files[0].size:
             # The whole file is there: say so, also when no bar counted it (a cached copy, Xet's network bar only).
             size = human_size(files[0].size)
@@ -2261,7 +2266,7 @@ class RepoFS(RemoteFS):
         missing = [p for p in wanted if p not in listed]
         if missing:
             raise ValueError(f'"{missing[0]}" is no longer on the Hub at this revision ({len(missing)} of '
-                             f'{len(wanted)} selected file(s) missing). Refresh the list and try again.')
+                             f'{plural(len(wanted), "selected file")} missing). Refresh the list and try again.')
         found.update(listed)
         return list(found.values())
 
@@ -2444,7 +2449,7 @@ class BucketFS(RemoteFS):
         """Copy inside the bucket; returns the content hash each source was copied at."""
         missing = [f.path for f, _ in plan if not f.xet_hash]
         if missing:
-            raise ValueError(f'Missing content hash for {len(missing)} file(s); refresh and try again.')
+            raise ValueError(f'Missing content hash for {plural(len(missing), "file")}; refresh and try again.')
         hashes = _bucket_hashes_now(self.api, self.repo_id, list(dict.fromkeys(f.path for f, _ in plan)))
         self.api.batch_bucket_files(self.repo_id, copy=[('bucket', self.repo_id, hashes[f.path], d) for f, d in plan])
         return hashes
@@ -2460,7 +2465,7 @@ class BucketFS(RemoteFS):
             if doomed := [p for p in sources if now.get(p) == copied[p]]:
                 self.api.batch_bucket_files(self.repo_id, delete=doomed)
             if kept := [p for p in sources if p in now and now[p] != copied[p]]:
-                raise RuntimeError(f'{len(kept)} file(s) changed in the bucket during the move (first: {kept[0]}). The '
+                raise RuntimeError(f'{plural(len(kept), "file")} changed in the bucket during the move (first: {kept[0]}). The '
                                    'version from before was copied; the new one was kept at the old place.')
         return None
 
@@ -2480,12 +2485,12 @@ class BucketFS(RemoteFS):
         local_dir.mkdir(parents=True, exist_ok=True)
         total = sum(f.size or 0 for f in files)
         if job:
-            job.set(message=f'{len(files)} file(s), {human_size(total)}')
+            job.set(message=f'{plural(len(files), "file")}, {human_size(total)}')
         groups = download_groups(files)
         if len(groups) > 1:  # each is checked when its turn comes: here all of them, before the first is written
             there = {x.path for x in _bucket_infos(self.api, self.repo_id, [f.path for f in files])}
             if missing := [f.path for f in files if f.path not in there]:
-                raise ValueError(f'"{missing[0]}" is no longer in the bucket ({len(missing)} of {len(files)} file(s) '
+                raise ValueError(f'"{missing[0]}" is no longer in the bucket ({len(missing)} of {plural(len(files), "file")} '
                                  'missing). Refresh the list and try again.')
         mark = job.mark if job else uuid.uuid4().hex[:8]
         parts = [_part_paths([targets[f.path] for f in group], mark) for group in groups]
@@ -2566,7 +2571,7 @@ class BucketFS(RemoteFS):
             paths = [op.path for op in getattr(plan, 'operations', None) or [] if op.action == 'download']
             bad = [(p, problem) for p in paths if (problem := windows_name_problem(p))]
             if bad:
-                raise ValueError(f'Nothing was downloaded: {len(bad)} file(s) of {len(paths)} have names Windows cannot '
+                raise ValueError(f'Nothing was downloaded: {len(bad)} of {plural(len(paths), "file")} {"has a name" if len(bad) == 1 else "have names"} Windows cannot '
                                  f'store. First: "{bad[0][0]}": {bad[0][1]}. Exclude them to sync the rest.')
         return plan
 

@@ -183,7 +183,7 @@ async def pick_local(mode: str = 'any', title: str | None = None, start: str | P
         n = len(table.selected)
         size = sum(r.get('size') or 0 for r in table.selected if not r['is_dir'])
         dirs = sum(1 for r in table.selected if r['is_dir'])
-        status.text = (f'{n} selected' + (f' ({dirs} folder(s))' if dirs else '') +
+        status.text = (f'{n} selected' + (f' ({hub.plural(dirs, "folder")})' if dirs else '') +
                        (f', {hub.human_size(size)} in files' if size else '')) if n else 'Nothing selected'
         select_btn.set_enabled(bool(n))
 

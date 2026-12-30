@@ -813,6 +813,7 @@ def test_closing_the_window_leaves_no_partial_file(window, work, tmp_path, monke
     button(offer(w), "Make fixed copy").click()
     if phase == "checking":
         assert wait(lambda: w._copy is not None and w._copy.checker is not None)
+    monkeypatch.setattr(appmod.QMessageBox, "question", staticmethod(lambda *a, **k: appmod.QMessageBox.Yes))  # "Quit and stop?"
     w.close()
     assert w._copy is None
     only(tmp_path, "back.ts")

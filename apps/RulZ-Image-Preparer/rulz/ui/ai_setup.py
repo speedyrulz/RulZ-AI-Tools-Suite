@@ -214,6 +214,7 @@ class _SetupDialog(QDialog):
         self.status = QLabel(objectName="Muted")
         self.status.setWordWrap(True)
         self.bar = QProgressBar()
+        self.bar.setTextVisible(False)  # hard to read on the red; the download's words give the MB
         self.bar.hide()
         self.log = QPlainTextEdit(readOnly=True)
         self.log.setMaximumBlockCount(400)

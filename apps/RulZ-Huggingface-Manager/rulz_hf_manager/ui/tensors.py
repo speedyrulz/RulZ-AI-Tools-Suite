@@ -224,16 +224,17 @@ def _draw_parts(s: safetensors_info.Summary) -> None:
     if s.absent:
         names = [safetensors_info.clip(n, 200) for n in s.absent[:SHOWN_PARTS]]
         more = len(s.absent) - len(names)
-        warning_row((f'{len(s.absent):,} tensor(s) of the index are in none of the parts, so the totals below may be too '
+        warning_row((f'{hub.plural(len(s.absent), "tensor")} of the index {"is" if len(s.absent) == 1 else "are"} in none of the '
+                     'parts, so the totals below may be too '
                      'low:', names + ([f'... and {more:,} more'] if more else [])))
     if s.missing:
         names = [_part_name(p) for p in s.missing[:SHOWN_PARTS]]
         more = len(s.missing) - len(names)
-        warning_row((f'{len(s.missing)} part(s) missing:', names + ([f'... and {more} more'] if more else [])))
+        warning_row((f'{hub.plural(len(s.missing), "part")} missing:', names + ([f'... and {more} more'] if more else [])))
     if s.unread:
         names = [f'{_part_name(p)}: {why}' for p, why in s.unread[:SHOWN_PARTS]]
         more = len(s.unread) - len(names)
-        warning_row((f'{len(s.unread)} part(s) could not be read:', names + ([f'... and {more} more'] if more else [])))
+        warning_row((f'{hub.plural(len(s.unread), "part")} could not be read:', names + ([f'... and {more} more'] if more else [])))
 
 
 def _draw_metadata(metadata: dict[str, str], more: bool = False) -> None:
@@ -306,7 +307,7 @@ def _draw_tensors(s: safetensors_info.Summary) -> None:
     ticket = [0]
 
     def show(count: int, found: list, searched: bool) -> None:
-        total = f'{count:,} tensor(s)' + (' match' if searched else '')
+        total = hub.plural(count, 'tensor') + ((' matches' if count == 1 else ' match') if searched else '')
         note.set_text(f'Showing the first {len(found):,} of {total}. Search to narrow the list.'
                       if count > len(found) else total)
         table.update_rows(_rows(found))

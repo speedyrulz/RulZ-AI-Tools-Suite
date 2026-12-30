@@ -1356,8 +1356,9 @@ class Runner:
                                    % (self.files_done, len(self.items)))
         elif self.failed:
             self.final_write(state='error', finished=time.time(), partial=0,
-                             error='%d of %d file(s) failed. Retry resumes them.'
-                                   % (len(self.failed), len(self.items)))
+                             error='%d of %d file%s failed. Retry resumes %s.'
+                                   % (len(self.failed), len(self.items), '' if len(self.items) == 1 else 's',
+                                      'it' if len(self.failed) == 1 else 'them'))
         else:
             self.final_write(state='done', finished=time.time(), partial=0, message='Done')
 
@@ -1965,7 +1966,8 @@ class Uploader(Runner):
                 self.note_sent(dest, tried=(tried + self.will_be(op, local, commit))[-8:])
             write_json(self.ledger_path, self.ledger)
             self.look(api)
-            done = api.create_commit(self.repo, files, commit_message='Add %d file(s)' % len(files),
+            done = api.create_commit(self.repo, files,
+                                     commit_message='Add %d file%s' % (len(files), '' if len(files) == 1 else 's'),
                                      repo_type=self.kind, revision='main', parent_commit=commit)
             at = done.oid
             self.st['commit'] = at
@@ -2163,7 +2165,8 @@ class Uploader(Runner):
             self.final_write(state='done', finished=time.time(), partial=0, message='Done', verified=total,
                              verified_at=self.checked_at)
             return
-        text = '%d of %d file(s) are not saved.' % (total - len(self.saved), total)
+        text = '%d of %d file%s %s not saved.' % (total - len(self.saved), total, '' if total == 1 else 's',
+                                                  'is' if total - len(self.saved) == 1 else 'are')
         if self.stopped:
             text = self.stopped if len(self.saved) == total else self.stopped + '\n' + text
         else:

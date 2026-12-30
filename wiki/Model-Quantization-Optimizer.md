@@ -8,6 +8,11 @@ from a measurement and compare the result with the original.
 
 ## Recent versions
 
+- **0.7.3**: Fixes from an audit of the screens. The Jobs and vast.ai pages keep your keyboard place while they refresh, and
+  a dialog keeps Tab inside and gives the focus back. The bars of a calibration and a block test no longer look finished
+  while the last run is still going. Verify and Mix summary values are no longer cut off. Status words are easier to read
+  in the light theme. A job without a name takes you to the name field, and a job whose end was not seen says what to do.
+  Measuring and building are unchanged.
 - **0.7.2**: Spaces or quotes picked up when copying a file address no longer make a job fail with "no such file in the
   repo". They are dropped when you paste and when a job runs, so jobs saved with them work as they are.
 - **0.7.1**: Opening the app after an update no longer reconnects to the old version that is still running in the

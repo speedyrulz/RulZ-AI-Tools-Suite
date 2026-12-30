@@ -255,7 +255,7 @@ def test_trigger_is_a_setting_saved_with_the_output_fields(win):
     win.trigger.setText(" ohwx ")
     assert win.current_settings()["trigger"] == "ohwx"
     assert [a.text() for a in win.a_recap.associatedObjects()[0].actions()][:3] == [
-        "Caption All", "Caption Selected", "Re-caption flagged…"]
+        "Caption all", "Caption selected", "Re-caption flagged…"]
 
 
 def test_preview_shows_the_first_selected_image_filled(win, tmp_path, monkeypatch):

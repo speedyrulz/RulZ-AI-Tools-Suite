@@ -41,6 +41,10 @@ class CardDelegate(QStyledItemDelegate):
         p.fillPath(card, QColor(theme.C["hover"] if hover else theme.C["card"]))
         p.setPen(QColor(theme.C["accent"] if selected else theme.C["border"]))
         p.drawPath(card)
+        if opt.state & QStyle.State_HasFocus and not selected:
+            # the card Enter opens and the arrows start from, when it is not selected (back from a picture)
+            p.setPen(QColor(theme.C["muted"]))
+            p.drawRoundedRect(r.adjusted(2, 2, -2, -2), 10, 10)
 
         img_r = QRectF(r.left() + PAD, r.top() + PAD, r.width() - 2 * PAD, r.height() - 2 * PAD - 44)
         pm = it.preview

@@ -8,7 +8,7 @@ from nicegui import run, ui
 
 from .. import __version__, alerts, config, hub, vast
 from ..platform_utils import IS_WINDOWS, open_folder, platform_label, typed_local_path
-from .common import frame, masked_hint, notify_error, notify_ok, save_settings, switch_look
+from .common import confirm, frame, masked_hint, notify_error, notify_ok, save_settings, switch_look
 from .pickers import LatestOnly, pick_local
 
 TOKEN_SOURCES = {
@@ -151,6 +151,11 @@ async def settings_page() -> None:
             await store_token(value, 'Token saved')
 
         async def clear_token() -> None:
+            if s.token and not await confirm(
+                    'Remove the saved token?', 'The app forgets the token. Hugging Face shows a token only once, so you '
+                    'may have to create a new one to add it again.', ok_label='Remove token', ok_color='negative',
+                    focus_cancel=True):
+                return
             await store_token('', 'Token removed')
 
         async def import_token() -> None:

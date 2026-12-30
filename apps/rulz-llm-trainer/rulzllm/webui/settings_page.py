@@ -8,7 +8,7 @@ from nicegui import run, ui
 
 from . import settings as settings_mod
 from . import state
-from .frame import frame, notify_error, notify_ok
+from .frame import confirm, frame, notify_error, notify_ok
 from .theme import button
 from .widgets import card, folder_input, page_title
 
@@ -70,6 +70,20 @@ def build() -> None:
             ui.label("The port is set when the WebUI is started: run_webui.bat 8000 (Windows) or ./run_webui.sh 8000 "
                      "(Linux).").classes("rz-hint")
 
+        def typed() -> list:
+            return [(f.value or "").strip() for f in (output, llama, models)] + [awake.value]
+
+        kept = typed()  # as saved (the look is saved as soon as it is picked)
+
+        def paint_unsaved() -> None:
+            unsaved.set_visibility(typed() != kept)
+
+        async def leave() -> bool:
+            if typed() == kept:
+                return True
+            return await confirm("Discard your changes?", "The changes on this page are not saved.",
+                                 ok_label="Discard", cancel_label="Keep editing", primary=False)
+
         def save() -> None:
             # a copy: values that could not be written must not be used until the next restart either
             new = dataclasses.replace(cfg, output_dir=(output.value or "").strip(),
@@ -83,7 +97,17 @@ def build() -> None:
                 notify_error(f"Could not save the settings: {e}")
                 return
             st.form["output_root"] = str(cfg.effective_output_dir())
+            kept[:] = typed()
+            paint_unsaved()
             notify_ok("Settings saved.")
 
-        button("Save", icon="save", kind="primary", on_click=save)
+        with ui.row().classes("items-center gap-3"):
+            button("Save", icon="save", kind="primary", on_click=save)
+            with ui.row().classes("rz-status warn items-center gap-1 no-wrap") as unsaved:
+                ui.icon("edit").classes("text-base")
+                ui.label("Unsaved changes")
+        for field in (output, llama, models, awake):
+            field.on_value_change(paint_unsaved)
+        paint_unsaved()
+        look.leave = leave
         ui.timer(0.1, check, once=True)

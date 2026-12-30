@@ -3,7 +3,9 @@ from __future__ import annotations
 
 from PySide6.QtCore import QEvent, Qt, QTimer, Signal
 from PySide6.QtGui import QValidator
-from PySide6.QtWidgets import QButtonGroup, QFrame, QHBoxLayout, QLabel, QPushButton, QSlider, QSpinBox, QWidget
+from PySide6.QtWidgets import (
+    QButtonGroup, QFrame, QHBoxLayout, QLabel, QProgressBar, QProgressDialog, QPushButton, QSlider, QSpinBox, QWidget,
+)
 
 from ..filters import ADJUSTMENTS, BALANCED, BEST
 from . import theme
@@ -15,6 +17,16 @@ TIPS = {
     "detail": "Sharpens fine detail and edges back up - use it to win back crispness after JPEG "
               "artifact removal. Very small differences (leftover noise) aren't boosted.",
 }
+
+
+def percent_text(done: int, total: int) -> str:
+    """How far a long job is, for the words above its bar: rounded down, and never 100% while it still runs."""
+    return f" {min(99, done * 100 // total)}%" if done > 0 and total > 0 else ""
+
+
+def hide_bar_text(dlg: QProgressDialog):
+    """The bar's own percentage can't be read on its red fill: the dialog's words say it (percent_text)."""
+    dlg.findChild(QProgressBar).setTextVisible(False)
 
 
 class ValueBox(QSpinBox):

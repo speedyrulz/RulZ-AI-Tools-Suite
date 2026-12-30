@@ -18,7 +18,7 @@ three more Settings tabs (Video clips, Caption check, vast.ai machines).
 - Add images or folders (or drag and drop them). A thumbnail grid shows an editable caption box under every image.
 - Captions live in `image.txt` next to `image.png`. Editing a box writes the file, and creates it if needed.
 - Save, edit and delete your own system prompts. A prompt can remember its settings (prefix, max new tokens, temperature
-  and more): tick **Also remember these settings** in **Save As**, and picking the prompt sets them.
+  and more): tick **Also remember these settings** in **Save as**, and picking the prompt sets them.
 - **Multi-GPU**: **Parallel** (one model copy per GPU, images shared out) or **Split** (one model over several GPUs).
 - Works with any OpenAI-compatible server too (LM Studio, Ollama, vLLM…). List several addresses to caption in parallel.
 - A run shows its speed and the time left.
@@ -70,7 +70,7 @@ Switch each check on or off in **Settings ▸ Caption check**.
 
 **Captions ▸ Re-caption flagged…** captions again only the flagged images among those the grid shows (not the ones you
 marked as checked). A small dialog asks for the prompt (the current one, or a saved one) and **Max new tokens** for this
-run only; neither is saved. It runs like **Caption Selected**, replaces those captions and is one undo step.
+run only; neither is saved. It runs like **Caption selected**, replaces those captions and is one undo step.
 
 </details>
 
@@ -87,7 +87,7 @@ can be reviewed over several days.
 - A mark goes when the caption changes. It hides only the problems that showed when you set it.
 - Marks are kept in the app's settings folder by file path. Moving or renaming a dataset folder loses them.
 - **Sort** by folder and name, caption length or problem. Cards don't jump while captions change; **Sort again** updates
-  the order. **Caption All** and the large preview follow it.
+  the order. **Caption all** and the large preview follow it.
 - Under **Needs review**, pick one problem, such as "cut off".
 
 </details>
@@ -204,7 +204,7 @@ counts what is in them. **Undo and redo** (Ctrl+Z / Ctrl+Y) cover all of it.
 <details>
 <summary>Find and replace, banned words, tags, undo</summary>
 
-- **Find and Replace** (Ctrl+H) and **Add Text to Captions**: plain text or a regular expression, match case, whole
+- **Find and replace** (Ctrl+H) and **Add text to captions**: plain text or a regular expression, match case, whole
   words, and a live count of what would change before you apply it. An image without a caption never gets one this way.
 - **Remove banned words…** takes the **Banned words** out: whole words or phrases in any case, then the commas and
   spaces around them are tidied up ("a woman, blonde hair, smiling" becomes "a woman, smiling"). It lists before and
@@ -320,7 +320,7 @@ PATH. If that first run was interrupted, run it again: it installs whatever is m
 3. Settings ▸ Backend: choose the exe, model and mmproj. Settings ▸ GPUs: tick GPUs and the mode.
    For a server you run yourself, enter its address instead. Without `http://` or `https://` in front, an address on this
    PC or your network gets http and a hosted one https.
-4. Press **Caption All** (or select images ▸ **Caption Selected**). The servers start on first use and stay loaded; **Server ▸ Stop Servers** frees VRAM.
+4. Press **Caption all** (or select images ▸ **Caption selected**). The servers start on first use and stay loaded; **Server ▸ Stop servers** frees VRAM.
 
 ### Which GPU mode?
 - *Parallel*: fastest when the model + context fits on each card. Mixed cards are fine; each gets its own server.
@@ -377,7 +377,7 @@ What you need:
 
 | In the dialog | Default | Notes |
 | --- | --- | --- |
-| Images | | All shown, or the selected ones. *Skip images that already have a caption* applies as for **Caption All**. Video clips are left out and counted |
+| Images | | All shown, or the selected ones. *Skip images that already have a caption* applies as for **Caption all**. Video clips are left out and counted |
 | Model | | One per VRAM size (below), or a custom one |
 | Parallel requests | 4 | 2 for the models above 48 GB and for a custom model |
 | Context per request | 4096 | |
@@ -523,7 +523,7 @@ model.
   they spend the whole token budget thinking and return nothing.
 - Images that share a name (`photo.png` and `photo.jpg`) share one caption file, `photo.txt`. The app warns
   when you add them: rename or remove one of each pair.
-- "Skip images that already have a caption" applies to *Caption All*; *Caption Selected* always overwrites.
+- "Skip images that already have a caption" applies to *Caption all*; *Caption selected* always overwrites.
 
 <details>
 <summary>Captioning and the caption check</summary>
@@ -551,7 +551,7 @@ itself.
 - What is wrong for the image is changed; what is right stays in the same words, names and style words included.
 - The caption prefix and suffix are taken off before it is handed over and put back on the reply. A trigger word in the
   prefix or suffix goes with them; any other stays in the caption, and the model is told to keep it.
-- An image with no caption yet is captioned from scratch, and *Caption All* then takes every image (Skip is off), except
+- An image with no caption yet is captioned from scratch, and *Caption all* then takes every image (Skip is off), except
   a caption file that couldn't be read.
 - It works the same on vast.ai. Undo brings the old captions back.
 
@@ -568,7 +568,7 @@ itself.
   a crash while saving leaves the old caption as it was. (When another program keeps the file open, it is
   written in place instead, as before.)
 - If a caption file changes on disk while its image is being captioned (another program wrote it), the file is
-  kept and the log says so. A caption file that can't be read is shown in red, skipped by *Caption All* when
+  kept and the log says so. A caption file that can't be read is shown in red, skipped by *Caption all* when
   "skip existing" is on, and never replaced by a caption you haven't seen.
 - A caption you typed that could not be saved is kept in its box. Quitting, clearing the list or removing the image
   tries to save it again first, and asks before it is dropped. Bulk edits, undo and redo leave such a caption alone and
@@ -597,11 +597,11 @@ go on to RulZ AI Trainer. The launcher always asks you first, and nothing is mov
 <details>
 <summary>Receiving and sending</summary>
 
-- **Receiving:** a folder sent by the Image Preparer is added to the list with its subfolders, like **Add Folder (with
+- **Receiving:** a folder sent by the Image Preparer is added to the list with its subfolders, like **Add folder (with
   subfolders)**. The window comes forward and the status bar says what arrived and from whom, also when the folder held
   no images or all of them were in the list already. What is in the list, and any caption you are typing, stays. While
   a dialog or a menu is open the folder waits and is added when it is closed; captioning running does not hold it up,
-  just as **Add Folder** works then too. A hand-over that cannot be used gives a message instead.
+  just as **Add folder** works then too. A hand-over that cannot be used gives a message instead.
 - **Sending:** after **Export dataset** the dialog has a **Send to RulZ AI Trainer** button beside **Show in Explorer**
   that sends the exported folder; it says so when captioning was still running or images failed, because the dataset
   may then be incomplete. **File > Send folder to RulZ AI Trainer...** sends the folder all listed images lie in (or

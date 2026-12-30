@@ -50,6 +50,7 @@ ADDED, NAME, LENGTH, PROBLEM = "added", "name", "length", "problem"
 
 # status values
 IDLE, QUEUED, BUSY, ERROR = "idle", "queued", "busy", "error"
+STATUS_WORDS = {QUEUED: "Queued", BUSY: "In progress", ERROR: "Failed"}  # the card's dot, in words
 
 
 def _natural(s):
@@ -509,10 +510,14 @@ class ImageModel(QAbstractListModel):
             return os.path.basename(it["path"])
         if role == Qt.EditRole:
             return it["caption"]
+        if role == Qt.AccessibleTextRole:
+            word = STATUS_WORDS.get(it["status"])
+            return os.path.basename(it["path"]) + (f", {word.lower()}" if word else "")
         if role == Qt.ToolTipRole:
+            word = STATUS_WORDS.get(it["status"])
             notes = "".join(f"\n • {m}" for _, m in it.get("issues", ()))
             seen = "\n".join(self.vision_notes(index.row()))
-            return (it["path"] + (f"\n\nNeeds review:{notes}" if notes else "")
+            return (it["path"] + (f"\n\n{word}" if word else "") + (f"\n\nNeeds review:{notes}" if notes else "")
                     + (f"\n\n{seen}" if seen else "")
                     + ("\n\nMarked as checked" if "ok" in it else ""))
         if role == CheckedRole:

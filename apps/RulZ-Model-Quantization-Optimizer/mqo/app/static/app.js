@@ -94,11 +94,22 @@ const targetBadge = (j) => (j.target === 'vast'
 const isActive = (j) => ['queued', 'starting', 'running', 'stopping'].includes(j.status);
 const kindWord = (j) => (j.dry_run ? 'Dry run' : { run: 'Run', verify: 'Verify', build: 'Build', calibrate: 'Calibrate', measure: 'Measure', depth: 'Block test', blocks: { prune: 'Remove blocks', lora: 'Fit a LoRA' }[j.args?.[0]] || 'Blocks' }[j.command] || j.command);
 
+// The engine names a calibration or block-removal run as it starts, and a measured layer once it is done.
+const COUNTED_AT_START = ['Calibrating', 'Testing single blocks', 'Testing sets of blocks'];
+// How full the bar is while a job runs, 0 to 99 (100 only once it is done); null when there is nothing to fill it with.
+function percentDone(p) {
+  if (!p.step || !p.steps) return null;
+  const early = COUNTED_AT_START.includes(p.phase);
+  if (early && p.steps === 1) return null;
+  return Math.max(0, Math.min(99, Math.floor((100 * (early ? p.step - 1 : p.step)) / p.steps)));
+}
 function progressBar(j) {
   if (!isActive(j) || j.status === 'queued') return '';
   const p = j.progress || {};
-  if (p.step && p.steps) return `<div class="rz-progress" role="progressbar" aria-valuenow="${p.step}" aria-valuemax="${p.steps}"><div class="rz-progress__fill" style="width:${Math.min(100, (100 * p.step) / p.steps)}%"></div></div>`;
-  return '<div class="rz-progress" role="progressbar"><div class="rz-progress__fill rz-progress__fill--busy"></div></div>';
+  const pct = percentDone(p);
+  const name = `aria-label="${esc(`Progress of ${j.name}: ${p.phase || 'Starting'}`)}"`;
+  if (pct != null) return `<div class="rz-progress" role="progressbar" ${name} aria-valuenow="${pct}" aria-valuemax="100"><div class="rz-progress__fill" style="width:${pct}%"></div></div>`;
+  return `<div class="rz-progress" role="progressbar" ${name}><div class="rz-progress__fill rz-progress__fill--busy"></div></div>`;
 }
 function phaseText(j) {
   const p = j.progress || {};
@@ -117,6 +128,25 @@ function costOf(j) {
 
 // ---- state ----
 const S = { page: 'jobs', state: null, selected: null, logEnd: -1, logJob: null, follow: true, vast: null, vastTimer: 0, busy: false };
+
+// ---- redrawing without losing the keyboard's place ----
+const byKey = (root, key) => root.querySelector(`[data-k="${String(key).replace(/["\\]/g, '\\$&')}"]`);
+// Writes a part of the page only when it changed, keeping the elements that are still there (guide.js morph), so the
+// focused one stays. A focused control that went away hands the focus to `fallback`.
+function setHTML(el, html, fallback = 'button, a[href]') {
+  if (el.__html === html) return;
+  const had = el.contains?.(document.activeElement) ? document.activeElement : null;
+  if (el.__html !== undefined && window.Guide?.morph) {
+    const t = document.createElement('template');
+    t.innerHTML = html;
+    window.Guide.morph(el, t.content);
+  } else el.innerHTML = html;
+  el.__html = html;
+  if (!had || document.activeElement === had) return;
+  const to = el.contains(had) && !had.disabled ? had : (had.dataset.k && byKey(el, had.dataset.k))
+    || (fallback.startsWith('#') ? $(fallback) : el.querySelector(fallback));  // an id can be outside this part
+  to?.focus({ preventScroll: true });
+}
 
 // ---- shell ----
 function setPage(page) {
@@ -232,20 +262,42 @@ function toast(message, kind = 'danger') {
 
 function confirmDialog({ title, body, ok, danger = true, action }) {
   const overlay = $('#overlay');
+  const opener = document.activeElement;
+  const actions = opener?.closest?.('#d-actions');
   overlay.innerHTML = `<div class="scrim"><div class="rz-dialog" role="dialog" aria-modal="true" aria-labelledby="dlg-title">
     <div class="rz-dialog__head"><h2 class="rz-dialog__title" id="dlg-title">${esc(title)}</h2></div>
     <div class="rz-dialog__body">${body}</div>
     <div class="rz-dialog__foot"><button class="rz-btn rz-btn--secondary" data-x="cancel">Cancel</button>
     <button class="rz-btn ${danger ? 'rz-btn--danger' : 'rz-btn--primary'}" data-x="ok">${esc(ok)}</button></div></div></div>`;
-  const close = () => { overlay.innerHTML = ''; document.removeEventListener('keydown', onKey); };
-  const onKey = (e) => { if (e.key === 'Escape') close(); };
+  let closed = false;
+  // `next` is the control that follows from the action, when the one that opened the dialog is not the place to go.
+  const close = (next) => {
+    if (closed) return;
+    closed = true;
+    overlay.innerHTML = '';
+    document.removeEventListener('keydown', onKey);
+    const to = (typeof next === 'string' && $(next))
+      || (opener?.isConnected && !opener.disabled ? opener : opener?.dataset?.k && byKey(document, opener.dataset.k))
+      || (actions?.isConnected && actions.querySelector('button:not(:disabled)'))  // the job ended: Run again took Stop's place
+      || $('.job-row[aria-current="true"], #to-new, #vast-refresh');
+    to?.focus({ preventScroll: true });
+  };
+  const onKey = (e) => {
+    if (e.key === 'Escape') return close();
+    if (e.key !== 'Tab') return;
+    const all = Array.from(overlay.querySelectorAll('button:not(:disabled), a[href], input:not(:disabled)'));
+    if (!all.length) return;
+    e.preventDefault();  // Tab stays in the dialog
+    const at = all.indexOf(document.activeElement);
+    all[at < 0 ? 0 : (at + (e.shiftKey ? all.length - 1 : 1)) % all.length].focus();
+  };
   document.addEventListener('keydown', onKey);
   $('[data-x="cancel"]', overlay).addEventListener('click', close);
   $('.scrim', overlay).addEventListener('click', (e) => { if (e.target.classList.contains('scrim')) close(); });
   const okBtn = $('[data-x="ok"]', overlay);
   okBtn.addEventListener('click', async () => {
     okBtn.disabled = true;
-    try { await action(); close(); } catch (e) { okBtn.disabled = false; toast(e.message); }
+    try { close(await action()); } catch (e) { okBtn.disabled = false; if (!closed) okBtn.focus(); toast(e.message); }
   });
   $('[data-x="cancel"]', overlay).focus();
 }
@@ -284,14 +336,17 @@ function renderJobs(v) {
       <button class="rz-btn rz-btn--primary" id="to-new">${icon('plus')}New job</button></div>
       <div class="jobs-layout"><div class="job-list" id="job-list"></div><div class="detail" id="detail"></div></div></div>`;
     $('#to-new', v).addEventListener('click', () => setPage('new'));
+    $('#job-list', v).addEventListener('click', (e) => {
+      const row = e.target.closest('.job-row');
+      if (row) { S.selected = row.dataset.id; S.logJob = null; renderJobs(v); }
+    });
     S.logJob = null;
-    S.listHtml = null;
   }
   if (!S.selected || !jobs.find((j) => j.id === S.selected)) S.selected = jobs[0]?.id || null;
   const list = $('#job-list', v);
   const html = jobs.length ? jobs.map((j) => {
     const cost = costOf(j);
-    return `<button class="job-row" data-id="${esc(j.id)}" aria-current="${j.id === S.selected}">
+    return `<button class="job-row" data-id="${esc(j.id)}" data-k="${esc(j.id)}" aria-current="${j.id === S.selected}">
       <div class="job-row__top"><span class="job-row__name">${esc(j.name)}</span>${statusBadge(j.status)}</div>
       ${progressBar(j)}
       <div class="job-row__meta"><span>${icon(j.target === 'vast' ? 'cloud' : 'cpu', 'rz-icon-sm')}${esc(kindWord(j))}</span>
@@ -299,10 +354,7 @@ function renderJobs(v) {
       ${j.started ? `<span class="tabular">${icon('clock', 'rz-icon-sm')}${duration(j.elapsed)}</span>` : ''}
       ${cost ? `<span class="tabular">${esc(cost.value)}</span>` : ''}</div></button>`;
   }).join('') : `<div class="card empty">${icon('layers')}<div>No jobs yet.</div><div class="caption">Start one from <b>New job</b>.</div></div>`;
-  if (html !== S.listHtml) {  // most polls bring nothing new
-    S.listHtml = list.innerHTML = html;
-    list.querySelectorAll('.job-row').forEach((b) => b.addEventListener('click', () => { S.selected = b.dataset.id; S.logJob = null; renderJobs(v); }));
-  }
+  setHTML(list, html, '.job-row[aria-current="true"]');
   renderDetail($('#detail', v));
 }
 
@@ -326,6 +378,23 @@ async function renderDetailNow(el) {
         <label class="rz-check"><input type="checkbox" id="d-follow" ${S.follow ? 'checked' : ''}><span class="rz-check__box">${icon('tick')}</span><span class="rz-check__label">Follow</span></label></div>
         <pre class="log" id="d-log" tabindex="0" aria-label="Job log"></pre></div>`;
     $('#d-follow', el).addEventListener('change', (e) => { S.follow = e.target.checked; });
+    // The buttons are kept between polls, so one listener on their box reads what was drawn last.
+    $('#d-actions', el).addEventListener('click', (e) => {
+      const b = e.target.closest('button[data-a]');
+      if (!b || b.disabled) return;
+      const { d: job, next } = S.shown;
+      if (next && b.dataset.a === next.act) next.go();
+      else jobAction(job, b.dataset.a, b);
+    });
+    $('#d-results', el).addEventListener('click', async (e) => {
+      const b = e.target.closest('button[data-open], button[data-tool]');
+      if (!b) return;
+      if (b.dataset.open) { api('/api/open', { path: b.dataset.open }).catch((err) => toast(err.message)); return; }
+      try {
+        const t = await tools(b.dataset.tool);
+        await (b.dataset.tool === 'mix' ? t.openReport(b.dataset.path) : t.openVerify(b.dataset.path));
+      } catch (err) { toast(err.message); }
+    });
     S.logJob = id;
     S.logEnd = -1;
   }
@@ -333,23 +402,25 @@ async function renderDetailNow(el) {
     <div class="cmd">${esc(d.display)}</div>`;
   const acts = [];
   if (isActive(d)) {
-    acts.push(`<button class="rz-btn rz-btn--danger" data-a="stop">${icon('stop')}${d.status === 'queued' ? 'Cancel' : 'Stop'}</button>`);
-    if (d.status !== 'queued') acts.push(`<button class="rz-btn rz-btn--ghost" data-a="kill">${icon('octagonX')}End at once</button>`);
+    acts.push(`<button class="rz-btn rz-btn--danger" data-a="stop" data-k="stop">${icon('stop')}${d.status === 'queued' ? 'Cancel' : 'Stop'}</button>`);
+    if (d.status !== 'queued') acts.push(`<button class="rz-btn rz-btn--ghost" data-a="kill" data-k="kill">${icon('octagonX')}End at once</button>`);
   } else {
-    acts.push(`<button class="rz-btn rz-btn--secondary" data-a="retry">${icon('rotate')}Run again</button>`);
-    acts.push(`<button class="rz-btn rz-btn--ghost" data-a="remove" title="Forget this job">${icon('trash')}Remove</button>`);
+    acts.push(`<button class="rz-btn rz-btn--secondary" data-a="retry" data-k="retry">${icon('rotate')}Run again</button>`);
+    acts.push(`<button class="rz-btn rz-btn--ghost" data-a="remove" data-k="remove" title="Forget this job">${icon('trash')}Remove</button>`);
   }
-  if (d.job_file) acts.push(`<button class="rz-btn rz-btn--secondary" data-a="guide">${icon('file')}Open in New job</button>`);
+  if (d.job_file) acts.push(`<button class="rz-btn rz-btn--secondary" data-a="guide" data-k="guide">${icon('file')}Open in New job</button>`);
   const next = await nextStep(d);
   if (S.selected !== id || S.page !== 'jobs') return;
-  if (next) acts.push(`<button class="rz-btn rz-btn--secondary" data-a="${next.act}">${icon(next.icon)}${next.label}</button>`);
-  if (d.run_dir) acts.push(`<button class="rz-btn rz-btn--secondary" data-a="open">${icon('folder')}Run folder</button>`);
-  $('#d-actions', el).innerHTML = acts.join('');
-  $('#d-actions', el).querySelectorAll('button').forEach((b) => b.addEventListener('click', () => (next && b.dataset.a === next.act ? next.go() : jobAction(d, b.dataset.a, b))));
+  if (next) acts.push(`<button class="rz-btn rz-btn--secondary" data-a="${next.act}" data-k="${next.act}">${icon(next.icon)}${next.label}</button>`);
+  if (d.run_dir) acts.push(`<button class="rz-btn rz-btn--secondary" data-a="open" data-k="open">${icon('folder')}Run folder</button>`);
+  S.shown = { d, next };
+  setHTML($('#d-actions', el), acts.join(''));
 
   const p = d.progress || {};
   const notices = [];
-  if (d.error || p.error) notices.push(`<div class="notice notice--danger">${icon('alert')}<div>${esc(d.error || p.error)}</div></div>`);
+  if (d.status === 'lost') notices.push(`<div class="notice notice--warn">${icon('alert')}<div>The app did not see how this job ended. Check the log and the run folder, and use <b>Run again</b> if the result is missing.</div></div>`);
+  // For a lost job the line above says it in place of the app's own short record of it.
+  if (p.error || (d.error && d.status !== 'lost')) notices.push(`<div class="notice notice--danger">${icon('alert')}<div>${esc(d.status === 'lost' ? p.error : d.error || p.error)}</div></div>`);
   if (d.status === 'stopping' && d.target === 'vast') notices.push(`<div class="notice notice--warn">${icon('loader', 'spin')}<div>Stopping: the vast.ai instance is destroyed first, then the job ends.</div></div>`);
   if (d.status === 'killed' && d.target === 'vast' && !d.dry_run) notices.push(cleanupNotice(d.cleanup));
   if (p.destroy_failed && !isActive(d)) notices.push(`<div class="notice notice--danger">${icon('alert')}<div>The vast.ai instance may still be running and costing money. Destroy it on the <b>vast.ai</b> page.</div></div>`);
@@ -370,21 +441,14 @@ async function renderDetailNow(el) {
   const rbox = $('#d-results', el);
   if (res && res.exists && (res.files.length || res.images)) {
     rbox.hidden = false;
-    rbox.innerHTML = `<div class="log-head"><div class="label">Results</div><span class="caption">${esc(res.dir)}</span></div><div class="files">` +
-      res.files.map((f) => `<div class="file">${icon('file')}<span class="file__name">${esc(f.name)}</span><span class="caption tabular">${bytes(f.bytes)} · ${when(f.mtime)}</span>
-        ${f.name === 'report.json' ? `<button class="rz-btn rz-btn--sm rz-btn--secondary" data-tool="mix" data-path="${esc(res.dir + '/' + f.name)}">${icon('sliders')}Choose the mix</button>` : ''}
-        ${f.name === 'verify.json' ? `<button class="rz-btn rz-btn--sm rz-btn--secondary" data-tool="verify" data-path="${esc(res.dir + '/' + f.name)}">${icon('image')}Compare images</button>` : ''}
-        <button class="rz-btn rz-btn--sm rz-btn--ghost" data-open="${esc(res.dir + '/' + f.name)}">Show</button></div>`).join('') +
+    setHTML(rbox, `<div class="log-head"><div class="label">Results</div><span class="caption">${esc(res.dir)}</span></div><div class="files">` +
+      res.files.map((f) => `<div class="file" data-k="file:${esc(f.name)}">${icon('file')}<span class="file__name">${esc(f.name)}</span><span class="caption tabular">${bytes(f.bytes)} · ${when(f.mtime)}</span>
+        ${f.name === 'report.json' ? `<button class="rz-btn rz-btn--sm rz-btn--secondary" data-tool="mix" data-k="mix:${esc(f.name)}" data-path="${esc(res.dir + '/' + f.name)}">${icon('sliders')}Choose the mix</button>` : ''}
+        ${f.name === 'verify.json' ? `<button class="rz-btn rz-btn--sm rz-btn--secondary" data-tool="verify" data-k="verify:${esc(f.name)}" data-path="${esc(res.dir + '/' + f.name)}">${icon('image')}Compare images</button>` : ''}
+        <button class="rz-btn rz-btn--sm rz-btn--ghost" data-k="show:${esc(f.name)}" data-open="${esc(res.dir + '/' + f.name)}" aria-label="Show, ${esc(f.name)}">Show</button></div>`).join('') +
       (res.images ? `<div class="file">${icon('layers')}<span class="file__name">${res.images} PNG image${res.images > 1 ? 's' : ''}</span></div>` : '') +
       (res.remote_run ? `<div class="file">${icon('cloud')}<span class="file__name">vast.ai: ${esc(res.remote_run.outcome)}, ${esc(res.remote_run.gpu)}, ${Number(res.remote_run.hours || 0).toFixed(2)} h, ${money(res.remote_run.cost_usd)}</span></div>` : '') +
-      '</div>';
-    rbox.querySelectorAll('[data-open]').forEach((b) => b.addEventListener('click', () => api('/api/open', { path: b.dataset.open }).catch((e) => toast(e.message))));
-    rbox.querySelectorAll('[data-tool]').forEach((b) => b.addEventListener('click', async () => {
-      try {
-        const t = await tools(b.dataset.tool);
-        await (b.dataset.tool === 'mix' ? t.openReport(b.dataset.path) : t.openVerify(b.dataset.path));
-      } catch (e) { toast(e.message); }
-    }));
+      '</div>');
   } else rbox.hidden = true;
 
   const log = $('#d-log', el);
@@ -437,14 +501,21 @@ function jobAction(d, a, btn) {
   if (a === 'guide') return window.Guide.open(d.job_file);
   if (a === 'open') return api('/api/open', { path: d.run_dir }).catch((e) => toast(e.message));
   if (a === 'retry') {
-    const again = (rentOk) => api(`/api/jobs/${id}/retry`, rentOk ? { rent_ok: true } : {}).then((r) => { S.selected = r.id; S.logJob = null; after(); });
+    // Ends on the new job's row.
+    const again = async (rentOk) => {
+      const r = await api(`/api/jobs/${id}/retry`, rentOk ? { rent_ok: true } : {});
+      S.selected = r.id;
+      S.logJob = null;
+      await after();
+      return `.job-row[data-id="${r.id}"]`;
+    };
     const askRent = (usd, hours) => confirmDialog({ title: 'Run this vast.ai job again?', body: vastRent(usd, hours), ok: 'Rent and start', danger: false, action: () => again(true) });
     if (d.target === 'vast' && d.command === 'run' && !d.dry_run) {
       return askRent((d.progress || {}).limit_usd);
     }
     if (btn) btn.disabled = true;
-    return again(false).catch((e) => {
-      if (btn) btn.disabled = false;
+    return again(false).then((row) => $(row)?.focus(), (e) => {
+      if (btn) { btn.disabled = false; btn.focus(); }
       if (e.code === 'rents') askRent(e.data.max_total_usd, e.data.max_hours);  // the file asks for vast.ai by now
       else toast(e.message);
     });
@@ -471,7 +542,14 @@ function jobAction(d, a, btn) {
     return confirmDialog({
       title: 'Remove this job?',
       body: '<p>Removes the job and its log from this list. The run folder and its results are not touched.</p>',
-      ok: 'Remove', action: () => api(`/api/jobs/${id}/remove`, {}).then(() => { S.selected = null; S.logJob = null; after(); }),
+      ok: 'Remove',
+      action: async () => {
+        await api(`/api/jobs/${id}/remove`, {});
+        S.selected = null;
+        S.logJob = null;
+        await after();
+        return S.state?.jobs?.length ? '.job-row[aria-current="true"]' : '#to-new';
+      },
     });
   }
 }
@@ -492,6 +570,12 @@ async function renderVast(v, force) {
     v.innerHTML = `<div id="vast-root"><div class="page-head"><div><h1>vast.ai</h1><p class="lead">Every instance on your account, whether a job here rented it or not. A job destroys its own instance when it ends; use this page to check, and to destroy one that was left behind.</p></div>
       <button class="rz-btn rz-btn--secondary" id="vast-refresh">${icon('refresh')}Refresh</button></div><div id="vast-body"><div class="empty">${icon('loader', 'spin')}</div></div></div>`;
     $('#vast-refresh', v).addEventListener('click', () => renderVast(v, true));
+    $('#vast-body', v).addEventListener('click', (e) => {
+      const link = e.target.closest('[data-job]');
+      if (link) { e.preventDefault(); S.selected = link.dataset.job; setPage('jobs'); return; }
+      const b = e.target.closest('[data-destroy]');
+      if (b) askDestroy(v, S.vast.instances.find((i) => String(i.id) === b.dataset.destroy));
+    });
     force = true;
   }
   if (force || !S.vast || Date.now() - S.vastTimer > 15000) {
@@ -504,27 +588,32 @@ async function renderVast(v, force) {
   const cv = $('#count-vast');
   cv.hidden = !d.instances.length; cv.textContent = d.instances.length;
   const rate = d.instances.reduce((a, i) => a + (Number(i.dph_total) || 0), 0);
-  body.innerHTML = (d.error ? `<div class="notice notice--${S.state?.secrets?.VAST_API_KEY ? 'danger' : 'info'}" style="margin-bottom:20px">${icon(S.state?.secrets?.VAST_API_KEY ? 'alert' : 'key')}<div>${esc(d.error)}</div></div>` : '') +
+  setHTML(body, (d.error ? `<div class="notice notice--${S.state?.secrets?.VAST_API_KEY ? 'danger' : 'info'}" style="margin-bottom:20px">${icon(S.state?.secrets?.VAST_API_KEY ? 'alert' : 'key')}<div>${esc(d.error)}</div></div>` : '') +
     `<div class="tiles" style="margin-bottom:20px">${tile('Balance', d.balance == null ? '–' : money(d.balance), 'vast.ai credit')}
       ${tile('Instances', String(d.instances.length), `${ours.length} rented by mqo`)}${tile('Spending now', `$${rate.toFixed(3)}/h`, 'all instances together')}</div>` +
     (d.instances.length ? `<div class="table-wrap"><table class="grid"><thead><tr><th>Instance</th><th>Label</th><th>GPU</th><th>State</th><th>Price</th><th>Job here</th><th></th></tr></thead><tbody>` +
-      d.instances.map((i) => `<tr><td class="mono">${esc(i.id)}</td><td class="mono">${esc(i.label || '')}</td><td>${esc((i.num_gpus > 1 ? i.num_gpus + '× ' : '') + (i.gpu_name || ''))}</td>
+      d.instances.map((i) => `<tr data-k="${esc(i.id)}"><td class="mono">${esc(i.id)}</td><td class="mono">${esc(i.label || '')}</td><td>${esc((i.num_gpus > 1 ? i.num_gpus + '× ' : '') + (i.gpu_name || ''))}</td>
         <td>${esc(i.actual_status || i.cur_state || '')}${i.status_msg ? `<div class="caption">${esc(String(i.status_msg).slice(0, 80))}</div>` : ''}</td>
         <td class="tabular">$${Number(i.dph_total || 0).toFixed(3)}/h</td>
-        <td>${i.job ? `<a href="#" data-job="${esc(i.job.id)}">${esc(i.job.name)}</a> ${statusBadge(i.job.status)}` : `<span class="caption">${i.ours ? 'not from this app' : 'not an mqo instance'}</span>`}</td>
-        <td><button class="rz-btn rz-btn--sm rz-btn--danger" data-destroy="${esc(i.id)}">${icon('trash')}Destroy</button></td></tr>`).join('') + '</tbody></table></div>'
-      : (d.error ? '' : `<div class="card empty">${icon('cloud')}<div>No instances. Nothing is being charged.</div></div>`));
-  body.querySelectorAll('[data-job]').forEach((a) => a.addEventListener('click', (e) => { e.preventDefault(); S.selected = a.dataset.job; setPage('jobs'); }));
-  body.querySelectorAll('[data-destroy]').forEach((b) => b.addEventListener('click', () => {
-    const inst = d.instances.find((i) => String(i.id) === b.dataset.destroy);
-    confirmDialog({
-      title: `Destroy instance ${inst.id}?`,
-      body: `<p>Destroys <b>${esc(inst.label || 'this instance')}</b> (${esc(inst.gpu_name || '')}) on vast.ai. Its disk and everything on it are deleted and cannot be brought back.</p>` +
-        (inst.job && ['running', 'starting', 'stopping'].includes(inst.job.status) ? `<p>The job <b>${esc(inst.job.name)}</b> is still using it and will fail. To keep the results it has made, use <b>Stop</b> on the job instead.</p>` : '') +
-        (!inst.ours ? '<p>This instance was not rented by mqo. Make sure it is not in use elsewhere.</p>' : ''),
-      ok: 'Destroy instance', action: () => api(`/api/vast/${encodeURIComponent(inst.id)}/destroy`, {}).then(() => renderVast(v, true)),
-    });
-  }));
+        <td>${i.job ? `<a href="#" data-job="${esc(i.job.id)}" data-k="job:${esc(i.job.id)}">${esc(i.job.name)}</a> ${statusBadge(i.job.status)}` : `<span class="caption">${i.ours ? 'not from this app' : 'not an mqo instance'}</span>`}</td>
+        <td><button class="rz-btn rz-btn--sm rz-btn--danger" data-destroy="${esc(i.id)}" data-k="destroy:${esc(i.id)}" aria-label="Destroy, instance ${esc(i.id)}">${icon('trash')}Destroy</button></td></tr>`).join('') + '</tbody></table></div>'
+      : (d.error ? '' : `<div class="card empty">${icon('cloud')}<div>No instances. Nothing is being charged.</div></div>`)), '#vast-refresh');
+}
+
+function askDestroy(v, inst) {
+  if (!inst) return;
+  confirmDialog({
+    title: `Destroy instance ${inst.id}?`,
+    body: `<p>Destroys <b>${esc(inst.label || 'this instance')}</b> (${esc(inst.gpu_name || '')}) on vast.ai. Its disk and everything on it are deleted and cannot be brought back.</p>` +
+      (inst.job && ['running', 'starting', 'stopping'].includes(inst.job.status) ? `<p>The job <b>${esc(inst.job.name)}</b> is still using it and will fail. To keep the results it has made, use <b>Stop</b> on the job instead.</p>` : '') +
+      (!inst.ours ? '<p>This instance was not rented by mqo. Make sure it is not in use elsewhere.</p>' : ''),
+    ok: 'Destroy instance',
+    action: async () => {
+      await api(`/api/vast/${encodeURIComponent(inst.id)}/destroy`, {});
+      await renderVast(v, true);
+      return '#vast-refresh';
+    },
+  });
 }
 
 // Settings
@@ -543,7 +632,7 @@ function renderSettings(v) {
       <div class="field"><label for="st-max">Local jobs at the same time</label><select class="input" id="st-max" style="max-width:220px">
         ${[1, 2, 3, 4].map((n) => `<option ${n === s.max_local ? 'selected' : ''}>${n}</option>`).join('')}</select>
         <span class="hint">Local runs share the GPU and the RAM, so more wait in the queue. Dry runs and vast.ai jobs never wait.</span></div>
-      <div class="btn-row"><button class="rz-btn rz-btn--primary" id="st-save">Save</button><span class="hint" id="st-msg"></span></div></section>
+      <div class="btn-row"><button class="rz-btn rz-btn--primary" id="st-save">Save</button><span class="hint" id="st-msg" role="status"></span></div></section>
     <section class="card card-pad section"><div class="section-head"><span class="rz-tint rz-tint--amber">${icon('key')}</span><h2>Keys</h2></div>
       <p class="hint" style="margin-top:0">Read from the environment, then the .env file in the program folder, then the keys saved in the launcher's Settings. A key set in .env, even to nothing, wins over the launcher's. The app never shows them.</p>
       <div class="files">${keyRow('VAST_API_KEY', 'vast.ai jobs')}${keyRow('HF_TOKEN', 'gated Hugging Face models')}${keyRow('CIVITAI_TOKEN', 'Civitai downloads')}</div>

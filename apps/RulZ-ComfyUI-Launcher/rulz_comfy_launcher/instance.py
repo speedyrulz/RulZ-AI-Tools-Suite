@@ -225,8 +225,8 @@ class Instance(QObject):
             proc.kill()
             return
         if self._job is None or not self._job.assign(proc.processId()):
-            self._say("Note: this instance could not be tied to the launcher. If the launcher "
-                      "crashes, stop the instance by hand.")
+            self._say("Note: this server could not be tied to the launcher. If the launcher "
+                      "crashes, stop the server by hand.")
         proc.write(self._script.encode("utf-8"))
         proc.closeWriteChannel()
 

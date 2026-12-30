@@ -28,6 +28,14 @@ def plain(text: str) -> str:
     return "<qt>" + html.escape(text).replace("\n", "<br>") + "</qt>"
 
 
+def chain_tab_order(after: QWidget, widgets) -> None:
+    """Put the widgets, in this order, right after ``after`` in the Tab order. Widgets made after the window
+    was built would otherwise come last, wherever they are on screen."""
+    for widget in widgets:
+        QWidget.setTabOrder(after, widget)
+        after = widget
+
+
 class NoWheelComboBox(QComboBox):
     """A combo box that does not change when the page is scrolled over it."""
 
@@ -54,7 +62,8 @@ class NoWheelSpinBox(QSpinBox):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self.setButtonSymbols(QSpinBox.ButtonSymbols.NoButtons)
+        # The arrows stay: without them the theme's padding leaves the number 1 px of room.
+        self.lineEdit().setTextMargins(9, 0, 0, 0)   # Qt ignores the style sheet's left padding here
 
     def wheelEvent(self, event):
         event.ignore()
@@ -176,6 +185,14 @@ def fit_button(button, *texts: str, padding: int = 30):
     metrics = button.fontMetrics()
     widest = max(metrics.horizontalAdvance(t) for t in (texts or (button.text(),)))
     button.setMinimumWidth(widest + padding)
+
+
+def fit_spin(spin, least: int = 72):
+    """Keep a number box small, but wide enough for its longest number in the font it is really drawn in."""
+    spin.ensurePolished()   # the style sheet sets the font size
+    widest = max(spin.fontMetrics().horizontalAdvance(spin.textFromValue(v)) for v in (spin.minimum(), spin.maximum()))
+    # 41: border, padding, arrows and the text margin above. 5: what a QLineEdit keeps free around its text and cursor.
+    spin.setMaximumWidth(max(least, widest + 41 + 5))
 
 
 class Card(QFrame):
@@ -510,6 +527,7 @@ class LogSearchBar(QWidget):
     def _nav_button(icon_name: str, fallback: str, tip: str) -> QToolButton:
         button = QToolButton()
         button.setToolTip(tip)
+        button.setAccessibleName(f"{fallback} match")
         if icon_name in theme._LUCIDE:
             theme.set_icon(button, icon_name)
         else:
@@ -678,6 +696,8 @@ class GpuSelector(QWidget):
             self._grid.addWidget(bar, row, 2)
             self._grid.addWidget(usage, row, 3)
             self._rows[uuid] = {"check": check, "primary": primary, "usage": usage, "bar": bar}
+        chain_tab_order(list(self._mode_buttons.values())[-1],
+                        [r[key] for r in self._rows.values() for key in ("check", "primary")])
         self._load()
 
     def _load(self):

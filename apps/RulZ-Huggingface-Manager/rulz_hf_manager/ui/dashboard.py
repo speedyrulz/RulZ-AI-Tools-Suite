@@ -98,7 +98,7 @@ async def dashboard_page() -> None:
               <div class="row items-center no-wrap q-gutter-x-sm cursor-pointer rulz-name"
                    @click="$parent.$emit('browse', props.row)">
                 <q-icon :name="props.row.icon" class="rz-kind-icon" size="22px"/>
-                <span class="text-weight-medium">{{ props.row.id }}</span>
+                <span class="text-weight-medium rz-repo-name">{{ props.row.id }}</span>
                 <q-icon v-if="props.row.favorite" name="star" class="rz-kind-icon" size="16px"/>
               </div>
             </q-td>''')
@@ -156,11 +156,11 @@ async def dashboard_page() -> None:
     def to_row(r: hub.RepoRow) -> dict:
         bits = []
         if r.downloads is not None:
-            bits.append(f'{r.downloads:,} downloads')
+            bits.append(hub.plural(r.downloads, 'download'))
         if r.likes:
-            bits.append(f'{r.likes} likes')
+            bits.append(hub.plural(r.likes, 'like'))
         if r.files is not None:
-            bits.append(f'{r.files:,} files')
+            bits.append(hub.plural(r.files, 'file'))
         return {
             'key': f'{r.kind}:{r.id}', 'id': r.id, 'kind': r.kind, 'kind_label': hub.KIND_LABEL[r.kind],
             'icon': hub.KIND_ICON[r.kind], 'visibility': r.visibility,

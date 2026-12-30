@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QHBoxLay
                                QLabel, QLineEdit, QMenu, QMessageBox, QPushButton, QTableView, QVBoxLayout,
                                QWidget)
 
-from . import terms
+from . import terms, theme
 
 PREVIEW_ROWS = 50
 
@@ -145,10 +145,10 @@ class TermsPanel(QWidget):
 
         top = QHBoxLayout()
         top.addWidget(self.mode_box, 1)
-        top.addWidget(self.hide_common)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(8, 8, 8, 8)
         lay.addLayout(top)
+        lay.addWidget(self.hide_common)  # its own row: beside the mode box, the mode was cut off
         lay.addWidget(self.search)
         lay.addWidget(self.total_label)
         lay.addWidget(self.view, 1)
@@ -272,7 +272,7 @@ class TermsPanel(QWidget):
         if not changes:
             QMessageBox.information(self, f"Rename {noun}", "No caption changes.")
             return
-        summary = f"Rename \u201c{term}\u201d to \u201c{new}\u201d in {len(changes):,} caption(s)?"
+        summary = f"Rename \u201c{term}\u201d to \u201c{new}\u201d in {theme.plural(len(changes), 'caption')}?"
         if self._confirm(f"Rename {noun}", summary, preview):
             self._run(changes, preview, f"rename {noun}", term, new)
 
@@ -285,9 +285,9 @@ class TermsPanel(QWidget):
         if not changes and not empty:
             QMessageBox.information(self, f"Delete {noun}", "No caption changes.")
             return
-        summary = f"Delete \u201c{term}\u201d from {len(changes):,} caption(s)?"
+        summary = f"Delete \u201c{term}\u201d from {theme.plural(len(changes), 'caption')}?"
         if empty:
-            summary += (f"\n\n{len(empty):,} caption(s) would be left empty. They are left as they are.")
+            summary += (f"\n\n{theme.plural(len(empty), 'caption')} would be left empty, so left as is.")
         if not changes:
             QMessageBox.information(self, f"Delete {noun}", summary)
             return
@@ -315,11 +315,11 @@ class TermsPanel(QWidget):
                 self.set_active(new)
         self.refresh(force=True)
         if stale:
-            QMessageBox.information(self, label.capitalize(), f"{stale} caption(s) changed while the dialog "
-                                    "was open and were left as they are.")
+            QMessageBox.information(self, label.capitalize(), f"{theme.plural(stale, 'caption')} changed while the dialog "
+                                    "was open: left as is.")
         if errors or skipped:
-            msg = "\n".join(f"{n} caption file(s) {what}" for n, what in
-                            ((len(errors), "couldn't be written (see View > Log)."),
-                             (len(skipped), "were changed by another program and are left as they are."))
+            msg = "\n".join(f"{theme.plural(n, 'caption file')} {what}" for n, what in
+                            ((len(errors), f"couldn't be written (see {theme.where('View ▸ Log', 'the Log panel')})."),
+                             (len(skipped), "changed by another program, so left as is."))
                             if n)
             QMessageBox.warning(self, label.capitalize(), msg)

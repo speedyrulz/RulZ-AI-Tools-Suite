@@ -21,7 +21,7 @@ from . import receive, theme
 from .ai_setup import cpu_warning, ensure_ready, ensure_remove_ready, finish_downloads
 from .auto_crop import AutoCropDialog, finish_searches
 from .cards import CARD_H, CARD_W, ITEM_ROLE, PIC_H, PIC_W, SHORT, CardDelegate, CardGrid
-from .controls import AdjustRow, ModeSwitch
+from .controls import AdjustRow, ModeSwitch, hide_bar_text, percent_text
 from .editor_page import EditorPage
 from .filling import ThumbFills
 from .naming import saved_as_png
@@ -283,6 +283,7 @@ class MainWindow(QMainWindow):
         grid.setColumnStretch(0, 1)
 
         self.grid = CardGrid()
+        self.grid.setAccessibleName("Pictures")
         self.grid.setViewMode(QListView.IconMode)
         self.grid.setResizeMode(QListView.Adjust)
         self.grid.setMovement(QListView.Static)
@@ -403,6 +404,7 @@ class MainWindow(QMainWindow):
         self._known[it.key] = it
         li = QListWidgetItem()
         li.setData(ITEM_ROLE, it)
+        li.setData(Qt.AccessibleTextRole, it.path.name)  # the card is painted: it has no text of its own
         li.setToolTip(str(it.path))
         self.grid.addItem(li)
         self._cards[id(it)] = li
@@ -964,7 +966,15 @@ class MainWindow(QMainWindow):
 
     # ---- removing --------------------------------------------------------
     def _remove_selected(self):
-        rows = [self.grid.row(self._cards[id(it)]) for it in self._selected()]
+        items = self._selected()
+        edited = sum(1 for it in items if it.edited)
+        if edited and QMessageBox.question(
+                self, "Remove from list", f"Remove {receive.plural(len(items), 'picture')} from the list?\n"
+                f"(Files on disk are not touched.)\n\n{edited_text(edited)}",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
+        # asked after the question: the list can have changed while it was open
+        rows = [self.grid.row(self._cards[id(it)]) for it in items if id(it) in self._cards]
         if rows:
             self.grid.clearSelection()  # all of it goes, and Qt is slow in taking a scattered one apart
             self._remove_rows(rows)
@@ -1196,20 +1206,23 @@ class MainWindow(QMainWindow):
         dlg.setWindowModality(Qt.WindowModal)
         dlg.setMinimumDuration(0)
         dlg.setMinimumWidth(420)
+        hide_bar_text(dlg)
         saver = SaveAll(jobs, self.mode)
         saver.captions = captions
         saver.as_png = {d for it, d in zip(items, dests) if it in as_png}
         saver.removed = {d: edit for it, d in zip(items, dests) if (edit := it.remove_edit())}
 
-        current = {"name": ""}
+        current = {"name": "", "done": 0}
 
         def label() -> str:
             # Best quality on the CPU takes minutes a picture; without a word the batch looks stuck.
             warning = cpu_warning() if self._needs_ai(items) else ""
-            return f"Saving {current['name']}…" + (f"\n{warning}" if warning else "")
+            return (f"Saving {current['name']}…{percent_text(current['done'], len(jobs))}"
+                    + (f"\n{warning}" if warning else ""))
 
         def progress(i: int, name: str):
             dlg.setValue(i)
+            current["done"] = i
             if name:
                 current["name"] = name
                 dlg.setLabelText(label())
@@ -1232,7 +1245,7 @@ class MainWindow(QMainWindow):
                 self.remember.acted()
             if self._closing:  # queued before the application's quit: no message after the window has gone
                 return
-            msg = f"Saved {saved} of {len(jobs)} image(s) to\n{out_dir}" + captions.summary()
+            msg = f"Saved {saved} of {receive.plural(len(jobs), 'picture')} to\n{out_dir}" + captions.summary()
             msg += left_out_text(left_out)
             if errors:
                 msg += problem_list(errors)

@@ -26,7 +26,7 @@ from . import frame as frame_mod
 from .. import renderhelper_ctl
 from . import runconfig, settings, state, vastui
 from .frame import StatusBadge, frame, notify_error, notify_ok
-from .theme import PALETTE, button
+from .theme import PALETTE, button, named
 from .widgets import card, folder_input, page_title
 
 VAST_DIR = Path(__file__).resolve().parents[2] / "scripts" / "vast"
@@ -1333,7 +1333,7 @@ def build_fleet_page(kit: Any = None, services: Any = None) -> None:
             else:
                 folder = Path(rec.get("folder") or (pulls_path() / str(rec.get("instance")) / str(rec.get("job"))))
             with ui.dialog().props("persistent") as dlg, ui.card().classes("rulz-card w-[34rem] max-w-[95vw] gap-3 p-5"):
-                ui.label(f"Download files of {rec.get('job')}").classes("text-lg font-semibold")
+                named(dlg, ui.label(f"Download files of {rec.get('job')}").classes("text-lg font-semibold"))
                 ui.label(f"Instance {rec.get('instance')} \u00b7 {rec.get('state')}").classes("rz-hint")
                 kinds_sel = ui.select(download_kinds, value=first, multiple=True, label="Files to download") \
                     .classes("w-full").props("outlined dense use-chips").mark("fleet-download-kinds")
@@ -1470,9 +1470,9 @@ def build_fleet_page(kit: Any = None, services: Any = None) -> None:
             if err:
                 text = err
             elif saved:
-                text = "The GPU(s) you picked are no longer on this PC. Pick the GPU(s) to render on, then turn this on."
+                text = "The GPUs you picked are no longer on this PC. Pick the GPUs to render on, then turn this on."
             else:
-                text = "Pick the GPU(s) to render on first, then turn this on."
+                text = "Pick the GPUs to render on first, then turn this on."
             ui.notify(text, type="warning", multi_line=True)
             if "render" in w:
                 w["render"].value = False
@@ -1524,7 +1524,8 @@ def build_fleet_page(kit: Any = None, services: Any = None) -> None:
                 ui.label(vastui.RT_NOTE).classes("rz-hint")
             w["error"] = ui.label("").classes("rz-banner warning w-full")
             w["job"] = ui.label("").classes("text-sm font-semibold")
-            w["bar"] = ui.linear_progress(value=0, show_value=False, size="6px").props("rounded").classes("w-full")
+            w["bar"] = ui.linear_progress(value=0, show_value=False, size="6px") \
+                .props('rounded aria-label="Progress"').classes("w-full")
             w["line"] = ui.label("").classes("rz-hint rz-num")
             w["probe"] = ui.label("").classes("rz-hint rz-num")
             w["chart"] = ui.echart(fleet_spark(None)).classes("w-full h-36")
@@ -1682,7 +1683,8 @@ def build_fleet_page(kit: Any = None, services: Any = None) -> None:
                 with ui.row().classes("w-full items-center no-wrap gap-3"):
                     ui.icon(icon_name).classes("text-xl")
                     with ui.column().classes("gap-1 min-w-0 flex-1"):
-                        bar = ui.linear_progress(value=value, show_value=False, size="6px").props("rounded").classes("w-full")
+                        bar = ui.linear_progress(value=value, show_value=False, size="6px") \
+                            .props('rounded aria-label="Progress"').classes("w-full")
                         if kind == "failed":
                             bar.props("color=warning")
                         ui.label(text).classes("rz-hint rz-warn" if kind == "failed" else "rz-hint")
@@ -1783,7 +1785,7 @@ def build_fleet_page(kit: Any = None, services: Any = None) -> None:
                 "Race values (optional)",
                 value=init_race_values,
                 placeholder="2 to 4 values, comma separated",
-            ).props("outlined dense").classes("flex-1 min-w-[220px]").mark("fleet-race-values")
+            ).props("outlined dense stack-label").classes("flex-1 min-w-[220px]").mark("fleet-race-values")
 
         with ui.row().classes("w-full items-center gap-3 flex-wrap"):
             ui.label("Whole race on one instance").classes("text-sm rulz-muted").mark("fleet-whole-race-label")
@@ -2051,7 +2053,7 @@ def build_fleet_page(kit: Any = None, services: Any = None) -> None:
         runs_card.mark("fleet-runs-card")
         with ui.row().classes("w-full items-center gap-3"):
             run_filter = ui.input("Filter", placeholder="job, instance, state, race") \
-                .props("outlined dense clearable").classes("w-72").mark("fleet-runs-filter")
+                .props("outlined dense clearable stack-label").classes("w-72").mark("fleet-runs-filter")
             run_count = ui.label("").classes("rz-hint").mark("fleet-runs-count")
         runs_box = ui.column().classes("w-full gap-2").mark("fleet-runs-list")
 

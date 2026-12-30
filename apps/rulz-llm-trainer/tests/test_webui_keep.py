@@ -80,7 +80,7 @@ def test_a_refused_early_stop_names_its_field(tmp_path, over):
     form = runconfig.form_defaults("out")
     form.update(model_path="Qwen/Qwen3-8B", sources=[{"path": "t.jsonl", "kind": "re"}], **over)
     problem = runconfig.build(form, tmp_path / "r").problem
-    assert problem.field == "early_stop" and "train.early_stop" in problem.message
+    assert problem.field == "early_stop" and "Stop early after" in problem.message
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -275,7 +275,7 @@ async def test_the_train_page_has_the_settings_and_flags_early_stop(env):  # noq
         keep_sw.set_value(False)
         await user.should_see(note)
         user.find(kind=ui.button, content="Start training").click()
-        await user.should_see("train.early_stop needs the held-out loss")
+        await user.should_see("Stop early after needs the held-out loss")
         assert element(user, "early-stop").props.get("error") is True
         st.form["eval_every"] = 25
         element(user, "export-best").set_value(True)

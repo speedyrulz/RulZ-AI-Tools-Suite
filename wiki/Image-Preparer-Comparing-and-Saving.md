@@ -7,7 +7,8 @@
 - A picture that's already in the list isn't added twice.
 - To remove pictures from the list, select them (hold **Ctrl** or **Shift** to select several) and press
   **Delete**, or right-click and choose **Remove from list**. **Clear** empties the whole list (it asks first).
-  Neither touches the files on your disk.
+  Neither touches the files on your disk. Removing a picture that has painted areas, a crop box or its own values
+  asks first.
 - Right-clicking a picture on the main screen offers **Open**, **Copy settings**, **Paste settings (N)**,
   **Use global settings** (only when a selected picture has its own values), **Auto crop (N)…**,
   **Save selected (N)…** and **Remove from list (N)**.
@@ -91,7 +92,7 @@ Click a picture to open it full size. The original and the cleaned version appea
 
 | Do this | To |
 | --- | --- |
-| **Side by side** / **Slider** buttons, or press **V** | Switch between two panes and one picture with a divider you drag (double-click the divider to put it back in the middle) |
+| **Side by side** / **Slider** buttons, or press **V** | Switch between two panes and one picture with a divider you drag, or move with **Shift** + **←** / **→** (double-click the divider to put it back in the middle) |
 | Scroll the mouse wheel | Zoom in and out |
 | Drag the picture | Move around when zoomed in |
 | Double-click the picture, or **Fit** / **100%** | Switch between the whole picture and actual pixels |
@@ -166,9 +167,10 @@ A caption file that lies beside a picture is copied with the saved picture.
 - **When the output folder already has captions with other text**, the app says how many picture and caption
   files are there and asks:
   - **Replace both**: the pictures and the captions there are replaced. Text you edited in that folder is lost.
-  - **Keep the captions there** (the default): the pictures are saved and those captions are left alone. Missing
-    captions are still copied.
-  - **Cancel** (or Esc): nothing is saved.
+  - **Replace pictures, keep captions**: the pictures are saved and those captions are left alone. Missing
+    captions are still copied. When no picture would be replaced, this button is **Keep the captions there**, and it
+    is the default.
+  - **Cancel** (or Esc): nothing is saved. It is the default when pictures would be replaced.
 - If a caption can't be copied, the picture still counts as saved, and **Problems** lists it.
 - If a picture has no caption of its own but the output folder already has a `.txt` with its name, that file is
   left as it is, and the closing message says so.

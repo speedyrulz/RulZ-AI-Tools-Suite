@@ -11,6 +11,7 @@ from PySide6.QtWidgets import QProgressDialog
 
 from .. import batch
 from ..session import file_stamp
+from .controls import hide_bar_text, percent_text
 from .workers import ImageItem
 
 THREADS = 4  # most of the work is waiting for the disk
@@ -86,10 +87,12 @@ def saved_as_png(parent, title: str, items: list[ImageItem]) -> set[ImageItem] |
     dlg.setWindowModality(Qt.WindowModal)
     dlg.setMinimumWidth(420)
     dlg.setAutoReset(False)
+    hide_bar_text(dlg)
     dlg.canceled.connect(look.cancel)
 
     def tick():
         dlg.setValue(look.done)
+        dlg.setLabelText(f"Looking at the pictures…{percent_text(look.done, len(items))}")
         if look.finished.is_set():
             dlg.accept()
 

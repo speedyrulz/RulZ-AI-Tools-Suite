@@ -6047,6 +6047,29 @@ THEME_HEAD = """<script>
 # goes on from what it has. While it uploads the phone's screen is kept on where the browser allows it (a sleeping
 # screen ends the upload) and leaving the page asks first. rz_upload_saved (every 10 files) and rz_upload_done (the
 # counts) tell the page to refresh the gallery.
+# A dialog here is deleted as soon as it is answered, before Quasar can give the keyboard focus back to what opened it:
+# the focus fell to the top of the page. This gives it back when a dialog leaves the page.
+FOCUS_BACK_HEAD = """<script>
+(() => {
+  let last = null;
+  const openers = new WeakMap();
+  const box = (n) => n.nodeType === 1 && n.id.startsWith("q-portal--dialog");
+  document.addEventListener("focusin", (e) => { last = e.target; });
+  document.addEventListener("pointerdown", (e) => {  // clicked: only what has the focus already gets no focusin
+    const at = document.activeElement;
+    last = at && at !== document.body && at.contains(e.target) ? at : null;
+  }, true);
+  document.addEventListener("DOMContentLoaded", () => new MutationObserver((changes) => changes.forEach((c) => {
+    c.addedNodes.forEach((n) => { if (box(n) && !n.contains(last)) openers.set(n, last); });
+    c.removedNodes.forEach((n) => {
+      const opener = box(n) && openers.get(n);
+      if (opener?.isConnected && document.activeElement === document.body) opener.focus({ preventScroll: true });
+    });
+  })).observe(document.body, { childList: true }));
+})();
+</script>"""
+
+
 UPLOAD_HEAD = """<script>
 window.rzUpload = (function () {
   var PIECE = __PIECE__;
@@ -6266,6 +6289,7 @@ def setup_theme() -> None:
     """Once per process, before the first page: logo files, the stylesheet and outlined form fields."""
     app.add_static_files("/assets", ASSETS)
     ui.add_head_html(THEME_HEAD, shared=True)
+    ui.add_head_html(FOCUS_BACK_HEAD, shared=True)
     ui.add_head_html(UPLOAD_HEAD.replace("__PIECE__", str(UPLOAD_PIECE_BYTES)), shared=True)
     # Quasar starts in the look saved in this browser (set by THEME_HEAD) instead of always dark, so a reload in
     # the light look does not flash dark first

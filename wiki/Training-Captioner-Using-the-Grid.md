@@ -11,20 +11,20 @@ Add images or folders (with or without subfolders) from the File menu or by drag
 
 | Action | How |
 | --- | --- |
-| Add individual images | **Add Images…** (`Ctrl+O`) |
-| Add a folder | **Add Folder…** (`Ctrl+Shift+O`): images directly inside the folder |
-| Add a folder and its subfolders | **File ▸ Add Folder (with subfolders)…** |
+| Add individual images | **Add images…** (`Ctrl+O`) |
+| Add a folder | **Add folder…** (`Ctrl+Shift+O`): images directly inside the folder |
+| Add a folder and its subfolders | **File ▸ Add folder (with subfolders)…** |
 | Drag and drop | Drop files or folders on the window. **Folders dropped this way include their subfolders.** |
 
 Supported formats: JPG, JPEG, PNG, WebP, BMP, GIF, TIF, TIFF. Images already in the list are not added twice. Each batch you add is sorted folder by folder, then in natural order (`img2` before `img10`), so images from different subfolders don't get mixed together.
 
-Folders are read in the background (since 1.4.0): the status bar counts the images as they are read, and you can keep working meanwhile. A folder that can't be opened (no permission, a disconnected drive) is skipped and named in **View ▸ Log**; the rest is still added. **Clear List** also cancels a folder that is still being read.
+Folders are read in the background (since 1.4.0): the status bar counts the images as they are read, and you can keep working meanwhile. A folder that can't be opened (no permission, a disconnected drive) is skipped and named in **View ▸ Log**; the rest is still added. **Clear list** also cancels a folder that is still being read.
 
 If images you add share a name with different extensions (`photo.png` and `photo.jpg`), the app warns you: they would share one caption file, `photo.txt`. Rename or remove one of each pair.
 
 Removing images from the list never deletes files on disk. Images you remove (or clear) while a run is going are skipped by it (since 1.5.0), instead of being captioned for nothing.
 
-A caption file that is there but can't be read (another program has it locked, no permission) is named in **View ▸ Log** and its card is red. *Caption All* with *Skip images that already have a caption* leaves it out, and it is never replaced by a caption you haven't seen: if you type in its box later, the app reads the file again first and shows its caption if it can.
+A caption file that is there but can't be read (another program has it locked, no permission) is named in **View ▸ Log** and its card is red. *Caption all* with *Skip images that already have a caption* leaves it out, and it is never replaced by a caption you haven't seen: if you type in its box later, the app reads the file again first and shows its caption if it can.
 
 </details>
 
@@ -78,7 +78,7 @@ Rules:
 - Removing text **updates** the file. If you delete everything, an empty `.txt` is left in place (some trainers need the file to exist).
 - Clicking into a box and leaving without typing does **not** create or change the file (before 1.5.0, a file with Windows line endings or a trailing new line was rewritten, and during a run the model's new caption was then thrown away as if you had edited it).
 - What you type stays put while the card updates (its thumbnail finishing, its status dot changing). Before 1.5.0 those updates could erase it.
-- Pressing **Caption All** or **Caption Selected** while a box is open saves what you typed first, so *skip existing* counts it as a caption.
+- Pressing **Caption all** or **Caption selected** while a box is open saves what you typed first, so *skip existing* counts it as a caption.
 - `Esc` while editing cancels the change.
 - If you edit a caption while its image is waiting for or being captioned, your edit wins: the model's caption is not saved, and the log shows it (*Kept your edit of …*).
 - `Enter` starts a new line inside the caption. The *single line* option in Settings only applies to captions the model generates.
@@ -92,8 +92,8 @@ Edits are made directly in your dataset folder, so there is no separate "save" s
 ## Selecting
 
 - Click a card to select it. `Ctrl`+click and `Shift`+click select several.
-- **Caption Selected** (`Ctrl+Shift+Enter`) captions the selection and **overwrites** existing captions.
-- **Remove Selected** (`Del`) takes them out of the list (files stay on disk).
+- **Caption selected** (`Ctrl+Shift+Enter`) captions the selection and **overwrites** existing captions.
+- **Remove selected** (`Del`) takes them out of the list (files stay on disk).
 
 ## Large preview (1.12.0)
 
@@ -138,7 +138,7 @@ it, with their share. Use it to spot a misspelled trigger word, a tag in nearly 
 - **Caption selected**
 - **Compare prompts…**: try 2-3 prompts on 1-4 selected images side by side (see [Prompts](Training-Captioner-Prompts#compare-prompts-1130))
 - **Export selected…**: copy the selected images and captions into a new dataset folder (see [Export dataset](#export-dataset-1140))
-- **Clear caption(s)**: empties the caption of every selected image (asks first)
+- **Clear captions**: empties the caption of every selected image (asks first)
 - **Mark as checked** and **Remove checked mark**: see [Reviewing a dataset](#reviewing-a-dataset-2110)
 - **Show in Explorer**: opens the folder with the image highlighted
 - **Remove from list**
@@ -149,11 +149,11 @@ The toolbar has:
 
 - **Show**: *All*, *Missing captions*, *Captioned*, *Needs review*, *Failed*, *Not checked* (since 2.11.0)
 - With *Needs review* on, a box next to it picks one problem, such as *cut off* (since 2.11.0)
-- **Sort** (since 2.11.0): as added, folder and name, caption length, or problem. Cards stay where they are while you type or a run goes on, and new images go to the end; **Sort again** sorts them as they are now. **Caption All** and the large preview follow the order shown
-- **Search**: filters by file name **or** caption text once you pause typing (pressing *Caption All* right away still uses what you typed)
+- **Sort** (since 2.11.0): as added, folder and name, caption length, or problem. Cards stay where they are while you type or a run goes on, and new images go to the end; **Sort again** sorts them as they are now. **Caption all** and the large preview follow the order shown
+- **Search**: filters by file name **or** caption text once you pause typing (pressing *Caption all* right away still uses what you typed)
 - **Thumbnails** slider: card size from small to large
 
-**Caption All** works on what is currently **shown**. Filter to *Missing captions* first if you only want to fill gaps (or just leave *Skip images that already have a caption* ticked).
+**Caption all** works on what is currently **shown**. Filter to *Missing captions* first if you only want to fill gaps (or just leave *Skip images that already have a caption* ticked).
 
 **Revise existing captions** (since 2.6.0) corrects the captions you have instead of writing new ones. Use it when the old captions name things the model can't tell apart by itself.
 
@@ -163,7 +163,7 @@ The toolbar has:
 - The model is shown each image's caption as well as the image: what is wrong for the image is changed, and what is right stays in the same words, names and style words included.
 - The caption prefix and suffix are taken off first and put back on the reply. A trigger word in the prefix or suffix goes with them; any other stays in the caption, and the model is told to keep it.
 - An image with no caption yet is captioned from scratch.
-- While it is ticked, *Caption All* takes every image shown (*Skip* is greyed out), except a caption file that couldn't be read.
+- While it is ticked, *Caption all* takes every image shown (*Skip* is greyed out), except a caption file that couldn't be read.
 - It works the same with **Caption on vast.ai**, and **Undo** brings the old captions back.
 
 </details>
@@ -237,7 +237,7 @@ Find and replace, or add text to the start or end, across many captions at once.
 <details>
 <summary>More details</summary>
 
-**Edit ▸ Find and Replace** (`Ctrl+H`) and **Edit ▸ Add Text to Captions** open one dialog:
+**Edit ▸ Find and replace** (`Ctrl+H`) and **Edit ▸ Add text to captions** open one dialog:
 
 - **Action**: find and replace, add to the start, or add to the end.
 - **Find** / **Replace with**: leave *Replace with* empty to remove what is found. Options: *Match case*,

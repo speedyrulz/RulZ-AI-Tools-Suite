@@ -137,6 +137,58 @@ def plain_start(text: Any) -> str:
     return text
 
 
+# form key -> the field as the pages call it
+_LABELS = {
+    "name": "Run name", "model_path": "Model", "base_format": "Base weights", "model_revision": "Revision",
+    "sources": "Data sources", "max_tokens": "Longest sample", "long_sessions": "Longer sessions",
+    "held_out_every": "Hold out one in", "held_out_ids": "Held-out ids", "text_window": "Window",
+    "text_overlap": "Overlap", "drop_duplicates": "Leave out exact copies", "held_out_stable": "Keep chats together",
+    "rank": "Rank", "alpha": "Alpha", "rslora": "rsLoRA", "targets": "Layers", "exclude": "Leave out",
+    "epochs": "Epochs", "max_steps": "Maximum steps", "tokens_per_step": "Tokens per step", "lr": "Learning rate",
+    "warmup_steps": "Warmup steps", "schedule": "Schedule", "weight_decay": "Weight decay",
+    "max_grad_norm": "Gradient clip", "seed": "Seed", "eval_every": "Held-out loss every",
+    "save_every": "Save every", "keep_checkpoints": "Checkpoints kept", "keep_best": "Keep the best checkpoint",
+    "early_stop": "Stop early after", "export_best": "Also export the best checkpoint", "tile_mlp": "MLP tile",
+    "activation_offload": "Activation offload", "keep_blocks": "Layers that keep activations",
+    "block_swap": "Block swap", "loss": "Loss kernel", "ce_chunk": "Loss chunk", "vram_limit_gb": "Memory limit",
+    "gpu_mode": "Mode", "gpu_second": "Second card", "gpu_balance": "Balance", "gpu_split_plan": "Split plan",
+    "eval_probes": "Probes file", "eval_probe_every": "Probe every", "eval_max_new_tokens": "Max answer tokens",
+    "eval_pairs": "Preference pairs files", "eval_pairs_every": "Preference pairs every",
+    "start_run": "Continue from", "start_step": "Checkpoint step", "start_data": "Rows to train",
+    "start_unchecked": "Continue without this check",
+}
+# whole messages that read badly with only the names swapped, then the bare words the config's messages use
+_PLAIN = (
+    (r"model\.path is required", "Choose a model."),
+    (r"data\.sources needs at least one source", "Add at least one data source."),
+    (r"data\.sources\[\d+\]\.path is required", "Choose a file or folder for every data source."),
+    (r"^name must be", "Run name must be"),
+    (r" \(planned for M5\): set block_swap 0", ": set Block swap to 0"),
+    (r"eval_every / save_every", "Held-out loss every and Save every"),
+    (r"\btext_window\b", "Window"),
+    (r"gpus\.mode \w+ needs (one card|two cards) in gpus\.devices, got \d+", r"This mode needs \1."),
+    (r"gpus\.devices lists a card twice", "The same card is picked twice."),
+)
+_DOTTED_RE = re.compile(r"\b(?:model|data|lora|train|memory|export|gpus|eval|start)\.[a-z_]+(?:\[\d+\])?(?:\.[a-z_]+)?")
+
+
+def plain_keys(text: Any) -> str:
+    """A trainer message with its config keys replaced by the names of the fields on the pages."""
+    text = str(text or "")
+    for pattern, ours in _PLAIN:
+        text = re.sub(pattern, ours, text)
+
+    def label(m: re.Match) -> str:
+        key = re.sub(r"\[\d+\]", "", m.group(0))
+        if key == "gpus.devices":
+            return "Cards"
+        while key and key not in FIELD_OF:  # a nested key is named after its field, as in problem_field
+            key = key.rpartition(".")[0]
+        return _LABELS.get(FIELD_OF.get(key), m.group(0))
+
+    return _DOTTED_RE.sub(label, text)
+
+
 def _defaults() -> rcfg.RunConfig:
     return rcfg.RunConfig()
 
@@ -334,7 +386,7 @@ def build(form: dict[str, Any], job_dir: str | Path, *, llama_cpp_dir: str | Non
     try:
         cfg = rcfg.from_dict(raw)
     except rcfg.ConfigError as e:
-        return ConfigResult(raw=raw, problem=ConfigProblem(str(e), problem_field(str(e))))
+        return ConfigResult(raw=raw, problem=ConfigProblem(plain_keys(e), problem_field(str(e))))
     return ConfigResult(raw=raw, cfg=cfg)
 
 

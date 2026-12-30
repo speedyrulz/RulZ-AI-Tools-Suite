@@ -21,7 +21,7 @@ from .license_dialog import ensure_sa3_license
 from .monitor_page import is_remote_running
 from .player import audio_player
 from .runconfig import recommend
-from .theme import button
+from .theme import button, named
 from .widgets import card, page_title
 
 SWEEP = "0.5, 0.75, 1, 1.25"
@@ -288,7 +288,7 @@ def build() -> None:
                 for i, title in enumerate(("LoRA file", "Second LoRA file (optional)")):
                     with ui.row().classes("w-full items-start gap-3 no-wrap"):
                         slot: dict[str, Any] = {
-                            "path": ui.input(title).props('outlined dense clearable debounce=400 '
+                            "path": ui.input(title).props('outlined dense clearable stack-label debounce=400 '
                                                           'placeholder="Path of a .safetensors file"')
                             .classes("flex-1").mark(f"tryit-file-{i + 1}"),
                             "pick": ui.select({}, label="From your runs").props("outlined dense").classes("w-80")
@@ -758,7 +758,7 @@ def build() -> None:
                 return
             where = "a private" if pub_private.value else "a PUBLIC"
             with ui.dialog() as dialog, ui.card():
-                ui.label("Upload to Hugging Face?").classes("text-lg")
+                named(dialog, ui.label("Upload to Hugging Face?").classes("text-lg"))
                 ui.label(f"Upload {len(got['files'])} files to {where} repository {pub_args()[2]}? A new repository "
                          "is made " + ("private" if pub_private.value else "public") + "; an existing one keeps its "
                          "visibility.")

@@ -167,7 +167,7 @@ def test_the_space_tab_the_detail_panel_and_keep_one(tmp_path, models, look, no_
         page._switch_tab('space')
         await until(lambda: page.space_tab.data is not None)
         said = labels(page.space_tab._box)
-        assert '1 duplicate group waste' in said
+        assert '1 duplicate group wastes' in said
         assert '1 group you keep on purpose is not counted here. The files are still in the total.' in said
 
         page._switch_tab('library')

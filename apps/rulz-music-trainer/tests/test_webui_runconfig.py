@@ -65,7 +65,7 @@ def test_hf_cache_goes_under_model(tmp_path):
     ({"caption_dropout": 1.5}, "caption_dropout"),
     ({"grad_accum": 0}, "grad_accum"),
     ({"steps": 0}, "steps"),
-    ({"lr": 0}, "lr"),
+    ({"lr": 0}, "Learning rate"),
     ({"warmup_steps": 99999}, "warm-up"),
     ({"max_seconds": 0}, "max_seconds"),
     ({"variant": "huge"}, "variant"),

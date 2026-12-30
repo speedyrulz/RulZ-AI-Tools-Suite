@@ -279,7 +279,7 @@ class Saving(_Base):
         w = self.window(paths, load=False)
         self.answer = QMessageBox.No
         w._save_all()
-        self.assertTrue(self.boxes[-1][1].startswith("1 file(s) with the same name"))  # a.jpg; b is saved as a PNG
+        self.assertTrue(self.boxes[-1][1].startswith("1 file with the same name"))  # a.jpg; b is saved as a PNG
         self.assertEqual((self.out / "a.jpg").read_bytes(), old)
         self.answer = QMessageBox.Yes
         self.save(w)

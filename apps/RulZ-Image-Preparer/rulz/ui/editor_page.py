@@ -277,6 +277,8 @@ class EditorPage(QWidget):
             (Qt.Key_Escape, lambda: self._set_tool(None) if self.view.tool else self.back.emit()),
             (Qt.Key_Left, lambda: self._arrow(-1)),
             (Qt.Key_Right, lambda: self._arrow(1)), (Qt.Key_V, self._toggle_mode),
+            (Qt.SHIFT | Qt.Key_Left, lambda: self.view.move_divider(-1)),
+            (Qt.SHIFT | Qt.Key_Right, lambda: self.view.move_divider(1)),
             (Qt.Key_B, lambda: self._set_tool(None if self.view.tool == PAINT else PAINT)),
             (Qt.Key_E, lambda: self._set_tool(None if self.view.tool == ERASE else ERASE)),
             (Qt.Key_R, lambda: self._choose_brush(SHADOW if self.kind == REMOVE else REMOVE)),

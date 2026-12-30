@@ -14,10 +14,10 @@ from typing import Any
 from nicegui import run, ui
 
 from . import state
-from .frame import STATUS, notify_error, notify_ok, open_folder
+from .frame import STATUS, confirm, notify_error, notify_ok, open_folder
 from .jobs import suggest_free_name
 from .runconfig import plain_start
-from .theme import button
+from .theme import button, focus_later
 from .train_queue import runs_text, waiting_count
 from .widgets import card
 
@@ -57,13 +57,14 @@ def _status(word: str, icon: str, tone: str, classes: str) -> None:
         ui.label(word)
 
 
-def _icon_button(icon: str, says: str, mark: str, on_click: Callable, enabled: bool = True) -> None:
+def _icon_button(icon: str, says: str, mark: str, on_click: Callable, enabled: bool = True) -> ui.button:
     btn = ui.button(icon=icon, on_click=on_click, color=None).props("flat round dense") \
         .classes("rz-icon-btn shrink-0").mark(mark)
     btn._props["aria-label"] = says  # noqa: SLF001  (.props() would parse the string, and `says` holds a run name)
     btn.set_enabled(enabled)
     with btn:
         ui.tooltip(says)
+    return btn
 
 
 def _free_name(queue, entry: dict) -> str:
@@ -77,6 +78,7 @@ def queue_card(st: state.AppState, open_run: Callable[[str], None], when: Callab
     """Build the card where the caller is; returns the function that brings it up to date (cheap: a key compare)."""
     busy: set[str] = set()  # ids of held runs whose data files are being read again
     keys: dict[str, Any] = {"rows": None, "recent": None, "next": None}
+    buttons: dict[tuple[str, str], ui.button] = {}  # ("up" | "down" | "remove", run id), in the rows' order
     with card("Run queue", "playlist_play", "New runs wait here for the cards and start one after another.") as box:
         box.mark("queue-card")
         with ui.row().classes("w-full items-center gap-2 no-wrap"):
@@ -134,6 +136,33 @@ def queue_card(st: state.AppState, open_run: Callable[[str], None], when: Callab
         if not open_folder(path):
             notify_error("That folder is not there any more.")
 
+    async def move(id: str, way: str) -> None:
+        await act(st.queue.move, id, -1 if way == "up" else 1)
+        # the rows were drawn again: back to the arrow that was pressed, or to the other one at the end of the list
+        arrows = [buttons.get((w, id)) for w in (way, "down" if way == "up" else "up")]
+        arrow = next((b for b in arrows if b is not None and b.enabled), None)
+        if arrow is not None and not box.is_deleted:
+            with box:
+                focus_later(arrow)
+
+    async def remove(id: str, name: str) -> None:
+        order = [i for way, i in buttons if way == "remove"]
+        at = order.index(id) if id in order else 0
+        with box:  # not in the row: that may be drawn again while the question is open
+            if not await confirm(f"Remove {name} from the queue?",
+                                 "The settings saved for this run are removed with it. Files already in its folder stay.",
+                                 ok_label="Remove", primary=False):
+                return
+        await act(st.queue.remove, id, said=f"Removed {name} from the queue.")
+        if box.is_deleted:
+            return
+        left = [b for (way, _), b in buttons.items() if way == "remove"]
+        with box:
+            if left:
+                focus_later(left[min(at, len(left) - 1)])
+            elif pause_btn.visible or go_btn.visible:
+                focus_later(pause_btn if pause_btn.visible else go_btn)
+
     pause_btn.on_click(partial(act, st.queue.pause))
     go_btn.on_click(partial(act, st.queue.resume))
     anyway_btn.on_click(start_anyway)
@@ -169,12 +198,12 @@ def queue_card(st: state.AppState, open_run: Callable[[str], None], when: Callab
                         ui.tooltip(model)
                 _status(*ENTRY_STATES[entry["state"]], "w-24 shrink-0")
                 if id in movable:
-                    _icon_button("arrow_upward", f"Move {name} up", f"q-up-{id}", partial(act, st.queue.move, id, -1),
-                                 id != movable[0])
-                    _icon_button("arrow_downward", f"Move {name} down", f"q-down-{id}",
-                                 partial(act, st.queue.move, id, 1), id != movable[-1])
-                    _icon_button("close", f"Remove {name} from the queue", f"q-remove-{id}",
-                                 partial(act, st.queue.remove, id, said=f"Removed {name} from the queue."))
+                    buttons["up", id] = _icon_button("arrow_upward", f"Move {name} up", f"q-up-{id}",
+                                                     partial(move, id, "up"), id != movable[0])
+                    buttons["down", id] = _icon_button("arrow_downward", f"Move {name} down", f"q-down-{id}",
+                                                       partial(move, id, "down"), id != movable[-1])
+                    buttons["remove", id] = _icon_button("close", f"Remove {name} from the queue", f"q-remove-{id}",
+                                                         partial(remove, id, name))
                 else:  # under way: nothing to press (Stop is on the Run card); keeps the state column in line
                     ui.element("div").classes("w-28 shrink-0")
             if entry["state"] == "held":
@@ -244,6 +273,7 @@ def queue_card(st: state.AppState, open_run: Callable[[str], None], when: Callab
         if keys["rows"] != key:  # made again only on a change: a button must not go while it is clicked
             keys["rows"] = key
             rows_box.clear()
+            buttons.clear()
             movable = [e["id"] for e in entries if e["state"] in ("waiting", "held")]
             with rows_box:
                 for place, entry in enumerate(entries, 1):

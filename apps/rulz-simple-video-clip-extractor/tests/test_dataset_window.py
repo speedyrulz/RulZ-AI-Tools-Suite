@@ -409,6 +409,7 @@ def test_closing_the_window_stops_it(listed, monkeypatch, out):
     monkeypatch.setattr(dataset, "copies", lambda *a: False)
     w.export_dataset()
     run = w.files_run
+    monkeypatch.setattr(appmod.QMessageBox, "question", staticmethod(lambda *a, **k: appmod.QMessageBox.Yes))  # "Quit and stop?"
     w.close()
     assert not run.running and not [n for n in os.listdir(out / "dataset") if n.endswith(".partial")]
 

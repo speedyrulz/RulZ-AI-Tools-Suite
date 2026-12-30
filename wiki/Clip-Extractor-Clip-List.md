@@ -71,7 +71,7 @@ What is read first:
 A strip above the timeline bar shows where the clips are: solid red while a clip waits, outlined once it is saved.
 
 - **Double-click** a clip to go to it: the In/Out marks (or the fixed-length box) and the playhead move there. This does not bring back the crop, rotation or other settings the clip was added with; see [Change a listed clip](#change-a-listed-clip). With Fixed length on, the status bar tells you when the box gives another length than the clip has.
-- **Remove** takes the selected clips out of the list. **Clear** empties it, after asking. Exported files are never deleted.
+- **Remove** takes the selected clips out of the list and **Clear** empties it. **Clear** always asks first, and **Remove** asks when more than one clip or a note would be lost. Exported files are never deleted.
 - **Right-click** a clip for *Go to clip*, *Load this clip's settings* and *Replace with current selection* (see [Change a listed clip](#change-a-listed-clip)), *Export again* (puts a saved or failed clip back in line), *Export frames as PNG* (writes every frame of each selected clip as a PNG, with that clip's own settings; see [Every frame as PNG](Clip-Extractor-Exporting#every-frame-as-png)) and *Remove*. Exporting frames does not change a clip's status.
 - The right-click menu also has *Note...* (see [Notes](#notes)), *Export as dataset...* and *Save sound as WAV* (see [Dataset and sound](#dataset-and-sound)).
 
@@ -81,7 +81,7 @@ The list is only shown while it has clips in it. Its title counts them: "Clip li
 
 New in 1.18.0. A note is a text for a clip, such as what is seen or heard. It becomes part of the caption in a [training dataset](Clip-Extractor-Exporting#training-dataset).
 
-- Right-click one or more clips and choose **Note...**. **Ctrl+Enter** or **OK** accepts, **Esc** cancels.
+- Right-click one or more clips and choose **Note...**. **Ctrl+Enter** or **OK** accepts, **Esc** cancels (and asks first if you changed the note).
 - With several clips selected, the note goes to all of them. The dialog says how many, and shows the old note only if they all have the same one.
 - A clip with a note shows "note" under Applied; hover over the row to read it.
 - Notes are saved with the list at once, also while it exports. Replacing a clip's selection keeps its note.
@@ -150,7 +150,7 @@ A clip that fails is marked "failed" and the rest still export. A message at the
 
 ### Cancel
 
-**Cancel** in the status bar stops the clip being written, deletes its partial file and leaves the clips that were not written yet in the list. Clips already saved stay saved. Closing the app does the same.
+**Cancel** in the status bar stops the clip being written, deletes its partial file and leaves the clips that were not written yet in the list. Clips already saved stay saved. Closing the app does the same, and asks first.
 
 ## The list is kept per video
 

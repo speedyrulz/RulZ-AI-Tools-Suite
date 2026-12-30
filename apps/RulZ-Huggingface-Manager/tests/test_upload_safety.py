@@ -274,7 +274,7 @@ def test_push_summary_counts_what_the_push_sends(tmp_path):
 
 def test_push_confirm_text_names_folder_count_and_destination(tmp_path):
     title, message, ok_label, ok_color, warning = browser.push_confirm_text(tmp_path, 3, 2048, 'u/m', '', False)
-    assert str(tmp_path) in message and '3 file(s)' in message and '2.0 KB' in message
+    assert str(tmp_path) in message and '3 files' in message and '2.0 KB' in message
     assert 'u/m / (root)' in message and ok_label == 'Push' and not warning
     title, message, ok_label, ok_color, warning = browser.push_confirm_text(tmp_path, 1, 1, 'u/m', 'sub', True)
     assert 'u/m / sub' in message and ok_label == 'Mirror' and ok_color == 'warning'

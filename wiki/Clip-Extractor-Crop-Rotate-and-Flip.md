@@ -7,6 +7,7 @@ Press **C** (or the **Crop** button) to show a crop box over the video.
 - **Drag inside** the box to move it.
 - **Drag an edge or corner** to resize it.
 - **Drag outside** the box to draw a new one.
+- With the keyboard, with the focus on the video: **Alt+arrows** move the box and **Alt+Shift+arrows** resize it (right and down make it larger). Hold a key down to go faster.
 
 The size and position, in source pixels, are shown above the box and in the crop row.
 

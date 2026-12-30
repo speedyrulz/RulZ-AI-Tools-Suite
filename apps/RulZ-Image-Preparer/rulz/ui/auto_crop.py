@@ -35,6 +35,7 @@ from ..matchset import SMALLEST, Limits, MatchSet, Tile, changed_key, left_out_t
 from . import theme
 from .ai_setup import ensure_crop_ready, ensure_ready, ensure_remove_ready
 from .cards import fill_tip
+from .controls import hide_bar_text, percent_text
 from .crop_view import OVERLAY_MAX_SIDE, MaskPreview  # noqa: F401 - the first is read here by the tests
 from .each_crop import CropEach, EachJob, closing_text, confirm_names, nothing_text, plan_names
 from .naming import saved_as_png
@@ -323,6 +324,7 @@ class AutoCropDialog(QDialog):
         right.addWidget(self.panel, 1)
         right.addLayout(self._build_box_row())
         self.strip = QListWidget()
+        self.strip.setAccessibleName("Pictures")
         self.strip.setViewMode(QListView.IconMode)
         self.strip.setFlow(QListView.LeftToRight)
         self.strip.setWrapping(False)
@@ -343,6 +345,7 @@ class AutoCropDialog(QDialog):
         self._icon_rows = list(range(len(items)))  # rows still without an icon, or with an old one
         self.strip.setCurrentRow(0)
         self._update_buttons()
+        self.prompt.setFocus()  # what to find is the first thing typed here
         self._icon_timer = QTimer(self)
         self._icon_timer.timeout.connect(self._make_icons)
         self._icon_timer.start(1)
@@ -456,6 +459,7 @@ class AutoCropDialog(QDialog):
     def _build_settings(self) -> QWidget:
         scroll = QScrollArea(widgetResizable=True, frameShape=QFrame.NoFrame)
         scroll.setFixedWidth(400)
+        scroll.setFocusPolicy(Qt.NoFocus)  # nothing would show it has the keys; Tab to a field scrolls to it
         body = QWidget()
         v = QVBoxLayout(body)
         v.setContentsMargins(0, 0, 8, 0)
@@ -463,6 +467,7 @@ class AutoCropDialog(QDialog):
 
         v.addWidget(QLabel("What to crop", objectName="Section"))
         self.prompt = QLineEdit(placeholderText="e.g. face, dog, red car")
+        self.prompt.setAccessibleName("What to crop")
         self.prompt.setToolTip("Describe what to find, in a few words. Every picture is cropped to it, except "
                                "those with a box you set yourself.")
         self.prompt.textChanged.connect(self._find_changed)
@@ -1278,7 +1283,8 @@ class AutoCropDialog(QDialog):
         worker = CropAll(jobs, f, self.crop_settings(), self.mode, captions)
         worker.boxes = boxes
         worker.as_png = {d for it, d in zip(items, dests) if it in as_png}
-        worker.progress.connect(lambda i, name: (dlg.setValue(i), dlg.setLabelText(f"Cropping {name}…") if name else None))
+        worker.progress.connect(lambda i, name: (dlg.setValue(i), dlg.setLabelText(
+            f"Cropping {name}…{percent_text(i, len(jobs))}") if name else None))
         dlg.canceled.connect(worker.cancel)
 
         def finished(saved, empty, errors):
@@ -1301,7 +1307,7 @@ class AutoCropDialog(QDialog):
             dlg.reset()
             ai_jpeg.release()  # Best quality's model, if the clean-up used it
             remove.release()
-            msg = f"Saved {saved} of {len(jobs)} cropped picture(s) to\n{out_dir}" + captions.summary()
+            msg = f"Saved {saved} of {plural(len(jobs), 'cropped picture')} to\n{out_dir}" + captions.summary()
             msg += left_out_text(self.left_out) + self._skipped_text(skipped)
             if empty:
                 msg += f"\n\nNothing found for “{f.prompt}” in {len(empty)}, so they weren't saved:\n" + \
@@ -1322,6 +1328,7 @@ class AutoCropDialog(QDialog):
         dlg.setWindowModality(Qt.WindowModal)
         dlg.setMinimumDuration(0)
         dlg.setMinimumWidth(420)
+        hide_bar_text(dlg)
         # Cancel closes the progress window at once, while the picture it's on is still being worked on
         dlg.canceled.connect(lambda: self.info.setText("Stopping…"))
         return dlg
@@ -1410,6 +1417,7 @@ class AutoCropDialog(QDialog):
         it is still setting its number. So it gets a bar of its own, which only shows the number."""
         bar = QProgressBar(dlg)
         bar.setRange(0, dlg.maximum())
+        bar.setTextVisible(False)  # hard to read on the red; the label says how far it is
         dlg.setBar(bar)
         dlg.show()
 
@@ -1495,7 +1503,7 @@ class AutoCropDialog(QDialog):
         self._cropper = worker
         self._update_buttons()
         worker.start()
-        self._follow(dlg, worker, lambda _, name: f"Cropping {name}…")
+        self._follow(dlg, worker, lambda i, name: f"Cropping {name}…{percent_text(i, len(jobs))}")
 
     def _ask_skip(self, skipped: int, n: int) -> bool:
         """Before anything is saved: that pictures without a box are left out."""

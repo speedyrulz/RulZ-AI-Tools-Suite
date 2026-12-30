@@ -7,10 +7,12 @@ from typing import Any
 
 from nicegui import background_tasks, run, ui
 
-from .common import fmt_date, fmt_size, in_slot, notify_error, notify_ok, page_slot
+from .common import fmt_date, fmt_size, focus_element, in_slot, name_dialog, notify_error, notify_ok, page_slot
 from .theme import PageLook
 
 
+ROOT_KIND_LABELS = {'comfyui': 'ComfyUI', 'trainer': 'Trainer', 'llm': 'LLM', 'hf_cache': 'Hugging Face cache',
+                    'custom': 'Custom'}
 HOLDING_DAYS_MAX = 3650
 AUTO_RESCAN_MIN = 5  # minutes; 0 = off
 AUTO_RESCAN_MAX = 1440
@@ -61,6 +63,7 @@ class SettingsTab:
         self._auto_state_row: Any = None  # "Not saved", Save and Undo for that number
         self._auto_shown: int | None = None  # the saved number the field was last brought in line with
         self._rescan_buttons: dict[str, Any] = {}  # folder id -> its Rescan button
+        self._remove_buttons: dict[str, Any] = {}  # folder id -> its Remove button
         self._wf_box: Any = None  # workflow folders (0.7.0): the list
         self._wf_side_select: Any = None
         self._wf_path_input: Any = None
@@ -145,7 +148,7 @@ class SettingsTab:
                         placeholder='My models',
                     ).props('dense outlined stack-label').classes('w-48')
                     self._add_button = ui.button('Add folder', icon='add', on_click=self._add_folder) \
-                        .props('unelevated dense no-caps color=primary')
+                        .props('outline dense no-caps color=primary')
 
             # Workflow folders (0.7.0)
             if callable(getattr(self.library, 'workflow_folders', None)):
@@ -380,7 +383,7 @@ class SettingsTab:
                     {'dark': 'Dark', 'light': 'Light'},
                     value='dark' if self.look.dark else 'light',
                     on_change=lambda e: self._on_theme_toggle(e.value),
-                ).props('unelevated no-caps')
+                ).props('unelevated no-caps').classes('rz-theme-toggle')
                 self.look.on_change(self._on_look_changed)
                 if self.appearance_extra is not None:  # 0.12.0: the new look adds the page size and the way back
                     self.appearance_extra()
@@ -507,6 +510,7 @@ class SettingsTab:
         ]
         page = page_slot()
         with page, ui.dialog() as dialog, ui.card().classes('rulz-card p-4 gap-3 max-w-[560px]'):
+            name_dialog(dialog, 'Rebuild the index when the app starts again?')
             ui.label('Rebuild the index when the app starts again?').classes('rz-title')
             for line in lines:
                 ui.label(line).classes('text-sm')
@@ -598,6 +602,7 @@ class SettingsTab:
         locked = self._settings_problem()
         self._roots_box.clear()
         self._rescan_buttons = {}
+        self._remove_buttons = {}
         with self._roots_box:
             if not roots:
                 ui.label('No folders are listed while the settings file cannot be read.' if locked else
@@ -608,18 +613,19 @@ class SettingsTab:
             for root in roots:
                 with ui.card().classes('w-full rulz-card rz-subcard p-3'):
                     with ui.row().classes('w-full items-center justify-between gap-2 flex-wrap'):
-                        with ui.row().classes('items-center gap-3 min-w-0 flex-1'):
+                        with ui.row().classes('items-center gap-3 min-w-[220px] flex-1'):
                             switch = ui.switch(
                                 value=bool(root.enabled),
                                 on_change=lambda e, rid=root.id: self._toggle_root(rid, bool(e.value)),
                             ).props('dense')
+                            switch.props['aria-label'] = f'Scan {root.label}'
                             if locked:
                                 switch.disable()
                             with ui.column().classes('gap-0 min-w-0 flex-1'):
                                 with ui.row().classes('items-center gap-2 flex-wrap'):
                                     ui.label(root.label).classes('text-sm font-medium')
                                     ui.label('WSL' if root.side == 'wsl' else 'Windows').classes('rz-badge rz-muted')
-                                    ui.label(root.kind).classes('rz-badge rz-muted')
+                                    ui.label(ROOT_KIND_LABELS.get(root.kind, root.kind)).classes('rz-badge rz-muted')
                                     if not root.detected:
                                         ui.label('Added').classes('rz-badge rz-accent')
                                 ui.label(root.path).classes('text-xs rulz-mono rulz-muted break-all')
@@ -637,9 +643,11 @@ class SettingsTab:
                             remove = ui.button(
                                 'Remove',
                                 icon='delete_outline',
-                                on_click=lambda _=None, rid=root.id: self._remove_root(rid),
+                                on_click=lambda _=None, r=root: self._confirm_remove_root(r),
                                 color=None,
                             ).props('flat dense no-caps size=sm').classes('rz-icon-btn')
+                            remove.props['aria-label'] = f'Remove, {root.label}'
+                            self._remove_buttons[root.id] = remove
                             if locked:
                                 remove.disable()
         self._update_rescan_buttons()
@@ -669,11 +677,12 @@ class SettingsTab:
             for f in folders:
                 with ui.card().classes('w-full rulz-card rz-subcard p-3'):
                     with ui.row().classes('w-full items-center justify-between gap-2 flex-wrap'):
-                        with ui.row().classes('items-center gap-3 min-w-0 flex-1'):
+                        with ui.row().classes('items-center gap-3 min-w-[220px] flex-1'):
                             switch = ui.switch(
                                 value=bool(f.enabled),
                                 on_change=lambda e, fid=f.id: self._toggle_workflow_folder(fid, bool(e.value)),
                             ).props('dense')
+                            switch.props['aria-label'] = f'Read workflows in {f.label}'
                             if locked:
                                 switch.disable()
                             with ui.column().classes('gap-0 min-w-0 flex-1'):
@@ -797,7 +806,7 @@ class SettingsTab:
             if not added:
                 notify_ok('No new workflow folders found.')
                 return
-            notify_ok(f'Added {added} workflow folder(s).')
+            notify_ok(f'Added {added} workflow folder{"" if added == 1 else "s"}.')
             self._refresh_workflow_folders()
             self._read_workflows([f.id for f in self._workflow_folders() if f.id not in before])
         except Exception as exc:
@@ -904,12 +913,39 @@ class SettingsTab:
             if self._add_button is not None:
                 self._add_button.enable()
 
+    def _confirm_remove_root(self, root: Any) -> None:
+        """Removing forgets the folder's hashes, which take long to work out again: asked once."""
+        page = page_slot()
+        with page, ui.dialog() as dialog, ui.card().classes('rulz-card p-4 gap-3 max-w-[560px]'):
+            name_dialog(dialog, 'Remove this folder?')
+            ui.label('Remove this folder?').classes('rz-title')
+            ui.label(f'{root.label}: {root.path}').classes('text-xs rulz-mono rulz-muted break-all')
+            ui.label('The files stay on disk. The library forgets this folder, including the file hashes. If you add '
+                     'it again, its files have to be hashed again before duplicates, notes and Civitai matches show.') \
+                .classes('text-sm')
+            with ui.row().classes('w-full justify-end gap-2'):
+                ui.button('Keep folder', color=None, on_click=dialog.close).props('flat dense no-caps data-autofocus')
+
+                async def go(_=None) -> None:
+                    dialog.close()
+                    with page:  # the dialog is deleted once it has closed
+                        await self._remove_root(root.id)
+
+                ui.button('Remove folder', color=None, on_click=go).props('unelevated dense no-caps') \
+                    .classes('rz-danger-btn')
+        dialog.on('hide', lambda _=None: dialog.delete())
+        dialog.open()
+
     async def _remove_root(self, root_id: str) -> None:
+        ids = list(self._remove_buttons)
+        place = ids.index(root_id) if root_id in ids else 0
         try:
             # off the event loop like the other slow calls: the Library can wait for a lock or a locked file
             await run.io_bound(self.library.remove_root, root_id)
             notify_ok('Folder removed from the library index.')
             self.refresh()
+            left = list(self._remove_buttons.values())
+            focus_element(*left[place:], *left[:place][::-1], self._path_input)
             if self.on_roots_changed:
                 self.on_roots_changed()
         except Exception as exc:
@@ -930,7 +966,7 @@ class SettingsTab:
             if not added:
                 notify_ok('No new folders found.')
                 return
-            notify_ok(f'Added {added} detected folder(s).')
+            notify_ok(f'Added {added} detected folder{"" if added == 1 else "s"}.')
             self.refresh()
             if self.on_roots_changed:
                 self.on_roots_changed()
@@ -1507,6 +1543,7 @@ class SettingsTab:
                 "from the app's data folder. Your model files and the pictures next to them are not touched.")
         if self._remove_dialog is None:  # made once and reused: a new dialog on every click would pile up on the page
             with page_slot(), ui.dialog() as dialog, ui.card().classes('rulz-card p-4 gap-3 max-w-[560px]'):
+                name_dialog(dialog, 'Remove the downloaded previews?')
                 ui.label('Remove the downloaded previews?').classes('rz-title')
                 self._remove_dialog_text = ui.label(text).classes('text-sm')
                 with ui.row().classes('w-full justify-end gap-2'):
@@ -1534,7 +1571,7 @@ class SettingsTab:
             return
         removed, failed = int(res.get('removed') or 0), int(res.get('failed') or 0)
         if failed:
-            notify_error(f'Removed {removed:,} picture(s); {failed:,} could not be removed.')
+            notify_error(f'Removed {removed:,} picture{"" if removed == 1 else "s"}; {failed:,} could not be removed.')
         else:
             notify_ok(f'Removed {removed:,} picture{"" if removed == 1 else "s"}.')
 

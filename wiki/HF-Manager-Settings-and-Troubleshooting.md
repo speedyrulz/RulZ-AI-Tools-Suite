@@ -15,7 +15,7 @@ Click **Settings** at the top for your Hugging Face token and the app's other se
 | **Save & test** | Saves the token you pasted and tests it. With the box empty it keeps the saved token and tests that |
 | **Test current token** | Tests the token in use |
 | **Import from "hf auth login" / HF_TOKEN** | Saves that token in the app. Shown when such a token is found |
-| **Remove saved token** | Deletes the saved token |
+| **Remove saved token** | Asks first, then deletes the saved token |
 
 The card shows where the token in use comes from, who you're signed in as, the token's permission and your organizations.
 Once saved, the token itself is never shown again: the box shows `Saved: hf_...abcd`. Paste a new one to replace it.
@@ -86,8 +86,8 @@ What the common error messages mean and what to do about them.
 | "Could not reach the Hugging Face Hub" | You are offline, or a firewall or proxy blocks huggingface.co. Check your connection, then try again. |
 | "Could not save the settings" | The settings file (see above) cannot be written: the disk is full, or the file is read-only or held by another program. Your change was not saved. |
 | A listing, the history or the repo details stop with a "timed out" message | The Hub did not answer for 30 seconds (since 1.8.2; with the library's retries a listing can take up to about 3.5 minutes before it gives up). Check your connection and <https://status.huggingface.co>, then try again. Uploads and commits are never cut off this way. |
-| "N file(s) of M were not downloaded (first: …)" | Some files did not arrive or arrived with the wrong size. Download again; files that arrived complete are skipped. |
-| "Nothing was downloaded: N file(s) of M have names Windows cannot store" | A file name ends in a dot or a space, or contains `< > : " \| ? *`. Tick the other files and download those, or download the repo under WSL. |
+| "N of M files were not downloaded (first: …)" | Some files did not arrive or arrived with the wrong size. Download again; files that arrived complete are skipped. |
+| "Nothing was downloaded: N of M files have names Windows cannot store" | A file name ends in a dot or a space, or contains `< > : " \| ? *`. Tick the other files and download those, or download the repo under WSL. |
 | The log says it is installing the libraries again at start | Since 1.8.2 each start checks the installed versions against `requirements.txt` and installs the right ones when an installed version is outside the bounds (for example an old NiceGUI). This happens once. |
 | "Not enough free space" | The download needs more room than the drive has. Free some space or pick another download folder in Settings, then try again. **Download anyway** starts it all the same. |
 | No Windows notifications | They need the tray icon: not with `--console` or **Show console window**, and not under WSL or Linux. Successes under 30 seconds give none. Check that **Do not disturb** is off and that Windows Settings ▸ System ▸ Notifications allows them. |

@@ -10,7 +10,7 @@ from pathlib import Path
 from nicegui import run, ui
 
 from .frame import notify_error
-from .theme import button
+from .theme import button, named
 
 _WIN_HIDDEN = 0x2 | 0x4  # FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM
 DATA_EXTS = (".jsonl", ".json", ".txt", ".md", ".csv")
@@ -63,6 +63,11 @@ def quick_places() -> list[tuple[str, str, str]]:
     return [(a, b, str(c)) for a, b, c in places]
 
 
+def files_line(count: int) -> str:
+    """What the file picker says about the folder it shows."""
+    return f"{count} matching file{'' if count == 1 else 's'} in this folder"
+
+
 SHOWN_ROWS = 500  # folders, and files, listed in the dialog: each row is five elements the browser must build
 
 
@@ -86,14 +91,14 @@ async def _pick(title: str, start: str | Path | None, files: bool, exts: tuple[s
             ui.card().classes("rulz-card w-[820px] max-w-[96vw] h-[70vh] p-0 gap-0 column no-wrap"):
         with ui.row().classes("w-full items-center px-4 py-3 gap-2 no-wrap"):
             ui.icon("folder_open", size="sm").classes("rz-ic-dir")
-            ui.label(title).classes("text-lg font-semibold")
+            named(dialog, ui.label(title).classes("text-lg font-semibold"))
             ui.space()
             ui.button(icon="close", on_click=lambda: dialog.submit(None), color=None) \
                 .props('flat round dense aria-label="Close"').classes("rz-icon-btn").tooltip("Close")
         ui.separator()
         with ui.row().classes("w-full flex-1 no-wrap gap-0 overflow-hidden items-stretch min-h-0"):
             with ui.column().classes("w-40 p-2 gap-0 overflow-auto gt-xs"):
-                ui.label("Places").classes("text-xs uppercase rulz-muted px-2 pt-1")
+                ui.label("Places").classes("text-xs rulz-muted px-2 pt-1")
                 for label, icon, place in places:
                     ui.button(label, icon=icon, on_click=lambda p=place: go(Path(p)), color=None) \
                         .props("flat no-caps align=left dense").classes("w-full")
@@ -103,7 +108,7 @@ async def _pick(title: str, start: str | Path | None, files: bool, exts: tuple[s
                     ui.button(icon="arrow_upward", on_click=lambda: go(cwd["path"].parent), color=None) \
                         .props('flat round dense aria-label="Parent folder"').classes("rz-icon-btn") \
                         .tooltip("Parent folder")
-                    path_input = ui.input().props("dense outlined").classes("flex-1 rulz-mono")
+                    path_input = ui.input().props('dense outlined aria-label="Folder path"').classes("flex-1 rulz-mono")
                     path_input.on("keydown.enter", lambda: go(Path(path_input.value or "")))
                     ui.button(icon="refresh", on_click=lambda: go(cwd["path"]), color=None) \
                         .props('flat round dense aria-label="Refresh"').classes("rz-icon-btn").tooltip("Refresh")
@@ -128,7 +133,7 @@ async def _pick(title: str, start: str | Path | None, files: bool, exts: tuple[s
         _last_dir = cwd["path"]
         path_input.value = str(cwd["path"])
         if files:
-            status.set_text(f"{len(info['files'])} matching file(s) in this folder")
+            status.set_text(files_line(len(info['files'])))
         listing.clear()
         with listing:
             if not info["folders"] and not info["files"]:

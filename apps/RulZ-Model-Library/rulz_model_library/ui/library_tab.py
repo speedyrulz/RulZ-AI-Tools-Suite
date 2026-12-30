@@ -13,6 +13,7 @@ from typing import Any
 from nicegui import background_tasks, run, ui
 
 from ..headers import file_meta
+from ..inbox import ROOT_ID as INBOX_ID, ROOT_LABEL as INBOX_LABEL
 from ..overrides import KINDS
 from .actions import BUSY_TEXT, ActionDialogs, action_block_reason
 from .common import (
@@ -20,6 +21,7 @@ from .common import (
     copy_path,
     copy_text,
     flag_label,
+    name_dialog,
     flag_tone,
     fmt_date,
     fmt_size,
@@ -32,6 +34,7 @@ from .common import (
     page_slot,
     pickle_icon,
     preview_url,
+    refocus_element,
     show_links,
 )
 
@@ -402,7 +405,8 @@ class LibraryTab:
                 self.kind = ''
             if self.base_model and self.base_model not in (facets.get('base_models') or {}):
                 self.base_model = ''
-        roots_by_id = {r.id: r.label for r in self.library.roots()}
+        # the Downloads inbox is not among roots()
+        roots_by_id = {INBOX_ID: INBOX_LABEL, **{r.id: r.label for r in self.library.roots()}}
         root_counts: dict[str, int] = facets.get('roots') or {}
         kind_counts: dict[str, int] = facets.get('kinds') or {}
         base_counts: dict[str, int] = facets.get('base_models') or {}
@@ -805,6 +809,7 @@ class LibraryTab:
         if self._pick_dialog is not None and self._pick_dialog.value and not self._pick_dialog.is_deleted:
             return
         with page_slot(), ui.dialog() as dlg, ui.card().classes('rulz-card p-5 gap-3 w-[440px] max-w-full'):
+            name_dialog(dlg, title)
             ui.label(title).classes('text-lg font-semibold')
             ui.label(text).classes('text-sm rulz-muted')
 
@@ -1103,7 +1108,8 @@ class LibraryTab:
             # Path
             ui.label('Path').classes('text-xs font-semibold rulz-muted uppercase')
             ui.label(rec.get('path', '')).classes('text-xs rulz-mono break-all')
-            ui.label(f"Source: {rec.get('root_label', '')} ({rec.get('side', '')}) · {rec.get('rel', '')}") \
+            wsl = ' (WSL)' if rec.get('side') == 'wsl' else ''  # a Windows source says so in its label
+            ui.label(f"Source: {rec.get('root_label', '')}{wsl} · {rec.get('rel', '')}") \
                 .classes('text-xs rulz-muted break-all')
             if rec.get('is_link') and rec.get('real_path'):
                 ui.label(f"Symlink target: {rec['real_path']}").classes('text-xs rulz-mono rulz-muted break-all')
@@ -1314,6 +1320,7 @@ class LibraryTab:
             parent = self._big_parent if self._big_parent is not None else ui.context.slot.parent
             with parent:
                 with ui.dialog() as self._check_dialog, ui.card().classes('rulz-card p-4 gap-3 w-[760px] max-w-[94vw]'):
+                    name_dialog(self._check_dialog, 'Check a workflow')
                     ui.label('Check a workflow').classes('rz-title')
                     ui.label('Pick a ComfyUI workflow (.json) or a picture made by ComfyUI (.png), up to 32 MB. It is '
                              'read here and not saved, and nothing is sent anywhere.').classes('text-xs rulz-muted')
@@ -1561,7 +1568,8 @@ class LibraryTab:
             if len(refs) > self.MAX_REFS_SHOWN:
                 ui.label(f'... and {len(refs) - self.MAX_REFS_SHOWN} more').classes('text-xs')
             if pk.get('unresolved'):
-                ui.label(f"{pk['unresolved']} reference(s) could not be worked out.").classes('text-xs')
+                n = pk['unresolved']
+                ui.label(f"{n} reference{'' if n == 1 else 's'} could not be worked out.").classes('text-xs')
 
     # ---- pictures (F5)
 
@@ -1616,6 +1624,7 @@ class LibraryTab:
                 return
             with self._big_parent:  # one dialog for the large picture, its content replaced each time it opens
                 with ui.dialog() as self._big_dialog, ui.card().classes('rulz-card p-3 gap-2 max-w-[92vw]'):
+                    name_dialog(self._big_dialog, 'Picture')
                     self._big_box = ui.column().classes('w-full gap-2')
         self._big_box.clear()
         with self._big_box:
@@ -1650,10 +1659,11 @@ class LibraryTab:
         fav = bool(rec.get('favourite'))
         with ui.row().classes('w-full items-center gap-2'):
             star = ui.button(icon='star' if fav else 'star_border', color=None,
-                             on_click=lambda _=None, k=key, f=fav: self._set_notes(k, favourite=not f)) \
+                             on_click=lambda _=None, k=key, f=fav: self._toggle_favourite(k, not f)) \
                 .props('flat round dense').classes('rz-warn' if fav else 'rz-icon-btn')
             star.tooltip('Remove from favourites' if fav else 'Add to favourites')
             star.props['aria-label'] = 'Remove from favourites' if fav else 'Add to favourites'
+            self._star = star
             ui.label('Favourite' if fav else 'Not a favourite').classes('text-xs rulz-muted')
             if read_only:
                 star.disable()
@@ -1668,6 +1678,7 @@ class LibraryTab:
         suggestions = [t for t in (self._lib('all_tags', default=[]) or []) if t not in tags]
         tag_input = ui.input(placeholder='Add a tag and press Enter', value=self._tag_drafts.get(key, ''),
                              autocomplete=suggestions).props('dense outlined').classes('w-full')
+        self._tag_input = tag_input
         tag_input.on_value_change(lambda e, k=key: self._tag_drafts.__setitem__(k, e.value or ''))
         tag_input.on('keydown.enter', lambda _=None, k=key, box=tag_input: self._add_tag(k, box))
         note = ui.textarea(label='Note', value=self._note_drafts.get(key, rec.get('note') or '')) \
@@ -1744,10 +1755,21 @@ class LibraryTab:
                 return None
             return tags + [text]
 
-        await self._change_tags(key, add, on_ok=lambda: self._clear_tag_draft(key, box))
+        if await self._change_tags(key, add, on_ok=lambda: self._clear_tag_draft(key, box)):
+            self._focus_in_panel(key, '_tag_input')
 
     async def _remove_tag(self, key: str, tag: str) -> None:
-        await self._change_tags(key, lambda tags: [t for t in tags if t != tag])
+        if await self._change_tags(key, lambda tags: [t for t in tags if t != tag]):
+            self._focus_in_panel(key, '_tag_input')
+
+    async def _toggle_favourite(self, key: str, favourite: bool) -> None:
+        if await self._set_notes(key, favourite=favourite):
+            self._focus_in_panel(key, '_star')
+
+    def _focus_in_panel(self, key: str, name: str) -> None:
+        """The panel was drawn again: the control the user was on is a new one."""
+        if self.selected_key == key:
+            refocus_element(getattr(self, name, None))
 
     async def _save_note(self, key: str, box: Any, loud: bool, gen: int | None = None) -> None:
         """Save the note box (when it left the field, or Save was pressed). Nothing is written when the text is what is

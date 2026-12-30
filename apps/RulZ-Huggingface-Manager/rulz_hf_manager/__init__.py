@@ -6,5 +6,5 @@ import os as _os
 # are enough. It reads this when it is imported, so it is set here, before anything else.
 _os.environ.setdefault('MARKDOWN_CONTENT_CACHE_SIZE', '8')
 
-__version__ = '1.26.4'
+__version__ = '1.26.5'
 APP_NAME = 'RulZ Huggingface Manager'

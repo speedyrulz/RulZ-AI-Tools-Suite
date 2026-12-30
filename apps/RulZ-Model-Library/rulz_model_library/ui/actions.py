@@ -15,7 +15,7 @@ from typing import Any
 from nicegui import background_tasks, run, ui
 
 from .batch_dialog import BatchDialog
-from .common import DEBOUNCE_SECONDS, fmt_size, in_slot, notify_error, page_slot
+from .common import DEBOUNCE_SECONDS, fmt_size, in_slot, keep_focus, name_dialog, notify_error, page_slot
 from .keep_one_dialog import KeepOneDialog
 
 BUSY_TEXT = 'Another file action or a scan is running: wait for it to finish.'
@@ -219,6 +219,7 @@ class PlanDialog:
     def build(self, inputs: Callable[[], None] | None = None) -> PlanDialog:
         self.page = page_slot()
         with self.page, ui.dialog() as dlg, ui.card().classes('rulz-card w-[680px] max-w-full p-5 gap-3'):
+            name_dialog(dlg, self.title)
             self.title_label = ui.label(self.title).classes('text-lg font-semibold')
             for line in self.intro:
                 ui.label(line).classes('text-sm rulz-muted')
@@ -280,6 +281,7 @@ class PlanDialog:
         self.plan = plan
         if plan.get('title') and self.title_label is not None:
             self.title_label.set_text(str(plan['title']))  # the count of what will really be removed
+            name_dialog(self.dialog, str(plan['title']))
         self.plan_box.clear()
         with self.plan_box:
             refusal = plan.get('refusal') or ''
@@ -418,6 +420,7 @@ class ActionDialogs:
     def _started(self) -> None:
         if self.on_started is not None:
             self.on_started()
+        keep_focus()
 
     def _record(self, key: str) -> dict[str, Any] | None:
         rec = self.library.file(key)
@@ -498,7 +501,7 @@ class ActionDialogs:
                 .props('dense outlined options-dense').classes('w-full')
             fields['folder'] = ui.input(label='Sub-folder (optional)', placeholder='loras/styles',
                                         on_change=lambda _=None: pd.schedule()) \
-                .props('dense outlined').classes('w-full rulz-mono')
+                .props('dense outlined stack-label').classes('w-full rulz-mono')
 
         return self._open(pd, inputs)
 
@@ -517,7 +520,7 @@ class ActionDialogs:
         pd = PlanDialog('Delete file', 'Delete', self.library.plan_action, confirm,
                         snapshot=lambda: {'op': 'delete', 'key': key}, danger=True,
                         intro=[f'{rec.get("name", "")}',
-                               'The files go to the holding folder on the same drive. That frees no space yet. '
+                               'The file goes to the holding folder on the same drive. That frees no space yet. '
                                + holding_sentence(days)],
                         on_done=self._started)
         return self._open(pd)

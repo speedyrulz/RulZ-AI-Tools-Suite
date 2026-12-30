@@ -5,7 +5,7 @@
   --bg: #050505; --panel: #0c0c0e; --panel-2: #141417; --hover: #1c1c21;
   --border: #232328; --border-strong: #34343b;
   --text: #f2f2f3; --body: #d4d4d8; --muted: #a3a3ab; --faint: #82828c;
-  --accent: #ed000d; --accent-hover: #ff2633; --accent-soft: rgba(237, 0, 13, 0.13); --accent-fg: #ffffff;
+  --accent: #ed000d; --accent-hover: #cd010c; --accent-soft: rgba(237, 0, 13, 0.13); --accent-fg: #ffffff;
   --accent-text: #ff6b72; --link: #ff5961;
   --danger: #ff5a5f; --danger-text: #ff8a8e; --danger-bg: #3a0c0f; --danger-border: #6b1418; --danger-hover: #4a1014;
   --warn: #fbbf24; --warn-text: #fcd679; --warn-bg: #3a2a05;
@@ -181,8 +181,11 @@ h2 { margin: 0; font-family: var(--font-display); font-size: 24px; line-height: 
   font-size: 14px; font-weight: 600; white-space: nowrap; line-height: 24px; }
 .rz-badge .rz-icon { width: var(--icon-sm); height: var(--icon-sm); }
 .rz-badge--accent { background: var(--accent-soft); color: var(--accent-text); border-color: rgba(237, 0, 13, 0.4); }
-.rz-badge--ok { background: rgba(74, 222, 128, 0.1); color: var(--ok); border-color: rgba(74, 222, 128, 0.25); }
-.rz-badge--warn { background: rgba(251, 191, 36, 0.1); color: var(--warn); border-color: rgba(251, 191, 36, 0.25); }
+.rz-badge--ok { background: rgba(74, 222, 128, 0.1); color: var(--ok-text); border-color: rgba(74, 222, 128, 0.25); }
+.rz-badge--warn { background: rgba(251, 191, 36, 0.1); color: var(--warn-text); border-color: rgba(251, 191, 36, 0.25); }
+/* The words use the text colour, the icon keeps the status colour. */
+.rz-badge--ok .rz-icon { color: var(--ok); }
+.rz-badge--warn .rz-icon { color: var(--warn); }
 .rz-badge--danger { background: var(--danger-bg); color: var(--danger-text); border-color: var(--danger-border); }
 .rz-dot { width: 8px; height: 8px; border-radius: var(--radius-full); background: var(--ok); animation: pulse 1.6s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity: .35; } }
@@ -231,7 +234,7 @@ h2 { margin: 0; font-family: var(--font-display); font-size: 24px; line-height: 
 
 /* ---- jobs page ---- */
 .jobs-layout { display: grid; grid-template-columns: minmax(340px, 440px) 1fr; gap: var(--space-6); align-items: start; }
-@media (max-width: 1099px) { .jobs-layout { grid-template-columns: 1fr; } }
+@media (max-width: 1099px) { .jobs-layout { grid-template-columns: minmax(0, 1fr); } }
 .job-list { display: flex; flex-direction: column; gap: var(--space-2\.5); }
 .job-row { display: flex; flex-direction: column; gap: var(--space-2); width: 100%; padding: var(--space-3\.5) var(--space-4);
   text-align: left; cursor: pointer; border-radius: var(--radius-xl); border: 1px solid var(--c-border); background: var(--c-panel); }
@@ -270,6 +273,9 @@ h2 { margin: 0; font-family: var(--font-display); font-size: 24px; line-height: 
 .file { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-2\.5) 0; border-top: 1px solid var(--c-border); }
 .file:first-child { border-top: 0; }
 .file__name { flex: 1; font-family: var(--font-mono); font-size: 14px; }
+/* A result's size and date stay on one line; its buttons go under them when there is no room. */
+#d-results .file { flex-wrap: wrap; }
+#d-results .file .caption { white-space: nowrap; }
 
 .log-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); margin-bottom: var(--space-2\.5); }
 .log { margin: 0; height: 440px; overflow: auto; padding: var(--space-3\.5) var(--space-4); border-radius: var(--radius-lg);

@@ -84,6 +84,13 @@ in one window.
 
 ## What's new
 
+### 2.9.4
+
+**Fixes from an audit of the screens.** The restart and idle number boxes show their values again. Tab moves through the
+window in the order you see it, the configuration list, option groups and GPU rows included. The Settings and Log tabs have
+a clear focus ring, and more fields and buttons have names for screen readers. Text on selected rows and red buttons is
+easier to read. Running instances are now called servers.
+
 ### 2.9.3
 
 **Speed fix from an audit.** The drive check before a start does less work when you have several configurations.

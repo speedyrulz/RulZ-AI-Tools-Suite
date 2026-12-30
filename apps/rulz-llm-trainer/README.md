@@ -156,7 +156,7 @@ nothing, and the training log says so.
 **Add to queue** on the Train page keeps a run with its settings and starts it by itself once nothing else
 uses the cards: no training, fit check, export or Task scores, and enough free memory, so it also waits for a model loaded
 in another program. The **Run queue** card on the Monitor page shows what is waiting and why. There you can change the
-order, remove runs, pause the queue or press **Start anyway** when only the free memory is in the way.
+order, remove runs (it asks first), pause the queue or press **Start anyway** when only the free memory is in the way.
 
 - After a restart of the app the queue is paused until you press **Continue**. It also pauses after a run that vanished
   without a message, after three failed runs in a row, and when you stop a run and choose to pause.
@@ -295,7 +295,7 @@ The defaults suit an 8B model on a 16 GB card. The Train and Data pages write th
 
 </details>
 
-A setting the trainer cannot use is refused, and the message names its key: an unknown key, a number that is not finite
+A setting the trainer cannot use is refused, and the message names its key (the WebUI names the field): an unknown key, a number that is not finite
 (`.nan`, `.inf`), or a fraction where a whole number is needed (`rank: 4.7`; `4.0` is read as 4). Only
 `train.max_grad_norm` may be `.inf`, which means no clipping.
 

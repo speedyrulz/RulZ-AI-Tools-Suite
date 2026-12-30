@@ -11,7 +11,7 @@ from nicegui import run, ui
 
 from ..runsettings import AUDIO_EXTS
 from .frame import ask, notify_error
-from .theme import button
+from .theme import button, named
 
 _WIN_HIDDEN = 0x2 | 0x4  # FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM
 _last_dir: Path | None = None
@@ -39,6 +39,13 @@ def list_folder(path: str | Path) -> dict:
                 continue
     folders.sort(key=str.lower)
     return {"folders": folders, "audio": audio}
+
+
+def audio_line(count: int) -> str:
+    """What the folder picker says about the folder it shows."""
+    if not count:
+        return "No audio files directly in this folder"
+    return f"{count} audio file{'' if count == 1 else 's'} in this folder"
 
 
 def _drive_letters() -> list[str]:
@@ -85,14 +92,14 @@ async def pick_folder(title: str = "Choose a folder", start: str | Path | None =
             ui.card().classes("rulz-card w-[820px] max-w-[96vw] h-[70vh] p-0 gap-0 column no-wrap"):
         with ui.row().classes("w-full items-center px-4 py-3 gap-2 no-wrap"):
             ui.icon("folder_open", size="sm").classes("rz-ic-dir")
-            ui.label(title).classes("text-lg font-semibold")
+            named(dialog, ui.label(title).classes("text-lg font-semibold"))
             ui.space()
             ui.button(icon="close", on_click=lambda: dialog.submit(None), color=None) \
                 .props('flat round dense aria-label="Close"').classes("rz-icon-btn").tooltip("Close")
         ui.separator()
         with ui.row().classes("w-full flex-1 no-wrap gap-0 overflow-hidden items-stretch min-h-0"):
             with ui.column().classes("w-40 p-2 gap-0 overflow-auto gt-xs"):
-                ui.label("Places").classes("text-xs uppercase rulz-muted px-2 pt-1")
+                ui.label("Places").classes("text-xs rulz-muted px-2 pt-1")
                 for label, icon, place in places:
                     ui.button(label, icon=icon, on_click=lambda p=place: go(Path(p)), color=None) \
                         .props("flat no-caps align=left dense").classes("w-full")
@@ -102,7 +109,7 @@ async def pick_folder(title: str = "Choose a folder", start: str | Path | None =
                     ui.button(icon="arrow_upward", on_click=lambda: go(cwd["path"].parent), color=None) \
                         .props('flat round dense aria-label="Parent folder"').classes("rz-icon-btn") \
                         .tooltip("Parent folder")
-                    path_input = ui.input().props("dense outlined").classes("flex-1 rulz-mono")
+                    path_input = ui.input().props('dense outlined aria-label="Folder path"').classes("flex-1 rulz-mono")
                     path_input.on("keydown.enter", lambda: go(Path(path_input.value.strip())) if (path_input.value or "").strip()
                                    else None)  # an empty field would mean the process's working folder
                     ui.button(icon="refresh", on_click=lambda: go(cwd["path"]), color=None) \
@@ -127,7 +134,7 @@ async def pick_folder(title: str = "Choose a folder", start: str | Path | None =
         cwd["path"] = path.expanduser()
         _last_dir = cwd["path"]
         path_input.value = str(cwd["path"])
-        status.set_text(f"{info['audio']} audio file(s) in this folder" if info["audio"] else "No audio files directly in this folder")
+        status.set_text(audio_line(info["audio"]))
         listing.clear()
         with listing:
             if not info["folders"]:

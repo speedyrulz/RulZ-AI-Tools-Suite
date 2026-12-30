@@ -455,14 +455,29 @@ async def build() -> None:
                                      value=group_select.value if group_select.value in view["groups"] else "")
             first = take_wanted() if (want["group"] or want["run"]) else {}
             names = group_names()
+            fresh = picks["a_run"].value is None and picks["b_run"].value is None  # nothing chosen yet
             for side in ("a", "b"):
                 sel = picks[side + "_run"]
                 pick = first.get(side) if first.get(side) in names else sel.value
                 sel.set_options(names, value=pick if pick in names else (names[0] if names else None))
                 fill_steps(side)
+            if fresh:
+                two_renders()
             view["quiet"] = False
             await choices_changed()
             await knockout_card.sync()
+
+        def two_renders() -> None:
+            """Start on two renders that can be compared: another step of the run, else another run."""
+            a, b = picks["a_run"].value, picks["b_run"].value
+            if a is None or (a, picks["a_step"].value) != (b, picks["b_step"].value):
+                return
+            steps = view["runs"][a]["steps"]
+            if len(steps) > 1:
+                picks["b_step"].set_value(steps[-2])
+            elif len(group_names()) > 1:
+                picks["b_run"].set_value(next(n for n in group_names() if n != a))
+                fill_steps("b")
 
         def group_names() -> list[str]:
             group = group_select.value or ""

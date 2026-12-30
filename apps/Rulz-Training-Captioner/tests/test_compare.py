@@ -275,7 +275,7 @@ def test_stop_button_cancels_and_marks_cells(boxes, fake):
 def test_no_endpoints_message_and_no_run(boxes, fake):
     d = make(boxes, fake, endpoints=())
     d.run()
-    assert not d.running and "not loaded" in d.message.text() and "Start Servers" in d.message.text()
+    assert not d.running and "not loaded" in d.message.text() and "Start servers" in d.message.text()
     assert all(c[0].text() == "Not run yet" for c in d.cells.values())
 
 

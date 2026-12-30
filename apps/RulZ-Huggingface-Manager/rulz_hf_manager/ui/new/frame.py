@@ -205,6 +205,7 @@ class NewFrame:
                 .props('type=button role=status aria-live=polite aria-label="Activity"') as card:
             self._run_title = ui.label('').classes('rz-run-title')
             self._run_bar = ui.linear_progress(value=0.0, show_value=False).props('rounded size=6px')
+            self._run_bar.props['aria-label'] = 'Progress of the running job'
             self._run_sub = ui.label('').classes('rz-run-sub')
         card.on('click', lambda _=None: self.open_activity())
         card.set_visibility(False)

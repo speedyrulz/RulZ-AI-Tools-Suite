@@ -196,7 +196,7 @@ def test_a_kit_fills_the_send_dialog_and_sends_nothing_by_itself(world):
         assert world.field(ui.input, 'Only files matching').value == '*.safetensors'
         assert world.field(ui.input, 'Skip files matching').value == 'vae/*'
         assert world.field(ui.expansion).value is True  # the filters are in sight
-        assert world.says('Setup kit: Comfy') and world.says('1 file(s)')
+        assert world.says('Setup kit: Comfy') and world.says('1 file')
         assert world.button('Send').enabled and not world.sent
         assert config.get().vast_layout == 'repo'  # opening a kit is not choosing a layout
         await world.press(world.button('Send'))
@@ -519,7 +519,7 @@ def test_an_unreadable_kit_is_mentioned_and_the_page_still_works(world):
 
     async def main():
         await world.open()
-        assert world.says('Good') and world.says('2 kit(s) cannot be read') and not world.says('From the future')
+        assert world.says('Good') and world.says('2 kits cannot be read') and not world.says('From the future')
         assert len(world.buttons('Send')) == 1
     asyncio.run(main())
 
@@ -951,7 +951,7 @@ def test_a_kit_with_a_damaged_place_is_neither_sent_nor_written_over(world):
 
     async def main():
         await world.open()
-        assert world.says('1 kit(s) cannot be read') and len(world.buttons('Send')) == 1
+        assert world.says('1 kit cannot be read') and len(world.buttons('Send')) == 1
     asyncio.run(main())
 
 
@@ -979,7 +979,7 @@ def test_save_as_kit_refuses_files_that_would_land_on_one_name(world):
 
     async def main():
         task = await world.send_plain(vast.Source('model', 'u/a'), vast.Source('model', 'u/b'))
-        await refused(world, task, '1 file(s) would get the same name (e.g. readme.md)')
+        await refused(world, task, '1 file would get the same name (e.g. readme.md)')
     asyncio.run(main())
 
 

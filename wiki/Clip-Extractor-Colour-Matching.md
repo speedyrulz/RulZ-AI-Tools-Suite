@@ -21,6 +21,8 @@ Fix a video with the wrong colour balance or lighting by matching a person's **s
 | Match contrast | Also matches how spread out the skin's brightness is. Untick to correct colour balance and exposure only. |
 | Strength | Blends between the original (0%) and the full correction (100%). At 0% there is nothing to apply, so Apply leaves the video uncorrected (and Lossless stays available). |
 
+With the keyboard, **Tab** to an image: the arrow keys make and move the sample box, **Shift+arrows** resize it and **Delete** removes it.
+
 A reference photo with its own colour profile (Display P3 from an iPhone, Adobe RGB) is converted to sRGB first, so its skin is compared as it looks rather than as duller numbers.
 
 The line under the images shows the average skin colour in the video, in the photo, and in the video after correction. If a box has too few skin-coloured pixels the app says so and falls back to every pixel in it.

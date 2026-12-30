@@ -263,27 +263,32 @@ def recommend(gpu_gb: float | None, songs: int, variant: str = "base", family: s
 # Form -> config
 # ----------------------------------------------------------------------------------------------------------------
 
+def _field(key: str) -> str:
+    """A form key as the Train page calls the field."""
+    return {"lr": "Learning rate", "grad_accum": "Gradient accumulation"}.get(key, key.replace("_", " "))
+
+
 def _int(form: dict, key: str) -> int:
     value = form.get(key)
     if isinstance(value, bool):
-        raise ValueError(f"{key.replace('_', ' ')} must be a whole number")
+        raise ValueError(f"{_field(key)} must be a whole number")
     try:
         number = float(value)
     except (TypeError, ValueError):
-        raise ValueError(f"{key.replace('_', ' ')} must be a whole number") from None
+        raise ValueError(f"{_field(key)} must be a whole number") from None
     if not math.isfinite(number) or number != int(number):
-        raise ValueError(f"{key.replace('_', ' ')} must be a whole number")
+        raise ValueError(f"{_field(key)} must be a whole number")
     return int(number)
 
 
 def _float(form: dict, key: str) -> float:
     value = form.get(key)
     if isinstance(value, bool):
-        raise ValueError(f"{key.replace('_', ' ')} must be a number")
+        raise ValueError(f"{_field(key)} must be a number")
     try:
         return float(value)
     except (TypeError, ValueError):
-        raise ValueError(f"{key.replace('_', ' ')} must be a number") from None
+        raise ValueError(f"{_field(key)} must be a number") from None
 
 
 def _optional_float(form: dict, key: str) -> float | None:
@@ -291,11 +296,11 @@ def _optional_float(form: dict, key: str) -> float | None:
     if value is None or (isinstance(value, str) and not value.strip()):
         return None
     if isinstance(value, bool):
-        raise ValueError(f"{key.replace('_', ' ')} must be a number")
+        raise ValueError(f"{_field(key)} must be a number")
     try:
         return float(value)
     except (TypeError, ValueError):
-        raise ValueError(f"{key.replace('_', ' ')} must be a number") from None
+        raise ValueError(f"{_field(key)} must be a number") from None
 
 
 def output_root_of(form: dict) -> Path:
@@ -724,11 +729,11 @@ def validate_config(cfg: dict) -> list[str]:
         loop = LoopConfig.from_dict({**(cfg.get("train") or {}), "output_dir": str(Path(cfg.get("output_dir") or ".") / "checkpoints")})
         check_loop_for_family(family, loop)
         if family == "stableaudio3" and loop.batch_size != 1:
-            raise ValueError("stableaudio3 trains with batch_size 1; raise grad_accum instead")
+            raise ValueError("stableaudio3 trains with batch_size 1; raise Gradient accumulation instead")
         if loop.steps < 1:
             errors.append("steps must be at least 1")
         if loop.lr <= 0:
-            errors.append("lr must be above 0")
+            errors.append("Learning rate must be above 0")
         if loop.warmup_steps < 0 or loop.warmup_steps > loop.steps:
             errors.append("warm-up must be between 0 and the number of steps")
         if loop.save_every < 0:
