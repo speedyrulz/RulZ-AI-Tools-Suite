@@ -322,3 +322,11 @@ def test_hints_inactive_tabs_and_the_long_status():
     assert ".q-field:not(.q-field--error) .q-field__bottom { color: var(--rz-muted); }" in CSS
     assert ".rz-tabs .q-tab--inactive { opacity: 1; }" in CSS
     assert ".rz-status.rz-wrap { white-space: normal;" in CSS
+
+
+async def test_the_logo_still_opens_a_new_tab_with_ctrl(app):  # noqa: F811
+    async with simulate() as user:
+        await user.open("/")
+        [brand] = [e for e in user.find(kind=ui.link).elements if "rz-brand" in e.classes]
+        [listener] = [e for e in brand._event_listeners.values() if e.type.startswith("click")]
+        assert "exact" in listener.to_dict()["modifiers"]  # Ctrl, Shift and the middle button stay the browser's

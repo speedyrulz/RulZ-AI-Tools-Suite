@@ -129,7 +129,8 @@ def frame(active: str = "") -> Iterator[PageLook]:
                 ui.element("img").props(f'src="{LOGO_DARK}" alt="RulZ"').classes("rz-logo rz-dark-only")
                 ui.element("img").props(f'src="{LOGO_LIGHT}" alt="RulZ"').classes("rz-logo rz-light-only")
                 ui.label("LLM TRAINER").classes("rz-wordmark gt-xs")
-            brand.on("click.prevent", lambda: look.go("/"))  # asks first on a page with unsaved changes
+            # asks first on a page with unsaved changes; Ctrl+click still opens a new tab
+            brand.on("click.exact.prevent", lambda: look.go("/"))
             ui.element("div").classes("w-3")
             for label, icon, target, key in PAGES:
                 btn = ui.button(label, icon=icon, on_click=lambda t=target: look.go(t), color=None) \
