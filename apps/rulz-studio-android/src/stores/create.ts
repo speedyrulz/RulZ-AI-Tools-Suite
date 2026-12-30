@@ -284,7 +284,8 @@ export const useCreate = create<CreateState>()((set, get) => {
             label: 'Undo',
             onClick: () => {
               // Another computer's form is on screen by now: leave it.
-              if (currentComputer()?.id !== computerId || !get().form) return
+              // So is a form that was changed since (see below).
+              if (currentComputer()?.id !== computerId || get().form !== r.form) return
               replaced = null
               const back = currentRecipe(prev.form.recipeId)
               if (back) loadFolders(back)
@@ -306,4 +307,11 @@ export const useCreate = create<CreateState>()((set, get) => {
       set({ ready: false, form: null, checks: null, submitting: false, note: null, memory: {} })
     }
   }
+})
+
+// Undo puts the whole form back, so it is no longer offered once something in the new one was changed.
+useCreate.subscribe((s) => {
+  if (!replaced || s.form === replaced.applied) return
+  replaced = null
+  toast.dismiss('undo-create')
 })

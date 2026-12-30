@@ -287,7 +287,8 @@ export const useVideo = create<VideoState>()((set, get) => {
             label: 'Undo',
             onClick: () => {
               // Another computer's form is on screen by now: leave it.
-              if (currentComputer()?.id !== computerId || !get().form) return
+              // So is a form that was changed since (see below).
+              if (currentComputer()?.id !== computerId || get().form !== r.form) return
               replaced = null
               set({ ...prev, checks: null })
               scheduleSave(prev.form)
@@ -308,3 +309,9 @@ export const useVideo = create<VideoState>()((set, get) => {
   }
 })
 
+// Undo puts the whole form back, so it is no longer offered once something in the new one was changed.
+useVideo.subscribe((s) => {
+  if (!replaced || s.form === replaced.applied) return
+  replaced = null
+  toast.dismiss('undo-video')
+})

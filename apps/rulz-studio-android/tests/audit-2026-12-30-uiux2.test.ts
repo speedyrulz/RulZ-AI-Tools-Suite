@@ -55,11 +55,13 @@ vi.mock('zustand', async () => {
 })
 const t = vi.hoisted(() => ({
   toasts: [] as { kind: string; text: string; opts?: any }[],
+  dismissed: [] as string[],
   invoke: null as unknown as (channel: string, ...args: any[]) => Promise<any>
 }))
 vi.mock('sonner', () => {
   const add = (kind: string) => (text: string, opts?: any): void => void t.toasts.push({ kind, text, opts })
-  return { toast: Object.assign(add('plain'), { error: add('error'), success: add('success'), info: add('info'), warning: add('warning') }) }
+  const dismiss = (id: string): void => void t.dismissed.push(id)
+  return { toast: Object.assign(add('plain'), { dismiss, error: add('error'), success: add('success'), info: add('info'), warning: add('warning') }) }
 })
 vi.mock('../src/lib/remote', () => ({
   link: { invoke: (channel: string, ...args: any[]) => t.invoke(channel, ...args), on: () => () => undefined, onState: () => () => undefined, retryNow: () => undefined, check: async () => undefined }
@@ -413,6 +415,18 @@ describe('R1: Use these settings', () => {
     expect(useCreate.getState().form!.values.prompt).toBe('edited afterwards')
   })
 
+  it('takes Undo away once the form is changed: it would lose that change', () => {
+    useCreate.setState({ form: typed(), ready: true, runCheck: async () => null } as any)
+    useCreate.getState().applyItem(item())
+    t.dismissed.length = 0
+    useCreate.setState({ note: null })
+    expect(t.dismissed).toEqual([])
+    useCreate.getState().setValue('prompt', 'edited afterwards')
+    expect(t.dismissed).toEqual(['undo-create'])
+    undo().opts.action.onClick() // pressed while it fades away
+    expect(useCreate.getState().form!.values.prompt).toBe('edited afterwards')
+  })
+
   it('leaves another computer alone', () => {
     useCreate.setState({ form: typed(), ready: true, runCheck: async () => null } as any)
     useCreate.getState().applyItem(item())
@@ -434,6 +448,13 @@ describe('R1: Use these settings', () => {
     undo().opts.action.onClick()
     expect(useVideo.getState().form!.prompt).toBe('typed, not run yet')
     expect(useVideo.getState().referencePreview).toBe('data:x')
+
+    useVideo.getState().applyItem(clip)
+    t.dismissed.length = 0
+    useVideo.setState({ form: { ...useVideo.getState().form!, prompt: 'edited afterwards' } })
+    expect(t.dismissed).toEqual(['undo-video'])
+    undo().opts.action.onClick()
+    expect(useVideo.getState().form!.prompt).toBe('edited afterwards')
   })
 })
 
