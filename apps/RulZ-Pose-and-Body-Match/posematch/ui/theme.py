@@ -614,7 +614,7 @@ QSlider::sub-page:horizontal { background: $accent; border-radius: 3px; }
 QSlider::handle:horizontal { background: $accent_fg; border: 2px solid $accent; width: ${thumb}px; height: ${thumb}px;
     margin: ${thumb_margin}px 0; border-radius: ${thumb_radius}px; }
 QSlider::handle:horizontal:hover { border-color: $accent_hover; }
-QSlider::handle:horizontal:focus { border-color: $text; }
+QSlider::handle:horizontal:focus { background: $accent; border: 2px solid $accent_fg; }
 QSlider::groove:horizontal:disabled { background: $off_border; }
 
 QListView, QListWidget { background: transparent; border: none; outline: 0; color: $text; }
@@ -625,6 +625,11 @@ QTableWidget:focus { border: 1px solid $border_strong; }
 QHeaderView::section { background: $panel_2; color: $muted; border: none; border-bottom: 1px solid $border;
     padding: 6px 10px; }
 QWidget#sourceList { background: $panel; border: 1px solid $border; border-radius: ${radius_lg}px; }
+QWidget#sourceList:focus { border: 1px solid $border_strong; }
+QListView#resultsGrid { border: 1px solid transparent; }
+QListView#resultsGrid:focus { border-color: $border_strong; }
+QScrollArea#sideScroll { border: 2px solid transparent; }
+QScrollArea#sideScroll:focus { border-color: $accent; }
 
 QScrollArea { border: none; background: transparent; }
 QScrollBar:vertical { background: transparent; width: 12px; margin: 0; }

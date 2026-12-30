@@ -314,6 +314,7 @@ click **Batch**.
 - Every match starts picked. Click one to leave it out, or double-click it to compare.
 - **Save picks** names each copy after its input, the match's number and the reference. Nothing is overwritten.
 - **Stop** keeps the finished rows. Closing the Batch window does not stop the batch.
+- Closing the app during a batch asks first: it stops the batch, and matches you have not saved are lost.
 - Analysing, clearing saved results and changing libraries are off until the batch ends.
 
 </details>

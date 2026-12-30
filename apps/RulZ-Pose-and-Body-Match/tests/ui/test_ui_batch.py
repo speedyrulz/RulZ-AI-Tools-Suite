@@ -507,8 +507,9 @@ def test_closing_the_app_stops_it_at_once(qapp, ready, tmp_path):
     engine.step(1)
     pump(qapp, engine.waiting_for(2), what="the second image")
     engine.step(10)
+    assert not window.close()  # it asks first (2026-12-30): the unsaved matches would be lost
     start = time.monotonic()
-    window.close()
+    window.quit_dialog.confirm_button.click()
     assert time.monotonic() - start < 5
     assert not batch.isVisible() and not window.host._engine_thread.is_alive()
     rows = [item.row for item in batch.list.batch.items]

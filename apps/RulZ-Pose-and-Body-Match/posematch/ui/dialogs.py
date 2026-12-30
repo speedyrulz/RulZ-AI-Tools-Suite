@@ -138,6 +138,9 @@ class LibraryDialog(BaseDialog):
         self.name_edit = QLineEdit(name or "")
         self.name_edit.setPlaceholderText("Library name")
         self.name_edit.setReadOnly(bool(name))
+        self.name_edit.setAccessibleName("Name")
+        if name:
+            self.name_edit.setFocusPolicy(Qt.FocusPolicy.NoFocus)  # it cannot be changed here
         self.body.addWidget(Label("Name", "caption", "faint"))
         self.body.addWidget(self.name_edit)
 
@@ -145,6 +148,9 @@ class LibraryDialog(BaseDialog):
         self.path_list = QListWidget()
         self.path_list.setObjectName("sourceList")
         self.path_list.setMinimumHeight(110)
+        self.path_list.setAccessibleName("Folders and files")
+        self.path_list.setTextElideMode(Qt.TextElideMode.ElideMiddle)
+        self.path_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.body.addWidget(self.path_list)
 
         pick = QHBoxLayout()
@@ -176,6 +182,8 @@ class LibraryDialog(BaseDialog):
         self.add_folder_button.clicked.connect(self.pick_folder)
         self.add_files_button.clicked.connect(self.pick_files)
         self.remove_button.clicked.connect(self.remove_selected)
+        if name:
+            self.add_folder_button.setFocus()
 
     def paths(self) -> list[str]:
         return [self.path_list.item(i).text() for i in range(self.path_list.count())]
@@ -198,6 +206,7 @@ class LibraryDialog(BaseDialog):
         if absolute not in listed:
             listed.add(absolute)
             self.path_list.addItem(absolute)
+            self.path_list.item(self.path_list.count() - 1).setToolTip(absolute)
         self.show_error("")
         return True
 
@@ -394,6 +403,7 @@ class SettingsDialog(BaseDialog):
         self._closed = False  # a lookup that answers after the dialog closed is dropped
         self.body.addWidget(Label("Engine", "caption", "faint"))
         self.engine_combo = QComboBox()
+        self.engine_combo.setAccessibleName("Engine")
         for name, label, _gpu in ENGINES:
             self.engine_combo.addItem(label, name)
         if self.engine_combo.findData(run["engine"]) < 0:
@@ -403,6 +413,7 @@ class SettingsDialog(BaseDialog):
 
         self.body.addWidget(Label("Graphics card", "caption", "faint"))
         self.card_combo = QComboBox()
+        self.card_combo.setAccessibleName("Graphics card")
         self.body.addWidget(self.card_combo)
         self.card_note = Label("", "caption", "warn-text")
         self.card_note.setWordWrap(True)
@@ -411,6 +422,7 @@ class SettingsDialog(BaseDialog):
 
         self.body.addWidget(Label("Unload the engine after this many idle minutes", "caption", "faint"))
         self.idle_spin = QSpinBox()
+        self.idle_spin.setAccessibleName("Unload the engine after this many idle minutes")
         self.idle_spin.setRange(1, 1440)
         self.idle_spin.setValue(int(run["idle_minutes"]))
         self.idle_spin.setButtonSymbols(QSpinBox.ButtonSymbols.UpDownArrows)  # zero-width buttons in the style sheet; NoButtons squeezes the editor
@@ -418,6 +430,7 @@ class SettingsDialog(BaseDialog):
 
         self.body.addWidget(Label("Theme", "caption", "faint"))
         self.theme_combo = QComboBox()
+        self.theme_combo.setAccessibleName("Theme")
         for mode in THEMES:
             self.theme_combo.addItem(mode.capitalize(), mode)
         self.theme_combo.setCurrentIndex(self.theme_combo.findData(run["theme"]))
