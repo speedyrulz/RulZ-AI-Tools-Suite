@@ -1,9 +1,9 @@
 # SaladCloud as a second cloud for RulZ AI Trainer (plan)
 
-Status: plan, not built. The phase 0 trial showed that **a container that exits is started again, so it cannot end its
+Status: **phases 0 and 1 are done; phase 2 (image and connection) is built, but its test on a real machine is still to be
+run** ("Phase 2 as built"). Nothing of it can be chosen in the app. The phase 0 trial showed that **a container that exits is started again, so it cannot end its
 own billing**, but that **SaladCloud's own schedule can end it with the PC off**. The owner said go on 2026-12-26
-(Owner decisions, 5); phase 1 is built. (See "Phase 0 answers so far" and
-[`saladcloud-handoff.md`](saladcloud-handoff.md)). Facts about SaladCloud come from its docs and API spec
+(Owner decisions, 5). (See "Phase 0 answers so far" and [`saladcloud-handoff.md`](saladcloud-handoff.md)). Facts about SaladCloud come from its docs and API spec
 (docs.salad.com) read on 2026-12-24, unless they are marked as answers of the trial.
 
 ## Goal
@@ -47,8 +47,9 @@ never make a vast.ai machine look gone, and an unpinned vast.ai run must never g
 - What differs is asked as a property (`disk_survives_stop`, `can_move`, `has_offers`, `has_portal`), never by provider
   name. This comes in phase 3, with the first provider that answers differently, together with rule 6.
 
-Left for phases 2 and 3: names built with `str(id)` in `rulz_remote.py` (`known_hosts_<id>`) and `jobs_vast_test.py` (a colon
-cannot be in a Windows file name); plain `sorted()` over ids in `rulz_send.py`; `--instance` options that take only numbers.
+Left for phase 3: names built with `str(id)` in `jobs_vast_test.py` (a colon cannot be in a Windows file name); plain
+`sorted()` over ids in `rulz_send.py`; the `--instance` options of the tools other than `rulz_remote.py`, which take only
+numbers.
 To settle in phase 3: the page has to merge two Fleets and run two loops; the shared downloads folder and its move; ids in
 `job.json` (a whole number today), the ledger and the render helper's files.
 
@@ -72,8 +73,10 @@ which Phase 0 tests. Fallback, in order: a wrapper that frames stdout, stderr an
 `Dockerfile.salad`: CUDA 12.8 PyTorch base, `/venv/main`, `/workspace/RulzTrainer`, supervisor and sshd, so the agent
 finds what it expects. The WebUI has to run, because its queue thread starts the runs; it listens on localhost only and
 no Container Gateway is opened. No models, keys or datasets in the image. CI builds it on each trainer release and
-tags it with the version; groups use that exact tag. At boot it checks driver, CUDA and free disk, and asks for another
-node (metadata service `reallocate`) when they do not fit, with a limit on tries.
+tags it with the version; groups use that exact tag. At boot it checks driver, CUDA and free disk and reports what does not
+fit. It does not ask for another node by itself (metadata service `reallocate`), as the first plan had it: every try bills,
+a limit on tries cannot be kept on a disk that goes with the node, and SaladCloud warns against containers that reject node
+after node. The PC decides (phase 3).
 
 ### 5. Creating a group and money
 - Create with `autostart_policy: false` and a unique name `rulz-trainer-<8 hex>`, read it back, then start. Creating
@@ -168,6 +171,23 @@ measured, so speeds are examples. Still open: question 3 for RTX 40 and 50, and 
 - **Stop:** no instance was left within 1 second. The next start gave another instance on another machine, so the disk
   is gone (question 6).
 
+### Phase 2 as built
+- **Image:** `Dockerfile.salad`, `ghcr.io/speedyrulz/rulz-trainer-salad:<version>`, 5.2 GB to download (vast.ai's base image
+  alone is 12.2 GB). `scripts/salad/boot.py` is its first process: it makes the host keys, lets in only the key in
+  `RULZ_PUBKEY`, checks the machine beside that, writes `/run/rulz/boot.json` and becomes supervisor, which runs the WebUI.
+  `.github/workflows/trainer-salad-image.yml` builds it and tries it without a GPU (`scripts/salad/smoke_test.py`), and
+  publishes it with each release.
+- **Connection:** `scripts/vast/rulz_salad.py` finds the machine of a group that was started by hand, compares its host key
+  with SaladCloud's fingerprint (a difference ends it) and builds the nested ssh command. It only reads from the API.
+  `rulz_remote.py --instance salad:<group name>` then works as for vast.ai: `status`, `push`, `start`, `log`, `pull` and
+  the rest. When the group got another machine, the command stops and says so: the new disk is empty.
+- **Apart from vast.ai's:** connections, host keys and downloads are in `~/.rulz_salad`, never in `~/.rulz_vast`.
+- **Checked so far:** the image in Docker, and the whole way (upload, start, log, download) through a stand-in for
+  SaladCloud's ssh on Linux. **Not on SaladCloud, not on a GPU.**
+- **Still to run, paid, by the owner:** `python scripts/salad_trial.py app --gpu "RTX 3090 (24 GB)" --spend`. It uses the
+  published image, trains MOSS-Image for 20 steps, compares the downloaded files and stops the group. SaladCloud's own
+  schedule is set before the start as a second stop. It also measures how long our image takes to start.
+
 ## Tests
 Fakes only, as for vast.ai: lost create answer, name conflict, no credits, quota, 429, price change, allocation change in
 every send step, state cut off mid-download, failed final download before a stop, move limit, spending limit, key never
@@ -185,11 +205,12 @@ review on the PC.
   GPU list.
 
 ## Owner decisions
-1. Image registry: public on GHCR (recommended: no registry login in each group) or private?
-2. Final download keeps failing: stop after 2 hours (recommended), or keep billing until the user acts?
-3. Default priority: High (recommended: not displaced by other customers, though the node can still go offline), or a
-   cheaper one?
-4. Is it acceptable that version 1 needs the PC on for recovery (recommended), or should phase 5 come first?
+1. **Decided 2026-12-30: public**, on GHCR, so a group needs no registry login. GitHub makes a new package private; the owner
+   changes that once, on the package's page.
+2. **Decided 2026-12-30: stop after 2 hours** when the final download keeps failing. What was not downloaded is then lost.
+3. **Decided 2026-12-30: High** is the default priority: not displaced by other customers, though the node can still go
+   offline.
+4. **Decided 2026-12-30: yes**, version 1 may need the PC on for recovery.
 5. **Decided 2026-12-26: go, with the schedule.** An exit does not end the billing. If the PC goes off during a run, something else has to stop it:
    - **Go, with Salad's scheduled scaling (recommended: the trial proved it once).** The group gets a schedule on Salad's
      side that sets it to 0 replicas, and the PC moves the time forward while it is on. The spending limit stays in the

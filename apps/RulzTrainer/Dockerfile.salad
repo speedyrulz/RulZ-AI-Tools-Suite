@@ -1,0 +1,48 @@
+# RulZ AI Trainer's image for SaladCloud (docs/saladcloud-plan.md, phase 2). Built, tested and published by
+# .github/workflows/trainer-salad-image.yml as ghcr.io/speedyrulz/rulz-trainer-salad:<version>. By hand:
+#
+#   docker build -f Dockerfile.salad -t rulz-trainer-salad .
+#   python scripts/salad/smoke_test.py rulz-trainer-salad
+#
+# It is public: no models, keys, datasets or settings go in (Dockerfile.salad.dockerignore), and the ssh host keys are made
+# at boot. Nothing is installed at boot: a SaladCloud node could once not download an Ubuntu package.
+#
+# Not vast.ai's image (Dockerfile): that is 12 GB to download against 4.3, and here every start is a download. This base
+# is the one the trial of 2026-12-26 ran on RTX 30 cards. CUDA 12.8: RTX 30, 40 and 50 with driver 570 or newer.
+FROM pytorch/pytorch:2.11.0-cuda12.8-cudnn9-runtime
+
+LABEL org.opencontainers.image.source=https://github.com/speedyrulz/RulZ-AI-Tools-Suite \
+      org.opencontainers.image.description="RulZ AI Trainer for a SaladCloud container group"
+
+ENV DEBIAN_FRONTEND=noninteractive PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1
+
+# libgl1, libegl1, libgles2 and libglib2.0: OpenCV and MediaPipe.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends openssh-server supervisor git unzip ca-certificates curl procps \
+       python3-venv libgl1 libegl1 libgles2 libglib2.0-0t64 \
+    && rm -rf /var/lib/apt/lists/* /etc/ssh/ssh_host_*
+
+# The packages before the code: this layer stays the same, and stays in SaladCloud's cache, until requirements.txt or the
+# installer changes. The base's torch is seen through --system-site-packages. uv does not look there and would install a
+# second torch from PyPI, now or in a later `update`, so it goes.
+COPY requirements.txt install.sh /opt/rulz-setup/
+COPY scripts/torch_index.py scripts/fix_onnxruntime.py /opt/rulz-setup/scripts/
+RUN rm -f /usr/local/bin/uv /usr/local/bin/uvx \
+    && python3 -m venv --system-site-packages /venv/main \
+    && . /venv/main/bin/activate && bash /opt/rulz-setup/install.sh system
+
+# Where the agent (scripts/vast/rulz_agent.py) looks for them on vast.ai's images. rulztrainer.sh sources three helper
+# scripts of those images; here supervisor hands the container's variables on by itself and there is no portal.
+COPY . /workspace/RulzTrainer
+RUN cd /workspace/RulzTrainer && mkdir -p datasets models output /opt/supervisor-scripts/utils \
+    && touch /opt/supervisor-scripts/utils/logging.sh /opt/supervisor-scripts/utils/environment.sh \
+             /opt/supervisor-scripts/utils/exit_portal.sh \
+    && install -m 0755 scripts/vast/rulztrainer.sh /opt/supervisor-scripts/rulztrainer.sh \
+    && install -m 0644 scripts/vast/rulztrainer.conf /etc/supervisor/conf.d/rulztrainer.conf \
+    && install -m 0644 scripts/salad/sshd.conf /etc/ssh/sshd_config.d/00-rulz.conf
+
+ENV WORKSPACE=/workspace \
+    PATH=/venv/main/bin:/usr/local/nvidia/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/lib/wsl/lib
+WORKDIR /workspace/RulzTrainer
+# No EXPOSE: the WebUI listens on localhost only, and sshd runs only behind SaladCloud's own ssh (sshd -i).
+CMD ["/usr/bin/python3", "/workspace/RulzTrainer/scripts/salad/boot.py"]

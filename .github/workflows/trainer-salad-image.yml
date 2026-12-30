@@ -1,0 +1,84 @@
+name: Trainer image for SaladCloud
+
+# Builds apps/RulzTrainer/Dockerfile.salad and tries it (scripts/salad/smoke_test.py: no GPU). A pull request that changes
+# what the image is made of only does that. A release of RulZ AI Trainer also publishes it as
+# ghcr.io/speedyrulz/rulz-trainer-salad:<version>, and :latest, which only the next build reads as its cache: a
+# SaladCloud group names a version. auto-tag.yml starts this on the release's tag.
+#
+# GitHub makes a new package private. The owner sets it to public once, on the package's page (Package settings, Change
+# visibility); every later version is public too.
+
+on:
+  push:
+    tags: ['rulz-trainer-v*']
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/trainer-salad-image.yml'
+      - 'apps/RulzTrainer/Dockerfile.salad*'
+      - 'apps/RulzTrainer/scripts/salad/**'
+      - 'apps/RulzTrainer/scripts/vast/rulz_salad.py'
+      - 'apps/RulzTrainer/scripts/vast/rulztrainer.*'
+      - 'apps/RulzTrainer/requirements.txt'
+      - 'apps/RulzTrainer/install.sh'
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: trainer-salad-image-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  IMAGE: ghcr.io/speedyrulz/rulz-trainer-salad
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: apps/RulzTrainer
+    steps:
+      - uses: actions/checkout@v4
+      - name: Sign in to the registry
+        env:
+          TOKEN: ${{ github.token }}
+        run: echo "$TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+      # Nothing is published from a branch, nor a version twice: a group that names a version always gets the same image.
+      - name: Is there something to publish?
+        id: publish
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' pyproject.toml)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_REF" != refs/tags/rulz-trainer-v* ]]; then echo "publish=no" >> "$GITHUB_OUTPUT"; exit 0; fi
+          if [[ "$GITHUB_REF" != "refs/tags/rulz-trainer-v$version" ]]; then
+            echo "::error::The tag is ${GITHUB_REF#refs/tags/}, but the code is version $version."; exit 1
+          fi
+          if docker buildx imagetools inspect "$IMAGE:$version" > /dev/null 2>&1; then
+            echo "$IMAGE:$version is published already."; echo "publish=no" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          echo "publish=yes" >> "$GITHUB_OUTPUT"
+      # The image is about 14 GB unpacked, and is there twice (in the builder's cache and in docker).
+      - name: Make room
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
+      # The layer with the packages comes from the last release while requirements.txt and the installer stay the same, so
+      # a new version adds only the layer with the code, for the registry and for SaladCloud's nodes alike.
+      - name: Build
+        run: |
+          docker buildx create --use --driver docker-container
+          docker buildx build -f Dockerfile.salad -t smoke:test --load --provenance=false \
+            --cache-from "type=registry,ref=$IMAGE:latest" --cache-to type=inline .
+      - name: Try it
+        run: python3 scripts/salad/smoke_test.py smoke:test
+      - name: Publish
+        if: steps.publish.outputs.publish == 'yes'
+        env:
+          VERSION: ${{ steps.publish.outputs.version }}
+        run: |
+          docker buildx build -f Dockerfile.salad -t "$IMAGE:$VERSION" -t "$IMAGE:latest" --push --provenance=false \
+            --cache-from "type=registry,ref=$IMAGE:latest" --cache-to type=inline .
+          echo "Published \`$IMAGE:$VERSION\`" >> "$GITHUB_STEP_SUMMARY"

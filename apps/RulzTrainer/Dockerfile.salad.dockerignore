@@ -1,0 +1,25 @@
+# What stays out of the public SaladCloud image: all of .dockerignore (tests/test_salad_image.py compares them), and what
+# a rented machine does not run. .dockerignore also hides .git, so `update` makes its own, as for the vast.ai image.
+venv/
+models/
+output/
+datasets/
+__pycache__/
+*.pyc
+*.safetensors
+.cache/
+.git/
+# this PC's settings and drafts: the settings hold secret webhook addresses
+.rulz_settings*
+.webui_*
+defaulttest1/
+presettest1/
+# env files and keys somebody may have put here
+.env*
+*.pem
+id_*
+# not run on a rented machine
+tests/
+web/node_modules/
+web/src/
+Dockerfile*

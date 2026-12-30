@@ -6,3 +6,5 @@
 *.md text eol=lf
 Dockerfile text eol=lf
 web/dist/** -text
+Dockerfile.salad text eol=lf
+*.conf text eol=lf
