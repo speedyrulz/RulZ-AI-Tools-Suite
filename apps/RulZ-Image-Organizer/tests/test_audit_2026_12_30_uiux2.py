@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (QAbstractButton, QApplication, QPushButton, QSlid
 from rulz.db import Face
 from rulz.ui import thumbs
 from rulz.ui import dialogs, theme
+from rulz.ui.viewer import _breakable, _unbroken
 from test_duplicates_find import SAME, Lib
 from test_undo_gui import _library, _wait, window  # noqa: F401 - the fixture
 
@@ -288,6 +289,12 @@ def test_the_info_panel_wraps_a_long_path_and_copies_the_real_one(qapp, window, 
     QTest.keyClick(v.details, Qt.Key_C, Qt.ControlModifier)
     copied = QApplication.clipboard().text()
     assert str(deep) in copied and "\u200b" not in copied
+
+
+def test_a_zero_width_space_in_a_name_is_copied_with_it():
+    zw = chr(0x200B)
+    for name in (f"a{zw}b.jpg", f"dir_{zw}x", zw + "x" * 45 + zw, f"{zw}{zw}", "C:/plain/" + "y" * 50 + ".jpg"):
+        assert _unbroken(_breakable(name)) == name
 
 
 # ---- M1: a photo that can't be opened ------------------------------------------------------------------------------

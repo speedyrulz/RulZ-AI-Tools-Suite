@@ -730,9 +730,15 @@ ZW = "\u200b"  # a place where a line may break, drawn as nothing
 
 
 def _breakable(text: str) -> str:
-    """A path with places to break it: it has no spaces, and ran past the edge of what shows it."""
+    """A path with places to break it: it has no spaces, and ran past the edge of what shows it. A name can hold a ZW
+    of its own (rare): that one is doubled, so ``_unbroken`` can tell it from a place to break."""
+    text = text.replace(ZW, ZW * 2)
     text = re.sub(r"([\\/_.])", "\\1" + ZW, text)
     return re.sub("([^ \\\\/_.\\-\u200b]{20})(?=[^ ])", "\\1" + ZW, text)
+
+
+def _unbroken(text: str) -> str:
+    return re.sub(ZW + "+", lambda m: ZW * (len(m[0]) // 2), text)
 
 
 class _DetailsLabel(QLabel):
@@ -740,14 +746,14 @@ class _DetailsLabel(QLabel):
     of the marks that allow it."""
 
     def text(self) -> str:
-        return super().text().replace(ZW, "")
+        return _unbroken(super().text())
 
     def _select_all(self) -> None:
         shown = QTextDocumentFragment.fromHtml(super().text()).toPlainText()
         self.setSelection(0, len(shown))
 
     def _copy(self) -> None:
-        picked = self.selectedText().replace(ZW, "").replace("\u2028", "\n").replace("\u2029", "\n")
+        picked = _unbroken(self.selectedText()).replace("\u2028", "\n").replace("\u2029", "\n")
         QApplication.clipboard().setText(picked.replace("\xa0", " "))
 
     def keyPressEvent(self, e):
