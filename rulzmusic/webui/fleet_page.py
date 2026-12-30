@@ -1815,7 +1815,7 @@ def build_fleet_page(kit: Any = None, services: Any = None) -> None:
                     ui.label(text).classes("rz-hint").mark("fleet-plan-change")
             refused = planned.get("refused")
             if refused:
-                ui.label(str(refused)).classes("rz-banner error w-full").mark("fleet-plan-refused")
+                ui.label(runconfig.plain_keys(refused)).classes("rz-banner error w-full").mark("fleet-plan-refused")
 
     def read_queue_source() -> tuple[dict, str, dict | None]:
         """Return `(config_dict, job_name, optional_race_from_source)` for the chosen source."""
@@ -1892,7 +1892,7 @@ def build_fleet_page(kit: Any = None, services: Any = None) -> None:
                     job, raw_config, race_setting, raw_race_values, output_root_path(), kit=kit, services=services
                 )
             except Exception as e:  # noqa: BLE001
-                ui.notify(vastui.sentence(e), type="warning", multi_line=True)
+                ui.notify(runconfig.plain_keys(vastui.sentence(e)), type="warning", multi_line=True)
                 return
             early_race_info = {
                 "name": job,
@@ -1905,7 +1905,7 @@ def build_fleet_page(kit: Any = None, services: Any = None) -> None:
             try:
                 planned = await run.io_bound(plan_for_queue, raw_config, kit.root, early_race_info, kit, services)
             except Exception as e:  # noqa: BLE001
-                ui.notify(vastui.sentence(e), type="warning", multi_line=True)
+                ui.notify(runconfig.plain_keys(vastui.sentence(e)), type="warning", multi_line=True)
                 return
             if is_race and bool(q_split.value) and early_race_info:
                 # GPU check 0.9.0: the planner words a whole race ("one after another on this instance"); a split
@@ -1919,7 +1919,7 @@ def build_fleet_page(kit: Any = None, services: Any = None) -> None:
                     for c in (planned.get("changes") or [])])
             render_plan_feedback(planned)
             if planned.get("refused"):
-                ui.notify(str(planned["refused"]), type="warning", multi_line=True)
+                ui.notify(runconfig.plain_keys(planned["refused"]), type="warning", multi_line=True)
                 return
 
             instance_config = copy.deepcopy(planned.get("config") or raw_config)
@@ -1943,7 +1943,7 @@ def build_fleet_page(kit: Any = None, services: Any = None) -> None:
                         services=services,
                     )
                 except Exception as e:  # noqa: BLE001
-                    ui.notify(vastui.sentence(e), type="warning", multi_line=True)
+                    ui.notify(runconfig.plain_keys(vastui.sentence(e)), type="warning", multi_line=True)
                     return
                 split_bool = bool(q_split.value)
 

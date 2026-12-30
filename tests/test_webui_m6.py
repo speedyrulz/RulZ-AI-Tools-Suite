@@ -298,12 +298,12 @@ def test_runconfig_stableaudio3_keys_and_license_gate(tmp_path, env, variant, ma
     ({"adapter": "lora-xs"}, "adapter"),
     ({"rank": 0}, "rank"),
     ({"alpha": 0}, "alpha"),
-    ({"max_seconds": 0}, "max_seconds"),
+    ({"max_seconds": 0}, "Crop length"),
     ({"variant": "small-music-base", "max_seconds": 121.0}, "120.7"),
     ({"variant": "small-sfx-base", "max_seconds": 200.0}, "120.7"),
     ({"variant": "medium-base", "max_seconds": 381.0}, "380.4"),
-    ({"audio_source": "vocals"}, "audio_source"),
-    ({"loudness_lufs": -1.0}, "loudness_lufs"),
+    ({"audio_source": "vocals"}, "Train on"),
+    ({"loudness_lufs": -1.0}, "Loudness target"),
     ({"license_accepted": "yes"}, "license_accepted"),
 ])
 def test_runconfig_stableaudio3_rejects_invalid_fields(tmp_path, over, needle):

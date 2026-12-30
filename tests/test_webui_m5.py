@@ -168,13 +168,13 @@ def test_runconfig_maps_and_validates_all_m5_model_combinations(tmp_path, varian
     ({"adapter": "oft"}, "adapter"),
     ({"adapter": ""}, "adapter"),
     ({"dora": "yes"}, "dora"),
-    ({"lokr_factor": 0}, "lokr_factor"),
-    ({"lokr_factor": -4}, "lokr_factor"),
+    ({"lokr_factor": 0}, "lokr factor"),
+    ({"lokr_factor": -4}, "lokr factor"),
     ({"lokr_factor": 2.5}, "lokr factor"),
     ({"lokr_factor": "bad"}, "lokr factor"),
     ({"lokr_factor": True}, "lokr factor"),
-    ({"base_precision": "fp16"}, "base_precision"),
-    ({"base_precision": "fp4"}, "base_precision"),
+    ({"base_precision": "fp16"}, "base weights"),
+    ({"base_precision": "fp4"}, "base weights"),
 ])
 def test_runconfig_rejects_invalid_m5_fields(tmp_path, over, needle):
     errors, _ = rc.validate(make_form(tmp_path, **over))
