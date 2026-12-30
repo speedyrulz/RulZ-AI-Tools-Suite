@@ -38,6 +38,7 @@ DEFAULT_RUNS = 1
 FILE_NAME = "sensitivity.json"
 _KEYS = ("enabled", "granularity", "steps", "runs")
 _MAX_ERROR_NOTES = 20
+SAY_EVERY_S = 10  # a line about how far the test is, at most this often
 
 
 # --- configuration --------------------------------------------------------------------------------
@@ -476,6 +477,7 @@ class SensitivityTest(SampledCalls):
 
     def __init__(self, cfg: dict, layers, total_steps: int, cal_dir=None):
         super().__init__(cfg, total_steps)
+        self.said = time.perf_counter()  # when the last line about how far it is was printed
         self.layers = list(layers)
         self.targets = targets_for(self.layers, cfg["granularity"])
         self.formats = list(cfg["formats"])
@@ -572,11 +574,18 @@ class SensitivityTest(SampledCalls):
         except Exception as e:
             self.note(f"the noise floor could not be measured at step {step}: {type(e).__name__}: {str(e)[:300]}")
         first_step = self.measured == 0
+        per_step = sum(len(f) for f in self.target_fmts.values())
+        begun = self.measured * per_step
         first_rels: list = []  # every fired evaluation of the first measured step
         for name, layer_names in self.targets.items():
             fmts = self.target_fmts[name]
             if not fmts:
                 continue
+            if time.perf_counter() - self.said >= SAY_EVERY_S:
+                self.said = time.perf_counter()
+                print(f"[mqo] step: testing {begun}/{max(begun, per_step * self.cfg['steps'] * self.cfg['runs'])} evaluations",
+                      flush=True)
+            begun += len(fmts)
             group = self.groups[name]
             weights = None
             try:

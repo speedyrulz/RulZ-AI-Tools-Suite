@@ -1,7 +1,7 @@
 """Command line: ``python -m mqo <command> ...``.
 
 Commands: ``inspect``, ``calibrate``, ``measure``, ``build``, ``verify``, ``run``, ``depth``, ``blocks``,
-``check-sources``, ``app``.
+``check-sources``, ``own-stop``, ``app``.
 Paths inside a job.json are relative to the job file.
 """
 
@@ -144,8 +144,21 @@ def cmd_run(args) -> int:
     from . import pipeline
 
     job, job_dir = _load(args)
+    target = pipeline.target_of(job)
+    expected = os.environ.get("MQO_EXPECT_INSTANCE")  # the app started this job for that instance, and for nothing else
+    if expected is not None:
+        chosen = (job.get("vast") or {}).get("instance_id") if target == "instance" else None
+        if args.force_local or chosen is None or isinstance(chosen, bool) or str(chosen) != expected.strip():
+            raise ValueError(f"the job file was changed after this job was started for your instance {expected}, "
+                             "so it was not run. Start it again.")
     out_dir = pipeline.run_dir_for(job, job_dir)
-    if job.get("target") == "vast" and not args.force_local:
+    if target == "instance" and not args.force_local:
+        from .remote.own import run_own  # lazy, and it never loads the code that rents
+
+        res = run_own(Path(args.job).resolve(), job, out_dir, dry_run=args.dry_run)
+        print(f"[mqo] {res}")
+        return 0
+    if target == "vast" and not args.force_local:
         if not args.dry_run and os.environ.get("MQO_NO_RENT") == "1":  # the app started this job for this PC
             raise ValueError("the job file was changed to rent a vast.ai machine after this job was started for this PC, "
                              "so it was not run. Start it again.")
@@ -160,6 +173,12 @@ def cmd_run(args) -> int:
     out = pipeline.run_local(job, job_dir)
     print(f"[mqo] done: {out}")
     return 0
+
+
+def cmd_own_stop(args) -> int:
+    from .remote.own import own_stop
+
+    return own_stop(args.state)
 
 
 def cmd_app(args) -> int:
@@ -215,11 +234,16 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--recipe", required=True)
     s.set_defaults(fn=cmd_verify)
 
-    s = sub.add_parser("run", help="run the whole job (locally, or on vast.ai for target=vast)")
+    s = sub.add_parser("run", help="run the whole job (locally, on a vast.ai rental for target=vast, or on your own "
+                                    "vast.ai instance for target=instance)")
     s.add_argument("job")
-    s.add_argument("--force-local", action="store_true", help="run locally even if target is vast")
+    s.add_argument("--force-local", action="store_true", help="run locally even if target is vast or instance")
     s.add_argument("--dry-run", action="store_true", help="print the plan without loading models")
     s.set_defaults(fn=cmd_run)
+
+    s = sub.add_parser("own-stop", help="stop a job that still runs on your own vast.ai instance (never the instance)")
+    s.add_argument("--state", required=True, metavar="FILE", help="the state file of that run (kind own_run)")
+    s.set_defaults(fn=cmd_own_stop)
 
     from . import blocks, depth  # neither imports torch
 
@@ -250,7 +274,7 @@ def _start_ram_guard(args) -> None:
             return  # the command itself reports an unreadable job
         if not isinstance(job, dict):
             return
-        if args.command == "run" and job.get("target") == "vast" and not args.force_local:
+        if args.command == "run" and job.get("target") in ("vast", "instance") and not args.force_local:
             return
         local = job.get("local")
         if local is not None and not isinstance(local, dict):

@@ -458,7 +458,7 @@ Runs a measurement on a GPU rented on vast.ai, for a model too large for your ow
 - **Sources:** files come from this PC (uploaded, billed as traffic) or from a **remote source** (`hf:owner/repo/file.safetensors`, optionally `@revision`, or a Civitai version), which the rented machine downloads itself. Every Hugging Face and Civitai source is looked up before renting, so a mistyped path stops the run before any money is spent.
 - **What is uploaded:** the engine's own files, the workflow, the model and other files you chose to upload from this PC, the workflow's input images, videos and audio, and the custom node packs you ticked.
 - **Rental options** and their defaults: **GPUs** (RTX 5090), **Max $ per hour** (0.90), **Spend cap (USD)** (3), **Time cap (hours)** (2), **Min VRAM (GB)** (32), **Min RAM (GB)** (48), **Disk (GB)** (100) and **Excluded countries** (CN).
-- **Check price** asks vast.ai for the cheapest matching offer without renting and shows the GPU, its hourly price and the estimated cost, for exactly the options on screen.
+- **Check price** asks vast.ai for the cheapest matching offer without renting and shows the GPU, its hourly price and the estimated cost, for exactly the options on screen. The time to upload files from this PC is not in the estimate (0.38.4).
 - **The tick** ("Rent and spend up to $X, plus traffic") is needed for every rental, for exactly the request being started. The spend cap stops the run; traffic is billed on top.
 - **Tokens:** **Send Hugging Face and Civitai tokens** is off by default, and then the machine gets no token. Turn it on only for private or gated sources: the tokens that are set go to the machine as part of its environment when it is rented, and the tick says so. A build with an upload needs the Hugging Face token, so it stays on then. The vast.ai key never goes to the machine.
 - **Build on the rental** (optional) builds mixes there and uploads them to a Hugging Face bucket (`hf-bucket:owner/bucket`, optionally with `/prefix`). The bucket is required: the built files are not copied back to this PC.
@@ -776,6 +776,10 @@ Notes on the app's own server: GPU numbers, custom node packs, memory, extra opt
 
 ## Recent versions
 
+- **0.38.4:** The quantize engine is now Model Quantization Optimizer 0.8.0. On a rented GPU the log says what the machine is
+  doing, how far uploads and copies are, and warns when the upload and the run may not fit your caps. **Check price** goes
+  by the size of the model when it is known, so its estimate is lower than before; the time to upload files from this PC
+  is not in it. Measuring and building on this PC give the same results as before.
 - **0.38.3:** On the Queue page the keyboard focus is no longer lost after **Start queue**, **Keep going**, **Pause after this
   job** or **Clear finished**. Results says on screen why **Render again** is off.
 - **0.38.2:** Fixes from an audit of the screens. A running job no longer shows 100% before it is done, and an empty form no

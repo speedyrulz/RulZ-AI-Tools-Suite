@@ -72,6 +72,13 @@ def main():
     ready = os.path.join(root, "ready")
     if command == "true":
         return 0
+    if command.startswith(("stat -c %s -- ", "du -sb -- ")):   # how far a copy is: asked beside one that takes long
+        path = local(command.split(" -- ", 1)[1])
+        if not os.path.exists(path):
+            return 1
+        print(os.path.getsize(path) if os.path.isfile(path) else
+              sum(os.path.getsize(os.path.join(d, n)) for d, _, names in os.walk(path) for n in names))
+        return 0
     if command.startswith("mkdir -p "):
         for path in command.split()[2:]:
             os.makedirs(local(path), exist_ok=True)
