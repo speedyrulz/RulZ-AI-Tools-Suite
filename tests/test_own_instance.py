@@ -209,6 +209,7 @@ class Ssh:
 
     def __call__(self, args, data=None, timeout=60, watch=None):
         assert timeout > 0
+        args = [Path(args[0]).stem] + args[1:]  # on Windows the whole path of its own ssh
         assert watch is None or args[0] == "scp"
         if KEY in " ".join(args) or "hf_mine" in " ".join(args):
             self.fail("a secret in the command line")

@@ -157,7 +157,8 @@ the vast.ai console after a run that ended badly. Always try `--dry-run` first t
 estimated cost.
 
 For a program that starts `mqo`: `MQO_SSH_KEY` names the private key file `ssh` and `scp` use (default:
-their own choice), `vast.label` in the job sets the instance's exact label, and
+their own choice; on Windows these are Windows' own programs when it has them, also in Git Bash),
+`vast.label` in the job sets the instance's exact label, and
 `MQO_REAPER_MUST_OUTLIVE=1` refuses a rental when Windows would end the backup on your PC together
 with that program.
 

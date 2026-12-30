@@ -52,11 +52,24 @@ def _say_uploads(uploads):
                       f"hours at {UPLOAD_MBIT_S} Mbit/s (a guess)")
 
 
+def ssh_program(name, windows=os.name == "nt"):
+    """``ssh`` or ``scp`` to start. On Windows its own one when it is there, whatever the PATH says: in a Git Bash window
+    the PATH has Git's first, which reads command lines and paths by other rules."""
+    if windows:
+        program = Path(os.environ.get("SystemRoot") or r"C:\Windows") / "System32" / "OpenSSH" / (name + ".exe")
+        if program.is_file():
+            return str(program)
+    return name
+
+
 def _ssh_opts(known_hosts):
     key = os.environ.get("MQO_SSH_KEY")
+    hosts = str(known_hosts or os.devnull)
+    if any(c.isspace() for c in hosts):
+        hosts = f'"{hosts}"'  # ssh splits the value on spaces. Only then: Git's ssh misreads quotes in a word without spaces
     return ((["-i", key, "-o", "IdentitiesOnly=yes"] if key else [])
             + ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15",
-               "-o", "StrictHostKeyChecking=accept-new", "-o", "UserKnownHostsFile=\"%s\"" % (known_hosts or os.devnull)])  # quoted: ssh splits the value on spaces
+               "-o", "StrictHostKeyChecking=accept-new", "-o", "UserKnownHostsFile=" + hosts])
 
 
 def _last_line(result):

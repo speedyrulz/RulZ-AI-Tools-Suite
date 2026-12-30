@@ -28,7 +28,7 @@ from pathlib import Path
 import requests
 
 from mqo.config import secret_sources
-from mqo.remote import progress
+from mqo.remote import progress, transfer
 from mqo.remote.transfer import (COMPARE_TAG, PACKS_TOTAL_LIMIT, _check_bucket, _check_recipe_model, _check_remote_sources,
                                  _held_note, _hours, _known_size, _last_line, _machine_id, _model_dir, _move_tree,
                                  _no_interrupts, _positive, _rental_tokens, _say_uploads, _send_tokens, _signal_guard,
@@ -253,7 +253,7 @@ class _Link:
             program, stdin = f"{OWN_ROOT}/{run_id}/own_supervisor.py ", json.dumps(data).encode("utf-8")
         text = _PYTHON + program + " ".join([command, str(self.instance)] + ([run_id] if run_id else []) + [str(w) for w in words])
         try:
-            done = _run(["ssh"] + self.options + ["-p", str(self.port), "root@" + self.host, text], stdin, timeout)
+            done = _run([transfer.ssh_program("ssh")] + self.options + ["-p", str(self.port), "root@" + self.host, text], stdin, timeout)
         except subprocess.TimeoutExpired:
             raise _NoAnswer(f"no answer over ssh within {timeout:.0f} seconds") from None
         lines = [line[5:] for line in done.stdout.splitlines() if line.startswith("@mqo ")]
@@ -273,7 +273,7 @@ class _Link:
 
     def copy(self, source, target, *, recursive=False, timeout=3600, watch=None):
         """scp; the finished process. Raises subprocess.TimeoutExpired."""
-        args = ["scp"] + self.options + ["-P", str(self.port)] + (["-r"] if recursive else [])
+        args = [transfer.ssh_program("scp")] + self.options + ["-P", str(self.port)] + (["-r"] if recursive else [])
         return _run(args + ["--", str(source), str(target)], None, timeout, **({"watch": watch} if watch else {}))
 
     def there(self, path):
