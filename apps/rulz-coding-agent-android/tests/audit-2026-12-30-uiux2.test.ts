@@ -170,6 +170,21 @@ describe('deleting a quick prompt', () => {
     expect(texts()).toEqual(['First prompt', 'Second prompt', 'Third prompt'])
     expect(e.preventDefault).not.toHaveBeenCalled()
   })
+  it.each([['b', 'a'], ['a', 'b'], ['b', 'c'], ['c', 'b']])('two deleted ones (%s, %s) go back in their old order, whichever is undone first', (one, two) => {
+    for (const undo of [[one, two], [two, one]]) {
+      useQuickPrompts.setState({ items: ITEMS })
+      useQuickPrompts.getState().remove(one)
+      useQuickPrompts.getState().remove(two)
+      for (const id of undo) expect(useQuickPrompts.getState().restore(ITEMS.find((p) => p.id === id)!)).toBeNull()
+      expect(texts()).toEqual(['First prompt', 'Second prompt', 'Third prompt'])
+    }
+  })
+  it('goes back behind one that was saved meanwhile', () => {
+    useQuickPrompts.getState().remove('a')
+    useQuickPrompts.getState().add('New prompt')
+    useQuickPrompts.getState().restore(ITEMS[0])
+    expect(texts()).toEqual(['New prompt', 'First prompt', 'Second prompt', 'Third prompt'])
+  })
   it('moves the focus to the chip that takes its place', () => {
     vi.useFakeTimers()
     const chips = [{ focus: vi.fn() }, { focus: vi.fn() }]
@@ -189,7 +204,7 @@ describe('deleting a quick prompt', () => {
   })
   it('is turned down when the list is full', () => {
     const full = Array.from({ length: MAX_QUICK_PROMPTS }, (_, i) => ({ id: `n${i}`, text: `prompt ${i}` }))
-    expect(restoreQuickPrompt(full, ITEMS[0], 0)).toMatchObject({ ok: false })
+    expect(restoreQuickPrompt(full, ITEMS[0], [])).toMatchObject({ ok: false })
   })
 })
 

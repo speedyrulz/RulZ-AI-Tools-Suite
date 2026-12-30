@@ -103,7 +103,7 @@ function Header() {
 }
 
 /** Quick switch: the models on the computer, ready ones first, and a way to their settings. */
-function ModelSheet({ open, onOpenChange, current }: { open: boolean; onOpenChange: (open: boolean) => void; current: string }) {
+function ModelSheet({ open, onOpenChange, current, memory }: { open: boolean; onOpenChange: (open: boolean) => void; memory?: string; current: string }) {
   const models = useApp((s) => s.connection.models)
   const update = useApp((s) => s.updateSettings)
   const running = useWorkspace((s) => s.running)
@@ -117,6 +117,7 @@ function ModelSheet({ open, onOpenChange, current }: { open: boolean; onOpenChan
   return (
     <Sheet open={open} onOpenChange={onOpenChange} title="AI model" description={running ? 'You can switch once the task is done.' : undefined}>
       <div className="pb-2">
+        {memory && <p className="px-5 pb-2 text-[13px] text-muted">{memory}</p>}
         {sorted.map((m) => (
           <button
             key={m.id}
@@ -204,7 +205,7 @@ function ModelLine() {
           </span>
         )}
       </button>
-      <ModelSheet open={open} onOpenChange={setOpen} current={id} />
+      <ModelSheet open={open} onOpenChange={setOpen} current={id} memory={pct === null ? undefined : `${pct}% of its ${formatTokens(context!.size)} memory is in use.`} />
     </>
   )
 }

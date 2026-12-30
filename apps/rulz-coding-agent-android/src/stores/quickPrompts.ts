@@ -15,7 +15,7 @@ interface QuickPromptsStore {
   edit: (id: string, text: string) => string | null
   remove: (id: string) => void
   /** Undoes a removal. Returns the reason when it was turned down. */
-  restore: (prompt: QuickPrompt, index: number) => string | null
+  restore: (prompt: QuickPrompt) => string | null
 }
 
 export const useQuickPrompts = create<QuickPromptsStore>((set, get) => {
@@ -25,6 +25,8 @@ export const useQuickPrompts = create<QuickPromptsStore>((set, get) => {
     void savePref(PREF, result.list)
     return null
   }
+  /** The ids in the order they had before anything was deleted, so that Undo finds the old place. New ones go in front. */
+  let order: string[] = []
   return {
     loaded: false,
     items: [],
@@ -45,10 +47,11 @@ export const useQuickPrompts = create<QuickPromptsStore>((set, get) => {
     add: (text) => apply(addQuickPrompt(get().items, text, crypto.randomUUID())),
     edit: (id, text) => apply(editQuickPrompt(get().items, id, text)),
     remove: (id) => {
+      order = [...get().items.map((p) => p.id).filter((i) => !order.includes(i)), ...order]
       const items = deleteQuickPrompt(get().items, id)
       set({ items })
       void savePref(PREF, items)
     },
-    restore: (prompt, index) => apply(restoreQuickPrompt(get().items, prompt, index))
+    restore: (prompt) => apply(restoreQuickPrompt(get().items, prompt, order))
   }
 })

@@ -103,7 +103,7 @@ function EditSheet({ prompt, onClose }: { prompt: QuickPrompt; onClose: () => vo
       action: {
         label: 'Undo',
         onClick: (e) => {
-          const why = useQuickPrompts.getState().restore(prompt, index)
+          const why = useQuickPrompts.getState().restore(prompt)
           if (!why) return
           // The message stays, so Undo can be pressed again once there is room.
           e.preventDefault()
