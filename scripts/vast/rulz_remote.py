@@ -348,9 +348,10 @@ class Remote:
 
         done = once()
         if done.returncode == SSH_FAILED and retry:
-            before, self.conn = self.conn, find_connection(self.instance, self.key, self.remember)
-            if moved(before, self.conn):
+            now = find_connection(self.instance, self.key, self.remember)
+            if moved(self.conn, now):  # (and it stays with the old one: whoever goes on with this Remote is refused again)
                 raise Moved(MOVED)
+            self.conn = now
             done = once()
         return done
 

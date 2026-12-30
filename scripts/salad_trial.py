@@ -605,9 +605,10 @@ class Trial:
     def begin(self, reach=None) -> dict:
         """Start the group and reach it, on another machine when one is no good. Returns the instance's row."""
         for more in (True, True, False):
-            # After a slow stop of the last machine, or a slow answer to the schedule. SaladCloud's own stop must still be
-            # ahead: its minute comes back only after a year, and nothing else ends a machine while this PC is off.
-            if self.left() <= 0 or (self.safety and self.salad_time() > self.safety - 60):
+            # After a slow stop of the last machine, or a slow answer to the schedule. SaladCloud's own stop must still be well
+            # ahead when the start is taken: its minute comes back only after a year, and nothing else ends a machine while
+            # this PC is off.
+            if self.left() < 120 or (self.safety and self.salad_time() > self.safety - 120):
                 raise TrialError("The time limit was reached: no machine is started.")
             save_state(self.name, False, self.api.place)
             self.began = self.now()
@@ -1301,7 +1302,9 @@ def cmd_run(api: Api, args, ask=input) -> int:
           f"Time:      at most {args.max_minutes} minutes from the start, then it is stopped\n"
           f"Estimate:  at most ${most:.2f} (limit you set: ${args.max_dollars})\n"
           f"Not covered: SaladCloud not answering the stop, or this PC going off or offline during the trial. Turn off auto-recharge." +
-          (" If that happens and the schedule does not work, it bills until you stop it in the Portal." if timed or app else ""))
+          (" If that happens and the schedule does not work, it bills until you stop it in the Portal." if timed or app else "") +
+          (" SaladCloud's own stop is set before the start, but it is known to work only once it was set on the running machine:"
+           " keep this PC on at least until the second \"planned end\" line." if app else ""))
     if most > args.max_dollars:
         raise TrialError("That is over --max-dollars. Nothing was created.")
     if not args.spend:

@@ -893,7 +893,7 @@ def test_no_machine_is_started_after_the_time_limit(monkeypatch):
         return opened(request, timeout)
 
     def late(*args, **kw):
-        cloud.t = started[0] + 90 * 60 - 8
+        cloud.t = started[0] + 90 * 60 - 100  # (a start now could be taken when SaladCloud's own stop is over)
         return connect(*args, **kw)
     cloud.open, cloud.connect = open_, late
     report = on_app(monkeypatch, cloud)
@@ -964,4 +964,5 @@ def test_app_creates_nothing_without_spend(monkeypatch, tmp_path, capsys):
     cloud, _ = run_cli(monkeypatch, tmp_path, [])
     args = st.parser().parse_args(["--key", str(tmp_path / "id_ed25519"), "app", "--gpu", "3090"])
     assert st.cmd_run(st.Api(KEY, "o", "p", opener=cloud.open), args) == 0
-    assert cloud.calls == ["GET containers", "GET gpu-classes"] and st.APP_IMAGE in capsys.readouterr().out
+    said = capsys.readouterr().out
+    assert cloud.calls == ["GET containers", "GET gpu-classes"] and st.APP_IMAGE in said and "keep this PC on" in said
