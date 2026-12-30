@@ -16,7 +16,7 @@ from .runconfig import (ADAPTER_LABELS, AUDIO_SOURCES, BASE_PRECISIONS, DEFAULT_
                         form_defaults, list_deltas, race_refusal, ranks_of, PROBE_SCORES, SA3_ADAPTER_LABELS, SA3_VARIANT_LABELS, SCHEDULERS, SCORE_LABELS,
                         TRAIN_VARIANTS, TRAIN_VARIANT_LABELS, job_dir_of, output_root_of, run_config_fields, sa3_adapters,
                         sa3_max_seconds, sa3_variants, to_config, to_yaml, validate, YUE2_DEFAULTS,
-                        HEARTMULA_DEFAULTS, SA3_LICENSE_NEEDED)
+                        HEARTMULA_DEFAULTS, SA3_LICENSE_NEEDED, plain_keys)
 from ..runfolder import has_settings
 from .theme import button, named
 from .widgets import bound_fields, card, folder_input, page_title, set_hint
@@ -884,7 +884,7 @@ def build() -> None:
             try:
                 name, paused = await run.io_bound(st.queue.add, cfg, choices, bool(queue_anyway.value))
             except (OSError, ValueError) as e:
-                notify_error(e)
+                notify_error(plain_keys(e))
                 return
             notify_ok(f"Added {name} to the queue."
                       + (" The queue is paused: press Resume on the Monitor." if paused else ""))
@@ -982,8 +982,8 @@ def build() -> None:
                     raise JobError("Race runner is not configured.")
                 race_job.start(race_dir)
             except (ValueError, JobError) as e:
-                show_banner_errors([str(e)])
-                notify_error(e)
+                show_banner_errors([plain_keys(e)])
+                notify_error(plain_keys(e))
                 return
             except OSError as e:
                 msg = f"Could not start the race: {e}"
@@ -1027,8 +1027,8 @@ def build() -> None:
                 try:
                     race_spec = build_race_spec(cfg, race)
                 except ValueError as e:
-                    show_banner_errors([str(e)])
-                    notify_error(e)
+                    show_banner_errors([plain_keys(e)])
+                    notify_error(plain_keys(e))
                     return
             if str(form.get("family") or "acestep15") == "stableaudio3" and not bool(st.settings.sa3_license_accepted):
                 await open_license_dialog(st)

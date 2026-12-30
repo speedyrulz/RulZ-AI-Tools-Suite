@@ -7,6 +7,7 @@ from nicegui import run, ui
 
 from . import state
 from .frame import confirm, notify_error
+from .runconfig import plain_keys
 from .theme import button, focus_later
 from .widgets import card
 
@@ -94,7 +95,7 @@ def build_queue_card(st: state.AppState) -> None:
             with ui.column().classes("gap-0 flex-1 min-w-0"):
                 ui.label(f"{item['name']} ({item['about']})").classes("text-sm ellipsis")
                 if item["note"]:
-                    ui.label(item["note"]).classes("rz-hint")
+                    ui.label(plain_keys(item["note"])).classes("rz-hint")
             for up, there, name in ((True, item["up"], "arrow_upward"), (False, item["down"], "arrow_downward")):
                 if there:
                     button(icon=name, kind="ghost", on_click=lambda up=up: do(st.queue.move, item["id"], up)) \
