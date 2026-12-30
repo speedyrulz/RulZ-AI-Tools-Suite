@@ -200,7 +200,7 @@ async def test_train_page_shows_a_config_refusal_and_starts_nothing(env):
     async with simulate() as user:
         await user.open("/train")
         user.find(kind=ui.button, content="Start training").click()
-        await user.should_see("lora.rank must be at least 1")
+        await user.should_see("Rank must be at least 1")
     assert not (env["out"] / "bad").exists()
     assert st.jobs.current_job_dir() is None
 
@@ -225,7 +225,7 @@ async def test_data_page_refuses_a_check_without_data(env):
     async with simulate() as user:
         await user.open("/data")
         user.find(kind=ui.button, content="Check data").click()
-        await user.should_see("model.path is required")
+        await user.should_see("Choose a model.")
     assert st_prep_none(env)
 
 

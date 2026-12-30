@@ -85,11 +85,11 @@ def test_the_split_plan_is_only_sent_for_split(tmp_path):
 
 @pytest.mark.parametrize("over, text, field", [
     ({"gpu_mode": "two_copies", "gpu_second": None}, "needs two cards", "gpu_second"),
-    ({"gpu_mode": "two_copies", "gpu_second": 0}, "lists a card twice", "gpu_second"),
-    ({"gpu_mode": "split", "gpu_second": 1, "block_swap": 2}, "does not combine with memory.block_swap", "block_swap"),
-    ({"gpu_mode": "two_copies", "gpu_second": 1, "gpu_balance": "grow"}, "gpus.balance must be one of", "gpu_balance"),
-    ({"gpu_mode": "bogus"}, "gpus.mode must be one of", "gpu_mode"),
-    ({"gpu_primary": -1}, "gpus.devices must be a list", "gpu_primary"),
+    ({"gpu_mode": "two_copies", "gpu_second": 0}, "The same card is picked twice", "gpu_second"),
+    ({"gpu_mode": "split", "gpu_second": 1, "block_swap": 2}, "does not combine with Block swap", "block_swap"),
+    ({"gpu_mode": "two_copies", "gpu_second": 1, "gpu_balance": "grow"}, "Balance must be one of", "gpu_balance"),
+    ({"gpu_mode": "bogus"}, "Mode must be one of", "gpu_mode"),
+    ({"gpu_primary": -1}, "Cards must be a list", "gpu_primary"),
 ])
 def test_gpu_refusals_name_the_gpu_field(tmp_path, over, text, field):
     res = runconfig.build(filled(**over), tmp_path / "x")

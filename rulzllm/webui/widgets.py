@@ -43,7 +43,7 @@ def folder_input(label: str, value: str = "", *, title: str = "Choose a folder",
                  on_pick: Callable[[], Any] | None = None) -> ui.input:
     """A text field with a Browse button that opens the server-side folder picker."""
     with ui.row().classes("w-full items-center no-wrap gap-2"):
-        field = ui.input(label, value=value).props("outlined dense").classes("flex-1 rulz-mono min-w-0")
+        field = ui.input(label, value=value).props("outlined dense input-class=rulz-mono").classes("flex-1 min-w-0")
         if hint:
             set_hint(field, hint)
 
@@ -87,8 +87,8 @@ def bound_fields(form: dict[str, Any], on_change: Callable[[], None], registry: 
 
     def text(label: str, key: str, hint: str = "", mono: bool = False) -> ui.input:
         el = ui.input(label, value=form.get(key, ""), on_change=put(key)).props("outlined dense").classes("w-full")
-        if mono:
-            el.classes("rulz-mono")
+        if mono:  # the value only: the label and the hint are words
+            el.props("input-class=rulz-mono")
         if hint:
             set_hint(el, hint)
         reg(key, el)
@@ -123,7 +123,7 @@ def file_input(label: str, value: str = "", *, title: str = "Choose a file or fo
                on_pick: Callable[[], Any] | None = None) -> ui.input:
     """A text field with a Browse button that opens the server-side picker (a data file, or a folder of them)."""
     with ui.row().classes("w-full items-center no-wrap gap-2"):
-        field = ui.input(label, value=value).props("outlined dense").classes("flex-1 rulz-mono min-w-0")
+        field = ui.input(label, value=value).props("outlined dense input-class=rulz-mono").classes("flex-1 min-w-0")
         if hint:
             set_hint(field, hint)
 

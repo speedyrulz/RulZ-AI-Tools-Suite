@@ -27,7 +27,7 @@ from .frame import STATUS, StatusBadge, choose, confirm, frame, notify_error, no
 from .jobs import (ACTIVE_STATES, CONSOLE_FILE, LOG_FILE, JobError, display_state, has_resume_point, list_checkpoints,
                    list_exports,
                    list_runs, read_json, read_status, request_stop, run_folder_target, safe_relative, tail_lines)
-from .theme import button
+from .theme import button, focus_later
 from .train_page import TASKSCORES_BUSY, card_label, memory_text, mode_name
 from .train_queue import waiting_count
 from .widgets import card, page_title
@@ -370,7 +370,8 @@ def preference_chart_options(points: list, base_pct: float | None, palette: dict
         series_item["markLine"] = {
             "silent": True, "symbol": "none",
             "lineStyle": {"type": "dashed", "color": palette["muted"], "width": 1.5},
-            "label": {"formatter": f"{zero} {base_pct:.1f}%", "color": palette["muted"]},
+            # inside the plot: at the line's end it is cut off at the card's edge
+            "label": {"formatter": f"{zero} {base_pct:.1f}%", "color": palette["muted"], "position": "insideEndTop"},
             "data": [{"yAxis": round(base_pct, 2)}],
         }
     y_axis = {"type": "value", "min": 0, "max": 100, **_axis(palette)}
@@ -615,7 +616,7 @@ def build() -> None:
 
             with card("Progress", "timeline"):
                 step_label = ui.label("").classes("text-sm rz-num")
-                bar = ui.linear_progress(value=0, show_value=False).props("rounded size=8px")
+                bar = ui.linear_progress(value=0, show_value=False).props('rounded size=8px aria-label="Training progress"')
                 with ui.row().classes("w-full gap-3"):
                     metrics = {}
                     for key, label in (("loss", "Loss"), ("avg", "Average loss"), ("held", "Held-out loss"),
@@ -707,8 +708,10 @@ def build() -> None:
             ours = st.jobs.is_running() and st.jobs.current_job_dir() == job_dir
             if not ours and is_held(job_dir):  # started outside this WebUI: STOP works the same
                 request_stop(job_dir)
+                view["stopped_here"] = job_dir
                 notify_ok("Stop requested. The trainer finishes the step, saves and ends.")
             elif ours and st.jobs.request_stop():
+                view["stopped_here"] = job_dir
                 notify_ok("Stop requested. The trainer finishes the step, saves and ends.")
             else:
                 notify_error("No training job is running.")
@@ -942,6 +945,9 @@ def build() -> None:
             resume_btn.set_visibility(can_resume(shown, running_job, job_dir))
             resume_btn.set_enabled(not running_job)
             folder_btn.set_visibility(Path(job_dir).is_dir())
+            if view.get("stopped_here") == job_dir and not (running or outside):
+                view["stopped_here"] = None  # Stop is gone with the run: the focus it held goes to what follows
+                focus_later(resume_btn if resume_btn.visible and resume_btn.enabled else folder_btn)
             can_continue = start_view.can_continue(job_dir)
             continue_btn.set_enabled(can_continue)
             continue_hint.set_visibility(not can_continue)
