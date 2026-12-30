@@ -95,7 +95,7 @@ function RentalRow({
   return (
     <li className="rounded-xl border border-border bg-panel px-5 py-4">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-        <h3 className="font-[family-name:var(--font-display)] text-[15px] font-semibold">{gpuLabel(r)}</h3>
+        <h2 className="font-[family-name:var(--font-display)] text-[15px] font-semibold">{gpuLabel(r)}</h2>
         <ToneStatus tone={st.tone} word={st.word} />
         <span className="text-[12px] text-faint tabular-nums">Instance {r.id}</span>
         {r.mark === 'favorite' && (

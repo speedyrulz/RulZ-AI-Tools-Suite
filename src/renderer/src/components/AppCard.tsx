@@ -1,5 +1,4 @@
 import { AlertTriangle, ArrowUpCircle, CheckCircle2, FolderSearch, Pin, Sparkles, Wrench } from 'lucide-react'
-import type { KeyboardEvent } from 'react'
 import { badgeOf } from '@shared/badge'
 import { workText } from '@shared/running'
 import type { AppView } from '@shared/types'
@@ -106,17 +105,6 @@ export function knownVersionText(view: AppView): string | null {
   return view.installed?.version ? versionText(view) : null
 }
 
-/** Enter and Space open the card, as a click does. Keys pressed on a button inside it are that button's. */
-export function openOnKey(onOpen: () => void) {
-  return (e: KeyboardEvent<HTMLDivElement>): void => {
-    if (e.target !== e.currentTarget) return
-    if (e.key === 'Enter' || e.key === ' ') {
-      e.preventDefault()
-      onOpen()
-    }
-  }
-}
-
 /** Shown in place of the version on the search result Enter would act on. */
 export function EnterHint({ action }: { action: 'launch' | 'open' }) {
   return (
@@ -143,17 +131,16 @@ export function AppCard({ view, onOpen, onInstall, showCategory = true, enterHin
   const { app } = view
   return (
     <div
-      role="button"
-      tabIndex={0}
-      data-app-id={app.id}
+      data-card=""
       data-enter-hint={enterHint}
       onClick={onOpen}
-      onKeyDown={openOnKey(onOpen)}
       className={cn(
-        'card-glow group scroll-my-2 flex cursor-pointer flex-col overflow-hidden rounded-xl border border-border bg-panel transition-[box-shadow,transform,border-color] duration-200 hover:-translate-y-0.5 hover:border-transparent',
+        'card-glow group relative flex cursor-pointer flex-col overflow-hidden rounded-xl border border-border bg-panel transition-[box-shadow,transform,border-color] duration-200 hover:-translate-y-0.5 hover:border-transparent',
         enterHint && 'search-ring'
       )}
     >
+      {/* The keyboard's way in, as large as the card. The mouse clicks the card itself: what is in it keeps its tooltips. */}
+      <button type="button" data-app-id={app.id} aria-label={`Open ${app.name}`} aria-describedby={`about-${app.id}`} className="pointer-events-none absolute inset-0 scroll-my-2 outline-none" />
       <div className="relative aspect-[16/9] overflow-hidden bg-media">
         <Cover
           view={view}
@@ -166,7 +153,7 @@ export function AppCard({ view, onOpen, onInstall, showCategory = true, enterHin
           </div>
         )}
         {/* A solid backing: the badge's own tint is see-through, and the screenshot behind it is busy. */}
-        <div className="absolute top-2.5 right-2.5 rounded-full bg-panel/90 backdrop-blur">
+        <div id={`about-${app.id}`} className="absolute top-2.5 right-2.5 rounded-full bg-panel/90 backdrop-blur">
           {/* Narrower here: the category sits in the other corner of the picture. */}
           <StatusBadge view={view} cap="max-w-[170px]" />
         </div>
@@ -199,24 +186,25 @@ export function AppRow({ view, onOpen, onInstall, showCategory = true, enterHint
   const { app } = view
   return (
     <div
-      role="button"
-      tabIndex={0}
-      data-app-id={app.id}
+      data-card=""
       data-enter-hint={enterHint}
       onClick={onOpen}
-      onKeyDown={openOnKey(onOpen)}
       className={cn(
-        'group scroll-my-2 flex cursor-pointer items-center gap-4 rounded-xl border border-border bg-panel px-3.5 py-2.5 transition-colors hover:border-accent/60 hover:bg-panel-2',
+        'group relative flex cursor-pointer items-center gap-4 rounded-xl border border-border bg-panel px-3.5 py-2.5 transition-colors hover:border-accent/60 hover:bg-panel-2',
         enterHint && 'search-ring'
       )}
     >
+      {/* The keyboard's way in, as large as the card. The mouse clicks the card itself: what is in it keeps its tooltips. */}
+      <button type="button" data-app-id={app.id} aria-label={`Open ${app.name}`} aria-describedby={`about-${app.id}`} className="pointer-events-none absolute inset-0 scroll-my-2 outline-none" />
       <img src={view.icon} alt="" draggable={false} className="size-10 shrink-0 rounded-lg border border-border bg-panel-2" />
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-2.5">
           <h3 className="truncate font-[family-name:var(--font-display)] text-[15px] leading-snug font-semibold text-text">
             {app.name}
           </h3>
-          <StatusBadge view={view} />
+          <span id={`about-${app.id}`} className="flex min-w-0">
+            <StatusBadge view={view} />
+          </span>
         </div>
         <p className="mt-0.5 truncate text-[13px] text-muted" title={app.tagline}>
           {app.tagline}
@@ -230,7 +218,7 @@ export function AppRow({ view, onOpen, onInstall, showCategory = true, enterHint
       ) : (
         <span className="w-[128px] shrink-0 truncate text-right text-xs text-faint">{versionText(view)}</span>
       )}
-      <div className="flex min-w-[210px] shrink-0 justify-end">
+      <div className="flex min-w-[232px] shrink-0 justify-end">
         <AppActions view={view} onInstall={onInstall} compact />
       </div>
     </div>

@@ -57,10 +57,16 @@ export function TopBar({
   const workflows = useApps((s) => s.settings !== null && workflowsOn(s.settings.workflowsPreview))
 
   return (
-    <div className="drag flex h-12 shrink-0 items-center gap-4 border-b border-border bg-bg pr-[150px] pl-4">
+    <header className="drag flex h-12 shrink-0 items-center gap-4 border-b border-border bg-bg pr-[150px] pl-4">
       <button onClick={onHome} className="no-drag flex cursor-pointer items-center gap-2.5" title="All apps">
         <img src={LOGOS[theme].mark} alt="RulZ" className="h-6" draggable={false} />
-        <span className="font-[family-name:var(--font-display)] text-[13px] font-semibold tracking-[0.2em] text-muted uppercase">
+        {/* On one line. In a narrow window with "Update all" there is no room for it: the mark alone stays. */}
+        <span
+          className={cn(
+            'font-[family-name:var(--font-display)] text-[13px] font-semibold tracking-[0.2em] whitespace-nowrap text-muted uppercase',
+            (updates > 0 || updatingAll) && 'max-[1120px]:sr-only'
+          )}
+        >
           AI Tools Suite
         </span>
       </button>
@@ -161,6 +167,6 @@ export function TopBar({
           <Settings className="size-4" />
         </IconButton>
       </div>
-    </div>
+    </header>
   )
 }

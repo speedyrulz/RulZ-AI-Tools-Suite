@@ -217,7 +217,7 @@ export function InstallDialog({
           </section>
 
           <section>
-            <div className="mb-1 text-xs font-medium tracking-wide text-faint uppercase">Shortcuts</div>
+            <h3 className="mb-1 text-xs font-medium tracking-wide text-faint uppercase">Shortcuts</h3>
             <Checkbox checked={opts.desktopShortcut} onChange={(v) => patch({ desktopShortcut: v })} label="Desktop shortcut" />
             <Checkbox
               checked={opts.startMenuShortcut}
@@ -229,7 +229,7 @@ export function InstallDialog({
 
           {!!app.components?.length && (
             <section>
-              <div className="mb-1 text-xs font-medium tracking-wide text-faint uppercase">Optional components</div>
+              <h3 className="mb-1 text-xs font-medium tracking-wide text-faint uppercase">Optional components</h3>
               {app.components.map((c) => (
                 <Checkbox
                   key={c.id}
@@ -251,7 +251,7 @@ export function InstallDialog({
 
           {app.requirements.length > 0 && (
             <section>
-              <div className="mb-2 text-xs font-medium tracking-wide text-faint uppercase">Requirements</div>
+              <h3 className="mb-2 text-xs font-medium tracking-wide text-faint uppercase">Requirements</h3>
               <RequirementList refs={app.requirements} />
               {automatic.length > 0 && (
                 <div className="mt-3 rounded-lg border border-accent/30 bg-accent-soft px-3 py-2.5 text-[13px]">
@@ -264,7 +264,8 @@ export function InstallDialog({
                         Install {automatic.map((s) => s.label).join(' and ')} automatically first
                       </span>
                     }
-                    hint="With winget, before the app. Windows may ask for permission."
+                    // (muted, not the usual faint: on the red wash that is 4.35:1 in the light theme)
+                    hint={<span className="text-muted">With winget, before the app. Windows may ask for permission.</span>}
                   />
                 </div>
               )}

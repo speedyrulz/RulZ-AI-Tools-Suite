@@ -45,7 +45,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
     <Dialog open onOpenChange={(o) => !o && close()} title="Settings" className="w-[600px]" footer={<Button onClick={close}>Done</Button>}>
       <div className="space-y-6">
         <section>
-          <div className="mb-2 text-xs font-medium tracking-wide text-faint uppercase">Appearance</div>
+          <h3 className="mb-2 text-xs font-medium tracking-wide text-faint uppercase">Appearance</h3>
           <div className="grid grid-cols-2 gap-3">
             <ThemeCard theme="dark" label="Dark" selected={theme === 'dark'} onPick={(t) => void act(() => setTheme(t))} />
             <ThemeCard theme="light" label="Light" selected={theme === 'light'} onPick={(t) => void act(() => setTheme(t))} />
@@ -86,7 +86,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
           />
           <Toggle
             label={settings.trayMode ? 'Hide the launcher when an app is opened' : 'Close the launcher when an app is opened'}
-            hint="Applies to the Launch button; stays open while something is installing"
+            hint="Applies to the Launch button; stays open while something is installing."
             checked={settings.closeOnLaunch}
             onChange={(v) => void act(() => update({ closeOnLaunch: v }))}
           />
@@ -134,7 +134,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
           />
           <Toggle
             label="Get the latest READMEs and screenshots from GitHub"
-            hint="Changed ones are downloaded and kept, so no launcher update is needed. Off: show the copies that came with the launcher"
+            hint="Changed ones are downloaded and kept, so no launcher update is needed. Off: show the copies that came with the launcher."
             checked={settings.liveReadme}
             onChange={(v) => void act(() => update({ liveReadme: v }))}
           />
@@ -154,7 +154,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
         <KeysSection />
 
         <section>
-          <div className="mb-2 text-xs font-medium tracking-wide text-faint uppercase">Tools on this PC</div>
+          <h3 className="mb-2 text-xs font-medium tracking-wide text-faint uppercase">Tools on this PC</h3>
           <RequirementList refs={[{ id: 'python' }, { id: 'git' }, { id: 'ffmpeg' }, { id: 'nvidia' }, { id: 'dotnet-fx' }]} />
         </section>
 
@@ -209,7 +209,7 @@ function ShortcutField({ value, onSave }: { value: string | null; onSave: (key: 
       <div className="flex items-center justify-between gap-4">
         <div>
           <div className="text-sm">Quick-launch shortcut</div>
-          <div className="text-xs text-faint">Opens a search box from any program: type, then press Enter to start the app. Suggested: Ctrl+Alt+Space</div>
+          <div className="text-xs text-faint">Opens a search box from any program: type, then press Enter to start the app. Suggested: Ctrl+Alt+Space.</div>
         </div>
         <div className="flex shrink-0 gap-2">
           <input
@@ -325,7 +325,7 @@ function GitHubTokenField() {
 
   return (
     <section>
-      <div className="mb-2 text-xs font-medium tracking-wide text-faint uppercase">GitHub</div>
+      <h3 className="mb-2 text-xs font-medium tracking-wide text-faint uppercase">GitHub</h3>
       <div className="flex gap-2">
         <input
           type="password"
@@ -441,7 +441,7 @@ function KeysSection() {
 
   return (
     <section>
-      <div className="mb-2 text-xs font-medium tracking-wide text-faint uppercase">Keys</div>
+      <h3 className="mb-2 text-xs font-medium tracking-wide text-faint uppercase">Keys</h3>
       <p className="mb-3 text-xs text-faint">
         Keys are saved as plain files in your user profile, where the apps and their tools read them. A key set in the
         environment wins and can&apos;t be removed here.
@@ -594,14 +594,15 @@ function Toggle({
   disabled?: boolean
 }) {
   return (
-    <div className="flex items-center justify-between gap-4">
+    // A label: a click on the words turns the switch too, as in the install dialog.
+    <label className={`flex items-center justify-between gap-4 ${disabled ? 'cursor-not-allowed' : 'cursor-pointer'}`}>
       <div>
         {/* Only the label is dimmed: the hint can say why the switch is off, and that must stay readable. */}
         <div className={disabled ? 'text-sm opacity-60' : 'text-sm'}>{label}</div>
         {hint && <div className="text-xs text-faint">{hint}</div>}
       </div>
       <Switch checked={checked} onChange={onChange} disabled={disabled} aria-label={label} />
-    </div>
+    </label>
   )
 }
 

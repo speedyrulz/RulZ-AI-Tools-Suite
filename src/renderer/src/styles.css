@@ -14,7 +14,8 @@
   /* Small labels: 4.5:1 or better on both panel colors (it was 3.8:1). */
   --faint: #82828c;
   --accent: #ed000d;
-  --accent-hover: #ff2633;
+  /* Darker, not brighter: white text on a brighter red is 3.8:1 (the design guide's 86% of the red over the page). */
+  --accent-hover: #cd010c;
   --accent-soft: rgb(237 0 13 / 0.13);
   --accent-fg: #ffffff;
   --danger: #ff5a5f;
@@ -158,7 +159,8 @@ body {
     color: inherit;
   }
   :focus-visible,
-  .search-ring {
+  .search-ring,
+  [data-card]:has(> [data-app-id]:focus-visible) {
     outline: 2px solid var(--accent);
     outline-offset: 2px;
   }
@@ -211,6 +213,18 @@ body {
 @keyframes stripes {
   to {
     transform: translateX(22.6px);
+  }
+}
+
+/* Windows' "Animation effects" switch is off: nothing slides or grows. (A spinner stays, it says that work goes on.) */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0s !important;
+  }
+  .progress-stripes {
+    animation: none;
   }
 }
 

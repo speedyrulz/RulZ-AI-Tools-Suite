@@ -68,8 +68,10 @@ export function LogDialog({ appId, title, onClose }: { appId: string; title: str
           <Button
             variant="ghost"
             onClick={() => {
-              void navigator.clipboard.writeText((lines ?? []).join('\n'))
-              toast.success('Log copied')
+              navigator.clipboard.writeText((lines ?? []).join('\n')).then(
+                () => toast.success('Log copied'),
+                () => toast.error("The log couldn't be copied. Try again.")
+              )
             }}
           >
             <Copy className="size-4" /> Copy

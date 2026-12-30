@@ -39,7 +39,7 @@ import { WorksWithList } from '../components/WorksWith'
 import { Badge, Button, IconButton, Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger, Switch } from '../components/ui'
 import { invoke } from '../lib/api'
 import { cn, formatBytes, formatDate, formatVersion } from '../lib/format'
-import { scrollToId } from '../lib/readmeLayout'
+import { scrollBehavior, scrollToId } from '../lib/readmeLayout'
 import { act, isActive, openLink, useApps } from '../stores/apps'
 
 /** The app's launch switches (catalog launch.options), saved in the launcher's settings. */
@@ -233,7 +233,7 @@ export function AppPage({
     else if (top + mark.offsetHeight > list.scrollTop + list.clientHeight) list.scrollTop = top + mark.offsetHeight - list.clientHeight
   }, [reading])
 
-  const toTop = (): void => header.current?.closest('[data-scroller]')?.scrollTo({ top: 0, behavior: 'smooth' })
+  const toTop = (): void => header.current?.closest('[data-scroller]')?.scrollTo({ top: 0, behavior: scrollBehavior() })
   const toSection = (id: string): void => void scrollToId(readme.current, id)
 
   return (

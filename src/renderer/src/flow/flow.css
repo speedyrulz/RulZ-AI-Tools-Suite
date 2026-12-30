@@ -39,93 +39,6 @@ button { font: inherit; color: inherit; }
 .rz-help__word { font: var(--text-body); }
 .rz-rail .rz-search input { cursor: pointer; }
 
-/* 700 to 1239 px: the rail shows icons only */
-@media (max-width: 1239.98px) and (min-width: 700px) {
-  #root { grid-template-columns: var(--rail-width-collapsed) minmax(0, 1fr); }
-  .fl-side .rz-rail { padding: var(--space-4) var(--space-1\.5) var(--space-3); }
-  .rz-brand { justify-content: center; padding: var(--space-1) 0 var(--space-3); }
-  .rz-brand__label { display: none; }
-  .rz-tab { justify-content: center; padding: 0; }
-  .rz-tab__label { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-  .rz-tab .rz-tab__q { position: absolute; top: 2px; right: 2px; justify-content: center; height: 20px; min-width: 20px; padding: 0 var(--space-1); }
-  .rz-rail__mid { align-items: stretch; margin: var(--space-2) 0 0; scrollbar-width: none; }
-  .rz-runcard { flex-direction: column; gap: var(--space-1); padding: var(--space-2) 0; border-color: transparent; background: transparent; }
-  .rz-runcard:hover { background: var(--panel); }
-  .rz-runcard .rz-ring { width: 56px; height: 56px; }
-  .rz-runcard__text { align-items: center; flex: none; max-width: 100%; }
-  .rz-runcard__name, .rz-runcard__line { display: none; }
-  /* with a ring the state is told by the ring; without one the word stays */
-  .rz-runcard:not(.rz-runcard--noring) .rz-runcard__state { display: none; }
-  .rz-meters { gap: var(--space-2); padding: var(--space-3); }
-  .rz-meter__row { display: none; }
-  .rz-meter__bar { margin-top: 0; }
-  .rz-disk { align-items: center; padding-top: var(--space-1); }
-  .rz-disk .rz-meter__row:first-child { display: flex; justify-content: center; }
-  .rz-disk__label, .rz-disk .rz-meter__row b { display: none; }
-  .rz-rail .rz-search { align-self: center; width: var(--control-md); }
-  .rz-rail .rz-search input { padding: 0; color: transparent; }
-  [data-density="comfortable"] .rz-rail .rz-search input::placeholder { color: transparent; }
-  .rz-rail .rz-search .rz-kbd { display: none; }
-  .rz-rail .rz-search .rz-icon { left: 50%; transform: translate(-50%, -50%); color: var(--muted); }
-  .rz-rail__foot { flex-direction: column; }
-  .rz-rail__foot .rz-help { flex: none; width: 44px; padding: 0; justify-content: center; }
-  .rz-help__word { display: none; }
-  .fl-cols { flex-direction: column; align-items: stretch; }
-  .fl-aside { position: static; width: auto; }
-}
-@media (max-width: 1239.98px) and (min-width: 700px) and (max-height: 699.98px) {
-  .fl-side .rz-rail { gap: var(--space-1); padding-top: var(--space-2); }
-  .rz-tabs { gap: 0; }
-  .rz-tab { min-height: 44px; }
-  .rz-rail__foot { gap: 0; }
-  .rz-rail__foot .rz-iconbtn { height: 40px; }
-}
-
-/* phone, below 700 px: a slim top bar (the mark, the run, search, help, theme, settings) and the places along the bottom */
-@media (max-width: 699.98px) {
-  #root { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto; }
-  html[data-density="comfortable"] { --text-page-title: var(--text-comfortable-card-title); --text-card-title: var(--text-comfortable-label); }
-  .fl-side { grid-column: 1; grid-row: 1; background: var(--bg); border-right: 0; }
-  .fl-scroll-area { grid-column: 1; grid-row: 2; }
-  .fl-bottom { display: flex; grid-column: 1; grid-row: 3; z-index: 30; height: 56px; align-items: stretch; background: var(--bg); border-top: 1px solid var(--border); }
-  .fl-bottom a { flex: 1 1 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; min-width: 0; color: var(--muted); text-decoration: none; font: var(--text-caption); font-weight: 500; }
-  .fl-bottom a[aria-current="page"] { color: var(--text); box-shadow: inset 0 2px 0 var(--accent); }
-  .fl-bottom a[aria-current="page"] .rz-icon { color: var(--accent-text); }
-  .fl-phone-only { display: inline-flex; }
-  .fl-side .rz-rail { flex-direction: row; align-items: center; gap: var(--space-2); width: 100%; height: var(--topbar); padding: 0 var(--space-2) 0 var(--space-3); border-bottom: 1px solid var(--border); background: var(--bg); }
-  .rz-brand { padding: 0; }
-  .rz-brand img { height: 24px; }
-  .rz-brand__label, .rz-tabs, .rz-rail .rz-search, .rz-meters, .rz-rail .rz-help { display: none; }
-  .rz-rail__mid { display: contents; }
-  .rz-runcard { flex: 1 1 auto; height: 36px; padding: 0 var(--space-3); gap: var(--space-2); overflow: hidden; border-radius: var(--radius-full); }
-  .rz-ring { display: none; }
-  .rz-runcard__text { flex-direction: row; align-items: center; gap: var(--space-2); overflow: hidden; white-space: nowrap; }
-  .rz-runcard__state { flex: none; }
-  .rz-runcard__name { font: inherit; font-weight: 600; }
-  .rz-runcard__line:not(:first-of-type) { display: none; }
-  .rz-rail__foot .rz-iconbtn { width: 36px; height: 40px; }
-  .fl-page { padding: var(--space-4); }
-  .fl-cols { flex-direction: column; align-items: stretch; }
-  .fl-aside { position: static; width: auto; }
-  .fl-pagehead .rz-pagehead__t { flex-basis: 100%; }
-  .fl-foot { margin: auto calc(-1 * var(--space-4)) calc(-1 * var(--space-4)); padding: var(--space-4); }
-  .fl-band .rz-stats { flex: 1 1 100%; }
-  .fl-win > .fl-win__img { width: 100%; height: auto; aspect-ratio: 1; }
-  .fl-win .rz-stats { grid-template-columns: 1fr 1fr; }
-  .fl-facts { grid-template-columns: 1fr; gap: var(--space-1); }
-  .rz-cap { flex-direction: column; }
-  .rz-panelcard { padding: var(--space-4); }
-}
-/* the steps of the path lose their words when they would not fit */
-@media (max-width: 930px) and (min-width: 700px) { .rz-path__btn > span:not(.rz-path__node) { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; } }
-/* on a phone the path scrolls sideways, each step keeping its name, so every step can be reached and read */
-@media (max-width: 699.98px) {
-  .rz-path { overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: thin; }
-  .rz-path__list { min-width: calc(var(--n) * 92px); }
-  .rz-path__btn { padding-inline: var(--space-1); }
-  .rz-path__name { font: var(--text-ui); font-weight: 600; }
-}
-
 /* ---------- layouts ---------- */
 .fl-pagehead { gap: var(--space-3); }
 .fl-pagehead .rz-pagehead__t { flex: 1 1 320px; }
@@ -133,7 +46,6 @@ button { font: inherit; color: inherit; }
 .fl-cols { display: flex; align-items: flex-start; gap: var(--space-6); }
 .fl-main { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: var(--space-6); }
 .fl-aside { flex: none; width: 380px; position: sticky; top: var(--space-6); }
-@media (max-width: 1455px) { .fl-aside { width: 340px; } .fl-page { padding: var(--space-6); } .fl-foot { margin: auto calc(-1 * var(--space-6)) calc(-1 * var(--space-6)); } }
 .fl-ticket { width: 100%; }
 .fl-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); gap: var(--space-4); }
 .fl-f { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
@@ -259,3 +171,94 @@ a.rz-btn { text-decoration: none; }
 .fl-results__none { padding: var(--space-3); color: var(--muted); }
 .fl-toasts { position: fixed; right: var(--space-4); bottom: var(--space-4); z-index: 70; display: flex; flex-direction: column; gap: var(--space-2); }
 @media (max-width: 699.98px) { .fl-scrim { padding: var(--space-4); } .fl-toasts { left: var(--space-4); bottom: calc(56px + var(--space-4)); } .fl-toasts .rz-toast { max-width: none; } }
+
+/* ---------- narrow widths ---------- */
+/* Last in the file: a rule above with the same selector would win over them otherwise. */
+@media (max-width: 1455px) { .fl-aside { width: 340px; } .fl-page { padding: var(--space-6); } .fl-foot { margin: auto calc(-1 * var(--space-6)) calc(-1 * var(--space-6)); } }
+
+/* 700 to 1239 px: the rail shows icons only */
+@media (max-width: 1239.98px) and (min-width: 700px) {
+  #root { grid-template-columns: var(--rail-width-collapsed) minmax(0, 1fr); }
+  .fl-side .rz-rail { padding: var(--space-4) var(--space-1\.5) var(--space-3); }
+  .rz-brand { justify-content: center; padding: var(--space-1) 0 var(--space-3); }
+  .rz-brand__label { display: none; }
+  .rz-tab { justify-content: center; padding: 0; }
+  .rz-tab__label { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .rz-tab .rz-tab__q { position: absolute; top: 2px; right: 2px; justify-content: center; height: 20px; min-width: 20px; padding: 0 var(--space-1); }
+  .rz-rail__mid { align-items: stretch; margin: var(--space-2) 0 0; scrollbar-width: none; }
+  .rz-runcard { flex-direction: column; gap: var(--space-1); padding: var(--space-2) 0; border-color: transparent; background: transparent; }
+  .rz-runcard:hover { background: var(--panel); }
+  .rz-runcard .rz-ring { width: 56px; height: 56px; }
+  .rz-runcard__text { align-items: center; flex: none; max-width: 100%; }
+  .rz-runcard__name, .rz-runcard__line { display: none; }
+  /* with a ring the state is told by the ring; without one the word stays */
+  .rz-runcard:not(.rz-runcard--noring) .rz-runcard__state { display: none; }
+  .rz-meters { gap: var(--space-2); padding: var(--space-3); }
+  .rz-meter__row { display: none; }
+  .rz-meter__bar { margin-top: 0; }
+  .rz-disk { align-items: center; padding-top: var(--space-1); }
+  .rz-disk .rz-meter__row:first-child { display: flex; justify-content: center; }
+  .rz-disk__label, .rz-disk .rz-meter__row b { display: none; }
+  .rz-rail .rz-search { align-self: center; width: var(--control-md); }
+  .rz-rail .rz-search input { padding: 0; color: transparent; }
+  [data-density="comfortable"] .rz-rail .rz-search input::placeholder { color: transparent; }
+  .rz-rail .rz-search .rz-kbd { display: none; }
+  .rz-rail .rz-search .rz-icon { left: 50%; transform: translate(-50%, -50%); color: var(--muted); }
+  .rz-rail__foot { flex-direction: column; }
+  .rz-rail__foot .rz-help { flex: none; width: 44px; padding: 0; justify-content: center; }
+  .rz-help__word { display: none; }
+  .fl-cols { flex-direction: column; align-items: stretch; }
+  .fl-aside { position: static; width: auto; }
+}
+@media (max-width: 1239.98px) and (min-width: 700px) and (max-height: 699.98px) {
+  .fl-side .rz-rail { gap: var(--space-1); padding-top: var(--space-2); }
+  .rz-tabs { gap: 0; }
+  .rz-tab { min-height: 44px; }
+  .rz-rail__foot { gap: 0; }
+  .rz-rail__foot .rz-iconbtn { height: 40px; }
+}
+
+/* phone, below 700 px: a slim top bar (the mark, the run, search, help, theme, settings) and the places along the bottom */
+@media (max-width: 699.98px) {
+  #root { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto; }
+  html[data-density="comfortable"] { --text-page-title: var(--text-comfortable-card-title); --text-card-title: var(--text-comfortable-label); }
+  .fl-side { grid-column: 1; grid-row: 1; background: var(--bg); border-right: 0; }
+  .fl-scroll-area { grid-column: 1; grid-row: 2; }
+  .fl-bottom { display: flex; grid-column: 1; grid-row: 3; z-index: 30; height: 56px; align-items: stretch; background: var(--bg); border-top: 1px solid var(--border); }
+  .fl-bottom a { flex: 1 1 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; min-width: 0; color: var(--muted); text-decoration: none; font: var(--text-caption); font-weight: 500; }
+  .fl-bottom a[aria-current="page"] { color: var(--text); box-shadow: inset 0 2px 0 var(--accent); }
+  .fl-bottom a[aria-current="page"] .rz-icon { color: var(--accent-text); }
+  .fl-phone-only { display: inline-flex; }
+  .fl-side .rz-rail { flex-direction: row; align-items: center; gap: var(--space-2); width: 100%; height: var(--topbar); padding: 0 var(--space-2) 0 var(--space-3); border-bottom: 1px solid var(--border); background: var(--bg); }
+  .rz-brand { padding: 0; }
+  .rz-brand img { height: 24px; }
+  .rz-brand__label, .rz-tabs, .rz-rail .rz-search, .rz-meters, .rz-rail .rz-help { display: none; }
+  .rz-rail__mid { display: contents; }
+  .rz-runcard { flex: 1 1 auto; height: 36px; padding: 0 var(--space-3); gap: var(--space-2); overflow: hidden; border-radius: var(--radius-full); }
+  .rz-ring { display: none; }
+  .rz-runcard__text { flex-direction: row; align-items: center; gap: var(--space-2); overflow: hidden; white-space: nowrap; }
+  .rz-runcard__state { flex: none; }
+  .rz-runcard__name { font: inherit; font-weight: 600; }
+  .rz-runcard__line:not(:first-of-type) { display: none; }
+  .rz-rail__foot .rz-iconbtn { width: 36px; height: 40px; }
+  .fl-page { padding: var(--space-4); }
+  .fl-cols { flex-direction: column; align-items: stretch; }
+  .fl-aside { position: static; width: auto; }
+  .fl-pagehead .rz-pagehead__t { flex-basis: 100%; }
+  .fl-foot { margin: auto calc(-1 * var(--space-4)) calc(-1 * var(--space-4)); padding: var(--space-4); }
+  .fl-band .rz-stats { flex: 1 1 100%; }
+  .fl-win > .fl-win__img { width: 100%; height: auto; aspect-ratio: 1; }
+  .fl-win .rz-stats { grid-template-columns: 1fr 1fr; }
+  .fl-facts { grid-template-columns: 1fr; gap: var(--space-1); }
+  .rz-cap { flex-direction: column; }
+  .rz-panelcard { padding: var(--space-4); }
+}
+/* the steps of the path lose their words when they would not fit */
+@media (max-width: 930px) and (min-width: 700px) { .rz-path__btn > span:not(.rz-path__node) { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; } }
+/* on a phone the path scrolls sideways, each step keeping its name, so every step can be reached and read */
+@media (max-width: 699.98px) {
+  .rz-path { overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: thin; }
+  .rz-path__list { min-width: calc(var(--n) * 92px); }
+  .rz-path__btn { padding-inline: var(--space-1); }
+  .rz-path__name { font: var(--text-ui); font-weight: 600; }
+}
