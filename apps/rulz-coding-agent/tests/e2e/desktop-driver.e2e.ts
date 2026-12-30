@@ -193,6 +193,22 @@ describe('an app that fails', () => {
     }
   })
 
+  it('names the page of a window that was empty at first', async () => {
+    const failed = await run('FailsAfterwards')
+    expect(failed.loadError).toMatch(/ERR_FILE_NOT_FOUND.*gone\.html/)
+    expect(failed.url).toMatch(/gone\.html$/)
+    const fine = await run('LoadsAfterwards')
+    expect(fine.crashed ?? fine.loadError).toBeUndefined()
+    expect(fine).toMatchObject({ title: 'LoadsAfterwards', url: expect.stringMatching(/index\.html$/) })
+    const second = await run('SecondFailsAfterwards', [click('Second')])
+    expect(second.steps?.[0]).toMatchObject({ status: 'failed', error: expect.stringMatching(/did not load.*ERR_FILE_NOT_FOUND.*gone\.html/) })
+  })
+
+  it('does not call a window without a page an endless loop', async () => {
+    expect((await run('LoadsNothing')).crashed).toMatch(/^the window is empty: the app did not load a page in it/)
+    expect((await run('NeverAnswers')).crashed).toMatch(/^the window took more than 20 seconds to load/)
+  })
+
   it('says when it waits at a box nobody can answer', async () => {
     const ask = await run('Boxes', [click('Ask'), click('Choose')])
     expect(ask.steps).toMatchObject([{ status: 'done', notes: [expect.stringContaining('opened a message box ("Really delete?")')] }, { status: 'failed', error: expect.stringContaining("can't be answered") }])
