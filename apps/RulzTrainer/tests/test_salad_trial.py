@@ -8,14 +8,19 @@ import io
 import json
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
+import urllib.request
 from decimal import Decimal
 from pathlib import Path
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "vast"))
+import rulz_remote as rr  # noqa: E402
+import rulz_salad as rs  # noqa: E402
 import salad_trial as st  # noqa: E402
 
 GPU = {"id": "g-1", "name": "RTX 3090 (24 GB)", "gpu_class_type": "community",
@@ -122,7 +127,7 @@ class Cloud:
 
 def spec_texts(body):
     """The API's rules for a command part and an environment value (salad-cloud.yaml): ^.*$ and 1 to 1000 characters."""
-    texts = body["container"]["command"] + list(body["container"].get("environment_variables", {}).values())
+    texts = body["container"].get("command", []) + list(body["container"].get("environment_variables", {}).values())
     if any("\n" in v or not 1 <= len(v) <= 1000 for v in texts):
         raise http(400, b'{"title": "One or more validation errors occurred.", "errors": {"command": ["bad"]}}')
 
@@ -728,3 +733,279 @@ def test_the_record_is_judged_right(kw, verdict):
 
 def test_the_planned_minute_over_midnight_and_new_year():
     assert st.cron(calendar.timegm((2026, 12, 31, 23, 59, 59)) + 1) == "0 0 1 1 *"
+
+
+# ---------------------------------------------------------------- the trainer's own image (`app`)
+
+MADE = {f"{st.APP_JOB}/lora.safetensors": b"weights" * 99, f"{st.APP_JOB}/run.yaml": b"steps: 20\n"}
+
+
+class AppCloud(Timed):
+    """The machine with the trainer's image on it. `polls`: what the run's state is read as, one after the other."""
+
+    def __init__(self, polls=None, problems=(), refuse="", damaged=False, hangs="", **kw):
+        super().__init__(**kw)
+        self.hangs = hangs
+        self.polls = polls or [("queued", 0), None, ("running", 7), ("done", st.APP_STEPS)]
+        self.problems, self.refuse, self.damaged, self.marks, self.done = list(problems), refuse, damaged, {}, []
+
+    def connect(self, wanted, key, api=None):
+        self.sleep(5)
+        if not self.running:
+            raise rs.SaladError("no machine")
+        return {"id": wanted, "host": "203.0.113.9", "port": 2222, "disk": f"d{self.node}", "problems": self.problems,
+                "checked": True}
+
+    def hang(self, what):
+        """tar over an ssh that stays up and says nothing."""
+        if self.hangs == what:
+            self.t += 24 * 3600
+            threading.Event().wait(20)
+
+    def remote(self, instance, key, folder, conn=None, remember=True):
+        assert instance == "salad:rulz-trial-00000000" and conn["disk"] == f"d{self.node}" and remember is False
+        return self
+
+    # what rulz_remote.Remote answers
+    def agent_json(self, *args):
+        self.done.append(args[0])
+        return {"status": {"webui_running": True, "trainer": {"version": "1.2.3"}, "gpus": [], "disk_free_gb": 99,
+                           "dataset_marks": self.marks},
+                "snapshot": {}, "files": {"base": "/w/out put", "files": [{"path": n, "size": len(d)} for n, d in MADE.items()]}}[args[0]]
+
+    def agent(self, *args, config=None, retry=True, timeout=None):
+        self.done.append(args[0])
+        code, out, err = 0, b"", b""
+        if args[0] == "start":
+            assert retry is False and json.loads(config)["steps"] == st.APP_STEPS  # (a start is never sent twice)
+            code, err = (1, self.refuse.encode()) if self.refuse else (0, b"")
+        elif args[0] == "poll":
+            now = self.polls.pop(0) if len(self.polls) > 1 else self.polls[0]
+            if now is None:
+                raise rr.Unreachable("the connection was lost")
+            if now == "moved":
+                raise rr.Moved(rr.MOVED)
+            state = "queued" if now[0] == "paused" else now[0]
+            out = json.dumps({"state": state, "paused": now[0] == "paused", "step": now[1], "total": st.APP_STEPS,
+                              "error": None}).encode()
+        elif args[0] == "log":
+            out = b"line one\nthe last line\n"
+        return subprocess.CompletedProcess(args, code, out, err)
+
+    def run(self, command, *a, timeout=None):
+        if a:
+            return super().run(command, *a, timeout)
+        assert command.startswith("cd '/w/out put' && sha256sum -- ")
+        lines = [f"{hashlib.sha256(d).hexdigest()}  {n}" for n, d in MADE.items()]
+        return subprocess.CompletedProcess([], 0, "\n".join(lines).encode() + b"\n", b"")
+
+    def send(self, remote, items, target, **kw):
+        self.hang("upload")
+        folder, name = items[0]
+        assert target == "datasets" and len(list(folder.glob("*.png"))) == len(list(folder.glob("*.txt"))) == 4
+        self.marks = kw["marks"]
+
+    def fetch(self, remote, base, files, dest):
+        self.hang("download")
+        for n in files:
+            (dest / n).parent.mkdir(parents=True, exist_ok=True)
+            (dest / n).write_bytes(MADE[n][: -1 if self.damaged else None])
+        return []
+
+
+def on_app(monkeypatch, cloud):
+    monkeypatch.setattr(rs, "find_connection", cloud.connect)
+    monkeypatch.setattr(rr, "Remote", cloud.remote)
+    monkeypatch.setattr(rr, "send", cloud.send)
+    monkeypatch.setattr(rr, "fetch", cloud.fetch)
+    args = st.parser().parse_args(["app", "--gpu", "RTX 3090"])
+    api = st.Api(KEY, "org", "proj", opener=lambda r, timeout: cloud.open(r, timeout), sleep=cloud.sleep)
+    t = st.Trial(api, "rulz-trial-00000000", Path("key"), args.max_minutes, now=lambda: cloud.t, sleep=cloud.sleep,
+                 run=cloud.run, say=lambda *_: None, wall=lambda: cloud.t)
+    return t.go(st.app_body(t.name, GPU, args, "ssh-ed25519 AAAA"), steps=t.app_steps)
+
+
+def test_the_apps_image_from_start_to_a_compared_download(monkeypatch):
+    cloud = AppCloud()
+    begun = cloud.t
+    report = on_app(monkeypatch, cloud)
+    got = report["results"]
+    assert report["ended"] == "complete" and report["stopped"] and not cloud.running
+    assert got["app"]["version"] == "1.2.3" and got["upload"] == "works"
+    assert got["training"]["state"] == "done" and got["training"]["log_ends"] == ["the last line"]
+    assert got["download"]["all_the_same"] and got["download"]["lora"] and got["download"]["files"] == 2
+    assert KEY not in json.dumps(report) and "203.0.113.9" not in json.dumps(report)
+    # SaladCloud's own stop is set before anything bills, and comes just after the time limit
+    assert cloud.calls.index("PATCH") < cloud.calls.index("POST start")
+    assert 90 * 60 <= cloud.plans[0][0] - begun <= 93 * 60
+    # and the same once more on the running group, which is the case the trial of 2026-12-26 proved
+    assert "PATCH" in cloud.calls[cloud.calls.index("POST start"):] and cloud.plans[1] == [cloud.plans[0][0] + 60]
+    for name, data in MADE.items():  # the machine's own copy is gone with the stop
+        assert (st.HOME / "rulz-trial-00000000" / name).read_bytes() == data
+
+
+def test_the_group_runs_the_image_of_this_version_with_its_own_command():
+    args = st.parser().parse_args(["app", "--gpu", "RTX 3090"])
+    body = st.app_body("n", GPU, args, "ssh-ed25519 AAAA")
+    assert args.image == f"{st.APP_IMAGE}:{st.app_version()}" == body["container"]["image"]
+    assert "command" not in body["container"] and body["container"]["environment_variables"] == {"RULZ_PUBKEY": "ssh-ed25519 AAAA"}
+    with pytest.raises(SystemExit):  # too short for the download of the image, the models and the training
+        st.parser().parse_args(["app", "--gpu", "RTX 3090", "--max-minutes", "45"])
+    assert body["autostart_policy"] is False and body["replicas"] == 1 and args.priority == "high" and not args.spend
+
+
+def test_without_saladclouds_own_stop_the_app_test_never_starts(monkeypatch):
+    cloud = AppCloud(spelling="?")
+    report = on_app(monkeypatch, cloud)
+    assert "did not take the schedule" in report["ended"] and "POST start" not in cloud.calls and report["stopped"]
+
+
+@pytest.mark.parametrize("kw, failed, said", [
+    ({"refuse": "no such dataset"}, "training", "no such dataset"), ({"polls": [("error", 3)]}, "training", "did not finish"),
+    ({"polls": [("done", 3)]}, "training", "did not finish"), ({"polls": [None]}, "training", "could not be read any more"),
+    ({"polls": [("running", 3), "moved", ("running", 0)]}, "training", "another machine"),
+    ({"polls": [("queued", 0), ("paused", 0)]}, "training", "queue is paused"),
+    ({"damaged": True}, "download", "not whole")])
+def test_what_fails_in_the_app_is_a_result_and_the_machine_is_stopped(monkeypatch, kw, failed, said):
+    cloud = AppCloud(**kw)
+    report = on_app(monkeypatch, cloud)
+    assert said in json.dumps(report["results"][failed]) and report["stopped"] and not cloud.running
+    assert cloud.done.count("start") == 1
+
+
+def test_a_run_that_never_ends_is_stopped_at_the_time_limit(monkeypatch):
+    cloud = AppCloud(polls=[("running", 1)])
+    begun = cloud.t
+    report = on_app(monkeypatch, cloud)
+    assert "time limit" in report["ended"] and report["stopped"] and cloud.t - begun < 100 * 60
+
+
+@pytest.mark.parametrize("what", ["upload", "download"])
+def test_a_transfer_that_hangs_ends_at_the_time_limit(monkeypatch, what):
+    cloud, begun = AppCloud(hangs=what), time.monotonic()
+    report = on_app(monkeypatch, cloud)
+    assert "time limit" in report["ended"] and report["stopped"] and not cloud.running and time.monotonic() - begun < 15
+
+
+def test_no_machine_is_started_after_the_time_limit(monkeypatch):
+    """A bad machine shows just before the limit, and its stop goes past it: SaladCloud's own stop may be over by then."""
+    cloud = AppCloud(problems=["no GPU"])
+    opened, connect, started = cloud.open, cloud.connect, []
+
+    def open_(request, timeout):
+        if request.full_url.endswith("/start"):
+            started.append(cloud.t)
+        return opened(request, timeout)
+
+    def late(*args, **kw):
+        cloud.t = started[0] + 90 * 60 - 100  # (a start now could be taken when SaladCloud's own stop is over)
+        return connect(*args, **kw)
+    cloud.open, cloud.connect = open_, late
+    report = on_app(monkeypatch, cloud)
+    assert "time limit" in report["ended"] and cloud.calls.count("POST start") == 1 and report["stopped"]
+
+
+def test_no_machine_is_started_when_the_schedule_took_too_long(monkeypatch):
+    """SaladCloud takes hours to answer: its own stop, in the plan now, is over. It would come back only after a year."""
+    cloud = AppCloud()
+    opened = cloud.open
+
+    def open_(request, timeout):
+        reply = opened(request, timeout)
+        if request.get_method() == "PATCH":
+            cloud.t += 2 * 3600
+        return reply
+    cloud.open = open_
+    report = on_app(monkeypatch, cloud)
+    assert "no machine is started" in report["ended"] and "POST start" not in cloud.calls and report["stopped"]
+
+
+@pytest.mark.parametrize("lost", [True, False])
+def test_the_second_stop_must_hold_on_the_running_group(monkeypatch, lost):
+    cloud = AppCloud()
+    opened = cloud.open
+
+    def open_(request, timeout):
+        if cloud.running:
+            cloud.spelling = "?"  # (from now on it takes no schedule; what it still shows is the old one, or none)
+            if lost:
+                cloud.group = {k: v for k, v in cloud.group.items() if "scal" not in k}
+        return opened(request, timeout)
+    cloud.open = open_
+    report = on_app(monkeypatch, cloud)
+    assert "did not take the schedule" in report["ended"] and report["stopped"] and "start" not in cloud.done
+
+
+def test_a_machines_address_is_in_no_report(monkeypatch):
+    cloud = AppCloud()
+
+    def refused(wanted, key, api=None):
+        cloud.sleep(5)
+        raise rs.SaladError("ssh: connect to host 203.0.113.9 port 2222: Connection refused")
+    cloud.connect = refused
+    report = on_app(monkeypatch, cloud)
+    assert "Connection refused" in json.dumps(report) and "203.0.113.9" not in json.dumps(report) and report["stopped"]
+
+
+def test_a_refused_key_ends_it_on_the_first_machine(monkeypatch):
+    cloud = AppCloud()
+
+    def refused(wanted, key, api=None):
+        cloud.sleep(3)
+        raise rs.Refused("SaladCloud refused your ssh key.")
+    cloud.connect = refused
+    report = on_app(monkeypatch, cloud)
+    assert "refused your ssh key" in report["ended"] and cloud.calls.count("POST start") == 1 and report["stopped"]
+    assert report["running_s"] < 120
+
+
+def test_a_price_that_rose_starts_nothing(monkeypatch, tmp_path, capsys):
+    cloud, _ = run_cli(monkeypatch, tmp_path, [])
+    args = st.parser().parse_args(["--key", str(tmp_path / "id_ed25519"), "run", "--gpu", "3090", "--spend"])
+
+    def yes(_):
+        monkeypatch.setitem(GPU, "prices", [{"priority": "high", "price": "0.26"}])
+        return "yes"
+    monkeypatch.setattr(st.time, "sleep", cloud.sleep)
+    assert st.cmd_run(st.Api(KEY, "o", "p", opener=cloud.open, sleep=cloud.sleep), args, ask=yes) == 1
+    assert "$0.26 per hour now, not $0.25" in capsys.readouterr().out and "POST start" not in cloud.calls
+    assert st.load_state()["stopped"] is True
+
+
+def test_the_report_keeps_the_kernels_version():
+    cloud = Cloud()
+    answer = cloud.answer
+
+    def kernel(command, data):
+        done = answer(command, data)
+        done.stdout = done.stdout.replace(b'{"ok": 1}', b'{"kernel": "5.15.167.4-microsoft-standard-WSL2", "at": "10.1.2.3"}')
+        return done
+    cloud.answer = kernel
+    text = json.dumps(trial(cloud, False))
+    assert "5.15.167.4-microsoft" in text and "10.1.2.3" not in text
+
+
+def test_the_key_is_sent_to_no_other_address():
+    handlers = [h for h in st.Api(KEY, "o", "p").open.__self__.handlers
+                if isinstance(h, urllib.request.HTTPRedirectHandler)]
+    assert len(handlers) == 1 and handlers[0].redirect_request(None, None, 302, "", {}, "https://elsewhere") is None
+
+
+def test_a_machine_that_does_not_fit_is_left_for_another(monkeypatch):
+    cloud = AppCloud(problems=["PyTorch cannot use the GPU"])
+    report = on_app(monkeypatch, cloud)
+    assert "PyTorch cannot use the GPU" in report["ended"] and cloud.calls.count("POST start") == 3 and report["stopped"]
+
+
+def test_the_made_up_picture_is_a_png():
+    Image = pytest.importorskip("PIL.Image")
+    with Image.open(io.BytesIO(st.picture(120, 64))) as image:
+        assert image.size == (64, 64) and image.convert("RGB").getpixel((63, 0)) == (31, 0, 120)
+
+
+def test_app_creates_nothing_without_spend(monkeypatch, tmp_path, capsys):
+    cloud, _ = run_cli(monkeypatch, tmp_path, [])
+    args = st.parser().parse_args(["--key", str(tmp_path / "id_ed25519"), "app", "--gpu", "3090"])
+    assert st.cmd_run(st.Api(KEY, "o", "p", opener=cloud.open), args) == 0
+    said = capsys.readouterr().out
+    assert cloud.calls == ["GET containers", "GET gpu-classes"] and st.APP_IMAGE in said and "keep this PC on" in said

@@ -7,7 +7,8 @@ name: Auto tag
 # A tag pushed with the workflow's GITHUB_TOKEN starts no push run (GitHub's rule), but a workflow_dispatch does, so
 # after pushing each tag this starts its release workflow on the tag (apps.yml for an app, release.yml for the
 # launcher). No personal token is needed. A source app's tag also needs app-branches.yml, which makes the source tag the
-# launcher's "Other versions" installs from, so that is started too, once, after the last tag.
+# launcher's "Other versions" installs from, so that is started too, once, after the last tag. RulZ AI Trainer's tag also
+# starts trainer-salad-image.yml, which publishes that version's image for SaladCloud.
 #
 # When a release could not be started, the run fails after the other tags are done, and "Re-run failed jobs" repairs it:
 # a tag that is on this commit already, but has no release and no run of its release workflow, is started again.
@@ -89,6 +90,8 @@ jobs:
             if ! git push origin "refs/tags/$tag"; then failed+=("$tag"); continue; fi
             # A source app (its tag prefix is in app-branches.yml's APPS list): its source tag is made there.
             if grep -qE ":${tag%-v*}-v\s*$" .github/workflows/app-branches.yml; then branches=yes; fi
+            # RulZ AI Trainer's image for SaladCloud is built from the tag, beside the release.
+            if [[ "$tag" == rulz-trainer-v* ]] && ! start trainer-salad-image.yml "$tag"; then failed+=("the SaladCloud image of $tag"); fi
             # The launcher's tags are v{version}; every other tag is an app's.
             if [[ "$tag" == v* ]]; then wf=release.yml; else wf=apps.yml; fi
             if gh release view "$tag" > /dev/null 2>&1; then echo "$tag is released already"; continue; fi
