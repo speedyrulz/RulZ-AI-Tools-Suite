@@ -1,9 +1,9 @@
 // The pages as React draws them, without layout: what they say and which keys they know.
 import { act } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { AppState } from '@shared/types'
+import type { AppState, Project } from '@shared/types'
 import type { Store as StoreType } from '@renderer/store'
-import { app, fakeApi, info, job, project, result, source, type FakeApi } from './make'
+import { app, box, fakeApi, info, job, project, result, source, type FakeApi } from './make'
 import { miniDom, type MiniNode } from './miniDom'
 
 let root: MiniNode
@@ -47,6 +47,28 @@ describe('the foot of the Upscale page', () => {
     expect(root.querySelector('.vu-ended')).toBeNull()
     await act(async () => store.take(app({ seq: 2, job: job({ state: 'stopped' }) })))
     expect(root.querySelector('.vu-ended')).not.toBeNull()
+  })
+})
+
+describe('staying true to the clip', () => {
+  const sw = (): MiniNode => root.querySelector('.vu-panel .vu-switch .rz-switch')!
+  it('is on, says what it does and can be switched off', async () => {
+    await open(app({ source: source() }))
+    expect([sw().getAttribute('aria-checked'), text('.vu-panel .vu-switch')]).toEqual(['true', expect.stringContaining('yours is kept')])
+    await act(async () => store.choose({ faithful: false }))
+    expect([sw().getAttribute('aria-checked'), text('.vu-panel .vu-switch')]).toEqual(['false', expect.stringContaining('Faces and fast movement can change')])
+  })
+  it('is not offered for HDR, where it does nothing', async () => {
+    await open(app({ source: source({ project: project({ mode: 'hdr' }) }) }))
+    expect(root.querySelector('.vu-panel .vu-switch')).toBeNull()
+  })
+  it('is explained at a box that may change more', async () => {
+    const free = (faithful: boolean): Project => project({ faithful, boxes: [box({ trust: 0.6 })] })
+    await open(app({ source: source({ project: free(true) }) }))
+    await act(async () => store.chooseBox('b1'))
+    expect(text('.vu-panel')).toContain('Stay true to the clip is on')
+    await act(async () => store.choose({ faithful: false }))
+    expect(text('.vu-panel')).not.toContain('Stay true to the clip is on')
   })
 })
 

@@ -10,8 +10,8 @@ const SPEEDS: readonly Speed[] = ['fast', 'full']
 const SIZE_IDS: readonly SizeId[] = ['fullhd', '2k']
 const HOWS: readonly How[] = ['one', 'apart']
 
-type Options = Pick<Project, 'mode' | 'speed' | 'size' | 'how'>
-const FIRST: Options = { mode: 'upscale', speed: 'fast', size: 'fullhd', how: 'one' }
+type Options = Pick<Project, 'mode' | 'speed' | 'size' | 'how' | 'faithful'>
+const FIRST: Options = { mode: 'upscale', speed: 'fast', size: 'fullhd', how: 'one', faithful: true }
 
 const oneOf = <T>(allowed: readonly T[], value: unknown, otherwise: T): T => (allowed.includes(value as T) ? (value as T) : otherwise)
 const isNumber = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
@@ -26,7 +26,8 @@ const options = (v: unknown, image: boolean): Options => {
     mode: image && mode === 'hdr' ? 'upscale' : mode,
     speed: oneOf(SPEEDS, given.speed, FIRST.speed),
     size: oneOf(SIZE_IDS, given.size, FIRST.size),
-    how: image ? 'one' : oneOf(HOWS, given.how, FIRST.how)
+    how: image ? 'one' : oneOf(HOWS, given.how, FIRST.how),
+    faithful: typeof given.faithful === 'boolean' ? given.faithful : FIRST.faithful
   }
 }
 
@@ -114,10 +115,10 @@ export class Projects {
   save(project: Project): Promise<void> {
     // The address of a photo only counts until the app is closed.
     const boxes = project.boxes.map((b) => ({ ...b, photo: b.photo && { id: b.photo.id, name: b.photo.name } }))
-    const { mode, speed, size, how } = project
+    const { mode, speed, size, how, faithful } = project
     this.saved = {
       projects: [...this.saved.projects.filter((p) => p.stamp !== project.stamp), { ...project, boxes }].slice(-KEEP),
-      last: { mode, speed, size, how }
+      last: { mode, speed, size, how, faithful }
     }
     return this.file.write(this.saved)
   }

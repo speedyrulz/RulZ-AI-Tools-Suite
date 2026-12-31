@@ -63,6 +63,8 @@ export interface Project {
   speed: Speed
   size: SizeId
   how: How
+  /** Where the model's picture does not match the clip, the clip is kept. Does not count for HDR. */
+  faithful: boolean
   /** First frame of every shot, starting with 0. null: not looked for yet. */
   cuts: number[] | null
   /** First frames of the shots that are left as they are. */

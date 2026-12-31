@@ -3,9 +3,9 @@ import { FileVideo, Files, ImageUpscale, SquareDashed, SunMedium } from 'lucide-
 import { HDR_LONGEST, madeSize, SIZES, type Shot } from '@shared/geometry'
 import type { AppState, How, Mode, OpenSource, Project, SizeId, Speed } from '@shared/types'
 import { sizeText } from '../lib/format'
-import { hdrProblem, smallerNote, usesBoxes, usesShots, usesSize, usesSpeed } from '../lib/jobtext'
+import { hdrProblem, smallerNote, usesBoxes, usesFaithful, usesShots, usesSize, usesSpeed } from '../lib/jobtext'
 import type { State, Store } from '../store'
-import { Options } from '../ui/parts'
+import { Options, Switch } from '../ui/parts'
 import { Boxes } from './Boxes'
 import { StartArea } from './StartArea'
 
@@ -53,6 +53,17 @@ export function Panel(props: { store: Store; s: State; app: AppState; source: Op
                 { value: 'fast', title: 'Fast', text: 'Starts from your clip and stays closest to it.' },
                 { value: 'full', title: 'Full', text: 'Redraws more, 2 to 3 times slower.' }
               ]}
+            />
+          </section>
+        )}
+        {usesFaithful(project.mode) && (
+          <section className="vu-section" aria-label="Stay true to the clip">
+            <Switch
+              label={info.kind === 'image' ? 'Stay true to the picture' : 'Stay true to the clip'}
+              hint={project.faithful
+                ? `Where the model changes what ${info.kind === 'image' ? 'the picture shows, such as a small face' : 'the clip shows, such as a fast-moving face'}, yours is kept.`
+                : 'Everything is shown as the model draws it. Faces and fast movement can change.'}
+              on={project.faithful} onChange={(faithful) => store.choose({ faithful })}
             />
           </section>
         )}

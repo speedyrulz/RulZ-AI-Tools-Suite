@@ -3,14 +3,16 @@
 A Windows app that makes videos and pictures bigger and sharper on your own NVIDIA card. Open a clip, pick what to do,
 press Start, then compare before and after. Nothing is uploaded: the work is done on your PC.
 
-**Please note:** this first version was checked without a graphics card: no real render was tested yet.
+**What to expect:** it was tested with real renders on one clip and one card, an RTX 4060 Ti with 16 GB. Scenery and things that
+move slowly gained real detail. Small faces that move fast did not: the model redraws them wrong, so the app keeps your clip there
+and they are only enlarged. HDR and 2K were not tried on a card yet.
 
 ![A clip with a box around a subject, the choices beside it and the shots below](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/catalog/rulz-video-upscaler/screenshots/01-upscale.png)
 
 ## Recent versions
 
 - **0.1.0**: the first version. Upscales a clip or a picture to Full HD or 2K, with boxes for faces and objects, a mode that
-  redraws only the boxes, and an experimental HDR mode. It finds hard cuts, keeps finished parts, compares before and after,
+  redraws only the boxes, and an experimental HDR mode. It keeps your clip where the model gets it wrong, finds hard cuts, keeps finished parts, compares before and after,
   and sets up its engine itself or uses the WanGP you have (`RulZ-Video-Upscaler-Setup-0.1.0.exe`).
 
 ## What you need
@@ -18,7 +20,8 @@ press Start, then compare before and after. Nothing is uploaded: the work is don
 | | |
 | --- | --- |
 | Windows | 10 or 11, 64-bit |
-| Graphics card | NVIDIA RTX with driver 580 or newer. How much graphics memory is enough is not known yet; the makers of the engine used 16 GB |
+| Graphics card | NVIDIA RTX with driver 580 or newer. Tested on an RTX 4060 Ti with 16 GB, where a Full HD render left more than half of it free |
+| Main memory | About 45 GB were in use on the test PC during a render. PCs with 32 GB or less were not tried |
 | Free disk space | About 55 GB: about 10 GB for WanGP and its Python, about 43 GB for the models |
 | Internet | For the setup only |
 
@@ -52,6 +55,9 @@ press Start, then compare before and after. Nothing is uploaded: the work is don
   and shots.
 - **Fast or Full:** Fast starts from your clip and does the last 3 of the model's 8 steps, so it stays closest to what is
   there. Full does all 8 steps, redraws more and takes 2 to 3 times as long.
+- **Stay true to the clip:** on from the start. The larger shapes, the light and the colours always come from your clip, and
+  where the model's picture does not match it, such as a small face that moves fast, your clip is shown there, enlarged. Switch it
+  off when a box is meant to change something. Switching needs no new render.
 - **Compare:** before and after with a wipe line or side by side, with zoom and one timeline for both.
 - **Pictures** work the same way and come out as a PNG.
 
@@ -142,6 +148,7 @@ In the comparison:
 
 - Full HD and 2K are the only sizes. There is no 4K.
 - It uses one graphics card at a time.
+- Small faces that move fast do not get better, they are only enlarged.
 - HDR is experimental and for videos only.
 - The TaoMate engine for shots with a lot of movement, DLSS, Real skin and Fast HDR were left out. The
   [README](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/blob/main/apps/rulz-video-upscaler/README.md#what-it-cannot-do-yet)

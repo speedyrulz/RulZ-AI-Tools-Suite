@@ -15,7 +15,7 @@ import numpy as np
 
 from . import media
 from .errors import Stopped, UserError, sentence
-from .refine import areas, recipes, shots
+from .refine import areas, faithful, recipes, shots
 from .wangp import computer_memory
 from .work import digest
 
@@ -57,7 +57,7 @@ def read_spec(spec):
             raise UserError(f"Box {number} has no place on the picture. Remove it and draw it again.")
     return {"source": os.path.abspath(source), "mode": spec["mode"], "speed": spec["speed"], "size": spec["size"], "how": spec["how"],
             "cuts": [int(cut) for cut in spec.get("cuts") or [0]], "skipped": {int(cut) for cut in spec.get("skipped") or []},
-            "output": output, "boxes": boxes}
+            "output": output, "boxes": boxes, "faithful": bool(spec.get("faithful")) and spec["mode"] != "hdr"}
 
 
 def boxes_of_shots(boxes, all_shots):
@@ -197,6 +197,7 @@ class Job:
         self.progress = Progress(self.id, emit)
         self.picture = None  # the source, when it is a picture
         self.notes = []  # sentences for the person, shown with the result
+        self.kept = []  # how much of every finished picture is the clip's own
         if self.spec["mode"] == "objects" and not self.spec["boxes"]:
             raise UserError("Nothing to refine yet: draw a box around a face or an object first.")
         can_write(self.spec["output"])
@@ -381,7 +382,14 @@ class Job:
         def on_frame(index):
             self.check()
             self.progress.at(index / clip.frames)
-        return areas.paste_back(clip, base, places, target, on_frame)
+        return areas.paste_back(clip, base, places, target, on_frame, self.kept.append if self.spec["faithful"] else None)
+
+    def _tell_kept(self):
+        """Where the model lost the clip, and the clip was kept."""
+        share = sum(self.kept) / len(self.kept) if self.kept else 0
+        if share >= 0.01:
+            yours = "your video" if self.picture is None else "your picture"
+            self._tell(f"In about {share:.0%} of the image the model did not match {yours}, so {yours} was kept there.")
 
     # ---- a video ----
 
@@ -439,8 +447,9 @@ class Job:
             if not whole:
                 self.progress.change(shot={"n": turn, "of": len(chosen)})
             room, refined = self._refine(clips[index], plans[index])
-            finished[index] = str(room) if not refined else self._together(clips[index], room, refined, str(self._temp(f"shot{index}.mp4")))
+            finished[index] = str(room) if not refined and not spec["faithful"] else self._together(clips[index], room, refined, str(self._temp(f"shot{index}.mp4")))
         self.progress.change(shot=None, part=None)
+        self._tell_kept()
         name, folder = self._name(), Path(spec["output"])
         if source.hdr and not hdr:
             self.notes.append("The video was HDR. The result has normal colors.")
@@ -492,7 +501,7 @@ class Job:
         weight = source.frames * 0.3 + joined * 0.3
         for index, plan in plans.items():
             weight += sum(self._weight(kind, clips[index]) for kind, key, _ in plan if not self.work.part(key).is_file())
-            weight += clips[index].frames * 0.5 if any(box for _, _, box in plan) else 0
+            weight += clips[index].frames * 0.5 if self.spec["faithful"] or any(box for _, _, box in plan) else 0
         self.progress.total = weight
 
     def _cut(self, source, wanted, files, pad):
@@ -549,9 +558,14 @@ class Job:
         layer = areas.Layer(width, height, out.shape[1], out.shape[0])
         for box, part in refined:
             layer.lay(out, recipes.thing_boxes(width, height, 1, box), 0, media.read_image(part))
-        saved = media.save_image(out.round().clip(0, 255).astype(np.uint8), self._free(Path(spec["output"]), self._name(), ".png"))
+        out = out.round().clip(0, 255).astype(np.uint8)
+        if spec["faithful"]:
+            out, share = faithful.picture(out, picture)
+            self.kept.append(share)
+            self._tell_kept()
+        saved = media.save_image(out, self._free(Path(spec["output"]), self._name(), ".png"))
         return {"files": [saved], "before": spec["source"], "kind": "image", "width": out.shape[1], "height": out.shape[0], "hdr": False,
-                "playable": True, "spots": [recipes.spots(width, height, 1, box) for box in boxes], "note": None}
+                "playable": True, "spots": [recipes.spots(width, height, 1, box) for box in boxes], "note": " ".join(self.notes) or None}
 
     @staticmethod
     def _stand_still(picture, target):

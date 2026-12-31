@@ -73,6 +73,11 @@ stores what the person set up.
 - **Shots**: hard cuts are found, can be corrected, and each shot is rendered on its own and joined with the original sound.
   Shots can be left out, or saved as separate files.
 - **Pictures**: a still picture works the same way and comes out as a PNG.
+- **Stay true to the clip** (on by default, `refine/faithful.py`): the last step of every render except HDR. First the coarse
+  picture of the source, everything it can hold at its own size, takes the place of the coarse picture of the render, so only fine
+  detail is the model's. Then both are compared at a small size, by structure and by level in LAB: where they differ, the enlarged
+  source is shown. The places grow by one frame and fade over three, never across a cut. The step reads the finished parts, so
+  switching it needs no new render.
 - **Compare**: before and after with a wipe line or side by side, zoom, one timeline.
 - **Speed and sound**: every frame stays, and so do the original's frame rate and sound. The model knows 24 to 30 frames per
   second, so a clip of 60 is handed over as if it had 30 and gets its own rate back at the end, without encoding again.
@@ -89,6 +94,17 @@ stores what the person set up.
 - **Sound tracks**: AAC, MP3, AC-3 and ALAC are copied as they are, others become AAC. A track that cannot be read, like the
   second one of new iPhones, is left out, and the result says so. Sound with more channels than AAC takes becomes stereo.
 - **Kept parts**: a finished shot or box is kept. Starting again only renders what changed, also after a stop or a crash.
+
+### What real renders showed
+
+Measured on one clip with a known 1080p original (two shots, 78 frames, 854 x 480 to Full HD) on an RTX 4060 Ti:
+
+- The model breaks small faces that move fast, from the second frame of a shot on. Fast, Full, 1 to 3 steps, a tighter box, other
+  words and WanGP's GPU programs switched off all showed the same. The decoder is not the cause: coded and decoded without the
+  model, the face stays.
+- Of 21 pictures of that face, blind judges knew the person in none of the renders for sure, and in all 21 after the step above.
+- The distance to the original (LPIPS, lower is better) of the whole picture was 0.137 for plain enlarging, 0.128 for the render
+  and 0.105 after that step. On the face alone the step only matches plain enlarging.
 
 Limits: sides are multiples of 64, an odd side of a source loses one row of pixels, HDR takes up to 2993 frames in one go
 (WanGP keeps an HDR video in memory), and pictures cannot become HDR.

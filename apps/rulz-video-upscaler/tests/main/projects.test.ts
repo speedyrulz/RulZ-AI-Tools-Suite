@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { MAX_BOXES } from '@shared/geometry'
 import type { Project, SourceInfo } from '@shared/types'
+import { startCommand } from '../../src/main/jobs'
 import { MediaFiles } from '../../src/main/media'
 import { Photos } from '../../src/main/photos'
 import { cleanProject, Projects } from '../../src/main/projects'
@@ -18,7 +19,7 @@ const PNG = Buffer.from('89504e470d0a1a0a00', 'hex')
 
 describe('a project from the window', () => {
   it('stays as it is when it is fine', async () => {
-    const project = { stamp: 'a.mp4|5|1', clock, mode: 'objects', speed: 'full', size: '2k', how: 'apart', cuts: [0, 120], skipped: [120], boxes: [box] }
+    const project = { stamp: 'a.mp4|5|1', clock, mode: 'objects', speed: 'full', size: '2k', how: 'apart', faithful: false, cuts: [0, 120], skipped: [120], boxes: [box] }
     expect(await cleanProject(project, info(), none)).toEqual(project)
   })
 
@@ -27,6 +28,7 @@ describe('a project from the window', () => {
       stamp: 'another',
       mode: 'magic',
       speed: 1,
+      faithful: 'no',
       cuts: [500, 120, 0, 125, 239, 'x', Number.NaN],
       skipped: [120, 125, 120],
       boxes: [
@@ -38,13 +40,20 @@ describe('a project from the window', () => {
       ]
     }
     const clean = await cleanProject(wild, info(), none)
-    expect(clean).toMatchObject({ stamp: 'a.mp4|5|1', mode: 'upscale', speed: 'fast', size: 'fullhd', how: 'one', cuts: [0, 120], skipped: [120] })
+    expect(clean).toMatchObject({ stamp: 'a.mp4|5|1', mode: 'upscale', speed: 'fast', size: 'fullhd', how: 'one', faithful: true, cuts: [0, 120], skipped: [120] })
     expect(clean.boxes).toEqual([{ ...box, name: 'n'.repeat(80), size: 1, trust: 0.4, keys: { '0': [0, 720] } }])
   })
 
   it('has one shot and no HDR for a picture', async () => {
     const clean = await cleanProject({ mode: 'hdr', how: 'apart', cuts: null }, info({ kind: 'image', frames: 1 }), none)
     expect(clean).toMatchObject({ mode: 'upscale', how: 'one', cuts: [0] })
+  })
+})
+
+describe('a project in the words of the engine', () => {
+  it('says whether the clip is kept where the model lost it, which HDR never does', async () => {
+    const told = async (given: object): Promise<unknown> => startCommand(info(), await cleanProject(given, info(), none), 'out', String).faithful
+    expect([await told({}), await told({ faithful: false }), await told({ mode: 'objects' }), await told({ mode: 'hdr' })]).toEqual([true, false, true, false])
   })
 })
 
@@ -86,11 +95,11 @@ it('holds as many boxes as the window lets someone make', async () => {
 describe('kept projects', () => {
   it('come back for the same file, and a new file starts with the options used last', async () => {
     const path = join(tempFolder(), 'projects.json')
-    const project = await cleanProject({ mode: 'objects', size: '2k', cuts: [0, 120], boxes: [box] }, info(), none)
+    const project = await cleanProject({ mode: 'objects', size: '2k', faithful: false, cuts: [0, 120], boxes: [box] }, info(), none)
     await new Projects(path).save(project)
     const again = new Projects(path)
     expect(await again.open(info(), none)).toEqual({ info: info(), project })
-    expect((await again.open(info({ stamp: 'b' }), none)).project).toEqual({ stamp: 'b', clock, mode: 'objects', speed: 'fast', size: '2k', how: 'one', cuts: null, skipped: [], boxes: [] })
+    expect((await again.open(info({ stamp: 'b' }), none)).project).toEqual({ stamp: 'b', clock, mode: 'objects', speed: 'fast', size: '2k', how: 'one', faithful: false, cuts: null, skipped: [], boxes: [] })
   })
 
   it('are the last 200', async () => {

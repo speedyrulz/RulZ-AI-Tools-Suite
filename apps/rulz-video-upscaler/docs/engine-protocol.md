@@ -77,7 +77,7 @@ of its first look, so the app works them out anew when `cuts` answers with anoth
 ### job (in `start`)
 
 ```json
-{"source":"C:\\clips\\a.mp4","mode":"upscale","speed":"fast","size":"fullhd","how":"one",
+{"source":"C:\\clips\\a.mp4","mode":"upscale","speed":"fast","size":"fullhd","how":"one","faithful":true,
  "cuts":[0,120],"skipped":[120],"output":"D:\\Videos\\RulZ Video Upscaler",
  "boxes":[{"id":"b1","name":"Face","text":"","photo":null,"size":0.2,"trust":1.0,"moves":true,
            "keys":{"0":[640,200],"96":[700,210]}}]}
@@ -85,6 +85,8 @@ of its first look, so the app works them out anew when `cuts` answers with anoth
 
 - `mode`: `upscale` (the whole picture and the boxes), `objects` (only the boxes), `hdr` (the whole picture, no boxes).
 - `speed`: `fast` or `full`. `size`: `fullhd` or `2k`. `how`: `one` file, or `apart`: every shot as its own file.
+- `faithful`: where the model's picture does not match the source, the source is kept, and the result's `note` says how much of the
+  image that was. Left out means no, and `hdr` ignores it. Kept parts do not depend on it.
 - `cuts`: first frame of every shot. `skipped`: the first frames of the shots to leave as they are.
 - `boxes`: `size` is the box's width as a share of the picture's width (0.05 to 1), the box is always 16:9. `keys` are the
   centre of the box in pixels of the source, by frame of the source. `moves` false: the first key counts for the whole shot.

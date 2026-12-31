@@ -97,8 +97,8 @@ function CopyTo(props: { store: Store; box: Box; shots: Shot[]; index: number })
   )
 }
 
-function BoxEditor(props: { store: Store; box: Box; source: OpenSource; shots: Shot[]; index: number }): React.JSX.Element {
-  const { store, box, source, shots, index } = props
+function BoxEditor(props: { store: Store; box: Box; source: OpenSource; project: Project; shots: Shot[]; index: number }): React.JSX.Element {
+  const { store, box, source, project, shots, index } = props
   const shot = shots[index] as Shot
   return (
     <div className="vu-boxedit">
@@ -114,7 +114,9 @@ function BoxEditor(props: { store: Store; box: Box; source: OpenSource; shots: S
       <Slider label="Size of the box" value={box.size} min={MIN_BOX} max={maxBox(source.info)} step={0.01} text={`${Math.round(box.size * 100)} %`} onChange={(size) => store.patchBox(box.id, { size })} />
       <Slider
         label="Keep to the video" value={box.trust} min={0.4} max={1} step={0.05} text={trustText(box.trust)} ends={['Freer', 'Closer']}
-        hint="Leave it at Closer. Go down only when the result keeps something you do not want."
+        hint={project.faithful && box.trust < 0.975
+          ? `Stay true to the ${source.info.kind === 'image' ? 'picture' : 'clip'} is on and takes back what changes much. Switch it off above to see all of it.`
+          : 'Leave it at Closer. Go down only when the result keeps something you do not want.'}
         onChange={(trust) => store.patchBox(box.id, { trust: Math.round(trust * 100) / 100 })}
       />
       {source.info.kind === 'video' && <Follow store={store} box={box} shot={shot} />}
@@ -157,7 +159,7 @@ export function Boxes(props: { store: Store; source: OpenSource; project: Projec
                   <span className="vu-boxrow__name">{box.name || 'No name'}</span>
                   <ChevronDown className="rz-icon vu-boxrow__chevron" aria-hidden />
                 </button>
-                {open && <BoxEditor store={store} box={box} source={source} shots={shots} index={index} />}
+                {open && <BoxEditor store={store} box={box} source={source} project={project} shots={shots} index={index} />}
               </li>
             )
           })}

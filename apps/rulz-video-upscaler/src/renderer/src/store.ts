@@ -313,7 +313,7 @@ export class Store {
   }
 
   /** What to do, size, speed and how it is saved. */
-  choose(patch: Partial<Pick<Project, 'mode' | 'speed' | 'size' | 'how'>>): void {
+  choose(patch: Partial<Pick<Project, 'mode' | 'speed' | 'size' | 'how' | 'faithful'>>): void {
     const { project } = this.state
     if (!project) return
     this.put({ ...project, ...patch }, patch.mode && !usesBoxes(patch.mode) ? { boxId: null, adding: false } : {})

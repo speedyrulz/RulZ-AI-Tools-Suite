@@ -7,7 +7,7 @@ export const info = (more: Partial<SourceInfo> = {}): SourceInfo => ({
 
 export const picture = (more: Partial<SourceInfo> = {}): SourceInfo => info({ name: 'photo.png', kind: 'image', frames: 1, fps: 0, seconds: 0, audio: false, stamp: 'photo-1', ...more })
 
-export const project = (more: Partial<Project> = {}): Project => ({ stamp: 'clip-1', clock: { frames: 144, fps: 24, start: 0, counted: true }, mode: 'upscale', speed: 'fast', size: 'fullhd', how: 'one', cuts: [0, 60, 108], skipped: [], boxes: [], ...more })
+export const project = (more: Partial<Project> = {}): Project => ({ stamp: 'clip-1', clock: { frames: 144, fps: 24, start: 0, counted: true }, mode: 'upscale', speed: 'fast', size: 'fullhd', how: 'one', faithful: true, cuts: [0, 60, 108], skipped: [], boxes: [], ...more })
 
 export const box = (more: Partial<Box> = {}): Box => ({ id: 'b1', name: 'Boat', text: '', photo: null, size: 0.25, trust: 1, moves: false, keys: { '0': [640, 360] }, ...more })
 

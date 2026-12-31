@@ -22,7 +22,7 @@ const still: SourceInfo = { ...video, path: 'C:\\Pictures\\shop.png', name: 'sho
 const boat: Box = { id: 'b1', name: 'Boat', text: 'An orange fishing boat with a white cabin', photo: null, size: 0.24, trust: 1, moves: true, keys: { '0': [205, 500], '30': [482, 500], '59': [752, 500] } }
 const sign: Box = { id: 'b2', name: 'Shop sign', text: 'A round green sign with the word OPEN', photo: null, size: 0.3, trust: 0.8, moves: false, keys: { '60': [930, 210] } }
 
-const project = (info: SourceInfo, patch: Partial<Project> = {}): Project => ({ stamp: info.stamp, clock: clockOf(info), mode: 'upscale', speed: 'fast', size: 'fullhd', how: 'one', cuts: info.kind === 'video' ? DEMO.cuts : [0], skipped: [], boxes: [], ...patch })
+const project = (info: SourceInfo, patch: Partial<Project> = {}): Project => ({ stamp: info.stamp, clock: clockOf(info), mode: 'upscale', speed: 'fast', size: 'fullhd', how: 'one', faithful: true, cuts: info.kind === 'video' ? DEMO.cuts : [0], skipped: [], boxes: [], ...patch })
 
 const job = (patch: Partial<Job> = {}): Job => ({
   id: 'j1', state: 'running', stage: 'The whole picture', detail: 'Drawing detail, step 3 of 8', progress: 0.42, elapsed: 130, left: 178, part: { n: 1, of: 3 }, shot: { n: 1, of: 2 },

@@ -4,6 +4,7 @@ import cv2
 import numpy as np
 
 from .. import media
+from . import faithful
 
 TILE_W, TILE_H = 1024, 576
 REFERENCE_WIDTH = 380  # widest a photo is laid inside a box's window (it is never enlarged)
@@ -90,24 +91,50 @@ class Layer:
         out[top:bottom, left:right] = piece.astype(np.float32) * mask + out[top:bottom, left:right] * (1 - mask)
 
 
-def paste_back(clip, base, refined, target, on_frame=lambda index: None):
-    """clip: what the boxes were cut from. base: the clip itself, or a finished version of it at any size.
-    refined: [(box in the clip's pixels, refined area clip)]. -> the finished clip, without sound, at the base's size."""
-    layer = Layer(clip.width, clip.height, base.width, base.height)
-    readers = [(box, media.frames_of(piece)) for box, piece in refined]
-    held = [None] * len(readers)
+def _held(reader):
+    """The frames of a reader, and past its end the last one again and again."""
+    last = None
     try:
-        with media.Writer(target, base.width, base.height, clip.fps) as writer:
-            for index, frame in enumerate(media.frames_of(base)):
+        for last in reader:
+            yield last
+        while last is not None:
+            yield last
+    finally:
+        reader.close()
+
+
+def _laid(clip, base, refined):
+    """The frames of the base with the boxes over them."""
+    layer = Layer(clip.width, clip.height, base.width, base.height)
+    readers = [(box, _held(media.frames_of(piece))) for box, piece in refined]
+    try:
+        for index, frame in enumerate(media.frames_of(base)):
+            if readers:
                 out = frame.astype(np.float32)
-                for number, (box, reader) in enumerate(readers):
-                    fresh = next(reader, None)
-                    held[number] = held[number] if fresh is None else fresh  # past its end the last picture stays
-                    if held[number] is not None:
-                        layer.lay(out, box, index, held[number])
-                writer.write(out.round().clip(0, 255).astype(np.uint8))
-                on_frame(index + 1)
+                for box, reader in readers:
+                    piece = next(reader, None)
+                    if piece is not None:
+                        layer.lay(out, box, index, piece)
+                frame = out.round().clip(0, 255).astype(np.uint8)
+            yield frame
     finally:
         for _, reader in readers:
             reader.close()
+
+
+def paste_back(clip, base, refined, target, on_frame=lambda index: None, on_kept=None):
+    """clip: what the boxes were cut from. base: the clip itself, or a finished version of it at any size.
+    refined: [(box in the clip's pixels, refined area clip)]. on_kept: stay true to the clip (faithful.py), and tell for
+    every frame how much of it is the clip's. -> the finished clip, without sound, at the base's size."""
+    laid, own = _laid(clip, base, refined), _held(media.frames_of(clip))
+    try:
+        with media.Writer(target, base.width, base.height, clip.fps) as writer:
+            for index, (frame, share) in enumerate(faithful.film(zip(laid, own)) if on_kept else ((frame, 0.0) for frame in laid)):
+                writer.write(frame)
+                if on_kept:
+                    on_kept(share)
+                on_frame(index + 1)
+    finally:
+        laid.close()
+        own.close()
     return str(target)

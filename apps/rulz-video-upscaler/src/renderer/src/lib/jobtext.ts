@@ -9,6 +9,7 @@ export const MODE_NAMES: Record<Mode, string> = { upscale: 'Upscale', objects: '
 /** Which choices count for a way of working. The others are hidden, as they would change nothing. */
 export const usesSize = (mode: Mode): boolean => mode !== 'objects'
 export const usesSpeed = (mode: Mode): boolean => mode === 'upscale'
+export const usesFaithful = (mode: Mode): boolean => mode !== 'hdr'
 export const usesBoxes = (mode: Mode): boolean => mode !== 'hdr'
 /** HDR takes the whole video and makes one file of it. */
 export const usesShots = (mode: Mode): boolean => mode !== 'hdr'

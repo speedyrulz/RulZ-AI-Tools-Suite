@@ -4,7 +4,9 @@ A Windows app that makes videos and pictures bigger and sharper on your own NVID
 press Start, then compare before and after. Nothing is uploaded: the work is done on your PC. Part of the RulZ AI Tools
 family.
 
-**Please note:** this first version was checked without a graphics card: no real render was tested yet.
+**What to expect:** it was tested with real renders on one clip and one card, an RTX 4060 Ti with 16 GB. Scenery and things that
+move slowly gained real detail. Small faces that move fast did not: the model redraws them wrong, so the app keeps your clip there
+and they are only enlarged. HDR and 2K were not tried on a card yet.
 
 **[Download](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/releases)** (or install it from the [RulZ AI Tools Suite](https://github.com/speedyrulz/RulZ-AI-Tools-Suite) launcher, under **Video**) · **[Wiki](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Video-Upscaler)**
 
@@ -18,8 +20,11 @@ model.</sub>
 ## What you need
 
 - **Windows 10 or 11** (64-bit).
-- **An NVIDIA RTX card with driver 580 or newer.** How much graphics memory is enough is not known yet. The people who made
-  the engine measured it on an RTX 4080 Super with 16 GB. When a shot does not fit, choose Full HD or cut the shot in two.
+- **An NVIDIA RTX card with driver 580 or newer.** It was tested on an RTX 4060 Ti with 16 GB, where a Full HD
+  render left more than half of the graphics memory free. Cards with less were not tried. When a shot does not fit, choose Full
+  HD or cut the shot in two.
+- **Plenty of main memory.** About 45 GB were in use on the test PC during a render. PCs with 32 GB or less were not tried: expect
+  them to be slow at best.
 - **About 55 GB of free disk space:** about 10 GB for WanGP, the program that does the rendering, and its Python, and about
   43 GB for the models. Finished parts and results come on top.
 - **Microsoft's Visual C++ runtime.** Most PCs have it. The app checks for it and has a link to it.
@@ -79,8 +84,19 @@ A file that is bigger than that comes out smaller, and the app says so before yo
 - **Fast** starts from your clip and does the last 3 of the model's 8 steps, so it stays closest to what is there.
 - **Full** does all 8 steps and redraws more. It takes 2 to 3 times as long.
 
-The makers of the engine timed a wide shot of 128 frames on an RTX 4080 Super: about 5 minutes with Fast and 13 minutes with
-Full. Your card can be faster or much slower.
+On the RTX 4060 Ti, 78 frames from 854 x 480 to Full HD with one box took about 20 minutes with Full.
+
+### Stay true to the clip
+
+The model redraws the picture, and where little is to be seen it can draw something else: a small face that moves fast becomes
+another face. This switch is on from the start and takes care of that:
+
+- The larger shapes, the light and the colours always come from your clip. The model only adds fine detail.
+- Where its picture does not match your clip, your clip is shown, enlarged. The change is soft, so there is no border to see.
+- After the render the app says how much of the image was kept this way.
+
+It adds a fraction of a second per frame, and you can switch it and press Start again without a new render. Switch it off
+when a box is meant to change something, for example with your words or a photo. It does not count for HDR.
 
 ### Boxes
 
@@ -181,6 +197,7 @@ In the comparison:
 - Full HD and 2K are the only sizes. There is no 4K.
 - HDR is experimental and for videos only. A video that is HDR already is not made HDR again.
 - A very long shot can be too much for the graphics memory. Cut it in two.
+- Small faces that move fast do not get better, see [Stay true to the clip](#stay-true-to-the-clip).
 
 Some parts of the original program were left out on purpose:
 

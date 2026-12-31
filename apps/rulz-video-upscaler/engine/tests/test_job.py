@@ -1,5 +1,6 @@
 """Whole renders with a stand-in for the model: everything around it is the real engine."""
 import os
+import re
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -220,6 +221,48 @@ def test_stop_before_it_began(bench, video):
     job.stop()
     job.run()
     assert bench.last["state"] == "stopped" and not bench.model.jobs
+
+
+# ---- staying true to the clip ----
+
+def test_the_clip_is_kept_where_the_model_broke_it(bench, video):
+    """And switching that on or off needs no new render."""
+    bench.model.change = white
+    source = video((30, 30), width=640, height=360)
+    facts = {"cuts": [0, 30], "boxes": [box()]}
+    before, free = frames(source), bench.done(source, **facts)
+    assert frames(free["files"][0])[10][64:72, 110:130].min() > 245 and free["note"] is None and len(bench.model.jobs) == 3
+    true = bench.done(source, **facts, faithful=True)
+    assert len(bench.model.jobs) == 3 and bench.last["kept"] == 3
+    after = frames(true["files"][0])
+    assert len(after) == 60 and (true["width"], true["height"]) == (free["width"], free["height"])
+    for index in (0, 10, 29, 30, 59):  # nothing of the shot beside it either
+        assert np.abs(media.resize(after[index], 640, 360).astype(int) - before[index]).mean() < 4
+    assert re.fullmatch(r"In about \d+% of the image the model did not match your video, so your video was kept there\.", true["note"])
+
+
+def test_staying_true_leaves_a_good_render_alone(bench, video):
+    result = bench.done(video(), faithful=True)
+    assert result["note"] is None and [number_of(frame) for frame in frames(result["files"][0])] == list(range(30))
+
+
+def test_staying_true_outside_the_boxes_changes_nothing(bench, video):
+    source = video((41,), width=640, height=360)
+    after = frames(bench.done(source, mode="objects", boxes=[box(keys={"0": [320, 200]})], faithful=True)["files"][0])
+    assert np.abs(after[10][:, :150].astype(int) - frames(source)[10][:, :150]).mean() < 1.5
+
+
+def test_a_picture_stays_true_too(bench, tmp_path):
+    source = media.save_image(scene(1, 77, 640, 360), tmp_path / "photo.png")
+    bench.model.change = lambda frame, how: np.full_like(frame, 255)
+    assert media.read_image(bench.done(source)["files"][0]).min() > 250
+    result = bench.done(source, faithful=True)
+    assert number_of(media.read_image(result["files"][0])) == 77 and "your picture" in result["note"] and len(bench.model.jobs) == 1
+
+
+def test_hdr_is_never_mixed_with_the_clip(bench, video):
+    result = bench.done(video(), mode="hdr", faithful=True)
+    assert result["hdr"] and result["note"] is None
 
 
 # ---- pictures ----

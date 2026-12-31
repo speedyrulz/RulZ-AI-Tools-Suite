@@ -11,7 +11,7 @@ The "Morpho" part of [crisalida-studio](https://github.com/Arturogpj/crisalida-s
 | `recipes.py` | `refine/tile_prompts_ui.py`, `refine/area_refine.py` | Same models, seed and sizes. The steps are those Lightricks gives for this LoRA instead of Morpho's: one phase at full size, no half-size draft. The model's normal decoder instead of the NAD Diffusion Decoder (HDR keeps that one). The frame rate of the clip is kept instead of 24, and a box's words are cleaned |
 | `shots.py` | `refine/shots.py` | The cut finder also finds cuts between dark shots. Shots of any speed; shots left out are read from the original instead of being cut |
 
-`../job.py` does what `refine/runner.py` did, without the page, the finish steps and TaoMate.
+`faithful.py` is new and has no counterpart there. `../job.py` does what `refine/runner.py` did, without the page, the finish steps and TaoMate.
 
 Two files also contain work from [LTX-2](https://github.com/Lightricks/LTX-2), Copyright (c) 2025 Lightricks, Apache License 2.0
 (its text is in `THIRD_PARTY_NOTICES.md`): `ltx_tiled.py` is a port of `TiledDiffusionModel` to WanGP's LTX code, and
