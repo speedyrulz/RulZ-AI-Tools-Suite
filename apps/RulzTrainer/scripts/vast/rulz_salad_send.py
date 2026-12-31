@@ -32,7 +32,7 @@ from rulz_fleet import Fleet, Refused
 from rulz_ids import SALAD
 from rulz_market import MarketError
 from rulz_salad import SaladError
-from rulz_salad_market import ENDED, SaladMarket, clock
+from rulz_salad_market import ENDED, PORTAL, SaladMarket, clock
 from rulz_send import ALL_HERE, FINAL, SendError, SendManager, after_decision, choice_for, clean
 
 MONEY_EVERY = 10.0  # seconds between two looks at the rentals
@@ -92,15 +92,25 @@ class SaladFleet(Fleet):
         return SaladRemote(self.market, self.ids.parse(inst["id"]), self.key, self.folder, conn=inst.get("conn"))
 
     def _list(self) -> list[dict]:
-        """The project's machines with RulZ AI Trainer. One that nobody can tell about is as it was: not gone."""
+        """The project's machines with RulZ AI Trainer. One that nobody can tell about is as it was: not gone. Nor is the machine of
+        a rental that goes on: one odd list proves nothing, and the rentals ask more than once before they give it up."""
         try:
             rows = [row for row in self.market.instances() if row["is_rulz"]]
+            going = [r for r in self.market.rentals() if r["ours"] and r["want"] == "run" and r["state"] == "running"]
         except MarketError as e:
             raise remote.Unreachable(e.message) from None
         known = self.read()["instances"]
         for row in rows:
             if not row["actual_status"]:
                 row["actual_status"] = (known.get(row["id"]) or {}).get("status") or ""
+        by_id = {row["id"]: row for row in rows}
+        for rec in going:
+            inst = known.get(rec["id"]) or {}
+            if inst.get("status") == "running" and not inst.get("gone"):
+                if rec["id"] not in by_id:
+                    rows.append({"id": rec["id"], "label": rec["label"], "gpu_name": rec["gpu"], "dph_total": rec["rate"]})
+                    by_id[rec["id"]] = rows[-1]
+                by_id[rec["id"]]["actual_status"] = "running"
         return [row for row in rows if row["actual_status"]]
 
     def interruptible(self, rec: dict) -> bool:
@@ -260,7 +270,7 @@ class SaladSends(SendManager):
         self._readable(
             self.market.rentals,
             "This app cannot keep the spending limits at SaladCloud now",
-            "SaladCloud still stops each machine at the time that is planned there.",
+            f"Look in {PORTAL} whether a machine still runs: only an end that SaladCloud had confirmed ends it now.",
         )
 
     def _sends_readable(self) -> None:

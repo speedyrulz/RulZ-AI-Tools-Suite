@@ -159,14 +159,42 @@ def test_stop_run_stops_this_run_on_its_own_machine(a):
     assert a.get(f"/salad/sends/{sid}")["send"]["stopping"] is True
 
 
-def test_a_run_says_whether_its_machine_ends_with_it(a):
+def test_a_run_says_what_becomes_of_its_machine(a):
     a.w.training()
     by_hand(a)
     a.w.cloud.sleep(60)
     a.w.box("by-hand").run("other")
     a.w.pass_time(300)
-    ends = {r["job"]: a.status(r["id"])["remote"]["ends"] for r in a.rows() if r["where"]["place"] == "SaladCloud"}
-    assert ends == {"t1": True, "other": False}
+
+    def machines():
+        return {r["job"]: a.status(r["id"])["remote"]["machine"] for r in a.rows() if r["where"]["place"] == "SaladCloud"}
+
+    assert machines() == {"t1": "ours", "other": "other"}
+    a.w.cloud.off = True  # (so the stop is not confirmed)
+    a.w.market.stop(a.w.rental()["id"])
+    assert machines()["t1"] == "ending"
+    a.w.market._put(a.w.market._record(a.w.rental()["id"]), state="stopped", stopped_at=a.w.cloud.t)
+    assert machines()["t1"] == "ended"
+    a.w.market._put(a.w.market._record(a.w.rental()["id"]), state="gone", stopped_at=None)  # (left alone by the user)
+    assert machines()["t1"] == "other"
+
+
+def test_records_that_cannot_be_read_are_no_machine_of_somebody_else(a):
+    a.w.training()
+    rid = a.row()["id"]
+    a.w.market.path.write_text("{", encoding="utf-8")
+    a.ui.salad_relay.forget_read()
+    remote = a.status(rid)["remote"]
+    assert remote["machine"] is None and "cannot be read" in remote["alert"]
+
+
+def test_the_runs_list_stands_without_what_the_machines_cost(a, monkeypatch):
+    a.w.training()
+    rental = a.w.rental()
+    monkeypatch.setattr(a.ui.salad_relay, "_rentals", lambda: {rental["id"]: {**rental, "spent": "much"}})
+    assert a.row()["where"]["detail"].endswith("(estimate)")  # (for a damaged number there is the Fleet's own guess)
+    monkeypatch.setattr(a.ui.salad_relay, "_rentals", lambda: 1 / 0)
+    assert a.vast in [r["id"] for r in a.rows()]
 
 
 def test_what_the_user_must_know_about_its_machine_is_on_its_page(a):
@@ -283,6 +311,25 @@ def test_an_ended_run_becomes_a_saved_run_with_its_files(a):
     assert a.get(f"/runs/{live}/status")["canonical"] == row["id"]  # (a link that was kept leads there)
     rec = json.loads((history.history_dir() / f"{row['id'].partition(':')[2]}.json").read_text(encoding="utf-8"))
     assert Path(rec["job_dir"]) == a.w.here("t1") and rec["config_all"]["steps"] == 100
+
+
+def test_a_run_on_a_machine_that_goes_on_keeps_its_page_and_so_the_way_to_its_files(a):
+    """Of a machine that this app did not order, not every LoRA comes here by itself, and nobody ends it."""
+    a.w.training()  # (the Fleet looks at the project while something of this app goes on there)
+    by_hand(a)
+    a.w.cloud.sleep(60)
+    box = a.w.box("by-hand")
+    box.run("other")
+    a.w.pass_time(300)
+    box.finish()
+    a.w.pass_time(300)
+    assert a.row("other")["state"] == "finished"
+    a.services.keep_ended()
+    assert a.row("other")["kind"] == "fleet"
+    a.w.cloud.groups["by-hand"].update(status="stopped", rows=[])
+    a.w.pass_time(300)
+    a.services.keep_ended(now=1e9)
+    assert a.row("other")["kind"] == "history"
 
 
 def test_a_run_that_goes_is_not_saved_yet(a):

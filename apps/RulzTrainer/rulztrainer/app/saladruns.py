@@ -13,6 +13,8 @@ from .security import ApiError
 
 LATER = "Not available while a run is on SaladCloud. Once it has ended it is saved on this PC with its files."
 NO_STATE_YET = "no complete training state is available"  # (Fleet.pull_states)
+NOT_READ = ("This app's list of SaladCloud machines cannot be read now, so nobody knows what this one costs and when it ends. Look at it "
+            "in the SaladCloud Portal (portal.salad.com).")
 BY_ITSELF = "The files of this run come to this PC by themselves, while it goes on and after it."
 
 
@@ -27,6 +29,17 @@ def worded(said):
     if isinstance(said, dict):
         return {k: worded(v) for k, v in said.items()}
     return [worded(v) for v in said] if isinstance(said, list) else said
+
+
+def machine_of(rental: dict) -> str:
+    """What becomes of a machine. "ours": this app ordered it, brings its files here and ends it after the run. "ending": it is being
+    ended now, and no more files come by themselves. "ended". "other": this app does not look after it (made by hand or on another PC,
+    or taken off the list), so it goes on until somebody stops it."""
+    if not rental.get("ours") or not rental["open"] and not rental["stopped_at"]:
+        return "other"
+    if not rental["open"]:
+        return "ended"
+    return "ours" if rental["want"] == "run" else "ending"
 
 
 class SaladRelay(remoterun.Relay):
@@ -44,26 +57,24 @@ class SaladRelay(remoterun.Relay):
         super().forget_read()
         self._rented = (0.0, None)
 
-    def _rentals(self) -> dict[str, dict]:
-        """{machine id: its newest record here}, read at most once a second."""
+    def _rentals(self) -> dict[str, dict] | None:
+        """{machine id: its newest record here}, read at most once a second. None when that cannot be read."""
         at, kept = self._rented
-        if kept is None or time.monotonic() - at >= 1.0:
+        if not at or time.monotonic() - at >= 1.0:
             try:
                 kept = {r["id"]: r for r in self.hooks.manager().market.rentals()}
             except Exception:  # noqa: BLE001  (a page without what the machines cost is better than none)
-                kept = {}
+                kept = None
             self._rented = (time.monotonic(), kept)
         return kept
 
     def view(self, rec: dict, kick: bool = True) -> dict:
-        """`ends`: this app ordered its machine and ends it when the run is over. Nobody does that for another one. `alert`:
-        what the user must know about the machine now."""
-        view, rental = worded(super().view(rec, kick)), self._rentals().get(rec.get("instance")) or {}
-        return {
-            **view,
-            "ends": bool(rental.get("ours") and rental.get("open")),
-            "alert": V.safe_text(rental.get("alert"), 600) or None,
-        }
+        """`machine`: what becomes of it (machine_of), None when that is not known. `alert`: what the user must know about it now."""
+        view, rentals = worded(super().view(rec, kick)), self._rentals()
+        if rentals is None:
+            return {**view, "machine": None, "alert": NOT_READ}
+        rental = rentals.get(rec.get("instance")) or {}
+        return {**view, "machine": machine_of(rental), "alert": V.safe_text(rental.get("alert"), 600) or None}
 
     def entry(self, key: str) -> dict:
         got = super().entry(key)
@@ -119,6 +130,6 @@ class SaladRelay(remoterun.Relay):
 
     def costs(self) -> dict[str, str]:
         """{run key: "$0.32"}: what the machine of each run was billed, as far as this app has its record."""
-        rented = self._rentals()
-        runs = [(str(r.get("key")), (rented.get(r.get("instance")) or {}).get("spent")) for r in self.overview()["records"]]
+        rented = self._rentals() or {}
+        runs = [(str(r.get("key")), V.num((rented.get(r.get("instance")) or {}).get("spent"))) for r in self.overview()["records"]]
         return {key: f"${cost:.2f}" for key, cost in runs if cost}

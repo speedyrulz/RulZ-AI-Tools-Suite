@@ -309,7 +309,7 @@ def test_a_run_goes_from_the_click_to_files_here_to_no_machine(w):
     for name, data in box.out.items():
         assert w.here(name).read_bytes() == data, name
     assert w.cleared() and w.rental()["state"] == "gone"
-    assert "stopped" in view["result"] and "very file" not in view["result"] and w.cloud.calls.count("POST start") == 1
+    assert "told to stop" in view["result"] and "very file" not in view["result"] and w.cloud.calls.count("POST start") == 1
     assert ts.events(w, "instance_destroyed_after_run") and not alerts(w)
 
 
@@ -728,6 +728,21 @@ def test_a_list_that_cannot_be_read_makes_no_machine_look_gone(w):
     w.cloud.off = False
     inst = w.fleet.read()["instances"][iid]
     assert not inst.get("gone") and w.fleet.runs()[0]["state"] == "running" and not ts.events(w, "instance_gone")
+
+
+def test_one_list_without_the_machine_makes_no_run_look_lost(w, monkeypatch):
+    """The rentals ask more than once before they say that a machine is gone, and the Fleet waits for that."""
+    w.training()
+    iid, listed = w.rental()["id"], w.market.instances
+    for odd in ([], [{**listed()[0], "actual_status": "exited"}]):
+        monkeypatch.setattr(w.market, "instances", lambda: [dict(r) for r in odd])
+        assert w.fleet.discover() == ""
+        inst = w.fleet.read()["instances"][iid]
+        assert not inst.get("gone") and inst["dph"] == 0.2 and w.fleet.runs()[0]["state"] == "running"
+    monkeypatch.setattr(w.market, "instances", listed)
+    w.market.stop(iid)
+    w.pass_time(600, errors=True)
+    assert w.fleet.read()["instances"][iid].get("gone") and w.fleet.runs()[0]["state"] == "lost"
 
 
 def test_a_rental_nobody_can_tell_about_keeps_what_was_known(w, monkeypatch):

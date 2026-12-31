@@ -25,7 +25,7 @@ export interface SaladAccount {
   /** Machines that are open now, and what they cost per hour. */
   open: number | null
   per_hour: number | null
-  /** Machines with RulZ AI Trainer that run there and that this app has no open record of, as its last look saw them. (null: nobody knows now) */
+  /** Machines with RulZ AI Trainer that run there and that this app does not look after. (null: no look at them worked lately) */
   others: number | null
   message: string | null
   local: boolean
@@ -322,6 +322,7 @@ const STATES: Record<string, Look> = {
 
 export function machineLook(m: SaladMachine): Look {
   if (m.left_alone) return { label: 'Not looked after', tone: 'warn' }
+  if (m.on && !m.open) return { label: 'Runs again', tone: 'danger' }
   const look = STATES[m.state] ?? { label: m.state || 'Unknown', tone: '' as const }
   return m.alert ? { label: look.label.replace(' (not billed)', ''), tone: 'danger' } : look // (it may have begun since the last look)
 }
@@ -339,7 +340,7 @@ export function machineMoney(m: SaladMachine): string {
 export function machineMenu(m: SaladMachine, local: boolean): { stop: boolean; limit: Gate | null; forget: Gate | null } {
   const going = m.open && (m.want == null || m.want === 'run')
   return {
-    stop: going || (m.open && !!m.alert),
+    stop: going || (m.open ? !!m.alert : m.on && !m.left_alone),
     limit: going && m.ours && m.limit != null ? localGate(local) : null,
     forget: m.open && m.can_forget ? localGate(local) : null
   }

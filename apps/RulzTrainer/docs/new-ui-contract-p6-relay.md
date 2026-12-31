@@ -246,9 +246,14 @@ own Fleet. Its runs answer on the same routes, with these differences:
 - Remove takes a `fleet:` run of SaladCloud that has ended (from the list only); with the files it says to wait for the saved run.
   What came from SaladCloud is never deleted with a run: it stays in the downloads folder. A run whose send still goes on is not
   removed (its files are on their way).
-- `remote.ends`: this app ordered the machine and ends it after the run. When it is false nobody here does, and the page says so before
-  a stop and beside the files (of such a run only the best LoRA files come by themselves). `remote.alert`: what the user must know about
-  the machine now, such as a stop that SaladCloud has not confirmed (null: nothing).
+- `remote.machine` says what becomes of the machine: `ours` (its files come here, and this app ends it after the run), `ending` (it is
+  being ended now, and no more files come by themselves), `ended`, `other` (made by hand or on another PC, or taken off the list: nobody
+  here ends it, and only the best LoRA files come by themselves), or null when the records cannot be read. The page says so before a
+  stop and beside the files. A run that has ended on an `other` machine becomes a saved run only once that machine is gone: until then
+  its page is the way to the files there. `remote.alert`: what the user must know about the machine now, such as a stop that SaladCloud
+  has not confirmed (null: nothing).
+- One look of SaladCloud's list without the machine of a rental that goes on makes no run `lost` (`SaladFleet._list`): the rentals ask
+  more than once before they give a machine up.
 - Texts say "machine" where vast.ai's say "instance" (`saladruns.worded`, and `worded` in `remoteModel.ts` for the pages' own).
 - The `fleet` topic has its runs under `runs`. Its machines are not in `instances`, which is where a vast.ai instance is chosen from.
 

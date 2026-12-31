@@ -60,8 +60,9 @@ export interface RemoteBlock extends RowRemote {
   waiting_for_download: boolean
   summary: RemoteSummary
   history: string | null
-  /** SaladCloud: this app ordered the machine and ends it after the run. Nobody does that for another one. */
-  ends?: boolean
+  /** SaladCloud: what becomes of the machine (saladruns.machine_of). 'ours': its files come here and it ends after the run.
+   *  'ending': it is being ended now. 'other': nobody here ends it. null: not known now. */
+  machine?: 'ours' | 'ending' | 'ended' | 'other' | null
   /** SaladCloud: what the user must know about the machine now, such as a stop that is not confirmed. */
   alert?: string | null
   /** The last Stop run from this PC (it goes in the background after the 202). */

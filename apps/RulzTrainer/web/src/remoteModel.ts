@@ -120,9 +120,38 @@ export function worded(text: string, salad: boolean): string {
   return text.replace(/\b(the|this|that|its|your|an?) instance\b/gi, (_, a: string) => `${/^an$/i.test(a) ? a[0] : a} machine`).replace(/^Instance\b/, 'Machine')
 }
 
-/** What Stop does with a run on SaladCloud whose machine this app ordered. */
-export const SALAD_STOP = 'The run saves and stops. Then its files come to this PC, and the machine ends.'
+/** What Stop does with a run on SaladCloud whose machine this app ends. */
+export const SALAD_FILES_THEN_END = 'Then its files come to this PC, and the machine ends.'
+export const SALAD_STOP = `The run saves and stops. ${SALAD_FILES_THEN_END}`
 export const SALAD_STOP_COST = `${SALAD_STOP} It costs money until the files are here.`
+
+type Fate = RemoteBlock['machine']
+
+/** What Stop run does there, by what becomes of the machine. */
+export function saladStopText(machine: Fate): string {
+  if (machine === 'ours') return SALAD_STOP_COST
+  if (machine === 'ending') return 'Its machine is being ended already. What is not on this PC by then is lost.'
+  if (machine === 'ended') return 'Its machine has ended, so there is nothing to stop.'
+  if (machine === 'other') return 'The run saves and stops. This app does not look after the machine, so it goes on and costs money until you stop it on the GPUs page.'
+  return 'The run saves and stops. It is not known now whether its machine ends after that: look at it on the GPUs page.'
+}
+
+/** Beside the LoRA files on the machine: which of them come here. `live`: the run goes on. */
+export function saladFilesText(machine: Fate, live: boolean): string {
+  if (machine === 'ours') return 'They come to this PC by themselves, while the run goes on and after it. Download fetches one now.'
+  if (machine === 'ending') return 'The machine is being ended, and no more files come by themselves. Use Download now for the ones that you want to keep.'
+  if (machine === 'ended') return 'The machine has ended.'
+  if (machine === 'other' && !live) return 'This run has ended, but this app does not look after its machine: it goes on and costs money. Download the LoRA files that you want to keep, then stop the machine on the GPUs page.'
+  if (machine === 'other') return 'This app does not look after the machine. Some files come to this PC by themselves, but not every LoRA: use Download for the ones that you want to keep.'
+  return 'It is not known now whether they come to this PC by themselves: use Download for the ones that you want to keep.'
+}
+
+/** A run has ended on a machine that goes on: its page stays, because that is the way to the files there. */
+export const saladGoesOn = (r: Pick<RemoteBlock, 'machine' | 'connection'>): boolean => r.machine === 'other' && r.connection !== 'instance_gone'
+
+/** Between the end of a run and the moment when it is a saved run. */
+export const saladEndedText = (r: Pick<RemoteBlock, 'machine' | 'connection'>): string =>
+  `This run has ended. What came to this PC is shown here once ${saladGoesOn(r) ? 'its machine is stopped' : 'it is a saved run, about a minute after its end'}.`
 
 /** "Instance 42 (big)", "SaladCloud machine rulz-trainer-1a2b", or '' when nobody knows which. */
 export function machineText(r: Pick<RowRemote, 'instance' | 'label'>): string {

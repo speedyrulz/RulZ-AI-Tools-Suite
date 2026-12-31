@@ -1369,6 +1369,30 @@ def test_a_refused_key_never_looks_like_a_stopped_machine(cloud, home):
     assert not rental(m)["alert"]
 
 
+def test_a_planned_end_is_promised_only_when_it_was_confirmed_on_the_running_machine(cloud, home):
+    m = running(cloud, home)
+    rec = m._record(rental(m)["id"])
+    cloud.off = True
+    go(cloud, m, 600)
+    assert "SaladCloud itself ends the machine at" in rental(m)["alert"]
+    for unsure in ({"held": "group"}, {"held": "machine", "alerts": {"end": "SaladCloud has not confirmed it."}}):
+        rec = m._record(rec["id"])
+        m._put(rec, **{"alerts": {}, **unsure})
+        go(cloud, m, 60)
+        said = m._record(rec["id"])["alerts"]["unseen"]
+        assert "itself ends" not in said and "may go on billing" in said and "portal.salad.com" in said
+
+
+def test_a_stop_that_is_late_names_a_planned_end_only_when_it_is_sure(cloud, home):
+    m = running(cloud, home)
+    m._put(m._record(rental(m)["id"]), held="group")
+    cloud.off = True
+    m.stop(rental(m)["id"])
+    go(cloud, m, 900)
+    said = m._record(rental(m)["id"])["alerts"]["stop"]
+    assert "MAY STILL BE RUNNING" in said and "planned" not in said
+
+
 def test_settings_that_were_emptied_are_an_alert(cloud, home, monkeypatch):
     m = running(cloud, home)
     for name in sm.rulz_salad.VARIABLES:
