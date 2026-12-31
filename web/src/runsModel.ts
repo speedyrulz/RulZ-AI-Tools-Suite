@@ -91,9 +91,22 @@ export function overlayFleet(rows: RunRow[], fleet: FleetTopic | null | undefine
   })
 }
 
+/** The Trainer's reason a run did not start, without its own "Not started:" (the text around it says that). */
+export const startError = (why: string): string => {
+  const t = why.replace(/^(Not started|Could not start):\s*/, '')
+  return t.charAt(0).toUpperCase() + t.slice(1) + (/[.!?]$/.test(t) ? '' : '.')
+}
+
+/** Why the queue paused by itself: its first waiting run that could not start; null when none did. */
+export function queueStopped(queue: QueueInfo | null): { name: string; why: string } | null {
+  if (!queue?.paused) return null
+  const q = [...queue.waiting].sort((a, b) => a.position - b.position).find((w) => w.error)
+  return q?.error ? { name: q.label || q.job, why: startError(q.error) } : null
+}
+
 /** "Starts when elena_v3 ends, in about 3 h 05 min", "Starts after the one above", "Queue paused". */
 export function startsText(q: QueueRow, queue: QueueInfo, current: Run | null): string {
-  if (queue.paused) return 'The queue is paused'
+  if (queue.paused) return q.error ? `Could not start. ${startError(q.error)}` : 'The queue is paused'
   const live = current && current.state === 'running' ? current : null
   if (q.position > 0) {
     const prev = queue.waiting.find((w) => w.position === q.position - 1)
@@ -196,7 +209,7 @@ export function percentText(it: Item): number | null {
 export function subLine(it: Item, now: number = Date.now() / 1000): { icon: 'clock' | 'stop' | 'error' | 'layers' | 'none'; text: string; tone: 'next' | 'err' | '' }[] {
   const out: { icon: 'clock' | 'stop' | 'error' | 'layers' | 'none'; text: string; tone: 'next' | 'err' | '' }[] = []
   if (it.group === 'queued') {
-    out.push({ icon: 'clock', text: it.startsText, tone: 'next' })
+    out.push(it.queue?.error ? { icon: 'error', text: 'Could not start', tone: 'err' } : { icon: 'clock', text: it.startsText, tone: 'next' })
     return out
   }
   const r = it.row!

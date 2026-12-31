@@ -29,7 +29,7 @@ import type { RaceParts } from './useCompare'
 import { etaText, whenText } from './format'
 import {
   applyFilter, bestText, buildItems, ChipId, chipCounts, Filter, groupItems, GroupId, Item, NO_FILTER, percentText, placeText,
-  removeItem, stateLook, staysRunning, stepsText, subLine, tickable
+  queueStopped, removeItem, stateLook, staysRunning, stepsText, subLine, tickable
 } from './runsModel'
 
 const CHIPS: { id: ChipId; label: string }[] = [
@@ -347,6 +347,7 @@ export function RunsPage() {
       setBusy(false)
     })
   }
+  const stopped = queueStopped(queue ?? null)
   const togglePause = () => queueCall(() => sendJson('POST', '/api/v1/queue/pause', { paused: !queue?.paused }).then(() => toast(queue?.paused ? 'The queue is running again.' : 'The queue is paused. The running one goes on; the next waits.')))
   const tickedItems = all.filter((it) => validTicked.includes(it.id))
   const canRename = n === 1 && tickedItems[0]?.row?.kind === 'history'
@@ -467,7 +468,7 @@ export function RunsPage() {
             </thead>
             <tbody>
               {groups.map((g) => (
-                <GroupRows key={g.id} id={g.id} title={g.title} count={g.items.length} collapsed={!!collapsed[g.id]} onToggle={() => toggleGroup(g.id)} cols={6} queue={g.id === 'queued' ? { paused: !!queue?.paused, hold: queue?.hold ?? '', busy, onPause: togglePause, onClear: () => setDialog('clear') } : undefined}>
+                <GroupRows key={g.id} id={g.id} title={g.title} count={g.items.length} collapsed={!!collapsed[g.id]} onToggle={() => toggleGroup(g.id)} cols={6} queue={g.id === 'queued' ? { paused: !!queue?.paused, hold: queue?.hold ?? '', stopped, busy, onPause: togglePause, onClear: () => setDialog('clear') } : undefined}>
                   {g.items.map((it) => <Row key={it.id} item={it} ticked={ticked.has(it.id)} onTick={() => flip(it.id)} ops={ops} onQueueAgain={(id) => queueAgainFor([id])} onFleet={onFleet} />)}
                 </GroupRows>
               ))}
@@ -489,6 +490,7 @@ export function RunsPage() {
                     <button type="button" className="rz-btn rz-btn--ghost rz-btn--sm" disabled={busy} onClick={() => setDialog('clear')}><I.Trash className="rz-icon" aria-hidden />Clear</button>
                   </div>
                 )}
+                {g.id === 'queued' && stopped && <QueueStopped {...stopped} />}
                 {!collapsed[g.id] && <div className="rn-cgrid">{g.items.map((it) => <Card key={it.id} item={it} ticked={ticked.has(it.id)} onTick={() => flip(it.id)} ops={ops} onQueueAgain={(id) => queueAgainFor([id])} onFleet={onFleet} />)}</div>}
               </section>
             ))}
@@ -527,7 +529,17 @@ export function RunsPage() {
   )
 }
 
-function GroupRows(props: { id: GroupId; title: string; count: number; collapsed: boolean; onToggle: () => void; cols: number; queue?: { paused: boolean; hold: string; busy: boolean; onPause: () => void; onClear: () => void }; children: React.ReactNode }) {
+/** Why the queue paused by itself, and what to do: pressing Resume alone tries the same settings again. */
+function QueueStopped({ name, why }: { name: string; why: string }) {
+  return (
+    <div className="rn-stopped" role="status">
+      <I.Warn className="rz-icon" aria-hidden />
+      <p><b>The queue paused because {name} could not start.</b> {why} <span className="rz-muted">Resume tries the same settings again. To change them, remove this run and queue it again.</span></p>
+    </div>
+  )
+}
+
+function GroupRows(props: { id: GroupId; title: string; count: number; collapsed: boolean; onToggle: () => void; cols: number; queue?: { paused: boolean; hold: string; stopped: ReturnType<typeof queueStopped>; busy: boolean; onPause: () => void; onClear: () => void }; children: React.ReactNode }) {
   return (
     <>
       <tr className="rn-grp" data-grp={props.id} data-collapsed={props.collapsed}>
@@ -545,6 +557,7 @@ function GroupRows(props: { id: GroupId; title: string; count: number; collapsed
           )}
         </td>
       </tr>
+      {props.queue?.stopped && <tr className="rn-qstop"><td colSpan={props.cols}><QueueStopped {...props.queue.stopped} /></td></tr>}
       {!props.collapsed && props.children}
     </>
   )

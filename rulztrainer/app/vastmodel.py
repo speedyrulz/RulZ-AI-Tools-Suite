@@ -263,8 +263,11 @@ def fleet_line(line: dict | None) -> dict | None:
     trainer = line.get("trainer") if isinstance(line.get("trainer"), dict) else {}
     newer = line.get("newer") if isinstance(line.get("newer"), dict) else None
     update = line.get("update") if isinstance(line.get("update"), dict) else None
+    held = line.get("queue_stopped") if isinstance(line.get("queue_stopped"), dict) else None
     return {"state": safe_text(line.get("state") or "", 40), "accept": bool(line.get("accept", True)),
             "error": safe_text(line.get("error"), 300) or None, "age": num(line.get("age")),
+            "queue_stopped": None if held is None else {"job": safe_text(held.get("job") or "", 160),
+                                                        "error": safe_text(held.get("error"), 600)},
             "run": None if job is None else {
                 "job": safe_text(job.get("job") or "", 160), "stage": safe_text(job.get("stage") or "", 60) or None,
                 "step": num(job.get("step")), "total": num(job.get("total")), "running": bool(job.get("running")),

@@ -663,14 +663,16 @@ class RunLister:
         snap = self.queue_snapshot()
         if snap is None:
             return None
-        waiting = []
+        from rulztrainer.train_queue import start_errors
+
+        waiting, failed = [], start_errors(snap)
         for i, e in enumerate(snap.get("waiting") or []):
             cfg = e.get("config") if isinstance(e.get("config"), dict) else {}
             model, adapter = self._entry_texts(e)
             waiting.append({"id": f"queue:{e.get('id')}", "entry": e.get("id"), "job": str(e.get("job") or ""),
                             "label": str(e.get("label") or ""), "added": _num(e.get("added")), "position": i,
                             "steps": _int(cfg.get("steps")), "model": model, "adapter": adapter,
-                            "race": bool(cfg.get("race"))})
+                            "race": bool(cfg.get("race")), "error": failed.get(str(e.get("id"))) or None})
         recent = []
         for r in (snap.get("recent") or [])[:5]:
             item = {"job": str(r.get("job") or "")}
