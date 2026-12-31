@@ -6,7 +6,7 @@
 <title>RulZ Workflow to Bucket Helper</title>
 <link rel="icon" type="image/png" href="/icon.png">
 <style>
-:root { --bg:#050505; --panel:#0c0c0e; --line:#232328; --text:#f2f2f3; --dim:#a3a3ab; --acc:#ed000d; --ok:#4ade80; --warn:#fbbf24; --err:#ff8a8e; }
+:root { --bg:#050505; --panel:#0c0c0e; --line:#232328; --text:#f2f2f3; --dim:#a3a3ab; --acc:#ed000d; --link:#ff5961; --ok:#4ade80; --warn:#fbbf24; --err:#ff8a8e; }
 * { box-sizing: border-box; }
 body { margin:0; background:var(--bg); color:var(--text); font:14px/1.45 "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif; }
 main { max-width:1200px; margin:0 auto; padding:20px 16px 80px; }
@@ -387,7 +387,7 @@ async function pollJob(id) {
   else buildEnded('Build finished', 'dim');
   if (j.summary) {
     s.append(el('div', { class: j.summary.errors ? 'warn' : 'ok' }, `Finished: ${j.summary.done} written, ${j.summary.skipped} skipped, ${count(j.summary.errors, 'error')}. `,
-      el('a', { href: j.summary.bucket_url, target: '_blank', style: 'color:var(--acc)', textContent: j.summary.bucket_url })));
+      el('a', { href: j.summary.bucket_url, target: '_blank', style: 'color:var(--link)', textContent: j.summary.bucket_url })));
   }
 }
 const NOT_IN_PLAN = ['file', 'remember', 'comfyFound'];   // a new file or found folder resets the whole page itself
