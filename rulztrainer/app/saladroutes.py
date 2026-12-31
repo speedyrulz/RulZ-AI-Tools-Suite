@@ -506,25 +506,35 @@ def register(api, ui, *, json_body, no_store: dict) -> None:
             raise trouble(e, "The machines could not be read.") from None
         return reply({"machines": rows})
 
-    def rental_of(mgr, rid: str, body) -> tuple[dict | None, str]:
-        """(the record of the machine that a click is about, its project's mark)"""
+    def project_of(rid: str, body) -> str:
+        """The mark of the project of the machine that a click is about."""
         project = as_dict(body).get("project")
         if not isinstance(project, str) or not re.fullmatch(r"[0-9a-f]{8}", project):
             raise ApiError(400, "bad_request", "project: as the machine has it.")
         if not MACHINE_RE.fullmatch(rid):
             raise ApiError(404, "machine", "No such machine.")
+        return project
+
+    def rental_of(mgr, rid: str, project: str) -> dict | None:
+        return next((r for r in mgr.market.rentals() if r["id"] == rid and rulz_salad().mark(r["place"]) == project), None)
+
+    def own_rental(mgr, rid: str, body) -> None:
+        """Refuses a click on a machine without a record here."""
+        project = project_of(rid, body)
         try:
-            rec = next((r for r in mgr.market.rentals() if r["id"] == rid and rulz_salad().mark(r["place"]) == project), None)
-            return rec, project
+            rec = rental_of(mgr, rid, project)
         except Exception as e:  # noqa: BLE001
             raise trouble(e, "The machines could not be read.") from None
+        if rec is None:
+            raise ApiError(404, "machine", "No such machine.")
 
     @api.post(BASE + "/machines/{rid}/stop")
     def api_stop(rid: str, body=Depends(json_body)) -> Response:
         """{"confirm": true, "project"}: end a machine now, whatever goes on there. What is not on this PC is lost."""
         confirmed(body)
         mgr = manager()
-        market, (rec, project) = mgr.market, rental_of(mgr, rid, body)
+        market, project, unread = mgr.market, project_of(rid, body), {"ours": False}
+        rec = quiet(lambda: rental_of(mgr, rid, project), unread)  # (stopped all the same: the market says what is wrong)
         try:
             if rec is None:  # (made by hand: only one with this app's image, and it is stopped but not removed)
                 row = next((r for r in market.instances() if (r["id"], r["project"]) == (rid, project)), None)
@@ -541,8 +551,7 @@ def register(api, ui, *, json_body, no_store: dict) -> None:
     def api_limit(rid: str, body=Depends(json_body)) -> Response:
         """{"dollars", "project"}: another spending limit for a machine that goes on."""
         mgr = manager()
-        if rental_of(mgr, rid, body)[0] is None:
-            raise ApiError(404, "machine", "No such machine.")
+        own_rental(mgr, rid, body)
         try:
             mgr.market.set_limit(rid, as_dict(body).get("dollars"))
         except Exception as e:  # noqa: BLE001
@@ -555,8 +564,7 @@ def register(api, ui, *, json_body, no_store: dict) -> None:
         Portal."""
         confirmed(body)
         mgr = manager()
-        if rental_of(mgr, rid, body)[0] is None:
-            raise ApiError(404, "machine", "No such machine.")
+        own_rental(mgr, rid, body)
         try:
             mgr.market.forget(rid)
         except Exception as e:  # noqa: BLE001

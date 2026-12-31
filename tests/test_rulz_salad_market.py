@@ -1510,6 +1510,73 @@ def test_a_stop_of_a_group_that_was_removed_since_reaches_no_other_of_its_name(h
     assert e.value.kind == "gone" and group(clouds["proj"])["rows"]
 
 
+def clicked_meanwhile(m, monkeypatch, name, click):
+    """Another click comes just before the first call of this step."""
+    step = getattr(m, name)
+
+    def late(*args, **kwargs):
+        monkeypatch.setattr(m, name, step)
+        click()
+        return step(*args, **kwargs)
+
+    monkeypatch.setattr(m, name, late)
+
+
+def both_running(home):
+    """An ended rental that somebody started again in the Portal, and a group of its name in the project of the settings."""
+    clouds, app, look = two_projects(home)
+    ended_rental(clouds, app("proj"), look)
+    clouds["proj"].begin(group(clouds["proj"]))
+    clouds["proj"].sleep(300)
+    return clouds, app("new"), look, sm.mark(("org", "proj")), sm.mark(("org", "new"))
+
+
+def test_two_stops_at_the_same_moment_each_reach_their_own_project(home, monkeypatch):
+    clouds, m, look, old, new = both_running(home)
+    clicked_meanwhile(m, monkeypatch, "_want", lambda: m.stop("salad:mine", project=new))
+    with pytest.raises(rm.MarketError, match="took the stop") as e:  # (nobody looks after it now, and that is said)
+        m.destroy("salad:mine", project=old)
+    assert "leave the app open" not in e.value.message
+    look(m)
+    assert not group(clouds["proj"])["rows"] and not group(clouds["new"])["rows"]
+    assert rental(m)["place"] == ["org", "new"] and rental(m)["want"] == "stop"  # (it is not the app's: not removed)
+
+
+def test_a_stop_that_is_saved_meanwhile_keeps_its_record(home, monkeypatch):
+    clouds, m, look, old, new = both_running(home)
+    clouds["proj"].stops_work = clouds["proj"].scales = False
+    clicked_meanwhile(m, monkeypatch, "_add", lambda: m.stop("salad:mine", project=old))
+    with pytest.raises(rm.MarketError, match="Two projects") as e:
+        m.stop("salad:mine", project=new)
+    assert e.value.definite and group(clouds["new"])["rows"]
+    assert rental(m)["place"] == ["org", "proj"] and rental(m)["state"] == "stopping"
+
+
+def test_two_stops_of_one_group_at_the_same_moment_are_one(home, monkeypatch):
+    clouds, app, look = two_projects(home)
+    m = app("new")
+    clicked_meanwhile(m, monkeypatch, "_add", lambda: m.destroy("salad:mine"))
+    m.stop("salad:mine")
+    assert rental(m)["want"] == "gone" and rental(m)["state"] == "stopping"
+
+
+def test_a_stop_without_a_readable_record_goes_to_the_project_that_was_read_before(home):
+    """The settings name another project since the order, with a group of its name."""
+    clouds, m, look, old, new = both_running(home)
+    m.rentals()
+    m.path.write_text("{", encoding="utf-8")
+    with pytest.raises(rm.MarketError, match="took the stop"):
+        m.destroy("salad:mine")
+    assert not group(clouds["proj"])["rows"] and group(clouds["new"])["rows"]
+    clouds["proj"].begin(group(clouds["proj"]))
+    with pytest.raises(rm.MarketError, match="took the stop"):
+        m.stop("salad:mine", project=old)
+    assert not group(clouds["proj"])["rows"] and group(clouds["new"])["rows"]
+    with pytest.raises(rm.MarketError, match="took the stop"):
+        m.stop("salad:mine", project=new)
+    assert not group(clouds["new"])["rows"]
+
+
 def test_a_stop_that_cannot_be_looked_up_goes_only_to_the_project_that_is_meant(home, monkeypatch):
     clouds, app, look = two_projects(home)
     second = app("new")

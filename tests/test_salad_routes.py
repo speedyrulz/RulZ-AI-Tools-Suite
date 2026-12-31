@@ -634,6 +634,15 @@ def test_a_stop_works_while_saladcloud_lists_nothing(a):
     assert not any(g["rows"] for g in a.w.cloud.groups.values())
 
 
+def test_a_stop_works_while_the_list_of_machines_cannot_be_read(a):
+    a.training()
+    rid = a.w.rental()["id"]
+    a.w.market.path.write_text("{", encoding="utf-8")
+    got = a.machine(rid, "stop", 409)
+    assert not any(g["rows"] for g in a.w.cloud.groups.values())
+    assert got["error"] == "state" and "took the stop" in got["message"] and "Portal" in got["message"]
+
+
 def test_the_limit_can_be_changed(a):
     a.training()
     rid = a.w.rental()["id"]
