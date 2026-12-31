@@ -76,6 +76,7 @@ The card also lists tools that are not offered everywhere:
 
 - `write_file` and `read_file` are only offered in [clone sessions](LLM-Suite-Reverse-Engineering#cloning-a-program), where they work inside the session's output folder; ordinary chats never get them.
 - `load_skill` is only offered in Reverse Engineering sessions with [skills](LLM-Suite-Reverse-Engineering#skills) on.
+- `rank_functions` is only offered in Reverse Engineering sessions with [function triage](LLM-Suite-Reverse-Engineering#function-triage) on (0.111.0+).
 - `web_search`, `fetch_url` and `run_python` are off until you switch them on. See [Web search and fetch](#web-search-and-fetch-0770) and [Python](#python-0780).
 
 The name `rulz` is reserved, so a server of that name in `mcp.json` shows an error.

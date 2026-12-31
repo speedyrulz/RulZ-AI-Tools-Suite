@@ -45,7 +45,7 @@ export function findTool(qualifiedName: string): McpToolInfo | undefined {
 }
 
 /** Connected, switched-on tools. The write/read file tools are included only for clone sessions, read_pdf never in practice sessions. */
-export function availableTools(opts: { clone?: boolean; practice?: boolean; skills?: boolean } = {}): McpToolInfo[] {
+export function availableTools(opts: { clone?: boolean; practice?: boolean; skills?: boolean; triage?: boolean } = {}): McpToolInfo[] {
   return availableToolsOf(useMcp.getState().servers, useApp.getState().settings, opts)
 }
 

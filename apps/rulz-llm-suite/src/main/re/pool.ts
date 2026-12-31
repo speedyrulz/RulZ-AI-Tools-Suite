@@ -628,6 +628,7 @@ export class PracticePool {
         practice: { taskId: item.taskId, family: prepared.family, tier: prepared.tier, ...prepared.source, kitDir: run.kitDir },
         minutesPerTask: run.options.minutesPerTask,
         skills: run.options.skills === true,
+        triage: run.options.triage === true,
         collect: this.deps.settings().re.collect ?? true,
         signal: ctrl.signal
       } satisfies SessionSpec)

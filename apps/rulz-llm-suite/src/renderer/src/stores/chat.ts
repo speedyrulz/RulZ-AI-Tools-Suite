@@ -50,7 +50,9 @@ import {
   reStarterTools,
   remoteRoots,
   shouldGradePractice,
-  unquotePath
+  TRIAGE_TOOL,
+  unquotePath,
+  withTriage
 } from '@shared/re'
 import { withSkillsSection } from '@shared/skills'
 import { modeDefaultsOf, readyInstance, useModels } from './models'
@@ -241,6 +243,8 @@ export interface StartReOptions {
   title?: string
   /** Offer skills. Absent: the setting for interactive sessions; practice tasks never unless this says so. */
   skills?: boolean
+  /** Function triage (rank_functions). Absent: the setting for interactive sessions; practice tasks never unless this says so. */
+  triage?: boolean
 }
 
 function makeTitle(text: string): string {
@@ -290,9 +294,15 @@ export function fileScope(c: Conversation | null | undefined): FileToolScope | u
 }
 
 /** Tool options for a chat: RE sessions use the RE budget, clone sessions get the file tools. */
-function toolOpts(c: Conversation | null | undefined): { re: boolean; files?: FileToolScope; practice?: boolean; skills?: boolean } {
+function toolOpts(c: Conversation | null | undefined): { re: boolean; files?: FileToolScope; practice?: boolean; skills?: boolean; triage?: boolean } {
   const files = fileScope(c)
-  return { re: !!c?.re, ...(files ? { files } : {}), ...(c?.re?.practice ? { practice: true } : {}), ...(c?.re?.skills ? { skills: true } : {}) }
+  return {
+    re: !!c?.re,
+    ...(files ? { files } : {}),
+    ...(c?.re?.practice ? { practice: true } : {}),
+    ...(c?.re?.skills ? { skills: true } : {}),
+    ...(c?.re?.triage ? { triage: true } : {})
+  }
 }
 
 /** A copy of an RE session's details for a new chat (branch, copy, handoff): it needs grading again. */
@@ -721,7 +731,7 @@ export const useChat = create<ChatState>((set, get) => {
   const describedInChat = (): ReadonlySet<string> | null => {
     const gen = get().genConversation
     if (!gen || isCloudModelId(gen.modelId ?? '')) return null
-    const mode = effectiveToolMode({ re: !!gen.re, files: fileScope(gen), practice: !!gen.re?.practice, skills: !!gen.re?.skills })
+    const mode = effectiveToolMode({ re: !!gen.re, files: fileScope(gen), practice: !!gen.re?.practice, skills: !!gen.re?.skills, triage: !!gen.re?.triage })
     return mode === 'dynamic' ? describedTools(gen.messages) : null
   }
 
@@ -735,7 +745,7 @@ export const useChat = create<ChatState>((set, get) => {
   /** Runs one of the built-in loader tools; these change chat state only, so they need no approval. */
   const runMetaTool = (call: ToolCall): ToolResult => {
     const gen = get().genConversation
-    const tools = availableTools({ clone: !!fileScope(gen), practice: !!gen?.re?.practice, skills: !!gen?.re?.skills })
+    const tools = availableTools({ clone: !!fileScope(gen), practice: !!gen?.re?.practice, skills: !!gen?.re?.skills, triage: !!gen?.re?.triage })
     const active = gen?.activeTools ?? []
     const described = describedInChat()
     const r = runLoaderTool(call, tools, active, toolBudget({ re: !!gen?.re }), tokensOf, described ? { described } : undefined)
@@ -782,7 +792,8 @@ export const useChat = create<ChatState>((set, get) => {
       }
       // The model may call a tool by its bare name; map it to the real one.
       const scope = fileScope(get().genConversation)
-      const target = resolveTool(availableTools({ clone: !!scope, practice: !!get().genConversation?.re?.practice, skills: !!get().genConversation?.re?.skills }), call.name)
+      const genRe = get().genConversation?.re
+      const target = resolveTool(availableTools({ clone: !!scope, practice: !!genRe?.practice, skills: !!genRe?.skills, triage: !!genRe?.triage }), call.name)
       if (!target) {
         updateCall(call.id, { status: 'error', result: `Tool "${call.name}" is not available or is switched off.` })
         continue
@@ -793,7 +804,7 @@ export const useChat = create<ChatState>((set, get) => {
       }
       const isRe = !!get().genConversation?.re
       // Calling a tool keeps it loaded and marks it recently used.
-      if (effectiveToolMode({ re: isRe, files: scope, practice: !!get().genConversation?.re?.practice, skills: !!get().genConversation?.re?.skills }) === 'dynamic') markToolUsed(target.qualifiedName)
+      if (effectiveToolMode({ re: isRe, files: scope, practice: !!genRe?.practice, skills: !!genRe?.skills, triage: !!genRe?.triage }) === 'dynamic') markToolUsed(target.qualifiedName)
       const s = useApp.getState().settings
       const gen = get().genConversation
       // A model at OpenRouter gets the same fence as a rental: its text leaves this PC, so tools ask first and REA is private.
@@ -1987,6 +1998,9 @@ export const useChat = create<ChatState>((set, get) => {
       const openedBefore = chatOpenSeq
       const skillsSection = wantSkills ? await invoke('re:skills').then((i) => i?.section ?? '', () => '') : ''
       const skills = skillsSection !== ''
+      // Function triage only where its tool is there (it can be switched off on the MCP page): the prompt names it.
+      const wantTriage = input.triage ?? (!input.practice && useApp.getState().settings?.re.triage !== false)
+      const triage = wantTriage && availableTools({ clone: !!input.clone, practice: !!input.practice, triage: true }).some((t) => t.qualifiedName === TRIAGE_TOOL)
       // Everything checked before the wait is checked again: a batch run or another chat may have started meanwhile.
       if (chatOpenSeq !== openedBefore) return null
       const later = useModels.getState()
@@ -2011,8 +2025,8 @@ export const useChat = create<ChatState>((set, get) => {
       const modelId = opts.modelId && models.models.some((m) => m.id === opts.modelId) ? opts.modelId : models.activeModelId
       // Messages go to the active model, so the session's model becomes it (loaded on send if needed).
       if (modelId) models.setActive(modelId)
-      const available = availableTools({ clone: !!opts.clone, practice: !!opts.practice, skills })
-      const starter = [...reStarterTools(skills), ...(opts.clone ? CLONE_STARTER_TOOLS : [])].flatMap((n) => {
+      const available = availableTools({ clone: !!opts.clone, practice: !!opts.practice, skills, triage })
+      const starter = [...reStarterTools(skills, triage), ...(opts.clone ? CLONE_STARTER_TOOLS : [])].flatMap((n) => {
         const t = resolveTool(available, n)
         return t ? [t.qualifiedName] : []
       })
@@ -2026,14 +2040,14 @@ export const useChat = create<ChatState>((set, get) => {
         updatedAt: now,
         modelId,
         systemPrompt: withPromptExtra(
-          withSkillsSection(opts.clone ? `${RE_SYSTEM_PROMPT}\n\n${clonePrompt(opts.clone)}` : RE_SYSTEM_PROMPT, skillsSection),
+          withSkillsSection(opts.clone ? `${withTriage(RE_SYSTEM_PROMPT, triage)}\n\n${clonePrompt(opts.clone)}` : withTriage(RE_SYSTEM_PROMPT, triage), skillsSection),
           modePromptExtra(modeDefaultsOf(modelId), 're')
         ),
         sampling: modeSampling('re', modeDefaultsOf(modelId), s?.defaultSampling ?? DEFAULT_SAMPLING),
         adapters: null,
         presetId: null,
         activeTools: starter,
-        re: { target: opts.target, goal: opts.goal, collect: opts.collect, outcome: 'unrated', practice: opts.practice, clone: opts.clone, ...(skills ? { skills } : {}) },
+        re: { target: opts.target, goal: opts.goal, collect: opts.collect, outcome: 'unrated', practice: opts.practice, clone: opts.clone, ...(skills ? { skills } : {}), ...(triage ? { triage } : {}) },
         messages: []
       }
       set({ current: conv, tokenCount: null })

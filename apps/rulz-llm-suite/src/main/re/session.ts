@@ -15,7 +15,9 @@ import {
   reStarterTools,
   remoteRoots,
   runsWithoutAsking,
-  shouldGradePractice
+  shouldGradePractice,
+  TRIAGE_TOOL,
+  withTriage
 } from '@shared/re'
 import {
   availableToolsOf,
@@ -110,6 +112,8 @@ export interface SessionSpec {
   maxToolRounds?: number
   /** The run (or task) has skills on: the system prompt lists them and the session has the skill tool. Absent = off. */
   skills?: boolean
+  /** The run has function triage on: the system prompt says so and the session has rulz__rank_functions. Absent = off. */
+  triage?: boolean
 }
 
 export interface SessionResult {
@@ -164,8 +168,10 @@ export async function runSession(deps: SessionDeps, spec: SessionSpec): Promise<
     }
   }
   const skills = skillsSection !== ''
-  const starterTools = availableToolsOf(deps.servers(), first, { clone: false, practice: true, skills })
-  const starter = reStarterTools(skills).flatMap((n) => {
+  // Function triage only where its tool is there (it can be switched off on the MCP page): the prompt names it.
+  const triage = spec.triage === true && availableToolsOf(deps.servers(), first, { clone: false, practice: true, triage: true }).some((t) => t.qualifiedName === TRIAGE_TOOL)
+  const starterTools = availableToolsOf(deps.servers(), first, { clone: false, practice: true, skills, triage })
+  const starter = reStarterTools(skills, triage).flatMap((n) => {
     const t = resolveTool(starterTools, n)
     return t ? [t.qualifiedName] : []
   })
@@ -179,12 +185,12 @@ export async function runSession(deps: SessionDeps, spec: SessionSpec): Promise<
     createdAt: startedAt,
     updatedAt: startedAt,
     modelId: spec.modelId,
-    systemPrompt: withPromptExtra(withSkillsSection(RE_SYSTEM_PROMPT, skillsSection), modePromptExtra(modes, 're')),
+    systemPrompt: withPromptExtra(withSkillsSection(withTriage(RE_SYSTEM_PROMPT, triage), skillsSection), modePromptExtra(modes, 're')),
     sampling: modeSampling('re', modes, first.defaultSampling ?? DEFAULT_SAMPLING),
     adapters: null,
     presetId: null,
     activeTools: starter,
-    re: { target: spec.target, goal: spec.goal, collect: spec.collect, outcome: 'unrated', practice: spec.practice, clone: undefined, ...(skills ? { skills } : {}) },
+    re: { target: spec.target, goal: spec.goal, collect: spec.collect, outcome: 'unrated', practice: spec.practice, clone: undefined, ...(skills ? { skills } : {}), ...(triage ? { triage } : {}) },
     messages: [{ id: deps.uid(), role: 'user', content: reFirstMessage(spec.goal, spec.target), attachments: undefined, createdAt: startedAt }]
   }
 
@@ -318,7 +324,7 @@ export async function runSession(deps: SessionDeps, spec: SessionSpec): Promise<
 
     const inst = deps.instance(spec.instanceId)
     const hasVision = inst?.hasVision ?? false
-    const toolOpts = { re: true, practice: true, skills }
+    const toolOpts = { re: true, practice: true, skills, triage }
     const room = chatRoomOf(servers, s, inst?.contextLength, conv.sampling.maxTokens, toolOpts)
     const req: ChatRequest = {
       requestId,
@@ -411,11 +417,11 @@ export async function runSession(deps: SessionDeps, spec: SessionSpec): Promise<
       }
       const s = deps.settings()
       const servers = deps.servers()
-      const tools = availableToolsOf(servers, s, { clone: false, practice: true, skills })
+      const tools = availableToolsOf(servers, s, { clone: false, practice: true, skills, triage })
       const tokensOf = (names: string[]): number => tokensOfNames(servers, names)
       const budget = toolBudgetOf(s, { re: true })
       // Models run by llama-server get loaded tools described in the load result, which keeps the start of the prompt the same.
-      const described = !isCloudModelId(spec.modelId ?? '') && effectiveToolModeOf(servers, s, { re: true, practice: true, skills }) === 'dynamic' ? describedTools(conv.messages) : null
+      const described = !isCloudModelId(spec.modelId ?? '') && effectiveToolModeOf(servers, s, { re: true, practice: true, skills, triage }) === 'dynamic' ? describedTools(conv.messages) : null
       if (META_TOOLS.has(call.name)) {
         const r = runLoaderTool(call, tools, conv.activeTools ?? [], budget, tokensOf, described ? { described } : undefined)
         conv = { ...conv, activeTools: r.active }
@@ -434,7 +440,7 @@ export async function runSession(deps: SessionDeps, spec: SessionSpec): Promise<
         updateCall(messageId, call.id, { name: call.name })
       }
       // Calling a tool keeps it loaded and marks it recently used.
-      if (effectiveToolModeOf(servers, s, { re: true, practice: true, skills }) === 'dynamic') {
+      if (effectiveToolModeOf(servers, s, { re: true, practice: true, skills, triage }) === 'dynamic') {
         conv = { ...conv, activeTools: useToolName(conv.activeTools ?? [], target.qualifiedName, described, budget, tokensOf) }
       }
       // Static analysis runs without asking; anything else is refused, because nobody is there to ask.

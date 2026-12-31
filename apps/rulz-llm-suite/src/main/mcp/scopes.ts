@@ -5,6 +5,7 @@ import { execFile, spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { TRIAGE_TOOL } from '@shared/re'
 import type { FileToolScope, ToolResult, WireToolCall } from '@shared/types'
 import { parseToolArgs, toolResultText } from './config'
 
@@ -46,9 +47,12 @@ export function launcherDirs(): string[] {
   ].filter((d) => existsSync(d))
 }
 
+/** What a server's tool call returned, as the MCP client gives it. */
+export type RawToolResult = { content?: unknown; structuredContent?: unknown; isError?: boolean }
+
 /** A started private process, as the scope uses it. */
 export interface ScopedProcess {
-  callTool(name: string, args: Record<string, unknown>, opts: { timeout: number; signal?: AbortSignal }): Promise<{ content?: unknown; structuredContent?: unknown; isError?: boolean }>
+  callTool(name: string, args: Record<string, unknown>, opts: { timeout: number; signal?: AbortSignal }): Promise<RawToolResult>
   /** Process id while it runs. */
   pid(): number | null
   /** False once the process has exited or the connection closed. */
@@ -68,6 +72,10 @@ export interface ScopeDeps {
   shared(call: Pick<WireToolCall['function'], 'name' | 'arguments'>, signal?: AbortSignal, files?: FileToolScope): Promise<ToolResult>
   /** Starts a private process of a server from the current config. */
   start(server: string): Promise<ScopedProcess>
+  /** A shared tool's own (untruncated) result, for function triage's calls to REA. */
+  sharedRaw?(qualifiedName: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<RawToolResult>
+  /** Runs rulz__rank_functions with this scope's REA (0.111.0); without it the call goes to the shared connection. */
+  triage?(args: Record<string, unknown>, rea: (tool: string, args: Record<string, unknown>, signal?: AbortSignal) => Promise<RawToolResult>, signal?: AbortSignal): Promise<ToolResult>
   /** Called once when the scope is closed. */
   onClose(): void
   timeoutMs?: number
@@ -116,6 +124,11 @@ export class McpScope {
     const stopped: ToolResult = { text: 'The tool call was stopped.', isError: true }
     if (signal?.aborted) return stopped
     if (this.closed) return { text: 'The practice run has ended.', isError: true }
+    if (call.name === TRIAGE_TOOL && this.deps.triage) {
+      const parsed = parseToolArgs(call.arguments)
+      if ('error' in parsed) return parsed.error
+      return this.deps.triage(parsed.args, (tool, args, s) => this.callRaw(`rea__${tool}`, args, s ?? signal), signal)
+    }
     const where = this.deps.locate(call.name)
     if (!where || !this.deps.scoped.has(where.server)) return this.deps.shared(call, signal, files)
     const parsed = parseToolArgs(call.arguments)
@@ -142,6 +155,20 @@ export class McpScope {
         }
       }
       return { text: `Tool call failed: ${(err as Error).message}`, isError: true }
+    }
+  }
+
+  /** A tool's own result in this scope (its private REA when it has one), for function triage. */
+  private async callRaw(qualifiedName: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<RawToolResult> {
+    const failed = (text: string): RawToolResult => ({ isError: true, content: [{ type: 'text', text }] })
+    if (this.closed) return failed('The practice run has ended.')
+    const where = this.deps.locate(qualifiedName)
+    if (!where || !this.deps.scoped.has(where.server)) return this.deps.sharedRaw ? this.deps.sharedRaw(qualifiedName, args, signal) : failed(`Tool "${qualifiedName}" is not available.`)
+    try {
+      const proc = await this.process(where.server)
+      return await proc.callTool(where.tool, args, { timeout: this.deps.timeoutMs ?? SCOPE_CALL_TIMEOUT_MS, signal })
+    } catch (err) {
+      return failed(`Tool call failed: ${(err as Error).message}`)
     }
   }
 

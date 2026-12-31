@@ -66,12 +66,13 @@ import { SettingsStore } from './settings/store'
 import { FILE_TOOLS_SERVER, setGrepWorkerPath } from './files/fileTools'
 import { PdfWorkerReader } from './pdf/reader'
 import { readOfficeAttachment, readPdfAttachment } from './pdf/tool'
-import { API_RE_PREFIX, CLONE_FILE_TOOLS, extractAnswer, PRACTICE_HIDDEN_TOOLS, SKILL_TOOL } from '@shared/re'
+import { API_RE_PREFIX, CLONE_FILE_TOOLS, extractAnswer, PRACTICE_HIDDEN_TOOLS, SKILL_TOOL, TRIAGE_TOOL } from '@shared/re'
 import { BatchStore } from './re/batches'
 import { loadWithOverride, settleAdapters } from './re/adapterOverride'
 import { ReBatchService } from './re/batchApi'
 import { PracticePool, type PoolHost } from './re/pool'
 import { SkillLibrary } from './re/skills'
+import { FunctionTriage } from './re/triage'
 import { poolHandlers } from './re/poolIpc'
 import { quitQuestion } from './remote/quitQuestion'
 import { createRemoteService } from './remote/service'
@@ -555,6 +556,9 @@ async function main(): Promise<void> {
       }
     }
   }
+  // Function triage (0.111.0): rank_functions keeps every program's decompiled functions in re-triage, and uses the
+  // document-folder embedding model when one is chosen.
+  const triage = new FunctionTriage({ dir: () => join(userData, 're-triage'), embedder: () => embedder })
   const mcp = new McpManager(
     mcpConfigPath,
     (s) => broadcast('mcp:changed', s),
@@ -565,7 +569,8 @@ async function main(): Promise<void> {
     pdfReader,
     skillLibrary,
     webDeps,
-    pythonDeps
+    pythonDeps,
+    triage
   )
   void findPython()
     .then((p) => {
@@ -783,6 +788,8 @@ async function main(): Promise<void> {
     if (req.practice) for (const n of PRACTICE_HIDDEN_TOOLS) disabled.add(n)
     // The skill tool belongs to RE sessions that have skills on.
     if (!req.skills) disabled.add(SKILL_TOOL)
+    // So does the ranking tool, to those with function triage on.
+    if (!req.triage) disabled.add(TRIAGE_TOOL)
     if (req.mode === 'all') return { defs: mcp.toolDefinitions(disabled) }
     // On demand: the three loader tools, the loaded tools' full descriptions, and a name catalog.
     const available = mcp.availableTools(disabled)

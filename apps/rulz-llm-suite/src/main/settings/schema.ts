@@ -254,6 +254,7 @@ export const settingsSchema = z.object({
       recordApi: z.boolean().catch(D.re.recordApi),
       cloneMaxToolRounds: whole((n) => n.min(1).max(2000)).catch(D.re.cloneMaxToolRounds),
       skills: z.boolean().catch(D.re.skills),
+      triage: z.boolean().catch(D.re.triage),
       skillsDir: z.string().catch(D.re.skillsDir),
       practiceSkills: z.boolean().catch(D.re.practiceSkills)
     })
