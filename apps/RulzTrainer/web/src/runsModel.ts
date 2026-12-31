@@ -97,7 +97,8 @@ export const startError = (why: string): string => {
   return t.charAt(0).toUpperCase() + t.slice(1) + (/[.!?]$/.test(t) ? '' : '.')
 }
 
-/** Why the queue paused by itself: its first waiting run that could not start; null when none did. */
+/** The first waiting run of a paused queue that could not start, and why; null when none failed. (Someone may have paused the
+ *  queue since, so the page does not say that the run is what paused it.) */
 export function queueStopped(queue: QueueInfo | null): { name: string; why: string } | null {
   if (!queue?.paused) return null
   const q = [...queue.waiting].sort((a, b) => a.position - b.position).find((w) => w.error)

@@ -529,12 +529,12 @@ export function RunsPage() {
   )
 }
 
-/** Why the queue paused by itself, and what to do: pressing Resume alone tries the same settings again. */
+/** The waiting run that could not start, why, and what to do: pressing Resume alone tries the same settings again. */
 function QueueStopped({ name, why }: { name: string; why: string }) {
   return (
     <div className="rn-stopped" role="status">
       <I.Warn className="rz-icon" aria-hidden />
-      <p><b>The queue paused because {name} could not start.</b> {why} <span className="rz-muted">Resume tries the same settings again. To change them, remove this run and queue it again.</span></p>
+      <p><b>The queue is paused. {name} could not start.</b> {why} <span className="rz-muted">Resume tries the same settings again. To change them, remove this run and queue it again.</span></p>
     </div>
   )
 }

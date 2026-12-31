@@ -429,7 +429,7 @@ export interface StateLook { label: string; tone: 'ok' | 'warn' | 'danger' | 'ac
 export interface QueueStop { job: string; error: string }
 
 /** What the GPUs page and the Fleet queue say of an instance whose own queue paused because a run could not start. */
-export const queueStopText = (s: QueueStop): string => `The queue there paused because ${s.job || 'a run'} could not start. ${startError(s.error)}`
+export const queueStopText = (s: QueueStop): string => `The queue there is paused. ${s.job || 'A run'} could not start. ${startError(s.error)}`
 
 const FLEET_STATE_LABEL: Record<string, string> = {
   running: 'Training', idle: 'Idle', stale: 'Not heard from lately', unreachable: 'Not reachable', new: 'Looking', off: 'Fleet off', gone: 'Gone', updating: 'Updating'
