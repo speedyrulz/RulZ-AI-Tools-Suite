@@ -48,8 +48,10 @@ export async function writeAtomic(file: string, data: string | Uint8Array): Prom
   }
 }
 
-/** One JSON file of the app. Writes run one after the other, so the last one wins. */
+/** One JSON file of the app. Writes run one after the other, so the last one wins. One that a newer one overtook while it waited is
+ * not written: every write goes through to the disk, which takes long on a slow one. */
 export class JsonFile {
+  private newest: string | null = null
   private last: Promise<void> = Promise.resolve()
   /** What was in the file could not be read. */
   damaged = false
@@ -83,8 +85,18 @@ export class JsonFile {
   }
 
   write(value: unknown): Promise<void> {
-    const text = `${JSON.stringify(value, null, 2)}\n`
-    const mine = this.last.then(() => writeAtomic(this.path, text))
+    this.newest = `${JSON.stringify(value, null, 2)}\n`
+    const mine = this.last.then(async () => {
+      const text = this.newest
+      if (text === null) return // an earlier turn wrote it already
+      this.newest = null
+      try {
+        await writeAtomic(this.path, text)
+      } catch (e) {
+        this.newest ??= text // whoever waits for the next turn hears of it, or gets it written
+        throw e
+      }
+    })
     this.last = mine.catch(() => undefined)
     return mine
   }
