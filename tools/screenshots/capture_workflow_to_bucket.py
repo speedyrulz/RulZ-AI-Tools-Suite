@@ -1,8 +1,11 @@
 """Screenshots of RulZ Workflow to Bucket Helper for catalog/workflow-to-bucket/screenshots/.
 
-Runs on Linux (or inside WSL) with the app's requirements and Python Playwright installed:
+Needs the app's requirements, Python Playwright (with its Chromium) and Pillow in one Python:
 
-    python -B tools/screenshots/capture_workflow_to_bucket.py [--root /tmp/rulz-shots] [--out DIR]
+    python -B tools/screenshots/capture_workflow_to_bucket.py [--root R:\\web\\wf] [--out DIR]
+
+On Windows give --root on a short drive (subst): its paths show in the pictures. The app gets a fresh user profile,
+Hugging Face home and cache under --root, so no real login or setting is read.
 
 Demo content only: a fake ComfyUI folder under --root with sparse model files (they take no disk space) and a
 stand-in core node list, a made-up workflow, and a made-up Hugging Face login ("demo-user"). The model candidates
@@ -10,12 +13,17 @@ are real public Hub search results (read-only lookups, no token). Nothing is wri
 stops at the dry-run plan.
 """
 import argparse
+import atexit
 import json
+import os
 import shutil
+import subprocess
 import sys
 import threading
 import time
 from pathlib import Path
+
+from demo_guard import free_port, own_folder
 
 ROOT = Path(__file__).resolve().parents[2]
 APP = ROOT / "apps" / "RulZ-Workflow-to-Bucket-Helper"
@@ -42,7 +50,10 @@ def make_comfy(root: Path) -> Path:
         p = comfy / "models" / folder / name
         p.parent.mkdir(parents=True, exist_ok=True)
         with open(p, "wb") as f:
-            f.truncate(size)
+            pass
+        if os.name == "nt":  # without this NTFS gives the file its whole size on disk
+            subprocess.run(["fsutil", "sparse", "setflag", str(p)], check=True, capture_output=True)
+        os.truncate(p, size)
     return comfy
 
 
@@ -64,12 +75,46 @@ def workflow() -> dict:
     ], "links": [], "version": 0.4}
 
 
+def isolate(root: Path) -> None:
+    """A fresh profile for the app: no real Hugging Face login, launcher profiles or cache."""
+    if os.name == "nt":  # pathlib would turn a subst drive back into the folder behind it, which names the Windows user
+        import ntpath
+
+        os.path.realpath = ntpath.realpath = lambda p, **_: ntpath.abspath(p)
+        os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", os.path.join(os.environ["LOCALAPPDATA"], "ms-playwright"))
+    for key in ("HF_TOKEN", "HUGGING_FACE_HUB_TOKEN", "HF_TOKEN_PATH", "XDG_CACHE_HOME"):
+        os.environ.pop(key, None)
+    for key, folder in (("USERPROFILE", "home"), ("HOME", "home"), ("APPDATA", "appdata"),
+                        ("LOCALAPPDATA", "localappdata"), ("HF_HOME", "hf")):
+        shutil.rmtree(root / folder, ignore_errors=True)
+        (root / folder).mkdir(parents=True, exist_ok=True)
+        os.environ[key] = str(root / folder)
+
+
+def shoot(page, path: Path) -> None:
+    from PIL import Image
+
+    text = page.evaluate("() => document.body.innerText + [...document.querySelectorAll('input:not([type=file])')]"
+                         ".map((i) => i.value).join(' ')")
+    bad = [w for w in ("\\Users\\", "/Users/", "/home/", "AppData", "worktrees", "request limit") if w.lower() in text.lower()]
+    if bad:
+        raise RuntimeError(f"{path.name}: the page shows {bad}")
+    page.evaluate("() => document.activeElement && document.activeElement.blur()")
+    page.wait_for_timeout(300)
+    page.screenshot(path=str(path))
+    Image.open(path).convert("RGB").save(path, optimize=True)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--root", default="/tmp/rulz-shots")
+    ap.add_argument("--root", default="R:\\web\\wf" if os.name == "nt" else "/tmp/rulz-shots")
     ap.add_argument("--out", default=str(DEFAULT_OUT))
     a = ap.parse_args()
     root = Path(a.root)
+    own_folder(root)
+    free_port(PORT)
+    isolate(root)
+    atexit.register(shutil.rmtree, root / "ComfyUI", True)  # its sparse files would count as 27 GB in a copy
     comfy = make_comfy(root)
     wf = root / "flux-schnell-upscale.json"
     wf.write_text(json.dumps(workflow(), indent=1))
@@ -77,7 +122,6 @@ def main() -> int:
     out.mkdir(parents=True, exist_ok=True)
 
     sys.path.insert(0, str(APP))
-    import os
     os.environ["COMFYUI_DIR"] = str(comfy)
     os.environ["WF2BUCKET_CACHE"] = str(root / "cache")
     import uvicorn
@@ -92,7 +136,7 @@ def main() -> int:
 
     from playwright.sync_api import sync_playwright
     with sync_playwright() as pw:
-        browser = pw.chromium.launch()
+        browser = pw.chromium.launch(args=["--disable-gpu"])
         page = browser.new_page(viewport={"width": 1280, "height": 800}, device_scale_factor=1)
         page.goto(f"http://127.0.0.1:{PORT}/")
         page.click("#btnWho")
@@ -101,18 +145,25 @@ def main() -> int:
         page.fill("#bucket", "flux-schnell-pod")
         page.click("#btnAnalyze")
         page.wait_for_selector("#result:not(.hidden)", timeout=180_000)
+        # The VAE goes up from this PC, so the plan shows both ways, whatever the Hub search finds that day.
+        row = page.locator("#models tr", has_text="ae.safetensors")
+        pick = row.locator("select").last
+        pick.select_option(label=next(t for t in pick.locator("option").all_inner_texts() if t.startswith("Upload from local")))
         page.wait_for_timeout(500)
-        page.screenshot(path=str(out / "01-models.png"))
-        page.locator("#packs").scroll_into_view_if_needed()
-        page.evaluate("window.scrollTo(0, document.getElementById('models').getBoundingClientRect().top + scrollY - 20)")
+        shoot(page, out / "01-models.png")
+        # Start at the "3. Models" card, just below the top edge, so no line is cut.
+        page.evaluate("window.scrollTo(0, document.getElementById('models').closest('section')"
+                      ".getBoundingClientRect().top + scrollY - 12)")
         page.wait_for_timeout(300)
-        page.screenshot(path=str(out / "02-models-and-packs.png"))
+        shoot(page, out / "02-models-and-packs.png")
         page.click("#btnPlan")
         page.wait_for_function("!document.getElementById('btnBuild').disabled || document.getElementById('planStatus').className.includes('err')",
                                timeout=60_000)
+        if page.is_disabled("#btnBuild"):
+            raise RuntimeError("no plan: " + page.inner_text("#planStatus"))
         page.evaluate("window.scrollTo(0, document.getElementById('btnPlan').getBoundingClientRect().top + scrollY - 60)")
         page.wait_for_timeout(300)
-        page.screenshot(path=str(out / "03-plan.png"))
+        shoot(page, out / "03-plan.png")
         browser.close()
     server.should_exit = True
     print("wrote", ", ".join(sorted(p.name for p in out.glob("0*.png"))), "to", out)

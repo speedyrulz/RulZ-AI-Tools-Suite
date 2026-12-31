@@ -3,7 +3,7 @@
 The **Ask AI** tab sends what the app knows about your model, and your own results, to a coding assistant on your PC,
 and shows its answer. Use it for a second opinion on a recommendation or a run.
 
-![Ask AI: provider, context preview, question and answer](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/catalog/trainer-optimizer/screenshots/04-ask-ai.png)
+![Ask AI: provider, what to include and questions to start from](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/catalog/trainer-optimizer/screenshots/04-ask-ai.png)
 
 The answer is advice, not an order. The assistant sees only the text the app sends, not your images. (Sending a run's sample images is a separate
 button on the Runs tab, see [Ask AI to look at your images](Trainer-Optimizer-Run-Analysis#ask-ai-to-look-at-your-images).)

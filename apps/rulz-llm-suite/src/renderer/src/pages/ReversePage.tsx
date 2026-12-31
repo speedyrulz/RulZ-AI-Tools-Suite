@@ -99,6 +99,13 @@ export function ReversePage() {
               <NumberInput value={re.toolBudgetTokens} min={500} max={200000} onChange={(v) => setRe('toolBudgetTokens', v ?? 16000)} />
             </div>
           </Field>
+          <Field
+            inline
+            label="Function triage"
+            hint="Interactive and clone sessions get rulz__rank_functions: it ranks the open program's functions for the goal by their API calls, strings and constants, with library code last. The first call decompiles the program once with REA (a few minutes on a large one). With a document-folder embedding model chosen, it also ranks by closeness to the goal, on the CPU unless that model has GPU layers set. Batch runs have their own switch."
+          >
+            <Switch checked={re.triage} onCheckedChange={(v) => setRe('triage', v)} />
+          </Field>
           <SkillsOptions re={re} setRe={setRe} />
         </Card>
       </div>

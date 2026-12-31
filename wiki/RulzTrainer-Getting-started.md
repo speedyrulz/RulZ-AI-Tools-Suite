@@ -98,7 +98,7 @@ or thing; since v4.19.0).
   [Character LoRAs](RulzTrainer-Character-LoRAs#4-race-setups-against-each-other)).
 - Anything else, a concept for example, is set up on the Train tab.
 
-![The wizard's first page: job name, trigger word and what the likeness should cover](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/apps/RulzTrainer/docs/screenshots/12-wizard-goal.png)
+![The wizard's first page: what to train, the job name and the trigger word](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/apps/RulzTrainer/docs/screenshots/12-wizard-goal.png)
 
 </details>
 

@@ -4,14 +4,15 @@
 # settings.ini at -Data (a folder that must not exist yet), so the real %APPDATA%\RulZ Image Grid is left alone.
 #
 #   powershell -ExecutionPolicy Bypass -File capture_image_grid.ps1 -Build R:\grid-build -Data R:\grid-data `
-#       -Images R:\Grid-demo -Out R:\grid-out\image-grid [-Readme R:\grid-out-readme]
+#       -Images R:\Grid-demo -Out R:\grid-out\image-grid [-Readme R:\grid-out-readme] [-Photos R:\Grid-photos]
 param(
     [string]$Repo = "",  # default: apps\RulZ-Image-Grid in this repository
     [Parameter(Mandatory)] [string]$Build,
     [Parameter(Mandatory)] [string]$Data,
     [Parameter(Mandatory)] [string]$Images,
     [Parameter(Mandatory)] [string]$Out,
-    [string]$Readme = ""
+    [string]$Readme = "",
+    [string]$Photos = ""  # make_demo_numbered.py's pictures: also saves the new look's 05-new-look-preview.png
 )
 $ErrorActionPreference = 'Stop'
 if (-not $Repo) { $Repo = Join-Path $PSScriptRoot "..\..\apps\RulZ-Image-Grid" }
@@ -43,5 +44,6 @@ if ($LASTEXITCODE -ne 0) { throw "Harness build failed ($LASTEXITCODE)" }
 $env:RULZ_IMAGEGRID_DATA = $Data
 $harnessArgs = @('--images', $Images, '--out', $Out)
 if ($Readme) { $harnessArgs += @('--readme', $Readme) }
+if ($Photos) { $harnessArgs += @('--photos', $Photos) }
 & "$bin\capture_image_grid.exe" @harnessArgs
 if ($LASTEXITCODE -ne 0) { throw "Capture failed ($LASTEXITCODE)" }

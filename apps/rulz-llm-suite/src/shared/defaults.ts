@@ -75,6 +75,7 @@ export const DEFAULT_LOAD_CONFIG: LoadConfig = {
     kv: 'auto',
     drafter: 'auto',
     draftWindow: null,
+    suffixDraft: true,
     vision: 'dynamic',
     vramReserveMiB: null,
     ramReserveMiB: null,

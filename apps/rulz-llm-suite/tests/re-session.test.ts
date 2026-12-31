@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { isScored, itemResult, REMOTE_DENIAL, sessionStats, UNATTENDED_DENIAL } from '@shared/batch'
 import { DEFAULT_SAMPLING } from '@shared/defaults'
 import type { ModelModeDefaults } from '@shared/modes'
-import { extractAnswer, RE_SYSTEM_PROMPT, reFirstMessage, reSampling } from '@shared/re'
+import { extractAnswer, RE_SYSTEM_PROMPT, reFirstMessage, reSampling, TRIAGE_PROMPT } from '@shared/re'
 import { META_LOAD, META_SEARCH, META_UNLOAD, toolDefinition } from '@shared/tools'
 import type { ChatRequest, Conversation, McpServerStatus, StreamEvent, ToolResult } from '@shared/types'
 import { runSession, SAVE_RETRY_WAITS_MS, TRANSPORT_RETRY_MS, type InstanceState, type SessionDeps, type SessionSettings, type SessionSpec } from '../src/main/re/session'
@@ -832,6 +832,52 @@ describe('skills in a practice session', () => {
       expect(h.requests[0].tools).not.toHaveProperty('skills')
       expect(warned.length).toBe(section ? 1 : 0)
       expect(r.conversation.re?.outcome).toBe('solved')
+    }
+  })
+})
+
+describe('function triage in a practice session', () => {
+  const rulz = { name: 'rulz', transport: 'builtin' as const, state: 'connected' as const, log: [], tools: ['rank_functions', 'list_directory'].map((n) => ({ qualifiedName: `rulz__${n}`, server: 'rulz', name: n, description: n, inputSchema: { type: 'object', properties: {} } })) }
+  const withRulz = (h: Harness): void => void (h.deps.servers = () => [...SERVERS, rulz])
+
+  it('adds the line and the tool to a session whose run has triage on, and runs the tool unasked', async () => {
+    const h = harness([{ tools: [{ name: 'rulz__rank_functions', args: '{"goal":"serial check"}' }] }, { content: 'ANSWER: 42' }])
+    withRulz(h)
+    const r = await runSession(h.deps, { ...h.spec, triage: true })
+    expect(r.conversation.systemPrompt).toBe(`${RE_SYSTEM_PROMPT}\n\n${TRIAGE_PROMPT}`)
+    expect(r.conversation.re?.triage).toBe(true)
+    expect(r.conversation.activeTools).toContain('rulz__rank_functions')
+    expect(h.requests[0].tools).toMatchObject({ triage: true, practice: true })
+    expect(h.toolCalls).toEqual([{ name: 'rulz__rank_functions', arguments: '{"goal":"serial check"}' }])
+  })
+
+  it('lets a model on a rented instance rank functions too (the lane\'s REA is its own)', async () => {
+    const h = harness([{ tools: [{ name: 'rulz__rank_functions', args: '{"goal":"C:\\\\Windows key check"}' }] }, { content: 'ANSWER: 42' }])
+    withRulz(h)
+    const r = await runSession(h.deps, { ...h.spec, remote: true, triage: true })
+    expect(r.conversation.messages.flatMap((m) => m.toolCalls ?? []).map((c) => c.status)).toEqual(['done'])
+  })
+
+  it('adds nothing when the tool is switched off on the MCP page', async () => {
+    const h = harness([{ content: 'ANSWER: 42' }])
+    withRulz(h)
+    const base = h.deps.settings
+    h.deps.settings = () => ({ ...base(), disabledTools: ['rulz__rank_functions'] })
+    const r = await runSession(h.deps, { ...h.spec, triage: true })
+    expect(r.conversation.systemPrompt).toBe(RE_SYSTEM_PROMPT)
+    expect(r.conversation.re?.triage).toBeUndefined()
+  })
+
+  it('adds nothing and offers no tool when the run has triage off, or says nothing about it', async () => {
+    for (const triage of [undefined, false]) {
+      const h = harness([{ tools: [{ name: 'rulz__rank_functions', args: '{"goal":"x"}' }] }, { content: 'ANSWER: 42' }])
+      withRulz(h)
+      const r = await runSession(h.deps, { ...h.spec, ...(triage === undefined ? {} : { triage }) })
+      expect(r.conversation.systemPrompt).toBe(RE_SYSTEM_PROMPT)
+      expect(r.conversation.re?.triage).toBeUndefined()
+      expect(r.conversation.activeTools).not.toContain('rulz__rank_functions')
+      expect(h.requests[0].tools).not.toHaveProperty('triage')
+      expect(h.toolCalls).toEqual([])
     }
   })
 })

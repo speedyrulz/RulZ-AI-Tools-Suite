@@ -6,10 +6,11 @@
 //
 // The app gets a fresh settings folder and projects folder under the out folder's "work" subfolder (deleted at the
 // start), so the real %APPDATA% settings and projects are never read. The phone-access switch listens on 127.0.0.1.
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+// demo_machine_preload.cjs names the computer "demo-pc": the pairing QR code holds the computer's name.
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { join, resolve } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const appRoot = resolve(process.argv[2])
 const out = resolve(process.argv[3])
@@ -19,7 +20,11 @@ const electronPath: string = process.argv[4] || req('electron')
 const { startMockRulz } = await import(pathToFileURL(join(appRoot, 'tests/helpers/mockRulz.ts')).href)
 
 const work = join(out, 'work')
+const mark = join(work, 'rulz-demo-folder.txt')
+if (existsSync(work) && !existsSync(mark)) throw new Error(`${work} was not made by this script. Name another out folder.`)
 rmSync(work, { recursive: true, force: true })
+mkdirSync(work, { recursive: true })
+writeFileSync(mark, 'Demo data of tools/screenshots. The capture script clears this folder.\n')
 const userData = join(work, 'userData')
 const projectsDir = join(work, 'projects')
 mkdirSync(userData, { recursive: true })
@@ -97,17 +102,32 @@ const mock = await startMockRulz({
 const app = await electron.launch({
   executablePath: electronPath,
   // Keep painting when another window (e.g. a command's console) covers this one, or screenshots time out.
-  args: [appRoot, '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding', '--force-device-scale-factor=1'],
-  env: { ...process.env, RULZ_AGENT_USER_DATA: userData, RULZ_AGENT_CANDIDATES: mock.url, RULZ_AGENT_MCP_CONFIG: mcpConfig, RULZ_AGENT_REMOTE_HOST: '127.0.0.1', ELECTRON_RENDERER_URL: '' }
+  args: ['-r', fileURLToPath(new URL('./demo_machine_preload.cjs', import.meta.url)), appRoot, '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding', '--disable-gpu', '--force-device-scale-factor=1'],
+  env: { ...process.env, COMPUTERNAME: 'demo-pc', RULZ_AGENT_USER_DATA: userData, RULZ_AGENT_CANDIDATES: mock.url, RULZ_AGENT_MCP_CONFIG: mcpConfig, RULZ_AGENT_REMOTE_HOST: '127.0.0.1', ELECTRON_RENDERER_URL: '' }
+}).catch(async (e: unknown) => {
+  await mock.close()
+  throw e
 })
-const page = await app.firstWindow()
+const closeAll = async (): Promise<void> => {
+  await app.close().catch(() => undefined)
+  await mock.close()
+}
+const stopOn = async (e: unknown): Promise<never> => {
+  await closeAll()
+  throw e
+}
+const page = await app.firstWindow().catch(stopOn)
 await app.evaluate(({ BrowserWindow }) => {
   const w = BrowserWindow.getAllWindows()[0]
   w.unmaximize()
   w.setContentSize(1600, 960)
   w.center()
-})
+}).catch(stopOn)
+// Stop before any picture is made if the preload did not take: the real name would be in the QR code.
+const name: string = await app.evaluate(() => process.mainModule!.require('node:os').hostname()).catch(stopOn)
+if (name !== 'demo-pc') await stopOn(new Error('demo_machine_preload.cjs was not loaded'))
 const shot = async (name: string) => {
+  await page.evaluate('document.activeElement?.blur()') // no focus ring in the picture
   await page.waitForTimeout(600)
   await page.screenshot({ path: join(out, name) })
   console.log('saved', name)
@@ -156,10 +176,9 @@ try {
   await page.getByRole('switch', { name: 'Let my phone connect' }).click()
   const qr = page.getByRole('img', { name: 'QR code for pairing the phone app' })
   await qr.waitFor()
-  await qr.evaluate((el) => el.scrollIntoView({ block: 'end' }))
+  await qr.evaluate((el) => el.parentElement!.scrollIntoView({ block: 'end' })) // the whole pairing card
   await shot('phone-access.png')
   await page.keyboard.press('Escape')
 } finally {
-  await app.close().catch(() => undefined)
-  await mock.close()
+  await closeAll()
 }

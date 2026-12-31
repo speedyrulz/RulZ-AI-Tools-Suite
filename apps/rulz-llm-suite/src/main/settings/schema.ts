@@ -110,6 +110,7 @@ export const loadConfigSchema = z.object({
       kv: z.string().regex(/^[a-z0-9]{2,12}$/).catch(B.kv),
       drafter: z.enum(['auto', 'off', 'dmtp', 'dflash2', 'mtp']).catch(B.drafter),
       draftWindow: whole((n) => n.min(2).max(32)).nullable().catch(B.draftWindow),
+      suffixDraft: z.boolean().catch(B.suffixDraft),
       vision: z.enum(['dynamic', 'gpu', 'cpu', 'off']).catch(B.vision),
       vramReserveMiB: whole((n) => n.min(256).max(65536)).nullable().catch(B.vramReserveMiB),
       ramReserveMiB: whole((n) => n.min(0).max(1048576)).nullable().catch(B.ramReserveMiB),
@@ -253,6 +254,7 @@ export const settingsSchema = z.object({
       recordApi: z.boolean().catch(D.re.recordApi),
       cloneMaxToolRounds: whole((n) => n.min(1).max(2000)).catch(D.re.cloneMaxToolRounds),
       skills: z.boolean().catch(D.re.skills),
+      triage: z.boolean().catch(D.re.triage),
       skillsDir: z.string().catch(D.re.skillsDir),
       practiceSkills: z.boolean().catch(D.re.practiceSkills)
     })

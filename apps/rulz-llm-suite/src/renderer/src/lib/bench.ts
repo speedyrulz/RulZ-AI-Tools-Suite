@@ -1,6 +1,6 @@
 // Load-settings benchmark, renderer side: the setup form's state, turning it into a request, and
 // formatting results. Pure (no DOM, no IPC), so it is unit-tested; the contract is shared/benchmark.ts.
-import { BASALT_DRAFTERS, isBasalt, kvFormatsOf, kvOf } from '@shared/basalt'
+import { BASALT_DRAFTERS, hasLookup, isBasalt, kvFormatsOf, kvOf } from '@shared/basalt'
 import {
   axisName,
   BASALT_AXIS_KEYS,
@@ -308,10 +308,21 @@ export function defaultBenchForm(model?: Pick<ModelEntry, 'engine' | 'info'>): B
 /**
  * The settings this model can vary: MoE offload only for expert models, the draft settings only with a draft, the GPU spread only with
  * two or more GPUs, and the llama.cpp build only when the app offers more than one working build. A Basalt model has settings of its
- * own: the KV format when it can be chosen (`kvFormatCount`), the draft window with a drafter, and the context.
+ * own: the KV format when it can be chosen (`kvFormatCount`), the draft window with a drafter, faster repeated text where the model has
+ * Basalt's prompt lookup (`lookup`), and the context.
  */
-export function availableAxes(model: { moe: boolean; hasDraft: boolean; gpuCount?: number; buildCount?: number; engine?: 'basalt'; kvFormatCount?: number }): BenchAxisKey[] {
-  if (isBasalt(model)) return BASALT_AXIS_KEYS.filter((k) => (k === 'draft' ? model.hasDraft : k === 'kvFormat' ? (model.kvFormatCount ?? 0) >= 2 : true))
+export function availableAxes(model: {
+  moe: boolean
+  hasDraft: boolean
+  gpuCount?: number
+  buildCount?: number
+  engine?: 'basalt'
+  kvFormatCount?: number
+  lookup?: boolean
+}): BenchAxisKey[] {
+  if (isBasalt(model)) {
+    return BASALT_AXIS_KEYS.filter((k) => (k === 'draft' ? model.hasDraft : k === 'kvFormat' ? (model.kvFormatCount ?? 0) >= 2 : k === 'ngramSuffix' ? !!model.lookup : true))
+  }
   return BENCH_AXIS_KEYS.filter((k) =>
     k === 'cpuMoe' ? model.moe : k === 'draft' || k === 'draftPMin' ? model.hasDraft : k === 'gpus' ? (model.gpuCount ?? 0) >= 2 : k === 'engineDir' ? (model.buildCount ?? 0) >= 2 : true
   )
@@ -325,7 +336,8 @@ export function modelAxes(model: ModelEntry, base: LoadConfig | null, library: M
     gpuCount: ctx.gpus?.length,
     buildCount: ctx.builds?.filter((b) => b.ok).length,
     engine: model.engine,
-    kvFormatCount: kvFormatsOf(model.info?.architecture).length
+    kvFormatCount: kvFormatsOf(model.info?.architecture).length,
+    lookup: hasLookup(model.info?.architecture)
   })
 }
 
@@ -572,7 +584,9 @@ export function basaltSummary(c: LoadConfig, model: Pick<ModelEntry, 'info' | 'b
     others.length ? `with GPU ${others.join(', ')}` : null,
     `context ${c.contextLength ? c.contextLength : 'auto'}`,
     kv ? `KV format ${kv}` : null,
-    b.drafter === 'off' || !packCanDraft(model) ? 'no draft' : `draft window ${b.draftWindow ?? 'default'}${b.drafter === 'auto' ? '' : ` (${BASALT_DRAFTERS[b.drafter]})`}`
+    b.drafter === 'off' || !packCanDraft(model) ? 'no draft' : `draft window ${b.draftWindow ?? 'default'}${b.drafter === 'auto' ? '' : ` (${BASALT_DRAFTERS[b.drafter]})`}`,
+    // Basalt has it on: only turning it off is worth a word.
+    hasLookup(model.info?.architecture) && b.drafter !== 'off' && !b.suffixDraft ? 'no faster repeated text' : null
   ]
   return parts.filter(Boolean).join(' · ')
 }

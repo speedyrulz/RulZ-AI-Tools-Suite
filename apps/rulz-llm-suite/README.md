@@ -12,7 +12,7 @@ The next features are planned in [docs/feature-plan-2-2026-12.md](docs/feature-p
 | --- | --- |
 | ![Chat in the dark theme](docs/screenshots/chat-dark.png) | ![Chat in the light theme](docs/screenshots/chat-light.png) |
 
-![Loading a model: context length, GPU offload and a memory estimate](docs/screenshots/load-model.png)
+![Loading a model: context length, GPU offload and whether it fits in memory](docs/screenshots/load-model.png)
 
 ![My Models: the GGUF files in your models folder](docs/screenshots/my-models.png)
 
@@ -1029,6 +1029,19 @@ The next features are planned in [docs/feature-plan-2-2026-12.md](docs/feature-p
     - Since 0.107.0 it also has `sorted`, `pow` (with a modulus of up to 4096 bits), `any`, `all` and generators such as
       `sum(ord(c) for c in s)`. `**` and `**=` are refused.
     - It stops after 60 seconds, refuses single steps that would take minutes, and uses at most 1 GB of memory.
+  - **Function triage** (0.111.0): the built-in `rulz__rank_functions` tool ranks the open program's functions for
+    the model's goal, so it reads the ones that matter first.
+    - The first call has REA decompile every function once (`decompile_all`, kept per program in
+      `%APPDATA%\RulZ LLM Suite\re-triage\`); later calls answer at once. A call that takes longer than 4 minutes
+      ranks what is done and goes on at the next call.
+    - Rules by topic (licence, crypto, network, config, files, processes, anti-debugging, hidden strings): API calls,
+      strings and the constants of known algorithms (MD5, SHA, CRC-32, TEA, FNV, ChaCha and others). Library and
+      runtime code (C runtime, thunks, exception handlers) is ranked last. A function that calls a high-ranked one gets
+      a share of its score.
+    - With a document-folder embedding model chosen, each function's summary (calls, strings, constants) is also
+      compared with the goal. The vectors are kept per program and model.
+    - On for new RE and clone sessions (**Function triage** in the page's options). Batch runs have their own switch,
+      off by default, so runs with and without it can be compared.
   - **Recording**: every finished round is saved as llama-server received it (system prompt with the tool catalog,
     tool definitions, every turn) in `%APPDATA%\RulZ LLM Suite\re-data\<chat id>\`. A chat's data goes to the Recycle
     Bin with the chat. The trash button under **Sessions and training data** asks first, then moves only the recorded
@@ -1204,7 +1217,7 @@ The next features are planned in [docs/feature-plan-2-2026-12.md](docs/feature-p
   Starting a run:
 
   - The body has `label`, `setId`, `modelId`, `adapters` (a list of `{name, scale}`) and `options` (`family`, `maxTasks`,
-    `attempts`, `minutesPerTask`, `skills`).
+    `attempts`, `minutesPerTask`, `skills`, `triage`).
   - It waits while the model loads. A caller that gives up before the run starts leaves no run behind.
   - One batch run at a time; a second start is refused until the first ends.
   - **Only unsolved** is always off for API runs, so a base-model run and an adapter run on one model see the same tasks.
@@ -1316,8 +1329,12 @@ runs on llama.cpp and a `.basalt` model on Basalt; both can be loaded at once.
 
 <details><summary>Load settings, memory and what is not available</summary>
 
-- A Basalt model has its own load settings: context length, GPU, KV cache format, drafter and draft window, reading images,
-  parallel requests, thinking, sampling defaults, the VRAM and RAM to leave free, and extra arguments.
+- A Basalt model has its own load settings: context length, GPU, KV cache format, drafter and draft window, faster repeated
+  text, reading images, parallel requests, thinking, sampling defaults, the VRAM and RAM to leave free, and extra arguments.
+- **Faster repeated text** (0.110.0) is Basalt's own prompt lookup (`--suffix-draft`), which it has on by default: it copies
+  longer passages that already appeared in the chat when it expects more from them than from the drafter. The switch can
+  turn it off, the load-settings benchmark can compare it, and the API's `ngramSuffix` sets it. GLM, Mistral 5 Nano and
+  Muse Glimmer 1.5 do not have it, and nothing drafts while speculative decoding is off.
 - The memory estimate comes from Basalt's own planner. **Partly in RAM** is normal for mixture-of-experts models: the experts
   that do not fit on the card stay in RAM, and more of them move there as a long chat takes their room.
 - Releases of `jesdga95/basalt` are checked against a signature key built into the app, and every download against its sha256.

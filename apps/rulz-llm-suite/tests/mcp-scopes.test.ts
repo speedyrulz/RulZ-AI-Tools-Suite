@@ -6,6 +6,7 @@ import { afterAll, describe, expect, it } from 'vitest'
 import type { ToolResult } from '@shared/types'
 import { McpManager } from '../src/main/mcp/manager'
 import { McpScope, SCOPE_CALL_TIMEOUT_MS, SCOPES_OPEN_MESSAGE, type ScopedProcess } from '../src/main/mcp/scopes'
+import { FunctionTriage } from '../src/main/re/triage'
 
 // ---------- the scope on its own, with fake processes ----------
 
@@ -272,4 +273,55 @@ describe('McpManager.openScope', () => {
     if (process.platform === 'win32') expect(alive()).toBe(false)
     expect(() => mgr.openScope()).toThrow(/closing/)
   }, 30_000)
+})
+
+describe('function triage in a scope', () => {
+  it('runs rank_functions with the scope\'s own REA, and with REA\'s own (raw) results', async () => {
+    const log: string[] = []
+    const seen: unknown[] = []
+    const procs: ScopedProcess[] = []
+    const scope = new McpScope({
+      scoped: new Set(['rea']),
+      locate: (q) => (q.startsWith('rea__') ? { server: 'rea', tool: q.slice(5) } : undefined),
+      shared: async (call): Promise<ToolResult> => ({ text: `shared ${call.name}`, isError: false }),
+      sharedRaw: async (q) => ({ content: [{ type: 'text', text: `shared raw ${q}` }] }),
+      start: async () => {
+        const p = fakeProc(procs.length + 1, log)
+        procs.push(p)
+        return p
+      },
+      triage: async (args, rea) => {
+        seen.push(args, await rea('current_document', {}))
+        return { text: 'ranked', isError: false }
+      },
+      onClose: () => undefined
+    })
+    expect(await scope.callTool({ name: 'rulz__rank_functions', arguments: '{"goal":"key"}' })).toEqual({ text: 'ranked', isError: false })
+    expect(seen[0]).toEqual({ goal: 'key' })
+    // The private process answered, untruncated, as the MCP client gives it.
+    expect(seen[1]).toEqual({ content: [{ type: 'text', text: 'p1 current_document {}' }] })
+    expect(log).toEqual(['p1:current_document'])
+    expect((await scope.callTool({ name: 'rulz__rank_functions', arguments: 'not json' })).isError).toBe(true)
+  })
+})
+
+describe('function triage in the shared manager', () => {
+  it('answers that no program is open when REA is not connected', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'rulz-triage-mgr-'))
+    try {
+      writeFileSync(join(dir, 'mcp.json'), '{"mcpServers":{}}')
+      const mgr = new McpManager(join(dir, 'mcp.json'), () => undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, new FunctionTriage({ dir: () => dir }))
+      await mgr.init()
+      const r = await mgr.callTool({ name: 'rulz__rank_functions', arguments: '{"goal":"licence"}' })
+      expect(r.isError).toBe(true)
+      expect(r.text).toContain('rea__open_binary')
+      expect(r.text).toContain('REA is not connected')
+      // Without a runner (an app that has none) it says so.
+      const bare = new McpManager(join(dir, 'mcp.json'), () => undefined)
+      await bare.init()
+      expect((await bare.callTool({ name: 'rulz__rank_functions', arguments: '{"goal":"x"}' })).text).toBe('Function triage is not available here.')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
 })

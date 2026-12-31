@@ -223,6 +223,11 @@ export function BatchStart({ tasks, family, kitDir }: { tasks: RePracticeTask[];
             <Switch checked={opts.skills === true} onCheckedChange={(v) => set('skills', v)} /> Skills
           </label>
         </Tooltip>
+        <Tooltip content="The model gets rulz__rank_functions, which ranks the program's functions for the task by their API calls, strings and constants. Off by default, so the run stays comparable with runs made without it; run the same tasks with it on and off to see whether it helps.">
+          <label className="flex items-center gap-1.5">
+            <Switch checked={opts.triage === true} onCheckedChange={(v) => set('triage', v)} /> Function triage
+          </label>
+        </Tooltip>
       </div>
       <div className="mt-3 border-t border-border/60 pt-3">{where.view}</div>
       {runIsLocal && runModelId && (
@@ -606,6 +611,7 @@ function RunRow({ run }: { run: BatchRun }) {
               <span>
                 Limits: {run.maxToolRounds} tool rounds, {o.minutesPerTask ? `${o.minutesPerTask} min per task` : 'no time limit'}
                 {o.skills ? ', skills' : ''}
+                {o.triage ? ', function triage' : ''}
               </span>
               {o.attempts > 1 && <span>{o.attempts} tries per task</span>}
               {run.status === 'stopped' && run.stopReason && <span className="text-warn">Stopped itself: {run.stopReason}</span>}

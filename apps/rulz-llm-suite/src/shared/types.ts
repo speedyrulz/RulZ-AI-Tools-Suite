@@ -128,6 +128,12 @@ export interface BasaltLoad {
   drafter: 'auto' | 'off' | BasaltDrafter
   /** Tokens per draft window (--spec), 2 to 32; null = Basalt's default for the model. */
   draftWindow: number | null
+  /**
+   * Faster repeated text: Basalt's prompt lookup (--suffix-draft), which drafts from an earlier repeat in the chat beside
+   * the drafter. true = Basalt's own default, which has it on; false = --suffix-draft 0. Only some models have it
+   * (BASALT_LOOKUP_ARCHS), and nothing drafts while `drafter` is 'off'.
+   */
+  suffixDraft: boolean
   /** The vision encoder: 'dynamic' = on the GPU only while it reads an image, 'gpu' = always on the GPU, 'cpu', or 'off'. */
   vision: 'dynamic' | 'gpu' | 'cpu' | 'off'
   /** VRAM left free on the main GPU, in MiB (--vram-reserve-mib); null = Basalt's default. */
@@ -366,6 +372,8 @@ export interface ReSettings {
   skillsDir: string
   /** The Practice tasks panel's "Start next task" offers skills (batch runs have their own switch). */
   practiceSkills: boolean
+  /** Function triage (0.111.0): interactive RE and clone sessions get rulz__rank_functions and a line about it in the system prompt. */
+  triage: boolean
 }
 
 /** A clone session rebuilds part or all of the target as new source code in `outputDir`. */
@@ -410,6 +418,8 @@ export interface ReSession {
   clone?: ReClone
   /** The session's system prompt lists skills and it has the rulz__load_skill tool. Absent = no skills (older sessions). */
   skills?: boolean
+  /** The session has function triage: the rulz__rank_functions tool and a line about it in the system prompt. Absent = off. */
+  triage?: boolean
 }
 
 /** What the skill library holds, for the system prompt and the settings line. */
@@ -655,6 +665,8 @@ export interface ToolRequest {
   practice?: boolean
   /** RE sessions with skills on: offer the rulz__load_skill tool. */
   skills?: boolean
+  /** RE sessions with function triage on: offer the rulz__rank_functions tool. */
+  triage?: boolean
   /** Dynamic mode: the tool budget in tokens. Models run by llama-server keep tools loaded later out of the list at the start, and this limits what is put back there when a step is trimmed. */
   budget?: number
   /** Set by the chat service for models run by llama-server: tools loaded later are described in the load result, and the note says so. */

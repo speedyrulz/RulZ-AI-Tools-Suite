@@ -96,6 +96,8 @@ export interface BatchOptions {
   minutesPerTask: number
   /** The sessions list the RE skills in their system prompt and have the skill tool. Absent = off (runs from before skills had none). */
   skills?: boolean
+  /** The sessions have function triage (rulz__rank_functions and a line in the system prompt). Absent = off (0.111.0). */
+  triage?: boolean
 }
 
 export const DEFAULT_BATCH_OPTIONS: BatchOptions = { family: '', onlyUnsolved: false, maxTasks: 0, attempts: 1, minutesPerTask: 30 }
@@ -196,7 +198,8 @@ export function cleanBatchOptions(o: Partial<BatchOptions> | null | undefined): 
     attempts: clampInt(o?.attempts, 1, 10, d.attempts),
     minutesPerTask: clampInt(o?.minutesPerTask, 0, 1440, d.minutesPerTask),
     // Only written when on, so a run without skills reads the same as one saved before the option existed.
-    ...(o?.skills === true ? { skills: true } : {})
+    ...(o?.skills === true ? { skills: true } : {}),
+    ...(o?.triage === true ? { triage: true } : {})
   }
 }
 

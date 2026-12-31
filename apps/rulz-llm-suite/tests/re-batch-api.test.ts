@@ -520,12 +520,12 @@ describe('ReBatchService', () => {
 
   it('starts a batch with the override and the set\'s tasks, onlyUnsolved forced off, and answers its id', async () => {
     const t = make()
-    expect(await t.svc.startBatch(body({ options: { attempts: 2, onlyUnsolved: true, skills: true } }))).toEqual({ id: 'run1' })
+    expect(await t.svc.startBatch(body({ options: { attempts: 2, onlyUnsolved: true, skills: true, triage: true } }))).toEqual({ id: 'run1' })
     const req = t.started[0]
     expect(req.api).toEqual({ setId: 'fresh-1', adapters: [{ name: 'step3', scale: 1 }] })
     expect(req.modelId).toBe('Q/qwen3-8b.gguf')
     expect(req.tasks.map((x) => x.id)).toEqual(['a1', 'a2'])
-    expect(req.options).toMatchObject({ attempts: 2, onlyUnsolved: false, skills: true })
+    expect(req.options).toMatchObject({ attempts: 2, onlyUnsolved: false, skills: true, triage: true })
     expect(req.solved).toEqual([])
     expect(req.target).toEqual({ ...DEFAULT_BATCH_TARGET, hosts: [{ kind: 'local' }] })
     expect(req.moreModels).toBeUndefined()
@@ -544,6 +544,7 @@ describe('ReBatchService', () => {
     await fails(t.svc.startBatch(body({ adapters: [{ name: 'step3', scale: 50 }] })), 400, /strength/)
     await fails(t.svc.startBatch(body({ options: { attempts: 0 } })), 400, /attempts/)
     await fails(t.svc.startBatch(body({ options: { minutesPerTask: 'x' } })), 400, /minutesPerTask/)
+    await fails(t.svc.startBatch(body({ options: { triage: 'yes' } })), 400, /options\.triage/)
     await fails(t.svc.startBatch(body({ options: [] })), 400, /options/)
     expect(t.started).toHaveLength(0)
     await fails(make({ busy: true }).svc.startBatch(body()), 409, /already running/)

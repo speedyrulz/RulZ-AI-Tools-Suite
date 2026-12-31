@@ -58,6 +58,7 @@ Open **Load a model** as usual. A Basalt model has its own, shorter list of sett
 | **GPU** | Automatic takes the first card Basalt can run on, even if that is not GPU 0. |
 | **KV cache** | How exactly the memory of the chat is kept. Automatic takes the 8-bit format Basalt recommends for the model. A smaller one takes less VRAM. |
 | **Speculative decoding** | The drafter inside the pack, and how many tokens it drafts at most. Shown when the pack has one. |
+| **Faster repeated text** | Basalt's prompt lookup: it copies longer passages that already appeared in the chat, where it expects more from that than from the drafter. On by default, as in Basalt. Every model has it except GLM, Mistral 5 Nano and Muse Glimmer 1.5. With speculative decoding off it does nothing. (0.110.0) |
 | **Reading images** | Where the image encoder runs, or off. Shown when the pack has one. |
 | **Parallel requests** | How many requests are answered at once. Each can use the whole context. |
 | **Advanced** | VRAM and RAM to leave free, the most RAM for experts, RAM for earlier chats, the seed and extra Basalt arguments. |

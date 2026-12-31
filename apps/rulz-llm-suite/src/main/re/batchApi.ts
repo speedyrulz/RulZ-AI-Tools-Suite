@@ -232,6 +232,7 @@ export class ReBatchService implements ReBatchApi {
     wantInt('minutesPerTask', 0, 1440)
     if (opts.family !== undefined && typeof opts.family !== 'string') throw new BatchApiError(400, 'options.family must be a string.')
     if (opts.skills !== undefined && typeof opts.skills !== 'boolean') throw new BatchApiError(400, 'options.skills must be true or false.')
+    if (opts.triage !== undefined && typeof opts.triage !== 'boolean') throw new BatchApiError(400, 'options.triage must be true or false.')
     // Both arms of a comparison share one model id, and solved history is keyed by the model's name alone (modelKey), so
     // "only unsolved" would hide from the second arm what the first one solved. Always off.
     const options = cleanBatchOptions({ ...opts, onlyUnsolved: false } as Parameters<typeof cleanBatchOptions>[0])

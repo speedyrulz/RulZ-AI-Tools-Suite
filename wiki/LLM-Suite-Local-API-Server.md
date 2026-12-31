@@ -2,7 +2,7 @@
 
 The **Developer** page (Ctrl+4) runs an HTTP server that exposes your models to other programs through **OpenAI-compatible** and **Anthropic-compatible** APIs. Anything that can talk to those APIs (scripts, editors, other apps) can use the models in your library, with no cloud and no separate engine.
 
-![The Developer page: server settings, model loading and example requests](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/catalog/llm-suite/screenshots/06-developer-api.png)
+![The Developer page: server settings and model loading](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/catalog/llm-suite/screenshots/06-developer-api.png)
 
 RulZ Coding Agent uses this server. Since **0.70.0** a note on the page points to where its model settings are: open a model on **My Models** and choose **Settings for: Coding** (see [Settings per mode](LLM-Suite-Loading-Models#settings-per-mode)).
 
@@ -336,7 +336,7 @@ curl http://127.0.0.1:1234/v1/models/YOUR-MODEL-NAME/load-config -H "Content-Typ
 | `cpuMoe` (0.14.0+) | `"off"`, `"all"` (every expert on the CPU), or a number N (the experts of the first N layers) |
 | `moeCache` (0.69.0+) | `true` / `false`: the [automatic GPU cache](LLM-Suite-Loading-Models#automatic-gpu-cache-0690). Sending `cpuMoe` without it turns it off. |
 | `moeCacheKeep` (0.88.0+) | `true` / `false`: with the automatic GPU cache, start it with the experts it held when the model was last unloaded. |
-| `ngramSuffix` (0.69.0+) | `true` / `false`: [Faster repeated text](LLM-Suite-Loading-Models#faster-repeated-text-0690) |
+| `ngramSuffix` (0.69.0+) | `true` / `false`: [Faster repeated text](LLM-Suite-Loading-Models#faster-repeated-text-0690). For a [Basalt](#models-that-run-on-basalt) model (0.110.0+) it is Basalt's prompt lookup, on by default; a Basalt model without it refuses `true`. |
 | `mmprojOnCpu` (0.10.0+) | `true` / `false`: **Keep vision projector on CPU** |
 | `useDraft` | `true` / `false` |
 | `thinking` | `"auto"`, `"on"`, `"off"` |

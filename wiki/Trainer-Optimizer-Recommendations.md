@@ -3,7 +3,7 @@
 The **Recommend** tab turns a model, a dataset and a goal into a table of starting settings for a character LoRA in
 [RulZ AI Trainer](RulzTrainer), and then saves, checks or queues the config.
 
-![Recommend: model, dataset, goals and the settings table](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/catalog/trainer-optimizer/screenshots/01-recommend.png)
+![Recommend: the settings table](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/catalog/trainer-optimizer/screenshots/01-recommend.png)
 
 > The recommendation is a starting point for **one person's character LoRA**. The app has never been checked
 > against a finished training run. Read the confidence rating on each row before you trust it.

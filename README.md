@@ -53,7 +53,7 @@ Three settings, all off at first:
 
 | Tiles | List |
 | --- | --- |
-| ![The home page as tiles, with 16 apps installed](docs/screenshots/home-tiles.png) | ![The home page as a list](docs/screenshots/home-list.png) |
+| ![The home page as tiles, with 21 apps installed](docs/screenshots/home-tiles.png) | ![The home page as a list](docs/screenshots/home-list.png) |
 
 | Start here | Works with |
 | --- | --- |
