@@ -36,14 +36,14 @@ The search box on the **Photos** page understands people, expressions, head dire
 
 ## How the search box works
 
-Words in one group describe one person (`Peggy smiling`); separate people with a comma (`Mom, Dad`).
+Words in one group describe one person (`Priya smiling`); separate people with a comma (`Mom, Dad`).
 
 <details>
 <summary>More details</summary>
 
-- **Words in the same group describe one person.** `Peggy Whitson smiling` means *Peggy, and she is smiling*.
+- **Words in the same group describe one person.** `Priya smiling` means *Priya, and she is smiling*.
 - **Separate groups with a comma** (or `and`, `+`, `&`, `;`). `Mom, Dad` means photos with both.
-- Names can be partial: `pegg` finds Peggy Whitson. As you type, matching names are suggested.
+- Names can be partial: `pri` finds Priya. As you type, matching names are suggested.
 - Leave out the name to mean anyone: `smiling` finds photos where anybody smiles.
 - Only names you gave on the People page are searched (hidden people included). If no one has that name, the page says so.
 - A group that is exactly someone's name always means that person, even if the name is also a search word (someone you named `Happy`).

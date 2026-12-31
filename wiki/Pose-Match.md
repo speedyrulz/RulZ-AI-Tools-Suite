@@ -8,7 +8,7 @@ dragged straight onto ComfyUI's page.
 
 ![Main window](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/catalog/pose-match/screenshots/01-main-window.png)
 
-*Taken with the built-in test engine and drawn stick figures, not real photos.*
+*Taken with drawn figures and a stand-in for the pose engine, not real photos. The engine and graphics card names are made up.*
 
 **On this page:** [Recent versions](#recent-versions) · [Getting started](#getting-started) · [Using it](#using-it) ·
 [The new look](#the-new-look-preview) · [Engines](#engines-and-graphics-cards) · [Model licenses](#model-licenses) ·

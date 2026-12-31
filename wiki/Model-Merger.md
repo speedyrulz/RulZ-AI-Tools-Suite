@@ -412,7 +412,7 @@ Quantization Optimizer's own dashboard.
   overwriting. The source file must be the one the report was measured on (its checksum is compared). A 5.5 GB mix of
   Qwen-Image 2.1 Turbo built in about 2.5 minutes.
 
-![The Mixes section with a FLUX.2 Klein 9B report](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/apps/rulz-model-merger/docs/screenshots/08-quantize-mixes-dark.png)
+![The Mixes section with a FLUX.2 Klein 9B report (w6a8 numbers and step time made up)](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/apps/rulz-model-merger/docs/screenshots/08-quantize-mixes-dark.png)
 
 </details>
 
@@ -441,7 +441,7 @@ compares each image with the original's.
 Example on an RTX 5060 Ti (Qwen-Image 2.1 Turbo, 3 seeds, 8 steps, a 5.5 GB mix): mean SSIM 0.990 for all-int8 and
 0.962 for the mix; step time 1586 ms (original), 700 ms (int8), 653 ms (mix); sampling VRAM 14.7, 7.6 and 6.0 GB.
 
-![A verification on the Results page](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/apps/rulz-model-merger/docs/screenshots/14-verify-results-dark.png)
+![A verification on the Results page (made-up files, drawn sample images)](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/apps/rulz-model-merger/docs/screenshots/14-verify-results-dark.png)
 
 </details>
 
@@ -674,7 +674,7 @@ image; it uses no merge, so **Save this mix** is not offered for it.
 
 - **Full size:** click a cell. Arrow keys move along the row and the column, Esc closes.
 - **Compare two cells:** pick them with their **A/B** button (or Ctrl+click). **Flip** shows one at a time and swaps on
-  Space or a click; **Side by side** shows both, and the mouse wheel zooms and dragging pans both pictures together.
+  Space or a click; **Side by side** shows both: Ctrl and the mouse wheel zoom, dragging pans, and both pictures move together.
 - **Stars** mark the cells you like and are saved with the sweep; **Starred only** shows just those.
 - **Pages:** a sweep of two settings shows one prompt or seed at a time, with a page switch above the grid.
 - **Compare with** (0.23.0) scores every image of a sweep against one reference, so you can see where a change starts.

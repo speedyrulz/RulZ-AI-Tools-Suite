@@ -1,6 +1,6 @@
-r"""Website-mode screenshots of RulZ Image Crawler without a GPU or a model.
+r"""All five catalog screenshots of RulZ Image Crawler, without a GPU or a model.
 
-    VENV\python.exe -B capture_image_crawler_demo.py --images R:\Pictures\Wallpapers --work R:\ic-demo ^
+    VENV\python.exe -B capture_image_crawler_demo.py --images R:\Pictures\Wallpapers --work "R:\Image Crawler" ^
         --out R:\out\rulz-image-crawler
 
 VENV is any venv with the app's packages, Playwright and its Chromium, for example the launcher's install
@@ -8,11 +8,14 @@ VENV is any venv with the app's packages, Playwright and its Chromium, for examp
 
 * The detection engine is replaced by a scripted stand-in: "Generate checklist" returns a fixed checklist for
   "landscapes with mountains", and each picture is judged by the name make_demo_images.py gave it (mountain
-  titles match, the rest don't). No llama-server is started and no model is loaded.
-* A tiny gallery site made of the demo pictures (two pages, one broken image link for the Problems list) is served
-  on 127.0.0.1, so the crawl never leaves this PC (Playwright's downloader can't resolve *.localhost names).
-* 04-website.png: the website options filled in (https://example.com/gallery is only typed, never crawled).
-  05-website-run.png: the finished crawl of the demo gallery. Output goes to --work, nothing else is written.
+  titles match, the rest don't). The confidence figures and reasons are scripted. No llama-server is started.
+* 01-matches, 02-checklist, 03-light-mode: a scan of the --images folder (matches, the checklist before a scan,
+  progress and matches in light mode).
+* 04-website: the website options filled in (https://example.com/gallery is only typed, never crawled).
+  05-website-run: the finished crawl of a tiny two-page gallery of the demo pictures, served on 127.0.0.1 with one
+  broken image link for the Problems list (Playwright's downloader can't resolve *.localhost names).
+* Settings, sign-ins, queue, saved checklists and output all go to --work, which is cleared first. APPDATA,
+  LOCALAPPDATA, USERPROFILE and TEMP point there too. Paths are shown relative to the parent of --work, as R:\...
 """
 from __future__ import annotations
 
@@ -22,6 +25,8 @@ import functools
 import hashlib
 import html
 import http.server
+import os
+import shutil
 import sys
 import threading
 import time
@@ -31,35 +36,65 @@ sys.dont_write_bytecode = True
 HERE = Path(__file__).resolve().parent
 APP = HERE.parent.parent / "apps" / "rulz-image-crawler"
 sys.path.insert(0, str(APP))  # crawler_app and image_detection from this checkout, not the install's
+sys.path.insert(0, str(HERE))
+from demo_guard import MARK, free_port, own_folder  # noqa: E402
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--images", required=True, help="demo pictures from make_demo_images.py --names titles")
-ap.add_argument("--work", required=True, help="a new folder: the demo site and the app's output go here")
+ap.add_argument("--work", required=True, help="a folder of this script's own (cleared): settings, site, output")
 ap.add_argument("--out", required=True)
 ap.add_argument("--port", type=int, default=18791)
 ap.add_argument("--site-port", type=int, default=18792)
-ap.add_argument("--site-host", default="127.0.0.1")
 ap.add_argument("--typed-url", default="https://example.com/gallery")
 ap.add_argument("--prompt", default="landscapes with mountains")
-ap.add_argument("--no-run", action="store_true", help="only 04-website.png")
 a = ap.parse_args()
 
-work, out = Path(a.work), Path(a.out)
-if work.exists() and any(work.iterdir()):
-    sys.exit(f"{work} is not empty: use a new folder")
+work, out, images = Path(a.work).absolute(), Path(a.out), Path(a.images).absolute()
+pictures = sorted(images.glob("*.jpg"))
+if not pictures:
+    sys.exit(f"no .jpg pictures in {images}: run make_demo_images.py --names titles first")
+free_port(a.port)
+free_port(a.site_port)
+own_folder(work)
+for child in work.iterdir():
+    if child.name != MARK:
+        shutil.rmtree(child) if child.is_dir() else child.unlink()
 out.mkdir(parents=True, exist_ok=True)
 
+# The browsers stay where Playwright installed them; every other profile folder is a new one under --work.
+os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", str(Path(os.environ["LOCALAPPDATA"]) / "ms-playwright"))
+for var, name in (("APPDATA", "roaming"), ("LOCALAPPDATA", "local"), ("USERPROFILE", "home"), ("HOME", "home"),
+                  ("TEMP", "temp"), ("TMP", "temp")):
+    (work / "profile" / name).mkdir(parents=True, exist_ok=True)
+    os.environ[var] = str(work / "profile" / name)
+os.environ.update(CUDA_VISIBLE_DEVICES="-1", RULZ_SEND_DIR="")
+for var in [v for v in os.environ if v.startswith("CRAWLER_") or v in ("CACHE_PATH", "LLAMA_URL", "LLAMA_URLS")]:
+    del os.environ[var]
+# A subst drive must stay a drive letter: resolved, it is a folder below the Windows user's own.
+os.path.realpath = lambda p, **_: os.path.abspath(p)
+
 import uvicorn  # noqa: E402
+from playwright.async_api import BrowserType as AsyncBrowserType  # noqa: E402
 from playwright.sync_api import sync_playwright  # noqa: E402
 
 from crawler_app.config import AppSettings  # noqa: E402
 from crawler_app.server import create_app  # noqa: E402
 
 for mod in ("crawler_app.server", "image_detection"):
-    assert Path(sys.modules[mod].__file__).resolve().is_relative_to(APP.resolve()), f"{mod} is not this checkout's"
+    assert Path(sys.modules[mod].__file__).absolute().is_relative_to(APP.absolute()), f"{mod} is not this checkout's"
+
+# The app's own crawl browser (headless) without the GPU.
+_launch = AsyncBrowserType.launch
+
+
+async def _launch_no_gpu(self, *args, **kwargs):
+    kwargs["args"] = [*kwargs.get("args", []), "--disable-gpu"]
+    return await _launch(self, *args, **kwargs)
+
+
+AsyncBrowserType.launch = _launch_no_gpu
 
 # ---- the demo site: two gallery pages of demo pictures ----
-pictures = sorted(p for p in Path(a.images).iterdir() if p.suffix.lower() == ".jpg")
 site = work / "site"
 (site / "gallery" / "photos").mkdir(parents=True)
 names: dict[str, str] = {}  # sha256 -> picture name, for the stand-in's verdicts
@@ -91,9 +126,6 @@ class Quiet(http.server.SimpleHTTPRequestHandler):
         pass
 
 
-site_server = http.server.ThreadingHTTPServer(("127.0.0.1", a.site_port), functools.partial(Quiet, directory=str(site)))
-threading.Thread(target=site_server.serve_forever, daemon=True).start()
-
 # ---- the stand-in for image_detection.DetectionService ----
 RUBRIC = (
     "SUBJECT: a natural outdoor scene. REQUIRE: at least one mountain must be visible; the mountain must be a "
@@ -123,7 +155,7 @@ class DemoService:
 
     async def classify(self, images, tags, threshold=None):
         threshold = 0.7 if threshold is None else threshold
-        out = {}
+        result = {}
         for img in images:
             await asyncio.sleep(0.25)
             name = names.get(img.id, "")
@@ -133,57 +165,122 @@ class DemoService:
             else:
                 match, conf = False, 0.85 + (h % 14) / 100
                 ev = next((v for k, v in NO.items() if name.startswith(k)), "Open sea and sky, no mountains")
-            out[img.id] = {"status": "ok", "cached": False,
-                           "tags": {t.id: {"match": match and conf >= threshold, "confidence": conf, "evidence": ev}
-                                    for t in tags}}
-        return out
+            result[img.id] = {"status": "ok", "cached": False,
+                              "tags": {t.id: {"match": match and conf >= threshold, "confidence": conf,
+                                              "evidence": ev} for t in tags}}
+        return result
 
     async def aclose(self):
         pass
 
 
-# ---- the app, with its own (real) headless Chromium for the crawl ----
-app = create_app(AppSettings(output_dir=work / "output"), service=DemoService(), browser=None if not a.no_run else object())
+# ---- the pictures ----
+# The workspace (the parent of --work) reads as R:\ on the page, in texts and in input boxes.
+ROOT = str(work.parent).rstrip("\\") + "\\"
+SHOW = """([from, to]) => {
+  const swap = s => s.split(from).join(to)
+  const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT)
+  let n
+  while ((n = w.nextNode())) if (n.textContent.includes(from)) n.textContent = swap(n.textContent)
+  for (const e of document.querySelectorAll('input[type=text], textarea'))
+    if (e.value.includes(from)) e.value = swap(e.value)
+}"""
+EVERYTHING = """() => document.body.innerText + '\\n' +
+  [...document.querySelectorAll('input[type=text], textarea')].map(e => e.value).join('\\n')"""
+# Every picture that is on screen has arrived.
+LOADED = """() => [...document.images].filter(i => { const r = i.getBoundingClientRect()
+  return r.width && r.bottom > 0 && r.top < innerHeight }).every(i => i.complete && i.naturalWidth > 0)"""
+
+
+def capture(pg) -> None:
+    base = f"http://127.0.0.1:{a.port}/"
+    done = "!document.querySelector('#newBtn').classList.contains('hidden')"
+
+    def shot(name: str, top: str, above: int = 20, bottom: str | None = None) -> None:
+        """960 px high from `top`, or as high as it takes to show everything down to `bottom`."""
+        pg.evaluate("document.activeElement.blur()")
+        pg.set_viewport_size({"width": 1600, "height": 960})
+        if bottom:
+            high = pg.evaluate("([a, b]) => document.querySelector(b).getBoundingClientRect().bottom - "
+                               "document.querySelector(a).getBoundingClientRect().top", [top, bottom])
+            pg.set_viewport_size({"width": 1600, "height": int(high) + above + 9})
+        pg.evaluate("([s, d]) => scrollTo({top: document.querySelector(s).getBoundingClientRect().top "
+                    "+ scrollY - d, behavior: 'instant'})", [top, above])
+        pg.wait_for_timeout(800)
+        pg.wait_for_function(LOADED)
+        assert "Notifications are blocked" not in pg.inner_text("body"), f"a headless-only hint shows on {name}"
+        pg.evaluate(SHOW, [ROOT, "R:\\"])
+        text = pg.evaluate(EVERYTHING)
+        assert "\\Users\\" not in text and (ROOT == "R:\\" or ROOT not in text), f"a private path is on {name}"
+        assert not pg.locator(".error:visible, #engineBanner:visible").count(), f"an error shows on {name}"
+        pg.screenshot(path=str(out / name))
+        print("saved", out / name, flush=True)
+
+    def checklist(source: str, where: str) -> None:
+        pg.goto(base)
+        pg.wait_for_selector("#modelLine:has-text('Model ready')")
+        pg.check(f"input[type=radio][value={source}]")
+        pg.fill("#url" if source == "web" else "#folderPath", where)
+        pg.fill(".d-prompt", a.prompt)
+        pg.click(".d-gen")
+        pg.wait_for_function("document.querySelector('.r-rubric').value.length > 20")
+
+    def run() -> None:
+        pg.click("#startBtn")
+        pg.wait_for_function(done, timeout=120000)
+        pg.wait_for_selector("#tabReview:visible")
+        pg.wait_for_selector("#exportBtnOpen:visible")
+
+    checklist("folder", str(images))
+    run()
+    assert pg.locator("#grid .card").count() >= 6, "too few matches: are the pictures named by --names titles?"
+    shot("01-matches.png", "#results")
+    pg.click("#themeBtn")
+    shot("03-light-mode.png", "#progress")
+    pg.click("#themeBtn")
+
+    checklist("folder", str(images))
+    pg.click(".r-save")
+    pg.wait_for_selector("#savedSelect:visible")
+    pg.evaluate("document.querySelector('.r-save-note').textContent = ''")
+    shot("02-checklist.png", "#setup h2", 16, "#testHint")
+
+    checklist("web", a.typed_url)
+    pg.check("#stayInPath")
+    shot("04-website.png", "#setup h2", 16, "#signinPanel")
+
+    checklist("web", f"http://127.0.0.1:{a.site_port}/gallery/")
+    pg.check("#stayInPath")
+    pg.fill("#delay", "0.5")
+    run()
+    pg.click("#errorsBox summary")
+    shot("05-website-run.png", "#progress")
+
+
+app = create_app(AppSettings(
+    output_dir=work / "output", checklists_path=work / "checklists.json", queue_path=work / "queue.json",
+    sessions_dir=work / "sessions", export_settings_path=work / "export_settings.json"), service=DemoService())
+site_server = http.server.ThreadingHTTPServer(("127.0.0.1", a.site_port), functools.partial(Quiet, directory=str(site)))
 server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=a.port, log_level="warning"))
-threading.Thread(target=server.run, daemon=True).start()
-while not server.started:
-    time.sleep(0.1)
-
-site_url = f"http://{a.site_host}:{a.site_port}/gallery/"
+serving = threading.Thread(target=server.run, daemon=True)
 try:
+    threading.Thread(target=site_server.serve_forever, daemon=True).start()
+    serving.start()
+    deadline = time.monotonic() + 60
+    while not server.started:
+        if not serving.is_alive() or time.monotonic() > deadline:
+            sys.exit("the app did not start")
+        time.sleep(0.1)
     with sync_playwright() as p:
-        browser = p.chromium.launch()
+        browser = p.chromium.launch(args=["--disable-gpu"])
         pg = browser.new_page(viewport={"width": 1600, "height": 960})
-
-        def shot(name: str) -> None:
-            pg.wait_for_timeout(600)
-            pg.screenshot(path=str(out / name))
-            print("saved", out / name, flush=True)
-
-        def fill(url: str) -> None:
-            pg.goto(f"http://127.0.0.1:{a.port}/")
-            pg.wait_for_selector("#modelLine:has-text('Model ready')")
-            pg.check("input[type=radio][value=web]")
-            pg.fill("#url", url)
-            pg.fill("#prompt", a.prompt)
-            pg.click("#genBtn")
-            pg.wait_for_function("document.querySelector('#rubric').value.length > 20")
-            pg.check("#stayInPath")
-            pg.evaluate("document.activeElement.blur(); scrollTo(0, 0)")
-
-        fill(a.typed_url)
-        shot("04-website.png")
-        if not a.no_run:
-            fill(site_url)
-            pg.fill("#delay", "0.5")
-            pg.click("#startBtn")
-            pg.wait_for_function("!document.querySelector('#newBtn').classList.contains('hidden')", timeout=300000)
-            pg.click("#errorsBox summary")
-            pg.wait_for_timeout(1500)
-            pg.evaluate("scrollTo(0, document.querySelector('#progress').getBoundingClientRect().top + scrollY - 20)")
-            shot("05-website-run.png")
+        # A headless browser reports notifications as blocked and the page says so; a first visit has not been asked.
+        pg.add_init_script("Object.defineProperty(Notification, 'permission', {get: () => 'default'})")
+        capture(pg)
         browser.close()
 finally:
     server.should_exit = True
-    time.sleep(1.5)
+    if serving.is_alive():
+        serving.join(20)
     site_server.shutdown()
+    site_server.server_close()
