@@ -27,6 +27,7 @@ import test_rulz_salad_send as tt  # noqa: E402
 import test_vast_send as ts  # noqa: E402
 from rulz_agent import LOG_SUFFIXES  # noqa: E402
 from rulz_files import FilesError  # noqa: E402
+from rulz_fleet import Refused  # noqa: E402
 from test_rulz_salad_send import HOUR, Killed, alerts, quick  # noqa: E402, F401
 
 STATE = ("lora.safetensors", "train_state.pt")
@@ -1502,3 +1503,41 @@ def test_nothing_more_is_downloaded_for_a_run_whose_machine_is_gone(w):
     second.train(60, save=False)
     assert w.fleet.pull(inst, old, ["logs"], final=True).get("error") and w.fleet.pull_states(inst, old, final=True).get("error")
     assert len(w.fetched) == fetched
+
+
+def test_a_stop_whose_answer_was_lost_with_the_machine_is_a_stop(w):
+    """Whether it arrived nobody knows. The user does not want to pay for more of the run."""
+    sid = w.trained()
+    w.m.down = True
+    with pytest.raises(Refused):
+        w.fleet.stop_run("t1", instance=w.rental()["id"])
+    w.cloud.sleep(HOUR)  # (the app goes off right then)
+    w.lose()
+    w.restart()
+    view = w.run_out(sid)
+    assert view["state"] == "failed" and "stopped" in view["error"] and w.cleared()
+    assert "i2" not in w.boxes or not w.boxes["i2"].jobs
+
+
+def test_a_stop_that_did_not_arrive_does_not_count_for_ever(w):
+    sid = w.trained()
+    w.m.down = True
+    with pytest.raises(Refused):
+        w.fleet.stop_run("t1", instance=w.rental()["id"])
+    w.m.down = False
+    w.pass_time(1200)
+    w.lose()
+    assert w.again(sid).configs["t1"]["resume_state"] == "output/t1/state_000040"
+
+
+def test_a_run_has_not_gone_on_before_the_old_machine_is_forgotten(w):
+    sid, said, real = w.trained(), [], w.mgr._leave
+
+    def leave(s):
+        said.append(w.view(sid)["moved"])
+        real(s)
+
+    w.mgr._leave = leave
+    w.lose()
+    w.until(lambda: said)
+    assert "The run continues from step 40 on another machine" in said[0]
