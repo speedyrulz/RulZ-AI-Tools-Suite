@@ -47,8 +47,12 @@ export interface SaladPreview extends PlanView {
   gpus_message: string | null
   needs: { vram_gb: number | null; unknown: string | null }
   /** What the form begins with. */
-  order: { priority: Priority; countries: string[]; cpu: number; ram_gb: number; disk_gb: number; window_hours: number }
+  order: { priority: Priority; countries: string[]; cpu: number; ram_gb: number; disk_gb: number; window_hours: number; moves: number }
+  goes_on: GoesOn
 }
+
+/** What a run has when its machine is taken away: whether it saves training states, and how often ("250 steps"). */
+export interface GoesOn { states: boolean; every: string | null }
 
 export interface SaladSend {
   id: string
@@ -67,6 +71,11 @@ export interface SaladSend {
   machine: string | null
   /** Its run on the Runs page, once there is one. */
   run_id: string | null
+  /** How often SaladCloud took its machine away, and what the user must know of it (null: its step says it already). */
+  moves: number
+  moved: string | null
+  /** The machine was taken away, and no other one has the run yet. */
+  between: boolean
   actions: { cancel: boolean; stop: boolean; dismiss: boolean }
 }
 
@@ -80,6 +89,8 @@ export interface SaladMachine {
   want: 'run' | 'stop' | 'gone' | null
   /** It is billed now. */
   on: boolean
+  /** How many run now: the one before can still be there beside its replacement, and both are billed. */
+  running: number
   open: boolean
   ours: boolean
   send: string | null
@@ -95,6 +106,9 @@ export interface SaladMachine {
   alert: string | null
   message: string | null
   can_forget: boolean
+  /** How often SaladCloud took it away, and how often the run may go on on another one. */
+  moves: number
+  moves_max: number
   /** Taken off the list while nobody could see it: it may still run. */
   left_alone: boolean
 }
@@ -146,13 +160,16 @@ export interface OrderForm {
   dollars: string
   /** Hours the machine may go on without this PC. */
   hours: string
+  /** Continue on another machine when SaladCloud takes this one away, and how often at most. */
+  go: boolean
+  moves: string
 }
 
 export { firstChoice }
 
 export function firstForm(p: SaladPreview): OrderForm {
   const o = p.order
-  return { gpus: [], priority: o.priority, countries: o.countries.join(', '), cpu: String(o.cpu), ram: String(o.ram_gb), disk: String(o.disk_gb), dollars: '', hours: String(o.window_hours) }
+  return { gpus: [], priority: o.priority, countries: o.countries.join(', '), cpu: String(o.cpu), ram: String(o.ram_gb), disk: String(o.disk_gb), dollars: '', hours: String(o.window_hours), go: o.moves > 0, moves: String(o.moves || 1) }
 }
 
 /** A typed number (a comma is a decimal point too), or null. */
@@ -207,6 +224,7 @@ export function readCountries(text: string): string[] | null {
 
 const LEAST_HOURS = 0.25
 const MOST_DOLLARS = 1000
+const MOST_MOVES = 20
 
 /** The first thing that is missing or wrong in the order (empty: nothing). The server checks all of it again. */
 export function orderProblem(f: OrderForm, gpus: SaladGpu[]): string {
@@ -229,6 +247,8 @@ export function orderProblem(f: OrderForm, gpus: SaladGpu[]): string {
   if (dollars > MOST_DOLLARS) return `The spending limit can be $${MOST_DOLLARS} at most.`
   const hours = typed(f.hours)
   if (hours == null || hours < 0.5 || hours > 72) return 'The time without this PC must be from 0.5 to 72 hours.'
+  const moves = typed(f.moves)
+  if (f.go && (moves == null || !Number.isInteger(moves) || moves < 1 || moves > MOST_MOVES)) return `Other machines at most: a whole number from 1 to ${MOST_MOVES}.`
   return ''
 }
 
@@ -236,7 +256,7 @@ export function orderProblem(f: OrderForm, gpus: SaladGpu[]): string {
 export function orderOf(f: OrderForm, gpus: SaladGpu[]): Record<string, unknown> {
   return {
     gpus: f.gpus, priority: f.priority, countries: readCountries(f.countries) ?? [], cpu: typed(f.cpu), ram_gb: typed(f.ram), disk_gb: typed(f.disk),
-    price: orderPrice(f, gpus), dollars: money(f.dollars), window_hours: typed(f.hours)
+    price: orderPrice(f, gpus), dollars: money(f.dollars), window_hours: typed(f.hours), moves: f.go ? typed(f.moves) : 0
   }
 }
 
@@ -246,12 +266,24 @@ export function tooSmall(f: OrderForm, gpus: SaladGpu[]): string {
   return bad ? `${bad.name} is too small for this run. It would probably stop with a memory error, and that time is paid too.` : ''
 }
 
+/** The choice what becomes of the run when SaladCloud takes its machine away. */
+export const goOnLabel = (on: GoesOn): string => `${on.states ? 'Continue' : 'Begin again'} on another machine when SaladCloud takes this one away`
+
+/** Beside that choice: from where it goes on, and what that costs. */
+export function goOnText(on: GoesOn): string {
+  const search = 'Nothing is billed while no machine runs. When none comes within 6 hours, the run ends.'
+  if (!on.states) return `This kind of run saves no training state to go on from. It begins from the start on another machine, once at most, and the time before that is paid for too. ${search}`
+  const from = on.every ? `from its last training state on this PC (it saves one every ${on.every})` : 'from its last training state on this PC'
+  return `The run can then continue ${from}. If none is here yet, it begins from the start. The steps since that state are lost, and the files are copied again. That is paid time, within the same spending limit. ${search}`
+}
+
 /** What is different from a machine of your own, said before the send. */
-export function truths(hours: string): string[] {
-  const h = typed(hours)
+export function truths(f: Pick<OrderForm, 'hours' | 'go'>, on: GoesOn): string[] {
+  const h = typed(f.hours)
+  const after = !f.go ? 'The run is over then, and what is not on this PC yet is lost.' : on.states ? 'The run can then continue on another machine, from its last training state on this PC. If none is here yet, it begins from the start.' : 'The run can then begin from the start on another machine, once at most.'
   return [
     'The machine belongs to someone else. Your pictures, captions and settings are copied to it.',
-    'It can be taken away at any time. The run is over then, and what is not on this PC yet is lost.',
+    `It can be taken away at any time. ${after}`,
     'Its disk is not kept. This app fetches the files during the run and ends the machine when all of them are here.',
     `Leave this app open. If this PC goes off, SaladCloud ends the machine ${h ? `after about ${h} ${h === 1 ? 'hour' : 'hours'}` : 'by itself'}, and files that are not here by then are lost.`,
     'Copying files there and back is paid time too.'
@@ -313,7 +345,8 @@ const STATES: Record<string, Look> = {
   starting: { label: 'Starting (not billed)', tone: '' },
   loading: { label: 'Starting (not billed)', tone: '' },
   running: { label: 'Running', tone: 'ok' },
-  leaving: { label: 'Changing the machine', tone: 'warn' },
+  leaving: { label: 'Moving to another machine', tone: 'warn' },
+  moving: { label: 'Looking for another machine (not billed)', tone: 'warn' },
   stopping: { label: 'Stopping', tone: 'warn' },
   stopped: { label: 'Ended', tone: '' },
   exited: { label: 'Ended', tone: '' },
@@ -324,16 +357,34 @@ export function machineLook(m: SaladMachine): Look {
   if (m.left_alone) return { label: 'Not looked after', tone: 'warn' }
   if (m.on && !m.open) return { label: 'Runs again', tone: 'danger' }
   const look = STATES[m.state] ?? { label: m.state || 'Unknown', tone: '' as const }
-  return m.alert ? { label: look.label.replace(' (not billed)', ''), tone: 'danger' } : look // (it may have begun since the last look)
+  if (!m.alert && !m.on) return look
+  return { label: look.label.replace(' (not billed)', ''), tone: m.alert ? 'danger' : look.tone } // (it may have begun since the last look)
 }
 
+/** What it costs per hour now: two that run at once are both billed. */
+export const burn = (m: SaladMachine): number => (m.price ?? 0) * Math.max(1, m.running)
+
 export function machineMoney(m: SaladMachine): string {
-  const bits = [perHour(m.price)]
+  const bits = [m.running > 1 ? `${perHour(burn(m))} for ${m.running} machines` : perHour(m.price)]
   if (m.limit != null && m.spent != null) {
     bits.push(`${usd(m.spent)} of ${usd(m.limit)} spent`)
-    if (m.on && m.price && m.want === 'run') bits.push(`about ${hoursText(Math.max(0, m.limit - m.spent) / m.price)} left`)
+    if (m.on && m.price && m.want === 'run') bits.push(`about ${hoursText(Math.max(0, m.limit - m.spent) / burn(m))} left`)
   }
   return bits.join(' · ')
+}
+
+/** How often SaladCloud took the machine away (empty: never), and what happens when it does so again. */
+export function machineMoves(m: SaladMachine): string {
+  if (!m.moves) return ''
+  const left = m.moves_max - m.moves
+  const next = !m.open || m.want !== 'run' ? '' : left > 0 ? ` The run can move to another machine ${left === 1 ? 'once more' : `at most ${left} more times`}.` : ' If that happens again, the run is over.'
+  return `SaladCloud took the machine away ${m.moves === 1 ? 'once' : `${m.moves} times`}.${next}`
+}
+
+/** What a stop of this machine does, before it is confirmed. */
+export function stopText(m: SaladMachine, canStopRun: boolean): string {
+  if (m.state === 'moving') return `The search for another machine ends, and the run does not go on. ${m.on ? 'The old machine is still listed as running: it ends too, and what is not on this PC yet is lost.' : 'What is on this PC stays here.'}`
+  return `It ends at once, and its disk is deleted. What is not on this PC yet is lost.${m.job && canStopRun ? ` To keep the files of ${m.job}, use Stop the run instead.` : ''}`
 }
 
 /** What may be done with a machine from this browser. A stop only saves money, so any device may ask for it. */

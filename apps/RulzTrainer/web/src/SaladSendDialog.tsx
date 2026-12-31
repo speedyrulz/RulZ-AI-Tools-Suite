@@ -7,7 +7,7 @@ import * as I from './icons'
 import { SETTINGS_HREF } from './route'
 import { SaladSendCard } from './SaladCards'
 import {
-  firstChoice, firstForm, gpuRows, limitsOf, money, orderOf, orderPrice, orderProblem, paysFor, postSaladSend, PRIORITIES, saladBlocked, saladCalls, saladResult, tooSmall, truths,
+  firstChoice, firstForm, goOnLabel, goOnText, gpuRows, limitsOf, money, orderOf, orderPrice, orderProblem, paysFor, postSaladSend, PRIORITIES, saladBlocked, saladCalls, saladResult, tooSmall, truths,
   type OrderForm, type Priority, type SaladPreview, type SaladResult, type SaladSend
 } from './saladModel'
 import { draftRef } from './SendDialog'
@@ -90,7 +90,7 @@ export function SaladSendDialog({ onClose }: { onClose: () => void }) {
             <PlanHead p={p} />
             <section aria-label="Before you send">
               <h3 className="sd-h">Before you send</h3>
-              <ul className="sl-truths">{truths(form.hours).map((x) => <li key={x}>{x}</li>)}</ul>
+              <ul className="sl-truths">{truths(form, p.goes_on).map((x) => <li key={x}>{x}</li>)}</ul>
             </section>
             <Order p={p} form={form} set={(patch) => setForm({ ...form, ...patch })} />
             <PlanParts p={p} c={choice} set={(patch) => setChoice({ ...choice, ...patch })} local={p.local} place="the machine" />
@@ -117,7 +117,7 @@ function Order({ p, form, set }: { p: SaladPreview; form: OrderForm; set: (patch
   const count = async () => {
     setAsking(true)
     try {
-      const { price: _p, dollars: _d, window_hours: _w, ...order } = orderOf(form, p.gpus)
+      const { price: _p, dollars: _d, window_hours: _w, moves: _m, ...order } = orderOf(form, p.gpus)
       const n = (await saladCalls.free(order)).free[form.priority]
       setFree({ about, text: n == null ? 'SaladCloud gave no number.' : n === 0 ? 'None is free right now. One may still come: the order waits for it, and waiting costs nothing.' : `${n} ${n === 1 ? 'is' : 'are'} free right now.` })
     } catch (e) {
@@ -128,7 +128,7 @@ function Order({ p, form, set }: { p: SaladPreview; form: OrderForm; set: (patch
   }
   const pick = (id: string) => set({ gpus: form.gpus.includes(id) ? form.gpus.filter((x) => x !== id) : [...form.gpus, id] })
   const range = (r: [number, number] | undefined, unit: string) => (r ? `${r[0]} to ${r[1]}${unit}` : '')
-  const box = (label: string, value: string, key: 'cpu' | 'ram' | 'disk' | 'hours' | 'dollars', hint: ReactNode, aria = label) => (
+  const box = (label: string, value: string, key: 'cpu' | 'ram' | 'disk' | 'hours' | 'dollars' | 'moves', hint: ReactNode, aria = label) => (
     <label className="gp-f"><span>{label}</span>
       <input className="rz-input gp-num" inputMode="decimal" aria-label={aria} value={value} onChange={(e) => set({ [key]: e.target.value })} />
       {hint && <small>{hint}</small>}
@@ -166,6 +166,11 @@ function Order({ p, form, set }: { p: SaladPreview; form: OrderForm; set: (patch
         {free?.about === about && <span className="sd-small" role="status" data-free>{free.text}</span>}
       </div>
       {box('Spending limit in dollars', form.dollars, 'dollars', paysFor(form.dollars, price) || 'For the whole run. This app ends the machine when it is spent.')}
+      <div className="sl-go">
+        <label className="rz-check"><CheckBox checked={form.go} onChange={() => set({ go: !form.go })} label={goOnLabel(p.goes_on)} /><span className="rz-check__label">{goOnLabel(p.goes_on)}</span></label>
+        <p className="sd-small rz-muted" data-go-on>{form.go ? goOnText(p.goes_on) : 'The run is over then. What came to this PC stays here.'}</p>
+        {form.go && p.goes_on.states && box('Other machines at most', form.moves, 'moves', '1 to 20. The run has one machine at a time.')}
+      </div>
       <details className="sd-det"><summary>Size, country and time without this PC</summary>
         <div className="gp-row sl-size">
           {box('CPUs', form.cpu, 'cpu', range(limits?.cpu, ''))}

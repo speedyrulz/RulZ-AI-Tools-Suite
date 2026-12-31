@@ -9,23 +9,25 @@ import sys
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 APP = Path(__file__).resolve().parents[1]
 FASTER = 15
 
 
 class DemoSalad:
-    """`old`: begin with a machine that trains, and one whose end SaladCloud does not carry out."""
+    """`old`: begin with a machine whose end SaladCloud does not carry out, a run that trains on its second machine, and one
+    whose machine was just taken away."""
 
     def __init__(self, root: Path, old: bool = True):
         if str(APP / "tests") not in sys.path:
             sys.path.insert(0, str(APP / "tests"))
         import test_rulz_salad_market as tm
-        from test_rulz_salad_send import SaladWorld
+        from test_rulz_salad_moves import MoveWorld
 
         folder = Path(root).resolve() / "salad"
         shutil.rmtree(folder, ignore_errors=True)  # (the pretend cloud begins empty at every start)
-        self.world = SaladWorld(folder)
+        self.world = MoveWorld(folder, SimpleNamespace(setattr=setattr))
         self.world.cloud.t = time.time() - 7200
         self.world.cloud.classes = {
             tm.G3090: {"gpu_class_type": "community", "max_vcpu": 16, "max_storage": 250 * 1024**3},
@@ -47,8 +49,22 @@ class DemoSalad:
         w.cloud.stuck.add(machine.partition(":")[2])
         w.market.stop(machine)
         w.pass_time(900, errors=True)
-        w.training(job="lighthouse_v2", dollars=5.0)
-        w.pass_time(max(0.0, time.time() - w.cloud.t), every=60, errors=True)
+        moved = self.at(w.training(job="lighthouse_v2", dollars=5.0), 40)
+        w.lose(name=moved)
+        w.until(lambda: any(s["moves"] and s["state"] == "running" for s in w.mgr.sends()), errors=True)
+        gone = self.at(w.training(job="harbor_v1", dollars=3.0), 20)
+        w.pass_time(max(0.0, time.time() - w.cloud.t - 60), every=60, errors=True)
+        w.lose(900, name=gone)
+        w.pass_time(60, errors=True)
+
+    def at(self, sid: str, step: int) -> str:
+        """The name of the machine of this send, whose run has saved at this step and gone on."""
+        w, name = self.world, self.world.view(sid)["instance"].partition(":")[2]
+        w.box(name).train(step)
+        w.until(lambda: w.state_here(step), errors=True)
+        w.box(name).train(step + 12, save=False)
+        w.pass_time(320, errors=True)
+        return name
 
     def hooks(self, **more):
         from rulztrainer.app import saladroutes
@@ -63,9 +79,9 @@ class DemoSalad:
         """Two seconds: a send that is on its way moves on faster, and a run makes a step, or ends after its Stop."""
         going = [s for s in self.world.mgr.sends() if s["state"] in ("going", "waiting")]
         for box in self.world.boxes.values():
-            if box.running in box.jobs:
-                job = box.jobs[box.running]
-                job["step"] = min(job["step"] + 1, job["total"] - 1)
+            if box.running in box.jobs and not box.down:
+                step = min(box.jobs[box.running]["step"] + 1, 99)
+                box.train(step, save=step % 10 == 0)
                 if any(call[:3] == ("stop", "--job", box.running) for call in box.calls):
                     box.finish()
         self.world.tick(2 * FASTER if going else 2, errors=True)

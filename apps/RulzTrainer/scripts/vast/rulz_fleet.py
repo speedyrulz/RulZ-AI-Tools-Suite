@@ -949,6 +949,8 @@ class _EventIndex:
 
 
 class Fleet:
+    needs_all = False  # whether a download counts as failed when a listed file was not in it (rulz_salad_send.py)
+
     def __init__(self, home: Path | None = None, pulls: Path | None = None, key: str | None = None,
                  folder: str = remote.REMOTE_DIR, connect=None, list_instances=None, fetch=None, send=None,
                  vast=None, now=time.time, skip_discovery=None, files=None, drive=None,
@@ -3215,6 +3217,8 @@ class Fleet:
                 # files asked for that were not in the tar (gone on the instance since the listing) are not counted
                 # as fetched; a fetch that returns nothing (a fake, an older one) counts every file, as before
                 missing = set(left) if isinstance(left, (list, tuple, set)) else set()
+                if missing and self.needs_all:  # (asked for again, from a new list)
+                    raise ValueError(f"{len(missing)} listed file(s) did not come, for example {min(missing)}")
             got = [f for f in todo if f["path"] not in missing]
             result.update(fetched=len(got), mb=round(sum(f["size"] for f in got) / 1e6, 1))
             failure = None

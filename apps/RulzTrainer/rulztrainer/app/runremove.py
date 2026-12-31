@@ -134,7 +134,7 @@ class Planner:
         if run.kind == "fleet" and run.id.startswith("fleet:" + SALAD_KEY):
             from .saladruns import ON_THEIR_WAY
 
-            going = run.relay() is not None and run.relay().going(run.id.partition(":")[2])
+            going = run.relay() is not None and run.relay().going(run.fleet_record()["key"])
             why = RUNNING if run.summary()["state"] == "running" else ON_THEIR_WAY if going else SAVED_SOON
             return self._view(run_id, "skip", why), run, None
         if run.kind not in ("history", "local"):
