@@ -284,7 +284,8 @@ classes got a few places to hook in, without a change in what they do. What is d
   alert names the files and the time at which it gives up; after 2 hours the machine is stopped without them (owner decision 2).
   (A comparison that hangs counts as failed after 40 minutes, so the first one can put both off by that.)
   The end always follows a try that just failed and one more look at the machine. A new run or a LoRA test there, also one that began
-  during that try, holds the end back; the spending limit still counts.
+  during that try, holds the end back; the spending limit still counts. When the machine goes silent during such a run, that is only
+  said, as for the send's own run.
 - **The clock counts only time in which the app could try**, which is time in which SaladCloud answered it: not the hours in which it
   was closed, or the PC asleep or offline, or `rentals.json` could not be read. Time in which bytes arrive does not count
   either, unless the comparison broke off five
@@ -306,7 +307,8 @@ classes got a few places to hook in, without a change in what they do. What is d
   SaladCloud does not show the machine: the money layer says when it is gone), and a run that has made no step
   for an hour. The user can stop the machine, and the spending limit holds. "Got the run" is also what nobody here can rule out: the
   start was sent and the connection broke before the answer, this PC went off during it, or the Fleet's file cannot be read. When
-  the machine answers again, the Fleet asks it first and sends the run only if it is not there.
+  the machine answers again, the Fleet asks it first and sends the run only if it is not there. The clock of a run that does not
+  start goes on after such a silence where it was, so a machine that is silent now and then gets no half hour more each time.
 - **Only its own send puts a run on a machine.** Continue and other queue entries are refused. A run that somebody left in the
   machine's own queue is waited for 10 minutes after the last one ended.
 - **An end that cannot be asked for** (no answer, a lost record, a full disk here) is kept on the send and asked again every 10
