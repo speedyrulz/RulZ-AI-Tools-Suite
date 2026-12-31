@@ -253,7 +253,7 @@ does the next step. A lost answer is never repeated blindly: the next look shows
   temp folder) that every window of the app sees, and the message says whether SaladCloud took the stop.
 - **A record keeps its organization and project.** Other settings later must not make a running group look gone; "gone"
   needs a list of the groups that was read and does not have it. A rental in a project that cannot be read any more is
-  shown as unknown until the user says to leave it alone (`forget`).
+  shown as unknown until the user removes it from the list (`forget`).
 - **Stopped groups count toward the account's quota of machines**, so a send removes its group at the end. Nothing is lost
   by that: the disk went with the stop.
 - **Files**, in `~/.rulz_salad`: `rentals.json` (the records; only `SaladMarket` writes it, others read `rentals()`),

@@ -132,6 +132,27 @@ describe('Settings > SaladCloud', () => {
     expect(q<HTMLTextAreaElement>('[aria-label="Public ssh key of this PC"]').value).toBe('ssh-ed25519 AAAA made-up')
     expect(text()).toContain('SSH Keys')
   })
+  it('gives the focus to the ssh key that it shows', async () => {
+    await show(<SaladSettings />)
+    await click(btn('Show the ssh key'))
+    expect(document.activeElement).toBe(q('[aria-label="Public ssh key of this PC"]'))
+  })
+  it('can be tried again when it could not be read', async () => {
+    s.answers['GET /salad'] = [502, { error: 'server', message: 'SaladCloud did not answer.' }]
+    await show(<SaladSettings />)
+    expect(text()).toContain('SaladCloud did not answer.')
+    delete s.answers['GET /salad']
+    await click(btn('Try again'))
+    expect(q('[aria-label="Organization"]')).toBeTruthy()
+    expect(text()).not.toContain('SaladCloud did not answer.')
+  })
+  it('says that names which are refused were not saved', async () => {
+    s.answers['PUT /salad/account'] = [400, { error: 'bad_request', message: 'organization: letters, digits and dashes.' }]
+    await show(<SaladSettings />)
+    await type('Organization', 'My Org')
+    await click(btn('Save the names'))
+    expect(q('.st-err').textContent).toBe('organization: letters, digits and dashes. Nothing was saved.')
+  })
   it('names that come from the environment are not edited here', async () => {
     s.account = saladAccount({ from_env: ['organization', 'project'] })
     await show(<SaladSettings />)
@@ -196,26 +217,68 @@ describe('GPUs > SaladCloud', () => {
     await click(btn('Save the limit', '.rz-dialog'))
     expect(s.of('POST', '/salad/machines/salad%3Arulz-trainer-abcd1234/limit')[0].body).toEqual({ dollars: 8, project: 'aaaa1111' })
   })
-  it('leaves a machine alone only after saying that it may still cost money', async () => {
+  it('does not say that nothing is open when the machines could not be read', async () => {
+    s.answers['GET /salad/machines'] = [503, { error: 'unreadable', message: 'The machines could not be read.' }]
+    await show(<SaladPanel />)
+    expect(text()).toContain('The machines could not be read.')
+    expect(text()).not.toContain('No SaladCloud machine is open')
+  })
+  it('names Stop the run only where the send has it', async () => {
+    s.machines = [saladMachine()]
+    s.sends = [saladSend()]
+    await show(<SaladPanel />)
+    await click(btn('Stop the machine', '[data-machine]'))
+    expect(q('.rz-dialog').textContent).toContain('To keep the files of my-lora, use Stop the run instead.')
+    await click(btn('Keep it running', '.rz-dialog'))
+    s.sends = [saladSend({ state: 'going', step: 'boot', actions: { cancel: true, stop: false, dismiss: false } })]
+    await click(btn('Stop the run'))
+    await click(btn('Stop the run', '.rz-dialog')) // (the list is read again)
+    await click(btn('Stop the machine', '[data-machine]'))
+    expect(q('.rz-dialog').textContent).not.toContain('Stop the run')
+  })
+  it('a run that was asked to stop says so', async () => {
+    s.sends = [saladSend({ stopping: true, actions: { cancel: false, stop: false, dismiss: false } })]
+    await show(<SaladPanel />)
+    expect(q('[data-salad-send] .rz-badge').textContent).toBe('Stopping')
+    expect(q('[data-salad-send]').textContent).toContain('The run saves and stops. Then its files come to this PC, and the machine ends.')
+  })
+  it('says once that a send was cancelled, and not as an error', async () => {
+    s.sends = [saladSend({
+      state: 'cancelled', step: 'boot', error: 'Cancelled.', result: 'Cancelled; its machine is being stopped.', actions: { cancel: false, stop: false, dismiss: true },
+      steps: [{ key: 'boot', label: 'Machine starting', state: 'failed', text: 'Cancelled.', frac: null, started: 1, ended: 2 }]
+    })]
+    await show(<SaladPanel />)
+    const card = q('[data-salad-send]')
+    expect(card.querySelector('[role="alert"]')).toBeNull()
+    expect(card.querySelectorAll('[data-step]')).toHaveLength(0)
+    expect(card.textContent).toContain('Cancelled; its machine is being stopped.')
+  })
+  it('says when a look finds no other machine', async () => {
+    s.machines = [saladMachine()]
+    await show(<SaladPanel />)
+    await click(btn('Look for other machines'))
+    expect(text()).toContain('No other machine with RulZ AI Trainer is in your SaladCloud project.')
+  })
+  it('removes a machine from the list only after saying that it may still cost money', async () => {
     s.machines = [saladMachine({ alert: 'It cannot be seen.', can_forget: true })]
     await show(<SaladPanel />)
-    await click(btn('Leave it alone'))
+    await click(btn('Remove from this list'))
     expect(q('.rz-dialog').textContent).toContain('may still cost money')
-    await click(btn('I have checked it', '.rz-dialog'))
+    await click(btn('Remove from this list', '.rz-dialog'))
     expect(s.of('POST', '/salad/machines/salad%3Arulz-trainer-abcd1234/forget').map((c) => c.body)).toEqual([{ confirm: true, project: 'aaaa1111' }])
   })
   it('asks SaladCloud for machines that are not in this app\'s list only on a click', async () => {
     s.others = [saladMachine({ id: 'salad:by-hand', label: 'by-hand', ours: false, limit: null, spent: null, send: null, job: null })]
     await show(<SaladPanel />)
     expect(s.of('GET', '/salad/machines?look=1')).toHaveLength(0)
-    await click(btn('Look on SaladCloud'))
+    await click(btn('Look for other machines'))
     expect(q('[data-machine="salad:by-hand"]').textContent).toContain('made by hand, or by this app on another PC')
   })
   it('shows machines of one name in two projects, and stops the one that was clicked', async () => {
     s.machines = [saladMachine({ open: false, on: false, state: 'gone', want: 'gone' })]
     s.others = [saladMachine({ project: 'bbbb2222', ours: false, want: null, limit: null, spent: null, send: null, job: null })]
     await show(<SaladPanel />)
-    await click(btn('Look on SaladCloud'))
+    await click(btn('Look for other machines'))
     expect(q('.gp-sd summary').textContent).toBe('1 machine has ended')
     expect(document.querySelectorAll('[aria-label="SaladCloud machines"] [data-machine]')).toHaveLength(1)
     await click(btn('Stop the machine', '[aria-label="SaladCloud machines"]'))
@@ -226,7 +289,7 @@ describe('GPUs > SaladCloud', () => {
     s.machines = [saladMachine()]
     s.sends = [saladSend()]
     await show(<SaladPanel />)
-    await click(btn('Look on SaladCloud'))
+    await click(btn('Look for other machines'))
     s.machines = [saladMachine({ open: false, on: false, state: 'gone', want: 'gone' })]
     await click(btn('Stop the run')) // (its machine ends with it)
     await click(btn('Stop the run', '.rz-dialog'))
@@ -247,6 +310,12 @@ describe('Send to SaladCloud', () => {
     s.answers['POST /salad/sends'] = [status, answer]
     const seen: string[] = []
     Element.prototype.scrollIntoView = function (this: Element) { seen.push(this.textContent ?? '') }
+    btn('Send').focus()
+    const usual = s.fetch
+    vi.stubGlobal('fetch', (url: string, init?: RequestInit) => {
+      if (init?.method === 'POST' && url.endsWith('/salad/sends')) (document.activeElement as HTMLElement).blur() // (as a browser does with a button that goes off)
+      return usual(url, init)
+    })
     await click(btn('Send'))
     return seen
   }
@@ -256,6 +325,7 @@ describe('Send to SaladCloud', () => {
     expect(q('.sd-prev > :last-child').textContent).toBe('All machines are taken.')
     expect(q('.sd-prev > :last-child').getAttribute('role')).toBe('alert')
     expect(seen).toEqual(['All machines are taken.'])
+    expect(document.activeElement).toBe(btn('Send')) // (not lost while the button was off)
   })
   it('says at the top of the new plan why it was read again', async () => {
     const seen = await press(409, { error: 'changed', message: 'What goes up changed.' })

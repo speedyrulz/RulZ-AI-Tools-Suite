@@ -339,10 +339,16 @@ def register(api, ui, *, json_body, no_store: dict) -> None:
             }
         )
 
+    def shown(s: dict) -> dict:
+        """A send, and whether its run was asked to stop and has not ended yet."""
+        view = send_view(s)
+        asked = view["actions"]["stop"] and quiet(lambda: (manager().run_of(s) or {}).get("stopped_by_user"), False)
+        return {**view, "stopping": bool(asked), "actions": {**view["actions"], "stop": view["actions"]["stop"] and not asked}}
+
     def sent(s: dict, state: str = "sent", message: str = "") -> dict:
         job = V.safe_text(s.get("job"), 160)
-        text = f"{job} is on its way to SaladCloud. It goes on in the background, as long as this app is open."
-        return {"state": state, "send": send_view(s), "message": message or text}
+        text = f"{job} is on its way to SaladCloud. Follow it on the GPUs page, and leave this app open until it is done."
+        return {"state": state, "send": shown(s), "message": message or text}
 
     @here_only("POST", "/sends")
     def api_send(body=Depends(json_body)) -> Response:
@@ -438,11 +444,11 @@ def register(api, ui, *, json_body, no_store: dict) -> None:
             rows = mgr.sends()
         except Exception as e:  # noqa: BLE001
             raise trouble(e, "The sends could not be read.") from None
-        return reply({"sends": [send_view(s) for s in rows[: S.SENDS_SHOWN]], "runs_here": mgr.holder is not None})
+        return reply({"sends": [shown(s) for s in rows[: S.SENDS_SHOWN]], "runs_here": mgr.holder is not None})
 
     @api.get(BASE + "/sends/{sid}")
     def api_one_send(sid: str) -> Response:
-        return reply({"send": send_view(S.get_send(manager(), S.sid_of(sid)))})
+        return reply({"send": shown(S.get_send(manager(), S.sid_of(sid)))})
 
     @api.post(BASE + "/sends/{sid}/cancel")
     def api_cancel(sid: str, body=Depends(json_body)) -> Response:
@@ -454,7 +460,7 @@ def register(api, ui, *, json_body, no_store: dict) -> None:
             mgr.cancel(sid)
         except Exception as e:  # noqa: BLE001
             raise trouble(e, "The send could not be cancelled.") from None
-        return reply({"send": send_view(S.get_send(mgr, sid))})
+        return reply({"send": shown(S.get_send(mgr, sid))})
 
     @api.post(BASE + "/sends/{sid}/stop")
     def api_stop_run(sid: str, body=Depends(json_body)) -> Response:
@@ -469,7 +475,7 @@ def register(api, ui, *, json_body, no_store: dict) -> None:
         except Exception as e:  # noqa: BLE001
             err = trouble(e, "The machine did not take the stop.")
             raise ApiError(err.status, err.code, f"{err.message.rstrip('.')}. {STOP_IT}") from None
-        return reply({"send": send_view(S.get_send(mgr, sid))})
+        return reply({"send": shown(S.get_send(mgr, sid))})
 
     @api.post(BASE + "/sends/{sid}/dismiss")
     def api_dismiss(sid: str) -> Response:

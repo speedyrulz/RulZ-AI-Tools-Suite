@@ -58,6 +58,8 @@ export interface SaladSend {
   steps: SendStep[]
   error: string | null
   warnings: string[]
+  /** Stop the run was pressed, and it has not ended yet. */
+  stopping: boolean
   per_hour: number | null
   result: string | null
   machine: string | null
@@ -121,9 +123,9 @@ export const saladCalls = {
 // ---------------------------------------------------------------- the order form
 
 export const PRIORITIES: { id: Priority; label: string; note: string }[] = [
-  { id: 'high', label: 'High', note: 'Not taken away for another order. The owner of the PC can still take it back.' },
-  { id: 'medium', label: 'Medium', note: 'Can be taken away for an order with high priority.' },
-  { id: 'low', label: 'Low', note: 'Can be taken away for an order with high or medium priority.' },
+  { id: 'high', label: 'High', note: 'Not taken away for another order. The owner of the PC can still take it back. A lower priority costs less.' },
+  { id: 'medium', label: 'Medium', note: 'Can be taken away for an order with high priority. A lower priority costs less.' },
+  { id: 'low', label: 'Low', note: 'Can be taken away for an order with high or medium priority. A lower priority costs less.' },
   { id: 'batch', label: 'Batch', note: 'Can be taken away for any order with another priority.' }
 ]
 
@@ -152,6 +154,9 @@ export function typed(s: string): number | null {
   const t = s.trim().replace(',', '.')
   return /^\d+(\.\d+)?$|^\.\d+$/.test(t) ? Number(t) : null
 }
+
+/** The same for an amount: its dollar sign may be there. */
+export const money = (s: string): number | null => typed(s.replace(/^\s*\$/, ''))
 
 export interface GpuRow { gpu: SaladGpu; price: number | null; why: string }
 const FIT_ORDER = { ok: 0, unknown: 1, no: 2 }
@@ -184,7 +189,7 @@ export function limitsOf(ids: string[], gpus: SaladGpu[]): Limits | null {
 }
 
 export function paysFor(dollars: string, price: number | null): string {
-  const d = typed(dollars)
+  const d = money(dollars)
   return d == null || !price ? '' : `Pays for about ${hoursText(d / price)} at ${perHour(price)}.`
 }
 
@@ -211,8 +216,8 @@ export function orderProblem(f: OrderForm, gpus: SaladGpu[]): string {
     const n = typed(text)
     if (n == null || !Number.isInteger(n) || n < low || n > high) return `${name}: a whole number from ${low} to ${high}${unit}.`
   }
-  const dollars = typed(f.dollars)
-  if (dollars == null) return 'Type a spending limit in dollars.'
+  const dollars = money(f.dollars)
+  if (dollars == null) return f.dollars.trim() ? 'Type a spending limit in dollars, as a number such as 5.' : 'Type a spending limit in dollars.'
   const least = Math.ceil((orderPrice(f, gpus) as number) * LEAST_HOURS * 100) / 100
   if (dollars < least) return `The spending limit must pay for at least 15 minutes: ${usd(least)} or more.`
   if (dollars > MOST_DOLLARS) return `The spending limit can be $${MOST_DOLLARS} at most.`
@@ -225,8 +230,14 @@ export function orderProblem(f: OrderForm, gpus: SaladGpu[]): string {
 export function orderOf(f: OrderForm, gpus: SaladGpu[]): Record<string, unknown> {
   return {
     gpus: f.gpus, priority: f.priority, countries: readCountries(f.countries) ?? [], cpu: typed(f.cpu), ram_gb: typed(f.ram), disk_gb: typed(f.disk),
-    price: orderPrice(f, gpus), dollars: typed(f.dollars), window_hours: typed(f.hours)
+    price: orderPrice(f, gpus), dollars: money(f.dollars), window_hours: typed(f.hours)
   }
+}
+
+/** Said again beside the Send button: a chosen GPU that the run does not fit (empty: all fit, or nobody knows). */
+export function tooSmall(f: OrderForm, gpus: SaladGpu[]): string {
+  const bad = chosen(f.gpus, gpus).find((g) => g.fit?.level === 'no')
+  return bad ? `${bad.name} is too small for this run. It would probably stop with a memory error, and that time is paid too.` : ''
 }
 
 /** What is different from a machine of your own, said before the send. */
@@ -236,7 +247,7 @@ export function truths(hours: string): string[] {
     'The machine belongs to someone else. Your pictures, captions and settings are copied to it.',
     'It can be taken away at any time. The run is over then, and what is not on this PC yet is lost.',
     'Its disk is not kept. This app fetches the files during the run and ends the machine when all of them are here.',
-    `Leave this app open. If this PC goes off, SaladCloud ends the machine ${h ? `after about ${h} hours` : 'by itself'}, and files that are not here by then are lost.`,
+    `Leave this app open. If this PC goes off, SaladCloud ends the machine ${h ? `after about ${h} ${h === 1 ? 'hour' : 'hours'}` : 'by itself'}, and files that are not here by then are lost.`,
     'Copying files there and back is paid time too.'
   ]
 }
@@ -293,7 +304,8 @@ export interface Look { label: string; tone: '' | 'ok' | 'warn' | 'danger' }
 const STATES: Record<string, Look> = {
   asked: { label: 'Ordering (not billed)', tone: '' },
   preparing: { label: 'Preparing (not billed)', tone: '' },
-  starting: { label: 'Looking for a machine (not billed)', tone: '' },
+  starting: { label: 'Starting (not billed)', tone: '' },
+  loading: { label: 'Starting (not billed)', tone: '' },
   running: { label: 'Running', tone: 'ok' },
   leaving: { label: 'Changing the machine', tone: 'warn' },
   stopping: { label: 'Stopping', tone: 'warn' },

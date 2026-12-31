@@ -1,13 +1,13 @@
 // Send to SaladCloud from the Train page: what is different there, the machine to order with its price and spending limit, and what
 // goes up. Nothing is ordered before Send, and one press orders one machine. docs/saladcloud-plan.md, "Phase 3 in detail", part 3.
-import { useCallback, useEffect, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { AppLink } from './components'
 import { errorText, perHour, usd } from './gpusModel'
 import * as I from './icons'
 import { SETTINGS_HREF } from './route'
 import { SaladSendCard } from './SaladCards'
 import {
-  firstChoice, firstForm, gpuRows, limitsOf, orderOf, orderPrice, orderProblem, paysFor, postSaladSend, PRIORITIES, saladBlocked, saladCalls, saladResult, truths, typed,
+  firstChoice, firstForm, gpuRows, limitsOf, money, orderOf, orderPrice, orderProblem, paysFor, postSaladSend, PRIORITIES, saladBlocked, saladCalls, saladResult, tooSmall, truths,
   type OrderForm, type Priority, type SaladPreview, type SaladResult, type SaladSend
 } from './saladModel'
 import { draftRef } from './SendDialog'
@@ -61,14 +61,23 @@ export function SaladSendDialog({ onClose }: { onClose: () => void }) {
 
   const blocked = p && form && choice ? saladBlocked(p, choice, form, p.local) : ''
   const price = p && form ? orderPrice(form, p.gpus) : null
+  const small = p && form ? tooSmall(form, p.gpus) : ''
+  // a button that goes off while it works loses the focus: give it back, or the next Tab begins far from the answer
+  const sendBtn = useRef<HTMLButtonElement>(null)
+  const closeBtn = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    if (busy || document.activeElement !== document.body) return
+    const to = sendBtn.current && !sendBtn.current.disabled ? sendBtn.current : closeBtn.current
+    to?.focus({ preventScroll: true })
+  }, [busy])
   return (
     <Dialog
       title={end ? 'Send to SaladCloud' : `Send ${p?.job ?? 'this run'} to SaladCloud`}
       desc={end ? undefined : 'Nothing is ordered or copied until you press Send.'}
       onClose={onClose}
       foot={<>
-        <button type="button" className="rz-btn rz-btn--secondary" data-autofocus onClick={onClose}>{end ? 'Close' : 'Cancel'}</button>
-        {!end && p && <button type="button" className="rz-btn rz-btn--primary" disabled={busy || !!blocked} title={blocked || undefined} onClick={() => void send()}><I.Send className="rz-icon" aria-hidden />Send</button>}
+        <button type="button" className="rz-btn rz-btn--secondary" data-autofocus ref={closeBtn} onClick={onClose}>{end ? 'Close' : 'Cancel'}</button>
+        {!end && p && <button type="button" className="rz-btn rz-btn--primary" ref={sendBtn} disabled={busy || !!blocked} title={blocked || undefined} onClick={() => void send()}><I.Send className="rz-icon" aria-hidden />Send</button>}
       </>}
     >
       <div className="sd sd-dlg">
@@ -87,7 +96,8 @@ export function SaladSendDialog({ onClose }: { onClose: () => void }) {
             <PlanParts p={p} c={choice} set={(patch) => setChoice({ ...choice, ...patch })} local={p.local} place="the machine" />
             {blocked
               ? <p className="sd-why" role="status" data-blocked>{blocked}</p>
-              : <p className="sd-line" role="status"><b>Send orders one machine</b> at {perHour(price)} at most. This app ends it when {usd(typed(form.dollars))} is spent.</p>}
+              : <p className="sd-line" role="status"><b>Send orders one machine</b> at {perHour(price)} at most. This app ends it when {usd(money(form.dollars))} is spent.</p>}
+            {!blocked && small && <p className="sd-err" role="status" data-small><I.Warn className="rz-icon" aria-hidden />{small}</p>}
             {note && <p className={`sd-note${note.kind === 'no_answer' ? '' : ' sd-note--err'}`} role="alert" ref={toView}>{note.text}</p>}
           </div>
         )}
@@ -128,13 +138,13 @@ function Order({ p, form, set }: { p: SaladPreview; form: OrderForm; set: (patch
   return (
     <section className="sl-order" aria-label="The machine">
       <h3 className="sd-h">The machine</h3>
-      {p.gpus_message && <p className="sd-err sd-small" role="alert"><I.Error className="rz-icon" aria-hidden /><span>{p.gpus_message} See <AppLink href={SETTINGS_HREF}>Settings, SaladCloud</AppLink>.</span></p>}
+      {p.gpus_message && <p className="sd-err sd-small" role="alert"><I.Error className="rz-icon" aria-hidden /><span>{p.gpus_message} See <AppLink className="rz-link" href={SETTINGS_HREF}>Settings, SaladCloud</AppLink>.</span></p>}
       {p.needs.vram_gb != null && <p className="sd-small">This run needs about {Math.ceil(p.needs.vram_gb)} GB of video memory.</p>}
       <label className="gp-f"><span>Priority</span>
         <select className="rz-select" aria-label="Priority" value={form.priority} onChange={(e) => set({ priority: e.target.value as Priority })}>
           {PRIORITIES.map((x) => <option key={x.id} value={x.id}>{x.label}</option>)}
         </select>
-        <small>{PRIORITIES.find((x) => x.id === form.priority)?.note} A lower priority costs less.</small>
+        <small>{PRIORITIES.find((x) => x.id === form.priority)?.note}</small>
       </label>
       {p.gpus.length > 0 && (
         <ul className="sd-list sl-gpus" aria-label="GPUs">

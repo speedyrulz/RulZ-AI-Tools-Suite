@@ -3,7 +3,7 @@
 import { useState, type ReactNode } from 'react'
 import * as I from './icons'
 import { errorText, hoursText, perHour, usd } from './gpusModel'
-import { machineLook, machineMenu, machineMoney, saladCalls, typed, whenEnds, type SaladMachine, type SaladSend } from './saladModel'
+import { machineLook, machineMenu, machineMoney, money, saladCalls, whenEnds, type SaladMachine, type SaladSend } from './saladModel'
 import { currentStep, stateWord } from './sendModel'
 import { StepRow } from './SendProgress'
 import { toast } from './toast'
@@ -50,17 +50,19 @@ export function SaladSendCard({ send, onChanged }: { send: SaladSend; onChanged:
   const close = () => setAsk(null)
   const now = currentStep(send)
   const bad = send.state === 'failed' || send.state === 'interrupted'
+  const off = send.state === 'cancelled' // (the person's own choice: said once, not as an error)
   return (
-    <section className={`sd-card sd-card--${send.state}`} aria-label={`Send ${send.job}`} data-salad-send={send.id}>
+    <section className={`sd-card sd-card--${send.state} sl-send`} aria-label={`Send ${send.job}`} data-salad-send={send.id}>
       <div className="sd-card__h">
         <b className="sd-card__job">{send.job}</b>
-        <span className={`rz-badge rz-badge--sm${bad ? ' rz-badge--danger' : send.state === 'running' || send.state === 'done' ? ' rz-badge--ok' : ''}`}>{stateWord(send.state)}</span>
+        <span className={`rz-badge rz-badge--sm${bad ? ' rz-badge--danger' : send.state === 'running' || send.state === 'done' ? ' rz-badge--ok' : ''}`}>{send.stopping ? 'Stopping' : stateWord(send.state)}</span>
         <span className="rz-faint sd-card__where">{send.label}{send.per_hour != null ? ` · ${perHour(send.per_hour)}` : ''}</span>
         <span className="grow" />
         <button type="button" className="rz-btn rz-btn--ghost rz-btn--sm" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? 'Less' : 'Steps'}</button>
       </div>
-      <ul className="sd-steps">{(open ? send.steps : now ? [now] : []).map((x) => <StepRow key={x.key} s={x} />)}</ul>
-      {send.error && <p className="sd-err" role="alert"><I.Error className="rz-icon" aria-hidden />{send.error}</p>}
+      <ul className="sd-steps">{(open ? send.steps : now && !off ? [now] : []).map((x) => <StepRow key={x.key} s={x} />)}</ul>
+      {send.stopping && <p className="sd-small" role="status">The run saves and stops. Then its files come to this PC, and the machine ends.</p>}
+      {send.error && !(off && send.result) && <p className="sd-err" role="alert"><I.Error className="rz-icon" aria-hidden />{send.error}</p>}
       {send.warnings.length > 0 && <ul className="sd-warn">{send.warnings.map((w, i) => <li key={i}><I.Warn className="rz-icon" aria-hidden />{w}</li>)}</ul>}
       {send.result && <p className="rz-faint sd-small">{send.result}</p>}
       <div className="sd-acts">
@@ -82,7 +84,8 @@ export function SaladSendCard({ send, onChanged }: { send: SaladSend; onChanged:
 
 const toneClass = { ok: ' rz-badge--ok', warn: ' rz-badge--warn', danger: ' rz-badge--danger', '': '' }
 
-export function SaladMachineCard({ m, local, portal, onChanged }: { m: SaladMachine; local: boolean; portal: string; onChanged: () => void }) {
+/** `canStopRun`: its send has the button that brings the files first. */
+export function SaladMachineCard({ m, canStopRun, local, portal, onChanged }: { m: SaladMachine; canStopRun: boolean; local: boolean; portal: string; onChanged: () => void }) {
   const [ask, setAsk] = useState<'stop' | 'limit' | 'forget' | null>(null)
   const { busy, act } = useAct(onChanged, () => setAsk(null))
   const close = () => setAsk(null)
@@ -98,24 +101,24 @@ export function SaladMachineCard({ m, local, portal, onChanged }: { m: SaladMach
       </header>
       <p className="gp-meta rz-tnum">{machineMoney(m)}</p>
       {!m.ours && <p className="rz-muted gp-small">This app has no record of it: it was made by hand, or by this app on another PC. It has no spending limit here.</p>}
-      {m.alert && <p className="gp-err" role="alert"><I.Error className="rz-icon" aria-hidden /><span>{m.alert} <a href={portal} target="_blank" rel="noopener noreferrer">Open the Portal</a></span></p>}
+      {m.alert && <p className="gp-err" role="alert"><I.Error className="rz-icon" aria-hidden /><span>{m.alert} <a className="rz-link" href={portal} target="_blank" rel="noopener noreferrer">Open the Portal</a></span></p>}
       {m.message && <p className="rz-muted gp-small">{m.message}</p>}
       {ends && <p className="rz-muted gp-small">{ends}</p>}
       <div className="sd-acts">
         {menu.stop && <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" disabled={busy} onClick={() => setAsk('stop')}><I.Stop className="rz-icon" aria-hidden />Stop the machine</button>}
         {menu.limit && <button type="button" className="rz-btn rz-btn--ghost rz-btn--sm" disabled={busy || menu.limit.disabled} title={menu.limit.reason || undefined} onClick={() => setAsk('limit')}>Change the limit</button>}
-        {menu.forget && <button type="button" className="rz-btn rz-btn--ghost rz-btn--sm" disabled={busy || menu.forget.disabled} title={menu.forget.reason || undefined} onClick={() => setAsk('forget')}>Leave it alone</button>}
+        {menu.forget && <button type="button" className="rz-btn rz-btn--ghost rz-btn--sm" disabled={busy || menu.forget.disabled} title={menu.forget.reason || undefined} onClick={() => setAsk('forget')}>Remove from this list</button>}
       </div>
       {why && <p className="rz-faint gp-small">{why}</p>}
       {ask === 'stop' && (
-        <Ask title={`Stop the machine ${m.label}?`} desc={`It ends at once, and its disk is deleted. What is not on this PC yet is lost.${m.job ? ` To keep the files of ${m.job}, use Stop the run instead.` : ''}`} keep="Keep it running" act="Stop it now" busy={busy} onClose={close}
+        <Ask title={`Stop the machine ${m.label}?`} desc={`It ends at once, and its disk is deleted. What is not on this PC yet is lost.${m.job && canStopRun ? ` To keep the files of ${m.job}, use Stop the run instead.` : ''}`} keep="Keep it running" act="Stop it now" busy={busy} onClose={close}
           onAct={() => void act(() => saladCalls.stopMachine(m), 'SaladCloud was asked to end the machine. It is watched until it has ended.')} />
       )}
       {ask === 'limit' && <LimitDialog m={m} busy={busy} onClose={close} onSave={(d) => void act(() => saladCalls.setLimit(m, d), 'The new spending limit is saved.')} />}
       {ask === 'forget' && (
-        <Ask title={`Leave ${m.label} alone?`} desc="This app cannot see the machine any more, so it cannot stop it. It may still cost money. Look in the SaladCloud Portal and stop it there first; then it only leaves this list." keep="Not yet" act="I have checked it" busy={busy} onClose={close}
+        <Ask title={`Remove ${m.label} from this list?`} desc="This app cannot see the machine any more, so it cannot stop it. It may still cost money. Look in the SaladCloud Portal and stop it there first. Then remove it here." keep="Not yet" act="Remove from this list" busy={busy} onClose={close}
           onAct={() => void act(() => saladCalls.forget(m), 'This app does not look after that machine any more.')}>
-          <p className="gp-small"><a href={portal} target="_blank" rel="noopener noreferrer">Open the SaladCloud Portal</a></p>
+          <p className="gp-small"><a className="rz-link" href={portal} target="_blank" rel="noopener noreferrer">Open the SaladCloud Portal</a></p>
         </Ask>
       )}
     </article>
@@ -124,7 +127,7 @@ export function SaladMachineCard({ m, local, portal, onChanged }: { m: SaladMach
 
 function LimitDialog({ m, busy, onSave, onClose }: { m: SaladMachine; busy: boolean; onSave: (dollars: number) => void; onClose: () => void }) {
   const [text, setText] = useState(m.limit == null ? '' : String(m.limit))
-  const d = typed(text)
+  const d = money(text)
   const spent = m.spent ?? 0
   const why = d == null ? 'Type an amount in dollars.' : d <= spent ? `It must be more than the ${usd(spent)} spent so far.` : d > 1000 ? 'It can be $1000 at most.' : ''
   return (
@@ -139,7 +142,7 @@ function LimitDialog({ m, busy, onSave, onClose }: { m: SaladMachine; busy: bool
     >
       <div className="gp-dlg">
         <label className="gp-f"><span>New limit in dollars, for the whole run</span>
-          <input className="rz-input gp-num" data-autofocus inputMode="decimal" aria-label="New spending limit in dollars" value={text} onChange={(e) => setText(e.target.value)} />
+          <input className="rz-input gp-num" data-autofocus inputMode="decimal" aria-label="New spending limit in dollars" value={text} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && d != null && !why && !busy) onSave(d) }} />
         </label>
         <p className="gp-small rz-muted" role="status">{why || (m.price ? `${usd(spent)} is spent. The rest pays for about ${hoursText(((d as number) - spent) / m.price)} at ${perHour(m.price)}.` : '')}</p>
       </div>

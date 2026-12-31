@@ -59,7 +59,12 @@ export function SaladSettings() {
   })
   const save = () => act(async () => {
     setSaid(null)
-    const now = await saladCalls.saveAccount(typed.organization.trim(), typed.project.trim())
+    let now: SaladAccount
+    try {
+      now = await saladCalls.saveAccount(typed.organization.trim(), typed.project.trim())
+    } catch (e) {
+      throw new Error(`${errorText(e).replace(/\.?$/, '.')} Nothing was saved.`)
+    }
     setA(now)
     setNames(null)
     toast('The organization and the project are saved.')
@@ -89,13 +94,14 @@ export function SaladSettings() {
       <div className="st-body">
         {error && <p className="st-err" role="alert"><I.Error className="rz-icon" aria-hidden />{error}</p>}
         {!a && !error && <p className="rz-muted">Loading.</p>}
+        {!a && error && <button type="button" className="rz-btn rz-btn--secondary" onClick={() => void load()}>Try again</button>}
         {a && (
           <>
             {!a.local && <p className="st-off"><I.Info className="rz-icon" aria-hidden />{LOCAL_REASON.replace(/\.$/, '')}</p>}
             {key && <KeyRow def={{ id: 'salad', label: 'SaladCloud API key' }} st={key} onChanged={() => void changed()} removeNote={REMOVE_NOTE} />}
             {field('organization', 'Organization')}
             {field('project', 'Project')}
-            <p className="cv-hint">Both names are in the address of your project in <a href={a.portal} target="_blank" rel="noopener noreferrer">the SaladCloud Portal</a>: organizations/NAME/projects/NAME. The API key is there too, under your user name, API Access.</p>
+            <p className="cv-hint">Both names are in the address of your project in <a className="rz-link" href={a.portal} target="_blank" rel="noopener noreferrer">the SaladCloud Portal</a>: organizations/NAME/projects/NAME. The API key is there too, under your user name, API Access.</p>
             <div className="fv-btns">
               <button type="button" className="rz-btn rz-btn--secondary" disabled={off || unchanged || !typed.organization.trim() || !typed.project.trim()} onClick={() => void save()}>Save the names</button>
               <button type="button" className="rz-btn rz-btn--secondary" disabled={off || !a.ready} title={a.ready ? undefined : 'Set the key, the organization and the project first'} onClick={() => void act(check)}>Check the connection</button>
@@ -105,7 +111,7 @@ export function SaladSettings() {
             <p className="cv-hint">SaladCloud lets this PC into a machine only with its ssh key. Copy the public key, then in the Portal open your user name, SSH Keys, and paste it there. An account has one ssh key: a new one replaces the old one.</p>
             {ssh && (
               <>
-                <textarea className="rz-input sl-ssh" readOnly rows={3} aria-label="Public ssh key of this PC" value={ssh} onFocus={(e) => e.target.select()} />
+                <textarea className="rz-input sl-ssh" readOnly rows={3} aria-label="Public ssh key of this PC" value={ssh} autoFocus onFocus={(e) => e.target.select()} />
                 <button type="button" className="rz-btn rz-btn--secondary" onClick={() => void copy()}><I.Copy className="rz-icon" aria-hidden />Copy the ssh key</button>
               </>
             )}

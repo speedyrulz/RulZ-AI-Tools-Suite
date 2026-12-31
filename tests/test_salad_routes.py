@@ -346,6 +346,13 @@ def test_a_press_that_is_repeated_orders_nothing_more(a, tmp_path, monkeypatch):
     assert len(b.w.cloud.groups) == len(b.w.mgr.sends()) == 1
 
 
+def test_a_send_says_where_to_follow_it_and_a_second_one_of_its_name_waits(a):
+    assert "GPUs page" in a.press(a.preview())["message"]
+    said = a.press(a.preview(), 2, status=409)["message"]
+    assert "A run called t1 is already on its way." in said and "another name" in said and "queue" not in said
+    assert len(a.w.cloud.groups) == 1
+
+
 @pytest.mark.parametrize("sent", [True, False])
 def test_a_press_that_was_cut_short_never_orders_a_second_time(a, tmp_path, monkeypatch, sent):
     """The program ends before the answer: with the send saved it is found, without it nobody can tell."""
@@ -483,10 +490,12 @@ def test_cancel_before_the_run_ends_the_machine(a):
 def test_stopping_the_run_brings_its_files_here_first(a):
     sid = a.training()
     s = a.call("GET", f"/sends/{sid}")["send"]
-    assert s["actions"] == {"cancel": False, "stop": True, "dismiss": False}
+    assert s["stopping"] is False and s["actions"] == {"cancel": False, "stop": True, "dismiss": False}
     a.call("POST", f"/sends/{sid}/stop", {}, status=400)
     a.call("POST", f"/sends/{sid}/stop", {"confirm": True}, client=a.far)
     assert ("stop", "--job", "t1") in a.w.m.calls
+    s = a.call("GET", f"/sends/{sid}")["send"]  # (and it says so until the run has ended)
+    assert s["stopping"] is True and s["actions"] == {"cancel": False, "stop": False, "dismiss": False}
     a.w.finish_runs()
     assert a.w.run_out(sid)["state"] == "done" and a.w.here("t1/extra.bin").exists() and a.w.cleared()
 
@@ -535,6 +544,8 @@ def test_a_machine_that_does_not_answer_a_stop_is_said(a):
     a.w.m.down = True
     got = a.call("POST", f"/sends/{sid}/stop", {"confirm": True}, status=409)
     assert "Stop the machine" in got["message"]
+    s = a.call("GET", f"/sends/{sid}")["send"]
+    assert s["stopping"] is False and s["actions"]["stop"]  # (so that it can be asked again)
 
 
 def test_a_send_that_is_not_there(a):

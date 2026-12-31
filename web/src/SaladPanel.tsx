@@ -42,7 +42,7 @@ export function SaladPanel() {
     <>
       {a && !a.ready && (
         <p className="gp-note gp-note--warn"><I.Warn className="rz-icon" aria-hidden />
-          <span>SaladCloud is not set up yet. Add the API key, the organization and the project under <AppLink href={SETTINGS_HREF}>Settings, SaladCloud</AppLink>{local ? '' : ', in a browser on this PC'}.</span>
+          <span>SaladCloud is not set up yet. Add the API key, the organization and the project under <AppLink className="rz-link" href={SETTINGS_HREF}>Settings, SaladCloud</AppLink>{local ? '' : ', in a browser on this PC'}.</span>
         </p>
       )}
       {error && <p className="gp-err" role="alert"><I.Error className="rz-icon" aria-hidden />{error}</p>}
@@ -52,12 +52,13 @@ export function SaladPanel() {
           <span><b>{a.open}</b> <span className="rz-muted">{a.open === 1 ? 'machine open' : 'machines open'}</span></span>
           <span className="rz-muted">{a.per_hour ? `billing ${perHour(a.per_hour)}` : 'nothing is billed now'}</span>
           <span className="grow" />
-          <button type="button" className="rz-btn rz-btn--ghost rz-btn--sm" disabled={busy || !a.ready} title="Also shows machines that this app has no record of" onClick={() => void look()}><I.RotateCcw className="rz-icon" aria-hidden />Look on SaladCloud</button>
+          <button type="button" className="rz-btn rz-btn--ghost rz-btn--sm" disabled={busy || !a.ready} title="Asks SaladCloud for machines that this app has no record of" onClick={() => void look()}><I.RotateCcw className="rz-icon" aria-hidden />Look for other machines</button>
         </div>
       )}
       {sends.data && !sends.data.runs_here && rows.length > 0 && (
         <p className="gp-note"><I.Info className="rz-icon" aria-hidden /><span>Another window of RulZ AI Trainer on this PC looks after the sends. Keep that one open.</span></p>
       )}
+      {seen && !others.length && <p className="gp-note" role="status"><I.Info className="rz-icon" aria-hidden /><span>No other machine with RulZ AI Trainer is in your SaladCloud project.</span></p>}
       {rows.length > 0 && (
         <section className="gp-sd" aria-label="Sends to SaladCloud">
           <h2 className="gp-sub">Sends</h2>
@@ -65,15 +66,15 @@ export function SaladPanel() {
         </section>
       )}
       {open.length > 0 && (
-        <section aria-label="SaladCloud machines">
+        <section className="sl-machines" aria-label="SaladCloud machines">
           <h2 className="gp-sub">Machines</h2>
-          <div className="gp-grid">{open.map((m) => <SaladMachineCard key={machineKey(m)} m={m} local={local} portal={a?.portal ?? ''} onChanged={again} />)}</div>
+          <div className="gp-grid">{open.map((m) => <SaladMachineCard key={machineKey(m)} m={m} canStopRun={rows.some((x) => x.id === m.send && x.actions.stop)} local={local} portal={a?.portal ?? ''} onChanged={again} />)}</div>
         </section>
       )}
-      {own.loaded && open.length === 0 && <p className="gp-note"><I.Info className="rz-icon" aria-hidden /><span>No SaladCloud machine is open. One is ordered for each run that you send from the Train page, and it ends with that run.</span></p>}
+      {own.data && open.length === 0 && <p className="gp-note"><I.Info className="rz-icon" aria-hidden /><span>No SaladCloud machine is open. One is ordered for each run that you send from the Train page, and it ends with that run.</span></p>}
       {over.length > 0 && (
         <details className="gp-sd"><summary>{over.length} {over.length === 1 ? 'machine has' : 'machines have'} ended</summary>
-          <div className="gp-grid">{over.map((m) => <SaladMachineCard key={machineKey(m)} m={m} local={local} portal={a?.portal ?? ''} onChanged={again} />)}</div>
+          <div className="gp-grid">{over.map((m) => <SaladMachineCard key={machineKey(m)} m={m} canStopRun={rows.some((x) => x.id === m.send && x.actions.stop)} local={local} portal={a?.portal ?? ''} onChanged={again} />)}</div>
         </details>
       )}
     </>

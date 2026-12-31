@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { LOCAL_REASON } from './gpusModel'
 import { big, gpu, saladMachine, saladPreview, saladSend, small } from './saladFixtures'
 import {
-  firstForm, firstChoice, gpuRows, limitsOf, machineLook, machineMenu, machineMoney, orderOf, orderPrice, orderProblem, paysFor, postSaladSend, readCountries, saladBlocked, saladResult, sendBodyOf, truths, whenEnds, type OrderForm
+  firstForm, firstChoice, gpuRows, limitsOf, machineLook, machineMenu, machineMoney, orderOf, orderPrice, orderProblem, paysFor, postSaladSend, readCountries, saladBlocked, saladResult, sendBodyOf, tooSmall, truths, whenEnds, type OrderForm
 } from './saladModel'
 import { pressKeys } from './useGpus'
 
@@ -93,6 +93,24 @@ describe('sending', () => {
     expect(saladBlocked(p, c, form(), true)).toBe('')
     expect(saladBlocked(saladPreview({ gpus: [], gpus_message: 'SaladCloud did not answer.' }), c, form(), true)).toBe('SaladCloud did not answer.')
   })
+  it('reads a limit with the dollar sign, and says what a limit must be', () => {
+    const p = saladPreview()
+    expect(orderProblem(form({ dollars: ' $5 ' }), p.gpus)).toBe('')
+    expect(orderOf(form({ dollars: '$5' }), p.gpus).dollars).toBe(5)
+    expect(paysFor('$5', 0.25)).toBe('Pays for about 20.0 h at $0.250/h.')
+    expect(orderProblem(form({ dollars: 'five' }), p.gpus)).toBe('Type a spending limit in dollars, as a number such as 5.')
+  })
+  it('says again before the send that a chosen GPU is too small', () => {
+    const p = saladPreview()
+    const small = p.gpus.map((g) => ({ ...g, fit: { level: 'no' as const, text: 'Needs 20 GB.' } }))
+    expect(tooSmall(form(), p.gpus)).toBe('')
+    expect(tooSmall(form(), small)).toBe(`${small.find((g) => g.id === form().gpus[0])!.name} is too small for this run. It would probably stop with a memory error, and that time is paid too.`)
+    expect(tooSmall(form({ gpus: [] }), small)).toBe('')
+  })
+  it('one hour is one hour', () => {
+    expect(truths('1').join(' ')).toContain('after about 1 hour,')
+    expect(truths('8').join(' ')).toContain('after about 8 hours,')
+  })
   it('sends the plan it showed, the order and what was confirmed', () => {
     const p = saladPreview()
     const c = { ...firstChoice(p), confirmUploads: true }
@@ -137,7 +155,8 @@ describe('a machine', () => {
     const look = (o: Parameters<typeof saladMachine>[0]) => machineLook(saladMachine(o))
     expect(look({})).toEqual({ label: 'Running', tone: 'ok' })
     expect(look({ state: 'preparing', on: false })).toEqual({ label: 'Preparing (not billed)', tone: '' }) // (the accent is red: it would look like a fault)
-    expect(look({ state: 'starting', on: false })).toEqual({ label: 'Looking for a machine (not billed)', tone: '' })
+    expect(look({ state: 'starting', on: false })).toEqual({ label: 'Starting (not billed)', tone: '' })
+    expect(look({ state: 'loading', on: false })).toEqual({ label: 'Starting (not billed)', tone: '' }) // (a machine without a record here)
     expect(look({ state: 'stopping' })).toEqual({ label: 'Stopping', tone: 'warn' })
     expect(look({ state: 'stopped', open: false, on: false })).toEqual({ label: 'Ended', tone: '' })
     expect(look({ alert: 'It is still running.' })).toMatchObject({ tone: 'danger' })
