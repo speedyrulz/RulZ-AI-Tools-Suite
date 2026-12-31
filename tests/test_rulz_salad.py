@@ -154,6 +154,34 @@ def test_missing_variables_are_named():
         salad.make_api({"SALAD_API_KEY": KEY})
 
 
+def test_the_account_is_read_from_the_files_that_settings_saves(tmp_path):
+    env = {"RULZ_SALAD_HOME": "no matter"}
+    with pytest.raises(salad.SaladError, match="SALAD_API_KEY, SALAD_ORGANIZATION, SALAD_PROJECT"):
+        salad.settings(env, tmp_path)
+    salad.save_account("org", "proj", tmp_path)
+    with pytest.raises(salad.SaladError, match="missing: SALAD_API_KEY[^,]*$"):
+        salad.settings(env, tmp_path)
+    salad.key_file(tmp_path).write_text("from-file\n")
+    assert salad.settings(env, tmp_path) == ["from-file", "org", "proj"]
+    assert salad.settings({**env, "SALAD_PROJECT": " other "}, tmp_path) == ["from-file", "org", "other"]
+    assert not [f for f in tmp_path.iterdir() if f.name not in ("account.json", "api_key")]
+
+
+@pytest.mark.parametrize("text", ["", "[]", "{", '{"organization": 5, "project": null}'])
+def test_a_broken_account_file_is_no_account(tmp_path, text):
+    salad.account_file(tmp_path).write_text(text)
+    with pytest.raises(salad.SaladError, match="SALAD_ORGANIZATION, SALAD_PROJECT"):
+        salad.settings({}, tmp_path)
+
+
+@pytest.mark.parametrize("name", ["", "Org", "o", "a/b", "a" * 64, "-ab", "a b", "..", "org\n"])
+def test_a_name_that_saladcloud_cannot_have_is_not_saved(tmp_path, name):
+    for pair in ((name, "proj"), ("org", name)):
+        with pytest.raises(salad.SaladError, match="address in the Portal"):
+            salad.save_account(*pair, tmp_path)
+    assert not salad.account_file(tmp_path).exists()
+
+
 def test_the_price_is_the_highest_that_may_be_paid_or_unknown():
     cloud = Cloud()
     more = [*cloud.classes, {"id": "g-2", "name": "RTX 4090", "prices": [{"priority": "high", "price": "$0.35"}]}]

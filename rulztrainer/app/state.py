@@ -141,6 +141,8 @@ class Hooks:
     vast: Any = None
     # sendroutes.from_services(vastui.SERVICES, vastui.WATCH, version): Send to vast.ai from Train (sendroutes.py)
     send: Any = None
+    # saladroutes.from_services(...): SaladCloud. None (not switched on, an instance, tests): there are no such routes.
+    salad: Any = None
     # rulztrainer.sendto.SendTo (webui.SENDTO): Send to (docs/send-to-contract.md), the inbox of folders the launcher
     # handed over and the send of a LoRA to RulZ Render. None (a vast.ai instance, Linux, tests, the demo): no Send to.
     sendto: Any = None
@@ -169,7 +171,8 @@ class Hooks:
     help_dir: Any = None  # the help content's folder (helproutes.py; None: rulztrainer/app/help)
     # {"hf" | "civitai" | "vast": a store with status(), save(value), clear()} (keystores.py): webui gives the real
     # ones (keystores.real_stores), tests and scripts/demo_runs.py fakes or stores in a temporary home. None, or a name
-    # left out: that key's PUT / DELETE answer 503 and its status reads as not available.
+    # left out: that key's PUT / DELETE answer 503 and its status reads as not available. ("salad": SaladCloud's; without
+    # it there is no such key at all.)
     key_stores: dict | None = None
 
 
@@ -370,6 +373,6 @@ def gpus_topic(hooks: Hooks) -> dict:
 
 
 def full_state(hooks: Hooks, run_id: Callable[[Any], str | None], local: bool) -> dict:
-    """GET /api/v1/state: every field always there (null when unknown)."""
+    """GET /api/v1/state: every field always there (null when unknown), but "salad" only where SaladCloud is switched on."""
     return {"version": hooks.version, "local": bool(local), "instance": _safe(lambda: instance_view(hooks), None),
-            **current_topic(hooks, run_id), **machine_topic(hooks)}
+            **current_topic(hooks, run_id), **machine_topic(hooks), **({"salad": True} if hooks.salad is not None else {})}

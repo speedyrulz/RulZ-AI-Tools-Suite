@@ -33,7 +33,7 @@ from starlette.websockets import WebSocket
 from .answers import JSONResponse
 from . import (blind, cardroutes, colabroutes, compareroutes, drivelibroutes, driveroutes, fleetroutes, helproutes,
                keyroutes, linkroutes, live, modelroutes, remoterun, runactions, runroutes, runview, schema, scoreroutes,
-               security, sendroutes, state, testroutes, trainroutes, vastroutes)
+               saladroutes, security, sendroutes, state, testroutes, trainroutes, vastroutes)
 from .draft import MAX_BODY, Draft
 from .runlist import RunLister
 from .runs import Resolver, contained, split_id
@@ -459,6 +459,7 @@ def mount(app, hooks: Hooks, dist_dir: Path | None = None, tailscale_url: str | 
     fleetroutes.register(api, ui, json_body=json_body, no_store=NO_STORE)
     vastroutes.register(api, ui, json_body=json_body, no_store=NO_STORE)
     sendroutes.register(api, ui, json_body=json_body, no_store=NO_STORE)  # (after vastroutes: its offer cache)
+    saladroutes.register(api, ui, json_body=json_body, no_store=NO_STORE)  # SaladCloud, only where it is switched on
     colabroutes.register(api, ui, json_body=json_body, no_store=NO_STORE)  # a run packed for Google Colab
     datasetroutes.register(api, ui, json_body=json_body, send_file=send_file, no_store=NO_STORE)  # phase 5
     helproutes.register(api, ui, no_store=NO_STORE)  # phase 7: help topics, setting texts, the search index

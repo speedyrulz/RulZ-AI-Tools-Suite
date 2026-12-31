@@ -1,5 +1,5 @@
 """The keys on the new UI's Settings page (phase 7, docs/new-ui-contract.md "Phase 7"): the Hugging Face token, the
-Civitai token and the vast.ai API key, each through its store (keystores.py; Hooks.key_stores, never built here).
+Civitai token and the vast.ai API key (and "salad", SaladCloud's, only where there is a store for it), each through its store (keystores.py; Hooks.key_stores, never built here).
 api.mount calls register() before its catch-all.
 
 - GET /settings/keys: {"keys": {"hf" | "civitai" | "vast": {"set", "from", "line", "local", "available"}}}, from any
@@ -38,10 +38,6 @@ INSTANCE_REFUSAL = ("Keys are not changed on a vast.ai instance's page (it is re
                     "change them in the RulZ AI Trainer on your own PC.")
 
 
-def unknown_key() -> ApiError:
-    return ApiError(404, "not_found", f"No such key (one of {', '.join(NAMES)}).")
-
-
 def check_value(value) -> str:
     """The trimmed value; ApiError 400 (a fixed text, never the value) for one that cannot be a key."""
     if not isinstance(value, str):
@@ -60,6 +56,10 @@ def check_value(value) -> str:
 
 def register(api, ui, *, json_body, no_store: dict) -> None:
     hooks = ui.hooks
+    names = NAMES + (("salad",) if "salad" in (getattr(hooks, "key_stores", None) or {}) else ())
+
+    def unknown_key() -> ApiError:
+        return ApiError(404, "not_found", f"No such key (one of {', '.join(names)}).")
 
     def reply(data, status: int = 200) -> Response:
         return JSONResponse(data, status_code=status, headers=no_store)
@@ -73,7 +73,7 @@ def register(api, ui, *, json_body, no_store: dict) -> None:
             raise ApiError(403, "instance", INSTANCE_REFUSAL)
 
     def store_of(name: str):
-        if name not in NAMES:
+        if name not in names:
             raise unknown_key()
         stores = getattr(hooks, "key_stores", None) or {}
         store = stores.get(name)
@@ -115,16 +115,16 @@ def register(api, ui, *, json_body, no_store: dict) -> None:
     @api.get(PATH)
     def api_keys(request: Request) -> Response:
         local = is_local_viewer(request) and not on_instance()
-        return reply({"keys": {n: {**status_of(n), "local": local} for n in NAMES}})
+        return reply({"keys": {n: {**status_of(n), "local": local} for n in names}})
 
-    for name in NAMES:
+    for name in names:
         register_local_only("PUT", f"/api/v1{PATH}/{name}")
         register_local_only("DELETE", f"/api/v1{PATH}/{name}")
 
     @api.put(PATH + "/{name}", dependencies=[Depends(local_only), Depends(not_on_instance)])
     def api_key_put(name: str, body=Depends(key_body)) -> Response:
         """{"token"}: save the key on this PC. {"message", "key", "set", "from", "line", "available"}."""
-        if name not in NAMES:
+        if name not in names:
             raise unknown_key()
         if not isinstance(body, dict) or set(body) != {"token"}:
             raise ApiError(400, "bad_request", BODY)

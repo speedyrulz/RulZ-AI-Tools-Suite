@@ -22,6 +22,7 @@ import hashlib
 import http.client
 import json
 import logging
+import math
 import os
 import re
 import subprocess
@@ -43,8 +44,9 @@ from rulztrainer.train_queue import QueueLock
 log = logging.getLogger(__name__)
 
 IMAGE = f"ghcr.io/speedyrulz/rulz-trainer-salad:{__version__}"
-PORTAL = "https://portal.salad.com"
+PORTAL = "the SaladCloud Portal (portal.salad.com)"  # (without https: texts lose every web address on their way)
 PRIORITIES = ("high", "medium", "low", "batch")
+OTHER_MAKERS = re.compile(r"\b(AMD|Radeon|Instinct|RX ?\d{3,4}|MI ?\d{2,3}X?|Intel|Arc)\b", re.I)  # (the image has CUDA only)
 WANTS = ("run", "stop", "gone")
 ENDED = ("stopped", "gone")  # states in which a rental costs nothing and is left alone
 STOPPED = ("stopped", "succeeded", "failed")  # what SaladCloud calls a group without machines
@@ -118,7 +120,16 @@ class Api(rulz_salad.Api):
     def gpu_classes(self) -> list[dict]:
         return self._rows(f"{self.org}/gpu-classes", "items")
 
-    def change(self, method: str, path: str, body=None) -> None:
+    def free(self, wanted: dict) -> dict:
+        """How many machines SaladCloud counts for these GPUs and needs, by priority. (To be asked once in a while.)"""
+        try:
+            said = json.loads(self.change("POST", f"{self.org}/availability/sce-gpu-availability", wanted))
+        except ValueError:
+            raise MarketError("SaladCloud gave an answer that this app cannot read.", "network") from None
+        found = {p: num(dict_of(said).get(f"available_gpu_{p}")) for p in PRIORITIES}
+        return {p: int(n) for p, n in found.items() if n is not None and n >= 0}
+
+    def change(self, method: str, path: str, body=None) -> bytes:
         """Sent once: the caller reads what became of it. MarketError `definite`: SaladCloud refused it."""
         kind = "application/merge-patch+json" if method == "PATCH" else "application/json"
         request = urllib.request.Request(
@@ -134,7 +145,7 @@ class Api(rulz_salad.Api):
         )
         try:
             with self.open(request, timeout=30) as reply:
-                reply.read()
+                return reply.read()
         except urllib.error.HTTPError as e:
             raise MarketError(
                 f"SaladCloud answered HTTP {e.code}{self._why(e)}",
@@ -208,12 +219,32 @@ def _whole(raw: dict, name: str, default: int, low: int, high: int, what: str) -
     return int(value)
 
 
+def trains(gpu: dict) -> bool:
+    """Whether the image can train on this GPU class: one NVIDIA card. (Nothing but the name tells the maker.)"""
+    name = str(gpu.get("name") or "")
+    return bool(name) and (num(gpu.get("gpu_count")) or 1) == 1 and not OTHER_MAKERS.search(name)
+
+
+def limits(gpus: list[dict]) -> dict:
+    """{"cpu", "ram_gb", "disk_gb": [least, most]} that can be ordered with every one of these GPU classes."""
+    out = {}
+    for name, field, unit, low, high in (
+        ("cpu", "vcpu", 1, 1, 16),
+        ("ram_gb", "ram", 1024, 4, 60),
+        ("disk_gb", "storage", GB, 20, 250),
+    ):
+        least = [math.ceil((num(g.get(f"min_{field}")) or 0) / unit) for g in gpus]
+        most = [int((num(g.get(f"max_{field}")) or 0) / unit) or high for g in gpus]
+        out[name] = [max([low, *least]), min([high, *most])]
+    return out
+
+
 def clean_spec(raw: dict, classes: list[dict]) -> dict:
     """The order in the one form that is kept, checked against the GPU classes that SaladCloud lists now."""
-    known = {g.get("id"): g for g in classes}
+    known = {g.get("id"): g for g in classes if trains(g)}
     gpus = raw.get("gpus")
     if not isinstance(gpus, list) or not gpus or not all(isinstance(g, str) and g in known for g in gpus):
-        _refuse("Choose a GPU that SaladCloud lists.")
+        _refuse("Choose a GPU that SaladCloud lists and that this app can train on.")
     if raw.get("priority", "high") not in PRIORITIES:
         _refuse(f"The priority must be one of {', '.join(PRIORITIES)}.")
     countries = raw.get("countries") or []
@@ -221,13 +252,20 @@ def clean_spec(raw: dict, classes: list[dict]) -> dict:
         isinstance(c, str) and re.fullmatch(r"[a-zA-Z]{2}", c) for c in countries
     ):
         _refuse("A country is given by its two letters, such as us or de.")
-    most_ram = min([60] + [int(known[g]["max_ram"]) // 1024 for g in gpus if num(known[g].get("max_ram"))])
+    allowed = limits([known[g] for g in gpus])
+    if any(low > high for low, high in allowed.values()):
+        _refuse("These GPUs do not go together: SaladCloud has no size of machine that all of them allow.")
+
+    def size(name: str, usual: int, what: str) -> int:
+        low, high = allowed[name]
+        return _whole(raw, name, min(max(usual, low), high), low, high, what)
+
     return {
         "gpus": sorted(set(gpus)),
         "priority": raw.get("priority", "high"),
-        "cpu": _whole(raw, "cpu", 4, 1, 16, "number of CPUs"),
-        "ram_gb": _whole(raw, "ram_gb", min(24, most_ram), 4, most_ram, "RAM in GB"),
-        "disk_gb": _whole(raw, "disk_gb", 50, 20, 250, "disk in GB"),
+        "cpu": size("cpu", 4, "number of CPUs"),
+        "ram_gb": size("ram_gb", 24, "RAM in GB"),
+        "disk_gb": size("disk_gb", 50, "disk in GB"),
         "countries": sorted({c.lower() for c in countries}),
     }
 
@@ -476,8 +514,9 @@ class SaladMarket:
         """A record keeps its organization and project: other settings later must not make a running group look gone."""
         base = self.api
         if base is None:
-            key, organization, project = rulz_salad.settings()
-            base = Api(key, organization, project, sleep=self.sleep, wall=self.now)
+            key = rulz_salad.known(home=self.home)["SALAD_API_KEY"][0]
+            account = [key, *place] if key and place else rulz_salad.settings(home=self.home)
+            base = Api(*account, sleep=self.sleep, wall=self.now)
         place = tuple(place or base.place)
         if place == base.place and base is self.api:
             return base
@@ -494,6 +533,62 @@ class SaladMarket:
 
     # -------- the order
 
+    def _quota(self, api: Api) -> tuple[float | None, float | None]:
+        """(how many machines the organization may have, how many it has). SaladError when the project cannot be read: its list
+        is what later says that a group is gone."""
+        quota = dict_of(api.get(f"{api.org}/quotas").get("container_groups_quotas"))
+        api.list()
+        return num(quota.get("container_replicas_quota")), num(quota.get("container_replicas_used"))
+
+    def check(self) -> dict:
+        """Whether the key, the organization and the project are right: {"most", "used"} machines of the organization."""
+        try:
+            most, used = self._quota(self._api())
+        except SaladError as e:
+            raise MarketError(str(e), "network") from None
+        return {"most": most, "used": used}
+
+    def gpus(self) -> list[dict]:
+        """The GPUs to choose from, as SaladCloud lists them now."""
+        try:
+            classes = self._api().gpu_classes()
+        except SaladError as e:
+            raise MarketError(str(e), "network") from None
+        out = []
+        for gpu in filter(trains, classes):
+            vram = re.search(r"\((\d+) ?GB\)", str(gpu["name"]))
+            prices = {
+                p: price_of({"priority": p, "container": {"resources": {"gpu_classes": [gpu.get("id")]}}}, [gpu])[1]
+                for p in PRIORITIES
+            }
+            out.append(
+                {
+                    "id": gpu.get("id"),
+                    "name": str(gpu["name"]),
+                    "vram_gb": int(vram[1]) if vram else None,
+                    "type": gpu["gpu_class_type"] if isinstance(gpu.get("gpu_class_type"), str) else "",
+                    "high_demand": gpu.get("is_high_demand") is True,
+                    "prices": {p: price for p, price in prices.items() if price is not None},
+                    "limits": limits([gpu]),
+                }
+            )
+        return out
+
+    def free(self, order: dict) -> dict:
+        """{priority: how many machines are online for this order}. None at one priority does not mean that none will come."""
+        try:
+            api = self._api()
+            spec = clean_spec(order, api.gpu_classes())
+        except SaladError as e:
+            raise MarketError(str(e), "network") from None
+        wanted = {
+            "gpu_classes": spec["gpus"],
+            "cpu": spec["cpu"],
+            "memory": spec["ram_gb"] * 1024,
+            "storage_amount": spec["disk_gb"] * GB,
+        }
+        return api.free({**wanted, "country_codes": spec["countries"]} if spec["countries"] else wanted)
+
     def rent(self, order: dict, send_id: str | None = None, note: str = "") -> dict:
         """Order a machine: from a click that showed `price` (dollars per hour) and the limit `dollars`. The group is created
         now, which costs nothing; tick() starts it when its image is prepared, for that price at most. Returns the
@@ -504,8 +599,7 @@ class SaladMarket:
             classes = api.gpu_classes()
             spec = clean_spec(order, classes)
             now_price = current_price(spec, classes)
-            quota = dict_of(api.get(f"{api.org}/quotas").get("container_groups_quotas"))
-            api.list()  # (the project can be read: its list is what later says that a group is gone)
+            most, used = self._quota(api)
         except SaladError as e:
             raise MarketError(f"Nothing was ordered: {e}", "network", True) from None
         price, dollars = num(order.get("price")), num(order.get("dollars"))
@@ -522,7 +616,6 @@ class SaladMarket:
             _refuse(f"The spending limit must pay for at least {LEAST // 60} minutes (${price * LEAST / 3600:.2f}).")
         if window is None or not 0.5 <= window <= 72:
             _refuse("The time that the machine may go on without this PC must be from 0.5 to 72 hours.")
-        most, used = num(quota.get("container_replicas_quota")), num(quota.get("container_replicas_used"))
         if most is not None and used is not None and used >= most:
             _refuse(
                 f"SaladCloud allows this organization {int(most)} machines, and all are taken. Stopped groups count too: remove "
@@ -783,13 +876,19 @@ class SaladMarket:
             with contextlib.suppress(SaladError):
                 self._send_stop(self._api(rec["place"]), rec)
 
+    def _rests(self, rec: dict) -> bool:
+        return rec["state"] == "stopped" and rec["want"] != "gone" and not self._noted(rec)
+
+    def _needed(self, rec: dict) -> bool:
+        """Whether a rental still needs this app: until its machine is gone, its group is removed when that was asked for, and one
+        last look came later than SETTLE, however long the app was closed in between."""
+        return rec["state"] != "gone" and (not self._rests(rec) or (rec["seen"] or 0) < rec["stopped_at"] + SETTLE)
+
+    def needed(self) -> bool:
+        return any(self._needed(r) for r in self.rentals())
+
     def _due(self, rec: dict) -> bool:
-        if rec["state"] == "gone":
-            return False
-        if rec["state"] != "stopped" or rec["want"] == "gone" or self._noted(rec):
-            return True
-        # (the last look comes later than SETTLE, however long the app was closed in between)
-        return (rec["seen"] or 0) < rec["stopped_at"] + SETTLE and abs(self.now() - self._tried.get(rec["id"], 0)) >= 60
+        return self._needed(rec) and (not self._rests(rec) or abs(self.now() - self._tried.get(rec["id"], 0)) >= 60)
 
     def _advance(self, rid: str) -> None:
         rec = self._record(rid)

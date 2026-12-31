@@ -90,7 +90,8 @@ in the worker pool, not on the event loop).
 
 ### `GET /api/v1/state`
 
-What the frame needs (the rail's running card and disk line). Every field is always present (null when unknown).
+What the frame needs (the rail's running card and disk line). Every field is always present (null when unknown). One more,
+`"salad": true`, is there only while SaladCloud is switched on (`docs/saladcloud-plan.md`).
 
 ```json
 {
@@ -3855,7 +3856,9 @@ before the catch-all. The classic `webui.HELP` is untouched; the new help is new
 
 Three stores in `Hooks.key_stores` (`{"hf", "civitai", "vast"}`, each with `status()`, `save(value)`, `clear()`;
 `rulztrainer/app/keystores.py`): webui gives the real ones, tests and the demo their own. None of them contacts the
-network, touches git's credentials, or returns, logs or raises a value.
+network, touches git's credentials, or returns, logs or raises a value. While SaladCloud is switched on there is a fourth
+one, `salad` (`SALAD_API_KEY`, then `~/.rulz_salad/api_key`): it cannot be removed (409 `open`) while a machine there still
+needs the app. Without it, no answer below names it.
 
 | Key | Status read from (first found wins) | Save writes | Remove |
 |---|---|---|---|

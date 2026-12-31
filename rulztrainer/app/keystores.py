@@ -1,4 +1,4 @@
-"""The three keys the new UI's Settings page shows and changes on this PC (phase 7; keyroutes.py serves them): the
+"""The keys the new UI's Settings page shows and changes on this PC (phase 7; keyroutes.py serves them): the
 Hugging Face token, the Civitai token and the vast.ai API key. Each store has status(), save(value) and clear();
 webui.new_ui_hooks hands the real ones over (real_stores), tests and scripts/demo_runs.py fakes or these classes
 pointed at a temporary home. The API never builds one itself (Hooks.key_stores).
@@ -13,6 +13,8 @@ libraries that own them write them:
   environment win over the file, and cannot be removed here. huggingface_hub's other saved logins (stored_tokens, its
   `hf auth list`) are not touched.
 - Civitai: webui's own save and removal (modellink's ~/.rulztrainer/civitai_token.json); CIVITAI_TOKEN wins.
+- SaladCloud (only where it is switched on, rulztrainer/salad.py): scripts/vast/rulz_salad.py's file ~/.rulz_salad/api_key;
+  SALAD_API_KEY wins. It cannot be removed while a machine there is open: the app could not stop that one any more.
 - vast.ai: scripts/vast/rulz_market.py's reader order (VAST_API_KEY, ~/.config/vastai/vast_api_key, the old
   ~/.vast_api_key); save writes the vastai CLI's key file (~/.config/vastai/vast_api_key, as `vastai set api-key`
   does); removal deletes that file and says when the old file or the environment still give a key."""
@@ -24,7 +26,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 
 NAMES = ("hf", "civitai", "vast")
-TITLES = {"hf": "Hugging Face token", "civitai": "Civitai token", "vast": "vast.ai API key"}
+TITLES = {"hf": "Hugging Face token", "civitai": "Civitai token", "vast": "vast.ai API key", "salad": "SaladCloud API key"}
 
 
 POSIX = os.name != "nt"  # (file and folder modes exist; on Windows they live in the user's profile, as the classic files do)
@@ -258,6 +260,54 @@ class VastStore:
             message += (" The old key file ~/.vast_api_key still holds a key, which the vastai CLI and the RulZ apps "
                         "still use: delete that file to remove it too.")
         return message
+
+
+# ---------------------------------------------------------------- SaladCloud
+
+
+class SaladStore:
+    """`path`: rulz_salad.key_file(). `left`: whether a machine there still needs the app (rulztrainer/salad.py)."""
+
+    ENV = "SALAD_API_KEY"
+
+    def __init__(self, path: Path, left: Callable[[], bool], env: Mapping[str, str] | None = None):
+        self.path, self.left = path, left
+        self.env = os.environ if env is None else env
+
+    def _env(self) -> bool:
+        return bool((self.env.get(self.ENV) or "").strip())
+
+    def status(self) -> dict:
+        if self._env():
+            return {"set": True, "from": "env", "line": f"SaladCloud API key: from {self.ENV}"}
+        if _has_text(self.path):
+            return {"set": True, "from": "saved", "line": "SaladCloud API key: saved on this PC"}
+        return {"set": False, "from": None, "line": "SaladCloud API key: not set"}
+
+    def save(self, value: str) -> str:
+        try:
+            write_secret(self.path, value)
+        except OSError:
+            raise KeyRefused(409, "save", "The SaladCloud API key could not be saved on this PC.") from None
+        message = "SaladCloud API key saved on this PC (not checked online)."
+        if self._env():
+            message += f" {self.ENV} in the environment is still used instead of it."
+        return message
+
+    def clear(self) -> str:
+        if self._env():
+            raise KeyRefused(409, "env", f"The SaladCloud API key comes from {self.ENV} in the environment; it cannot be "
+                                         "removed here. Remove that variable where it is set.")
+        if self.left():
+            raise KeyRefused(409, "open", "A machine at SaladCloud may still run, and without this key the app could not "
+                                          "stop it. Stop it first. (Another key can be saved over this one.)")
+        try:
+            removed = _remove(self.path)
+        except OSError:
+            raise KeyRefused(409, "save", "The saved SaladCloud API key could not be removed.") from None
+        if not removed:
+            return "No saved SaladCloud API key to remove."
+        return "Saved SaladCloud API key removed." + (LINK_NOTE if removed == "link" else "")
 
 
 def real_stores(civitai_status: Callable[[], dict], civitai_line: Callable[[], str] | None,
