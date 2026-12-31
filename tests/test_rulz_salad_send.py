@@ -773,6 +773,8 @@ def test_the_key_is_in_no_file(w):
     sid = w.training()
     w.finish_runs()
     w.run_out(sid)
+    w.mgr.release()  # (Windows lets nobody read a lock file that is held)
+    w.fleet.release()
     for path in w.home.rglob("*"):
         assert path.is_dir() or tm.KEY.encode() not in path.read_bytes(), path
 
