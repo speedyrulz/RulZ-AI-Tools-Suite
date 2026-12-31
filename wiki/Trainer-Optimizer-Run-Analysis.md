@@ -3,7 +3,7 @@
 The **Runs** tab reads a finished (or running) RulZ AI Trainer run, shows what happened, points out the problems the
 numbers show, and builds a corrected config for the next run.
 
-![Runs: likeness over steps, best checkpoints and probe images](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/catalog/trainer-optimizer/screenshots/03-runs.png)
+![Runs: find a run, your mark and likeness over steps](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/catalog/trainer-optimizer/screenshots/03-runs.png)
 
 It only reads the files the trainer wrote. It does not change a run folder.
 

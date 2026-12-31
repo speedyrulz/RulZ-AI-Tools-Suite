@@ -1,0 +1,31 @@
+{
+  "port": 9461,
+  "match": "127.0.0.1:8741",
+  "width": 1440,
+  "height": 900,
+  "outDir": "R:/out/trainer-optimizer",
+  "startWaitMs": 4000,
+  "beforeShot": "document.querySelectorAll('.q-notification, .q-tooltip').forEach(n => n.remove()); document.activeElement?.blur(); 'ok'",
+  "shots": [
+    {
+      "name": "scan",
+      "js": "[...document.querySelectorAll('.q-btn')].find(b=>b.offsetParent&&b.innerText.includes('Scan folders')).click(), 'ok'",
+      "waitMs": 15000
+    },
+    {
+      "name": "rec",
+      "js": "[...document.querySelectorAll('.q-btn')].find(b=>b.offsetParent&&b.innerText.includes('Recommend settings')).click(), 'ok'",
+      "waitMs": 10000
+    },
+    {
+      "name": "top",
+      "js": "document.querySelectorAll('*').forEach(e => { e.scrollTop = 0 }), window.scrollTo(0, 0), document.activeElement?.blur(), 'ok'",
+      "waitMs": 1500
+    },
+    {
+      "name": "08-new-look.png",
+      "waitMs": 1000,
+      "check": "document.body.innerText.slice(0, 600)"
+    }
+  ]
+}

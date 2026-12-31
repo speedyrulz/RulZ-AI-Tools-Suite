@@ -1,0 +1,21 @@
+{
+  "port": 9351,
+  "match": "127.0.0.1:8799",
+  "width": 1280,
+  "height": 800,
+  "outDir": "R:/out/hf-manager",
+  "startWaitMs": 500,
+  "shots": [
+    {
+      "name": "start",
+      "js": "location.href = '/', 'loading'",
+      "waitMs": 4500
+    },
+    {
+      "name": "02-new-look.png",
+      "waitMs": 300,
+      "check": "document.body.className + (document.body.innerText.includes('Uploading 2 files') ? ' upload shown' : ' NO UPLOAD')"
+    }
+  ],
+  "beforeShot": "document.querySelectorAll('.q-notification').forEach(n => n.remove()); document.activeElement?.blur(); 'ok'"
+}

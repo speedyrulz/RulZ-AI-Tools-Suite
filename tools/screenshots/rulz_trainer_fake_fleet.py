@@ -4,7 +4,8 @@ r"""RulzTrainer WebUI on a made-up two-instance vast.ai fleet, for screenshots o
     <venv>\python.exe -B rulz_trainer_fake_fleet.py <clean copy of apps\RulzTrainer> 7899
 
 Swaps rulz_fleet.Fleet for one over tests/test_vast_fleet.py's fake machines (no ssh, no vast.ai), with demo run
-names and a loss / likeness curve, then runs webui.py. Fleet state lives in RULZ_VAST_HOME (a fresh folder).
+names and a loss / likeness curve, then runs webui.py. Fleet state lives in RULZ_VAST_HOME (a fresh folder). This PC's
+GPUs, memory and disk are made up too (rulz_trainer_fake_pc.py).
 """
 import math
 import os
@@ -22,6 +23,10 @@ stub = types.ModuleType("pytest")  # the test module imports pytest only for its
 stub.fixture = lambda *a, **k: (a[0] if a and callable(a[0]) else (lambda f: f))
 stub.mark = types.SimpleNamespace(parametrize=lambda *a, **k: (lambda f: f), skipif=lambda *a, **k: (lambda f: f))
 sys.modules.setdefault("pytest", stub)
+
+import rulz_trainer_fake_pc  # noqa: E402
+
+rulz_trainer_fake_pc.fake(APP)
 
 import rulz_fleet  # noqa: E402
 import test_vast_fleet as tf  # noqa: E402

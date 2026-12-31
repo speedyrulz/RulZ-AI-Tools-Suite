@@ -2,7 +2,7 @@
 
 The **Reverse Engineering** page (left rail, or **Ctrl+6**) has a local model take a program apart with the [REA](https://www.npmjs.com/package/rea-agents) MCP tools and explain what it does. It can also record each session so you can fine-tune the model on its own successful work later.
 
-![The Reverse Engineering page: a new session, practice tasks and recorded sessions](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/catalog/llm-suite/screenshots/04-reverse-engineering.png)
+![The Reverse Engineering page: a new session and practice tasks](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/catalog/llm-suite/screenshots/04-reverse-engineering.png)
 
 It was tuned first for **Ornith 1.5 35B-A3B** (Qwen3.5 MoE), but any model that handles tool calls well can be used.
 

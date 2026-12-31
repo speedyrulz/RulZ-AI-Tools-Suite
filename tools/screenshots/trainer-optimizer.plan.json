@@ -1,0 +1,138 @@
+{
+  "port": 9461,
+  "match": "127.0.0.1:8741",
+  "width": 1440,
+  "height": 900,
+  "outDir": "R:/out/trainer-optimizer",
+  "startWaitMs": 4000,
+  "beforeShot": "document.querySelectorAll('.q-notification, .q-tooltip').forEach(n => n.remove()); document.activeElement?.blur(); 'ok'",
+  "shots": [
+    {
+      "name": "scan",
+      "js": "[...document.querySelectorAll('.q-btn')].find(b=>b.offsetParent&&b.innerText.includes(\"Scan folders\")).click(), 'ok'",
+      "waitMs": 15000
+    },
+    {
+      "name": "rec",
+      "js": "[...document.querySelectorAll('.q-btn')].find(b=>b.offsetParent&&b.innerText.includes(\"Recommend settings\")).click(), 'ok'",
+      "waitMs": 10000
+    },
+    {
+      "name": "01-recommend.png",
+      "js": "(() => { const c=[...document.querySelectorAll('.q-card')].find(c=>c.offsetParent&&c.innerText.includes(\"Recommended settings\")); window.scrollTo(0, c.getBoundingClientRect().top + scrollY - 55); return 'ok' })()",
+      "waitMs": 1500
+    },
+    {
+      "name": "to-light",
+      "js": "document.querySelector('[aria-label=\"Switch between the dark and the light look\"]').click(), 'ok'",
+      "waitMs": 1500
+    },
+    {
+      "name": "06-light.png",
+      "js": "(() => { const c=[...document.querySelectorAll('.q-card')].find(c=>c.offsetParent&&c.innerText.includes(\"Recommended settings\")); window.scrollTo(0, c.getBoundingClientRect().top + scrollY - 55); return 'ok' })()",
+      "waitMs": 1500,
+      "check": "document.body.className"
+    },
+    {
+      "name": "to-dark",
+      "js": "document.querySelector('[aria-label=\"Switch between the dark and the light look\"]').click(), 'ok'",
+      "waitMs": 1500
+    },
+    {
+      "name": "02-export.png",
+      "js": "(() => { const c=[...document.querySelectorAll('.q-card')].filter(c=>c.offsetParent&&c.innerText.includes(\"Nobody has settled these\")).pop(); window.scrollTo(0, c.getBoundingClientRect().top + scrollY - 55); return 'ok' })()",
+      "waitMs": 1500
+    },
+    {
+      "name": "runs",
+      "js": "[...document.querySelectorAll('.q-tab')].find(b=>b.innerText.trim().endsWith(\"Runs\")).click(), 'ok'",
+      "waitMs": 6000
+    },
+    {
+      "name": "folder",
+      "js": "(() => { const i=[...document.querySelectorAll('.q-field')].find(f=>f.offsetParent&&f.innerText.includes('Another folder')).querySelector('input'); i.focus(); document.execCommand('insertText', false, 'R:\\\\optimizer\\\\demo\\\\output'); return i.value })()",
+      "waitMs": 1000
+    },
+    {
+      "name": "find",
+      "js": "[...document.querySelectorAll('.q-btn')].find(b=>b.offsetParent&&b.innerText.includes(\"Find runs\")).click(), 'ok'",
+      "waitMs": 5000
+    },
+    {
+      "name": "open",
+      "js": "(() => { [...document.querySelectorAll('.q-select')].find(f=>f.offsetParent&&f.innerText.includes('Run')).querySelector('.q-field__control').click(); return 'ok' })()",
+      "waitMs": 1500
+    },
+    {
+      "name": "pick",
+      "js": "(() => { const c=document.querySelector('.q-select input, .q-select [tabindex]'); const o=[...document.querySelectorAll('.q-menu .q-item')].find(i=>i.innerText.includes('krea2')); if(!o) return 'NO OPTION'; o.click(); return o.innerText })()",
+      "waitMs": 6000
+    },
+    {
+      "name": "blur",
+      "js": "document.activeElement?.blur(), 'ok'",
+      "waitMs": 1000
+    },
+    {
+      "name": "03-runs.png",
+      "js": "window.scrollTo(0,0), 'ok'",
+      "waitMs": 1500,
+      "check": "[...document.querySelectorAll('.q-card')].filter(c=>c.offsetParent).map(c=>c.innerText.slice(0,400).replace(/\\n+/g,' / ')).join('\\n')"
+    },
+    {
+      "name": "tick1",
+      "js": "[...document.querySelectorAll('.q-checkbox')].find(c=>c.offsetParent&&c.innerText.includes(\"No likeness\")).click(), 'ok'",
+      "waitMs": 700
+    },
+    {
+      "name": "tick2",
+      "js": "[...document.querySelectorAll('.q-checkbox')].find(c=>c.offsetParent&&c.innerText.includes(\"Prompts stop being followed\")).click(), 'ok'",
+      "waitMs": 700
+    },
+    {
+      "name": "step",
+      "js": "(() => { [...document.querySelectorAll('.q-select')].find(f=>f.offsetParent&&f.innerText.includes('Step')).querySelector('.q-field__control').click(); return 'ok' })()",
+      "waitMs": 1500
+    },
+    {
+      "name": "step1750",
+      "js": "(() => { const o=[...document.querySelectorAll('.q-menu .q-item')].find(i=>i.innerText.includes('1750')); o.click(); return o.innerText })()",
+      "waitMs": 1500
+    },
+    {
+      "name": "show",
+      "js": "(() => { const c=[...document.querySelectorAll('.q-card')].find(c=>c.offsetParent&&c.innerText.includes(\"Images the trainer rendered\")); window.scrollTo(0, c.getBoundingClientRect().top + scrollY - 55); return 'ok' })()",
+      "waitMs": 2000
+    },
+    {
+      "name": "blur",
+      "js": "document.activeElement?.blur(), 'ok'",
+      "waitMs": 1000
+    },
+    {
+      "name": "07-samples.png",
+      "waitMs": 1500
+    },
+    {
+      "name": "ai",
+      "js": "[...document.querySelectorAll('.q-tab')].find(b=>b.innerText.trim().endsWith(\"Ask AI\")).click(), 'ok'",
+      "waitMs": 3000
+    },
+    {
+      "name": "04-ask-ai.png",
+      "js": "window.scrollTo(0,0), 'ok'",
+      "waitMs": 1500,
+      "check": "[...document.querySelectorAll('.q-card')].filter(c=>c.offsetParent).map(c=>c.innerText.slice(0,400).replace(/\\n+/g,' / ')).join('\\n')"
+    },
+    {
+      "name": "kn",
+      "js": "[...document.querySelectorAll('.q-tab')].find(b=>b.innerText.trim().endsWith(\"Knowledge\")).click(), 'ok'",
+      "waitMs": 5000
+    },
+    {
+      "name": "05-knowledge.png",
+      "js": "window.scrollTo(0,0), 'ok'",
+      "waitMs": 1500
+    }
+  ]
+}

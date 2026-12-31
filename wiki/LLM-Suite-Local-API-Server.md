@@ -2,7 +2,7 @@
 
 The **Developer** page (Ctrl+4) runs an HTTP server that exposes your models to other programs through **OpenAI-compatible** and **Anthropic-compatible** APIs. Anything that can talk to those APIs (scripts, editors, other apps) can use the models in your library, with no cloud and no separate engine.
 
-![The Developer page: server settings, model loading and example requests](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/catalog/llm-suite/screenshots/06-developer-api.png)
+![The Developer page: server settings and model loading](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/catalog/llm-suite/screenshots/06-developer-api.png)
 
 RulZ Coding Agent uses this server. Since **0.70.0** a note on the page points to where its model settings are: open a model on **My Models** and choose **Settings for: Coding** (see [Settings per mode](LLM-Suite-Loading-Models#settings-per-mode)).
 

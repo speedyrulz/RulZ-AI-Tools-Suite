@@ -4,8 +4,6 @@ Open with **Server ▸ Settings…** or `Ctrl+,`. Settings are saved to `%APPDAT
 
 ![Settings dialog](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/apps/Rulz-Training-Captioner/docs/screenshots/05-settings-light.png)
 
-The picture is from an earlier version; there are three more tabs now: **Video clips**, **Caption check** and **vast.ai machines**.
-
 ## Backend tab
 
 Whether the app runs llama.cpp itself or uses servers you run, and their settings.

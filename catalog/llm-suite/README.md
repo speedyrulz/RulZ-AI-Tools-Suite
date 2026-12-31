@@ -12,7 +12,7 @@ The next features are planned in [docs/feature-plan-2-2026-12.md](docs/feature-p
 | --- | --- |
 | ![Chat in the dark theme](docs/screenshots/chat-dark.png) | ![Chat in the light theme](docs/screenshots/chat-light.png) |
 
-![Loading a model: context length, GPU offload and a memory estimate](docs/screenshots/load-model.png)
+![Loading a model: context length, GPU offload and whether it fits in memory](docs/screenshots/load-model.png)
 
 ![My Models: the GGUF files in your models folder](docs/screenshots/my-models.png)
 

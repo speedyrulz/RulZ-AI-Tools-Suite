@@ -1433,7 +1433,7 @@ The rules all of this keeps to are in [docs/vast-send-contract.md](docs/vast-sen
 your own computer. Run the WebUI here (`python webui.py`, no GPU needed for this tab) or the command line; both read
 and write the same files in `~/.rulz_vast/fleet`. The tab is not shown when the WebUI runs on an instance.
 
-![The Fleet tab: two instances, the fleet queue](docs/screenshots/06-fleet.png)
+![The Fleet tab: the vast.ai fleet card and two instances](docs/screenshots/06-fleet.png)
 
 - **One page for every instance.** Each instance has a card with its run, cost, last likeness probe, disk and GPU.
 - **A queue over the instances.** A queued run goes to the first instance with nothing running and nothing waiting in
