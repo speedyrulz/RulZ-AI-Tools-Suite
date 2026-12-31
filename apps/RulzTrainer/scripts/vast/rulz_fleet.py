@@ -4211,7 +4211,7 @@ class Fleet:
         run of this job there, whatever else has its name."""
         st = self.read()
         job = ""
-        if name in st["instances"]:
+        if instance is None and name in st["instances"]:
             inst = st["instances"][name]
         else:
             rec = next(iter(self.runs(state="running", job=name, instance=instance)), None)

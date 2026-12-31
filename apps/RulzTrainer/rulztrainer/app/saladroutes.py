@@ -121,6 +121,7 @@ def machine_view(rec: dict, jobs: dict) -> dict:
     end = V.num(rec.get("end"))
     return {
         **{k: rec.get(k) for k in MACHINE_FIELDS},
+        "project": rulz_salad().mark(rec["place"]),
         "job": jobs.get(rec.get("send")),
         "spent": V.money(rec.get("spent")),
         "window_hours": (V.num(rec.get("window")) or 0) / 3600,
@@ -143,6 +144,7 @@ def other_view(row: dict) -> dict:
         "on": bool(row["billing"]),
         "open": row["actual_status"] != "exited",
         "ours": row["ours"],
+        "project": row["project"],
         "price": V.money(row["dph_total"]),
         "can_forget": False,
         **dict.fromkeys(("job", "spent", "window_hours", "ends_at", "alert", "message")),
@@ -489,51 +491,57 @@ def register(api, ui, *, json_body, no_store: dict) -> None:
     @api.get(BASE + "/machines")
     def api_machines(look: int = 0) -> Response:
         """What this app ordered, newest first. With ?look=1 SaladCloud is asked for its list too: other groups with this app's
-        image are shown then, and what it says counts more than a record that is closed."""
+        image are shown then, and what it says counts more than a record that is closed. `project` tells machines of one name
+        in two projects apart: a click sends it back."""
         mgr = manager()
         try:
             rows = machines(mgr)
             if look:
-                listed = {r["id"]: r for r in mgr.market.instances() if r["is_rulz"]}
-                going = {rid for rid, r in listed.items() if r["actual_status"] != "exited"}
-                rows = [m for m in rows if m["open"] or m["id"] not in going]
-                shown = {m["id"] for m in rows}
-                rows += [other_view(r) for rid, r in listed.items() if rid not in shown]
+                listed = {(r["id"], r["project"]): r for r in mgr.market.instances() if r["is_rulz"]}
+                going = {which for which, r in listed.items() if r["actual_status"] != "exited"}
+                rows = [m for m in rows if m["open"] or (m["id"], m["project"]) not in going]
+                shown = {(m["id"], m["project"]) for m in rows}
+                rows += [other_view(r) for which, r in listed.items() if which not in shown]
         except Exception as e:  # noqa: BLE001
             raise trouble(e, "The machines could not be read.") from None
         return reply({"machines": rows})
 
-    def rental_of(mgr, rid: str) -> dict | None:
+    def rental_of(mgr, rid: str, body) -> tuple[dict | None, str]:
+        """(the record of the machine that a click is about, its project's mark)"""
+        project = as_dict(body).get("project")
+        if not isinstance(project, str) or not re.fullmatch(r"[0-9a-f]{8}", project):
+            raise ApiError(400, "bad_request", "project: as the machine has it.")
         if not MACHINE_RE.fullmatch(rid):
             raise ApiError(404, "machine", "No such machine.")
         try:
-            return next((r for r in mgr.market.rentals() if r["id"] == rid), None)
+            rec = next((r for r in mgr.market.rentals() if r["id"] == rid and rulz_salad().mark(r["place"]) == project), None)
+            return rec, project
         except Exception as e:  # noqa: BLE001
             raise trouble(e, "The machines could not be read.") from None
 
     @api.post(BASE + "/machines/{rid}/stop")
     def api_stop(rid: str, body=Depends(json_body)) -> Response:
-        """{"confirm": true}: end a machine now, whatever goes on there. What is not on this PC is lost."""
+        """{"confirm": true, "project"}: end a machine now, whatever goes on there. What is not on this PC is lost."""
         confirmed(body)
         mgr = manager()
-        market, rec = mgr.market, rental_of(mgr, rid)
+        market, (rec, project) = mgr.market, rental_of(mgr, rid, body)
         try:
             if rec is None:  # (made by hand: only one with this app's image, and it is stopped but not removed)
-                row = next((r for r in market.instances() if r["id"] == rid), None)
+                row = next((r for r in market.instances() if (r["id"], r["project"]) == (rid, project)), None)
                 if row is None:
                     raise ApiError(404, "machine", "No such machine.")
                 if not row["is_rulz"]:
                     raise ApiError(409, "other", "That is not a machine of RulZ AI Trainer.")
-            done = (market.destroy if rec and rec["ours"] else market.stop)(rid)
+            done = (market.destroy if rec and rec["ours"] else market.stop)(rid, project)
         except Exception as e:  # noqa: BLE001
             raise trouble(e, "The machine could not be stopped.") from None
         return reply({"ok": bool(done["ok"]), "id": rid})
 
     @here_only("POST", "/machines/{rid}/limit")
     def api_limit(rid: str, body=Depends(json_body)) -> Response:
-        """{"dollars"}: another spending limit for a machine that goes on."""
+        """{"dollars", "project"}: another spending limit for a machine that goes on."""
         mgr = manager()
-        if rental_of(mgr, rid) is None:
+        if rental_of(mgr, rid, body)[0] is None:
             raise ApiError(404, "machine", "No such machine.")
         try:
             mgr.market.set_limit(rid, as_dict(body).get("dollars"))
@@ -543,10 +551,11 @@ def register(api, ui, *, json_body, no_store: dict) -> None:
 
     @here_only("POST", "/machines/{rid}/forget")
     def api_forget(rid: str, body=Depends(json_body)) -> Response:
-        """{"confirm": true}: leave a machine alone that this app cannot see any more. The user looks in the Portal."""
+        """{"confirm": true, "project"}: leave a machine alone that this app cannot see any more. The user looks in the
+        Portal."""
         confirmed(body)
         mgr = manager()
-        if rental_of(mgr, rid) is None:
+        if rental_of(mgr, rid, body)[0] is None:
             raise ApiError(404, "machine", "No such machine.")
         try:
             mgr.market.forget(rid)

@@ -169,6 +169,11 @@ def make_api(env=None) -> Api:
     return Api(*settings(env))
 
 
+def mark(place) -> str:
+    """Tells an (organization, project) from others without its names: two projects may have a group of the same name."""
+    return hashlib.sha256("/".join(place).encode()).hexdigest()[:8]
+
+
 def dict_of(value) -> dict:
     return value if isinstance(value, dict) else {}
 
