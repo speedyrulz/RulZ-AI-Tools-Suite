@@ -1191,12 +1191,54 @@ def test_a_project_that_cannot_be_read_any_more_can_be_forgotten(cloud, home):
     assert not group(cloud)["rows"] and rental(m)["state"] == "stopped"
 
 
+def test_a_stop_of_a_machine_that_was_left_alone_is_tried_again(cloud, home, monkeypatch):
+    m = running(cloud, home)
+    rid = rental(m)["id"]
+    cloud.off = True
+    go(cloud, m, 900)
+    m.forget(rid)
+    cloud.off = False
+    cloud.trouble = [("POST", "/stop", 500), ("PATCH", "", 500)]
+    save = sm._save_json
+    monkeypatch.setattr(sm, "_save_json", full)
+    with pytest.raises(rm.MarketError, match="keeps trying"):
+        m.stop(rid)
+    monkeypatch.setattr(sm, "_save_json", save)
+    assert group(cloud)["rows"]
+    go(cloud, m, 300)
+    assert not group(cloud)["rows"]
+
+
+def test_an_order_that_is_refused_during_a_look_is_no_trouble(cloud, home, monkeypatch):
+    """Nothing was ordered, so there is nothing to look after."""
+    m = rented(cloud, home)
+    assert not rental(m)["starts"]
+    empty = {**json.loads(m.path.read_text(encoding="utf-8")), "rentals": []}
+    clicked_meanwhile(m, monkeypatch, "_count", lambda: m.path.write_text(json.dumps(empty), encoding="utf-8"))
+    assert m.tick() == [] and m.rentals() == []
+
+
 def test_a_short_failure_is_no_reason_to_forget(cloud, home):
     m = running(cloud, home)
     cloud.off = True
     go(cloud, m, 30)
     with pytest.raises(rm.MarketError, match="stop"):
         m.forget(rental(m)["id"])
+
+
+def test_a_stop_that_could_not_be_sent_is_made_up_for_once_the_records_can_be_read(cloud, home):
+    """The app was started again since the order, with another project in the settings: it does not know this one."""
+    first = running(cloud, home)
+    rid, kept = rental(first)["id"], first.path.read_text(encoding="utf-8")
+    api = sm.Api(KEY, "org", "new", opener=cloud.open, sleep=cloud.sleep, wall=lambda: cloud.t)
+    m = sm.SaladMarket(home, api=api, now=lambda: cloud.t, sleep=cloud.sleep, public_key=lambda: PUB, image="i")
+    m.path.write_text("{", encoding="utf-8")
+    with pytest.raises(rm.MarketError, match="could not be sent"):
+        m.stop(rid, project=sm.mark(("org", "proj")))
+    assert group(cloud)["rows"]
+    m.path.write_text(kept, encoding="utf-8")
+    go(cloud, m, 300)
+    assert not group(cloud)["rows"]
 
 
 def test_a_short_failure_in_another_project_is_a_failed_list(cloud, home):
@@ -1575,6 +1617,29 @@ def test_a_stop_without_a_readable_record_goes_to_the_project_that_was_read_befo
     with pytest.raises(rm.MarketError, match="took the stop"):
         m.stop("salad:mine", project=new)
     assert not group(clouds["new"])["rows"]
+
+
+def test_a_machine_that_may_still_show_up_again_keeps_its_record(home):
+    """Until its last look: with a record of the other project's group in its place, nobody would end it."""
+    clouds, app, look = two_projects(home)
+    first = app("proj")
+    first.stop("salad:mine")
+    look(first, 300)
+    assert rental(first)["state"] == "stopped"
+    with pytest.raises(rm.MarketError, match="Two projects"):
+        app("new").stop("salad:mine", project=sm.mark(("org", "new")))
+    clouds["proj"].begin(group(clouds["proj"]))
+    look(first)
+    assert not group(clouds["proj"])["rows"] and rental(first)["place"] == ["org", "proj"]
+
+
+def test_a_stop_that_means_the_settings_project_does_so_also_when_it_cannot_be_saved(home, monkeypatch):
+    clouds, m, look, old, new = both_running(home)
+    m._put(m._record("salad:mine"), ours=False)
+    monkeypatch.setattr(sm, "_save_json", full)
+    with pytest.raises(rm.MarketError, match="took the stop"):
+        m.stop("salad:mine")
+    assert group(clouds["proj"])["rows"] and not group(clouds["new"])["rows"]
 
 
 def test_a_stop_that_cannot_be_looked_up_goes_only_to_the_project_that_is_meant(home, monkeypatch):

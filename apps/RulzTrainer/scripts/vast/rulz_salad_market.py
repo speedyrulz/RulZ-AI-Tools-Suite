@@ -43,6 +43,7 @@ from rulztrainer.train_queue import QueueLock
 log = logging.getLogger(__name__)
 
 IMAGE = f"ghcr.io/speedyrulz/rulz-trainer-salad:{__version__}"
+OWN_IMAGE = "/rulz-trainer-salad:"  # (in the name of every version of it)
 PORTAL = "the SaladCloud Portal (portal.salad.com)"  # (without https: texts lose every web address on their way)
 PRIORITIES = ("high", "medium", "low", "batch")
 OTHER_MAKERS = re.compile(r"\b(AMD|Radeon|Instinct|RX ?\d{3,4}|MI ?\d{2,3}X?|Intel|Arc)\b", re.I)  # (the image has CUDA only)
@@ -442,7 +443,7 @@ class SaladMarket:
         with self.lock:
             data = self._load()
             old = next((r for r in data["rentals"] if r["id"] == rec["id"]), None)
-            if old and (old["state"] not in ENDED or self._noted(old)):
+            if old and self._needed(old):
                 if mark(old["place"]) != mark(rec["place"]):
                     _refuse(TWO.format(name=rec["label"]), "refused")
                 rec.clear()
@@ -475,7 +476,7 @@ class SaladMarket:
     @staticmethod
     def _click(rec: dict, want: str) -> str:
         """Names a click: two projects may have a group of the same name."""
-        return f"rulz-stop-{SALAD.name(rec['id'])}-{mark(rec['place'])}-{want}"
+        return f"rulz-stop-{SALAD.name(rec['id'])}-{rec.get('project') or mark(rec['place'])}-{want}"
 
     def _notes(self, rec: dict, want: str) -> list[Path]:
         """Empty files that stand for a click that rentals.json has no room for: every window of the app sees them."""
@@ -739,7 +740,7 @@ class SaladMarket:
             except SaladError as e:
                 raise MarketError(str(e), "network") from None
             if rec and group is not None:
-                if rec["state"] not in ENDED or self._noted(rec):
+                if self._needed(rec):
                     _refuse(TWO.format(name=name), "refused")
                 rec = None
         if rec is None:
@@ -780,17 +781,17 @@ class SaladMarket:
                 raise
             known, sent, name = "want" in rec and kind == "state", False, SALAD.name(rec["id"])
             if "place" not in rec:  # (the record as it was read last, or the project in the settings)
-                last = (r for r in self._last if r["id"] == rec["id"] and project in (None, mark(r["place"])))
-                rec = dict(next(last, rec))
+                rec = dict(self._read_last(rec["id"], project) or rec)
             with contextlib.suppress(SaladError):
                 if "place" not in rec and project in (None, mark(self._api().place)):
                     rec["place"] = list(self._api().place)
+            if kind == "state" and ("place" in rec or project):
+                click = rec if "place" in rec else {**rec, "project": project}
+                self._wanted.add(self._click(click, want))
+                for note in self._notes(click, want):
+                    with contextlib.suppress(OSError):
+                        note.touch()
             if "place" in rec:  # (else nobody knows which project is meant)
-                if kind == "state":
-                    self._wanted.add(self._click(rec, want))
-                    for note in self._notes(rec, want):
-                        with contextlib.suppress(OSError):
-                            note.touch()
                 with contextlib.suppress(SaladError):
                     sent = self._send_stop(self._api(rec["place"]), rec, zero=True)
             if sent:
@@ -802,6 +803,24 @@ class SaladMarket:
             raise MarketError(text, "state") from None
         self._act_now(rec["id"])
         return {"id": rec["id"], "ok": True, "requested_at": self.now()}
+
+    def _read_last(self, rid: str, project: str | None) -> dict | None:
+        """The record as it was read last. Without a project: only a rental of this app, as in _known."""
+        rows = (r for r in self._last if r["id"] == rid)
+        return next((r for r in rows if (mark(r["place"]) == project if project else r["ours"])), None)
+
+    def foreign(self, rid, project: str) -> bool:
+        """Whether SaladCloud shows a group without this app's image, and no record says that the app made it: for a stop while
+        the records cannot be read. False when nobody can tell."""
+        rid = SALAD.parse(rid)
+        if self._read_last(rid, project):
+            return False
+        try:
+            api = self._api()
+            image = str(dict_of(api.group(SALAD.name(rid)).get("container")).get("image"))
+            return mark(api.place) == project and OWN_IMAGE not in image
+        except SaladError:
+            return False
 
     def _want(self, rec: dict, want: str) -> None:
         """Put a click on record: stop, or stop and remove."""
@@ -896,8 +915,11 @@ class SaladMarket:
 
     def _needed(self, rec: dict) -> bool:
         """Whether a rental still needs this app: until its machine is gone, its group is removed when that was asked for, and one
-        last look came later than SETTLE, however long the app was closed in between."""
-        return rec["state"] != "gone" and (not self._rests(rec) or (rec["seen"] or 0) < rec["stopped_at"] + SETTLE)
+        last look came later than SETTLE, however long the app was closed in between. A click that is not saved yet needs it too,
+        also for one that was left alone."""
+        if rec["state"] == "gone":
+            return bool(self._noted(rec))
+        return not self._rests(rec) or (rec["seen"] or 0) < rec["stopped_at"] + SETTLE
 
     def needed(self) -> bool:
         return any(self._needed(r) for r in self.rentals())
@@ -922,7 +944,9 @@ class SaladMarket:
                 self._run(api, rec, look, api.time())
             if rec["want"] != "run":
                 self._finish(api, rec, look, api.time())
-        except (OSError, MarketError):  # the record cannot be saved: end it without
+        except (OSError, MarketError) as e:  # the record cannot be saved: end it without
+            if getattr(e, "kind", "") == "lost" and (not rec["starts"] or rec["state"] in ENDED):
+                return  # (its order was refused at this moment, or it had ended: nothing is left to look after)
             if rec["starts"] and rec["state"] not in ENDED and (rec["want"] != "run" or self._left(rec) <= 0):
                 self._send_stop(api, rec, zero=True)
             raise
@@ -1432,4 +1456,4 @@ def _row(rid: str, rec: dict | None, place, **known) -> dict:
     row.update(started=rec.get("since"), geolocation="", min_bid=None, ssh_host="", ssh_port=None, public_ip="")
     row.update(machine_id=None, host_id=None, ours=bool(rec.get("ours")), project=mark(place))
     row.update(known)
-    return {**row, "is_rulz": row["ours"] or "/rulz-trainer-salad:" in row["image"]}
+    return {**row, "is_rulz": row["ours"] or OWN_IMAGE in row["image"]}
