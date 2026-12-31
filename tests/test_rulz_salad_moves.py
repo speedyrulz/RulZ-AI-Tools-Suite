@@ -799,6 +799,39 @@ def test_a_finished_run_without_a_state_does_not_begin_again(w):
     assert w.cleared() and not w.boxes["i2"].jobs
 
 
+def test_a_finished_run_whose_state_is_damaged_does_not_begin_again(w):
+    """That shows only when the state is to go to the next machine."""
+    sid = w.trained()
+    w.broken = {"t1/t1.safetensors"}
+    w.m.finish()
+    w.until(lambda: w.step_of(sid) == "download")
+    damage(w, 40)
+    w.lose()
+    view = w.run_out(sid)
+    assert view["state"] == "failed" and "finished" in view["error"] and "file(s)" in view["error"]
+    assert w.cleared() and not w.boxes["i2"].jobs
+
+
+def test_a_finished_run_whose_last_state_did_not_come_says_so(w):
+    sid = w.trained()
+    w.broken = {f"t1/state_000080/{name}" for name in STATE}
+    w.m.train(80)
+    w.m.finish()
+    w.until(lambda: (w.mgr.run_of(w.raw(sid)) or {}).get("pulled_final"), limit=100)
+    w.lose()
+    view = w.run_out(sid)
+    assert view["state"] == "done" and w.cleared() and not w.boxes["i2"].jobs
+    assert "newest training state" in view["result"]
+
+
+def test_files_that_came_during_the_run_do_not_make_it_a_finished_one(w):
+    sid = w.trained()
+    w.fleet.update_run(w.mgr.run_of(w.raw(sid))["key"], lambda r: r.update(pulled_final=w.cloud.t))
+    w.lose()
+    second = w.again(sid)
+    assert second.configs["t1"]["resume_state"] == "output/t1/state_000040"
+
+
 # ---------------------------------------------------------------- without a state
 
 
@@ -823,15 +856,57 @@ def test_without_a_state_the_run_begins_anew_and_keeps_what_came(w):
 
 def test_a_damaged_state_is_not_sent(w):
     sid = w.trained()
-    state = next((w.home / "fleet" / "files").rglob("state_000040"))
-    (state / "train_state.pt").write_bytes(b"cut")
+    state = damage(w, 40)
     w.lose()
     second = w.again(sid)
+    assert len([text for text in alerts(w) if "step 40 on this PC is damaged" in text]) == 1
     assert "resume_state" not in second.configs["t1"] and not [p for p in second.models if "state_" in p]
     w.until(lambda: w.mgr.run_of(w.raw(sid)))
     assert w.folder(sid) != state.parent and state.parent.is_dir()
     second.finish()
     assert w.run_out(sid)["state"] == "done" and same_here(w, sid, second) and w.cleared()
+
+
+def damage(w, step):
+    state = next((w.home / "fleet" / "files").rglob(f"state_{step:06d}"))
+    (state / "train_state.pt").write_bytes(b"cut")
+    return state
+
+
+@pytest.mark.parametrize("what", ("note", "file"))
+def test_a_state_that_cannot_be_read_for_a_moment_is_not_a_damaged_one(w, monkeypatch, what):
+    """Another program (such as a virus scanner) can hold a file. To begin again would cost all of the run."""
+    sid, failed = w.trained(), []
+
+    def busy(real, name):
+        def read(path, *args, **kwargs):
+            if Path(path).name == name and len(failed) < 3 and w.rental()["turn"] == 2:
+                failed.append(name)
+                raise PermissionError(13, "in use")
+            return real(path, *args, **kwargs)
+        return read
+
+    if what == "note":
+        monkeypatch.setattr(Path, "read_text", busy(Path.read_text, "pulled.json"))
+    else:
+        monkeypatch.setattr(ss.rulz_fleet, "file_sha256", busy(ss.rulz_fleet.file_sha256, "train_state.pt"))
+    w.lose()
+    second = w.again(sid)
+    assert len(failed) == 3 and second.configs["t1"]["resume_state"] == "output/t1/state_000040"
+    assert not [text for text in alerts(w) if "damaged" in text]
+
+
+def test_after_a_damaged_state_the_count_of_machines_without_a_newer_one_begins_anew(w):
+    """The run is at its start again: a state of step 20 is new then, although one of step 40 was here before."""
+    sid = w.trained()
+    damage(w, 40)
+    for step in (20, 30, 40):
+        w.lose()
+        w.again(sid)
+        w.m.train(step)
+        w.until(lambda at=step: w.state_here(at), limit=60)
+    w.m.finish()
+    assert w.run_out(sid)["state"] == "done" and w.cleared()
 
 
 def test_without_its_damaged_state_a_run_begins_with_what_it_began_with(w):
@@ -1007,6 +1082,57 @@ def test_what_still_goes_on_with_the_old_machine_comes_first(w):
     assert w.run_out(sid)["state"] == "done" and w.cleared()
 
 
+@pytest.mark.parametrize("what", ("start", "download"))
+def test_what_another_window_of_the_app_still_does_there_comes_first(w, what):
+    """The sends and the Fleet can be in two programs."""
+    sid = w.trained()
+    key, iid = w.mgr.run_of(w.raw(sid))["key"], w.rental()["id"]
+    if what == "start":
+        with w.fleet.edit() as st:
+            st["queue"]["active"].append({"id": sid, "job": "t1", "send": sid, "sent_to": iid})
+            st["instances"][iid]["dispatching"] = {"entry": sid, "job": "t1", "since": w.cloud.t + 400}
+    else:
+        entry = {"run": key, "job": "t1", "instance": iid, "kinds": ["loras"], "state": "going", "pid": 1, "updated": w.cloud.t + 600}
+        w.fleet._download_write(entry)
+    w.lose()
+    w.pass_time(500, errors=True)
+    assert w.rental()["state"] == "running" and w.raw(sid)["turn"] == 1 and "disk-i2" not in w.talks
+    w.again(sid).finish()
+    assert w.run_out(sid)["state"] == "done" and w.cleared()
+
+
+def test_a_machine_that_came_back_while_the_app_was_closed_leaves_no_warning(w):
+    sid = w.trained()
+    group = tm.group(w.cloud)
+    kept, group["rows"] = group["rows"], []
+    w.until(lambda: w.view(sid)["between"])
+    group["rows"] = kept
+    while w.rental()["state"] == "moving":  # (the last thing that the program did)
+        w.cloud.sleep(15)
+        w.market.tick()
+    w.restart()
+    w.pass_time(120)
+    view = w.view(sid)
+    assert view["state"] == "running" and not view["between"] and not view["warnings"]
+
+
+def test_while_the_old_machine_is_still_listed_nothing_says_that_it_costs_nothing(w):
+    sid = w.trained()
+    group = tm.group(w.cloud)
+    old = group["rows"][0]
+    w.lose(HOUR)
+    group["rows"].insert(0, old)
+    w.until(lambda: w.view(sid)["between"])
+    view = w.view(sid)
+    said = [view["moved"], next(row["text"] for row in view["steps"] if row["key"] == view["step"])]
+    assert all("may still be billed" in text and "not billed" not in text for text in said)
+    group["rows"].remove(old)
+    w.pass_time(60)
+    view = w.view(sid)
+    said = [view["moved"], next(row["text"] for row in view["steps"] if row["key"] == view["step"])]
+    assert all("not billed" in text and "may still" not in text for text in said)
+
+
 def test_what_never_ends_does_not_hold_the_new_machine_for_ever(w):
     sid = w.trained()
     w.fleet.busy.add(("pull_states", w.mgr.run_of(w.raw(sid))["key"]))
@@ -1024,13 +1150,30 @@ def test_a_send_can_be_cancelled_while_it_is_on_its_way_to_the_next_machine(w):
     assert w.view(sid)["state"] == "cancelled" and w.cleared()
 
 
+def test_a_send_can_be_cancelled_while_there_is_no_machine(w):
+    """After the run was queued only the machine's own stop ends it. On the way to the next one it is not queued yet."""
+    sid = w.trained()
+    w.lose()
+    w.until(lambda: w.raw(sid)["turn"] == 2)
+    w.lose(HOUR)
+    w.until(lambda: w.raw(sid)["warnings"].get("away"))
+    w.mgr.cancel(sid)
+    view = w.view(sid)
+    assert view["state"] == "cancelled" and not view["between"] and nobody_looks_for_one(view) and w.cleared()
+
+
 def test_the_machine_can_be_stopped_while_there_is_none(w):
     sid = w.trained()
     w.lose(HOUR)
-    w.until(lambda: w.rental()["state"] == "moving")
+    w.until(lambda: w.view(sid)["between"])
     w.market.destroy(w.rental()["id"])
     view = w.run_out(sid)
     assert view["state"] == "failed" and "told to stop" in view["error"] and w.cleared()
+    assert not view["between"] and nobody_looks_for_one(view)
+
+
+def nobody_looks_for_one(view):
+    return "looks for another" not in json.dumps([view["warnings"], view["steps"], view["moved"]])
 
 
 # ---------------------------------------------------------------- what is said

@@ -1468,6 +1468,96 @@ def test_the_old_machine_beside_its_replacement_is_not_taken_again(cloud, home):
     assert rental(m)["machine"]["id"] == "i1" and rental(m)["turn"] == 3
 
 
+def test_an_old_machine_that_shows_up_now_and_then_is_not_taken_back(cloud, home):
+    """Two looks in a row have to show it, not two in all."""
+    m = running(cloud, home, {"moves": 5})
+    row = group(cloud)["rows"][0]
+    group(cloud)["rows"] = []
+    go(cloud, m, 60)
+    for _ in range(6):
+        for rows in ([row], [], []):
+            group(cloud)["rows"] = rows
+            go(cloud, m, 15)
+            assert rental(m)["state"] == "moving"
+
+
+def test_a_machine_that_comes_back_uses_up_no_move(cloud, home):
+    """Nothing of the run is lost."""
+    m = running(cloud, home, {"moves": 1})
+    row = group(cloud)["rows"][0]
+    for _ in range(3):
+        group(cloud)["rows"] = []
+        go(cloud, m, 60)
+        assert rental(m)["state"] == "moving" and rental(m)["moves"] == 1
+        group(cloud)["rows"] = [row]
+        go(cloud, m, 60)
+        assert rental(m)["state"] == "running" and rental(m)["moves"] == 0
+
+
+def test_only_the_replacement_is_given_back(cloud, home):
+    m = running(cloud, home, {"moves": 5})
+    old = group(cloud)["rows"][0]
+    old["plan"] = [("creating", 9e12)]
+    cloud.machine(group(cloud), slow=9000)
+    group(cloud)["rows"].insert(0, old)
+    asked, real = [], cloud.answer
+
+    def answer(method, path, body):
+        if path.endswith("/reallocate"):
+            asked.append(path.split("/")[-2])
+        return real(method, path, body)
+
+    cloud.answer = answer
+    go(cloud, m, sm.NODE_WAIT + 120)
+    assert asked == ["i2"]
+
+
+def test_while_the_old_machine_is_still_listed_as_running_nothing_says_that_it_costs_nothing(cloud, home):
+    m = running(cloud, home, {"moves": 5})
+    old = group(cloud)["rows"][0]
+    cloud.machine(group(cloud))
+    group(cloud)["rows"].insert(0, old)
+    (event,) = go(cloud, m, 60)
+    assert event["event"] == "moved" and "not billed" not in event["text"] and "may still be billed" in event["text"]
+    group(cloud)["rows"].pop(0)
+    go(cloud, m, 300)
+    group(cloud)["rows"] = []
+    (event,) = go(cloud, m, 60)
+    assert event["event"] == "moved" and event["text"].endswith("That is not billed.")
+
+
+def test_two_machines_that_run_at_once_are_said(cloud, home):
+    m = running(cloud, home, {"moves": 5})
+    old = group(cloud)["rows"][0]
+    cloud.machine(group(cloud))
+    group(cloud)["rows"].insert(0, old)
+    go(cloud, m, 300)
+    assert rental(m)["machine"]["id"] == "i2" and not rental(m)["alert"]  # (for a moment that is usual)
+    events = go(cloud, m, 600)
+    assert "2 machines" in rental(m)["alert"] and "All of them are billed" in rental(m)["alert"]
+    assert [e["event"] for e in events] == ["two"] and events[0]["text"] == rental(m)["alert"]
+    both = group(cloud)["rows"]
+    group(cloud)["rows"] = both[1:]
+    assert go(cloud, m, 60) == [] and not rental(m)["alert"]
+    group(cloud)["rows"] = both
+    go(cloud, m, 900)
+    assert rental(m)["alert"]
+    group(cloud)["rows"] = []
+    go(cloud, m, 60)
+    assert rental(m)["state"] == "moving" and not rental(m)["alert"]
+
+
+def test_with_two_machines_at_once_and_the_pc_off_the_limit_holds(cloud, home):
+    m = running(cloud, home, {"moves": 5, "dollars": 0.4, "window_hours": 24})
+    old = group(cloud)["rows"][0]
+    cloud.machine(group(cloud))
+    group(cloud)["rows"].insert(0, old)
+    go(cloud, m, 900, until=lambda: rental(m)["turn"] == 2)
+    go(cloud, m, 60)
+    cloud.sleep(24 * 3600)
+    assert not group(cloud)["rows"] and cloud.bill <= 0.41
+
+
 def test_a_group_that_is_stopped_during_the_search_ends_it(cloud, home):
     m = running(cloud, home, {"moves": 5})
     group(cloud)["rows"] = []

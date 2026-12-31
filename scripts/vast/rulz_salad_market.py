@@ -72,6 +72,7 @@ MISSING = (3, 120)  # (looks, seconds) without the group in the project's list: 
 EMPTY = (2, 20)  # a running group without a machine: SaladCloud took it away
 MOST_MOVES = 20  # times that a run may go on on another machine, at most
 MOVE_WAIT = 6 * 3600  # seconds in which another machine has to run (none of that is billed)
+AT_ONCE = (3, 600)  # two machines that run at once: the old one can stay for a moment beside its replacement
 UNSEEN = 300  # seconds without a usable answer before that is said
 UNWATCHED = 600  # seconds in which this app did not look at all (it was closed, or another window hangs)
 PRICE_EVERY = 600
@@ -363,6 +364,11 @@ def has_end(group: dict, end: float) -> bool:
 def clock(at: float) -> str:
     """For the user, in this PC's time zone."""
     return time.strftime("%H:%M", time.localtime(at))
+
+
+def search_costs(rec: dict) -> str:
+    """What it costs while a rental has no machine (`on`: how many ran at the last look)."""
+    return "The old one is still listed as running, so it may still be billed." if rec["on"] else "That is not billed."
 
 
 class Look:
@@ -1010,7 +1016,7 @@ class SaladMarket:
             seen=t,
             ahead=api.ahead,
             shown=shown,
-            on=bool(look.running),
+            on=len(look.running),
             busy=bool(look.rows),
             ran=rec["ran"] + took,
             spent=rec["spent"] + took * rec["rate"] / 3600 * max(1, len(look.running)),
@@ -1018,8 +1024,9 @@ class SaladMarket:
 
     @staticmethod
     def _left(rec: dict) -> float:
-        """Seconds of running that the limit still pays for, at the last look that showed something."""
-        return (rec["limit"] - rec["spent"]) / rec["rate"] * 3600
+        """Seconds of running that the limit still pays for, at the last look that showed something. (`on`: how many machines ran
+        then. The one before can still be there beside its replacement, and both are billed.)"""
+        return (rec["limit"] - rec["spent"]) / rec["rate"] / max(1, rec["on"]) * 3600
 
     def _lasting(self, rec: dict, what: str, t: float, need: tuple[int, int]) -> bool:
         """Whether `what` was seen in enough looks in a row, over enough seconds. One odd answer proves nothing."""
@@ -1233,8 +1240,20 @@ class SaladMarket:
                 self._over(rec, "The group was stopped outside the app.")
             return
         if look.rows and not others:
-            self._put(rec, count=None)
+            self._two(rec, look, t)
         self._hold(api, rec, look, t)
+
+    def _two(self, rec: dict, look: Look, t: float) -> None:
+        """The machine before this one is still there. SaladCloud ends it by itself, and only that can end it alone."""
+        if len(look.running) < 2:
+            self._put(rec, count=None)
+            self._alert(rec, "two")
+        elif self._lasting(rec, "two", t, AT_ONCE):
+            text = f"SaladCloud shows {len(look.running)} machines of {rec['label']} running at once, although the group is set to one. "
+            text += f"All of them are billed, and count toward the spending limit of ${rec['limit']:.2f}. Only one has the run: when "
+            text += f"that does not end by itself, stop the machine here, or look in {PORTAL}."
+            if self._alert(rec, "two", text):
+                self._event(rec, "two", text)
 
     def emptied(self, rid, machine: str) -> None:
         """The machine with this id has another disk than before, an empty one (seen over ssh: SaladCloud's list does not tell).
@@ -1256,6 +1275,7 @@ class SaladMarket:
                 text += "What was not downloaded is lost."
             self._over(rec, text)
             return self._event(rec, "lost")
+        self._alert(rec, "two")
         self._put(
             rec,
             state="moving",
@@ -1268,7 +1288,8 @@ class SaladMarket:
             held="",
             count=None,
         )
-        self._event(rec, "moved", f"SaladCloud took the machine of {rec['label']} away and looks for another one. That is not billed.")
+        text = f"SaladCloud took the machine of {rec['label']} away and looks for another one. {search_costs(rec)}"
+        self._event(rec, "moved", text if left else f"The machine of {rec['label']} has a new, empty disk.")
         return self._moving(api, rec, look, t)
 
     def _moving(self, api: Api, rec: dict, look: Look, t: float) -> None:
@@ -1276,18 +1297,22 @@ class SaladMarket:
         new = next((r for r in look.running if str(r.get("id")) != rec["left"]), None)
         if new:
             return self._runs(api, rec, look, t, new, turn=(rec.get("turn") or 1) + 1)
-        if look.running and len(look.rows) == 1 and self._lasting(rec, "back", t, EMPTY):  # (the old one, as it was)
-            return self._runs(api, rec, look, t, look.running[0])
+        back = bool(look.running) and len(look.rows) == 1
+        if back and self._lasting(rec, "back", t, EMPTY):  # (the old one, as it was: nothing is lost)
+            return self._runs(api, rec, look, t, look.running[0], moves=max(0, rec["moves"] - 1))
         if look.off:
             if look.group.get("replicas") == 0:
                 self._over(rec, self._planned(rec))
             elif self._lasting(rec, "off", t, EMPTY):
                 self._over(rec, "The group was stopped outside the app.")
             return
+        if not back:
+            self._put(rec, count=None)
         if t > rec["moved_at"] + MOVE_WAIT:
             text = f"SaladCloud took the machine away and gave no other one within {MOVE_WAIT // 3600} hours. "
             return self._over(rec, text + "What was not downloaded is lost.")
-        there = next((r for r in look.rows if r.get("state") not in ("allocating", "running")), None)
+        rows = [r for r in look.rows if str(r.get("id")) != rec["left"]] or look.rows  # (not the old one, beside its replacement)
+        there = next((r for r in rows if r.get("state") not in ("allocating", "running")), None)
         if there is None:  # (no node yet: nothing to give back)
             self._put(rec, asked_at=t)
         elif t > rec["asked_at"] + NODE_WAIT:
