@@ -811,6 +811,19 @@ def test_an_instance_with_its_own_queue_waiting_or_no_webui_is_not_idle(world):
     assert not world.fleet.idle(dict(inst, settled=snap["polled"] + 1), snap)  # a look from before our last start
 
 
+def test_an_instance_whose_own_queue_stopped_says_which_run_and_why(world):
+    world.tick()
+    snaps = world.fleet.snapshots()
+    queue = {"paused": True, "waiting": [{"id": "x", "job": "theirs"}],
+             "recent": [{"id": "x", "job": "theirs", "error": "Not started: turbo_lora: /workspace/loras/k.safetensors"}]}
+    assert fleet_module.queue_stopped(dict(snaps["1"], queue=queue)) == \
+        {"job": "theirs", "error": "Not started: turbo_lora: k.safetensors"}
+    assert fleet_module.queue_stopped(dict(snaps["1"], queue=dict(queue, paused=False))) is None
+    assert fleet_module.queue_stopped(dict(snaps["1"], queue=dict(queue, recent=[]))) is None  # (paused by hand)
+    assert fleet_module.queue_stopped({}) is None
+    assert all("queue_stopped" not in i for i in world.fleet.overview()["instances"])
+
+
 def test_a_refused_run_tries_the_next_instance_and_refused_by_all_is_set_aside(world):
     world.machines["1"].refuse = "Dataset folder not found: datasets/x"
     world.fleet.enqueue("q1", {"steps": 1})

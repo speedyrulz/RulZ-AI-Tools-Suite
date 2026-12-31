@@ -690,7 +690,8 @@ current job (the canonical row, never twice). `Row`:
 
 `Queue` (also the `queue` topic): `{"paused": bool, "hold": "<text>", "waiting": [QueueRow], "recent": [{"job", "started"? , "error"?}],
 "after": After | null, "autostop": Autostop | null}`. `QueueRow`: `{"id": "queue:<entry>", "entry": "<entry id>",
-"job", "label", "added", "position" (0 first), "steps", "model", "adapter"}`. `hold`: the automatic LoRA test the next
+"job", "label", "added", "position" (0 first), "steps", "model", "adapter", "error"}` (`error`, since 5.37.0: why its last try to start failed, while the queue is paused; else
+null). `hold`: the automatic LoRA test the next
 run waits for, `""` for none, with nothing waiting or while paused.
 
 `After` (only to a browser on this PC, null otherwise, as the classic page shows it only there): `{"action":

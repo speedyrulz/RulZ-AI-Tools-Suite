@@ -65,7 +65,7 @@ import rulz_remote as remote  # noqa: E402
 from rulz_ids import VAST  # noqa: E402
 
 from rulztrainer import drivelib, ignoremask, livereq, storage  # noqa: E402  (standard library only)
-from rulztrainer.train_queue import QueueLock, read_object  # noqa: E402  (standard library only)
+from rulztrainer.train_queue import QueueLock, file_names, read_object, start_errors  # noqa: E402  (stdlib only)
 
 
 def config_bytes(config: dict) -> bytes:
@@ -356,6 +356,15 @@ def network_path(value) -> bool:
     and hand it the person's credentials, and an instance can write one into a run's record. Judged after the
     surrounding spaces (the Train form strips them, so " \\\\host\\share" is a network path there)."""
     return rulz_plan.network_text(value)
+
+
+def queue_stopped(snap: dict) -> dict | None:
+    """{"job", "error"}: the run that could not start and paused the instance's own queue; None when none did."""
+    queue = snap.get("queue") or {}
+    for entry_id, error in start_errors(queue).items():
+        job = next(e.get("job") for e in queue["waiting"] if str(e.get("id")) == entry_id)
+        return {"job": str(job or ""), "error": file_names(error)}
+    return None
 
 
 def refuse_network(label: str, value) -> Refused:
@@ -4660,6 +4669,7 @@ class Fleet:
                     "gpus": snap.get("gpus"), "datasets": snap.get("datasets"),
                     "age": round(now - snap["polled"]) if snap.get("polled") else None,
                     "queue": (snap.get("queue") or {}).get("waiting") or None,
+                    "queue_stopped": queue_stopped(snap) if state in ("starting", "running", "idle") else None,
                     "trainer": snap.get("trainer") or None, "update": snap.get("update") or None}
             latest, trainer = inst.get("latest") or {}, snap.get("trainer") or {}
             if latest.get("behind") and latest.get("of") and latest.get("of") == trainer.get("commit"):

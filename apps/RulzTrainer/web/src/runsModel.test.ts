@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  applyFilter, bestText, buildItems, chipCounts, groupItems, groupOf, NO_FILTER, overlayLive, percentText, startsText, stateLook, stepsText,
+  applyFilter, bestText, buildItems, chipCounts, groupItems, groupOf, NO_FILTER, overlayLive, percentText, queueStopped, startsText, stateLook, stepsText,
   deletedText, disposalText, mergePlans, planLines, removeBatches, removedText, skippedText, subLine, tickable, type RemovePlan
 } from './runsModel'
 import type { QueueInfo, QueueRow, RunRow } from './runTypes'
@@ -151,5 +151,22 @@ describe('Remove with the files', () => {
     expect([both.runs.length, both.folders, both.bytes, both.disposal]).toEqual([8, 3, 16, 'mixed'])
     expect(mergePlans([{ runs: [], folders: 0, bytes: 0, disposal: 'none' }, plan]).disposal).toBe('permanent')
     expect(mergePlans([]).disposal).toBe('none')
+  })
+})
+
+describe('a queue that paused because a run could not start', () => {
+  const why = 'Not started: this run trains minimax_h3_image, but turbo_lora is a krea2 file'
+  it('names the run and the reason, on the group, the row and the run page', () => {
+    const q = queue([qrow('a', 0), qrow('b', 1, { label: 'my run', error: why })], true)
+    expect(queueStopped(q)).toEqual({ name: 'my run', why: 'This run trains minimax_h3_image, but turbo_lora is a krea2 file.' })
+    expect(startsText(q.waiting[1], q, null)).toBe('Could not start. This run trains minimax_h3_image, but turbo_lora is a krea2 file.')
+    const items = buildItems([], q, null)
+    expect(subLine(items[1])).toEqual([{ icon: 'error', text: 'Could not start', tone: 'err' }])
+    expect(subLine(items[0])[0].text).toBe('The queue is paused')
+  })
+  it('says nothing for a queue paused by hand or running again', () => {
+    expect(queueStopped(queue([qrow('a', 0)], true))).toBeNull()
+    expect(queueStopped(queue([qrow('a', 0, { error: why })]))).toBeNull()
+    expect(queueStopped(null)).toBeNull()
   })
 })

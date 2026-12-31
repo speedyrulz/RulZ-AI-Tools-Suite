@@ -351,17 +351,23 @@ def register(api, ui, *, json_body=None, no_store: dict | None = None) -> None:
                 "uploads": len(e.get("files") or []) or None}
         return {k: v for k, v in line.items() if v is not None}
 
+    def stopped(held) -> dict | None:
+        return {"job": redact(held["job"], 160), "error": redact(held["error"], 600)} if held else None
+
     def queue_answer(f) -> dict:
+        from rulztrainer.train_queue import file_names
+
         view = f.overview()  # (the files the ticker wrote: nothing is asked of an instance)
         q = view["queue"]
         waiting = [{**e, "position": i + 1} for i, e in enumerate(q["waiting"])]  # (Fleet.queue_view's lines)
         instances = [{"id": i["id"], "label": i.get("label"), "gpu": i.get("gpu"), "dph": i.get("dph"),
-                      "state": i["state"], "accept": bool(i.get("accept", True)), "own_queue": i.get("queue")}
+                      "state": i["state"], "accept": bool(i.get("accept", True)), "own_queue": i.get("queue"),
+                      "queue_stopped": stopped(i.get("queue_stopped"))}
                      for i in view["instances"]]
         by: dict[str, list] = {"any": [e["id"] for e in waiting if not e.get("instance")]}
         for i in instances:
             by[str(i["id"])] = [e["id"] for e in waiting if e.get("instance") == i["id"]]
-        recent = [{k: (redact(v, 300) if k == "error" else v) for k, v in r.items()} for r in q.get("recent") or []]
+        recent = [{k: (redact(file_names(v), 300) if k == "error" else v) for k, v in r.items()} for r in q.get("recent") or []]
         return {"paused": bool(q["paused"]), "waiting": waiting,
                 "starting": list(q.get("starting") or []), "recent": recent,
                 "instances": instances, "by_instance": by, "looking": bool(view.get("looking")),
@@ -371,7 +377,7 @@ def register(api, ui, *, json_body=None, no_store: dict | None = None) -> None:
     def api_queue() -> Response:
         """{"paused", "waiting": [{"id", "job", "instance" (pinned), "group", "race_rows", "steps", "set", "push",
         "uploads", "refused_by", "position"}], "starting", "recent", "instances": [{"id", "label", "gpu", "state",
-        "accept", "own_queue"}], "by_instance": {"any": [ids], "<instance>": [ids]}, "looking", "looked"}."""
+        "accept", "own_queue", "queue_stopped"}], "by_instance": {"any": [ids], "<instance>": [ids]}, "looking", "looked"}."""
         return reply(queue_answer(fleet_()))
 
     @api.post("/fleet/queue/pause")

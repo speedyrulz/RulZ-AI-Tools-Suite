@@ -1,7 +1,7 @@
 // Phase 6: the Fleet queue (docs/new-ui-contract-p6-fleet.md) as plain functions and the calls to its routes (tested).
 import { getJson, sendJson } from './api'
 import type { KeyHolder } from './remoteModel'
-import type { Destination } from './gpusModel'
+import { queueStopText, type Destination, type QueueStop } from './gpusModel'
 
 export interface FleetEntry {
   id: string
@@ -32,6 +32,8 @@ export interface FleetQueueInstance {
   state: string
   accept: boolean
   own_queue: unknown
+  /** The run that could not start and paused the instance's own queue (since 5.37.0). */
+  queue_stopped?: QueueStop | null
 }
 
 export interface FleetQueue {
@@ -194,8 +196,8 @@ export function groupQueue(q: FleetQueue): QueueGroup[] {
   if (any.length) out.push({ id: 'any', title: 'Any instance', detail: 'The first free instance takes it', entries: any, note: '' })
   for (const i of q.instances) {
     const entries = pick(q.by_instance[String(i.id)])
-    if (!entries.length) continue
-    const note = i.state === 'gone' ? 'This instance is gone: these will not start.' : i.state === 'off' ? 'This instance is off.' : !i.accept ? 'This instance does not take queued runs now.' : ''
+    if (!entries.length && !i.queue_stopped) continue // (nothing of ours waits there, but its own queue needs the person)
+    const note = i.state === 'gone' ? 'This instance is gone: these will not start.' : i.state === 'off' ? 'This instance is off.' : i.queue_stopped ? `${queueStopText(i.queue_stopped)}${entries.length ? ' These wait until that is solved.' : ''}` : !i.accept ? 'This instance does not take queued runs now.' : ''
     out.push({ id: String(i.id), title: i.label ? `Instance ${i.id}, ${i.label}` : `Instance ${i.id}`, detail: [i.gpu, i.dph != null ? `$${i.dph.toFixed(2)}/h` : '', i.state].filter(Boolean).join(' · '), entries, note })
   }
   const placed = new Set(out.flatMap((g) => g.entries.map((e) => e.id)))

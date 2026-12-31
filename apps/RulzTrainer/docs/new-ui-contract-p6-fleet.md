@@ -55,7 +55,8 @@ and confirmed first).
 
 - `GET /fleet/queue` -> `{"paused", "waiting": [{"id", "job", "instance" (pinned), "group", "race_rows", "steps",
   "preset", "set", "push", "label", "refused_by", "sent_to", "uncertain_on", "send", "position"}], "starting",
-  "recent" (errors redacted), "instances": [{"id", "label", "gpu", "dph", "state", "accept", "own_queue"}],
+  "recent" (errors redacted), "instances": [{"id", "label", "gpu", "dph", "state", "accept", "own_queue",
+  "queue_stopped": null | {"job", "error"} (the run that could not start and paused the instance's own queue)}],
   "by_instance": {"any": [ids], "<instance id>": [ids]}, "looking", "looked"}`.
 - `POST /fleet/queue/pause`, `POST /fleet/queue/resume` -> the queue again (`Fleet.queue_edit`).
 - `POST /fleet/queue/clear` `{"confirm": true, "expect": n, "start_key"}` -> `{"cleared": n, ...queue}`. Runs already

@@ -15,6 +15,7 @@ import contextlib
 import json
 import logging
 import os
+import re
 import sys
 import threading
 import time
@@ -157,6 +158,29 @@ def write_whole(path: Path, data: dict) -> None:
     finally:
         with contextlib.suppress(OSError):
             tmp.unlink(missing_ok=True)
+
+
+_FOLDERS = re.compile(r"""(?<![\w:/.~-])/(?:[^\s/;,"'()]+/)+(?=[^\s/;,"'():])""")
+
+
+def file_names(text) -> str:
+    """The text with each absolute Linux path cut to its last part. The PC's pages hide whole paths of an instance
+    ("<path>"), and a reason such as "turbo_lora: /workspace/x.safetensors is a krea2 file" must still name the file."""
+    return _FOLDERS.sub("", str(text or ""))
+
+
+def start_errors(snap) -> dict[str, str]:
+    """{entry id: why} of the waiting runs whose last try to start failed, in the queue's order; {} while the queue is
+    not paused (a resumed queue tries them again). snap: TrainQueue.snapshot(), or the same lists from an instance's
+    rulz_agent.py: its lines may hold anything."""
+    if not isinstance(snap, dict) or not snap.get("paused"):
+        return {}
+    last: dict[str, str] = {}
+    for line in snap.get("recent") or []:  # (newest first)
+        if isinstance(line, dict) and line.get("id"):
+            last.setdefault(str(line["id"]), str(line.get("error") or ""))
+    waiting = [str(e.get("id")) for e in snap.get("waiting") or [] if isinstance(e, dict)]
+    return {i: last[i] for i in waiting if last.get(i)}
 
 
 class TrainQueue:
