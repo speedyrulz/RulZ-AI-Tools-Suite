@@ -208,6 +208,19 @@ class SaladFleet(Fleet):
 
     # -------- a machine that was taken away
 
+    def stop_run(self, name: str, kill: bool = False, instance=None) -> dict:
+        """The wish is noted before it is sent: the machine can be gone before its answer is here."""
+        for rec in self.runs(instance=instance, state="running") if instance is not None else []:
+            if rec["job"] == name:
+                self.update_run(rec["key"], lambda r: r.update(stop_asked=self.now()))
+        return super().stop_run(name, kill, instance)
+
+    def stopped(self, rec: dict) -> bool:
+        """Whether the user ended this run. A stop without an answer counts until the machine was seen for long after it."""
+        seen = (self.read()["instances"].get(str(rec["instance"])) or {}).get("last_seen") or 0
+        asked = rec.get("stop_asked")
+        return bool(rec.get("stopped_by_user") or asked and seen - asked < TOGETHER)
+
     def leave(self, iid: str, turn: int, entry: str, takes_over: dict) -> None:
         """Forget the machine before this one, and what was on its way there. `takes_over`: what the next run has of the one
         that ran there (see _taken_over). All of it under the lock: a look that was asked for before finds everything, or nothing."""
@@ -344,7 +357,7 @@ class SaladSends(SendManager):
             return True, s["warnings"]["away"]
         if not moves:
             return False, ""
-        there, step = self._run_of(s) is not None, (s.get("resume") or {}).get("step")
+        there, step = self._run_of(s) is not None and not s.get("leaving"), (s.get("resume") or {}).get("step")
         text = "SaladCloud took the machine away" + (f" {len(moves)} times, the last time" if len(moves) > 1 else "")
         text += f" at step {moves[-1]['step']}." if moves[-1]["step"] else "."
         where = f"from step {step}" if step else "from the start"
@@ -815,7 +828,7 @@ class SaladSends(SendManager):
         state = self._newest_state(s)
         step, total = (rec or {}).get("step"), (rec or {}).get("total")
         how, moves = (rec or {}).get("state"), s.get("moves") or []
-        stopped = rec and (rec.get("stopped_by_user") or how == "done" and (step or 0) < (total or 0))
+        stopped = rec and (self.fleet.stopped(rec) or how == "done" and (step or 0) < (total or 0))
         gone, why = "SaladCloud took the machine away", ""
         if rec and rec.get("pulled_final") and how not in ("running", "lost"):
             return self._done_without_it(s, rec)
@@ -1454,7 +1467,7 @@ class SaladSends(SendManager):
     def _finish(self, s: dict) -> None:
         sid, iid = s["id"], s["instance"]
         self._complete.add(sid)
-        text = "All results are on this PC, and the machine was told to stop."  # (rulz_proof has what is none)
+        text = "All results are on this PC, so this app ends the machine."  # (rulz_proof has what is none)
         try:  # (the send is over first: should the next line not happen, _rentals_end does it)
             self._comes(s)
             self._mut(sid, lambda x: x.update(result=f"{x['result'].removesuffix(text)} {text}".strip()))

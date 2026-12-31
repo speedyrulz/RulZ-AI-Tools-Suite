@@ -369,8 +369,8 @@ screens, the runs in the Runs list. Facts about the API read again on 2026-12-31
   The page says "no machine with RulZ AI Trainer is billed now" only when `open` and `others` are both 0. A planned end is named only once it is confirmed on the
   running machine, in alerts too. A stop answers `taken`: whether SaladCloud took this one. A machine that
   was taken off the list while nobody could see it (`left_alone`) stands under "Not looked after", not with the ended ones.
-- **A send that is done says** that the machine "was told to stop", not that it stopped: SaladCloud may not have confirmed it yet. The
-  machine's card says how that goes on.
+- **A send that is done says** "so this app ends the machine", not that it was stopped: SaladCloud may not have taken or confirmed it yet.
+  The machine's card says how that goes on.
 - **Downloads** go to `~/.rulz_salad/fleet/files`; there is no choice of another folder yet, so the two Fleets cannot meet in one.
 
 **To prove in the next paid test**, before the switch goes on (owner's yes first): a run goes on after a forced `reallocate` (what a
@@ -426,6 +426,8 @@ lasted 60 hours on average. Half of the new machines ran within 10 minutes, 90% 
   states moves once at most, whatever the order says.
 - **A run that had ended before it was done** (killed there, or nobody knows how) does not go on either when that was more than 10
   minutes before the loss. Up to then the machine's own end is taken for the reason: it ends its programs first.
+- **A stop by the user is noted before it is sent.** When its answer was lost with the machine, the run does not go on. A stop that did not
+  arrive counts no more once the machine was seen for 10 minutes after it.
 - **What the app did not note any more** when it went off: a run on this machine under the send's name is the send's own, also without a
   note whose it is. The end of a run counts from when the Fleet saw it.
 - **What comes late from the old machine** changes nothing: a look, a download or a connection that was asked for before the change is
