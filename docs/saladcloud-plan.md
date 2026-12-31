@@ -231,10 +231,11 @@ does the next step. A lost answer is never repeated blindly: the next look shows
 - **The limit is in dollars.** Running time x price is counted, a gap in the looks as running time. At the limit the app
   stops the group.
 - **The second stop, for a PC that is off:** SaladCloud's schedule sets the group to 0 at `now + min(window, what the limit
-  still pays for)`, once more 10 minutes later, and then at every full hour of the next ten months, for a start that SaladCloud
-  carries out late (Codex's finding). The second one can pass the limit by the price of 10 minutes, if the first one fails
-  and the PC is off: accepted, because an earlier first one would cut every run short. SaladCloud's guide shows ranges
-  (`0 14-23 31 12 *`) only for the days of the week: should it refuse others, the two single times are set alone. It is set before the start, again on the started group and again on the
+  still pays for)`, once more 10 minutes later, and then at every full hour for three days, for a start that SaladCloud
+  carries out late (Codex's finding; it takes 100 times at most, and only single times were seen to work). The second one can
+  pass the limit by the price of 10 minutes, if the first one fails and the PC is off: accepted, because an earlier first
+  one would cut every run short. A group that the user starts again by hand is stopped at the next full hour too: the app
+  says so. It is set before the start, again on the started group and again on the
   running machine: only the last has been seen to work, and until it is confirmed there an alert asks to keep the PC on. While
   the PC is on, the time moves forward every 20 minutes. The window is the user's choice (default 8 hours): when it
   ends before the PC is back, what was not downloaded is lost.
@@ -266,7 +267,7 @@ the final download keeps failing, it is stopped after 2 hours, with an alert bef
 **Part 3, screens** as in Design 7, behind a switch that stays off until phase 4 is done.
 
 **To prove in the next paid test**, before the switch goes on (owner's yes first): SaladCloud's schedule ends a machine when it
-was only set *before* the start, with the PC off since then; it takes the hourly times; setting a group to 0 machines ends it;
+was only set *before* the start, with the PC off since then; a first and an hourly time of a full list both work; setting a group to 0 machines ends it;
 a group can be removed. Until the first of these is seen, a PC that goes off between the start and the running machine is
 the one gap without a proven stop.
 
