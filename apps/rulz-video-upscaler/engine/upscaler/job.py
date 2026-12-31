@@ -85,6 +85,9 @@ def can_write(folder):
 
 # ---- telling the app how far it is ----
 
+PAUSE = 0.2  # seconds between two messages about the progress, unless the state changes
+
+
 class Progress:
     """The `job` of the job events. The bar covers the whole job and only moves forward."""
 
@@ -110,7 +113,7 @@ class Progress:
     def send(self, now=False):
         with self.lock:
             moment = time.monotonic()
-            if not self.pending or not now and moment - self.sent < 0.2:
+            if not self.pending or not now and moment - self.sent < PAUSE:
                 return
             self.sent, self.pending = moment, False
             self.view["elapsed"] = round(moment - self.started, 1)

@@ -306,9 +306,9 @@ def test_the_second_pass_counts_by_its_windows(windows, first, second):
     assert [jobs.share_of_render(percent) for percent in (20, 85, 98)] == [0.08, 0.86, 1.0]
 
 
-def test_the_end_of_the_first_pass_is_not_the_end(bench, video):
+def test_the_end_of_the_first_pass_is_not_the_end(bench, video, monkeypatch):
     """HDR makes a draft first. WanGP says "VAE Decoding" and 95 at the end of both passes."""
-    bench.model.step = 0.25
+    monkeypatch.setattr(jobs, "PAUSE", 0)  # every message, also one that comes right after another
     bench.done(video((60,)), mode="hdr")
     at = {}
     for event in bench.events:
@@ -318,8 +318,8 @@ def test_the_end_of_the_first_pass_is_not_the_end(bench, video):
 
 # ---- what the person is told ----
 
-def test_progress_goes_forward_to_the_end(bench, video):
-    bench.model.step = 0.21  # the app is told five times a second
+def test_progress_goes_forward_to_the_end(bench, video, monkeypatch):
+    monkeypatch.setattr(jobs, "PAUSE", 0)
     bench.done(video((30, 30)), cuts=[0, 30], boxes=[box()])
     progress = [event["progress"] for event in bench.events]
     assert progress == sorted(progress) and progress[-1] == 1.0 and 0.2 < progress[len(progress) // 2] < 0.95
@@ -331,6 +331,17 @@ def test_progress_goes_forward_to_the_end(bench, video):
     assert any(event["detail"] == "Refining" for event in bench.events)
     download = next(event["download"] for event in bench.events if event["download"])
     assert download == {"name": "a.safetensors", "done": 5, "total": 10, "speed": 2} and bench.last["download"] is None
+
+
+def test_the_app_is_told_at_a_calm_pace(monkeypatch):
+    told, clock = [], SimpleNamespace(monotonic=lambda: clock.now, now=100.0)
+    monkeypatch.setattr(jobs, "time", clock)
+    progress = jobs.Progress("a", told.append)
+    for moment, detail in ((100.0, "one"), (100.1, "two"), (100.3, "three"), (100.4, "four")):
+        clock.now = moment
+        progress.change(detail=detail)
+    progress.change(state="done")
+    assert [(event["detail"], event["state"]) for event in told] == [("one", "starting"), ("three", "starting"), ("four", "done")]
 
 
 @pytest.mark.parametrize("said, step, told", [
