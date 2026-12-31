@@ -1,9 +1,12 @@
 # SaladCloud as a second cloud for RulZ AI Trainer (plan)
 
-Status: **phases 0, 1 and 2 are done; phase 3 (groups and sends) is being built: part 1, the money layer, is there.** The image and the connection passed their test
-on a real machine on 2026-12-30 ("Phase 2 on a real machine"). Nothing of it can be chosen in the app. The phase 0 trial showed that **a container that exits is started again, so it cannot end its
+Status: **phases 0, 1 and 2 are done; phase 3 (groups and sends) is being built: parts 1 and 2, the money
+layer and the sends, are there.** The image and the connection passed their test
+on a real machine on 2026-12-30 ("Phase 2 on a real machine"). Nothing of it can be chosen in the app. The phase 0 trial
+showed that **a container that exits is started again, so it cannot end its
 own billing**, but that **SaladCloud's own schedule can end it with the PC off**. The owner said go on 2026-12-26
-(Owner decisions, 5). (See "Phase 0 answers so far" and [`saladcloud-handoff.md`](saladcloud-handoff.md)). Facts about SaladCloud come from its docs and API spec
+(Owner decisions, 5). (See "Phase 0 answers so far" and [`saladcloud-handoff.md`](saladcloud-handoff.md)). Facts about
+SaladCloud come from its docs and API spec
 (docs.salad.com) read on 2026-12-24, unless they are marked as answers of the trial.
 
 ## Goal
@@ -235,7 +238,8 @@ does the next step. A lost answer is never repeated blindly: the next look shows
   carries out late (Codex's finding; it takes 100 times at most, and only single times were seen to work). The second one can
   pass the limit by the price of 10 minutes, if the first one fails and the PC is off: accepted, because an earlier first
   one would cut every run short. A group that the user starts again by hand within those three days is stopped at the
-  next full hour too (the app says so when it sees the group run, and it looks for 15 minutes after a stop). It is set before the start, again on the started group and again on the
+  next full hour too (the app says so when it sees the group run, and it looks for 15 minutes after a stop). It is set
+  before the start, again on the started group and again on the
   running machine: only the last has been seen to work, and until it is confirmed there an alert asks to keep the PC on. While
   the PC is on, the time moves forward every 20 minutes. The window is the user's choice (default 8 hours): when it
   ends before the PC is back, what was not downloaded is lost.
@@ -255,19 +259,72 @@ does the next step. A lost answer is never repeated blindly: the next look shows
 - **Files**, in `~/.rulz_salad`: `rentals.json` (the records; only `SaladMarket` writes it, others read `rentals()`),
   `rentals.json.lock` for each change of it, `act.lock` held by the one window that acts.
 
-**Part 2, sends:** a second Fleet and SendManager with `~/.rulz_salad` as their home. The steps after "boot" stay the same;
-no watchdog, boot timer, bids or workflow sends. After the run every file must be on the PC and verified before the stop; when
-the final download keeps failing, it is stopped after 2 hours, with an alert before (owner decision 2). To settle there:
-- `tick()` keeps a rental going until its limit, whoever ordered it. The SendManager has to stop every rental whose send is
-  over or gone.
-- The Fleet takes only rows with `is_rulz`, and a list that could not be read (`MarketError`) as "out of reach".
-- `SaladMarket` lacks what is vast.ai's alone or has another form there: `settle`, `intents`, `key_used`, `rental_back`,
-  `rental_gone`, `started_at`, `read_price`, `check_intent`, `boot_timer_switched`; a stopped group is never offered for a start.
+**Part 2, sends** (`scripts/vast/rulz_salad_send.py`, no screen uses it yet). `SaladFleet` and `SaladSends` are vast.ai's Fleet and
+SendManager with a home of their own (`~/.rulz_salad`), so the steps, the files and the pages' data keep one form. vast.ai's
+classes got a few places to hook in, without a change in what they do. What is different:
+
+- **One run, one machine.** The send is saved, then the machine is ordered. It ends with the run: no "leave running", no stop
+  with a kept disk, no Retry (send the run again), no workflow yet. The machine takes no other run of the Fleet queue.
+- **The rental's record rules.** Before every step the send looks at it: ended for whatever reason (limit, a click, a machine
+  that was taken away) means that the send is over, with the reason and how many files of the run are here. A record that
+  is lost ends the machine, because nothing would keep its limit; one that cannot be read right now ends nothing.
+- **No machine without a send.** Every 10 seconds: a rental whose send is over is stopped and its group removed. One whose
+  send is lost is stopped when nothing goes on there, else that is said once, and the limit ends it. The same holds when
+  `sends.json` and its last good copy cannot be read for 2 hours (said after a minute). Only time in which the app runs
+  counts, and `sends-unread.json` keeps it over a restart until `sends.json` can be read again.
+- **Setup** has 15 minutes, because the image has everything. The machine's own check (`/run/rulz/boot.json`) ends the send when
+  the GPU cannot train. This time and the 10 minutes for the first ssh answer are plain time: nothing was sent there by
+  then. The free disk counts as what was ordered at most: the machine shows its owner's whole disk.
+- **Files come here during the run**, every kind, whatever the Fleet's rules say. After it, everything in `output/` is compared
+  by SHA-256 as for a workflow's machine; what is missing is fetched. The machine ends only when all of it is proven here
+  and nothing changed since. Older training states are left behind, and what is no result (`NOTES` and `NOTE_FOLDERS` in `rulz_proof.py`:
+  the programs' own notes, previews that the WebUI made). Also left behind is a run's folder `remote_render/`: pictures on their way
+  to and from a render helper. The samples made from them are in `samples/`, which has to be here.
+- **When files do not come**, the app tries again after 30 seconds, then after longer waits, up to 10 minutes. After 10 minutes an
+  alert names the files and the time at which it gives up; after 2 hours the machine is stopped without them (owner decision 2).
+  (A comparison that hangs counts as failed after 40 minutes, so the first one can put both off by that.)
+  The end always follows a try that just failed and one more look at the machine. A new run or a LoRA test there, also one that began
+  during that try, holds the end back; the spending limit still counts. When the machine goes silent during such a run, that is only
+  said, as for the send's own run.
+- **The clock counts only time in which the app could try**, which is time in which SaladCloud answered it: not the hours in which it
+  was closed, or the PC asleep or offline, or `rentals.json` could not be read. Time in which bytes arrive does not count
+  either, unless the comparison broke off five
+  times that way. The clock starts anew whenever more whole files are here than at the last try.
+- **The Fleet is not needed for the end.** When nothing has arrived for 10 minutes, or the machine has had no run for 10 minutes while the
+  Fleet's record still says "running", the send goes on to the comparison, which fetches what is missing by itself.
+- **Everything else has such a clock too**, because nothing on the machine would end it. Each is said after 10 minutes:
+  - a step before the run that stands still ends after 10 quiet minutes and 2 hours. An upload that broke off and comes again from its
+    beginning is going on, five times at most. An upload to the Hugging Face bucket only says how far it is after each batch, so it gets the
+    time on top that the rest of the bucket's files needs at 5 Mbit/s;
+  - a step that fails again and again: 10 and 30 minutes, or 2 hours when it had stood still before. Any error counts as one that can pass,
+    but for a file of this PC that cannot be read and what the check of the settings refuses. vast.ai ends a step at the first error of
+    Hugging Face and after five tries in a row, which is not enough here: everything that was sent there would be lost with the machine;
+  - a run that does not start: 30 minutes for both queues together (a paused queue, a WebUI that does not run, a machine that does not answer
+    before it got the run).
+  A restart of the app begins such a step anew, and its clock with it. A step that gets done in the moment in which its time is over
+  is done: the send is marked failed only when its step is still as it was.
+- **Two things are only said, not ended:** a machine that is silent after it got the run (the run may be fine, also when one list of
+  SaladCloud does not show the machine: the money layer says when it is gone), and a run that has made no step
+  for an hour. The user can stop the machine, and the spending limit holds. "Got the run" is also what nobody here can rule out: the
+  start was sent and the connection broke before the answer, this PC went off during it, or the Fleet's file cannot be read. When
+  the machine answers again, the Fleet asks it first and sends the run only if it is not there. The clock of a run that does not
+  start goes on after such a silence where it was, so a machine that is silent now and then gets no half hour more each time.
+- **Only its own send puts a run on a machine.** Continue and other queue entries are refused. A run that somebody left in the
+  machine's own queue is waited for 10 minutes after the last one ended.
+- **An end that cannot be asked for** (no answer, a lost record, a full disk here) is kept on the send and asked again every 10
+  seconds, also after a restart. A `rentals.json` that cannot be read for a minute is an alert, because nothing here keeps the limits then.
+- **Files**, in `~/.rulz_salad` as well: `sends.json` (vast.ai's form, with `stuck`: the clock, `proof`: the comparison, `unended`, `disk_gb`),
+  `sends-unread.json` (only while `sends.json` cannot be read) and `fleet/`. The folder of vast.ai is refused. Datasets and LoRAs in Google Drive are not used, because the list of them is
+  vast.ai's: a dataset goes up from this PC, a LoRA has to be here.
+- **Known limits:** a gated Hugging Face model has no token on the machine, which part 3 has to say before the send. `money()` can
+  wait for SaladCloud's answers, so part 3 calls it in a thread of its own. Both Fleets write the same marker into a downloads
+  folder, so part 3 refuses a folder that the other one uses.
 
 **Part 3, screens** as in Design 7, behind a switch that stays off until phase 4 is done.
 
 **To prove in the next paid test**, before the switch goes on (owner's yes first): SaladCloud's schedule ends a machine when it
-was only set *before* the start, with the PC off since then; a first and an hourly time of a full list both work; setting a group to 0 machines ends it;
+was only set *before* the start, with the PC off since then; a first and an hourly time of a full list both work; setting a
+group to 0 machines ends it;
 a group can be removed. Until the first of these is seen, a PC that goes off between the start and the running machine is
 the one gap without a proven stop.
 

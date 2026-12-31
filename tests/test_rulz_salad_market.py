@@ -957,6 +957,18 @@ def test_no_folder_for_notes_does_not_hold_up_a_stop(cloud, home, monkeypatch):
     assert not group(cloud)["rows"] and other.tick() is not None
 
 
+@pytest.mark.parametrize("want", ["stop", "destroy"])
+def test_a_stop_with_a_list_that_cannot_be_read_goes_out_both_ways(cloud, home, want):
+    """Without the record nothing asks again, so both ways to end it are used at once."""
+    m = running(cloud, home)
+    rid = rental(m)["id"]
+    m.path.write_text("{")
+    cloud.calls.clear()
+    with pytest.raises(rm.MarketError, match="SaladCloud took the stop"):
+        getattr(m, want)(rid)
+    assert "POST stop" in cloud.calls and group(cloud)["replicas"] == 0 and not group(cloud)["rows"]
+
+
 def test_a_stop_of_a_group_without_a_record_promises_nothing(cloud, home, monkeypatch):
     hand_made(cloud)
     monkeypatch.setattr(sm, "_save_json", full)
