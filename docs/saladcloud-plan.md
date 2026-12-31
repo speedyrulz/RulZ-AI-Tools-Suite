@@ -397,8 +397,11 @@ lasted 60 hours on average. Half of the new machines ran within 10 minutes, 90% 
   machine, as after a start. `turn` counts the machines whose disk was empty: 1 for the first one.
 - A new instance that does not run after 25 minutes on its node is given back (`POST …/instances/{id}/reallocate`), and again every
   25 minutes. One that has no node yet is waited for. After 6 hours without a running machine the rental ends.
-- An instance that comes back with its old id is the same machine (`turn` stays). One that has a new disk under its old id (SaladCloud's
+- An instance that comes back with its old id, in two looks in a row, is the same machine (`turn` stays), and the move does not count: nothing
+  was lost. One that has a new disk under its old id (SaladCloud's
   *Recreate*) is noticed over ssh, which tells this layer (`emptied`): that is a move too.
+- **While the old instance is still listed as running, nothing says "not billed".** Two that run at once are both counted, also for
+  the limit and for SaladCloud's planned end, and after 10 minutes that is an alert: this app cannot end only one of them.
 
 **Part 2, sends** (`rulz_salad_send.py`).
 - While the rental is `moving`, the send waits and says so. When `turn` is another one than the send's, everything that this app was
@@ -414,18 +417,21 @@ lasted 60 hours on average. Half of the new machines ran within 10 minutes, 90% 
 - **Without a state** (a race, a full fine-tune, or a machine that was lost before the first one came) the run starts over, in a folder of
   its own on this PC (`<machine>_<turn>/<name>`). What came before stays where it is, and stays a run of its own in the list.
 - **A state that is damaged on this PC** (its checksums are compared before it goes back) is not used: the run starts over, and says so.
+  A file that cannot be read for a moment, because another program holds it, is not damaged: that is tried again.
 - **It does not go on, and its machine ends,** when the run had ended with an error or was stopped by the user, when no move is left, and
-  when two moves in a row brought no newer state: then the time between two losses does not pay for the way there.
+  when two moves in a row brought no newer state: then the time between two losses does not pay for the way there. A run that saves no
+  states moves once at most, whatever the order says.
 - **A run that was done:** when its final download had finished, the send is over, and says that the last comparison did not take
-  place. When not, it goes on from the last state and saves its files again.
+  place, and whether its newest state may be missing. When not, it goes on from the last state and saves its files again: the steps after
+  that state are paid for twice, also when only one small file was missing. Without a state that can be used it is never trained again.
 - **In the list of runs** the continuation has the new record. It takes over the old one's start, states and folder, and the
   old record leads to it (`moved_to`). Only one of them is shown, and only the last becomes a saved run.
 
 **Part 3, screens.** The order form has "Continue on another machine when SaladCloud takes this one away" (on; up to 5 times), and says what
 a move costs: the paid time in which the models and files go there again, and the steps since the last state. For a race and a full
-fine-tune it says that they begin from the start, once at most. The send and the machine say how often the machine was taken, at which
+fine-tune it is "Begin again on another machine …", from the start, once at most. The send and the machine say how often the machine was taken, at which
 step, and from which one the run goes on. An alert goes to the notification channels at each move.
-- **One run in the list.** Between two machines the run stays "Running", with "Changing the machine" and its last numbers; it cannot be
+- **One run in the list.** Between two machines the run stays "Running", with "Moving to another machine" and its last numbers; it cannot be
   stopped or asked for anything then (the send is cancelled, or the machine stopped, on the GPUs page). An open page moves on to the
   run on the new machine. What a run cost is said once: with a run that began again, the first one shows the Fleet's own estimate.
 - A run is saved to this PC's runs once it has ended on its last machine. One that had ended and was saved already, and goes on because its
@@ -433,9 +439,17 @@ step, and from which one the run goes on. An alert goes to the notification chan
 - To see it without SaladCloud: `scripts/demo_runs.py serve DIR --port N --live --salad`. One run there has moved, and another one moves
   in the first two minutes.
 
-**Known limits:** this PC has to be on. If it is off, the replacement waits, billed, until SaladCloud's planned end. LoRA files that
-were saved in the last minutes before a loss may be missing here; the run's log names them. A container that restarts on the same
-disk ends the run as in phase 3: its files come here, and it is not continued by itself.
+**Known limits:**
+- This PC has to be on. If it is off, the replacement waits, billed, until SaladCloud's planned end.
+- LoRA files that were saved in the last minutes before a loss may be missing here; the run's log names them.
+- A container that restarts on the same disk ends the run as in phase 3: its files come here, and it is not continued by itself.
+- A replacement whose GPU cannot train (`scripts/salad/boot.py` looks at it first) ends the run, also when moves are left. The states are
+  here, so the run can be sent again from the newest one.
+- A transfer that hangs with the old machine holds the new one up, billed, for 2 hours at most. Then the machine is ended.
+- When the PC sleeps during the search, the time asleep may count as billed: rather too much than too little.
+- A run that had ended, was saved and renamed, and then goes on (its machine was lost before every file was here), is saved
+  again after its real end, without that name.
+- An older version of the app does not know a machine that is looked for. Do not go back to 5.37 while a run changes its machine.
 
 ## Tests
 Fakes only, as for vast.ai: lost create answer, name conflict, no credits, quota, 429, price change, allocation change in

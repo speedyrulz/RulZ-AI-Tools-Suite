@@ -54,8 +54,10 @@ export function SaladSendCard({ send, onChanged }: { send: SaladSend; onChanged:
   const now = currentStep(send)
   const bad = send.state === 'failed' || send.state === 'interrupted'
   const off = send.state === 'cancelled' // (the person's own choice: said once, not as an error)
+  const nowhere = send.between && !send.moved // (no machine is there: its step waits, and says so)
+  const step = (x: SaladSend['steps'][number]) => <StepRow key={x.key} s={nowhere && x.state === 'going' ? { ...x, state: 'waiting' } : x} />
   return (
-    <section className={`sd-card sd-card--${send.state} sl-send`} aria-label={`Send ${send.job}`} data-salad-send={send.id}>
+    <section className={`sd-card sd-card--${send.state} sl-send${nowhere ? ' sl-send--nowhere' : ''}`} aria-label={`Send ${send.job}`} data-salad-send={send.id}>
       <div className="sd-card__h">
         <b className="sd-card__job">{send.job}</b>
         <span className={`rz-badge rz-badge--sm${bad ? ' rz-badge--danger' : send.state === 'running' || send.state === 'done' ? ' rz-badge--ok' : ''}`}>{send.stopping ? 'Stopping' : stateWord(send.state)}</span>
@@ -64,12 +66,12 @@ export function SaladSendCard({ send, onChanged }: { send: SaladSend; onChanged:
         {send.run_id && <AppLink href={runHref(send.run_id)} className="rz-btn rz-btn--secondary rz-btn--sm"><I.ExternalLink className="rz-icon" aria-hidden />Open the run</AppLink>}
         <button type="button" className="rz-btn rz-btn--ghost rz-btn--sm" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? 'Less' : 'Steps'}</button>
       </div>
-      <ul className="sd-steps">{(open ? send.steps : now && !off ? [now] : []).map((x) => <StepRow key={x.key} s={x} />)}</ul>
+      <ul className="sd-steps">{(open ? send.steps : now && !off ? [now] : []).map(step)}</ul>
       {send.stopping && <p className="sd-small" role="status">{SALAD_STOP}</p>}
       {send.moved && <p className="rz-muted sd-small" role={send.between ? 'status' : undefined} data-moved>{send.moved}</p>}
       {send.error && !(off && send.result) && <p className="sd-err" role="alert"><I.Error className="rz-icon" aria-hidden />{send.error}</p>}
       {send.warnings.length > 0 && <ul className="sd-warn">{send.warnings.map((w, i) => <li key={i}><I.Warn className="rz-icon" aria-hidden />{w}</li>)}</ul>}
-      {send.between && !send.actions.cancel && <p className="rz-muted sd-small">To end it, use Stop the machine on the GPUs page.</p>}
+      {send.between && !send.actions.cancel && <p className="rz-muted sd-small">To end the run, press Stop the machine on its card under Machines.</p>}
       {send.result && <p className="rz-faint sd-small">{send.result}</p>}
       <div className="sd-acts">
         {send.actions.cancel && <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" disabled={busy} onClick={() => setAsk('cancel')}><I.X className="rz-icon" aria-hidden />Cancel</button>}
@@ -102,7 +104,7 @@ export function SaladMachineCard({ m, canStopRun, local, portal, onChanged }: { 
   const why = [menu.limit, menu.forget].find((g) => g?.disabled)?.reason
   return (
     <article className={`gp-card gp-card--${look.tone}`} aria-label={`SaladCloud machine ${m.label}`} data-machine={m.id}>
-      <header className="gp-card__h">
+      <header className="gp-card__h sl-card__h">
         <div className="gp-card__t"><b>{m.gpu || 'Machine'}</b><span className="rz-faint gp-small">{m.label}{m.job ? ` · ${m.job}` : ''}</span></div>
         <span className={`rz-badge${toneClass[look.tone]}`}>{look.label}</span>
       </header>

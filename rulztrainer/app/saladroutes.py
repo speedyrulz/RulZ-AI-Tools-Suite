@@ -139,6 +139,7 @@ def machine_view(rec: dict, jobs: dict) -> dict:
     end = V.num(rec.get("end")) if sure else None
     return {
         **{k: rec.get(k) for k in MACHINE_FIELDS},
+        "on": bool(rec.get("on")),
         **{k: rec.get(k) or 0 for k in MOVE_FIELDS},
         "project": rulz_salad().mark(rec.get("place") or ()),
         "job": jobs.get(rec.get("send")),
@@ -189,7 +190,7 @@ def order_for(cfg, needs: dict, data_bytes: int) -> dict:
         "ram_gb": min(MOST_RAM_GB, max(RAM_GB, math.ceil(16 + held))),
         "disk_gb": min(MOST_DISK_GB, int(needs["disk_gb"]) + math.ceil(data_bytes / 1024**3)),
         "window_hours": WINDOW_HOURS,
-        "moves": MOVES,
+        "moves": MOVES if goes_on(cfg)["states"] else 1,
     }
 
 
@@ -236,7 +237,8 @@ def register(api, ui, *, json_body, no_store: dict) -> None:
         state = fleet.read()
         if fleet.state_problem or state.get("discover_error") or not 0 <= fleet.now() - state.get("discovered", 0) <= LOOK_LASTS:
             return None
-        mine = {r["id"] for r in mgr.market.rentals() if r["open"] or r["on"]}
+        ended = state["discovered"] - 120  # (that look can have shown it, or was made while the machine ended)
+        mine = {r["id"] for r in mgr.market.rentals() if r["open"] or r["on"] or (r.get("stopped_at") or 0) > ended}
         seen = state["instances"].items()
         return sum(i.get("status") == "running" and not i.get("gone") and rid not in mine for rid, i in seen)
 
@@ -247,7 +249,7 @@ def register(api, ui, *, json_body, no_store: dict) -> None:
         try:
             mgr = manager()
             rentals = [r for r in mgr.market.rentals() if r["open"]]
-            cost.update(open=len(rentals), per_hour=V.money(sum(r["rate"] for r in rentals if r["on"])))
+            cost.update(open=len(rentals), per_hour=V.money(sum(r["rate"] * r["on"] for r in rentals)))
             cost["others"] = others(mgr)
         except Exception as e:  # noqa: BLE001
             message = said(e, "The machines could not be read.")

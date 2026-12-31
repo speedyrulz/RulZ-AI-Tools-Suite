@@ -84,6 +84,11 @@ def turn_of(row: dict) -> int:
     return row.get("turn") or 1
 
 
+def saves_states(config: dict) -> bool:
+    """Whether a run with these settings can save training states: then another machine can go on from the newest one."""
+    return not (config.get("race") or config.get("finetune"))
+
+
 class SaladRemote(remote.Remote):
     """The machine under a rental, looked up in the project that the rental was made in."""
 
@@ -310,11 +315,11 @@ class SaladSends(SendManager):
         there, step = self._run_of(s) is not None, (s.get("resume") or {}).get("step")
         text = "SaladCloud took the machine away" + (f" {len(moves)} times, the last time" if len(moves) > 1 else "")
         text += f" at step {moves[-1]['step']}." if moves[-1]["step"] else "."
-        where = f"on from step {step}" if step else "from the start"
+        where = f"from step {step}" if step else "from the start"
         if there:
-            text += f" The run {'went' if step else 'began'} {where} on another one."
+            text += f" The run {'continued' if step else 'began'} {where} on another machine."
         elif live:
-            text += f" The run {'goes' if step else 'begins'} {where} on another one, once its files are there."
+            text += f" The run {'continues' if step else 'begins'} {where} on another machine, once its files are there."
         return live and not there, text
 
     def preview(self, config: dict, root, gpus: int = 1, links: dict | None = None, drive: bool = True):
@@ -330,6 +335,9 @@ class SaladSends(SendManager):
         """Save a send, order its machine (rent: {"offer": the order, as SaladMarket.rent takes it}) and begin."""
         if instance is not None or set(rent or {}) != {"offer"} or set(kwargs) - {"choices", "press", "links"}:
             raise SendError(OWN_MACHINE)
+        moves = rent["offer"].get("moves")
+        if not saves_states(config) and isinstance(moves, int) and moves > 1:  # (each time it would begin from the start)
+            rent = {"offer": {**rent["offer"], "moves": 1}}
         return super().create(job, config, root, rent=rent, after="destroy", **kwargs)
 
     def _ask_rent(self, rent: dict, job: str, sid: str, boot_minutes: int | None, within: dict) -> dict:
@@ -783,8 +791,8 @@ class SaladSends(SendManager):
         if why:
             return self._fail(sid, f"{why}{self._what_is_here(s)}")
         ran = f" at step {step}" if rec and step else ""
-        goes = f"goes on from step {state['step']}" if state else "begins again" if rec else "is sent there again"
-        text = f"SaladCloud took the machine of {s['job']} away{ran}. The run {goes} on another one."
+        goes = f"continues from step {state['step']} on" if state else "begins again on" if rec else "is sent to"
+        text = f"SaladCloud took the machine of {s['job']} away{ran}. The run {goes} another machine."
         now, first = self.now(), rulz_send.STEP_KEYS.index("boot")
 
         def change(x):
@@ -888,7 +896,7 @@ class SaladSends(SendManager):
         config, rental = super()._final_config(s), self._rental(s["instance"])
         if s.get("resume"):
             config["resume_state"] = f"output/{s['job']}/{Path(s['resume']['path']).name}"
-        if rental and rental.get("moves_max") and not (config.get("race") or config.get("finetune")):
+        if rental and rental.get("moves_max") and saves_states(config):
             # (two, so that the one that is on its way here is not removed meanwhile; 0 keeps all of them)
             keep = config.get("keep_states", 1)
             config.update(save_state=True, keep_states=max(2, int(keep)) if keep else 0)
@@ -962,7 +970,7 @@ class SaladSends(SendManager):
 
         self._mut(sid, change)
         text = f"The training state of step {bad['step']} on this PC is damaged. "
-        text += f"The run goes on from step {at}." if state else "The run begins again."
+        text += f"The run continues from step {at}." if state else "The run begins again."
         self._warn(sid, "state", text)
         self._tell(f"{s['job']}: {text}", send=sid, instance=s["instance"])
 

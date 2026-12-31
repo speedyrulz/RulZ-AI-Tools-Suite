@@ -14,7 +14,7 @@ import { RunDownloadDialog, StopRunDialog } from './RemoteDialogs'
 import { ForgetRunDialog, RemoveFleetRunsDialog } from './FleetDialogs'
 import { fleetCalls } from './fleetQueueModel'
 import { watchReport } from './fleetJobs'
-import { fleetKey, KeyHolder, onSalad, saladEndedText, showsInstanceData } from './remoteModel'
+import { fleetKey, KeyHolder, NOWHERE_ASK, NOWHERE_STOP, onSalad, saladEndedText, showsInstanceData } from './remoteModel'
 import { openRunInTrain } from './trainActions'
 import type { MapsAnswer } from './mapsModel'
 import { Dialog, MenuItem, PopMenu, StateBadge } from './ui'
@@ -229,14 +229,14 @@ export function RunPage({ id, view }: { id: string; view: View }) {
             )}
             {isLive && canonical && (remote || !where.cloud) && (
               <AskButtons
-                id={canonical} status={answer?.status ?? null} fleet={!!remote} onAsked={remote ? q.reload : undefined}
+                id={canonical} status={answer?.status ?? null} fleet={!!remote} onAsked={remote ? q.reload : undefined} not={remote?.connection === 'moving' ? NOWHERE_ASK : ''}
                 off={busy != null || (remote != null && (!remote.actions.stop || remote.stop?.state === 'sending' || remote.stop?.state === 'sent'))}
               />
             )}
             {remote && (
               <>
                 {isLive && (
-                  <button type="button" className="rz-btn rz-btn--secondary" disabled={!remote.actions.stop || !row?.job} title={remote.actions.stop ? 'Stop after the current step and save the LoRA' : 'This run cannot be stopped from here now'} onClick={() => setFdlg('stop')}>
+                  <button type="button" className="rz-btn rz-btn--secondary" disabled={!remote.actions.stop || !row?.job} title={remote.actions.stop ? 'Stop after the current step and save the LoRA' : remote.connection === 'moving' ? NOWHERE_STOP : 'This run cannot be stopped from here now'} onClick={() => setFdlg('stop')}>
                     <I.Stop className="rz-icon" aria-hidden />Stop run
                   </button>
                 )}

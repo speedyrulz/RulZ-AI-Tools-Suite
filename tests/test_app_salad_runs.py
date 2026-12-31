@@ -33,6 +33,7 @@ class App:
     def __init__(self, tmp_path, monkeypatch, on=True, world=None):
         for k, v in demo_runs.env_for(tmp_path / "demo").items():
             monkeypatch.setenv(k, v)
+        monkeypatch.setattr(security, "LOCAL_ONLY_ROUTES", [])  # (the list of the whole program: other tests read it)
         self.w, root = world or SaladWorld(tmp_path), tmp_path / "demo"
         info = demo_runs.build(root)
         self.hooks = demo_runs.make_hooks(root, info, patch=monkeypatch, fleet=True)
@@ -421,7 +422,7 @@ def test_a_run_whose_machine_was_taken_away_is_one_run_that_goes_on(m):
     row = m.row()  # (its machine is there, and the files are on their way)
     assert (row["id"], row["state"]) == (first["id"], "running") and row["remote"]["connection"] == "moving" and not saved()
     st = m.status(row["id"])
-    assert "goes on from step 40" in st["remote"]["note"] and st["remote"]["error"] is None and st["status"]["step"] == 55
+    assert "continues from step 40 on another machine" in st["remote"]["note"] and st["remote"]["error"] is None and st["status"]["step"] == 55
     m.w.again(sid)
     row = m.row()
     assert row["id"] != first["id"] and row["started"] == first["started"] and row["remote"]["connection"] == "live"
@@ -492,7 +493,13 @@ def test_a_run_that_does_not_go_on_becomes_a_saved_run(m):
     sid = m.w.trained()
     m.w.lose()
     m.w.until(lambda: m.w.raw(sid)["turn"] == 2)
+    spent = f"${m.w.rental()['spent']:.2f}"
     m.w.mgr.cancel(sid)
+    row = m.row()  # (until then its page does not wait for the machine)
+    assert row["kind"] == "fleet" and row["state"] == "stopped" and row["remote"]["connection"] == "instance_gone"
+    assert spent in row["where"]["detail"]
+    remote = m.status(row["id"])["remote"]
+    assert remote["connection"] == "instance_gone" and "machine is gone" in remote["note"] and remote["error"] is None
     m.services.keep_ended(now=1e9)
     assert m.row()["id"].startswith("history:") and m.row()["state"] == "stopped"
 

@@ -128,7 +128,7 @@ export function FilesView({ answer, isLive }: { answer: StatusAnswer; isLive: bo
     return (
       <div className="rp-empty rp-empty--page">
         <I.Info className="rz-icon" aria-hidden />
-        <span>{why.length ? why.join(' ') : `The LoRA files of this run are listed once the ${salad ? 'machine' : 'instance'} has been looked at.`} {salad ? (answer.remote.machine === 'ours' ? 'They come to this PC by themselves.' : '') : 'Use Download now to copy files to this PC.'}</span>
+        <span>{why.length ? why.join(' ') : `The LoRA files of this run are listed once the ${salad ? 'machine' : 'instance'} has been looked at.`} {salad ? (answer.remote.machine === 'ours' ? 'The files come to this PC by themselves.' : '') : 'Use Download now to copy files to this PC.'}</span>
       </div>
     )
   }

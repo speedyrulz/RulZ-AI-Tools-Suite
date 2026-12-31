@@ -5,6 +5,7 @@ import { useEffect, useState } from 'react'
 import { AppLink } from './components'
 import * as I from './icons'
 import { runHref } from './route'
+import { placeHref } from './router'
 import { etaText, groupInt, oneDecimal, durationText } from './format'
 import { askLine, connectionLine, connectionLook, downloadLine, downloadPercent, machineText, onSalad, queuedLine, remoteNotes, SALAD_FILES_THEN_END, showsInstanceData, stopLine, worded } from './remoteModel'
 import type { RemoteBlock } from './runTypes'
@@ -42,10 +43,11 @@ export function RemotePanel({ remote, since = null }: { remote: RemoteBlock; sin
         <I.Cloud className="rz-icon" aria-hidden />
         <span className="rm-where">{where || 'vast.ai instance'}</span>
         <span className={`rz-badge rz-badge--sm ${look.cls}`}><Icon className="rz-icon" aria-hidden />{say(look.label)}</span>
-        {remote.connection !== 'live' && line !== look.label && <span className="rz-faint rm-seen">{say(line)}</span>}
+        {remote.connection !== 'live' && line && !(salad && line === look.label) && <span className="rz-faint rm-seen">{say(line)}</span>}
       </div>
       {remote.alert && <p className="rm-note rm-note--err" role="alert"><I.Error className="rz-icon" aria-hidden /><span>{remote.alert}</span></p>}
       {notes.map((n) => <p key={n} className="rm-note" role="note"><I.Info className="rz-icon" aria-hidden /><span>{n}</span></p>)}
+      {remote.connection === 'moving' && <p className="rm-note" role="note"><I.Info className="rz-icon" aria-hidden /><span>To end the run, open the <AppLink href={placeHref('gpus')} className="rz-link">GPUs page</AppLink> and press Stop the machine.</span></p>}
       {/* the next look comes and goes every few seconds: its line keeps its place while the instance can be looked at,
           empty between looks, so the page under it does not jump (one line: a long text ends in ... with the whole in
           its title) */}
