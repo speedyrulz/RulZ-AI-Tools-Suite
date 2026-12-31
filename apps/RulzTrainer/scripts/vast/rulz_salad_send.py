@@ -36,7 +36,7 @@ from rulz_fleet import Fleet, Refused
 from rulz_ids import SALAD
 from rulz_market import MarketError
 from rulz_salad import SaladError
-from rulz_salad_market import ENDED, PORTAL, SaladMarket, clock
+from rulz_salad_market import ENDED, PORTAL, SaladMarket, clock, search_costs
 from rulz_send import ALL_HERE, FINAL, SendError, SendManager, after_decision, choice_for, clean
 
 MONEY_EVERY = 10.0  # seconds between two looks at the rentals
@@ -65,8 +65,11 @@ STATES_EVERY = 600.0  # seconds between two looks for a newer training state: wh
 STATE_FILES = ("lora.safetensors", "adapter_native.safetensors", "train_state.pt")  # (the last one makes a state whole)
 LOG_SUFFIXES = {".log", ".yaml", ".yml", ".json", ".jsonl", ".txt", ".csv"}  # the small files of a run, as rulz_agent.py has them
 RENAMED = {"train.log", "console.log", "status.json"}  # what a run writes anew (as rulztrainer.jobs_train.keep_earlier_logs)
+IN_VAIN = "The run finished, but SaladCloud took the machine away before every file was here, and no training state is here that it "
+IN_VAIN += "can go on from."
 MOST_BARREN = 2  # machines in a row that brought no newer training state, after which a run does not go on
 AWAY = "SaladCloud took the machine away and looks for another one"
+NO_STATE = (FileNotFoundError, NotADirectoryError, ValueError, KeyError, TypeError, AttributeError)  # what a damaged one gives
 LATE_LOOK = 2 * rulz_fleet.POLL_DEADLINE  # seconds in which a look at a machine that is gone can still arrive
 OWN_MACHINE = "On SaladCloud each run gets a machine of its own, which ends with it."
 BUSY = "reachable"  # (rulz_send.CONDITIONS: every other one means that something still goes on there)
@@ -335,6 +338,7 @@ class SaladSends(SendManager):
     def cancel(self, sid: str, instance_action: str = "stop") -> dict:
         super().cancel(sid, "stop")
         self._mut(sid, lambda s: s.update(result="Cancelled; its machine is being stopped."))
+        self._waits_no_more(sid)
         return self.get(sid)
 
     def retry(self, sid: str) -> dict:
@@ -557,12 +561,19 @@ class SaladSends(SendManager):
     def _fail(self, sid: str, text: str, *args, only=None, **kwargs) -> None:
         try:
             super()._fail(sid, text, *args, only=only, **kwargs)
+            self._waits_no_more(sid)
         except (OSError, SendError):  # (it cannot be saved: the machine is ended all the same)
             with suppress(OSError, SendError):
                 for s in self._peek():
                     if s["id"] == sid and s["instance"] is not None and (only is None or only(s)):
                         self._end(s["instance"])
             raise
+
+    def _waits_no_more(self, sid: str) -> None:
+        """What was said of the search for another machine is over with its send."""
+        if (self._raw(sid) or {"warnings": {}})["warnings"].get("away"):
+            self._mut(sid, lambda s: (s["warnings"].pop("away", None), s["steps"][s["step"]].update(text=""))
+                      if s["state"] in FINAL else None)
 
     def _warn(self, sid: str, key: str, text: str | None) -> None:
         try:
@@ -631,7 +642,7 @@ class SaladSends(SendManager):
             disk, turn = float(rental["spec"]["disk_gb"]), turn_of(rental)
             if s.get("turn") not in (None, turn):  # (one more was taken away meanwhile, which only the Fleet looked at)
                 run = (self._last_run(s) or {}).get("key")
-                self.fleet.leave(str(s["instance"]), turn, sid, self._takes_over({**s, "turn": turn}, run, s["resume"]))
+                self.fleet.leave(str(s["instance"]), turn, sid, self._takes_over({**s, "turn": turn}, run, s.get("resume")))
             self._mut(sid, lambda x: x.update(per_hour=rental["rate"], disk_gb=disk, turn=turn))
             return self._advance(sid, "boot", f"{rental['gpu']} runs")
         text = {
@@ -643,8 +654,12 @@ class SaladSends(SendManager):
         row = self._rows().get(s["instance"]) or {}
         if rental["state"] == "starting" and "download" in str(row.get("status_msg")):
             text = f"The machine is {row['status_msg']}"
-        self._note(sid, f"{text} (not billed)", waiting=True)
+        self._note(sid, self._without_machine(text, rental), waiting=True)
         return None
+
+    @staticmethod
+    def _without_machine(text: str, rental: dict) -> str:
+        return f"{text}. {search_costs(rental)}" if rental["on"] else f"{text} (not billed)"
 
     def _do_setup(self, s: dict) -> None:
         """The machine looks at itself first (scripts/salad/boot.py): a GPU that cannot train is no reason to wait."""
@@ -712,7 +727,7 @@ class SaladSends(SendManager):
             return False
         there = rental["state"] == "running"
         if there and turn_of(rental) == turn_of(s):
-            if sid in self._away:  # (the same machine came back, with its disk as it was)
+            if sid in self._away or s["warnings"].get("away"):  # (the same machine came back, with its disk as it was)
                 self._away.discard(sid)
                 self._warn(sid, "away", None)
             return False
@@ -721,21 +736,31 @@ class SaladSends(SendManager):
             return True
         self._away.add(sid)
         if not there:
-            if s["state"] != "waiting" or not s["warnings"].get("away"):
-                self._warn(sid, "away", f"{AWAY}. That is not billed.")
+            text = f"{AWAY}. {search_costs(rental)}"
+            if s["state"] != "waiting" or s["warnings"].get("away") != text:
+                self._warn(sid, "away", text)
                 self._mut(sid, lambda x: x.update(state="waiting") if x["state"] not in FINAL else None)
-                self._note(sid, f"{AWAY} (not billed)", waiting=True)
-        elif not self._busy_with(s):
-            self._take_over(s, rental)
-        elif not self._wait(s):
-            self._stuck(s, "work", "a transfer to or from the machine before still hangs")
+                self._note(sid, self._without_machine(AWAY, rental), waiting=True)
+            return True
+        why = "a transfer to or from the machine before still hangs" if self._busy_with(s) else ""
+        try:
+            if not why:
+                self._take_over(s, rental)
+        except OSError as e:  # (a file that another program holds is not a damaged one)
+            why = f"the training state on this PC cannot be read ({e})"
+        if why and not self._wait(s):
+            self._stuck(s, "work", why)
         return True
 
     def _busy_with(self, s: dict) -> bool:
-        """Whether a worker still does something with the old machine. It would go on with the new one, or say something of it."""
-        names = {s["id"], str(s["instance"]), *(r["key"] for r in self._runs_of(s))}
+        """Whether something still goes on with the old machine, in this program or another window's. It would go on with the new
+        one, or say something of it."""
+        keys = [r["key"] for r in self._runs_of(s)]
+        names = {s["id"], str(s["instance"]), *keys}
         with self.fleet.guard:
-            return s["id"] in self._running or any(mark[1] in names for mark in self.fleet.busy)
+            if s["id"] in self._running or any(mark[1] in names for mark in self.fleet.busy):
+                return True
+        return self._starts(s) or any(self.fleet.downloading(key, "pc") for key in keys)
 
     def _take_over(self, s: dict, rental: dict) -> None:
         """The next machine runs. What to do there, saved in one step; _leave() does the rest, also after a restart."""
@@ -744,14 +769,14 @@ class SaladSends(SendManager):
         how, moves = (rec or {}).get("state"), s.get("moves") or []
         stopped = rec and (rec.get("stopped_by_user") or how == "done" and (step or 0) < (total or 0))
         gone, why = "SaladCloud took the machine away", ""
-        if rec and rec.get("pulled_final"):
-            return self._done_without_it(s)
+        if rec and rec.get("pulled_final") and how not in ("running", "lost"):
+            return self._done_without_it(s, rec)
         if stopped:
             why = f"{gone} after the run was stopped, before every file was here."
         elif how == "error":
             why = f"The run failed ({clean(rec.get('error') or 'no reason is known')}), and {gone} before every file was here."
         elif how == "done" and state is None:
-            why = f"The run finished, but {gone} before every file was here, and no training state is here to go on from."
+            why = IN_VAIN
         elif self._barren([*(m["state"] for m in moves), state and state["step"]]) >= MOST_BARREN:
             why = f"{gone} {MOST_BARREN} times in a row, and no newer training state came in between. The way to one more machine "
             why += "would cost more than it brings."
@@ -810,11 +835,13 @@ class SaladSends(SendManager):
             folder = str(self.fleet.pulls / f"{self.ids.path(s['instance'])}_{turn_of(s)}" / s["job"])
         return {"job": s["job"], "run": run, "folder": folder, "goes_on": bool(state)}
 
-    def _done_without_it(self, s: dict) -> None:
+    def _done_without_it(self, s: dict, rec: dict) -> None:
         """The run is over and its files came, but the machine is gone before they were compared."""
         sid, iid = s["id"], s["instance"]
         text = f"{s['result'] or 'The run is over.'} Its files are on this PC. SaladCloud took the machine away before all of them "
         text += "were compared."
+        if self.fleet.state_parts(rec, self.fleet.read()["settings"])[0]:
+            text += " Its newest training state may be missing here."
 
         def change(x):
             if x["state"] not in FINAL:
@@ -841,7 +868,7 @@ class SaladSends(SendManager):
         found, runs = [], self._runs_of(s)
         for rec in runs:
             for had in rec.get("states_pulled") or []:
-                with suppress(OSError, ValueError, KeyError, TypeError, AttributeError):
+                with suppress(*NO_STATE):
                     folder = Path(had["path"])
                     marker = json.loads((folder / "pulled.json").read_text(encoding="utf-8"))
                     names = set(marker["sha256"])
@@ -908,11 +935,12 @@ class SaladSends(SendManager):
 
     @staticmethod
     def _sums_of(folder: Path) -> dict | None:
-        """The SHA-256 of a state's files, when they still are what came from the machine."""
+        """The SHA-256 of a state's files, when they still are what came from the machine. One that cannot be read now is not
+        damaged: that goes up, and is tried again."""
         try:
             sums = json.loads((folder / "pulled.json").read_text(encoding="utf-8"))["sha256"]
             return sums if all(rulz_fleet.file_sha256(folder / name) == sums[name] for name in sums) else None
-        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        except NO_STATE:
             return None
 
     def _begin_without(self, s: dict) -> None:
@@ -921,10 +949,22 @@ class SaladSends(SendManager):
         self.fleet.update_run(bad["run"], lambda r: r.update(
             states_pulled=[had for had in r.get("states_pulled") or [] if str(had.get("path")) != bad["path"]]))
         state = self._newest_state(s)
+        if state is None and (self._last_run(s) or {}).get("state") == "done":  # (all of it would be paid for once more)
+            raise rulz_send._Fatal(f"{IN_VAIN}{self._what_is_here(s)}")
         self.fleet.next_run_has(str(s["instance"]), self._takes_over(s, bad["run"], state))
-        self._mut(sid, lambda x: x.update(resume=state))
-        more = f"The run goes on from step {state['step']}." if state else "The run begins again."
-        self._warn(sid, "state", f"The training state of step {bad['step']} on this PC is damaged. {more}")
+        at = state["step"] if state else None
+
+        def change(x):
+            x["resume"] = state
+            for move in x["moves"]:  # (what counts as newer from here on: see _barren)
+                if move["state"] is not None and (at is None or move["state"] > at):
+                    move["state"] = at
+
+        self._mut(sid, change)
+        text = f"The training state of step {bad['step']} on this PC is damaged. "
+        text += f"The run goes on from step {at}." if state else "The run begins again."
+        self._warn(sid, "state", text)
+        self._tell(f"{s['job']}: {text}", send=sid, instance=s["instance"])
 
     @staticmethod
     def _small_files(folder: Path) -> list[tuple[Path, str]]:
@@ -1069,10 +1109,12 @@ class SaladSends(SendManager):
         return not any(got_on)
 
     def _sending(self, s: dict, asked: float) -> bool:
-        """Whether the Fleet starts the run right now, or did since the machine was `asked`. (A start that has not reported for
-        long is taken for dead, as in the Fleet.)"""
-        if any(line.get("state") and (line.get("time") or 0) >= asked for line in self._lines(s["id"])):
-            return True
+        """Whether the Fleet starts the run right now, or did since the machine was `asked`."""
+        return any(line.get("state") and (line.get("time") or 0) >= asked for line in self._lines(s["id"])) or self._starts(s)
+
+    def _starts(self, s: dict) -> bool:
+        """Whether a Fleet, this one or another window's, starts the run right now. (A start that has not reported for long is
+        taken for dead, as in the Fleet.)"""
         st = self.fleet.read()
         since = ((st["instances"].get(str(s["instance"])) or {}).get("dispatching") or {}).get("since") or -1e18
         return any(e["id"] == s["id"] for e in st["queue"]["active"]) and self.now() - since < rulz_fleet.DISPATCH_STALE
