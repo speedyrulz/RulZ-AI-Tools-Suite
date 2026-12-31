@@ -151,6 +151,18 @@
   .rn-qops { gap: 0; }
 }
 .rn-qops { display: inline-flex; align-items: center; gap: var(--space-1); }
+/* a tablet held upright (a window below 900 px): the queue's four controls stand two by two. In a row they made the last
+   column so wide, for every run, that it lay over Best likeness */
+@media (max-width: 899.98px) and (min-width: 700px) {
+  .rn-table .rn-qops { display: inline-grid; grid-template-columns: auto auto; justify-items: center; }
+}
+/* narrower still: the percent stands in the text beside the ring, so the ring goes */
+@media (max-width: 819.98px) and (min-width: 700px) {
+  .rn-table .rn-prog .rz-ring { display: none; }
+  .rn-table .rn-steps { min-width: 104px; }
+  .rn-table .rn-name { min-width: 100px; }
+  .rn-scroll { padding-left: var(--space-3); padding-right: var(--space-3); }
+}
 .rn-grip { display: inline-flex; color: var(--faint); cursor: grab; }
 .rn-row--drag td { opacity: .5; }
 .rn-grp__in { width: auto; }
