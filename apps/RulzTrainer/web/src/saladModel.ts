@@ -269,7 +269,7 @@ export const goOnLabel = (on: GoesOn): string => `${on.states ? 'Continue' : 'Be
 
 /** Beside that choice: from where it goes on, and what that costs. */
 export function goOnText(on: GoesOn): string {
-  const search = 'The search for a machine is not billed, and when none comes within 6 hours, the run ends.'
+  const search = 'Nothing is billed while no machine runs. When none comes within 6 hours, the run ends.'
   if (!on.states) return `This kind of run saves no training state to go on from. It begins from the start on another machine, once at most, and the time before that is paid for too. ${search}`
   const from = on.every ? `from its last training state on this PC (it saves one every ${on.every})` : 'from its last training state on this PC'
   return `The run can then continue ${from}. If none is here yet, it begins from the start. The steps since that state are lost, and the files are copied again. That is paid time, within the same spending limit. ${search}`

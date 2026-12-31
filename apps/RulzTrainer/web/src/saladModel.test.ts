@@ -80,7 +80,7 @@ describe('the order form', () => {
     expect(goOnText(STATES)).toMatch(/^The run can then continue from its last training state on this PC \(it saves one every 250 steps\)\. If none is here yet, it begins from the start\. .*paid time, within the same spending limit/)
     expect(goOnText({ states: true, every: null })).toContain('from its last training state on this PC. If none')
     expect(goOnText(NONE)).toMatch(/begins from the start on another machine, once at most/)
-    for (const on of [STATES, NONE]) expect(goOnText(on)).toContain('The search for a machine is not billed, and when none comes within 6 hours, the run ends.')
+    for (const on of [STATES, NONE]) expect(goOnText(on)).toContain('Nothing is billed while no machine runs. When none comes within 6 hours, the run ends.')
     expect(truths(form(), STATES)[1]).toBe('It can be taken away at any time. The run can then continue on another machine, from its last training state on this PC. If none is here yet, it begins from the start.')
     expect(truths(form(), NONE)[1]).toBe('It can be taken away at any time. The run can then begin from the start on another machine, once at most.')
     expect(truths(form({ go: false }), STATES)[1]).toBe('It can be taken away at any time. The run is over then, and what is not on this PC yet is lost.')

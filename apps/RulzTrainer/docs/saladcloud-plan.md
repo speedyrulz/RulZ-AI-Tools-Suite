@@ -401,7 +401,8 @@ lasted 60 hours on average. Half of the new machines ran within 10 minutes, 90% 
   was lost. One that has a new disk under its old id (SaladCloud's
   *Recreate*) is noticed over ssh, which tells this layer (`emptied`): that is a move too.
 - **While the old instance is still listed as running, nothing says "not billed".** Two that run at once are both counted, also for
-  the limit and for SaladCloud's planned end, and after 10 minutes that is an alert: this app cannot end only one of them.
+  the limit and for SaladCloud's planned end, and after 10 minutes that is an alert: this app cannot end only one of them. Time
+  between two looks counts for both when either look showed two.
 
 **Part 2, sends** (`rulz_salad_send.py`).
 - While the rental is `moving`, the send waits and says so. When `turn` is another one than the send's, everything that this app was

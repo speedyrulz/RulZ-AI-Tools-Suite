@@ -154,7 +154,7 @@ The newest versions in short. The boxes under the table hold the details and eve
 
 - **5.38.0: A run on SaladCloud goes on when its machine is taken away.** Nothing new shows in the app yet, and SaladCloud cannot be
   chosen. SaladCloud's machines are the PCs of other people, and one can go at any moment. The app then waits for the next machine
-  (which is not billed), sends the models and files there again, and goes on from the newest training state on this PC, within the same
+  (nothing is billed while none runs), sends the models and files there again, and goes on from the newest training state on this PC, within the same
   spending limit. A race and a full fine-tune begin from the start, once at most. This PC and the app have to be on for it. Tested
   against a pretend SaladCloud only: nothing was rented for it. SaladCloud can be chosen after a test on a real machine.
 - **5.37.4: The screens for SaladCloud, still switched off.** Nothing new shows in the app yet, and SaladCloud cannot be chosen. Its
