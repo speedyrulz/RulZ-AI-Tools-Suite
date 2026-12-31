@@ -185,7 +185,7 @@ function ChecklistScreen() {
         {!actsCanon && planSupported && <p className="px-1 text-[12.5px] text-faint">{GUIDED_ACTS_CANON_UNSUPPORTED_MESSAGE}</p>}
         {list.otherEntries.length > 0 && (
           <section className="rounded-2xl border border-border bg-panel p-1.5">
-            <h2 className="px-3 pt-2 pb-1 text-[13px] font-medium tracking-wide text-faint uppercase">Other entries</h2>
+            <h2 className="px-3 pt-2 pb-1 text-[13px] font-medium text-faint">Other entries</h2>
             {list.otherEntries.map((id) => (
               <button key={id} className="flex min-h-11 w-full items-center gap-2 rounded-xl px-3 py-2 text-left active:bg-hover" onClick={() => setOther(id)}>
                 <span className="min-w-0 flex-1 truncate text-[15px]">{nameOf(id)}</span>
@@ -322,7 +322,7 @@ function FormScreen() {
           {form.template === 'overview' && <OverviewBottom />}
           {form.extra.length > 0 && (
             <section className="space-y-2 rounded-2xl border border-border bg-panel p-3">
-              <h2 className="text-[13px] font-medium tracking-wide text-faint uppercase">Other sections in this file</h2>
+              <h2 className="text-[13px] font-medium text-faint">Other sections in this file</h2>
               <p className="text-[12.5px] text-faint">Edit these in the Bible tab.</p>
               {form.extra.map((b, i) => (
                 <div key={i}>

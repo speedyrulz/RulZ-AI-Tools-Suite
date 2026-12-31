@@ -77,7 +77,7 @@ const FactSection = memo(function FactSection({ title, empty, facts, sceneId, ca
   const fact = facts.find((f) => f.id === removing)
   return (
     <section className="rounded-2xl border border-border bg-panel p-3">
-      <h2 className="mb-1.5 text-[13px] font-medium tracking-wide text-faint uppercase">{title}</h2>
+      <h2 className="mb-1.5 text-[13px] font-medium text-faint">{title}</h2>
       {facts.length === 0 && <p className="text-[13.5px] text-faint">{empty}</p>}
       <ul className="space-y-2">
         {facts.map((f) => (
@@ -187,7 +187,7 @@ function StateProposal({ job }: { job: WritingJob }) {
               >
                 <span className={`mt-0.5 flex size-5 shrink-0 items-center justify-center rounded border ${on ? 'border-accent bg-accent text-accent-fg' : 'border-border-strong'}`}>{on && <Check size={13} strokeWidth={3} />}</span>
                 <span className="min-w-0 text-[14px]">
-                  <span className="block text-[11.5px] font-medium tracking-wide text-faint uppercase">{item.op === 'add' ? 'Add' : 'End'}</span>
+                  <span className="block text-[11.5px] font-medium text-faint">{item.op === 'add' ? 'Add' : 'End'}</span>
                   {itemText(item, bible)}
                   {item.reason && <span className="mt-0.5 block text-[12.5px] text-muted">{item.reason}</span>}
                 </span>

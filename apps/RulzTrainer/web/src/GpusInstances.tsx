@@ -10,7 +10,7 @@ import { RUNS_HREF, runHref } from './route'
 import { toast } from './toast'
 import { etaText, wholePercent } from './format'
 import {
-  applyOverrides, chainedPoll, errorText, instanceMenu, leftover, markText, newerText, openInstanceWebui, overlayFleet, perHour, releasedRemoved, removeLabel, runIdFor, runLine, sendLine, settledPending, STARTING_POLL_MS, stateLook, trainerText, webuiGate
+  applyOverrides, chainedPoll, errorText, instanceMenu, leftover, markText, newerText, openInstanceWebui, overlayFleet, perHour, queueStopText, releasedRemoved, removeLabel, runIdFor, runLine, sendLine, settledPending, STARTING_POLL_MS, stateLook, trainerText, webuiGate
 } from './gpusModel'
 import type { FleetTopic, MenuId, RenderAnswer, VastInstance, WebuiLink } from './gpusModel'
 import { sendJson } from './api'
@@ -89,6 +89,7 @@ export function InstanceCard(props: { inst: VastInstance; topic: FleetTopic | nu
           </div>
         </div>
       )}
+      {fl?.queue_stopped && !inst.stopped && <p className="gp-small gp-bad" role="status" data-testid={`inst-stopped-${inst.id}`}>{queueStopText(fl.queue_stopped)}</p>}
       {!run && !sending && inst.in_fleet && fl && !inst.stopped && <p className="rz-faint gp-small">No run going.</p>}
       {leftover(inst) && (
         <div className="gp-left" data-testid={`inst-left-${inst.id}`}>

@@ -30,7 +30,7 @@ function Section({ title, hint, children }: { title: string; hint?: string; chil
   return (
     <section className="space-y-5 rounded-2xl border border-border bg-panel p-4">
       <div>
-        <h2 className="text-[13px] font-medium tracking-wide text-faint uppercase">{title}</h2>
+        <h2 className="text-[13px] font-medium text-faint">{title}</h2>
         {hint && <p className="mt-0.5 text-[12px] text-faint">{hint}</p>}
       </div>
       {children}

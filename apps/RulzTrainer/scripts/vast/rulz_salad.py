@@ -53,6 +53,10 @@ class Refused(SaladError):
     """A key was refused: waiting does not help, and another machine would refuse it too."""
 
 
+class Unknown(SaladError):
+    """SaladCloud answered that it does not have this (HTTP 404)."""
+
+
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     """urllib would send the API key along to wherever a redirect points."""
 
@@ -84,7 +88,7 @@ class Api:
                 return data
             except urllib.error.HTTPError as e:
                 if e.code == 404:
-                    raise SaladError("SaladCloud does not know this group (HTTP 404). Check its name, "
+                    raise Unknown("SaladCloud does not know this group (HTTP 404). Check its name, "
                                      "SALAD_ORGANIZATION and SALAD_PROJECT.") from None
                 if e.code in (401, 403):
                     raise Refused(f"SaladCloud refused the API key (HTTP {e.code}).") from None
@@ -109,12 +113,17 @@ class Api:
         return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
 
 
-def make_api(env=None) -> Api:
+def settings(env=None) -> list[str]:
+    """The API key, the organization and the project."""
     env = os.environ if env is None else env
     missing = [n for n in VARIABLES if not env.get(n)]
     if missing:
         raise SaladError(f"Set these environment variables first: {', '.join(missing)}.")
-    return Api(*(env[n].strip() for n in VARIABLES))
+    return [env[n].strip() for n in VARIABLES]
+
+
+def make_api(env=None) -> Api:
+    return Api(*settings(env))
 
 
 def dict_of(value) -> dict:

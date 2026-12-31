@@ -170,6 +170,10 @@
 .rn-grp__ops { position: absolute; right: var(--space-5); top: 50%; transform: translateY(-50%); display: inline-flex; align-items: center; gap: var(--space-2); }
 .rn-grp td .rn-grpbtn { width: auto; }
 .rn-qbar { display: flex; gap: var(--space-2); margin: 0 0 var(--space-2); }
+.rn-stopped { display: flex; align-items: flex-start; gap: var(--space-2); margin: 0 0 var(--space-2); color: var(--warn-text); }
+.rn-stopped p { margin: 0; font: var(--text-caption); overflow-wrap: anywhere; }
+.rn-stopped .rz-icon { flex: none; }
+.rn-qstop .rn-stopped { margin: 0; }
 .rn-card .rn-qops { margin-top: var(--space-1); }
 .rn-compare-bar .rz-iconbtn { flex: none; }
 
