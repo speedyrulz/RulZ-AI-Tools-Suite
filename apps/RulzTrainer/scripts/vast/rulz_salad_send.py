@@ -611,6 +611,7 @@ class SaladSends(SendManager):
                 self._note(sid, f"{AGAIN}: {why}", waiting=True)
         if limit is None or stuck["spent"] < limit:
             return False
+        asked = self.now()
         if kind == "files" and self._used_there(s) or kind == "start" and self._begins(s):
             return False
         if kind == "files":
@@ -618,7 +619,7 @@ class SaladSends(SendManager):
             text += f"{stuck['why']}{self._what_is_here(s)}"
         elif kind == "start":
             self._unqueue(sid)
-            if self._sending(s):  # (too late to take it back: the next looks show whether it got there)
+            if self._sending(s, asked):  # (too late to take it back: the next looks show whether it got there)
                 return False
             text = f"The run did not start within {limit / 60:.0f} minutes: {stuck['why']}."
         elif kind == "retry":
@@ -636,8 +637,11 @@ class SaladSends(SendManager):
         self._fail(sid, text, only=only)
         return not any(got_on)
 
-    def _sending(self, s: dict) -> bool:
-        """Whether the Fleet starts the run right now. (One that has not reported for long is taken for dead, as in the Fleet.)"""
+    def _sending(self, s: dict, asked: float) -> bool:
+        """Whether the Fleet starts the run right now, or did since the machine was `asked`. (A start that has not reported for
+        long is taken for dead, as in the Fleet.)"""
+        if any(line.get("state") and (line.get("time") or 0) >= asked for line in self._lines(s["id"])):
+            return True
         st = self.fleet.read()
         since = ((st["instances"].get(str(s["instance"])) or {}).get("dispatching") or {}).get("since") or -1e18
         return any(e["id"] == s["id"] for e in st["queue"]["active"]) and self.now() - since < rulz_fleet.DISPATCH_STALE
@@ -764,7 +768,11 @@ class SaladSends(SendManager):
         if self.fleet.state_problem:  # (the Fleet's file cannot be read, so nobody can tell more than that it was queued)
             return bool(s["queued"] or s.get("queueing"))
         rows = [e.get("uncertain") or e.get("sent_to") for e in queue["waiting"] + queue["active"] if e["id"] == s["id"]]
-        return any(rows) or any(line.get("state") for line in queue["recent"] if line.get("id") == s["id"])
+        return any(rows) or any(line.get("state") for line in self._lines(s["id"]))
+
+    def _lines(self, sid: str) -> list[dict]:
+        """What the Fleet noted about the starts of this send's run."""
+        return [line for line in self.fleet.read()["queue"]["recent"] if line.get("id") == sid]
 
     def _held_up(self, s: dict) -> bool:
         """The steps up to the end of the run. True when there is nothing more to do for the send now."""
@@ -780,8 +788,14 @@ class SaladSends(SendManager):
             return self._stuck(s, "work", f"nothing moved in the step '{text or step}'")
         if step not in ("queue", "run"):
             return False
-        snap, rec = self._look(s["instance"]), self._run_of(s) or self._unclaimed(s)
-        if snap.get("ok") and snap.get("job_running"):
+        snap, lines = self._look(s["instance"]), self._lines(sid)
+        going = snap.get("ok") and snap.get("job_running")
+        if snap.get("ok") and not going:
+            if any(0 <= (line.get("time") or 0) - (snap.get("polled") or 0) < STILL for line in lines):
+                return False  # (a look from before the start says nothing about the run)
+            self._rests.add(sid)  # (before anything is written: this PC's disk may be full)
+        rec = self._run_of(s) or self._unclaimed(s)
+        if going:
             self._idle.pop(sid, None)
             job = snap.get("job") or {}
             at, known = [job.get(key) for key in ("job", "step", "total", "stage")], self._stepped.get(sid)
@@ -792,11 +806,6 @@ class SaladSends(SendManager):
             elif not self._wait(s):
                 return self._stuck(s, "hung", "no new step for an hour")
             return False
-        lines = [line for line in self.fleet.read()["queue"]["recent"] if line.get("id") == sid]
-        if snap.get("ok"):
-            if any(0 <= (line.get("time") or 0) - (snap.get("polled") or 0) < STILL for line in lines):
-                return False  # (a look from before the start says nothing about the run)
-            self._rests.add(sid)
         if rec is not None and step == "queue":
             self._mut(sid, lambda x: x.update(queued=x["queued"] or now, entry=sid))
             self._advance(sid, step, "queued")

@@ -1174,7 +1174,7 @@ def test_a_machine_that_is_silent_now_and_then_keeps_its_half_hour(w, lost):
     assert len(alerts(w)) == 1 and w.cleared()
 
 
-@pytest.mark.parametrize("how", ["sending", "began", "silent", "hangs"])
+@pytest.mark.parametrize("how", ["sending", "began", "silent", "answered", "long ago", "hangs"])
 def test_a_run_that_begins_in_the_last_moment_is_not_ended(w, how):
     """The Fleet sends it while its half hour ends, and the last look at the machine is some seconds old."""
     sid = w.send()
@@ -1194,10 +1194,22 @@ def test_a_run_that_begins_in_the_last_moment_is_not_ended(w, how):
         w.m.run("t1")
     if how == "silent":
         w.m.cut = True
+    real = w.mgr._look
+
+    def look(iid, fresh=False):
+        """The machine begins it right after it was asked, and the Fleet has its answer first. (Or it is in its paused queue.)"""
+        snap = real(iid, fresh)
+        if fresh and how in ("answered", "long ago"):
+            line = {"id": sid, "job": "t1", "state": "running", "time": w.cloud.t - (1700 if how == "long ago" else 0)}
+            with w.fleet.edit() as st:
+                st["queue"].update(waiting=[], recent=[line])
+        return snap
+
+    w.mgr._look = look
     ended = w.mgr._stuck(w.mgr._raw(sid), "start", "it waits in the queue on this PC")
-    assert ended is (how == "hangs") and w.over(sid) is ended
+    assert ended is (how in ("hangs", "long ago")) and w.over(sid) is ended
     left = w.fleet.read()["queue"]
-    assert ended or len(left["waiting"] + left["active"]) == 1
+    assert ended or len(left["waiting"] + left["active"] + left["recent"]) == 1
 
 
 def test_a_sleep_right_after_the_run_was_sent_ends_nothing(w):
@@ -1901,8 +1913,18 @@ def test_an_idle_machine_that_answers_is_not_paid_for_while_nothing_can_be_saved
     assert w.cloud.t - began <= 7200 + 400
 
 
-def test_a_disk_that_takes_no_file_at_all_keeps_no_machine(w, monkeypatch):
-    w.training()
+@pytest.mark.parametrize("since", ["training", "start"])
+def test_a_disk_that_takes_no_file_at_all_keeps_no_machine(w, monkeypatch, since):
+    if since == "training":
+        w.training()
+    else:  # (full in the moment after the Fleet noted that the machine took the run)
+        w.send()
+        w.until(lambda: w.fleet.read()["queue"]["waiting"])
+        while not w.fleet.read()["queue"]["recent"]:
+            w.cloud.sleep(15)
+            w.fleet.step()
+            w.fleet.drain()
+        w.fleet.bak_file.write_text("{}")
     full_disk(w, monkeypatch, [True])
 
     def full(*a, **kw):
