@@ -641,12 +641,12 @@ def test_a_machine_without_saladclouds_stop_is_an_alert(cloud, home):
 
 
 @pytest.mark.parametrize(
-    "date", [(2027, 1, 1, 0, 0), (2027, 6, 30, 23, 41), (2028, 2, 28, 23, 0), (2027, 12, 30, 12, 30)]
+    "date", [(2027, 1, 1, 0, 0), (2027, 6, 30, 23, 41), (2028, 2, 28, 23, 0), (2027, 12, 30, 12, 50)]
 )
 def test_the_planned_end_goes_on_every_hour_and_never_comes_early(date):
     end = calendar.timegm((*date, 0))
     plan = [a["schedule"] for a in sm.planned(end)]
-    assert len(plan) <= 100 and all(a["replicas"] == 0 for a in sm.planned(end))
+    assert len(set(plan)) == len(plan) <= 100 and all(a["replicas"] == 0 for a in sm.planned(end))
     assert all(p.rsplit(" ", 1)[0].replace(" ", "").isdigit() for p in plan)  # (the one form that is known to work)
     assert due(plan[0], end) and due(plan[1], end + 600)
     day = 24 * 3600
@@ -703,6 +703,39 @@ def test_a_stop_right_before_the_pc_goes_off_is_not_counted_until_the_planned_en
     cloud.sleep(12 * 3600)
     go(cloud, m, 300)
     assert rental(m)["state"] == "stopped" and cloud.bill - 0.003 <= rental(m)["spent"] <= cloud.bill + 0.02
+
+
+def test_a_stop_after_hours_that_nobody_saw_hides_no_cost(cloud, home):
+    """The PC wakes up, and the click comes while the network is still coming up: only the stop itself gets through."""
+    m = running(cloud, home)
+    cloud.sleep(5 * 3600)
+    cloud.trouble = [("GET", "", "before")] * 3
+    m.stop(rental(m)["id"])
+    assert not cloud.trouble and not group(cloud)["rows"]
+    go(cloud, m, 300)
+    assert cloud.bill > 0.99 and cloud.bill - 0.003 <= rental(m)["spent"] <= cloud.bill + 0.02
+
+
+def test_a_stop_that_was_taken_and_did_nothing_hides_no_cost(cloud, home):
+    m = running(cloud, home, {"window_hours": 0.5})
+    cloud.stops_work, cloud.scales, cloud.ignore_schedule = False, False, True
+    m.stop(rental(m)["id"])
+    go(cloud, m, 300)
+    cloud.sleep(10 * 3600)
+    group(cloud).update(status="stopped", rows=[])
+    go(cloud, m, 300)
+    assert rental(m)["state"] == "stopped" and rental(m)["spent"] >= cloud.bill - 0.003 > 1.9
+
+
+@pytest.mark.parametrize("minute, late", [(0, 1200), (38, 1800)])
+def test_a_machine_that_started_after_the_planned_end_is_counted(cloud, home, minute, late):
+    cloud.sleep(minute * 60)  # (the planned end is just before the full hour, and the machine runs until the next one)
+    m = rented(cloud, home, {"dollars": 0.05})  # (15 minutes)
+    cloud.idle_schedule, cloud.start_delay = False, late
+    go(cloud, m, 300, until=lambda: "POST start" in cloud.calls)
+    cloud.sleep(12 * 3600)
+    go(cloud, m, 300)
+    assert 0 < cloud.bill - 0.003 <= rental(m)["spent"] <= 0.22
 
 
 def test_a_stop_that_never_arrived_hides_no_cost(cloud, home):

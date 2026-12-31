@@ -293,8 +293,8 @@ def planned(end: float) -> list[dict]:
     an earlier first one would cut every run short instead). Then at every full hour for three days: a start that SaladCloud
     carries out only after `end`, with this PC off, would run without an end. (It takes 100 times at most.)"""
     hour = next_hour(end)
-    times = [end, end + REPEAT] + [hour + n * 3600 for n in range(HOURS)]
-    return [{"schedule": cron(at), "replicas": 0} for at in times]
+    times = {end, end + REPEAT, *(hour + n * 3600 for n in range(HOURS))}
+    return [{"schedule": cron(at), "replicas": 0} for at in sorted(times)]
 
 
 def next_hour(at: float) -> float:
@@ -594,6 +594,7 @@ class SaladMarket:
             "count": None,
             "stop_asked": None,
             "stop_taken": False,
+            "stop_took": 0.0,  # when it was taken first
             "stopped_at": None,
             "blind_since": None,
             "message": "",
@@ -830,15 +831,16 @@ class SaladMarket:
         took = max(0.0, t - rec["seen"]) if rec["seen"] else 0.0
         # After a long gap nobody knows what became of a start: it is not sent again.
         shown = rec["shown"] or rec["state"] == "starting" and t - max(rec["seen"] or 0, rec["sent"]) > 60
-        # When it ended in between, SaladCloud's plan did it (0 machines are left; a start that it carried out late ends at the
-        # hour), or the stop that it took. Without a sign of either, all of the time counts.
+        # When it ended in between, the stop that SaladCloud took did it, or its plan (0 machines are left; one that it started
+        # late runs for an hour at most). Without a sign of either, all of the time counts.
         if not look.running:
-            plan, until = max(rec["end"] or 0, rec["end_sent"] or 0), t
-            if rec["stop_taken"] and look.status in STOPPED:
-                until = rec["seen"] or t
+            seen, plan, until = rec["seen"] or t, max(rec["end"] or 0, rec["end_sent"] or 0), t
+            useless = rec["on"] and seen > rec["stop_took"] + 60  # (it ran on after that stop)
+            if rec["stop_taken"] and look.status in STOPPED and not useless:
+                until = max(seen, rec["stop_took"])
             elif plan and look.group.get("replicas") == 0:
-                until = plan if rec["on"] else next_hour(plan)
-            took = min(took, max(0.0, until + 120 - (rec["seen"] or t)))
+                until = plan if rec["on"] else max(plan, seen + 3600)
+            took = min(took, max(0.0, until + 120 - seen))
         between = took > 60 and (rec["busy"] or rec["starts"] and rec["state"] in ("starting", "leaving", "stopping"))
         took = took if rec["on"] or look.running or between else 0.0
         self._put(
@@ -1142,7 +1144,7 @@ class SaladMarket:
                 continue
             taken = True
             with contextlib.suppress(OSError, MarketError):
-                self._put(rec, stop_taken=True)
+                self._put(rec, stop_taken=True, **({} if rec["stop_taken"] else {"stop_took": api.time()}))
         return taken
 
     def _no_machine(self, api: Api, rec: dict, look: Look, t: float) -> bool:
