@@ -99,6 +99,11 @@ class App:
     def press(self, p, n=1, status=200, client=None, **kw):
         return self.call("POST", "/sends", self.body(p, n, **kw), status, client)
 
+    def machine(self, rid, what, status=200, client=None, project=None, **body):
+        """A click on a machine that the page shows."""
+        body = {"confirm": True, "project": project or tm.sm.mark(self.w.market.api.place), **body}
+        return self.call("POST", f"/machines/{rid}/{what}", body, status, client)
+
     def send(self, n=1):
         return self.press(self.preview(), n)["send"]
 
@@ -176,7 +181,7 @@ def test_the_key_stays_until_the_last_machine_is_proven_gone(a):
     a.store.save(tm.KEY)
     sid = a.training()
     a.w.cloud.trouble += [("DELETE", "", 500)] * 3
-    a.call("POST", f"/machines/{a.w.rental()['id']}/stop", {"confirm": True})
+    a.machine(a.w.rental()["id"], "stop")
     a.w.until(lambda: not a.w.rental()["open"], errors=True)
     if a.w.rental()["state"] != "gone":
         with pytest.raises(KeyRefused):  # (its group is not removed yet)
@@ -264,6 +269,16 @@ def test_blocks_that_are_swapped_ask_for_ram(a):
     small = a.preview()["order"]["ram_gb"]
     a.draft.config["block_swap"] = 25
     assert small < a.preview()["order"]["ram_gb"] <= 60
+
+
+@pytest.mark.parametrize("name", ["my:run", "what?", "nul", "COM1.v2"])
+def test_a_run_whose_files_windows_cannot_store_is_not_sent(a, name):
+    """The disk goes with the machine: its files would be lost."""
+    a.draft.job = name
+    p = a.preview()
+    assert not p["can_send"] and "Windows" in p["blockers"][0]["reason"]
+    a.press(p, status=409)
+    assert not a.w.market.rentals()
 
 
 def test_a_run_that_does_not_fit_says_so(a, monkeypatch):
@@ -557,9 +572,9 @@ def test_a_look_shows_the_trainers_groups_that_this_app_did_not_make(a):
     assert a.call("GET", "/machines")["machines"] == []
     (m,) = a.call("GET", "/machines?look=1")["machines"]
     assert m["id"] == "salad:by-hand" and m["ours"] is False and m["on"] and m["limit"] is None
-    a.call("POST", "/machines/salad:web-shop/stop", {"confirm": True}, status=409)
+    a.machine("salad:web-shop", "stop", 409)
     assert a.w.cloud.groups["web-shop"]["status"] == "running"
-    a.call("POST", "/machines/salad:by-hand/stop", {"confirm": True})
+    a.machine(m["id"], "stop", project=m["project"])
     a.w.pass_time(60)
     assert a.w.cloud.groups["by-hand"]["status"] == "stopped"  # (stopped, not removed: it is not the app's)
     assert [m["on"] for m in a.call("GET", "/machines?look=1")["machines"]] == [False]
@@ -572,28 +587,59 @@ def test_a_machine_is_stopped_from_any_device(a):
     sid = a.training()
     rid = a.w.rental()["id"]
     a.call("POST", f"/machines/{rid}/stop", {}, status=400)
-    got = a.call("POST", f"/machines/{rid}/stop", {"confirm": True}, client=a.far)
+    a.call("POST", f"/machines/{rid}/stop", {"confirm": True}, status=400)  # (of which project?)
+    got = a.machine(rid, "stop", client=a.far)
     assert got["ok"] and not any(g["rows"] for g in a.w.cloud.groups.values())
     assert a.w.rental()["want"] == "gone"  # (its group is removed too: it would count toward the quota)
     assert a.w.cleared() and a.w.view(sid)["state"] == "failed"
-    a.call("POST", "/machines/salad:rulz-trainer-none/stop", {"confirm": True}, status=404)
-    a.call("POST", "/machines/7/stop", {"confirm": True}, status=404)
+    a.machine("salad:rulz-trainer-none", "stop", 404)
+    a.machine("7", "stop", 404)
+
+
+def rental_elsewhere(a, state):
+    """A rental of this app in another project, whose group has the name of one in the project of the settings."""
+    a.training()
+    rec = a.w.market._record(a.w.rental()["id"])
+    a.w.market._add({**rec, "id": "salad:by-hand", "label": "by-hand", "place": ["org", "old"], "state": state, "send": None})
+    by_hand(a)
+    a.w.cloud.sleep(60)
+    return tm.sm.mark(("org", "old")), tm.sm.mark(a.w.market.api.place)
+
+
+def test_a_stop_means_the_machine_that_was_shown_not_another_projects_of_that_name(a):
+    old, here = rental_elsewhere(a, "gone")
+    past, m = (m for m in a.call("GET", "/machines?look=1")["machines"] if m["id"] == "salad:by-hand")
+    assert (past["project"], past["open"]) == (old, False) and (m["project"], m["open"], m["ours"]) == (here, True, False)
+    a.machine(m["id"], "stop", project=m["project"])
+    a.w.pass_time(60)
+    group = a.w.cloud.groups["by-hand"]
+    assert group["status"] == "stopped" and not group["rows"]
+
+
+def test_two_projects_machines_of_one_name_are_both_shown(a):
+    old, here = rental_elsewhere(a, "running")
+    rows = [m for m in a.call("GET", "/machines?look=1")["machines"] if m["id"] == "salad:by-hand"]
+    assert [(m["project"], m["ours"]) for m in rows] == [(old, True), (here, False)]
+    assert "Portal" in a.machine("salad:by-hand", "stop", 409, project=here)["message"]
+    for what, project in (("limit", here), ("forget", here), ("stop", tm.sm.mark(("org", "third")))):
+        a.machine("salad:by-hand", what, 404, project=project, dollars=9)
+    assert a.w.cloud.groups["by-hand"]["rows"]
 
 
 def test_a_stop_works_while_saladcloud_lists_nothing(a):
     """What the app ordered needs no look at the list first."""
     a.training()
     a.w.cloud.trouble += [("GET", "gpu-classes", 500)] * 9
-    a.call("POST", f"/machines/{a.w.rental()['id']}/stop", {"confirm": True})
+    a.machine(a.w.rental()["id"], "stop")
     assert not any(g["rows"] for g in a.w.cloud.groups.values())
 
 
 def test_the_limit_can_be_changed(a):
     a.training()
     rid = a.w.rental()["id"]
-    assert a.call("POST", f"/machines/{rid}/limit", {"dollars": 9})["machine"]["limit"] == 9
+    assert a.machine(rid, "limit", dollars=9)["machine"]["limit"] == 9
     for wrong in (0, 5000, "much", None, True):
-        a.call("POST", f"/machines/{rid}/limit", {"dollars": wrong}, status=409)
+        a.machine(rid, "limit", 409, dollars=wrong)
     assert a.w.rental()["limit"] == 9
 
 
@@ -604,7 +650,7 @@ def test_a_machine_that_was_left_alone_is_shown_when_it_still_runs_and_its_send_
     a.w.cloud.off = True
     a.w.pass_time(600, errors=True)
     assert a.call("GET", "/machines")["machines"][0]["can_forget"] is True
-    a.call("POST", f"/machines/{rid}/forget", {"confirm": True})
+    a.machine(rid, "forget")
     assert a.call("GET", "/machines")["machines"][0]["can_forget"] is False
     a.w.pass_time(60, errors=True)
     s = a.call("GET", f"/sends/{sid}")["send"]
@@ -615,7 +661,7 @@ def test_a_machine_that_was_left_alone_is_shown_when_it_still_runs_and_its_send_
     (m,) = a.call("GET", "/machines?look=1")["machines"]
     assert m["id"] == rid and m["on"] and m["open"]
     a.call("POST", f"/sends/{sid}/dismiss", {})
-    a.call("POST", f"/machines/{rid}/stop", {"confirm": True})
+    a.machine(rid, "stop")
     assert a.w.cleared()
 
 
@@ -623,7 +669,7 @@ def test_a_machine_that_can_be_reached_is_not_left_alone(a):
     a.training()
     rid = a.w.rental()["id"]
     assert a.call("GET", "/machines")["machines"][0]["can_forget"] is False
-    assert a.call("POST", f"/machines/{rid}/forget", {"confirm": True}, status=409)["error"] == "refused"
+    assert a.machine(rid, "forget", 409)["error"] == "refused"
     assert a.w.rental()["open"]
 
 

@@ -1277,6 +1277,15 @@ def test_stop_reaches_the_instance_that_runs_the_job(world):
         world.fleet.stop_run("nothing")
 
 
+def test_stop_on_an_instance_is_for_the_job_there_also_when_its_name_is_another_instances_id(world):
+    world.machines["1"].run("2")
+    world.machines["2"].run("b")
+    world.tick()
+    assert world.fleet.stop_run("2", instance=1)["instance"] == 1
+    assert world.machines["1"].calls[-1] == ("stop", "--job", "2")
+    assert not [c for c in world.machines["2"].calls if c[0] == "stop"]
+
+
 def test_save_now_reaches_the_instance_that_runs_the_job(world):
     world.machines["2"].run("b")
     world.tick()

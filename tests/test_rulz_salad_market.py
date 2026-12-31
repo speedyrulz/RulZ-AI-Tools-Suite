@@ -1448,6 +1448,81 @@ def test_a_stop_that_could_not_be_saved_stays_with_its_project(home, monkeypatch
     assert not old["rows"] and not clouds["proj"].groups and new["rows"]
 
 
+def ended_rental(clouds, first, look):
+    """A rental of this app in the first project that is over, while the other project runs a group of its name."""
+    first.stop("salad:mine")
+    look(first, 1200)
+    rec = first._record("salad:mine")
+    first._put(rec, ours=True)
+    assert not group(clouds["proj"])["rows"] and group(clouds["new"])["rows"]
+
+
+@pytest.mark.parametrize("again", [False, True])
+def test_a_stop_reaches_the_project_that_is_meant_also_beside_an_ended_rental(home, again):
+    clouds, app, look = two_projects(home)
+    ended_rental(clouds, app("proj"), look)
+    if again:  # (somebody started the first one again in the Portal)
+        clouds["proj"].begin(group(clouds["proj"]))
+        clouds["proj"].sleep(300)
+    second = app("new")
+    (row,) = second.instances()
+    assert row["billing"] and row["project"] == sm.mark(("org", "new")) != sm.mark(("org", "proj"))
+    second.stop("salad:mine", project=row["project"])
+    look(second)
+    assert not group(clouds["new"])["rows"] and rental(second)["place"] == ["org", "new"]
+    assert bool(group(clouds["proj"])["rows"]) is again
+
+
+def test_a_stop_of_a_rental_means_its_own_project(home):
+    """The settings name another project by now, with a group of its name."""
+    clouds, app, look = two_projects(home)
+    first = app("proj")
+    ended_rental(clouds, first, look)
+    first._put(first._record("salad:mine"), state="running", want="run")
+    clouds["proj"].begin(group(clouds["proj"]))
+    second = app("new")
+    with pytest.raises(rm.MarketError, match="Two projects") as e:
+        second.stop("salad:mine", project=sm.mark(("org", "new")))
+    assert e.value.definite and group(clouds["new"])["rows"] and group(clouds["proj"])["rows"]
+    second.destroy("salad:mine", project=sm.mark(("org", "proj")))
+    look(second)
+    assert "mine" not in clouds["proj"].groups and group(clouds["new"])["rows"]
+
+
+def test_a_stop_for_a_project_that_nobody_knows_is_refused(home):
+    clouds, app, look = two_projects(home)
+    ended_rental(clouds, app("proj"), look)
+    for name in ("mine", "other"):
+        with pytest.raises(rm.MarketError, match="another project") as e:
+            app("new").stop(f"salad:{name}", project=sm.mark(("org", "third")))
+        assert e.value.definite
+    assert group(clouds["new"])["rows"]
+
+
+def test_a_stop_of_a_group_that_was_removed_since_reaches_no_other_of_its_name(home):
+    clouds, app, look = two_projects(home)
+    ended_rental(clouds, app("proj"), look)
+    clouds["proj"].begin(group(clouds["proj"]))
+    clouds["proj"].sleep(300)
+    clouds["new"].groups.clear()
+    with pytest.raises(rm.MarketError, match="any more") as e:
+        app("new").stop("salad:mine", project=sm.mark(("org", "new")))
+    assert e.value.kind == "gone" and group(clouds["proj"])["rows"]
+
+
+def test_a_stop_that_cannot_be_looked_up_goes_only_to_the_project_that_is_meant(home, monkeypatch):
+    clouds, app, look = two_projects(home)
+    second = app("new")
+    second.path.parent.mkdir(parents=True, exist_ok=True)
+    second.path.write_text("{", encoding="utf-8")
+    with pytest.raises(rm.MarketError, match="could not be sent"):
+        second.stop("salad:mine", project=sm.mark(("org", "proj")))
+    assert group(clouds["new"])["rows"] and group(clouds["proj"])["rows"]
+    with pytest.raises(rm.MarketError, match="took the stop"):
+        second.stop("salad:mine", project=sm.mark(("org", "new")))
+    assert not group(clouds["new"])["rows"] and group(clouds["proj"])["rows"]
+
+
 def test_two_groups_of_one_name_are_one_row(home):
     clouds, app, look = two_projects(home)
     first = app("proj")

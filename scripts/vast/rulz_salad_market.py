@@ -18,7 +18,6 @@ from __future__ import annotations
 import calendar
 import contextlib
 import email.utils
-import hashlib
 import http.client
 import json
 import logging
@@ -37,7 +36,7 @@ from pathlib import Path
 import rulz_salad
 from rulz_ids import SALAD
 from rulz_market import STOP_LIMIT, MarketError, _load_json, _save_json, _try_lock, num
-from rulz_salad import SaladError, dict_of, price_of
+from rulz_salad import SaladError, dict_of, mark, price_of
 from rulztrainer import __version__
 from rulztrainer.train_queue import QueueLock
 
@@ -463,8 +462,7 @@ class SaladMarket:
     @staticmethod
     def _click(rec: dict, want: str) -> str:
         """Names a click: two projects may have a group of the same name."""
-        place = hashlib.sha256("/".join(rec["place"]).encode()).hexdigest()[:8]
-        return f"rulz-stop-{SALAD.name(rec['id'])}-{place}-{want}"
+        return f"rulz-stop-{SALAD.name(rec['id'])}-{mark(rec['place'])}-{want}"
 
     def _notes(self, rec: dict, want: str) -> list[Path]:
         """Empty files that stand for a click that rentals.json has no room for: every window of the app sees them."""
@@ -706,34 +704,36 @@ class SaladMarket:
 
     # -------- clicks
 
-    def _known(self, rid) -> dict:
+    def _known(self, rid, project: str | None = None) -> dict:
         """The record of a group, which it gets now when somebody made the group by hand. Such a group can have the name of one
-        in another project: a click means the one of the project in the settings."""
+        in another project: `project` is the mark of the one that is meant. Without it a rental of this app means itself, and
+        any other group is the one of the project in the settings."""
         rid = SALAD.parse(rid)
-        rec = self._record(rid)
-        if rec and not rec["ours"]:
+        name, rec, group = SALAD.name(rid), self._record(rid), None
+        if rec is None or (mark(rec["place"]) != project if project else not rec["ours"]):
             try:
                 api = self._api()
-                if tuple(rec["place"]) != api.place and api.group(SALAD.name(rid)):
-                    if rec["state"] not in ENDED or self._noted(rec):
-                        _refuse(
-                            f"Two projects have a group named {rec['label']}, and the other one is still being stopped. "
-                            f"Stop this one in {PORTAL}.",
-                            "refused",
-                        )
-                    rec = None
+                if project and mark(api.place) != project:
+                    _refuse(
+                        f"{name} is in another project than the one in Settings. Look at the machines again, or stop it in {PORTAL}.",
+                        "refused",
+                    )
+                if rec is None or tuple(rec["place"]) != api.place:
+                    group = api.group(name)
             except rulz_salad.Unknown:
-                pass
+                if rec is None or project:
+                    raise MarketError(f"SaladCloud has no group {name} (any more).", "gone", True) from None
             except SaladError as e:
                 raise MarketError(str(e), "network") from None
+            if rec and group is not None:
+                if rec["state"] not in ENDED or self._noted(rec):
+                    _refuse(
+                        f"Two projects have a group named {name}, and this app still looks after the other one. "
+                        f"Stop this one in {PORTAL}.",
+                        "refused",
+                    )
+                rec = None
         if rec is None:
-            try:
-                api = self._api()
-                group = api.group(SALAD.name(rid))
-            except rulz_salad.Unknown:
-                raise MarketError(f"SaladCloud has no group {SALAD.name(rid)} (any more).", "gone", True) from None
-            except SaladError as e:
-                raise MarketError(str(e), "network") from None
             rec = {
                 **self._blank(rid, api, api.time()),
                 "want": "stop",
@@ -751,33 +751,34 @@ class SaladMarket:
                 raise MarketError(str(e), "network") from None
         return rec
 
-    def stop(self, rid) -> dict:
+    def stop(self, rid, project: str | None = None) -> dict:
         """Stop a group. Its disk goes with that. Returns after the first try: tick() asks again until SaladCloud shows no
-        machine."""
-        return self._end_it(rid, "stop")
+        machine. `project`: as instances() says it, for a group that was chosen there."""
+        return self._end_it(rid, "stop", project)
 
-    def destroy(self, rid) -> dict:
+    def destroy(self, rid, project: str | None = None) -> dict:
         """Stop a group and, once no machine is left, remove it: it holds nothing, but counts toward the account's quota."""
-        return self._end_it(rid, "gone")
+        return self._end_it(rid, "gone", project)
 
-    def _end_it(self, rid, want: str) -> dict:
+    def _end_it(self, rid, want: str, project: str | None) -> dict:
         rec = {"id": SALAD.parse(rid)}
         try:
-            rec = self._known(rid)
+            rec = self._known(rid, project)
             self._want(rec, want)
         except (OSError, MarketError) as e:
             if getattr(e, "kind", "state") != "state":
                 raise
             known, sent, name = "want" in rec, False, SALAD.name(rec["id"])
             with contextlib.suppress(SaladError):
-                rec = rec if known else {**rec, "place": list(self._api().place)}
-            if "place" in rec:
+                if not known and project in (None, mark(self._api().place)):
+                    rec = {**rec, "place": list(self._api().place)}
+            if "place" in rec:  # (else nobody knows which project is meant)
                 self._wanted.add(self._click(rec, want))
                 for note in self._notes(rec, want):
                     with contextlib.suppress(OSError):
                         note.touch()
-            with contextlib.suppress(SaladError):
-                sent = self._send_stop(self._api(rec.get("place")), rec, zero=True)
+                with contextlib.suppress(SaladError):
+                    sent = self._send_stop(self._api(rec["place"]), rec, zero=True)
             if sent:
                 text = f"SaladCloud took the stop, but it could not be saved on this PC ({e}). Check in {PORTAL} that {name} "
                 text += "is stopped" + (", or leave the app open until it is." if known else ".")
@@ -1345,6 +1346,7 @@ class SaladMarket:
                             _row(
                                 rec["id"],
                                 rec,
+                                place,
                                 actual_status="",
                                 status="unknown",
                                 status_msg=str(e),
@@ -1369,11 +1371,11 @@ class SaladMarket:
                     raise SaladError("SaladCloud's answers do not agree.") from None
                 continue
             rec = records.get(f"{SALAD.PREFIX}{name}")
-            out.append(self._shown(group, rows, classes, rec if rec and tuple(rec["place"]) == tuple(place) else None))
+            out.append(self._shown(group, rows, classes, rec if rec and tuple(rec["place"]) == tuple(place) else None, place))
         return out
 
     @staticmethod
-    def _shown(group: dict, rows: list[dict], classes: list[dict], rec: dict | None) -> dict:
+    def _shown(group: dict, rows: list[dict], classes: list[dict], rec: dict | None, place) -> dict:
         look, (gpu, price) = Look("seen", group, rows), price_of(group, classes)
         price = price or (rec or {}).get("rate") or 0.0
         still = bool(rec and rec["open"])  # (on its way, or its stop is not proven yet: it does not rest)
@@ -1388,6 +1390,7 @@ class SaladMarket:
         return _row(
             f"{SALAD.PREFIX}{group.get('name')}",
             rec,
+            place,
             status=actual,
             actual_status=actual,
             intended_status="running" if coming else "stopped",
@@ -1404,8 +1407,8 @@ class SaladMarket:
         )
 
 
-def _row(rid: str, rec: dict | None, **known) -> dict:
-    """One group in the shape of rulz_market.parse_instance, and `ours`."""
+def _row(rid: str, rec: dict | None, place, **known) -> dict:
+    """One group in the shape of rulz_market.parse_instance, with `ours`, and `project`: see mark()."""
     rec = rec or {}
     row = {"id": SALAD.parse(rid), "label": SALAD.name(rid), "status": "", "actual_status": "", "status_msg": ""}
     row.update(
@@ -1413,6 +1416,6 @@ def _row(rid: str, rec: dict | None, **known) -> dict:
     )
     row.update(dph_total=0.0, storage_per_hour=0.0, disk_gb=0.0, billing=bool(rec.get("on")), per_hour=0.0, image="")
     row.update(started=rec.get("since"), geolocation="", min_bid=None, ssh_host="", ssh_port=None, public_ip="")
-    row.update(machine_id=None, host_id=None, ours=bool(rec.get("ours")))
+    row.update(machine_id=None, host_id=None, ours=bool(rec.get("ours")), project=mark(place))
     row.update(known)
     return {**row, "is_rulz": row["ours"] or "/rulz-trainer-salad:" in row["image"]}
