@@ -1,11 +1,11 @@
 // An in-memory stand-in for main, for working on the window in a plain browser. ?scene= picks what it starts with, ?theme= the
 // theme. Loaded only when there is no real `window.upscaler`.
-import { LICENCES, type Answer, type Api, type AppState, type Box, type Job, type OpenSource, type Project, type Result, type SourceInfo } from '@shared/types'
+import { H3_LICENCE, LICENCES, NO_TAOMATE, type Answer, type Api, type AppState, type Box, type Job, type OpenSource, type Project, type Result, type SourceInfo } from '@shared/types'
 import { clockOf } from '@shared/geometry'
 import type { Store } from '../store'
 import { clip, DEMO, picture } from './demo'
 
-export const SCENES = ['empty', 'no-engine', 'broken', 'installing', 'engine', 'own', 'open', 'looking', 'boxes', 'hdr', 'running', 'downloading', 'stopping', 'done', 'error', 'results', 'results-empty', 'compare', 'compare-picture', 'picture'] as const
+export const SCENES = ['empty', 'no-engine', 'broken', 'installing', 'engine', 'own', 'open', 'looking', 'boxes', 'hdr', 'taomate', 'running', 'downloading', 'stopping', 'done', 'error', 'results', 'results-empty', 'compare', 'compare-picture', 'picture'] as const
 type Scene = (typeof SCENES)[number]
 
 const GB = 1e9
@@ -22,7 +22,7 @@ const still: SourceInfo = { ...video, path: 'C:\\Pictures\\shop.png', name: 'sho
 const boat: Box = { id: 'b1', name: 'Boat', text: 'An orange fishing boat with a white cabin', photo: null, size: 0.24, trust: 1, moves: true, keys: { '0': [205, 500], '30': [482, 500], '59': [752, 500] } }
 const sign: Box = { id: 'b2', name: 'Shop sign', text: 'A round green sign with the word OPEN', photo: null, size: 0.3, trust: 0.8, moves: false, keys: { '60': [930, 210] } }
 
-const project = (info: SourceInfo, patch: Partial<Project> = {}): Project => ({ stamp: info.stamp, clock: clockOf(info), mode: 'upscale', speed: 'fast', size: 'fullhd', how: 'one', faithful: true, cuts: info.kind === 'video' ? DEMO.cuts : [0], skipped: [], boxes: [], ...patch })
+const project = (info: SourceInfo, patch: Partial<Project> = {}): Project => ({ stamp: info.stamp, clock: clockOf(info), mode: 'upscale', speed: 'fast', size: 'fullhd', how: 'one', faithful: true, cuts: info.kind === 'video' ? DEMO.cuts : [0], skipped: [], boxes: [], taomate: NO_TAOMATE, ...patch })
 
 const job = (patch: Partial<Job> = {}): Job => ({
   id: 'j1', state: 'running', stage: 'The whole picture', detail: 'Drawing detail, step 3 of 8', progress: 0.42, elapsed: 130, left: 178, part: { n: 1, of: 3 }, shot: { n: 1, of: 2 },
@@ -33,7 +33,7 @@ export async function makeFakeApi(): Promise<Api> {
   document.documentElement.dataset.theme = theme
   const isPicture = scene === 'picture' || scene === 'compare-picture'
   // Drawing the demo clips takes some seconds, so a scene makes only those it shows. Without a second one the first stands in.
-  const withFile = ['open', 'boxes', 'running', 'downloading', 'stopping', 'done', 'error', 'looking', 'hdr'].includes(scene)
+  const withFile = ['open', 'boxes', 'running', 'downloading', 'stopping', 'done', 'error', 'looking', 'hdr', 'taomate'].includes(scene)
   const compares = ['results', 'compare', 'boxes', 'done'].includes(scene)
   let before = isPicture ? picture(80, 640, true) : withFile || compares ? await clip(640, true) : ''
   const after = isPicture ? picture(80, 1920, false) : compares ? await clip(1280, false) : before
@@ -51,7 +51,8 @@ export async function makeFakeApi(): Promise<Api> {
     result(2, { mode: 'objects', name: 'harbor-and-shop_boxes.mp4', width: 1280, height: 720 }),
     result(3, { name: 'harbor-and-shop_shot-1.mp4', files: [1, 2, 3].map((i) => ({ name: `harbor-and-shop_shot-${i}.mp4`, path: 'C:\\a.mp4', url: after, exists: true })) }),
     result(4, { name: 'shop_2k.png', kind: 'image', width: 2048, height: 1152, size: '2k', thumb: picture(80, 480, false), files: [{ name: 'shop_2k.png', path: 'C:\\a.png', url: picture(80, 1920, false), exists: true }], before: { name: still.name, url: picture(80, 640, true), exists: true }, spots: [] }),
-    result(5, { name: 'balloons_hdr.mp4', mode: 'hdr', hdr: true, files: [{ name: 'balloons_hdr.mp4', path: 'C:\\a.mp4', url: null, exists: false }], thumb: null, spots: [] })
+    result(5, { name: 'balloons_hdr.mp4', mode: 'hdr', hdr: true, files: [{ name: 'balloons_hdr.mp4', path: 'C:\\a.mp4', url: null, exists: false }], thumb: null, spots: [] }),
+    result(6, { name: 'harbor-and-shop_fullhd_taomate.mp4', mode: 'taomate', height: 1080, spots: [] })
   ]
   const open = (info: SourceInfo, patch: Partial<Project> = {}): OpenSource => ({ info, url: before, preview: 'none', looking: false, project: project(info, patch), revision: 1 })
   const engineOff = ['no-engine', 'installing', 'broken'].includes(scene)
@@ -61,7 +62,7 @@ export async function makeFakeApi(): Promise<Api> {
     seq: 1, version: '1.0.0', opening: null,
     settings: {
       theme, outputDir: 'C:\\Users\\You\\Videos\\RulZ Video Upscaler', engineDir: 'C:\\Users\\You\\AppData\\Local\\RulZ Video Upscaler\\engine', engineSource: own ? 'own' : 'app',
-      ownWangp: own ? 'D:\\AI\\Wan2GP' : null, extraModels: null, gpu: null, keepLoaded: 5, licences: { ltx: withFile && scene !== 'open' ? LICENCES.ltx : null, wangp: engineOff ? null : LICENCES.wangp }
+      ownWangp: own ? 'D:\\AI\\Wan2GP' : null, extraModels: null, gpu: null, keepLoaded: 5, licences: { ltx: withFile && scene !== 'open' ? LICENCES.ltx : null, wangp: engineOff ? null : LICENCES.wangp }, h3Licence: null
     },
     engine: {
       status: scene === 'no-engine' ? 'missing' : scene === 'installing' ? 'installing' : scene === 'broken' ? 'broken' : 'ready', source: own ? 'own' : 'app', folder: engineOff ? null : 'C:\\engine\\wangp', version: engineOff ? null : own ? '25.0' : '24.11',
@@ -77,12 +78,14 @@ export async function makeFakeApi(): Promise<Api> {
       outcome: null, models: scene === 'open' || own ? 'partial' : engineOff ? 'unknown' : 'ready',
       modelsMissing: scene === 'open' || own ? [{ name: 'ltx-2.5-22b-distilled-int8.safetensors', bytes: 19.48 * GB }, { name: 'gemma4-12b-ltx-v1-int8.safetensors', bytes: 12.92 * GB }, { name: 'refine-details-1.0.safetensors', bytes: 1.31 * GB }] : [],
       hdrMissing: engineOff ? null : [{ name: 'ltx-2.5-22b-ic-lora-sdr-to-hdr-1.0.safetensors', bytes: 1.31 * GB }],
+      taomateMissing: engineOff ? null : [{ name: 'minimax_h3_ref2va_pruned_int8.safetensors', bytes: 21.4 * GB }, { name: 'qwen3_vl_text_encoder_int8.safetensors', bytes: 14.6 * GB }, { name: 'taomate_refvsr_1550_adapter_bf16.safetensors', bytes: 1.6 * GB }, { name: 'minimax_h3_vae.safetensors', bytes: 4.1 * GB }],
+      taomateFits: engineOff ? null : true,
       running: !engineOff, busy: null, held: scene === 'engine', partsBytes: engineOff ? null : 2.4 * GB, updateReady: false
     },
     source:
       scene === 'picture' ? open(still, { boxes: [{ ...sign, keys: { '0': [930, 210] } }] })
         : scene === 'looking' ? { ...open(video, { cuts: null }), looking: true }
-          : withFile ? open(video, scene === 'open' ? {} : { boxes: [boat, sign], skipped: [108], mode: scene === 'hdr' ? 'hdr' : 'upscale' }) : null,
+          : withFile ? open(video, scene === 'open' ? {} : { boxes: [boat, sign], skipped: [108], mode: scene === 'hdr' || scene === 'taomate' ? scene : 'upscale', taomate: scene === 'taomate' ? { photos: [{ id: 't1', photo: { id: 'p1', name: 'sign-close-up.jpg', url: picture(80, 320, false) }, text: 'the shop sign', shot: 60 }], text: '', repaint: 0.65 } : NO_TAOMATE }) : null,
     job:
       scene === 'running' ? job()
         : scene === 'downloading' ? job({ state: 'running', stage: 'Getting the models', detail: 'Only this one time', progress: 0.03, left: null, part: null, shot: null, download: { name: 'ltx-2.5-22b-distilled-int8.safetensors', done: 7.92 * GB, total: 19.48 * GB, speed: 46e6 } })
@@ -143,6 +146,7 @@ export async function makeFakeApi(): Promise<Api> {
       return ok()
     },
     agree: (which) => (settings({ licences: { ...state.settings.licences, [which]: LICENCES[which] } }), ok()),
+    agreeH3: (basis) => (settings({ h3Licence: { version: H3_LICENCE, basis } }), ok()),
     openDialog: async () => {
       before ||= await clip(640, true)
       push({ source: { ...open(video), revision: state.seq } })

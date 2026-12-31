@@ -172,6 +172,7 @@ def test_a_render(engine, video, tmp_path):
     assert one.result("release") == {"held": False}
     models = one.result("models")
     assert models["state"] == "partial" and models["hdr"] == [{"name": "hdr.safetensors", "bytes": 1_310_000_000}]
+    assert models["taomate"] == [{"name": "taomate.safetensors", "bytes": 1_900_000_000}]
     assert "printed by a library" in (tmp_path / "engine.log").read_text(encoding="utf-8")
 
 

@@ -1,5 +1,5 @@
 // Things the tests start from: a video, a project, the app's state and an Api that writes down what it was asked.
-import type { Answer, Api, AppState, Box, EngineState, Job, OpenSource, Project, Result, SourceInfo } from '@shared/types'
+import { NO_TAOMATE, type Answer, type Api, type AppState, type Box, type EngineState, type Job, type OpenSource, type Project, type Result, type SourceInfo } from '@shared/types'
 
 export const info = (more: Partial<SourceInfo> = {}): SourceInfo => ({
   path: 'C:\\Videos\\clip.mp4', name: 'clip.mp4', kind: 'video', width: 1280, height: 720, frames: 144, fps: 24, start: 0, seconds: 6, counted: true, audio: true, hdr: false, playable: true, bytes: 2e6, stamp: 'clip-1', ...more
@@ -7,12 +7,12 @@ export const info = (more: Partial<SourceInfo> = {}): SourceInfo => ({
 
 export const picture = (more: Partial<SourceInfo> = {}): SourceInfo => info({ name: 'photo.png', kind: 'image', frames: 1, fps: 0, seconds: 0, audio: false, stamp: 'photo-1', ...more })
 
-export const project = (more: Partial<Project> = {}): Project => ({ stamp: 'clip-1', clock: { frames: 144, fps: 24, start: 0, counted: true }, mode: 'upscale', speed: 'fast', size: 'fullhd', how: 'one', faithful: true, cuts: [0, 60, 108], skipped: [], boxes: [], ...more })
+export const project = (more: Partial<Project> = {}): Project => ({ stamp: 'clip-1', clock: { frames: 144, fps: 24, start: 0, counted: true }, mode: 'upscale', speed: 'fast', size: 'fullhd', how: 'one', faithful: true, cuts: [0, 60, 108], skipped: [], boxes: [], taomate: NO_TAOMATE, ...more })
 
 export const box = (more: Partial<Box> = {}): Box => ({ id: 'b1', name: 'Boat', text: '', photo: null, size: 0.25, trust: 1, moves: false, keys: { '0': [640, 360] }, ...more })
 
 export const engine = (more: Partial<EngineState> = {}): EngineState => ({
-  status: 'ready', source: 'app', folder: 'C:\\Engine\\wangp', version: '25.0', tested: true, problem: null, checks: [], gpus: [], install: null, outcome: null, models: 'ready', modelsMissing: [], hdrMissing: [], running: false,
+  status: 'ready', source: 'app', folder: 'C:\\Engine\\wangp', version: '25.0', tested: true, problem: null, checks: [], gpus: [], install: null, outcome: null, models: 'ready', modelsMissing: [], hdrMissing: [], taomateMissing: [], taomateFits: true, running: false,
   busy: null, held: false, partsBytes: null, updateReady: false, ...more
 })
 
@@ -30,7 +30,7 @@ export const result = (more: Partial<Result> = {}): Result => ({
 
 export const app = (more: Partial<AppState> = {}): AppState => ({
   seq: 1, version: '0.1.0', opening: null, source: source(), job: null, results: [], engine: engine(),
-  settings: { theme: 'dark', outputDir: 'C:\\Videos', engineDir: 'C:\\Engine', engineSource: 'app', ownWangp: null, extraModels: null, gpu: null, keepLoaded: 5, licences: { ltx: '2026-11-11', wangp: '2.0' } }, ...more
+  settings: { theme: 'dark', outputDir: 'C:\\Videos', engineDir: 'C:\\Engine', engineSource: 'app', ownWangp: null, extraModels: null, gpu: null, keepLoaded: 5, licences: { ltx: '2026-11-11', wangp: '2.0' }, h3Licence: null }, ...more
 })
 
 export interface FakeApi {

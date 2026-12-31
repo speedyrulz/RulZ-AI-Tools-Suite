@@ -1,11 +1,11 @@
 // What the person set up for each source, kept by the source's stamp in projects.json, so that opening a file again brings
 // it back. A project that comes from the window or from the file is checked field by field.
 import { cleanCuts, clockOf, MAX_BOXES, retime, sameClock } from '@shared/geometry'
-import type { Box, Clock, How, Mode, Photo, Project, SizeId, SourceInfo, Speed } from '@shared/types'
+import { MAX_TAOMATE_PHOTOS, REPAINT, type Box, type Clock, type How, type Mode, type Photo, type Project, type SizeId, type SourceInfo, type Speed, type Taomate, type TaomatePhoto } from '@shared/types'
 import { isRecord, JsonFile } from './files'
 
 const KEEP = 200
-const MODES: readonly Mode[] = ['upscale', 'objects', 'hdr']
+const MODES: readonly Mode[] = ['upscale', 'objects', 'hdr', 'taomate']
 const SPEEDS: readonly Speed[] = ['fast', 'full']
 const SIZE_IDS: readonly SizeId[] = ['fullhd', '2k']
 const HOWS: readonly How[] = ['one', 'apart']
@@ -22,8 +22,8 @@ const options = (v: unknown, image: boolean): Options => {
   const given = isRecord(v) ? v : {}
   const mode = oneOf(MODES, given.mode, FIRST.mode)
   return {
-    // A picture has no HDR video to become, and only one shot.
-    mode: image && mode === 'hdr' ? 'upscale' : mode,
+    // HDR and TaoMate are for videos, and a picture has only one shot.
+    mode: image && (mode === 'hdr' || mode === 'taomate') ? 'upscale' : mode,
     speed: oneOf(SPEEDS, given.speed, FIRST.speed),
     size: oneOf(SIZE_IDS, given.size, FIRST.size),
     how: image ? 'one' : oneOf(HOWS, given.how, FIRST.how),
@@ -59,6 +59,17 @@ async function cleanBox(given: unknown, info: SourceInfo, frames: number, findPh
   }
 }
 
+async function cleanTaomate(given: unknown, findPhoto: FindPhoto): Promise<Taomate> {
+  const v = isRecord(given) ? given : {}
+  const photos: TaomatePhoto[] = []
+  for (const one of Array.isArray(v.photos) ? v.photos.slice(0, MAX_TAOMATE_PHOTOS) : []) {
+    if (!isRecord(one) || typeof one.id !== 'string' || !/^[\w-]{1,64}$/.test(one.id) || !isRecord(one.photo) || photos.some((p) => p.id === one.id)) continue
+    const photo = await findPhoto(one.photo.id, one.photo.name)
+    if (photo) photos.push({ id: one.id, photo, text: text(one.text, 300), shot: isNumber(one.shot) && one.shot >= 0 ? Math.trunc(one.shot) : null })
+  }
+  return { photos, text: text(v.text, 2000), repaint: between(v.repaint, REPAINT.min, REPAINT.max, REPAINT.start) }
+}
+
 /** A clean copy of a project for this source and its clock; what is not usable in it is left out. */
 export async function cleanProject(given: unknown, info: SourceInfo, findPhoto: FindPhoto): Promise<Project> {
   const v = isRecord(given) ? given : {}
@@ -78,7 +89,8 @@ export async function cleanProject(given: unknown, info: SourceInfo, findPhoto: 
     cuts,
     // A single shot has no tick to switch it on again.
     skipped: cuts && cuts.length > 1 ? [...new Set(numbers(v.skipped) ?? [])].filter((s) => cuts.includes(s)) : [],
-    boxes
+    boxes,
+    taomate: await cleanTaomate(v.taomate, findPhoto)
   }
   return withoutLone(retime(project, clock, info))
 }
@@ -115,9 +127,10 @@ export class Projects {
   save(project: Project): Promise<void> {
     // The address of a photo only counts until the app is closed.
     const boxes = project.boxes.map((b) => ({ ...b, photo: b.photo && { id: b.photo.id, name: b.photo.name } }))
+    const taomate = { ...project.taomate, photos: project.taomate.photos.map((p) => ({ ...p, photo: { id: p.photo.id, name: p.photo.name } })) }
     const { mode, speed, size, how } = project  // staying true to the clip starts on for every file
     this.saved = {
-      projects: [...this.saved.projects.filter((p) => p.stamp !== project.stamp), { ...project, boxes }].slice(-KEEP),
+      projects: [...this.saved.projects.filter((p) => p.stamp !== project.stamp), { ...project, boxes, taomate }].slice(-KEEP),
       last: { mode, speed, size, how }
     }
     return this.file.write(this.saved)
@@ -126,8 +139,9 @@ export class Projects {
   /** null when that is not known: the saved projects were damaged, and whoever repairs them needs their photos. */
   usedPhotos(): Set<string> | null {
     if (this.file.damaged) return null
-    const boxes = this.saved.projects.flatMap((p) => (Array.isArray(p.boxes) ? p.boxes : []))
-    return new Set(boxes.flatMap((b) => (isRecord(b) && isRecord(b.photo) && typeof b.photo.id === 'string' ? [b.photo.id] : [])))
+    const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : [])
+    const withPhotos = this.saved.projects.flatMap((p) => [...list(p.boxes), ...(isRecord(p.taomate) ? list(p.taomate.photos) : [])])
+    return new Set(withPhotos.flatMap((b) => (isRecord(b) && isRecord(b.photo) && typeof b.photo.id === 'string' ? [b.photo.id] : [])))
   }
 
   idle(): Promise<void> {

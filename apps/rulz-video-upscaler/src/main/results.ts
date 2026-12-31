@@ -57,7 +57,7 @@ function cleanResult(v: unknown): KeptResult[] {
       id: v.id,
       name: typeof v.name === 'string' ? v.name : basename(files[0]),
       kind: v.kind === 'image' ? 'image' : 'video',
-      mode: v.mode === 'objects' || v.mode === 'hdr' ? v.mode : 'upscale',
+      mode: v.mode === 'objects' || v.mode === 'hdr' || v.mode === 'taomate' ? v.mode : 'upscale',
       speed: v.speed === 'full' ? 'full' : 'fast',
       size: v.size === '2k' ? '2k' : 'fullhd',
       width: number(v.width),

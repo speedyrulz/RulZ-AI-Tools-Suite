@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from upscaler.refine import areas, recipes, shots
+from upscaler.refine import areas, recipes, shots, taomate
 from upscaler.job import boxes_of_shots
 
 KNOWN = json.loads((Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "geometry.json").read_text(encoding="utf-8"))
@@ -23,6 +23,12 @@ def test_size_asked_for(known):
 @pytest.mark.parametrize("known", KNOWN["madeSize"])
 def test_size_made(known):
     assert list(recipes.made_size(known["w"], known["h"], known["size"])) == known["made"]
+
+
+@pytest.mark.parametrize("known", KNOWN["taomateSize"])
+def test_size_made_by_taomate(known):
+    scale, inside, made = taomate.sizes(known["w"], known["h"], known["size"])
+    assert (scale, list(made)) == (known["scale"], known["made"]) and [side * scale for side in inside] == known["made"]
 
 
 @pytest.mark.parametrize("known", KNOWN["cleanCuts"])

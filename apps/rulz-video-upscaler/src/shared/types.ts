@@ -1,6 +1,6 @@
 // What the window and the main process say to each other. The engine's own lines are described in docs/engine-protocol.md.
 
-export type Mode = 'upscale' | 'objects' | 'hdr'
+export type Mode = 'upscale' | 'objects' | 'hdr' | 'taomate'
 export type Speed = 'fast' | 'full'
 export type SizeId = 'fullhd' | '2k'
 /** one: a single file. apart: every shot as its own file. */
@@ -51,6 +51,28 @@ export interface Box {
   keys: Record<string, [number, number]>
 }
 
+/** A photo of someone or something in the video, which TaoMate takes real detail from. */
+export interface TaomatePhoto {
+  id: string
+  photo: Photo
+  /** Who or what is on it, in a few words. */
+  text: string
+  /** First frame of the only shot it is for. null, or a shot that is not there any more: every shot. */
+  shot: number | null
+}
+
+export interface Taomate {
+  photos: TaomatePhoto[]
+  /** About the video itself. */
+  text: string
+  /** How much is drawn anew, REPAINT.min to REPAINT.max. */
+  repaint: number
+}
+
+export const MAX_TAOMATE_PHOTOS = 6
+export const REPAINT = { min: 0.2, max: 0.9, start: 0.65 } as const
+export const NO_TAOMATE: Taomate = { photos: [], text: '', repaint: REPAINT.start }
+
 /** What a frame number means: how many there are, how many a second, and when the first one is shown. */
 export type Clock = Pick<SourceInfo, 'frames' | 'fps' | 'start' | 'counted'>
 
@@ -63,13 +85,15 @@ export interface Project {
   speed: Speed
   size: SizeId
   how: How
-  /** Where the model's picture does not match the clip, the clip is kept. Does not count for HDR. */
+  /** Where the model's picture does not match the clip, the clip is kept. Does not count for HDR and TaoMate. */
   faithful: boolean
   /** First frame of every shot, starting with 0. null: not looked for yet. */
   cuts: number[] | null
   /** First frames of the shots that are left as they are. */
   skipped: number[]
   boxes: Box[]
+  /** Counts only with TaoMate. */
+  taomate: Taomate
 }
 
 export interface OpenSource {
@@ -181,7 +205,7 @@ export interface InstallProgress {
   total: number | null
 }
 
-/** Of the models every render needs. */
+/** Of the LTX models, which every render but TaoMate needs. */
 export type ModelsState = 'unknown' | 'checking' | 'missing' | 'partial' | 'ready'
 
 export interface MissingModel {
@@ -209,6 +233,10 @@ export interface EngineState {
   modelsMissing: MissingModel[]
   /** What only an HDR render needs and is not here yet. null: not looked for. */
   hdrMissing: MissingModel[] | null
+  /** The same for TaoMate, which runs on models of its own. */
+  taomateMissing: MissingModel[] | null
+  /** Whether this WanGP has a TaoMate the app can use; null until someone looked. */
+  taomateFits: boolean | null
   /** The engine process runs. */
   running: boolean
   /** WanGP is being loaded, or a check runs. */
@@ -237,7 +265,13 @@ export interface Settings {
   keepLoaded: 0 | 5 | 15 | 60
   /** Versions of the licences the person agreed to, null: not yet. */
   licences: { ltx: string | null; wangp: string | null }
+  /** The licence of MiniMax H3 the person agreed to, and why it covers them. null: not yet. */
+  h3Licence: { version: string; basis: H3Basis } | null
 }
+
+/** Outside the US, the EU, the UK and South Korea; in the US for personal, non-commercial use; or with a written permission of one's own. */
+export const H3_BASES = ['outside', 'us-personal', 'permission'] as const
+export type H3Basis = (typeof H3_BASES)[number]
 
 /** What the window may change by itself. Folders go through `pickFolder`. */
 export type SettingsPatch = Partial<Pick<Settings, 'theme' | 'gpu' | 'keepLoaded'>>
@@ -260,7 +294,7 @@ export interface AppState {
 /** Every call answers with this: a sentence when it did not work. */
 export type Answer<T = null> = { ok: true; value: T } | { ok: false; message: string }
 
-export type LinkId = 'ltx-licence' | 'wangp-licence' | 'wangp' | 'morpho' | 'driver' | 'vcredist' | 'wiki' | 'ltx'
+export type LinkId = 'ltx-licence' | 'wangp-licence' | 'wangp' | 'morpho' | 'driver' | 'vcredist' | 'wiki' | 'ltx' | 'h3-licence' | 'h3-permission' | 'h3-report' | 'taomate'
 
 /** What preload puts on `window.upscaler`. */
 export interface Api {
@@ -273,6 +307,7 @@ export interface Api {
   /** Forget the chosen folder: 'wangp' goes back to the app's own copy, 'models' to none. */
   clearFolder(kind: 'wangp' | 'models'): Promise<Answer>
   agree(licence: 'ltx' | 'wangp'): Promise<Answer>
+  agreeH3(basis: H3Basis): Promise<Answer>
 
   openDialog(): Promise<Answer>
   /** A file dropped on the window. */
@@ -312,3 +347,4 @@ export interface Api {
 
 /** Versions of the licence texts the app shows. A new version asks again. */
 export const LICENCES = { ltx: '2026-11-11', wangp: '2.0' } as const
+export const H3_LICENCE = '2026-08-02'

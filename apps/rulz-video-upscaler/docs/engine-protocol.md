@@ -50,7 +50,7 @@ A command is `{"id":n,"cmd":"...", ...}`. Commands that look at a video run besi
 | `preview` | `path` | `{"file":"..."}`: a small H.264 copy with the same pictures at the same times, for files the window cannot play |
 | `forget` | `path` | `{}`: nobody waits for the `cuts` and the `preview` of this file any more. Those that run or wait are ended and answer with an error |
 | `warm` | | `{"version":"24.11"}`: loads WanGP. Slow the first time |
-| `models` | | loads WanGP, then `{"state":"missing|partial|ready","missing":[{"name":"...","bytes":n|null}],"hdr":[...]}`. `hdr`: what only an HDR render downloads; it does not count for `state` |
+| `models` | | loads WanGP, then `{"state":"missing|partial|ready","missing":[{"name":"...","bytes":n|null}],"hdr":[...],"taomate":[...]|null}`. `hdr`: what only an HDR render downloads, `taomate`: what TaoMate downloads, `null` when this WanGP has none that fits. Neither counts for `state` |
 | `start` | `job` | `{"job":"<id>"}`; the rest comes as events |
 | `stop` | | `{"stopping":true|false}` |
 | `release` | | gives the graphics memory back: `{"held":false}`. `busy` while a render runs |
@@ -83,10 +83,13 @@ of its first look, so the app works them out anew when `cuts` answers with anoth
            "keys":{"0":[640,200],"96":[700,210]}}]}
 ```
 
-- `mode`: `upscale` (the whole picture and the boxes), `objects` (only the boxes), `hdr` (the whole picture, no boxes).
+- `mode`: `upscale` (the whole picture and the boxes), `objects` (only the boxes), `hdr` (the whole picture, no boxes), `taomate` (the whole picture with
+  TaoMate, no boxes, videos only).
+- `taomate`: only with that mode: `{"photos":[{"photo":"D:\\...\\a.jpg","text":"Ana","shot":120|null}],"text":"","repaint":0.65}`. Up to 6 photos;
+  `shot` is the first frame of the only shot a photo is for. `repaint`: how much is drawn anew, 0.2 to 0.9. `speed` does not count.
 - `speed`: `fast` or `full`. `size`: `fullhd` or `2k`. `how`: `one` file, or `apart`: every shot as its own file.
 - `faithful`: where the model's picture does not match the source, the source is kept, and the result's `note` says how much of the
-  image that was, and of each box when it was much. Left out means no, and `hdr` ignores it. Kept parts do not depend on it.
+  image that was, and of each box when it was much. Left out means no, and `hdr` and `taomate` ignore it. Kept parts do not depend on it.
 - `cuts`: first frame of every shot. `skipped`: the first frames of the shots to leave as they are.
 - `boxes`: `size` is the box's width as a share of the picture's width (0.05 to 1), the box is always 16:9. `keys` are the
   centre of the box in pixels of the source, by frame of the source. `moves` false: the first key counts for the whole shot.

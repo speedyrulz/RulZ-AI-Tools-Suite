@@ -110,7 +110,7 @@ const commands = {
   warm: () => ({ version: '24.11' }),
   models: () => {
     say({ event: 'engine', loaded: true, held: how.held })
-    return { state: 'partial', missing: [{ name: 'a.safetensors', bytes: 5 }, { name: 'b.safetensors', bytes: null }], hdr: [{ name: 'h.safetensors', bytes: 3 }] }
+    return { state: 'partial', missing: [{ name: 'a.safetensors', bytes: 5 }, { name: 'b.safetensors', bytes: null }], hdr: [{ name: 'h.safetensors', bytes: 3 }], taomate: [{ name: 't.safetensors', bytes: 4 }] }
   },
   start({ job }) {
     if (running) fail('busy', 'A render is running.')

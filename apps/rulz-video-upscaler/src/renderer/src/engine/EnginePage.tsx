@@ -1,7 +1,7 @@
 // The engine: where it comes from, whether it works, the models, the graphics card and what is kept on the disk.
 import { useEffect } from 'react'
 import { CircleAlert, CircleCheck, CircleX, Download, FileText, FolderSearch, MemoryStick, PackageOpen, RefreshCw, ScanSearch, Trash2, type LucideIcon } from 'lucide-react'
-import type { Check, CheckStatus, EngineState, Settings } from '@shared/types'
+import type { Check, CheckStatus, EngineState, MissingModel, Settings } from '@shared/types'
 import { LinkButton, FolderRow } from '../dialogs/Dialogs'
 import { biggestGpu, checkLink, engineSentence, gpuText, installLabel, KEEP_CHOICES, modelsSentence } from '../lib/enginetext'
 import { bytesOf, bytesText } from '../lib/format'
@@ -77,12 +77,17 @@ function Setup(props: { store: Store; engine: EngineState; settings: Settings; b
   )
 }
 
+function Missing({ model: m }: { model: MissingModel }): React.JSX.Element {
+  return <li><span className="vu-cut" title={m.name}>{m.name}</span><span>{m.bytes === null ? 'size not known' : bytesText(m.bytes)}</span></li>
+}
+
 export function EnginePage(props: { store: Store; s: State }): React.JSX.Element {
   const { store, s } = props
   const { engine, settings, job } = s.app
   const sentence = engineSentence(engine)
   const models = modelsSentence(engine)
   const missing = [...engine.modelsMissing, ...(engine.hdrMissing ?? [])]
+  const forTaomate = engine.taomateMissing ?? []
   const ready = engine.status === 'ready'
   const installing = engine.status === 'installing'
   const rendering = isActive(job)
@@ -116,8 +121,14 @@ export function EnginePage(props: { store: Store; s: State }): React.JSX.Element
             <Status tone={models.tone} busy={engine.models === 'checking'} role="status">{models.text}</Status>
             {missing.length > 0 && (
               <ul className="vu-missing" aria-label="Missing models">
-                {missing.map((m) => <li key={m.name}><span className="vu-cut" title={m.name}>{m.name}</span><span>{m.bytes === null ? 'size not known' : bytesText(m.bytes)}</span></li>)}
+                {missing.map((m) => <Missing key={m.name} model={m} />)}
               </ul>
+            )}
+            {forTaomate.length > 0 && (
+              <>
+                <h3 className="vu-field__label">Only for TaoMate</h3>
+                <ul className="vu-missing" aria-label="Missing models for TaoMate">{forTaomate.map((m) => <Missing key={m.name} model={m} />)}</ul>
+              </>
             )}
             <button type="button" className="rz-btn rz-btn--secondary vu-start" disabled={!ready || rendering || engine.models === 'checking'} onClick={() => void store.run(store.api.checkModels())}><ScanSearch className="rz-icon" aria-hidden />Check models</button>
           </section>

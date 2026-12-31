@@ -11,8 +11,8 @@ if str(ENGINE) not in sys.path:
     sys.path.insert(0, str(ENGINE))
 
 from upscaler import media  # noqa: E402
-from upscaler.errors import Stopped, UserError  # noqa: E402
-from upscaler.refine import recipes  # noqa: E402
+from upscaler.errors import CardFull, Stopped, UserError  # noqa: E402
+from upscaler.refine import recipes, taomate  # noqa: E402
 
 
 class StandIn:
@@ -24,6 +24,8 @@ class StandIn:
         self.loaded = self.held = False
         self.jobs = []  # (settings, how) of every render
         self.fail = None
+        self.fits = ("Off", "2x2")
+        self.clips = []  # what TaoMate was handed over
 
     def load(self):
         if not self.loaded:
@@ -32,7 +34,7 @@ class StandIn:
         return "24.11"
 
     def missing_models(self):
-        return [("ltx-2.5.safetensors", 23_000_000_000), ("refine.safetensors", None)], [("hdr.safetensors", 1_310_000_000)]
+        return [("ltx-2.5.safetensors", 23_000_000_000), ("refine.safetensors", None)], [("hdr.safetensors", 1_310_000_000)], [("taomate.safetensors", 1_900_000_000)]
 
     def release(self):
         self.held = False
@@ -47,6 +49,8 @@ class StandIn:
         print("printed by a library")  # must never reach the app's line
         if self.fail:
             raise UserError(self.fail)
+        if how["kind"] == "taomate":
+            return self.taomate(settings, how, on_status, on_download, stopping)
         guide = media.probe(settings["video_guide"])
         width, height = (int(side) for side in settings["resolution"].split("x"))
         if how["kind"] == "room":
@@ -72,6 +76,32 @@ class StandIn:
             for frame in frames:
                 writer.write(frame)
         return self.hdr(target) if "&" in settings["video_prompt_type"] else str(target)
+
+    def taomate(self, settings, how, on_status, on_download, stopping):
+        """A shot of TaoMate, with the steps WanGP 24.11 names. It fits on the card in the ways of `self.fits` only."""
+        clip = media.probe(settings["video_source"])
+        self.clips.append(clip)
+        width, height = (side // self.shrink // 2 * 2 for side in how["size"])
+        on_status("Loading Model MiniMax H3 Ref2VA Pruned 20B...", None)
+        on_download({"filename": "h3.safetensors", "completed": 5, "total": 10, "speed": 2})
+        on_download(None)
+        for piece in range(1, taomate.pieces(clip.frames) + 1):
+            for phase, done, total in (("Preparing Source Video", None, None), ("Encoding Text Prompt", None, None), ("TaoMate-RefVSR Denoising", 0, 2),
+                                       ("TaoMate-RefVSR", 1, 2), ("TaoMate-RefVSR", 2, 2), ("Decoding Restored Video", None, None)):
+                if stopping():
+                    raise Stopped()
+                time.sleep(self.step)
+                how["tell"](phase, done, total, piece)
+                if how["tiling"] not in self.fits:
+                    raise CardFull("The graphics card ran out of memory.")
+        frames = [media.resize(frame, width, height) for frame in media.frames_of(clip)]
+        if self.change:
+            frames = [self.change(frame, how) for frame in frames]
+        target = self.output / f"{len(self.jobs)}_post.mp4"
+        with media.Writer(target, width, height, clip.fps, crf=8) as writer:
+            for frame in frames:
+                writer.write(frame)
+        return str(target)
 
     @staticmethod
     def hdr(file):

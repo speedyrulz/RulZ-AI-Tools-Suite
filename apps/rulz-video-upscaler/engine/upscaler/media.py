@@ -503,6 +503,9 @@ def resize(image, width, height):
     return cv2.resize(image, (width, height), interpolation=cv2.INTER_LANCZOS4 if grow else cv2.INTER_AREA)
 
 
+WRITTEN = (6, 2, 2)  # the colour note of what Writer makes: BT.601 numbers, the rest not said
+
+
 class Writer:
     """Pictures in, an H.264 file without sound out. The file gets its name only when it is complete."""
 
@@ -513,7 +516,7 @@ class Writer:
         self.count = 0
         self.process = start(["-nostats", "-y", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{width}x{height}", "-r", rate(fps), "-i", "-",
                               "-vf", TO_YUV, "-c:v", "libx264", "-crf", str(crf), "-preset", preset, "-pix_fmt", "yuv420p",
-                              "-bsf:v", "h264_metadata=matrix_coefficients=6", self.part],
+                              "-bsf:v", f"h264_metadata=matrix_coefficients={WRITTEN[0]}", self.part],
                              stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         self.said = b""
         self.listener = threading.Thread(target=self._listen, daemon=True)
@@ -577,12 +580,12 @@ class Writer:
 IN_MP4 = ("aac", "mp3", "ac3", "eac3", "alac")  # sound that goes into an MP4 as it is and that Windows plays there
 
 
-def seal(video, target, source, fps, tags=None, sound=True, start=0.0, sound_from=None, seconds=None, made_at=None, tell=lambda text: None):
+def seal(video, target, source, fps, tags=None, sound=True, start=0.0, sound_from=None, seconds=None, made_at=None, tell=lambda text: None, drawn_by="LTX-2.5"):
     """The last step: the finished pictures (not encoded again) with the sound of the original, the original's frame rate and
     the right colour note. start: when the first picture is shown, counted from the start of the source, so that a sound that
     starts earlier or later stays in its place. sound_from, seconds: only that part of the sound. made_at: the frame rate the
     pictures were saved at, when it is not the original's. tell: hears a sentence when sound had to be left out or got fewer channels.
-    WanGP's notes in the file, with folder names in them, are left out."""
+    drawn_by: the model, named in the file's own note. WanGP's notes, with folder names in them, are left out."""
     target = str(target)
     part = f"{os.path.splitext(target)[0]}.part.mp4"
     os.makedirs(os.path.dirname(target), exist_ok=True)
@@ -595,7 +598,7 @@ def seal(video, target, source, fps, tags=None, sound=True, start=0.0, sound_fro
                      f":duration=DURATION*{times}")
         start /= slower  # the clock above slows this down as well
     base = ["-copyts", "-itsoffset", f"{start:.6f}", "-i", str(video)]
-    note = ["-map_metadata", "-1", "-map_chapters", "-1", "-metadata", "comment=Upscaled with AI (RulZ Video Upscaler, WanGP, LTX-2.5)",
+    note = ["-map_metadata", "-1", "-map_chapters", "-1", "-metadata", f"comment=Upscaled with AI (RulZ Video Upscaler, WanGP, {drawn_by})",
             "-movflags", "+faststart"]
     if tags:
         steps.append(f"h264_metadata=matrix_coefficients={tags[0]}:colour_primaries={tags[1]}:transfer_characteristics={tags[2]}"

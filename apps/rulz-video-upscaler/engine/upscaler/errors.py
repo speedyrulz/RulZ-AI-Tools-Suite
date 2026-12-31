@@ -8,6 +8,10 @@ class UserError(Exception):
     kind = "user"
 
 
+class CardFull(UserError):
+    """The graphics card ran out of memory."""
+
+
 class Busy(UserError):
     kind = "busy"
 

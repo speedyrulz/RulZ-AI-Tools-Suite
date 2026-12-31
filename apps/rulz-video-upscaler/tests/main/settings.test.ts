@@ -18,8 +18,23 @@ describe('settings', () => {
       extraModels: null,
       gpu: null,
       keepLoaded: 15,
-      licences: { ltx: null, wangp: null }
+      licences: { ltx: null, wangp: null },
+      h3Licence: null
     })
+  })
+
+  it('keep the H3 license only with a reason why it covers the person', () => {
+    const agreed = { version: '2026-08-02', basis: 'permission' as const }
+    expect(mergeSettings(defaults, { h3Licence: agreed }).h3Licence).toEqual(agreed)
+    expect(mergeSettings({ ...defaults, h3Licence: agreed }, { theme: 'light' }).h3Licence).toEqual(agreed)
+    for (const bad of [null, 'yes', {}, { version: '2026-08-02' }, { version: '2026-08-02', basis: 'us' }, { version: 3, basis: 'outside' }]) expect(mergeSettings({ ...defaults, h3Licence: agreed }, { h3Licence: bad }).h3Licence).toBeNull()
+  })
+
+  it('from before the H3 license are not taken for damaged', () => {
+    const { h3Licence: _, ...older } = defaults
+    const path = put(join(tempFolder(), 'settings.json'), JSON.stringify(older))
+    expect(new SettingsStore(path, folders).get()).toEqual(defaults)
+    expect(existsSync(`${path}.bak`)).toBe(false)
   })
 
   it('come back after a restart', async () => {
@@ -53,6 +68,6 @@ describe('settings', () => {
 
   it('let the window change only what it may', () => {
     expect(checkPatch({ theme: 'system', gpu: null, keepLoaded: 0 })).toEqual({ theme: 'system', gpu: null, keepLoaded: 0 })
-    for (const bad of [null, 'x', [], { theme: 'blue' }, { gpu: '../x' }, { keepLoaded: 1 }, { outputDir: full('x') }, { licences: { ltx: 'x', wangp: 'x' } }, { engineSource: 'own' }]) expect(checkPatch(bad)).toBeNull()
+    for (const bad of [null, 'x', [], { theme: 'blue' }, { gpu: '../x' }, { keepLoaded: 1 }, { outputDir: full('x') }, { licences: { ltx: 'x', wangp: 'x' } }, { h3Licence: { version: '2026-08-02', basis: 'outside' } }, { engineSource: 'own' }]) expect(checkPatch(bad)).toBeNull()
   })
 })
