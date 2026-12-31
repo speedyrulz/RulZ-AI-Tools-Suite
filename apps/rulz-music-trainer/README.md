@@ -256,9 +256,11 @@ last one back.
 - The search text is taken literally. Added text is joined with a comma. Remove a phrase takes out whole words only, with
   the comma that is left over. Lyrics are never changed.
 - **A trigger word** is set for the whole dataset. It is written as `custom_tag` into each song's JSON file (the other
-  keys stay) and **replaces a tag a song already has**; the preview shows which. All four model families put it in front of
-  the caption, and the songs take it along to vast.ai. An empty field takes it out again, and leaves a song's own other tag. While a
-  song that was left out still has the word, the dataset keeps it set, so you can take it out of that song later.
+  keys stay) and **replaces a tag a song already has**; the preview shows which. All four model families put it in front
+  of the caption, and the songs take it along to vast.ai.
+
+  An empty field takes it out again, and leaves a song's own other tag. While a song that was left out still has the
+  word, the dataset keeps it set, so you can take it out of that song later.
 - Songs added later do not have the word yet: the card counts them and offers to add it.
 - **Undo** puts the files back byte for byte, and the dataset's own trigger setting with them. A song changed since then
   is left alone and named. For a trigger word only the tag counts: when something else in the JSON file changed since, such
@@ -323,13 +325,14 @@ would train badly, on the CPU, without changing anything:
 <details>
 <summary>Text that is too long</summary>
 
-ACE-Step 1.5 reads 256 tokens of the prompt (the caption inside its template, then BPM,
-key, time signature and length) and 512 of the lyrics; Stable Audio 3 reads 256 of the caption. The rest is cut off.
-The check follows the family and settings on the Train page (with **Section crops** and lyric timings, the lines of each
-crop are what counts). It counts with the model's tokenizer when that is already in the Hugging Face cache (it never
-downloads it), and otherwise estimates from the number of characters and says so. The trigger word counts too. The trainer also logs a warning when
-it encodes a text that is cut. YuE2 and HeartMuLa are not checked. From the command line: `--family stableaudio3`
-(the default is `acestep15`, without section crops).
+ACE-Step 1.5 reads 256 tokens of the prompt (the caption inside its template, then BPM, key, time signature and length)
+and 512 of the lyrics; Stable Audio 3 reads 256 of the caption. The rest is cut off. The check follows the family and
+settings on the Train page (with **Section crops** and lyric timings, the lines of each crop are what counts).
+
+It counts with the model's tokenizer when that is already in the Hugging Face cache (it never downloads it), and
+otherwise estimates from the number of characters and says so. The trigger word counts too. The trainer also logs a
+warning when it encodes a text that is cut. YuE2 and HeartMuLa are not checked. From the command line: `--family
+stableaudio3` (the default is `acestep15`, without section crops).
 
 </details>
 
@@ -479,10 +482,12 @@ train one after another. The app has to stay open; the browser can be closed.
 - **The settings are fixed when you add a run**, so you can change the form and add the next one. The dataset is read when
   the run starts. A name that is taken gets a number (`my-style-2`): no two runs share a folder and none is overwritten.
 - **Prepare the dataset first** fills in what is missing before the run, with the choices on the Dataset page's Prepare
-  card. Stems and lyric timings are added when the run trains on them. **The text it writes is trained on before you have
-  read it.** If songs could not be prepared, the run is marked failed and names them, unless you ticked **Train anyway
-  when songs could not be prepared**; then the card keeps naming them after the run. Songs that were added while a
-  prepared run waited are prepared before it starts.
+  card. Stems and lyric timings are added when the run trains on them. **The text it writes is trained on before you
+  have read it.**
+
+  If songs could not be prepared, the run is marked failed and names them, unless you ticked **Train anyway when songs
+  could not be prepared**; then the card keeps naming them after the run. Songs that were added while a prepared run
+  waited are prepared before it starts.
 - **Stop on a queued run pauses the queue**, and so does a restart of the app. Press **Resume** to go on.
 
 Races cannot be queued, and runs do not train side by side on several GPUs. The queue was checked with tests and
@@ -849,10 +854,11 @@ It plays the probe renders the runs already made, so it uses no GPU.
 <summary>Entrants, votes, ties and resuming</summary>
 
 1. Pick a run and tick its steps, or pick a race and a step, and tick its runs. Up to 8 steps spread over the run are
-   ticked for you. Once you change a tick, no more are ticked for you and what is ticked stays when you pick another run,
-   so entrants can come from different runs (a continued run and the one it came from, say). Step 0, the untrained model,
-   cannot enter. Steps without a checkpoint on this PC are marked: they can take part, but cannot be kept until the
-   checkpoint is downloaded.
+   ticked for you. Once you change a tick, no more are ticked for you and what is ticked stays when you pick another
+   run, so entrants can come from different runs (a continued run and the one it came from, say).
+
+   Step 0, the untrained model, cannot enter. Steps without a checkpoint on this PC are marked: they can take part, but
+   cannot be kept until the checkpoint is downloaded.
 2. Press **Start knockout** and vote **X is better**, **Y is better** or **Same** (keys 1, 2, 3). A match is up to three
    different probes or seeds and ends as soon as the rest cannot change it, so 8 entrants need at most 21 votes. A level
    match goes to the earlier step. At the same step, two runs of one race go by the race's order, other runs by name.

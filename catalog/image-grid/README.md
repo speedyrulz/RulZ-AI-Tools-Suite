@@ -283,6 +283,11 @@ labels, every layout option, the selection and the zoom stay as they are. **Back
 
 ## Source
 
+The app is C# with WPF: `src/` holds the app, `tests/` its tests and `tools/` the helper scripts.
+
+<details>
+<summary>What each file does</summary>
+
 | File | Purpose |
 |---|---|
 | `src/MainWindow.cs` | Main window: the grid, zoom, drag/drop, editing, loading; makes the setting controls |
@@ -336,6 +341,8 @@ labels, every layout option, the selection and the zoom stay as they are. **Back
 | `tests/PinTests.cs` | Tests that pin the layout and pixels of a grid, so they don't change by accident |
 | `tools/make_logo.py` | Makes the wordmarks from the original artwork |
 | `docs/new-ui-plan.md` | The plan for the new look and its releases |
+
+</details>
 
 `build.ps1` embeds the logos, the R mark, the icon and both style sheets in the .exe, so it runs as a single file.
 

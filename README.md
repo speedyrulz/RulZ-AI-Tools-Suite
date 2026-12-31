@@ -354,12 +354,39 @@ npm run build:win    # installer in dist/
 <details>
 <summary>Release tags</summary>
 
-Each app is released by pushing a tag named after it: `rulz-trainer-v`, `music-trainer-v`, `llm-trainer-v`,
-`trainer-optimizer-v`, `training-captioner-v`, `image-preparer-v`, `hf-manager-v`, `model-library-v`, `image-organizer-v`,
-`image-tournament-v`, `rulz-image-crawler-v`, `image-grid-v`, `pose-match-v`, `clip-extractor-v`, `llm-suite-v`, `coding-agent-v`,
-`comfyui-launcher-v`, `model-merger-v`, `rulz-studio-v`, `file-manager-v`, `rulz-video-upscaler-v`, `workflow-to-bucket-v`, `quantization-optimizer-v`, `coding-agent-android-v`, `writer-android-v`,
-`studio-android-v` or `comfyui-android-remote-v`, then the version. The
-launcher itself uses plain `v<version>` tags.
+To release an app, raise its version number in a pull request. Merging it makes GitHub Actions
+([`auto-tag.yml`](.github/workflows/auto-tag.yml)) push the tag, which builds and publishes the release. A tag is the
+prefix below plus the version, such as `rulz-trainer-v5.38.1`. The launcher itself uses plain `v<version>` tags.
+
+| App | Tag prefix |
+| --- | --- |
+| RulZ AI Trainer | `rulz-trainer-v` |
+| RulZ Music Trainer | `music-trainer-v` |
+| RulZ LLM Trainer | `llm-trainer-v` |
+| RulZ AI Trainer Optimizer | `trainer-optimizer-v` |
+| Rulz Training Captioner | `training-captioner-v` |
+| RulZ Image Preparer | `image-preparer-v` |
+| RulZ Huggingface Manager | `hf-manager-v` |
+| RulZ Model Quantization Optimizer | `quantization-optimizer-v` |
+| RulZ Model Library | `model-library-v` |
+| RulZ Image Organizer | `image-organizer-v` |
+| RulZ Image Tournament | `image-tournament-v` |
+| RulZ Image Crawler | `rulz-image-crawler-v` |
+| RulZ Image Grid | `image-grid-v` |
+| RulZ Pose and Body Match | `pose-match-v` |
+| RulZ Simple Video Clip Extractor | `clip-extractor-v` |
+| RulZ Video Upscaler | `rulz-video-upscaler-v` |
+| RulZ LLM Suite | `llm-suite-v` |
+| RulZ Coding Agent | `coding-agent-v` |
+| RulZ ComfyUI Launcher | `comfyui-launcher-v` |
+| RulZ Model Merger | `model-merger-v` |
+| RulZ Render | `rulz-studio-v` |
+| RulZ Workflow to Bucket Helper | `workflow-to-bucket-v` |
+| RulZ File Manager | `file-manager-v` |
+| RulZ Coding Agent for Android | `coding-agent-android-v` |
+| RulZ Writer for Android | `writer-android-v` |
+| RulZ Render for Android | `studio-android-v` |
+| RulZ ComfyUI Android Remote | `comfyui-android-remote-v` |
 
 </details>
 

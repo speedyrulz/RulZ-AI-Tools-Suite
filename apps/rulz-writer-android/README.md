@@ -50,10 +50,11 @@ computer or to OpenRouter.
 
 - **Projects**: the projects in the computer's Writing folder; open one or start a new one.
 - **Write**: pick a scene from **Chapters and scenes** and write in it. Your text is saved on the computer about a
-  second after you stop typing, with the same safety rules as the desktop: a save made on top of a file that changed
-  on the computer is a conflict, and you see the computer's text next to yours and choose which to keep. If the file
-  changes on the computer while you have unsaved edits, a banner says so. Text that couldn't be saved yet stays on the
-  phone and is offered back after a restart.
+  second after you stop typing, with the same safety rules as the desktop: a save made on top of a file that changed on
+  the computer is a conflict, and you see the computer's text next to yours and choose which to keep.
+
+  If the file changes on the computer while you have unsaved edits, a banner says so. Text that couldn't be saved yet
+  stays on the phone and is offered back after a restart.
 - **Undo and redo** (0.16.0): the arrows next to **Write with AI** (and in a Bible entry) take back typing, an accepted
   AI text or a restored version, one step at a time. Typing without a pause of a second counts as one step. The steps
   are kept while the scene is open, and are cleared when you open another file or take the computer's text.
@@ -63,13 +64,14 @@ computer or to OpenRouter.
   be saved or the scene is in conflict.
 - **Focus mode** (0.16.0): the button at the top of the Write page hides the bars while you write; the small button in
   the corner, or Android's back button, brings them back.
-- **Read aloud** (0.17.0): the speaker button on the Write page reads the scene, or the selected text, with the
-  phone's own voice. The bar at the bottom has pause, a paragraph back or on, the speed and **Stop**. Since 0.24.0 it
-  stays while you use the other pages of the project, and the screen stays on while it reads. Leaving the app, locking
-  the phone, a call or pulling out the headphones pauses it; it never starts again by itself. Other music pauses while
-  it reads. Opening another scene stops the reading of a scene. **Listen** on a chapter in **Chapters and scenes**
-  (0.24.0) reads its scenes in order, each with its title, also offline; scenes whose text can't be read are skipped and
-  named. The phone needs a text-to-speech voice (Android's settings, Text-to-speech).
+- **Read aloud** (0.17.0): the speaker button on the Write page reads the scene, or the selected text, with the phone's
+  own voice. The bar at the bottom has pause, a paragraph back or on, the speed and **Stop**. Since 0.24.0 it stays
+  while you use the other pages of the project, and the screen stays on while it reads.
+
+  Leaving the app, locking the phone, a call or pulling out the headphones pauses it; it never starts again by itself.
+  Other music pauses while it reads. Opening another scene stops the reading of a scene. **Listen** on a chapter in
+  **Chapters and scenes** (0.24.0) reads its scenes in order, each with its title, also offline; scenes whose text can't
+  be read are skipped and named. The phone needs a text-to-speech voice (Android's settings, Text-to-speech).
 - **Story bible while writing** (0.21.0): the bookmark button beside the scene title lists who and what is in the scene,
   with each entry's text and the facts true at that point. Find any other entry by name. It only reads, and it works
   without the computer too.
@@ -91,10 +93,12 @@ computer or to OpenRouter.
 
 - **Write with AI**: Continue, Draft scene, Dialogue, Expand, Condense and Rewrite (tighter, more vivid, change tone,
   show don't tell, your own way), with a note and one to four alternatives. Expand, Condense and Rewrite work on the
-  passage you select. A job card shows the progress and the text as it is written, with **Stop**. A result shows the
-  alternatives and what each changes; **Accept** puts it in the scene and saves it, **Reject** forgets it. If you
-  changed the scene after starting, Accept says "The text changed since this was written." instead of overwriting.
-  Results are kept on the computer until you accept or reject them, so they are there again after the phone slept.
+  passage you select. A job card shows the progress and the text as it is written, with **Stop**.
+
+  A result shows the alternatives and what each changes; **Accept** puts it in the scene and saves it, **Reject**
+  forgets it. If you changed the scene after starting, Accept says "The text changed since this was written." instead of
+  overwriting. Results are kept on the computer until you accept or reject them, so they are there again after the phone
+  slept.
   - **Keep only the good parts** (0.22.0): tick the paragraphs or changes you want, or **Edit** the new text first, then
     accept it as one Undo step. What you typed is kept on the phone until you accept or reject the result; if the
     computer forgets the result first (LLM Suite was restarted), it stays under **Your kept text** in the Writing sheet.
@@ -130,37 +134,46 @@ computer or to OpenRouter.
 <details><summary>Adventures: the details</summary>
 
 - **Adventures** lets you play branching stories on your computer's model. Start with an idea or a Writing project,
-  choose a path or type an action, and use the map to return to earlier passages. Export shares the current path
-  through Android's share sheet. A new adventure you haven't started yet keeps what you typed when you leave the page,
-  until the app closes or you use another computer. A starter idea asks before it replaces text you typed.
-  Since 0.24.0 an adventure opens at the start of its latest passage, each passage shows what it changed ("+ lantern",
-  "Health 10 → 8"), and the map shows a preview of every passage, **You are here** and **The end**. Tap the speaker on a
-  passage to hear it, or turn on **Read new passages aloud** in the adventure's Settings: only passages you start on this
-  phone are read, once, without the choices.
+  choose a path or type an action, and use the map to return to earlier passages. Export shares the current path through
+  Android's share sheet. A new adventure you haven't started yet keeps what you typed when you leave the page, until the
+  app closes or you use another computer.
+
+  A starter idea asks before it replaces text you typed. Since 0.24.0 an adventure opens at the start of its latest
+  passage, each passage shows what it changed ("+ lantern", "Health 10 → 8"), and the map shows a preview of every
+  passage, **You are here** and **The end**.
+
+  Tap the speaker on a passage to hear it, or turn on **Read new passages aloud** in the adventure's Settings: only
+  passages you start on this phone are read, once, without the choices.
 
 </details>
 
 <details><summary>Notes, search and goals: the details</summary>
 
-- **Quick notes** (0.17.0): share text from any app to RulZ Writer, or long-press the app icon and tap **Quick note**.
-  A shared plain text file (UTF-8, up to 1 MB) becomes a note too (0.20.0).
-  Pick the project and the Bible entry (an entry called Inbox by default, made when needed); the note is added at
-  the end with the date and time. When the computer can't be reached, the note waits on the phone and is added when
-  it is back; the Projects page shows the notes still waiting. The note screen opens on top of what you were doing,
-  so nothing underneath is lost. A note the computer refuses (for example, its entry was deleted) stays in the list
-  with the reason, where you can send it to another entry or copy its text. If that entry is open on the phone with
-  unsaved typing, the typing is saved first. A note is never added twice, and two notes with the same text are both
-  added. A note you haven't added yet, typed or shared, is kept on the phone and is there again when Android closed the
-  app in the meantime (0.20.6); leaving the note screen gives it up.
+- **Quick notes** (0.17.0): share text from any app to RulZ Writer, or long-press the app icon and tap **Quick note**. A
+  shared plain text file (UTF-8, up to 1 MB) becomes a note too (0.20.0). Pick the project and the Bible entry (an entry
+  called Inbox by default, made when needed); the note is added at the end with the date and time.
+
+  When the computer can't be reached, the note waits on the phone and is added when it is back; the Projects page shows
+  the notes still waiting. The note screen opens on top of what you were doing, so nothing underneath is lost. A note
+  the computer refuses (for example, its entry was deleted) stays in the list with the reason, where you can send it to
+  another entry or copy its text.
+
+  If that entry is open on the phone with unsaved typing, the typing is saved first. A note is never added twice, and
+  two notes with the same text are both added. A note you haven't added yet, typed or shared, is kept on the phone and
+  is there again when Android closed the app in the meantime (0.20.6); leaving the note screen gives it up.
 - **Search and replace** (0.18.0): the search button at the top of a project searches every scene, unsaved typing in the
   open scene included, with match case and whole word. **Replace all** first lists every change per scene, where you can
-  untick scenes; nothing is written before you confirm. Scenes that changed meanwhile, are read-only, have unsaved work
-  in the desktop app or a kept draft on the phone are skipped with the reason. The computer keeps the old text in each
-  scene's history, and **Undo** puts back every scene that hasn't changed since (one undo per project, until the next
-  replace). If the app is closed in the middle, it does not carry on by itself; Undo is offered.
-  Since 0.23.0 search looks through the story bible too, and works without the computer in the texts on this phone; it
-  names what it could not search. Replace changes scenes only. Replace and Undo need the computer, and stay off until it
-  has opened the project (also just after a reconnect).
+  untick scenes; nothing is written before you confirm.
+
+  Scenes that changed meanwhile, are read-only, have unsaved work in the desktop app or a kept draft on the phone are
+  skipped with the reason. The computer keeps the old text in each scene's history, and **Undo** puts back every scene
+  that hasn't changed since (one undo per project, until the next replace).
+
+  If the app is closed in the middle, it does not carry on by itself; Undo is offered. Since 0.23.0 search looks through
+  the story bible too, and works without the computer in the texts on this phone; it names what it could not search.
+
+  Replace changes scenes only. Replace and Undo need the computer, and stay off until it has opened the project (also
+  just after a reconnect).
 - **Writing goal** (0.17.0): a daily word goal in Settings (off, 250, 500 or 1,000 words). The Projects page shows
   today's words and how many days in a row you met it. Words you type in scenes count once the computer has saved
   them. It counts the words a save adds: the save of an accepted AI result or a restored version doesn't count, but
@@ -213,11 +226,12 @@ phone", and the app looks for the computer in the background.
 
 <details><summary>What is kept on the phone</summary>
 
-While the computer is connected, the app keeps a copy on the phone of each project you open: the
-list of projects, each project's outline and story bible, and every scene and entry. It stays up to date by itself, in
-the background. The copy is only a help: losing it costs nothing, since the computer has everything. **Settings >
-Offline** has the switch (on by default), shows how much room the copies take, and **Delete the copies** removes them.
-Text you wrote that the computer hasn't received is not part of the copies and is not deleted with them.
+While the computer is connected, the app keeps a copy on the phone of each project you open: the list of projects, each
+project's outline and story bible, and every scene and entry. It stays up to date by itself, in the background. The copy
+is only a help: losing it costs nothing, since the computer has everything.
+
+**Settings > Offline** has the switch (on by default), shows how much room the copies take, and **Delete the copies**
+removes them. Text you wrote that the computer hasn't received is not part of the copies and is not deleted with them.
 
 </details>
 
@@ -239,12 +253,13 @@ outline, Write with AI, Guided, State, Check, Interview, Replace, Earlier versio
 
 <details><summary>How the text is sent</summary>
 
-What you write is kept on the phone within two seconds, and it is sent when the computer
-answers, by itself, also for a project you have closed. The Projects page shows how many texts are waiting, with the project, the
-scene and the time; each one can be opened, tried again, copied or thrown away (it asks first). **Forget this
-computer** says how many texts, waiting quick notes included, would be lost. A text is sent only when the file on the computer is still the one you
-started from, and the computer keeps the text it replaces in the scene's history. One scene or entry can be up to 4 MB;
-a longer one stays on the phone and says so.
+What you write is kept on the phone within two seconds, and it is sent when the computer answers, by itself, also for a
+project you have closed. The Projects page shows how many texts are waiting, with the project, the scene and the time;
+each one can be opened, tried again, copied or thrown away (it asks first).
+
+**Forget this computer** says how many texts, waiting quick notes included, would be lost. A text is sent only when the
+file on the computer is still the one you started from, and the computer keeps the text it replaces in the scene's
+history. One scene or entry can be up to 4 MB; a longer one stays on the phone and says so.
 
 </details>
 

@@ -4698,9 +4698,11 @@ The seven additions, each explained in its box below:
 
 - **Gauge preconditioner** (`keel_gauge`, on): a LoRA's delta is `lora_up x lora_down`, and `(B S)(S^-1 A)` is the same
   delta for any invertible r x r `S`; Adam-style steps are not invariant to that split, so one factor tends to take most
-  of the update while the other barely moves (LoRA-RITE, ICLR 2025). Riemannian preconditioned LoRA (Zhang & Pilanci,
-  ICML 2024) restores the invariance with two r x r solves per layer before the gradient enters the moments: `lora_up`'s
-  gradient is scaled by the inverse Gram of `lora_down` and the other way round.
+  of the update while the other barely moves (LoRA-RITE, ICLR 2025).
+
+  Riemannian preconditioned LoRA (Zhang & Pilanci, ICML 2024) restores the invariance with two r x r solves per layer
+  before the gradient enters the moments: `lora_up`'s gradient is scaled by the inverse Gram of `lora_down` and the
+  other way round.
   - The paper reports better quality and stability on a 6-image SD 1.5 fine-tune, and that equal rates for both factors
     then suffice (LoRA+ is not needed).
   - `keel_gauge_eps` (0.01) is the solve's floor as a fraction of the larger Gram's mean diagonal: `lora_up` starts at
@@ -5762,11 +5764,14 @@ The tab and button names here are the classic UI's (at `/classic`). In the new U
   more picture per prompt and seed. It is what "did this save help at all" is judged against.
 - **Also load** (optional): up to four other LoRAs, each at a fixed strength (0 to 2), on in every picture of the test,
   the column without the LoRA included: a detail or style LoRA you will use together with yours. They are added the way
-  turbo and sample LoRAs are, and no file is changed. The results, exports and PDF name each file, its strength and how
-  many of its layers matched the model; a partial match warns, a file that matches nothing stops the test, and OFT,
-  DoRA, combined and GLoRA files are refused. This PC and one GPU only for now. The scores include these files' effect,
-  so they do not compare with the run's probes. Untested on a real GPU: compare with ComfyUI at the same strengths, and
-  expect more VRAM use.
+  turbo and sample LoRAs are, and no file is changed.
+
+  The results, exports and PDF name each file, its strength and how many of its layers matched the model; a partial
+  match warns, a file that matches nothing stops the test, and OFT, DoRA, combined and GLoRA files are refused. This PC
+  and one GPU only for now.
+
+  The scores include these files' effect, so they do not compare with the run's probes. Untested on a real GPU: compare
+  with ComfyUI at the same strengths, and expect more VRAM use.
 - **Where it runs:** this PC's GPUs (a GPU a training job uses cannot be picked, and the training queue waits while a
   test runs), or a vast.ai instance from the **Run on** list, which renders with the instance's own files and GPUs and
   is downloaded when it ends.
@@ -5787,9 +5792,11 @@ The tab and button names here are the classic UI's (at `/classic`). In the new U
   missing dataset folders mean it is not checked). Each says why when it could not run.
 - **Suggested (advice):** under the winner the test names the strength and file it would take: the highest likeness
   among those that kept the framing, are not soft and copy nothing, at the lower strength when two are within 2 points,
-  with the counts and what was not checked. A strength with a score for fewer than 75 % of the pictures of the best-scored
-  column is passed over. When no save beats the model without a LoRA it says that. The winner and the
-  best strengths are still the highest likeness. The limits are not yet checked against many real tests.
+  with the counts and what was not checked.
+
+  A strength with a score for fewer than 75 % of the pictures of the best-scored column is passed over. When no save
+  beats the model without a LoRA it says that. The winner and the best strengths are still the highest likeness. The
+  limits are not yet checked against many real tests.
 - **Saved and exported:** each test is kept in `output/_tests/<test id>/` (spec, status, pictures, results) and
   reopens without rendering again. Export writes the grid as JPEG pages (8 x 8 pictures each, with row labels),
   `scores.xlsx` and a PDF report.
@@ -5813,30 +5820,37 @@ This PC only: a vast.ai instance does not test by itself yet. Not yet tried on a
 
 - **What is tested:** the best save, the final one and the 2 newest step saves (each set of weights once; not the later
   saves an earlier run left in the folder of a run you carried on from an older state), at strengths 0.8, 1.0 and 1.2,
-  plus one column without a LoRA. The prompts are the run's own probe prompts, else its first two sample prompts, else
-  a headshot and a full body preset, with two fixed seeds: up to 52 pictures, about 17 to 52 minutes as a rough guess.
-  It runs on the run's first training GPU and opens in Test LoRAs like any other test, named *Automatic test: my_lora*.
-  It does not record a **Pick**: that stays your choice.
+  plus one column without a LoRA.
+
+  The prompts are the run's own probe prompts, else its first two sample prompts, else a headshot and a full body
+  preset, with two fixed seeds: up to 52 pictures, about 17 to 52 minutes as a rough guess. It runs on the run's first
+  training GPU and opens in Test LoRAs like any other test, named *Automatic test: my_lora*. It does not record a
+  **Pick**: that stays your choice.
 - **The message** names the winner, for example "Winner: the best save at strength 0.80 (combined 61.2)", and the
   suggestion when that is another one, or why nothing is suggested ("Nothing passed: 1 copied a training photo"), or
-  says that no save beat the base model. It holds the job name, the save, the strength and the score, never a prompt, a
-  picture or a folder. When a test cannot start, the error itself is only beside the switch. A
-  channel you set up before this version does not have the two new events ticked: tick *An automatic LoRA test
-  finished* and *... failed or could not start* under **Notifications**.
+  says that no save beat the base model.
+
+  It holds the job name, the save, the strength and the score, never a prompt, a picture or a folder. When a test cannot
+  start, the error itself is only beside the switch. A channel you set up before this version does not have the two new
+  events ticked: tick *An automatic LoRA test finished* and *... failed or could not start* under **Notifications**.
 - **Not tested:** video, races, fine-tunes, LoRA Isolation runs (their trigger word exists only while they train), Wan
   2.2 A14B, seed soups and noise checks, runs that did not train on an NVIDIA GPU, and runs that needed block swap or a
-  split model and have no **Sampling model** set. The test loads the whole model on one GPU, so those would run out of
-  memory: set a Sampling model that fits to have them tested. The summary before you start says so, and so does the
-  finished message. Per-person runs and runs a workflow started are not tested either, which the finished message says.
+  split model and have no **Sampling model** set.
+
+  The test loads the whole model on one GPU, so those would run out of memory: set a Sampling model that fits to have
+  them tested. The summary before you start says so, and so does the finished message. Per-person runs and runs a
+  workflow started are not tested either, which the finished message says.
+
   Runs you stopped, failed runs and runs without a saved LoRA are not tested: that is only in the line beside the
-  switch. That line always shows the last run, so the next run replaces it. A run that its own patience rule ended
-  early is tested.
+  switch. That line always shows the last run, so the next run replaces it. A run that its own patience rule ended early
+  is tested.
 - **Sleep and shutdown wait** for a test that waits or runs, and it keeps the PC awake as other work does.
 - **When something is in the way:** a run or a LoRA test you started by hand, and a Score sample folders run, go first,
   however long they take. While an intruder reduction run has the GPU, the test waits up to 60 minutes and is then
-  dropped with a message, so the queue does not wait for ever. A test that cannot start is dropped at once, with a
-  message, and is not tried again. **Stop** in Test LoRAs ends a running test and the queue goes on. Switching the
-  setting off drops a test that waits.
+  dropped with a message, so the queue does not wait for ever.
+
+  A test that cannot start is dropped at once, with a message, and is not tried again. **Stop** in Test LoRAs ends a
+  running test and the queue goes on. Switching the setting off drops a test that waits.
 - **A restarted WebUI** goes on with a test that waits or runs (`output/_autotests.json`). A run that ends while the
   WebUI is closed is not tested. As before, a WebUI restarted with runs waiting and no training going pauses the queue,
   also during a test.
@@ -7998,16 +8012,19 @@ of your own) without first making a merged checkpoint.
 ## Dataset page
 
 A dataset's pictures are PNG, JPEG (`.jpg`, `.jpeg`, `.jfif`, `.jpe`), WebP or BMP files, and AVIF (`.avif`, since
-4.154.0, as in Fizgig) wherever the installed Pillow reads it (11.3 and later do; the Trainer installs 13 on Python
-3.11 and later). `x.jpg` and `x.png` beside each other are two pictures that share the caption `x.txt`. If they show
-different things, one of them trains with the wrong caption, so the log, the start warnings and *Check dataset* name such
-pictures (three caption files at most). Nothing is said when there is no `x.txt`.
+4.154.0, as in Fizgig) wherever the installed Pillow reads it (11.3 and later do; the Trainer installs 13 on Python 3.11
+and later). `x.jpg` and `x.png` beside each other are two pictures that share the caption `x.txt`.
+
+If they show different things, one of them trains with the wrong caption, so the log, the start warnings and *Check
+dataset* name such pictures (three caption files at most). Nothing is said when there is no `x.txt`.
 
 Versions before 5.29.0 did not read `.jfif` and `.jpe`, so many folders hold such a file next to the JPG that was made
 from it. A `.jfif` or `.jpe` beside a picture of the same name and another type (`x.jfif` beside `x.jpg` or `x.png`) is
-therefore that picture's original. It does not train, is not shown or counted, and one line in the log names such files.
-The same goes for control pictures, the regularisation folder and a folder of likeness references. A copy, a zip or a
-send takes the file along, and so do *Set aside* and *Restore*. To train on both, give one its own name.
+therefore that picture's original.
+
+It does not train, is not shown or counted, and one line in the log names such files. The same goes for control
+pictures, the regularisation folder and a folder of likeness references. A copy, a zip or a send takes the file along,
+and so do *Set aside* and *Restore*. To train on both, give one its own name.
 
 A `.jfif` or `.jpe` without such a picture beside it trains. In a regularisation folder without a caption, or in an edit
 dataset without a control picture, it stops the run, as any picture there does. The start warnings name these files
@@ -8015,9 +8032,10 @@ first, because a folder that worked before may hold some.
 
 HEIC and HEIF, TIFF, GIF and JPEG XL pictures (and AVIF without the codec) are not read. They are left out, and the log,
 the start warnings and the dataset page say how many of each type and name a few (the regularisation folder: the log and
-the start warnings). A file with a readable picture of the same name beside it is not counted: an original next to its
-converted copy. Save the others as JPG or PNG to train on them; RulZ Image Preparer does that for HEIC, HEIF, TIFF and
-AVIF.
+the start warnings).
+
+A file with a readable picture of the same name beside it is not counted: an original next to its converted copy. Save
+the others as JPG or PNG to train on them; RulZ Image Preparer does that for HEIC, HEIF, TIFF and AVIF.
 
 Caption dropout (`caption_dropout`, 5% of batches) trains on the trigger word alone rather than the empty prompt
 (`caption_dropout_keep_trigger`, on by default, as ai-toolkit does): the trigger by itself then summons the subject,
@@ -8032,10 +8050,12 @@ its effect on a LoRA was not measured.
 
 Caption embedding noise (`cep_gamma`, since 5.20.0, 0 = off, up to 15) is Conditional Embedding Perturbation: uniform
 noise on a training batch's text features, so the model memorises its picture / caption pairs less ("Slight Corruption
-in Pre-training Data Makes Better Diffusion Models", NeurIPS 2024). As in OneTrainer (PR 1235), the value is the noise's
-standard deviation in percent of each token's own RMS, and 2 is the suggested start. Samples, probes, region sweeps and
-the caption cache stay clean, padding gets no noise, and the noise has a generator of its own, so timesteps and latent
-noise are the same at any value. It can vary per configuration in a race. Not yet measured on a real run here.
+in Pre-training Data Makes Better Diffusion Models", NeurIPS 2024).
+
+As in OneTrainer (PR 1235), the value is the noise's standard deviation in percent of each token's own RMS, and 2 is the
+suggested start. Samples, probes, region sweeps and the caption cache stay clean, padding gets no noise, and the noise
+has a generator of its own, so timesteps and latent noise are the same at any value. It can vary per configuration in a
+race. Not yet measured on a real run here.
 
 The tab and button names here are the classic UI's (at `/classic`). In the new UI datasets are on the
 **Datasets** page.
@@ -8094,11 +8114,13 @@ painted area as context around the rest, so this strongly reduces learning it an
 - The card shows the share, such as *12% ignored*. **Above 75% the editor warns**: the rest of that photo then trains
   several times harder in each spot, since every picture counts the same. A photo painted over completely is left
   out of the run.
-- The areas follow the picture through face and bust crops, mirroring, every training size and `background_kept`, on
-  one GPU, several and a parallel race. They go along with *Set aside* and *Restore*, *Copy from a folder* and a send
-  to vast.ai; an upload takes a `<picture name>.mask` file picked with the picture. An instance whose Trainer is too old
-  to know them would train the painted parts too, so a send, a queued run and a split race **do not start there**:
-  update it first (the Send dialog offers it and warns beforehand). A queued run goes on to the next instance.
+- The areas follow the picture through face and bust crops, mirroring, every training size and `background_kept`, on one
+  GPU, several and a parallel race. They go along with *Set aside* and *Restore*, *Copy from a folder* and a send to
+  vast.ai; an upload takes a `<picture name>.mask` file picked with the picture.
+
+  An instance whose Trainer is too old to know them would train the painted parts too, so a send, a queued run and a
+  split race **do not start there**: update it first (the Send dialog offers it and warns beforehand). A queued run goes
+  on to the next instance.
 - Each mask is `ignore_masks/<picture name with its ending>.mask` in the dataset folder (a 1-bit PNG, black is
   ignored). A photo replaced after painting has its mask left unused, and its card says so.
   Paint never lands on a photo that was replaced while the editor was open: the save is refused.
@@ -9595,13 +9617,18 @@ weights are decoded on read to the int8 ConvRot weights they stand for, so they 
 [MiniMax-H3-Image's](#minimax-h3-image); not tried on a real w6a8 file).
 
 **FastH3 is refused.** FastVideo's few-step H3 models with video sparse attention (FastH3 8-Step V2, Trim, Omni, the VSA
-4-step preview) are H3 with an extra layer in every block, `attn.to_gate_compress`, which this trainer does not run. A
-run that names such a file or folder as the model or the sampling model is refused at Start with that reason, also with
-`model_arch: auto` (before, it ended in a list of unexpected keys after the captions and pictures were cached and the
-whole file was read). A repo id is only recognized once it is downloaded: the model before the dataset is read, the
-sampling model when it is loaded. Train on MiniMax H3 itself and load the LoRA on FastH3 in ComfyUI: by its file header
-FastH3 8-Step V2 keeps H3's layer names and sizes. How well a LoRA carries over has not been measured. The dense 4-step
-preview has H3's own layers, so it is not recognized and not refused; training on it was not tried.
+4-step preview) are H3 with an extra layer in every block, `attn.to_gate_compress`, which this trainer does not run.
+
+A run that names such a file or folder as the model or the sampling model is refused at Start with that reason, also
+with `model_arch: auto` (before, it ended in a list of unexpected keys after the captions and pictures were cached and
+the whole file was read).
+
+A repo id is only recognized once it is downloaded: the model before the dataset is read, the sampling model when it is
+loaded. Train on MiniMax H3 itself and load the LoRA on FastH3 in ComfyUI: by its file header FastH3 8-Step V2 keeps
+H3's layer names and sizes.
+
+How well a LoRA carries over has not been measured. The dense 4-step preview has H3's own layers, so it is not
+recognized and not refused; training on it was not tried.
 
 A bf16 source is quantized layer by layer as it is read (`transformer_quant: auto`: int8 for about 30 GB of GPUs, else
 nvfp4), so the bf16 model never sits in RAM whole.

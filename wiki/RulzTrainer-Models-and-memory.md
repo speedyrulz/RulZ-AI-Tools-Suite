@@ -53,10 +53,13 @@ only the empty ones are downloaded. The original diffusers repos work too (`mode
 
 **FastH3 is refused.** FastVideo's few-step MiniMax H3 models with video sparse attention (FastH3 8-Step V2, Trim, Omni,
 the VSA 4-step preview) have an extra layer in every block, which the trainer does not run. A run that names such a file
-or folder as the model or the sampling model is stopped at Start with that reason, also when the model type is `auto`. A
-repo id is only recognized once it is downloaded: the model before the dataset is read, the sampling model when it is
+or folder as the model or the sampling model is stopped at Start with that reason, also when the model type is `auto`.
+
+A repo id is only recognized once it is downloaded: the model before the dataset is read, the sampling model when it is
 loaded. Train on MiniMax H3 itself and load the LoRA on FastH3 in ComfyUI: FastH3 8-Step V2 has H3's layer names and
-sizes. How well a LoRA carries over has not been measured. The dense 4-step preview has H3's own layers, so it is not
+sizes.
+
+How well a LoRA carries over has not been measured. The dense 4-step preview has H3's own layers, so it is not
 recognized and not refused; training on it was not tried.
 
 </details>

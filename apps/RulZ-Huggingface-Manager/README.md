@@ -247,10 +247,12 @@ Push a folder to a repo, or keep a folder and a bucket the same in either direct
 <summary>How push and sync work</summary>
 
 - Repos: **Push a whole folder** (a big folder goes in several commits; a push that broke off continues where it
-  stopped), optionally mirroring: remote files that are gone locally are deleted in a last commit, once every upload
-  has gone through. Type or browse to the folder's full path. Before anything is sent, the app always asks you to
-  confirm, showing the folder, how many files it holds, their total size and where they go. A folder with nothing
-  to send is not pushed, also with Mirror ticked (nothing is deleted then).
+  stopped), optionally mirroring: remote files that are gone locally are deleted in a last commit, once every upload has
+  gone through. Type or browse to the folder's full path.
+
+  Before anything is sent, the app always asks you to confirm, showing the folder, how many files it holds, their total
+  size and where they go. A folder with nothing to send is not pushed, also with Mirror ticked (nothing is deleted
+  then).
 - Buckets: **Sync** a local folder up to the bucket, or a bucket folder down to your computer, rsync-style:
   preview exactly what will be uploaded/downloaded/deleted, then run it.
   Nothing is synced when a local folder cannot be read, or when Windows could not store a name.
@@ -280,9 +282,11 @@ straight from Hugging Face at datacenter speed, and keeps going if you close the
   `text_encoders` or a folder you type, below the one base folder. So one send can fill ComfyUI's whole `models` folder.
 - **Setup kits**: do you send the same models to every new rental? Fill in the Send dialog once and press **Save as
   kit**. The kit keeps the repos, files, folder, layout and filters under a name; on the next instance, **Send** on its
-  card fills the dialog in for you, and nothing goes until you press **Send** there. It always sends the newest files,
-  except for a repo you picked at a fixed commit. What is no longer on the Hub is named, and you decide whether to send
-  the rest. A kit is kept in the settings file on your computer, without any token.
+  card fills the dialog in for you, and nothing goes until you press **Send** there.
+
+  It always sends the newest files, except for a repo you picked at a fixed commit. What is no longer on the Hub is
+  named, and you decide whether to send the rest. A kit is kept in the settings file on your computer, without any
+  token.
 - **Followed again after a restart**: the app remembers which transfers on the instance it was following, and takes them
   up again when it starts, so you still hear how they ended.
 
@@ -399,17 +403,21 @@ The card's two helper files, `card.json` and `civitai.txt`, are never uploaded:
   browser that no tab has taken yet has a **Save** button; it is kept for about 6 hours.
 - **Cancel a transfer**: downloads, uploads, folder pushes, copies to another repo or bucket, and syncs to a bucket have
   a **Cancel** button while they run. Each of them runs in a process of its own, so it really stops. Files that were
-  already finished stay; half-downloaded ones are removed. When an upload was stopped while the Hub was saving it, the
-  card says that part of it may be there. A move, a delete, a copy inside a repo or a sync to this computer can be
-  cancelled only while it waits, because stopping half way could leave things in a mess. Quitting the app ends its
-  transfers.
+  already finished stay; half-downloaded ones are removed.
+
+  When an upload was stopped while the Hub was saving it, the card says that part of it may be there. A move, a delete,
+  a copy inside a repo or a sync to this computer can be cancelled only while it waits, because stopping half way could
+  leave things in a mess. Quitting the app ends its transfers.
 - **Retry a transfer**: a download, upload, folder push, copy or sync to a bucket that failed or was cancelled has a
   **Retry** button, also after a restart: what was cut off when the app or the PC stopped shows as **Interrupted**.
-  Nothing restarts by itself. Files that arrived are skipped, a half-finished one starts again. Before anything is
-  written to the Hub the app looks again and asks: which files would be replaced, whether the place is public now, and
-  what changed on your computer meanwhile. A Retry never runs under another Hugging Face account. The list is kept in
-  `transfers.json` next to the settings, without any token. No Retry for uploads or zips through the browser, or for
-  anything that deletes files.
+  Nothing restarts by itself.
+
+  Files that arrived are skipped, a half-finished one starts again. Before anything is written to the Hub the app looks
+  again and asks: which files would be replaced, whether the place is public now, and what changed on your computer
+  meanwhile. A Retry never runs under another Hugging Face account.
+
+  The list is kept in `transfers.json` next to the settings, without any token. No Retry for uploads or zips through the
+  browser, or for anything that deletes files.
 - **Windows notifications and no sleep**: with the tray icon, a Windows notification says when a transfer failed, or
   finished after 30 seconds or more, also with every browser tab closed. While files transfer, Windows does not go to
   sleep by itself (the screen may still turn off; a transfer that runs on a vast.ai instance does not keep this PC

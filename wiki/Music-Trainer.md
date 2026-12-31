@@ -564,10 +564,11 @@ Find one favorite among 2 to 8 checkpoints by ear, one blind pair at a time.
 The **Knockout** card on the **Compare** page plays the probe renders your runs already made, so it uses no GPU.
 
 1. Pick a run and tick its steps, or pick a race and a step, and tick its runs. Up to 8 steps spread over the run are
-   ticked for you. Once you change a tick, no more are ticked for you and what is ticked stays when you pick another run,
-   so entrants can come from different runs (a continued run and the one it came from, say). Step 0, the untrained model,
-   cannot enter. Steps without a checkpoint on this PC are marked: they can take part, but cannot be kept until the
-   checkpoint is downloaded.
+   ticked for you. Once you change a tick, no more are ticked for you and what is ticked stays when you pick another
+   run, so entrants can come from different runs (a continued run and the one it came from, say).
+
+   Step 0, the untrained model, cannot enter. Steps without a checkpoint on this PC are marked: they can take part, but
+   cannot be kept until the checkpoint is downloaded.
 2. Press **Start knockout** and vote **X is better**, **Y is better** or **Same** (keys 1, 2, 3). A match is up to three
    different probes or seeds and ends as soon as the rest cannot change it, so 8 entrants need at most 21 votes. A level
    match goes to the earlier step. At the same step, two runs of one race go by the race's order, other runs by name.
@@ -1207,13 +1208,19 @@ a LoRA, LoKr or DoRA run goes on from its last checkpoint like this.
   the song.
 - **0.33.9:** **Fixes from an audit of the screens.** Leaving **Settings** with unsaved changes asks first, and so does
   removing a queued run that has not started. The 1, 2, 3, F and Space keys no longer act while a question is open over
-  the player. Why **Start training** is greyed out shows next to the button. The song table fits a half-screen window, and
-  Fleet fields no longer draw their label over the hint. Compare opens on two different renders. After you answer a
-  question the keyboard focus is back on the button that asked it, and dialogs and bars have names for screen readers.
+  the player.
+
+  Why **Start training** is greyed out shows next to the button. The song table fits a half-screen window, and Fleet
+  fields no longer draw their label over the hint. Compare opens on two different renders. After you answer a question
+  the keyboard focus is back on the button that asked it, and dialogs and bars have names for screen readers.
 - **0.33.8:** **Speed fixes from an audit, for the graphics card.** **Prepare** finds the BPM on the GPU instead of the
   processor: BPM and key of 11 songs (about 18 minutes of music) took 20 seconds instead of 64 on an RTX 3090, with the
   same BPM for every song. For **ACE-Step 1.5** songs are encoded without loading the whole model: with the 2B model that
   part holds 1.1 GB of memory instead of 4.5 GB, and the encodings are the same.
+
+<details>
+<summary>Versions 0.24.5 to 0.33.7</summary>
+
 - **0.33.7:** **Speed fixes from an audit.** In **Try it** the song you are listening to plays on while the next ones
   are rendered. The **Fleet** tab no longer stops the whole WebUI while a slow or unreachable downloads folder answers;
   what a click did shows as soon as it has. A long loss curve in the **Monitor** is redrawn every few seconds instead of
@@ -1329,11 +1336,15 @@ a LoRA, LoKr or DoRA run goes on from its last checkpoint like this.
     numbers first. (All measured on a 4-core PC without a GPU.)
 - **0.24.7:** **Compare page: early choices count.** A run, step or probe picked while the Compare page is still loading is
   no longer ignored.
-- **0.24.5:** **Less GPU memory held, faster Stable Audio 3 renders.** After a sample set, HeartMuLa's audio codec (6.2 GB)
-  and YuE2's (0.5 GB) move to system RAM instead of staying on the GPU for the rest of the training. Preparing songs for
-  HeartMuLa needs under 0.3 GB for the codec's token table instead of 6.2 GB. Stable Audio 3 sampling takes 26 to 59 %
-  less time with an adapter when enough GPU memory is free (measured on an RTX 3090). Lyric scoring takes half the system
-  RAM between sample sets, and a render helper whose model failed to load gives its GPU memory back.
+- **0.24.5:** **Less GPU memory held, faster Stable Audio 3 renders.** After a sample set, HeartMuLa's audio codec (6.2
+  GB) and YuE2's (0.5 GB) move to system RAM instead of staying on the GPU for the rest of the training. Preparing songs
+  for HeartMuLa needs under 0.3 GB for the codec's token table instead of 6.2 GB.
+
+  Stable Audio 3 sampling takes 26 to 59 % less time with an adapter when enough GPU memory is free (measured on an RTX
+  3090). Lyric scoring takes half the system RAM between sample sets, and a render helper whose model failed to load
+  gives its GPU memory back.
+
+</details>
 
 <details>
 <summary>Older versions</summary>

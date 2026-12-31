@@ -272,8 +272,10 @@ Draws the charts against training time instead of steps, to see which settings l
 **Charts by Steps / Time** (above the charts here, on the Monitor and in the Fleet's run comparison) draws the charts
 against training time instead of steps, so you can see which settings learn faster per minute, not just per step.
 Training time is the seconds the optimizer steps themselves took: probes, samples, region sweeps, saves and setup are
-left out, so runs with different probe settings still compare fairly. The time axis counts whole minutes and hours, and
-hovering a point shows its time and its step. Your choice is remembered in this browser.
+left out, so runs with different probe settings still compare fairly.
+
+The time axis counts whole minutes and hours, and hovering a point shows its time and its step. Your choice is
+remembered in this browser.
 
 - Runs from before v4.10.0 recorded no time, and neither does a run resumed from a training state saved before then.
   They are left out in Time mode, with a note naming them; nothing is estimated.

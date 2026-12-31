@@ -50,16 +50,29 @@ Next to the prompt on the Create and Video pages are three buttons that ask a mo
 Expand and Rewrite replace the prompt text and offer **Undo** until you edit it again. While a request runs the
 buttons are off and **Cancel** stops it. Requests have a two minute limit.
 
+Start LLM Suite's server and share a model in its Developer tab. Nothing leaves this PC unless you pick a cloud model
+yourself.
+
+<details>
+<summary>Which model answers, and what is sent</summary>
+
 Start LLM Suite's server and share a model in its Developer tab (RulZ Render asks `http://127.0.0.1:1234` by default).
 **Settings, Prompt helper** shows whether it is running, lists the shared models (**Refresh**), and lets you pick the
-model or change the address. With no model picked RulZ Render uses the first local model that is loaded in LLM Suite;
-if none is loaded it says so instead of using another one. The picker lists loaded local models first, then local
-ones that are not loaded (LLM Suite loads them on first use), then cloud ones such as OpenRouter. Only the address in
-Settings is ever asked (a redirect to another address is refused), from RulZ Render's main process, and the prompts and
-answers are not stored. Nothing leaves this PC unless you pick a cloud model yourself: then the prompt goes to that
-provider. If LLM Suite is not running, the buttons say so in one sentence.
+model or change the address. With no model picked RulZ Render uses the first local model that is loaded in LLM Suite; if
+none is loaded it says so instead of using another one.
 
-Edit recipes (used by the Edit page):
+The picker lists loaded local models first, then local ones that are not loaded (LLM Suite loads them on first use),
+then cloud ones such as OpenRouter. Only the address in Settings is ever asked (a redirect to another address is
+refused), from RulZ Render's main process, and the prompts and answers are not stored.
+
+Nothing leaves this PC unless you pick a cloud model yourself: then the prompt goes to that provider. If LLM Suite is
+not running, the buttons say so in one sentence.
+
+</details>
+
+## Edit recipes
+
+The Edit page uses these:
 
 | Edit | Krea 2 Turbo | Qwen-Image 2.1 and Turbo | MiniMax H3 Image | Model only |
 | --- | --- | --- | --- | --- |
@@ -74,12 +87,27 @@ the prompt (other clothes, extra jewellery).
 
 ## Pages
 
+- **Create:** write a prompt, pick a recipe, models and LoRAs, and choose the card.
+
+<details>
+<summary>Everything on the Create page</summary>
+
 - **Create:** recipe, models, prompt (and negative where the recipe has one), size, seed, steps and sampler, the LoRA
-  stack, batch size (1 to 64), seed mode (random, fixed or counting up; typing a seed in random mode switches to
-  fixed, so that seed is used) and which card: one server or **Both**. The
-  LoRA list shows only LoRAs that fit the recipe's model family. Each LoRA's trigger words come from RulZ Render's own
-  list, RulZ Model Library or the LoRA's training notes; switch single words off, or edit the list. Trigger words go
+  stack, batch size (1 to 64), seed mode (random, fixed or counting up; typing a seed in random mode switches to fixed,
+  so that seed is used) and which card: one server or **Both**.
+
+  The LoRA list shows only LoRAs that fit the recipe's model family. Each LoRA's trigger words come from RulZ Render's
+  own list, RulZ Model Library or the LoRA's training notes; switch single words off, or edit the list. Trigger words go
   in front of the prompt, once each.
+
+</details>
+
+- **Edit:** change a picture from the gallery or a file: redraw it, paint a part to redraw, enlarge it, or describe the
+  change.
+
+<details>
+<summary>The four edits, and where results go</summary>
+
 - **Edit:** change a picture from the gallery (**Edit** in the detail view) or from a file (**Open a picture...**).
   Four tabs:
   - **Image to image:** redraw the whole picture from a prompt. **Denoise** sets how much changes (low keeps more).
@@ -93,8 +121,17 @@ the prompt (other clothes, extra jewellery).
   Results go to the gallery tagged `edit` and `edit: <kind>`, linked to the picture they came from. **Compare**
   under a result wipes between before and after. The Edit page has its own LoRA stack,
   seed, picture count and card choice; it starts on the card that made the picture.
+
+</details>
+
 - **Video:** make a clip with MiniMax H3. See [Video](#video) below.
 - **Workflows:** run a workflow you saved in ComfyUI as a form. See [Workflows](#workflows) below.
+- **Test:** try a LoRA in a grid: at several strengths, several checkpoints side by side, an X/Y grid, or a set of
+  prompts. Asks above 64 pictures and refuses above 400.
+
+<details>
+<summary>The four kinds of test, the grid picture, and what you can do afterwards</summary>
+
 - **Test:** try a LoRA in a grid. Four kinds:
   - **Strength sweep:** one LoRA at several strengths (0, 0.25, 0.5, 0.75, 1.0, 1.25 by default), same seeds.
   - **Checkpoint compare:** the files a training run saved (grouped by the step number at the end of the name), or
@@ -112,38 +149,75 @@ the prompt (other clothes, extra jewellery).
   [Likeness scores](#likeness-scores) below.
 
   **Use a column** on a finished test takes one column further: **Use on Create** (your prompt and seed there stay),
-  **Save as look**, or **Sweep its strength**. The settings and trigger words come from a picture of that column. The best
-  column is chosen for you only when the likeness scores name a clear one. **Set up again** puts an old test back on the
-  page with its own prompts, seeds and card, and names every file that is not there any more. When two training runs
-  both have a "step 1000" column, the labels also carry the name of the run.
+  **Save as look**, or **Sweep its strength**. The settings and trigger words come from a picture of that column. The
+  best column is chosen for you only when the likeness scores name a clear one.
+
+  **Set up again** puts an old test back on the page with its own prompts, seeds and card, and names every file that is
+  not there any more. When two training runs both have a "step 1000" column, the labels also carry the name of the run.
 
   **Extend** puts a finished test back on the page to add seeds, strengths or prompts, and renders only the pictures it
   does not have yet. **Fill the gaps** renders only those that failed, were cancelled or were deleted. Both make a new
-  test; the old one stays as it was. Before you start, the page says how many pictures it reuses and renders, and why.
-  A picture is reused only when it would come out the same now, so a replaced LoRA file, other trigger words or a changed
-  recipe means it is rendered again. When a LoRA file's date is not known, the page says so.
+  test; the old one stays as it was.
+
+  Before you start, the page says how many pictures it reuses and renders, and why. A picture is reused only when it
+  would come out the same now, so a replaced LoRA file, other trigger words or a changed recipe means it is rendered
+  again. When a LoRA file's date is not known, the page says so.
+
+</details>
+
+- **Queue:** every job with its server, state, live preview and why it is waiting.
+
+<details>
+<summary>Cancel, retry and errors</summary>
+
 - **Queue:** every job with its server, state, live preview and why it is waiting. Cancel one job, one batch or
   everything. **Retry** queues a failed or cancelled job again with the same settings and seed, in its old place;
-  **Retry failed** does it for a whole batch. The button next to it chooses another card, and a job that was for a rental
-  always asks first, because a rental costs money. **Whole error** shows the full message, with **Copy**. A failed picture
-  of a LoRA test has **Fill the gaps** instead, which opens the test.
+  **Retry failed** does it for a whole batch.
+
+  The button next to it chooses another card, and a job that was for a rental always asks first, because a rental costs
+  money. **Whole error** shows the full message, with **Copy**. A failed picture of a LoRA test has **Fill the gaps**
+  instead, which opens the test.
+
+</details>
+
+- **Gallery:** every picture and clip with its settings. Filter, rate, tag, compare, reuse the settings, or send
+  pictures to another app.
+
+<details>
+<summary>Filters, keyboard, sending pictures on, grids and clips</summary>
+
 - **Gallery:** filter by prompt text, recipe, model family, model file, LoRA, tag, rating and date. The detail view
-  shows every setting. **Use these settings** puts them back on the Create page; **New seed** does the same with a
-  new seed. Rate (stars), tag, move to the Recycle Bin, send pictures to RulZ Image Tournament or RulZ Image Grid,
-  or **Open in ComfyUI** (opens the server's page and shows the file, which carries its workflow, in Explorer).
+  shows every setting. **Use these settings** puts them back on the Create page; **New seed** does the same with a new
+  seed.
+
+  Rate (stars), tag, move to the Recycle Bin, send pictures to RulZ Image Tournament or RulZ Image Grid, or **Open in
+  ComfyUI** (opens the server's page and shows the file, which carries its workflow, in Explorer).
+
   Sort through many pictures with the keyboard: in the detail view **Left** and **Right** go to the picture before and
   after, **1** to **5** rate, **0** clears the rating, **M** marks the picture (adds it to the selection) and **Delete**
-  moves it to the Recycle Bin and opens the next one. It asks first; you can tell it not to ask again while the window is
-  open. With pictures selected, the bar above the gallery rates them all, or adds or removes a tag. **Show batch** lists
-  the pictures that were queued together. A picture made on the Edit page has **Show original** and **Compare**: both
-  pictures in one frame with a divider to drag, fitted or at 100%.
-  Image Tournament gets copies, because it can move losing pictures to another folder. They are kept in the
-  `Tournament` folder of your library folder and are never deleted by RulZ Render; Settings shows how much they take.
-  Image Grid gets the originals.
-  Grids have a badge and their own filter (**Grids only**); **Show pictures** lists a test's cells, and **Test these
-  settings** opens a picture's settings on the Test page. Clips have a film badge with their length and their own
-  filter (**Videos only**; ticking it unticks **Grids only**, and the other way round); see Video below for what the
-  detail view does with them.
+  moves it to the Recycle Bin and opens the next one.
+
+  It asks first; you can tell it not to ask again while the window is open. With pictures selected, the bar above the
+  gallery rates them all, or adds or removes a tag. **Show batch** lists the pictures that were queued together. A
+  picture made on the Edit page has **Show original** and **Compare**: both pictures in one frame with a divider to
+  drag, fitted or at 100%.
+
+  Image Tournament gets copies, because it can move losing pictures to another folder. They are kept in the `Tournament`
+  folder of your library folder and are never deleted by RulZ Render; Settings shows how much they take. Image Grid gets
+  the originals. Grids have a badge and their own filter (**Grids only**); **Show pictures** lists a test's cells, and
+  **Test these settings** opens a picture's settings on the Test page.
+
+  Clips have a film badge with their length and their own filter (**Videos only**; ticking it unticks **Grids only**,
+  and the other way round); see Video below for what the detail view does with them.
+
+</details>
+
+- **Upscale** and **Export for training** (with pictures selected in the Gallery): enlarge up to 64 pictures, or copy
+  them to a folder with captions.
+
+<details>
+<summary>Upscale and Export for training</summary>
+
 - **Upscale** (with pictures selected in the Gallery): up to 64 at a time, each with its own prompt, LoRAs and model. The
   list shows every new size, or why a picture is skipped (a clip, a grid, a missing file, or it would not get larger). A
   picture whose model has no upscale recipe, or that was made by an instruction or a workflow, is enlarged without
@@ -153,6 +227,9 @@ the prompt (other clothes, extra jewellery).
   instruction (Edit with a prompt) get no caption, and captions from inpaint are marked to check. Numbers go on after what
   is in the folder and nothing is replaced. The PNG copies leave out the embedded prompt, model and LoRA names unless you
   keep them; JPEG and WebP copies keep theirs.
+
+</details>
+
 - **Rental:** rent a card on vast.ai and use it like one of your own; see [below](#rental-a-card-on-vastai).
 - **Settings:** servers (with the ComfyUI folder of each server on this PC), the Models check, library folder, RAM safety
   margin, prompt helper (LLM Suite address and model), default card, theme.
@@ -274,22 +351,33 @@ sampling steps. A 5 second clip took about four minutes in the live tests (231 s
   video** on a picture in the Gallery. There is no first-frame mode.
 - **Extend:** goes on from a clip. Open it in the Gallery and choose **Extend**, then say what happens next (name the
   sounds too, or the new part tends to get quieter). The model sees the last 1.6 seconds again and adds 0.7 to 13.5
-  seconds in the size of the clip. The result is a new clip with both parts; the original stays. A clip can be extended
-  again, up to 60 seconds in all. It has to be a clip RulZ Render made with MiniMax H3, at least 2.3 seconds long and
-  under 99 MiB. The phone shows extended clips but cannot make them.
+  seconds in the size of the clip.
+
+  The result is a new clip with both parts; the original stays. A clip can be extended again, up to 60 seconds in all.
+  It has to be a clip RulZ Render made with MiniMax H3, at least 2.3 seconds long and under 99 MiB. The phone shows
+  extended clips but cannot make them.
+
+A clip is 1 to 15 seconds long (default 5), and **Clips** makes 1 to 8 takes of the same settings.
+
+<details>
+<summary>Length, the other settings and several takes</summary>
 
 **Length** is in seconds (1 to 15, default 5). The model takes lengths of 17 k + 5 frames at 24 frames per second, so
-the page rounds up and shows the frames: 5 s is 124 frames, 15 s is 362. The other settings are size presets, a seed
-(random, fixed, or **Same as last**), LoRAs trained for MiniMax H3 video (the adapter file is never offered as a
-LoRA), and under **Advanced** the knots (the six sigma steps, `1000, 750, 500, 250, 100, 40, 0`) and the adapter
-file. The preview pane shows the latest preview frame, the step and the time left; once sampling is over the
-clip is decoded, which is silent for about a minute and shows **Decoding**. The finished clip plays in the pane,
-with its sound.
+the page rounds up and shows the frames: 5 s is 124 frames, 15 s is 362.
+
+The other settings are size presets, a seed (random, fixed, or **Same as last**), LoRAs trained for MiniMax H3 video
+(the adapter file is never offered as a LoRA), and under **Advanced** the knots (the six sigma steps, `1000, 750, 500,
+250, 100, 40, 0`) and the adapter file.
+
+The preview pane shows the latest preview frame, the step and the time left; once sampling is over the clip is decoded,
+which is silent for about a minute and shows **Decoding**. The finished clip plays in the pane, with its sound.
 
 **Clips** (1 to 8) makes several takes of the same settings. With a random seed each clip gets its own; with **Fixed**
 and **Same as last** the seeds count up. When the gallery has clips of the same length and size from that card, a line
 says about how long it will take. Finished clips stand side by side, labelled by seed, while the others still render.
 Once all have ended, **Keep only this one** moves the others to the Recycle Bin, after asking.
+
+</details>
 
 What it needs:
 
@@ -299,15 +387,27 @@ What it needs:
 - On the server: the **WAS node suite** (the `WASPikaH3FlexLoRA` and `WASPikaH3FlexSampling` nodes) and the **Pika H3
   Flex adapter** file in the server's `loras` folder. The recipe check names whatever is missing.
 
+<details>
+<summary>Clips in the Gallery</summary>
+
 In the Gallery a clip has a player (with sound), its settings, **Use these settings** and **Same with a new seed** (both
 go back to the Video page), rating, tags and the Recycle Bin. Image Tournament, Image Grid, Edit and Test take
 pictures only, so they are switched off for clips. A clip has no thumbnail file: the tile shows its first frame in a
 small muted player, and shows it only once it scrolls into view. Create, Edit and Test never list the video recipes.
 
+</details>
+
 ## Servers
 
 RulZ Render reads the servers set up in RulZ ComfyUI Launcher, and you can add others by address. Servers on this PC
 (a Windows ComfyUI or one inside WSL) are treated as sharing one pool of RAM.
+
+RulZ Render reads model sizes, LoRA types and trigger words from the server's ComfyUI folder, when that folder is on this
+PC. **Settings, Servers** sets it, and **Settings, Models** shows which recipes are ready and which files are missing. It
+does not download models.
+
+<details>
+<summary>New model files, the ComfyUI folder and the Models check</summary>
 
 **New model files.** The round arrow on the LoRA and model cards of Create, Edit and Video reads the servers' lists again,
 so a file you just copied shows up without a restart. The LoRA list shows the newest first (by when the file came to this
@@ -333,9 +433,12 @@ starts `wsl.exe`.
 **Settings, Models** checks every recipe on every one of your own servers that answers (only read-only requests to
 ComfyUI) and shows which are ready. For a model file that is missing it shows the folder and name, the recipes that need
 it, and, for the files RulZ Render's own list knows (the same list the rental downloads from), the size and a link to
-the file's page on Hugging Face, with a note when it is gated (a licence click on Hugging Face first). It adds up the
-size of what is missing. For a server with a Windows folder, **Open models folder** opens it in Explorer. RulZ Render
-does not download models. A rented card is handled on the Rental page and not listed here.
+the file's page on Hugging Face, with a note when it is gated (a licence click on Hugging Face first).
+
+It adds up the size of what is missing. For a server with a Windows folder, **Open models folder** opens it in Explorer.
+RulZ Render does not download models. A rented card is handled on the Rental page and not listed here.
+
+</details>
 
 ## Rental: a card on vast.ai
 
@@ -424,6 +527,12 @@ devices can reach it. Tailscale encrypts the traffic.
 7422 by default (RulZ Coding Agent uses 7420 and RulZ LLM Suite 7421), and you can change it to any port from 1024
 to 65535.
 
+The phone can start and cancel jobs and rate pictures. It cannot delete pictures, change settings or open files on this
+PC.
+
+<details>
+<summary>What the phone can and cannot do</summary>
+
 **What the phone can and cannot do.** The phone can only call the short list of things above. It can:
 
 - list the servers, recipes and models
@@ -443,13 +552,25 @@ RulZ Render's answers to the phone contain no file path on this PC and no workfl
 phone can hold the workflow ComfyUI wrote into it). Servers are sent by name and id; the
 id of a server you added by hand contains its address.
 
+</details>
+
+While phone access is on, closing the window hides RulZ Render to the tray. **Quit** in the tray menu stops it.
+
+<details>
+<summary>How the tray works</summary>
+
 **The tray.** While phone access is on, closing the window hides RulZ Render to the tray. Renders keep going and phones
 stay connected. To get the window back, click the tray icon or choose **Open RulZ Render**. To stop RulZ Render, choose
-**Quit** in the tray menu. Quitting from the tray waits for the queue to be saved, just like closing the window does
-when phone access is off. The first time RulZ Render hides, it shows a short note saying so. With phone access off,
-closing the window quits RulZ Render, as before.
+**Quit** in the tray menu.
 
-**Limits**
+Quitting from the tray waits for the queue to be saved, just like closing the window does when phone access is off. The
+first time RulZ Render hides, it shows a short note saying so. With phone access off, closing the window quits RulZ
+Render, as before.
+
+</details>
+
+<details>
+<summary>Limits</summary>
 
 | What | Limit |
 | --- | --- |
@@ -463,21 +584,28 @@ closing the window quits RulZ Render, as before.
 | Queue updates | At most twice a second |
 | Previews | The phone's 1600 px previews are made once and kept in `%APPDATA%\RulZ Studio\phone-previews\`; the newest 300 are kept |
 
+</details>
+
 ## How jobs are shared out
 
 - **One job at a time per server.** RulZ Render keeps at most one of its jobs waiting in each server's queue, so it can
   still choose the best server for the next one, and your own ComfyUI jobs are never pushed back by a long list.
 - **RAM rule.** All servers on this PC share its memory (all WSL servers share the WSL VM's), and two servers loading
-  big models at once can crash it. Before a job that makes a server load models, RulZ Render checks that the server's
-  free RAM (from ComfyUI's `/system_stats`, so a Windows ComfyUI is measured on Windows) covers what the recipe needs
-  plus the safety margin (12 GiB by default), counting what other loads RulZ Render just started still need. If not, the
-  job waits, and the Queue page says why.
+  big models at once can crash it.
+
+  Before a job that makes a server load models, RulZ Render checks that the server's free RAM (from ComfyUI's
+  `/system_stats`, so a Windows ComfyUI is measured on Windows) covers what the recipe needs plus the safety margin (12
+  GiB by default), counting what other loads RulZ Render just started still need. If not, the job waits, and the Queue
+  page says why.
 - **Free ComfyUI's memory.** ComfyUI keeps the models of earlier jobs in RAM, so a big job (a video after Krea 2, say)
   can wait for memory that nothing else will release. While that ComfyUI is idle, the waiting job has a **Free ComfyUI's
-  memory** button, on the Queue page and under the live preview. It asks ComfyUI, and any other idle server on the same
-  PC, to unload its models; the job then starts by itself once enough RAM is free. RulZ Render never does this on your
-  own servers without that click, and never while a job runs or waits there. If it was not enough, the job says so.
-  (A rented card, which runs nothing else, is emptied without asking.)
+  memory** button, on the Queue page and under the live preview.
+
+  It asks ComfyUI, and any other idle server on the same PC, to unload its models; the job then starts by itself once
+  enough RAM is free. RulZ Render never does this on your own servers without that click, and never while a job runs or
+  waits there.
+
+  If it was not enough, the job says so. (A rented card, which runs nothing else, is emptied without asking.)
 - **Models already loaded.** A server that just finished a RulZ Render job with the same models gets the next one first,
   but only when the server shows it ran nothing else in between.
 - **Free VRAM is not a rule.** ComfyUI keeps the last models on the card and frees them only when the next job asks,

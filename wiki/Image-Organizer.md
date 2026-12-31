@@ -56,6 +56,12 @@ Everything runs on your own PC. Your photos and face data never leave your compu
 | 2.11.5 | **Fixes from an audit of the screens.** People, Albums and Photos put the keyboard on the grid when you open them, and Esc or Alt+Left goes back from a person, an album, a place, Unsorted faces or Duplicates. Long names, folder paths and dialog text are no longer cut off. A photo that can't be opened says why in plain words. Red text is easier to read, face suggestions say what their number means, and more buttons have names for screen readers. |
 | 2.11.4 | **Speed fixes from an audit.** Writing XMP sidecars for a folder of 3,000 photos takes 1.1 s of processor time instead of 6 s. During a long scan of a big library, most grouping passes look only at the new faces: 1.2 s instead of 32 s with 130,000 faces. The last pass still looks at all of them. **Who is this?** opens quickly with thousands of people, **Review suggestions** no longer freezes the window, and the Photos page refreshes with less work. (Measured on a Linux server's processor.) |
 | 2.11.3 | **Speed fixes from an audit.** Splitting a person with thousands of faces takes about a third less time when the PC is not busy with something else, and exporting a training set takes about half the time. |
+
+<details>
+<summary>Versions 2.5.0 to 2.11.2</summary>
+
+| Version | What changed |
+| --- | --- |
 | 2.11.2 | **Fixes from an audit of the screens.** In questions with a red button, **Cancel** is now the default, so Enter no longer confirms by accident. |
 | 2.11.1 | **Fixes from an audit.** One file with a broken character in its name no longer stops the scan of every folder: only that file is left out, and the scan names it. **Pause** and closing work at once while faces are grouped, and typing and scrolling hitch less meanwhile. AI tagging stops after 5 photos when the server refuses every one (wrong model name or key, model too big), and shows why. |
 | 2.11.0 | **Import names**: take over the face names that Lightroom, digiKam, Windows Live Photo Gallery and Picasa stored with your photos. RulZ matches them to the faces it found, shows you a list first, and only reads those files. Your own choices are not changed, and **Ctrl+Z** undoes the whole import. As with every update, the undo list is cleared. See [[Exports and Sidecars|Image-Organizer-Exports-and-Sidecars#import-names]]. |
@@ -71,6 +77,8 @@ Everything runs on your own PC. Your photos and face data never leave your compu
 | 2.5.2 | A photo that has no thumbnail yet is no longer skipped when you move it to the Recycle Bin while RulZ is drawing it. |
 | 2.5.1 | **Show in folder** opens the right folder when a folder or file name has a comma in it, such as `Paris,2019`. |
 | 2.5.0 | **Apply and regroup** keeps unnamed groups you merged together. Groups merged before 2.5.0 are not recognised: merge them once more if a regroup splits them, or give them a name. See [[People and Corrections|Image-Organizer-People-and-Corrections]]. |
+
+</details>
 
 ### What 2.6.0 fixes
 

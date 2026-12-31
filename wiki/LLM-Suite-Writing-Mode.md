@@ -64,7 +64,7 @@ New in 0.53.0. The last item on the checklist plans the story's chapters and sce
 2. **Plan chapters**: the model proposes the chapter list.
 3. **Plan scenes** on a chapter proposes its scenes.
 4. Accept each proposal on its own, after editing if you like, or reject it. Nothing is added until you do.
-5. **Ready to write** lists what the story still lacks, each with **Fix it**, then shows the next scene to write with **Start this scene** (or **Write in the Editor instead**).
+5. **Ready to write** lists what the story still lacks, each with **Fix it**, then shows the next scene to write with **Start this scene** (or **Open in the Editor**).
 
 A plan of many chapters is one long reply (about 11,000 tokens for 100 chapters), so it takes a while and needs room in the model's context.
 

@@ -167,10 +167,12 @@ one on the left, and both stay in view while you scroll.
 
 **Save now and Sample now** (beside *Stop*) save the LoRA, or render your sample prompts, once after the current step.
 The run goes on and trains the same as without them. The files get the usual names, the samples their likeness scores,
-and a save counts for the limit on kept checkpoints. A save writes a training state too when each LoRA save does (the
-default), so the run can be resumed from there. Both work while the run trains its steps, on this PC and on vast.ai;
-*Sample now* needs sample prompts. A full fine-tune saves at the end of its cycle, and a race saves or samples the
-configuration that trains now. Tested on a CPU with small runs, not yet on a GPU.
+and a save counts for the limit on kept checkpoints.
+
+A save writes a training state too when each LoRA save does (the default), so the run can be resumed from there. Both
+work while the run trains its steps, on this PC and on vast.ai; *Sample now* needs sample prompts. A full fine-tune
+saves at the end of its cycle, and a race saves or samples the configuration that trains now. Tested on a CPU with small
+runs, not yet on a GPU.
 
 **You can close the page.** Training runs as its own process, so closing or reloading the page does not stop it. Switching
 to another tab and back does not reload the page.

@@ -77,6 +77,8 @@ The page is locked until you tick *I understand*, and saving lists what changed 
 
 ## Running jobs
 
-One AI job runs at a time. Its progress shows in the sidebar with **Stop**; requests already sent finish first, and everything found so far is kept. With several things to look for, each photo is checked for all of them before the next one, so a stopped job has checked some of the photos for everything. When a Look for job has finished, **Show results** in the sidebar searches the Photos page for its description (the first one, if the job had several) and **Dismiss** hides the box. It can run while a library scan runs.
+One AI job runs at a time. Its progress shows in the sidebar with **Stop**; requests already sent finish first, and everything found so far is kept. With several things to look for, each photo is checked for all of them before the next one, so a stopped job has checked some of the photos for everything.
+
+When a Look for job has finished, **Show results** in the sidebar searches the Photos page for its description (the first one, if the job had several) and **Dismiss** hides the box. It can run while a library scan runs.
 
 If a server doesn't accept the connection within 10 seconds, RulZ counts it as down: with several addresses the others take over its photos, and when none answers the job stops. A server that refuses 5 photos in a row and a plain test picture too (wrong model name or key, a model that doesn't fit in memory) also counts as down. Model replies and llama-server messages go to `ai.log` in the library data folder.

@@ -93,6 +93,12 @@ Alerts are sent only while the launcher runs, and one from just before you close
 - **Stop**, **Restart** and **Stop all** ask first when a server is rendering or has jobs waiting. **When the queue is
   done** waits until the queue has been empty for at least 15 seconds. The list and the header show that it waits, with
   **Cancel**. **Stop when the queue is done** in the small menu next to **Stop** does the same without a question.
+- **Now, and queue the jobs again**, when **Restart** asks, saves the waiting jobs and queues them again. **Switch to this
+  server** stops the servers that share a GPU or the port and then starts the one you chose.
+
+<details>
+<summary>Restarting without losing the queue, and switching servers</summary>
+
 - A restart that waits for the queue uses the settings of the moment you clicked, not later edits; click **Restart**
   again to use newer ones. If a check fails when it is due, the old server keeps running, and the log and a tray message
   say why.
@@ -115,6 +121,9 @@ Alerts are sent only while the launcher runs, and one from just before you close
   or the port and then starts it. It checks the new configuration first, and asks once when some of them are rendering.
   While it waits, the configuration's row, the header and the tray menu show it, with a way to cancel. If a server does
   not stop, nothing is started and you are told which one. It is not offered for **Least used GPU**.
+
+</details>
+
 - Waiting for a queue needs the launcher: exiting it or signing out of Windows drops what waits. If a server crashes
   while a stop waits, it is not restarted.
 - ComfyUI on Windows (**Runs in**: **Windows**) has not been tried yet against a real install with a GPU. A Windows
@@ -122,6 +131,10 @@ Alerts are sent only while the launcher runs, and one from just before you close
 - All WSL distros share one set of network ports, so two servers cannot use the same port, even in different distros.
 - The launcher shows WSL's free RAM while a server runs and warns before a start when it is low, but it cannot stop
   servers from using more than WSL has, which stops the whole WSL machine. Set `memory=` in `.wslconfig` to give WSL more.
+
+<details>
+<summary>Status checks, servers started elsewhere and GPU numbers</summary>
+
 - Crash restarts are counted while the launcher runs; exiting it resets the count.
 - The launcher asks each running server for its status every 5 seconds (every 15 while the window is in the
   tray). **Not responding** often only means ComfyUI is busy loading a large model; the server is not stopped.
@@ -129,6 +142,8 @@ Alerts are sent only while the launcher runs, and one from just before you close
   start a second server on that port. **Open in browser** still works for it.
 - GPU numbers in the **Command** box are `nvidia-smi` numbers. They can differ from the number you would type by hand,
   because CUDA sorts cards differently by default.
+
+</details>
 
 ## Problems
 

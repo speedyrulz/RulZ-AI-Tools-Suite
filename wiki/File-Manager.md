@@ -10,18 +10,25 @@ yourself.
 
 - **0.7.7**: when a rename fails near the bottom of the list, the list scrolls so that you can read why
   (`RulZ-File-Manager-Setup-0.7.7.exe`).
-- **0.7.6**: fixes from an audit of the screens. Settings and other boxes stay inside a small window and scroll. When the
-  folder you are in is deleted or unplugged, you go to the folder above instead of seeing its old list. A long path has a
-  **…** button that lists the folders above. The focus ring is easier to see at page sizes below 100%, and the keyboard
-  focus is no longer lost after Dismiss, Cancel or Settings. A greyed Git pull says why, and long rename messages are no
-  longer cut off (`RulZ-File-Manager-Setup-0.7.6.exe`).
+- **0.7.6**: fixes from an audit of the screens. Settings and other boxes stay inside a small window and scroll. When
+  the folder you are in is deleted or unplugged, you go to the folder above instead of seeing its old list. A long path
+  has a **…** button that lists the folders above.
+
+  The focus ring is easier to see at page sizes below 100%, and the keyboard focus is no longer lost after Dismiss,
+  Cancel or Settings. A greyed Git pull says why, and long rename messages are no longer cut off
+  (`RulZ-File-Manager-Setup-0.7.6.exe`).
 - **0.7.5**: speed fixes from an audit. Pasting many small files takes about a quarter less time: the app asks once
   whether their folder is the one you paste into, not again for every file (`RulZ-File-Manager-Setup-0.7.5.exe`).
+
+<details>
+<summary>Versions 0.1.0 to 0.7.4</summary>
+
 - **0.7.4**: speed fixes from an audit. The Details view reacts faster when you scroll, hold an arrow key or type in the
-  search field: 3 ms instead of 20 ms for a letter with 20,000 files (measured on a Linux server's processor). A folder
-  that keeps changing is much less work to keep up to date: after a change only new and changed files are looked at
-  again, not all of them (network folders are still read completely). Coming back to the window no longer starts a PowerShell each time
-  (`RulZ-File-Manager-Setup-0.7.4.exe`).
+  search field: 3 ms instead of 20 ms for a letter with 20,000 files (measured on a Linux server's processor).
+
+  A folder that keeps changing is much less work to keep up to date: after a change only new and changed files are
+  looked at again, not all of them (network folders are still read completely). Coming back to the window no longer
+  starts a PowerShell each time (`RulZ-File-Manager-Setup-0.7.4.exe`).
 - **0.7.3**: fixes from an audit of the screens. A question starts on its answer button, so Enter answers it (before, it
   closed the question). While the message about a folder that could not be opened shows, keys no longer act on the files
   behind it, and Esc closes it. A search that matches only hidden items says so
@@ -43,6 +50,8 @@ yourself.
   into, Details and Icons views with sorting, picture thumbnails, and a search in a folder and its subfolders. You can open,
   copy, cut, paste, rename, make folders and delete to the Recycle Bin. Copy and paste work with File Explorer
   (`RulZ-File-Manager-Setup-0.1.0.exe`).
+
+</details>
 
 ## Install
 

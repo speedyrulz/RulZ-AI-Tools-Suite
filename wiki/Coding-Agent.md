@@ -29,6 +29,12 @@ The app has no accounts of its own. Your messages and files go elsewhere only wh
 | **0.42.11** | Headings and labels are in normal letters instead of capitals. |
 | **0.42.10** | In a small window the back arrow, the theme button and **Settings** in the top bar keep their size; the arrow could disappear before. The model's name has more room there. Below 1100 pixels wide, **Run my app** and **Stop my app** show only their icon; point at the button to see its name. |
 | **0.42.9** | Clearer messages when [trying out a desktop app](Coding-Agent-Run-and-Share#trying-out-desktop-apps) goes wrong. A window that never gets a page is called empty, not stuck in an endless loop. When a window gets its page a moment after it opens and that page fails, the report now has the address and the reason. In a window that a click opened, such a failure was missed; now that step fails. |
+
+<details>
+<summary>Versions 0.34.0 to 0.42.8</summary>
+
+| Version | Highlights |
+| --- | --- |
 | **0.42.8** | [Trying out a desktop app](Coding-Agent-Run-and-Share#trying-out-desktop-apps) no longer says that the app opened fine when its page was still loading. The check took the empty window for the finished app after 3 seconds, so a page that failed later was missed. It now waits up to 20 seconds and says what went wrong. It also waits for the page of a window that a click opens, and says so if that page never arrives. |
 | **0.42.7** | Fixes from a second audit of the screens. Closing **Things to always remember** after changing the text asks before your changes are dropped. The queue says in words what became of each request, and why one failed. The keyboard focus stays in place after you edit, move or remove something, and screen readers hear each step's state. The keyboard hint is no longer cut off, the model name has more room, and coloured messages are easier to read in the light theme. |
 | Android 0.28.7 | The text in a message box sits in the middle of the box, and there is less empty space under a reply. Not tried on a real phone. |
@@ -65,7 +71,9 @@ The app has no accounts of its own. Your messages and files go elsewhere only wh
 | Android 0.25.0 | The [Android app](Coding-Agent-Android-App) keeps an unsent message after it is closed or the phone restarts, and offers **Review** after a task that changed files. |
 | Android 0.24.1 to 0.24.6 | The [Android app](Coding-Agent-Android-App) is faster, uses less memory and has some 40 fixes. Not yet tried on a real phone. |
 
-The full text of each version is in the box.
+</details>
+
+The full text of each version is in the box **Older versions, and the full text of the ones above**.
 
 <details>
 <summary>Older versions, and the full text of the ones above</summary>

@@ -39,14 +39,14 @@ The steps below give one crop per picture; for one per match, see [One crop per 
 5. **Adjust the crop settings, or the box itself.** A dashed box moves straight away with the settings. If you change the words or the
    **Finding it** settings, click **Preview** again (a Preview still running stops after the picture it's on,
    so you can start the new one straight away).
-6. Click **Crop…**, pick a folder, and every picture is cropped and saved there with the same file name (with no
-   words typed, only those with a box set by hand). Your
-   originals are never changed: names follow the same rules as
-   [Save all](Image-Preparer-Comparing-and-Saving#saving), so `_prepared` is added rather than write over any
-   picture in the list (selected or not), and the app asks *Replace files?* before writing over other files. The type follows
-   [File types](Image-Preparer-Comparing-and-Saving#file-formats), and each picture's
-   [caption](Image-Preparer-Comparing-and-Saving#captions) is copied with it. Pictures where nothing was found
-   are skipped, and the first 10 of them listed, when it's done; their captions are not copied.
+6. Click **Crop…**, pick a folder, and every picture is cropped and saved there with the same file name (with no words
+   typed, only those with a box set by hand). Your originals are never changed: names follow the same rules as [Save
+   all](Image-Preparer-Comparing-and-Saving#saving), so `_prepared` is added rather than write over any picture in the
+   list (selected or not), and the app asks *Replace files?* before writing over other files.
+
+   The type follows [File types](Image-Preparer-Comparing-and-Saving#file-formats), and each picture's
+   [caption](Image-Preparer-Comparing-and-Saving#captions) is copied with it. Pictures where nothing was found are
+   skipped, and the first 10 of them listed, when it's done; their captions are not copied.
 
 **Close** (or Esc) closes the screen straight away, even while a Preview is running or the AI is still
 loading, and frees the graphics memory the AI used as soon as that finishes.

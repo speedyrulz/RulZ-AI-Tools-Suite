@@ -37,9 +37,11 @@ and pairing code, and the last forms) is kept in the app's private storage and l
 
 - **Create**: pick a recipe, variant and the model for each slot, add LoRAs (strength, trigger words on or off), write
   the prompt (and the negative prompt where the recipe has one), pick the size, and set steps, guidance, sampler,
-  scheduler and shift under **More settings**. Seed: **Random**, **Fixed** or **Counting up**; typing a seed while on
-  Random switches to Fixed. Batch of 1 to 64, on one card or **Both**. The app checks the recipe against the servers and
-  lists the models that are missing before you start. **Start** is the one red button.
+  scheduler and shift under **More settings**.
+
+  Seed: **Random**, **Fixed** or **Counting up**; typing a seed while on Random switches to Fixed. Batch of 1 to 64, on
+  one card or **Both**. The app checks the recipe against the servers and lists the models that are missing before you
+  start. **Start** is the one red button.
 - **Video**: the same for the MiniMax H3 video recipes. A clip can start from text, or from a start frame: a picture
   from the Gallery, or a photo from the phone (it is scaled on the phone to the recipe's largest size, never above 2048
   pixels, saved as PNG and sent to the computer in pieces).
