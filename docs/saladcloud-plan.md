@@ -335,6 +335,11 @@ screens, the runs in the Runs list. Facts about the API read again on 2026-12-31
   models, 20 GB to work and what goes up); and the Hugging Face repos of the run that take a login, asked for without one.
 - **A group that somebody made by hand** is shown only after a look at SaladCloud's list, and only with this app's image. It can be stopped
   from here, but it is not removed.
+- **Two projects may have a group of the same name.** So each machine carries `project`, a short mark of its organization and project
+  without their names, and a click on it sends that back. A click that means neither a record of the app nor the project in Settings is
+  refused. (Codex, 2026-12-31: a stop could reach the group of the other project.)
+- **A run's name** must be one that Windows can store (no `< > : " | ? *`, no device name such as `nul`), also when this PC is no Windows
+  PC: else its files could not come here, and the disk goes with the machine. vast.ai's sends are as they were: the disk stays there.
 - **The key** is a fourth store on Settings (`~/.rulz_salad/api_key`, owner only); organization and project are in `account.json` beside
   it. The environment variables of phase 2 win, each for itself. **The key cannot be removed while a rental is open**: the app could not
   stop that machine any more. Another key may be saved (the old one may have been revoked).

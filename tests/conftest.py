@@ -50,6 +50,14 @@ def _no_job_notes(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _own_temp_for_salad(request, tmp_path_factory, monkeypatch):
+    """A stop of a SaladCloud machine that cannot be saved is noted in the temporary folder, by the machine's name: a test
+    neither leaves such notes on this PC nor reads those of a test that runs at the same time."""
+    if "salad" in request.module.__name__:
+        monkeypatch.setattr(tempfile, "tempdir", str(tmp_path_factory.mktemp("temp")))
+
+
+@pytest.fixture(autouse=True)
 def _no_send_folder(monkeypatch):
     monkeypatch.setenv("RULZ_SEND_DIR", "")
 
