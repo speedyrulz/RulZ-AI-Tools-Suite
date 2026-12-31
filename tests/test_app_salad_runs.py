@@ -170,12 +170,14 @@ def test_a_run_says_what_becomes_of_its_machine(a):
         return {r["job"]: a.status(r["id"])["remote"]["machine"] for r in a.rows() if r["where"]["place"] == "SaladCloud"}
 
     assert machines() == {"t1": "ours", "other": "other"}
-    a.w.cloud.off = True  # (so the stop is not confirmed)
-    a.w.market.stop(a.w.rental()["id"])
-    assert machines()["t1"] == "ending"
-    a.w.market._put(a.w.market._record(a.w.rental()["id"]), state="stopped", stopped_at=a.w.cloud.t)
+    a.w.cloud.stops_work = a.w.cloud.scales = False  # (so no stop is confirmed)
+    iid = a.w.rental()["id"]
+    a.w.market.stop("salad:by-hand")
+    a.w.market.stop(iid)
+    assert machines() == {"t1": "ending", "other": "ending"}
+    a.w.market._put(a.w.market._record(iid), state="stopped", stopped_at=a.w.cloud.t)
     assert machines()["t1"] == "ended"
-    a.w.market._put(a.w.market._record(a.w.rental()["id"]), state="gone", stopped_at=None)  # (left alone by the user)
+    a.w.market._put(a.w.market._record(iid), state="gone", stopped_at=None)  # (left alone by the user)
     assert machines()["t1"] == "other"
 
 
@@ -329,6 +331,9 @@ def test_a_run_on_a_machine_that_goes_on_keeps_its_page_and_so_the_way_to_its_fi
     a.w.cloud.groups["by-hand"].update(status="stopped", rows=[])
     a.w.pass_time(300)
     a.services.keep_ended(now=1e9)
+    assert a.row("other")["kind"] == "fleet"  # (one odd list proves nothing: it may be back at the next look)
+    a.w.pass_time(900)
+    a.services.keep_ended(now=2e9)
     assert a.row("other")["kind"] == "history"
 
 

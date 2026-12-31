@@ -665,13 +665,16 @@ def test_a_machine_is_stopped_from_any_device(a):
     a.machine("7", "stop", 404)
 
 
-def test_a_stop_that_saladcloud_did_not_take_yet_is_not_said_to_be_taken(a):
+def test_a_stop_that_saladcloud_did_not_take_yet_is_not_said_to_be_taken(a, monkeypatch):
     a.training()
     a.w.cloud.off = True
     got = a.machine(a.w.rental()["id"], "stop")
     assert got["ok"] and got["taken"] is False
     a.w.market._put(a.w.market._record(a.w.rental()["id"]), stop_taken=True, stop_took=a.w.cloud.t - 100)
     assert a.machine(a.w.rental()["id"], "stop")["taken"] is False  # (it took one before, and not this one)
+    monkeypatch.setattr(a.w.market, "_act_now", lambda rid: None)
+    assert a.machine(a.w.rental()["id"], "stop")["taken"] is False  # (nothing could be sent, such as without a key)
+    monkeypatch.undo()
     a.w.cloud.off = False
     assert a.w.cleared()
 

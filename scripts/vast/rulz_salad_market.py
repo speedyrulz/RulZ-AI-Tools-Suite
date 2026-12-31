@@ -1046,7 +1046,7 @@ class SaladMarket:
     @staticmethod
     def _sure_end(rec: dict) -> bool:
         """Whether SaladCloud's planned end was confirmed on the running machine. Only that was seen to work."""
-        return bool(rec["end"] and rec["held"] == "machine" and "end" not in rec["alerts"])
+        return bool(rec["end"] and rec.get("held") == "machine" and "end" not in rec["alerts"])
 
     def _seen_again(self, rec: dict, look: Look, t: float) -> bool:
         """False without a usable answer, which after a while is an alert: nobody watches the machine then."""

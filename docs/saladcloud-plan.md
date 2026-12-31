@@ -366,7 +366,7 @@ screens, the runs in the Runs list. Facts about the API read again on 2026-12-31
   run by itself, because its machine is gone. The history files have no new field, so an older version of the app reads them.
 - **No page says more than is known.** The account answers `open`, `per_hour` and `others` (machines with this app's image that run there
   and that no record here looks after), and null when that cannot be read, or, for `others`, when no look worked in the last 10 minutes.
-  The page says "nothing is billed now" only when `open` and `others` are both 0. A planned end is named only once it is confirmed on the
+  The page says "no machine with RulZ AI Trainer is billed now" only when `open` and `others` are both 0. A planned end is named only once it is confirmed on the
   running machine, in alerts too. A stop answers `taken`: whether SaladCloud took this one. A machine that
   was taken off the list while nobody could see it (`left_alone`) stands under "Not looked after", not with the ended ones.
 - **A send that is done says** that the machine "was told to stop", not that it stopped: SaladCloud may not have confirmed it yet. The
