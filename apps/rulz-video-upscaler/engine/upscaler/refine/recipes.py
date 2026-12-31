@@ -13,8 +13,9 @@ WINDOW, OVERLAP = 481, 17  # frames of one pass of the model; a longer clip is m
 GENERAL = "sharp photographic detail, crisp natural texture, fine surface detail, clean edges, natural film grain, high resolution footage"
 DETAIL = " Sharp photographic detail, natural texture, fine surface detail, natural film grain."
 SIZES = {"fullhd": (1920, 1088), "2k": (2048, 1152)}
-FULL_TILES = "quality"  # windows overlap by half: the cleanest joins
-FAST_TILES = "balanced"  # half the windows or less, still 128 px of overlap (Morpho's author saw no seams in the tests)
+TILES = "quality"  # windows overlap by half: less is not meant for this LoRA
+SPARE = 8  # frames made after the last one and cut off again: the last frames of a pass lose detail
+FROM_VIDEO = "0.909375,0.725,0.421875"  # the last 3 of the model's 8 steps, for a start from the clip
 
 
 def render_size(clip_w, clip_h, size):
@@ -34,15 +35,11 @@ def made_size(clip_w, clip_h, size):
     return round(clip_w * scale / 64) * 64, round(clip_h * scale / 64) * 64
 
 
-def tiles_for(speed):
-    return FULL_TILES if speed == "full" else FAST_TILES
-
-
-def windows_of(width, height, tiles):
+def windows_of(width, height):
     """How many windows one step of the whole picture takes: for the time left only."""
     long_side, short_side = (TILE_SHORT, TILE_LONG) if height > width else (TILE_LONG, TILE_SHORT)
-    return (len(_axis_tiles(width // SPATIAL_SCALE, long_side // SPATIAL_SCALE, TILE_MODES[tiles]))
-            * len(_axis_tiles(height // SPATIAL_SCALE, short_side // SPATIAL_SCALE, TILE_MODES[tiles])))
+    return (len(_axis_tiles(width // SPATIAL_SCALE, long_side // SPATIAL_SCALE, TILE_MODES[TILES]))
+            * len(_axis_tiles(height // SPATIAL_SCALE, short_side // SPATIAL_SCALE, TILE_MODES[TILES])))
 
 
 def passes(frames):
@@ -50,10 +47,18 @@ def passes(frames):
     return 1 if frames <= WINDOW else -(-(frames - OVERLAP) // (WINDOW - OVERLAP))
 
 
-def _settings(clip_path, prompt, frames, width, height):
+def length(frames, spare=0):
+    """What WanGP is asked to make: 8n+1 frames, with the spare ones unless they would take one more pass of the model."""
+    def up(count):
+        return (max(int(count), 1) + 6) // 8 * 8 + 1
+    longer = up(frames + spare)
+    return longer if passes(longer) == passes(up(frames)) else up(frames)
+
+
+def _settings(clip_path, prompt, frames, width, height, spare=0):
     return {
         "model_type": MODEL, "prompt": prompt, "negative_prompt": "", "image_mode": 0, "resolution": f"{width}x{height}",
-        "video_length": (max(int(frames), 1) + 6) // 8 * 8 + 1, "seed": SEED, "force_fps": "control", "num_inference_steps": 8,
+        "video_length": length(frames, spare), "seed": SEED, "force_fps": "control", "num_inference_steps": 8,
         "custom_sigmas": "", "guidance_phases": 1, "audio_scale": 1, "repeat_generation": 1, "multi_prompts_gen_type": "FG",
         "multi_images_gen_type": 0, "activated_loras": [REFINE_LORA], "loras_multipliers": "1", "image_prompt_type": "",
         "input_video_strength": 1, "video_prompt_type": "|VG", "video_guide": str(clip_path), "keep_frames_video_guide": "",
@@ -64,22 +69,24 @@ def _settings(clip_path, prompt, frames, width, height):
     }
 
 
-def room_settings(clip_path, frames, width, height, speed="fast", hdr=False):
-    """The whole picture: Refine Details on the Distilled model, fused windows.
-    fast = 2 phases (8 steps on a half-size draft, then the last 3 at full size); full = 1 phase (all 8 steps at full size).
-    hdr = LTX's conversion of normal colours to HDR, in the two phases of hdr_two_phase.py."""
-    settings = _settings(clip_path, GENERAL, frames, width, height)
-    settings["guidance_phases"] = 1 if speed == "full" and not hdr else 2
+def room_settings(clip_path, frames, width, height, speed="fast", hdr=False, spare=0):
+    """The whole picture: Refine Details on the Distilled model, fused windows, always at full size.
+    fast = 3 steps that start from the clip itself; full = all 8 steps, from noise.
+    hdr = LTX's conversion of normal colours to HDR, in the two phases of hdr_two_phase.py.
+    -> (WanGP's settings, what ltx_tiled has to know)"""
     if hdr:
-        settings["video_prompt_type"] = "|VG&"
-    return settings
+        return {**_settings(clip_path, GENERAL, frames, width, height), "guidance_phases": 2, "video_prompt_type": "|VG&"}, {"kind": "room", "tiles": TILES}
+    settings = _settings(clip_path, GENERAL, frames, width, height, spare)
+    if speed == "fast":
+        settings["custom_sigmas"] = FROM_VIDEO
+    return settings, {"kind": "room", "tiles": TILES, "plain": True, "from_video": speed == "fast", "spare": spare}
 
 
-def area_settings(area_clip, prompt, frames, trust=1.0):
+def area_settings(area_clip, prompt, frames, trust=1.0, spare=0):
     """One run on one window: the recipe the LoRA was trained with. trust: how closely the box keeps to the video, lower = freer."""
-    settings = _settings(area_clip, prompt, frames, TILE_W, TILE_H)
+    settings = _settings(area_clip, prompt, frames, TILE_W, TILE_H, spare)
     settings["denoising_strength"] = min(max(float(trust), 0.4), 1.0)
-    return settings
+    return settings, {"kind": "area", "plain": True, "spare": spare}
 
 
 def words(text):

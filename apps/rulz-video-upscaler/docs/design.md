@@ -64,8 +64,8 @@ stores what the person set up.
 ## What the app does
 
 - **Upscale**: the whole picture is redrawn with finer detail at Full HD (1920 x 1088) or 2K (2048 x 1152). A clip with
-  another shape keeps its shape and gets the same number of pixels. **Fast** works in two passes, **Full** does every step at
-  full size.
+  another shape keeps its shape and gets the same number of pixels. **Fast** starts from the clip and does the last 3 of
+  the model's 8 steps, **Full** does all 8 from noise. Both work at full size all the way, in windows that overlap by half.
 - **Boxes**: a box around a face, a sign or an object. Its part is cut out, enlarged to one full window, refined with its own
   words and photo, and laid back with a soft edge. A box can follow its subject: place it on a few frames, it glides between.
 - **Refine objects**: only the boxes, the rest of the picture stays as it is.

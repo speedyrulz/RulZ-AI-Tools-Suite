@@ -50,8 +50,8 @@ press Start, then compare before and after. Nothing is uploaded: the work is don
 - **Refine objects:** only what is inside your boxes is redrawn. The rest of the picture and its size stay as they are.
 - **HDR (experimental):** turns a normal video into HDR10. It always takes the whole video, 17 to 2993 frames, without boxes
   and shots.
-- **Fast or Full:** Fast makes a draft at half size and finishes it at full size. Full does every step at full size and takes
-  longer.
+- **Fast or Full:** Fast starts from your clip and does the last 3 of the model's 8 steps, so it stays closest to what is
+  there. Full does all 8 steps, redraws more and takes 2 to 3 times as long.
 - **Compare:** before and after with a wipe line or side by side, with zoom and one timeline for both.
 - **Pictures** work the same way and come out as a PNG.
 

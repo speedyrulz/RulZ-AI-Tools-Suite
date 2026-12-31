@@ -29,8 +29,8 @@ NEEDED = {
     "shared.utils.hdr": ("VIDEO_PROMPT_HDR_OUTPUT_FLAG",),
     "models.ltx2.ltx2": ("LTX2.generate", "convert_sdr_to_hdr"),
     "models.ltx2.ltx_core.types": ("LatentStateRuntimeCache",),
-    "models.ltx2.ltx_pipelines.distilled": ("denoise_audio_video", "simple_denoising_func", "upsample_video", "vae_decode_video_to_tensor",
-                                            "vae_decode_audio", "video_conditionings_by_control_video"),
+    "models.ltx2.ltx_pipelines.distilled": ("DistilledPipeline.__call__", "denoise_audio_video", "simple_denoising_func", "upsample_video",
+                                            "vae_decode_video_to_tensor", "vae_decode_audio", "video_conditionings_by_control_video"),
     "models.ltx2.ltx_pipelines.ti2vid_two_stages": ("video_conditionings_by_control_video",),
     "models.ltx2.ltx_pipelines.utils.helpers": ("video_conditionings_by_control_video", "image_conditionings_by_adding_guiding_latent"),
     "models.ltx2.ltx_pipelines.hdr_ic_lora": (

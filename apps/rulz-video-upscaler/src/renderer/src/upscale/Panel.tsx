@@ -50,8 +50,8 @@ export function Panel(props: { store: Store; s: State; app: AppState; source: Op
             <Options<Speed>
               label="Speed" labelledBy="vu-speed-h" value={project.speed} onPick={(speed) => store.choose({ speed })}
               options={[
-                { value: 'fast', title: 'Fast', text: 'Two passes, good for most videos.' },
-                { value: 'full', title: 'Full', text: 'Full size throughout, 2 to 3 times slower.' }
+                { value: 'fast', title: 'Fast', text: 'Starts from your clip and stays closest to it.' },
+                { value: 'full', title: 'Full', text: 'Redraws more, 2 to 3 times slower.' }
               ]}
             />
           </section>

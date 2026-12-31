@@ -76,8 +76,8 @@ You can also name one more folder with models. The app only reads it.
 
 A file that is bigger than that comes out smaller, and the app says so before you start. Refine objects keeps the size it has.
 
-- **Fast** works in two passes: a draft at half size, then the last steps at full size.
-- **Full** does every step at full size and takes longer.
+- **Fast** starts from your clip and does the last 3 of the model's 8 steps, so it stays closest to what is there.
+- **Full** does all 8 steps and redraws more. It takes 2 to 3 times as long.
 
 The makers of the engine timed a wide shot of 128 frames on an RTX 4080 Super: about 5 minutes with Fast and 13 minutes with
 Full. Your card can be faster or much slower.

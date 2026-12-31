@@ -19,6 +19,9 @@ code (no WanGP file is edited). ``apply_patches`` wraps, in ``models.ltx2``:
   its own runtime cache, sees the full audio stream, and is blended with trapezoidal weights
   (guide tokens and audio are averaged), as in Lightricks' code.
 - ``ltx_pipelines.utils.helpers.video_conditionings_by_control_video``: adds the photo of a cut-out box.
+- ``ltx_pipelines.distilled.DistilledPipeline.__call__``: a ``plain`` render runs the way Lightricks describes for Refine
+  Details: ordinary Euler steps instead of WanGP's ancestral ones, which add fresh noise at every step, and no sound made
+  beside the picture. With ``from_video`` it starts from the clip itself instead of from noise.
 
 With 2 Phases, phase 1 is a half-size draft. When that draft is at most 1.6x the trained window
 (2560x1408 -> 1280x704), it runs as one window instead of 2-4 heavily overlapping ones.
@@ -65,8 +68,9 @@ _patched = False
 # main form to 1920x1088; the fused windows keep the transformer on 1024x576 at any size, so these may go above it.
 own_renders = {"count": 0}
 # What is being rendered right now, set by job.py before the job is sent and cleared after it: "kind" ("room" for the whole
-# picture, "area" for a cut-out box), "tiles" (a key of TILE_MODES), "reference" (the box's photo on its canvas, a PNG) and
-# "still" (where to save the middle frame as a PNG, for a picture).
+# picture, "area" for a cut-out box), "tiles" (a key of TILE_MODES), "reference" (the box's photo on its canvas, a PNG),
+# "still" (where to save the middle frame as a PNG, for a picture), "plain" (ordinary steps, no sound), "from_video" (start
+# from the clip: the job's own sigmas must then begin below 1) and "spare" (frames made after the last one and cut off again).
 own_job = {}
 
 
@@ -297,6 +301,14 @@ def _hold_last_frame(tensor, frames, padding):
     return torch.cat([tensor, tensor[:, -1:].expand(-1, padding, *tensor.shape[2:])], dim=1)
 
 
+def _whole_length(frames, spare_limit, latent_size, frame_offset):
+    """frames, with the job's spare frames when they fit, as a length that LTX can make (8n+1)."""
+    def up(count):
+        return count + (frame_offset - count) % latent_size
+    longer = up(frames + int(own_job.get("spare") or 0))
+    return longer if longer <= spare_limit else up(frames)
+
+
 def _last_window_padding(video_guides, video_masks, pre_video_guide):
     """WanGP shrinks a sliding window to the length of its control clip (and then stops generating), but LTX
     control clips after the first window leave out the overlap frames (all but one). So the window came out
@@ -323,7 +335,7 @@ def _last_window_padding(video_guides, video_masks, pre_video_guide):
     if not 0 < available <= len(keep_frames) or uncovered <= 0 or uncovered % latent_size:
         return None
     needed = available + uncovered
-    valid = needed + (frame_offset - needed) % latent_size
+    valid = _whole_length(needed, int(window_frames), latent_size, frame_offset)
     if valid > window_frames:
         return None
     padding = valid - available
@@ -338,20 +350,20 @@ def _last_window_padding(video_guides, video_masks, pre_video_guide):
 
 def _single_window_padding(caller, video_guides, video_masks):
     """One-window clip whose length is not 8n+1 (e.g. 142 frames): LTX would round it down (137) and drop the tail.
-    Hold the last control frame up to the next 8n+1 length and trim the held frames after generation."""
+    Hold the last control frame up to the next 8n+1 length, with the job's spare frames, and trim the held frames after generation."""
     window_frames = caller.get("current_video_length")
     latent_size, frame_offset = int(caller.get("latent_size", 8) or 8), int(caller.get("frames_offset", 1) or 1)
     guide = video_guides[0] if video_guides else None
     if window_frames is None or guide is None or not torch.is_tensor(guide) or guide.ndim < 2:
         return None
     available = int(guide.shape[1])
-    valid = available + (frame_offset - available) % latent_size
+    valid = _whole_length(available, int(window_frames), latent_size, frame_offset)
     if valid == available or valid > int(window_frames):
         return None
     padding = valid - available
     _state.trim_tail = padding
     _state.trim_fps = caller.get("fps")
-    print(f"{LOG} control video has {available} frames (LTX needs 8n+1): holding its last frame for {padding} more, "
+    print(f"{LOG} control video has {available} frames: holding its last frame for {padding} more, "
           f"trimmed from the output so all {available} frames are kept")
     return ([_hold_last_frame(t, available, padding) for t in video_guides],
             [_hold_last_frame(t, available, padding) for t in video_masks])
@@ -369,6 +381,27 @@ def _trim_tail(result):
         if 0 < cut < audio.shape[0]:
             result["audio"] = audio[:-cut]
     return result
+
+
+def _start_from_the_clip(shape, conditionings):
+    """The clip's own latent, as WanGP encoded it for the guide, in the shape of the video that is made: a start with little
+    noise on it keeps faces and movement closer to the clip than a start from noise alone. In a later window of a long clip the
+    guide begins after the frames that are carried over (the window before holds those, so their place stays empty) and may
+    end after the video."""
+    frames = (int(shape.frames) - 1) // TEMPORAL_SCALE + 1
+    size = (int(shape.height) // SPATIAL_SCALE, int(shape.width) // SPATIAL_SCALE)
+    for item in conditionings or ():
+        latent, at = getattr(item, "keyframes", None), getattr(item, "frame_idx", None)
+        if at is None or getattr(item, "num_pixel_frames", None) == 1 or not torch.is_tensor(latent) or latent.ndim != 5 or tuple(latent.shape[3:]) != size:
+            continue
+        if at == 0 and latent.shape[2] == frames:
+            return latent
+        first = (-at + TEMPORAL_SCALE - 1) // TEMPORAL_SCALE  # of the latents that stay: its first one is a repeat (keyframe_cond.py)
+        if at < 0 and 0 < first < frames <= first + latent.shape[2] - 1:
+            start = latent.new_zeros((*latent.shape[:2], frames, *size))
+            start[:, :, first:] = latent[:, :, 1:1 + frames - first]
+            return start
+    raise RuntimeError("The clip does not fit the video that is made from it, so it cannot be the start")
 
 
 def _hdr_two_phase_request(model, kwargs):
@@ -417,6 +450,7 @@ def apply_patches():
         original_denoise = distilled.denoise_audio_video
         original_denoising_func = distilled.simple_denoising_func
         original_control_video = helpers.video_conditionings_by_control_video
+        original_pipeline = distilled.DistilledPipeline.__call__
         original_convert_hdr = getattr(ltx2_module, "convert_sdr_to_hdr", None)  # WanGP 17.10+: LTX-2.5 SDR to HDR
         from shared.utils import utils as wangp_utils
 
@@ -486,7 +520,10 @@ def apply_patches():
             _state.timings = []
             _state.phase = 0
             _state.guide_phases = int(kwargs.get("guide_phases", 1) or 1)
+            _state.sound_rate = int(getattr(getattr(self, "vocoder", None), "output_sampling_rate", None) or 48000)
             start = time.perf_counter()
+            if own_job.get("plain") and kwargs.get("input_waveform") is not None:
+                kwargs["input_waveform"] = None  # the silence of the window before
             try:
                 return original_generate(self, *args, **kwargs)
             finally:
@@ -496,11 +533,24 @@ def apply_patches():
                 _state.timings = None
                 _state.window = None
 
+        def run_pipeline(self, *args, **kwargs):
+            if not getattr(_state, "active", False) or not own_job.get("plain"):
+                return original_pipeline(self, *args, **kwargs)
+            made = original_pipeline(self, *args, **{**kwargs, "skip_audio": True, "use_ancestral_sampler": False})
+            if made[0] is None or made[1] is not None:
+                return made
+            # LTX2.generate takes a video without sound for one that was stopped: silence stands in, the app lays the clip's sound under it.
+            samples = max(int(kwargs["num_frames"] / kwargs["frame_rate"] * _state.sound_rate), 3)
+            return (made[0], torch.zeros(2, samples), *made[2:])
+
         def denoise_audio_video(*args, **kwargs):
             if not getattr(_state, "active", False):
                 return original_denoise(*args, **kwargs)
             _state.shape = kwargs.get("output_shape")
             _state.phase = getattr(_state, "phase", 0) + 1
+            if own_job.get("from_video") and kwargs.get("initial_video_latent") is None:
+                kwargs["initial_video_latent"] = _start_from_the_clip(_state.shape, kwargs.get("conditionings"))
+                print(f"{LOG} starts from the clip, with {float(kwargs['noise_scale']):.0%} noise")
             try:
                 return original_denoise(*args, **kwargs)
             finally:
@@ -531,6 +581,7 @@ def apply_patches():
             return original_denoising_func(*args, **kwargs)
 
         ltx2_module.LTX2.generate = generate
+        distilled.DistilledPipeline.__call__ = run_pipeline
         if original_convert_hdr is not None:
             ltx2_module.convert_sdr_to_hdr = convert_sdr_to_hdr
             from .hdr_two_phase import guard_nad_keyframe_blocks

@@ -66,8 +66,8 @@ def test_a_single_shot_is_not_encoded_again(bench, video):
     assert made.audio and made.frames == 30 and made.fps == pytest.approx(30000 / 1001, abs=0.001)
     assert numbers(made.path) == list(range(30))
     settings, how = bench.model.jobs[0]
-    assert settings["resolution"] == "1920x1088" and settings["video_length"] == 33 and settings["guidance_phases"] == 2
-    assert how == {"kind": "room", "tiles": "balanced", "still": None}
+    assert settings["resolution"] == "1920x1088" and settings["video_length"] == 41 and settings["guidance_phases"] == 1
+    assert how == {"kind": "room", "tiles": "quality", "plain": True, "from_video": True, "spare": 8, "still": None}
     part = next(bench.work.path("parts").iterdir())
     assert all(np.array_equal(a, b) for a, b in zip(frames(part), frames(made.path)))
 
@@ -90,7 +90,7 @@ def test_shots_are_rendered_one_by_one_and_joined(bench, video):
     source = video((30, 45, 20))
     end = bench.run(source, cuts=[0, 30, 75], skipped=[30])
     result = end["result"]
-    assert len(bench.model.jobs) == 2 and [settings["video_length"] for settings, _ in bench.model.jobs] == [33, 25]
+    assert len(bench.model.jobs) == 2 and [settings["video_length"] for settings, _ in bench.model.jobs] == [41, 33]
     made = media.probe(result["files"][0])
     assert made.audio and (made.width, made.height) == (480, 272) and numbers(made.path) == list(range(95))
     assert [event["shot"] for event in bench.events if event["shot"]][0] == {"n": 1, "of": 2}
@@ -307,9 +307,9 @@ def test_the_second_pass_counts_by_its_windows(windows, first, second):
 
 
 def test_the_end_of_the_first_pass_is_not_the_end(bench, video):
-    """WanGP says "VAE Decoding" and 95 at the end of both passes."""
+    """HDR makes a draft first. WanGP says "VAE Decoding" and 95 at the end of both passes."""
     bench.model.step = 0.25
-    bench.done(video((60,)))
+    bench.done(video((60,)), mode="hdr")
     at = {}
     for event in bench.events:
         at.setdefault(event["detail"], event["progress"])
@@ -328,14 +328,15 @@ def test_progress_goes_forward_to_the_end(bench, video):
     assert parts[-1] == {"n": 3, "of": 3}
     keys = {"id", "state", "stage", "detail", "progress", "elapsed", "left", "part", "shot", "download", "kept", "result", "error"}
     assert all(set(event) == keys for event in bench.events)
-    assert any(event["detail"] == "Refining, second pass" for event in bench.events)
+    assert any(event["detail"] == "Refining" for event in bench.events)
     download = next(event["download"] for event in bench.events if event["download"])
     assert download == {"name": "a.safetensors", "done": 5, "total": 10, "speed": 2} and bench.last["download"] is None
 
 
 @pytest.mark.parametrize("said, step, told", [
     ("Loading... ", None, "Loading the model"), ("Loading - Pinning Transformer Model to Reserved RAM", 3, "Loading the model"),
-    ("Denoising First Phase | 2.5s / 2.6s", 3, "Refining, first pass 3/8"), ("Sliding Window 2/3 - Denoising | 1s", 1, "Refining 1/8"),
+    ("Denoising First Phase | 2.5s / 2.6s", 3, "Refining, first pass 3/8"), ("Denoising First Step - Pinning Model to Reserved RAM", 1, "Refining 1/8"),
+    ("Sliding Window 2/3 - Denoising | 1s", 1, "Refining 1/8"),
     ("Converting SDR to HDR (phase 2)", None, "Changing to HDR, second pass"), ("VAE Decoding | 3s / 3s", 8, "Turning it into pictures"),
     ("Saving file /home/me/a.mp4", None, ""), ("Something new", None, "Something new"), (None, None, ""),
 ])

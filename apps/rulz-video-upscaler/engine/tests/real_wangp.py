@@ -180,7 +180,7 @@ BOX = {"id": "a", "name": "Face", "text": "a {seed} face", "photo": None, "size"
 def one_shot(bench):
     made = bench.exact(bench.video("one", (45,), fps=30))
     assert (made.width, made.height) == (1920, 1088)
-    assert calls[0]["phases"] == 2 and calls[0]["fps"] == 30 and calls[0]["how"]["tiles"] == "balanced"
+    assert calls[0]["phases"] == 1 and calls[0]["fps"] == 30 and calls[0]["how"]["tiles"] == "quality" and calls[0]["how"]["from_video"]
 
 
 def two_k_with_a_box(bench):
@@ -188,7 +188,7 @@ def two_k_with_a_box(bench):
     made = bench.exact(bench.video("one", (45,), fps=30), speed="full", size="2k", boxes=[{**BOX, "photo": photo}])
     assert (made.width, made.height) == (2048, 1152)
     room, area = calls
-    assert room["phases"] == 1 and room["how"]["tiles"] == "quality"
+    assert room["phases"] == 1 and room["how"]["tiles"] == "quality" and not room["how"]["from_video"]
     assert area["size"] == (1024, 576) and area["trust"] == 0.8 and area["words"].startswith("a (seed) face") and area["how"]["reference"]
 
 
@@ -199,7 +199,7 @@ def other_speeds(bench):
 
 def shots(bench):
     bench.exact(bench.video("shots", (30, 45, 20), fps=25), cuts=[0, 30, 75], skipped=[30])
-    assert [call["frames"] for call in calls] == [33, 25]
+    assert [call["frames"] for call in calls] == [41, 33]
 
 
 def upright(bench):

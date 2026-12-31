@@ -22,7 +22,7 @@ from .work import digest
 MODES = ("upscale", "objects", "hdr")
 SPEEDS = ("fast", "full")
 HOW = ("one", "apart")
-RECIPE = 1  # goes up when the same settings give another picture: parts kept from before are then not used
+RECIPE = 2  # goes up when the same settings give another picture: parts kept from before are then not used
 STILL_FRAMES = 17
 LARGEST_STILL = 4096
 MEMORY_FOR_THE_REST = 8  # GB for Windows and the model while an HDR video is made
@@ -164,7 +164,7 @@ WORDS = (("saving", ""), ("loading", "Loading the model"), ("model loaded", "The
          ("extracting", "Reading the clip"), ("encoding control", "Reading the clip"), ("encoding prompt", "Reading the words"),
          ("denoising", "Refining"), ("converting sdr", "Changing to HDR"), ("upscaling phase", "Enlarging the draft"),
          ("vae decoding", "Turning it into pictures"))
-PASSES = ((("first", "phase 1"), ", first pass"), (("second", "phase 2"), ", second pass"))
+PASSES = ((("first p", "phase 1"), ", first pass"), (("second p", "phase 2"), ", second pass"))  # not "Denoising First Step"
 
 
 def plain_status(text, update=None):
@@ -306,10 +306,9 @@ class Job:
         if kind == "box":
             return clip.frames * 9.0
         width, height = recipes.render_size(clip.width, clip.height, self.spec["size"])
-        if self.spec["mode"] == "hdr" or self.spec["speed"] == "fast":
-            tiles = recipes.FULL_TILES if self.spec["mode"] == "hdr" else recipes.FAST_TILES
-            return clip.frames * (14.0 + 3 * recipes.windows_of(width, height, tiles))
-        return clip.frames * (6.0 + 8 * recipes.windows_of(width, height, recipes.FULL_TILES))
+        rest = 14.0 if self.spec["mode"] == "hdr" else 6.0  # HDR makes a draft first
+        steps = 8 if self.spec["mode"] != "hdr" and self.spec["speed"] == "full" else 3
+        return clip.frames * (rest + steps * recipes.windows_of(width, height))
 
     def _plan(self, clip, identity, boxes):
         """What a shot needs: [(kind, key, box or None)]"""
@@ -348,11 +347,9 @@ class Job:
     def _room(self, clip, key, still):
         width, height = recipes.render_size(clip.width, clip.height, self.spec["size"])
         hdr = self.spec["mode"] == "hdr"
-        settings = recipes.room_settings(clip.path, clip.frames, width, height, self.spec["speed"], hdr)
+        settings, how = recipes.room_settings(clip.path, clip.frames, width, height, self.spec["speed"], hdr, 0 if still else recipes.SPARE)
         picture = str(self._temp(f"{key}.png")) if still else None
-        tiles = recipes.FULL_TILES if hdr else recipes.tiles_for(self.spec["speed"])
-        made = self._render(settings, {"kind": "room", "tiles": tiles, "still": picture}, clip.frames,
-                            recipes.windows_of(width, height, tiles) if settings["guidance_phases"] == 2 else None)
+        made = self._render(settings, {**how, "still": picture}, clip.frames, recipes.windows_of(width, height) if hdr else None)
         return self._picture_of(made, picture) if still else made
 
     def _box(self, clip, key, box, still):
@@ -368,8 +365,8 @@ class Job:
         if box["photo"]:
             photo = media.save_image(areas.place_reference(box["photo"]), str(self._temp(f"{key}_photo.png")))
         picture = str(self._temp(f"{key}.png")) if still else None
-        made = self._render(recipes.area_settings(cut, recipes.words(box["text"]), frames, box["trust"]),
-                            {"kind": "area", "reference": photo, "still": picture}, frames)
+        settings, how = recipes.area_settings(cut, recipes.words(box["text"]), frames, box["trust"], 0 if still else recipes.SPARE)
+        made = self._render(settings, {**how, "reference": photo, "still": picture}, frames)
         return self._picture_of(made, picture) if still else made
 
     def _together(self, clip, room, refined, target):
