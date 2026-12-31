@@ -100,5 +100,5 @@ def small_faces_in_large_pictures(folder=None):
     """A face counts by its height in dots, however large the picture is."""
     for width, height in ((1920, 1080), (3840, 2160)):
         picture = face(width, height, (width * 0.6, height * 0.55), 0.5)
-        assert len(skin._faces_in(picture)) == 1, f"not found in {width} x {height}"
-        assert not skin._faces_in(face(width, height, (width * 0.6, height * 0.55), 0.25))
+        assert len(skin._faces_in([picture[..., ::-1]])) == 1, f"not found in {width} x {height}"
+        assert not skin._faces_in([face(width, height, (width * 0.6, height * 0.55), 0.25)[..., ::-1]])

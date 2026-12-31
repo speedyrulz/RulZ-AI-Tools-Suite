@@ -97,9 +97,9 @@ class Kept:
         return follow.Track.load(self.file)
 
 
-def follow_shot(clip, start, end, tags, folder, say=lambda share: None, stopped=lambda: False, least=None):
+def follow_shot(clip, start, end, tags, folder, say=lambda share: None, stopped=lambda: False):
     """The faces in the frames start to end of a video, from the disk or followed now. None: stopped.
-    tags: what the colours of the file mean. folder: where they are kept, or None. least: a face lower than this is left out."""
+    tags: what the colours of the file mean. folder: where they are kept, or None."""
     from . import follow
     if folder is not None and (folder / "done").is_file():
         try:
@@ -114,8 +114,7 @@ def follow_shot(clip, start, end, tags, folder, say=lambda share: None, stopped=
 
     def pictures(width, height, first, count):
         return media.small_frames(clip, width, height, start + first, count, tags)
-    tracks = follow.follow(pictures, clip.width, clip.height, end - start, folder is None, lambda share, words: say(share), stopped,
-                           least or follow.SMALLEST)
+    tracks = follow.follow(pictures, clip.width, clip.height, end - start, folder is None, lambda share, words: say(share), stopped)
     if tracks is not None and folder is not None:
         folder.mkdir(parents=True, exist_ok=True)
         for number, track in enumerate(tracks):
@@ -242,20 +241,18 @@ def _one(track, index, picture, mix, larger=1.0):
         track.win = before
 
 
-def _faces_in(picture, least=None):
-    """The faces of a picture (BGR)."""
+def _faces_in(seen, larger=1.0):
+    """The faces of a picture (RGB), or of a few that follow each other. larger: how much larger they are when they get their skin."""
     from . import follow
-
-    def pictures(width, height, first, count):
-        small = np.ascontiguousarray(media.resize(picture, width, height)[..., ::-1])
-        return iter([small] * count)
-    return follow.follow(pictures, picture.shape[1], picture.shape[0], 1, least=least or follow.SMALLEST)
+    height, width = seen[0].shape[:2]
+    pictures = lambda w, h, first, count: (np.ascontiguousarray(media.resize(picture, w, h)) for picture in seen[first:first + count])
+    return follow.follow(pictures, width, height, len(seen), True, least=follow.SMALLEST / larger)
 
 
 def on_picture(picture, skin):
     """-> (the picture with the skin on, BGR, 8 bits, how many faces got it)"""
     from . import lay
-    mix, tracks = mix_of(skin), _faces_in(picture)
+    mix, tracks = mix_of(skin), _faces_in([picture[..., ::-1]])
     if not mix or not tracks:
         return picture, len(tracks)
     painted = picture[..., ::-1].astype(np.float32) / 255
@@ -272,7 +269,7 @@ def spot(track, index):
 
 
 _stills = threading.Lock()
-_recent = OrderedDict()  # the faces around the last few pictures that were asked for: another slider never follows again
+_recent = OrderedDict()  # the last few pictures that were asked for, and the faces around them: another slider never follows again
 
 
 def still(source, clip, key, frame, shot, skin, width, face, folder):
@@ -288,22 +285,22 @@ def still(source, clip, key, frame, shot, skin, width, face, folder):
             frame = min(max(frame, start), end - 1)
             first = max(min(frame - AROUND, end - 2 * AROUND - 1), start)
             count, larger_than = min(2 * AROUND + 1, end - first), clip.width
-        larger = max(min(width / larger_than, 3840 / larger_than), 1.0)
-        name = (key, first, count, round(larger, 3))
+        true = width / larger_than  # the render changes the size before the skin comes
+        larger = true if true < 1 else max(min(true, 3840 / larger_than), 1.0)
+        name = (key, frame, first, count, round(true, 3))
         if name not in _recent:
-            from . import follow
-            least = follow.SMALLEST / larger  # the render makes the face larger before it gets its skin
-            _recent[name] = _faces_in(source, least) if source is not None else follow_shot(clip, first, first + count, clip.tags, None, least=least)
+            seen = [source[..., ::-1]] if source is not None else media.few_frames(clip, first, count)
+            _recent[name] = seen[frame - first], _faces_in(seen, true)
         _recent.move_to_end(name)
         while len(_recent) > 6:
             _recent.popitem(last=False)
-        here = [(track, frame - first - track.start) for track in _recent[name] if 0 <= frame - first - track.start < track.n]
+        picture, tracks = _recent[name]
+        here = [(track, frame - first - track.start) for track in tracks if 0 <= frame - first - track.start < track.n]
         if not here:
             raise UserError("No face is big enough in this picture. Move to a moment where a face is closer." if source is None
                             else "No face in this picture is big enough.")
-        picture = source if source is not None else next(iter(media.small_frames(clip, clip.width, clip.height, frame, 1)))[..., ::-1]
         wide, high = round(picture.shape[1] * larger), round(picture.shape[0] * larger)
-        before = media.resize(np.ascontiguousarray(picture), wide, high)[..., ::-1].astype(np.float32) / 255
+        before = media.resize(np.ascontiguousarray(picture), wide, high).astype(np.float32) / 255
         after, mix = before.copy(), mix_of(skin)
         spots = [spot(track, index) / ([picture.shape[1], picture.shape[0]] * 2) for track, index in here]
         if mix:

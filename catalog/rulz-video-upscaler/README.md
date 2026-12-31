@@ -160,8 +160,10 @@ starts. Right: the skin of another person with the pores at 100%. Skin from HSRD
 - It does not use the graphics card and downloads no model, but the engine has to be set up. On four processor cores it took a bit over
   half a second per frame for a close-up at 1920 x 800, most of it for faces that fill the picture.
 - A shot is followed once. Another skin or another slider starts from there and is quicker.
-- **Limits:** a face needs to be about 90 pixels high in the finished picture and must not be turned fully to the side. Every face gets the same skin. Dark skin,
-  full beards and glasses were hardly tried. HDR videos can only get it together with Upscale.
+- **Limits:** a face needs to be about 90 pixels high in the finished picture and must not be turned fully to the side. Up to 8 faces at a time get it, the largest ones,
+  and all the same skin. Dark skin,
+  full beards and glasses were hardly tried. HDR videos can only get it together with Upscale or Refine objects, and the
+  result has normal colors.
 - When you publish the result, name the scans: "Skin from HSRD-100 by Digital Reality Lab, CC BY 4.0". The app writes this into the file's
   comment too. The people who were scanned agreed to it, and their data must not be used to identify anyone.
 

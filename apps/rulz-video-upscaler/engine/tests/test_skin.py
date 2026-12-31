@@ -286,3 +286,25 @@ def test_the_look_goes_by_the_size_of_the_result(real, tmp_path, work):
     with pytest.raises(UserError, match="No face"):
         work.skin(source, 0, (0, 1), FULL, 320, None)
     assert len(work.skin(source, 0, (0, 1), FULL, 1280, None)["faces"]) == 1  # four times larger after the render
+    large = media.save_image(face(1920, 1080, (960, 540), 0.5), tmp_path / "large.png")
+    assert len(work.skin(large, 0, (0, 1), FULL, 1920, None)["faces"]) == 1
+    with pytest.raises(UserError, match="No face"):  # too small in a result of half the size
+        work.skin(large, 0, (0, 1), FULL, 960, None)
+
+
+def test_a_large_face_is_found_beside_many_small_ones(real):
+    from upscaler.skin import follow
+
+    def crowd(size, large):
+        picture = np.concatenate([np.concatenate([face(240, 270, (120, 135), size)] * 8, 1)] * 2)
+        return np.concatenate([picture, face(1920, 540, (960, 260), 1.2 if large else 0.01)])[..., ::-1]
+    for size in (0.27, 0.4):  # too small to count, and just large enough: more than there are places
+        shown = [crowd(size, False)] * 6 + [crowd(size, True)] * 12
+        tracks = skin._faces_in(shown)
+        assert len(tracks) <= follow.MAX_FACES + 2 and max(np.ptp(skin.spot(track, 0)[[1, 3]]) for track in tracks) > 250
+
+
+@pytest.mark.parametrize("name", ["a.ts", "b.avi", "c.mp4"])
+def test_a_few_pictures_far_inside(video, work, name):
+    clip, _ = work.clip(video((240,), name=name, fps=24))
+    assert [number_of(np.ascontiguousarray(picture[..., ::-1])) for picture in media.few_frames(clip, 201, 9)] == list(range(201, 210))

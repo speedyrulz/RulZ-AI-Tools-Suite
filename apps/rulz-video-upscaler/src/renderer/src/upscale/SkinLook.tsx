@@ -1,5 +1,5 @@
 // The stage while Real skin is being set: one face of the picture that is shown, before and after, with a line between them.
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type RefObject } from 'react'
 import { ChevronsLeftRight, LoaderCircle, UserRound } from 'lucide-react'
 import type { Shot } from '@shared/geometry'
 import type { Answer, OpenSource, Project, SkinRequest, SkinShot } from '@shared/types'
@@ -21,7 +21,7 @@ interface Seen {
  *  again: the same wish is asked for once more when this changes. */
 export function useSkinShot(store: Store, wish: SkinRequest | null, again: unknown = 0): Seen {
   const [seen, setSeen] = useState<Seen>({ shot: null, problem: null, busy: true })
-  const now = useRef<{ next: SkinRequest | null; running: boolean; gone: boolean }>({ next: null, running: false, gone: false })
+  const now = useRef<{ next: SkinRequest | null; wanted: number; running: boolean; gone: boolean }>({ next: null, wanted: 0, running: false, gone: false })
   const key = JSON.stringify(wish)
   useEffect(() => {
     const mine = now.current
@@ -36,16 +36,17 @@ export function useSkinShot(store: Store, wish: SkinRequest | null, again: unkno
       if (mine.running) return
       mine.running = true
       while (mine.next && !mine.gone) {
-        const request = mine.next
+        const [request, number] = [mine.next, mine.wanted]
         mine.next = null
         const a: Answer<SkinShot> = await store.api.skinShot(request).catch(() => ({ ok: false as const, message: 'The picture could not be made. Try it again.' }))
         if (mine.gone) break
-        const busy = mine.next !== null
+        const busy = mine.wanted !== number // also when the newer wish still waits for the slider to rest
         setSeen((old) => (a.ok ? { shot: a.value, problem: null, busy } : { shot: busy ? old.shot : null, problem: busy ? null : a.message, busy }))
       }
       mine.running = false
     }
     if (key === 'null') return
+    mine.wanted++
     setSeen((old) => ({ ...old, problem: null, busy: true }))
     const timer = setTimeout(() => {
       mine.next = JSON.parse(key) as SkinRequest
@@ -54,6 +55,21 @@ export function useSkinShot(store: Store, wish: SkinRequest | null, again: unkno
     return () => clearTimeout(timer)
   }, [store, key, again])
   return seen
+}
+
+/** The look can close under the hand that uses it, by Esc or undo. The keyboard then goes back to where it was opened. */
+function useFocusBack(look: RefObject<HTMLDivElement | null>): void {
+  useLayoutEffect(() => {
+    const el = look.current
+    return () => {
+      if (!el?.contains(document.activeElement)) return
+      setTimeout(() => {
+        if (document.activeElement && document.activeElement !== document.body) return
+        const back = document.querySelector<HTMLElement>('[data-skin-look]') ?? document.querySelector<HTMLElement>('[data-skin] [role="switch"]') ?? document.getElementById('vu-page')
+        back?.focus({ preventScroll: true })
+      })
+    }
+  }, [look])
 }
 
 const clamp = (x: number): number => Math.min(1, Math.max(0, x))
@@ -69,6 +85,8 @@ export function SkinLook(props: { store: Store; source: OpenSource; project: Pro
   const [wipe, setWipe] = useState(0.5)
   const [view, setView] = useState<View>(WHOLE)
   const area = useRef<HTMLDivElement>(null)
+  const look = useRef<HTMLDivElement>(null)
+  useFocusBack(look)
   const size = useSize(area)
   const pane = useMemo(() => ({ w: size.w, h: size.h }), [size.w, size.h])
   const media = useMemo(() => ({ w: made?.width ?? 0, h: made?.height ?? 0 }), [made?.width, made?.height])
@@ -124,7 +142,7 @@ export function SkinLook(props: { store: Store; source: OpenSource; project: Pro
   }
   const early = usesSize(project.mode) || project.mode === 'objects'
   return (
-    <div className="vu-look" role="group" aria-label="Real skin on a face">
+    <div ref={look} className="vu-look" role="group" aria-label="Real skin on a face">
       <div ref={area} className={`vu-cmp${view.scale === null ? '' : ' is-zoomed'}`} onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up}>
         {made && (
           <>

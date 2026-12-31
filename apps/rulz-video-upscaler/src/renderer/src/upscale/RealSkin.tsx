@@ -32,7 +32,7 @@ export function RealSkin(props: { store: Store; source: OpenSource; project: Pro
   const another = (): void => store.patchSkin({ seed: (skin.seed + 1) % (SKIN_MOST_SEED + 1) })
   const intro = 'The face stays the same person. Eyes, lips and everything around the face are not touched. Eyebrows and stubble can get a little crisper.'
   return (
-    <section className="vu-section" aria-labelledby={alone ? 'vu-skin-h' : undefined} aria-label={alone ? undefined : 'Real skin'}>
+    <section className="vu-section" data-skin aria-labelledby={alone ? 'vu-skin-h' : undefined} aria-label={alone ? undefined : 'Real skin'}>
       {alone ? (
         <>
           <h2 id="vu-skin-h">Skin</h2>
@@ -43,7 +43,7 @@ export function RealSkin(props: { store: Store; source: OpenSource; project: Pro
       )}
       {open && (
         <>
-          <button type="button" className="rz-btn rz-btn--secondary vu-wide" aria-pressed={looking} disabled={source.looking} onClick={() => store.lookAtSkin(!looking)}>
+          <button type="button" data-skin-look className="rz-btn rz-btn--secondary vu-wide" aria-pressed={looking} disabled={source.looking} onClick={() => store.lookAtSkin(!looking)}>
             {looking ? <EyeOff className="rz-icon" aria-hidden /> : <Eye className="rz-icon" aria-hidden />}{looking ? 'Back to the whole picture' : 'Look at it on a face'}
           </button>
           <div className="vu-field">
@@ -60,7 +60,7 @@ export function RealSkin(props: { store: Store; source: OpenSource; project: Pro
             <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" disabled={!changed} onClick={() => store.patchSkin({ ...NO_SKIN, on: skin.on, who: skin.who }, null)}><RotateCcw className="rz-icon" aria-hidden />Reset the sliders</button>
           </div>
           {!alone && noSkin(skin) && <Status tone="warn">Every slider is at zero, so the faces stay as they are.</Status>}
-          <p className="vu-hint">It works on every face that is at least 90 pixels high in the finished picture and not turned fully to the side. Dark skin, full beards and glasses are hardly tried yet: look at a face first.</p>
+          <p className="vu-hint">It works on every face that is at least 90 pixels high in the finished picture and not turned fully to the side, up to 8 at a time. Dark skin, full beards and glasses are hardly tried yet: look at a face first.</p>
           <p className="vu-hint">The skins are scans from HSRD-100 by Digital Reality Lab (CC BY 4.0). Name them when you publish the result. <LinkButton store={store} link="skins">The scans</LinkButton></p>
         </>
       )}

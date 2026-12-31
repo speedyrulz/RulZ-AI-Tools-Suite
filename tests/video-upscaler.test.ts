@@ -6,7 +6,7 @@ import { isJobApp } from '@shared/jobNews'
 
 const ROOT = join(__dirname, '..')
 const read = (rel: string): string => readFileSync(join(ROOT, rel), 'utf8').replace(/\r\n/g, '\n')
-const SCREENSHOTS = ['01-upscale.png', '02-compare.png', '03-engine.png']
+const SCREENSHOTS = ['01-upscale.png', '02-compare.png', '03-engine.png', '04-real-skin.jpg']
 
 describe('RulZ Video Upscaler', () => {
   const app = findApp('rulz-video-upscaler')!

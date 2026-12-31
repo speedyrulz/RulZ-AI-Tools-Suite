@@ -215,6 +215,19 @@ describe('Real skin', () => {
     await act(async () => store.undo())
     expect([store.getState().project!.skin.on, look()]).toEqual([false, false])
   })
+  it('still says that it is working when an old answer comes just after a change', async () => {
+    await open(app({ source: source({ project: project({ mode: 'skin' }) }) }))
+    let answer: () => void = () => undefined
+    fake.answers['skinShot'] = () => new Promise((r) => { answer = () => r({ ok: false, message: 'No face is big enough.' }) })
+    await act(async () => store.lookAtSkin(true))
+    await later()
+    await act(async () => store.player.seek(9))
+    await act(async () => answer())
+    expect(text('.vu-look')).toContain('Working on the face')
+    await later()
+    await act(async () => answer())
+    expect(text('.vu-look')).toContain('No face is big enough.')
+  })
   it('says when the shot gets no skin', async () => {
     await open(app({ source: source({ project: project({ mode: 'skin', cuts: [0, 60], skipped: [0] }) }) }))
     await act(async () => store.lookAtSkin(true))

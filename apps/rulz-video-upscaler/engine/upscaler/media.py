@@ -13,6 +13,7 @@ import subprocess
 import threading
 import zlib
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from fractions import Fraction
 from os import remove, replace  # taken before wangp.protect() puts its guard up: results may go into a folder it only reads
 from pathlib import Path
@@ -471,14 +472,14 @@ def _read(clip, before=(), count=None, clock="", last=None, shape=None):
         ended(reader)
 
 
-def picture_at(clip, frame):
+def picture_at(clip, frame, last=None, shape=None):
     """One picture of a video, by its number, without reading all that comes before: the last one shown before the middle of
     that frame's time."""
     end = clip.start + (frame + 0.502) / clip.fps  # a bit more than the middle: ffmpeg rounds it, and an AVI knows whole frames only
     for back in (max(2 / clip.fps, 0.25), 3.0, 10.0, end):  # a picture can stand still for long, and TS files are entered late
         begin = max(end - back, 0.0)
         picture = None
-        for picture in _read(clip, ["-copyts", *(["-ss", f"{begin:.6f}"] if begin else [])], clock=f"trim=end={end + clip.zero:.6f}"):
+        for picture in _read(clip, ["-copyts", *(["-ss", f"{begin:.6f}"] if begin else [])], clock=f"trim=end={end + clip.zero:.6f}", last=last, shape=shape):
             pass
         if picture is not None or not begin or frame >= clip.frames:
             return picture
@@ -537,9 +538,23 @@ MATRICES = {1: "bt709", 4: "fcc", 7: "smpte240m", 9: "bt2020", 10: "bt2020"}  # 
 def small_frames(clip, width, height, start, count, tags=None):
     """Some pictures as RGB at another size, softened properly when they get smaller. tags: what the file's numbers mean, when
     the file itself does not say it."""
-    matrix = MATRICES.get((tags or clip.tags)[0], "bt601")
-    return _some(clip, start, count, f"scale={width}:{height}:in_color_matrix={matrix}:out_range=pc:flags=area+accurate_rnd+full_chroma_int+full_chroma_inp,format=rgb24",
-                 (height, width, 3))
+    return _some(clip, start, count, _small(width, height, tags or clip.tags), (height, width, 3))
+
+
+def _small(width, height, tags):
+    return f"scale={width}:{height}:in_color_matrix={MATRICES.get(tags[0], 'bt601')}:out_range=pc:flags=area+accurate_rnd+full_chroma_int+full_chroma_inp,format=rgb24"
+
+
+def few_frames(clip, start, count):
+    """A handful of pictures as RGB, at once. Where frames have to be counted, each is looked up by its time instead."""
+    if finds_frames(clip) or start < 100:
+        return list(small_frames(clip, clip.width, clip.height, start, count))
+    with ThreadPoolExecutor(4) as pool:
+        found = list(pool.map(lambda frame: picture_at(clip, frame, _small(clip.width, clip.height, clip.tags), (clip.height, clip.width, 3)), range(start, start + count)))
+    there = [picture for picture in found if picture is not None]
+    if not there:
+        raise UserError(f"Could not read {os.path.basename(clip.path)}. It may be damaged, or shorter than it says.")
+    return [there[0] if picture is None else picture for picture in found]
 
 
 def yuv_frames(clip, start, count):

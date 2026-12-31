@@ -24,7 +24,7 @@ FACE = Path(__file__).resolve().parent / "face"
 N = 512                 # the flat map while following
 SIDE = 704              # the window that travels with the face
 Q = N / 768             # the blur sizes below were tuned on a map of 768
-MAX_FACES = 4
+MAX_FACES = 8           # at one time, the biggest ones
 SMALLEST = 90           # a face lower than this many dots shows no pores anyway
 PIECE, OVER = 192, 24   # pictures followed at once (each takes about 12 MB of memory), and how many two pieces share
 VERSION = 1             # goes up when the same clip would be followed differently
@@ -186,8 +186,10 @@ class Reader:
         return mid[0], mid[1], float(max(hi - lo)) * 1.5, float(angle)
 
 
-def find_faces(pictures, say=lambda share: None, total=0, stopped=lambda: False, closer=1.):
-    """Every face in every picture. -> a list of runs {start, points[]}: one person seen without a break is one run."""
+def find_faces(pictures, say=lambda share: None, total=0, stopped=lambda: False, closer=1., least=0.):
+    """Every face in every picture. -> a list of runs {start, points[]}: one person seen without a break is one run.
+    least: how high a face has to be to count, in dots of these pictures."""
+    tall = lambda p: float(np.ptp(p[:468, 1]))
     reader, open_runs, done = Reader.get(), [], []
     for t, im in enumerate(pictures):
         if stopped():
@@ -205,14 +207,19 @@ def find_faces(pictures, say=lambda share: None, total=0, stopped=lambda: False,
             else:
                 done.append(run)
         open_runs = still
-        if t == 0 or (t % 6 == 0 and len(open_runs) < MAX_FACES) or not open_runs:
+        if t % 6 == 0 or not open_runs:
             for area in reader.find(im, closer=closer):
                 p, sure = reader.points(im, area[:4])
-                if sure < .5:
+                if sure < .5 or tall(p) < .6 * least:         # one that is a bit too small may come closer
                     continue
                 c, wide = p[:468, :2].mean(0), np.linalg.norm(np.ptp(p[:468, :2], axis=0))
                 if any(np.linalg.norm(c - o["points"][-1][:468, :2].mean(0)) < .4 * max(wide, o["area"][2] / 1.5) for o in open_runs):
                     continue
+                if len(open_runs) == MAX_FACES:
+                    smallest = min(open_runs, key=lambda o: tall(o["points"][-1]))
+                    if tall(p) > 1.3 * tall(smallest["points"][-1]):
+                        done.append(smallest)
+                        open_runs = [run for run in open_runs if run is not smallest]
                 if len(open_runs) < MAX_FACES:
                     open_runs.append({"start": t, "points": [p], "area": reader.around(p)})
         if total and t % 8 == 0:
@@ -744,7 +751,7 @@ def follow(pictures, w, h, count, quick=False, say=lambda share, words: None, st
     k = min(1., 960 * closer / max(w, h))
     sw, sh = max(int(w * k) // 2 * 2, 2), max(int(h * k) // 2 * 2, 2)
     with few_threads(), ThreadPoolExecutor(12) as pool:
-        runs = find_faces(pictures(sw, sh, 0, count), lambda s: say(.25 * s, "looking for faces"), count, stopped, closer)
+        runs = find_faces(pictures(sw, sh, 0, count), lambda s: say(.25 * s, "looking for faces"), count, stopped, closer, least * sh / h)
         if runs is None:
             return None
         tracks = []

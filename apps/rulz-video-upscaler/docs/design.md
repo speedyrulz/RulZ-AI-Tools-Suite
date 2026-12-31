@@ -137,6 +137,8 @@ processor, because the graphics card holds the video model then, and it is quick
 - **Following** (`follow.py`): two small networks (MediaPipe's, as ONNX, run by OpenCV because WanGP has no onnxruntime) find each face and 478 points
   on it. Every picture is unrolled onto a flat map, and optical flow measures what is still shifted there. Only the calm parts of that are used, so
   the pores do not swim. This is done once per shot and kept in the work folder `skin`, by everything that went into the pictures.
+- **Which faces:** up to 8 at a time that are at least 90 pixels high where the skin is laid on. When there are more, a clearly larger one takes the
+  place of the smallest.
 - **Long shots** are followed in pieces of 192 pictures that share 24, to keep memory small. The pieces choose where the skin
   sits by themselves, about 5 pixels beside each other on a real close-up. So a piece is moved onto the one before (0.4 pixels are left) and goes
   back so slowly that it cannot be seen.

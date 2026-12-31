@@ -87,7 +87,7 @@ of its first look, so the app works them out anew when `cuts` answers with anoth
 - `mode`: `upscale` (the whole picture and the boxes), `objects` (only the boxes), `hdr` (the whole picture, no boxes), `taomate` (the whole picture with
   TaoMate, no boxes, videos only), `skin` (only Real skin on the faces, the size stays, no model is loaded).
 - `skin`: `{"who":"woman-41","sharp":0.3,"strength":0.3,"pores":1.0,"lines":0.0,"freckles":0.0,"shine":1.0,"seed":0}`, numbers from 0 to 2: Real skin
-  on every face after the render. Left out: none. `hdr` ignores it.
+  on the faces after the render, on up to 8 at a time. Left out: none. `hdr` ignores it.
 - `taomate`: only with that mode: `{"photos":[{"photo":"D:\\...\\a.jpg","text":"Ana","shot":120|null}],"text":"","repaint":0.65}`. Up to 6 photos;
   `shot` is the first frame of the only shot a photo is for. `repaint`: how much is drawn anew, 0.2 to 0.9. `speed` does not count.
 - `speed`: `fast` or `full`. `size`: `fullhd` or `2k`. `how`: `one` file, or `apart`: every shot as its own file.
