@@ -1,7 +1,7 @@
 # SaladCloud as a second cloud for RulZ AI Trainer (plan)
 
-Status: **phases 0 and 1 are done; phase 2 (image and connection) is built, but its test on a real machine is still to be
-run** ("Phase 2 as built"). Nothing of it can be chosen in the app. The phase 0 trial showed that **a container that exits is started again, so it cannot end its
+Status: **phases 0, 1 and 2 are done; phase 3 (groups and sends) is next.** The image and the connection passed their test
+on a real machine on 2026-12-30 ("Phase 2 on a real machine"). Nothing of it can be chosen in the app. The phase 0 trial showed that **a container that exits is started again, so it cannot end its
 own billing**, but that **SaladCloud's own schedule can end it with the PC off**. The owner said go on 2026-12-26
 (Owner decisions, 5). (See "Phase 0 answers so far" and [`saladcloud-handoff.md`](saladcloud-handoff.md)). Facts about SaladCloud come from its docs and API spec
 (docs.salad.com) read on 2026-12-24, unless they are marked as answers of the trial.
@@ -186,17 +186,30 @@ measured, so speeds are examples. Still open: question 3 for RTX 40 and 50, and 
   gone. A disk is known by its ssh host key, which the image makes at the first boot on it; a command never reaches another
   one. Each disk's downloads have a folder of their own, so a run of the same name does not replace the old one's files.
 - **Apart from vast.ai's:** connections, host keys and downloads are in `~/.rulz_salad`, never in `~/.rulz_vast`.
-- **Checked so far:** the image in Docker, and the whole way (upload, start, log, download) through a stand-in for
-  SaladCloud's ssh on Linux. **Not on SaladCloud, not on a GPU.**
-- **Still to run, paid, by the owner:** `python scripts/salad_trial.py app --gpu "RTX 3090 (24 GB)" --spend`. It uses the
-  published image, trains MOSS-Image for 20 steps, downloads the run beside its report, compares the files and stops the group. SaladCloud's own
-  schedule is the second stop: set before the start, and again once a machine runs, which is the case that run 6 proved. It
-  also measures how long our image takes to start.
+- **Its test, paid:** `python scripts/salad_trial.py app --gpu "RTX 3090 (24 GB)" --spend`. It uses the published image,
+  trains MOSS-Image for 20 steps, downloads the run beside its report, compares the files and stops the group. SaladCloud's own
+  schedule is the second stop: set before the start, and again once a machine runs, which is the case that run 6 proved.
 - **Known limits** (Codex review, 2026-12-30): between a start and the change on the running machine, only the schedule set
-  before the start would end a run while the PC is off, and nobody has seen that one work yet; the paid test should show it. A
+  before the start would end a run while the PC is off, and nobody has seen that one work yet (the script stopped the group
+  first, so the paid test did not show it). A
   start that SaladCloud takes minutes late could pass its own stop: none is sent in the last two minutes. An image built by hand
   can hold private files from the app's folders: only the workflow publishes.
 - **Prices:** a GPU group pays only the GPU's price; CPU and RAM are included (SaladCloud's billing page, 2026-12-30).
+
+### Phase 2 on a real machine
+Run 7, 2026-12-30: `salad_trial.py app` of 5.36.0 from the owner's Windows PC, RTX 3090, community, high priority, $0.20 per
+hour. Every step worked; confirmed stopped. 338 s running, about $0.02 (worked out; the Portal's number was not seen).
+- **Time:** creating the group 8 minutes and downloading the image 4 (neither is billed), then 19 seconds from running to the
+  first answer. Start to ready 279 s. One start on one node: slower ones are to be expected (phase 0).
+- **Work:** upload of a small dataset, model download (3.5 minutes), 20 steps at about 0.45 s, at most 17.1 GB of VRAM, a sample,
+  the LoRA. All 7 files (74.7 MB, 50 Mbit/s) came back identical.
+- **The GPU list in `status` was empty,** though the image's own check had just read the GPU's name and driver with nvidia-smi
+  and training used it. The likely cause: one reading that the driver does not give (`[N/A]`) dropped the whole GPU. Since
+  5.36.2 only that reading is left out, and an empty list says why (`no_gpu`). **Not seen on SaladCloud yet:** look at the next
+  report.
+- **The sample was almost white.** 20 steps on 4 made-up pictures prove nothing about quality: compare a real run with the
+  same one on vast.ai before phases 2 to 4 ship.
+- **Not tested:** a long run, a machine that drops out, SaladCloud's own stop on this image, other GPUs, block swap.
 
 ## Tests
 Fakes only, as for vast.ai: lost create answer, name conflict, no credits, quota, 429, price change, allocation change in
@@ -215,8 +228,7 @@ review on the PC.
   GPU list.
 
 ## Owner decisions
-1. **Decided 2026-12-30: public**, on GHCR, so a group needs no registry login. GitHub makes a new package private; the owner
-   changes that once, on the package's page.
+1. **Decided 2026-12-30: public**, on GHCR, so a group needs no registry login. The published package was public at once.
 2. **Decided 2026-12-30: stop after 2 hours** when the final download keeps failing. What was not downloaded is then lost.
 3. **Decided 2026-12-30: High** is the default priority: not displaced by other customers, though the node can still go
    offline.

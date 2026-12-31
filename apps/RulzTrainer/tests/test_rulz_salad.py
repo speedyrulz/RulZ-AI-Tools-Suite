@@ -16,6 +16,7 @@ import pytest
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "scripts" / "vast"))
 
+import rulz_agent as agent  # noqa: E402
 import rulz_remote as remote  # noqa: E402
 import rulz_salad as salad  # noqa: E402
 from rulz_ids import SALAD, VAST  # noqa: E402
@@ -390,3 +391,48 @@ def test_a_pull_lands_in_a_folder_of_that_machine(cloud, monkeypatch):
     assert remote.cmd_pull(args) == 0 and seen[0].parent == salad.HOME / "runs" / "my-group"
     machine.conn = dict(machine.conn, disk="another")  # the same job name there must not replace the old one's files
     assert remote.cmd_pull(args) == 0 and seen[1].parent == seen[0].parent and seen[1] != seen[0]
+
+
+# ---------------------------------------------------------------- the machine's GPUs
+
+
+@pytest.mark.parametrize("said, code, rows", [
+    ("NVIDIA GeForce RTX 3090, 512, 24576, 7, 41\n", 0,
+     [{"name": "NVIDIA GeForce RTX 3090", "memory_used_mb": 512, "memory_total_mb": 24576, "utilization": 7,
+       "temperature": 41}]),
+    # one reading that the driver does not give hid the GPU, and every GPU after it
+    ("RTX 3090, 512, 24576, [N/A], [Not Supported]\nRTX 3060, 1, 12288, 0, 30\n", 0,
+     [{"name": "RTX 3090", "memory_used_mb": 512, "memory_total_mb": 24576},
+      {"name": "RTX 3060", "memory_used_mb": 1, "memory_total_mb": 12288, "utilization": 0, "temperature": 30}]),
+    ("RTX 3090, [N/A], [N/A], [N/A], [N/A]\n", 0, [{"name": "RTX 3090"}]),
+    ("RTX 3090, 512, 24576, 7, 41\n", 14, [{"name": "RTX 3090", "memory_used_mb": 512, "memory_total_mb": 24576,
+                                           "utilization": 7, "temperature": 41}]),  # (14: a warning about the card)
+])
+def test_a_gpu_is_listed_with_the_readings_it_gives(monkeypatch, said, code, rows):
+    monkeypatch.setattr(agent.subprocess, "run", lambda *a, **k: SimpleNamespace(returncode=code, stdout=said, stderr=""))
+    assert agent.gpu_rows() == (rows, "")
+
+
+@pytest.mark.parametrize("said, code, why", [
+    ("No devices were found\n", 6, "nvidia-smi showed no GPU (exit 6): No devices were found"),
+    ("NVIDIA-SMI has failed because it couldn't talk to the driver, so, as said, it, stopped.\n", 9, "(exit 9): NVIDIA-SMI"),
+    ("", 0, "nvidia-smi showed no GPU (exit 0): it said nothing"),
+    (FileNotFoundError(2, "No such file or directory"), 0, "could not be read: FileNotFoundError"),
+    (subprocess.TimeoutExpired("nvidia-smi", 20), 0, "could not be read: TimeoutExpired"),
+])
+def test_an_empty_gpu_list_says_why(monkeypatch, tmp_path, said, code, why):
+    def run(*args, **kwargs):
+        if isinstance(said, Exception):
+            raise said
+        return SimpleNamespace(returncode=code, stdout=said, stderr="")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(agent.subprocess, "run", run)
+    status = agent.machine_status()
+    assert status["gpus"] == [] and why in status["no_gpu"]
+
+
+def test_a_machine_with_a_gpu_has_no_reason(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(agent, "gpu_rows", lambda: ([{"name": "RTX 3090"}], ""))
+    status = agent.machine_status()
+    assert status["gpus"] == [{"name": "RTX 3090"}] and "no_gpu" not in status

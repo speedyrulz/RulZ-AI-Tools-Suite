@@ -5,8 +5,7 @@ name: Trainer image for SaladCloud
 # ghcr.io/speedyrulz/rulz-trainer-salad:<version>, and :latest, which only the next build reads as its cache: a
 # SaladCloud group names a version. auto-tag.yml starts this on the release's tag.
 #
-# GitHub makes a new package private. The owner sets it to public once, on the package's page (Package settings, Change
-# visibility); every later version is public too.
+# The package is public, so a SaladCloud group needs no registry login.
 
 on:
   push:
