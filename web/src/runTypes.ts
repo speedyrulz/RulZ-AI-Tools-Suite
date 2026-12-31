@@ -107,6 +107,8 @@ export interface QueueRow {
   steps: number | null
   model: string
   adapter: string
+  /** Why its last try to start failed, while the queue is paused (since 5.37.0). */
+  error?: string | null
 }
 
 export interface AfterInfo {

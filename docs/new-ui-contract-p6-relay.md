@@ -222,7 +222,7 @@ the new UI's Runs list.
 
 - `fleet` (global, every 2 s, files only): `{"available": true, "instances": [{"id", "label", "gpu", "dph", "state":
   "running" | "idle" | "stale" | "unreachable" | "new" | "off" | "gone", "trainer", "capability", "age", "job",
-  "error"}], "runs": {"fleet:<key>": {"state", "step", "total", "loss", "eta", "stage", "instance", "label",
+  "error", "queue_stopped": null | {"job", "error"}}], "runs": {"fleet:<key>": {"state", "step", "total", "loss", "eta", "stage", "instance", "label",
   "connection", "capability", "stale_since"}}, "looking", "looked", "rev"}`; `{"available": false}` without a Fleet.
 - `vast.credit` (global, every 10 s; the account watch's last look, nothing calls vast.ai): `{"available": true,
   "has_key", "checked_at", "error", "dollars", "per_hour", "hours_left", "empty_at", "running", "stopped", "alerts":

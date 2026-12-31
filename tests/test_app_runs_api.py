@@ -640,6 +640,15 @@ def test_queue_pause_move_remove_clear(world):
     assert post(world, "/queue/clear").status_code == 200 and queue_ids(world) == []
 
 
+def test_a_paused_queue_carries_why_its_run_could_not_start(world):
+    queue = world.hooks.queue()
+    a, b = world.info["queue"]
+    queue.set_paused(False)
+    queue.advance(False, lambda config: (False, "Not started: turbo_lora: x (a krea2 file)"))
+    rows = {e["entry"]: e["error"] for e in get(world, "/runs").json()["queue"]["waiting"]}
+    assert rows == {a: "Not started: turbo_lora: x (a krea2 file)", b: None}
+
+
 def test_move_to_puts_an_entry_at_a_position(world):
     q = world.hooks.queue()
     third = q.add({"job_name": "queued-three"}, "third")

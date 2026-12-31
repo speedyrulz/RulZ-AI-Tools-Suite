@@ -1280,7 +1280,8 @@ class Relay:
                                    "capability": capability(snap),
                                    "age": round(now - polled) if polled is not None else None,
                                    "job": str(job.get("job") or "") or None if snap and snap.get("job_running") else
-                                   None, "error": redact(inst.get("error")) if state == "unreachable" else None}
+                                   None, "error": redact(inst.get("error")) if state == "unreachable" else None,
+                                   "queue_stopped": self.queue_stopped(snap) if state in ("running", "idle") else None}
         ticked = _num(st.get("ticked"))
         try:
             looking = bool(fl.someone_looks()) if hasattr(fl, "someone_looks") else False
@@ -1288,6 +1289,17 @@ class Relay:
             looking = False
         return {"records": records, "instances": instances, "looking": looking,
                 "looked": round(now - ticked) if ticked is not None else None}
+
+    @staticmethod
+    def queue_stopped(snap: dict) -> dict | None:
+        """The run that could not start and paused the instance's own queue (rulz_fleet.queue_stopped)."""
+        from rulztrainer.train_queue import file_names, start_errors
+
+        queue = snap.get("queue") if isinstance(snap.get("queue"), dict) else {}
+        for entry_id, error in start_errors(queue).items():
+            job = next(e.get("job") for e in queue["waiting"] if isinstance(e, dict) and str(e.get("id")) == entry_id)
+            return {"job": redact(job, 160) or "", "error": redact(file_names(error), 600)}
+        return None
 
     @staticmethod
     def fleet_looks(snap: dict | None) -> tuple[float | None, float | None]:
