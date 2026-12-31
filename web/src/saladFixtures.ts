@@ -26,6 +26,6 @@ export const saladSend = (o: Partial<SaladSend> = {}): SaladSend => ({
 })
 
 export const saladMachine = (o: Partial<SaladMachine> = {}): SaladMachine => ({
-  id: 'salad:rulz-trainer-abcd1234', label: 'rulz-trainer-abcd1234', gpu: 'RTX 3090 (24 GB)', state: 'running', want: 'run', on: true, open: true, ours: true, send: 's1', job: 'my-lora',
+  id: 'salad:rulz-trainer-abcd1234', project: 'aaaa1111', label: 'rulz-trainer-abcd1234', gpu: 'RTX 3090 (24 GB)', state: 'running', want: 'run', on: true, open: true, ours: true, send: 's1', job: 'my-lora',
   price: 0.25, limit: 5, starts: 1, created: 1, spent: 1.25, window_hours: 8, ends_at: null, alert: null, message: null, can_forget: false, ...o
 })

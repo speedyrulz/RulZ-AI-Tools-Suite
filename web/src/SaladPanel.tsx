@@ -1,11 +1,11 @@
 // SaladCloud's part of the GPUs page: what is open there and what it costs, the sends, and the machines.
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { AppLink } from './components'
 import * as I from './icons'
 import { errorText, perHour } from './gpusModel'
 import { SETTINGS_HREF } from './route'
 import { SaladMachineCard, SaladSendCard } from './SaladCards'
-import { saladCalls, type SaladMachine } from './saladModel'
+import { machineKey, saladCalls, type SaladMachine } from './saladModel'
 import { toast } from './toast'
 import { useSaladAccount, useSaladMachines, useSaladSends } from './useSalad'
 
@@ -30,8 +30,10 @@ export function SaladPanel() {
   }
   const mine = own.data?.machines ?? []
   // what the look found beside this app's own list; its own records stay current by themselves
-  const others = (seen ?? []).filter((m) => !mine.some((x) => x.id === m.id && x.open))
-  const machines = [...mine.filter((m) => !others.some((o) => o.id === m.id)), ...others]
+  const others = (seen ?? []).filter((m) => !mine.some((x) => machineKey(x) === machineKey(m) && x.open))
+  const machines = [...mine.filter((m) => !others.some((o) => machineKey(o) === machineKey(m))), ...others]
+  const states = mine.map((m) => `${machineKey(m)} ${m.open}`).join('\n')
+  useEffect(() => { if (seen) void look() }, [states]) // (one that was seen may have ended since)
   const open = machines.filter((m) => m.open)
   const over = machines.filter((m) => !m.open)
   const rows = sends.data?.sends ?? []
@@ -65,13 +67,13 @@ export function SaladPanel() {
       {open.length > 0 && (
         <section aria-label="SaladCloud machines">
           <h2 className="gp-sub">Machines</h2>
-          <div className="gp-grid">{open.map((m) => <SaladMachineCard key={m.id} m={m} local={local} portal={a?.portal ?? ''} onChanged={() => { again(); if (seen) void look() }} />)}</div>
+          <div className="gp-grid">{open.map((m) => <SaladMachineCard key={machineKey(m)} m={m} local={local} portal={a?.portal ?? ''} onChanged={again} />)}</div>
         </section>
       )}
       {own.loaded && open.length === 0 && <p className="gp-note"><I.Info className="rz-icon" aria-hidden /><span>No SaladCloud machine is open. One is ordered for each run that you send from the Train page, and it ends with that run.</span></p>}
       {over.length > 0 && (
         <details className="gp-sd"><summary>{over.length} {over.length === 1 ? 'machine has' : 'machines have'} ended</summary>
-          <div className="gp-grid">{over.map((m) => <SaladMachineCard key={m.id} m={m} local={local} portal={a?.portal ?? ''} onChanged={again} />)}</div>
+          <div className="gp-grid">{over.map((m) => <SaladMachineCard key={machineKey(m)} m={m} local={local} portal={a?.portal ?? ''} onChanged={again} />)}</div>
         </details>
       )}
     </>

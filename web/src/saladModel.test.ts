@@ -136,8 +136,8 @@ describe('a machine', () => {
   it('has a word for each state', () => {
     const look = (o: Parameters<typeof saladMachine>[0]) => machineLook(saladMachine(o))
     expect(look({})).toEqual({ label: 'Running', tone: 'ok' })
-    expect(look({ state: 'preparing', on: false })).toMatchObject({ label: 'Preparing (not billed)' })
-    expect(look({ state: 'starting', on: false })).toMatchObject({ label: 'Looking for a machine (not billed)' })
+    expect(look({ state: 'preparing', on: false })).toEqual({ label: 'Preparing (not billed)', tone: '' }) // (the accent is red: it would look like a fault)
+    expect(look({ state: 'starting', on: false })).toEqual({ label: 'Looking for a machine (not billed)', tone: '' })
     expect(look({ state: 'stopping' })).toEqual({ label: 'Stopping', tone: 'warn' })
     expect(look({ state: 'stopped', open: false, on: false })).toEqual({ label: 'Ended', tone: '' })
     expect(look({ alert: 'It is still running.' })).toMatchObject({ tone: 'danger' })
