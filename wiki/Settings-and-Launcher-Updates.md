@@ -14,7 +14,7 @@ Open Settings with the gear button in the top bar. Most people never need to cha
 | Warn about idle rentals | Works while the tray is on. The launcher checks vast.ai every 5 minutes and shows a Windows notification when a rented GPU was under 5% for 30 minutes. It never destroys anything. See [Rentals](#rentals) | On |
 | Warn about money on vast.ai | Works while the tray is on. A Windows notification when your vast.ai credit lasts less than 2 hours, and when a rental is still billed after its job ended. It only reads your account. See [Money warnings](#money-warnings) | As **Warn about idle rentals**, until you change it |
 | Keep this PC awake while an app is working | Windows does not go to sleep by itself while an app reports a job; the screen can still turn off, and closing the lid or choosing Sleep still works. Needs the launcher open or in the tray. For RulZ AI Trainer, Music Trainer, LLM Trainer, Trainer Optimizer, Model Library, Huggingface Manager and Image Crawler. Runs on vast.ai, waiting queues and a run picked up again after the app restarted do not count; a paused Image Crawler search does. If an app stops answering during a job, the PC is kept awake for up to 10 more minutes | On |
-| Notify me when a job ends | A Windows notification and a line in the list behind the bell when a job ends in one of six apps, with a switch for each app. **Send a test notification** shows whether Windows lets them through. See [Job notifications](#job-notifications) | On |
+| Notify me when a job ends | A Windows notification and a line in the list behind the bell when a job ends in one of seven apps, with a switch for each app. **Send a test notification** shows whether Windows lets them through. See [Job notifications](#job-notifications) | On |
 | Start with Windows | Shown while the tray is on. Starts the launcher in the tray when you sign in, without a window, so the quick-launch shortcut works right away | Off |
 | Quick-launch shortcut | A key combination that opens a small search box over any program, to start an app | None |
 | Workflows | Shows the **Workflows** button in the top bar, which opens the Workflows window. Off: only the button is hidden, a workflow that runs goes on. See [Workflows](Workflows) | On |
@@ -145,6 +145,7 @@ button in the top bar. Click the notification or the line to open the app's page
 | Rulz Training Captioner (2.1.0) | A captioning job, on this PC or on vast.ai |
 | RulZ Render (0.8.0) | The render queue running empty: one message, not one per picture |
 | RulZ Model Merger (0.20.0) | A merge, a LoRA merge, an extract, a combine, a quantize, a measuring run or a check |
+| RulZ Video Upscaler (0.1.0) | A render of a video or a picture |
 
 - Jobs under a minute and jobs you stopped yourself are not reported.
 - The launcher has to be running; its window can be closed while it sits in the tray. What ended while it was not running
@@ -255,6 +256,7 @@ At startup (if the update check is on) the launcher checks its own latest GitHub
 
 | Version | What changed |
 | --- | --- |
+| 1.66.0 | Adds [RulZ Video Upscaler](Video-Upscaler) to the **Video** category. [Job notifications](#job-notifications) tell you when one of its renders ends. |
 | 1.65.6 | Headings and labels are in normal letters instead of capitals. |
 | 1.65.5 | The page of RulZ Pose and Body Match has the updated description of its version 0.9.5. The launcher itself works as before. |
 | 1.65.4 | The pages of RulZ Image Organizer, Image Crawler, Image Grid, Image Tournament, Pose and Body Match and Workflow to Bucket Helper have the updated descriptions of their new versions. The launcher itself works as before. |

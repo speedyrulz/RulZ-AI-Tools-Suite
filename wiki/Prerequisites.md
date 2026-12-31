@@ -55,6 +55,8 @@ says so:
 - **ComfyUI, already installed.** [RulZ ComfyUI Launcher](ComfyUI-Launcher) works with one in a WSL 2 distro or on
   Windows itself. [RulZ Model Merger](Model-Merger) needs one on Windows with its venv (by default `C:\ai\ComfyUI`), and
   no WSL.
+- **WanGP and its models, about 55 GB**, for [RulZ Video Upscaler](Video-Upscaler). The app installs them itself after
+  your yes, or uses the WanGP you have.
 - **A llama.cpp build with `llama-server.exe`**, for [RulZ LLM Suite](LLM-Suite) (set in the app under Settings, Engine).
   [Rulz Training Captioner](Training-Captioner) and [RulZ Image Crawler](Image-Crawler) offer a llama.cpp download as an
   optional part of their install.

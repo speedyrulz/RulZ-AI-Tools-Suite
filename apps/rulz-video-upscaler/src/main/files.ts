@@ -1,0 +1,122 @@
+// Reading and writing the app's own small files. A virus scanner or the search index often holds a file for a moment on
+// Windows, so renames and deletes are tried again.
+import { randomBytes } from 'node:crypto'
+import { copyFileSync, promises as fs, readFileSync } from 'node:fs'
+import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path'
+import { codeOf } from './errors'
+
+const LOCKED = /^(EBUSY|EPERM|EACCES)$/
+const wait = (ms: number): Promise<void> => new Promise((done) => setTimeout(done, ms))
+
+export async function retryOnLock<T>(run: () => Promise<T>, attempts = 10, delayMs = 200): Promise<T> {
+  for (let left = attempts - 1; ; left--) {
+    try {
+      return await run()
+    } catch (e) {
+      if (left <= 0 || !LOCKED.test(codeOf(e))) throw e
+      await wait(delayMs)
+    }
+  }
+}
+
+export const move = (from: string, to: string, attempts?: number): Promise<void> => retryOnLock(() => fs.rename(from, to), attempts)
+
+export const removeAll = (path: string): Promise<void> => fs.rm(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
+
+export const isFile = (path: string): Promise<boolean> =>
+  fs.stat(path).then(
+    (s) => s.isFile(),
+    () => false
+  )
+
+export const isFolder = (path: string): Promise<boolean> =>
+  fs.stat(path).then(
+    (s) => s.isDirectory(),
+    () => false
+  )
+
+/** Whole or not at all: written beside the file first. */
+export async function writeAtomic(file: string, data: string | Uint8Array): Promise<void> {
+  await fs.mkdir(dirname(file), { recursive: true })
+  const temp = join(dirname(file), `.${basename(file)}.${randomBytes(4).toString('hex')}.new`)
+  try {
+    await fs.writeFile(temp, data, { flush: true })
+    await move(temp, file)
+  } catch (e) {
+    await fs.rm(temp, { force: true }).catch(() => undefined)
+    throw e
+  }
+}
+
+/** One JSON file of the app. Writes run one after the other, so the last one wins. */
+export class JsonFile {
+  private last: Promise<void> = Promise.resolve()
+  /** What was in the file could not be read. */
+  damaged = false
+
+  constructor(readonly path: string) {}
+
+  /** null when there is none. A file that cannot be read as JSON is kept beside it as .bak. */
+  read(): unknown {
+    let text: string
+    try {
+      text = readFileSync(this.path, 'utf8')
+    } catch (e) {
+      this.damaged ||= (e as NodeJS.ErrnoException).code !== 'ENOENT'
+      return null
+    }
+    try {
+      return JSON.parse(text.replace(/^\uFEFF/, '')) as unknown
+    } catch {
+      this.keepDamaged()
+      return null
+    }
+  }
+
+  keepDamaged(): void {
+    this.damaged = true
+    try {
+      copyFileSync(this.path, `${this.path}.bak`)
+    } catch {
+      /* it stays where it is until the next write */
+    }
+  }
+
+  write(value: unknown): Promise<void> {
+    const text = `${JSON.stringify(value, null, 2)}\n`
+    const mine = this.last.then(() => writeAtomic(this.path, text))
+    this.last = mine.catch(() => undefined)
+    return mine
+  }
+
+  /** Everything asked for so far is on the disk, or could not be written. */
+  idle(): Promise<void> {
+    return this.last
+  }
+}
+
+export const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
+
+/** A full path: on Windows with its drive or server, elsewhere from the root. */
+export function isFullPath(path: unknown, platform: string = process.platform): path is string {
+  if (typeof path !== 'string' || path.length > 32_000 || path.includes('\0')) return false
+  return platform === 'win32' ? /^([A-Za-z]:[\\/]|\\\\[^\\/?.]+[\\/][^\\/])/.test(path) : path.startsWith('/')
+}
+
+/** True for the folder itself and for everything in it. */
+export function isAtOrInside(path: string, folder: string): boolean {
+  const way = relative(folder, path)
+  return way === '' || (way !== '..' && !way.startsWith(`..${sep}`) && !isAbsolute(way))
+}
+
+/** Free bytes on the drive of a path that may not exist yet; null when Windows does not say. */
+export async function freeBytes(path: string): Promise<number | null> {
+  for (let at = path; ; at = dirname(at)) {
+    try {
+      const s = await fs.statfs(at)
+      return s.bavail * s.bsize
+    } catch {
+      if (dirname(at) === at) return null
+    }
+  }
+}

@@ -149,7 +149,8 @@ Get a Windows notification when a long job ends. The bell in the top bar lists t
 <details>
 <summary>More details</summary>
 
-- Works with RulZ AI Trainer, Music Trainer, LLM Trainer, Training Captioner, RulZ Render and Model Merger.
+- Works with RulZ AI Trainer, Music Trainer, LLM Trainer, Training Captioner, RulZ Render, Model Merger and Video
+  Upscaler.
 - The launcher has to be running: keep it in the tray to get notifications with its window closed.
 - Each job shows its result, counts, where it ran and how long it took. Click one to open its app; **Clear** empties the
   list.
@@ -316,6 +317,7 @@ Each name opens the app's source folder; **Guide** opens its guide in the wiki.
 | [RulZ Image Grid](apps/RulZ-Image-Grid) | Images | Lays pictures out in a labelled grid and saves it as one image | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Image-Grid) |
 | [RulZ Pose and Body Match](apps/RulZ-Pose-and-Body-Match) | Images | Ranks reference images by how closely the person's body pose and facing direction match your input image | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Pose-Match) |
 | [RulZ Simple Video Clip Extractor](apps/rulz-simple-video-clip-extractor) | Video | Cuts frame-accurate clips, losslessly or with NVENC, and repairs lens distortion | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Clip-Extractor) |
+| [RulZ Video Upscaler](apps/rulz-video-upscaler) | Video | Makes videos and pictures bigger and sharper on your NVIDIA card, with extra care for the faces and objects you mark | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Video-Upscaler) |
 | [RulZ LLM Suite](apps/rulz-llm-suite) | LLM | Runs local language models with llama.cpp: chat, tools, writing, reverse engineering and an API server | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/LLM-Suite) |
 | [RulZ Coding Agent](apps/rulz-coding-agent) | LLM | Describe an app in plain English and a local model builds it | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Coding-Agent) |
 | [RulZ ComfyUI Launcher](apps/RulZ-ComfyUI-Launcher) | ComfyUI | Starts and stops ComfyUI servers in WSL or on Windows | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/ComfyUI-Launcher) |
@@ -355,7 +357,7 @@ npm run build:win    # installer in dist/
 Each app is released by pushing a tag named after it: `rulz-trainer-v`, `music-trainer-v`, `llm-trainer-v`,
 `trainer-optimizer-v`, `training-captioner-v`, `image-preparer-v`, `hf-manager-v`, `model-library-v`, `image-organizer-v`,
 `image-tournament-v`, `rulz-image-crawler-v`, `image-grid-v`, `pose-match-v`, `clip-extractor-v`, `llm-suite-v`, `coding-agent-v`,
-`comfyui-launcher-v`, `model-merger-v`, `rulz-studio-v`, `file-manager-v`, `workflow-to-bucket-v`, `quantization-optimizer-v`, `coding-agent-android-v`, `writer-android-v`,
+`comfyui-launcher-v`, `model-merger-v`, `rulz-studio-v`, `file-manager-v`, `rulz-video-upscaler-v`, `workflow-to-bucket-v`, `quantization-optimizer-v`, `coding-agent-android-v`, `writer-android-v`,
 `studio-android-v` or `comfyui-android-remote-v`, then the version. The
 launcher itself uses plain `v<version>` tags.
 

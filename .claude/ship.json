@@ -416,6 +416,22 @@
       "notes": "In the launcher catalog (catalog.ts entry, catalog/file-manager, README row): re-run tools/sync_catalog.py file-manager after a README change, which makes it a launcher change too. Tags file-manager-v<version> release it through apps.yml."
     },
     {
+      "id": "rulz-video-upscaler",
+      "name": "RulZ Video Upscaler",
+      "paths": ["apps/rulz-video-upscaler/**"],
+      "version": {
+        "source": "files",
+        "files": [
+          { "path": "apps/rulz-video-upscaler/package.json", "json": "version" },
+          { "path": "apps/rulz-video-upscaler/package-lock.json", "json": "version" },
+          { "path": "apps/rulz-video-upscaler/package-lock.json", "json": ["packages", "", "version"] }
+        ]
+      },
+      "release": { "expectAssets": ["RulZ-Video-Upscaler-Setup-*.exe", "RulZ-Video-Upscaler-Setup-*.exe.blockmap", "SHA256SUMS"] },
+      "wiki": { "pages": ["Video-Upscaler*.md"] },
+      "notes": "In the launcher catalog (catalog.ts entry, catalog/rulz-video-upscaler, README row): re-run tools/sync_catalog.py rulz-video-upscaler after a README change, which makes it a launcher change too. Tags rulz-video-upscaler-v<version> release it through apps.yml. The id keeps its rulz- because a tag that starts with v is taken for the launcher's. Real renders need a GPU and the owner's yes: say in the closing message whether one was made."
+    },
+    {
       "id": "workflow-to-bucket",
       "name": "RulZ Workflow to Bucket Helper",
       "paths": ["apps/RulZ-Workflow-to-Bucket-Helper/**"],

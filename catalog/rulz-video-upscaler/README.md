@@ -1,0 +1,273 @@
+# RulZ Video Upscaler
+
+A Windows app that makes videos and pictures bigger and sharper on your own NVIDIA card. Open a clip, pick what to do,
+press Start, then compare before and after. Nothing is uploaded: the work is done on your PC. Part of the RulZ AI Tools
+family.
+
+**What to expect:** it was tested with real renders on one clip and one card, an RTX 4060 Ti with 16 GB. Scenery and things that
+move slowly came out a little crisper than with plain enlarging. The gain is modest, and the real Full HD version of that clip still
+looked clearly better. Small faces that move fast gained nothing: the model redraws them wrong, so the app keeps your clip there and
+they are only enlarged. HDR, 2K and still pictures were not tried on a card yet.
+
+**[Download](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/releases)** (or install it from the [RulZ AI Tools Suite](https://github.com/speedyrulz/RulZ-AI-Tools-Suite) launcher, under **Video**) · **[Wiki](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Video-Upscaler)**
+
+| Set up a clip | Compare the result |
+| --- | --- |
+| ![A clip with a box around a subject, the choices beside it and the shots below](docs/screenshots/01-upscale.png) | ![Before and after with the wipe line](docs/screenshots/02-compare.png) |
+
+<sub>The screenshots show a small clip drawn for them, and a made-up PC. The sharper side was drawn too: it is not a result of the
+model.</sub>
+
+## What you need
+
+- **Windows 10 or 11** (64-bit).
+- **An NVIDIA RTX card with driver 580 or newer.** It was tested on an RTX 4060 Ti with 16 GB, where a Full HD
+  render left more than half of the graphics memory free. Cards with less were not tried. When a shot does not fit, choose Full
+  HD or cut the shot in two.
+- **Plenty of main memory.** About 45 GB were in use on the test PC during a render. PCs with 32 GB or less were not tried: expect
+  them to be slow at best.
+- **About 55 GB of free disk space:** about 10 GB for WanGP, the program that does the rendering, and its Python, and about
+  43 GB for the models. Finished parts and results come on top.
+- **Microsoft's Visual C++ runtime.** Most PCs have it. The app checks for it and has a link to it.
+- **An internet connection for the setup.** After that the app works without one.
+
+## Install
+
+- **From the launcher:** open RulZ AI Tools Suite, pick **RulZ Video Upscaler** under **Video** and press **Install**.
+  Updates come the same way.
+- **From the setup file:** download `RulZ-Video-Upscaler-Setup-<version>.exe` from the
+  [releases page](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/releases) (look for the tag
+  `rulz-video-upscaler-v<version>`) and run it. You can choose the folder. It can be removed from Windows Settings.
+
+The setup program holds only the app. The engine and the models are set up from inside it, and each needs your yes first.
+
+## First start
+
+1. Set up the engine in one of the two ways below. You read and accept WanGP's license first.
+2. Open a video or a picture, or drop one on the window.
+3. Press Start. The first time, you read and accept the license of the models, and WanGP then downloads them, about 43 GB.
+   Later renders start without that. The first HDR render downloads 1.3 GB more.
+
+![The engine page with the graphics card, the engine and the models](docs/screenshots/03-engine.png)
+
+### Two ways to get WanGP
+
+The app has no AI model of its own. It hands the work to [WanGP](https://github.com/deepbeepmeep/Wan2GP), a free program by
+DeepBeepMeep.
+
+| | The app installs its own (default) | You use the WanGP you have |
+| --- | --- | --- |
+| What happens | The app downloads one fixed WanGP version into a folder you pick, with a Python of its own | You pick your WanGP folder, and the app uses its Python environment as it is |
+| Your PC | Nothing outside that folder is changed | Nothing in your WanGP is installed, updated or set differently. The app keeps settings of its own |
+| Models | Downloaded into the app's folder | Models you already have are found and used, so nothing is downloaded twice |
+| Version | The one the engine was written for: 24.11 | Other versions work only while the parts of WanGP that the engine changes are still the same. The app checks that and tells you |
+
+You can also name one more folder with models. The app only reads it.
+
+## What it does
+
+### Three things to choose from
+
+- **Upscale:** the whole picture is redrawn with finer detail, and boxes get extra care.
+- **Refine objects:** only what is inside your boxes is redrawn. The rest of the picture and its size stay as they are.
+- **HDR (experimental):** turns a normal video into HDR10. It always takes the whole video, 17 to 2993 frames, and makes one
+  file of it: boxes, shots and the choice between Fast and Full do not count here.
+
+### Size and speed
+
+| Size | A 16:9 clip becomes | Other shapes |
+| --- | --- | --- |
+| **Full HD** | 1920 x 1088 | The clip keeps its shape and gets about the same number of pixels |
+| **2K** | 2048 x 1152 | The same |
+
+A file that is bigger than that comes out smaller, and the app says so before you start. Refine objects keeps the size it has.
+
+- **Fast** starts from your clip and does the last 3 of the model's 8 steps, so it stays closest to what is there.
+- **Full** does all 8 steps and redraws more. It takes 2 to 3 times as long. Boxes always get all 8 steps, so with several
+  boxes Fast saves less.
+
+On the RTX 4060 Ti, 78 frames from 854 x 480 to Full HD with one box took about 10 minutes with Fast and 20 with Full.
+
+### Stay true to the clip
+
+The model redraws the picture, and where little is to be seen it can draw something else: a small face that moves fast becomes
+another face. This switch is on from the start and takes care of that:
+
+- The larger shapes, the light and the colours always come from your clip. The model only adds fine detail.
+- Where its picture does not match your clip, your clip is shown, enlarged. The change is soft, so there is no border to see.
+- After the render the app says how much of the image was kept this way, and which boxes that touched.
+
+You can switch it and press Start again: that needs no new render, only a fraction of a second per frame, more for 4K files. Try
+it switched off in these cases:
+
+- **A box is meant to change something**, for example with your words or a photo.
+- **Your clip is strongly compressed.** Its blocks can come back with it. Film grain does not.
+- **Your clip is large but soft**, such as an old tape saved as 1080p. More of the model's detail stays then.
+
+It is on again for the next clip, and it does not count for HDR.
+
+### Boxes
+
+Draw a box around a face, a sign or an object. Its part of the picture is cut out, enlarged, refined on its own and laid back
+with a soft edge.
+
+- **Name, words and photo:** say in a few words what is in the box, and add a photo of it if you have one. They only touch
+  what is inside the box.
+- **Size:** from 5% of the picture's width to all of it. A box always has the shape 16:9. Keep it snug around the subject.
+- **Follows it:** place the box on a few frames and it glides between them, so it stays on a subject that moves.
+- **How closely it keeps to the video:** lower follows your words and photo more, and can also change a face more. To see
+  such changes, switch off [Stay true to the clip](#stay-true-to-the-clip).
+
+### Shots
+
+- Hard cuts are found when you open a clip. Each shot is rendered on its own, and all of them are joined again with the
+  original sound.
+- You can add a cut, take one away, or leave a shot out. A shot you leave out is only enlarged, so it looks softer.
+- You get one file, or every shot as a file of its own.
+- A shot has at least 17 frames.
+
+### Pictures
+
+A still picture works the same way and comes out as a PNG.
+
+### Compare
+
+Before and after with a wipe line or side by side, with zoom and one timeline for both. The results stay in a list, with
+buttons to play a file, show it in its folder or open it as a new source.
+
+### Speed and sound
+
+- The result has every frame, the speed and the sound of the original. The app works out the speed from the pictures
+  themselves, because DVDs, GIFs and recordings made by a browser often name a wrong one.
+- When the frame rate changes along the way, as in phone videos in dim light or recordings of a screen, the result has a
+  steady one and everything stays with its sound.
+- Interlaced video from tapes, DVDs and camcorders gets whole pictures first.
+- Recordings that are made of several parts, as from a TV or a camcorder, are read as one.
+- A sound track that cannot be read is left out, and the app says so. The second track of new iPhones (Spatial Audio) is one.
+  Sound with very many channels gets fewer, which the app says too.
+
+## Your files are safe
+
+- **The source file is never changed or replaced.** Results go to the output folder under a new name, and nothing there is
+  overwritten.
+- **Finished parts are kept.** When you start again, also after a stop or a crash, only what changed is rendered. The app
+  shows how much space these parts take and removes them when you ask.
+- **Removing a result** takes it off the list. Its files go to the Recycle Bin only when you say so.
+- **Stop** asks WanGP to stop first. If it does not answer, you can end the engine at once. The parts that were finished stay.
+- **Your settings, the engine and the models are not in the app's own folder**, so an update does not touch them. When you
+  remove the app, delete the engine folder yourself to get its space back.
+
+## What you can set
+
+In the **Settings** window:
+
+- The dark or the light theme, or the one Windows uses.
+- The folder for results, and one more folder with models.
+
+On the **Engine** page:
+
+- Where WanGP comes from, and the folder for the engine, the models and the kept parts.
+- The graphics card to use. Without a choice it is the one with the most memory.
+- How long the models stay in graphics memory after a render: not at all, 5 minutes, 15 minutes or 1 hour. A longer time makes
+  the next render start faster, but other programs cannot use that memory meanwhile.
+
+With the RulZ AI Tools Suite launcher running, a Windows notification tells you when a render of a minute or more ends.
+
+## Keys
+
+| Key | What it does |
+| --- | --- |
+| O or Ctrl+O | Open a video or a picture |
+| Ctrl+Enter | Start |
+| Space | Play and pause |
+| Left, Right | One frame back or forward, with Shift 10 frames |
+| B | Add a box: click on the thing, or press Enter for one in the middle |
+| Arrows, with a box chosen | Move the box, with Shift further |
+| Delete | Remove the chosen box |
+| Esc | Choose no box |
+| C | Cut here: the frame you see starts a new shot |
+| Ctrl+Z, Ctrl+Y | Undo, redo |
+
+In the comparison:
+
+| Key | What it does |
+| --- | --- |
+| Space | Play and pause both |
+| Left, Right | One frame back or forward, with Shift 10 frames |
+| + and - | Zoom in and out |
+| 0 | The whole picture |
+| Ctrl+Arrows | Move the zoomed picture |
+| Esc | The whole picture, then back to the results |
+
+## What it cannot do yet
+
+- It is not a video editor, and it does not serve other PCs.
+- It uses one graphics card at a time.
+- Full HD and 2K are the only sizes. There is no 4K.
+- HDR is experimental and for videos only. A video that is HDR already is not made HDR again.
+- A very long shot can be too much for the graphics memory. Cut it in two.
+- Small faces that move fast do not get better, see [Stay true to the clip](#stay-true-to-the-clip).
+
+Some parts of the original program were left out on purpose:
+
+| Left out | Why |
+| --- | --- |
+| The TaoMate engine for shots with a lot of movement | It runs on MiniMax H3, whose license excludes the US, the EU, the UK and South Korea, also for what you make with it. Its own files are for research and demonstration only |
+| DLSS and Neural DLSS | Their helper program contains code by NVIDIA with its own notice, logo and approval rules |
+| Real skin and Fast HDR | They are separate finishing steps, not part of the upscaler. They can follow later |
+| Words for each part of the picture grid | Boxes do the same job more directly |
+
+## Licenses in plain words
+
+This is a summary, not legal advice. The license texts are what counts.
+
+- **This app** is open source under the MIT License.
+- **WanGP** has its own license, the
+  [WanGP Community License 2.0](https://github.com/deepbeepmeep/Wan2GP/blob/main/LICENSE.txt). You may use it for free and
+  sell what you make with it. If you sell a result itself, name WanGP, for example "Made with WanGP". WanGP is not part of
+  this app or its setup program.
+- **The LTX-2.5 models** by Lightricks have the
+  [LTX-2.x Community License](https://github.com/Lightricks/LTX-2/blob/main/LICENSE-2_x). They are free for people and
+  for companies with less than $10 million yearly revenue. Say that your results are made with AI, and make no pictures of
+  real people without their consent. The models are not part of this app either: WanGP downloads them to your PC.
+
+## Credits
+
+- The upscaling engine comes from the Morpho part of
+  [crisalida-studio](https://github.com/Arturogpj/crisalida-studio) by Crisálida Pictures (MIT License). It was changed to
+  run without a web page. Crisálida Pictures did not make this app and does not endorse it.
+- The rendering is done by [WanGP](https://github.com/deepbeepmeep/Wan2GP) by DeepBeepMeep, who did not make this app and
+  does not endorse it.
+- The models are [LTX-2.5](https://huggingface.co/Lightricks/LTX-2.5) by Lightricks.
+
+The full notices are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), which is installed with the app.
+
+## Run from source
+
+You need Node.js 22 or newer.
+
+```
+install.bat        installs what the app needs and builds it
+run.bat            starts the app
+run.bat dev        starts it with hot reload
+```
+
+Or with npm: `npm install`, `npm run dev`, `npm test`, `npm run typecheck`, `npm run build:win` (the Windows setup file).
+
+The engine in `engine/` is Python and has tests of its own. They need no graphics card, no WanGP and no models:
+
+```
+python -m pip install -r engine/tests/requirements.txt
+python -m pytest -q engine/tests
+```
+
+How it is built is described in [docs/design.md](docs/design.md), and what the app and the engine say to each other in
+[docs/engine-protocol.md](docs/engine-protocol.md).
+
+## License
+
+Open source under the [MIT License](LICENSE). The parts by others keep their own licenses, see
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+The RulZ name and logo are excluded from the MIT License; all rights reserved. If you fork or redistribute this
+project, remove or replace the RulZ branding. See [LOGO-NOTICE.md](LOGO-NOTICE.md).

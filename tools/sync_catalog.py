@@ -40,6 +40,7 @@ APPS = {
     "pose-match": ("RulZ-Pose-and-Body-Match", "assets/icon.png", "assets/icon.ico"),
     "rulz-studio": ("rulz-studio", "build/icon.png", "build/icon.ico"),
     "file-manager": ("rulz-file-manager", "build/icon.png", "build/icon.ico"),
+    "rulz-video-upscaler": ("rulz-video-upscaler", "build/icon.png", "build/icon.ico"),
     "workflow-to-bucket": ("RulZ-Workflow-to-Bucket-Helper", "assets/icon.png", "assets/icon.ico"),
     "quantization-optimizer": ("RulZ-Model-Quantization-Optimizer", "assets/icon.png", "assets/icon.ico"),
 }

@@ -1,0 +1,588 @@
+// The window's state: main's last state, the window's own copy of the open project, and what is only on the screen (page, chosen
+// box, open dialog, messages). Main stays the owner of everything that is kept.
+import { centreAt, clockOf, keyFrames, MAX_BOXES, retime, sameClock, shotOfBox, type Shot } from '@shared/geometry'
+import { LICENCES, type Answer, type Api, type AppState, type Box, type FolderKind, type LinkId, type Photo, type Project, type SettingsPatch } from '@shared/types'
+import { addBox, boxesIn, boxOf, copyBox, dropKey, patchBox, placeBox, removeBox, setMoves } from './lib/boxes'
+import { History, snapshotOf, type Snapshot } from './lib/history'
+import { isActive, startCheck, usesBoxes } from './lib/jobtext'
+import { Player } from './lib/player'
+import { Saver } from './lib/saver'
+import { cutAt, joinWithBefore, pictureFrame, shotAt, shotList, toggleShot, type Edit } from './lib/shots'
+import { clampBox, nudgeStep, shownMiddle } from './lib/stage'
+import type { Command } from './keys'
+
+export type Page = 'upscale' | 'results' | 'engine'
+
+export type DialogState =
+  | { kind: 'license'; which: 'ltx' | 'wangp'; busy: boolean }
+  | { kind: 'settings' }
+  | { kind: 'log'; lines: string[] | null; problem: string | null }
+  | { kind: 'remove'; id: string }
+  | { kind: 'clear' }
+
+export interface Toast {
+  id: number
+  tone: 'info' | 'error'
+  text: string
+}
+
+export interface State {
+  app: AppState
+  page: Page
+  /** The open source's project as it is shown, with changes main may not have yet. */
+  project: Project | null
+  canUndo: boolean
+  canRedo: boolean
+  boxId: string | null
+  /** "Add box" is on: the next click into the picture makes one. */
+  adding: boolean
+  /** Small pictures of frames of the open source. null: there is none. */
+  thumbs: Record<number, string | null>
+  dialog: DialogState | null
+  toasts: Toast[]
+  /** The result that is being compared. */
+  resultId: string | null
+  /** The finished job whose message was closed. */
+  closedJob: string | null
+  /** When Stop was pressed, to offer a harder way when nothing happens. */
+  stopAsked: { job: string; at: number } | null
+  /** Start was pressed and main has not answered yet. */
+  starting: boolean
+  /** Files are being dragged over the window. */
+  dropping: boolean
+}
+
+const THUMB_WIDTH = 240
+/** Small pictures asked for at once, so the first ones of a long video are there soon. */
+const THUMBS_AT_ONCE = 24
+
+export class Store {
+  private state: State
+  private readonly listeners = new Set<() => void>()
+  private readonly history = new History()
+  private readonly saver: Saver
+  private stopListening: () => void = () => undefined
+  private toastId = 0
+  private asked = new Set<number>()
+  readonly player = new Player()
+
+  constructor(readonly api: Api, first: AppState, private readonly now: () => number = Date.now) {
+    this.state = {
+      app: first, page: 'upscale', project: null, canUndo: false, canRedo: false, boxId: null, adding: false, thumbs: {}, dialog: null,
+      toasts: [], resultId: null, closedJob: null, stopAsked: null, starting: false, dropping: false
+    }
+    this.saver = new Saver((project) => api.saveProject(project), (message) => this.error(message))
+    this.openSource(first)
+  }
+
+  listen(): void {
+    this.stopListening = this.api.onState((app) => this.take(app))
+    // What changed between the first state and now was told to nobody.
+    this.api.state().then((app) => this.take(app), () => undefined)
+  }
+
+  dispose(): void {
+    this.stopListening()
+  }
+
+  getState = (): State => this.state
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener)
+    return () => this.listeners.delete(listener)
+  }
+
+  private set(patch: Partial<State>): void {
+    this.state = { ...this.state, ...patch }
+    this.listeners.forEach((l) => l())
+  }
+
+  // ---------- main's state ----------
+
+  take(app: AppState): void {
+    const old = this.state.app
+    if (app.seq < old.seq) return
+    const a = old.source
+    const b = app.source
+    if (a?.info.stamp !== b?.info.stamp || a?.info.path !== b?.info.path) {
+      this.openSource(app)
+    } else {
+      if (b) this.player.resize(b.info.frames, b.info.fps, b.info.start)
+      if (a && b && a.revision !== b.revision) this.adopt(app, b.project)
+      else this.set({ app })
+    }
+    this.watchJob(old, app)
+  }
+
+  /** Another file, or none. */
+  private openSource(app: AppState): void {
+    this.saver.drop()
+    this.history.clear()
+    this.asked = new Set()
+    const source = app.source
+    if (source) this.player.open(source.info.frames, source.info.fps, source.info.start)
+    this.set({ app, project: source?.project ?? null, canUndo: false, canRedo: false, boxId: null, adding: false, thumbs: {}, page: source ? 'upscale' : this.state.page })
+    this.wantThumbs()
+  }
+
+  /** Main changed the project of the same file. What the person changed in the meantime and main does not have yet stays. */
+  private adopt(app: AppState, theirs: Project): void {
+    const old = this.file
+    const info = app.source?.info
+    let mine = this.state.project
+    let { thumbs } = this.state
+    if (mine && old && info && !sameClock(old, info)) {
+      // The whole video was looked at and its frames got other numbers. Everything stays at the picture it belongs to.
+      mine = { ...retime(mine, old, info), clock: clockOf(info) }
+      this.history.map((step) => retime(step, old, info))
+      this.asked = new Set()
+      thumbs = {}
+    }
+    const same = mine?.cuts?.join() === theirs.cuts?.join()
+    const project = mine && this.saver.dirty ? { ...mine, cuts: theirs.cuts, skipped: same ? mine.skipped : theirs.skipped } : theirs
+    // Looking for the cuts again forgets the corrections, so it can be taken back like any other change.
+    if (mine?.cuts && !same) this.history.push(snapshotOf(mine), null, this.now())
+    const boxId = boxOf(project, this.state.boxId)?.id ?? null
+    this.set({ app, project, boxId, thumbs, canUndo: this.history.canUndo, canRedo: this.history.canRedo })
+    if (project !== theirs) this.saver.change(project)
+    this.wantThumbs()
+  }
+
+  private watchJob(old: AppState, app: AppState): void {
+    const job = app.job
+    if (!job) return
+    if (this.state.stopAsked && (!isActive(job) || this.state.stopAsked.job !== job.id)) this.set({ stopAsked: null })
+    if (!isActive(job) && old.job?.id === job.id && isActive(old.job) && (this.state.page !== 'upscale' || !app.source)) {
+      if (job.state === 'done') this.info(`${job.sourceName} is finished. You find it on the Results page.`)
+      if (job.state === 'error') this.error(`${job.sourceName} did not finish. ${job.error ?? 'The log on the Engine page says more.'}`)
+    }
+  }
+
+  // ---------- messages ----------
+
+  info(text: string): void {
+    this.toast('info', text)
+  }
+
+  error(text: string): void {
+    this.toast('error', text)
+  }
+
+  private toast(tone: Toast['tone'], text: string): void {
+    const rest = this.state.toasts.filter((t) => t.text !== text)
+    this.set({ toasts: [...rest, { id: ++this.toastId, tone, text }].slice(-4) })
+  }
+
+  closeToast(id: number): void {
+    this.set({ toasts: this.state.toasts.filter((t) => t.id !== id) })
+  }
+
+  /** Runs a call and shows its sentence when it did not work. */
+  async run<T>(call: Promise<Answer<T>>): Promise<Answer<T>> {
+    let answer: Answer<T>
+    try {
+      answer = await call
+    } catch {
+      answer = { ok: false, message: 'That did not work. Try it again, or close the app and open it again.' }
+    }
+    if (!answer.ok) this.error(answer.message)
+    return answer
+  }
+
+  // ---------- pages and dialogs ----------
+
+  go(page: Page): void {
+    if (page !== 'upscale') this.player.pause()
+    this.set({ page, adding: false, resultId: page === 'results' && this.state.page === 'results' ? null : this.state.resultId })
+  }
+
+  openDialog(dialog: DialogState | null): void {
+    this.set({ dialog })
+  }
+
+  showLog(): void {
+    this.set({ dialog: { kind: 'log', lines: null, problem: null } })
+    const put = (lines: string[], problem: string | null): void => {
+      if (this.state.dialog?.kind === 'log') this.set({ dialog: { kind: 'log', lines, problem } })
+    }
+    this.api.engineLog().then(
+      (a) => (a.ok ? put(a.value, null) : put([], a.message)),
+      () => put([], 'The log could not be read.')
+    )
+  }
+
+  setSettings(patch: SettingsPatch): void {
+    void this.run(this.api.setSettings(patch))
+  }
+
+  pickFolder(kind: FolderKind): Promise<Answer<string | null>> {
+    return this.run(this.api.pickFolder(kind))
+  }
+
+  openLink(link: LinkId): void {
+    void this.run(this.api.openLink(link))
+  }
+
+  setDropping(dropping: boolean): void {
+    if (dropping !== this.state.dropping) this.set({ dropping })
+  }
+
+  // ---------- the source ----------
+
+  private async before(): Promise<void> {
+    this.player.pause()
+    await this.saver.flush()
+  }
+
+  async open(): Promise<void> {
+    await this.before()
+    await this.run(this.api.openDialog())
+  }
+
+  async openDropped(file: File): Promise<void> {
+    await this.before()
+    const a = await this.run(this.api.openDropped(file))
+    if (a.ok) this.go('upscale')
+  }
+
+  async openResult(id: string): Promise<void> {
+    await this.before()
+    const a = await this.run(this.api.openResultAsSource(id))
+    if (a.ok) this.go('upscale')
+  }
+
+  async close(): Promise<void> {
+    await this.before()
+    await this.run(this.api.closeSource())
+  }
+
+  /** The window is going away. */
+  leave(): void {
+    void this.saver.flush()
+  }
+
+  /** Asks for the pictures of the shot strip that are not there yet. */
+  private wantThumbs(): void {
+    const { project, app } = this.state
+    if (!app.source || app.source.info.kind !== 'video' || !project?.cuts) return
+    const shots = shotList(project, app.source.info)
+    if (shots.length > 1) void this.loadThumbs(shots.map(pictureFrame))
+  }
+
+  private async loadThumbs(frames: number[]): Promise<void> {
+    // Another set is there for another file, and when the frames got other numbers: then nobody wants these pictures any more.
+    const { asked } = this
+    const missing = frames.filter((f) => !asked.has(f))
+    missing.forEach((f) => asked.add(f))
+    for (let at = 0; at < missing.length; at += THUMBS_AT_ONCE) {
+      const group = missing.slice(at, at + THUMBS_AT_ONCE)
+      const answer = await this.api.thumbs(group, THUMB_WIDTH).catch(() => null)
+      if (asked !== this.asked) return
+      const got = answer?.ok ? answer.value : []
+      this.set({ thumbs: { ...this.state.thumbs, ...Object.fromEntries(group.map((f, i) => [f, got[i] ?? null])) } })
+    }
+  }
+
+  // ---------- changing the project ----------
+
+  private get file(): NonNullable<AppState['source']>['info'] | null {
+    return this.state.app.source?.info ?? null
+  }
+
+  shots(): Shot[] {
+    const { project } = this.state
+    return project && this.file ? shotList(project, this.file) : []
+  }
+
+  /** The shot on the stage. */
+  shotIndex(): number {
+    return shotAt(this.shots(), this.player.getState().frame)
+  }
+
+  private put(project: Project, more: Partial<State> = {}): void {
+    this.set({ project, canUndo: this.history.canUndo, canRedo: this.history.canRedo, ...more })
+    this.saver.change(project)
+  }
+
+  /** A change of boxes or shots that can be taken back. */
+  private edit(project: Project, tag: string | null, more: Partial<State> = {}): void {
+    const old = this.state.project
+    if (!old || project === old) return
+    this.history.push(snapshotOf(old), tag, this.now())
+    this.put(project, more)
+  }
+
+  /** What to do, size, speed and how it is saved. */
+  choose(patch: Partial<Pick<Project, 'mode' | 'speed' | 'size' | 'how' | 'faithful'>>): void {
+    const { project } = this.state
+    if (!project) return
+    this.put({ ...project, ...patch }, patch.mode && !usesBoxes(patch.mode) ? { boxId: null, adding: false } : {})
+  }
+
+  private restore(s: Snapshot | null): void {
+    const { project } = this.state
+    if (!s || !project) return
+    // Steps from before the cuts were found do not know them.
+    const next = { ...project, ...s, ...(s.cuts ? {} : { cuts: project.cuts, skipped: project.skipped }) }
+    this.put(next, { boxId: boxOf(next, this.state.boxId)?.id ?? null })
+    this.wantThumbs()
+  }
+
+  undo(): void {
+    if (this.state.project) this.restore(this.history.undo(snapshotOf(this.state.project)))
+  }
+
+  redo(): void {
+    if (this.state.project) this.restore(this.history.redo(snapshotOf(this.state.project)))
+  }
+
+  private editShots(edit: Edit): void {
+    if (!edit.ok) return this.info(edit.message)
+    this.edit(edit.project, null)
+    this.wantThumbs()
+  }
+
+  cutHere(): void {
+    const { project, app } = this.state
+    if (!project || !app.source || app.source.looking || app.source.info.kind !== 'video') return
+    this.player.pause()
+    this.editShots(cutAt(project, app.source.info.frames, this.player.getState().frame))
+  }
+
+  removeCut(): void {
+    const { project, app } = this.state
+    if (project && !app.source?.looking) this.editShots(joinWithBefore(project, this.shotIndex()))
+  }
+
+  toggleShot(start: number): void {
+    if (this.state.project) this.edit(toggleShot(this.state.project, start), null)
+  }
+
+  async findCuts(): Promise<void> {
+    await this.saver.flush()
+    await this.run(this.api.findCuts())
+  }
+
+  // ---------- boxes ----------
+
+  chooseBox(id: string | null): void {
+    if (id !== this.state.boxId || this.state.adding) this.set({ boxId: id, adding: false })
+  }
+
+  /** Chooses a box from the list: the stage goes to its shot when another one is shown. */
+  showBox(id: string): void {
+    const box = boxOf(this.state.project, id)
+    if (!box) return
+    const shots = this.shots()
+    if (shotOfBox(box, shots) !== this.shotIndex()) this.player.seek(keyFrames(box)[0] ?? 0)
+    this.chooseBox(id)
+  }
+
+  arm(adding: boolean): void {
+    const { project } = this.state
+    if (!project || !usesBoxes(project.mode)) return
+    if (adding) this.player.pause()
+    this.set({ adding, boxId: adding ? null : this.state.boxId })
+  }
+
+  /** "Add box" was pressed. Nobody can point into the picture with the keyboard, so then the box is made at once. */
+  pressAdd(byKeyboard: boolean): void {
+    if (byKeyboard && !this.state.adding) this.addBoxInMiddle()
+    else this.arm(!this.state.adding)
+  }
+
+  /** A box in the middle of the picture, or beside the one that is there already. */
+  addBoxInMiddle(): void {
+    const { project } = this.state
+    const { file } = this
+    if (!project || !file) return
+    const { frame } = this.player.getState()
+    const shots = this.shots()
+    const index = shotAt(shots, frame)
+    const taken = boxesIn(project, shots, index).map((b) => shownMiddle(file, centreAt(b, frame, shots[index] as Shot), b.size))
+    const step = file.width / 24
+    let at: [number, number] = [file.width / 2, file.height / 2]
+    while (at[0] < file.width * 0.85 && taken.some(([x, y]) => Math.hypot(x - at[0], y - at[1]) < step / 2)) at = [at[0] + step, at[1]]
+    this.addBoxAt(at)
+  }
+
+  private full(project: Project): boolean {
+    if (project.boxes.length < MAX_BOXES) return false
+    this.info(`A project holds up to ${MAX_BOXES} boxes. Remove one first.`)
+    return true
+  }
+
+  addBoxAt(centre: [number, number]): void {
+    const { project } = this.state
+    if (!project || !this.file || !usesBoxes(project.mode) || this.full(project)) return
+    this.player.pause()
+    const made = addBox(project, this.file, this.player.getState().frame, centre)
+    this.edit(made.project, null, { boxId: made.id, adding: false })
+  }
+
+  patchBox(id: string, patch: Partial<Pick<Box, 'name' | 'text' | 'photo' | 'size' | 'trust'>>, tag: string = `${Object.keys(patch).join()}:${id}`): void {
+    const { project } = this.state
+    if (!project || !this.file) return
+    this.edit(patchBox(project, id, patch.size === undefined ? patch : { ...patch, size: clampBox(patch.size, this.file) }), tag)
+  }
+
+  moveBox(id: string, centre: [number, number], tag: string | null): void {
+    const { project } = this.state
+    if (project && this.file) this.edit(placeBox(project, this.file, id, this.player.getState().frame, centre), tag)
+  }
+
+  /** The chosen box while its shot is on the stage. In another shot it stays chosen, but the keys do not touch it. */
+  boxOnStage(): Box | null {
+    const box = boxOf(this.state.project, this.state.boxId)
+    return box && this.state.project && usesBoxes(this.state.project.mode) && shotOfBox(box, this.shots()) === this.shotIndex() ? box : null
+  }
+
+  nudgeBox(dx: number, dy: number, far: boolean): void {
+    const box = this.boxOnStage()
+    const shots = this.shots()
+    const shot = box ? shots[shotOfBox(box, shots)] : undefined
+    if (!box || !shot || !this.file) return
+    this.player.pause()
+    const [x, y] = centreAt(box, this.player.getState().frame, shot)
+    const step = nudgeStep(this.file, far)
+    this.moveBox(box.id, [x + dx * step, y + dy * step], `nudge:${box.id}`)
+  }
+
+  setMoves(id: string, moves: boolean): void {
+    const { project } = this.state
+    const box = boxOf(project, id)
+    const shots = this.shots()
+    const shot = box ? shots[shotOfBox(box, shots)] : undefined
+    if (project && shot) this.edit(setMoves(project, id, moves, this.player.getState().frame, shot), null)
+  }
+
+  dropKey(id: string, frame: number): void {
+    if (this.state.project) this.edit(dropKey(this.state.project, id, frame), null)
+  }
+
+  copyBox(id: string, to: number): void {
+    const { project } = this.state
+    const box = boxOf(project, id)
+    const shots = this.shots()
+    const from = box ? shots[shotOfBox(box, shots)] : undefined
+    const target = shots[to]
+    if (!project || !box || !from || !target || this.full(project)) return
+    const made = copyBox(project, id, from, target)
+    if (!made) return
+    this.edit(made.project, null)
+    this.info(`${box.name || 'The box'} is now in shot ${to + 1} too.`)
+  }
+
+  removeBox(id: string): void {
+    if (this.state.project) this.edit(removeBox(this.state.project, id), null, { boxId: this.state.boxId === id ? null : this.state.boxId })
+  }
+
+  pickPhoto(id: string): Promise<void> {
+    return this.takePhoto(id, () => this.api.pickPhoto())
+  }
+
+  dropPhoto(id: string, file: File): Promise<void> {
+    return this.takePhoto(id, () => this.api.dropPhoto(file))
+  }
+
+  private async takePhoto(id: string, ask: () => Promise<Answer<Photo | null>>): Promise<void> {
+    const stamp = this.file?.stamp
+    const a = await this.run(ask())
+    // Another file can be open by now, and its first box has the same id.
+    if (a.ok && a.value && this.file?.stamp === stamp) this.patchBox(id, { photo: a.value })
+  }
+
+  // ---------- rendering ----------
+
+  /** Start. Asks for the license of the models first when the person has not agreed yet, and goes on by itself after that. */
+  async start(agreed = false): Promise<void> {
+    const { app, project, starting } = this.state
+    if (starting) return
+    const check = startCheck(app, project)
+    if (!check.ok) return this.info(check.reason)
+    if (!agreed && app.settings.licences.ltx !== LICENCES.ltx) return this.set({ dialog: { kind: 'license', which: 'ltx', busy: false } })
+    this.player.pause()
+    this.set({ starting: true, closedJob: app.job?.id ?? null })
+    await this.saver.flush()
+    await this.run(this.api.start())
+    this.set({ starting: false })
+  }
+
+  async stop(force: boolean): Promise<void> {
+    const job = this.state.app.job
+    if (!job) return
+    if (!force) this.set({ stopAsked: { job: job.id, at: this.now() } })
+    const a = await this.run(this.api.stop(force))
+    if (!a.ok && !force) this.set({ stopAsked: null })
+  }
+
+  closeJob(): void {
+    this.set({ closedJob: this.state.app.job?.id ?? null })
+  }
+
+  compare(id: string): void {
+    this.player.pause()
+    this.set({ page: 'results', resultId: id })
+  }
+
+  backToResults(): void {
+    this.set({ resultId: null })
+  }
+
+  async removeResult(id: string, toBin: boolean): Promise<void> {
+    this.set({ dialog: null })
+    const a = await this.run(this.api.removeResult(id, toBin))
+    if (a.ok && this.state.resultId === id) this.set({ resultId: null })
+  }
+
+  // ---------- the engine ----------
+
+  async install(agreed = false): Promise<void> {
+    const { app } = this.state
+    if (!agreed && app.settings.licences.wangp !== LICENCES.wangp) return this.set({ dialog: { kind: 'license', which: 'wangp', busy: false } })
+    await this.run(this.api.install())
+  }
+
+  /** "I agree": keeps it, then goes on with what was waiting for it. */
+  async agree(which: 'ltx' | 'wangp'): Promise<void> {
+    this.set({ dialog: { kind: 'license', which, busy: true } })
+    const a = await this.run(this.api.agree(which))
+    this.set({ dialog: a.ok ? null : { kind: 'license', which, busy: false } })
+    if (!a.ok) return
+    if (which === 'ltx') await this.start(true)
+    else await this.install(true)
+  }
+
+  // ---------- keys ----------
+
+  command(c: Command): void {
+    switch (c.do) {
+      case 'open':
+        return void this.open()
+      case 'start':
+        return void this.start()
+      case 'undo':
+        return this.undo()
+      case 'redo':
+        return this.redo()
+      case 'play':
+        return this.player.toggle()
+      case 'step':
+        return this.player.step(c.frames)
+      case 'nudge':
+        return this.nudgeBox(c.dx, c.dy, c.far)
+      case 'deselect':
+        return this.chooseBox(null)
+      case 'removeBox': {
+        const box = this.boxOnStage()
+        return box ? this.removeBox(box.id) : undefined
+      }
+      case 'addBox':
+        return this.arm(!this.state.adding)
+      case 'placeBox':
+        return this.addBoxInMiddle()
+      case 'cut':
+        return this.cutHere()
+    }
+  }
+}

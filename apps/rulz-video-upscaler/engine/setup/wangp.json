@@ -1,0 +1,59 @@
+{
+  "wangp": {
+    "version": "24.11",
+    "commit": "2f8de1aa48df28b53c6e7b0a775895307c83e584",
+    "url": "https://codeload.github.com/deepbeepmeep/Wan2GP/zip/2f8de1aa48df28b53c6e7b0a775895307c83e584",
+    "bytes": 52858377,
+    "minimum": "24.10",
+    "tested": ["24.11"],
+    "files": ["wgp.py", "LICENSE.txt", "requirements.txt", "setup_config.json", "shared/api.py", "shared/api_cli.py", "models/ltx2/ltx2.py", "models/ltx2/ltx2_handler.py", "models/_settings.json", "mmgp/__init__.py"]
+  },
+  "uv": {
+    "version": "0.12.19",
+    "url": "https://github.com/astral-sh/uv/releases/download/0.12.19/uv-x86_64-pc-windows-msvc.zip",
+    "bytes": 17955780,
+    "sha256": "6dbb02d79e419522f1c500f0adb1cddcff0cda7d59b0d66ea7f5e3b4a1b2f5f0"
+  },
+  "ffmpeg": {
+    "version": "9.0.2",
+    "url": "https://github.com/GyanD/codexffmpeg/releases/download/9.0.2/ffmpeg-9.0.2-essentials_build.zip",
+    "bytes": 114768076,
+    "sha256": "60f467265b1e312373dbcd92200c2618a74850f98d3d078e94296bb3fa2047ba"
+  },
+  "python": "3.11.14",
+  "torch": {
+    "index": "https://download.pytorch.org/whl/cu130",
+    "packages": ["torch==2.10.0", "torchvision==0.25.0", "torchaudio==2.10.0"],
+    "cuda": "13.0"
+  },
+  "driver": 580,
+  "kernels": {
+    "20": [
+      "triton-windows>=3.2,<3.3",
+      "sageattention==1.0.6",
+      "sparsegp @ https://github.com/deepbeepmeep/SparseGP/releases/download/v1.2.2/sparsegp-1.2.2-py3-none-any.whl",
+      "wgpkernels @ https://github.com/deepbeepmeep/WGPKernels/releases/download/v1.9.0/wgpkernels-1.9.0%2Bcu130-py3-none-win_amd64.whl",
+      "nunchaku @ https://github.com/nunchaku-ai/nunchaku/releases/download/v1.2.1/nunchaku-1.2.1+cu13.0torch2.10-cp311-cp311-win_amd64.whl",
+      "llamacpp-gguf-cuda @ https://github.com/deepbeepmeep/kernels/releases/download/gguf-v1.0.34/llamacpp_gguf_cuda-1.0.34%2Btorch210cu130py311-cp311-cp311-win_amd64.whl"
+    ],
+    "30": [
+      "triton-windows>=3.7.0.post26,<=3.7.1.post27",
+      "sagegp @ https://github.com/deepbeepmeep/SageGP/releases/download/v1.0.6/sagegp-1.0.6+cu130torch2.10.0andhigher-cp310-abi3-win_amd64.whl",
+      "sparsegp @ https://github.com/deepbeepmeep/SparseGP/releases/download/v1.2.2/sparsegp-1.2.2-py3-none-any.whl",
+      "flash-attn @ https://github.com/deepbeepmeep/kernels/releases/download/Flash2/flash_attn-2.8.3-cp311-cp311-win_amd64.whl",
+      "wgpkernels @ https://github.com/deepbeepmeep/WGPKernels/releases/download/v1.9.0/wgpkernels-1.9.0%2Bcu130-py3-none-win_amd64.whl",
+      "nunchaku @ https://github.com/nunchaku-ai/nunchaku/releases/download/v1.2.1/nunchaku-1.2.1+cu13.0torch2.10-cp311-cp311-win_amd64.whl",
+      "llamacpp-gguf-cuda @ https://github.com/deepbeepmeep/kernels/releases/download/gguf-v1.0.34/llamacpp_gguf_cuda-1.0.34%2Btorch210cu130py311-cp311-cp311-win_amd64.whl"
+    ],
+    "50": [
+      "triton-windows>=3.7.0.post26,<=3.7.1.post27",
+      "sagegp @ https://github.com/deepbeepmeep/SageGP/releases/download/v1.0.6/sagegp-1.0.6+cu130torch2.10.0andhigher-cp310-abi3-win_amd64.whl",
+      "sparsegp @ https://github.com/deepbeepmeep/SparseGP/releases/download/v1.2.2/sparsegp-1.2.2-py3-none-any.whl",
+      "flash-attn @ https://github.com/deepbeepmeep/kernels/releases/download/Flash2/flash_attn-2.8.3-cp311-cp311-win_amd64.whl",
+      "wgpkernels @ https://github.com/deepbeepmeep/WGPKernels/releases/download/v1.9.0/wgpkernels-1.9.0%2Bcu130-py3-none-win_amd64.whl",
+      "nunchaku @ https://github.com/nunchaku-ai/nunchaku/releases/download/v1.2.1/nunchaku-1.2.1+cu13.0torch2.10-cp311-cp311-win_amd64.whl",
+      "lightx2v-kernel @ https://github.com/deepbeepmeep/kernels/releases/download/Light2xv/lightx2v_kernel-0.0.4+torch2.10.0-cp311-abi3-win_amd64.whl",
+      "llamacpp-gguf-cuda @ https://github.com/deepbeepmeep/kernels/releases/download/gguf-v1.0.34/llamacpp_gguf_cuda-1.0.34%2Btorch210cu130py311-cp311-cp311-win_amd64.whl"
+    ]
+  }
+}

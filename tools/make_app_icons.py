@@ -176,6 +176,11 @@ APPS = {
     "file-manager": ("RulZ File Manager", "folder-open", [
         p("M4 20a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2", W),
         p("m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4", R)], (0, 0)),
+    # After Lucide scaling: a white video frame with a play sign, a red arrow growing out of its open corner.
+    "rulz-video-upscaler": ("RulZ Video Upscaler", "scaling", [
+        p("M11 5H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-6", W),
+        ('<path d="M8 10v6l5-3z" fill="currentColor"/>', W),
+        p("M16 2h6v6", R), p("m22 2-6.5 6.5", R)], (0, 0)),
     # Two Lucide person-standing figures in the same pose: white one, red one that matches it.
     "pose-match": ("RulZ Pose and Body Match", "person-standing", [
         circ(7, 5, 1.5, W, True), p("m4.5 19 2.5-5 2.5 5", W), p("m3 8.5 4 1.5 4-1.5", W), p("M7 10v4", W),
@@ -339,6 +344,8 @@ INSTALL = [
     ("rulz-studio", "rulz-studio/build/icon.ico", "ico", ICO_SIZES),
     ("file-manager", "rulz-file-manager/build/icon.png", "png", 1024),
     ("file-manager", "rulz-file-manager/build/icon.ico", "ico", ICO_SIZES),
+    ("rulz-video-upscaler", "rulz-video-upscaler/build/icon.png", "png", 1024),
+    ("rulz-video-upscaler", "rulz-video-upscaler/build/icon.ico", "ico", ICO_SIZES),
     ("pose-match", "RulZ-Pose-and-Body-Match/assets/icon.png", "png", 256),
     ("pose-match", "RulZ-Pose-and-Body-Match/assets/icon.ico", "ico", ICO_SIZES),
     ("pose-match", "RulZ-Pose-and-Body-Match/posematch/ui/assets/app-icon.ico", "ico", ICO_SIZES),

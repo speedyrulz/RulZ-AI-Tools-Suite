@@ -1,0 +1,314 @@
+// What the window and the main process say to each other. The engine's own lines are described in docs/engine-protocol.md.
+
+export type Mode = 'upscale' | 'objects' | 'hdr'
+export type Speed = 'fast' | 'full'
+export type SizeId = 'fullhd' | '2k'
+/** one: a single file. apart: every shot as its own file. */
+export type How = 'one' | 'apart'
+
+export interface SourceInfo {
+  path: string
+  name: string
+  kind: 'video' | 'image'
+  width: number
+  height: number
+  frames: number
+  fps: number
+  /** When the first frame is shown, in seconds: the sound can start earlier. */
+  start: number
+  seconds: number
+  /** The engine looked at every frame. Before that, frames, fps and start are what the file says and its first seconds show. */
+  counted: boolean
+  audio: boolean
+  hdr: boolean
+  /** The window can play the file itself. */
+  playable: boolean
+  bytes: number
+  /** Name, size and date: tells a changed file from the one we knew. */
+  stamp: string
+}
+
+export interface Photo {
+  /** Name of the kept copy in the app's data folder, never a path. */
+  id: string
+  name: string
+  /** For <img>. */
+  url: string
+}
+
+/** A 16:9 box around one thing. Positions are pixels of the source, frames are frames of the source. */
+export interface Box {
+  id: string
+  name: string
+  text: string
+  photo: Photo | null
+  /** Width of the box as a share of the picture's width, 0.05 to 1. */
+  size: number
+  /** 0.4 to 1: how closely it keeps to the video. */
+  trust: number
+  moves: boolean
+  /** Frame -> centre of the box. At least one. */
+  keys: Record<string, [number, number]>
+}
+
+/** What a frame number means: how many there are, how many a second, and when the first one is shown. */
+export type Clock = Pick<SourceInfo, 'frames' | 'fps' | 'start' | 'counted'>
+
+/** What the person set up for one source. Kept, so opening the file again brings it back. */
+export interface Project {
+  stamp: string
+  /** The clock that its frame numbers go by. The one a file tells can be wrong, and then they are worked out anew (retime). */
+  clock: Clock
+  mode: Mode
+  speed: Speed
+  size: SizeId
+  how: How
+  /** Where the model's picture does not match the clip, the clip is kept. Does not count for HDR. */
+  faithful: boolean
+  /** First frame of every shot, starting with 0. null: not looked for yet. */
+  cuts: number[] | null
+  /** First frames of the shots that are left as they are. */
+  skipped: number[]
+  boxes: Box[]
+}
+
+export interface OpenSource {
+  info: SourceInfo
+  /** Address of the file, or of its preview copy, for <video> and <img>. null while the preview is being made. */
+  url: string | null
+  preview: 'none' | 'making' | 'ready' | 'failed'
+  /** Finding the cuts is running. */
+  looking: boolean
+  project: Project
+  /** Goes up when main changed the project itself (opened, cuts found). The window then takes `project` over. */
+  revision: number
+}
+
+export type JobState = 'starting' | 'running' | 'stopping' | 'done' | 'stopped' | 'error'
+
+export interface Download {
+  name: string
+  done: number
+  total: number | null
+  speed: number
+}
+
+export interface Job {
+  id: string
+  state: JobState
+  stage: string
+  detail: string
+  /** 0 to 1 for the whole job. */
+  progress: number
+  elapsed: number
+  /** Seconds left, null until there is enough to go by. */
+  left: number | null
+  part: { n: number; of: number } | null
+  shot: { n: number; of: number } | null
+  download: Download | null
+  kept: number
+  error: string | null
+  /** The source it works on. */
+  sourceName: string
+  sourceStamp: string
+  mode: Mode
+  /** Set when it is done: the entry in `results`. */
+  resultId: string | null
+  note: string | null
+}
+
+export interface Spot {
+  name: string
+  /** Width of the box as a share of the picture's width. */
+  width: number
+  /** [share of the time, x, y], shares of the picture. */
+  points: [number, number, number][]
+}
+
+export interface ResultFile {
+  name: string
+  path: string
+  url: string | null
+  /** The file is still there. */
+  exists: boolean
+}
+
+export interface Result {
+  id: string
+  name: string
+  kind: 'video' | 'image'
+  mode: Mode
+  speed: Speed
+  size: SizeId
+  width: number
+  height: number
+  hdr: boolean
+  /** false: as the model drew it, without keeping the source where the two do not match. */
+  faithful: boolean
+  /** Frames a second. null: not known, or a picture. */
+  fps: number | null
+  created: number
+  seconds: number
+  files: ResultFile[]
+  before: { name: string; url: string | null; exists: boolean }
+  spots: Spot[]
+  thumb: string | null
+  note: string | null
+}
+
+export type CheckStatus = 'ok' | 'warn' | 'fail'
+
+export interface Check {
+  id: string
+  status: CheckStatus
+  text: string
+}
+
+export interface Gpu {
+  /** nvidia-smi's uuid. */
+  uuid: string
+  name: string
+  memoryMb: number
+  driver: string
+}
+
+export interface InstallProgress {
+  /** What is being done, a short sentence. */
+  text: string
+  step: number
+  steps: number
+  done: number | null
+  total: number | null
+}
+
+/** Of the models every render needs. */
+export type ModelsState = 'unknown' | 'checking' | 'missing' | 'partial' | 'ready'
+
+export interface MissingModel {
+  name: string
+  bytes: number | null
+}
+
+export interface EngineState {
+  /** missing: nothing set up yet. broken: set up, but it cannot be used (`problem` says why). */
+  status: 'missing' | 'installing' | 'ready' | 'broken'
+  /** app: our own copy of WanGP. own: a WanGP the person has. */
+  source: 'app' | 'own'
+  /** WanGP's folder. */
+  folder: string | null
+  version: string | null
+  /** The engine was written for this version and checked with it. */
+  tested: boolean
+  problem: string | null
+  checks: Check[]
+  gpus: Gpu[]
+  install: InstallProgress | null
+  /** How the last install or change ended. */
+  outcome: { ok: boolean; message: string } | null
+  models: ModelsState
+  modelsMissing: MissingModel[]
+  /** What only an HDR render needs and is not here yet. null: not looked for. */
+  hdrMissing: MissingModel[] | null
+  /** The engine process runs. */
+  running: boolean
+  /** WanGP is being loaded, or a check runs. */
+  busy: string | null
+  /** WanGP holds graphics memory. */
+  held: boolean
+  /** Bytes of kept parts, null until asked. */
+  partsBytes: number | null
+  /** A newer WanGP version was picked for this version of the app than the one installed. */
+  updateReady: boolean
+}
+
+export interface Settings {
+  theme: 'dark' | 'light' | 'system'
+  outputDir: string
+  /** Where the app keeps its own WanGP, Python, models and kept parts. */
+  engineDir: string
+  engineSource: 'app' | 'own'
+  /** The WanGP folder of the person, for engineSource 'own'. */
+  ownWangp: string | null
+  /** One more folder to look for models in, only read. */
+  extraModels: string | null
+  /** uuid of the card to use, null: the one with the most memory. */
+  gpu: string | null
+  /** Minutes the models stay in graphics memory after a render. 0: given back at once. */
+  keepLoaded: 0 | 5 | 15 | 60
+  /** Versions of the licences the person agreed to, null: not yet. */
+  licences: { ltx: string | null; wangp: string | null }
+}
+
+/** What the window may change by itself. Folders go through `pickFolder`. */
+export type SettingsPatch = Partial<Pick<Settings, 'theme' | 'gpu' | 'keepLoaded'>>
+
+export type FolderKind = 'output' | 'engine' | 'wangp' | 'models'
+
+export interface AppState {
+  /** Goes up with every change, so an old state never replaces a newer one. */
+  seq: number
+  version: string
+  settings: Settings
+  engine: EngineState
+  source: OpenSource | null
+  /** Something is being opened. */
+  opening: string | null
+  job: Job | null
+  results: Result[]
+}
+
+/** Every call answers with this: a sentence when it did not work. */
+export type Answer<T = null> = { ok: true; value: T } | { ok: false; message: string }
+
+export type LinkId = 'ltx-licence' | 'wangp-licence' | 'wangp' | 'morpho' | 'driver' | 'vcredist' | 'wiki' | 'ltx'
+
+/** What preload puts on `window.upscaler`. */
+export interface Api {
+  state(): Promise<AppState>
+  onState(listener: (state: AppState) => void): () => void
+
+  setSettings(patch: SettingsPatch): Promise<Answer>
+  /** Asks with Windows' folder dialog, then stores it. value: the folder, null when cancelled. */
+  pickFolder(kind: FolderKind): Promise<Answer<string | null>>
+  /** Forget the chosen folder: 'wangp' goes back to the app's own copy, 'models' to none. */
+  clearFolder(kind: 'wangp' | 'models'): Promise<Answer>
+  agree(licence: 'ltx' | 'wangp'): Promise<Answer>
+
+  openDialog(): Promise<Answer>
+  /** A file dropped on the window. */
+  openDropped(file: File): Promise<Answer>
+  /** Open the file of a result as a new source. */
+  openResultAsSource(id: string): Promise<Answer>
+  closeSource(): Promise<Answer>
+  saveProject(project: Project): Promise<Answer>
+  /** Look for the cuts again, forgetting the corrections. */
+  findCuts(): Promise<Answer>
+  /** Addresses of small pictures of these frames of the open source, null where there is none. */
+  thumbs(frames: number[], width: number): Promise<Answer<(string | null)[]>>
+  pickPhoto(): Promise<Answer<Photo | null>>
+  dropPhoto(file: File): Promise<Answer<Photo>>
+
+  start(): Promise<Answer>
+  /** force: end the engine instead of waiting for it. */
+  stop(force: boolean): Promise<Answer>
+
+  showResult(id: string, file: number): Promise<Answer>
+  playResult(id: string, file: number): Promise<Answer>
+  /** Take it off the list. toBin: also move its files to the Recycle Bin. */
+  removeResult(id: string, toBin: boolean): Promise<Answer>
+
+  checkEngine(): Promise<Answer>
+  install(): Promise<Answer>
+  cancelInstall(): Promise<Answer>
+  checkModels(): Promise<Answer>
+  releaseMemory(): Promise<Answer>
+  measureParts(): Promise<Answer>
+  clearParts(): Promise<Answer>
+  engineLog(): Promise<Answer<string[]>>
+
+  openLink(link: LinkId): Promise<Answer>
+  openFolder(kind: FolderKind): Promise<Answer>
+}
+
+/** Versions of the licence texts the app shows. A new version asks again. */
+export const LICENCES = { ltx: '2026-11-11', wangp: '2.0' } as const

@@ -5,13 +5,14 @@ click, keep it up to date and start it, all from one window.
 
 ![The launcher's home page](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/docs/screenshots/home-dark.png)
 
-**Latest version: 1.65.6**. Since 1.65.1 it has fixes from an audit of its screens and keyboard use. Since 1.65.0 [Workflows](Workflows) is on for everyone: its button is in the top bar. Since 1.64.0 a workflow can also write the captions on a rented vast.ai machine. Since 1.63.0 a workflow whose training you stopped shows the LoRA files it saved until then. Since 1.62.6 it has speed fixes from an audit. Since 1.62.3 it has fixes from an audit of its screens. Since 1.62.1 the health check also reads the CUDA version of newer NVIDIA drivers. Since 1.62.0 Workflows (preview) can train and test on a rented vast.ai machine, within a spending limit you type. It needs RulZ AI Trainer 5.26.0. 1.61.0 can update an app that is open, install the apps of a settings backup, warn about vast.ai credit and keep the PC awake during jobs.
+**Latest version: 1.66.0**. Since 1.66.0 it has [RulZ Video Upscaler](Video-Upscaler), which makes videos and pictures bigger and sharper. Since 1.65.1 it has fixes from an audit of its screens and keyboard use. Since 1.65.0 [Workflows](Workflows) is on for everyone: its button is in the top bar. Since 1.64.0 a workflow can also write the captions on a rented vast.ai machine. Since 1.63.0 a workflow whose training you stopped shows the LoRA files it saved until then. Since 1.62.6 it has speed fixes from an audit. Since 1.62.3 it has fixes from an audit of its screens. Since 1.62.1 the health check also reads the CUDA version of newer NVIDIA drivers. Since 1.62.0 Workflows (preview) can train and test on a rented vast.ai machine, within a spending limit you type. It needs RulZ AI Trainer 5.26.0. 1.61.0 can update an app that is open, install the apps of a settings backup, warn about vast.ai credit and keep the PC awake during jobs.
 
 What changed in every version is in the [release history](Settings-and-Launcher-Updates#release-history).
 
 <details>
 <summary>What changed in recent launcher versions</summary>
 
+- **1.66.0**: adds [RulZ Video Upscaler](Video-Upscaler), which makes videos and pictures bigger and sharper on your NVIDIA card.
 - **1.65.6**: headings and labels in normal letters instead of capitals.
 - **1.65.5**: updated description of RulZ Pose and Body Match.
 - **1.65.4**: updated descriptions of six apps.
@@ -198,6 +199,7 @@ Click an app's name for its guide. The sidebar on the right lists every page of 
 | [RulZ Image Grid](Image-Grid) | Images | Lays pictures out in a labelled grid and saves it as one image |
 | [RulZ Pose and Body Match](Pose-Match) | Images | Ranks reference images by how closely the body pose matches an input image |
 | [RulZ Simple Video Clip Extractor](Clip-Extractor) | Video | Cuts frame-accurate clips, losslessly or with NVENC, and repairs lens distortion |
+| [RulZ Video Upscaler](Video-Upscaler) | Video | Makes videos and pictures bigger and sharper on your NVIDIA card, with extra care for the faces and objects you mark |
 | [RulZ LLM Suite](LLM-Suite) | LLM | Runs local language models with llama.cpp or Basalt: chat, tools, writing, reverse engineering, an API server and models on rented GPUs |
 | [RulZ Coding Agent](Coding-Agent) | LLM | Describe an app in plain English and a local model builds it |
 | [RulZ ComfyUI Launcher](ComfyUI-Launcher) | ComfyUI | Starts and stops ComfyUI servers in WSL or on Windows |

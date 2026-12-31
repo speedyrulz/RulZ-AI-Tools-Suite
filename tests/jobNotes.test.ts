@@ -42,15 +42,21 @@ describe('the writers', () => {
     for (const other of rest) expect(other).toBe(first)
   })
 
-  it('has the same TypeScript module in both apps', async () => {
-    const a = await normalized('apps/rulz-studio/src/main/rulzEvents.ts')
-    const b = await normalized('apps/rulz-model-merger/src/main/rulzEvents.ts')
-    expect(a.length).toBeGreaterThan(500)
-    expect(b).toBe(a)
+  it('has the same TypeScript module in all three apps', async () => {
+    const files = [
+      'apps/rulz-studio/src/main/rulzEvents.ts',
+      'apps/rulz-model-merger/src/main/rulzEvents.ts',
+      'apps/rulz-video-upscaler/src/main/rulzEvents.ts'
+    ]
+    const [first, ...rest] = await Promise.all(files.map(normalized))
+    expect(first.length).toBeGreaterThan(500)
+    for (const other of rest) expect(other).toBe(first)
   })
 
-  it('knows the six writing apps by their catalog ids', () => {
-    expect([...JOB_APPS].sort()).toEqual(['llm-trainer', 'model-merger', 'music-trainer', 'rulz-studio', 'rulz-trainer', 'training-captioner'])
+  it('knows the seven writing apps by their catalog ids', () => {
+    expect([...JOB_APPS].sort()).toEqual([
+      'llm-trainer', 'model-merger', 'music-trainer', 'rulz-studio', 'rulz-trainer', 'rulz-video-upscaler', 'training-captioner'
+    ])
   })
 })
 

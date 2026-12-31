@@ -12,7 +12,7 @@ export const CATEGORIES: { name: string; blurb: string }[] = [
   { name: 'Datasets', blurb: 'Caption and clean up training images' },
   { name: 'Models', blurb: 'Find, check, share and shrink your model files' },
   { name: 'Images', blurb: 'Collect, sort, compare and lay out pictures' },
-  { name: 'Video', blurb: 'Cut and repair clips' },
+  { name: 'Video', blurb: 'Cut and repair clips, and make them bigger and sharper' },
   { name: 'LLM', blurb: 'Run local language models and build apps with them' },
   { name: 'ComfyUI', blurb: 'Start and manage your ComfyUI servers' },
   { name: 'Files', blurb: 'Browse and tidy the files on your PC' }
@@ -526,6 +526,45 @@ export const CATALOG: CatalogApp[] = [
     folderName: 'RulZ Clip Extractor',
     highlights: ['Frame-accurate', 'Lossless cuts', 'NVENC export', 'Crop & colour match', 'Distortion repair'],
     keywords: ['trim', 'cut', 'cutter', 'editor', 'ffmpeg', 'crop']
+  },
+  {
+    id: 'rulz-video-upscaler',
+    name: 'RulZ Video Upscaler',
+    tagline: 'Makes videos and pictures bigger and sharper on your NVIDIA card',
+    description:
+      'Open a clip or a picture, pick Full HD or 2K, and an AI model on your own graphics card redraws it with finer ' +
+      'detail. Draw boxes around faces, signs or objects to give them extra care, each with its own words and photo; a ' +
+      'box can follow its subject. Hard cuts are found, so every shot is done on its own, and you can leave shots out. ' +
+      'Afterwards you compare before and after on one timeline. Finished parts are kept, so a second start only renders ' +
+      'what changed, and your source file is never replaced. A mode that turns a normal clip into HDR10 is experimental. ' +
+      'The rendering is done by WanGP with the LTX-2.5 model: the app sets WanGP up for you, or uses the one you have.',
+    category: 'Video',
+    repo: SUITE_REPO,
+    path: 'apps/rulz-video-upscaler',
+    tagPrefix: 'rulz-video-upscaler-v',
+    branch: 'main',
+    install: {
+      kind: 'installer',
+      asset: '^RulZ-Video-Upscaler-Setup-[\\d.]+\\.exe$',
+      uninstallName: 'RulZ Video Upscaler',
+      shortcutName: 'RulZ Video Upscaler'
+    },
+    launch: { target: 'RulZ Video Upscaler.exe' },
+    requirements: [{ id: 'nvidia', note: 'NVIDIA RTX card with driver 580 or newer' }],
+    folderName: 'RulZ Video Upscaler',
+    gpuHeavy: true,
+    longJob: true,
+    notes: [
+      'Scenery and slow things gain the most. Small faces that move fast are only enlarged, as the model gets them wrong.',
+      'Tested on one clip, at Full HD, on an RTX 4060 Ti with 16 GB. About 45 GB of main memory were in use. 2K, HDR, still pictures and PCs with 32 GB or less were not tried yet.',
+      'The app itself is small. The engine is set up from inside it: about 10 GB for WanGP and its Python, in a folder you pick.',
+      'About 43 GB of models are downloaded at the first render, only after you agreed to their license in the app. The first HDR render downloads 1.3 GB more.',
+      'You already have WanGP? Pick its folder in the app: it installs and updates nothing there, and finds the models you have.',
+      'WanGP and the LTX-2.5 models have licenses of their own. Companies with $10 million or more yearly revenue need a paid license for the models.',
+      'Installs with its own setup program (silently), and can be removed from Windows Settings too. The engine folder stays until you delete it.'
+    ],
+    highlights: ['Full HD or 2K', 'Boxes for faces and objects', 'Shot by shot', 'Before and after compare', 'Finished parts are kept'],
+    keywords: ['upscale', 'upscaler', 'upscaling', 'enhance', 'sharpen', 'restore', 'super resolution', 'resolution', '2k', 'hdr', 'ltx', 'wangp']
   },
   {
     id: 'rulz-image-crawler',

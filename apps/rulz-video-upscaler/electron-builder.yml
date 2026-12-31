@@ -1,0 +1,40 @@
+appId: com.rulz.videoupscaler
+productName: RulZ Video Upscaler
+directories:
+  buildResources: build
+  output: dist
+files:
+  - out/**
+  - package.json
+  - '!**/*.map'
+extraResources:
+  - from: build/icon.ico
+    to: icon.ico
+  # The engine runs in WanGP's own Python, so its files stay plain files beside the app.
+  - from: engine
+    to: engine
+    filter:
+      - '**/*'
+      - '!tests/**'
+      # Only makes the lists beside it.
+      - '!setup/make_lock.py'
+      - '!**/__pycache__/**'
+      - '!**/*.pyc'
+  - from: LICENSE
+    to: LICENSE.txt
+  - from: THIRD_PARTY_NOTICES.md
+    to: THIRD_PARTY_NOTICES.md
+win:
+  icon: build/icon.ico
+  target:
+    - target: nsis
+      arch: [x64]
+  artifactName: RulZ-Video-Upscaler-Setup-${version}.${ext}
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  shortcutName: RulZ Video Upscaler
+  uninstallDisplayName: RulZ Video Upscaler
+npmRebuild: false

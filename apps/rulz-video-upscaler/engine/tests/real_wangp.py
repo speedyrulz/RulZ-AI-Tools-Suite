@@ -1,0 +1,273 @@
+"""Whole jobs through the real WanGP, on a PC without a graphics card. Not part of the normal tests: it needs an installed WanGP
+with its Python (.github/workflows/video-upscaler-engine.yml makes one).
+
+    <WanGP's python> engine/tests/real_wangp.py --wangp <folder> --work <empty folder> [--card 40] [names of the jobs]
+
+Only two things are not real: the answers about the graphics card, and `LTX2.generate`, which enlarges the clip WanGP hands it
+the way the model lays out its windows. Everything else is: our patches, WanGP's checks of the recipes, how it cuts a long
+clip into windows, its files, its progress and its stop. Every frame carries its number, so a lost or doubled one is seen.
+Run it before WanGP's version in setup/wangp.json changes."""
+import argparse
+import faulthandler
+import os
+import sys
+import threading
+import time
+import traceback
+from pathlib import Path
+from types import SimpleNamespace
+
+os.environ["CUDA_VISIBLE_DEVICES"] = "-1"
+faulthandler.enable()
+HERE = Path(__file__).resolve().parent
+sys.path[:0] = [str(HERE.parent), str(HERE)]
+
+import numpy as np  # noqa: E402
+import torch  # noqa: E402
+
+from pictures import make_video, number_of, scene  # noqa: E402
+from upscaler import media, wangp  # noqa: E402
+from upscaler.job import Job  # noqa: E402
+from upscaler.refine import ltx_tiled, recipes  # noqa: E402
+from upscaler.work import Work  # noqa: E402
+
+
+CARDS = {"20": (7, 5), "30": (8, 6), "40": (8, 9), "50": (12, 0)}
+
+
+def pretend_a_card(kind, gb=24):
+    """WanGP asks the card for its size and kind while it is imported."""
+    major, minor = CARDS[kind]
+    card = SimpleNamespace(name=f"Pretended RTX {kind}", major=major, minor=minor, total_memory=gb * 1024 ** 3, multi_processor_count=128)
+    cuda, none = torch.cuda, (lambda *args, **kwargs: None)
+
+    def no_card():
+        """WanGP's parts test themselves on the card and go on without it when that fails. On a Windows without NVIDIA's driver
+        PyTorch crashes here instead of saying so."""
+        raise RuntimeError("There is no graphics card in this PC")
+    cuda._lazy_init = no_card
+    cuda.get_device_capability = lambda *args, **kwargs: (major, minor)
+    cuda.get_device_properties = lambda *args, **kwargs: card
+    cuda.get_device_name = lambda *args, **kwargs: card.name
+    cuda.mem_get_info = lambda *args, **kwargs: (gb * 1024 ** 3, gb * 1024 ** 3)
+    cuda.is_bf16_supported = lambda *args, **kwargs: True
+    cuda.memory_reserved = cuda.memory_allocated = cuda.max_memory_allocated = lambda *args, **kwargs: 0
+    cuda.empty_cache = cuda.synchronize = cuda.ipc_collect = cuda.reset_peak_memory_stats = none
+
+
+calls = []  # what WanGP asked the model for
+
+
+def whole(video):
+    return video if video.dtype == torch.uint8 else ((video.float() + 1) * 127.5).round().clamp(0, 255).to(torch.uint8)
+
+
+def generate(self, **asked):
+    """In place of the model. A later window starts with the last frames of the one before; the control clip it gets leaves
+    these out, all but one."""
+    frames, height, width, before = asked["frame_num"], asked["height"], asked["width"], asked["prefix_frames_count"]
+    guide = whole(asked["input_frames"])
+    calls.append({"frames": frames, "size": (width, height), "before": before, "fps": asked["fps"], "phases": asked["guide_phases"],
+                  "trust": asked["denoising_strength"], "words": asked["input_prompt"], "how": dict(ltx_tiled.own_job),
+                  "loras": [os.path.basename(name) for name in asked["loras_selected"]]})
+    out = torch.empty((3, frames, height, width), dtype=torch.uint8)
+    if before:
+        out[:, :before] = whole(asked["input_video"])[:, -before:]
+    for index in range(before, frames):
+        place = index - max(before - 1, 0)
+        assert place < guide.shape[1], f"frame {index} of {frames} has no picture in the control clip of {guide.shape[1]}"
+        out[:, index] = torch.nn.functional.interpolate(guide[:, place][None].float(), size=(height, width), mode="nearest")[0].to(torch.uint8)
+    asked["callback"](-1, None, True, override_num_inference_steps=8, pass_no=1)
+    for step in range(8):
+        if self._interrupt:
+            return None
+        time.sleep(0.05)
+        asked["callback"](step, None, False, pass_no=1)
+    if "&" in asked["video_prompt_type"]:
+        return {"x": ((out.float() / 255) ** 2.2).half(), "audio": None, "audio_sampling_rate": 48000, "hdr": True, "hdr_format": "linear_srgb",
+                "hdr_transform": "acescct"}
+    return {"x": out, "audio": np.zeros((int(frames / asked["fps"] * 48000), 2), np.float32), "audio_sampling_rate": 48000}
+
+
+def without_the_model(link):
+    """Load WanGP as the engine does, with `generate` in the model's place."""
+    patch = ltx_tiled.apply_patches
+
+    def patches():
+        from models.ltx2 import ltx2
+        ltx2.LTX2.generate = generate
+        patch()
+    ltx_tiled.apply_patches = patches
+    assert link.load() == wangp.TESTED, f"this is WanGP {link.version}, the engine was made for {wangp.TESTED}"
+    import wgp
+    from models.ltx2.ltx2 import LTX2
+
+    class Network(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.layer, self._loras_adapters, self._loras_errors, self.cache = torch.nn.Linear(1, 1), {}, [], None
+
+    class Offload:
+        tiny_vae = None
+
+        def __getattr__(self, name):
+            if name.startswith("__"):
+                raise AttributeError(name)
+            return lambda *args, **kwargs: 0
+
+    def load_models(model_type, *args, **kwargs):
+        model, network = LTX2.__new__(LTX2), Network()
+        model.__dict__.update(model=network, model_def=wgp.get_model_def(model_type), _interrupt=False, spatial_upsampler=object(), vae=None,
+                              get_trans_lora=lambda: (network, None))
+        wgp.transformer_type = model_type
+        return model, Offload()
+    wgp.load_models = load_models
+    wgp.offload.load_loras_into_model = wgp.offload.unload_loras_from_model = wgp.offload.activate_loras = lambda *args, **kwargs: None
+    exist = wgp.check_loras_exist
+
+    def loras_exist(model_type, loras, *args, **kwargs):
+        """No download: an empty file in the place of each."""
+        for name in loras:
+            file = Path(wgp.get_lora_local_path(wgp.get_lora_dir(model_type), name))
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.touch()
+        return exist(model_type, loras, *args, **kwargs)
+    wgp.check_loras_exist = loras_exist
+
+
+class Bench:
+    def __init__(self, folder, link, work):
+        self.folder, self.link, self.work = folder, link, work
+
+    def video(self, name, scenes, **facts):
+        file = self.folder / "clips" / f"{name}.mp4"
+        file.parent.mkdir(parents=True, exist_ok=True)
+        return str(file) if file.is_file() else make_video(file, scenes, **{"width": 640, "height": 360, **facts})
+
+    def run(self, source, stop=False, **facts):
+        calls.clear()
+        events = []
+        job = Job({"source": source, "mode": "upscale", "speed": "fast", "size": "fullhd", "how": "one", "cuts": [0], "skipped": [],
+                   "output": str(self.folder / "results"), "boxes": [], **facts}, self.work, self.link, events.append)
+        if stop:
+            def later():
+                while not calls:
+                    time.sleep(0.02)
+                job.stop()
+            threading.Thread(target=later, daemon=True).start()
+        job.run()
+        progress = [event["progress"] for event in events]
+        assert progress == sorted(progress), "the bar went back"
+        return events[-1]
+
+    def done(self, source, **facts):
+        end = self.run(source, **facts)
+        assert end["state"] == "done", end["error"]
+        return end["result"]
+
+    def exact(self, source, **facts):
+        """Every frame once and in order, the speed and the sound of the source."""
+        made, clip = media.probe(self.done(source, **facts)["files"][0]), media.probe(source)
+        numbers = [number_of(frame) for frame in media.frames_of(made)]
+        assert numbers == list(range(clip.frames)), numbers
+        assert abs(made.fps - clip.fps) < 0.01 and made.audio, made
+        return made
+
+
+BOX = {"id": "a", "name": "Face", "text": "a {seed} face", "photo": None, "size": 0.4, "trust": 0.8, "moves": False, "keys": {"0": [320, 200]}}
+
+
+def one_shot(bench):
+    made = bench.exact(bench.video("one", (45,), fps=30))
+    assert (made.width, made.height) == (1920, 1088)
+    assert calls[0]["phases"] == 1 and calls[0]["fps"] == 30 and calls[0]["how"]["tiles"] == "quality" and calls[0]["how"]["from_video"]
+
+
+def two_k_with_a_box(bench):
+    photo = media.save_image(scene(5, 1, 200, 200), bench.folder / "clips" / "face.png")
+    made = bench.exact(bench.video("one", (45,), fps=30), speed="full", size="2k", boxes=[{**BOX, "photo": photo}])
+    assert (made.width, made.height) == (2048, 1152)
+    room, area = calls
+    assert room["phases"] == 1 and room["how"]["tiles"] == "quality" and not room["how"]["from_video"]
+    assert area["size"] == (1024, 576) and area["trust"] == 0.8 and area["words"].startswith("a (seed) face") and area["how"]["reference"]
+
+
+def other_speeds(bench):
+    for fps in (60, 24000 / 1001, 12):
+        bench.exact(bench.video(f"speed{round(fps)}", (40,), fps=fps))
+
+
+def shots(bench):
+    bench.exact(bench.video("shots", (30, 45, 20), fps=25), cuts=[0, 30, 75], skipped=[30])
+    assert [call["frames"] for call in calls] == [41, 33]
+
+
+def upright(bench):
+    made = bench.exact(bench.video("tall", (20,), width=360, height=640))
+    assert (made.width, made.height) == (1088, 1920)
+
+
+def a_picture(bench):
+    picture = media.save_image(scene(5, 99, 900, 700), bench.folder / "clips" / "picture.png")
+    result = bench.done(picture, boxes=[{**BOX, "keys": {"0": [450, 350]}}])
+    assert number_of(media.read_image(result["files"][0])) == 99 and result["kind"] == "image"
+
+
+def two_windows(bench):
+    """Longer than the model takes at once: WanGP makes it in two passes that share 17 frames."""
+    sizes, recipes.SIZES["fullhd"] = recipes.SIZES["fullhd"], (1024, 576)
+    try:
+        bench.exact(bench.video("long", (520,), fps=30, width=320, height=180))
+    finally:
+        recipes.SIZES["fullhd"] = sizes
+    assert [call["before"] for call in calls] == [0, recipes.OVERLAP]
+
+
+def hdr(bench):
+    source = bench.video("one", (45,), fps=30)
+    made = media.probe(bench.done(source, mode="hdr")["files"][0])
+    assert made.hdr and made.audio and made.frames == 45 and made.fps == 30 and any("sdr-to-hdr" in name for name in calls[0]["loras"])
+
+
+def stop(bench):
+    assert bench.run(bench.video("stopped", (45,), fps=30), stop=True)["state"] == "stopped"
+    bench.exact(bench.video("stopped", (45,), fps=30))  # and it works again after that
+
+
+JOBS = {job.__name__: job for job in (one_shot, two_k_with_a_box, other_speeds, shots, upright, a_picture, two_windows, hdr, stop)}
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--wangp", required=True)
+    parser.add_argument("--work", required=True)
+    parser.add_argument("--card", choices=CARDS, default="40", help="the kind of card to pretend")
+    parser.add_argument("jobs", nargs="*", choices=[[], *JOBS])
+    asked = parser.parse_args()
+    pretend_a_card(asked.card)
+    folder = Path(asked.work).resolve()
+    work = Work(folder / "work")
+    media.use_wangp(asked.wangp)
+    link = wangp.Wangp(asked.wangp, folder / "config", folder / "models", folder / "loras", [], work.path("wangp"))
+    without_the_model(link)
+    missing, only_hdr = link.missing_models()
+    failed = [] if len(missing) > 5 and [name for name, size in only_hdr] == [os.path.basename(link.wgp.get_model_def(recipes.MODEL)["ltx2_lora_hdr"])] else ["missing_models"]
+    print(f"{len(missing)} model files would be downloaded, and for HDR {only_hdr}")
+    bench = Bench(folder, link, work)
+    for name in asked.jobs or JOBS:
+        began = time.monotonic()
+        try:
+            JOBS[name](bench)
+            print(f"PASSED {name} in {time.monotonic() - began:.0f} s", flush=True)
+        except Exception:
+            traceback.print_exc()
+            failed.append(name)
+            print(f"FAILED {name}", flush=True)
+    assert link.held and not link.release()
+    if failed:
+        sys.exit(f"Failed: {', '.join(failed)}")
+    print("All jobs passed")
+
+
+if __name__ == "__main__":
+    main()

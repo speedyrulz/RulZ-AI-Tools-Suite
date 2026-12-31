@@ -799,6 +799,8 @@ def test_after_a_restart(tab, monkeypatch, sent):
         left = []
 
         def killed():
+            if not sent:  # nothing waits for the note yet, the store's thread writes it a moment later
+                page.store.flush()
             left.append((platform_utils.config_dir() / 'transfers.json').read_bytes())
         page.fake.instead['batch' if sent else 'tree'] = killed
         await page.go()

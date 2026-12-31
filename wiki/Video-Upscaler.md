@@ -1,0 +1,179 @@
+# RulZ Video Upscaler
+
+A Windows app that makes videos and pictures bigger and sharper on your own NVIDIA card. Open a clip, pick what to do,
+press Start, then compare before and after. Nothing is uploaded: the work is done on your PC.
+
+**What to expect:** it was tested with real renders on one clip and one card, an RTX 4060 Ti with 16 GB. Scenery and things that
+move slowly came out a little crisper than with plain enlarging. The gain is modest, and the real Full HD version of that clip still
+looked clearly better. Small faces that move fast gained nothing: the model redraws them wrong, so the app keeps your clip there and
+they are only enlarged. HDR, 2K and still pictures were not tried on a card yet.
+
+![A clip with a box around a subject, the choices beside it and the shots below](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/catalog/rulz-video-upscaler/screenshots/01-upscale.png)
+
+## Recent versions
+
+- **0.1.0**: the first version. Upscales a clip or a picture to Full HD or 2K, with boxes for faces and objects, a mode that
+  redraws only the boxes, and an experimental HDR mode. It keeps your clip where the model gets it wrong, finds hard cuts, keeps finished parts, compares before and after,
+  and sets up its engine itself or uses the WanGP you have (`RulZ-Video-Upscaler-Setup-0.1.0.exe`).
+
+## What you need
+
+| | |
+| --- | --- |
+| Windows | 10 or 11, 64-bit |
+| Graphics card | NVIDIA RTX with driver 580 or newer. Tested on an RTX 4060 Ti with 16 GB, where a Full HD render left more than half of it free |
+| Main memory | About 45 GB were in use on the test PC during a render. PCs with 32 GB or less were not tried |
+| Free disk space | About 55 GB: about 10 GB for WanGP and its Python, about 43 GB for the models |
+| Internet | For the setup only |
+
+## Install
+
+1. Open the launcher, pick **RulZ Video Upscaler** under **Video** and press **Install**. Updates come the same way.
+2. Or download `RulZ-Video-Upscaler-Setup-<version>.exe` from the
+   [Releases page](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/releases) (tag `rulz-video-upscaler-v<version>`) and run
+   it. You can choose the folder, and it can be removed from Windows Settings.
+
+## First start
+
+1. **Set up the engine.** The rendering is done by [WanGP](https://github.com/deepbeepmeep/Wan2GP), a free program by
+   DeepBeepMeep. You read and accept its license, then choose:
+   - **The app installs its own** (default): one fixed WanGP version goes into a folder you pick, with a Python of its own.
+     Nothing else on your PC is changed.
+   - **You use the WanGP you have:** pick its folder. The app installs, updates and changes nothing there, and finds the
+     models you have.
+2. **Open a video or a picture**, or drop one on the window.
+3. **Press Start.** The first time, you read and accept the license of the LTX-2.5 models, and WanGP then downloads them,
+   about 43 GB. Later renders start without that. The first HDR render downloads 1.3 GB more.
+
+![The engine page with the graphics card, the engine and the models](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/catalog/rulz-video-upscaler/screenshots/03-engine.png)
+
+## What it does
+
+- **Upscale:** the whole picture is redrawn with finer detail at Full HD (1920 x 1088) or 2K (2048 x 1152). A clip with
+  another shape keeps its shape and gets about the same number of pixels. A file that is bigger than that comes out smaller.
+- **Refine objects:** only what is inside your boxes is redrawn. The rest of the picture and its size stay as they are.
+- **HDR (experimental):** turns a normal video into HDR10. It always takes the whole video, 17 to 2993 frames, without boxes
+  and shots.
+- **Fast or Full:** Fast starts from your clip and does the last 3 of the model's 8 steps, so it stays closest to what is
+  there. Full does all 8 steps, redraws more and takes 2 to 3 times as long. Boxes always get all 8 steps. On the RTX 4060 Ti, 78
+  frames from 854 x 480 to Full HD with one box took about 10 minutes with Fast and 20 with Full.
+- **Stay true to the clip:** on from the start. The larger shapes, the light and the colours always come from your clip, and
+  where the model's picture does not match it, such as a small face that moves fast, your clip is shown there, enlarged. The app says
+  how much that was. Switching it off needs no new render: try that when a box is meant to change something, or when your clip
+  is strongly compressed, or large but soft.
+- **Compare:** before and after with a wipe line or side by side, with zoom and one timeline for both.
+- **Pictures** work the same way and come out as a PNG.
+
+![Before and after with the wipe line](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/catalog/rulz-video-upscaler/screenshots/02-compare.png)
+
+<sub>The screenshots show a small clip drawn for them, and a made-up PC. The sharper side was drawn too: it is not a result of the
+model.</sub>
+
+<details>
+<summary>Boxes: extra care for faces, signs and objects</summary>
+
+A box is cut out of the picture, enlarged, refined on its own and laid back with a soft edge.
+
+- **Name, words and photo:** say in a few words what is in the box, and add a photo of it if you have one. They only touch
+  what is inside the box.
+- **Size:** keep the box snug around its subject. It always has the shape 16:9.
+- **Follows it:** place the box on a few frames and it glides between them.
+- **How closely it keeps to the video:** lower follows your words and photo more, and can also change a face more.
+  Switch off **Stay true to the clip** to see such changes.
+
+</details>
+
+<details>
+<summary>Shots: each one is rendered on its own</summary>
+
+- Hard cuts are found when you open a clip. You can add a cut, take one away, or leave a shot out. A shot you leave out is
+  only enlarged.
+- All shots are joined again with the original sound, or each one becomes a file of its own.
+- A shot has at least 17 frames.
+- When a shot is too long for your graphics memory, cut it in two or choose Full HD.
+
+</details>
+
+<details>
+<summary>Speed and sound: they stay as they were</summary>
+
+- The result has every frame, the speed and the sound of the original. The app works out the speed from the pictures
+  themselves, because DVDs, GIFs and recordings made by a browser often name a wrong one.
+- When the frame rate changes along the way, as in phone videos in dim light or recordings of a screen, the result has a
+  steady one and everything stays with its sound.
+- Interlaced video from tapes, DVDs and camcorders gets whole pictures first.
+- Recordings that are made of several parts, as from a TV or a camcorder, are read as one.
+- A sound track that cannot be read is left out, and the app says so. The second track of new iPhones (Spatial Audio) is one.
+  Sound with very many channels gets fewer, which the app says too.
+
+</details>
+
+<details>
+<summary>Keys</summary>
+
+| Key | What it does |
+| --- | --- |
+| O or Ctrl+O | Open a video or a picture |
+| Ctrl+Enter | Start |
+| Space | Play and pause |
+| Left, Right | One frame back or forward, with Shift 10 frames |
+| B | Add a box: click on the thing, or press Enter for one in the middle |
+| Arrows, with a box chosen | Move the box, with Shift further |
+| Delete | Remove the chosen box |
+| Esc | Choose no box |
+| C | Cut here: the frame you see starts a new shot |
+| Ctrl+Z, Ctrl+Y | Undo, redo |
+
+In the comparison:
+
+| Key | What it does |
+| --- | --- |
+| Space | Play and pause both |
+| Left, Right | One frame back or forward, with Shift 10 frames |
+| + and - | Zoom in and out |
+| 0 | The whole picture |
+| Ctrl+Arrows | Move the zoomed picture |
+| Esc | The whole picture, then back to the results |
+
+</details>
+
+<details>
+<summary>How your files are kept safe</summary>
+
+- The source file is never changed or replaced. Results get a new name, and nothing is overwritten.
+- Finished parts are kept. After a stop or a crash, only what is missing or changed is rendered. The app shows how much space
+  the parts take and removes them when you ask.
+- An update of the app does not touch your settings, the engine or the models. When you remove the app, delete the engine
+  folder yourself to get its space back.
+
+</details>
+
+## What it cannot do yet
+
+- Full HD and 2K are the only sizes. There is no 4K.
+- It uses one graphics card at a time.
+- Small faces that move fast do not get better, they are only enlarged.
+- HDR is experimental and for videos only.
+- The TaoMate engine for shots with a lot of movement, DLSS, Real skin and Fast HDR were left out. The
+  [README](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/blob/main/apps/rulz-video-upscaler/README.md#what-it-cannot-do-yet)
+  says why.
+
+## Licenses and credits
+
+- The app is open source under the MIT License. Its engine comes from the Morpho part of
+  [crisalida-studio](https://github.com/Arturogpj/crisalida-studio) by Crisálida Pictures (MIT License).
+- WanGP is under the [WanGP Community License 2.0](https://github.com/deepbeepmeep/Wan2GP/blob/main/LICENSE.txt). If you sell
+  a result itself, name WanGP, for example "Made with WanGP".
+- The LTX-2.5 models by Lightricks are under the
+  [LTX-2.x Community License](https://github.com/Lightricks/LTX-2/blob/main/LICENSE-2_x): free for people and for companies
+  with less than $10 million yearly revenue. Say that your results are made with AI, and make no pictures of real people
+  without their consent.
+- WanGP and the models are not part of the app. They are downloaded to your PC after you accepted their licenses. Neither
+  their makers nor Crisálida Pictures made this app or endorse it.
+
+## Run it from source
+
+With Node.js 22 or newer: `install.bat` once, then `run.bat` (or `run.bat dev` for hot reload). The code is in
+[`apps/rulz-video-upscaler`](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/tree/main/apps/rulz-video-upscaler), and its
+[design](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/blob/main/apps/rulz-video-upscaler/docs/design.md) is written down
+there.

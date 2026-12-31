@@ -33,6 +33,8 @@ function pythonReason(run) {
   }
   if (/^(.*\.)?salad_trial(\.py)?$/.test(run.module ?? file)) return run.args.some((a) => /^--s/.test(a)) ? SALAD : '' // (argparse takes --spend cut short)
   if (/(^|\/)(spikes\/gpu\/[^/]+|scripts\/bench\w*)\.py$/.test(path)) return RUN
+  // Video Upscaler's engine. Without a WanGP folder it can only look at videos.
+  if (file === 'service.py' && run.args.some((a) => /^--wangp(=|$)/.test(a))) return RUN
   // rulztrainer/train.py is the module rulztrainer.train
   const module = run.module ?? path.replace(/\.py$/, '').split('/').slice(-2).join('.')
   const uses = Object.hasOwn(MODULES, module) && MODULES[module]

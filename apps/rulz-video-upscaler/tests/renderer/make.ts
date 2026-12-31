@@ -1,0 +1,72 @@
+// Things the tests start from: a video, a project, the app's state and an Api that writes down what it was asked.
+import type { Answer, Api, AppState, Box, EngineState, Job, OpenSource, Project, Result, SourceInfo } from '@shared/types'
+
+export const info = (more: Partial<SourceInfo> = {}): SourceInfo => ({
+  path: 'C:\\Videos\\clip.mp4', name: 'clip.mp4', kind: 'video', width: 1280, height: 720, frames: 144, fps: 24, start: 0, seconds: 6, counted: true, audio: true, hdr: false, playable: true, bytes: 2e6, stamp: 'clip-1', ...more
+})
+
+export const picture = (more: Partial<SourceInfo> = {}): SourceInfo => info({ name: 'photo.png', kind: 'image', frames: 1, fps: 0, seconds: 0, audio: false, stamp: 'photo-1', ...more })
+
+export const project = (more: Partial<Project> = {}): Project => ({ stamp: 'clip-1', clock: { frames: 144, fps: 24, start: 0, counted: true }, mode: 'upscale', speed: 'fast', size: 'fullhd', how: 'one', faithful: true, cuts: [0, 60, 108], skipped: [], boxes: [], ...more })
+
+export const box = (more: Partial<Box> = {}): Box => ({ id: 'b1', name: 'Boat', text: '', photo: null, size: 0.25, trust: 1, moves: false, keys: { '0': [640, 360] }, ...more })
+
+export const engine = (more: Partial<EngineState> = {}): EngineState => ({
+  status: 'ready', source: 'app', folder: 'C:\\Engine\\wangp', version: '25.0', tested: true, problem: null, checks: [], gpus: [], install: null, outcome: null, models: 'ready', modelsMissing: [], hdrMissing: [], running: false,
+  busy: null, held: false, partsBytes: null, updateReady: false, ...more
+})
+
+export const source = (more: Partial<OpenSource> = {}): OpenSource => ({ info: info(), url: 'upscaler://clip', preview: 'none', looking: false, project: project(), revision: 1, ...more })
+
+export const job = (more: Partial<Job> = {}): Job => ({
+  id: 'j1', state: 'running', stage: 'Rendering', detail: '', progress: 0.5, elapsed: 60, left: null, part: null, shot: null, download: null, kept: 0, error: null, sourceName: 'clip.mp4', sourceStamp: 'clip-1',
+  mode: 'upscale', resultId: null, note: null, ...more
+})
+
+export const result = (more: Partial<Result> = {}): Result => ({
+  id: 'r1', name: 'clip_fullhd.mp4', kind: 'video', mode: 'upscale', speed: 'fast', size: 'fullhd', width: 1920, height: 1088, hdr: false, faithful: true, fps: 24, created: 0, seconds: 60,
+  files: [{ name: 'clip_fullhd.mp4', path: 'C:\\Videos\\clip_fullhd.mp4', url: 'upscaler://r1', exists: true }], before: { name: 'clip.mp4', url: 'upscaler://clip', exists: true }, spots: [], thumb: null, note: null, ...more
+})
+
+export const app = (more: Partial<AppState> = {}): AppState => ({
+  seq: 1, version: '0.1.0', opening: null, source: source(), job: null, results: [], engine: engine(),
+  settings: { theme: 'dark', outputDir: 'C:\\Videos', engineDir: 'C:\\Engine', engineSource: 'app', ownWangp: null, extraModels: null, gpu: null, keepLoaded: 5, licences: { ltx: '2026-11-11', wangp: '2.0' } }, ...more
+})
+
+export interface FakeApi {
+  api: Api
+  /** Every call in order: its name and what came with it. */
+  calls: [string, ...unknown[]][]
+  names(): string[]
+  /** What a call answers. Without an entry it answers that it worked. */
+  answers: Record<string, () => Promise<Answer<unknown>>>
+  /** Sends a state as main does. */
+  push(state: AppState): void
+}
+
+export function fakeApi(first: AppState): FakeApi {
+  let state = first
+  const listeners = new Set<(s: AppState) => void>()
+  const calls: FakeApi['calls'] = []
+  const answers: FakeApi['answers'] = {}
+  const own = {
+    state: () => Promise.resolve(state),
+    onState: (listener: (s: AppState) => void) => {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    }
+  }
+  const api = new Proxy(own as unknown as Api, {
+    get: (target, name: string) =>
+      name in target ? target[name as keyof Api] : (...args: unknown[]) => {
+        calls.push([name, ...args])
+        return answers[name]?.() ?? Promise.resolve({ ok: true, value: name === 'thumbs' ? (args[0] as number[]).map((f) => `t${f}`) : null })
+      }
+  })
+  return { api, calls, answers, names: () => calls.map((c) => c[0]), push: (s) => { state = s; listeners.forEach((l) => l(s)) } }
+}
+
+/** Lets everything that waits for an answer go on. */
+export const settle = async (): Promise<void> => {
+  for (let i = 0; i < 12; i++) await Promise.resolve()
+}

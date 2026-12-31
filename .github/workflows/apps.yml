@@ -38,6 +38,7 @@ on:
       - 'model-merger-v*'
       - 'rulz-studio-v*'
       - 'file-manager-v*'
+      - 'rulz-video-upscaler-v*'
       - 'coding-agent-android-v*'
       - 'writer-android-v*'
       - 'studio-android-v*'
@@ -136,6 +137,7 @@ jobs:
             [model-merger]=rulz-model-merger
             [rulz-studio]=rulz-studio
             [file-manager]=rulz-file-manager
+            [rulz-video-upscaler]=rulz-video-upscaler
             [coding-agent-android]=rulz-coding-agent-android
             [writer-android]=rulz-writer-android
             [studio-android]=rulz-studio-android
@@ -761,6 +763,7 @@ jobs:
             'model-merger'       = @{ dir = 'rulz-model-merger'; name = 'RulZ Model Merger'; kind = 'electron' }
             'rulz-studio'        = @{ dir = 'rulz-studio'; name = 'RulZ Render'; kind = 'electron' }
             'file-manager'       = @{ dir = 'rulz-file-manager'; name = 'RulZ File Manager'; kind = 'electron' }
+            'rulz-video-upscaler' = @{ dir = 'rulz-video-upscaler'; name = 'RulZ Video Upscaler'; kind = 'electron' }
             'coding-agent-android' = @{ dir = 'rulz-coding-agent-android'; name = 'RulZ Coding Agent for Android'; kind = 'android' }
             'writer-android'     = @{ dir = 'rulz-writer-android'; name = 'RulZ Writer for Android'; kind = 'android' }
             'studio-android'     = @{ dir = 'rulz-studio-android'; name = 'RulZ Render for Android'; kind = 'android' }
@@ -794,7 +797,7 @@ jobs:
             'quantization-optimizer' { (Select-String -Path "$env:DIR/mqo/__init__.py" -Pattern '__version__\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value }
             'comfyui-android-remote' { (Select-String -Path "$env:DIR/app/build.gradle.kts" -Pattern 'versionName\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value }
             'comfyui-launcher' { (Select-String -Path "$env:DIR/rulz_comfy_launcher/__init__.py" -Pattern '__version__\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value }
-            { $_ -in 'llm-suite', 'coding-agent', 'coding-agent-android', 'writer-android', 'studio-android', 'model-merger', 'rulz-studio', 'file-manager' } { (Get-Content "$env:DIR/package.json" -Raw | ConvertFrom-Json).version }
+            { $_ -in 'llm-suite', 'coding-agent', 'coding-agent-android', 'writer-android', 'studio-android', 'model-merger', 'rulz-video-upscaler', 'rulz-studio', 'file-manager' } { (Get-Content "$env:DIR/package.json" -Raw | ConvertFrom-Json).version }
             default { '' }   # source apps are released from the branch; the tag is the version
           }
           # The phone shows versionName; package.json and build.gradle must agree.
@@ -816,6 +819,22 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: ${{ env.DIR }}/package-lock.json
+      # Video Upscaler's engine is Python and runs in WanGP's own Python 3.11. Its tests need neither WanGP nor PyTorch, use
+      # made-up clips and download no model. No pytest cache: the setup program takes the whole engine folder.
+      - if: env.APP == 'rulz-video-upscaler' && env.TESTED_BEFORE != 'true'
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - if: env.APP == 'rulz-video-upscaler' && env.TESTED_BEFORE != 'true'
+        name: Run the Video Upscaler engine tests
+        working-directory: ${{ env.DIR }}
+        env:
+          CUDA_VISIBLE_DEVICES: '-1'
+        run: |
+          python -m pip install --quiet -r engine/tests/requirements.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m pytest -q -p no:cacheprovider engine/tests
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       # Every command's exit code is checked: a failed typecheck, test or build fails the job. The LLM Suite's tests
       # already ran in the llm-suite-tests shards (gate step at the top), so only the other Electron apps run them here.
       - if: env.KIND == 'electron'
