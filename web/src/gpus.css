@@ -165,6 +165,7 @@
 .sl-order { display: flex; flex-direction: column; gap: var(--space-2\.5); min-width: 0; }
 .sl-order .sd-h, .sl-order p { margin: 0; }
 .sl-gpus { max-height: 280px; overflow-y: auto; }
+.sl-go { display: flex; flex-direction: column; gap: var(--space-2); }
 .sl-size { margin: var(--space-2) 0; }
 .sl-order details > .gp-f + .gp-f { margin-top: var(--space-2\.5); }
 .sl-sent { display: flex; flex-direction: column; gap: var(--space-2\.5); }

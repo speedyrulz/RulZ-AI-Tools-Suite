@@ -17,6 +17,7 @@ sys.path.insert(0, str(REPO / "tests"))
 sys.path.insert(0, str(REPO / "scripts"))
 
 import demo_runs  # noqa: E402
+from test_rulz_salad_moves import MoveWorld  # noqa: E402
 from test_rulz_salad_send import SaladWorld, quick, tm, ts  # noqa: E402, F401
 from test_salad_routes import by_hand  # noqa: E402
 
@@ -29,10 +30,10 @@ BASE, HERE = "http://127.0.0.1:7870", ("127.0.0.1", 50000)
 class App:
     """The new UI over the demo's folder, with a SaladWorld as SaladCloud."""
 
-    def __init__(self, tmp_path, monkeypatch, on=True):
+    def __init__(self, tmp_path, monkeypatch, on=True, world=None):
         for k, v in demo_runs.env_for(tmp_path / "demo").items():
             monkeypatch.setenv(k, v)
-        self.w, root = SaladWorld(tmp_path), tmp_path / "demo"
+        self.w, root = world or SaladWorld(tmp_path), tmp_path / "demo"
         info = demo_runs.build(root)
         self.hooks = demo_runs.make_hooks(root, info, patch=monkeypatch, fleet=True)
         self.services = salad.Services(self.w.home, manager=self.w.mgr)
@@ -390,6 +391,142 @@ def test_run_again_takes_its_settings(a):
     a.ended()
     row = a.row()
     assert row["actions"] == {"again": True, "continue": False, "queue_again": True}
+
+
+# ---------------------------------------------------------------- SaladCloud takes its machine away
+
+
+@pytest.fixture
+def m(tmp_path, monkeypatch):
+    return App(tmp_path, monkeypatch, world=MoveWorld(tmp_path, monkeypatch))
+
+
+def saved():
+    return sorted(path.stem for path in history.history_dir().glob("vast-salad_*.json"))
+
+
+def test_a_run_whose_machine_was_taken_away_is_one_run_that_goes_on(m):
+    sid = m.w.trained()
+    first = m.row()
+    m.status(first["id"])
+    m.w.lose(7200)
+    m.w.until(lambda: m.w.view(sid)["between"])
+    row = m.row()  # (nobody has a machine for it now)
+    assert (row["id"], row["state"], row["step"]) == (first["id"], "running", 55) and row["remote"]["connection"] == "moving"
+    st = m.status(row["id"])
+    assert st["state"] == "running" and st["remote"]["connection"] == "moving" and "looks for another" in st["remote"]["note"]
+    assert st["status"]["step"] == 55 and st["remote"]["actions"]["stop"] is False
+    m.w.until(lambda: m.w.raw(sid)["turn"] == 2, limit=900)
+    m.services.keep_ended()
+    row = m.row()  # (its machine is there, and the files are on their way)
+    assert (row["id"], row["state"]) == (first["id"], "running") and row["remote"]["connection"] == "moving" and not saved()
+    st = m.status(row["id"])
+    assert "goes on from step 40" in st["remote"]["note"] and st["remote"]["error"] is None and st["status"]["step"] == 55
+    m.w.again(sid)
+    row = m.row()
+    assert row["id"] != first["id"] and row["started"] == first["started"] and row["remote"]["connection"] == "live"
+    assert f"${m.w.rental()['spent']:.2f}" in row["where"]["detail"]
+    st = m.status(first["id"])
+    assert st["canonical"] == row["id"] and st["remote"]["note"] is None  # (a page that was open goes on with it)
+    m.finish()
+    m.services.keep_ended()
+    assert m.row()["id"] == f"history:{saved()[0]}" and len(saved()) == 1
+    assert {m.get(f"/runs/{rid}/status")["canonical"] for rid in (first["id"], row["id"])} == {m.row()["id"]}
+
+
+def test_two_moves_lead_to_the_newest_one(m):
+    sid = m.w.trained()
+    first = m.row()["id"]
+    for step in (60, 80):
+        m.w.lose()
+        m.w.again(sid)
+        m.w.m.train(step)
+        m.w.until(lambda: m.w.state_here(step), limit=60)
+    assert m.status(first)["canonical"] == m.row()["id"]
+    assert m.post("/runs/remove", {"ids": [first]})["skipped"][0]["why"] == "It is running now."
+
+
+def test_the_live_topic_has_one_run_of_it(m):
+    sid = m.w.trained()
+    first = m.row()["id"]
+    m.w.lose()
+    m.w.until(lambda: m.w.raw(sid)["turn"] == 2)
+    m.ui.salad_relay.forget_read()
+    assert remoterun.fleet_topic(m.ui.relay, m.ui.salad_relay)["runs"][first]["connection"] == "moving"
+    m.w.again(sid)
+    m.ui.salad_relay.forget_read()
+    runs = remoterun.fleet_topic(m.ui.relay, m.ui.salad_relay)["runs"]
+    assert first not in runs and m.row()["id"] in runs
+
+
+def test_nothing_is_asked_of_a_run_without_a_machine(m):
+    sid = m.w.trained()
+    row, iid = m.row(), m.w.rental()["id"]
+    for ready in (lambda: m.w.view(sid)["between"], lambda: m.w.raw(sid)["turn"] == 2):
+        m.w.lose(600)
+        m.w.until(ready, limit=200)
+        m.ui.salad_relay.forget_read()
+        stop = {"confirm": True, "job": "t1", "instance": iid}
+        assert "GPUs page" in m.post(f"/runs/{row['id']}/fleet/stop", stop, status=409)["message"]
+        assert "GPUs page" in m.post(f"/runs/{row['id']}/fleet/ask", {"what": "save"}, status=409)["message"]
+        assert m.post("/runs/remove", {"ids": [row["id"]]})["skipped"][0]["why"] == "It is running now."
+        m.w.until(lambda: m.w.raw(sid)["turn"] == 2, limit=200)
+
+
+def test_a_run_that_begins_again_leaves_a_saved_run(m):
+    sid = m.w.training()
+    first = m.row()["id"]
+    m.w.lose()
+    m.w.until(lambda: m.w.raw(sid)["turn"] == 2)
+    m.services.keep_ended()
+    assert m.row()["id"] == first and "from the start" in m.status(first)["remote"]["note"] and not saved()
+    m.w.again(sid)
+    m.services.keep_ended()
+    old, new = sorted((r for r in m.rows() if r["job"] == "t1"), key=lambda r: r["state"] == "running")
+    assert old["id"] == f"history:vast-{first.partition(':')[2]}" and old["state"] == "stopped" and new["state"] == "running"
+    spent = f"${m.w.rental()['spent']:.2f}"
+    assert spent in new["where"]["detail"] and spent not in old["where"]["detail"]  # (one machine is not paid for twice)
+
+
+def test_a_run_that_does_not_go_on_becomes_a_saved_run(m):
+    sid = m.w.trained()
+    m.w.lose()
+    m.w.until(lambda: m.w.raw(sid)["turn"] == 2)
+    m.w.mgr.cancel(sid)
+    m.services.keep_ended(now=1e9)
+    assert m.row()["id"].startswith("history:") and m.row()["state"] == "stopped"
+
+
+def test_a_run_that_was_saved_already_and_goes_on_is_not_there_twice(m):
+    """It had ended, and its machine went before every file was here."""
+    sid = m.w.trained()
+    m.w.broken = {"t1/t1.safetensors"}
+    m.w.m.finish()
+    m.w.until(lambda: m.w.step_of(sid) != "run", limit=200)
+    m.services.keep_ended()
+    (early,) = saved()
+    assert m.row()["id"] == f"history:{early}"
+    m.w.broken = set()
+    m.w.lose()
+    m.w.until(lambda: m.w.raw(sid)["turn"] == 2)
+    m.services.keep_ended(now=1e9)
+    assert m.row()["kind"] == "fleet" and m.row()["state"] == "running"
+    m.w.again(sid)
+    m.services.keep_ended(now=2e9)
+    assert m.row()["kind"] == "fleet" and not saved()
+    m.finish()
+    m.services.keep_ended(now=3e9)
+    assert len(saved()) == 1 and saved() != [early] and m.row()["id"] == f"history:{saved()[0]}"
+
+
+def test_sends_that_cannot_be_read_hide_no_run(m, monkeypatch):
+    sid = m.w.trained()
+    m.w.lose()
+    m.w.until(lambda: m.w.raw(sid)["turn"] == 2)
+    monkeypatch.setattr(m.w.mgr, "sends", lambda: 1 / 0)
+    assert m.row()["state"] == "stopped"
+    m.services.keep_ended()
+    assert len(saved()) == 1
 
 
 def test_a_saved_run_stays_when_saladcloud_is_off(a, tmp_path, monkeypatch):

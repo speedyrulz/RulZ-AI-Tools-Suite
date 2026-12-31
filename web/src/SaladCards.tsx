@@ -4,7 +4,7 @@ import { useState, type ReactNode } from 'react'
 import { AppLink } from './components'
 import * as I from './icons'
 import { errorText, hoursText, perHour, usd } from './gpusModel'
-import { machineLook, machineMenu, machineMoney, money, saladCalls, whenEnds, type SaladMachine, type SaladSend } from './saladModel'
+import { machineLook, machineMenu, machineMoney, machineMoves, money, saladCalls, stopText, whenEnds, type SaladMachine, type SaladSend } from './saladModel'
 import { SALAD_STOP, SALAD_STOP_COST } from './remoteModel'
 import { runHref } from './route'
 import { currentStep, stateWord } from './sendModel'
@@ -66,8 +66,10 @@ export function SaladSendCard({ send, onChanged }: { send: SaladSend; onChanged:
       </div>
       <ul className="sd-steps">{(open ? send.steps : now && !off ? [now] : []).map((x) => <StepRow key={x.key} s={x} />)}</ul>
       {send.stopping && <p className="sd-small" role="status">{SALAD_STOP}</p>}
+      {send.moved && <p className="rz-muted sd-small" role={send.between ? 'status' : undefined} data-moved>{send.moved}</p>}
       {send.error && !(off && send.result) && <p className="sd-err" role="alert"><I.Error className="rz-icon" aria-hidden />{send.error}</p>}
       {send.warnings.length > 0 && <ul className="sd-warn">{send.warnings.map((w, i) => <li key={i}><I.Warn className="rz-icon" aria-hidden />{w}</li>)}</ul>}
+      {send.between && !send.actions.cancel && <p className="rz-muted sd-small">To end it, use Stop the machine on the GPUs page.</p>}
       {send.result && <p className="rz-faint sd-small">{send.result}</p>}
       <div className="sd-acts">
         {send.actions.cancel && <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" disabled={busy} onClick={() => setAsk('cancel')}><I.X className="rz-icon" aria-hidden />Cancel</button>}
@@ -75,7 +77,7 @@ export function SaladSendCard({ send, onChanged }: { send: SaladSend; onChanged:
         {send.actions.dismiss && <button type="button" className="rz-btn rz-btn--ghost rz-btn--sm" disabled={busy} onClick={() => void act(() => saladCalls.dismiss(send.id))}>Dismiss</button>}
       </div>
       {ask === 'cancel' && (
-        <Ask title={`Cancel the send of ${send.job}?`} desc="The training has not begun. The machine ends, and what was copied there is gone." keep="Keep sending" act="Cancel the send" busy={busy} onClose={close}
+        <Ask title={`Cancel the send of ${send.job}?`} desc={send.moves > 0 ? 'The run does not go on, and its machine ends. What is on this PC stays here.' : 'The training has not begun. The machine ends, and what was copied there is gone.'} keep="Keep sending" act="Cancel the send" busy={busy} onClose={close}
           onAct={() => void act(() => saladCalls.cancel(send.id), 'The send is cancelled. Leave this app open until its machine shows Ended.')} />
       )}
       {ask === 'stop' && (
@@ -96,6 +98,7 @@ export function SaladMachineCard({ m, canStopRun, local, portal, onChanged }: { 
   const look = machineLook(m)
   const menu = machineMenu(m, local)
   const ends = m.open ? whenEnds(m) : ''
+  const moves = machineMoves(m)
   const why = [menu.limit, menu.forget].find((g) => g?.disabled)?.reason
   return (
     <article className={`gp-card gp-card--${look.tone}`} aria-label={`SaladCloud machine ${m.label}`} data-machine={m.id}>
@@ -107,6 +110,7 @@ export function SaladMachineCard({ m, canStopRun, local, portal, onChanged }: { 
       {!m.ours && <p className="rz-muted gp-small">This app has no record of it: it was made by hand, or by this app on another PC. It has no spending limit here.</p>}
       {m.alert && <p className="gp-err" role="alert"><I.Error className="rz-icon" aria-hidden /><span>{m.alert} <a className="rz-link" href={portal} target="_blank" rel="noopener noreferrer">Open the Portal</a></span></p>}
       {m.message && <p className="rz-muted gp-small">{m.message}</p>}
+      {moves && <p className="rz-muted gp-small">{moves}</p>}
       {ends && <p className="rz-muted gp-small">{ends}</p>}
       <div className="sd-acts">
         {menu.stop && <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" disabled={busy} onClick={() => setAsk('stop')}><I.Stop className="rz-icon" aria-hidden />Stop the machine</button>}
@@ -115,7 +119,7 @@ export function SaladMachineCard({ m, canStopRun, local, portal, onChanged }: { 
       </div>
       {why && <p className="rz-faint gp-small">{why}</p>}
       {ask === 'stop' && (
-        <Ask title={`Stop the machine ${m.label}?`} desc={`It ends at once, and its disk is deleted. What is not on this PC yet is lost.${m.job && canStopRun ? ` To keep the files of ${m.job}, use Stop the run instead.` : ''}`} keep="Keep it running" act="Stop it now" busy={busy} onClose={close}
+        <Ask title={`Stop the machine ${m.label}?`} desc={stopText(m, canStopRun)} keep={m.state === 'moving' ? 'Keep looking' : 'Keep it running'} act="Stop it now" busy={busy} onClose={close}
           onAct={() => void act(() => saladCalls.stopMachine(m), (r) => (r.taken ? 'SaladCloud took the stop. The machine is watched until it has ended.' : 'The stop is saved, but SaladCloud has not taken it yet. Leave this app open until the machine shows Ended.'))} />
       )}
       {ask === 'limit' && <LimitDialog m={m} busy={busy} onClose={close} onSave={(d) => void act(() => saladCalls.setLimit(m, d), 'The new spending limit is saved.')} />}

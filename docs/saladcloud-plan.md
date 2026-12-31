@@ -373,7 +373,9 @@ screens, the runs in the Runs list. Facts about the API read again on 2026-12-31
   machine's card says how that goes on.
 - **Downloads** go to `~/.rulz_salad/fleet/files`; there is no choice of another folder yet, so the two Fleets cannot meet in one.
 
-**To prove in the next paid test**, before the switch goes on (owner's yes first): SaladCloud's schedule ends a machine when it
+**To prove in the next paid test**, before the switch goes on (owner's yes first): a run goes on after a forced `reallocate` (what a
+lost machine looks like in the list of instances, whether the group stays `running` with `restart_policy: never`, and whether the
+call for a new node works); SaladCloud's schedule ends a machine when it
 was only set *before* the start, with the PC off since then; a first and an hourly time of a full list both work; setting a
 group to 0 machines ends it;
 a group can be removed. Until the first of these is seen, a PC that goes off between the start and the running machine is
@@ -419,10 +421,17 @@ lasted 60 hours on average. Half of the new machines ran within 10 minutes, 90% 
 - **In the list of runs** the continuation has the new record. It takes over the old one's start, states and folder, and the
   old record leads to it (`moved_to`). Only one of them is shown, and only the last becomes a saved run.
 
-**Part 3, screens.** The order form has "Go on on another machine when SaladCloud takes this one away" (on; up to 5 times), and says what a move
-costs: the paid time in which the models and files go there again, and the steps since the last state. The send and the
-machine say when the machine was taken, from which step the run goes on, and how many moves there were. An alert goes to the notification
-channels at each move.
+**Part 3, screens.** The order form has "Continue on another machine when SaladCloud takes this one away" (on; up to 5 times), and says what
+a move costs: the paid time in which the models and files go there again, and the steps since the last state. For a race and a full
+fine-tune it says that they begin from the start, once at most. The send and the machine say how often the machine was taken, at which
+step, and from which one the run goes on. An alert goes to the notification channels at each move.
+- **One run in the list.** Between two machines the run stays "Running", with "Changing the machine" and its last numbers; it cannot be
+  stopped or asked for anything then (the send is cancelled, or the machine stopped, on the GPUs page). An open page moves on to the
+  run on the new machine. What a run cost is said once: with a run that began again, the first one shows the Fleet's own estimate.
+- A run is saved to this PC's runs once it has ended on its last machine. One that had ended and was saved already, and goes on because its
+  machine was lost before every file was here, is taken off the saved runs again.
+- To see it without SaladCloud: `scripts/demo_runs.py serve DIR --port N --live --salad`. One run there has moved, and another one moves
+  in the first two minutes.
 
 **Known limits:** this PC has to be on. If it is off, the replacement waits, billed, until SaladCloud's planned end. LoRA files that
 were saved in the last minutes before a loss may be missing here; the run's log names them. A container that restarts on the same

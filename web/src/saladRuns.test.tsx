@@ -188,6 +188,15 @@ describe('its page', () => {
     expect(text()).not.toMatch(/instance/i)
     expect([...document.querySelectorAll('button')].map((b) => b.title).join(' ')).not.toMatch(/instance/i)
   })
+  it('says that the run goes on while no machine has it', async () => {
+    const st = status()
+    const note = 'SaladCloud took the machine away at step 55. The run goes on from step 40 on another one, once its files are there.'
+    await page('overview', { remote: { ...st.remote, connection: 'moving', stale_since: 1, note, actions: { stop: false, download: false } } })
+    expect(text()).toContain('Changing the machine')
+    expect(text()).toContain(note)
+    expect(text()).not.toMatch(/gone|instance/i)
+    expect([...document.querySelectorAll('button')].find((b) => b.textContent === 'Stop run')!.disabled).toBe(true)
+  })
   it('says when its maps can be seen', async () => {
     await page('maps')
     expect(text()).toContain('The maps can be seen here once the run has ended and its files are on this PC.')

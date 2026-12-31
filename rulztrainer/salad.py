@@ -1,7 +1,7 @@
 """SaladCloud in the WebUI: the switch, the objects behind the pages and the loops that move them on (docs/saladcloud-plan.md,
 "Phase 3 in detail", part 3). The pages' own routes are rulztrainer/app/saladroutes.py.
 
-Hidden until a run survives the loss of its machine (phase 4): nothing here is made and no loop runs unless RULZ_SALADCLOUD=1
+Hidden until a paid test has shown that a run survives the loss of its machine (phase 4): nothing here is made and no loop runs unless RULZ_SALADCLOUD=1
 is set, or a machine or a send of an earlier start is still open, because somebody has to look after that."""
 
 from __future__ import annotations
@@ -149,7 +149,16 @@ class Services:
         runs = fleet.runs_signature()
         if runs != self._kept[0] or now - self._kept[1] >= KEEP_EVERY:
             self._kept = (runs, now)
-            history.import_fleet_runs(fleet.runs_dir, ended=True, later=self._others())
+            history.import_fleet_runs(fleet.runs_dir, ended=True, later=self._others() | self._between())
+
+    def _between(self) -> set[str]:
+        """The runs that go on on another machine soon: each is saved when it has ended there."""
+        manager = self.manager()
+        try:
+            runs = [manager.run_of(s) for s in manager.sends() if s["between"]]
+        except Exception:  # noqa: BLE001  (as in _others)
+            return set()
+        return {rec["key"] for rec in runs if rec}
 
     def _others(self) -> set[str]:
         """The machines that run and that this app did not order. One that is not in the list any more may be back at the next look."""

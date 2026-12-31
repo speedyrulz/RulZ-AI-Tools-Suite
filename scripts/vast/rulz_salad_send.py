@@ -293,7 +293,26 @@ class SaladSends(SendManager):
         return self._run_of(send) or self._last_run(send)
 
     def _view(self, s: dict) -> dict:
-        return {**super()._view(s), "moves": s.get("moves") or [], "resumes": (s.get("resume") or {}).get("step")}
+        """`between`: SaladCloud took the machine away, and no other one has the run yet. `moved`: what the user must know of
+        the machines that it took away."""
+        between, moved = self._moved_text(s)
+        return {**super()._view(s), "moves": s.get("moves") or [], "between": between, "moved": moved}
+
+    def _moved_text(self, s: dict) -> tuple[bool, str]:
+        moves, live = s.get("moves") or [], s["state"] not in FINAL
+        if live and s["warnings"].get("away"):
+            return True, s["warnings"]["away"]
+        if not moves:
+            return False, ""
+        there, step = self._run_of(s) is not None, (s.get("resume") or {}).get("step")
+        text = "SaladCloud took the machine away" + (f" {len(moves)} times, the last time" if len(moves) > 1 else "")
+        text += f" at step {moves[-1]['step']}." if moves[-1]["step"] else "."
+        where = f"on from step {step}" if step else "from the start"
+        if there:
+            text += f" The run {'went' if step else 'began'} {where} on another one."
+        elif live:
+            text += f" The run {'goes' if step else 'begins'} {where} on another one, once its files are there."
+        return live and not there, text
 
     def preview(self, config: dict, root, gpus: int = 1, links: dict | None = None, drive: bool = True):
         """A run whose files Windows cannot store under its name is not sent: they would be lost with the machine."""

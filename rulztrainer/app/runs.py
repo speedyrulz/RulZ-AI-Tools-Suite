@@ -754,20 +754,25 @@ class Resolver:
         return QueueRun(run_id, entry, self.where) if entry is not None else None
 
     def _fleet_record(self, key: str) -> tuple[dict | None, object]:
-        """(the record, the relay) of a Fleet run, from the Fleet of its cloud."""
-        salad = key.startswith(SALAD_KEY)
-        relay = self.salad if salad else self.relay
-        fleet = (relay.fleet if relay is not None else None) if salad else self.fleet
+        """(the record, the relay) of a Fleet run, from the Fleet of its cloud. SaladCloud: the record of the machine that has the
+        run now, when the one of `key` was taken away."""
+        if key.startswith(SALAD_KEY):
+            rec = self.salad.newest(key) if self.salad is not None else None
+            return rec, self.salad
+        relay = self.relay
         try:
-            return fleet().load_run(key) if fleet is not None else None, relay
+            return self.fleet().load_run(key) if self.fleet is not None else None, relay
         except Exception:  # noqa: BLE001  (no fleet module, an unreadable record)
             return None, relay
 
     def _fleet_run(self, run_id: str, key: str) -> Run | None:
         rec, relay = self._fleet_record(key)
+        if key.startswith(SALAD_KEY) and isinstance(rec, dict):
+            key = rec["key"]
         if not isinstance(rec, dict) or rec.get("key") != key:
             return None
         run = FleetRun(run_id, rec, relay)
+        run.canonical = f"fleet:{key}"
         held = self.history_index().by_vast_key.get(key)
         if held is not None:
             run.history_id = f"history:{held['id']}"

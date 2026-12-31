@@ -80,6 +80,7 @@ export function connectionLook(c: Connection, r?: Omit<ConnFacts, 'connection'>,
   if (r && isConnecting({ connection: c, ...r }, now)) return { label: 'Connecting', icon: 'clock', cls: '' }
   if (c === 'live') return { label: 'Live', icon: 'play', cls: 'rz-badge--ok' }
   if (c === 'stale') return { label: 'Not updated lately', icon: 'clock', cls: 'rz-badge--warn' }
+  if (c === 'moving') return { label: 'Changing the machine', icon: 'clock', cls: 'rz-badge--warn' }
   if (c === 'unreachable') return { label: 'Unreachable', icon: 'error', cls: 'rz-badge--danger' }
   return { label: 'Instance gone', icon: 'stop', cls: 'rz-badge--warn' }
 }
@@ -90,7 +91,7 @@ export function connectionLine(r: ConnFacts, now: number): string {
   if (r.connection === 'live') return 'Live'
   if (isConnecting(r, now)) return 'Connecting to the instance'
   if (r.connection === 'instance_gone') return seen ? `The instance is gone, last seen ${seen}` : 'The instance is gone'
-  const head = r.connection === 'unreachable' ? 'Unreachable' : 'Not updated lately'
+  const head = r.connection === 'unreachable' ? 'Unreachable' : r.connection === 'moving' ? 'Changing the machine' : 'Not updated lately'
   return seen ? `${head}, last seen ${seen}` : head
 }
 
@@ -163,7 +164,7 @@ export function machineText(r: Pick<RowRemote, 'instance' | 'label'>): string {
 export function rowRemoteLine(r: RowRemote, now: number): { text: string; tone: 'ok' | 'warn' | 'err' } {
   const where = machineText(r) || (r.label ? `Instance (${r.label})` : 'vast.ai instance')
   const c = worded(connectionLine(r, now), onSalad(r))
-  const tone = r.connection === 'live' ? 'ok' : r.connection === 'stale' ? 'warn' : 'err'
+  const tone = r.connection === 'live' ? 'ok' : r.connection === 'stale' || r.connection === 'moving' ? 'warn' : 'err'
   return { text: `${where}: ${c}${r.capability === 'old' ? ', Trainer too old for details' : ''}`, tone }
 }
 

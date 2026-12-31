@@ -5,18 +5,20 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { LOCAL_REASON } from './gpusModel'
 import { big, gpu, saladMachine, saladPreview, saladSend, small } from './saladFixtures'
 import {
-  firstForm, firstChoice, gpuRows, limitsOf, machineLook, machineMenu, machineMoney, orderOf, orderPrice, orderProblem, paysFor, postSaladSend, readCountries, saladBlocked, saladResult, sendBodyOf, tooSmall, truths, whenEnds, type OrderForm
+  firstForm, firstChoice, gpuRows, goOnText, limitsOf, machineLook, machineMenu, machineMoney, machineMoves, orderOf, orderPrice, orderProblem, paysFor, postSaladSend, readCountries, saladBlocked, saladResult, sendBodyOf, stopText, tooSmall, truths, whenEnds, type OrderForm
 } from './saladModel'
 import { pressKeys } from './useGpus'
 
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
+const STATES = { states: true, every: '250 steps' }
+const NONE = { states: false, every: null }
 const form = (o: Partial<OrderForm> = {}): OrderForm => ({ ...firstForm(saladPreview()), gpus: ['g3090'], dollars: '5', ...o })
 beforeEach(() => { pressKeys['held'].clear() })
 afterEach(() => { vi.unstubAllGlobals() })
 
 describe('the order form', () => {
   it('begins with the server\'s values, no GPU and no limit: both are the person\'s to choose', () => {
-    expect(firstForm(saladPreview())).toEqual({ gpus: [], priority: 'high', countries: '', cpu: '4', ram: '24', disk: '60', dollars: '', hours: '8' })
+    expect(firstForm(saladPreview())).toEqual({ gpus: [], priority: 'high', countries: '', cpu: '4', ram: '24', disk: '60', dollars: '', hours: '8', go: true, moves: '5' })
   })
   it('lists the GPUs that fit first, then by price at the chosen priority; one without a price there cannot be chosen', () => {
     const list = [small(), big(), gpu(), gpu({ id: 'x', name: 'New card', fit: { level: 'unknown', text: '?' }, prices: { high: 0.01 } })]
@@ -64,17 +66,31 @@ describe('the order form', () => {
     expect(says({ dollars: '0.02' })).toBe('The spending limit must pay for at least 15 minutes: $0.07 or more.')
     expect(says({ dollars: '1001' })).toBe('The spending limit can be $1000 at most.')
     expect(says({ hours: '100' })).toBe('The time without this PC must be from 0.5 to 72 hours.')
+    for (const moves of ['', '0', '21', '1.5']) expect(says({ moves })).toBe('Other machines at most: a whole number from 1 to 20.')
+    expect(says({ moves: '', go: false })).toBe('')
   })
   it('sends numbers, and the price that was shown', () => {
-    expect(orderOf(form({ countries: 'us', dollars: '2,5' }), [gpu()])).toEqual({ gpus: ['g3090'], priority: 'high', countries: ['us'], cpu: 4, ram_gb: 24, disk_gb: 60, price: 0.25, dollars: 2.5, window_hours: 8 })
+    expect(orderOf(form({ countries: 'us', dollars: '2,5' }), [gpu()])).toEqual({ gpus: ['g3090'], priority: 'high', countries: ['us'], cpu: 4, ram_gb: 24, disk_gb: 60, price: 0.25, dollars: 2.5, window_hours: 8, moves: 5 })
+  })
+  it('sends no moves when the run is to end with its machine', () => {
+    expect(orderOf(form({ go: false }), [gpu()]).moves).toBe(0)
+    expect(firstForm(saladPreview({ order: { ...saladPreview().order, moves: 0 } }))).toMatchObject({ go: false, moves: '1' })
+  })
+  it('says what a machine that is taken away costs, and what happens then', () => {
+    expect(goOnText(STATES)).toMatch(/^The run continues from its last training state on this PC \(it saves one every 250 steps\)\. The steps since then are lost.*paid time, within the same spending limit/)
+    expect(goOnText({ states: true, every: null })).toContain('from its last training state on this PC. The steps')
+    expect(goOnText(NONE)).toMatch(/begins from the start on another machine, once at most/)
+    expect(truths(form(), STATES)[1]).toBe('It can be taken away at any time. The run then continues on another machine, from its last training state on this PC.')
+    expect(truths(form(), NONE)[1]).toBe('It can be taken away at any time. The run then begins from the start on another machine, once at most.')
+    expect(truths(form({ go: false }), STATES)[1]).toBe('It can be taken away at any time. The run is over then, and what is not on this PC yet is lost.')
   })
   it('states what is different from a machine of your own, with the time that was chosen', () => {
-    const text = truths('6').join(' ')
+    const text = truths(form({ hours: '6' }), STATES).join(' ')
     expect(text).toMatch(/belongs to someone else/)
     expect(text).toMatch(/taken away/)
     expect(text).toMatch(/disk is not kept/)
     expect(text).toMatch(/6 hours/)
-    expect(truths('').join(' ')).not.toMatch(/NaN|undefined|after\s+hours/)
+    expect(truths(form({ hours: '' }), STATES).join(' ')).not.toMatch(/NaN|undefined|after\s+hours/)
   })
 })
 
@@ -108,8 +124,8 @@ describe('sending', () => {
     expect(tooSmall(form({ gpus: [] }), small)).toBe('')
   })
   it('one hour is one hour', () => {
-    expect(truths('1').join(' ')).toContain('after about 1 hour,')
-    expect(truths('8').join(' ')).toContain('after about 8 hours,')
+    expect(truths(form({ hours: '1' }), STATES).join(' ')).toContain('after about 1 hour,')
+    expect(truths(form(), STATES).join(' ')).toContain('after about 8 hours,')
   })
   it('sends the plan it showed, the order and what was confirmed', () => {
     const p = saladPreview()
@@ -158,6 +174,7 @@ describe('a machine', () => {
     expect(look({ state: 'starting', on: false })).toEqual({ label: 'Starting (not billed)', tone: '' })
     expect(look({ state: 'loading', on: false })).toEqual({ label: 'Starting (not billed)', tone: '' }) // (a machine without a record here)
     expect(look({ state: 'stopping' })).toEqual({ label: 'Stopping', tone: 'warn' })
+    expect(look({ state: 'moving', on: false, moves: 1 })).toEqual({ label: 'Looking for another machine (not billed)', tone: 'warn' })
     expect(look({ state: 'stopped', open: false, on: false })).toEqual({ label: 'Ended', tone: '' })
     expect(look({ alert: 'It is still running.' })).toMatchObject({ tone: 'danger' })
     expect(look({ state: 'starting', on: false, alert: 'It cannot be seen.' })).toEqual({ label: 'Starting', tone: 'danger' }) // (nobody knows what is billed)
@@ -182,6 +199,19 @@ describe('a machine', () => {
     expect(ids({ want: 'stop', state: 'stopping' })).toMatchObject({ stop: false, limit: null })
     expect(ids({ want: 'stop', state: 'stopping', alert: 'It is still running.' })).toMatchObject({ stop: true })
     expect(ids({ open: false, state: 'stopped', on: false })).toEqual({ stop: false, limit: null, forget: null })
+  })
+  it('says how often it was taken away, and what happens the next time', () => {
+    const says = (o: Parameters<typeof saladMachine>[0]) => machineMoves(saladMachine(o))
+    expect(says({})).toBe('')
+    expect(says({ moves: 1 })).toBe('SaladCloud took the machine away once. The run can continue on another one 4 more times.')
+    expect(says({ moves: 4 })).toBe('SaladCloud took the machine away 4 times. The run can continue on another one once more.')
+    expect(says({ moves: 5 })).toBe('SaladCloud took the machine away 5 times. If that happens again, the run is over.')
+    expect(says({ moves: 2, open: false })).toBe('SaladCloud took the machine away 2 times.')
+  })
+  it('a stop while there is no machine loses nothing that is here', () => {
+    expect(stopText(saladMachine({ state: 'moving' }), true)).toBe('The search for another machine ends, and the run does not go on. What is on this PC stays here.')
+    expect(stopText(saladMachine(), true)).toContain('To keep the files of my-lora, use Stop the run instead.')
+    expect(stopText(saladMachine(), false)).toBe('It ends at once, and its disk is deleted. What is not on this PC yet is lost.')
   })
   it('says when SaladCloud ends it without this PC', () => {
     const now = new Date(2026, 11, 31, 10, 0).getTime()
