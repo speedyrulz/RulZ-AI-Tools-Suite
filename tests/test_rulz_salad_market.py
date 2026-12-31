@@ -1625,6 +1625,23 @@ def test_a_new_disk_under_the_same_machine_is_a_move(cloud, home):
     assert "lost" in [e["event"] for e in events] and rental(m)["state"] == "stopped"
 
 
+def test_a_rental_without_the_fields_of_a_move_ends_as_before(cloud, home):
+    m = running(cloud, home)
+    file = home / "rentals.json"
+    data = json.loads(file.read_text())
+    text = json.dumps(data)
+    for row in data["rentals"].values() if isinstance(data["rentals"], dict) else data["rentals"]:
+        for name in ("moves", "moves_max", "turn", "left", "moved_at", "asked_at"):
+            row.pop(name, None)
+        row["on"] = True
+    assert json.dumps(data) != text
+    file.write_text(json.dumps(data))
+    m = market(cloud, home)
+    cloud.machine(group(cloud))
+    events = go(cloud, m, 300)
+    assert "lost" in [e["event"] for e in events] and rental(m)["state"] == "stopped" and not group(cloud)["rows"]
+
+
 def test_one_odd_answer_does_not_end_a_run(cloud, home):
     m = running(cloud, home)
     opened, odd = cloud.answer, [True]

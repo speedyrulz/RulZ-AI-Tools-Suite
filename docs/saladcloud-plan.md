@@ -426,6 +426,10 @@ lasted 60 hours on average. Half of the new machines ran within 10 minutes, 90% 
   states moves once at most, whatever the order says.
 - **A run that had ended before it was done** (killed there, or nobody knows how) does not go on either when that was more than 10
   minutes before the loss. Up to then the machine's own end is taken for the reason: it ends its programs first.
+- **What the app did not note any more** when it went off: a run on this machine under the send's name is the send's own, also without a
+  note whose it is. The end of a run counts from when the Fleet saw it.
+- **What comes late from the old machine** changes nothing: a look, a download or a connection that was asked for before the change is
+  dropped, also in another window.
 - **A run that was done:** when its final download had finished, the send is over, and says that the last comparison did not take
   place, and whether its newest state may be missing. When not, it goes on from the last state and saves its files again: the steps after
   that state are paid for twice, also when only one small file was missing. Without a state that can be used it is never trained again.
