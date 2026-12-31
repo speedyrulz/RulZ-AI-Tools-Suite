@@ -256,7 +256,9 @@ At startup (if the update check is on) the launcher checks its own latest GitHub
 
 | Version | What changed |
 | --- | --- |
+| 1.66.1 | The pages of RulZ Image Organizer, Image Preparer, Pose and Body Match, ComfyUI Launcher, File Manager, Image Crawler, LLM Trainer, Model Merger, Music Trainer, Clip Extractor and Render have new pictures of their current versions. The launcher itself works as before. |
 | 1.66.0 | Adds [RulZ Video Upscaler](Video-Upscaler) to the **Video** category. [Job notifications](#job-notifications) tell you when one of its renders ends. |
+| 1.65.7 | The pictures of the launcher and eleven apps are new. The launcher itself works as before. |
 | 1.65.6 | Headings and labels are in normal letters instead of capitals. |
 | 1.65.5 | The page of RulZ Pose and Body Match has the updated description of its version 0.9.5. The launcher itself works as before. |
 | 1.65.4 | The pages of RulZ Image Organizer, Image Crawler, Image Grid, Image Tournament, Pose and Body Match and Workflow to Bucket Helper have the updated descriptions of their new versions. The launcher itself works as before. |
