@@ -201,23 +201,26 @@ describe('GPUs > SaladCloud', () => {
     expect(s.of('POST', '/salad/sends/s1/stop')[0].body).toEqual({ confirm: true })
   })
   it('says how a run goes on whose machine was taken away, and cancels it as such', async () => {
-    const moved = 'SaladCloud took the machine away at step 55. The run goes on from step 40 on another one, once its files are there.'
+    const moved = 'SaladCloud took the machine away at step 55. The run continues from step 40 on another machine, once its files are there.'
     s.sends = [saladSend({ state: 'going', step: 'setup', moves: 1, between: true, moved, actions: { cancel: true, stop: false, dismiss: false } })]
     s.machines = [saladMachine({ moves: 1 })]
     await show(<SaladPanel />)
     expect(q('[data-moved]').textContent).toBe(moved)
-    expect(q('[data-salad-send]').textContent).not.toContain('To end it')
+    expect(q('[data-salad-send]').textContent).not.toContain('To end the run')
     expect(q('[data-machine]').textContent).toContain('SaladCloud took the machine away once.')
     await click(btn('Cancel'))
     expect(q('.rz-dialog').textContent).toContain('The run does not go on, and its machine ends. What is on this PC stays here.')
     expect(q('.rz-dialog').textContent).not.toContain('has not begun')
   })
   it('while there is no machine it says how to end the run', async () => {
-    s.sends = [saladSend({ state: 'waiting', moves: 0, between: true, actions: { cancel: false, stop: false, dismiss: false } })]
+    const steps = [{ key: 'run', label: 'Run', state: 'going' as const, text: 'SaladCloud took the machine away and looks for another one (not billed)', frac: null, started: 1, ended: null }]
+    s.sends = [saladSend({ state: 'waiting', step: 'run', steps, moves: 0, between: true, actions: { cancel: false, stop: false, dismiss: false } })]
     s.machines = [saladMachine({ state: 'moving', on: false, moves: 1 })]
     await show(<SaladPanel />)
     expect(document.querySelector('[data-moved]')).toBeNull()
-    expect(q('[data-salad-send]').textContent).toContain('To end it, use Stop the machine on the GPUs page.')
+    expect(q('[data-salad-send]').textContent).toContain('To end the run, press Stop the machine on its card under Machines.')
+    expect(document.querySelector('[data-salad-send] [role="progressbar"]')).toBeNull() // (nothing goes on)
+    expect(q('[data-salad-send] [data-step="run"]').className).toContain('sd-step--waiting')
     expect(btn('Stop the run')).toBeUndefined()
     expect(q('[data-machine]').textContent).toContain('Looking for another machine (not billed)')
     await click(btn('Stop the machine'))
@@ -444,6 +447,7 @@ describe('Send to SaladCloud', () => {
     await type('Spending limit in dollars', '5')
     await click(q('[data-confirm="uploads"] [role="checkbox"]'))
     expect(q('[data-go-on]').textContent).toContain('it saves one every 250 steps')
+    expect(q('.sl-go').textContent).toContain('1 to 20. The run has one machine at a time.')
     await type('Other machines at most', '30')
     expect(q('[data-blocked]').textContent).toBe('Other machines at most: a whole number from 1 to 20.')
     await click(q('.sl-go [role="checkbox"]'))
@@ -457,6 +461,7 @@ describe('Send to SaladCloud', () => {
     s.preview = saladPreview({ goes_on: { states: false, every: null } })
     await open()
     expect(q('[data-go-on]').textContent).toContain('from the start on another machine, once at most')
+    expect(q('.sl-go [role="checkbox"]').getAttribute('aria-label')).toBe('Begin again on another machine when SaladCloud takes this one away')
     expect(document.querySelector('[aria-label="Other machines at most"]')).toBeNull()
   })
   it('another priority changes the prices, and a second GPU makes the higher price count', async () => {

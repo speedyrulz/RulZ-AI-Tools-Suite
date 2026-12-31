@@ -645,7 +645,7 @@ def test_what_did_not_go_on_with_the_old_machine_says_nothing_about_the_next_one
     w.until(lambda: w.raw(sid)["turn"] == 2)
     w.m.webui = False
     w.pass_time(400)
-    assert w.step_of(sid) == "setup" and len(alerts(w)) == 1 and "goes on from step 40" in alerts(w)[0]
+    assert w.step_of(sid) == "setup" and len(alerts(w)) == 1 and "continues from step 40 on another machine" in alerts(w)[0]
     assert w.raw(sid)["stuck"] is None
 
 
@@ -842,7 +842,7 @@ def test_without_a_state_the_run_begins_anew_and_keeps_what_came(w):
     first, old = w.m, w.mgr.run_of(w.raw(sid))
     w.lose()
     second = w.again(sid)
-    assert "resume_state" not in second.configs["t1"] and "begins again" in alerts(w)[0]
+    assert "resume_state" not in second.configs["t1"] and "begins again on another machine" in alerts(w)[0]
     w.until(lambda: w.mgr.run_of(w.raw(sid)))
     new, old = w.mgr.run_of(w.raw(sid)), w.fleet.load_run(old["key"])
     assert "moved_to" not in old and old["state"] == "lost" and "continued_from" not in new
@@ -937,7 +937,13 @@ def test_a_race_begins_anew_with_its_own_settings(w):
     assert not {"save_state", "resume_state"} & set(second.configs["t1"])
     w.lose()
     view = w.run_out(sid)  # (a second time it does not pay any more)
-    assert view["state"] == "failed" and "no newer training state" in view["error"] and w.cleared()
+    assert view["state"] == "failed" and "as often as was allowed" in view["error"] and w.cleared()
+
+
+@pytest.mark.parametrize("moves, got", ((5, 1), (1, 1), (0, 0)))
+def test_a_run_that_saves_no_state_begins_again_once_at_most(w, moves, got):
+    w.send(config=w.config(**RACE), moves=moves)
+    assert w.rental()["moves_max"] == got
 
 
 # ---------------------------------------------------------------- the connection
@@ -1204,15 +1210,15 @@ def test_the_view_of_a_send_says_what_becomes_of_its_run(w):
     w.until(lambda: said()[0])
     assert said()[1] == "SaladCloud took the machine away and looks for another one. That is not billed."
     w.until(lambda: w.raw(sid)["turn"] == 2, limit=400)
-    goes = "SaladCloud took the machine away at step 55. The run goes on from step 40 on another one, once its files are there."
+    goes = "SaladCloud took the machine away at step 55. The run continues from step 40 on another machine, once its files are there."
     assert said() == (True, goes)
     w.again(sid)
-    assert said() == (False, "SaladCloud took the machine away at step 55. The run went on from step 40 on another one.")
+    assert said() == (False, "SaladCloud took the machine away at step 55. The run continued from step 40 on another machine.")
     w.m.train(60)
     w.until(lambda: w.state_here(60), limit=60)
     w.lose()
     w.until(lambda: w.raw(sid)["turn"] == 3)
-    assert said()[1].startswith("SaladCloud took the machine away 2 times, the last time at step 60. The run goes on from step 60")
+    assert said()[1].startswith("SaladCloud took the machine away 2 times, the last time at step 60. The run continues from step 60")
     w.mgr.cancel(sid)
     assert said() == (False, "SaladCloud took the machine away 2 times, the last time at step 60.")
 
@@ -1221,9 +1227,9 @@ def test_a_run_without_a_state_is_said_to_begin_from_the_start(w):
     sid = w.training()
     w.lose()
     w.until(lambda: w.raw(sid)["turn"] == 2)
-    assert w.view(sid)["moved"].endswith("The run begins from the start on another one, once its files are there.")
+    assert w.view(sid)["moved"].endswith("The run begins from the start on another machine, once its files are there.")
     w.again(sid)
-    assert w.view(sid)["moved"].endswith("The run began from the start on another one.")
+    assert w.view(sid)["moved"].endswith("The run began from the start on another machine.")
 
 
 # ---------------------------------------------------------------- anything can happen

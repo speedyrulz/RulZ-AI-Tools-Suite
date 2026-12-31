@@ -264,17 +264,21 @@ export function tooSmall(f: OrderForm, gpus: SaladGpu[]): string {
   return bad ? `${bad.name} is too small for this run. It would probably stop with a memory error, and that time is paid too.` : ''
 }
 
-/** Beside the choice to continue on another machine: from where, and what that costs. */
+/** The choice what becomes of the run when SaladCloud takes its machine away. */
+export const goOnLabel = (on: GoesOn): string => `${on.states ? 'Continue' : 'Begin again'} on another machine when SaladCloud takes this one away`
+
+/** Beside that choice: from where it goes on, and what that costs. */
 export function goOnText(on: GoesOn): string {
-  if (!on.states) return 'This kind of run saves no training state to go on from. It begins from the start on another machine, once at most, and the time before that is paid for too.'
+  const search = 'The search for a machine is not billed, and when none comes within 6 hours, the run ends.'
+  if (!on.states) return `This kind of run saves no training state to go on from. It begins from the start on another machine, once at most, and the time before that is paid for too. ${search}`
   const from = on.every ? `from its last training state on this PC (it saves one every ${on.every})` : 'from its last training state on this PC'
-  return `The run continues ${from}. The steps since then are lost, and the files are copied again. That is paid time, within the same spending limit. The search for a machine is not billed.`
+  return `The run can then continue ${from}. If none is here yet, it begins from the start. The steps since that state are lost, and the files are copied again. That is paid time, within the same spending limit. ${search}`
 }
 
 /** What is different from a machine of your own, said before the send. */
 export function truths(f: Pick<OrderForm, 'hours' | 'go'>, on: GoesOn): string[] {
   const h = typed(f.hours)
-  const after = !f.go ? 'The run is over then, and what is not on this PC yet is lost.' : on.states ? 'The run then continues on another machine, from its last training state on this PC.' : 'The run then begins from the start on another machine, once at most.'
+  const after = !f.go ? 'The run is over then, and what is not on this PC yet is lost.' : on.states ? 'The run can then continue on another machine, from its last training state on this PC. If none is here yet, it begins from the start.' : 'The run can then begin from the start on another machine, once at most.'
   return [
     'The machine belongs to someone else. Your pictures, captions and settings are copied to it.',
     `It can be taken away at any time. ${after}`,
@@ -339,7 +343,7 @@ const STATES: Record<string, Look> = {
   starting: { label: 'Starting (not billed)', tone: '' },
   loading: { label: 'Starting (not billed)', tone: '' },
   running: { label: 'Running', tone: 'ok' },
-  leaving: { label: 'Changing the machine', tone: 'warn' },
+  leaving: { label: 'Moving to another machine', tone: 'warn' },
   moving: { label: 'Looking for another machine (not billed)', tone: 'warn' },
   stopping: { label: 'Stopping', tone: 'warn' },
   stopped: { label: 'Ended', tone: '' },
@@ -351,7 +355,8 @@ export function machineLook(m: SaladMachine): Look {
   if (m.left_alone) return { label: 'Not looked after', tone: 'warn' }
   if (m.on && !m.open) return { label: 'Runs again', tone: 'danger' }
   const look = STATES[m.state] ?? { label: m.state || 'Unknown', tone: '' as const }
-  return m.alert ? { label: look.label.replace(' (not billed)', ''), tone: 'danger' } : look // (it may have begun since the last look)
+  if (!m.alert && !m.on) return look
+  return { label: look.label.replace(' (not billed)', ''), tone: m.alert ? 'danger' : look.tone } // (it may have begun since the last look)
 }
 
 export function machineMoney(m: SaladMachine): string {
@@ -367,7 +372,7 @@ export function machineMoney(m: SaladMachine): string {
 export function machineMoves(m: SaladMachine): string {
   if (!m.moves) return ''
   const left = m.moves_max - m.moves
-  const next = !m.open ? '' : left > 0 ? ` The run can continue on another one ${left === 1 ? 'once more' : `${left} more times`}.` : ' If that happens again, the run is over.'
+  const next = !m.open || m.want !== 'run' ? '' : left > 0 ? ` The run can move to another machine ${left === 1 ? 'once more' : `at most ${left} more times`}.` : ' If that happens again, the run is over.'
   return `SaladCloud took the machine away ${m.moves === 1 ? 'once' : `${m.moves} times`}.${next}`
 }
 

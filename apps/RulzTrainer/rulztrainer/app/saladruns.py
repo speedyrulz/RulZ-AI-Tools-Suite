@@ -117,7 +117,9 @@ class SaladRelay(remoterun.Relay):
 
     def row_remote(self, rec: dict, instances: dict) -> dict:
         row = super().row_remote(rec, instances)
-        return {**row, "connection": "moving"} if self._between(rec) else row
+        if self._between(rec):
+            return {**row, "connection": "moving"}
+        return {**row, "connection": "instance_gone"} if rec.get("moved") else row
 
     # -------- what the pages show
 
@@ -127,6 +129,8 @@ class SaladRelay(remoterun.Relay):
         if between:  # (what was seen of it stays on its page)
             seen = "full" if view["identity"] == "ok" else view["capability"]
             view.update(connection="moving", stale_since=view["checked_at"], capability=seen, note=between, error=None)
+        elif rec.get("moved"):  # (it does not go on. What the Fleet saw of the machine says nothing about one that is gone)
+            view.update(connection="instance_gone", note=worded(remoterun.GONE_NOTE), error=None)
         return view
 
     def _view_there(self, rec: dict, kick: bool) -> dict:
@@ -183,9 +187,10 @@ class SaladRelay(remoterun.Relay):
         return worded(view) if view and view["error"] and NO_STATE_YET not in view["error"] else None
 
     def costs(self) -> dict[str, str]:
-        """{run key: "$0.32"}: what the machine of each run was billed, as far as this app has its record. (That of a run which began
-        again on another machine is said with the newer one: it is one order.)"""
+        """{run key: "$0.32"}: what the machine of each run was billed, as far as this app has its record. (When a run began again
+        on another machine, that is said with the newest one: it is one order.)"""
         rented, records = self._rentals() or {}, self.overview()["records"]
-        newest = [r for r in records if not r.get("moved") or self._between(r)]
-        runs = [(str(r.get("key")), V.num((rented.get(r.get("instance")) or {}).get("spent"))) for r in newest]
+        newest = {r.get("instance"): r.get("key") for r in sorted(records, key=lambda r: V.num(r.get("first_seen")) or 0)}
+        paid = [r for r in records if not r.get("moved") or newest[r.get("instance")] == r.get("key")]
+        runs = [(str(r.get("key")), V.num((rented.get(r.get("instance")) or {}).get("spent"))) for r in paid]
         return {key: f"${cost:.2f}" for key, cost in runs if cost}

@@ -7,7 +7,7 @@ import * as I from './icons'
 import { SETTINGS_HREF } from './route'
 import { SaladSendCard } from './SaladCards'
 import {
-  firstChoice, firstForm, goOnText, gpuRows, limitsOf, money, orderOf, orderPrice, orderProblem, paysFor, postSaladSend, PRIORITIES, saladBlocked, saladCalls, saladResult, tooSmall, truths,
+  firstChoice, firstForm, goOnLabel, goOnText, gpuRows, limitsOf, money, orderOf, orderPrice, orderProblem, paysFor, postSaladSend, PRIORITIES, saladBlocked, saladCalls, saladResult, tooSmall, truths,
   type OrderForm, type Priority, type SaladPreview, type SaladResult, type SaladSend
 } from './saladModel'
 import { draftRef } from './SendDialog'
@@ -15,8 +15,6 @@ import type { FileChoice } from './sendModel'
 import { PlanHead, PlanParts } from './SendPlan'
 import { CheckBox, Dialog } from './ui'
 import { useSaladSends } from './useSalad'
-
-const GO_ON = 'Continue on another machine when SaladCloud takes this one away'
 
 /** The dialog is long: a message that appears is scrolled to. */
 const toView = (e: HTMLElement | null) => e?.scrollIntoView?.({ block: 'nearest' })
@@ -169,9 +167,9 @@ function Order({ p, form, set }: { p: SaladPreview; form: OrderForm; set: (patch
       </div>
       {box('Spending limit in dollars', form.dollars, 'dollars', paysFor(form.dollars, price) || 'For the whole run. This app ends the machine when it is spent.')}
       <div className="sl-go">
-        <label className="rz-check"><CheckBox checked={form.go} onChange={() => set({ go: !form.go })} label={GO_ON} /><span className="rz-check__label">{GO_ON}</span></label>
+        <label className="rz-check"><CheckBox checked={form.go} onChange={() => set({ go: !form.go })} label={goOnLabel(p.goes_on)} /><span className="rz-check__label">{goOnLabel(p.goes_on)}</span></label>
         <p className="sd-small rz-muted" data-go-on>{form.go ? goOnText(p.goes_on) : 'The run is over then. What came to this PC stays here.'}</p>
-        {form.go && p.goes_on.states && box('Other machines at most', form.moves, 'moves', '')}
+        {form.go && p.goes_on.states && box('Other machines at most', form.moves, 'moves', '1 to 20. The run has one machine at a time.')}
       </div>
       <details className="sd-det"><summary>Size, country and time without this PC</summary>
         <div className="gp-row sl-size">

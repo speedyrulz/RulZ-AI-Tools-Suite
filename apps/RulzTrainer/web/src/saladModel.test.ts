@@ -77,11 +77,12 @@ describe('the order form', () => {
     expect(firstForm(saladPreview({ order: { ...saladPreview().order, moves: 0 } }))).toMatchObject({ go: false, moves: '1' })
   })
   it('says what a machine that is taken away costs, and what happens then', () => {
-    expect(goOnText(STATES)).toMatch(/^The run continues from its last training state on this PC \(it saves one every 250 steps\)\. The steps since then are lost.*paid time, within the same spending limit/)
-    expect(goOnText({ states: true, every: null })).toContain('from its last training state on this PC. The steps')
+    expect(goOnText(STATES)).toMatch(/^The run can then continue from its last training state on this PC \(it saves one every 250 steps\)\. If none is here yet, it begins from the start\. .*paid time, within the same spending limit/)
+    expect(goOnText({ states: true, every: null })).toContain('from its last training state on this PC. If none')
     expect(goOnText(NONE)).toMatch(/begins from the start on another machine, once at most/)
-    expect(truths(form(), STATES)[1]).toBe('It can be taken away at any time. The run then continues on another machine, from its last training state on this PC.')
-    expect(truths(form(), NONE)[1]).toBe('It can be taken away at any time. The run then begins from the start on another machine, once at most.')
+    for (const on of [STATES, NONE]) expect(goOnText(on)).toContain('The search for a machine is not billed, and when none comes within 6 hours, the run ends.')
+    expect(truths(form(), STATES)[1]).toBe('It can be taken away at any time. The run can then continue on another machine, from its last training state on this PC. If none is here yet, it begins from the start.')
+    expect(truths(form(), NONE)[1]).toBe('It can be taken away at any time. The run can then begin from the start on another machine, once at most.')
     expect(truths(form({ go: false }), STATES)[1]).toBe('It can be taken away at any time. The run is over then, and what is not on this PC yet is lost.')
   })
   it('states what is different from a machine of your own, with the time that was chosen', () => {
@@ -175,6 +176,7 @@ describe('a machine', () => {
     expect(look({ state: 'loading', on: false })).toEqual({ label: 'Starting (not billed)', tone: '' }) // (a machine without a record here)
     expect(look({ state: 'stopping' })).toEqual({ label: 'Stopping', tone: 'warn' })
     expect(look({ state: 'moving', on: false, moves: 1 })).toEqual({ label: 'Looking for another machine (not billed)', tone: 'warn' })
+    expect(look({ state: 'moving', on: true, moves: 1 })).toEqual({ label: 'Looking for another machine', tone: 'warn' }) // (the old one is still listed)
     expect(look({ state: 'stopped', open: false, on: false })).toEqual({ label: 'Ended', tone: '' })
     expect(look({ alert: 'It is still running.' })).toMatchObject({ tone: 'danger' })
     expect(look({ state: 'starting', on: false, alert: 'It cannot be seen.' })).toEqual({ label: 'Starting', tone: 'danger' }) // (nobody knows what is billed)
@@ -203,10 +205,11 @@ describe('a machine', () => {
   it('says how often it was taken away, and what happens the next time', () => {
     const says = (o: Parameters<typeof saladMachine>[0]) => machineMoves(saladMachine(o))
     expect(says({})).toBe('')
-    expect(says({ moves: 1 })).toBe('SaladCloud took the machine away once. The run can continue on another one 4 more times.')
-    expect(says({ moves: 4 })).toBe('SaladCloud took the machine away 4 times. The run can continue on another one once more.')
+    expect(says({ moves: 1 })).toBe('SaladCloud took the machine away once. The run can move to another machine at most 4 more times.')
+    expect(says({ moves: 4 })).toBe('SaladCloud took the machine away 4 times. The run can move to another machine once more.')
     expect(says({ moves: 5 })).toBe('SaladCloud took the machine away 5 times. If that happens again, the run is over.')
     expect(says({ moves: 2, open: false })).toBe('SaladCloud took the machine away 2 times.')
+    expect(says({ moves: 2, want: 'stop', state: 'stopping' })).toBe('SaladCloud took the machine away 2 times.')
   })
   it('a stop while there is no machine loses nothing that is here', () => {
     expect(stopText(saladMachine({ state: 'moving' }), true)).toBe('The search for another machine ends, and the run does not go on. What is on this PC stays here.')
