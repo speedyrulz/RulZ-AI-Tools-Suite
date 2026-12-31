@@ -228,7 +228,7 @@ test('old reports: no new fields means layer score, same assignments, same recip
   setup(); computeAssignments(); updateSummaryAndRecipe();
   const rec = JSON.parse(elements['recipe-json-textarea'].value);
   assert.equal(rec.params.metric, 'layer'); assert.equal(rec.params.allow_synthetic_nvfp4, false); assert.equal(rec.params.budget, 0.16);
-  assert.ok(!('sum_model_mse' in rec.estimate)); assert.equal(elements['sum-error-label'].textContent, 'Total Error (Σ rel_mse)');
+  assert.ok(!('sum_model_mse' in rec.estimate)); assert.equal(elements['sum-error-label'].textContent, 'Total error (Σ rel_mse)');
   assert.equal(elements['sum-output-change'].hidden, true); assert.equal(elements['metric-note'].hidden, true); assert.equal(elements['synthetic-note'].hidden, true);
 });
 
@@ -310,12 +310,12 @@ test('recipe and summary: params.metric, budget in the score units, estimate.sum
   let rec = JSON.parse(elements['recipe-json-textarea'].value);
   assert.deepEqual(rec.params, { budget: 0.05, speed_weight: 0, metric: 'model', allow_synthetic_nvfp4: true });
   assert.equal(rec.estimate.sum_model_mse, 0.03); assert.equal(rec.estimate.sum_rel_mse, 0.07);  // C and D moved
-  assert.equal(elements['sum-error-label'].textContent, 'Total Error (Σ model_mse)'); assert.equal(elements['sum-total-error'].textContent, '0.0300');
+  assert.equal(elements['sum-error-label'].textContent, 'Total error (Σ model_mse)'); assert.equal(elements['sum-total-error'].textContent, '0.0300');
   assert.equal(elements['sum-output-change'].textContent, '≈ 17.3% output change'); assert.equal(elements['sum-output-change'].hidden, false);
   state.metric = 'layer'; computeAssignments(); updateSummaryAndRecipe();
   rec = JSON.parse(elements['recipe-json-textarea'].value);
   assert.equal(rec.params.metric, 'layer'); assert.equal(rec.params.budget, 0.3); assert.ok(!('sum_model_mse' in rec.estimate));
-  assert.equal(elements['sum-error-label'].textContent, 'Total Error (Σ rel_mse)'); assert.equal(elements['sum-output-change'].hidden, true);
+  assert.equal(elements['sum-error-label'].textContent, 'Total error (Σ rel_mse)'); assert.equal(elements['sum-output-change'].hidden, true);
   state.metric = 'model'; state.mode = 'vram_target'; state.vramTargetGb = 2400 / 1e9; computeAssignments(); updateSummaryAndRecipe();
   rec = JSON.parse(elements['recipe-json-textarea'].value);
   assert.deepEqual(Object.keys(rec.params), ['target_bytes', 'speed_weight', 'metric', 'allow_synthetic_nvfp4']); assert.equal(rec.params.metric, 'model');

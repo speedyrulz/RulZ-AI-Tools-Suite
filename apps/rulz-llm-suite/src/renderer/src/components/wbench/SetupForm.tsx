@@ -169,7 +169,7 @@ function CandidateLoad({
   return (
     <div className="space-y-3">
       <div className="flex items-center gap-2">
-        <span className="text-[11px] font-semibold tracking-wide text-faint uppercase">Load settings</span>
+        <span className="text-[11px] font-semibold text-faint">Load settings</span>
         <div className="flex-1" />
         {Object.keys(own).length > 0 && (
           <button
@@ -252,16 +252,16 @@ function SamplingFields({ sp, onSet, supports }: { sp: SamplingParams; onSet: <K
   const varietyOn = (sp.dryMultiplier > 0 ? 1 : 0) + (sp.xtcProbability > 0 ? 1 : 0) + (sp.avoidWords.length > 0 ? 1 : 0)
   return (
     <div className="space-y-3">
-      <span className="text-[11px] font-semibold tracking-wide text-faint uppercase">Sampling</span>
+      <span className="text-[11px] font-semibold text-faint">Sampling</span>
       <SliderRow label="Temperature" value={sp.temperature} min={0} max={2} step={0.01} onChange={(v) => onSet('temperature', v)} />
       <SliderRow label="Min P" value={sp.minP} min={0} max={1} step={0.01} onChange={(v) => onSet('minP', v)} />
       <SliderRow label="Top P" value={sp.topP} min={0} max={1} step={0.01} onChange={(v) => onSet('topP', v)} />
       <SliderRow label="Top K" hint="0 = off" value={sp.topK} min={0} max={200} step={1} onChange={(v) => onSet('topK', Math.round(v))} />
       <SliderRow label="Repeat penalty" value={sp.repeatPenalty} min={0.8} max={2} step={0.01} onChange={(v) => onSet('repeatPenalty', v)} />
       <p className="text-[11px] text-faint">Every output gets its own seed from the run, so there is no seed to set here.</p>
-      <div className="text-[11px] font-semibold tracking-wide text-faint uppercase">
+      <div className="text-[11px] font-semibold text-faint">
         Repetition and variety
-        {varietyOn > 0 && <span className="font-normal normal-case"> · {varietyOn} on</span>}
+        {varietyOn > 0 && <span className="font-normal"> · {varietyOn} on</span>}
       </div>
       <VarietyFields sampling={sp} onChange={onSet} supports={supports} />
     </div>
@@ -285,10 +285,10 @@ function AllCandidatesSettings({ all, onChange }: { all: SettingsEdit; onChange:
   const count = Object.keys(all.sampling).length + Object.keys(all.load).length
   return (
     <Collapsible.Root open={open} onOpenChange={setOpen} className="rounded-lg border border-border bg-panel-2/50 p-3">
-      <Collapsible.Trigger className="flex w-full items-center gap-1 text-[11px] font-semibold tracking-wide text-faint uppercase hover:text-text">
+      <Collapsible.Trigger className="flex w-full items-center gap-1 text-[11px] font-semibold text-faint hover:text-text">
         <ChevronRight size={14} className={open ? 'rotate-90 transition-transform' : 'transition-transform'} />
         Settings for all candidates
-        {!open && count > 0 && <span className="font-normal normal-case"> · {count === 1 ? '1 setting set' : `${count} settings set`}</span>}
+        {!open && count > 0 && <span className="font-normal"> · {count === 1 ? '1 setting set' : `${count} settings set`}</span>}
       </Collapsible.Trigger>
       <Collapsible.Content className="mt-3 space-y-4">
         <div className="flex items-center gap-2">
@@ -308,7 +308,7 @@ function AllCandidatesSettings({ all, onChange }: { all: SettingsEdit; onChange:
         </div>
         <SamplingFields sp={sp} onSet={setS} />
         <div className="space-y-3">
-          <span className="text-[11px] font-semibold tracking-wide text-faint uppercase">Load settings</span>
+          <span className="text-[11px] font-semibold text-faint">Load settings</span>
           <LoadSettingsForm key={resets} model={null} config={config} onChange={change} />
         </div>
       </Collapsible.Content>
@@ -393,10 +393,10 @@ function CandidateCard({
       {/* The strengths go with each request, and Basalt keeps those the model was loaded with. */}
       {model && !isBasalt(model) && <AdapterPicker model={model} adapters={draft.adapters} onChange={(adapters) => apply({ adapters })} />}
       <Collapsible.Root open={open} onOpenChange={setOpen}>
-        <Collapsible.Trigger className="flex w-full items-center gap-1 text-[11px] font-semibold tracking-wide text-faint uppercase hover:text-text">
+        <Collapsible.Trigger className="flex w-full items-center gap-1 text-[11px] font-semibold text-faint hover:text-text">
           <ChevronRight size={14} className={open ? 'rotate-90 transition-transform' : 'transition-transform'} />
           Adjust settings
-          {!open && ownList.length > 0 && <span className="font-normal normal-case"> · Own: {ownList.join(', ')}</span>}
+          {!open && ownList.length > 0 && <span className="font-normal"> · Own: {ownList.join(', ')}</span>}
         </Collapsible.Trigger>
         <Collapsible.Content className="mt-3 space-y-4">
           <p className="text-[11px] text-faint">Only for this run. Presets and the model's saved settings are not changed. Settings you change here win over the settings for all candidates.</p>
@@ -515,7 +515,7 @@ export function SetupForm({ onCancel }: { onCancel: () => void }) {
 
       <section className="space-y-2">
         <div className="flex items-center gap-3">
-          <h2 className="text-[11px] font-semibold tracking-wide text-faint uppercase">Prompts</h2>
+          <h2 className="text-[11px] font-semibold text-faint">Prompts</h2>
           <span className="text-[11.5px] text-faint tabular-nums">{chosen.length} ticked</span>
           <div className="flex-1" />
           <Button size="sm" onClick={() => setEditing('new')}>
@@ -550,7 +550,7 @@ export function SetupForm({ onCancel }: { onCancel: () => void }) {
 
       <section className="space-y-2">
         <div className="flex items-center gap-3">
-          <h2 className="text-[11px] font-semibold tracking-wide text-faint uppercase">Candidates</h2>
+          <h2 className="text-[11px] font-semibold text-faint">Candidates</h2>
           <span className="text-[11.5px] text-faint">2 to {MAX_CANDIDATES}. The same model with different adapters or sampling counts as separate candidates.</span>
         </div>
         <AllCandidatesSettings all={all} onChange={setAll} />

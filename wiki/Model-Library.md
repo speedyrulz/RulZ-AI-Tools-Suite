@@ -795,6 +795,8 @@ The app tells you in these cases, mostly with a message at the top of the page.
 
 ## Recent versions
 
+- **0.21.6:** On the **Inbox** tab of the old look, **Move ticked** is the only solid red button; **Rescan** is an
+  outline there. Headings are in normal letters instead of capitals.
 - **0.21.5:** **Fixes from an audit of the screens.** Success, warning and error messages are readable in both themes.
   Removing a folder to scan asks first, because its file hashes are forgotten. The keyboard keeps its place after common
   actions, and the new look's Help panel takes the focus and closes with Esc. A narrow window no longer hides header

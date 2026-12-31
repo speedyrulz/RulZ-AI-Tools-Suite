@@ -51,7 +51,7 @@ namespace RulZ.ImageTournament
             }
         }
 
-        public override string ChampionBanner { get { return "★   CHAMPION   ★"; } }
+        public override string ChampionBanner { get { return "★   Champion   ★"; } }
 
         public override void Build()
         {

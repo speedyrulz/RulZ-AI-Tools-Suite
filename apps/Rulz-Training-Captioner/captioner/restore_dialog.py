@@ -175,7 +175,7 @@ class RestoreDialog(QDialog):
 
     # -- building
     def _build(self):
-        head = QLabel("RESTORE POINTS")
+        head = QLabel("Restore points")
         head.setObjectName("section")
         self.list = QListWidget()
         self.list.setMinimumWidth(240)

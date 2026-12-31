@@ -640,14 +640,14 @@ export function ModelSettings({ model }: { model: string }) {
     <div className="mt-3 space-y-4 rounded-lg border border-border bg-panel-2/50 p-4">
       <RentalNote model={rental} />
       <div>
-        <div className="mb-1 text-[12px] font-medium tracking-wide text-muted uppercase">How it writes</div>
+        <div className="mb-1 text-[12px] font-medium text-muted">How it writes</div>
         <p className="mb-2 text-[11px] text-faint">Saved for this model only. Empty boxes use the value shown in grey.</p>
         {/* A box keeps the text typed in it, so each model gets its own boxes: one's text must not be saved for another. */}
         <Sampling key={model} model={model} modes={modes} />
       </div>
       <div>
         <div className="mb-1 flex items-center gap-3">
-          <div className="text-[12px] font-medium tracking-wide text-muted uppercase">How it loads</div>
+          <div className="text-[12px] font-medium text-muted">How it loads</div>
           {modes && (
             <label className="ml-auto flex items-center gap-2 text-[12px] text-muted">
               Settings for

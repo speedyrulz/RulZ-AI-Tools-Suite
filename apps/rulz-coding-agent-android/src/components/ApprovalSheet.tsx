@@ -106,7 +106,7 @@ export function ApprovalSheet() {
             </p>
           )}
           <div>
-            <div className="mb-1 text-xs font-medium tracking-wide text-faint uppercase">Why</div>
+            <div className="mb-1 text-xs font-medium text-faint">Why</div>
             <Suspense fallback={<p className="text-[14px] whitespace-pre-wrap text-muted">{req.why}</p>}>
               <Markdown text={req.why} className="text-[14px] text-muted" />
             </Suspense>

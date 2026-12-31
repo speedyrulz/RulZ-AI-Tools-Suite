@@ -90,7 +90,7 @@ function TurnView({ session, turn, last, notes }: { session: CompareSession; tur
   return (
     <div className="space-y-2">
       <div className="rounded-lg border border-border bg-panel-2/50 px-3 py-2">
-        <div className="text-[11px] font-semibold tracking-wide text-faint uppercase">You</div>
+        <div className="text-[11px] font-semibold text-faint">You</div>
         <p className="mt-0.5 text-[13px] whitespace-pre-wrap text-body">{turn.prompt}</p>
       </div>
       {hidden ? (

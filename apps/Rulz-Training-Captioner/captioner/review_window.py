@@ -149,9 +149,9 @@ class ReviewWindow(QDialog):
         self.state_line = QLabel()
         self.state_line.setWordWrap(True)
         self.state_line.setTextFormat(Qt.PlainText)
-        self.before_head = QLabel("BEFORE")
+        self.before_head = QLabel("Before")
         self.before_head.setObjectName("section")
-        self.now_head = QLabel("NOW")
+        self.now_head = QLabel("Now")
         self.now_head.setObjectName("section")
         self.before = QPlainTextEdit()
         self.before.setReadOnly(True)
@@ -326,8 +326,8 @@ class ReviewWindow(QDialog):
         unusable = state in (restore.GONE, restore.UNREADABLE)
 
         self.showing_file = False
-        self.before_head.setText("BEFORE")
-        self.now_head.setText("NOW")
+        self.before_head.setText("Before")
+        self.now_head.setText("Now")
         self.before.setPlaceholderText("The caption was empty" if change.had_file else "There was no caption file")
         self.before.setPlainText(change.before if change.had_file else "")
         if state == restore.UNREADABLE:
@@ -360,8 +360,8 @@ class ReviewWindow(QDialog):
         """Show what the file holds now in the upper box, in place of the caption before: typed text was refused
         because of it, and the user decides which of the two stays. A box scrolls, however long the caption is."""
         self.showing_file = True
-        self.before_head.setText("IN THE FILE NOW")
-        self.now_head.setText("TYPED, NOT SAVED")
+        self.before_head.setText("In the file now")
+        self.now_head.setText("Typed, not saved")
         self.before.setPlaceholderText("The caption is empty now" if exists else "There is no caption file now")
         self.before.setPlainText(text)
         self._mark()

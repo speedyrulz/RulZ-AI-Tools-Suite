@@ -269,7 +269,7 @@ body.rz-new .rz-place .rz-lucide { width: 24px; height: 24px; }
 body.rz-new .rz-place-name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 body.rz-new .rz-rail-fill { flex: 1; min-height: 12px; }
 body.rz-new .rz-rail-label {
-  font-size: 14px; line-height: 20px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase;
+  font-size: 14px; line-height: 20px; font-weight: 600;
   color: var(--rz-faint); padding: 16px 14px 4px;
 }
 body.rz-new .rz-pins { display: flex; flex-direction: column; gap: 2px; }

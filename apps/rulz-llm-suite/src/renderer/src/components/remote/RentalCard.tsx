@@ -210,7 +210,7 @@ export function RentalCard({ rental: r, models }: { rental: Rental; models: Remo
 
         {r.rentalStatus === 'running' && (
           <div className="space-y-1.5">
-            <h4 className="text-[11px] font-semibold tracking-wide text-faint uppercase">Models</h4>
+            <h4 className="text-[11px] font-semibold text-faint">Models</h4>
             {models.length === 0 ? (
               <p className="text-xs text-muted">No remote models yet. Add one under Remote models below, then set it up here.</p>
             ) : (

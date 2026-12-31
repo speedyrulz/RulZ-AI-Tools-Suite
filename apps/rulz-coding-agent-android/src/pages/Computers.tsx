@@ -33,7 +33,7 @@ export function Computers() {
 
         {computers.length > 0 && (
           <section className="rounded-2xl border border-border bg-panel p-2">
-            <h2 className="px-3 pt-2 pb-1 text-[13px] font-medium tracking-wide text-faint uppercase">Your computers</h2>
+            <h2 className="px-3 pt-2 pb-1 text-[13px] font-medium text-faint">Your computers</h2>
             {computers.map((c) => (
               <div key={c.id} className="flex items-center">
                 <button className="flex min-w-0 flex-1 items-center gap-3 rounded-xl px-3 py-3 text-left active:bg-hover" onClick={() => select(c.id)}>

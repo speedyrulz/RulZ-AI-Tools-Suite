@@ -365,8 +365,6 @@ h1, h2, h3, h4 {
 .meta-label {
   font-size: 11px;
   color: var(--text-muted);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
   margin-bottom: 2px;
 }
 
@@ -409,8 +407,6 @@ h1, h2, h3, h4 {
 .sum-label {
   font-size: 11px;
   color: var(--text-muted);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
 }
 
 .sum-value {
@@ -1115,7 +1111,7 @@ input[type="range"] {
 
     <div class="meta-grid" aria-label="Loaded report metadata">
       <div class="meta-item">
-        <div class="meta-label">Model Name</div>
+        <div class="meta-label">Model name</div>
         <div id="hdr-model-name" class="meta-val">-</div>
       </div>
       <div class="meta-item">
@@ -1131,7 +1127,7 @@ input[type="range"] {
         <div id="hdr-gpu" class="meta-val">-</div>
       </div>
       <div class="meta-item">
-        <div class="meta-label">Run Cost</div>
+        <div class="meta-label">Run cost</div>
         <div id="hdr-cost" class="meta-val">-</div>
       </div>
       <div class="meta-item">
@@ -1146,14 +1142,14 @@ input[type="range"] {
   <section class="sticky-summary" aria-label="Quantization mix estimate summary">
     <div class="summary-grid">
       <div class="sum-metric">
-        <div class="sum-label">Estimated Size</div>
+        <div class="sum-label">Estimated size</div>
         <div class="sum-value">
           <span id="sum-size-gb">0.00 GB</span>
           <span id="sum-size-pct" class="sum-sub">(0.0% of bf16)</span>
         </div>
       </div>
       <div id="sum-step-wrap" class="sum-metric">
-        <div id="sum-time-label" class="sum-label">Step Time vs Baseline</div>
+        <div id="sum-time-label" class="sum-label">Step time vs baseline</div>
         <div class="sum-value">
           <span id="sum-step-ms">0.0 ms</span>
           <span id="sum-speedup" class="sum-sub good">1.00x</span>
@@ -1161,7 +1157,7 @@ input[type="range"] {
         <div id="sum-time-note" class="sum-sub"></div>
       </div>
       <div class="sum-metric">
-        <div id="sum-error-label" class="sum-label">Total Error (Σ rel_mse)</div>
+        <div id="sum-error-label" class="sum-label">Total error (Σ rel_mse)</div>
         <div class="sum-value">
           <span id="sum-total-error">0.0000</span>
           <span id="sum-pinned-badge" class="sum-sub">0 pinned</span>
@@ -1169,7 +1165,7 @@ input[type="range"] {
         <div id="sum-output-change" class="sum-sub" hidden></div>
       </div>
       <div class="sum-metric">
-        <div class="sum-label">Layers by Format</div>
+        <div class="sum-label">Layers by format</div>
         <div class="fmt-counts">
           <span class="fmt-pill bf16" title="bf16 original precision">B: <span id="count-bf16">0</span></span>
           <span class="fmt-pill int8_convrot" title="int8_convrot">I: <span id="count-int8">0</span></span>
@@ -1442,7 +1438,7 @@ input[type="range"] {
 
       <div class="meta-grid" style="margin-bottom: 14px;">
         <div class="meta-item">
-          <div class="meta-label">Recipe Output</div>
+          <div class="meta-label">Recipe output</div>
           <div id="ver-recipe-name" class="meta-val">-</div>
         </div>
         <div class="meta-item">
@@ -1454,19 +1450,19 @@ input[type="range"] {
           <div id="ver-mean-lpips" class="meta-val">-</div>
         </div>
         <div class="meta-item">
-          <div class="meta-label">Verified Model Size</div>
+          <div class="meta-label">Verified model size</div>
           <div id="ver-model-size" class="meta-val">-</div>
         </div>
         <div class="meta-item">
-          <div class="meta-label">Step Speed (BF16 → Mix)</div>
+          <div class="meta-label">Step speed (BF16 → mix)</div>
           <div id="ver-speed" class="meta-val">-</div>
         </div>
         <div class="meta-item">
-          <div class="meta-label">Peak VRAM, Whole Workflow (BF16 → Mix)</div>
+          <div class="meta-label">Peak VRAM, whole workflow (BF16 → mix)</div>
           <div id="ver-vram" class="meta-val">-</div>
         </div>
         <div class="meta-item">
-          <div class="meta-label">Sampling VRAM, Diffusion Model (BF16 → Mix)</div>
+          <div class="meta-label">Sampling VRAM, diffusion model (BF16 → mix)</div>
           <div id="ver-sampling-vram" class="meta-val">-</div>
         </div>
       </div>
@@ -2919,7 +2915,7 @@ intricate clockwork owl perched on brass gears</textarea>
     $('sum-size-pct').textContent = '(' + pct + '% of bf16)';
 
     const layerFallback = est.layerMs !== null;
-    $('sum-time-label').textContent = layerFallback ? 'Layer time (no step time)' : 'Step Time vs Baseline';
+    $('sum-time-label').textContent = layerFallback ? 'Layer time (no step time)' : 'Step time vs baseline';
     $('sum-time-note').textContent = layerFallback ? 'Excludes attention and other non-quantized work.' :
       est.stepMs !== null && baselineHasOffload(report) ? 'Baseline probably includes moving weights between RAM and VRAM; likely pessimistic.' : '';
     $('sum-slower').textContent = est.slowerLayers + (est.slowerLayers === 1 ? ' nvfp4 layer is' : ' nvfp4 layers are') + ' slower than int8' +
@@ -2938,7 +2934,7 @@ intricate clockwork owl perched on brass gears</textarea>
     }
 
     const modelScore = state.metricActive === 'model';
-    $('sum-error-label').textContent = modelScore ? 'Total Error (Σ model_mse)' : 'Total Error (Σ rel_mse)';
+    $('sum-error-label').textContent = modelScore ? 'Total error (Σ model_mse)' : 'Total error (Σ rel_mse)';
     $('sum-total-error').textContent = fmtScore(modelScore ? est.sumModelMse : est.sumRelMse, modelScore ? 'model' : 'layer');
     $('sum-output-change').textContent = modelScore
       ? '≈ ' + (Math.sqrt(est.sumModelMse) * 100).toFixed(1) + '% output change' : '';
@@ -3181,7 +3177,7 @@ intricate clockwork owl perched on brass gears</textarea>
     state.inspected = layer;
     const fmt = state.assignments[layer.name];
     const pinned = state.overrides[layer.name];
-    $('tt-layer-name').textContent = layer.name + ' → ' + fmt + (pinned ? ' (PINNED)' : '');
+    $('tt-layer-name').textContent = layer.name + ' → ' + fmt + (pinned ? ' (pinned)' : '');
     $('tt-layer-meta').textContent =
       'kind: ' + layer.kind + ' | shape: [' + (Array.isArray(layer.shape) ? layer.shape.join(' × ') : '-') + '] | params: ' + fmtParams(layer.params);
     const notes = [];

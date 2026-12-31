@@ -461,13 +461,13 @@ namespace RulZ.ImageTournament
                 }
                 Rectangle a, b;
                 GetPanes(out a, out b);
-                if (!IsPair) DrawLabel(g, _left, a, !IsFlip ? null : _showOther ? "RIGHT" : "LEFT", false);
+                if (!IsPair) DrawLabel(g, _left, a, !IsFlip ? null : _showOther ? "Right" : "Left", false);
                 else
                 {
                     bool split = _mode == ViewMode.Split;
                     if (split) DrawDivider(g, DividerX);
-                    DrawLabel(g, _left, a, "LEFT", false);
-                    DrawLabel(g, _right, b, "RIGHT", split);
+                    DrawLabel(g, _left, a, "Left", false);
+                    DrawLabel(g, _right, b, "Right", split);
                 }
             }
 

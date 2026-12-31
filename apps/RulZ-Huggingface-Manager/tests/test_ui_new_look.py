@@ -103,7 +103,8 @@ def test_every_rule_of_the_new_look_is_scoped_to_it() -> None:
 
 
 def test_the_old_looks_stylesheet_is_the_one_of_1_13_0() -> None:
-    # One fix since, in 1.17.0: the colour of the row under the mouse hid the row's text. Everything else is as it was.
+    # One fix since, in 1.17.0: the colour of the row under the mouse hid the row's text. And one change of look, the
+    # owner's (30 December 2026): the table head is in sentence case. Everything else is as it was.
     start = theme.CSS.index('/* Quasar draws the row under the mouse')
     end = theme.CSS.index('.q-table tbody tr.selected > td:after')
     fixed = theme.CSS[start:end]
@@ -112,6 +113,10 @@ def test_the_old_looks_stylesheet_is_the_one_of_1_13_0() -> None:
     before = '.q-table tbody tr:not(.q-tr--no-hover):hover > td:not(.q-td--no-hover):before ' \
              '{ background: var(--rz-hover); }\n'
     css = theme.CSS[:start] + before + theme.CSS[end:]
+    head = 'font-weight: 600; font-size: 11px; color: var(--rz-muted);'
+    assert css.count(head) == 1
+    css = css.replace(head, 'font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: .08em; '
+                            'color: var(--rz-muted);')
     assert hashlib.sha256(css.encode('utf-8')).hexdigest() == OLD_CSS_SHA256
 
 
