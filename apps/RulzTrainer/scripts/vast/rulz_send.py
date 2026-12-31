@@ -404,6 +404,7 @@ class SendManager:
     CLOUD = "vast.ai"  # its name in the messages that both have
     DEADLINES = DEADLINES
     DRIVE = True  # whether a send may take files from the user's Google Drive
+    PASSING = ("ssh",)  # the kinds of FilesError after which a step is tried again
 
     def __init__(self, home=None, fleet=None, market=None, files=None, now=time.time, sleep=time.sleep,
                  executor=None, ids=None):
@@ -2188,7 +2189,7 @@ class SendManager:
         except _Fatal as e:
             self._fail(sid, str(e))
         except rulz_files.FilesError as e:
-            if e.kind == "ssh":
+            if e.kind in self.PASSING:
                 self._retry(sid, str(e))
             else:
                 self._fail(sid, rulz_files.scrub(str(e)))
@@ -2203,9 +2204,12 @@ class SendManager:
             self._retry(sid, str(e) or type(e).__name__)
         except Exception as e:  # noqa: BLE001
             self.errors.append(f"{sid}: {e!r}")
-            self._fail(sid, f"Unexpected error: {type(e).__name__}")
+            self._unexpected(sid, e)
         finally:
             self._running.discard(sid)
+
+    def _unexpected(self, sid: str, e: Exception) -> None:
+        self._fail(sid, f"Unexpected error: {type(e).__name__}")
 
     def _retry(self, sid: str, text: str) -> None:
         s = self._mut(sid, lambda x: x.update(fails=x["fails"] + 1))

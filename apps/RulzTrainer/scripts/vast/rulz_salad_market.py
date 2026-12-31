@@ -363,6 +363,7 @@ class SaladMarket:
         self._apis: dict = {}
         self._events: list[dict] = []
         self._tried: dict = {}  # {id: when this window last looked}
+        self.answered: dict = {}  # {id: the time of SaladCloud's last usable answer, also when a full disk takes no record}
         self._troubled: dict = {}  # {id: the kind of error that was said}
         self._wanted: set = set()  # the clicks that could not be saved
 
@@ -836,7 +837,7 @@ class SaladMarket:
         does not give the real sum.)"""
         if look.kind in ("blind", "refused"):
             return
-        t = api.time()
+        t = self.answered[rec["id"]] = api.time()
         took = max(0.0, t - rec["seen"]) if rec["seen"] else 0.0
         # After a long gap nobody knows what became of a start: it is not sent again.
         shown = rec["shown"] or rec["state"] == "starting" and t - max(rec["seen"] or 0, rec["sent"]) > 60

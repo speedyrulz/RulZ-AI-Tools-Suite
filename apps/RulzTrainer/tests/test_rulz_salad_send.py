@@ -20,9 +20,11 @@ sys.path.insert(0, str(REPO / "scripts" / "vast"))
 
 import rulz_remote  # noqa: E402
 import rulz_salad  # noqa: E402
+import rulz_salad_market  # noqa: E402
 import rulz_salad_send as ss  # noqa: E402
 import test_rulz_salad_market as tm  # noqa: E402
 import test_vast_send as ts  # noqa: E402
+from rulz_files import FilesError  # noqa: E402
 from rulz_fleet import Refused  # noqa: E402
 from rulz_market import MarketError  # noqa: E402
 from rulz_send import SendError  # noqa: E402
@@ -275,13 +277,15 @@ def test_a_run_goes_from_the_click_to_files_here_to_no_machine(w):
     sid = w.training()
     box = w.m
     assert box.configs["t1"]["steps"] == 100 and w.rental()["send"] == sid
+    box.write("_crops/a.png")  # (a preview that its WebUI made is no result, and stays there)
     w.finish_runs()
     view = w.run_out(sid)
     assert view["state"] == "done", view
+    del box.out["_crops/a.png"]
     for name, data in box.out.items():
         assert w.here(name).read_bytes() == data, name
     assert w.cleared() and w.rental()["state"] == "gone"
-    assert "stopped" in view["result"] and w.cloud.calls.count("POST start") == 1
+    assert "stopped" in view["result"] and "very file" not in view["result"] and w.cloud.calls.count("POST start") == 1
     assert ts.events(w, "instance_destroyed_after_run") and not alerts(w)
 
 
@@ -612,19 +616,22 @@ def test_a_lost_send_whose_run_goes_on_is_said_and_not_ended(w):
     sid = w.training()
     w.mgr._drop(sid)
     w.pass_time(600)
+    w.restart()
+    w.pass_time(300)
     assert w.m.running and len(alerts(w)) == 1 and "no send" in alerts(w)[0]
     w.finish_runs()
     assert w.cleared()
 
 
-def test_a_list_of_sends_that_cannot_be_read_ends_nothing_and_the_limit_still_holds(w):
+def test_a_list_of_sends_that_cannot_be_read_ends_no_run_and_the_limit_still_holds(w):
     w.training(dollars=0.30)
     for name in ("sends.json", "sends.json.bak"):
         (w.home / name).write_text("{")
     w.pass_time(600, errors=True)
     assert tm.group(w.cloud)["rows"] and w.mgr.errors
-    w.pass_time(2 * HOUR, every=30, errors=True)
-    assert not tm.group(w.cloud)["rows"] and w.cloud.bill < 0.31
+    w.until(lambda: not any(g["rows"] for g in w.cloud.groups.values()), errors=True)
+    w.pass_time(2 * HOUR, every=60, errors=True)
+    assert 0.29 < w.cloud.bill < 0.31 and not w.cloud.groups
 
 
 def test_a_stop_that_cannot_be_saved_is_tried_again(w, monkeypatch):
@@ -1099,7 +1106,10 @@ def test_an_upload_to_the_bucket_gets_the_time_that_its_size_needs(w):
     w.until(lambda: w.step_of(sid) == "setup")
     w.mgr.executor = lambda iid, mark, func: None
     w.until(lambda: w.step_of(sid) == "files")
-    w.mgr._plans[sid] = SimpleNamespace(total_bytes=9 * 10**9)  # (4 hours at 5 Mbit/s)
+    files = [{"path": name, "bytes": size * 10**9} for name, size in (("a", 9), ("sent", 40), ("by ssh", 50))]
+    w.mgr._plans[sid] = SimpleNamespace(files=files, total_bytes=200 * 10**9)  # (a: 4 hours at 5 Mbit/s)
+    choices = {"a": {"how": "bucket"}, "sent": {"how": "bucket"}, "by ssh": {"how": "upload"}}
+    w.mgr._mut(sid, lambda x: x.update(choices=choices, sent={"sent": "/there"}))
     w.mgr._note(sid, "big.safetensors: to the bucket", frac=0.0)
     began = w.cloud.t
     w.pass_time(4 * HOUR, every=60)
@@ -1122,6 +1132,91 @@ def test_an_outage_before_the_run_ends_nothing(w, step):
     setattr(w.mgr, f"_w_{step}", fails)
     w.until(lambda: w.over(sid) or w.view(sid)["state"] == "running")
     assert not w.over(sid) and len(seen) == 25 and min(b - a for a, b in zip(seen, seen[1:])) >= 30
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        FilesError("Hugging Face could not be reached (URLError).", "hf"),
+        FilesError("The download on the instance failed.", "remote"),
+        FilesError("a.bin arrived changed twice (checksum differs).", "checksum"),
+        SendError("sends.json could not be read"),
+        ss.rulz_fleet.StateDamaged("state.json cannot be read"),
+        RuntimeError("odd"),
+    ],
+    ids=lambda e: f"{type(e).__name__} {getattr(e, 'kind', '')}",
+)
+def test_an_error_that_can_pass_ends_no_upload(w, error):
+    sid, real, seen = w.send(), ss.SaladSends._w_files, []
+
+    def fails(s):
+        seen.append(w.cloud.t)
+        if len(seen) < 5:
+            raise error
+        return real(w.mgr, s)
+
+    w.mgr._w_files = fails
+    w.until(lambda: w.over(sid) or w.view(sid)["state"] == "running", errors=True)
+    assert not w.over(sid) and len(seen) == 5
+
+
+def test_a_file_of_this_pc_that_cannot_be_read_ends_the_send_at_once(w):
+    sid = w.send()
+
+    def fails(s):
+        raise FilesError("Cannot read a.safetensors: Permission denied", "local")
+
+    w.mgr._w_files = fails
+    w.until(lambda: w.step_of(sid) == "files" or w.over(sid))
+    began = w.cloud.t
+    assert "Cannot read" in w.run_out(sid)["error"] and w.cloud.t - began <= 60 and w.cleared()
+
+
+def upload(w, sid, seconds, reach, breaks=True):
+    """A dataset goes up as one stream: a new try begins at its start."""
+    for i in range(int(seconds // 60)):
+        if w.over(sid):
+            return
+        w.mgr._note(sid, "anna: uploading", frac=reach * i * 60 / seconds)
+        w.tick(60)
+    if breaks:
+        w.mgr._retry(sid, "the connection broke")
+        w.tick(60)
+
+
+def test_an_upload_that_broke_off_and_comes_again_is_going_on(w):
+    sid = w.send()
+    w.until(lambda: w.step_of(sid) == "setup")
+    w.mgr.executor = lambda iid, mark, func: None
+    w.until(lambda: w.step_of(sid) == "files")
+    upload(w, sid, 3240, 0.8)
+    upload(w, sid, 2700, 0.6)
+    upload(w, sid, 4 * HOUR, 0.79, breaks=False)
+    assert not w.over(sid) and not alerts(w)
+
+
+def test_a_step_that_hung_and_fails_now_keeps_the_longer_time(w):
+    sid = w.send()
+    w.until(lambda: w.step_of(sid) == "setup")
+    w.mgr.executor = lambda iid, mark, func: None
+    w.until(lambda: w.step_of(sid) == "files")
+    began = w.cloud.t
+    w.pass_time(3600, every=60)
+    while not w.over(sid):
+        w.mgr._retry(sid, "the connection broke")
+        w.tick(60)
+    assert 7200 <= w.cloud.t - began <= 7200 + 600 + 300
+
+
+def test_an_upload_that_breaks_off_again_and_again_is_given_up(w):
+    sid = w.send()
+    w.until(lambda: w.step_of(sid) == "setup")
+    w.mgr.executor = lambda iid, mark, func: None
+    w.until(lambda: w.step_of(sid) == "files")
+    began = w.cloud.t
+    while not w.over(sid) and w.cloud.t - began < 20 * HOUR:
+        upload(w, sid, 1200, 0.5)
+    assert w.over(sid) and w.cloud.t - began <= 6 * 1300 + 600 + 7200 + 1300
 
 
 def test_a_step_that_keeps_failing_on_a_machine_that_answers_is_given_up(w):
@@ -1153,6 +1248,118 @@ def test_a_run_that_started_and_was_not_seen_yet_is_not_ended_by_silence(w):
     assert w.run_out(sid)["state"] == "done"
 
 
+def early_record(w):
+    """The start's answer comes so late that the Fleet's look has seen the run first, and made a record that says nothing."""
+    sid = w.send()
+    w.until(lambda: w.boxes and w.m.running)
+    iid = w.rental()["id"]
+    with w.fleet.edit() as st:
+        noted = st["instances"][iid].pop("pending")
+    w.cloud.sleep(30)
+    w.fleet.step()
+    w.fleet.drain()
+    (rec,) = w.fleet.runs()
+    assert not rec.get("entry") and rec["state"] == "running"
+    return sid, iid, noted
+
+
+def test_a_run_that_was_seen_before_its_start_was_answered_is_the_sends(w):
+    sid, iid, noted = early_record(w)
+    with w.fleet.edit() as st:
+        st["instances"][iid]["pending"] = noted
+    w.until(lambda: w.view(sid)["state"] == "running")
+    (rec,) = w.fleet.runs()
+    assert rec["entry"] == sid and set(rec["download"].values()) == {"during"}
+    assert not w.fleet.read()["instances"][iid].get("pending")
+    w.finish_runs()
+    assert w.run_out(sid)["state"] == "done" and w.here("t1/loras.bin").exists() and w.cleared()
+
+
+@pytest.mark.parametrize("restart", [False, True])
+@pytest.mark.parametrize("answer", ["running", "queued"])
+def test_the_files_of_a_run_that_nobody_noted_come_here(w, restart, answer):
+    sid, iid, noted = early_record(w)
+    with w.fleet.edit() as st:
+        (line,) = st["queue"]["recent"]
+        line["state"] = answer
+    w.pass_time(3600, every=60)
+    w.finish_runs()
+    if restart:
+        w.restart()
+    view = w.run_out(sid)
+    assert view["state"] == "done" and w.cleared()
+    for name, data in w.boxes["i1"].out.items():
+        assert w.here(name).read_bytes() == data, name
+
+
+def test_the_files_of_a_run_come_here_when_nothing_of_it_was_noted_and_the_queue_is_broken(w):
+    sid, iid, noted = early_record(w)
+
+    def broken(s):
+        raise ss.rulz_fleet.StateDamaged("state.json cannot be read")
+
+    w.mgr._do_queue = broken
+    w.mgr._mut(sid, lambda s: s.update(step="queue"))
+    w.finish_runs()
+    assert w.run_out(sid, errors=True)["state"] == "done" and w.here("t1/loras.bin").exists() and w.cleared()
+
+
+def test_a_run_that_waits_there_without_a_webui_did_not_start(w):
+    """Nobody can tell what is in its queue then."""
+    sid = w.send()
+    w.until(lambda: w.boxes)
+    paused_there(w)
+    w.until(lambda: w.step_of(sid) == "run")
+    w.m.webui, w.m.queue_waiting = False, []
+    view = w.run_out(sid)
+    assert view["state"] == "failed" and "WebUI" in view["error"]
+
+
+def test_one_list_without_the_machine_ends_no_silent_run(w):
+    """The Fleet calls the run lost then. The money layer asks more than once before it says that a machine is gone."""
+    sid = w.training()
+    w.m.cut = True
+    w.pass_time(300)
+    (rec,) = w.fleet.runs()
+    w.fleet.update_run(rec["key"], lambda r: r.update(state="lost"))
+    w.pass_time(3 * HOUR, every=60)
+    assert w.step_of(sid) == "run" and not w.over(sid) and len(alerts(w)) == 1
+    w.m.cut = False
+    w.until(lambda: w.fleet.runs()[0]["state"] == "running")
+    w.finish_runs()
+    assert w.run_out(sid)["state"] == "done"
+
+
+def test_a_run_that_is_over_before_its_send_could_leave_the_queue_keeps_no_machine(w):
+    sid, real, running = w.send(), w.mgr._do_queue, []
+
+    def broken(s):
+        running.append(w.m.running)
+        if any(running):
+            raise ss.rulz_fleet.StateDamaged("state.json cannot be read")
+        real(s)
+
+    w.mgr._do_queue = broken
+    w.until(lambda: w.boxes and w.m.running, errors=True)
+    w.pass_time(120, errors=True)
+    assert w.step_of(sid) == "queue"
+    w.finish_runs()
+    began = w.cloud.t
+    assert w.run_out(sid, errors=True)["state"] == "done" and w.cloud.t - began <= 1800 and w.cleared()
+
+
+def test_waiting_in_two_queues_is_one_wait(w):
+    sid = w.send()
+    w.until(lambda: w.step_of(sid) == "check" or w.boxes and any("--dry-run" in c for c in w.m.calls))
+    w.m.webui = False
+    began = w.cloud.t
+    w.pass_time(1200)
+    paused_there(w)
+    w.m.webui = True
+    w.until(lambda: w.step_of(sid) == "run")
+    assert w.run_out(sid)["state"] == "failed" and w.cloud.t - began <= 1800 + 400
+
+
 def test_a_run_that_makes_no_step_any_more_is_said_and_not_ended(w):
     sid = w.training()
     for i in range(6):
@@ -1165,6 +1372,44 @@ def test_a_run_that_makes_no_step_any_more_is_said_and_not_ended(w):
     w.m.jobs["t1"]["step"] = 30
     w.pass_time(60)
     assert not w.view(sid)["warnings"]
+
+
+def test_a_run_that_the_machine_called_queued_is_not_ended_by_silence(w):
+    """It begins a moment later, and then nobody here can see it."""
+    sid = w.send()
+    w.until(lambda: w.boxes)
+    box, real = w.m, w.m.answer
+
+    def answer(args, config):
+        done = real(args, config)
+        if args[0] == "start" and "--dry-run" not in args:
+            box.cut = True
+            return 0, {"state": "queued"}, b""
+        return done
+
+    box.answer = answer
+    w.until(lambda: box.running and w.step_of(sid) in ("queue", "run"), errors=True)
+    w.pass_time(2 * HOUR, every=60, errors=True)
+    assert not w.over(sid) and len(alerts(w)) == 1
+    box.cut = False
+    w.until(lambda: w.view(sid)["state"] == "running")
+    w.finish_runs()
+    assert w.run_out(sid)["state"] == "done"
+
+
+def test_a_step_that_gets_done_at_the_very_end_of_its_time_is_done(w):
+    sid = w.send()
+    w.until(lambda: w.step_of(sid) == "setup")
+    w.mgr.executor = lambda iid, mark, func: None
+    w.until(lambda: w.step_of(sid) == "files")
+    w.pass_time(1200, every=60)
+    seen = w.mgr._raw(sid)
+    w.mgr._clocks[sid]["spent"] = 8000.0
+    w.mgr._advance(sid, "files", "3 file(s) on the instance")
+    assert w.mgr._stuck(seen, "work", "nothing moved") is False and not w.over(sid)
+    w.mgr.executor = lambda iid, mark, func: func()
+    w.mgr._running.discard(sid)
+    w.until(lambda: w.view(sid)["state"] == "running")
 
 
 def test_the_end_of_a_run_that_the_fleet_does_not_see_is_seen(w):
@@ -1337,6 +1582,7 @@ def test_a_disk_that_takes_no_file_at_all_keeps_no_machine(w, monkeypatch):
         raise OSError("no space left on device")
 
     monkeypatch.setattr(w.fleet, "_write_json", full)
+    monkeypatch.setattr(rulz_salad_market, "_save_json", full)
     w.finish_runs()
     began = w.cloud.t
 
@@ -1386,6 +1632,118 @@ def test_a_machine_that_is_not_stopped_yet_is_kept_in_mind_whatever_fails(w, mon
     assert w.cleared()
     w.mgr.dismiss(sid)
     assert not w.mgr.sends()
+
+
+def test_a_folder_that_is_away_for_a_moment_starts_no_clock_anew(w):
+    sid = w.training()
+    w.broken = {"t1/extra.bin"}
+    w.finish_runs()
+    w.until(lambda: w.step_of(sid) == "after")
+    began, real = w.cloud.t, w.mgr._here
+    w.pass_time(3 * HOUR / 2)
+    w.mgr._here = lambda s: (0, 0)
+    w.pass_time(700)
+    w.mgr._here = real
+    assert w.run_out(sid)["state"] == "failed" and w.cloud.t - began <= 7200 + 400
+
+
+def test_a_clock_of_this_pc_that_is_set_back_keeps_no_machine(w):
+    sid, seen, money = w.training(), [], w.mgr.money
+    w.finish_runs()
+    w.m.queue_waiting = [{"job": "t1"}]  # (so the end waits until the machine was idle for 10 minutes)
+    w.until(lambda: w.step_of(sid) == "after")
+    w.pass_time(60)
+    w.mgr.now = w.fleet.now = lambda: w.cloud.t - 9 * HOUR
+    w.mgr.money = lambda: seen.append(1) or money()
+    began = w.cloud.t
+    assert w.run_out(sid)["state"] == "done" and w.cloud.t - began <= 1500 and len(seen) > 5
+
+
+def test_an_upload_that_hangs_is_given_up_also_when_the_clock_is_set_back(w):
+    sid = w.send()
+    w.until(lambda: w.step_of(sid) == "setup")
+    w.mgr.executor = lambda iid, mark, func: None
+    w.until(lambda: w.step_of(sid) == "files")
+    w.pass_time(300)
+    w.mgr.now = w.fleet.now = lambda: w.cloud.t - 9 * HOUR
+    began = w.cloud.t
+    assert w.run_out(sid, every=60)["state"] == "failed" and w.cloud.t - began <= 7200 + 600 + 300
+
+
+def test_a_slow_loop_still_gets_to_the_end(w):
+    """Several silent machines: one round of looks takes minutes."""
+    sid = w.training()
+    w.finish_runs()
+    assert w.run_out(sid, every=200, limit=60)["state"] == "done"
+
+
+def test_a_slow_loop_makes_no_clock_slower(w):
+    sid = w.training()
+    w.broken = {"t1/extra.bin"}
+    w.finish_runs()
+    w.until(lambda: w.step_of(sid) == "after")
+    began = w.cloud.t
+    assert w.run_out(sid, every=200)["state"] == "failed" and w.cloud.t - began <= 7200 + 1200
+
+
+def unreadable_sends(w):
+    """sends.json and its last good copy. Gives what puts them back."""
+    names = [w.home / name for name in ("sends.json", "sends.json.bak") if (w.home / name).exists()]
+    kept = [(path, path.read_bytes()) for path in names]
+    for path, _ in kept:
+        path.write_text("{")
+    beat = w.beat
+
+    def quietly():
+        with contextlib.suppress(SendError):
+            beat()
+
+    w.beat = quietly
+
+    def back():
+        w.beat = beat
+        for path, data in kept:
+            path.write_bytes(data)
+
+    return back
+
+
+def test_sends_that_are_unreadable_for_a_while_lose_nothing(w):
+    sid = w.training()
+    back = unreadable_sends(w)
+    w.finish_runs()
+    w.pass_time(3600, every=60, errors=True)
+    (alert,) = alerts(w)
+    assert "sends.json" in alert and "2 hours" in alert
+    back()
+    assert w.run_out(sid, errors=True)["state"] == "done" and w.here("t1/extra.bin").exists() and w.cleared()
+
+
+def test_sends_that_stay_unreadable_keep_no_idle_machine(w):
+    w.training()
+    unreadable_sends(w)
+    w.pass_time(3 * HOUR, every=60, errors=True)
+    assert tm.group(w.cloud)["rows"]  # (its run goes on)
+    w.finish_runs()
+    w.pass_time(600, every=60, errors=True)
+    assert len(alerts(w)) == 2 and w.cleared()
+
+
+def test_no_time_counts_while_nobody_can_ask_saladcloud(w):
+    """rentals.json cannot be read, so SaladCloud is not asked, and this PC is offline too."""
+    sid = w.training()
+    w.broken = {"t1/extra.bin"}
+    w.finish_runs()
+    w.until(lambda: w.step_of(sid) == "after")
+    w.pass_time(300)
+    kept = (w.home / "rentals.json").read_text()
+    (w.home / "rentals.json").write_text("{")
+    w.cloud.off = w.boxes["i1"].cut = True
+    w.pass_time(3 * HOUR, every=60, errors=True)
+    (w.home / "rentals.json").write_text(kept)
+    w.cloud.off = w.boxes["i1"].cut = False
+    w.broken = set()
+    assert w.run_out(sid, errors=True)["state"] == "done" and w.here("t1/extra.bin").exists() and w.cleared()
 
 
 def test_a_clock_of_this_pc_that_is_set_back_holds_up_no_try(w):
