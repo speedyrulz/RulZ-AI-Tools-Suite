@@ -82,6 +82,7 @@ The newest versions in short. The boxes under the table hold the details and eve
 
 | Version | What changed |
 | --- | --- |
+| 5.37.1 | Nothing new to see: groundwork for SaladCloud as a second cloud. |
 | 5.36.3 | The classic UI: headings and labels are in normal letters instead of capitals. |
 | 5.36.2 | A rented machine's GPU stays listed when its driver leaves out a reading such as the temperature. The SaladCloud image passed its first test on a real machine. |
 | 5.36.1 | Three fixes to the screens: the disk bar on GPUs shows how full the disk is, the filters of Rent work with the keyboard on a phone, and Runs shows Best likeness in full on a tablet. |
@@ -146,6 +147,8 @@ The newest versions in short. The boxes under the table hold the details and eve
 
 <details><summary>Details of 5.x and 4.170</summary>
 
+- **5.37.1: Groundwork for SaladCloud.** Nothing changes in the app yet, and SaladCloud cannot be chosen. The part that orders,
+  starts, limits and stops a SaladCloud machine is in place, tested against a pretend SaladCloud only: nothing was rented for it.
 - **5.36.3: headings in normal letters.** The classic UI shows its headings, groups and labels in normal letters instead of capitals. Nothing
   else changes.
 - **5.36.2: A GPU stays listed when its driver leaves out a reading.** Some machines give no temperature or no load. The app then
