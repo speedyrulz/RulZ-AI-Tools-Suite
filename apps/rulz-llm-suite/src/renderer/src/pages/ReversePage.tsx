@@ -25,7 +25,7 @@ function Card({ title, icon, children, action }: { title: string; icon: ReactNod
   return (
     <section className="rounded-xl border border-border bg-panel">
       <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-2.5">
-        <h2 className="flex items-center gap-1.5 text-[11px] font-semibold tracking-wide text-faint uppercase">
+        <h2 className="flex items-center gap-1.5 text-[11px] font-semibold text-faint">
           {icon}
           {title}
         </h2>
@@ -798,7 +798,7 @@ function Sessions() {
       ) : (
         <div className="max-h-96 overflow-y-auto rounded-lg border border-border">
           <table className="w-full text-[12px]">
-            <thead className="sticky top-0 bg-panel-2 text-xs tracking-wide text-faint uppercase">
+            <thead className="sticky top-0 bg-panel-2 text-xs text-faint">
               <tr>
                 <th className="px-3 py-1.5 text-left font-medium">Session</th>
                 <th className="px-2 py-1.5 text-right font-medium">Recorded</th>

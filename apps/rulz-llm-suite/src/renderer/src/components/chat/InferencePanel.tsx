@@ -54,7 +54,7 @@ function Section({ title, children, action }: { title: string; children: ReactNo
   return (
     <section className="space-y-3 border-b border-border px-4 py-4 last:border-b-0">
       <div className="flex items-center justify-between">
-        <h3 className="text-[11px] font-semibold tracking-wide text-faint uppercase">{title}</h3>
+        <h3 className="text-[11px] font-semibold text-faint">{title}</h3>
         {action}
       </div>
       {children}
@@ -526,10 +526,10 @@ export function InferencePanel() {
 
       <section className="border-b border-border px-4 py-4">
         <Collapsible.Root open={varietyOpen} onOpenChange={setVarietyOpen}>
-          <Collapsible.Trigger className="flex w-full items-center gap-1 text-[11px] font-semibold tracking-wide text-faint uppercase hover:text-text">
+          <Collapsible.Trigger className="flex w-full items-center gap-1 text-[11px] font-semibold text-faint hover:text-text">
             <ChevronRight size={14} className={varietyOpen ? 'rotate-90 transition-transform' : 'transition-transform'} />
             Repetition and variety
-            {varietyOn > 0 && <span className="font-normal normal-case"> · {varietyOn} on</span>}
+            {varietyOn > 0 && <span className="font-normal"> · {varietyOn} on</span>}
           </Collapsible.Trigger>
           <Collapsible.Content className="mt-3 space-y-3">
             <VarietyFields sampling={s} onChange={setS} supports={supports} />

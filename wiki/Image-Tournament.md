@@ -31,6 +31,7 @@
 
 | Version | What changed |
 | --- | --- |
+| 1.14.7 | The labels over the pictures (*Left*, *Right*, *Champion*) are in normal letters instead of capitals. |
 | 1.14.6 | The highlight in the menus spans the whole width of the menu, and the whole row can be clicked. |
 | 1.14.5 | **Fixes from an audit of the screens.** The Menu key or Shift+F10 opens an image's menu, so **Show in Explorer** and the copy commands no longer need a mouse. In the new look, Tab stays in the **Settings** or **Help** panel while it is open, and the Help panel and long messages scroll with the keyboard. One match is called *1 match*, and screen readers say the name of the **Losers folder** box. |
 | 1.14.4 | Internal clean-up from an audit: unused code removed. Nothing looks or works differently. |

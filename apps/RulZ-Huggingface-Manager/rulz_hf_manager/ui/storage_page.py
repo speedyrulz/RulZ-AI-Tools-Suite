@@ -291,7 +291,7 @@ async def storage_page(kind: str, namespace: str, name: str) -> None:
                 with ui.row().classes('items-center gap-3 no-wrap min-w-0 flex-1').style('flex-basis: 260px'):
                     ui.icon(hub.KIND_ICON[kind], size='28px').classes('rz-kind-tile')
                     with ui.column().classes('gap-0 min-w-0 flex-1'):
-                        ui.label('Storage report').classes('text-xs uppercase rulz-muted tracking-wider')
+                        ui.label('Storage report').classes('text-xs rulz-muted')
                         ui.label(repo_id).classes('text-xl font-semibold ellipsis w-full').tooltip(repo_id)
                 with ui.row().classes('items-center gap-1 no-wrap ml-auto'):
                     ui.button('Browse files', icon='folder_open',

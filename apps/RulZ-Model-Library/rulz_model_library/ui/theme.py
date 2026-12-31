@@ -110,7 +110,7 @@ body {
 .q-table__card { background: var(--rz-surface); color: var(--rz-text); border-radius: 12px; box-shadow: none; }
 .q-table--bordered { border: 1px solid var(--rz-border); }
 .q-table thead tr th {
-  font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--rz-muted);
+  font-weight: 600; font-size: 11px; color: var(--rz-muted);
 }
 .q-table thead tr th, .q-table tbody td, .q-table__bottom, .q-table thead tr:last-child th { border-color: var(--rz-border); }
 .q-table__bottom { color: var(--rz-muted); }

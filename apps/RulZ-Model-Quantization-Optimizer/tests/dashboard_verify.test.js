@@ -441,7 +441,7 @@ test('report view: an old report shows no model columns, no inputs column, no ma
   renderTable();
   assert.equal($('th-nvfp4-model').hidden, true); assert.equal($('th-inputs').hidden, true);
   assert.doesNotMatch(trs()[0].innerHTML, /captured|made-up/);
-  assert.equal($('sum-error-label').textContent, 'Total Error (Σ rel_mse)');
+  assert.equal($('sum-error-label').textContent, 'Total error (Σ rel_mse)');
   assert.equal($('metric-row').hidden, true);
   // a report that ran the test but lost groups: the line counts them, an odd block never throws
   const odd = buildExampleReport(); odd.sensitivity = { granularity: 7, steps: 'x', groups: 'y', formats: [1] };

@@ -105,7 +105,7 @@ async def pick_local(mode: str = 'any', title: str | None = None, start: str | P
         # full content height (clipped, so nothing could scroll). Stretched, it stays the dialog's height.
         with ui.row().classes('w-full flex-1 no-wrap gap-0 overflow-hidden items-stretch min-h-0'):
             with ui.column().classes('w-48 p-2 gap-0 overflow-auto gt-xs'):
-                ui.label('Places').classes('text-xs uppercase rulz-muted px-2 pt-1')
+                ui.label('Places').classes('text-xs rulz-muted px-2 pt-1')
                 for label, icon, p in places:
                     ui.button(label, icon=icon, on_click=lambda p=p: go(p)) \
                         .props('flat no-caps align=left dense').classes('w-full')

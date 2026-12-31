@@ -456,7 +456,7 @@ function ItemRows({ run }: { run: BatchRun }) {
   return (
     <div className="max-h-80 overflow-y-auto rounded-lg border border-border">
       <table className="w-full table-fixed text-[12px]">
-        <thead className="sticky top-0 bg-panel-2 text-xs tracking-wide text-faint uppercase">
+        <thead className="sticky top-0 bg-panel-2 text-xs text-faint">
           <tr>
             <th className="px-3 py-1.5 text-left font-medium">Task</th>
             <th className="w-48 px-2 py-1.5 text-left font-medium">Result</th>
@@ -670,7 +670,7 @@ export function BatchResults() {
   if (!loaded || runs.length === 0) return null
   return (
     <section className="rounded-xl border border-border bg-panel">
-      <div className="flex items-center gap-1.5 border-b border-border px-4 py-2.5 text-[11px] font-semibold tracking-wide text-faint uppercase">
+      <div className="flex items-center gap-1.5 border-b border-border px-4 py-2.5 text-[11px] font-semibold text-faint">
         <ListChecks size={12} /> Batch runs
       </div>
       <div className="space-y-3 p-4">
@@ -680,7 +680,7 @@ export function BatchResults() {
         </div>
         <div className="max-h-[32rem] overflow-y-auto rounded-lg border border-border">
           <table className="w-full table-fixed text-[12px]">
-            <thead className="sticky top-0 z-10 bg-panel-2 text-xs tracking-wide text-faint uppercase">
+            <thead className="sticky top-0 z-10 bg-panel-2 text-xs text-faint">
               <tr>
                 <th className="px-3 py-1.5 text-left font-medium">Run</th>
                 <th className="w-24 px-2 py-1.5 text-right font-medium">Solved</th>

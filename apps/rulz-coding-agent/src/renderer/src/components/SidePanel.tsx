@@ -23,7 +23,7 @@ export function SidePanel() {
   return (
     <aside className="flex w-[380px] shrink-0 flex-col border-l border-border bg-panel">
       <div className="border-b border-border px-4 py-3">
-        <div className="text-[11px] font-medium tracking-wide text-faint uppercase">Task</div>
+        <div className="text-[11px] font-medium text-faint">Task</div>
         {tasks.length > 1 ? (
           <Select aria-label="Task to show" className="mt-1" value={task?.id ?? ''} onChange={(e) => select(e.target.value === tasks[tasks.length - 1].id ? null : e.target.value)}>
             {[...tasks].reverse().map((t) => (

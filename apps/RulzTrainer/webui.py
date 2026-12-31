@@ -5572,7 +5572,7 @@ h1, h2, h3, .rz-pane-title { font-family: "Segoe UI Variable Display", "Segoe UI
 .rz-section .rz-advanced .nicegui-expansion-content { padding: 8px 0 6px; gap: 14px; }
 .rz-title { font-size: 16px; font-weight: 600; color: var(--rz-heading); }
 .rz-step-title { font-size: 20px; font-weight: 700; color: var(--rz-heading); }
-.rz-subhead { font-size: 12.5px; font-weight: 600; letter-spacing: .07em; text-transform: uppercase; color: var(--rz-muted); margin-top: 4px; }
+.rz-subhead { font-size: 12.5px; font-weight: 600; color: var(--rz-muted); margin-top: 4px; }
 .rz-hint { font-size: 14px; color: var(--rz-muted); line-height: 1.55; max-width: 980px; }
 .rz-warn { color: var(--rz-warn); }
 .rz-render { border-top: 1px dashed var(--rz-border); padding-top: 8px; }
@@ -5630,7 +5630,7 @@ body:has(.q-menu[role="listbox"], .q-menu [role="listbox"]) .q-tooltip { visibil
 /* Train tab: the section list on the left picks the one section shown on the right */
 .rz-nav { position: sticky; top: 108px; width: 236px; flex-shrink: 0; gap: 1px; }
 @media (max-width: 1400px) { .rz-nav { top: 152px; } }
-.rz-nav-title { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .1em; color: var(--rz-muted); padding: 14px 12px 6px; }
+.rz-nav-title { font-size: 12px; font-weight: 600; color: var(--rz-muted); padding: 14px 12px 6px; }
 .rz-nav-title:first-child { padding-top: 2px; }
 .rz-adv-hidden { display: none !important; }
 .rz-nav-btn { width: 100%; color: var(--rz-text-2); font-weight: 500; min-height: 38px; font-size: 14.5px; border-left: 3px solid transparent; border-radius: 0 9px 9px 0; }
@@ -5728,7 +5728,7 @@ body:has(.q-menu[role="listbox"], .q-menu [role="listbox"]) .q-tooltip { visibil
 }
 @media (max-width: 760px) { .rz-vast-wide { display: none; } }
 .rz-tile { background: var(--rz-surface); border: 1px solid var(--rz-border); border-radius: 12px; padding: 12px 16px; min-width: 150px; flex: 1 1 150px; }
-.rz-tile-label { font-size: 12px; color: var(--rz-muted); text-transform: uppercase; letter-spacing: .08em; }
+.rz-tile-label { font-size: 12px; color: var(--rz-muted); }
 .rz-tile-value { font-size: 20px; font-weight: 600; color: var(--rz-heading); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
 .rz-tile-sub { font-size: 13px; color: var(--rz-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
 .rz-tile-sub.rz-wrap { white-space: normal; }
@@ -12506,7 +12506,8 @@ def build_samples_tab(f: Form):
             grid.style("grid-template-columns: minmax(0, 1fr)")
             with grid:
                 for step, rest, members in group_by_generation([str(p) for p in files[:SAMPLES_SHOWN]], names):
-                    ui.label(generation_label(step, rest)).classes("rz-subhead")
+                    title = generation_label(step, rest)  # "step 240, sample 2": a heading starts with a capital
+                    ui.label(title[:1].upper() + title[1:]).classes("rz-subhead")
                     with ui.row().classes("w-full gap-3 no-wrap"):
                         for who, path in members:
                             with ui.card().tight().classes("rz-thumb").style("flex: 1 1 0; min-width: 0"):

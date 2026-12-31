@@ -220,7 +220,7 @@ describe('8: the model line', () => {
     useWorkspace.setState({ context: { used: 90, size: 100 } as any })
     const line = elements(mount(inside(inside(Workspace, 'Header'), 'ModelLine')).draw()).find((e) => e.type === 'button')
     expect(line.props['aria-label']).toBeUndefined()
-    expect(text(line)).toMatch(/^Change the AI model: M, ready.*memory 90%/)
+    expect(text(line)).toMatch(/^Change the AI model: M, ready.*Memory 90%/)
     useApp.setState({ connection: { status: 'error', url: '', models: [] } as any })
     expect(text(elements(mount(inside(inside(Workspace, 'Header'), 'ModelLine')).draw()).find((e) => e.type === 'button'))).toMatch(/not connected/)
   })

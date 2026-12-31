@@ -147,7 +147,7 @@ export function RunView({ run }: { run: WritingBenchRun }) {
 
       <section>
         <div className="mb-2 flex items-center gap-3">
-          <h2 className="text-[11px] font-semibold tracking-wide text-faint uppercase">Scoreboard</h2>
+          <h2 className="text-[11px] font-semibold text-faint">Scoreboard</h2>
           {!scoresOpen && (p.voted > 0 || judged > 0) && (
             <Button size="sm" variant="ghost" onClick={() => setShowScores((v) => !v)}>
               {showScores ? 'Hide scores' : 'Show scores'}

@@ -17,7 +17,7 @@ export function Scoreboard() {
     {judged && <ScoreSource by={by} onChange={setBy} />}
     <div className="overflow-hidden rounded-lg border border-border">
       <table className="w-full text-[13px]">
-        <thead className="bg-panel-2 text-[11px] tracking-wide text-faint uppercase">
+        <thead className="bg-panel-2 text-[11px] text-faint">
           <tr>
             <th className="px-3 py-1.5 text-left font-medium">Candidate</th>
             <th className="w-20 px-2 py-1.5 text-right font-medium">Rating</th>

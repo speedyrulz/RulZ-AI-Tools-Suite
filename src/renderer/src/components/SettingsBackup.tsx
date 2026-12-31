@@ -479,7 +479,7 @@ function RestoreDialog({ initial, onClose }: { initial: RestorePreview; onClose:
             ran={ran}
             onTick={install.tick}
           />
-          {restores && hasRows && groups.main.length > 0 && <h3 className="pt-1 text-xs font-medium tracking-wide text-faint uppercase">Settings to restore</h3>}
+          {restores && hasRows && groups.main.length > 0 && <h3 className="pt-1 text-xs font-medium text-faint">Settings to restore</h3>}
           {restores && groups.main.length === 0 && waiting === 0 && <p>Nothing in this file can be restored on this PC.</p>}
           {groups.main.map((v) => (
             <AppBlock

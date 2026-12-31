@@ -402,7 +402,20 @@ class ModelLibraryPage:
         if self._search_input is not None and (self._search_input.value or ''):
             self._search_input.set_value('')
 
+    def _style_rescan(self, tab_name: str | None) -> None:
+        """On the Inbox tab, Rescan is an outline button like the Inbox's Check now, so Move ticked is the only solid
+        red one. The old look only: the new look's Inbox page has no Rescan. An outline is drawn over the button, so
+        nothing moves."""
+        button = self._rescan_btn
+        if button is None or self.new_look:
+            return
+        if tab_name == 'inbox':
+            button.props('outline', remove='unelevated color')
+        else:
+            button.props('unelevated color=primary', remove='outline')
+
     def _on_tab_change(self, tab_name: str | None) -> None:
+        self._style_rescan(tab_name)
         if self.settings_tab is not None:
             self.settings_tab.set_active(tab_name == 'settings')
         if tab_name == 'library' and self.library_tab is not None:

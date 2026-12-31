@@ -415,7 +415,7 @@ export function AppPage({
             ))}
           </ul>
           <Gallery images={view.screenshots} name={app.name} />
-          <h2 className="mt-10 mb-4 flex items-center gap-2 font-[family-name:var(--font-display)] text-xs font-semibold tracking-[0.16em] text-faint uppercase">
+          <h2 className="mt-10 mb-4 flex items-center gap-2 font-[family-name:var(--font-display)] text-xs font-semibold text-faint">
             <span className="h-3 w-1 -skew-x-[20deg] bg-accent" /> Read me
           </h2>
           <div ref={readme} className="rounded-xl border border-border bg-panel px-7 py-6">
@@ -517,7 +517,7 @@ export function AppPage({
           {headings.length >= MIN_SECTIONS && (
             <section className="sticky top-16 flex max-h-[calc(100vh-136px)] flex-col rounded-xl border border-border bg-panel py-3.5">
               <div className="mb-2 flex items-center justify-between px-4">
-                <h3 className="text-[11px] font-semibold tracking-[0.14em] text-faint uppercase">On this page</h3>
+                <h3 className="text-[11px] font-semibold text-faint">On this page</h3>
                 <button onClick={toTop} className="inline-flex cursor-pointer items-center gap-1 text-xs text-link hover:underline">
                   <ArrowUp className="size-3" /> Top
                 </button>
@@ -554,7 +554,7 @@ export function AppPage({
 function SideCard({ title, children }: { title: string; children: ReactNode }) {
   return (
     <section className="rounded-xl border border-border bg-panel px-4 py-3.5">
-      <h3 className="mb-3 text-[11px] font-semibold tracking-[0.14em] text-faint uppercase">{title}</h3>
+      <h3 className="mb-3 text-[11px] font-semibold text-faint">{title}</h3>
       {children}
     </section>
   )

@@ -288,7 +288,7 @@ body.rz-new .rz-zoom-value { min-width: 56px; font-weight: 600; text-align: righ
 body.rz-new .rz-content { width: 100%; max-width: 1600px; display: flex; flex-direction: column; gap: 16px; }
 body.rz-new .rz-content > .rz-page-head { margin-bottom: 4px; }
 body.rz-new .rz-rail-label {
-  font-size: 14px; line-height: 20px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase;
+  font-size: 14px; line-height: 20px; font-weight: 600;
   color: var(--rz-faint); padding: 16px 14px 4px;
 }
 body.rz-new .rz-pins { display: flex; flex-direction: column; gap: 2px; }
