@@ -272,17 +272,22 @@ classes got a few places to hook in, without a change in what they do. What is d
 - **Files come here during the run**, every kind, whatever the Fleet's rules say. After it, everything in `output/` is compared
   by SHA-256 as for a workflow's machine; what is missing is fetched. The machine ends only when all of it is proven here
   and nothing changed since. Older training states are the one thing that is left behind.
-- **When files do not come** (or the machine does not answer, or a download gets no byte for 10 minutes), the app tries again
-  after 30 seconds, then after longer waits, up to 10 minutes. After 10 minutes an alert names the files and the time at which
-  it gives up; after 2 hours the machine is stopped without them (owner decision 2). The end always follows a try that just
-  failed. A new run on the machine holds the end back; the spending limit still counts.
+- **When files do not come**, the app tries again after 30 seconds, then after longer waits, up to 10 minutes. After 10 minutes an
+  alert names the files and the time at which it gives up; after 2 hours the machine is stopped without them (owner decision 2).
+  The end always follows a try that just failed. A new run on the machine holds the end back; the spending limit still counts.
 - **The clock counts only time in which the app could try**, which is time in which SaladCloud answered it: not the hours in which it
-  was closed, or the PC asleep or offline. It starts anew whenever more files are here than at the last try.
-- **Everything else has such a clock too**, because nothing on the machine would end it: a step before the run in which nothing
-  moves (2 hours after 10 quiet minutes), and a run that does not start (30 minutes: a paused queue, a WebUI that does not run, a machine that
-  does not answer). Each is said after 10 minutes.
-- **A machine that is silent while its run goes on is not ended**, only said after 10 minutes: the run may be fine. The user can
-  stop it, and the spending limit holds.
+  was closed, or the PC asleep or offline. Time in which bytes arrive does not count either, unless the comparison broke off five
+  times that way. The clock starts anew whenever more whole files are here than at the last try.
+- **The Fleet is not needed for the end.** When nothing has arrived for 10 minutes, or the machine has had no run for 10 minutes while the
+  Fleet's record still says "running", the send goes on to the comparison, which fetches what is missing by itself.
+- **Everything else has such a clock too**, because nothing on the machine would end it. Each is said after 10 minutes:
+  - a step before the run that stands still ends after 10 quiet minutes and 2 hours. An upload to the Hugging Face bucket only says
+    how far it is after each batch, so it gets the time that its size needs at 5 Mbit/s on top;
+  - a step that fails again and again on a machine that can be asked: 10 and 30 minutes. vast.ai's five tries in a row are not enough here,
+    because everything that was sent there would be lost with the machine;
+  - a run that does not start: 30 minutes (a paused queue, a WebUI that does not run, a machine that does not answer).
+- **Two things are only said, not ended:** a machine that is silent while its run goes on (the run may be fine), and a run that has made no step
+  for an hour. The user can stop the machine, and the spending limit holds.
 - **Only its own send puts a run on a machine.** Continue and other queue entries are refused. A run that somebody left in the
   machine's own queue is waited for 10 minutes after the last one ended.
 - **An end that cannot be asked for** (no answer, a lost record, a full disk here) is kept on the send and asked again every 10

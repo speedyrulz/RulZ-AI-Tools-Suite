@@ -1,11 +1,13 @@
 """A run sent to SaladCloud (scripts/vast/rulz_salad_send.py): the real money layer, Fleet and sends over a pretend SaladCloud,
 pretend machines and a pretend clock. Nothing here can reach the network, use a GPU or spend."""
 
+import contextlib
 import hashlib
 import json
 import os
 import random
 import sys
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -412,11 +414,14 @@ def test_a_machine_that_still_checks_itself_is_waited_for(w):
     w.until(lambda: w.view(sid)["state"] == "running")
 
 
-def test_the_disk_that_was_ordered_counts_not_the_one_of_the_owner(w):
+def test_the_disk_that_was_ordered_counts_not_the_one_of_the_owner(w, monkeypatch):
     """The machine shows its owner's whole disk; SaladCloud gives what was ordered."""
-    big = w.dataset("anna") / "big.bin"
-    with open(big, "wb") as f:
-        f.truncate(30 * 10**9)
+    check = w.mgr._check_disk
+
+    def of_a_big_dataset(s, plan, files):  # (no real file of that size: on Windows it takes the room, empty or not)
+        return check(s, replace(plan, datasets=[{**d, "bytes": 30 * 10**9} for d in plan.datasets]), files)
+
+    monkeypatch.setattr(w.mgr, "_check_disk", of_a_big_dataset)
     sid = w.send(disk_gb=20)
     view = w.run_out(sid)
     assert view["state"] == "failed" and "not enough disk" in view["error"] and w.cleared()
@@ -846,28 +851,91 @@ def test_files_that_keep_coming_are_waited_for(w):
     assert w.run_out(sid)["state"] == "done" and all(w.here(n).exists() for n in names) and w.cleared()
 
 
-def test_a_download_that_hangs_is_given_up_and_said(w):
+def test_a_download_that_the_fleet_does_not_finish_is_done_by_the_comparison(w):
     """ssh answers, but nothing arrives any more."""
     sid = w.training()
     w.fleet.downloading = lambda key, to=None: True
     w.finish_runs()
     w.until(lambda: w.step_of(sid) == "download")
     began = w.cloud.t
-    view = w.run_out(sid, every=30)
-    assert view["state"] == "failed" and "nothing arrived" in view["error"]
-    assert 7200 <= w.cloud.t - began <= 7200 + 600 + 300 and len(alerts(w)) == 1 and w.cleared()
+    assert w.run_out(sid)["state"] == "done" and w.cloud.t - began <= 1500 and not alerts(w)
+    assert w.here("t1/extra.bin").exists() and w.cleared()
 
 
-def test_a_download_that_moves_again_is_no_trouble_any_more(w):
+def test_a_silent_machine_that_answers_again_is_no_trouble_any_more(w):
     sid = w.training()
     w.fleet.downloading = lambda key, to=None: True
     w.finish_runs()
     w.until(lambda: w.step_of(sid) == "download")
-    w.pass_time(2400, every=30)
-    assert any("nothing arrived" in t for t in w.view(sid)["warnings"])
-    w.here("t1/big.bin.part").write_bytes(b"x")
+    w.m.cut = True
+    w.pass_time(1200, every=30)
+    assert any("did not answer" in t for t in w.view(sid)["warnings"])
+    w.m.cut = False
+    w.here("t1/big.bin").write_bytes(b"x")
     w.pass_time(60, every=30)
-    assert not w.view(sid)["warnings"]
+    assert not w.view(sid)["warnings"] and w.step_of(sid) == "download"
+
+
+def test_a_download_that_begins_again_after_a_break_is_waited_for(w):
+    """What had arrived of the large file is thrown away with the break, so there is less here for a long time."""
+    sid = w.training()
+    w.fleet.downloading = lambda key, to=None: True
+    w.finish_runs()
+    w.until(lambda: w.step_of(sid) == "download")
+    part = w.here("t1") / ".rulz_partial-1-0123abcd" / "big.bin"
+    part.parent.mkdir()
+    for size in [*range(100, 200, 10), *range(1, 30)]:
+        part.write_bytes(b"x" * size)
+        w.pass_time(300, every=30)
+    assert w.step_of(sid) == "download" and not alerts(w) and not w.over(sid)
+
+
+def test_a_comparison_that_fetches_for_hours_may_break_off_once(w):
+    sid, jobs = w.training(), []
+    iid = w.rental()["id"]
+    w.m.cut = False
+    inline, w.mgr.executor = w.mgr.executor, lambda iid, mark, func: jobs.append(func)
+    w.finish_runs()
+    w.until(lambda: w.step_of(sid) == "after")
+    w.m.cut = True  # (one look that fails starts the clock)
+    w.pass_time(30)
+    w.m.cut = False
+    w.until(lambda: jobs)
+    stage = w.here("t1").parent / ".proof-x"
+    stage.mkdir()
+    w.mgr._proving[iid] = {"folders": [stage], "steps": 1, "seen": None, "at": w.cloud.t, "told": w.cloud.t, "over": False}
+    for i in range(1, 60):
+        (stage / "big.bin").write_bytes(b"x" * i)
+        w.pass_time(180, every=30)
+    assert not alerts(w) and not w.over(sid)
+    w.broken = {"t1/extra.bin"}
+    jobs.pop()()
+    w.mgr.executor = inline
+    w.pass_time(60)
+    assert not w.over(sid)
+    w.broken = set()
+    assert w.run_out(sid)["state"] == "done" and w.cleared()
+
+
+def test_a_comparison_that_breaks_off_again_and_again_ends(w):
+    """The same large file comes nearly whole each time: that must not go on for as long as the limit pays."""
+    sid = w.training(dollars=50.0, window_hours=72)
+    iid, stage, began, real = w.rental()["id"], w.here("t1").parent / ".proof-x", [], w.mgr._proof_stuck
+
+    def moving(which, started):
+        stage.mkdir(exist_ok=True)
+        (stage / "big.bin").write_bytes(b"x" * (int(w.cloud.t - started) + 1))
+        w.mgr._proving[iid]["folders"] = [stage]
+        return "it broke off" if w.cloud.t - started > HOUR else real(which, started)
+
+    w.mgr._proof_stuck = moving
+    w.mgr._prove = lambda iid, every: (_ for _ in ()).throw(Killed)
+    w.mgr.executor = lambda which, mark, func: w.mgr._proving.update(
+        {iid: {"folders": [], "steps": 1, "seen": None, "at": w.cloud.t, "told": w.cloud.t, "over": False}})
+    w.finish_runs()
+    w.until(lambda: w.step_of(sid) == "after")
+    began = w.cloud.t
+    assert w.run_out(sid, every=60, limit=1500)["state"] == "failed" and 5 * HOUR < w.cloud.t - began < 10 * HOUR
 
 
 def test_a_long_download_that_moves_is_waited_for(w):
@@ -959,17 +1027,43 @@ def test_after_a_silent_run_the_files_have_their_own_time(w, monkeypatch):
     w.m.cut = False
     w.finish_runs()
     full.append(True)
-    while w.fleet.runs()[0]["state"] == "running":  # (it sees that the run is over, and then the machine is silent again)
+    while w.fleet.runs()[0]["state"] == "running":
         w.cloud.sleep(15)
         w.fleet.step()
         w.fleet.drain()
-    w.m.cut = True
-    w.cloud.sleep(100)
-    w.mgr.step()
     w.pass_time(120, errors=True)
     full.clear()
-    w.m.cut = False
     assert w.run_out(sid, errors=True)["state"] == "done" and w.cleared()
+
+
+def test_a_fleet_that_cannot_be_read_ends_no_run(w, monkeypatch):
+    sid, real, bad = w.training(), w.fleet.runs, [True]
+
+    def runs(*a, **kw):
+        if bad:
+            raise ss.rulz_fleet.StateDamaged("state.json cannot be read")
+        return real(*a, **kw)
+
+    monkeypatch.setattr(w.fleet, "runs", runs)
+    beat, w.beat = w.beat, w.mgr.step
+    w.pass_time(3 * HOUR, every=60, errors=True)
+    assert not w.over(sid) and len(alerts(w)) == 1 and "cannot follow" in alerts(w)[0]
+    bad.clear()
+    w.beat = beat
+    w.finish_runs()
+    assert w.run_out(sid, errors=True)["state"] == "done"
+
+
+def test_a_program_that_takes_over_again_reads_the_clock_from_the_file(w):
+    sid = w.training()
+    w.broken = {"t1/extra.bin"}
+    w.finish_runs()
+    w.until(lambda: w.step_of(sid) == "after")
+    w.pass_time(300)
+    w.mgr._clocks[sid]["spent"] = 7100.0
+    w.mgr._recover()
+    w.pass_time(60)
+    assert w.mgr._clocks[sid]["spent"] < 600
 
 
 def test_a_slow_check_takes_no_time_from_the_start(w):
@@ -997,6 +1091,90 @@ def test_an_upload_that_hangs_is_given_up(w):
     view = w.run_out(sid, every=60)
     assert view["state"] == "failed" and "nothing moved" in view["error"]
     assert 7200 <= w.cloud.t - began <= 7200 + 600 + 300 and w.cleared()
+
+
+def test_an_upload_to_the_bucket_gets_the_time_that_its_size_needs(w):
+    """It says how far it is only after each batch of files, which can be all of them."""
+    sid = w.send()
+    w.until(lambda: w.step_of(sid) == "setup")
+    w.mgr.executor = lambda iid, mark, func: None
+    w.until(lambda: w.step_of(sid) == "files")
+    w.mgr._plans[sid] = SimpleNamespace(total_bytes=9 * 10**9)  # (4 hours at 5 Mbit/s)
+    w.mgr._note(sid, "big.safetensors: to the bucket", frac=0.0)
+    began = w.cloud.t
+    w.pass_time(4 * HOUR, every=60)
+    assert not w.over(sid) and not alerts(w)
+    view = w.run_out(sid, every=60)
+    assert view["state"] == "failed" and w.cloud.t - began <= 7 * HOUR
+
+
+@pytest.mark.parametrize("step", ["files", "datasets", "check"])
+def test_an_outage_before_the_run_ends_nothing(w, step):
+    """Its machine would be lost with everything that was sent there."""
+    sid, real, seen = w.send(), getattr(ss.SaladSends, f"_w_{step}"), []
+
+    def fails(s):
+        seen.append(w.cloud.t)
+        if len(seen) < 25:
+            raise ss.rulz_send._Retry("ssh: connect refused")
+        return real(w.mgr, s)
+
+    setattr(w.mgr, f"_w_{step}", fails)
+    w.until(lambda: w.over(sid) or w.view(sid)["state"] == "running")
+    assert not w.over(sid) and len(seen) == 25 and min(b - a for a, b in zip(seen, seen[1:])) >= 30
+
+
+def test_a_step_that_keeps_failing_on_a_machine_that_answers_is_given_up(w):
+    sid, tried = w.send(), []
+
+    def fails(s):
+        w.mgr._note(sid, "t.safetensors: uploading", frac=0.3)
+        tried.append("x")
+        raise ss.rulz_send._Retry(f"no route to that file {''.join(tried)}")  # (each time in other words)
+
+    w.mgr._w_datasets = fails
+    w.until(lambda: w.step_of(sid) == "datasets")
+    began = w.cloud.t
+    view = w.run_out(sid)
+    assert view["state"] == "failed" and "no route to that file" in view["error"]
+    assert 1800 <= w.cloud.t - began <= 600 + 1800 + 300 and w.cleared()
+
+
+def test_a_run_that_started_and_was_not_seen_yet_is_not_ended_by_silence(w):
+    sid = w.send()
+    w.until(lambda: w.boxes and w.m.running)
+    assert not w.fleet.runs()
+    w.m.cut = True
+    w.pass_time(2 * HOUR, every=60)
+    assert not w.over(sid) and len(alerts(w)) == 1
+    w.m.cut = False
+    w.until(lambda: w.view(sid)["state"] == "running")
+    w.finish_runs()
+    assert w.run_out(sid)["state"] == "done"
+
+
+def test_a_run_that_makes_no_step_any_more_is_said_and_not_ended(w):
+    sid = w.training()
+    for i in range(6):
+        w.m.jobs["t1"]["step"] = 11 + i
+        w.pass_time(1800, every=60)
+    assert not alerts(w)
+    w.pass_time(2 * HOUR, every=60)
+    (alert,) = alerts(w)
+    assert "no step" in alert and "$5.00" in alert and not w.over(sid)
+    w.m.jobs["t1"]["step"] = 30
+    w.pass_time(60)
+    assert not w.view(sid)["warnings"]
+
+
+def test_the_end_of_a_run_that_the_fleet_does_not_see_is_seen(w):
+    """The Fleet's loop is dead, or the machine is switched off there: its record stays at "running"."""
+    sid = w.training()
+    w.fleet.step = lambda *a, **kw: None
+    w.finish_runs()
+    began = w.cloud.t
+    view = w.run_out(sid)
+    assert view["state"] == "done" and w.here("t1/extra.bin").exists() and w.cloud.t - began <= 1800 and w.cleared()
 
 
 # ---------------------------------------------------------------- something else is left on the machine
@@ -1149,6 +1327,91 @@ def test_a_run_whose_end_cannot_be_written_down_keeps_no_machine(w, monkeypatch)
     began = w.cloud.t
     w.until(lambda: not tm.group(w.cloud)["rows"], limit=800, errors=True)
     assert 7200 <= w.cloud.t - began <= 7200 + 400
+
+
+def test_a_disk_that_takes_no_file_at_all_keeps_no_machine(w, monkeypatch):
+    w.training()
+    full_disk(w, monkeypatch, [True])
+
+    def full(*a, **kw):
+        raise OSError("no space left on device")
+
+    monkeypatch.setattr(w.fleet, "_write_json", full)
+    w.finish_runs()
+    began = w.cloud.t
+
+    def beat():
+        with contextlib.suppress(OSError):
+            w.fleet.step()
+        w.mgr.step()
+
+    w.beat = beat
+    w.until(lambda: not tm.group(w.cloud)["rows"], limit=900, errors=True)
+    assert 7200 <= w.cloud.t - began <= 7200 + 600 + 900
+
+
+def test_an_alert_that_could_not_be_written_comes_later(w, monkeypatch):
+    sid, real, bad = w.training(), w.mgr._event, []
+    w.m.cut = True
+
+    def event(kind, **fields):
+        if len(bad) < 3 and kind == "send_alert":
+            bad.append(kind)
+            raise OSError("no space left on device")
+        real(kind, **fields)
+
+    monkeypatch.setattr(w.mgr, "_event", event)
+    w.pass_time(1500, errors=True)
+    assert len(bad) == 3 and len(alerts(w)) == 1 and not w.over(sid)
+
+
+def test_a_machine_that_is_not_stopped_yet_is_kept_in_mind_whatever_fails(w, monkeypatch):
+    sid = w.training()
+    (w.home / "rentals.json").unlink()
+    w.cloud.off = True
+
+    def event(kind, **fields):
+        raise OSError("no space left on device")
+
+    monkeypatch.setattr(w.mgr, "_event", event)
+    with contextlib.suppress(OSError):
+        w.mgr._fail(sid, "something")
+    assert w.mgr._raw(sid)["unended"]
+    monkeypatch.undo()
+    monkeypatch.setattr(os, "fsync", lambda fd: None)
+    with pytest.raises(SendError, match="not stopped"):
+        w.mgr.dismiss(sid)
+    w.restart()
+    w.cloud.off = False
+    assert w.cleared()
+    w.mgr.dismiss(sid)
+    assert not w.mgr.sends()
+
+
+def test_a_clock_of_this_pc_that_is_set_back_holds_up_no_try(w):
+    sid = w.training()
+    w.broken = {"t1/extra.bin"}
+    w.finish_runs()
+    w.until(lambda: w.step_of(sid) == "after")
+    w.pass_time(60)
+    w.mgr._clocks[sid]["next"] += 9 * HOUR
+    w.broken = set()
+    began = w.cloud.t
+    assert w.run_out(sid)["state"] == "done" and w.cloud.t - began < 300
+
+
+def test_copies_of_changed_files_are_no_sign_that_files_come(w):
+    sid = w.training()
+    w.finish_runs()
+    w.until(lambda: w.step_of(sid) == "after")
+    s = w.mgr._raw(sid)
+    before = w.mgr._here(s)
+    w.here("t1/logs.bin.pc-copy-1").write_bytes(b"x" * 50)
+    assert w.mgr._here(s) == before and before[0]
+    part = w.here("t1") / ".rulz_partial-1-0123abcd"
+    part.mkdir()
+    (part / "big.bin").write_bytes(b"x" * 9)
+    assert w.mgr._here(s) == (before[0], before[1] + 9)
 
 
 def test_a_send_whose_end_cannot_be_saved_ends_its_machine(w, monkeypatch):
