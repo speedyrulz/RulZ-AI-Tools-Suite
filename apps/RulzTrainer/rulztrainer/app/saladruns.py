@@ -35,11 +35,11 @@ def machine_of(rental: dict) -> str:
     """What becomes of a machine. "ours": this app ordered it, brings its files here and ends it after the run. "ending": it is being
     ended now, and no more files come by themselves. "ended". "other": this app does not look after it (made by hand or on another PC,
     or taken off the list), so it goes on until somebody stops it."""
+    if rental.get("open") and rental["want"] != "run":
+        return "ending"
     if not rental.get("ours") or not rental["open"] and not rental["stopped_at"]:
         return "other"
-    if not rental["open"]:
-        return "ended"
-    return "ours" if rental["want"] == "run" else "ending"
+    return "ours" if rental["open"] else "ended"
 
 
 class SaladRelay(remoterun.Relay):

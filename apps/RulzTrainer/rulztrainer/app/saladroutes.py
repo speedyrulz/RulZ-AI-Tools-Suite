@@ -581,7 +581,9 @@ def register(api, ui, *, json_body, no_store: dict) -> None:
         except Exception as e:  # noqa: BLE001
             raise trouble(e, "The machine could not be stopped.") from None
         rec, taken = quiet(lambda: rental_of(mgr, rid, project), None) or {"open": True}, done.get("taken")
-        taken = not rec["open"] or (rec.get("stop_taken") if taken is None else taken)  # (None: nothing had to be sent)
+        if taken is None:  # (nothing was sent: it is stopped already, or the app could not try)
+            taken = rec.get("stop_taken") and not rec["on"]
+        taken = not rec["open"] or taken
         return reply({"ok": bool(done["ok"]), "id": rid, "taken": bool(taken)})
 
     @here_only("POST", "/machines/{rid}/limit")

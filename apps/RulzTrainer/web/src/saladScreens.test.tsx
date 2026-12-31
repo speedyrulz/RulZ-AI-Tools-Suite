@@ -258,38 +258,45 @@ describe('GPUs > SaladCloud', () => {
     s.account = saladAccount({ open: null, per_hour: null, others: null, message: 'The machines could not be read.' })
     await show(<SaladPanel />)
     expect(q('[aria-label="SaladCloud account"]').textContent).toContain('What is open there is not known now')
-    expect(text()).not.toMatch(/nothing is billed|0 machines/)
+    expect(text()).not.toMatch(/is billed now|0 machines/)
   })
   it('says that nothing is billed only after a look that found no machine', async () => {
     const line = () => q('[aria-label="SaladCloud account"]').textContent
     await show(<SaladPanel />)
-    expect(line()).toContain('nothing is billed now')
+    expect(line()).toContain('no machine with RulZ AI Trainer is billed now')
     for (const [i, o] of [{ others: null }, { open: 1, per_hour: 0 }, { open: 1, per_hour: 0, others: null }].entries()) {
       s.account = saladAccount(o)
       await show(<SaladPanel key={i} />)
-      expect(line()).not.toContain('nothing is billed')
+      expect(line()).not.toContain('is billed now')
     }
+    s.account = saladAccount()
+    await show(<SaladPanel key="then" />)
+    s.answers['GET /salad'] = [503, { error: 'unavailable', message: 'SaladCloud is not available here.' }]
+    s.answers['POST /salad/machines/salad%3Arulz-trainer-abcd1234/stop'] = [200, { ok: true, taken: true }]
+    s.machines = [saladMachine()]
+    await show(<SaladPanel key="again" />)
+    expect(text()).not.toContain('is billed now')
   })
   it('does not say so either when a look has just found a machine there', async () => {
     s.others = [saladMachine({ id: 'salad:by-hand', label: 'by-hand', ours: false, limit: null, spent: null, send: null, job: null })]
     await show(<SaladPanel />)
     await click(btn('Look for other machines'))
     expect(text()).toContain('by-hand')
-    expect(text()).not.toMatch(/nothing is billed|0 machines open/)
+    expect(text()).not.toMatch(/is billed now|0 machines open/)
   })
   it('shows a machine that runs again after its end, with its stop', async () => {
     s.account = saladAccount({ others: 0 })
     s.machines = [saladMachine({ state: 'stopped', want: 'stop', open: false, on: true, message: 'Stopped.' })]
     await show(<SaladPanel />)
     expect(text()).toContain('Runs again')
-    expect(text()).not.toMatch(/nothing is billed|1 machine has ended|has no SaladCloud machine open/)
+    expect(text()).not.toMatch(/is billed now|1 machine has ended|has no SaladCloud machine open/)
     expect(btn('Stop the machine', '[data-machine]')).toBeTruthy()
   })
   it('says that a machine runs there which this app did not order', async () => {
     s.account = saladAccount({ others: 1 })
     await show(<SaladPanel />)
     expect(text()).toContain('1 more machine with RulZ AI Trainer runs in your SaladCloud project. This app does not look after it, so it does not end it.')
-    expect(text()).not.toMatch(/nothing is billed|This app has no SaladCloud machine open/)
+    expect(text()).not.toMatch(/is billed now|This app has no SaladCloud machine open/)
   })
   it('a machine that was only taken off the list did not end', async () => {
     s.machines = [saladMachine({ open: false, on: false, state: 'gone', want: 'stop', left_alone: true, message: 'Left alone. Check in portal.salad.com that it is stopped.' })]

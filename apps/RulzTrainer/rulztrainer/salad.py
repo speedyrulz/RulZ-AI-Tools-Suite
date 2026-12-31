@@ -18,6 +18,7 @@ from pathlib import Path
 
 SWITCH = "RULZ_SALADCLOUD"
 LASTS = 60.0  # seconds without an error after which it counts as a new one
+GONE_FOR = 600.0  # seconds out of SaladCloud's list after which a machine that this app did not order is gone
 KEEP_EVERY = 60.0  # seconds after which ended runs are looked at again though nothing changed: one could not be saved, say
 VAST_DIR = Path(__file__).resolve().parents[1] / "scripts" / "vast"
 
@@ -151,12 +152,14 @@ class Services:
             history.import_fleet_runs(fleet.runs_dir, ended=True, later=self._others())
 
     def _others(self) -> set[str]:
-        """The machines that run, as the Fleet saw them, and that this app does not end."""
+        """The machines that run and that this app did not order. One that is not in the list any more may be back at the next look."""
+        fleet = self.fleet()
         try:
-            own = {r["id"] for r in self.manager().market.rentals() if r["ours"] and (r["open"] or r["stopped_at"])}
+            own = {r["id"] for r in self.manager().market.rentals() if r["ours"]}
         except Exception:  # noqa: BLE001  (not known: every ended run is saved)
             return set()
-        return {rid for rid, i in self.fleet().read()["instances"].items() if not i.get("gone") and rid not in own}
+        seen = fleet.read()["instances"].items()
+        return {rid for rid, i in seen if rid not in own and not (i.get("gone") and fleet.now() - i["gone"] >= GONE_FOR)}
 
     def sends(self) -> None:
         """The sends' steps. What they and the money caught themselves is said, but not again while it lasts."""

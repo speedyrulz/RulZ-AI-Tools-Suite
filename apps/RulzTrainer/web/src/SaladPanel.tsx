@@ -38,9 +38,9 @@ export function SaladPanel() {
   const left = machines.filter((m) => !m.open && (m.left_alone || m.on))
   const over = machines.filter((m) => !m.open && !left.includes(m))
   const more = a?.others ?? 0 // (this app does not end these)
-  const nothing = a?.open === 0 && a.others === 0 && !open.length && !left.length // (null: nobody knows)
   const rows = sends.data?.sends ?? []
   const error = acct.error || sends.error || own.error || a?.message
+  const nothing = !error && a?.open === 0 && a.others === 0 && !open.length && !left.length // (null: nobody knows)
   return (
     <>
       {a && !a.ready && (
@@ -55,7 +55,7 @@ export function SaladPanel() {
           {a.open == null ? <span className="rz-muted">What is open there is not known now</span> : (
             <>
               <span><b>{Math.max(a.open, open.length)}</b> <span className="rz-muted">{Math.max(a.open, open.length) === 1 ? 'machine open' : 'machines open'}</span></span>
-              <span className="rz-muted">{a.per_hour ? `billing ${perHour(a.per_hour)}` : nothing ? 'nothing is billed now' : ''}</span>
+              <span className="rz-muted">{a.per_hour ? `billing ${perHour(a.per_hour)}` : nothing ? 'no machine with RulZ AI Trainer is billed now' : ''}</span>
             </>
           )}
           <span className="grow" />

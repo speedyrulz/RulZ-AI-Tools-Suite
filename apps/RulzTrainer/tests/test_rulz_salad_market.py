@@ -1383,6 +1383,12 @@ def test_a_planned_end_is_promised_only_when_it_was_confirmed_on_the_running_mac
         assert "itself ends" not in said and "may go on billing" in said and "portal.salad.com" in said
 
 
+def test_a_record_without_the_mark_of_a_confirmed_end_is_still_stopped(cloud, home):
+    m = running(cloud, home)
+    rec = m._record(rental(m)["id"])
+    assert not m._sure_end({k: v for k, v in rec.items() if k != "held"}) and m._sure_end(rec)
+
+
 def test_a_stop_that_is_late_names_a_planned_end_only_when_it_is_sure(cloud, home):
     m = running(cloud, home)
     m._put(m._record(rental(m)["id"]), held="group")
