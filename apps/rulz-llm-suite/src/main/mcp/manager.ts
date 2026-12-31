@@ -467,7 +467,11 @@ export class McpManager {
     const found = this.findTool(qualifiedName)
     if (!found?.conn.client || found.conn === this.builtin) {
       const server = qualifiedName.split('__')[0]
-      return { isError: true, content: [{ type: 'text', text: `${server === 'rea' ? 'REA' : server} is not connected, or has no tool "${qualifiedName}". Check the MCP page.` }] }
+      const label = server === 'rea' ? 'REA' : server
+      const text = this.connections.get(server)?.client
+        ? `${label} has no tool "${qualifiedName.slice(server.length + 2)}" (it may be an older version).`
+        : `${label} is not connected. Check the MCP page.`
+      return { isError: true, content: [{ type: 'text', text }] }
     }
     try {
       return (await found.conn.client.callTool({ name: found.tool.name, arguments: args }, undefined, { timeout: TRIAGE_CALL_TIMEOUT_MS, signal })) as RawToolResult

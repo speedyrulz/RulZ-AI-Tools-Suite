@@ -2,6 +2,8 @@
 // the functions by how likely they matter to the session's goal. Pure functions only: parsing one function file,
 // the analysts' rules (API calls, strings and constants by topic), library detection and the ranking itself.
 // The runner that asks REA for the files and caches them is in triage.ts.
+// 0.112.0: strings Ghidra shows only as an address (0x140017368, DAT_140017368) are looked up in REA's string list,
+// Ghidra's own "Library Function" comment and import stubs count as library code, comments are no longer read as code.
 
 /** What one function's pseudo-code shows. */
 export interface FnFeatures {
@@ -21,18 +23,23 @@ export interface FnFeatures {
   xors: number
   /** Assignments of single characters (strings built on the stack). */
   charStores: number
+  /** Addresses of data it refers to by label (DAT_00405010), as lowercase hex without 0x, each once. */
+  refs: string[]
+  /** Ghidra's function ID marked it as a known library function (its "Library Function" comment). */
+  libraryMatch: boolean
 }
 
 export const MAX_STRING = 120
 const MAX_STRINGS = 40
 const MAX_CALLS = 80
 const MAX_CONSTANTS = 64
+const MAX_REFS = 64
 
 // ---------- parsing ----------
 
 const KEYWORDS = new Set(['if', 'while', 'for', 'switch', 'return', 'sizeof', 'case', 'do', 'else', 'goto', 'defined', 'alignof', '__alignof'])
 /** Ghidra's own operators that look like calls. */
-const GHIDRA_OPS = /^(CONCAT\d*|SUB\d*|ZEXT\d*|SEXT\d*|CARRY\d*|SCARRY\d*|SBORROW\d*|POPCOUNT|LZCOUNT|ABS|SQRT|NAN|ROUND|TRUNC|FLOAT\d*|halt_baddata|halt_unimplemented|software_bkpt|swi|trap|in|out|code|undefined\d*|bool|byte|char|short|int|long|uint|ulong|ushort|float|double|void)$/
+const GHIDRA_OPS = /^(CONCAT\d*|SUB\d*|ZEXT\d*|SEXT\d*|CARRY\d*|SCARRY\d*|SBORROW\d*|POPCOUNT|LZCOUNT|ABS|SQRT|NAN|ROUND|TRUNC|FLOAT\d*|halt_baddata|halt_unimplemented|software_bkpt|swi|trap|in|out|code|LOCK|UNLOCK|undefined\d*|bool|byte|char|short|int|long|uint|ulong|ushort|float|double|void)$/
 
 function unescape(body: string): string {
   return body.replace(/\\(x[0-9a-fA-F]{1,4}|u[0-9a-fA-F]{4}|[0-7]{1,3}|.)/g, (_, e: string) => {
@@ -43,6 +50,13 @@ function unescape(body: string): string {
 }
 
 const clip = (s: string): string => (s.length > MAX_STRING ? `${s.slice(0, MAX_STRING - 1)}…` : s)
+
+/** An address as REA or Ghidra writes it (0x00405010, ram:00405010, 00405010) as lowercase hex without 0x or leading zeros. */
+export function addressKey(text: string): string | null {
+  const m = /([0-9a-fA-F]+)$/.exec(text.trim().replace(/^.*:/, '').replace(/^0x/i, ''))
+  if (!m || m[1].length > 16) return null
+  return BigInt(`0x${m[1]}`).toString(16)
+}
 
 /** The value of a hex or decimal number as unsigned 32-bit (or 64-bit for larger ones), as lowercase hex; null when too small to matter. */
 export function constantKey(text: string): string | null {
@@ -76,15 +90,19 @@ export function parsePseudocode(code: string, fn: { address: string; name: strin
     if (s && strings.size < MAX_STRINGS) strings.add(clip(s))
     return '""'
   })
+  // Ghidra's function ID names a known library function in a comment above it ("Library Function - Single Match").
+  const libraryMatch = /\/\*[^*]*?\bLibrary Function\s*-/.test(noStrings)
+  // Comments (Ghidra's warnings, plate comments) are not code: "Removing unreachable block (ram,0x…)" is no call.
+  const noComments = noStrings.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/\/\/[^\n]*/g, '')
   // Ghidra's labels for strings it did not inline: s_Trial_expired_00405010, u_Trial_expired_00405010.
-  for (const m of noStrings.matchAll(/\b[su]_([A-Za-z0-9_]+?)_[0-9a-fA-F]{6,16}\b/g)) {
+  for (const m of noComments.matchAll(/\b[su]_([A-Za-z0-9_]+?)_[0-9a-fA-F]{6,16}\b/g)) {
     if (strings.size >= MAX_STRINGS) break
     const s = m[1].replace(/_/g, ' ').trim()
     if (s) strings.add(clip(s))
   }
   // Character literals: 'a' (strings built one byte at a time are a sign of hidden strings).
   let charStores = 0
-  const code2 = noStrings.replace(/=\s*'((?:[^'\\\n]|\\.){1,4})'\s*;/g, () => {
+  const code2 = noComments.replace(/=\s*'((?:[^'\\\n]|\\.){1,4})'\s*;/g, () => {
     charStores++
     return '= 0;'
   })
@@ -104,8 +122,9 @@ export function parsePseudocode(code: string, fn: { address: string; name: strin
       const n = m[1]
       if (!/^(?:pc|p|ppc|pp)?[A-Z]?Var\d+$|^param_\d+$|^local_\w+$|^[a-z]Stack_\w+$|^DAT_|^PTR_/.test(n)) add(n)
     }
-    for (const m of line.matchAll(/(?<![\w.>])([A-Za-z_~][\w:~]*(?:<[^<>()]*>)?(?:::[\w~]+)*)\s*\(/g)) {
-      const n = m[1]
+    for (const m of line.matchAll(/(?<![\w.>~])(~?[A-Za-z_][\w:]*(?:<[^<>()]*>)?(?:::~?\w+)*)\s*\(/g)) {
+      // ~name( is a destructor only with a class in front; ~FUN_1( is NOT of a call's result.
+      const n = m[1].startsWith('~') && !m[1].includes('::') ? m[1].slice(1) : m[1]
       if (KEYWORDS.has(n) || GHIDRA_OPS.test(n)) continue
       if (!signatureSkipped && n === fn.name) {
         signatureSkipped = true
@@ -121,6 +140,12 @@ export function parsePseudocode(code: string, fn: { address: string; name: strin
     if (k) constants.add(k)
   }
   const xors = (code2.match(/\^(?!\^)/g) ?? []).length
+  const refs = new Set<string>()
+  for (const m of code2.matchAll(/\bDAT_([0-9a-fA-F]{4,16})\b/g)) {
+    if (refs.size >= MAX_REFS) break
+    const k = addressKey(m[1])
+    if (k) refs.add(k)
+  }
   return {
     address: fn.address,
     name: fn.name,
@@ -130,8 +155,30 @@ export function parsePseudocode(code: string, fn: { address: string; name: strin
     strings: [...strings],
     constants: [...constants],
     xors,
-    charStores
+    charStores,
+    refs: [...refs],
+    libraryMatch
   }
+}
+
+/**
+ * The function with the strings it refers to only by address (a number or a DAT_ label that is the address of a
+ * string in REA's string list), after the ones written in its code. Unchanged when it has none.
+ */
+export function withAddressedStrings(fn: FnFeatures, table: ReadonlyMap<string, string>): FnFeatures {
+  if (!table.size || fn.strings.length >= MAX_STRINGS) return fn
+  const have = new Set(fn.strings)
+  const add: string[] = []
+  for (const k of [...fn.constants, ...(fn.refs ?? [])]) {
+    const s = table.get(k)
+    if (s === undefined) continue
+    const t = clip(s.trim())
+    if (!t || have.has(t)) continue
+    have.add(t)
+    add.push(t)
+    if (fn.strings.length + add.length >= MAX_STRINGS) break
+  }
+  return add.length ? { ...fn, strings: [...fn.strings, ...add] } : fn
 }
 
 /** A callee name as an API name: no thunk_/__imp_ prefix, leading underscores, @N suffix or C++ scope. */
@@ -167,19 +214,25 @@ const LIB_EXACT = new Set(
     'operator_new operator_delete'
   ).split(/\s+/)
 )
-const LIB_PREFIX = /^(?:security_|report_|scrt_|acrt_|vcrt_|crt_|crt|RTC_|std_|guard_|isa_|local_stdio|stdio_common|telemetry|mingw|gcc_|cxa_|gxx_|libc_|x86\.get_pc_thunk|stack_chk|FindPESection|ValidateImageBase|IsNonwritableInCurrentImage|IsProcessorFeaturePresent|Unwind@|Catch@|Catch_All@|__)/
+const LIB_PREFIX = /^(?:security_|report_|scrt_|acrt_|vcrt_|crt_|crt|RTC_|std_|guard_|isa_|local_stdio|stdio_common|telemetry|mingw|gcc_|cxa_|gxx_|libc_|x86\.get_pc_thunk|stack_chk|FindPESection|ValidateImageBase|IsNonwritableInCurrentImage|IsProcessorFeaturePresent|Unwind@|Catch@|Catch_All@)/
 const LIB_CONTAINS = /std::|__acrt|__crt_|__vcrt|Concurrency::|`(?:vftable|scalar|vector|eh vector|dynamic)|operator (?:new|delete)|\$LN\d|_RTC_/
 
-/** Does the name say this is compiler, runtime or C library code? */
+/** Ghidra's name for an imported function's stub: VCRUNTIME140.DLL::__current_exception, libc.so.6::printf. */
+const IMPORT_SCOPE = /^[\w.-]+\.(?:dll|drv|ocx|sys|exe|so(?:\.\d+)*|dylib)::/i
+
+/** Does the name say this is compiler, runtime or C library code, or an import's stub? */
 export function isLibraryName(name: string): boolean {
   if (/^thunk_/.test(name) || /^FID_conflict:/.test(name)) return true
-  if (LIB_CONTAINS.test(name)) return true
+  if (LIB_CONTAINS.test(name) || IMPORT_SCOPE.test(name)) return true
+  // Two leading underscores are reserved for the compiler and its runtime (__dcrt_write_console); __imp_ is a call through an import.
+  const colon = name.lastIndexOf('::')
+  if (/^__(?!imp_)\w/.test(colon >= 0 ? name.slice(colon + 2) : name)) return true
   const n = apiName(name)
   return LIB_EXACT.has(n) || LIB_PREFIX.test(n) || LIB_PREFIX.test(name.replace(/^_+/, ''))
 }
 
 /** A name a decompiler made up (FUN_00401000), not one from the program's symbols. */
-export const isGeneratedName = (name: string): boolean => /^(?:FUN|SUB|sub|fcn|func)_[0-9a-fA-F]+$/.test(name) || /^thunk_FUN_/.test(name)
+export const isGeneratedName = (name: string): boolean => /^(?:FUN|SUB|sub|fcn|func)_(?:0x)?[0-9a-fA-F]+$/.test(name) || /^thunk_FUN_/.test(name)
 
 // ---------- the analysts' rules ----------
 
@@ -199,7 +252,8 @@ export const TOPICS: Topic[] = [
     id: 'license',
     label: 'licence',
     goal: /\b(licen[cs]\w*|serials?|registration|register\w*|activat\w*|trial|product keys?|unlock\w*|keygen|crack\w*|validat\w*|passwords?|key checks?)\b/,
-    apis: /^(GetVolumeInformation\w*|GetComputerName\w*|GetUserName\w*|GetSystemTime\w*|GetLocalTime|GetDlgItemText\w*|GetWindowText\w*|SendDlgItemMessage\w*|lstrcmp\w*|CompareString\w*|GetAdaptersInfo|GetAdaptersAddresses|GetSystemFirmwareTable|cpuid)$/i,
+    // Not cpuid or GetSystemTimeAsFileTime: every MSVC program's start-up code calls them.
+    apis: /^(GetVolumeInformation\w*|GetComputerName\w*|GetUserName\w*|GetSystemTime|GetLocalTime|GetDlgItemText\w*|GetWindowText\w*|SendDlgItemMessage\w*|lstrcmp\w*|CompareString\w*|GetAdaptersInfo|GetAdaptersAddresses|GetSystemFirmwareTable)$/i,
     strings: /licen[cs]e|serial|registration|registered|regist(?:er|ry) ?(?:code|key|name)|activat|trial|expire|evaluation|product key|invalid (?:key|code|serial|password)|wrong (?:key|serial|password|code)|incorrect|thank you for|purchase|unlock|demo version|full version|access denied|password/i
   },
   {
@@ -233,13 +287,14 @@ export const TOPICS: Topic[] = [
     id: 'antidebug',
     label: 'anti-debugging',
     goal: /\b(debug\w*|anti[- ]?\w+|sandbox\w*|vm|virtual machines?|tamper\w*|protect\w*|detect\w*)\b/,
-    apis: /^(IsDebuggerPresent|CheckRemoteDebuggerPresent|NtQueryInformationProcess|ZwQueryInformationProcess|NtSetInformationThread|ZwSetInformationThread|OutputDebugString\w*|QueryPerformanceCounter|NtQuerySystemInformation|FindWindow\w*|CreateToolhelp32Snapshot|Process32\w+|Module32\w+|BlockInput|SetUnhandledExceptionFilter|DebugActiveProcess|GetThreadContext|SetThreadContext|rdtsc|ptrace)$/i,
+    apis: /^(IsDebuggerPresent|CheckRemoteDebuggerPresent|NtQueryInformationProcess|ZwQueryInformationProcess|NtSetInformationThread|ZwSetInformationThread|OutputDebugString\w*|QueryPerformanceCounter|NtQuerySystemInformation|FindWindow\w*|CreateToolhelp32Snapshot|Process32\w+|Module32\w+|BlockInput|SetUnhandledExceptionFilter|DebugActiveProcess|GetThreadContext|SetThreadContext|rdtsc|cpuid\w*|ptrace)$/i,
     strings: /ollydbg|x64dbg|x32dbg|windbg|\bida(?:q|w)?(?:64)?\.exe|ghidra|immunity|wireshark|procmon|process ?hacker|vmware|vbox|virtualbox|qemu|sandboxie|sbiedll|cuckoo|debugger|tracerpid/i
   },
   {
     id: 'file',
     label: 'files',
-    goal: /\b(files?|formats?|sav(?:e|es|ing)|load\w*|read\w*|writ\w*|pars\w*|archives?|documents?)\b/,
+    // Not "read", "load" or "save" alone: settings are read from the registry too.
+    goal: /\b(files?|file formats?|formats?|archives?|documents?|folders?|director(?:y|ies)|disk)\b/,
     apis: /^(CreateFile\w*|OpenFile|ReadFile\w*|WriteFile\w*|SetFilePointer\w*|GetFileSize\w*|CreateFileMapping\w*|MapViewOfFile\w*|DeleteFile\w*|CopyFile\w*|MoveFile\w*|FindFirstFile\w*|FindNextFile\w*|GetTempPath\w*|GetTempFileName\w*|fopen\w*|wfopen\w*|fread|fwrite|fseek|fseeki64|ftell|fgets|fputs|fclose|open|wopen|read|write|lseek|mmap)$/i,
     strings: /\.(?:dat|bin|sav|db|sqlite|zip|7z|rar|log|tmp|txt|csv|pak|bak)\b|^[a-z]:\\|^\\\\|\/(?:tmp|etc|var|home)\//i
   },
@@ -389,7 +444,7 @@ export function rankFunctions(fns: FnFeatures[], opts: RankOptions): Ranked[] {
     }
   }
   const base: Ranked[] = fns.map((fn, i) => {
-    const library = isLibraryName(fn.name)
+    const library = fn.libraryMatch === true || isLibraryName(fn.name)
     const apis = fn.calls.map((c) => ({ raw: c, api: apiName(c) }))
     const hitApis = new Set<string>()
     const hitStrings = new Set<string>()
@@ -464,7 +519,7 @@ export function rankFunctions(fns: FnFeatures[], opts: RankOptions): Ranked[] {
 export function formatRanked(r: Ranked, n: number): string {
   const size = r.fn.bytes != null ? `${r.fn.bytes} bytes` : `${r.fn.lines} lines`
   const bits = [`${size}, ${r.callers} caller${r.callers === 1 ? '' : 's'}`]
-  if (r.library) bits.push('likely library or runtime code')
+  if (r.library) bits.push('likely library, runtime or import code')
   if (r.apis.length) bits.push(`calls ${r.apis.join(', ')}`)
   if (r.strings.length) bits.push(`strings ${r.strings.map((s) => JSON.stringify(s.length > 48 ? `${s.slice(0, 47)}…` : s)).join(', ')}`)
   if (r.constants.length) bits.push(r.constants.map((c) => `0x${c} (${KNOWN_CONSTANTS.get(c)})`).join(', '))

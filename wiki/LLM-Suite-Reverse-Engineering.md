@@ -10,7 +10,7 @@ It was tuned first for **Ornith 1.5 35B-A3B** (Qwen3.5 MoE), but any model that 
 
 ## Before you start
 
-- **REA** has to be set up as an MCP server named `rea` on the [MCP Tools](LLM-Suite-MCP-Tools) page, for example `npx -y rea-agents@6.7.0 mcp`. The page shows whether it's running.
+- **REA** has to be set up as an MCP server named `rea` on the [MCP Tools](LLM-Suite-MCP-Tools) page, for example `npx -y rea-agents@6.7.0 mcp`. The page shows whether it's running. [Function triage](#function-triage) needs REA 6.8.0 or newer, and newer REA versions need a newer Node.js: check the version's `engines` on [npm](https://www.npmjs.com/package/rea-agents).
 - **Python 3.8 or later** on `PATH` (`python`, `py -3` or `python3`) turns on the built-in **calc** tool. Without it, sessions still work, but the model has to do arithmetic in its head, which goes wrong on hash rounds and XOR decoding.
 - **Context:** load the model with at least **64k** context, and 131k if it fits. RE sessions are long, and the chat warns you when the context is smaller than 64k.
 
@@ -152,10 +152,11 @@ On a large program the model can spend many tool rounds opening functions that d
 
 **How it ranks**
 
-- **The first call** on a program has REA decompile every function once, with its `decompile_all` tool. That can take a few minutes on a large program. The files are kept in `%APPDATA%\RulZ LLM Suite\re-triage\`, one folder per program, so later calls, also in other sessions, answer at once. A call that takes more than 4 minutes ranks what is done so far and says so; the next call goes on from there.
+- **The first call** on a program has REA decompile every function once, with its `decompile_all` tool, which REA has since **6.8.0**. With an older REA the tool says so. That can take a few minutes on a large program. The files are kept in `%APPDATA%\RulZ LLM Suite\re-triage\`, one folder per program, so later calls, also in other sessions, answer at once. A call that takes more than 4 minutes ranks what is done so far and says so; the next call goes on from there.
 - **Rules by topic**: the goal's words turn on topics such as licence, crypto, network, config, files, processes, anti-debugging and hidden strings. Each topic has its API calls (for example `RegQueryValueExW` for config, `IsDebuggerPresent` for anti-debugging) and string patterns (URLs, registry paths, "trial expired"). Crypto also looks for the constants of known algorithms: MD5, SHA-1, SHA-256, CRC-32, TEA, FNV, MurmurHash, xxHash, Blowfish, ChaCha and the AES tables. Hidden strings look for XOR loops and strings built one character at a time.
 - **Without a topic** (an overview), functions with more of their own API calls, strings and known constants rank higher.
-- **Library and runtime code** (the C runtime, thunks, exception handlers, `memcpy`-style helpers) is ranked last.
+- **Strings shown only as an address**: when the C runtime is linked into a program, Ghidra often shows a message as a bare number, such as `FUN_140004770(0x140017368)`. Since **0.112.0** the tool reads REA's list of the program's strings once (`list_strings`, kept with the program's files) and counts the text at that address as the function's string.
+- **Library and runtime code** (the C runtime, thunks, exception handlers, `memcpy`-style helpers, names that start with two underscores, import stubs such as `VCRUNTIME140.DLL::__current_exception`, and functions that Ghidra's function ID marked as a *Library Function*) is ranked last.
 - A function that calls a high-ranked one gets a share of its score, because the decision is often made in the caller.
 - **With an embedding model**: when a [document-folder](LLM-Suite-Chat#document-folders-0800) embedding model is chosen, each function's summary (its calls, strings and constants) is also compared with the goal. This runs on the CPU unless that model has GPU layers set. The vectors are kept per program and model.
 

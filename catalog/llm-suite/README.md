@@ -1033,11 +1033,15 @@ The next features are planned in [docs/feature-plan-2-2026-12.md](docs/feature-p
     the model's goal, so it reads the ones that matter first.
     - The first call has REA decompile every function once (`decompile_all`, kept per program in
       `%APPDATA%\RulZ LLM Suite\re-triage\`); later calls answer at once. A call that takes longer than 4 minutes
-      ranks what is done and goes on at the next call.
+      ranks what is done and goes on at the next call. It needs REA 6.8.0 or newer, the first with `decompile_all`;
+      an older REA gets a message that says so.
+    - Strings that Ghidra shows only as an address (`FUN_140004770(0x140017368)`, common when the C runtime is
+      linked in) are looked up once in REA's `list_strings` (0.112.0+).
     - Rules by topic (licence, crypto, network, config, files, processes, anti-debugging, hidden strings): API calls,
       strings and the constants of known algorithms (MD5, SHA, CRC-32, TEA, FNV, ChaCha and others). Library and
-      runtime code (C runtime, thunks, exception handlers) is ranked last. A function that calls a high-ranked one gets
-      a share of its score.
+      runtime code (C runtime, thunks, exception handlers, names with two leading underscores, import stubs such as
+      `VCRUNTIME140.DLL::__current_exception`, and functions Ghidra's function ID marked "Library Function") is ranked
+      last. A function that calls a high-ranked one gets a share of its score.
     - With a document-folder embedding model chosen, each function's summary (calls, strings, constants) is also
       compared with the goal. The vectors are kept per program and model.
     - On for new RE and clone sessions (**Function triage** in the page's options). Batch runs have their own switch,
