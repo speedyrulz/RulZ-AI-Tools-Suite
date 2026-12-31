@@ -77,7 +77,8 @@ export type InstancePreviewTarget = SendTargetInstance & { kind?: 'instance' }
 export type PreviewTarget = InstancePreviewTarget | RentPreviewTarget
 export const isRentTarget = (t: PreviewTarget): t is RentPreviewTarget => t.kind === 'rent'
 
-export interface SendPreview {
+/** What a send would take along, as every cloud's preview says it (sendroutes.plan_view). */
+export interface PlanView {
   preview: string
   expires_in: number
   job: string
@@ -94,16 +95,19 @@ export interface SendPreview {
   link_bytes: number
   warnings: string[]
   zip_notes: string[]
+  upload_text: string
+  bucket: { default: string | null; signed_in: boolean | null }
+  can_send: boolean
+  local: boolean
+}
+
+export interface SendPreview extends PlanView {
   gpus: unknown
   target: PreviewTarget
-  upload_text: string
   assumed_mbps: number | null
   after: { options: AfterOption[]; default: string; idle_minutes: number; note: string; timer?: AfterTimer | null }
   cost: { per_hour: number | null; disk_per_hour: number | null; adds_per_hour: number | null; credit: number | null; burn_per_hour: number | null; hours_now: number | null; hours_after: number | null; run_hours: number | null; run_cost: number | null; note: string }
-  bucket: { default: string; signed_in: boolean }
   update: { version_here: string | null }
-  can_send: boolean
-  local: boolean
 }
 
 export type StepState = 'waiting' | 'going' | 'done' | 'failed' | 'skipped'
@@ -184,21 +188,30 @@ export function hfSignInNote(signed: boolean | null, local: boolean): string {
 
 // ---------------------------------------------------------------- what the person picked
 
-export interface SendChoice {
+/** How each file goes up, and what was confirmed about it. */
+export interface FileChoice {
   /** "f<n>": "upload" | "bucket" | "standard" */
   choices: Record<string, string>
   bucket: string
   bucketConfirmed: boolean
   confirmUploads: boolean
+}
+
+export interface SendChoice extends FileChoice {
   after: string
   idleMinutes: number
 }
 
-/** The starting choices of a preview: each file's default (none when it has none: the person must pick), the after-run default. */
-export function initialChoice(p: SendPreview): SendChoice {
+/** Each file's default way (none when it has none: the person must pick). */
+export function firstChoice(p: PlanView): FileChoice {
   const choices: Record<string, string> = {}
   for (const f of p.files) if (f.default) choices[f.key] = f.default
-  return { choices, bucket: p.bucket?.default ?? '', bucketConfirmed: false, confirmUploads: false, after: p.after?.default ?? 'stop', idleMinutes: p.after?.idle_minutes ?? 60 }
+  return { choices, bucket: p.bucket?.default ?? '', bucketConfirmed: false, confirmUploads: false }
+}
+
+/** The starting choices of a preview: its files' and the after-run default. */
+export function initialChoice(p: SendPreview): SendChoice {
+  return { ...firstChoice(p), after: p.after?.default ?? 'stop', idleMinutes: p.after?.idle_minutes ?? 60 }
 }
 
 export const IDLE_MIN = 10
@@ -254,16 +267,23 @@ export function sendBlocked(p: SendPreview, c: SendChoice, local: boolean, rentL
   if (route.kind === 'rent' && rentLock) return rentLock
   if (!p.can_send) return p.target.why || 'This cannot be sent now.'
   if (p.blockers.length) return blockerText(p.blockers[0])
+  const files = filesBlocked(p, c, 'the instance')
+  if (files) return files
+  const after = p.after.options.find((o) => o.key === c.after)
+  if (after && !after.available) return after.why || 'That after-run choice is not available.'
+  return ''
+}
+
+/** What is still to be chosen or confirmed about the files that go to `place` (empty: nothing). */
+export function filesBlocked(p: PlanView, c: FileChoice, place: string): string {
   const missing = p.files.find((f) => !c.choices[f.key])
-  if (missing) return `Choose how ${missing.name} gets to the instance.`
+  if (missing) return `Choose how ${missing.name} gets to ${place}.`
   if (p.files.some((f) => c.choices[f.key] === 'bucket')) {
     if (!c.bucket.trim()) return 'Name the Hugging Face bucket.'
     if (!bucketValid(c.bucket)) return 'A bucket is named owner/name.'
     if (!c.bucketConfirmed) return 'Confirm the Hugging Face bucket.'
   }
   if (p.needs_confirm && !c.confirmUploads) return 'Confirm the uploads: tick "Upload these files" under Uploads.'
-  const after = p.after.options.find((o) => o.key === c.after)
-  if (after && !after.available) return after.why || 'That after-run choice is not available.'
   return ''
 }
 
@@ -281,15 +301,19 @@ export function sendTargetOf(p: SendPreview): SendTarget {
   return { kind: 'instance', id: t.id }
 }
 
+/** The part of a send press that every cloud takes: the plan that was shown, and what was chosen and confirmed about its files. */
+export function filesBody(p: PlanView, c: FileChoice, key: string): Record<string, unknown> {
+  const usesBucket = p.files.some((f) => c.choices[f.key] === 'bucket')
+  return {
+    confirm: true, start_key: key, preview: p.preview, uploads_hash: p.uploads_hash, confirm_uploads: p.needs_confirm ? c.confirmUploads : false, choices: c.choices,
+    ...(usesBucket ? { bucket: c.bucket.trim(), bucket_confirmed: c.bucketConfirmed } : {})
+  }
+}
+
 /** The body of the send press (everything the contract names; `price` and `shown` only on their routes). */
 export function sendBody(p: SendPreview, c: SendChoice, key: string): Record<string, unknown> {
   const route = sendRoute(p)
-  const usesBucket = p.files.some((f) => c.choices[f.key] === 'bucket')
-  const body: Record<string, unknown> = {
-    confirm: true, start_key: key, preview: p.preview, uploads_hash: p.uploads_hash, confirm_uploads: p.needs_confirm ? c.confirmUploads : false,
-    target: sendTargetOf(p), choices: c.choices, after: c.after, idle_minutes: clampIdle(c.idleMinutes),
-    ...(usesBucket ? { bucket: c.bucket.trim(), bucket_confirmed: c.bucketConfirmed } : {})
-  }
+  const body: Record<string, unknown> = { ...filesBody(p, c, key), target: sendTargetOf(p), after: c.after, idle_minutes: clampIdle(c.idleMinutes) }
   if (route.kind === 'start') {
     const t = p.target as InstancePreviewTarget
     body.shown = { status: t.status, dph_total: t.dph_total }
@@ -403,7 +427,7 @@ export const STEP_LABEL: Record<string, string> = {
 }
 
 /** The step to show on one line: the one going, else the first waiting, else the last. */
-export function currentStep(s: Send): SendStep | null {
+export function currentStep(s: { steps: SendStep[] }): SendStep | null {
   return s.steps.find((x) => x.state === 'going') ?? s.steps.find((x) => x.state === 'failed') ?? s.steps.find((x) => x.state === 'waiting') ?? s.steps[s.steps.length - 1] ?? null
 }
 

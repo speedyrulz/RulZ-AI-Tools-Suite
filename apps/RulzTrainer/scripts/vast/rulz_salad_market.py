@@ -402,6 +402,7 @@ class SaladMarket:
         self._apis: dict = {}
         self._events: list[dict] = []
         self._tried: dict = {}  # {id: when this window last looked}
+        self._sent: dict[tuple, bool] = {}  # whether SaladCloud took the last stop that was sent, by machine and project
         self.answered: dict = {}  # {id: the time of SaladCloud's last usable answer, also when a full disk takes no record}
         self._troubled: dict = {}  # {id: the kind of error that was said}
         self._wanted: set = set()  # the clicks that could not be saved
@@ -763,7 +764,8 @@ class SaladMarket:
 
     def stop(self, rid, project: str | None = None) -> dict:
         """Stop a group. Its disk goes with that. Returns after the first try: tick() asks again until SaladCloud shows no
-        machine. `project`: as instances() says it, for a group that was chosen there."""
+        machine. `project`: as instances() says it, for a group that was chosen there. `taken` in the answer: whether SaladCloud
+        took it, None when nothing had to be sent."""
         return self._end_it(rid, "stop", project)
 
     def destroy(self, rid, project: str | None = None) -> dict:
@@ -801,8 +803,10 @@ class SaladMarket:
                 text = f"The stop could not be sent, and not be saved on this PC either ({e}). Stop {name} in {PORTAL} now."
                 text += " The app also keeps trying while it is open." if known else ""
             raise MarketError(text, "state") from None
+        asked = (rec["id"], tuple(rec["place"]))
+        self._sent.pop(asked, None)
         self._act_now(rec["id"])
-        return {"id": rec["id"], "ok": True, "requested_at": self.now()}
+        return {"id": rec["id"], "ok": True, "requested_at": self.now(), "taken": self._sent.get(asked)}
 
     def _read_last(self, rid: str, project: str | None) -> dict | None:
         """The record as it was read last. Without a project: only a rental of this app, as in _known."""
@@ -1039,6 +1043,11 @@ class SaladMarket:
             stop_asked=asked,
         )
 
+    @staticmethod
+    def _sure_end(rec: dict) -> bool:
+        """Whether SaladCloud's planned end was confirmed on the running machine. Only that was seen to work."""
+        return bool(rec["end"] and rec.get("held") == "machine" and "end" not in rec["alerts"])
+
     def _seen_again(self, rec: dict, look: Look, t: float) -> bool:
         """False without a usable answer, which after a while is an alert: nobody watches the machine then."""
         if look.kind in ("seen", "missing"):
@@ -1048,9 +1057,13 @@ class SaladMarket:
         since = rec["blind_since"] or t
         self._put(rec, blind_since=since)
         if t - since >= UNSEEN or look.kind == "refused":
-            plan = (
-                f" SaladCloud itself ends the machine at {clock(rec['end'])}." if rec["end"] and rec["starts"] else ""
-            )
+            plan = ""
+            if rec["starts"]:
+                plan = (
+                    f" SaladCloud itself ends the machine at {clock(rec['end'])}."
+                    if self._sure_end(rec)
+                    else f" It may go on billing, and an end by SaladCloud itself is not confirmed: look in {PORTAL} now."
+                )
             if self._alert(rec, "unseen", f"{rec['label']} cannot be watched or stopped from here: {look.why}{plan}"):
                 self._event(rec, "unseen", rec["alerts"]["unseen"])
         return False
@@ -1293,6 +1306,7 @@ class SaladMarket:
             taken = True
             with contextlib.suppress(OSError, MarketError):
                 self._put(rec, stop_taken=True, **({} if rec.get("stop_taken") else {"stop_took": api.time()}))
+        self._sent[rec["id"], tuple(rec["place"])] = taken
         return taken
 
     def _no_machine(self, api: Api, rec: dict, look: Look, t: float) -> bool:
@@ -1346,7 +1360,7 @@ class SaladMarket:
             "stop",
             f"{rec['label']} MAY STILL BE RUNNING AND BILLING: SaladCloud has not confirmed the stop. Stop it now in {PORTAL}. "
             "The app keeps trying."
-            + (f" SaladCloud's own stop is planned for {clock(rec['end'])}." if rec["end"] else ""),
+            + (f" SaladCloud's own stop is planned for {clock(rec['end'])}." if self._sure_end(rec) else ""),
         ):
             self._event(rec, "stop_failed", rec["alerts"]["stop"])
 

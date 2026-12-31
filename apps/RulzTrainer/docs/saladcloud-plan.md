@@ -253,7 +253,7 @@ does the next step. A lost answer is never repeated blindly: the next look shows
   temp folder) that every window of the app sees, and the message says whether SaladCloud took the stop.
 - **A record keeps its organization and project.** Other settings later must not make a running group look gone; "gone"
   needs a list of the groups that was read and does not have it. A rental in a project that cannot be read any more is
-  shown as unknown until the user says to leave it alone (`forget`).
+  shown as unknown until the user removes it from the list (`forget`).
 - **Stopped groups count toward the account's quota of machines**, so a send removes its group at the end. Nothing is lost
   by that: the disk went with the stop.
 - **Files**, in `~/.rulz_salad`: `rentals.json` (the records; only `SaladMarket` writes it, others read `rentals()`),
@@ -361,6 +361,16 @@ screens, the runs in the Runs list. Facts about the API read again on 2026-12-31
   says what is lost. Both work from any device, as for vast.ai: they only save money. The limit can be changed on this PC only.
 - **Loops:** the Fleet's look, the sends' step, and `money()` in a thread of its own, because a silent SaladCloud can hold one call up for
   minutes. Alerts go to the same notification channels as vast.ai's.
+- **The Runs list** shows its runs through a second relay over its own Fleet (`rulztrainer/app/saladruns.py`; "SaladCloud's runs" in
+  `new-ui-contract-p6-relay.md`): progress, log, LoRA files, Stop, and what the machine was billed. A run that has ended becomes a saved
+  run by itself, because its machine is gone. The history files have no new field, so an older version of the app reads them.
+- **No page says more than is known.** The account answers `open`, `per_hour` and `others` (machines with this app's image that run there
+  and that no record here looks after), and null when that cannot be read, or, for `others`, when no look worked in the last 10 minutes.
+  The page says "no machine with RulZ AI Trainer is billed now" only when `open` and `others` are both 0. A planned end is named only once it is confirmed on the
+  running machine, in alerts too. A stop answers `taken`: whether SaladCloud took this one. A machine that
+  was taken off the list while nobody could see it (`left_alone`) stands under "Not looked after", not with the ended ones.
+- **A send that is done says** that the machine "was told to stop", not that it stopped: SaladCloud may not have confirmed it yet. The
+  machine's card says how that goes on.
 - **Downloads** go to `~/.rulz_salad/fleet/files`; there is no choice of another folder yet, so the two Fleets cannot meet in one.
 
 **To prove in the next paid test**, before the switch goes on (owner's yes first): SaladCloud's schedule ends a machine when it

@@ -14,7 +14,7 @@ sys.path.insert(0, str(REPO / "tests"))
 
 from test_rulz_salad_send import SaladWorld, quick, tm, ts  # noqa: E402, F401
 
-from rulztrainer import salad  # noqa: E402
+from rulztrainer import history, salad  # noqa: E402
 from rulztrainer.app.state import full_state  # noqa: E402
 from rulztrainer.comfy_files import planned_downloads  # noqa: E402
 from rulztrainer.config import TrainConfig  # noqa: E402
@@ -26,7 +26,8 @@ def w(tmp_path):
 
 
 @pytest.fixture
-def app(w):
+def app(w, tmp_path, monkeypatch):
+    monkeypatch.setattr(history, "history_dir", lambda: tmp_path / "saved")
     services = salad.Services(w.home, manager=w.mgr)
     services.said = []
     services.say = services.said.append
@@ -111,6 +112,24 @@ def test_the_three_loops_bring_a_run_to_its_end(w, app):
             break
     assert w.view(sid)["state"] == "done" and not w.cloud.groups
     assert app.said == [], app.said
+    turn(w, app, 60)
+    (run,) = history.list_runs(history.history_dir())  # (its machine is gone: the saved run is the way to its files)
+    assert run["job"] == "t1" and run["state"] == "finished" and Path(run["job_dir"]) == w.here("t1")
+
+
+def test_an_ended_run_that_could_not_be_saved_is_saved_later(w, app, monkeypatch):
+    w.training()
+    w.finish_runs()
+    w.until(lambda: not w.cloud.groups, errors=True)
+    app.clock = lambda: w.cloud.t
+    with monkeypatch.context() as m:
+        m.setattr(history, "_write", lambda *a: (_ for _ in ()).throw(OSError("locked")))
+        app.keep_ended()
+    app.keep_ended()
+    assert not history.list_runs(history.history_dir())
+    w.cloud.sleep(salad.KEEP_EVERY)
+    app.keep_ended()
+    assert len(history.list_runs(history.history_dir())) == 1
 
 
 def test_the_step_of_the_sends_leaves_the_money_to_its_own_loop(w, app):

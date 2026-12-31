@@ -32,7 +32,7 @@ from rulz_fleet import Fleet, Refused
 from rulz_ids import SALAD
 from rulz_market import MarketError
 from rulz_salad import SaladError
-from rulz_salad_market import ENDED, SaladMarket, clock
+from rulz_salad_market import ENDED, PORTAL, SaladMarket, clock
 from rulz_send import ALL_HERE, FINAL, SendError, SendManager, after_decision, choice_for, clean
 
 MONEY_EVERY = 10.0  # seconds between two looks at the rentals
@@ -92,15 +92,25 @@ class SaladFleet(Fleet):
         return SaladRemote(self.market, self.ids.parse(inst["id"]), self.key, self.folder, conn=inst.get("conn"))
 
     def _list(self) -> list[dict]:
-        """The project's machines with RulZ AI Trainer. One that nobody can tell about is as it was: not gone."""
+        """The project's machines with RulZ AI Trainer. One that nobody can tell about is as it was: not gone. Nor is the machine of
+        a rental that goes on: one odd list proves nothing, and the rentals ask more than once before they give it up."""
         try:
             rows = [row for row in self.market.instances() if row["is_rulz"]]
+            going = [r for r in self.market.rentals() if r["ours"] and r["want"] == "run" and r["state"] == "running"]
         except MarketError as e:
             raise remote.Unreachable(e.message) from None
         known = self.read()["instances"]
         for row in rows:
             if not row["actual_status"]:
                 row["actual_status"] = (known.get(row["id"]) or {}).get("status") or ""
+        by_id = {row["id"]: row for row in rows}
+        for rec in going:
+            inst = known.get(rec["id"]) or {}
+            if inst.get("status") == "running" and not inst.get("gone"):
+                if rec["id"] not in by_id:
+                    rows.append({"id": rec["id"], "label": rec["label"], "gpu_name": rec["gpu"], "dph_total": rec["rate"]})
+                    by_id[rec["id"]] = rows[-1]
+                by_id[rec["id"]]["actual_status"] = "running"
         return [row for row in rows if row["actual_status"]]
 
     def interruptible(self, rec: dict) -> bool:
@@ -134,6 +144,7 @@ class SaladSends(SendManager):
     """The sends to SaladCloud. step() moves them on; money() looks after the rentals, and is also called by step()."""
 
     CLOUD = "SaladCloud"
+    NAME_TAKEN = "A run called {job} is already on its way. Give this run another name, or wait until that one trains."
     DRIVE = False  # (the list of what is in Google Drive is vast.ai's: a dataset goes up from this PC)
     # setup: everything is in the image, it only has to start. queue and run: _held_up has their clock.
     DEADLINES = {**rulz_send.DEADLINES, "setup": 15 * 60.0, "queue": float("inf"), "run": float("inf")}
@@ -163,6 +174,10 @@ class SaladSends(SendManager):
         self._unread: dict[str, dict] = {}  # for how long a file could not be read, and whether that was said
 
     # -------- what the user asks for
+
+    def run_of(self, send: dict) -> dict | None:
+        """The Fleet's record of the run of a send."""
+        return self._run_of(send)
 
     def preview(self, config: dict, root, gpus: int = 1, links: dict | None = None, drive: bool = True):
         """A run whose files Windows cannot store under its name is not sent: they would be lost with the machine."""
@@ -255,7 +270,7 @@ class SaladSends(SendManager):
         self._readable(
             self.market.rentals,
             "This app cannot keep the spending limits at SaladCloud now",
-            "SaladCloud still stops each machine at the time that is planned there.",
+            f"Look in {PORTAL} whether a machine still runs: only an end that SaladCloud had confirmed ends it now.",
         )
 
     def _sends_readable(self) -> None:
@@ -441,7 +456,8 @@ class SaladSends(SendManager):
             if rental["want"] != "run" or rental["state"] in ENDED:
                 if sid in self._complete:
                     return self._finish(s)
-                return self._fail(sid, f"{rental['message'] or 'Its machine was stopped.'}{self._what_is_here(s)}")
+                why = rental["message"] or "Its machine was told to stop."  # (whether it has stopped: its own record)
+                return self._fail(sid, f"{why}{self._what_is_here(s)}")
         try:
             if not self._held_up(s) and not (s["step"] in rulz_send.WORK_STEPS and self._waits(self._again.get(sid, (0, ""))[0])):
                 super()._advance_send(s)
@@ -931,7 +947,7 @@ class SaladSends(SendManager):
     def _finish(self, s: dict) -> None:
         sid, iid = s["id"], s["instance"]
         self._complete.add(sid)
-        text = "All results are on this PC, and the machine was stopped."  # (rulz_proof has what is none)
+        text = "All results are on this PC, and the machine was told to stop."  # (rulz_proof has what is none)
         try:  # (the send is over first: should the next line not happen, _rentals_end does it)
             self._comes(s)
             self._mut(sid, lambda x: x.update(result=f"{x['result'].removesuffix(text)} {text}".strip()))

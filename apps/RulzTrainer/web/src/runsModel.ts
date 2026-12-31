@@ -28,12 +28,16 @@ export interface LiveBit {
   stage: string | null
 }
 
+/** Where a run is or was. */
+export type Place = 'pc' | 'vast' | 'salad'
+export const PLACES: Record<Place, string> = { pc: 'This PC', vast: 'vast.ai', salad: 'SaladCloud' }
+
 export interface Item {
   id: string
   group: GroupId
   name: string
   /** This PC or vast.ai */
-  place: 'pc' | 'vast'
+  place: Place
   row: RunRow | null
   queue: QueueRow | null
   step: number | null
@@ -45,12 +49,13 @@ export interface Item {
   remote: RowRemote | null
 }
 
-export function placeKind(row: RunRow): 'pc' | 'vast' {
-  return /vast/i.test(row.where?.place ?? '') ? 'vast' : 'pc'
+export function placeKind(row: Pick<RunRow, 'where'>): Place {
+  const place = row.where?.place ?? ''
+  return /vast/i.test(place) ? 'vast' : /salad/i.test(place) ? 'salad' : 'pc'
 }
 
-export function placeText(row: RunRow): string {
-  return /vast/i.test(row.where?.place ?? '') ? 'vast.ai' : 'This PC'
+export function placeText(row: Pick<RunRow, 'where'>): string {
+  return PLACES[placeKind(row)]
 }
 
 /** Lay the live job's numbers over the row with the same id. Returns a new row object only for that one. */
@@ -139,7 +144,7 @@ export function buildItems(rows: RunRow[], queue: QueueInfo | null, current: Run
 
 export interface Filter {
   chip: ChipId
-  place: 'all' | 'pc' | 'vast'
+  place: 'all' | Place
   q: string
 }
 
@@ -252,15 +257,18 @@ export function staysRunning(it: Item): boolean {
   return !(it.row.kind === 'fleet' && it.remote?.connection === 'instance_gone')
 }
 
+/** A run that the Fleet of vast.ai has on record. (SaladCloud's has kind "fleet" too while it goes, and becomes a saved run by itself.) */
+export const isFleetRun = (it: Item): boolean => it.row?.kind === 'fleet' && it.place !== 'salad'
+
 /** A ticked run as the Remove dialog needs it; a vast.ai run carries its Fleet record key. */
 export function removeItem(it: Item): RemoveItem {
-  return { id: it.id, name: it.name, running: staysRunning(it), ...(it.row?.kind === 'fleet' ? { fleet: fleetKey(it.id) } : {}) }
+  return { id: it.id, name: it.name, running: staysRunning(it), ...(isFleetRun(it) ? { fleet: fleetKey(it.id) } : {}), ...(it.place === 'salad' ? { salad: true } : {}) }
 }
 
 // ---------------------------------------------------------------- Remove from the list (POST /runs/remove)
 
 /** A ticked run as the Remove dialog needs it. */
-export interface RemoveItem { id: string; name: string; running: boolean; /** a run on a vast.ai instance: its Fleet record key */ fleet?: string }
+export interface RemoveItem { id: string; name: string; running: boolean; /** a run on a vast.ai instance: its Fleet record key */ fleet?: string; /** a run of SaladCloud: its files are never deleted from here */ salad?: boolean }
 
 /** Fleet record keys one request takes (fleetroutes.KEYS_MAX): forget and remove go 50 at a time. */
 export const FLEET_KEYS_MAX = 50

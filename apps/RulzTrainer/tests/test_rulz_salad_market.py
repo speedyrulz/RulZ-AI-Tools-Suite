@@ -51,6 +51,7 @@ class Cloud:
         self.trouble = []  # [(method, end of the path, "before" | "after" | an HTTP code)]: each hits one call
         self.off = False  # no network
         self.ignore_schedule, self.stops_work, self.scales = False, True, True
+        self.stuck = set()  # names of groups that nothing ends (for the demo)
         self.early = True  # whether a schedule counts that was set before a machine ran (nobody has seen it yet)
         self.dated = True
         self.start_delay = 0  # seconds from an accepted start until it shows at all
@@ -86,7 +87,7 @@ class Cloud:
             for i in g["rows"]:
                 i["state"] = next(s for s, until in i["plan"] if self.t < until)
             obeys = g.get("armed") and (self.idle_schedule or g["status"] == "running")
-            if g.get("scheduled-scaling-enabled") and obeys and not self.ignore_schedule:
+            if g.get("scheduled-scaling-enabled") and obeys and not self.ignore_schedule and g["name"] not in self.stuck:
                 at = now // 60 * 60
                 for a in g.get("scaling-actions") or []:
                     if before < at and due(a["schedule"], at):
@@ -198,7 +199,7 @@ class Cloud:
             del self.groups[name]
             return None
         if method == "PATCH":
-            if "replicas" in body and body["replicas"] != g["replicas"] and self.scales:
+            if "replicas" in body and body["replicas"] != g["replicas"] and self.scales and g["name"] not in self.stuck:
                 g["replicas"], g["rows"] = body["replicas"], []
                 if body["replicas"] and g["status"] == "running":
                     self.machine(g)
@@ -218,7 +219,7 @@ class Cloud:
                 self.begin(g)
             return None
         if action == "stop":
-            if self.stops_work:
+            if self.stops_work and g["name"] not in self.stuck:
                 g["status"], g["rows"] = "stopped", []
                 g.pop("start_at", None)
             return None
@@ -1366,6 +1367,36 @@ def test_a_refused_key_never_looks_like_a_stopped_machine(cloud, home):
     cloud.answer = opened
     go(cloud, m, 60)
     assert not rental(m)["alert"]
+
+
+def test_a_planned_end_is_promised_only_when_it_was_confirmed_on_the_running_machine(cloud, home):
+    m = running(cloud, home)
+    rec = m._record(rental(m)["id"])
+    cloud.off = True
+    go(cloud, m, 600)
+    assert "SaladCloud itself ends the machine at" in rental(m)["alert"]
+    for unsure in ({"held": "group"}, {"held": "machine", "alerts": {"end": "SaladCloud has not confirmed it."}}):
+        rec = m._record(rec["id"])
+        m._put(rec, **{"alerts": {}, **unsure})
+        go(cloud, m, 60)
+        said = m._record(rec["id"])["alerts"]["unseen"]
+        assert "itself ends" not in said and "may go on billing" in said and "portal.salad.com" in said
+
+
+def test_a_record_without_the_mark_of_a_confirmed_end_is_still_stopped(cloud, home):
+    m = running(cloud, home)
+    rec = m._record(rental(m)["id"])
+    assert not m._sure_end({k: v for k, v in rec.items() if k != "held"}) and m._sure_end(rec)
+
+
+def test_a_stop_that_is_late_names_a_planned_end_only_when_it_is_sure(cloud, home):
+    m = running(cloud, home)
+    m._put(m._record(rental(m)["id"]), held="group")
+    cloud.off = True
+    m.stop(rental(m)["id"])
+    go(cloud, m, 900)
+    said = m._record(rental(m)["id"])["alerts"]["stop"]
+    assert "MAY STILL BE RUNNING" in said and "planned" not in said
 
 
 def test_settings_that_were_emptied_are_an_alert(cloud, home, monkeypatch):

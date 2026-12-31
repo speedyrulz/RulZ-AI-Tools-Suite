@@ -7,7 +7,7 @@ import contextlib
 from pathlib import Path
 
 from .. import livereq
-from .runs import Resolver, Run
+from .runs import SALAD_KEY, Resolver, Run
 from .security import ApiError
 from .state import Hooks
 
@@ -145,6 +145,7 @@ def remove(res: Resolver, ids) -> dict:
     from rulztrainer import history as H
 
     from .runs import record_folder_unsafe
+    from .saladruns import ON_THEIR_WAY
 
     if not isinstance(ids, list) or not ids or len(ids) > REMOVE_MAX or not all(isinstance(i, str) for i in ids):
         raise bad(f"ids: a list of 1 to {REMOVE_MAX} run ids.")
@@ -160,6 +161,15 @@ def remove(res: Resolver, ids) -> dict:
 
                 raise ApiError(409, "race_config", f"{i}: {REFUSAL}")
             skipped.append({"id": i, "why": "It is not in the list any more."})
+            continue
+        if run.kind == "fleet" and run.id.startswith("fleet:" + SALAD_KEY):  # (soon after its end it is a saved run)
+            if run.summary()["state"] == "running":
+                skipped.append({"id": i, "why": "It is running now."})
+            elif run.relay().going(i.partition(":")[2]):
+                skipped.append({"id": i, "why": ON_THEIR_WAY})
+            else:
+                rids.append(H.VAST_PREFIX + i.partition(":")[2])
+                plain += 1
             continue
         if run.kind not in ("history", "local"):
             raise state_error("A vast.ai run is removed from its own menu (Forget, or Remove with downloaded "

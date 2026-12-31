@@ -77,8 +77,14 @@ class Box(ts.Machine):
     def answer(self, args, config):
         if args[0] == "watchdog":
             raise AssertionError("there is no watchdog on SaladCloud")
+        job = self.jobs.get(args[1]) if len(args) > 1 and not self.down else None
         if args[0] == "job" and not self.down:
-            return 0, {"job": args[1], "step": 10, "total": 100}, b""
+            job = job or {"run_id": None, "step": 10}
+            return 0, {"job": args[1], "run_id": job["run_id"], "step": job["step"], "total": 100, "samples": [], "probes": []}, b""
+        if args[0] == "log" and job:
+            return 0, b"step 10 of 100\n", b""
+        if args[0] == "files" and args[2:] == ("--what", "loras") and job and self.running:
+            return 0, {"base": "/out", "files": [{"path": f"{args[1]}/{args[1]}_000010.safetensors", "size": 5}]}, b""
         if args[0] != "proof" or self.down:
             return super().answer(args, config)
         self.calls.append(tuple(args))
@@ -282,6 +288,15 @@ def alerts(w):
 # ---------------------------------------------------------------- from the click to the stop
 
 
+def test_a_finished_run_does_not_say_that_its_machine_has_stopped_before_saladcloud_does(w):
+    sid = w.training()
+    w.cloud.stops_work = w.cloud.scales = False
+    w.finish_runs()
+    done = w.run_out(sid)
+    assert done["state"] == "done" and w.cloud.groups
+    assert done["result"] == "The run finished. All results are on this PC, and the machine was told to stop."
+
+
 def test_a_run_goes_from_the_click_to_files_here_to_no_machine(w):
     sid = w.training()
     box = w.m
@@ -294,7 +309,7 @@ def test_a_run_goes_from_the_click_to_files_here_to_no_machine(w):
     for name, data in box.out.items():
         assert w.here(name).read_bytes() == data, name
     assert w.cleared() and w.rental()["state"] == "gone"
-    assert "stopped" in view["result"] and "very file" not in view["result"] and w.cloud.calls.count("POST start") == 1
+    assert "told to stop" in view["result"] and "very file" not in view["result"] and w.cloud.calls.count("POST start") == 1
     assert ts.events(w, "instance_destroyed_after_run") and not alerts(w)
 
 
@@ -481,7 +496,8 @@ def test_a_stop_from_the_app_ends_the_send(w):
     sid = w.training()
     w.market.destroy(w.rental()["id"])
     view = w.run_out(sid)
-    assert view["state"] == "failed" and "stopped" in view["error"] and w.cleared()
+    # not "was stopped": SaladCloud may not have confirmed it, and the machine's own warning says so beside it
+    assert view["state"] == "failed" and view["error"].startswith("Its machine was told to stop.") and w.cleared()
 
 
 def test_a_run_whose_record_of_the_machine_is_lost_is_ended(w):
@@ -712,6 +728,21 @@ def test_a_list_that_cannot_be_read_makes_no_machine_look_gone(w):
     w.cloud.off = False
     inst = w.fleet.read()["instances"][iid]
     assert not inst.get("gone") and w.fleet.runs()[0]["state"] == "running" and not ts.events(w, "instance_gone")
+
+
+def test_one_list_without_the_machine_makes_no_run_look_lost(w, monkeypatch):
+    """The rentals ask more than once before they say that a machine is gone, and the Fleet waits for that."""
+    w.training()
+    iid, listed = w.rental()["id"], w.market.instances
+    for odd in ([], [{**listed()[0], "actual_status": "exited"}]):
+        monkeypatch.setattr(w.market, "instances", lambda: [dict(r) for r in odd])
+        assert w.fleet.discover() == ""
+        inst = w.fleet.read()["instances"][iid]
+        assert not inst.get("gone") and inst["dph"] == 0.2 and w.fleet.runs()[0]["state"] == "running"
+    monkeypatch.setattr(w.market, "instances", listed)
+    w.market.stop(iid)
+    w.pass_time(600, errors=True)
+    assert w.fleet.read()["instances"][iid].get("gone") and w.fleet.runs()[0]["state"] == "lost"
 
 
 def test_a_rental_nobody_can_tell_about_keeps_what_was_known(w, monkeypatch):

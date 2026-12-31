@@ -82,6 +82,7 @@ The newest versions in short. The boxes under the table hold the details and eve
 
 | Version | What changed |
 | --- | --- |
+| 5.37.4 | Long run names fit on a phone and in dialogs. Otherwise more groundwork for SaladCloud. |
 | 5.37.3 | A message about a send to vast.ai that needs you now says what is wrong. Otherwise more groundwork for SaladCloud. |
 | 5.37.2 | Nothing new to see: the next piece of groundwork for SaladCloud as a second cloud. |
 | 5.37.1 | Nothing new to see: groundwork for SaladCloud as a second cloud. |
@@ -150,6 +151,10 @@ The newest versions in short. The boxes under the table hold the details and eve
 
 <details><summary>Details of 5.x and 4.170</summary>
 
+- **5.37.4: The screens for SaladCloud, still switched off.** Nothing new shows in the app yet, and SaladCloud cannot be chosen. Its
+  card in Settings, its part of the GPUs page, the window that sends a run there, and its runs in the Runs list are written and tested
+  with made-up machines. They come once the app can also go on with a run whose machine SaladCloud took away. What you can see: a long
+  run name breaks into the next line on a phone and in a dialog, instead of running out of it. Runs on vast.ai work as before.
 - **5.37.3: A message about a send says what is wrong.** The notification **A send to vast.ai needs you** carried only that sentence;
   now it has the reason, for example that a machine may still be billing. It is also ticked from the start for a notification channel that
   you add from now on. For a channel that you have already, tick it under **Settings**, **Notifications**.

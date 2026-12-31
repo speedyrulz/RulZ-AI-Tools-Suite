@@ -346,6 +346,13 @@ def test_a_press_that_is_repeated_orders_nothing_more(a, tmp_path, monkeypatch):
     assert len(b.w.cloud.groups) == len(b.w.mgr.sends()) == 1
 
 
+def test_a_send_says_where_to_follow_it_and_a_second_one_of_its_name_waits(a):
+    assert "GPUs page" in a.press(a.preview())["message"]
+    said = a.press(a.preview(), 2, status=409)["message"]
+    assert "A run called t1 is already on its way." in said and "another name" in said and "queue" not in said
+    assert len(a.w.cloud.groups) == 1
+
+
 @pytest.mark.parametrize("sent", [True, False])
 def test_a_press_that_was_cut_short_never_orders_a_second_time(a, tmp_path, monkeypatch, sent):
     """The program ends before the answer: with the send saved it is found, without it nobody can tell."""
@@ -483,10 +490,12 @@ def test_cancel_before_the_run_ends_the_machine(a):
 def test_stopping_the_run_brings_its_files_here_first(a):
     sid = a.training()
     s = a.call("GET", f"/sends/{sid}")["send"]
-    assert s["actions"] == {"cancel": False, "stop": True, "dismiss": False}
+    assert s["stopping"] is False and s["actions"] == {"cancel": False, "stop": True, "dismiss": False}
     a.call("POST", f"/sends/{sid}/stop", {}, status=400)
     a.call("POST", f"/sends/{sid}/stop", {"confirm": True}, client=a.far)
     assert ("stop", "--job", "t1") in a.w.m.calls
+    s = a.call("GET", f"/sends/{sid}")["send"]  # (and it says so until the run has ended)
+    assert s["stopping"] is True and s["actions"] == {"cancel": False, "stop": False, "dismiss": False}
     a.w.finish_runs()
     assert a.w.run_out(sid)["state"] == "done" and a.w.here("t1/extra.bin").exists() and a.w.cleared()
 
@@ -535,6 +544,8 @@ def test_a_machine_that_does_not_answer_a_stop_is_said(a):
     a.w.m.down = True
     got = a.call("POST", f"/sends/{sid}/stop", {"confirm": True}, status=409)
     assert "Stop the machine" in got["message"]
+    s = a.call("GET", f"/sends/{sid}")["send"]
+    assert s["stopping"] is False and s["actions"]["stop"]  # (so that it can be asked again)
 
 
 def test_a_send_that_is_not_there(a):
@@ -555,7 +566,53 @@ def test_the_machines_with_what_they_cost(a):
     assert m["limit"] == 5.0 and 0.09 < m["spent"] < 0.2 and m["open"] and m["on"] and m["price"] == 0.2
     assert "place" not in m and "spec" not in m and m["window_hours"] == 8
     over = a.call("GET", "")
-    assert over["open"] == 1 and over["per_hour"] == 0.2
+    assert over["open"] == 1 and over["per_hour"] == 0.2 and over["others"] == 0
+
+
+def test_while_the_machines_cannot_be_read_nobody_says_that_nothing_is_billed(a):
+    a.training()
+    a.w.market.path.write_text("{", encoding="utf-8")
+    over = a.call("GET", "")
+    assert (over["open"], over["per_hour"], over["others"]) == (None, None, None) and over["message"]
+
+
+def test_other_machines_are_none_only_after_a_look_that_worked(a):
+    others = lambda: a.call("GET", "")["others"]  # noqa: E731
+    assert others() is None  # (nobody has looked yet)
+    a.training()
+    a.w.pass_time(300)
+    assert others() == 0
+    a.w.cloud.off = True
+    a.w.pass_time(300, errors=True)
+    assert others() is None
+    a.w.cloud.off = False
+    a.w.pass_time(300)
+    assert others() == 0
+    a.w.cloud.sleep(3600)  # (the app was closed for an hour)
+    assert others() is None
+    a.w.pass_time(300)
+    for path in (a.w.fleet.state_file, a.w.fleet.bak_file):
+        path.write_text("{", encoding="utf-8")
+    assert others() is None and a.call("GET", "")["open"] == 1
+
+
+def test_a_machine_that_runs_again_after_its_end_is_not_counted_twice(a):
+    a.training()
+    a.w.pass_time(300)
+    rec = a.w.market._record(a.w.rental()["id"])
+    a.w.market._put(rec, state="stopped", stopped_at=a.w.cloud.t)
+    assert a.w.rental()["on"] and a.call("GET", "")["others"] == 0
+
+
+def test_a_machine_that_this_app_did_not_order_is_counted_apart(a):
+    a.training()
+    by_hand(a)
+    a.w.pass_time(300)
+    over = a.call("GET", "")
+    assert (over["open"], over["others"]) == (1, 1)
+    a.w.cloud.groups["by-hand"].update(status="stopped", rows=[])
+    a.w.pass_time(300)
+    assert a.call("GET", "")["others"] == 0
 
 
 def test_the_planned_end_is_in_the_time_of_this_pc(a):
@@ -564,6 +621,18 @@ def test_the_planned_end_is_in_the_time_of_this_pc(a):
     a.w.pass_time(120)
     (m,) = a.call("GET", "/machines")["machines"]
     assert 7 < (m["ends_at"] - a.w.cloud.t) / 3600 <= 8.01
+
+
+def test_the_planned_end_is_shown_only_once_saladcloud_has_confirmed_it_on_the_running_machine(a):
+    a.training()
+    shown = lambda: a.call("GET", "/machines")["machines"][0]["ends_at"]  # noqa: E731
+    put = lambda **kw: a.w.market._put(a.w.market._record(a.w.rental()["id"]), **kw)  # noqa: E731
+    a.w.pass_time(120)
+    assert shown()
+    put(held="group")
+    assert shown() is None
+    put(held="machine", alerts={"end": "SaladCloud has not confirmed that it ends it by itself."})
+    assert shown() is None
 
 
 def test_a_look_shows_the_trainers_groups_that_this_app_did_not_make(a):
@@ -589,11 +658,25 @@ def test_a_machine_is_stopped_from_any_device(a):
     a.call("POST", f"/machines/{rid}/stop", {}, status=400)
     a.call("POST", f"/machines/{rid}/stop", {"confirm": True}, status=400)  # (of which project?)
     got = a.machine(rid, "stop", client=a.far)
-    assert got["ok"] and not any(g["rows"] for g in a.w.cloud.groups.values())
+    assert got["ok"] and got["taken"] and not any(g["rows"] for g in a.w.cloud.groups.values())
     assert a.w.rental()["want"] == "gone"  # (its group is removed too: it would count toward the quota)
     assert a.w.cleared() and a.w.view(sid)["state"] == "failed"
     a.machine("salad:rulz-trainer-none", "stop", 404)
     a.machine("7", "stop", 404)
+
+
+def test_a_stop_that_saladcloud_did_not_take_yet_is_not_said_to_be_taken(a, monkeypatch):
+    a.training()
+    a.w.cloud.off = True
+    got = a.machine(a.w.rental()["id"], "stop")
+    assert got["ok"] and got["taken"] is False
+    a.w.market._put(a.w.market._record(a.w.rental()["id"]), stop_taken=True, stop_took=a.w.cloud.t - 100)
+    assert a.machine(a.w.rental()["id"], "stop")["taken"] is False  # (it took one before, and not this one)
+    monkeypatch.setattr(a.w.market, "_act_now", lambda rid: None)
+    assert a.machine(a.w.rental()["id"], "stop")["taken"] is False  # (nothing could be sent, such as without a key)
+    monkeypatch.undo()
+    a.w.cloud.off = False
+    assert a.w.cleared()
 
 
 def rental_elsewhere(a, state):
@@ -679,7 +762,8 @@ def test_a_machine_that_was_left_alone_is_shown_when_it_still_runs_and_its_send_
     a.w.pass_time(600, errors=True)
     assert a.call("GET", "/machines")["machines"][0]["can_forget"] is True
     a.machine(rid, "forget")
-    assert a.call("GET", "/machines")["machines"][0]["can_forget"] is False
+    (m,) = a.call("GET", "/machines")["machines"]
+    assert m["can_forget"] is False and m["left_alone"] is True and not m["open"]  # (nobody saw it end)
     a.w.pass_time(60, errors=True)
     s = a.call("GET", f"/sends/{sid}")["send"]
     assert s["state"] == "failed" and "portal.salad.com" in s["error"] and "keeps trying" not in s["error"]
@@ -690,7 +774,7 @@ def test_a_machine_that_was_left_alone_is_shown_when_it_still_runs_and_its_send_
     assert m["id"] == rid and m["on"] and m["open"]
     a.call("POST", f"/sends/{sid}/dismiss", {})
     a.machine(rid, "stop")
-    assert a.w.cleared()
+    assert a.w.cleared() and a.call("GET", "/machines")["machines"][0]["left_alone"] is False
 
 
 def test_a_machine_that_can_be_reached_is_not_left_alone(a):

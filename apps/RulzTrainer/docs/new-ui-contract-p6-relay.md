@@ -230,6 +230,33 @@ the new UI's Runs list.
 - The run topics `run.status`, `run.log`, `run.images` work for `fleet:` ids (they compute the same answers as the
   routes, and a subscribed page is what keeps the relay asking).
 
+## SaladCloud's runs
+
+While SaladCloud is switched on (`saladcloud-plan.md`), `rulztrainer/app/saladruns.py` has a second relay, over SaladCloud's
+own Fleet. Its runs answer on the same routes, with these differences:
+
+- The key begins with `salad_` (`fleet:salad_<group name>-<run id>`), and vast.ai's with a number. The key alone picks the relay
+  (`runs.Resolver`), so neither Fleet is asked about a run of the other. `remote.instance` is a text, `salad:<group name>`.
+- `where.place` is `SaladCloud`; `detail` is the GPU and what the machine was billed so far.
+- There is no Download now (409 `state`): the files come by themselves. A machine has one run and ends with it, so Stop does not ask
+  whether another run has the same name.
+- A run that has ended becomes a saved run by itself, about a minute after its end at the latest (`salad.Services.keep_ended`):
+  `history:vast-<key>` with the source kind `vast`, as any imported run, so older versions read it too. `history.cloud_of(record)`
+  says which cloud it was.
+- Remove takes a `fleet:` run of SaladCloud that has ended (from the list only); with the files it says to wait for the saved run.
+  What came from SaladCloud is never deleted with a run: it stays in the downloads folder. A run whose send still goes on is not
+  removed (its files are on their way).
+- `remote.machine` says what becomes of the machine: `ours` (its files come here, and this app ends it after the run), `ending` (it is
+  being ended now, and no more files come by themselves), `ended`, `other` (made by hand or on another PC, or taken off the list: nobody
+  here ends it, and only the best LoRA files come by themselves), or null when the records cannot be read. The page says so before a
+  stop and beside the files. A run that has ended on an `other` machine becomes a saved run only once that machine is gone: until then
+  its page is the way to the files there. `remote.alert`: what the user must know about the machine now, such as a stop that SaladCloud
+  has not confirmed (null: nothing).
+- One look of SaladCloud's list without the machine of a rental that goes on makes no run `lost` (`SaladFleet._list`): the rentals ask
+  more than once before they give a machine up.
+- Texts say "machine" where vast.ai's say "instance" (`saladruns.worded`, and `worded` in `remoteModel.ts` for the pages' own).
+- The `fleet` topic has its runs under `runs`. Its machines are not in `instances`, which is where a vast.ai instance is chosen from.
+
 ## Redaction
 
 Every error text from an instance, from vast.ai or from the Fleet (relay failures, stop and download refusals, record

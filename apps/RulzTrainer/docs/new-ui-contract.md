@@ -145,7 +145,7 @@ across restarts, and never holds a file path.
 | --- | --- | --- |
 | `local:<token>` | `<token>` is the first 24 hex digits of the SHA-256 of the job folder's resolved path, after `os.path.normcase` (so on Windows one folder has one token whatever the case). No name or path can be read back from it. | The folder is the current job's folder (`JOB.job_dir`), or the `job_dir` of a local Previous Runs record. Any other token: 404. |
 | `history:<id>` | `<id>` is the record's `id` in the Previous Runs folder (`rulztrainer/history.py`: `<job>-<YYYYmmdd-HHMMSS>`, or `vast-<key>` for a record brought back from an instance). | A record with that id is listed. Its files: the job folder while that folder still holds this run (webui's `history_job_dir`: an instance run only once downloaded). A record with no such folder (an instance run not downloaded, or a folder a later run of the same job reused) has a summary and no files. |
-| `fleet:<key>` | `<key>` is the Fleet's run key (`scripts/vast/rulz_fleet.py` `run_key`: `<instance>-<run id>`). | This PC has a Fleet (not on an instance) and `Fleet.load_run(key)` returns a record whose own `key` is `<key>`. Summary only: its files answer 404 in release 1 (the relay is phase 6). |
+| `fleet:<key>` | `<key>` is the Fleet's run key (`scripts/vast/rulz_fleet.py` `run_key`: `<instance>-<run id>`). | This PC has a Fleet (not on an instance) and `Fleet.load_run(key)` returns a record whose own `key` is `<key>`. Summary only: its files answer 404 in release 1 (the relay is phase 6). A key that begins with `salad_` is a run on SaladCloud and belongs to its own Fleet ("SaladCloud's runs" in `new-ui-contract-p6-relay.md`). |
 
 - The part after the colon must match `[A-Za-z0-9._-]{1,255}` (the characters history ids and fleet keys are made
   of), must not be only dots, and must not start with a Windows device name (`CON`, `NUL`, `COM1`, ... before its first
@@ -724,7 +724,7 @@ the `current` topic, which the list lays over its row.
   job folder is gone or holds a later run) the page draws the likeness and identity charts and the region sweeps from
   it, and says what was not kept (loss chart, samples, log, files).
 - `activity`: the classic run strip's line while the run is live (`run_activity`), else null.
-- `where`: `{"place": "this PC"|"vast.ai", "detail"}`: vast.ai for a `fleet:` run and for a record whose `source` is a
+- `where`: `{"place": "this PC"|"vast.ai"|"SaladCloud", "detail"}`: vast.ai for a `fleet:` run and for a record whose `source` is a
   vast.ai instance (`detail` is its GPU, when known). The page offers Stop (its button reads "Stop and save" since
   4.133.0) and Kill only for a running run on this PC; for a running vast.ai run it points to the classic Fleet tab
   (the server refuses Stop and Kill on it with 409).

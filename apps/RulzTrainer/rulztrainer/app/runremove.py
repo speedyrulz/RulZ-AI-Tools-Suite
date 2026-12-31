@@ -16,7 +16,7 @@ import json
 import os
 from pathlib import Path
 
-from .runs import Resolver, Run, record_folder_unsafe
+from .runs import SALAD_KEY, Resolver, Run, record_folder_unsafe
 from .security import ApiError
 from .state import Hooks
 
@@ -24,6 +24,8 @@ GONE = "It is not in the list any more."
 RUNNING = "It is running now."
 CHANGED = "It changed since you looked: nothing of it was removed."
 VAST = "A vast.ai run's downloaded files are removed on the GPUs page (Remove with downloaded files)."
+SALAD = "The files that came from SaladCloud stay on this PC."
+SAVED_SOON = "It has just ended: it can be removed in a minute."
 OUTSIDE = "Its folder is not inside the runs folders (output, and the folder Train saves to)."
 LINK = "Its folder is a link to another folder."
 HOLDS = "Its folder holds other job folders."
@@ -129,6 +131,12 @@ class Planner:
 
                 raise ApiError(409, "race_config", f"{run_id}: {REFUSAL}")
             return self._view(run_id, "skip", GONE), None, None
+        if run.kind == "fleet" and run.id.startswith("fleet:" + SALAD_KEY):
+            from .saladruns import ON_THEIR_WAY
+
+            going = run.relay() is not None and run.relay().going(run.id.partition(":")[2])
+            why = RUNNING if run.summary()["state"] == "running" else ON_THEIR_WAY if going else SAVED_SOON
+            return self._view(run_id, "skip", why), run, None
         if run.kind not in ("history", "local"):
             raise ApiError(409, "state", "A vast.ai run is removed from its own menu (Forget, or Remove with downloaded "
                                          "files), and a waiting run from the queue.")
@@ -139,7 +147,8 @@ class Planner:
             return self._view(run_id, "skip", GONE), None, None
         src = rec.get("source") if rec is not None and isinstance(rec.get("source"), dict) else {}
         if src.get("kind") == "vast":
-            return self._view(run_id, "keep" if folder is not None else "none", VAST if folder is not None else ""), run, None
+            why = SALAD if H.cloud_of(src) == "SaladCloud" else VAST
+            return self._view(run_id, "keep" if folder is not None else "none", why if folder is not None else ""), run, None
         if folder is None or (rec is not None and record_folder_unsafe(rec)) or not Path(folder).is_dir():
             return self._view(run_id, "none", ""), run, None
         real = _real(folder)
@@ -222,7 +231,7 @@ def remove_with_files(res: Resolver, hooks: Hooks, ids, tokens, limit: int) -> d
                                               "some of its files may already be gone."})
                 continue
             folders, size, recycled = folders + 1, size + took, recycled + int(binned)
-        elif run is not None and run.disk_folder() is not None and row["files"] == "keep" and row["why"] != VAST:
+        elif run is not None and run.disk_folder() is not None and row["files"] == "keep" and row["why"] not in (VAST, SALAD):
             hide.append(run.disk_folder())  # (kept on disk: off the list like a Remove without the files)
         if rec is not None:
             src = rec.get("source") if isinstance(rec.get("source"), dict) else {}
