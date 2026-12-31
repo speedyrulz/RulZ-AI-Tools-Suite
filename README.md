@@ -122,18 +122,20 @@ Crops pictures to something you describe, such as `face` or `dog`, found by AI, 
 [filter](#sizes-filters-and-look-alikes) is on) and click **Auto crop…**:
 
 1. Type what to crop.
-2. **Preview** finds it with [SAM 3.1](https://ai.meta.com/sam3/) (Meta's Segment Anything 3.1) and
-   shows the found area in red and the crop as a dashed box. Use the strip below to check each picture.
-   You can drag the box if it is not right. With **Each match separately** there is a numbered box for every match
-   ([One crop per match](#one-crop-per-match)).
-   Crop settings update the box straight away; changes to the words or the "Finding it" settings need
-   another Preview (a Preview still running stops after the picture it's on, so you can start the new one).
-3. **Crop…** asks for a folder, then crops every selected picture (with no words typed, only those with a box
-   set by hand) and saves it there with the same name and
-   type as **Save all** would use (see [Using it](#using-it): **File types**, names and captions; `_prepared` is
-   added rather than writing over any picture in the list, selected or not), asking first before replacing files.
-   Pictures where nothing was found are skipped and listed, and their captions are not copied.
-   **Each match separately** names its files differently and copies no captions.
+2. **Preview** finds it with [SAM 3.1](https://ai.meta.com/sam3/) (Meta's Segment Anything 3.1) and shows the found area
+   in red and the crop as a dashed box. Use the strip below to check each picture. You can drag the box if it is not
+   right. With **Each match separately** there is a numbered box for every match ([One crop per
+   match](#one-crop-per-match)).
+
+   Crop settings update the box straight away; changes to the words or the "Finding it" settings need another Preview (a
+   Preview still running stops after the picture it's on, so you can start the new one).
+3. **Crop…** asks for a folder, then crops every selected picture (with no words typed, only those with a box set by
+   hand) and saves it there with the same name and type as **Save all** would use (see [Using it](#using-it): **File
+   types**, names and captions; `_prepared` is added rather than writing over any picture in the list, selected or not),
+   asking first before replacing files.
+
+   Pictures where nothing was found are skipped and listed, and their captions are not copied. **Each match separately**
+   names its files differently and copies no captions.
 
 | Setting | What it does |
 |---|---|
@@ -154,6 +156,12 @@ ComfyUI node exactly. A box set by hand does not.
 ### One crop per match
 
 With **Matches** set to **Each match separately**, two faces in a picture give two files.
+
+Click a box to select it, and click **Leave out** for a match you do not want. The files are named `photo_1.jpg`,
+`photo_2.jpg` and so on. **Captions are not copied** to these crops.
+
+<details>
+<summary>Choosing matches, file names and captions</summary>
 
 - **On the picture:** the boxes are numbered like the files. Click a box to select it (`Page Up` / `Page Down` step
   through them). Click inside the selected box again, press `Space` or click **Leave out** to leave it out;
@@ -177,11 +185,17 @@ With **Matches** set to **Each match separately**, two faces in a picture give t
   crop or search again with other words, **Confidence** or **Mask threshold**.
 - After a **Preview** here, **All matches** needs no new one. From **All matches** to here, press **Preview** once.
 
+</details>
+
 ### Set the box yourself
 
 - **With the mouse:** drag a side, a corner or the inside of the box. Drag outside it to draw a new one.
   **Draw new box** also lets you draw over the box. Where nothing was found, or before any Preview, just drag on the
   picture. A picture that shows numbered matches has no drawing: change their boxes instead.
+
+<details>
+<summary>Keys, working without the AI, and what is remembered</summary>
+
 - A dashed line is a found box, a full line is one set by hand. A picture with its own box has a red mark on its
   small picture in the strip and **Crop box** on its card.
 - **Back to found box** (**Remove box** when there is no found box) gives your box up.
@@ -207,6 +221,8 @@ With **Matches** set to **Each match separately**, two faces in a picture give t
   picture. A box goes when its picture leaves the list or changes its size (you are told). **Save all** does not
   crop to them.
 
+</details>
+
 ### Setup and speed
 
 - **One-time setup**, offered the first time the AI is needed: PyTorch with CUDA (~3 GB, shared with Best quality), Transformers and
@@ -228,19 +244,28 @@ With **Matches** set to **Each match separately**, two faces in a picture give t
 - Thumbnails only show color noise removal, painted shadow areas and filled Remove areas — JPEG blocks and fine detail are
   too small to see at that size. Open a photo to judge those. A card says **Filling…** or **Not filled** while its
   thumbnail still shows what you painted over with the Remove brush.
-- **Save all…** writes every image with its own settings to a folder you pick. Pictures keep their names, and
-  their types as **File types** says. A file is never written over any picture in the list (`_prepared` is added
-  instead). Pictures with nothing to change are copied as they are, so they lose nothing to re-compression
-  (except a TIFF that is saved as PNG, and HEIC and AVIF
-  pictures, which are written anew). JPEGs are saved at quality 97 with full color resolution (4:4:4), so the color edges the clean-up
-  restores aren't blurred again. A photo's color profile (Display P3, Adobe RGB…) is kept in JPEG, PNG,
-  WebP and TIFF files, so it looks the same in other apps. A CMYK picture is converted to sRGB with its own color
-  profile; without one its colors are only approximate.
+- **Save all…** writes every image to a folder you pick, and **Save selected…** (right-click a card) only the selected
+  ones. A file is never written over a picture in the list.
+- By default TIFF is saved as PNG and `.jfif` as `.jpg`, so the training apps can read them. Captions are copied along, and the
+  GPS location is left out of changed JPEG, PNG and WebP pictures. Pictures copied unchanged keep it.
+
+<details>
+<summary>File types, names, captions and camera details</summary>
+
+- **Save all…** writes every image with its own settings to a folder you pick. Pictures keep their names, and their
+  types as **File types** says. A file is never written over any picture in the list (`_prepared` is added instead).
+  Pictures with nothing to change are copied as they are, so they lose nothing to re-compression (except a TIFF that is
+  saved as PNG, and HEIC and AVIF pictures, which are written anew).
+
+  JPEGs are saved at quality 97 with full color resolution (4:4:4), so the color edges the clean-up restores aren't
+  blurred again. A photo's color profile (Display P3, Adobe RGB…) is kept in JPEG, PNG, WebP and TIFF files, so it looks
+  the same in other apps. A CMYK picture is converted to sRGB with its own color profile; without one its colors are
+  only approximate.
 - **Save selected…** (right-click a card) does the same for the selected pictures only. The files of the others in the
   list are not written over either. **Save all** saves every picture, also those a filter hides, and says so first.
 - **File types** (beside **Save all…**, and on the Auto crop screen under **Saving**; one setting, remembered):
   - **Training-ready** (the default): `.tif` and `.tiff` are saved as `.png`, and `.jpe` and `.jfif` become
-    `.jpg`, because RulZ Trainer skips those types. Other types stay. 16-bit stays 16-bit, and transparency and
+    `.jpg`: RulZ AI Trainer doesn't read TIFF, and RulZ Training Captioner doesn't take the others. Other types stay. 16-bit stays 16-bit, and transparency and
     the color profile are kept. Only the first page of a multi-page TIFF is kept when it is saved as PNG.
   - **Keep each picture's type**: every picture keeps its own type.
   - With either choice, HEIC and AVIF pictures are saved as JPG, or as PNG when they have transparency (see
@@ -254,14 +279,16 @@ With **Matches** set to **Each match separately**, two faces in a picture give t
   folder have other text, the app asks: **Replace both**, **Replace pictures, keep captions** or **Cancel** (the
   default). When no picture would be replaced, the choices are **Replace both**, **Keep the captions there** (the
   default) or **Cancel**.
-- Camera details: cleaned-up, shadow-lifted, filled and cropped JPEG, PNG and WebP pictures keep the camera's make
-  and model, the software, artist and copyright, the dates and times taken, and the exposure (shutter speed,
-  aperture, ISO, exposure bias, metering, flash, focal length, lens). Everything else is left out, on
-  purpose: the GPS location, thumbnails, the camera maker's notes, XMP, comments, serial numbers and IDs.
-  The picture is saved upright, so it isn't turned again in other apps. BMP pictures and pictures saved as TIFF
-  get none. A TIFF saved as PNG keeps these details, without the GPS location (a BigTIFF's camera details and color
-  profile are not read).
-  Pictures **Save all** copies unchanged keep everything, GPS location included.
+- Camera details: cleaned-up, shadow-lifted, filled and cropped JPEG, PNG and WebP pictures keep the camera's make and
+  model, the software, artist and copyright, the dates and times taken, and the exposure (shutter speed, aperture, ISO,
+  exposure bias, metering, flash, focal length, lens). Everything else is left out, on purpose: the GPS location,
+  thumbnails, the camera maker's notes, XMP, comments, serial numbers and IDs.
+
+  The picture is saved upright, so it isn't turned again in other apps. BMP pictures and pictures saved as TIFF get
+  none. A TIFF saved as PNG keeps these details, without the GPS location (a BigTIFF's camera details and color profile
+  are not read). Pictures **Save all** copies unchanged keep everything, GPS location included.
+
+</details>
 
 Supported: JPG, PNG, WebP, BMP, TIFF (8- and 16-bit, transparency kept for PNG/WebP/TIFF), HEIC, HEIF and AVIF.
 Limits:
@@ -294,12 +321,13 @@ Each card shows its picture's full size. The row under the sliders has:
   order, and are not selected. The arrows, `Ctrl+A`, Remove, Reset and Auto crop keep to the shown ones. A picture
   that stops matching stays until you choose the filter again or leave the editor. The filter is not remembered.
 
-**Look-alikes** shows pictures that look like another one, marked with their group and place ("Alike 3 · 2 of 4";
-number 1 is the largest). Resized or re-compressed versions of a picture are found; turned ones are not, and cropped
-ones mostly not. Different pictures with the same layout (frames of a series, portraits in one pose, screenshots) can
-look alike too, so look before you remove any. **Select all but the largest** selects them; **Remove from list** then
-takes them off the list. No file is deleted. Removing a picture that has painted areas, a crop box or its own values
-asks first.
+**Look-alikes** shows pictures that look like another one, marked with their group and place ("Alike 3 · 2 of 4"; number
+1 is the largest). Resized or re-compressed versions of a picture are found; turned ones are not, and cropped ones
+mostly not. Different pictures with the same layout (frames of a series, portraits in one pose, screenshots) can look
+alike too, so look before you remove any.
+
+**Select all but the largest** selects them; **Remove from list** then takes them off the list. No file is deleted.
+Removing a picture that has painted areas, a crop box or its own values asks first.
 
 ## The list is kept
 
@@ -324,9 +352,10 @@ go on to the Training Captioner. Nothing is moved or copied by either.
 
 - **Receiving:** the Image Crawler, Image Organizer and Image Tournament can send pictures, and the Image Organizer a
   folder (its pictures and its subfolders'). They arrive in the list with a note in the status bar such as "Added 12
-  pictures from RulZ Image Crawler"; the window comes forward. The note also counts what was already in the list, what
-  was not found, and pictures of a type this app cannot open (GIF, JPEG XL). While a save runs or a dialog
-  is open, they wait and are added when it is over.
+  pictures from RulZ Image Crawler"; the window comes forward.
+
+  The note also counts what was already in the list, what was not found, and pictures of a type this app cannot open
+  (GIF, JPEG XL). While a save runs or a dialog is open, they wait and are added when it is over.
 - **Sending:** after **Save all**, the box that says where the pictures were saved has a **Send to Training Captioner**
   button beside **Open folder**. It sends the whole output folder, also files that were already in it, and it shows only
   when at least one picture was saved. When some failed or you cancelled, the box says the folder is incomplete. A folder
@@ -365,11 +394,12 @@ Tests: `.venv\Scripts\python -m unittest discover tests`
 
 ## License
 
-MIT for the code — see `LICENSE`. The RulZ name and logo are not covered; see `LOGO-NOTICE.md`.
-FBCNN's network design and weights are by their authors under Apache-2.0. SAM 3.1 is by Meta under the
-SAM License, which comes with the model download.
-The Remove brush runs [big-LaMa](https://github.com/advimman/lama) (Suvorov et al., code under Apache-2.0) with
-[onnxruntime](https://github.com/microsoft/onnxruntime) (MIT). The ONNX model file is downloaded from
-[smile-forge/big-lama-onnx](https://huggingface.co/smile-forge/big-lama-onnx), whose publisher labels it Apache-2.0.
-HEIC is read by [pillow-heif](https://github.com/bigcat88/pillow_heif), installed from PyPI. Its ready-made packages
-include x265 (GPL), which matters only if the app is ever shipped as an `.exe` with them inside.
+MIT for the code — see `LICENSE`. The RulZ name and logo are not covered; see `LOGO-NOTICE.md`. FBCNN's network design
+and weights are by their authors under Apache-2.0. SAM 3.1 is by Meta under the SAM License, which comes with the model
+download. The Remove brush runs [big-LaMa](https://github.com/advimman/lama) (Suvorov et al., code under Apache-2.0)
+with [onnxruntime](https://github.com/microsoft/onnxruntime) (MIT).
+
+The ONNX model file is downloaded from [smile-forge/big-lama-onnx](https://huggingface.co/smile-forge/big-lama-onnx),
+whose publisher labels it Apache-2.0. HEIC is read by [pillow-heif](https://github.com/bigcat88/pillow_heif), installed
+from PyPI. Its ready-made packages include x265 (GPL), which matters only if the app is ever shipped as an `.exe` with
+them inside.
