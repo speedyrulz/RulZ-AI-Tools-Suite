@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import * as I from './icons'
 import { toast } from './toast'
 import { LOG_KEEP, useRunLog } from './useRuns'
-import { connectionLine } from './remoteModel'
+import { connectionLine, saladRun, worded } from './remoteModel'
 import type { RemoteBlock } from './runTypes'
 
 export const CONSOLE_MARK = '--- console.log ---'
@@ -52,7 +52,8 @@ export function LogView({ id, live, state, remote }: { id: string; live: boolean
   const readError = log.error && !log.data ? log.error : null
   // a run on an instance: the log is the relay's copy, so say how fresh it is, or why there is none
   const from = log.data?.remote ?? (remote ? { connection: remote.connection, stale_since: remote.stale_since, note: remote.note } : null)
-  const fromText = from ? (none ? from.note || (from.connection === 'live' ? 'The log fills as the instance writes it.' : `No log copy yet. ${connectionLine(from, Date.now() / 1000)}.`) : from.connection === 'live' ? '' : connectionLine(from, Date.now() / 1000)) : ''
+  const salad = saladRun(id)
+  const fromText = worded(from ? (none ? from.note || (from.connection === 'live' ? 'The log fills as the instance writes it.' : `No log copy yet. ${connectionLine(from, Date.now() / 1000)}.`) : from.connection === 'live' ? '' : connectionLine(from, Date.now() / 1000)) : '', salad)
   return (
     <div className="lg">
       <div className="lg-bar">
@@ -65,7 +66,7 @@ export function LogView({ id, live, state, remote }: { id: string; live: boolean
           : <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" disabled title="This run has no train.log here"><I.Download className="rz-icon" aria-hidden />Download train.log</button>}
       </div>
       {readError && <p className="rp-note rp-note--warn" role="alert" data-testid="log-read-error"><I.Warn className="rz-icon" aria-hidden />The log could not be read: {readError}. Lines that came live are shown.</p>}
-      {logError && <p className="rp-note rp-note--warn" role="alert" data-testid="log-error"><I.Warn className="rz-icon" aria-hidden />The log could not be read from the instance: {logError}</p>}
+      {logError && <p className="rp-note rp-note--warn" role="alert" data-testid="log-error"><I.Warn className="rz-icon" aria-hidden />The log could not be read from the {salad ? 'machine' : 'instance'}: {logError}</p>}
       {none && logError ? null : none ? (
         <div className="rp-empty"><I.Info className="rz-icon" aria-hidden /><span>{from ? fromText : live ? 'The log fills as the run writes it.' : 'This run has no train.log here. Its folder may be gone.'}</span></div>
       ) : (

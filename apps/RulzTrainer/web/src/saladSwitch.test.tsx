@@ -8,7 +8,7 @@ import { saladAccount } from './saladFixtures'
 import { EMPTY_STATE } from './types'
 
 const held = vi.hoisted(() => ({ salad: false }))
-vi.mock('./store', async (orig) => ({ ...(await orig<typeof import('./store')>()), useSnapshot: () => ({ state: { ...EMPTY_STATE, ...(held.salad ? { salad: true } : {}) }, conn: 'live' }) }))
+vi.mock('./store', async (orig) => ({ ...(await orig<typeof import('./store')>()), useSaladOn: () => held.salad, useSnapshot: () => ({ state: { ...EMPTY_STATE, ...(held.salad ? { salad: true } : {}) }, conn: 'live' }) }))
 vi.mock('./TrainConfigMenu', () => ({ ConfigMenu: () => null }))
 vi.mock('./SaladSendDialog', () => ({ SaladSendDialog: () => createElement('p', null, 'the SaladCloud dialog') }))
 import { GpusPage } from './GpusPage'

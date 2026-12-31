@@ -60,6 +60,10 @@ export interface RemoteBlock extends RowRemote {
   waiting_for_download: boolean
   summary: RemoteSummary
   history: string | null
+  /** SaladCloud: this app ordered the machine and ends it after the run. Nobody does that for another one. */
+  ends?: boolean
+  /** SaladCloud: what the user must know about the machine now, such as a stop that is not confirmed. */
+  alert?: string | null
   /** The last Stop run from this PC (it goes in the background after the 202). */
   stop: { state: 'sending' | 'sent' | 'refused'; error: string | null; reply: string | null; at: number | null } | null
   /** The last Save now or Sample now from this PC (in the background too), while the run goes. note: the instance's

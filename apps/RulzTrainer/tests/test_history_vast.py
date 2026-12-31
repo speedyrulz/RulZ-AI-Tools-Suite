@@ -144,3 +144,21 @@ def test_history_rows_say_where_a_run_was_trained(tmp_path):
     vast["source"]["gpu"] = None
     assert webui.history_rows([vast])[0]["where"] == "vast.ai"
     assert any(c["name"] == "where" and c["label"] == "Where" for c in webui.HISTORY_COLUMNS)
+
+
+def test_the_saved_runs_of_each_cloud_are_counted_apart():
+    def run(source):
+        return {"id": "x", "source": source}
+    vast, salad = run({"kind": "vast", "instance": 42}), run({"kind": "vast", "instance": "salad:rulz-trainer-abcd1234"})
+    here = run({"kind": "local"})
+    assert history.clouds_text([here, {"id": "y"}]) == ""
+    assert history.clouds_text([here, vast, vast]) == ", 2 from vast.ai"  # (word for word as before SaladCloud)
+    assert history.clouds_text([salad, vast, salad]) == ", 1 from vast.ai, 2 from SaladCloud"
+    assert history.clouds_text([salad]) == ", 1 from SaladCloud"
+    assert history.stay_texts([here]) == []
+    assert history.stay_texts([vast, here]) == [
+        "Runs from vast.ai are removed from this list only: the Fleet tab's record of them and the files you downloaded stay."]
+    assert history.stay_texts([salad]) == [
+        "Runs from SaladCloud are removed from this list only: what came from there stays on this PC, in the folder "
+        ".rulz_salad of your user. Import old runs does not bring them back."]
+    assert len(history.stay_texts([salad, vast])) == 2

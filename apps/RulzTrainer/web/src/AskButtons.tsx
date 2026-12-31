@@ -3,6 +3,7 @@
 import { useState } from 'react'
 import * as I from './icons'
 import { ApiError, runPath, sendJson } from './api'
+import { saladRun, worded } from './remoteModel'
 import { toast } from './toast'
 import type { RunStatusData } from './runTypes'
 
@@ -50,7 +51,7 @@ export function AskButtons({ id, status, fleet, off, onAsked }: {
   return (
     <>
       {(['save', 'sample'] as const).map((what) => {
-        const why = askRefusal(status, what, fleet)
+        const why = worded(askRefusal(status, what, fleet), saladRun(id))
         const Icon = what === 'save' ? I.Save : I.Image
         return (
           <button key={what} type="button" className="rz-btn rz-btn--secondary" disabled={off || sending != null || why !== ''} title={why || HINT[what]} onClick={() => ask(what)}>

@@ -16,6 +16,11 @@ import type { SavedAnswer, SavedFile, StatusAnswer, TrimPlan } from './runTypes'
 export const STUDIO_PAIR_REASON = 'This is one of an expert pair, and RulZ Render needs both files. Send to RulZ Render cannot send a pair in this version: use Copy to ComfyUI for both.'
 
 export const NO_FILES_REASON = 'The job folder now holds a later run; only the kept copies are here.'
+export const NO_SALAD_FILES = 'They did not come from SaladCloud, or they were moved.'
+/** Why a saved run has no files on this PC. */
+export const noFilesReason = (where: StatusAnswer['where']): string => (/salad/i.test(typeof where === 'string' ? where : where?.place ?? '') ? NO_SALAD_FILES : NO_FILES_REASON)
+/** A run of SaladCloud between its end and the moment when it is a saved run. */
+export const SALAD_ENDED = 'This run has ended. What came to this PC is shown here once it is a saved run, about a minute after its end.'
 
 export function sizeText(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes < 0) return '-'
@@ -110,21 +115,23 @@ export function FilesView({ answer, isLive }: { answer: StatusAnswer; isLive: bo
 
   const remote = !!answer.remote
   const salad = !!answer.remote && onSalad(answer.remote)
+  const own = salad && !!answer.remote?.ends
   if (!answer.files && !remote) {
     return (
       <div className="rp-empty rp-empty--page">
         <I.Info className="rz-icon" aria-hidden />
-        <span>{answer.kind === 'queue' ? 'A waiting run has no files yet.' : `This run's files are not here. ${NO_FILES_REASON}`}</span>
+        <span>{answer.kind === 'queue' ? 'A waiting run has no files yet.' : `This run's files are not here. ${noFilesReason(answer.where)}`}</span>
       </div>
     )
   }
+  if (salad && answer.state !== 'running') return <div className="rp-empty rp-empty--page"><I.Info className="rz-icon" aria-hidden /><span>{SALAD_ENDED}</span></div>
   if (!answer.files && answer.remote) {
     // a run on an instance whose files cannot be listed now (an old Trainer, another run in the folder, out of reach)
     const why = remoteNotes(answer.remote)
     return (
       <div className="rp-empty rp-empty--page">
         <I.Info className="rz-icon" aria-hidden />
-        <span>{why.length ? why.join(' ') : `The LoRA files of this run are listed once the ${salad ? 'machine' : 'instance'} has been looked at.`} {salad ? 'They come to this PC by themselves.' : 'Use Download now to copy files to this PC.'}</span>
+        <span>{why.length ? why.join(' ') : `The LoRA files of this run are listed once the ${salad ? 'machine' : 'instance'} has been looked at.`} {salad ? (own ? 'They come to this PC by themselves.' : '') : 'Use Download now to copy files to this PC.'}</span>
       </div>
     )
   }
@@ -264,7 +271,7 @@ export function FilesView({ answer, isLive }: { answer: StatusAnswer; isLive: bo
           </div>
         )}
       </FoldCard>}
-      {salad && <p className="cv-hint">These files are on the SaladCloud machine. They come to this PC by themselves, while the run goes on and after it. Download fetches one now.</p>}
+      {salad && <p className="cv-hint">These files are on the SaladCloud machine. {own ? 'They come to this PC by themselves, while the run goes on and after it. Download fetches one now.' : 'This app did not order the machine. Some files come to this PC by themselves, but not every LoRA: use Download for the ones that you want to keep.'}</p>}
       {remote && !salad && <p className="cv-hint">These files are on the instance. Download fetches one into this PC first; Download now on the run page copies the best or all of them into the Fleet's downloads folder.</p>}
       {folderDlg && <ComfyFolderDialog onClose={() => setFolderDlg(null)} onSaved={() => { const r = folderDlg.retry; if (r) (r.studio ? sendStudio : copy)(r.name, r.how) }} />}
       {conflict && (

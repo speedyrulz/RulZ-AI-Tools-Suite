@@ -13,7 +13,7 @@ import { ForgetRunDialog, RemoveFleetRunsDialog } from './FleetDialogs'
 import { fleetCalls } from './fleetQueueModel'
 import { watchReport } from './fleetJobs'
 import { ownCountLabel } from './statusModel'
-import { connectionLook, fleetKey, KeyHolder } from './remoteModel'
+import { connectionLook, fleetKey, KeyHolder, onSalad, worded } from './remoteModel'
 import { useMedia, PHONE_QUERY } from './useMedia'
 import { CheckBox, MenuItem, PopMenu, StateBadge } from './ui'
 import { ApiError, getJson, sendJson } from './api'
@@ -46,7 +46,7 @@ function ConnBadge({ item }: { item: Item }) {
   if (!r || r.connection === 'live' || (item.row?.state !== 'running' && r.connection !== 'instance_gone')) return null
   const l = connectionLook(r.connection, { stale_since: r.stale_since, since: item.row?.started ?? null })
   const Icon = { play: I.Play, clock: I.Clock, error: I.Error, stop: I.Stop }[l.icon]
-  return <span className={`rz-badge rz-badge--sm ${l.cls} rn-conn`}><Icon className="rz-icon" aria-hidden />{l.label}</span>
+  return <span className={`rz-badge rz-badge--sm ${l.cls} rn-conn`}><Icon className="rz-icon" aria-hidden />{worded(l.label, onSalad(r))}</span>
 }
 
 const PARTS_FRESH_MS = 15000
@@ -309,8 +309,9 @@ export function RunsPage() {
   const raceAlone = n === 1 && raceTicked
   const away = all.filter((it) => validTicked.includes(it.id) && it.row?.kind === 'fleet')
   const fleetTicked = away.length
-  const salad = away.some((it) => it.place === 'salad')
-  const compareOff = fleetTicked ? `Compare reads runs saved on this PC: untick the ${fleetTicked === 1 ? 'run' : `${fleetTicked} runs`} on ${salad ? 'SaladCloud (it is saved here when it has ended)' : 'vast.ai (download one to compare it)'}` : raceAlone ? '' : n < 2 ? 'Tick two or more runs to compare them' : n > MAX_RUNS ? `Compare takes at most ${MAX_RUNS} runs: untick ${n - MAX_RUNS}` : ''
+  const onlySalad = away.every((it) => it.place === 'salad')
+  const awayWhere = !away.some((it) => it.place === 'salad') ? 'vast.ai (download one to compare it)' : !onlySalad ? 'SaladCloud and vast.ai' : `SaladCloud (${fleetTicked === 1 ? 'it is saved here when it has ended' : 'they are saved here when they have ended'})`
+  const compareOff = fleetTicked ? `Compare reads runs saved on this PC: untick the ${fleetTicked === 1 ? 'run' : `${fleetTicked} runs`} on ${awayWhere}` : raceAlone ? '' : n < 2 ? 'Tick two or more runs to compare them' : n > MAX_RUNS ? `Compare takes at most ${MAX_RUNS} runs: untick ${n - MAX_RUNS}` : ''
   const compareLabel = raceAlone ? 'Compare configurations' : 'Compare'
   const compare = () => { if (!compareOff) navigate(compareHref(validTicked)) }
   // Fleet split parts: asked of the server only when a row's menu is opened (404: the run is not a split part, no button)
@@ -512,7 +513,7 @@ export function RunsPage() {
         </div>
       )}
       {dialog === 'rename' && tickedItems[0]?.row && <RenameDialog id={tickedItems[0].id} current={tickedItems[0].row.label} onClose={() => setDialog(null)} onDone={afterRemove} />}
-      {dialog === 'remove' && <RemoveDialog items={tickedItems.map(removeItem)} hasVast={tickedItems.some((it) => it.row?.kind !== 'fleet' && /vast/i.test(it.row?.where.place ?? ''))} hasSalad={tickedItems.some((it) => it.place === 'salad')} onClose={() => setDialog(null)} onDone={afterRemove} />}
+      {dialog === 'remove' && <RemoveDialog items={tickedItems.map(removeItem)} hasVast={tickedItems.some((it) => it.row?.kind !== 'fleet' && /vast/i.test(it.row?.where.place ?? ''))} onClose={() => setDialog(null)} onDone={afterRemove} />}
       {dialog === 'again' && <QueueAgainDialog ids={againIds} names={names} vast={againVast} onClose={() => setDialog(null)} onDone={reload} />}
       {unqueue && <RemoveWaitingDialog name={all.find((it) => it.queue?.entry === unqueue)?.name ?? 'this run'} onClose={() => setUnqueue(null)} onRemove={() => queueCall(() => sendJson('DELETE', `/api/v1/queue/${encodeURIComponent(unqueue)}`).then(() => toast('Removed from the queue.')))} />}
       {dialog === 'clear' && <ClearQueueDialog onClose={() => setDialog(null)} onDone={reload} />}

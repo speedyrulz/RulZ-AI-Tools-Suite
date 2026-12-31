@@ -364,6 +364,10 @@ screens, the runs in the Runs list. Facts about the API read again on 2026-12-31
 - **The Runs list** shows its runs through a second relay over its own Fleet (`rulztrainer/app/saladruns.py`; "SaladCloud's runs" in
   `new-ui-contract-p6-relay.md`): progress, log, LoRA files, Stop, and what the machine was billed. A run that has ended becomes a saved
   run by itself, because its machine is gone. The history files have no new field, so an older version of the app reads them.
+- **No page says more than is known.** The account answers `open`, `per_hour` and `others` (machines with this app's image that run there
+  without an open record here), and null when they cannot be read: then the page does not say that nothing is billed. A machine has an
+  end time only once that is confirmed on the running machine. A stop answers `taken`, whether SaladCloud has it already. A machine that
+  was taken off the list while nobody could see it (`left_alone`) stands under "Not looked after", not with the ended ones.
 - **A send that is done says** that the machine "was told to stop", not that it stopped: SaladCloud may not have confirmed it yet. The
   machine's card says how that goes on.
 - **Downloads** go to `~/.rulz_salad/fleet/files`; there is no choice of another folder yet, so the two Fleets cannot meet in one.

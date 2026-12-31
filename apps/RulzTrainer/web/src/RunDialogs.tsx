@@ -52,7 +52,7 @@ export function RenameDialog({ id, current, onClose, onDone }: { id: string; cur
  *  which stay and why) and only the folders of that plan are deleted. A run that is running is not sent: it stays.
  *  A run on a vast.ai instance (since 4.149.0) is forgotten by the Fleet, 50 at a time; with the files ticked its
  *  downloaded folder goes too (the Fleet's remove plan, each batch confirmed against its own plan's hash). */
-export function RemoveDialog({ items, hasVast, hasSalad = false, onClose, onDone }: { items: RemoveItem[]; hasVast: boolean; hasSalad?: boolean; onClose: () => void; onDone: () => void }) {
+export function RemoveDialog({ items, hasVast, onClose, onDone }: { items: RemoveItem[]; hasVast: boolean; onClose: () => void; onDone: () => void }) {
   const [busy, setBusy] = useState(false)
   const [files, setFiles] = useState(false)
   const [plan, setPlan] = useState<RemovePlan | null>(null)
@@ -62,6 +62,7 @@ export function RemoveDialog({ items, hasVast, hasSalad = false, onClose, onDone
   const asked = useRef(false)
   const going = items.filter((it) => !it.running)
   const staying = items.length - going.length
+  const salad = going.filter((it) => it.salad).length
   const ids = going.filter((it) => !it.fleet).map((it) => it.id)
   const fleetKeys = going.flatMap((it) => (it.fleet ? [it.fleet] : []))
   const fleetBatches = removeBatches(fleetKeys, FLEET_KEYS_MAX)
@@ -156,12 +157,12 @@ export function RemoveDialog({ items, hasVast, hasSalad = false, onClose, onDone
         </button>
       </>}
     >
-      <p className="cv-hint">A removed run stays out of the list, also after a restart.{deleting || !ids.length ? '' : ' It shows again when a new run is trained in its folder, and Import old runs brings back every run whose folder is still there.'}</p>
+      <p className="cv-hint">A removed run stays out of the list, also after a restart.{deleting || ids.length <= salad ? '' : ' It shows again when a new run is trained in its folder, and Import old runs brings back every run whose folder is still there.'}</p>
       {staying > 0 && <p className="cv-hint">{staying === 1 ? '1 ticked run is running now and stays in the list.' : `${staying} ticked runs are running now and stay in the list.`}</p>}
       {fleetKeys.length > 0 && <p className="cv-hint">{fleetKeys.length === 1 ? '1 run is' : `${fleetKeys.length} runs are`} on vast.ai: this PC forgets {fleetKeys.length === 1 ? 'it' : 'them'} (GPUs stops listing {fleetKeys.length === 1 ? 'it' : 'them'} too). Nothing on an instance is touched.</p>}
       {hasVast && ids.length > 0 && <p className="cv-hint">Runs downloaded from vast.ai are removed from this list only: the vast.ai record of them (shown on GPUs) and the files you downloaded stay.</p>}
-      {hasSalad && ids.length > 0 && <p className="cv-hint">The files that came from SaladCloud stay on this PC.</p>}
-      {going.length > 0 && (
+      {salad > 0 && <p className="cv-hint">What came from SaladCloud stays on this PC, in the folder .rulz_salad of your user. Import old runs does not bring back a run from SaladCloud.</p>}
+      {going.length > salad && (
         <div className="fq-confirm rd-files">
           <CheckBox checked={files} onChange={busy ? () => undefined : tick} label="Also delete the files of these runs" />
           <span onClick={busy ? undefined : tick}>Also delete the files of these runs (their job folders, with the trained LoRA files in them{fleetKeys.length ? '; for a vast.ai run, the files downloaded to this PC' : ''}).</span>

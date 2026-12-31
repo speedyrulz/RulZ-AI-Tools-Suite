@@ -160,6 +160,8 @@ describe('a machine', () => {
     expect(look({ state: 'stopping' })).toEqual({ label: 'Stopping', tone: 'warn' })
     expect(look({ state: 'stopped', open: false, on: false })).toEqual({ label: 'Ended', tone: '' })
     expect(look({ alert: 'It is still running.' })).toMatchObject({ tone: 'danger' })
+    expect(look({ state: 'starting', on: false, alert: 'It cannot be seen.' })).toEqual({ label: 'Starting', tone: 'danger' }) // (nobody knows what is billed)
+    expect(look({ state: 'gone', open: false, on: false, left_alone: true })).toEqual({ label: 'Not looked after', tone: 'warn' })
     expect(look({ state: 'something new' })).toMatchObject({ label: 'something new' })
   })
   it('says what it costs: spent of the limit, and the hours that are left', () => {

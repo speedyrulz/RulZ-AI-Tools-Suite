@@ -262,13 +262,13 @@ export const isFleetRun = (it: Item): boolean => it.row?.kind === 'fleet' && it.
 
 /** A ticked run as the Remove dialog needs it; a vast.ai run carries its Fleet record key. */
 export function removeItem(it: Item): RemoveItem {
-  return { id: it.id, name: it.name, running: staysRunning(it), ...(isFleetRun(it) ? { fleet: fleetKey(it.id) } : {}) }
+  return { id: it.id, name: it.name, running: staysRunning(it), ...(isFleetRun(it) ? { fleet: fleetKey(it.id) } : {}), ...(it.place === 'salad' ? { salad: true } : {}) }
 }
 
 // ---------------------------------------------------------------- Remove from the list (POST /runs/remove)
 
 /** A ticked run as the Remove dialog needs it. */
-export interface RemoveItem { id: string; name: string; running: boolean; /** a run on a vast.ai instance: its Fleet record key */ fleet?: string }
+export interface RemoveItem { id: string; name: string; running: boolean; /** a run on a vast.ai instance: its Fleet record key */ fleet?: string; /** a run of SaladCloud: its files are never deleted from here */ salad?: boolean }
 
 /** Fleet record keys one request takes (fleetroutes.KEYS_MAX): forget and remove go 50 at a time. */
 export const FLEET_KEYS_MAX = 50
