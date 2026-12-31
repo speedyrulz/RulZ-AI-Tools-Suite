@@ -113,7 +113,7 @@ def choice_text(donor: dict[str, Any], side: str) -> str:
 
 
 def _head(text: str) -> None:
-    ui.label(text).classes('text-xs font-semibold rulz-muted uppercase')
+    ui.label(text).classes('text-xs font-semibold rulz-muted')
 
 
 # a long path or name wraps inside its box, at 390px too (inline: the old look's stylesheet stays as it is)

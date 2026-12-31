@@ -155,7 +155,7 @@ class InboxMoveDialog(BatchDialog):
             else:
                 ui.icon('check_circle' if ok else 'error_outline').classes('rz-ok' if ok else 'rz-err')
                 ui.label(message).classes('text-sm break-all')
-        ui.label(f'Moved ({len(done)})').classes('text-xs font-semibold rulz-muted uppercase')
+        ui.label(f'Moved ({len(done)})').classes('text-xs font-semibold rulz-muted')
         with ui.column().classes('w-full rz-box p-2 gap-0 max-h-48 overflow-auto'):
             if done:
                 self._pages['done'].draw(done, self._done_line)
@@ -163,13 +163,13 @@ class InboxMoveDialog(BatchDialog):
                 ui.label('No file was moved.').classes('text-xs rulz-muted')
         if self.refused_in_plan:
             ui.label(f'Not moved: refused in the plan ({len(self.refused_in_plan)})') \
-                .classes('text-xs font-semibold rulz-muted uppercase refused-in-plan')
+                .classes('text-xs font-semibold rulz-muted refused-in-plan')
             with ui.column().classes('w-full rz-box p-2 gap-0 max-h-48 overflow-auto'):
                 self._pages['refused_in_plan'].draw(self.refused_in_plan, lambda item: self._file_line(
                     str(item.get('name') or ''), str(item.get('path') or ''), None,
                     str(item.get('refusal') or 'Not moved.')))
         ui.label(f'Not moved: the batch stopped ({len(not_done)})') \
-            .classes('text-xs font-semibold rulz-muted uppercase batch-stopped')
+            .classes('text-xs font-semibold rulz-muted batch-stopped')
         with ui.column().classes('w-full rz-box p-2 gap-0 max-h-48 overflow-auto'):
             if not_done:
                 self._pages['not_done'].draw(not_done, lambda ref: self._file_line(
