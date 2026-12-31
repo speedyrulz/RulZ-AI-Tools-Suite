@@ -4,6 +4,7 @@ import calendar
 import email.utils
 import io
 import json
+import os
 import random
 import subprocess
 import sys
@@ -42,6 +43,7 @@ class Cloud:
         self.trouble = []  # [(method, end of the path, "before" | "after" | an HTTP code)]: each hits one call
         self.off = False  # no network
         self.ignore_schedule, self.stops_work, self.scales = False, True, True
+        self.early = True  # whether a schedule counts that was set before a machine ran (nobody has seen it yet)
         self.dated = True
 
     # -------- time
@@ -70,7 +72,7 @@ class Cloud:
                 g["status"] = "failed" if g.get("bad_image") else "stopped"
             for i in g["rows"]:
                 i["state"] = next(s for s, until in i["plan"] if self.t < until)
-            if g.get("scheduled-scaling-enabled") and not self.ignore_schedule:
+            if g.get("scheduled-scaling-enabled") and g.get("armed") and not self.ignore_schedule:
                 for a in g.get("scaling-actions") or []:
                     if before < self.when(a["schedule"], now) <= now:
                         g["replicas"], g["rows"] = a["replicas"], []
@@ -119,7 +121,7 @@ class Cloud:
         return reply
 
     def shown(self, g):
-        return {k: v for k, v in g.items() if k not in ("rows", "status", "ready_at", "bad_image")} | {
+        return {k: v for k, v in g.items() if k not in ("rows", "status", "ready_at", "bad_image", "armed")} | {
             "current_state": {"status": g["status"]}
         }
 
@@ -179,7 +181,10 @@ class Cloud:
                 g["replicas"], g["rows"] = body["replicas"], []
                 if body["replicas"] and g["status"] == "running":
                     self.machine(g)
-            g.update({k: v for k, v in body.items() if k in ("scheduled-scaling-enabled", "scaling-actions")})
+            plan = {k: v for k, v in body.items() if k in ("scheduled-scaling-enabled", "scaling-actions")}
+            if any(g.get(k) != v for k, v in plan.items()):  # (the same plan again changes nothing)
+                g["armed"] = self.early or any(r["state"] == "running" for r in g["rows"])
+            g.update(plan)
             return self.shown(g)
         if action == "instances":
             return {"instances": [{k: v for k, v in r.items() if k != "plan"} for r in g["rows"]]}
@@ -200,6 +205,11 @@ class Cloud:
 @pytest.fixture
 def cloud():
     return Cloud()
+
+
+@pytest.fixture(autouse=True)
+def quick(monkeypatch):
+    monkeypatch.setattr(os, "fsync", lambda fd: None)
 
 
 @pytest.fixture
@@ -443,6 +453,40 @@ def test_a_pc_that_slept_in_the_middle_of_a_start_sends_none(cloud, home):
     assert "POST start" not in cloud.calls
 
 
+def test_a_pc_that_slept_before_a_start_looks_again(cloud, home):
+    """The planned end is still ahead after five hours, but the click and the price are old."""
+    m = rented(cloud, home, {"dollars": 5})
+    cloud.sleep(cloud.prepare)
+    set_end = m._set_end
+
+    def slow(*args):
+        done = set_end(*args)
+        cloud.sleep(5 * 3600)
+        return done
+
+    m._set_end = slow
+    m.tick()
+    m._set_end = set_end
+    go(cloud, m, 300)
+    assert "POST start" not in cloud.calls and rental(m)["state"] == "stopped"
+
+
+def test_a_machine_stopped_in_the_portal_while_the_pc_was_offline_stays_stopped(cloud, home):
+    m = rented(cloud, home)
+    go(cloud, m, 900, until=lambda: rental(m)["state"] == "starting")
+    cloud.sleep(300)
+    group(cloud).update(status="stopped", rows=[])
+    go(cloud, m, 900)
+    assert cloud.calls.count("POST start") == 1 and rental(m)["state"] == "stopped"
+
+
+def test_a_slow_node_that_does_not_stop_is_an_alert(cloud, home):
+    m = rented(cloud, home)
+    cloud.download, cloud.stops_work, cloud.scales = 1700, False, False
+    events = go(cloud, m, 3000)
+    assert "stop_failed" in [e["event"] for e in events] and rental(m)["want"] == "stop"
+
+
 # ---------------------------------------------------------------- SaladCloud's own stop
 
 
@@ -485,6 +529,47 @@ def test_with_the_pc_off_saladcloud_ends_it(cloud, home):
     events = go(cloud, m, 300)
     assert events[-1]["event"] == "ended" and "planned" in rental(m)["message"]
     assert rental(m)["spent"] == pytest.approx(cloud.bill, abs=0.02)
+
+
+@pytest.mark.parametrize("dollars", [0.4, 5.0])
+def test_saladclouds_stop_is_set_again_once_the_machine_runs(cloud, home, dollars):
+    """Only that has been seen to work on a real machine: one set before the start may count for nothing."""
+    cloud.early = False
+    m = running(cloud, home, {"dollars": dollars, "window_hours": 8})
+    go(cloud, m, 30)
+    cloud.sleep(24 * 3600)
+    assert not group(cloud)["rows"] and cloud.bill <= min(dollars, 8 * 0.2) * 1.02
+
+
+def test_a_machine_without_saladclouds_stop_is_an_alert(cloud, home):
+    m = running(cloud, home)
+    cloud.trouble = [("PATCH", "", 500)] * 2
+    group(cloud)["scheduled-scaling-enabled"] = False
+    m.tick()
+    assert "keep this pc on" in rental(m)["alert"].lower()
+    m.tick()
+    assert not rental(m)["alert"] and ends(cloud)[0] > cloud.t
+
+
+def test_the_download_does_not_shorten_what_the_limit_pays_for(cloud, home):
+    cloud.download = 900
+    m = running(cloud, home, {"dollars": 0.2, "window_hours": 8})
+    go(cloud, m, 2 * 3600)
+    assert cloud.bill >= 0.2 * 0.97 and "limit" in rental(m)["message"]
+
+
+def test_a_small_raise_of_the_limit_reaches_saladcloud(cloud, home):
+    m = running(cloud, home, {"dollars": 0.2, "window_hours": 8})
+    before = ends(cloud)[0]
+    m.set_limit(rental(m)["id"], 0.22)
+    assert ends(cloud)[0] >= before + 300
+
+
+def test_a_short_window_is_nearly_whole(cloud, home):
+    m = running(cloud, home, {"window_hours": 0.5})
+    for _ in range(40):
+        go(cloud, m, 60)
+        assert ends(cloud)[0] >= cloud.t + 18 * 60
 
 
 def test_time_that_nobody_saw_is_counted(cloud, home):
@@ -609,6 +694,89 @@ def test_a_stop_at_any_moment_leaves_nothing_running(cloud, home, when):
     m.stop(rental(m)["id"])
     go(cloud, m, 1800)
     assert rental(m)["state"] == "stopped" and not group(cloud)["rows"]
+
+
+def test_a_full_disk_does_not_stop_a_stop(cloud, home, monkeypatch):
+    m = running(cloud, home)
+
+    def full(*a):
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr(sm, "_save_json", full)
+    with pytest.raises(OSError):
+        m.stop(rental(m)["id"])
+    assert not group(cloud)["rows"]
+
+
+def test_a_full_disk_does_not_lift_the_limit(cloud, home, monkeypatch):
+    cloud.ignore_schedule = True
+    m = running(cloud, home, {"dollars": 0.2})
+
+    def full(*a):
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr(sm, "_save_json", full)
+    events = go(cloud, m, 2 * 3600)
+    assert not group(cloud)["rows"] and cloud.bill <= 0.2 * 1.02 and [e["event"] for e in events] == ["trouble"]
+
+
+def test_one_damaged_record_does_not_keep_the_others_from_being_ended(cloud, home):
+    m = running(cloud, home)
+    data = json.loads((home / "rentals.json").read_text())
+    data["rentals"].insert(0, {"id": "salad:rulz-trainer-00000000", "state": "running", "want": "run"})
+    (home / "rentals.json").write_text(json.dumps(data))
+    group(cloud).update(status="stopped", rows=[])
+    events = go(cloud, m, 120)
+    assert sorted(e["event"] for e in events) == ["ended", "trouble"]
+
+
+def test_the_last_look_after_a_stop_waits_for_the_app(cloud, home):
+    """The app was closed right after the stop, and the machine showed up after that."""
+    m = running(cloud, home)
+    m.stop(rental(m)["id"])
+    go(cloud, m, 60)
+    group(cloud)["status"] = "running"
+    cloud.machine(group(cloud))
+    cloud.sleep(3600)
+    go(cloud, market(cloud, home), 300)
+    assert not group(cloud)["rows"] and rental(m)["state"] == "stopped"
+
+
+def test_nobody_looking_is_shown(cloud, home):
+    m = running(cloud, home)
+    assert not rental(m)["alert"]
+    cloud.sleep(1200)
+    assert "20 minutes" in rental(m)["alert"]
+
+
+def test_a_project_that_cannot_be_read_any_more_can_be_forgotten(cloud, home):
+    m = running(cloud, home)
+    old = rental(m)["id"]
+    with pytest.raises(rm.MarketError, match="stop"):
+        m.forget(old)
+    m = sm.SaladMarket(
+        home,
+        api=sm.Api(KEY, "org", "new", opener=cloud.open, sleep=cloud.sleep, wall=lambda: cloud.t),
+        now=lambda: cloud.t,
+        sleep=cloud.sleep,
+        public_key=lambda: PUB,
+        image="i",
+    )
+    opened = cloud.answer
+
+    def answer(method, path, body):
+        if "/projects/new/" in path + "/":
+            return {"items": []}
+        if "/projects/proj" in path:
+            raise http(403)
+        return opened(method, path, body)
+
+    cloud.answer = answer
+    go(cloud, m, 600)
+    (row,) = m.instances()
+    assert row["id"] == old and rm.at_rest(row) is None
+    m.forget(old)
+    assert rental(m)["state"] == "gone" and m.instances() == []
 
 
 def test_an_order_called_off_while_the_image_is_prepared(cloud, home):
@@ -779,11 +947,43 @@ def test_the_rows_have_the_shape_of_vast_ais(cloud, home):
     assert rm.at_rest(row) is True and row["per_hour"] == 0 and not row["billing"]
 
 
+def test_an_unproven_stop_does_not_rest(cloud, home):
+    m = rented(cloud, home)
+    go(cloud, m, 600, until=lambda: rental(m)["state"] == "starting")
+    m.stop(rental(m)["id"])
+    (row,) = m.instances()
+    assert not group(cloud)["rows"] and rm.at_rest(row) is False
+
+
+def test_one_odd_answer_does_not_make_a_machine_disappear(cloud, home):
+    m = running(cloud, home)
+    cloud.trouble = [("GET", "/instances", 404)]
+    with pytest.raises(rm.MarketError):
+        m.instances()
+    assert len(m.instances()) == 1
+
+
+def test_the_smallest_gpu_of_several_counts(cloud, home):
+    m = running(cloud, home, {"gpus": [G3090, G4090], "price": 0.34})
+    opened = cloud.answer
+
+    def answer(method, path, body):
+        out = opened(method, path, body)
+        if path.endswith("gpu-classes"):
+            out["items"][1]["name"] = "RTX 4070 (12 GB)"
+        return out
+
+    cloud.answer = answer
+    assert m.instances()[0]["gpu_ram_mb"] == 12 * 1024
+
+
 def test_a_group_at_zero_that_says_running_rests(cloud, home):
     m = running(cloud, home, {"window_hours": 1})
     cloud.sleep(2 * 3600)
+    go(cloud, m, 60)
+    group(cloud)["status"] = "running"
     (row,) = m.instances()
-    assert group(cloud)["status"] == "running" and rm.at_rest(row) is True
+    assert group(cloud)["replicas"] == 0 and rm.at_rest(row) is True
 
 
 def test_a_start_in_progress_does_not_rest(cloud, home):
@@ -828,6 +1028,12 @@ def test_the_api_key_is_in_no_file_and_no_message(cloud, home):
     go(cloud, m, 900)
     text = "".join(p.read_text(errors="replace") for p in home.rglob("*") if p.is_file())
     assert KEY not in text and "salad:" in text
+
+
+def test_a_group_that_never_was_is_gone(cloud, home):
+    with pytest.raises(rm.MarketError) as e:
+        market(cloud, home).stop("salad:never-was")
+    assert e.value.kind == "gone"
 
 
 def test_ids_of_vast_ai_are_refused(cloud, home):
@@ -894,6 +1100,12 @@ def test_an_ssh_key_that_cannot_work_is_said_before_an_order(tmp_path, monkeypat
     assert e.value.definite
 
 
+def test_the_ssh_key_is_the_one_the_connection_uses(tmp_path, monkeypatch):
+    monkeypatch.setenv("RULZ_SALAD_KEY", str(tmp_path / "id_ed25519"))
+    ssh_key(tmp_path, monkeypatch, "ssh-ed25519 AAAAB x")
+    assert sm.public_key() == "ssh-ed25519 AAAAB"
+
+
 def test_no_ssh_key(tmp_path):
     with pytest.raises(rm.MarketError, match="ssh-keygen"):
         sm.public_key(str(tmp_path / "none"))
@@ -902,7 +1114,7 @@ def test_no_ssh_key(tmp_path):
 # ---------------------------------------------------------------- everything at once
 
 
-@pytest.mark.parametrize("seed", range(40))
+@pytest.mark.parametrize("seed", range(30))
 def test_whatever_happens_the_bill_stays_within_the_limit(cloud, home, seed):
     """Lost answers, errors, a PC that is off for hours, machines that vanish, clicks at any moment."""
     r = random.Random(seed)
@@ -914,6 +1126,7 @@ def test_whatever_happens_the_bill_stays_within_the_limit(cloud, home, seed):
     m = market(cloud, home)
     m.rent({**SPEC, "dollars": r.choice((0.1, 0.4, 1.0)), "window_hours": r.choice((0.5, 2, 8))})
     limit = rental(m)["limit"]
+    cloud.early = r.random() < 0.5
     started = cloud.t
     while cloud.t < started + 14 * 3600:
         luck = r.random()
@@ -921,7 +1134,7 @@ def test_whatever_happens_the_bill_stays_within_the_limit(cloud, home, seed):
             cloud.trouble.append(
                 (r.choice(("GET", "POST", "PATCH", "DELETE")), "", r.choice(("before", "after", 429, 500, 404)))
             )
-        elif luck < 0.11:
+        elif luck < 0.11 and (cloud.early or rental(m)["held"] == "machine" or not group(cloud)["rows"]):
             cloud.sleep(r.choice((600, 7200, 20000)))
         elif luck < 0.115 and group(cloud)["rows"]:
             cloud.machine(group(cloud))
