@@ -44,6 +44,7 @@ from starlette.requests import Request
 from starlette.responses import Response
 
 from .. import livereq
+from ..history import cloud_of
 from .answers import JSONResponse
 from .common import num as _num
 from .runs import FLEET_STATES, Run, RunFile, is_inside, safe_parts, split_id
@@ -345,6 +346,11 @@ def _cap_lists(status: dict) -> dict:
 class Relay:
     """The relay of one mounted UI. fleet: a callable giving rulz_fleet.Fleet (webui.fleet; None: no relay)."""
 
+    # what another cloud has instead (saladruns.py)
+    PLACE = "vast.ai"
+    DOWNLOADS = True  # whether the page may ask for a run's files
+    ident = staticmethod(_int)  # an instance's id as the page gets it
+
     def __init__(self, fleet: Callable[[], Any] | None, *, clock: Callable[[], float] | None = None,
                  cache_root: Path | None = None, lane: str = LANE, spawn: Callable | None = None):
         self.fleet_getter = fleet
@@ -510,7 +516,7 @@ class Relay:
         elif identity == "unknown":
             note = NO_ID_NOTE
         trainer = (snap or {}).get("trainer") if isinstance((snap or {}).get("trainer"), dict) else {}
-        return {"instance": _int(rec.get("instance")), "label": str((inst or {}).get("label") or "") or None,
+        return {"instance": self.ident(rec.get("instance")), "label": str((inst or {}).get("label") or "") or None,
                 "gpu": str(rec.get("gpu") or (inst or {}).get("gpu") or "") or None,
                 "trainer": str(trainer.get("version") or "") or None, "capability": cap, "connection": conn,
                 "stale_since": since, "checked_at": e["status_at"], "error": e["error"],
@@ -526,7 +532,7 @@ class Relay:
     def _lane_busy(self, rec: dict) -> bool:
         """A download of a run of this instance is going on its lane (a relay job waits behind it)."""
         fl = self.fleet()
-        prefix = f"{rec.get('instance')}-"
+        prefix = re.sub(r"[^A-Za-z0-9._-]+", "_", f"{rec.get('instance')}-")  # (as in rulz_fleet.run_key)
         try:
             with fl.guard:
                 busy = list(fl.busy)
@@ -969,7 +975,7 @@ class Relay:
         iid = str(rec.get("instance"))
         inst = (st.get("instances") or {}).get(iid)
         job = str(rec.get("job") or "")
-        fresh = {"job": job, "instance": _int(rec.get("instance")), "label": (inst or {}).get("label")}
+        fresh = {"job": job, "instance": self.ident(rec.get("instance")), "label": (inst or {}).get("label")}
         if body.get("confirm") is not True or body.get("job") != job or str(body.get("instance")) != iid:
             raise ApiError(409, "confirm", f"Stop {job} on instance {iid}? Confirm with this run's job and instance.")
         self._one_running(fl, st, rec, inst, "stop it from the classic Fleet tab.")
@@ -978,7 +984,7 @@ class Relay:
                 raise ApiError(409, "busy", "A stop of this run is already on its way.")
             self._stops.add(key)
             self._stop_state[key] = {"state": "sending", "error": None, "at": self.now(), "job": job,
-                                     "instance": _int(iid)}
+                                     "instance": self.ident(iid)}
         target_inst = dict(inst)
 
         def work():
@@ -1274,7 +1280,7 @@ class Relay:
                 state = "running"
             else:
                 state = "idle"
-            instances[str(iid)] = {"id": _int(iid), "label": str(inst.get("label") or "") or None,
+            instances[str(iid)] = {"id": self.ident(iid), "label": str(inst.get("label") or "") or None,
                                    "gpu": str(inst.get("gpu") or "") or None, "dph": _num(inst.get("dph")),
                                    "state": state, "trainer": str(trainer.get("version") or "") or None,
                                    "capability": capability(snap),
@@ -1353,9 +1359,10 @@ class Relay:
 _FAILED_SNAP_KEYS = frozenset(("ok", "error", "instance", "polled", "failed"))
 
 
-def fleet_topic(relay: Relay | None) -> dict:
+def fleet_topic(relay: Relay | None, salad: Relay | None = None) -> dict:
     """The live topic `fleet`: the instances and the running fleet runs' progress (the Runs list's rev leaves those
-    out), with a rev of what changed. {"available": false} without a Fleet (an instance)."""
+    out), with a rev of what changed. {"available": false} without a Fleet (an instance). salad: SaladCloud's relay, whose
+    runs are here too; its machines are not, because this list is where a vast.ai instance is chosen from."""
     if relay is None or relay.fleet() is None:
         return {"available": False}
     try:
@@ -1364,11 +1371,18 @@ def fleet_topic(relay: Relay | None) -> dict:
         return {"available": True, "error": redact(str(e)) or "The Fleet could not be read.", "instances": [],
                 "runs": {}, "looking": False, "looked": None, "rev": None}
     runs = {}
-    for rec in ov["records"]:
+    shown = [(relay, rec, ov) for rec in ov["records"]]
+    if salad is not None:
+        try:
+            other = salad.overview()
+            shown += [(salad, rec, other) for rec in other["records"]]
+        except Exception:  # noqa: BLE001  (vast.ai's are shown all the same)
+            pass
+    for of, rec, seen in shown:
         key = str(rec.get("key") or "")
         if rec.get("state") != "running" or split_id(fleet_id(key)) is None:
             continue
-        r = relay.row_remote(rec, ov["instances"])
+        r = of.row_remote(rec, seen["instances"])
         runs[fleet_id(key)] = {"state": "running", "step": _int(rec.get("step")), "total": _int(rec.get("total")) or
                                None, "loss": _num(rec.get("loss")), "eta": _num(rec.get("eta")),
                                "stage": str(rec.get("stage") or "") or None, **r}
@@ -1532,15 +1546,16 @@ def status_answer(run: Run, hooks) -> dict:
         raw = relay.cleaned(key, job)
     status = raw
     inst_ok = view is not None and view["connection"] != "instance_gone"
+    place = relay.PLACE if relay is not None else cloud_of(rec)
     remote = {**(view or {"instance": _int(rec.get("instance")), "capability": "unknown",
                           "connection": "instance_gone", "note": GONE_NOTE}),
               "summary": _summary(rec), "history": getattr(run, "history_id", None),
               "download": relay.download_view(key) if relay is not None else None,
               "stop": relay.stop_view(key) if relay is not None else None,
               "ask": relay.ask_view(key) if relay is not None and state == "running" else None,  # (about its next step)
-              "actions": {"stop": state == "running" and inst_ok, "download": inst_ok}}
+              "actions": {"stop": state == "running" and inst_ok, "download": inst_ok and relay.DOWNLOADS}}
     return {"id": run.id, "canonical": run.canonical, "kind": "fleet", "state": state, "interrupted": False,
-            "where": {"place": "vast.ai", "detail": str(rec.get("gpu") or "")}, "files": status is not None,
+            "where": {"place": place, "detail": str(rec.get("gpu") or "")}, "files": status is not None,
             "status": status, "record": None, "activity": None, "notes": _notes(hooks, status),
             "remote": remote}
 
@@ -1754,7 +1769,7 @@ def fleet_row(lister, rec: dict, instances: dict, relay: Relay, costs: dict) -> 
     model, adapter = lister.fleet_texts(key, rec, cfg)
     return {"id": rid, "kind": "fleet", "job": job, "label": "", "name": f"{job} {when}".strip(), "state": state,
             "interrupted": False, "step": _int(rec.get("step")), "total": _int(rec.get("total")) or None,
-            "where": {"place": "vast.ai", "detail": " · ".join(parts)}, "adapter": adapter,
+            "where": {"place": relay.PLACE, "detail": " · ".join(parts)}, "adapter": adapter,
             "lr": _num(cfg.get("learning_rate")), "model": model or model_label(""),
             "best": {"score": best, "step": _int(rec.get("best_step"))} if best is not None else None,
             "last": {"face": _num(last.get("face")), "body": _num(last.get("body")),
@@ -1780,7 +1795,7 @@ def register(api, ui, *, json_body, no_store: dict) -> None:
 
     def fleet_run(run_id: str):
         run = ui.resolver.resolve(run_id)
-        if run is None or run.kind != "fleet" or ui.relay is None:
+        if run is None or run.kind != "fleet" or run.relay() is None:
             raise ApiError(404, "run", "No such run on a vast.ai instance.")
         return run
 
@@ -1790,27 +1805,27 @@ def register(api, ui, *, json_body, no_store: dict) -> None:
         fresh read on the server. 409 `confirm` (with nothing done) when they do not match. 202: the stop goes to the
         instance in the background; its outcome is GET /runs/{id}/status's remote.stop."""
         run = fleet_run(run_id)  # first: a 404 before the relay is touched
-        return reply(ui.relay.stop(run.fleet_record(), body), 202)
+        return reply(run.relay().stop(run.fleet_record(), body), 202)
 
     @api.post("/runs/{run_id}/fleet/ask")
     def api_fleet_ask(run_id: str, body=Depends(json_body)) -> Response:
         """{"what": "save" | "sample"}: Save now or Sample now on the instance. 202; its outcome is GET
         /runs/{id}/status's remote.ask."""
         run = fleet_run(run_id)  # first: a 404 before the relay is touched
-        return reply(ui.relay.ask(run.fleet_record(), body), 202)
+        return reply(run.relay().ask(run.fleet_record(), body), 202)
 
     @api.post("/runs/{run_id}/fleet/download")
     def api_fleet_download(run_id: str, body=Depends(json_body)) -> Response:
         """{"kinds": [...]} (default logs, probes, samples, best): Fleet's Download into the Fleet downloads folder, in
         the background. 202; its progress is GET /runs/{id}/status's remote.download."""
         run = fleet_run(run_id)  # first: a 404 before the relay is touched
-        return reply(ui.relay.download(run.fleet_record(), body), 202)
+        return reply(run.relay().download(run.fleet_record(), body), 202)
 
 
 def file_response(ui, run: Run, path: str, request: Request, send_file, error) -> Response:
     """GET /runs/{fleet id}/files/{path}: a kept copy (always with Content-Disposition and nosniff; pictures and clips
     inline, a LoRA as a download), else 202 {"error": "pending"} while it comes, 404 when the relay never serves it."""
-    relay = ui.relay
+    relay = _relay_of(run)
     if relay is None:
         return error(404, "run", "No such file in this run.")
     state, got = relay.request_file(run.fleet_record(), path)

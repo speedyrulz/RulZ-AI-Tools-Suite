@@ -1,0 +1,258 @@
+"""SaladCloud's runs in the Runs list and on the run page (rulztrainer/app/saladruns.py), beside the demo's vast.ai runs and over
+the pretend SaladCloud of test_rulz_salad_send. Nothing here can reach the network, use a GPU or spend."""
+
+import json
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+pytest.importorskip("fastapi")
+from fastapi import FastAPI  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
+
+REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO / "tests"))
+sys.path.insert(0, str(REPO / "scripts"))
+
+import demo_runs  # noqa: E402
+from test_rulz_salad_send import Box, SaladWorld, quick, tm, ts  # noqa: E402, F401
+from test_salad_routes import by_hand  # noqa: E402
+
+from rulztrainer import history, salad  # noqa: E402
+from rulztrainer.app import api, live, remoterun, saladroutes, security  # noqa: E402
+
+BASE, HERE = "http://127.0.0.1:7870", ("127.0.0.1", 50000)
+
+
+def answer(self, args, config, plain=Box.answer):
+    """What the machine's agent says about a job, as far as the relay asks."""
+    job = self.jobs.get(args[1]) if len(args) > 1 else None
+    loras = args[0] == "files" and args[2:] == ("--what", "loras") and self.running
+    if self.down or job is None or not (loras or args[0] in ("job", "log")):
+        return plain(self, args, config)
+    if args[0] == "log":
+        return 0, b"step 10 of 100\n", b""
+    if args[0] == "files":
+        return 0, {"base": "/workspace/output", "files": [{"path": f"{args[1]}/{args[1]}_000010.safetensors", "size": 5}]}, b""
+    return 0, {"job": args[1], "run_id": job["run_id"], "step": job["step"], "total": 100, "samples": [], "probes": []}, b""
+
+
+class App:
+    """The new UI over the demo's folder, with a SaladWorld as SaladCloud."""
+
+    def __init__(self, tmp_path, monkeypatch, on=True):
+        for k, v in demo_runs.env_for(tmp_path / "demo").items():
+            monkeypatch.setenv(k, v)
+        monkeypatch.setattr(Box, "answer", answer)
+        self.w, root = SaladWorld(tmp_path), tmp_path / "demo"
+        info = demo_runs.build(root)
+        self.hooks = demo_runs.make_hooks(root, info, patch=monkeypatch, fleet=True)
+        self.services = salad.Services(self.w.home, manager=self.w.mgr)
+        self.services.say = lambda text: pytest.fail(text)
+        if on:
+            self.hooks.salad = saladroutes.SaladHooks(lambda: self.w.mgr, home=self.w.home, env={}, now=self.w.clock)
+        app = FastAPI()
+        self.ui = api.mount(app, self.hooks, dist_dir=tmp_path / "dist", names=set(), timing=live.Timing(hello_timeout=10.0))
+        if on:
+            self.ui.salad_relay.spawn = lambda fn: fn()
+        self.client = TestClient(app, base_url=BASE, client=HERE)
+        self.token = {security.TOKEN_HEADER: self.ui.tokens.issue()}
+        self.vast = info["fleet"]["live"]
+
+    def get(self, path, status=200):
+        r = self.client.get("/api/v1" + path)
+        assert r.status_code == status, (r.status_code, r.text)
+        assert tm.KEY not in r.text
+        return r.json()
+
+    def post(self, path, body=None, status=200):
+        r = self.client.post("/api/v1" + path, json=body or {}, headers=self.token)
+        assert r.status_code == status, (r.status_code, r.text)
+        return r.json()
+
+    def rows(self):
+        for relay in (self.ui.relay, self.ui.salad_relay):
+            relay.forget_read()  # (a Fleet's state is read once a second at the most)
+        return self.get("/runs")["runs"]
+
+    def row(self, job="t1"):
+        """The one row of this job."""
+        (row,) = [r for r in self.rows() if r["job"] == job]
+        return row
+
+    def status(self, rid):
+        """Asked twice: the first one sends the relay to the machine."""
+        self.get(f"/runs/{rid}/status")
+        self.w.fleet.drain()
+        return self.get(f"/runs/{rid}/status")
+
+    def ended(self, job="t1"):
+        """A run that went to its end, with its machine gone and its files here; and what the app does with it by itself."""
+        sid = self.w.training(job=job)
+        self.w.finish_runs()
+        assert self.w.run_out(sid)["state"] == "done"
+        self.services.keep_ended()
+        return sid
+
+
+@pytest.fixture
+def a(tmp_path, monkeypatch):
+    return App(tmp_path, monkeypatch)
+
+
+# ---------------------------------------------------------------- while it goes
+
+
+def test_a_run_is_in_the_list_while_it_goes(a):
+    before = {r["id"]: r["where"] for r in a.rows()}
+    a.w.training()
+    a.w.pass_time(1800)
+    row = a.row()
+    assert row["id"].startswith("fleet:salad_rulz-trainer-") and row["kind"] == "fleet" and row["state"] == "running"
+    assert row["where"]["place"] == "SaladCloud" and row["where"]["detail"].startswith("RTX 3090")
+    assert (row["step"], row["total"]) == (10, 100) and not any(row["actions"].values())
+    assert row["remote"]["instance"] == a.w.rental()["id"] and row["remote"]["connection"] == "live"
+    assert {r["id"]: r["where"] for r in a.rows() if r["id"] in before} == before  # (vast.ai's are as they were)
+
+
+def test_what_it_cost_is_what_its_machine_was_billed(a):
+    a.w.training()
+    a.w.pass_time(3600)
+    spent = a.w.rental()["spent"]
+    assert spent > 0.19 and f"${spent:.2f}" in a.row()["where"]["detail"] and "estimate" not in a.row()["where"]["detail"]
+
+
+def test_its_page_shows_what_the_machine_has(a):
+    a.w.training()
+    rid = a.row()["id"]
+    st = a.status(rid)
+    assert st["kind"] == "fleet" and st["canonical"] == rid and st["where"]["place"] == "SaladCloud"
+    assert st["status"]["step"] == 10
+    remote = st["remote"]
+    assert remote["instance"] == a.w.rental()["id"] and remote["identity"] == "ok" and remote["connection"] == "live"
+    assert remote["actions"] == {"stop": True, "download": False}
+    assert a.get(f"/runs/{rid}/log?lines=5")["lines"] == ["step 10 of 100"]
+    assert a.get(f"/runs/{rid}/saved")["groups"][0]["title"] == "t1_000010.safetensors"
+
+
+def test_the_live_topic_has_its_progress_and_no_machine_for_vast_ai(a):
+    a.w.training()
+    plain = remoterun.fleet_topic(a.ui.relay)
+    both = remoterun.fleet_topic(a.ui.relay, a.ui.salad_relay)
+    rid = a.row()["id"]
+    assert both["runs"][rid]["step"] == 10 and both["runs"][rid]["instance"] == a.w.rental()["id"]
+    assert {k: v for k, v in both["runs"].items() if k != rid} == plain["runs"] and a.vast in plain["runs"]
+    assert both["instances"] == plain["instances"] and both["rev"] != plain["rev"]
+    a.w.m.jobs["t1"]["step"] = 20
+    a.w.pass_time(60)
+    a.ui.salad_relay.forget_read()
+    assert remoterun.fleet_topic(a.ui.relay, a.ui.salad_relay)["rev"] != both["rev"]
+
+
+def test_stop_run_stops_this_run_on_its_own_machine(a):
+    sid = a.w.training()
+    own, iid = a.w.m, a.w.rental()["id"]
+    by_hand(a)
+    other = a.w.box("by-hand")
+    a.w.cloud.sleep(60)
+    other.run("t1")
+    a.w.pass_time(300)
+    assert len(a.w.fleet.runs(state="running", job="t1")) == 2
+    rid = next(r["id"] for r in a.rows() if r["job"] == "t1" and r["remote"]["instance"] == iid)
+    path = f"/runs/{rid}/fleet/stop"
+    a.post(path, {"confirm": True, "job": "t1", "instance": "salad:by-hand"}, status=409)
+    a.post(path, {"confirm": True, "job": "t1", "instance": iid}, status=202)
+    assert ("stop", "--job", "t1") in own.calls and not [c for c in other.calls if c[0] == "stop"]
+    assert a.get(f"/salad/sends/{sid}")["send"]["stopping"] is True
+
+
+def test_its_files_need_no_download(a):
+    """They come by themselves while it goes and after it."""
+    a.w.training()
+    rid = a.row()["id"]
+    before = list(a.w.fetched)
+    assert "by themselves" in a.post(f"/runs/{rid}/fleet/download", {}, status=409)["message"]
+    assert a.w.fetched == before
+
+
+def test_vast_ai_is_never_asked_about_it(a, monkeypatch):
+    a.w.training()
+    rid, asked = a.row()["id"], []
+    fleet = a.ui.relay.fleet()
+    plain = type(fleet).load_run
+    monkeypatch.setattr(type(fleet), "load_run", lambda self, key: asked.append((self, key)) or plain(self, key))
+    a.status(rid)
+    a.get(f"/runs/{a.vast}/status")
+    assert asked and all(("salad_" in key) == (who is a.w.fleet) for who, key in asked)
+
+
+# ---------------------------------------------------------------- after it
+
+
+def test_an_ended_run_becomes_a_saved_run_with_its_files(a):
+    a.w.training()
+    live = a.row()["id"]
+    a.w.finish_runs()
+    a.w.until(lambda: not a.w.cloud.groups, errors=True)
+    a.services.keep_ended()
+    row = a.row()
+    assert row["id"] == f"history:vast-{live.partition(':')[2]}" and row["kind"] == "history" and row["state"] == "finished"
+    assert row["where"]["place"] == "SaladCloud" and "$" in row["where"]["detail"]
+    st = a.get(f"/runs/{row['id']}/status")
+    assert st["where"] == {"place": "SaladCloud", "detail": "RTX 3090 (24 GB)"} and st["state"] == "finished"
+    assert a.get(f"/runs/{live}/status")["canonical"] == row["id"]  # (a link that was kept leads there)
+    rec = json.loads((history.history_dir() / f"{row['id'].partition(':')[2]}.json").read_text(encoding="utf-8"))
+    assert Path(rec["job_dir"]) == a.w.here("t1") and rec["config_all"]["steps"] == 100
+
+
+def test_a_run_that_goes_is_not_saved_yet(a):
+    a.w.training()
+    a.services.keep_ended()
+    assert a.row()["kind"] == "fleet" and not list(history.history_dir().glob("vast-salad_*.json"))
+
+
+def test_a_saved_run_can_be_removed_and_does_not_come_back(a):
+    a.ended()
+    rid = a.row()["id"]
+    assert a.post("/runs/remove", {"ids": [rid]})["removed"] == 1
+    a.services.keep_ended(now=1e9)
+    assert not [r for r in a.rows() if r["job"] == "t1"] and a.w.here("t1/extra.bin").exists()
+
+
+def test_a_run_that_is_not_saved_yet_can_be_removed_once_it_has_ended(a):
+    a.w.training()
+    rid = a.row()["id"]
+    got = a.post("/runs/remove", {"ids": [rid]})
+    assert got["removed"] == 0 and got["skipped"] == [{"id": rid, "why": "It is running now."}]
+    a.w.finish_runs()
+    a.w.until(lambda: not a.w.cloud.groups, errors=True)
+    assert a.row()["id"] == rid and a.post("/runs/remove", {"ids": [rid]})["removed"] == 1
+    a.services.keep_ended()
+    assert not [r for r in a.rows() if r["job"] == "t1"]
+
+
+def test_run_again_takes_its_settings(a):
+    a.ended()
+    row = a.row()
+    assert row["actions"] == {"again": True, "continue": False, "queue_again": True}
+
+
+def test_a_saved_run_stays_when_saladcloud_is_off(a, tmp_path, monkeypatch):
+    a.ended()
+    a.hooks.salad = None
+    ui = api.mount(FastAPI(), a.hooks, dist_dir=tmp_path / "dist", names=set())
+    (row,) = [r for r in ui.lister.build()["runs"] if r["job"] == "t1"]
+    assert row["where"] == {"place": "SaladCloud", "detail": "RTX 3090 (24 GB)"} and ui.salad_relay is None
+    assert ui.resolver.resolve("fleet:" + row["id"].partition("vast-")[2]) is None
+    assert ui.resolver.resolve(row["id"]).canonical == row["id"]
+
+
+def test_the_classic_table_names_its_cloud(a):
+    import webui
+
+    a.ended()
+    (rec,) = [r for r in history.list_runs() if r["job"] == "t1"]
+    (row,) = webui.history_rows([rec])
+    assert row["where"] == "SaladCloud · RTX 3090 (24 GB)"

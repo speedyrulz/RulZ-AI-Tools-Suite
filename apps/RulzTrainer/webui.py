@@ -15838,7 +15838,7 @@ def history_rows(runs: list[dict]) -> list[dict]:
             + (" + DoRA" if cfg.get("dora") else "")
         comb = probes.get("combined") or []
         src = r.get("source") or {}
-        where = ("vast.ai" + (f" · {src['gpu']}" if src.get("gpu") else "")) if src.get("kind") == "vast" else "This PC"
+        where = (history.cloud_of(src) + (f" · {src['gpu']}" if src.get("gpu") else "")) if src.get("kind") == "vast" else "This PC"
         if src.get("kind") == "vast" and vast_costs.get(src.get("key")):
             where += f" · {vast_costs[src['key']]}"
         rows.append({"id": r["id"], "run": history_label(r), "where": where,

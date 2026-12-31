@@ -36,6 +36,7 @@ from . import jobs
 from .jobs import JOB, JobState
 
 KINDS = ("local", "history", "fleet", "queue")
+SALAD_KEY = "salad_"  # a run on SaladCloud: rulz_fleet.run_key of `salad:<group>`; a vast.ai run's begins with a number
 TOKEN_HEX = 24
 ID_PART = re.compile(r"^[A-Za-z0-9._-]{1,255}$")  # history ids and fleet keys are made of these (and local tokens)
 LOG_NAME = "train.log"
@@ -95,6 +96,14 @@ def split_id(run_id) -> tuple[str, str] | None:
     if rest.split(".")[0].upper() in RESERVED:
         return None
     return kind, rest
+
+
+def place_text(rec: dict) -> str:
+    """Where a Fleet's run is or was: "vast.ai 123", "SaladCloud rulz-trainer-1a2b"."""
+    from rulztrainer.history import cloud_of
+
+    inst = rec.get("instance")
+    return cloud_of(rec) if inst is None else f"{cloud_of(rec)} {str(inst).removeprefix('salad:')}"
 
 
 def state_of(status: dict | None, running: bool) -> str:
@@ -357,7 +366,7 @@ class HistoryRun(FolderRun):
     def summary(self) -> dict:
         rec = self._rec
         src = rec.get("source") if isinstance(rec.get("source"), dict) else {}
-        where = f"vast.ai {src.get('instance')}" if src.get("kind") == "vast" and src.get("instance") else self._where
+        where = place_text(src) if src.get("kind") == "vast" and src.get("instance") else self._where
         return {"id": self.id, "kind": self.kind, "job": str(rec.get("job") or ""),
                 "state": HISTORY_STATES.get(str(rec.get("state") or ""), "stopped"), "step": _int(rec.get("step")),
                 "total": _int(rec.get("total")) or None, "where": where}
@@ -388,10 +397,9 @@ class FleetRun(Run):
 
     def summary(self) -> dict:
         rec = self._rec
-        inst = rec.get("instance")
         return {"id": self.id, "kind": self.kind, "job": str(rec.get("job") or ""),
                 "state": FLEET_STATES.get(str(rec.get("state") or ""), "stopped"), "step": _int(rec.get("step")),
-                "total": _int(rec.get("total")) or None, "where": f"vast.ai {inst}" if inst is not None else "vast.ai"}
+                "total": _int(rec.get("total")) or None, "where": place_text(rec)}
 
 
 class QueueRun(Run):
@@ -492,9 +500,11 @@ class Resolver:
     history_job_dir(record, records): the record's folder while it holds that run (webui.history_job_dir); fleet(): the
     Fleet (None on a vast.ai instance, which has none); runs_folders(): the folders whose sub-folders are job folders
     (output and the saved output_dir); queue_waiting(): the waiting queue entries. `relay` (set by api.NewUI after
-    construction): the remoterun.Relay a `fleet:` run is handed."""
+    construction): the remoterun.Relay a `fleet:` run is handed. `salad` (set there too): the same for SaladCloud's runs
+    (saladruns.SaladRelay), or None where it is off."""
 
     relay = None
+    salad = None
     def __init__(self, job: JobState = JOB, history_root: Callable[[], Path] | None = None,
                  history_job_dir: Callable[[dict, list], Path | None] | None = None,
                  fleet: Callable[[], object] | None = None, where: str = "this PC",
@@ -727,11 +737,8 @@ class Resolver:
         run = HistoryRun(run_id, rec, Path(folder) if folder else None, self.where, self.job, self.kept_of(rid))
         src = rec.get("source") if isinstance(rec.get("source"), dict) else {}
         key = str(src.get("key") or "")
-        if src.get("kind") == "vast" and key and self.fleet is not None and split_id(f"fleet:{key}") is not None:
-            try:
-                live = self.fleet().load_run(key)
-            except Exception:  # noqa: BLE001  (no fleet module, an unreadable record: the record stays canonical)
-                live = None
+        if src.get("kind") == "vast" and key and split_id(f"fleet:{key}") is not None:
+            live = self._fleet_record(key)[0]  # (None: the record stays canonical)
             if isinstance(live, dict) and live.get("key") == key and not fleet_settled(live, rec):
                 run.canonical = f"fleet:{key}"  # (the canonical id rule, at the top of this file)
         return run
@@ -746,16 +753,21 @@ class Resolver:
         entry = next((e for e in waiting if isinstance(e, dict) and e.get("id") == entry_id), None)
         return QueueRun(run_id, entry, self.where) if entry is not None else None
 
-    def _fleet_run(self, run_id: str, key: str) -> Run | None:
-        if self.fleet is None:
-            return None
+    def _fleet_record(self, key: str) -> tuple[dict | None, object]:
+        """(the record, the relay) of a Fleet run, from the Fleet of its cloud."""
+        salad = key.startswith(SALAD_KEY)
+        relay = self.salad if salad else self.relay
+        fleet = (relay.fleet if relay is not None else None) if salad else self.fleet
         try:
-            rec = self.fleet().load_run(key)
+            return fleet().load_run(key) if fleet is not None else None, relay
         except Exception:  # noqa: BLE001  (no fleet module, an unreadable record)
-            return None
+            return None, relay
+
+    def _fleet_run(self, run_id: str, key: str) -> Run | None:
+        rec, relay = self._fleet_record(key)
         if not isinstance(rec, dict) or rec.get("key") != key:
             return None
-        run = FleetRun(run_id, rec, self.relay)
+        run = FleetRun(run_id, rec, relay)
         held = self.history_index().by_vast_key.get(key)
         if held is not None:
             run.history_id = f"history:{held['id']}"
