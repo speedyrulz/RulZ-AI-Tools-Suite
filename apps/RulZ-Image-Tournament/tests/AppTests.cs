@@ -1803,8 +1803,8 @@ static partial class AppTests
                 var panes = new object[2];
                 typeof(CompareView).GetMethod("GetPanes", Any).Invoke(view, panes);
                 if (split) Call(view, "DrawDivider", g, typeof(CompareView).GetProperty("DividerX", Any).GetValue(view, null));
-                Call(view, "DrawLabel", g, left, panes[0], right != null ? "LEFT" : view.Mode != ViewMode.Flip || Get(view, "_pairRight") == null ? null : view.ShowOther ? "RIGHT" : "LEFT", false);
-                if (right != null) Call(view, "DrawLabel", g, right, panes[1], "RIGHT", split);
+                Call(view, "DrawLabel", g, left, panes[0], right != null ? "Left" : view.Mode != ViewMode.Flip || Get(view, "_pairRight") == null ? null : view.ShowOther ? "Right" : "Left", false);
+                if (right != null) Call(view, "DrawLabel", g, right, panes[1], "Right", split);
                 if (view.Loading) Call(view, "DrawPill", g, "Loading…", Get(view, "_bold"), Theme.Text, view.ClientSize.Height / 2);
                 if (view.DropHint) Call(view, "DrawDropHint", g);
             }

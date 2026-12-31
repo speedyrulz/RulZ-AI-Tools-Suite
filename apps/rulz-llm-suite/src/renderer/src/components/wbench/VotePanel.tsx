@@ -57,7 +57,7 @@ export function VotePanel({ view, onVote, onNext, hasNext }: { view: PairView; o
   return (
     <div className="space-y-3">
       <div className="rounded-lg border border-border bg-panel-2/50 px-3 py-2">
-        <div className="text-[11px] font-semibold tracking-wide text-faint uppercase">Prompt{view.promptTitle ? `: ${view.promptTitle}` : ''}</div>
+        <div className="text-[11px] font-semibold text-faint">Prompt{view.promptTitle ? `: ${view.promptTitle}` : ''}</div>
         <p className="mt-0.5 text-[13px] whitespace-pre-wrap text-body">{view.promptText}</p>
       </div>
       <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">

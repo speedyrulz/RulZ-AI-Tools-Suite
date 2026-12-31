@@ -162,7 +162,7 @@ export function CompareView({ onBack }: { onBack: () => void }) {
               </Button>
             </div>
             <section>
-              <h2 className="mb-2 text-[11px] font-semibold tracking-wide text-faint uppercase">Your compares</h2>
+              <h2 className="mb-2 text-[11px] font-semibold text-faint">Your compares</h2>
               <SessionList />
             </section>
           </>

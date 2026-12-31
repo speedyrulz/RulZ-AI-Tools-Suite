@@ -75,6 +75,7 @@ Version 1.14.0 brings a preview of the new RulZ look. Click **Try the new UI** a
 
 | Version | Highlights |
 | --- | --- |
+| **1.26.7** | Headings and labels are in normal letters instead of capitals. |
 | **1.26.6** | In a window about as wide as a phone the pages no longer scroll sideways, and long file paths on the **Settings** page break onto more lines. |
 | **1.26.5** | **Fixes from an audit of the screens.** The file preview asks before it throws away text you typed, and removing the saved token asks first. The vast.ai button stays in the header of a narrow window, and long repo names wrap. After you answer a question the keyboard focus is back on the button that asked it. Text on green and amber buttons is easier to read, and progress bars and the confirmation box have names for screen readers. |
 | **1.26.4** | **Speed fix from an audit.** Watching a [transfer to vast.ai](HF-Manager-Sending-to-vast.ai) uses about 30 MB of upload an hour instead of 77 (calculated). |

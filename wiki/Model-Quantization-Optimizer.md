@@ -8,6 +8,7 @@ from a measurement and compare the result with the original.
 
 ## Recent versions
 
+- **0.8.1**: Labels are in normal letters instead of capitals.
 - **0.8.0**: A job can run on a vast.ai instance you already rent: choose **My vast.ai instance** under **Where** in New job.
   The instance is never stopped or destroyed, so it keeps costing money until you stop it on vast.ai. The job works in a
   folder of its own there, which is deleted once all results are on your PC. The spend and time limits end the job, not

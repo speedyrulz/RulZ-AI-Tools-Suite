@@ -31,8 +31,8 @@ namespace RulZImageGrid
         public static TextBlock Dim(TextBlock tb) => Res(tb, TextBlock.ForegroundProperty, "Dim");
 
         /// <summary>
-        /// A section heading: in the old look the slanted red bar and small capitals used across the RulZ apps; in the
-        /// new look a setting group's name (comfortable-label, 18px semibold, sentence case).
+        /// A section heading, written as given (sentence case): in the old look small and dim beside the slanted red bar
+        /// used across the RulZ apps; in the new look a setting group's name (comfortable-label, 18px semibold).
         /// </summary>
         public static FrameworkElement Section(string text)
         {
@@ -56,7 +56,7 @@ namespace RulZImageGrid
             }, Border.BackgroundProperty, "Accent"));
             p.Children.Add(Dim(new TextBlock
             {
-                Text = text.ToUpperInvariant(),
+                Text = text,
                 FontSize = 11,
                 FontWeight = FontWeights.SemiBold,
                 VerticalAlignment = VerticalAlignment.Center,

@@ -11,7 +11,7 @@ export function StartHere({ rows, onOpen }: { rows: StartPathRow[]; onOpen: (id:
   return (
     <section aria-label="Start here" className="mb-5 rounded-xl border border-border bg-panel px-5 py-4">
       <div className="mb-1 flex flex-wrap items-baseline gap-x-3 gap-y-1">
-        <h2 className="flex items-center gap-2 font-[family-name:var(--font-display)] text-[13px] font-semibold tracking-[0.16em] text-text uppercase">
+        <h2 className="flex items-center gap-2 font-[family-name:var(--font-display)] text-[13px] font-semibold text-text">
           <span className="h-3 w-1 -skew-x-[20deg] bg-accent" /> Start here
         </h2>
         <span className="text-[13px] text-faint">Three ways into the suite. Click an app to read about it.</span>

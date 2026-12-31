@@ -196,7 +196,7 @@ function MachineTable({
         <p className="text-sm text-muted">{empty}</p>
       ) : (
         <table className="w-full table-fixed text-[12px]">
-          <thead className="text-left text-xs tracking-wide text-faint uppercase">
+          <thead className="text-left text-xs text-faint">
             <tr>
               <th className="w-20 py-1.5 font-medium">Machine</th>
               <th className="w-28 py-1.5 font-medium">GPU</th>

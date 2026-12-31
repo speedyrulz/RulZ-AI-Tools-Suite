@@ -176,7 +176,7 @@ export function InstallDialog({
           )}
 
           <section>
-            <label htmlFor={dirId} className="mb-1.5 block text-xs font-medium tracking-wide text-faint uppercase">Install location</label>
+            <label htmlFor={dirId} className="mb-1.5 block text-xs font-medium text-faint">Install location</label>
             <div className="flex gap-2">
               <input
                 id={dirId}
@@ -217,7 +217,7 @@ export function InstallDialog({
           </section>
 
           <section>
-            <h3 className="mb-1 text-xs font-medium tracking-wide text-faint uppercase">Shortcuts</h3>
+            <h3 className="mb-1 text-xs font-medium text-faint">Shortcuts</h3>
             <Checkbox checked={opts.desktopShortcut} onChange={(v) => patch({ desktopShortcut: v })} label="Desktop shortcut" />
             <Checkbox
               checked={opts.startMenuShortcut}
@@ -229,7 +229,7 @@ export function InstallDialog({
 
           {!!app.components?.length && (
             <section>
-              <h3 className="mb-1 text-xs font-medium tracking-wide text-faint uppercase">Optional components</h3>
+              <h3 className="mb-1 text-xs font-medium text-faint">Optional components</h3>
               {app.components.map((c) => (
                 <Checkbox
                   key={c.id}
@@ -251,7 +251,7 @@ export function InstallDialog({
 
           {app.requirements.length > 0 && (
             <section>
-              <h3 className="mb-2 text-xs font-medium tracking-wide text-faint uppercase">Requirements</h3>
+              <h3 className="mb-2 text-xs font-medium text-faint">Requirements</h3>
               <RequirementList refs={app.requirements} />
               {automatic.length > 0 && (
                 <div className="mt-3 rounded-lg border border-accent/30 bg-accent-soft px-3 py-2.5 text-[13px]">

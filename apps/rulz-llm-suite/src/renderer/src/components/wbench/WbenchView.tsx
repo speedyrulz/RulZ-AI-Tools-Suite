@@ -54,7 +54,7 @@ export function WbenchView({ onBack }: { onBack: () => void }) {
               {running && <span className="ml-3 text-[12px] text-faint">A run is in progress. Open it below.</span>}
             </div>
             <section>
-              <h2 className="mb-2 text-[11px] font-semibold tracking-wide text-faint uppercase">Your runs</h2>
+              <h2 className="mb-2 text-[11px] font-semibold text-faint">Your runs</h2>
               <RunList />
             </section>
           </>
