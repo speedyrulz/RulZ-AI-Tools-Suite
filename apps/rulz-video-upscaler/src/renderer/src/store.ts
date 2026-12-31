@@ -1,10 +1,10 @@
 // The window's state: main's last state, the window's own copy of the open project, and what is only on the screen (page, chosen
 // box, open dialog, messages). Main stays the owner of everything that is kept.
 import { centreAt, clockOf, keyFrames, MAX_BOXES, retime, sameClock, shotOfBox, type Shot } from '@shared/geometry'
-import { H3_LICENCE, LICENCES, MAX_TAOMATE_PHOTOS, type Answer, type Api, type AppState, type Box, type FolderKind, type H3Basis, type LinkId, type Photo, type Project, type SettingsPatch, type Taomate, type TaomatePhoto } from '@shared/types'
+import { H3_LICENCE, LICENCES, MAX_TAOMATE_PHOTOS, type Answer, type Api, type AppState, type Box, type FolderKind, type H3Basis, type LinkId, type Photo, type Project, type SettingsPatch, type Skin, type Taomate, type TaomatePhoto } from '@shared/types'
 import { addBox, boxesIn, boxOf, copyBox, dropKey, patchBox, placeBox, removeBox, setMoves } from './lib/boxes'
 import { History, snapshotOf, type Snapshot } from './lib/history'
-import { isActive, startCheck, usesBoxes } from './lib/jobtext'
+import { isActive, startCheck, takesSkin, usesBoxes } from './lib/jobtext'
 import { Player } from './lib/player'
 import { Saver } from './lib/saver'
 import { cutAt, joinWithBefore, pictureFrame, shotAt, shotList, toggleShot, type Edit } from './lib/shots'
@@ -37,6 +37,8 @@ export interface State {
   boxId: string | null
   /** "Add box" is on: the next click into the picture makes one. */
   adding: boolean
+  /** The stage shows a face with Real skin instead of the video. */
+  skinLook: boolean
   /** Small pictures of frames of the open source. null: there is none. */
   thumbs: Record<number, string | null>
   dialog: DialogState | null
@@ -69,7 +71,7 @@ export class Store {
 
   constructor(readonly api: Api, first: AppState, private readonly now: () => number = Date.now) {
     this.state = {
-      app: first, page: 'upscale', project: null, canUndo: false, canRedo: false, boxId: null, adding: false, thumbs: {}, dialog: null,
+      app: first, page: 'upscale', project: null, canUndo: false, canRedo: false, boxId: null, adding: false, skinLook: false, thumbs: {}, dialog: null,
       toasts: [], resultId: null, closedJob: null, stopAsked: null, starting: false, dropping: false
     }
     this.saver = new Saver((project) => api.saveProject(project), (message) => this.error(message))
@@ -122,7 +124,7 @@ export class Store {
     this.asked = new Set()
     const source = app.source
     if (source) this.player.open(source.info.frames, source.info.fps, source.info.start)
-    this.set({ app, project: source?.project ?? null, canUndo: false, canRedo: false, boxId: null, adding: false, thumbs: {}, page: source ? 'upscale' : this.state.page })
+    this.set({ app, project: source?.project ?? null, canUndo: false, canRedo: false, boxId: null, adding: false, skinLook: false, thumbs: {}, page: source ? 'upscale' : this.state.page })
     this.wantThumbs()
   }
 
@@ -317,7 +319,10 @@ export class Store {
   choose(patch: Partial<Pick<Project, 'mode' | 'speed' | 'size' | 'how' | 'faithful'>>): void {
     const { project } = this.state
     if (!project) return
-    this.put({ ...project, ...patch }, patch.mode && !usesBoxes(patch.mode) ? { boxId: null, adding: false } : {})
+    this.put({ ...project, ...patch }, {
+      ...(patch.mode && !usesBoxes(patch.mode) ? { boxId: null, adding: false } : {}),
+      ...(patch.mode === 'hdr' || (patch.mode && takesSkin(patch.mode) && !project.skin.on) ? { skinLook: false } : {})
+    })
   }
 
   private restore(s: Snapshot | null): void {
@@ -325,7 +330,7 @@ export class Store {
     if (!s || !project) return
     // Steps from before the cuts were found do not know them.
     const next = { ...project, ...s, ...(s.cuts ? {} : { cuts: project.cuts, skipped: project.skipped }) }
-    this.put(next, { boxId: boxOf(next, this.state.boxId)?.id ?? null })
+    this.put(next, { boxId: boxOf(next, this.state.boxId)?.id ?? null, ...(takesSkin(next.mode) && !next.skin.on ? { skinLook: false } : {}) })
     this.wantThumbs()
   }
 
@@ -367,7 +372,7 @@ export class Store {
   // ---------- boxes ----------
 
   chooseBox(id: string | null): void {
-    if (id !== this.state.boxId || this.state.adding) this.set({ boxId: id, adding: false })
+    if (id !== this.state.boxId || this.state.adding) this.set({ boxId: id, adding: false, ...(id ? { skinLook: false } : {}) })
   }
 
   /** Chooses a box from the list: the stage goes to its shot when another one is shown. */
@@ -383,7 +388,7 @@ export class Store {
     const { project } = this.state
     if (!project || !usesBoxes(project.mode)) return
     if (adding) this.player.pause()
-    this.set({ adding, boxId: adding ? null : this.state.boxId })
+    this.set({ adding, skinLook: false, boxId: adding ? null : this.state.boxId })
   }
 
   /** "Add box" was pressed. Nobody can point into the picture with the keyboard, so then the box is made at once. */
@@ -418,7 +423,7 @@ export class Store {
     if (!project || !this.file || !usesBoxes(project.mode) || this.full(project)) return
     this.player.pause()
     const made = addBox(project, this.file, this.player.getState().frame, centre)
-    this.edit(made.project, null, { boxId: made.id, adding: false })
+    this.edit(made.project, null, { boxId: made.id, adding: false, skinLook: false })
   }
 
   patchBox(id: string, patch: Partial<Pick<Box, 'name' | 'text' | 'photo' | 'size' | 'trust'>>, tag: string = `${Object.keys(patch).join()}:${id}`): void {
@@ -537,6 +542,18 @@ export class Store {
     this.patchTaomate({ photos: this.taomatePhotos.filter((p) => p.id !== id) }, null)
   }
 
+  // ---------- Real skin ----------
+
+  patchSkin(patch: Partial<Skin>, tag: string | null = `skin:${Object.keys(patch).join()}`): void {
+    const { project } = this.state
+    if (project) this.edit({ ...project, skin: { ...project.skin, ...patch } }, tag, patch.on === false ? { skinLook: false } : {})
+  }
+
+  lookAtSkin(on: boolean): void {
+    if (on) this.player.pause()
+    this.set({ skinLook: on, ...(on ? { adding: false, boxId: null } : {}) })
+  }
+
   // ---------- rendering ----------
 
   /** Start. Asks for the license of the models first when the person has not agreed yet, and goes on by itself after that. */
@@ -547,7 +564,7 @@ export class Store {
     if (!check.ok) return this.info(check.reason)
     if (project?.mode === 'taomate') {
       if (!agreed && app.settings.h3Licence?.version !== H3_LICENCE) return this.set({ dialog: { kind: 'h3', busy: false } })
-    } else if (!agreed && app.settings.licences.ltx !== LICENCES.ltx) return this.set({ dialog: { kind: 'license', which: 'ltx', busy: false } })
+    } else if (project?.mode !== 'skin' && !agreed && app.settings.licences.ltx !== LICENCES.ltx) return this.set({ dialog: { kind: 'license', which: 'ltx', busy: false } })
     this.player.pause()
     this.set({ starting: true, closedJob: app.job?.id ?? null })
     await this.saver.flush()
@@ -626,7 +643,7 @@ export class Store {
       case 'nudge':
         return this.nudgeBox(c.dx, c.dy, c.far)
       case 'deselect':
-        return this.chooseBox(null)
+        return this.state.skinLook ? this.lookAtSkin(false) : this.chooseBox(null)
       case 'removeBox': {
         const box = this.boxOnStage()
         return box ? this.removeBox(box.id) : undefined

@@ -1,12 +1,13 @@
 // The right column: what to do with the open file, and at its foot the Start button or the running render.
-import { FileVideo, Files, ImageUpscale, SquareDashed, SunMedium, UserRoundSearch } from 'lucide-react'
+import { FileVideo, Files, ImageUpscale, SquareDashed, ScanFace, SunMedium, UserRoundSearch } from 'lucide-react'
 import { HDR_LONGEST, SIZES, type Shot } from '@shared/geometry'
 import type { AppState, How, Mode, OpenSource, Project, SizeId, Speed } from '@shared/types'
 import { sizeText } from '../lib/format'
-import { hdrProblem, sizeMade, smallerNote, taomateProblem, usesBoxes, usesFaithful, usesShots, usesSize, usesSpeed } from '../lib/jobtext'
+import { hdrProblem, sizeMade, skinProblem, smallerNote, takesSkin, taomateProblem, usesBoxes, usesFaithful, usesShots, usesSize, usesSpeed } from '../lib/jobtext'
 import type { State, Store } from '../store'
 import { Options, Switch } from '../ui/parts'
 import { Boxes } from './Boxes'
+import { RealSkin } from './RealSkin'
 import { StartArea } from './StartArea'
 import { Taomate } from './Taomate'
 
@@ -27,7 +28,8 @@ export function Panel(props: { store: Store; s: State; app: AppState; source: Op
               { value: 'upscale', title: 'Upscale', icon: ImageUpscale, text: 'Everything bigger and sharper.' },
               { value: 'objects', title: 'Refine objects', icon: SquareDashed, text: 'Redraws only what is in your boxes.' },
               { value: 'hdr', title: 'HDR', icon: SunMedium, badge: 'Experimental', text: 'Turns a normal video into HDR10.', off: hdrProblem(info) },
-              { value: 'taomate', title: 'TaoMate', icon: UserRoundSearch, badge: 'Experimental', text: 'Takes real detail from photos of the person. Drawn by MiniMax H3.', off: taomateProblem(info) }
+              { value: 'taomate', title: 'TaoMate', icon: UserRoundSearch, badge: 'Experimental', text: 'Takes real detail from photos of the person. Drawn by MiniMax H3.', off: taomateProblem(info) },
+              { value: 'skin', title: 'Real skin', icon: ScanFace, text: 'Pores and fine skin from scans of real people, on the faces only. Does not use the graphics card.', off: skinProblem(info) }
             ]}
           />
         </section>
@@ -75,13 +77,14 @@ export function Panel(props: { store: Store; s: State; app: AppState; source: Op
             <Options<How>
               label="What you get" labelledBy="vu-how-h" value={project.how} onPick={(how) => store.choose({ how })}
               options={[
-                { value: 'one', title: 'One video', icon: FileVideo, text: project.mode === 'objects' ? 'Left-out shots stay as they are.' : 'Left-out shots are only enlarged.' },
+                { value: 'one', title: 'One video', icon: FileVideo, text: project.mode === 'objects' || project.mode === 'skin' ? 'Left-out shots stay as they are.' : 'Left-out shots are only enlarged.' },
                 { value: 'apart', title: 'Each shot as its own file', icon: Files, text: 'Left-out shots are not saved.' }
               ]}
             />
           </section>
         )}
-        {usesBoxes(project.mode) ? (
+        {(project.mode === 'skin' || takesSkin(project.mode)) && <RealSkin store={store} source={source} project={project} looking={s.skinLook} />}
+        {project.mode === 'skin' ? null : usesBoxes(project.mode) ? (
           <Boxes store={store} source={source} project={project} shots={shots} boxId={s.boxId} adding={s.adding} />
         ) : project.mode === 'taomate' ? (
           <Taomate store={store} project={project} shots={shots} />

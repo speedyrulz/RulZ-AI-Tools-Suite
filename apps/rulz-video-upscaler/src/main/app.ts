@@ -292,6 +292,7 @@ export class App {
       saveProject: call((project) => this.sources.save(project)),
       findCuts: call(() => this.sources.findCuts()),
       thumbs: call((frames, width) => this.sources.thumbs(frames, width)),
+      skinShot: call((request) => this.sources.skinShot(request)),
       pickPhoto: call(async () => {
         const path = await system.pickFile('Choose a photo', [{ name: 'Pictures', extensions: PHOTO_TYPES }])
         return path ? this.photos.add(path) : null

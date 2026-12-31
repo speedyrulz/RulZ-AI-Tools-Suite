@@ -15,7 +15,8 @@ export const LINKS: Record<LinkId, string> = {
   'h3-licence': 'https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/12253298adb81e36757eabebb81d2ba1c0cc70cc/LICENSE',
   'h3-permission': 'https://platform.minimax.io/h3-license',
   'h3-report': 'https://github.com/speedyrulz/RulZ-AI-Tools-Suite/issues',
-  taomate: 'https://huggingface.co/TaoLiveAIGC/TaoMate-RefVSR'
+  taomate: 'https://huggingface.co/TaoLiveAIGC/TaoMate-RefVSR',
+  skins: 'https://huggingface.co/datasets/digitalrealitylab/HSRD-100'
 }
 
 export interface TrustedPage {

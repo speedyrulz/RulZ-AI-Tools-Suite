@@ -8,7 +8,7 @@ family.
 move slowly came out a little crisper than with plain enlarging. The gain is modest, and the real Full HD version of that clip still
 looked clearly better. Small faces that move fast gained nothing: the model redraws them wrong, so the app keeps your clip there and
 they are only enlarged. TaoMate was tried on two close-ups of faces, on an RTX 4060 Ti and an RTX 5070 Ti: hair, eyes and skin came out clearly sharper and the
-people stayed themselves, but some skin marks were made up. HDR, 2K and still pictures were not tried on a card yet.
+people stayed themselves, but some skin marks were made up. Real skin was tried on real close-ups of two people. HDR, 2K and still pictures were not tried on a card yet.
 
 **[Download](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/releases)** (or install it from the [RulZ AI Tools Suite](https://github.com/speedyrulz/RulZ-AI-Tools-Suite) launcher, under **Video**) · **[Wiki](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Video-Upscaler)**
 
@@ -67,7 +67,7 @@ You can also name one more folder with models. The app only reads it.
 
 ## What it does
 
-### Four things to choose from
+### Five things to choose from
 
 - **Upscale:** the whole picture is redrawn with finer detail, and boxes get extra care.
 - **Refine objects:** only what is inside your boxes is redrawn. The rest of the picture and its size stay as they are.
@@ -75,6 +75,8 @@ You can also name one more folder with models. The app only reads it.
   file of it: boxes, shots and the choice between Fast and Full do not count here.
 - **TaoMate (experimental):** redraws a video with real detail taken from photos of the people in it. It draws with **MiniMax H3**
   and has [rules of its own](#taomate).
+- **Real skin:** lays the pores and fine skin of real, scanned people on the faces of a video or a picture. Nothing else changes, and
+  nothing is drawn by an AI. See [Real skin](#real-skin).
 
 ### Size and speed
 
@@ -138,6 +140,32 @@ The first TaoMate render downloads its models, about 42 GB. It needs none of the
 each shot took about 6 minutes on an RTX 4060 Ti and 3 on an RTX 5070 Ti. About 5 GB of the card and 32 to 47 GB of main memory were in use. Hair, eyes and skin were clearly sharper
 than with plain enlarging, and both people were easy to recognize. The skin is not exactly the real one: small marks are made up, and
 more of them without a photo.
+
+### Real skin
+
+Faces in AI videos and enlarged clips are often as smooth as wax. Real skin follows each face through its shot and lays the scanned skin
+of a real person on it, in the light of the picture. The face stays the same person: its shape, eyes and lips are not redrawn.
+
+![The same face before, with Real skin as it starts, and with strong pores](docs/screenshots/04-real-skin.jpg)
+
+<sub>Left: a picture from the open film Tears of Steel ((CC) Blender Foundation, mango.blender.org, CC BY 3.0). Middle: Real skin as it
+starts. Right: the skin of another person with the pores at 100%. Skin from HSRD-100 (CC BY 4.0).</sub>
+
+- **Two ways to use it:** choose **Real skin** to change only the faces of a file and keep its size, also of a finished result opened as a
+  source. Or switch on **Real skin on faces** with Upscale, Refine objects or TaoMate, and it is laid on after the render.
+- **Look at it on a face** shows the face in the current frame, before and after with a line between. With several faces you can go from one
+  to the next. With Upscale it shows your clip enlarged, because the render comes first.
+- **Whose skin:** ten people between 21 and 64. Then set the pores and their size, how crisp the clip's own skin gets, fine lines, freckles
+  and shine. **Another pattern** lays pores and freckles in other places.
+- It does not use the graphics card and downloads no model, but the engine has to be set up. On four processor cores it took a bit over
+  half a second per frame for a close-up at 1920 x 800, most of it for faces that fill the picture.
+- A shot is followed once. Another skin or another slider starts from there and is quicker.
+- **Limits:** a face needs to be about 90 pixels high in the finished picture and must not be turned fully to the side. Up to 8 faces at a time get it, the largest ones,
+  and all the same skin. Dark skin,
+  full beards and glasses were hardly tried. HDR videos can only get it together with Upscale or Refine objects, and the
+  result has normal colors.
+- When you publish the result, name the scans: "Skin from HSRD-100 by Digital Reality Lab, CC BY 4.0". The app writes this into the file's
+  comment too. The people who were scanned agreed to it, and their data must not be used to identify anyone.
 
 ### Boxes
 
@@ -242,13 +270,14 @@ In the comparison:
 - Small faces that move fast do not get better, see [Stay true to the clip](#stay-true-to-the-clip).
 
 - TaoMate is experimental and for videos only.
+- Real skin gives every face the same skin, and does not find a face that is small or turned fully to the side.
 
 Some parts of the original program were left out on purpose:
 
 | Left out | Why |
 | --- | --- |
 | DLSS and Neural DLSS | Their helper program contains code by NVIDIA with its own notice, logo and approval rules |
-| Real skin and Fast HDR | They are separate finishing steps, not part of the upscaler. They can follow later |
+| Fast HDR | It is a separate finishing step, not part of the upscaler. It can follow later |
 | Words for each part of the picture grid | Boxes do the same job more directly |
 
 ## Licenses in plain words
@@ -268,6 +297,8 @@ This is a summary, not legal advice. The license texts are what counts.
   [MiniMax H3 Community License](https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE), and TaoMate's own files add that they
   are for academic research and demonstration only. See [TaoMate](#taomate) for who may use them. A copy of the license, with its list of
   forbidden uses, is in [licenses/MiniMax-H3-LICENSE.txt](licenses/MiniMax-H3-LICENSE.txt) and is installed with the app.
+- **The skins of Real skin** come from HSRD-100 by Digital Reality Lab, under
+  [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). You may use them for anything, also commercially, as long as you name them.
 
 ## Credits
 
@@ -279,6 +310,9 @@ This is a summary, not legal advice. The license texts are what counts.
 - The models are [LTX-2.5](https://huggingface.co/Lightricks/LTX-2.5) by Lightricks and, for TaoMate only,
   [MiniMax H3](https://huggingface.co/MiniMaxAI/MiniMax-H3) by MiniMax with
   [TaoMate-RefVSR](https://huggingface.co/TaoLiveAIGC/TaoMate-RefVSR) by TaoLiveAIGC.
+- The skins are made from [HSRD-100: 100 High-Quality 3D Human Scans Dataset](https://huggingface.co/datasets/digitalrealitylab/HSRD-100) by
+  Digital Reality Lab (CC BY 4.0), and faces are followed with [MediaPipe](https://ai.google.dev/edge/mediapipe/solutions/vision/face_landmarker) by
+  Google (Apache License 2.0). Both come with the app.
 
 The full notices are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), which is installed with the app.
 

@@ -230,3 +230,33 @@ export async function clip(width: number, coarse: boolean): Promise<string | nul
   const file = [header, el(0x18538067, info, tracks, index, ...clusters.map((c) => c.data))]
   return URL.createObjectURL(new Blob(file as BlobPart[], { type: 'video/webm' }))
 }
+
+/** A drawn face, with dots for pores when it has its skin on. */
+export function portrait(who: number, skin: boolean): string {
+  const canvas = document.createElement('canvas')
+  canvas.width = 1080
+  canvas.height = 720
+  const g = canvas.getContext('2d') as CanvasRenderingContext2D
+  g.fillStyle = token('tint-teal-bg')
+  g.fillRect(0, 0, 1080, 720)
+  g.fillStyle = token(who ? 'tint-amber-fg' : 'tint-orange-fg')
+  g.beginPath()
+  g.ellipse(540, 370, 220, 290, 0, 0, 7)
+  g.fill()
+  g.fillStyle = token('tint-neutral-bg')
+  if (skin) {
+    g.globalAlpha = 0.35
+    for (let i = 0; i < 2600; i++) {
+      const [a, r] = [i * 2.4, Math.sqrt(i / 2600) * 0.97]
+      g.fillRect(540 + Math.cos(a) * 220 * r, 370 + Math.sin(a) * 290 * r, 3, 3)
+    }
+    g.globalAlpha = 1
+  }
+  for (const x of [455, 625]) {
+    g.beginPath()
+    g.ellipse(x, 320, 34, 17, 0, 0, 7)
+    g.fill()
+  }
+  g.fillRect(480, 510, 120, 14)
+  return canvas.toDataURL()
+}

@@ -3,13 +3,13 @@
 import { promises as fs } from 'node:fs'
 import { basename, extname } from 'node:path'
 import { cleanCuts, clockOf, retime } from '@shared/geometry'
-import type { OpenSource, Photo, Project, SourceInfo } from '@shared/types'
+import type { OpenSource, Photo, Project, SkinShot, SourceInfo } from '@shared/types'
 import type { EngineControl } from './engine/control'
 import { EngineEnded, fileProblem, UserError } from './errors'
 import { isFile, isFullPath, isRecord } from './files'
 import type { MediaFiles } from './media'
 import type { Photos } from './photos'
-import { cleanProject, withoutLone, type Projects } from './projects'
+import { cleanProject, cleanSkin, skinFields, withoutLone, type Projects } from './projects'
 import type { AppStore } from './store'
 
 export const VIDEO_TYPES = ['mp4', 'mov', 'mkv', 'webm', 'avi', 'm4v', 'wmv', 'mpg', 'mpeg', 'ts', 'm2ts', 'gif']
@@ -219,6 +219,31 @@ export class Sources {
     if (looking) return
     this.set({ looking: true, project: { ...project, cuts: null, skipped: [] }, revision: ++this.revision })
     void this.lookForCuts(this.turn, info)
+  }
+
+  /** One picture close to a face, before and after Real skin. */
+  async skinShot(given: unknown): Promise<SkinShot> {
+    const { info } = this.mustBeOpen()
+    const turn = this.turn
+    const v = isRecord(given) ? given : {}
+    const frame = (n: unknown): n is number => Number.isInteger(n) && (n as number) >= 0 && (n as number) <= info.frames
+    const pair = (p: unknown): p is [number, number] => Array.isArray(p) && p.length === 2 && p.every(isNumber)
+    if (!frame(v.frame) || !pair(v.shot) || !v.shot.every(frame) || v.shot[1] <= v.shot[0]) throw new UserError('This frame is not in the video.')
+    if (!isNumber(v.width) || v.width < 16 || v.width > 16_384) throw new UserError('This size is not possible.')
+    const wish = { path: info.path, frame: v.frame, shot: v.shot, skin: skinFields(cleanSkin(v.skin)), width: Math.round(v.width), face: pair(v.face) ? v.face : null }
+    const ask = (): Promise<unknown> => this.d.engine.ask('skin', wish, 5 * 60_000)
+    // Stopping a render can end the engine under this. Asking once more starts it again.
+    const answer = await ask().catch((e: unknown) => {
+      if (turn !== this.turn || !(e instanceof EngineEnded)) throw e
+      return ask()
+    })
+    if (turn !== this.turn) throw new UserError('Another file was opened.')
+    const url = (file: unknown): string | null => (isFullPath(file) ? this.d.media.add(file, GROUP, true) : null)
+    const made = isRecord(answer) ? answer : {}
+    const [before, after] = [url(made.before), url(made.after)]
+    if (!before || !after || !isNumber(made.width) || !isNumber(made.height)) throw new UserError('The picture could not be made. The log on the Engine page says more.')
+    const faces = (Array.isArray(made.faces) ? made.faces : []).flatMap((f): [number, number][] => (isRecord(f) && isNumber(f.x) && isNumber(f.y) ? [[f.x, f.y]] : []))
+    return { before, after, width: made.width, height: made.height, faces, face: isNumber(made.face) ? made.face : 0 }
   }
 
   async thumbs(frames: unknown, width: unknown): Promise<(string | null)[]> {

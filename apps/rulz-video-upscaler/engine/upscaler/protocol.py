@@ -7,7 +7,7 @@ import threading
 import traceback
 from concurrent.futures import ThreadPoolExecutor
 
-from . import media
+from . import media, skin
 from .errors import Busy, Stopped, UserError, sentence
 from .job import Job
 
@@ -25,12 +25,13 @@ class Service:
         self.out_lock = threading.Lock()
         self.heavy = queue.Queue()
         self.side, self.pictures, self.long = (ThreadPoolExecutor(size, thread_name_prefix=name) for name, size in (("open", 2), ("thumbs", 1), ("look", 2)))
+        self.faces = ThreadPoolExecutor(1, thread_name_prefix="skin")
         self.looks = []  # the commands for cuts and previews that are not answered yet
         self.job = None
         wangp.on_change = self.tell_engine
         self.quick = {"open": (self.side, lambda c: self.work.describe(self.text(c, "path"))), "usage": (self.side, lambda c: {"bytes": self.work.usage()}),
                       "thumbs": (self.pictures, lambda c: {"files": self.work.thumbs(self.text(c, "path"), self.numbers(c, "frames"), self.number(c, "width"))}),
-                      "cuts": (self.long, self.cuts), "preview": (self.long, self.preview)}
+                      "cuts": (self.long, self.cuts), "preview": (self.long, self.preview), "skin": (self.faces, self.skin)}
         self.slow = {"warm": lambda c: {"version": self.wangp.load()}, "models": self.models, "release": lambda c: {"held": self.wangp.release()},
                      "clear": lambda c: {"bytes": self.work.clear()}}
 
@@ -104,6 +105,14 @@ class Service:
 
     def preview(self, command):
         return {"file": self.looking(command, self.work.preview)}
+
+    def skin(self, command):
+        start, end = (max(int(number), 0) for number in self.numbers(command, "shot")[:2])
+        face = command.get("face")
+        if face is not None:
+            face = [float(number) for number in self.numbers(command, "face")[:2]]
+        return self.work.skin(self.text(command, "path"), max(int(self.number(command, "frame")), 0), (start, max(end, start + 1)),
+                              skin.read(command.get("skin")), self.number(command, "width"), face)
 
     def forget(self, command):
         for look in [*self.looks]:

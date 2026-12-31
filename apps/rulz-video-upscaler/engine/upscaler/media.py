@@ -8,9 +8,12 @@ import dataclasses
 import os
 import re
 import shutil
+import struct
 import subprocess
 import threading
+import zlib
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from fractions import Fraction
 from os import remove, replace  # taken before wangp.protect() puts its guard up: results may go into a folder it only reads
 from pathlib import Path
@@ -24,6 +27,7 @@ from .timing import rate
 
 IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff")
 VIDEO_EXTENSIONS = (".mp4", ".m4v", ".mov", ".mkv", ".webm", ".avi", ".mpg", ".mpeg", ".ts", ".m2ts", ".wmv", ".flv", ".gif")
+COUNTED = (".avi", ".mts", ".vob", ".ts", ".m2ts", ".mpg", ".mpeg")  # kinds where a jump to a time can end at a frame beside it
 PIECES = (".ts", ".m2ts", ".mpg", ".mpeg")  # kinds that can be stuck together, each piece with a clock of its own
 LEAP = 10.0  # seconds: ffmpeg takes a longer gap between two pictures of these for a new clock too
 EXACT = "flags=bicubic+accurate_rnd+full_chroma_int+full_chroma_inp"
@@ -419,12 +423,16 @@ def read_image(path):
     return image
 
 
-def save_image(image, path):
-    """Written beside its place first, so a half file is never taken for a finished one."""
+def save_image(image, path, comment=None):
+    """Written beside its place first, so a half file is never taken for a finished one. comment: a note in a PNG."""
     path = Path(path)
     ok, data = cv2.imencode(path.suffix, image, [cv2.IMWRITE_JPEG_QUALITY, 88] if path.suffix == ".jpg" else [])
     if not ok:
         raise UserError(f"Could not write {path.name}.")
+    data = data.tobytes()
+    if comment:
+        note = b"tEXtComment\0" + comment.encode("latin-1", "replace")
+        data = data[:33] + struct.pack(">I", len(note) - 4) + note + struct.pack(">I", zlib.crc32(note)) + data[33:]  # after the 33 bytes every PNG starts with
     path.parent.mkdir(parents=True, exist_ok=True)
     part = path.with_name(f"{path.stem}.part{path.suffix}")
     try:
@@ -439,13 +447,15 @@ def save_image(image, path):
 
 # ---- frames in and out ----
 
-def _read(clip, before=(), count=None, clock=""):
-    """Its pictures as ffmpeg gives them, whole ones and with exact colours."""
-    size = clip.width * clip.height * 3
+def _read(clip, before=(), count=None, clock="", last=None, shape=None):
+    """Its pictures as ffmpeg gives them, whole ones and with exact colours. last: another last step than the one to BGR, whose
+    pictures have this shape."""
+    shape = shape or (clip.height, clip.width, 3)
+    size = int(np.prod(shape))
     chain = [WHOLE_PICTURES] if clip.interlaced else []
     chain += [clock] if clock else []
     chain += [FROM_HDR] if clip.hdr else []
-    chain.append(f"scale={clip.width}:{clip.height}:in_color_matrix=bt601:out_range=pc:{EXACT},format=bgr24")
+    chain.append(last or f"scale={clip.width}:{clip.height}:in_color_matrix=bt601:out_range=pc:{EXACT},format=bgr24")
     reader = start([*before, "-nostdin", "-i", clip.path, "-map", "0:v:0", "-fps_mode", "passthrough",
                     *(["-frames:v", str(count)] if count else []), "-vf", ",".join(chain), "-f", "rawvideo", "-"],
                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=size)
@@ -454,7 +464,7 @@ def _read(clip, before=(), count=None, clock=""):
             data = reader.stdout.read(size)
             if len(data) < size:
                 break
-            yield np.frombuffer(data, np.uint8).reshape(clip.height, clip.width, 3)
+            yield np.frombuffer(data, np.uint8).reshape(shape)
     finally:
         reader.stdout.close()
         reader.kill()
@@ -462,14 +472,14 @@ def _read(clip, before=(), count=None, clock=""):
         ended(reader)
 
 
-def picture_at(clip, frame):
+def picture_at(clip, frame, last=None, shape=None):
     """One picture of a video, by its number, without reading all that comes before: the last one shown before the middle of
     that frame's time."""
     end = clip.start + (frame + 0.502) / clip.fps  # a bit more than the middle: ffmpeg rounds it, and an AVI knows whole frames only
     for back in (max(2 / clip.fps, 0.25), 3.0, 10.0, end):  # a picture can stand still for long, and TS files are entered late
         begin = max(end - back, 0.0)
         picture = None
-        for picture in _read(clip, ["-copyts", *(["-ss", f"{begin:.6f}"] if begin else [])], clock=f"trim=end={end + clip.zero:.6f}"):
+        for picture in _read(clip, ["-copyts", *(["-ss", f"{begin:.6f}"] if begin else [])], clock=f"trim=end={end + clip.zero:.6f}", last=last, shape=shape):
             pass
         if picture is not None or not begin or frame >= clip.frames:
             return picture
@@ -496,6 +506,63 @@ def frames_of(clip, count=None):
             yield last if ending is None else ending
 
 
+def finds_frames(clip):
+    """Whether a start inside this video finds its frame at once. In the others all frames before it are counted."""
+    return clip.steady and os.path.splitext(clip.path)[1].lower() not in COUNTED
+
+
+def _some(clip, start, count, last, shape):
+    """`count` pictures from frame `start` on, in another form. The last one stays when the file has fewer."""
+    before, clock = [], [] if clip.steady else [f"setpts=PTS-STARTPTS,fps={rate(clip.fps)}"]
+    if start and finds_frames(clip):
+        before = ["-ss", f"{max(clip.start + (start - 0.5) / clip.fps, 0):.6f}"]
+    elif start:  # such a file is entered late, or its frames are not where they should be: count them
+        clock.append(f"trim=start_frame={start},setpts=PTS-STARTPTS")
+    seen, picture = 0, None
+    pictures = _read(clip, before, count, ",".join(clock), last, shape)
+    try:
+        for picture in pictures:
+            seen += 1
+            yield picture
+    finally:
+        pictures.close()
+    if picture is None:
+        raise UserError(f"Could not read {os.path.basename(clip.path)}. It may be damaged, or shorter than it says.")
+    for _ in range(count - seen):
+        yield picture
+
+
+MATRICES = {1: "bt709", 4: "fcc", 7: "smpte240m", 9: "bt2020", 10: "bt2020"}  # the others are BT.601
+
+
+def small_frames(clip, width, height, start, count, tags=None):
+    """Some pictures as RGB at another size, softened properly when they get smaller. tags: what the file's numbers mean, when
+    the file itself does not say it."""
+    return _some(clip, start, count, _small(width, height, tags or clip.tags), (height, width, 3))
+
+
+def _small(width, height, tags):
+    return f"scale={width}:{height}:in_color_matrix={MATRICES.get(tags[0], 'bt601')}:out_range=pc:flags=area+accurate_rnd+full_chroma_int+full_chroma_inp,format=rgb24"
+
+
+def few_frames(clip, start, count):
+    """A handful of pictures as RGB, at once. Where frames have to be counted, each is looked up by its time instead."""
+    if finds_frames(clip) or start < 100:
+        return list(small_frames(clip, clip.width, clip.height, start, count))
+    with ThreadPoolExecutor(4) as pool:
+        found = list(pool.map(lambda frame: picture_at(clip, frame, _small(clip.width, clip.height, clip.tags), (clip.height, clip.width, 3)), range(start, start + count)))
+    there = [picture for picture in found if picture is not None]
+    if not there:
+        raise UserError(f"Could not read {os.path.basename(clip.path)}. It may be damaged, or shorter than it says.")
+    return [there[0] if picture is None else picture for picture in found]
+
+
+def yuv_frames(clip, start, count):
+    """Some pictures as they are in the file: one block with the light on top and the two colours, a quarter each, below."""
+    return _some(clip, start, count, f"scale={clip.width}:{clip.height}:in_color_matrix=bt601:out_color_matrix=bt601:out_range=tv:{EXACT},format=yuv420p",
+                 (clip.height * 3 // 2, clip.width))
+
+
 def resize(image, width, height):
     if image.shape[1] == width and image.shape[0] == height:
         return image
@@ -507,15 +574,16 @@ WRITTEN = (6, 2, 2)  # the colour note of what Writer makes: BT.601 numbers, the
 
 
 class Writer:
-    """Pictures in, an H.264 file without sound out. The file gets its name only when it is complete."""
+    """Pictures in, an H.264 file without sound out. The file gets its name only when it is complete. yuv: the pictures are
+    those of `yuv_frames`, and their numbers go into the file as they are."""
 
-    def __init__(self, target, width, height, fps, crf=10, preset="medium"):
+    def __init__(self, target, width, height, fps, crf=10, preset="medium", yuv=False):
         self.target, self.part = str(target), f"{os.path.splitext(str(target))[0]}.part.mp4"
         os.makedirs(os.path.dirname(self.target), exist_ok=True)
-        self.shape = (height, width, 3)
+        self.shape = (height * 3 // 2, width) if yuv else (height, width, 3)
         self.count = 0
-        self.process = start(["-nostats", "-y", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{width}x{height}", "-r", rate(fps), "-i", "-",
-                              "-vf", TO_YUV, "-c:v", "libx264", "-crf", str(crf), "-preset", preset, "-pix_fmt", "yuv420p",
+        self.process = start(["-nostats", "-y", "-f", "rawvideo", "-pix_fmt", "yuv420p" if yuv else "bgr24", "-s", f"{width}x{height}", "-r", rate(fps), "-i", "-",
+                              *([] if yuv else ["-vf", TO_YUV]), "-c:v", "libx264", "-crf", str(crf), "-preset", preset, "-pix_fmt", "yuv420p",
                               "-bsf:v", f"h264_metadata=matrix_coefficients={WRITTEN[0]}", self.part],
                              stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         self.said = b""
@@ -580,12 +648,13 @@ class Writer:
 IN_MP4 = ("aac", "mp3", "ac3", "eac3", "alac")  # sound that goes into an MP4 as it is and that Windows plays there
 
 
-def seal(video, target, source, fps, tags=None, sound=True, start=0.0, sound_from=None, seconds=None, made_at=None, tell=lambda text: None, drawn_by="LTX-2.5"):
+def seal(video, target, source, fps, tags=None, sound=True, start=0.0, sound_from=None, seconds=None, made_at=None, tell=lambda text: None, drawn_by="LTX-2.5",
+         comment=None):
     """The last step: the finished pictures (not encoded again) with the sound of the original, the original's frame rate and
     the right colour note. start: when the first picture is shown, counted from the start of the source, so that a sound that
     starts earlier or later stays in its place. sound_from, seconds: only that part of the sound. made_at: the frame rate the
     pictures were saved at, when it is not the original's. tell: hears a sentence when sound had to be left out or got fewer channels.
-    drawn_by: the model, named in the file's own note. WanGP's notes, with folder names in them, are left out."""
+    drawn_by: the model, named in the file's own note. comment: another note than that. WanGP's notes, with folder names in them, are left out."""
     target = str(target)
     part = f"{os.path.splitext(target)[0]}.part.mp4"
     os.makedirs(os.path.dirname(target), exist_ok=True)
@@ -598,7 +667,7 @@ def seal(video, target, source, fps, tags=None, sound=True, start=0.0, sound_fro
                      f":duration=DURATION*{times}")
         start /= slower  # the clock above slows this down as well
     base = ["-copyts", "-itsoffset", f"{start:.6f}", "-i", str(video)]
-    note = ["-map_metadata", "-1", "-map_chapters", "-1", "-metadata", f"comment=Upscaled with AI (RulZ Video Upscaler, WanGP, {drawn_by})",
+    note = ["-map_metadata", "-1", "-map_chapters", "-1", "-metadata", f"comment={comment or f'Upscaled with AI (RulZ Video Upscaler, WanGP, {drawn_by})'}",
             "-movflags", "+faststart"]
     if tags:
         steps.append(f"h264_metadata=matrix_coefficients={tags[0]}:colour_primaries={tags[1]}:transfer_characteristics={tags[2]}"

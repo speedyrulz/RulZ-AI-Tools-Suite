@@ -1,11 +1,11 @@
 // An in-memory stand-in for main, for working on the window in a plain browser. ?scene= picks what it starts with, ?theme= the
 // theme. Loaded only when there is no real `window.upscaler`.
-import { H3_LICENCE, LICENCES, NO_TAOMATE, type Answer, type Api, type AppState, type Box, type Job, type OpenSource, type Project, type Result, type SourceInfo } from '@shared/types'
+import { H3_LICENCE, LICENCES, NO_SKIN, NO_TAOMATE, type Answer, type Api, type AppState, type Box, type Job, type OpenSource, type Project, type Result, type SourceInfo } from '@shared/types'
 import { clockOf } from '@shared/geometry'
 import type { Store } from '../store'
-import { clip, DEMO, picture } from './demo'
+import { clip, DEMO, picture, portrait } from './demo'
 
-export const SCENES = ['empty', 'no-engine', 'broken', 'installing', 'engine', 'own', 'open', 'looking', 'boxes', 'hdr', 'taomate', 'running', 'downloading', 'stopping', 'done', 'error', 'results', 'results-empty', 'compare', 'compare-picture', 'picture'] as const
+export const SCENES = ['empty', 'no-engine', 'broken', 'installing', 'engine', 'own', 'open', 'looking', 'boxes', 'hdr', 'taomate', 'skin', 'skin-look', 'skin-none', 'running', 'downloading', 'stopping', 'done', 'error', 'results', 'results-empty', 'compare', 'compare-picture', 'picture'] as const
 type Scene = (typeof SCENES)[number]
 
 const GB = 1e9
@@ -22,7 +22,7 @@ const still: SourceInfo = { ...video, path: 'C:\\Pictures\\shop.png', name: 'sho
 const boat: Box = { id: 'b1', name: 'Boat', text: 'An orange fishing boat with a white cabin', photo: null, size: 0.24, trust: 1, moves: true, keys: { '0': [205, 500], '30': [482, 500], '59': [752, 500] } }
 const sign: Box = { id: 'b2', name: 'Shop sign', text: 'A round green sign with the word OPEN', photo: null, size: 0.3, trust: 0.8, moves: false, keys: { '60': [930, 210] } }
 
-const project = (info: SourceInfo, patch: Partial<Project> = {}): Project => ({ stamp: info.stamp, clock: clockOf(info), mode: 'upscale', speed: 'fast', size: 'fullhd', how: 'one', faithful: true, cuts: info.kind === 'video' ? DEMO.cuts : [0], skipped: [], boxes: [], taomate: NO_TAOMATE, ...patch })
+const project = (info: SourceInfo, patch: Partial<Project> = {}): Project => ({ stamp: info.stamp, clock: clockOf(info), mode: 'upscale', speed: 'fast', size: 'fullhd', how: 'one', faithful: true, cuts: info.kind === 'video' ? DEMO.cuts : [0], skipped: [], boxes: [], taomate: NO_TAOMATE, skin: NO_SKIN, ...patch })
 
 const job = (patch: Partial<Job> = {}): Job => ({
   id: 'j1', state: 'running', stage: 'The whole picture', detail: 'Drawing detail, step 3 of 8', progress: 0.42, elapsed: 130, left: 178, part: { n: 1, of: 3 }, shot: { n: 1, of: 2 },
@@ -33,7 +33,7 @@ export async function makeFakeApi(): Promise<Api> {
   document.documentElement.dataset.theme = theme
   const isPicture = scene === 'picture' || scene === 'compare-picture'
   // Drawing the demo clips takes some seconds, so a scene makes only those it shows. Without a second one the first stands in.
-  const withFile = ['open', 'boxes', 'running', 'downloading', 'stopping', 'done', 'error', 'looking', 'hdr', 'taomate'].includes(scene)
+  const withFile = ['open', 'boxes', 'running', 'downloading', 'stopping', 'done', 'error', 'looking', 'hdr', 'taomate', 'skin', 'skin-look', 'skin-none'].includes(scene)
   const compares = ['results', 'compare', 'boxes', 'done'].includes(scene)
   let before = isPicture ? picture(80, 640, true) : withFile || compares ? await clip(640, true) : ''
   const after = isPicture ? picture(80, 1920, false) : compares ? await clip(1280, false) : before
@@ -42,7 +42,7 @@ export async function makeFakeApi(): Promise<Api> {
     { name: 'Shot 2: Shop sign', width: 0.3, points: [[0.42, 0.727, 0.29], [0.75, 0.727, 0.29]] as [number, number, number][] }
   ]
   const result = (n: number, patch: Partial<Result> = {}): Result => ({
-    id: `r${n}`, name: `harbor-and-shop_fullhd${n > 1 ? `_${n}` : ''}.mp4`, kind: 'video', mode: 'upscale', speed: 'fast', size: 'fullhd', width: 1920, height: 1088, hdr: false, faithful: true, fps: DEMO.fps,
+    id: `r${n}`, name: `harbor-and-shop_fullhd${n > 1 ? `_${n}` : ''}.mp4`, kind: 'video', mode: 'upscale', speed: 'fast', size: 'fullhd', width: 1920, height: 1088, hdr: false, faithful: true, skin: false, fps: DEMO.fps,
     created: Date.UTC(2026, 11, 30, 14, 5) - n * 7_300_000, seconds: 318 + n * 95, files: [{ name: `harbor-and-shop_fullhd${n > 1 ? `_${n}` : ''}.mp4`, path: 'C:\\Videos\\RulZ Video Upscaler\\a.mp4', url: after, exists: true }],
     before: { name: video.name, url: before, exists: true }, spots, thumb: picture([20, 80, 125][n % 3] ?? 80, 480, false), note: null, ...patch
   })
@@ -52,7 +52,8 @@ export async function makeFakeApi(): Promise<Api> {
     result(3, { name: 'harbor-and-shop_shot-1.mp4', files: [1, 2, 3].map((i) => ({ name: `harbor-and-shop_shot-${i}.mp4`, path: 'C:\\a.mp4', url: after, exists: true })) }),
     result(4, { name: 'shop_2k.png', kind: 'image', width: 2048, height: 1152, size: '2k', thumb: picture(80, 480, false), files: [{ name: 'shop_2k.png', path: 'C:\\a.png', url: picture(80, 1920, false), exists: true }], before: { name: still.name, url: picture(80, 640, true), exists: true }, spots: [] }),
     result(5, { name: 'balloons_hdr.mp4', mode: 'hdr', hdr: true, files: [{ name: 'balloons_hdr.mp4', path: 'C:\\a.mp4', url: null, exists: false }], thumb: null, spots: [] }),
-    result(6, { name: 'harbor-and-shop_fullhd_taomate.mp4', mode: 'taomate', height: 1080, spots: [] })
+    result(6, { name: 'harbor-and-shop_fullhd_taomate.mp4', mode: 'taomate', height: 1080, spots: [] }),
+    result(7, { name: 'harbor-and-shop_skin.mp4', mode: 'skin', skin: true, width: 1280, height: 720, spots: [] })
   ]
   const open = (info: SourceInfo, patch: Partial<Project> = {}): OpenSource => ({ info, url: before, preview: 'none', looking: false, project: project(info, patch), revision: 1 })
   const engineOff = ['no-engine', 'installing', 'broken'].includes(scene)
@@ -85,7 +86,7 @@ export async function makeFakeApi(): Promise<Api> {
     source:
       scene === 'picture' ? open(still, { boxes: [{ ...sign, keys: { '0': [930, 210] } }] })
         : scene === 'looking' ? { ...open(video, { cuts: null }), looking: true }
-          : withFile ? open(video, scene === 'open' ? {} : { boxes: [boat, sign], skipped: [108], mode: scene === 'hdr' || scene === 'taomate' ? scene : 'upscale', taomate: scene === 'taomate' ? { photos: [{ id: 't1', photo: { id: 'p1', name: 'sign-close-up.jpg', url: picture(80, 320, false) }, text: 'the shop sign', shot: 60 }], text: '', repaint: 0.65 } : NO_TAOMATE }) : null,
+          : withFile ? open(video, scene === 'open' ? {} : { boxes: [boat, sign], skipped: [108], mode: scene === 'hdr' || scene === 'taomate' || scene === 'skin' ? scene : 'upscale', skin: { ...NO_SKIN, on: scene.startsWith('skin') }, taomate: scene === 'taomate' ? { photos: [{ id: 't1', photo: { id: 'p1', name: 'sign-close-up.jpg', url: picture(80, 320, false) }, text: 'the shop sign', shot: 60 }], text: '', repaint: 0.65 } : NO_TAOMATE }) : null,
     job:
       scene === 'running' ? job()
         : scene === 'downloading' ? job({ state: 'running', stage: 'Getting the models', detail: 'Only this one time', progress: 0.03, left: null, part: null, shot: null, download: { name: 'ltx-2.5-22b-distilled-int8.safetensors', done: 7.92 * GB, total: 19.48 * GB, speed: 46e6 } })
@@ -168,6 +169,13 @@ export async function makeFakeApi(): Promise<Api> {
       return ok()
     },
     thumbs: (frames, width) => done(frames.map((f) => picture(f, width, true))),
+    skinShot: async ({ face }) => {
+      await new Promise((r) => setTimeout(r, 700))
+      if (scene === 'skin-none') return no('No face in this picture is big enough. Move to a moment where a face is closer.')
+      const faces: [number, number][] = [[0.3, 0.4], [0.7, 0.4]]
+      const at = face ? faces.findIndex(([x]) => x === face[0]) : 0
+      return done({ before: portrait(at, false), after: portrait(at, true), width: 1080, height: 720, faces, face: at })
+    },
     pickPhoto: () => done({ id: 'p1', name: 'sign-close-up.jpg', url: picture(80, 320, false) }),
     dropPhoto: (file) => done({ id: 'p2', name: file.name, url: picture(80, 320, false) }),
     start: () => (runJob(), ok()),
@@ -200,6 +208,7 @@ export async function makeFakeApi(): Promise<Api> {
 
 /** Puts the window where the scene is about. */
 export function showScene(store: Store): void {
+  if (scene === 'skin-look' || scene === 'skin-none') store.lookAtSkin(true)
   if (scene === 'results' || scene === 'results-empty') store.go('results')
   if (scene === 'compare' || scene === 'compare-picture') store.compare('r1')
   if (scene === 'engine' || scene === 'own' || (scene === 'installing' && params.get('page') === 'engine') || (scene === 'no-engine' && params.get('page') === 'engine')) store.go('engine')

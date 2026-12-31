@@ -59,7 +59,7 @@ async function render(job) {
     const out = join(job.output, `${basename(job.source, extname(job.source))}_${job.size}${image ? '.png' : '.mp4'}`)
     writeFileSync(out, 'result')
     const spots = job.boxes.map((b) => ({ name: b.name, width: b.size, points: [[0, 0.5, 0.5]] }))
-    tell({ state: 'done', progress: 1, elapsed: 90, result: { files: [out], before: job.source, kind: image ? 'image' : 'video', width: 1920, height: 1088, hdr: false, playable: true, spots, note: null } })
+    tell({ state: 'done', progress: 1, elapsed: 90, result: { files: [out], before: job.source, kind: image ? 'image' : 'video', width: 1920, height: 1088, hdr: false, playable: true, spots, skin: Boolean(job.skin), note: null } })
   }, 5)
   return { job: id }
 }
@@ -99,6 +99,11 @@ const commands = {
     return { cuts: [0, 120, 235], frames: how.counted ?? 240, ...how.clock }
   },
   thumbs: ({ frames, width }) => ({ files: frames.map((f) => (f === 13 ? null : file(`thumb-${f}-${width}.jpg`))) }),
+  skin({ frame, shot, skin, width, face }) {
+    if (frame === 13) throw new Error('No face in this picture is big enough.')
+    process.stderr.write(`skin ${JSON.stringify({ frame, shot, skin, width, face })}\n`)
+    return { before: file('before.png'), after: file(`after-${skin.who}.png`), width: 900, height: 600, faces: [{ x: 0.5, y: 0.4, width: 0.1, height: 0.2 }], face: 0, frame }
+  },
   async preview() {
     await wait(how.slow)
     return { file: file('preview.mp4') }

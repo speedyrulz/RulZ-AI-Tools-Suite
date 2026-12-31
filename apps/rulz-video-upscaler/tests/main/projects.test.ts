@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, truncateSyn
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { MAX_BOXES } from '@shared/geometry'
-import { NO_TAOMATE, type Photo, type Project, type SourceInfo } from '@shared/types'
+import { NO_SKIN, NO_TAOMATE, type Photo, type Project, type SourceInfo } from '@shared/types'
 import { startCommand } from '../../src/main/jobs'
 import { MediaFiles } from '../../src/main/media'
 import { Photos } from '../../src/main/photos'
@@ -19,7 +19,7 @@ const PNG = Buffer.from('89504e470d0a1a0a00', 'hex')
 
 describe('a project from the window', () => {
   it('stays as it is when it is fine', async () => {
-    const project = { stamp: 'a.mp4|5|1', clock, mode: 'objects', speed: 'full', size: '2k', how: 'apart', faithful: false, cuts: [0, 120], skipped: [120], boxes: [box], taomate: NO_TAOMATE }
+    const project = { stamp: 'a.mp4|5|1', clock, mode: 'objects', speed: 'full', size: '2k', how: 'apart', faithful: false, cuts: [0, 120], skipped: [120], boxes: [box], taomate: NO_TAOMATE, skin: NO_SKIN }
     expect(await cleanProject(project, info(), none)).toEqual(project)
   })
 
@@ -114,9 +114,33 @@ describe('what TaoMate is told', () => {
     const told = async (mode: string): Promise<Record<string, unknown>> => startCommand(info(), await cleanProject({ ...given, mode }, info(), find), 'out', (id) => `kept/${id}`)
     expect(await told('taomate')).toMatchObject({ mode: 'taomate', faithful: false, boxes: [], taomate: { photos: [{ photo: 'kept/a.png', text: 'Ana', shot: 120 }], text: 'She sings', repaint: 0.5 } })
     expect(await told('upscale')).not.toHaveProperty('taomate')
+    expect(await told('skin')).toMatchObject({ mode: 'skin', faithful: false, boxes: [] })
   })
   it('is not for a picture', async () => {
     expect((await cleanProject({ mode: 'taomate' }, info({ kind: 'image', frames: 1 }), find)).mode).toBe('upscale')
+  })
+})
+
+describe('Real skin', () => {
+  const wanted = { on: true, who: 'man-50', sharp: 0.5, strength: 1.2, pores: 0.8, lines: 0.1, freckles: 0, shine: 1.5, seed: 7 }
+  it('keeps only settings that make sense', async () => {
+    expect((await cleanProject({ skin: wanted }, info(), none)).skin).toEqual(wanted)
+    expect((await cleanProject({ skin: { on: 'yes', who: 'someone', strength: 9, sharp: -1, pores: NaN, seed: 1.7e9 } }, info(), none)).skin).toEqual({ ...NO_SKIN, strength: 2, sharp: 0, seed: 9999 })
+  })
+  it('goes to the engine by itself and after every render but HDR, when it is on', async () => {
+    const told = async (mode: string, on = true): Promise<unknown> => startCommand(info(), await cleanProject({ mode, skin: { ...wanted, on } }, info(), none), 'out', String).skin
+    const { on: _, ...sent } = wanted
+    for (const mode of ['upscale', 'objects', 'taomate', 'skin']) expect(await told(mode)).toEqual(sent)
+    expect(await told('hdr')).toBeUndefined()
+    expect(await told('upscale', false)).toBeUndefined()
+    expect(await told('skin', false)).toEqual(sent)
+  })
+  it('keeps its settings for the next file, but starts switched off', async () => {
+    const path = join(tempFolder(), 'projects.json')
+    await new Projects(path).save(await cleanProject({ skin: wanted }, info(), none))
+    const again = new Projects(path)
+    expect((await again.open(info(), none)).project.skin).toEqual(wanted)
+    expect((await again.open(info({ stamp: 'b' }), none)).project.skin).toEqual({ ...wanted, on: false })
   })
 })
 
@@ -127,7 +151,7 @@ describe('kept projects', () => {
     await new Projects(path).save(project)
     const again = new Projects(path)
     expect(await again.open(info(), none)).toEqual({ info: info(), project })
-    expect((await again.open(info({ stamp: 'b' }), none)).project).toEqual({ stamp: 'b', clock, mode: 'objects', speed: 'fast', size: '2k', how: 'one', faithful: true, cuts: null, skipped: [], boxes: [], taomate: NO_TAOMATE })
+    expect((await again.open(info({ stamp: 'b' }), none)).project).toEqual({ stamp: 'b', clock, mode: 'objects', speed: 'fast', size: '2k', how: 'one', faithful: true, cuts: null, skipped: [], boxes: [], taomate: NO_TAOMATE, skin: NO_SKIN })
   })
 
   it('are the last 200', async () => {

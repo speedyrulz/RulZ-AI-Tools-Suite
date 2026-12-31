@@ -44,6 +44,7 @@ def main():
     arguments = read_arguments(sys.argv[1:])
     line = own_the_line()
     faulthandler.enable()  # a crash inside a library leaves the place in the log
+    os.environ.setdefault("OPENBLAS_NUM_THREADS", "8")  # read when numpy or scipy is loaded, which can now happen before WanGP is
     from upscaler import media
     from upscaler.errors import UserError
     from upscaler.protocol import Service
