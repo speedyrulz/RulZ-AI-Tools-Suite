@@ -1008,6 +1008,7 @@ class SaladMarket:
             elif plan and look.group.get("replicas") == 0:
                 until = plan if rec["on"] else max(plan, seen + 3600)
             took = min(took, max(0.0, until + 120 - seen))
+        most = max(1, rec["on"], len(look.running))  # (two can run at once, and nobody knows since when or until when)
         coming = ("starting", "leaving", "moving", "stopping")
         between = took > 60 and (rec["busy"] or rec["starts"] and rec["state"] in coming)
         took = took if rec["on"] or look.running or between else 0.0
@@ -1019,7 +1020,7 @@ class SaladMarket:
             on=len(look.running),
             busy=bool(look.rows),
             ran=rec["ran"] + took,
-            spent=rec["spent"] + took * rec["rate"] / 3600 * max(1, len(look.running)),
+            spent=rec["spent"] + took * rec["rate"] / 3600 * most,
         )
 
     @staticmethod

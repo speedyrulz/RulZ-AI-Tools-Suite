@@ -190,6 +190,7 @@ class MoveWorld(tt.SaladWorld):
 
     def __init__(self, tmp_path, monkeypatch):
         self.talks, self.disks = [], {}  # (`disks`: the one of each machine and turn)
+        self.absent = set()  # files that the machine lists and does not send
         super().__init__(tmp_path)
         self.files = self.mgr.files = MoveFiles(self)
         monkeypatch.setattr(ss, "SaladRemote", RunRemote)
@@ -260,12 +261,15 @@ class MoveWorld(tt.SaladWorld):
                 raise SystemExit("the connection dropped")
             self.only_the_right_machine(box)
             for name in files:
+                if name in self.absent:
+                    continue
                 if name in self.broken:
                     raise SystemExit(f"{name} broke off")
                 (dest / name).parent.mkdir(parents=True, exist_ok=True)
                 (dest / name).write_bytes(box.out[name])
                 os.utime(dest / name, (box.times[name],) * 2)
                 self.fetched.append((box.node, name))
+            return [name for name in files if name in self.absent]
 
         def send(target, items, where, **kw):
             box = self.reached(target.conn)
@@ -785,6 +789,36 @@ def test_a_finished_run_whose_files_did_not_come_goes_on_from_its_state(w):
     second.finish()
     view = w.run_out(sid)
     assert view["state"] == "done" and same_here(w, sid, second) and w.cleared()
+
+
+def test_a_file_that_was_not_in_the_last_download_is_not_said_to_be_here(w):
+    """The machine lists it, and it is not in what it sends. (Only the next list or the comparison can tell whether it is gone.)"""
+    sid = w.trained()
+    w.absent = {"t1/t1.safetensors"}
+    w.m.finish()
+    w.until(lambda: w.step_of(sid) == "download")
+    w.pass_time(60)
+    assert not w.mgr.run_of(w.raw(sid)).get("pulled_final") and w.step_of(sid) == "download"
+    w.lose()
+    w.absent = set()
+    second = w.again(sid)
+    assert second.configs["t1"]["resume_state"] == "output/t1/state_000040"
+    second.finish()
+    view = w.run_out(sid)
+    assert view["state"] == "done" and same_here(w, sid, second) and w.cleared()
+
+
+def test_a_file_that_is_gone_from_the_machine_does_not_hold_up_the_end(w):
+    sid = w.trained()
+    first = w.m
+    first.write("t1/samples/gone.jpg", 5)
+    w.absent = {"t1/samples/gone.jpg"}
+    w.m.finish()
+    w.until(lambda: w.step_of(sid) == "download")
+    w.pass_time(60)
+    first.out.pop("t1/samples/gone.jpg")
+    view = w.run_out(sid)
+    assert view["state"] == "done" and same_here(w, sid, first) and w.cleared()
 
 
 def test_a_finished_run_without_a_state_does_not_begin_again(w):

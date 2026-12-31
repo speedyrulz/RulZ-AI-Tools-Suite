@@ -115,6 +115,8 @@ class SaladRemote(remote.Remote):
 class SaladFleet(Fleet):
     """The Fleet of SaladCloud's machines, in a folder of its own."""
 
+    needs_all = True  # (a machine can be gone at any moment: "its files came" has to be true without a comparison)
+
     def __init__(self, home, market: SaladMarket, connect=None, fetch=None, send=None, now=time.time, **kwargs):
         self.market, home = market, home or rulz_salad.HOME / "fleet"  # (never vast.ai's, which is the default there)
         super().__init__(

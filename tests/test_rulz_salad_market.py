@@ -1558,6 +1558,21 @@ def test_with_two_machines_at_once_and_the_pc_off_the_limit_holds(cloud, home):
     assert not group(cloud)["rows"] and cloud.bill <= 0.41
 
 
+@pytest.mark.parametrize("left", (1, 0))
+def test_time_in_which_two_machines_ran_counts_for_both_when_one_is_gone_at_the_next_look(cloud, home, left):
+    m = running(cloud, home, {"moves": 5, "dollars": 3, "window_hours": 24})
+    old = group(cloud)["rows"][0]
+    cloud.machine(group(cloud))
+    group(cloud)["rows"].insert(0, old)
+    go(cloud, m, 900, until=lambda: rental(m)["turn"] == 2)
+    go(cloud, m, 60)
+    assert len(group(cloud)["rows"]) == 2 and rental(m)["on"] == 2
+    cloud.sleep(3600)
+    group(cloud)["rows"] = group(cloud)["rows"][1:][:left]
+    go(cloud, m, 60)
+    assert rental(m)["spent"] >= cloud.bill - 0.001
+
+
 def test_a_group_that_is_stopped_during_the_search_ends_it(cloud, home):
     m = running(cloud, home, {"moves": 5})
     group(cloud)["rows"] = []
