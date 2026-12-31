@@ -25,6 +25,8 @@ from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 
+from demo_guard import free_port
+
 HERE = Path(__file__).resolve().parent
 MOCK_PORT, DEMO_PORT = 8791, 7871
 # demo_vast.py imports test modules, which import pytest only for their fixtures; the app's venv has no pytest
@@ -69,6 +71,8 @@ def main() -> None:
         ap.add_argument("--" + name, required=True)
     a = ap.parse_args()
     app, work, out = Path(a.app), Path(a.work), Path(a.out)
+    for port in (MOCK_PORT, DEMO_PORT):
+        free_port(port)
     work.mkdir(parents=True)
     out.mkdir(parents=True, exist_ok=True)
 

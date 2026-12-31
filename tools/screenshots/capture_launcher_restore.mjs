@@ -9,7 +9,7 @@
 // started with --user-data-dir reads and writes settings only under <profileDir>/demo-settings, never the real ones.
 // The script seeds those files, presses Back up settings, changes the files, then opens the backup with Restore. The
 // two file dialogs are answered through the main process's inspector, so none is opened.
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 
 const args = process.argv.slice(2)
@@ -85,6 +85,12 @@ async function connect(debugPort, wanted) {
 
 const page = await connect(port, (t) => t.type === 'page' && t.url.includes('index.html'))
 const main = await connect(inspect, () => true)
+// Another launcher may listen on these ports: only the one that runs on <profileDir>, on both ports, may be clicked.
+const found = await main.evaluate(`(() => { const { app } = require('electron')
+  return { userData: app.getPath('userData'), port: Number(app.commandLine.getSwitchValue('remote-debugging-port')) } })()`)
+if (resolve(found.userData).toLowerCase() !== profile.toLowerCase() || found.port !== port) {
+  throw new Error(`the program on port ${inspect} is not the launcher of ${profile} with port ${port}`)
+}
 mkdirSync(outDir, { recursive: true })
 rmSync(backup, { force: true })
 const path = JSON.stringify(backup)
@@ -106,14 +112,18 @@ await sleep(1500)
 seed(true)
 await click(button('Back up settings'), 'Back up settings button')
 await sleep(3000)
+if (!existsSync(backup)) throw new Error('no backup was made')
 seed(false)
 await click(button('Restore'), 'Restore button')
 await sleep(3000)
-console.log(await page.evaluate(`(() => { const d = document.querySelector('[role=dialog]'); if (!d) return 'NO DIALOG'
+const list = await page.evaluate(`(() => { const d = document.querySelector('[role=dialog]'); if (!d) return ''
   const name = [...d.querySelectorAll('*')].find(e => e.children.length === 0 && e.textContent.trim() === 'RulZ LLM Suite')
+  if (!name) return ''
   let s = name; while (s && !(s.scrollHeight > s.clientHeight + 4 && /auto|scroll/.test(getComputedStyle(s).overflowY))) s = s.parentElement
-  if (name && s) s.scrollTop += name.getBoundingClientRect().top - s.getBoundingClientRect().top - 24
-  return d.innerText.split(String.fromCharCode(10)).join(' | ') })()`))
+  if (s) s.scrollTop += name.getBoundingClientRect().top - s.getBoundingClientRect().top - 24
+  return d.innerText.split(String.fromCharCode(10)).join(' | ') })()`)
+if (!list) throw new Error('the restore list did not open')
+console.log(list)
 await sleep(800)
 await page.evaluate(`document.querySelectorAll('[data-sonner-toast]').forEach(n => n.remove()); document.activeElement?.blur(); 'ok'`)
 await sleep(300)

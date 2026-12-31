@@ -123,9 +123,8 @@ if a.pair:
     warm = Image.merge("RGB", (r.point(lambda v: min(255, int(v * 1.07))), g, b.point(lambda v: int(v * 0.9))))
     warm = ImageEnhance.Contrast(ImageEnhance.Color(warm).enhance(1.3)).enhance(1.12)
     warm.save(os.path.join(a.images, f"00 {stem} (warm edit).jpg"), quality=92)
-    os.remove(src)
 
-files = sorted(glob.glob(os.path.join(a.images, "*.jpg")))
+files = sorted(f for f in glob.glob(os.path.join(a.images, "*.jpg")) if os.path.basename(f) != a.pair)
 
 env = dict(os.environ, RULZ_TOURNAMENT_DATA=a.data)
 if UNAWARE:

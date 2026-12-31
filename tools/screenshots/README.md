@@ -44,6 +44,7 @@ behind `R:`, with your user name in it, so look at every path in a picture.
 | `capture_launcher_restore.mjs` | The launcher's restore list (`settings-restore.png`): demo settings under the profile's `demo-settings`, the file dialogs answered through the main process's inspector. |
 | `make_demo_numbered.py` | Nine numbered pictures (`photo-01` to `photo-09`) for the new looks of Image Grid and Image Tournament. |
 | `hidden_desktop.py` | Runs a program on a Windows desktop of its own, so no window appears on your screen or takes the focus. |
+| `demo_guard.py` | Checks for the Python scripts: they clear only a folder they made, and stop when their port is in use. |
 | `demo_machine_preload.cjs` | A made-up computer for the Electron apps (`electron -r`): the name `demo-pc` and 21 of 96 GB of RAM in use. |
 | `fake_gpu_tools.cs` | Stand-ins for `nvidia-smi.exe` and `llama-server.exe` with two made-up, nearly idle cards, for RulZ LLM Suite. |
 | `rulz_trainer_fake_pc.py` | Made-up GPUs, memory and free disk space for RulZ AI Trainer's pictures. |
@@ -67,16 +68,19 @@ set "APPDATA=R:\launcher-home\AppData\Roaming"
 set "LOCALAPPDATA=R:\launcher-home\AppData\Local"
 set CUDA_VISIBLE_DEVICES=-1
 python -B tools\screenshots\hidden_desktop.py --desktop rulz-shots-launcher --detach -- node_modules\electron\dist\electron.exe "<suite>" --user-data-dir=R:\launcher-profile --remote-debugging-port=9361 --force-device-scale-factor=1 --disable-gpu
-rem (run the line above in its own window: it stays until the launcher ends)
+rem (run each hidden_desktop.py line in its own window: it stays until the launcher ends)
 node tools\screenshots\cdp_capture.mjs tools\screenshots\launcher.plan.json
-rem Close the launcher. Then the Tiles view, with every app but one installed, started the same way:
+rem Close the launcher. Then the Tiles view, with every app but one installed:
 node tools\screenshots\make_demo_launcher_profile.mjs R:\launcher-tiles "R:\Programs\RulZ AI Tools" --not model-merger --theme dark --view tiles
+python -B tools\screenshots\hidden_desktop.py --desktop rulz-shots-launcher --detach -- node_modules\electron\dist\electron.exe "<suite>" --user-data-dir=R:\launcher-tiles --remote-debugging-port=9361 --force-device-scale-factor=1 --disable-gpu
 node tools\screenshots\cdp_capture.mjs tools\screenshots\launcher-tiles.plan.json
 rem Close it. Then a launcher with nothing installed, for the Start here panel:
 node tools\screenshots\make_demo_launcher_profile.mjs R:\launcher-fresh "R:\Programs\RulZ AI Tools" --installed none --theme dark
+python -B tools\screenshots\hidden_desktop.py --desktop rulz-shots-launcher --detach -- node_modules\electron\dist\electron.exe "<suite>" --user-data-dir=R:\launcher-fresh --remote-debugging-port=9361 --force-device-scale-factor=1 --disable-gpu
 node tools\screenshots\cdp_capture.mjs tools\screenshots\launcher-start-here.plan.json
-rem Close it. Then the restore list; start this one with --inspect=127.0.0.1:9363 added:
+rem Close it. Then the restore list, started with an inspector port too:
 node tools\screenshots\make_demo_launcher_profile.mjs R:\launcher-restore "R:\Programs\RulZ AI Tools" --installed rulz-trainer,image-organizer,llm-suite,coding-agent --theme dark --version 1.0.0
+python -B tools\screenshots\hidden_desktop.py --desktop rulz-shots-launcher --detach -- node_modules\electron\dist\electron.exe "<suite>" --user-data-dir=R:\launcher-restore --remote-debugging-port=9361 --force-device-scale-factor=1 --disable-gpu --inspect=127.0.0.1:9363
 node tools\screenshots\capture_launcher_restore.mjs R:\launcher-restore R:\out\launcher
 rem The Workflows window with its made-up runs (docs/screenshots/workflows-*.png), in a hidden Chrome; no launcher needed:
 node tools\screenshots\capture_workflows.mjs tools\screenshots\workflows.plan.json
@@ -185,7 +189,6 @@ README set (`chat-dark`, `chat-light`, `choose-your-look`, `load-model`, `my-mod
 Engineering, MCP Tools, Developer, Settings); the gallery's `01-chat` is `chat-dark`, `02-my-models` is `my-models` and
 `03-load-model` is `load-model`.
 
-
 ## coding-agent (Electron)
 
 ```bat
@@ -206,7 +209,6 @@ before the first picture if that did not take. Settings, projects and an empty M
 the `electron.exe` to use when `npm ci` skipped Electron's download. Set `USERPROFILE`, `APPDATA` and `LOCALAPPDATA` to
 a made-up home folder first.
 
-
 ## training-captioner (PySide6)
 
 ```bat
@@ -222,10 +224,9 @@ set TC="%LOCALAPPDATA%\Programs\RulZ AI Tools\Rulz Training Captioner\.venv\Scri
 dialog show an `R:\` llama-server path (an empty placeholder file). Images are added with `MainWindow._add()` (what
 drag-and-drop calls). Three captions are deleted so the grid shows the "missing" state. The demo captions are all
 different, so no card is marked "duplicate". The Settings dialog is captured with PrintWindow and composited over the
-main window at its real position. `--new-look-folder` (12 pictures of its own; the script rewrites their captions, one
+main window at its real position. `--new-look-folder` (12 pictures of its own; the captions of a copy are rewritten, one
 of them into a refusal) adds `06-new-look.png`. The "Choose your look" dialog's bottom margin is trimmed a few pixels
 so the picture stays 528x374. No llama-server is started.
-
 
 ## image-preparer (PySide6)
 
@@ -298,7 +299,6 @@ Use Chrome, not Edge, for the headless browser: a new Edge profile signs itself 
 syncing. No training run is started and no model is downloaded. Stop the server and the browser by their process ids
 when done. Trap: the demo server resolves a `subst` drive to its real path, so the Guided Dataset step shows the
 Windows user folder; do not picture that step.
-
 
 ## rulz-image-crawler (FastAPI web page)
 
@@ -498,7 +498,6 @@ as at a browser zoom of 95 % (1280x800 pictures) and `07-new-look` (1270x800) wi
 The script stops if the Flags column (`01`, `07`) or the Delete button (`07`) is cut. It deletes one spare copy (so
 Holding has an entry), saves `01-library` to `07-new-look` and the gallery's `01`-`04`, and stops the server.
 
-
 ## quantization-optimizer (local web page)
 
 Windows only. Needs Python Playwright and Pillow. With the workspace on `R:`, from the suite's root:
@@ -513,7 +512,6 @@ is loaded, rented or downloaded. The graphics card names are real. `01-jobs.png`
 selected job, in the dark and the light theme. It writes the four pictures to
 `catalog/quantization-optimizer/screenshots/` and the app's `docs/screenshots/`; then run `python tools/sync_catalog.py
 quantization-optimizer`, and restore the catalog `README.md` if only its line endings changed.
-
 
 ## trainer-optimizer (NiceGUI)
 

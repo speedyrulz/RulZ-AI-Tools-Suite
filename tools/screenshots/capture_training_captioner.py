@@ -20,8 +20,8 @@ Run with the app's own venv (PySide6):
   (wincap.py) and composited over the main window at its real on-screen offset.
 * --out gets the catalog set (01-03), --readme the app README's docs/screenshots set (01-05).
 * --new-look-folder (with --readme) also saves 06-new-look.png: the new look over that folder of --captions demo
-  pictures (12 of them). The script rewrites its captions: a trigger word in front, three left without a caption
-  and one a refusal, so the Review chip has something. Give it a folder of its own.
+  pictures (12 of them). The captions of a copy inside --appdata are rewritten: a trigger word in front, three left
+  without a caption and one a refusal, so the Review chip has something. The folder itself is only read.
 * HOME, USERPROFILE and LOCALAPPDATA also point into --appdata, so no key file or list of the real user is read.
 """
 from __future__ import annotations
@@ -29,6 +29,7 @@ from __future__ import annotations
 import argparse
 import ctypes
 import os
+import shutil
 import sys
 import time
 
@@ -42,9 +43,11 @@ ap.add_argument("--out", required=True, help="catalog set")
 ap.add_argument("--readme", default="", help="README set (docs/screenshots); skipped if empty")
 ap.add_argument("--app-dir", default="", help="stand-in install folder for the llama-server path in Settings")
 ap.add_argument("--size", default="1600x960")
-ap.add_argument("--new-look-folder", default="", help="12 captioned demo pictures for 06-new-look.png; captions are rewritten")
+ap.add_argument("--new-look-folder", default="", help="12 captioned demo pictures for 06-new-look.png; only read")
 args = ap.parse_args()
 
+if os.path.exists(os.path.join(args.appdata, "new-look")):
+    ap.error("--appdata was used before: name a new folder")
 for d in (args.appdata, args.out, args.readme):
     if d:
         os.makedirs(d, exist_ok=True)
@@ -232,6 +235,9 @@ pump(0.3)
 
 # ---- the new look, over its own folder
 if args.readme and args.new_look_folder:
+    source = os.path.abspath(args.new_look_folder)
+    args.new_look_folder = os.path.join(args.appdata, "new-look", os.path.basename(source))
+    shutil.copytree(source, args.new_look_folder)
     pictures = sorted(f for f in os.listdir(args.new_look_folder) if f.lower().endswith(".jpg"))
     assert len(pictures) == 12, "--new-look-folder needs 12 pictures"
     for number, name in enumerate(pictures, 1):

@@ -22,6 +22,8 @@ import threading
 import time
 from pathlib import Path
 
+from demo_guard import free_port, own_folder
+
 ROOT = Path(__file__).resolve().parents[2]
 APP = ROOT / "apps" / "RulZ-Workflow-to-Bucket-Helper"
 DEFAULT_OUT = ROOT / "catalog" / "workflow-to-bucket" / "screenshots"
@@ -108,6 +110,8 @@ def main() -> int:
     ap.add_argument("--out", default=str(DEFAULT_OUT))
     a = ap.parse_args()
     root = Path(a.root)
+    own_folder(root)
+    free_port(PORT)
     isolate(root)
     comfy = make_comfy(root)
     wf = root / "flux-schnell-upscale.json"
@@ -153,6 +157,8 @@ def main() -> int:
         page.click("#btnPlan")
         page.wait_for_function("!document.getElementById('btnBuild').disabled || document.getElementById('planStatus').className.includes('err')",
                                timeout=60_000)
+        if page.is_disabled("#btnBuild"):
+            raise RuntimeError("no plan: " + page.inner_text("#planStatus"))
         page.evaluate("window.scrollTo(0, document.getElementById('btnPlan').getBoundingClientRect().top + scrollY - 60)")
         page.wait_for_timeout(300)
         shoot(page, out / "03-plan.png")

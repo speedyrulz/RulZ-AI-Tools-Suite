@@ -20,6 +20,8 @@ import threading
 import time
 from pathlib import Path
 
+from demo_guard import own_folder
+
 # pathlib would turn a subst drive back into the folder behind it, which names the Windows user.
 os.path.realpath = ntpath.realpath = lambda p, **_: ntpath.abspath(p)
 
@@ -66,7 +68,9 @@ def main(argv):
 def setup(root: Path) -> dict:
     """Fresh folders, a copy of the app and the demo job files. Returns the paths."""
     work = root / "mqo"
+    own_folder(work)
     shutil.rmtree(work, ignore_errors=True)
+    own_folder(work)
     app = work / "RulZ AI Tools" / "RulZ Model Quantization Optimizer"
     for part in ("mqo", "dashboard", "examples"):
         shutil.copytree(APP / part, app / part, ignore=shutil.ignore_patterns("__pycache__"))
