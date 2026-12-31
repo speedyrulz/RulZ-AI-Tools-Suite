@@ -48,6 +48,7 @@ PRIORITIES = ("high", "medium", "low", "batch")
 OTHER_MAKERS = re.compile(r"\b(AMD|Radeon|Instinct|RX ?\d{3,4}|MI ?\d{2,3}X?|Intel|Arc)\b", re.I)  # (the image has CUDA only)
 WANTS = ("run", "stop", "gone")
 ENDED = ("stopped", "gone")  # states in which a rental costs nothing and is left alone
+TWO = f"Two projects have a group named {{name}}, and this app still looks after the other one. Stop this one in {PORTAL}."
 STOPPED = ("stopped", "succeeded", "failed")  # what SaladCloud calls a group without machines
 GB = 1024**3
 START_WITHIN = 2 * 3600  # seconds after the click in which a machine may be started
@@ -403,6 +404,7 @@ class SaladMarket:
         self.answered: dict = {}  # {id: the time of SaladCloud's last usable answer, also when a full disk takes no record}
         self._troubled: dict = {}  # {id: the kind of error that was said}
         self._wanted: set = set()  # the clicks that could not be saved
+        self._last: list[dict] = []  # the records as they were read last, for a stop while the file cannot be read
 
     # -------- files
 
@@ -414,6 +416,7 @@ class SaladMarket:
         data = _load_json(self.path, {}, strict=True)
         if not isinstance(data.setdefault("rentals", []), list):
             raise MarketError(f"{self.path} is not what this app wrote, so it is left alone.", "state")
+        self._last = data["rentals"]
         return data
 
     def rentals(self) -> list[dict]:
@@ -435,26 +438,36 @@ class SaladMarket:
             return next((r for r in self._load()["rentals"] if r["id"] == rid), None)
 
     def _add(self, rec: dict) -> None:
+        """Save a new record. One of its name that is still looked after stays: a click at the same moment made it."""
         with self.lock:
             data = self._load()
-            data["rentals"] = [r for r in data["rentals"] if r["id"] != rec["id"]] + [rec]
+            old = next((r for r in data["rentals"] if r["id"] == rec["id"]), None)
+            if old and (old["state"] not in ENDED or self._noted(old)):
+                if mark(old["place"]) != mark(rec["place"]):
+                    _refuse(TWO.format(name=rec["label"]), "refused")
+                rec.clear()
+                rec.update(old)
+                return
+            data["rentals"] = [r for r in data["rentals"] if r is not old] + [rec]
             _save_json(self.path, data)
 
     def _put(self, rec: dict, **change) -> None:
         """Save these fields, and take over what another window or a click changed. `want` only moves forward. `rec` has the
-        change also when it could not be saved: what ends a machine does not wait for a full disk."""
+        change also when it could not be saved: what ends a machine does not wait for a full disk. MarketError "lost": the
+        record is not there any more, or one of another project's group of that name."""
         try:
             with self.lock:
                 data = self._load()
-                for r in data["rentals"]:
-                    if r["id"] == rec["id"]:
-                        if "want" in change:
-                            change["want"] = max(change["want"], r["want"], key=WANTS.index)
-                        if any(r.get(k) != v for k, v in change.items()):
-                            r.update(change)
-                            _save_json(self.path, data)
-                        rec.clear()
-                        rec.update(r)
+                r = next((r for r in data["rentals"] if r["id"] == rec["id"] and r["place"] == list(rec["place"])), None)
+                if r is None:
+                    raise MarketError(f"{SALAD.name(rec['id'])} is not in the app's list any more", "lost")
+                if "want" in change:
+                    change["want"] = max(change["want"], r["want"], key=WANTS.index)
+                if any(r.get(k) != v for k, v in change.items()):
+                    r.update(change)
+                    _save_json(self.path, data)
+                rec.clear()
+                rec.update(r)
         except (OSError, MarketError):
             rec.update(change)
             raise
@@ -727,11 +740,7 @@ class SaladMarket:
                 raise MarketError(str(e), "network") from None
             if rec and group is not None:
                 if rec["state"] not in ENDED or self._noted(rec):
-                    _refuse(
-                        f"Two projects have a group named {name}, and this app still looks after the other one. "
-                        f"Stop this one in {PORTAL}.",
-                        "refused",
-                    )
+                    _refuse(TWO.format(name=name), "refused")
                 rec = None
         if rec is None:
             rec = {
@@ -766,17 +775,22 @@ class SaladMarket:
             rec = self._known(rid, project)
             self._want(rec, want)
         except (OSError, MarketError) as e:
-            if getattr(e, "kind", "state") != "state":
+            kind = getattr(e, "kind", "state")
+            if kind not in ("state", "lost"):
                 raise
-            known, sent, name = "want" in rec, False, SALAD.name(rec["id"])
+            known, sent, name = "want" in rec and kind == "state", False, SALAD.name(rec["id"])
+            if "place" not in rec:  # (the record as it was read last, or the project in the settings)
+                last = (r for r in self._last if r["id"] == rec["id"] and project in (None, mark(r["place"])))
+                rec = dict(next(last, rec))
             with contextlib.suppress(SaladError):
-                if not known and project in (None, mark(self._api().place)):
-                    rec = {**rec, "place": list(self._api().place)}
+                if "place" not in rec and project in (None, mark(self._api().place)):
+                    rec["place"] = list(self._api().place)
             if "place" in rec:  # (else nobody knows which project is meant)
-                self._wanted.add(self._click(rec, want))
-                for note in self._notes(rec, want):
-                    with contextlib.suppress(OSError):
-                        note.touch()
+                if kind == "state":
+                    self._wanted.add(self._click(rec, want))
+                    for note in self._notes(rec, want):
+                        with contextlib.suppress(OSError):
+                            note.touch()
                 with contextlib.suppress(SaladError):
                     sent = self._send_stop(self._api(rec["place"]), rec, zero=True)
             if sent:
