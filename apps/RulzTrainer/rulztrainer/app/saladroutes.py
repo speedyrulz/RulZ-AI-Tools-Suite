@@ -40,12 +40,13 @@ from .vastroutes import ANSWERS_KEPT_FOR, fingerprint, key_hash
 BASE = "/salad"
 PORTAL = "https://portal.salad.com"
 MACHINE_RE = re.compile(r"salad:[a-z][a-z0-9-]{0,61}[a-z0-9]")
-ORDER_KEYS = {"gpus", "priority", "countries", "cpu", "ram_gb", "disk_gb", "price", "dollars", "window_hours"}
-WINDOW_HOURS = 8
+ORDER_KEYS = {"gpus", "priority", "countries", "cpu", "ram_gb", "disk_gb", "price", "dollars", "window_hours", "moves"}
+WINDOW_HOURS, MOVES = 8, 5
 LOOK_LASTS = 600  # seconds after which the Fleet's look at the project says nothing about now (it looks every 2 minutes)
 RAM_GB, MOST_RAM_GB, MOST_DISK_GB = 24, 60, 250
 OWN_TEXTS = ("MarketError", "SendError", "SaladError", "Refused", "Unknown", "Unreachable")
 MACHINE_FIELDS = ("id", "label", "gpu", "state", "want", "on", "open", "ours", "send", "price", "limit", "starts", "created")
+MOVE_FIELDS = ("moves", "moves_max")  # how often SaladCloud took it away, and how often the run may go on on another one
 STOP_IT = "If that stays so, use Stop the machine: it ends at once, and what is not on this PC then is lost."
 STEPS = {"rent": "Order the machine", "boot": "Machine starting"}  # (vast.ai's words are about an instance)
 OTHERS = "That is not a machine of RulZ AI Trainer."
@@ -110,14 +111,24 @@ def trouble(e: BaseException, fallback: str) -> ApiError:
 
 def send_view(s: dict) -> dict:
     view = S.send_view(s, {}, False)
-    ended = view["state"] in S.ENDED
+    ended, between = view["state"] in S.ENDED, bool(s.get("between"))
+    moved = V.safe_text(s.get("moved"), 500) or None
+    warnings = [w for w in view["warnings"] if w != moved]  # (that nobody has a machine for it now is said at its step)
     return worded({
-        **{k: view[k] for k in ("id", "job", "created", "label", "state", "step", "error", "warnings", "per_hour")},
+        **{k: view[k] for k in ("id", "job", "created", "label", "state", "step", "error", "per_hour")},
         "steps": [{**step, "label": STEPS.get(step["key"], step["label"])} for step in view["steps"]],
         "result": view["result"],
         "machine": s.get("instance") if isinstance(s.get("instance"), str) else None,
         "run_id": view["run_id"],
-        "actions": {"cancel": S.can_cancel(view), "stop": not ended and view["step"] == "run", "dismiss": ended},
+        "moves": len(s.get("moves") or []),
+        "between": between,
+        "warnings": warnings,
+        "moved": moved if warnings == view["warnings"] else None,
+        "actions": {
+            "cancel": S.can_cancel(view),
+            "stop": not ended and not between and view["step"] == "run",
+            "dismiss": ended,
+        },
     })
 
 
@@ -128,6 +139,7 @@ def machine_view(rec: dict, jobs: dict) -> dict:
     end = V.num(rec.get("end")) if sure else None
     return {
         **{k: rec.get(k) for k in MACHINE_FIELDS},
+        **{k: rec.get(k) or 0 for k in MOVE_FIELDS},
         "project": rulz_salad().mark(rec.get("place") or ()),
         "job": jobs.get(rec.get("send")),
         "spent": V.money(rec.get("spent")),
@@ -145,6 +157,7 @@ def other_view(row: dict) -> dict:
     PC, or left alone."""
     return {
         **dict.fromkeys(MACHINE_FIELDS),
+        **dict.fromkeys(MOVE_FIELDS, 0),
         "id": row["id"],
         "label": row["label"],
         "gpu": row["gpu_name"],
@@ -176,7 +189,16 @@ def order_for(cfg, needs: dict, data_bytes: int) -> dict:
         "ram_gb": min(MOST_RAM_GB, max(RAM_GB, math.ceil(16 + held))),
         "disk_gb": min(MOST_DISK_GB, int(needs["disk_gb"]) + math.ceil(data_bytes / 1024**3)),
         "window_hours": WINDOW_HOURS,
+        "moves": MOVES,
     }
+
+
+def goes_on(cfg) -> dict:
+    """What a run has when its machine is taken away: whether it saves training states that another machine can go on from
+    (SaladSends has it save them, whatever its settings say), and how often, in words."""
+    states = not (cfg.race or cfg.finetune)
+    key = "save_state_every" if cfg.save_state_every else "save_every"
+    return {"states": states, "every": cfg.every_text(key) if states and getattr(cfg, key) else None}
 
 
 def register(api, ui, *, json_body, no_store: dict) -> None:
@@ -351,6 +373,7 @@ def register(api, ui, *, json_body, no_store: dict) -> None:
                 "gpus_message": message,
                 "needs": {"vram_gb": needs.get("vram_gb"), "unknown": needs.get("unknown") or None},
                 "order": order_for(cfg, needs, disk),
+                "goes_on": goes_on(cfg),
                 "upload_text": S.upload_text(goes_up),
                 "bucket": {
                     "default": V.safe_text(quiet(hooks.bucket, ""), 200) or None,
@@ -364,6 +387,8 @@ def register(api, ui, *, json_body, no_store: dict) -> None:
     def shown(s: dict) -> dict:
         """A send, and whether its run was asked to stop and has not ended yet."""
         view = send_view(s)
+        if view["between"]:  # (its run is still on record as the one on the machine before)
+            view["run_id"] = quiet(lambda: S.run_link((manager().run_of(s) or {}).get("key")), None)
         if view["run_id"] and quiet(lambda: H.VAST_PREFIX + view["run_id"].partition(":")[2] in H.hidden_vast(), False):
             view["run_id"] = None  # (the user took it off the list of runs)
         asked = view["actions"]["stop"] and quiet(lambda: (manager().run_of(s) or {}).get("stopped_by_user"), False)
@@ -378,7 +403,7 @@ def register(api, ui, *, json_body, no_store: dict) -> None:
     def api_send(body=Depends(json_body)) -> Response:
         """Order a machine for the previewed run and send it there. {"confirm": true, "start_key", "preview", "uploads_hash",
         "confirm_uploads"?: true, "order": {"gpus", "price", "dollars", "priority"?, "countries"?, "cpu"?, "ram_gb"?, "disk_gb"?,
-        "window_hours"?}, "choices"?, "bucket"?, "bucket_confirmed"?}. 200 {"state": "sent", "send"}; 202 "uncertain": it is
+        "window_hours"?, "moves"?}, "choices"?, "bucket"?, "bucket_confirmed"?}. 200 {"state": "sent", "send"}; 202 "uncertain": it is
         on record, but it did not go as it should; 409: nothing was ordered; 502 "unknown". A repeat gets the first answer."""
         b = confirmed(body)
         key, order = S.check_key(b), order_of(b)

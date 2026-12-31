@@ -1562,7 +1562,8 @@ def status_answer(run: Run, hooks) -> dict:
               "download": relay.download_view(key) if relay is not None else None,
               "stop": relay.stop_view(key) if relay is not None else None,
               "ask": relay.ask_view(key) if relay is not None and state == "running" else None,  # (about its next step)
-              "actions": {"stop": state == "running" and inst_ok, "download": inst_ok and relay.DOWNLOADS}}
+              "actions": {"stop": state == "running" and inst_ok and view["connection"] != "moving",
+                          "download": inst_ok and relay.DOWNLOADS}}
     return {"id": run.id, "canonical": run.canonical, "kind": "fleet", "state": state, "interrupted": False,
             "where": {"place": place, "detail": str(rec.get("gpu") or "")}, "files": status is not None,
             "status": status, "record": None, "activity": None, "notes": _notes(hooks, status),

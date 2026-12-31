@@ -27,6 +27,7 @@ export function RemotePanel({ remote, since = null }: { remote: RemoteBlock; sin
   const salad = onSalad(remote)
   const say = (text: string) => worded(text, salad)
   const look = connectionLook(remote.connection, { stale_since: remote.stale_since, since }, now)
+  const line = connectionLine({ connection: remote.connection, stale_since: remote.stale_since, since }, now)
   const Icon = LOOK_ICON[look.icon]
   const notes = remoteNotes(remote).map(say)
   const wait = say(queuedLine(remote))
@@ -41,7 +42,7 @@ export function RemotePanel({ remote, since = null }: { remote: RemoteBlock; sin
         <I.Cloud className="rz-icon" aria-hidden />
         <span className="rm-where">{where || 'vast.ai instance'}</span>
         <span className={`rz-badge rz-badge--sm ${look.cls}`}><Icon className="rz-icon" aria-hidden />{say(look.label)}</span>
-        {remote.connection !== 'live' && <span className="rz-faint rm-seen">{say(connectionLine({ connection: remote.connection, stale_since: remote.stale_since, since }, now))}</span>}
+        {remote.connection !== 'live' && line !== look.label && <span className="rz-faint rm-seen">{say(line)}</span>}
       </div>
       {remote.alert && <p className="rm-note rm-note--err" role="alert"><I.Error className="rz-icon" aria-hidden /><span>{remote.alert}</span></p>}
       {notes.map((n) => <p key={n} className="rm-note" role="note"><I.Info className="rz-icon" aria-hidden /><span>{n}</span></p>)}

@@ -189,7 +189,7 @@ class MoveWorld(tt.SaladWorld):
     """SaladCloud can take the machine away. `talks`: every word that reached a machine."""
 
     def __init__(self, tmp_path, monkeypatch):
-        self.talks, self.disks = [], {}  # (`disks`: the one of each turn)
+        self.talks, self.disks = [], {}  # (`disks`: the one of each machine and turn)
         super().__init__(tmp_path)
         self.files = self.mgr.files = MoveFiles(self)
         monkeypatch.setattr(ss, "SaladRemote", RunRemote)
@@ -230,7 +230,7 @@ class MoveWorld(tt.SaladWorld):
         for s in self.mgr._peek():
             if s["instance"] == box.id and s["state"] not in ("done", "failed", "cancelled"):
                 assert s.get("turn") == rental["turn"] and rental["machine"]["id"] == box.node, (s["step"], rental)
-                assert self.disks.setdefault(rental["turn"], box.disk_id) == box.disk_id
+                assert self.disks.setdefault((box.id, rental["turn"]), box.disk_id) == box.disk_id
 
     # -------- the machines
 
@@ -243,9 +243,9 @@ class MoveWorld(tt.SaladWorld):
             self.boxes[row["id"]] = RunBox(self, name, row["id"])
         return self.boxes[row["id"]]
 
-    def lose(self, search=0):
-        """SaladCloud replaces the machine, after a search of so many seconds."""
-        group = tm.group(self.cloud)
+    def lose(self, search=0, name=None):
+        """SaladCloud replaces the machine (of the one group that there is), after a search of so many seconds."""
+        group = self.cloud.groups[name] if name else tm.group(self.cloud)
         self.cloud.machine(group)
         for row in group["rows"]:
             row["plan"] = [(state, until + search) for state, until in row["plan"]]
@@ -1046,12 +1046,41 @@ def test_each_move_is_said_once(w):
     assert not ts.events(w, "run_lost", "instance_gone", "run_ended", "run_failed", "download_failed")
     assert len(ts.events(w, "send_started")) == 1
     view = w.view(sid)
-    assert view["moves"] == [{"at": view["moves"][0]["at"], "step": 55, "state": 40}] and view["resumes"] == 40
+    assert view["moves"] == [{"at": view["moves"][0]["at"], "step": 55, "state": 40}]
 
 
-def test_the_view_of_a_send_without_a_move_says_so(w):
+def test_the_view_of_a_send_says_what_becomes_of_its_run(w):
+    sid = w.trained()
+
+    def said():
+        view = w.view(sid)
+        return view["between"], view["moved"]
+
+    assert said() == (False, "") and w.view(sid)["moves"] == []
+    w.lose(HOUR)
+    w.until(lambda: said()[0])
+    assert said()[1] == "SaladCloud took the machine away and looks for another one. That is not billed."
+    w.until(lambda: w.raw(sid)["turn"] == 2, limit=400)
+    goes = "SaladCloud took the machine away at step 55. The run goes on from step 40 on another one, once its files are there."
+    assert said() == (True, goes)
+    w.again(sid)
+    assert said() == (False, "SaladCloud took the machine away at step 55. The run went on from step 40 on another one.")
+    w.m.train(60)
+    w.until(lambda: w.state_here(60), limit=60)
+    w.lose()
+    w.until(lambda: w.raw(sid)["turn"] == 3)
+    assert said()[1].startswith("SaladCloud took the machine away 2 times, the last time at step 60. The run goes on from step 60")
+    w.mgr.cancel(sid)
+    assert said() == (False, "SaladCloud took the machine away 2 times, the last time at step 60.")
+
+
+def test_a_run_without_a_state_is_said_to_begin_from_the_start(w):
     sid = w.training()
-    assert w.view(sid)["moves"] == [] and w.view(sid)["resumes"] is None
+    w.lose()
+    w.until(lambda: w.raw(sid)["turn"] == 2)
+    assert w.view(sid)["moved"].endswith("The run begins from the start on another one, once its files are there.")
+    w.again(sid)
+    assert w.view(sid)["moved"].endswith("The run began from the start on another one.")
 
 
 # ---------------------------------------------------------------- anything can happen
