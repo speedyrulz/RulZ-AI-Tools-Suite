@@ -6,7 +6,7 @@ import { AppLink } from './components'
 import * as I from './icons'
 import { runHref } from './route'
 import { etaText, groupInt, oneDecimal, durationText } from './format'
-import { askLine, connectionLine, connectionLook, downloadLine, downloadPercent, queuedLine, remoteNotes, showsInstanceData, stopLine } from './remoteModel'
+import { askLine, connectionLine, connectionLook, downloadLine, downloadPercent, machineText, onSalad, queuedLine, remoteNotes, showsInstanceData, stopLine } from './remoteModel'
 import type { RemoteBlock } from './runTypes'
 import { FoldCard } from './FoldCard'
 
@@ -32,9 +32,9 @@ export function RemotePanel({ remote, since = null }: { remote: RemoteBlock; sin
   const stop = stopLine(remote.stop ?? null, now)
   const ask = askLine(remote.ask ?? null, now)
   const pct = dl ? downloadPercent(dl) : null
-  const where = [remote.instance != null ? `Instance ${remote.instance}${remote.label ? ` (${remote.label})` : ''}` : '', remote.gpu ?? '', remote.trainer ? `Trainer ${remote.trainer}` : ''].filter(Boolean).join(' · ')
+  const where = [machineText(remote), remote.gpu ?? '', remote.trainer ? `Trainer ${remote.trainer}` : ''].filter(Boolean).join(' · ')
   return (
-    <div className="rm" aria-label="vast.ai instance">
+    <div className="rm" aria-label={onSalad(remote) ? 'SaladCloud machine' : 'vast.ai instance'}>
       <div className="rm-line">
         <I.Cloud className="rz-icon" aria-hidden />
         <span className="rm-where">{where || 'vast.ai instance'}</span>

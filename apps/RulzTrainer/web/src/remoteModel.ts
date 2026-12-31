@@ -109,9 +109,17 @@ export function showsInstanceData(r: Pick<RemoteBlock, 'capability' | 'identity'
   return !!r && r.capability === 'full' && r.identity === 'ok'
 }
 
+export const onSalad = (r: Pick<RowRemote, 'instance'> | null | undefined): boolean => typeof r?.instance === 'string'
+
+/** "Instance 42 (big)", "SaladCloud machine rulz-trainer-1a2b", or '' when nobody knows which. */
+export function machineText(r: Pick<RowRemote, 'instance' | 'label'>): string {
+  if (typeof r.instance === 'string') return `SaladCloud machine ${r.label ?? r.instance.replace(/^salad:/, '')}`
+  return r.instance != null ? `Instance ${r.instance}${r.label ? ` (${r.label})` : ''}` : ''
+}
+
 /** One line for the list's sub line and cards: where it runs and how the connection stands. */
 export function rowRemoteLine(r: RowRemote, now: number): { text: string; tone: 'ok' | 'warn' | 'err' } {
-  const where = r.label ? `Instance ${r.instance ?? ''} (${r.label})`.replace('  ', ' ') : r.instance != null ? `Instance ${r.instance}` : 'vast.ai instance'
+  const where = machineText(r) || (r.label ? `Instance (${r.label})` : 'vast.ai instance')
   const c = connectionLine(r, now)
   const tone = r.connection === 'live' ? 'ok' : r.connection === 'stale' ? 'warn' : 'err'
   return { text: `${where}: ${c}${r.capability === 'old' ? ', Trainer too old for details' : ''}`, tone }

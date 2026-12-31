@@ -1,9 +1,11 @@
 // A send to SaladCloud and a machine there, each as a card with what may be done about it. A stop asks first and says what is
 // lost: a SaladCloud machine never comes back with its files.
 import { useState, type ReactNode } from 'react'
+import { AppLink } from './components'
 import * as I from './icons'
 import { errorText, hoursText, perHour, usd } from './gpusModel'
 import { machineLook, machineMenu, machineMoney, money, saladCalls, whenEnds, type SaladMachine, type SaladSend } from './saladModel'
+import { runHref } from './route'
 import { currentStep, stateWord } from './sendModel'
 import { StepRow } from './SendProgress'
 import { toast } from './toast'
@@ -58,6 +60,7 @@ export function SaladSendCard({ send, onChanged }: { send: SaladSend; onChanged:
         <span className={`rz-badge rz-badge--sm${bad ? ' rz-badge--danger' : send.state === 'running' || send.state === 'done' ? ' rz-badge--ok' : ''}`}>{send.stopping ? 'Stopping' : stateWord(send.state)}</span>
         <span className="rz-faint sd-card__where">{send.label}{send.per_hour != null ? ` · ${perHour(send.per_hour)}` : ''}</span>
         <span className="grow" />
+        {send.run_id && <AppLink href={runHref(send.run_id)} className="rz-btn rz-btn--secondary rz-btn--sm"><I.ExternalLink className="rz-icon" aria-hidden />Open the run</AppLink>}
         <button type="button" className="rz-btn rz-btn--ghost rz-btn--sm" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? 'Less' : 'Steps'}</button>
       </div>
       <ul className="sd-steps">{(open ? send.steps : now && !off ? [now] : []).map((x) => <StepRow key={x.key} s={x} />)}</ul>

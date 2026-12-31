@@ -31,20 +31,21 @@ class DemoSalad:
             tm.G3090: {"gpu_class_type": "community", "max_vcpu": 16, "max_storage": 250 * 1024**3},
             tm.G4090: {"gpu_class_type": "community", "is_high_demand": True},
         }
-        from rulztrainer.salad import rulz_salad
+        from rulztrainer.salad import Services, rulz_salad
 
         self.salad = rulz_salad()
         self.salad.save_account("my-organization", "training", home=self.world.home)
         self.salad.key_file(self.world.home).write_text("made-up", encoding="utf-8")
+        self.services = Services(self.world.home, manager=self.world.mgr)
         if old:
             self.begin()
 
     def begin(self) -> None:
         w = self.world
         stuck = w.training(job="fox_v1")
-        w.cloud.stops_work = w.cloud.scales = False
-        w.cloud.ignore_schedule = True
-        w.market.stop(w.view(stuck)["instance"])
+        machine = w.view(stuck)["instance"]
+        w.cloud.stuck.add(machine.partition(":")[2])
+        w.market.stop(machine)
         w.pass_time(900, errors=True)
         w.training(job="lighthouse_v2", dollars=5.0)
         w.pass_time(max(0.0, time.time() - w.cloud.t), every=60, errors=True)
@@ -68,6 +69,7 @@ class DemoSalad:
                 if any(call[:3] == ("stop", "--job", box.running) for call in box.calls):
                     box.finish()
         self.world.tick(2 * FASTER if going else 2, errors=True)
+        self.services.keep_ended()
 
     def start(self) -> None:
         def loop():

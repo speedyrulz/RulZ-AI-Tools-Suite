@@ -36,7 +36,7 @@ from . import (blind, cardroutes, colabroutes, compareroutes, drivelibroutes, dr
                saladroutes, saladruns, security, sendroutes, state, testroutes, trainroutes, vastroutes)
 from .draft import MAX_BODY, Draft
 from .runlist import RunLister
-from .runs import Resolver, contained, split_id
+from .runs import SALAD_KEY, Resolver, contained, split_id
 from .security import ApiError, HostPolicy, TokenStore, is_local_viewer
 from .state import Hooks
 from . import datasetroutes  # phase 5: Datasets
@@ -364,7 +364,7 @@ def mount(app, hooks: Hooks, dist_dir: Path | None = None, tailscale_url: str | 
         route = getattr(request.scope.get("route"), "path", None)
         method = "GET" if request.method == "HEAD" else request.method
         if (method, route) not in REMOTE_ROUTES:
-            raise ApiError(404, "run", remoterun.REMOTE_NOTE)
+            raise ApiError(404, "run", saladruns.LATER if parts[1].startswith(SALAD_KEY) else remoterun.REMOTE_NOTE)
 
     if classic is not None:
         app.add_middleware(security.ClassicGuard, policy=ui.policy)

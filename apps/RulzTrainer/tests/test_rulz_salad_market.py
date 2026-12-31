@@ -51,6 +51,7 @@ class Cloud:
         self.trouble = []  # [(method, end of the path, "before" | "after" | an HTTP code)]: each hits one call
         self.off = False  # no network
         self.ignore_schedule, self.stops_work, self.scales = False, True, True
+        self.stuck = set()  # names of groups that nothing ends (for the demo)
         self.early = True  # whether a schedule counts that was set before a machine ran (nobody has seen it yet)
         self.dated = True
         self.start_delay = 0  # seconds from an accepted start until it shows at all
@@ -86,7 +87,7 @@ class Cloud:
             for i in g["rows"]:
                 i["state"] = next(s for s, until in i["plan"] if self.t < until)
             obeys = g.get("armed") and (self.idle_schedule or g["status"] == "running")
-            if g.get("scheduled-scaling-enabled") and obeys and not self.ignore_schedule:
+            if g.get("scheduled-scaling-enabled") and obeys and not self.ignore_schedule and g["name"] not in self.stuck:
                 at = now // 60 * 60
                 for a in g.get("scaling-actions") or []:
                     if before < at and due(a["schedule"], at):
@@ -198,7 +199,7 @@ class Cloud:
             del self.groups[name]
             return None
         if method == "PATCH":
-            if "replicas" in body and body["replicas"] != g["replicas"] and self.scales:
+            if "replicas" in body and body["replicas"] != g["replicas"] and self.scales and g["name"] not in self.stuck:
                 g["replicas"], g["rows"] = body["replicas"], []
                 if body["replicas"] and g["status"] == "running":
                     self.machine(g)
@@ -218,7 +219,7 @@ class Cloud:
                 self.begin(g)
             return None
         if action == "stop":
-            if self.stops_work:
+            if self.stops_work and g["name"] not in self.stuck:
                 g["status"], g["rows"] = "stopped", []
                 g.pop("start_at", None)
             return None

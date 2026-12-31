@@ -361,6 +361,11 @@ screens, the runs in the Runs list. Facts about the API read again on 2026-12-31
   says what is lost. Both work from any device, as for vast.ai: they only save money. The limit can be changed on this PC only.
 - **Loops:** the Fleet's look, the sends' step, and `money()` in a thread of its own, because a silent SaladCloud can hold one call up for
   minutes. Alerts go to the same notification channels as vast.ai's.
+- **The Runs list** shows its runs through a second relay over its own Fleet (`rulztrainer/app/saladruns.py`; "SaladCloud's runs" in
+  `new-ui-contract-p6-relay.md`): progress, log, LoRA files, Stop, and what the machine was billed. A run that has ended becomes a saved
+  run by itself, because its machine is gone. The history files have no new field, so an older version of the app reads them.
+- **A send that is done says** that the machine "was told to stop", not that it stopped: SaladCloud may not have confirmed it yet. The
+  machine's card says how that goes on.
 - **Downloads** go to `~/.rulz_salad/fleet/files`; there is no choice of another folder yet, so the two Fleets cannot meet in one.
 
 **To prove in the next paid test**, before the switch goes on (owner's yes first): SaladCloud's schedule ends a machine when it

@@ -9,7 +9,7 @@ import type { ComfyCopyAnswer, SendStudioAnswer } from './runTypes'
 import { useRunRoute } from './useRuns'
 import { ComfyFolderDialog } from './ComfyFolder'
 import { RemoteDownload } from './RemoteFile'
-import { remoteNotes } from './remoteModel'
+import { onSalad, remoteNotes } from './remoteModel'
 import type { SavedAnswer, SavedFile, StatusAnswer, TrimPlan } from './runTypes'
 
 /** The words of a pair's Send to RulZ Render button (the same meaning as the server's refusal, rulztrainer/sendto.py PAIR). */
@@ -109,6 +109,7 @@ export function FilesView({ answer, isLive }: { answer: StatusAnswer; isLive: bo
   const blocks = useMemo(() => lorablocks(d?.groups ?? []), [d])
 
   const remote = !!answer.remote
+  const salad = !!answer.remote && onSalad(answer.remote)
   if (!answer.files && !remote) {
     return (
       <div className="rp-empty rp-empty--page">
@@ -123,7 +124,7 @@ export function FilesView({ answer, isLive }: { answer: StatusAnswer; isLive: bo
     return (
       <div className="rp-empty rp-empty--page">
         <I.Info className="rz-icon" aria-hidden />
-        <span>{why.length ? why.join(' ') : 'The LoRA files of this run are listed once the instance has been looked at.'} Use Download now to copy files to this PC.</span>
+        <span>{why.length ? why.join(' ') : `The LoRA files of this run are listed once the ${salad ? 'machine' : 'instance'} has been looked at.`} {salad ? 'They come to this PC by themselves.' : 'Use Download now to copy files to this PC.'}</span>
       </div>
     )
   }
@@ -263,7 +264,8 @@ export function FilesView({ answer, isLive }: { answer: StatusAnswer; isLive: bo
           </div>
         )}
       </FoldCard>}
-      {remote && <p className="cv-hint">These files are on the instance. Download fetches one into this PC first; Download now on the run page copies the best or all of them into the Fleet's downloads folder.</p>}
+      {salad && <p className="cv-hint">These files are on the SaladCloud machine. They come to this PC by themselves, while the run goes on and after it. Download fetches one now.</p>}
+      {remote && !salad && <p className="cv-hint">These files are on the instance. Download fetches one into this PC first; Download now on the run page copies the best or all of them into the Fleet's downloads folder.</p>}
       {folderDlg && <ComfyFolderDialog onClose={() => setFolderDlg(null)} onSaved={() => { const r = folderDlg.retry; if (r) (r.studio ? sendStudio : copy)(r.name, r.how) }} />}
       {conflict && (
         <Dialog

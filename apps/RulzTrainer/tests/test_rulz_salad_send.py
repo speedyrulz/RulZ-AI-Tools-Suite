@@ -77,8 +77,14 @@ class Box(ts.Machine):
     def answer(self, args, config):
         if args[0] == "watchdog":
             raise AssertionError("there is no watchdog on SaladCloud")
+        job = self.jobs.get(args[1]) if len(args) > 1 and not self.down else None
         if args[0] == "job" and not self.down:
-            return 0, {"job": args[1], "step": 10, "total": 100}, b""
+            job = job or {"run_id": None, "step": 10}
+            return 0, {"job": args[1], "run_id": job["run_id"], "step": job["step"], "total": 100, "samples": [], "probes": []}, b""
+        if args[0] == "log" and job:
+            return 0, b"step 10 of 100\n", b""
+        if args[0] == "files" and args[2:] == ("--what", "loras") and job and self.running:
+            return 0, {"base": "/out", "files": [{"path": f"{args[1]}/{args[1]}_000010.safetensors", "size": 5}]}, b""
         if args[0] != "proof" or self.down:
             return super().answer(args, config)
         self.calls.append(tuple(args))
@@ -280,6 +286,15 @@ def alerts(w):
 
 
 # ---------------------------------------------------------------- from the click to the stop
+
+
+def test_a_finished_run_does_not_say_that_its_machine_has_stopped_before_saladcloud_does(w):
+    sid = w.training()
+    w.cloud.stops_work = w.cloud.scales = False
+    w.finish_runs()
+    done = w.run_out(sid)
+    assert done["state"] == "done" and w.cloud.groups
+    assert done["result"] == "The run finished. All results are on this PC, and the machine was told to stop."
 
 
 def test_a_run_goes_from_the_click_to_files_here_to_no_machine(w):

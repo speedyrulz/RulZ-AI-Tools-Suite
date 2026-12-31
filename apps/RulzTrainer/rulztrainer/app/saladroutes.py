@@ -113,6 +113,7 @@ def send_view(s: dict) -> dict:
         "steps": [{**step, "label": STEPS.get(step["key"], step["label"])} for step in view["steps"]],
         "result": view["result"],
         "machine": s.get("instance") if isinstance(s.get("instance"), str) else None,
+        "run_id": view["run_id"],
         "actions": {"cancel": S.can_cancel(view), "stop": not ended and view["step"] == "run", "dismiss": ended},
     }
 

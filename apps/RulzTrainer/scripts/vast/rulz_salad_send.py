@@ -937,7 +937,7 @@ class SaladSends(SendManager):
     def _finish(self, s: dict) -> None:
         sid, iid = s["id"], s["instance"]
         self._complete.add(sid)
-        text = "All results are on this PC, and the machine was stopped."  # (rulz_proof has what is none)
+        text = "All results are on this PC, and the machine was told to stop."  # (rulz_proof has what is none)
         try:  # (the send is over first: should the next line not happen, _rentals_end does it)
             self._comes(s)
             self._mut(sid, lambda x: x.update(result=f"{x['result'].removesuffix(text)} {text}".strip()))

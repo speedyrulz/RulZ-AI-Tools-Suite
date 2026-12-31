@@ -28,7 +28,7 @@ import { MAX_RUNS } from './compareModel'
 import type { RaceParts } from './useCompare'
 import { etaText, whenText } from './format'
 import {
-  applyFilter, bestText, buildItems, ChipId, chipCounts, Filter, groupItems, GroupId, Item, NO_FILTER, percentText, placeText,
+  applyFilter, bestText, buildItems, ChipId, chipCounts, Filter, groupItems, GroupId, Item, isFleetRun, NO_FILTER, percentText, placeText,
   queueStopped, removeItem, stateLook, staysRunning, stepsText, subLine, tickable
 } from './runsModel'
 
@@ -140,7 +140,7 @@ function QueueButtons({ item, ops, handle }: { item: Item; ops: QueueOps; handle
 /** Run again, Continue and Queue again for a run, only the ones the server says it may. */
 function RunMenu({ item, onQueueAgain, ops, onFleet }: { item: Item; onQueueAgain: (id: string) => void; ops: QueueOps; onFleet: (what: FleetAct, item: Item) => void }) {
   const act = item.row?.actions
-  const fleet = item.row?.kind === 'fleet'
+  const fleet = isFleetRun(item)
   const race = !!item.row?.race
   // a part of a Fleet split can itself be a race: both actions then apply
   const split = ops.parts[item.id] ?? null
@@ -307,8 +307,10 @@ export function RunsPage() {
   // Compare takes 2 to 12 runs; a race stands for its configurations, so one ticked race alone is enough
   const raceTicked = all.some((it) => validTicked.includes(it.id) && it.row?.race)
   const raceAlone = n === 1 && raceTicked
-  const fleetTicked = all.filter((it) => validTicked.includes(it.id) && it.row?.kind === 'fleet').length
-  const compareOff = fleetTicked ? `Compare reads runs saved on this PC: untick the ${fleetTicked === 1 ? 'run' : `${fleetTicked} runs`} on vast.ai (download one to compare it)` : raceAlone ? '' : n < 2 ? 'Tick two or more runs to compare them' : n > MAX_RUNS ? `Compare takes at most ${MAX_RUNS} runs: untick ${n - MAX_RUNS}` : ''
+  const away = all.filter((it) => validTicked.includes(it.id) && it.row?.kind === 'fleet')
+  const fleetTicked = away.length
+  const salad = away.some((it) => it.place === 'salad')
+  const compareOff = fleetTicked ? `Compare reads runs saved on this PC: untick the ${fleetTicked === 1 ? 'run' : `${fleetTicked} runs`} on ${salad ? 'SaladCloud (it is saved here when it has ended)' : 'vast.ai (download one to compare it)'}` : raceAlone ? '' : n < 2 ? 'Tick two or more runs to compare them' : n > MAX_RUNS ? `Compare takes at most ${MAX_RUNS} runs: untick ${n - MAX_RUNS}` : ''
   const compareLabel = raceAlone ? 'Compare configurations' : 'Compare'
   const compare = () => { if (!compareOff) navigate(compareHref(validTicked)) }
   // Fleet split parts: asked of the server only when a row's menu is opened (404: the run is not a split part, no button)
@@ -427,6 +429,7 @@ export function RunsPage() {
           <option value="all">All places</option>
           <option value="pc">This PC</option>
           <option value="vast">vast.ai</option>
+          {(filter.place === 'salad' || all.some((it) => it.place === 'salad')) && <option value="salad">SaladCloud</option>}
         </select>
         <label className="rz-search rn-search">
           <I.Search className="rz-icon" aria-hidden />
@@ -509,7 +512,7 @@ export function RunsPage() {
         </div>
       )}
       {dialog === 'rename' && tickedItems[0]?.row && <RenameDialog id={tickedItems[0].id} current={tickedItems[0].row.label} onClose={() => setDialog(null)} onDone={afterRemove} />}
-      {dialog === 'remove' && <RemoveDialog items={tickedItems.map(removeItem)} hasVast={tickedItems.some((it) => it.row?.kind !== 'fleet' && /vast/i.test(it.row?.where.place ?? ''))} onClose={() => setDialog(null)} onDone={afterRemove} />}
+      {dialog === 'remove' && <RemoveDialog items={tickedItems.map(removeItem)} hasVast={tickedItems.some((it) => it.row?.kind !== 'fleet' && /vast/i.test(it.row?.where.place ?? ''))} hasSalad={tickedItems.some((it) => it.place === 'salad')} onClose={() => setDialog(null)} onDone={afterRemove} />}
       {dialog === 'again' && <QueueAgainDialog ids={againIds} names={names} vast={againVast} onClose={() => setDialog(null)} onDone={reload} />}
       {unqueue && <RemoveWaitingDialog name={all.find((it) => it.queue?.entry === unqueue)?.name ?? 'this run'} onClose={() => setUnqueue(null)} onRemove={() => queueCall(() => sendJson('DELETE', `/api/v1/queue/${encodeURIComponent(unqueue)}`).then(() => toast('Removed from the queue.')))} />}
       {dialog === 'clear' && <ClearQueueDialog onClose={() => setDialog(null)} onDone={reload} />}
