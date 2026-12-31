@@ -374,7 +374,7 @@ class Job:
         return self._picture_of(made, picture) if still else made
 
     def _together(self, clip, room, refined, target):
-        """Lay the boxes over the picture. -> a file without sound"""
+        """Lay the boxes over the picture, and keep the clip where the model lost it. -> a file without sound"""
         base = media.probe(room) if room else clip
         self.progress.step(clip.frames * 0.5, stage="Putting it together", detail="", part=None)
         places = [(recipes.thing_boxes(clip.width, clip.height, clip.frames, box), media.probe(part)) for box, part in refined]
@@ -437,7 +437,7 @@ class Job:
             clips[index] = media.Clip(str(files[index]), source.width, source.height, frames, shots.model_fps(source.fps), tags=source.tags)
             plans[index] = self._plan(clips[index], identity, boxes.get(index, []))
         self._budget(plans, clips, source, 0 if whole and spec["mode"] != "objects" and not boxes else total)
-        needed = [index for index in chosen if any(not work.part(key).is_file() for _, key, _ in plans[index]) or spec["mode"] == "objects"
+        needed = [index for index in chosen if any(not work.part(key).is_file() for _, key, _ in plans[index]) or spec["mode"] == "objects" or spec["faithful"]
                   or spec["how"] == "apart" and index == chosen[0]]
         self._cut(source, [all_shots[index] for index in needed], [files[index] for index in needed], pad=not whole)
 

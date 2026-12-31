@@ -232,6 +232,8 @@ def test_the_clip_is_kept_where_the_model_broke_it(bench, video):
     facts = {"cuts": [0, 30], "boxes": [box()]}
     before, free = frames(source), bench.done(source, **facts)
     assert frames(free["files"][0])[10][64:72, 110:130].min() > 245 and free["note"] is None and len(bench.model.jobs) == 3
+    for file in bench.work.path("shots").iterdir():  # the clip's own pictures are needed again, also when somebody cleaned up
+        file.unlink()
     true = bench.done(source, **facts, faithful=True)
     assert len(bench.model.jobs) == 3 and bench.last["kept"] == 3
     after = frames(true["files"][0])
@@ -242,8 +244,9 @@ def test_the_clip_is_kept_where_the_model_broke_it(bench, video):
 
 
 def test_staying_true_leaves_a_good_render_alone(bench, video):
-    result = bench.done(video(), faithful=True)
-    assert result["note"] is None and [number_of(frame) for frame in frames(result["files"][0])] == list(range(30))
+    result = bench.done(video(fps=60), faithful=True)
+    made = media.probe(result["files"][0])
+    assert result["note"] is None and numbers(made.path) == list(range(30)) and made.audio and made.fps == pytest.approx(60, abs=0.01)
 
 
 def test_staying_true_outside_the_boxes_changes_nothing(bench, video):
