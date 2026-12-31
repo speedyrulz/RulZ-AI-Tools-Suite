@@ -1,0 +1,48 @@
+# What goes into the public SaladCloud image: only what the repository has at the top of this folder, and no more
+# (tests/test_salad_image.py compares the two). So models, output, datasets, settings, runs and whatever else lies on this PC
+# stay out. .git too: `update` makes its own, as for the vast.ai image.
+*
+!.gitattributes
+!.gitignore
+!LICENSE
+!LOGO-NOTICE.md
+!README.md
+!assets/
+!comfyui/
+!configs/
+!docs/
+!install.bat
+!install.sh
+!pyproject.toml
+!requirements.txt
+!rulz-jobs.json
+!rulz-receive.json
+!rulz_events.py
+!rulz_tray.py
+!rulztrainer/
+!run_webui.bat
+!run_webui.sh
+!run_webui_tailscale.bat
+!scripts/
+!web/
+!webui.py
+# in those folders: the owner's own setups
+configs/*
+!configs/example.yaml
+# what a rented machine does not run
+web/node_modules/
+web/src/
+# made by running or testing here, and keys somebody may have put here
+**/__pycache__/
+**/*.pyc
+**/*.safetensors
+**/.cache/
+**/.env*
+**/*.pem
+**/*.key
+**/*.ppk
+**/*.p12
+**/*.pfx
+**/id_*
+**/credentials*
+**/.netrc

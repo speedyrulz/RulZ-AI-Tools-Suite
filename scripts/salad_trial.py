@@ -6,6 +6,7 @@ there. Not part of the app. Standard library and the OpenSSH client only.
     python scripts/salad_trial.py run --gpu "RTX 3090"             # shows the plan and the cost; creates nothing
     python scripts/salad_trial.py run --gpu "RTX 3090" --spend     # asks you to type yes, then bills
     python scripts/salad_trial.py schedule --gpu "RTX 3060 (12 GB)" [--spend]   # the timed stop instead (see below)
+    python scripts/salad_trial.py app --gpu "RTX 3090 (24 GB)" [--spend]        # the trainer's own image (see below)
     python scripts/salad_trial.py stop                             # stops the last trial's group (after a crash)
     python scripts/salad_trial.py delete                           # deletes the last trial's group
 
@@ -20,7 +21,12 @@ the billing is one of the questions. The report never holds the API key or an ad
 
 `schedule` asks another question: can SaladCloud itself end a run while this PC is off? It gives the group a schedule that
 sets it to 0 machines at a minute (UTC), moves that minute forward once, as the app would while the PC is on, and then
-only watches. It uses a small image and no ssh, and its container waits twice the time limit. Whether the API takes the schedule is found out before anything bills."""
+only watches. It uses a small image and no ssh, and its container waits twice the time limit. Whether the API takes the schedule is found out before anything bills.
+
+`app` is the test at the end of phase 2: the public image of this version (Dockerfile.salad), reached as the app reaches it
+(vast/rulz_salad.py, vast/rulz_remote.py). It sends a small made-up dataset, trains MOSS-Image for a few steps (15 GB of
+models, downloaded there), reads the log, and downloads the run and compares it. SaladCloud's schedule is set as a second
+stop before it starts."""
 from __future__ import annotations
 
 import argparse
@@ -34,15 +40,20 @@ import http.client
 import json
 import os
 import re
+import shlex
 import shutil
+import struct
 import subprocess
 import sys
+import tarfile
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+import zlib
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
@@ -65,6 +76,11 @@ FIRE_WAIT = 900  # seconds after the planned end in which SaladCloud must have e
 LATEST = 300  # seconds after the moved end in which it must act: later, the old time could have done it
 QUIET_WATCH = 600  # seconds without a machine after that
 STOP_ROUNDS = 72  # times STOP_WAIT: how long the stop is tried while SaladCloud cannot be reached
+APP_IMAGE = "ghcr.io/speedyrulz/rulz-trainer-salad"  # (its tag is the version)
+APP_JOB = "salad_trial"
+APP_STEPS = 20
+APP_RUN = {"dataset_dir": f"datasets/{APP_JOB}", "steps": APP_STEPS, "resolution": 512, "save_every": APP_STEPS,
+           "sample_every": APP_STEPS, "sample_prompts": ["a plain colored square"], "save_state": False}
 READY = "RULZ-READY"
 NO_SSHD = "RULZ-NO-SSHD"
 PYTHON = "PATH=/venv/main/bin:/opt/conda/bin:$PATH:/usr/lib/wsl/lib python3 -"  # (an ssh session has its own PATH)
@@ -150,13 +166,20 @@ class ApiError(TrialError):
         self.status = status
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """urllib would send the API key along to wherever a redirect points."""
+
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
 class Api:
     """Salad's REST API. Reads are tried again; a change is sent once, and its caller checks the result with a read."""
 
     def __init__(self, key: str, org: str, project: str, opener=None, sleep=time.sleep):
         self.key, self.sleep, self.place = key, sleep, f"{org}/{project}"
         self.date = None  # SaladCloud's own clock in its last answer
-        self.open = opener or urllib.request.urlopen
+        self.open = opener or urllib.request.build_opener(NoRedirect).open
         self.org = f"/organizations/{urllib.parse.quote(org, safe='')}"
         self.groups = f"{self.org}/projects/{urllib.parse.quote(project, safe='')}/containers"
 
@@ -252,6 +275,29 @@ def schedule_body(name: str, gpu: dict, args) -> dict:
             "container": {"image": args.image, "priority": args.priority,
                           "command": ["sh", "-c", f"sleep {args.max_minutes * 120}"],
                           "resources": {"cpu": 1, "memory": 2048, "gpu_classes": [gpu["id"]]}}}
+
+
+def app_version() -> str:
+    text = (Path(__file__).resolve().parents[1] / "rulztrainer" / "__init__.py").read_text(encoding="utf-8")
+    return re.search(r'^__version__\s*=\s*"([^"]+)"', text, re.M).group(1)
+
+
+def app_body(name: str, gpu: dict, args, pubkey: str) -> dict:
+    """The trainer's image with its own start command (scripts/salad/boot.py)."""
+    body = group_body(name, gpu, args, pubkey)
+    container = body["container"]
+    del container["command"]
+    container["environment_variables"] = {"RULZ_PUBKEY": pubkey}
+    return body
+
+
+def picture(shade: int, side: int = 512) -> bytes:
+    """A PNG with a color gradient, made without Pillow."""
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    rows = b"".join(b"\0" + b"".join(bytes((x // 2 % 256, y // 2 % 256, shade)) for x in range(side)) for y in range(side))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", side, side, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
 
 
 def cron(at: float) -> str:
@@ -453,6 +499,7 @@ class Trial:
         self.samples: list[dict] = []
         self.replicas = self.spelling = None  # (the group's, as last read; how the API spells the schedule's fields)
         self.limit, self.deadline = minutes * 60, None  # the deadline is set at the start
+        self.check_price = None  # called before every start: raises when it is over what was agreed to
         self.started = True  # go() clears it: a group this program never started cannot bill
         self.report: dict = {"group": name, "results": {}, "timeline": []}
         self.seen = self.last = None
@@ -474,6 +521,7 @@ class Trial:
         group = self.api.group(self.name)
         status = str((group.get("current_state") or {}).get("status"))
         rows = self.api.instances(self.name)
+        self.hosts |= {str(r["ssh_ip"]) for r in rows if r.get("ssh_ip")}
         self.replicas = group.get("replicas")
         now = self.now()
         if self.ran_from is not None:
@@ -558,6 +606,13 @@ class Trial:
     def begin(self, reach=None) -> dict:
         """Start the group and reach it, on another machine when one is no good. Returns the instance's row."""
         for more in (True, True, False):
+            # After a slow stop of the last machine, or a slow answer to the schedule. SaladCloud's own stop must still be well
+            # ahead when the start is taken: its minute comes back only after a year, and nothing else ends a machine while
+            # this PC is off.
+            if self.left() < 120 or (self.safety and self.salad_time() > self.safety - 120):
+                raise TrialError("The time limit was reached: no machine is started.")
+            if self.check_price:
+                self.check_price()
             save_state(self.name, False, self.api.place)
             self.began = self.now()
             self.api.do(self.name, "start")
@@ -839,6 +894,14 @@ class Trial:
         except (TypeError, ValueError):
             raise TrialError("SaladCloud's answer has no usable time: the schedule cannot be planned safely.") from None
 
+    def set_limits(self) -> None:
+        """The time limit, and SaladCloud's own stop just after it, should this PC go off: both counted from now, and set
+        before anything bills."""
+        self.ahead = self.server_clock()
+        self.deadline = self.now() + self.limit
+        self.safety = (self.salad_time() + self.limit + 120) // 60 * 60
+        self.set_end(self.safety)
+
     def salad_time(self) -> float:
         return self.wall() + self.ahead
 
@@ -883,17 +946,180 @@ class Trial:
 
     def schedule_steps(self, body: dict) -> None:
         self.create(body)
-        self.ahead = self.server_clock()
+        self.set_limits()
         self.report["salad_clock_ahead_s"] = round(self.ahead)
-        self.safety = (self.salad_time() + self.limit + 120) // 60 * 60
-        self.set_end(self.safety)  # before anything bills
         self.result("schedule_accepted", f"yes, spelled with {self.spelling!r}")
         self.note("Starting it")
-        self.deadline = self.now() + self.limit
         self.started = True
         self.begin(lambda: self.wait("no running instance", self.running_row, NODE_WAIT, NodeError))
         self.result("start_to_running_s", round(self.now() - self.began))
         self.attempt("timed_stop", self.watch_schedule)
+
+    # -------- the trainer's own image
+
+    def reach_app(self) -> None:
+        """Until the app's own way in works from end to end and the machine has looked at itself."""
+        import rulz_remote
+        import rulz_salad
+
+        reader, said = rulz_salad.Api(self.api.key, *self.api.place.split("/"), opener=self.api.open), None
+        self.wait("no running instance", self.running_row, NODE_WAIT, NodeError)
+        # At every start again: only a change made on a running group is known to work (run 6). A minute later each time:
+        # set_end() reads it back, and must not take the old schedule for a refused new one.
+        self.safety += 60
+        self.set_end(self.safety)
+        self.wait("no instance with an ssh address", self.address, 300, NodeError)
+
+        refused = 0
+
+        def ready() -> dict | None:
+            nonlocal said, refused
+            try:
+                conn = self.within(rulz_salad.find_connection, f"salad:{self.name}", self.key.as_posix(), api=reader)
+            except rulz_salad.SaladError as e:
+                refused = refused + 1 if isinstance(e, rulz_salad.Refused) else 0
+                if refused >= 8:  # (a while: the key may take a moment to reach the machine) no other machine would take it
+                    raise TrialError(str(e)) from None
+                if str(e) != said:
+                    said = str(e)
+                    self.note(f"  {said}")
+                return None
+            return conn if conn["checked"] else None
+        conn = self.wait("the trainer's image did not answer", ready, 600, NodeError)
+        if conn["problems"]:
+            raise NodeError("This machine does not fit: " + "; ".join(conn["problems"]))
+        self.app = rulz_remote.Remote(conn["id"], self.key.as_posix(), rulz_remote.REMOTE_DIR, conn=conn, remember=False)
+        self.remote = rulz_remote
+
+    def within(self, call, *args, **kwargs):
+        """The call, until the time limit: rulz_remote.py waits for tar over ssh without one. A call that hangs is left
+        behind in its thread, and the stop of the group ends its connection."""
+        ended = []
+
+        def run():
+            try:
+                ended.append((call(*args, **kwargs), None))
+            except BaseException as e:  # noqa: BLE001  (raised below)
+                ended.append((None, e))
+        thread = threading.Thread(target=run, name="app-call", daemon=True)
+        thread.start()
+        while thread.is_alive():
+            if self.left() <= 0:
+                raise TrialError("The time limit was reached.")
+            thread.join(0.5)  # (in short waits: Ctrl+C gets through on Windows too)
+        value, error = ended[0]
+        if error is not None:
+            raise error
+        return value
+
+    def on_app(self, work):
+        """One test of the app: a refusal or a lost connection there is a result, like any other failure."""
+        def test():
+            try:
+                return work()
+            except (SystemExit, self.remote.Unreachable, tarfile.TarError) as e:
+                raise ValueError(str(e) or type(e).__name__) from None
+        return test
+
+    def app_answers(self) -> dict:
+        def up() -> dict | None:
+            try:
+                status = self.within(self.app.agent_json, "status")
+            except SystemExit:
+                return None
+            return status if status["webui_running"] else None
+        status = self.wait("the WebUI did not start", up, 180, NodeError)
+        self.within(self.app.agent_json, "snapshot")
+        return {"version": status["trainer"].get("version"), "gpus": status["gpus"],
+                "disk_free_gb": status["disk_free_gb"]}
+
+    def app_upload(self) -> str:
+        made = self.folder / APP_JOB
+        made.mkdir()
+        for n in range(4):
+            (made / f"{n}.png").write_bytes(picture(n * 60))
+            (made / f"{n}.txt").write_text("a plain colored square", encoding="utf-8")
+        self.within(self.remote.send, self.app, [(made, APP_JOB)], "datasets", hidden=False, staged=True,
+                    marks={APP_JOB: "trial"})
+        marks = self.within(self.app.agent_json, "status")["dataset_marks"]
+        if marks.get(APP_JOB) != "trial":
+            raise ValueError(f"the dataset did not arrive: {marks}")
+        return "works"
+
+    def app_trains(self) -> dict:
+        begun = self.now()
+        done = self.within(self.app.agent, "start", "--job", APP_JOB, config=json.dumps(APP_RUN).encode(), retry=False,
+                           timeout=300)
+        if done.returncode != 0:
+            raise ValueError("the start was refused: " + (done.stderr or done.stdout).decode("utf-8", "replace")[-600:])
+        said, lost = None, 0
+        while True:
+            if self.left() <= 0:
+                raise TrialError("The time limit was reached.")
+            self.sleep(15)
+            with contextlib.suppress(ApiError):
+                self.look()  # (the running time, and a machine that was replaced)
+            try:
+                answer = self.within(self.app.agent, "poll", APP_JOB)
+                why = "" if answer.returncode == 0 else answer.stderr.decode("utf-8", "replace").strip()[-300:] or "?"
+            except self.remote.Moved:  # (the run is gone)
+                raise
+            except self.remote.Unreachable as e:
+                why = str(e)
+            if why:  # a lost connection is no end; a machine that was replaced does not know the run
+                lost += 1
+                if lost >= 8:
+                    raise ValueError(f"the run could not be read any more: {why}")
+                continue
+            job, lost = json.loads(answer.stdout), 0
+            if job["state"] == "queued" and job.get("paused"):  # (what a run that cannot start leaves behind)
+                raise ValueError("the run did not start: the machine's queue is paused")
+            line = f"{job['state']} {job.get('stage') or ''} step {job.get('step')}/{job.get('total')}"
+            if line != said:
+                said = line
+                self.note(f"  {line}")
+            if job["state"] in ("done", "error", "ended"):
+                break
+        log = self.within(self.app.agent, "log", APP_JOB, "--console").stdout.decode("utf-8", "replace").strip()
+        out = {"state": job["state"], "step": job.get("step"), "loss": job.get("avg_loss"),
+               "seconds": round(self.now() - begun), "log_ends": log.splitlines()[-1:]}
+        if job["state"] != "done" or job.get("step") != APP_STEPS:
+            raise ValueError(f"the training did not finish: {out}; {job.get('error')}; {log[-1500:]}")
+        return out
+
+    def app_download(self) -> dict:
+        listing = self.within(self.app.agent_json, "files", APP_JOB, "--what", "all")
+        wrong = self.remote.listing_problem(listing.get("files"), under=APP_JOB)
+        if wrong:
+            raise ValueError(wrong)
+        names, size = [f["path"] for f in listing["files"]], sum(f["size"] for f in listing["files"])
+        # into a folder that stays: with the stop, the machine's own copy is gone
+        base, here, begun = shlex.quote(listing["base"]), HOME / self.name, self.now()
+        self.note(f"  The run's files are kept in the folder {self.name}, beside the report")
+        missing = self.within(self.remote.fetch, self.app, listing["base"], names, here)
+        spent = max(self.now() - begun, 0.001)
+        sums = self.within(self.app.run, f"cd {base} && sha256sum -- {shlex.join(names)}", timeout=300).stdout
+        sums = sums.decode("utf-8", "replace")
+        there = {line[66:]: line[:64] for line in sums.splitlines()}
+        same = {n: hashlib.sha256((here / n).read_bytes()).hexdigest() for n in names if n not in missing} == there
+        out = {"files": len(names), "mb": round(size / 1e6, 1), "mbit_s": round(size * 8 / spent / 1e6, 1),
+               "all_the_same": same, "lora": any(n.endswith(".safetensors") for n in names)}
+        if not same or not out["lora"]:
+            raise ValueError(f"the download is not whole: {out}")
+        return out
+
+    def app_steps(self, body: dict) -> None:
+        sys.path.insert(0, str(Path(__file__).resolve().parent / "vast"))
+        self.create(body)
+        self.set_limits()
+        self.note("Starting it")
+        self.started = True
+        self.begin(self.reach_app)
+        self.result("start_to_ready_s", round(self.now() - self.began))
+        self.attempt("app", self.on_app(self.app_answers))
+        self.attempt("upload", self.on_app(self.app_upload))
+        self.attempt("training", self.on_app(self.app_trains))
+        self.attempt("download", self.on_app(self.app_download))
 
     # -------- start to end
 
@@ -923,7 +1149,8 @@ class Trial:
         text = json.dumps(self.report)
         for host in self.hosts:
             text = text.replace(host, "<address>")
-        return json.loads(text)
+        # one in an error's text too; not WSL's kernel, 5.15.167.4-microsoft
+        return json.loads(re.sub(r"(?<![\d.])\d{1,3}(\.\d{1,3}){3}(?![\d.-])", "<address>", text))
 
     def nested_works(self) -> bool:
         got = self.report["results"]["nested_ssh"]
@@ -1071,7 +1298,7 @@ def cmd_run(api: Api, args, ask=input) -> int:
     last = load_state()
     if last and not last.get("stopped"):
         raise TrialError(f"The last trial ({last['name']}) is not known to be stopped. Run `stop` first.")
-    timed = args.cmd == "schedule"
+    timed, app = args.cmd == "schedule", args.cmd == "app"
     key, pubkey = (Path("-"), "") if timed else public_key(args.key)
     if not timed:
         key_works(key, pubkey)
@@ -1081,11 +1308,14 @@ def cmd_run(api: Api, args, ask=input) -> int:
     # after the time limit: the stop itself may take STOP_WAIT, and it can be tried again
     most = price * (args.max_minutes + STOP_WAIT // 60) / 60
     print(f"GPU:       {gpu['name']} ({gpu.get('gpu_class_type') or 'type not given'}), {args.priority} priority\n"
-          f"Price:     ${price} per hour while running (image download is not billed)\n"
+          f"Image:     {args.image}\n"
+          f"Price:     ${price} per hour while running, CPU and RAM included (image download is not billed)\n"
           f"Time:      at most {args.max_minutes} minutes from the start, then it is stopped\n"
           f"Estimate:  at most ${most:.2f} (limit you set: ${args.max_dollars})\n"
           f"Not covered: SaladCloud not answering the stop, or this PC going off or offline during the trial. Turn off auto-recharge." +
-          (" If that happens and the schedule does not work, it bills until you stop it in the Portal." if timed else ""))
+          (" If that happens and the schedule does not work, it bills until you stop it in the Portal." if timed or app else "") +
+          (" SaladCloud's own stop is set before the start, but it is known to work only once it was set on the running machine:"
+           " keep this PC on at least until the second \"planned end\" line." if app else ""))
     if most > args.max_dollars:
         raise TrialError("That is over --max-dollars. Nothing was created.")
     if not args.spend:
@@ -1098,7 +1328,14 @@ def cmd_run(api: Api, args, ask=input) -> int:
     print("Keep this window open until it says the group is stopped: closing it skips the stop.")
     with awake():
         trial = Trial(api, name, key, args.max_minutes)
+
+        def check_price() -> None:
+            now = price_of(pick_gpu(api.gpu_classes(), str(gpu["id"])), args.priority)
+            if now > price:
+                raise TrialError(f"The price is ${now} per hour now, not ${price}: no machine is started.")
+        trial.check_price = check_price
         report = (trial.go(schedule_body(name, gpu, args), steps=trial.schedule_steps) if timed else
+                  trial.go(app_body(name, gpu, args, pubkey), steps=trial.app_steps) if app else
                   trial.go(group_body(name, gpu, args, pubkey), not args.no_stop_test))
     report.update(gpu=gpu["name"], gpu_class_type=gpu.get("gpu_class_type"), priority=args.priority,
                   price=str(price), platform=sys.platform)
@@ -1181,17 +1418,18 @@ def parser() -> argparse.ArgumentParser:
     ap.add_argument("--key", help="private ssh key file (default: ~/.ssh/id_ed25519, then id_rsa)")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("check")
-    run, timed = sub.add_parser("run"), sub.add_parser("schedule")
-    for cmd, image in ((run, IMAGE), (timed, SMALL_IMAGE)):
+    run, timed, app = sub.add_parser("run"), sub.add_parser("schedule"), sub.add_parser("app")
+    for cmd, image in ((run, IMAGE), (timed, SMALL_IMAGE), (app, f"{APP_IMAGE}:{app_version()}")):
         cmd.add_argument("--gpu", required=True, help="a GPU's name or id, as `check` lists it")
         cmd.add_argument("--priority", choices=PRIORITIES, default="high")
-        cmd.add_argument("--max-minutes", type=bounded(15 if cmd is run else 75, 120), default=90)
+        cmd.add_argument("--max-minutes", type=bounded({timed: 75, app: 60}.get(cmd, 15), 120), default=90)
         cmd.add_argument("--max-dollars", type=dollars, default=Decimal("1.00"))
         cmd.add_argument("--image", default=image)
         cmd.add_argument("--spend", action="store_true", help="really run it (asks once more)")
-    run.add_argument("--ram", type=bounded(4, 60), default=24, help="GB")
-    run.add_argument("--cpu", type=bounded(1, 16), default=4)
-    run.add_argument("--disk", type=bounded(20, 250), default=50, help="GB")
+    for cmd in (run, app):
+        cmd.add_argument("--ram", type=bounded(4, 60), default=24, help="GB")
+        cmd.add_argument("--cpu", type=bounded(1, 16), default=4)
+        cmd.add_argument("--disk", type=bounded(20, 250), default=50, help="GB")
     run.add_argument("--no-stop-test", action="store_true",
                      help="skip the stop, second start and restart (saves a second download)")
     sub.add_parser("stop")
@@ -1202,7 +1440,7 @@ def parser() -> argparse.ArgumentParser:
 def main(argv=None) -> int:
     args = parser().parse_args(argv)
     try:
-        return {"check": cmd_check, "run": cmd_run, "schedule": cmd_run, "stop": cmd_stop, "delete": cmd_delete}[args.cmd](make_api(), args)
+        return {"check": cmd_check, "run": cmd_run, "schedule": cmd_run, "app": cmd_run, "stop": cmd_stop, "delete": cmd_delete}[args.cmd](make_api(), args)
     except TrialError as e:
         print(f"[stopped] {e}", file=sys.stderr)
         return 1
