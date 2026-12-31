@@ -521,6 +521,7 @@ def test_a_run_that_was_saved_already_and_goes_on_is_not_there_twice(m):
     m.w.again(sid)
     m.services.keep_ended(now=2e9)
     assert m.row()["kind"] == "fleet" and not saved()
+    assert m.status(f"history:{early}")["id"] == m.row()["id"]  # (a page or a bookmark from before leads to it)
     m.finish()
     m.services.keep_ended(now=3e9)
     assert len(saved()) == 1 and saved() != [early] and m.row()["id"] == f"history:{saved()[0]}"

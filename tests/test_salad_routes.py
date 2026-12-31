@@ -680,7 +680,15 @@ def test_two_machines_of_one_rental_are_both_billed(m):
     m.w.until(lambda: len([r for r in group["rows"] if r["state"] == "running"]) == 2, limit=200)
     m.w.pass_time(60)
     (row,) = m.call("GET", "/machines")["machines"]
-    assert row["on"] is True and m.call("GET", "")["per_hour"] == 0.4
+    assert row["on"] is True and row["running"] == 2 and m.call("GET", "")["per_hour"] == 0.4
+
+
+def test_a_price_that_rose_is_the_one_of_the_card(m):
+    sid = m.press(m.preview())["send"]["id"]
+    m.w.until(lambda: m.w.view(sid)["state"] == "running")
+    m.w.market._put(m.w.rental(), rate=0.3)
+    (row,) = m.call("GET", "/machines")["machines"]
+    assert row["price"] == 0.3 and row["running"] == 1
 
 
 def test_a_machine_that_this_app_did_not_order_is_counted_apart(a):

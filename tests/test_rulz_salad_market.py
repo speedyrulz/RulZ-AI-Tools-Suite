@@ -749,6 +749,21 @@ def test_a_machine_without_saladclouds_stop_is_an_alert(cloud, home):
     assert not rental(m)["alert"] and ends(cloud)[0] > cloud.t
 
 
+def test_an_earlier_end_that_saladcloud_does_not_take_is_an_alert(cloud, home):
+    """The old one stands: with the PC off, the machine would run on past the limit."""
+    m = running(cloud, home, {"window_hours": 8})
+    before = ends(cloud)[0]
+    cloud.trouble = [("PATCH", "", 500)] * 4
+    m.set_limit(rental(m)["id"], rental(m)["spent"] + 0.2)
+    events = m.tick()
+    assert ends(cloud)[0] == before and "later than the spending limit pays for" in rental(m)["alert"]
+    assert "Keep this PC on" in rental(m)["alert"]
+    assert [e["event"] for e in events] in (["no_planned_end"], [])  # (once: at the click or at the look after it)
+    cloud.trouble = []
+    m.tick()
+    assert not rental(m)["alert"] and ends(cloud)[0] <= cloud.t + 3600
+
+
 @pytest.mark.parametrize(
     "date", [(2027, 1, 1, 0, 0), (2027, 6, 30, 23, 41), (2028, 2, 28, 23, 0), (2027, 12, 30, 12, 50)]
 )

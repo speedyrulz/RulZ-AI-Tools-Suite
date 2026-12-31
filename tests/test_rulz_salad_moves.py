@@ -765,6 +765,36 @@ def test_a_run_that_was_stopped_on_the_machine_does_not_go_on(w):
     assert view["state"] == "failed" and "stopped" in view["error"] and w.cleared() and not w.boxes["i2"].jobs
 
 
+def test_a_run_that_was_killed_on_the_machine_does_not_go_on(w):
+    """It was over before SaladCloud took the machine: nobody wants to pay for more of it unasked."""
+    sid = w.trained()
+    w.broken = {"t1/samples/000055_0.jpg"}
+    (w.folder(sid) / "samples" / "000055_0.jpg").unlink()
+    w.m.finish("ended")
+    w.until(lambda: w.step_of(sid) == "download")
+    w.pass_time(900)
+    assert w.step_of(sid) in ("download", "after") and w.view(sid)["state"] in ("going", "running", "waiting")
+    w.lose()
+    view = w.run_out(sid)
+    assert view["state"] == "failed" and "The run had ended" in view["error"] and "file(s)" in view["error"]
+    assert w.cleared() and not w.boxes["i2"].jobs
+
+
+def test_a_run_that_ends_together_with_its_machine_goes_on(w):
+    """A machine that is shut down ends its programs first, and a look can fall in between."""
+    sid = w.trained()
+    w.broken = {"t1/samples/000055_0.jpg"}
+    (w.folder(sid) / "samples" / "000055_0.jpg").unlink()
+    w.m.finish("ended")
+    w.until(lambda: w.step_of(sid) == "download")
+    w.lose()
+    w.broken = set()
+    second = w.again(sid)
+    assert second.configs["t1"]["resume_state"] == "output/t1/state_000040"
+    second.finish()
+    assert w.run_out(sid)["state"] == "done" and w.cleared()
+
+
 def test_a_finished_run_whose_files_are_here_is_done(w):
     sid = w.trained()
     w.broken = {"t1/extra.bin"}
@@ -864,6 +894,17 @@ def test_files_that_came_during_the_run_do_not_make_it_a_finished_one(w):
     w.lose()
     second = w.again(sid)
     assert second.configs["t1"]["resume_state"] == "output/t1/state_000040"
+
+
+def test_a_state_of_another_run_in_its_place_is_not_used(w):
+    """Its folder was replaced between the choice and the upload, by a whole state."""
+    sid = w.trained()
+    w.lose()
+    w.until(lambda: w.raw(sid).get("resume"))
+    marker = Path(w.raw(sid)["resume"]["path"]) / "pulled.json"
+    marker.write_text(json.dumps({**json.loads(marker.read_text()), "run": "salad_another-t1-x"}))
+    second = w.again(sid)
+    assert "resume_state" not in second.configs["t1"] and not any("state_" in name for name in second.out)
 
 
 # ---------------------------------------------------------------- without a state

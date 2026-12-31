@@ -1269,7 +1269,7 @@ class SaladMarket:
         before, most = rec["moves"], rec.get("moves_max") or 0
         if before >= most:
             self._put(rec, moves=before + 1)
-            text = "SaladCloud's machine was taken away, and the replacement has an empty disk. What was not downloaded is lost."
+            text = "SaladCloud's machine was taken away, and another one begins with an empty disk. What was not downloaded is lost."
             if before:
                 often = f"{before} time{'s' if before > 1 else ''}"
                 text = f"SaladCloud's machine was taken away again, as {often} before. That is as often as was allowed at the order. "
@@ -1361,6 +1361,15 @@ class SaladMarket:
                     "end",
                     f"SaladCloud has not confirmed that it ends {rec['label']} by itself. Keep this PC on: "
                     "without it, the machine may go on billing.",
+                ):
+                    self._event(rec, "no_planned_end", rec["alerts"]["end"])
+            elif end < rec["end"] - 60:  # (the limit is lower, the price is higher, or two machines run)
+                if self._alert(
+                    rec,
+                    "end",
+                    f"SaladCloud has not taken an earlier end for {rec['label']}: by itself it ends the machine at "
+                    f"{clock(rec['end'])}, which is later than the spending limit pays for. Keep this PC on: this app ends the "
+                    "machine in time.",
                 ):
                     self._event(rec, "no_planned_end", rec["alerts"]["end"])
             elif rec["end"] < t + NEAR:

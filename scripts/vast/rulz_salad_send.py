@@ -47,6 +47,7 @@ HOUR = 3600.0
 LIMITS = {"work": 2 * HOUR, "retry": HOUR / 2, "start": HOUR / 2, "files": 2 * HOUR, "run": None, "hung": None}
 ALERT = 600.0  # seconds after which it is said
 FIRST_WAIT, LONGEST_WAIT = 30.0, 600.0  # seconds between two tries: doubled each time
+TOGETHER = 600.0  # seconds between the end of a run and that of its machine, up to which the machine ended both
 STILL = 600.0  # seconds without any change after which a step or a download counts as one that does not go on
 HUNG = HOUR  # and a run without a new step
 SLOWEST = 5e6 / 8  # bytes per second for an upload that does not say how far it is (5 Mbit/s)
@@ -762,6 +763,11 @@ class SaladSends(SendManager):
             self._stuck(s, "work", why)
         return True
 
+    def _over_before(self, s: dict, rental: dict) -> bool:
+        """Whether the run had ended by itself, and not with its machine."""
+        ended = (s["steps"].get("run") or {}).get("ended")
+        return s["step"] in ("download", "after") and bool(ended) and (rental.get("moved_at") or self.now()) - ended > TOGETHER
+
     def _busy_with(self, s: dict) -> bool:
         """Whether something still goes on with the old machine, in this program or another window's. It would go on with the new
         one, or say something of it."""
@@ -787,6 +793,8 @@ class SaladSends(SendManager):
             why = f"The run failed ({clean(rec.get('error') or 'no reason is known')}), and {gone} before every file was here."
         elif how == "done" and state is None:
             why = IN_VAIN
+        elif how != "done" and self._over_before(s, rental):  # (killed there, or nobody knows how it ended)
+            why = f"The run had ended before it was done, and {gone} before every file was here."
         elif self._barren([*(m["state"] for m in moves), state and state["step"]]) >= MOST_BARREN:
             why = f"{gone} {MOST_BARREN} times in a row, and no newer training state came in between. The way to one more machine "
             why += "would cost more than it brings."
@@ -920,7 +928,7 @@ class SaladSends(SendManager):
         if asked.returncode != 1:
             raise rulz_send._Retry("the machine did not answer")
         self._note(sid, "looking at the training state on this PC", waiting=False)
-        sums = self._sums_of(folder)
+        sums = self._sums_of(folder, [r["key"] for r in self._runs_of(s)])
         if sums is None:
             self._begin_without(s)
             return False
@@ -944,12 +952,13 @@ class SaladSends(SendManager):
         return True
 
     @staticmethod
-    def _sums_of(folder: Path) -> dict | None:
-        """The SHA-256 of a state's files, when they still are what came from the machine. One that cannot be read now is not
-        damaged: that goes up, and is tried again."""
+    def _sums_of(folder: Path, ours: list[str]) -> dict | None:
+        """The SHA-256 of a state's files, when they still are what came from the machine, of one of these runs. One that cannot
+        be read now is not damaged: that goes up, and is tried again."""
         try:
-            sums = json.loads((folder / "pulled.json").read_text(encoding="utf-8"))["sha256"]
-            return sums if all(rulz_fleet.file_sha256(folder / name) == sums[name] for name in sums) else None
+            marker = json.loads((folder / "pulled.json").read_text(encoding="utf-8"))
+            sums = marker["sha256"]
+            return sums if marker["run"] in ours and all(rulz_fleet.file_sha256(folder / name) == sums[name] for name in sums) else None
         except NO_STATE:
             return None
 

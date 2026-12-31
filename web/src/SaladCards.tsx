@@ -4,7 +4,7 @@ import { useState, type ReactNode } from 'react'
 import { AppLink } from './components'
 import * as I from './icons'
 import { errorText, hoursText, perHour, usd } from './gpusModel'
-import { machineLook, machineMenu, machineMoney, machineMoves, money, saladCalls, stopText, whenEnds, type SaladMachine, type SaladSend } from './saladModel'
+import { burn, machineLook, machineMenu, machineMoney, machineMoves, money, saladCalls, stopText, whenEnds, type SaladMachine, type SaladSend } from './saladModel'
 import { SALAD_STOP, SALAD_STOP_COST } from './remoteModel'
 import { runHref } from './route'
 import { currentStep, stateWord } from './sendModel'
@@ -154,7 +154,7 @@ function LimitDialog({ m, busy, onSave, onClose }: { m: SaladMachine; busy: bool
         <label className="gp-f"><span>New limit in dollars, for the whole run</span>
           <input className="rz-input gp-num" data-autofocus inputMode="decimal" aria-label="New spending limit in dollars" value={text} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && d != null && !why && !busy) onSave(d) }} />
         </label>
-        <p className="gp-small rz-muted" role="status">{why || (m.price ? `${usd(spent)} is spent. The rest pays for about ${hoursText(((d as number) - spent) / m.price)} at ${perHour(m.price)}.` : '')}</p>
+        <p className="gp-small rz-muted" role="status">{why || (m.price ? `${usd(spent)} is spent. The rest pays for about ${hoursText(((d as number) - spent) / burn(m))} at ${perHour(burn(m))}.` : '')}</p>
       </div>
     </Dialog>
   )

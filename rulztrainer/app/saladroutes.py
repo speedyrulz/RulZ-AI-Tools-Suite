@@ -140,6 +140,8 @@ def machine_view(rec: dict, jobs: dict) -> dict:
     return {
         **{k: rec.get(k) for k in MACHINE_FIELDS},
         "on": bool(rec.get("on")),
+        "running": int(rec.get("on") or 0),
+        "price": rec.get("rate") or rec.get("price"),  # (it can change during the run)
         **{k: rec.get(k) or 0 for k in MOVE_FIELDS},
         "project": rulz_salad().mark(rec.get("place") or ()),
         "job": jobs.get(rec.get("send")),
@@ -164,6 +166,7 @@ def other_view(row: dict) -> dict:
         "gpu": row["gpu_name"],
         "state": row["actual_status"] or row["status"],
         "on": bool(row["billing"]),
+        "running": int(bool(row["billing"])),
         "open": row["actual_status"] != "exited",
         "ours": row["ours"],
         "project": row["project"],
