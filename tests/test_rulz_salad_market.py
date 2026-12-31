@@ -210,6 +210,11 @@ class Cloud:
             return self.shown(g)
         if action == "instances":
             return {"instances": [{k: v for k, v in r.items() if k != "plan"} for r in g["rows"]]}
+        if action.startswith("instances/") and action.endswith("/reallocate"):
+            if method != "POST" or action.split("/")[1] not in [r["id"] for r in g["rows"]]:
+                raise http(404)
+            self.machine(g)
+            return None
         if action == "start":
             if g["status"] == "pending":
                 raise http(400)
@@ -1318,6 +1323,188 @@ def test_a_machine_that_is_taken_away_ends_it(cloud, home):
     assert "taken" in rental(m)["message"] and rental(m)["moves"] == 1
 
 
+# -------- a machine that is taken away, and a run that may go on
+
+
+def test_a_machine_that_is_taken_away_is_replaced_within_the_same_rental(cloud, home):
+    m = running(cloud, home, {"moves": 5})
+    first = rental(m)
+    assert first["turn"] == 1 and first["moves_max"] == 5
+    cloud.machine(group(cloud))
+    events = go(cloud, m, 100)
+    assert rental(m)["state"] == "moving" and rental(m)["machine"] is None and rental(m)["want"] == "run"
+    billed = cloud.bill
+    events += go(cloud, m, 600)
+    now = rental(m)
+    assert [e["event"] for e in events] == ["moved", "running"]
+    assert now["state"] == "running" and now["moves"] == 1 and now["turn"] == 2
+    assert now["machine"] == {"id": "i2", "machine": "m2"} != first["machine"]
+    assert cloud.calls.count("POST start") == 1 and cloud.calls.count("POST containers") == 1
+    assert now["spent"] == pytest.approx(cloud.bill, abs=0.004) and cloud.bill > billed
+
+
+def test_the_search_for_another_machine_costs_nothing(cloud, home):
+    m = running(cloud, home, {"moves": 5})
+    group(cloud)["rows"] = []
+    go(cloud, m, 60)
+    spent, billed = rental(m)["spent"], cloud.bill
+    go(cloud, m, 1200)
+    assert rental(m)["state"] == "moving" and cloud.bill == billed and rental(m)["spent"] == spent
+
+
+def test_the_limit_and_saladclouds_end_hold_on_the_next_machine(cloud, home):
+    m = running(cloud, home, {"moves": 5, "dollars": 0.4})
+    go(cloud, m, 1800)
+    cloud.machine(group(cloud))
+    go(cloud, m, 1200, until=lambda: rental(m)["turn"] == 2)
+    now = rental(m)
+    assert now["held"] == "machine" and now["end"] == ends(cloud)[0]
+    go(cloud, m, 3 * 3600)
+    assert "limit" in rental(m)["message"] and rental(m)["state"] == "stopped" and not group(cloud)["rows"]
+    assert cloud.bill <= 0.41
+
+
+def test_until_the_next_machine_runs_its_end_counts_as_unconfirmed(cloud, home):
+    m = running(cloud, home, {"moves": 5})
+    assert m._sure_end(rental(m))
+    group(cloud)["rows"] = []
+    go(cloud, m, 60)
+    assert rental(m)["state"] == "moving" and not m._sure_end(rental(m))
+
+
+def test_with_the_pc_off_the_next_machine_ends_at_the_planned_time(cloud, home):
+    m = running(cloud, home, {"moves": 5, "window_hours": 1})
+    cloud.machine(group(cloud))
+    go(cloud, m, 60)
+    cloud.sleep(5 * 3600)
+    assert not group(cloud)["rows"]
+    go(cloud, m, 300)
+    assert rental(m)["state"] == "stopped" and "planned time" in rental(m)["message"]
+
+
+def test_when_no_move_is_left_the_rental_ends(cloud, home):
+    m = running(cloud, home, {"moves": 2})
+    events = []
+    for _ in range(3):
+        cloud.machine(group(cloud))
+        events += go(cloud, m, 900)
+    assert [e["event"] for e in events if e["event"] != "running"] == ["moved", "moved", "lost", "ended"]
+    assert rental(m)["state"] == "stopped" and not group(cloud)["rows"] and rental(m)["moves"] == 3
+    assert "2 times before" in rental(m)["message"]
+
+
+@pytest.mark.parametrize("moves", (-1, 21, 1.5, "x", True))
+def test_a_bad_number_of_moves_orders_nothing(cloud, home, moves):
+    with pytest.raises(rm.MarketError):
+        market(cloud, home).rent({**SPEC, "moves": moves})
+    assert not cloud.groups
+
+
+def test_a_rental_from_before_ends_as_it_did(cloud, home):
+    m = running(cloud, home)
+    data = json.loads((home / "rentals.json").read_text())
+    for field in ("moves_max", "turn", "moved_at", "asked_at"):
+        del data["rentals"][0][field]
+    (home / "rentals.json").write_text(json.dumps(data))
+    go(cloud, m, 60)
+    cloud.machine(group(cloud))
+    events = go(cloud, m, 300)
+    assert [e["event"] for e in events] == ["lost", "ended"] and rental(m)["state"] == "stopped"
+
+
+def test_a_replacement_that_does_not_get_ready_is_given_back(cloud, home):
+    m = running(cloud, home, {"moves": 5})
+    cloud.machine(group(cloud), slow=9000)
+    go(cloud, m, sm.NODE_WAIT + 120)
+    assert cloud.calls.count("POST reallocate") == 1 and cloud.nodes == 3
+    go(cloud, m, 600)
+    now = rental(m)
+    assert now["state"] == "running" and now["machine"]["id"] == "i3" and now["turn"] == 2 and now["moves"] == 1
+
+
+def test_a_replacement_without_a_node_is_waited_for(cloud, home):
+    m = running(cloud, home, {"moves": 5})
+    cloud.machine(group(cloud))
+    group(cloud)["rows"][0]["plan"] = [("allocating", cloud.t + 2 * 3600), ("running", 9e12)]
+    go(cloud, m, 2 * 3600 - 60)
+    assert "POST reallocate" not in cloud.calls and rental(m)["state"] == "moving"
+    go(cloud, m, 300)
+    assert rental(m)["state"] == "running"
+
+
+def test_a_search_without_an_end_is_given_up(cloud, home):
+    m = running(cloud, home, {"moves": 5, "window_hours": 24})
+    group(cloud)["rows"] = []
+    billed = cloud.bill
+    go(cloud, m, sm.MOVE_WAIT + 600)
+    assert rental(m)["state"] == "stopped" and "6 hours" in rental(m)["message"] and cloud.bill - billed < 0.01
+
+
+def test_a_machine_that_comes_back_is_the_same_one(cloud, home):
+    m = running(cloud, home, {"moves": 5})
+    row = group(cloud)["rows"][0]
+    group(cloud)["rows"] = []
+    go(cloud, m, 60)
+    assert rental(m)["state"] == "moving"
+    group(cloud)["rows"] = [row]
+    go(cloud, m, 60)
+    now = rental(m)
+    assert now["state"] == "running" and now["machine"]["id"] == "i1" and now["turn"] == 1
+
+
+def test_the_old_machine_beside_its_replacement_is_not_taken_again(cloud, home):
+    m = running(cloud, home, {"moves": 5})
+    old = group(cloud)["rows"][0]
+    cloud.machine(group(cloud))
+    group(cloud)["rows"].insert(0, old)
+    go(cloud, m, 90)
+    assert rental(m)["state"] == "moving"
+    go(cloud, m, 300)
+    assert rental(m)["machine"]["id"] == "i2" and rental(m)["turn"] == 2
+    go(cloud, m, 1800)
+    assert rental(m)["moves"] == 1 and rental(m)["spent"] >= cloud.bill - 0.003  # (both are billed)
+    group(cloud)["rows"].pop()
+    go(cloud, m, 90)
+    assert rental(m)["machine"]["id"] == "i1" and rental(m)["turn"] == 3
+
+
+def test_a_group_that_is_stopped_during_the_search_ends_it(cloud, home):
+    m = running(cloud, home, {"moves": 5})
+    group(cloud)["rows"] = []
+    go(cloud, m, 60)
+    group(cloud)["status"] = "stopped"
+    go(cloud, m, 300)
+    assert rental(m)["state"] == "stopped" and "outside the app" in rental(m)["message"]
+
+
+@pytest.mark.parametrize("want", ("stop", "destroy"))
+def test_a_stop_during_the_search_leaves_nothing_running(cloud, home, want):
+    m = running(cloud, home, {"moves": 5})
+    cloud.machine(group(cloud))
+    go(cloud, m, 60)
+    getattr(m, want)(rental(m)["id"])
+    billed = cloud.bill
+    go(cloud, m, 3600)
+    assert rental(m)["state"] == ("stopped" if want == "stop" else "gone") and cloud.bill == billed
+    assert not any(g["rows"] for g in cloud.groups.values())
+
+
+def test_a_new_disk_under_the_same_machine_is_a_move(cloud, home):
+    m = running(cloud, home, {"moves": 1})
+    rid, machine = rental(m)["id"], rental(m)["machine"]["id"]
+    m.emptied(rid, "another one")
+    go(cloud, m, 60)
+    assert rental(m)["turn"] == 1 and rental(m)["moves"] == 0
+    m.emptied(rid, machine)
+    events = go(cloud, m, 60)
+    now = rental(m)
+    assert [e["event"] for e in events] == ["moved", "running"] and now["state"] == "running"
+    assert now["turn"] == 2 and now["moves"] == 1 and now["machine"]["id"] == machine
+    m.emptied(rid, machine)
+    events = go(cloud, m, 300)
+    assert "lost" in [e["event"] for e in events] and rental(m)["state"] == "stopped"
+
+
 def test_one_odd_answer_does_not_end_a_run(cloud, home):
     m = running(cloud, home)
     opened, odd = cloud.answer, [True]
@@ -1926,7 +2113,7 @@ def test_whatever_happens_the_bill_stays_within_the_limit(cloud, home, seed):
     )
     cloud.start_delay, cloud.idle_schedule = r.choice((0, 0, 200, 700)), r.random() < 0.5
     m = market(cloud, home)
-    m.rent({**SPEC, "dollars": r.choice((0.1, 0.4, 1.0)), "window_hours": r.choice((0.5, 2, 8))})
+    m.rent({**SPEC, "dollars": r.choice((0.1, 0.4, 1.0)), "window_hours": r.choice((0.5, 2, 8)), "moves": seed % 3 * 3})
     limit = rental(m)["limit"]
     cloud.early = r.random() < 0.5
     started = cloud.t
