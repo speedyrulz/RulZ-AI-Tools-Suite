@@ -125,6 +125,7 @@ Almost everything the app saves is in `%APPDATA%\RulZ LLM Suite` (usually `C:\Us
 | `folder-settings.json` | The [project settings](LLM-Suite-Chat#project-folders) of your chat folders (0.104.0+) |
 | `mcp.json` | MCP server configuration |
 | `re-data\` | Recorded [Reverse Engineering](LLM-Suite-Reverse-Engineering) sessions, one folder per chat (`api-<id>` for sessions from other apps) |
+| `re-triage\` | [Function triage](LLM-Suite-Reverse-Engineering#function-triage): every function of each ranked program as REA decompiled it, one folder per program (0.111.0+). Safe to delete; it is made again when needed |
 | `re-practice\` | Work copies of practice-task programs; folders older than 30 days are removed at start (0.38.0+) |
 | `re-batches.json` | [Batch runs](LLM-Suite-Reverse-Engineering#batch-runs) and their results (0.16.0+) |
 | `remote.json`, `remote-models.json` | The [vast.ai](LLM-Suite-vast-ai) rentals and remote models (0.29.0+) |

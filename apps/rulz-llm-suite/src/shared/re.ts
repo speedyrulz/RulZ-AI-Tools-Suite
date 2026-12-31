@@ -16,14 +16,24 @@ export const DEFAULT_RE_SETTINGS: ReSettings = {
   cloneMaxToolRounds: 400,
   skills: true,
   skillsDir: '',
-  practiceSkills: false
+  practiceSkills: false,
+  triage: true
 }
 
 /** Built-in tool that returns a skill's text. Offered only to RE sessions that have skills on. */
 export const SKILL_TOOL = 'rulz__load_skill'
 
-/** The tools an RE session starts with: REA's starters, and the skill tool when its skills are on. */
-export const reStarterTools = (skills: boolean): string[] => [...RE_STARTER_TOOLS, ...(skills ? [SKILL_TOOL] : [])]
+/** Built-in tool that ranks the open program's functions for a goal (0.111.0). Offered only to RE sessions that have function triage on. */
+export const TRIAGE_TOOL = 'rulz__rank_functions'
+
+/** The tools an RE session starts with: REA's starters, the skill tool when its skills are on, and the ranking tool when triage is on. */
+export const reStarterTools = (skills: boolean, triage = false): string[] => [...RE_STARTER_TOOLS, ...(skills ? [SKILL_TOOL] : []), ...(triage ? [TRIAGE_TOOL] : [])]
+
+/** Added to the RE system prompt of a session with function triage on. */
+export const TRIAGE_PROMPT = `Function triage: on a program with many functions, call rulz__rank_functions with what you are looking for right after opening it. It ranks every function by the evidence in its code (API calls, strings, constants) and ranks library and runtime code last. Read the top ones first, and ask again with a narrower goal as you learn more. The first call on a program decompiles it once and can take a few minutes.`
+
+/** The system prompt with the triage paragraph when triage is on. */
+export const withTriage = (prompt: string, triage: boolean): string => (triage ? `${prompt}\n\n${TRIAGE_PROMPT}` : prompt)
 
 /**
  * Header another app sends on /v1/chat/completions to have the request recorded as part of an RE
@@ -276,6 +286,8 @@ function insideRemoteFence(tool: NamedTool, call: RemoteCall): boolean {
   // The main process holds writes to the clone's output folder. Reads it also allows next to the target, which is more than this session's files.
   if (tool.server === 'rulz' && tool.name === 'write_file') return true
   if (tool.server === 'rulz' && tool.name === 'read_file' && isPlainRelative(call.args)) return true
+  // Ranks the program this session's REA has open; it takes no path. In a shared REA another chat's program may be open.
+  if (tool.server === 'rulz' && tool.name === 'rank_functions') return call.rea !== 'other'
   if (tool.server === 'rea' && tool.name !== 'open_binary' && call.rea === 'other') return false
   if (tool.server === 'rea' && call.rea !== 'private' && (REA_SESSION_WIDE.has(tool.name) || tool.name.startsWith('compare_'))) return false
   return argsStayInside(call.args, call.roots)

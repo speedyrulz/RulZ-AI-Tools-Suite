@@ -3,7 +3,7 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_LOAD_CONFIG, DEFAULT_SAMPLING } from '@shared/defaults'
 import type { AllModeDefaults, ModeDefaults } from '@shared/modes'
-import { RE_SYSTEM_PROMPT, reSampling } from '@shared/re'
+import { RE_SYSTEM_PROMPT, reSampling, TRIAGE_PROMPT } from '@shared/re'
 import type { AppSettings, Conversation, LoadConfig, LoadedInstance, ModelEntry, Preset } from '@shared/types'
 import { gateFake } from './helpers/gateFake'
 import {
@@ -484,5 +484,33 @@ describe('the chat store', () => {
     const cur = useChat.getState().current!
     expect(cur.systemPrompt).toBe(RE_SYSTEM_PROMPT)
     expect(deepEqual(cur.sampling, reSampling(DEFAULT_SAMPLING))).toBe(true)
+  })
+
+  it('startRe gives function triage, its tool and its prompt line, when the tool is there and the option is not off', async () => {
+    const { useMcp } = await import('../src/renderer/src/stores/mcp')
+    const tool = (n: string) => ({ qualifiedName: `rulz__${n}`, server: 'rulz', name: n, description: n, inputSchema: { type: 'object', properties: {} } })
+    const before = useMcp.getState().servers
+    useMcp.setState({ servers: [{ name: 'rulz', transport: 'builtin', state: 'connected', log: [], tools: [tool('rank_functions'), tool('list_directory')] }] })
+    try {
+      useModels.setState({ activeModelId: 'B' })
+      await useChat.getState().startRe({ target: 'C:\\x\\app.exe', goal: 'Find it', collect: false, modelId: 'B' })
+      await tick()
+      let cur = useChat.getState().current!
+      expect(cur.systemPrompt).toBe(`${RE_SYSTEM_PROMPT}\n\n${TRIAGE_PROMPT}`)
+      expect(cur.re?.triage).toBe(true)
+      expect(cur.activeTools ?? []).toContain('rulz__rank_functions')
+      // Off in the options, or the tool switched off on the MCP page: neither the line nor the flag.
+      for (const s of [{ ...settings, re: { modelId: '', triage: false } }, { ...settings, disabledTools: ['rulz__rank_functions'] }] as unknown as AppSettings[]) {
+        useApp.setState({ settings: s })
+        useChat.setState({ current: null, generation: null })
+        await useChat.getState().startRe({ target: 'C:\\x\\app.exe', goal: 'Find it', collect: false, modelId: 'B' })
+        await tick()
+        cur = useChat.getState().current!
+        expect(cur.systemPrompt).toBe(RE_SYSTEM_PROMPT)
+        expect(cur.re?.triage).toBeUndefined()
+      }
+    } finally {
+      useMcp.setState({ servers: before })
+    }
   })
 })

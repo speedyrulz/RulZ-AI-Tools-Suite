@@ -11,10 +11,13 @@ import { toolDefinition } from '@shared/tools'
 import type { PdfReader } from '../pdf/reader'
 import { writeTextAtomic } from '../util/jsonFile'
 import { EMPTY_CONFIG, parseMcpConfig, parseToolArgs, qualifyToolName, qualifyToolNames, readMcpConfigFile, toolResultText, truncateResult } from './config'
-import { killTree, killTreesSync, launcherDirs, McpScope, SCOPED_SERVERS, SCOPES_OPEN_MESSAGE, type ScopedProcess } from './scopes'
+import { killTree, killTreesSync, launcherDirs, McpScope, SCOPED_SERVERS, SCOPES_OPEN_MESSAGE, type RawToolResult, type ScopedProcess } from './scopes'
+import { TRIAGE_TOOL_DEF, TRIAGE_TOOL_NAME, type FunctionTriage } from '../re/triage'
 
 const MAX_LOG = 200
 const CALL_TIMEOUT_MS = 120_000
+/** REA calls function triage makes itself: a piece of decompile_all on a large program can take minutes. */
+export const TRIAGE_CALL_TIMEOUT_MS = 300_000
 /** How long a stdio server gets to exit by itself once its input is closed. */
 const EXIT_GRACE_MS = 1500
 
@@ -47,7 +50,7 @@ export class McpManager {
       name: FILE_TOOLS_SERVER,
       transport: 'builtin',
       state: 'connected',
-      tools: [...FILE_TOOL_DEFS, ...WEB_TOOL_DEFS, PYTHON_TOOL_DEF].map((t) => ({
+      tools: [...FILE_TOOL_DEFS, ...WEB_TOOL_DEFS, PYTHON_TOOL_DEF, TRIAGE_TOOL_DEF].map((t) => ({
         qualifiedName: qualifyToolName(FILE_TOOLS_SERVER, t.name),
         server: FILE_TOOLS_SERVER,
         name: t.name,
@@ -73,7 +76,9 @@ export class McpManager {
     /** Runs the built-in web tools (0.77.0). */
     private readonly web?: FileToolDeps['web'],
     /** Runs the built-in run_python tool (0.78.0). */
-    private readonly python?: FileToolDeps['python']
+    private readonly python?: FileToolDeps['python'],
+    /** Runs the built-in rank_functions tool of RE sessions (0.111.0). */
+    private readonly triage?: FunctionTriage
   ) {}
 
   private withAppServers(servers: Record<string, McpServerConfig>): Record<string, McpServerConfig> {
@@ -361,6 +366,8 @@ export class McpManager {
         }
       },
       start: (server) => this.startScoped(own.get(server)!),
+      sharedRaw: (name, args, signal) => this.callRaw(name, args, signal),
+      ...(this.triage ? { triage: (args: Record<string, unknown>, rea: Parameters<FunctionTriage['run']>[1], signal?: AbortSignal) => this.triage!.run(args, rea, signal) } : {}),
       onClose: () => void this.scopes.delete(scope)
     })
     this.scopes.add(scope)
@@ -427,6 +434,12 @@ export class McpManager {
     if (found?.conn === this.builtin) {
       const parsed = parseToolArgs(call.arguments)
       if ('error' in parsed) return parsed.error
+      if (found.tool.name === TRIAGE_TOOL_NAME) {
+        if (!this.triage) return { text: 'Function triage is not available here.', isError: true }
+        const res = await this.triage.run(parsed.args, (tool, args, s) => this.callRaw(`rea__${tool}`, args, s ?? signal), signal)
+        if (signal?.aborted) return stopped
+        return { ...res, text: truncateResult(res.text) }
+      }
       const res = await runFileTool(found.tool.name, parsed.args, signal, files, { pdf: this.pdf, skills: this.skills, web: this.web, python: this.python })
       if (signal?.aborted) return stopped
       return { ...res, text: truncateResult(res.text) }
@@ -443,6 +456,23 @@ export class McpManager {
     } catch (err) {
       if (signal?.aborted) return stopped
       return { text: `Tool call failed: ${(err as Error).message}`, isError: true }
+    }
+  }
+
+  /**
+   * A tool's own result, not cut to the length a model gets: for the app's own use of a server (function triage asks
+   * REA for its exports), never for the model.
+   */
+  async callRaw(qualifiedName: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<RawToolResult> {
+    const found = this.findTool(qualifiedName)
+    if (!found?.conn.client || found.conn === this.builtin) {
+      const server = qualifiedName.split('__')[0]
+      return { isError: true, content: [{ type: 'text', text: `${server === 'rea' ? 'REA' : server} is not connected, or has no tool "${qualifiedName}". Check the MCP page.` }] }
+    }
+    try {
+      return (await found.conn.client.callTool({ name: found.tool.name, arguments: args }, undefined, { timeout: TRIAGE_CALL_TIMEOUT_MS, signal })) as RawToolResult
+    } catch (err) {
+      return { isError: true, content: [{ type: 'text', text: `Tool call failed: ${(err as Error).message}` }] }
     }
   }
 

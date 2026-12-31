@@ -1369,3 +1369,27 @@ describe('skills in a batch run', () => {
     expect(await seen!.skillsSection!()).toBe('Skills\n- a: b')
   })
 })
+
+describe('function triage in a batch run', () => {
+  const run = async (options: Partial<BatchRun['options']>, n = 2) => {
+    const specs: SessionSpec[] = []
+    const t = make({ behave: (_id, _inst, spec) => (specs.push(spec), 'solved') })
+    const started = await t.pool.start(request(n, DEFAULT_BATCH_TARGET, { options: cleanBatchOptions({ ...DEFAULT_BATCH_OPTIONS, ...options }) }))
+    await t.pool.whenIdle()
+    return { t, specs, id: started.id }
+  }
+
+  it('gives every session of a run with triage on the flag, and records it with the run', async () => {
+    const { t, specs, id } = await run({ triage: true })
+    expect(specs.map((s) => s.triage)).toEqual([true, true])
+    expect(t.stored.get(id)!.options.triage).toBe(true)
+  })
+
+  it('gives sessions of a run with triage off, or an older run, none', async () => {
+    for (const options of [{}, { triage: false }]) {
+      const { t, specs, id } = await run(options)
+      expect(specs.map((s) => s.triage)).toEqual([false, false])
+      expect(t.stored.get(id)!.options.triage).toBeUndefined()
+    }
+  })
+})

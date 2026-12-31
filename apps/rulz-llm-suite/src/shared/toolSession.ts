@@ -1,7 +1,7 @@
 // Which tools a chat or an unattended session offers, and what the built-in loader tools do. Pure
 // functions over the connected servers and a few settings, so the chat store (window) and the
 // practice sessions (main process) behave the same.
-import { CLONE_FILE_TOOLS, PRACTICE_HIDDEN_TOOLS, SKILL_TOOL } from './re'
+import { CLONE_FILE_TOOLS, PRACTICE_HIDDEN_TOOLS, SKILL_TOOL, TRIAGE_TOOL } from './re'
 import { WEB_TOOLS } from './web'
 import { RUN_PYTHON_TOOL } from './python'
 import { describedToolsText, META_LOAD, META_SEARCH, resolveTool, searchTools, toolDefinition, toolTokens } from './tools'
@@ -29,10 +29,19 @@ export interface ToolOptions {
   practice?: boolean
   /** RE sessions with skills on: the skill tool. */
   skills?: boolean
+  /** RE sessions with function triage on: the ranking tool. */
+  triage?: boolean
 }
 
-/** Connected, switched-on tools. The write/read file tools are included only for clone sessions, read_pdf never in practice sessions, load_skill only when skills are on. */
-export function availableToolsOf(servers: McpServerStatus[], settings: (Pick<ToolSettings, 'disabledTools'> & { web?: { enabled: boolean }; python?: { enabled: boolean } }) | null | undefined, opts: { clone?: boolean; practice?: boolean; skills?: boolean } = {}): McpToolInfo[] {
+/**
+ * Connected, switched-on tools. The write/read file tools are included only for clone sessions, read_pdf never in practice
+ * sessions, load_skill only when skills are on, rank_functions only when function triage is on.
+ */
+export function availableToolsOf(
+  servers: McpServerStatus[],
+  settings: (Pick<ToolSettings, 'disabledTools'> & { web?: { enabled: boolean }; python?: { enabled: boolean } }) | null | undefined,
+  opts: { clone?: boolean; practice?: boolean; skills?: boolean; triage?: boolean } = {}
+): McpToolInfo[] {
   const disabled = new Set(settings?.disabledTools ?? [])
   // The web tools exist only once switched on in Settings.
   if (!settings?.web?.enabled) for (const n of WEB_TOOLS) disabled.add(n)
@@ -41,6 +50,7 @@ export function availableToolsOf(servers: McpServerStatus[], settings: (Pick<Too
   if (!opts.clone) for (const n of CLONE_FILE_TOOLS) disabled.add(n)
   if (opts.practice) for (const n of PRACTICE_HIDDEN_TOOLS) disabled.add(n)
   if (!opts.skills) disabled.add(SKILL_TOOL)
+  if (!opts.triage) disabled.add(TRIAGE_TOOL)
   return servers
     .filter((s) => s.state === 'connected')
     .flatMap((s) => s.tools)
@@ -67,7 +77,7 @@ export function toolBudgetOf(settings: Pick<ToolSettings, 'toolBudgetTokens' | '
 export function effectiveToolModeOf(servers: McpServerStatus[], settings: ToolSettings | null | undefined, opts: ToolOptions = {}): 'all' | 'dynamic' | null {
   const s = settings
   if (!s || (!s.toolsEnabled && !opts.re)) return null
-  const tools = availableToolsOf(servers, s, { clone: !!opts.files, practice: opts.practice, skills: opts.skills })
+  const tools = availableToolsOf(servers, s, { clone: !!opts.files, practice: opts.practice, skills: opts.skills, triage: opts.triage })
   if (!tools.length) return null
   if (s.toolMode !== 'auto') return s.toolMode
   return tools.reduce((sum, t) => sum + toolTokens(t), 0) > toolBudgetOf(s, opts) ? 'dynamic' : 'all'
@@ -91,7 +101,7 @@ export function chatRoomOf(
     ? 0
     : mode === 'dynamic'
       ? toolBudgetOf(settings, opts)
-      : availableToolsOf(servers, settings, { clone: !!opts.files, practice: opts.practice, skills: opts.skills }).reduce((sum, t) => sum + toolTokens(t), 0)
+      : availableToolsOf(servers, settings, { clone: !!opts.files, practice: opts.practice, skills: opts.skills, triage: opts.triage }).reduce((sum, t) => sum + toolTokens(t), 0)
   // The chat service keeps the same room for the reply.
   const reply = Math.min(maxTokens ?? Math.min(2048, contextLength / 4), contextLength / 3)
   return Math.floor(Math.max(contextLength - tools - reply, contextLength / 5))
@@ -106,14 +116,15 @@ export function toolRequestOf(
 ): ToolRequest | undefined {
   const mode = effectiveToolModeOf(servers, settings, opts)
   if (!mode) return undefined
-  const available = new Set(availableToolsOf(servers, settings, { clone: !!opts.files, practice: opts.practice, skills: opts.skills }).map((t) => t.qualifiedName))
+  const available = new Set(availableToolsOf(servers, settings, { clone: !!opts.files, practice: opts.practice, skills: opts.skills, triage: opts.triage }).map((t) => t.qualifiedName))
   return {
     mode,
     active: mode === 'dynamic' ? (activeTools ?? []).filter((n) => available.has(n)) : [],
     ...(mode === 'dynamic' ? { budget: toolBudgetOf(settings, opts) } : {}),
     ...(opts.files ? { files: opts.files } : {}),
     ...(opts.practice ? { practice: true } : {}),
-    ...(opts.skills ? { skills: true } : {})
+    ...(opts.skills ? { skills: true } : {}),
+    ...(opts.triage ? { triage: true } : {})
   }
 }
 

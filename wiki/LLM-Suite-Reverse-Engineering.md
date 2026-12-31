@@ -141,6 +141,32 @@ Since **0.43.0**, the model in an RE session can use **skills**: written methods
 
 </details>
 
+## Function triage
+
+Ranks a program's functions for the goal, so the model reads the ones that matter first (0.111.0+).
+
+<details>
+<summary>More details</summary>
+
+On a large program the model can spend many tool rounds opening functions that don't matter, and each one fills its context. Since **0.111.0** it can ask first: the built-in tool `rulz__rank_functions` takes a goal such as *licence key check* and lists the 30 most likely functions, each with its address and a one-line reason, for example *calls GetDlgItemTextW; strings "Invalid serial number"*.
+
+**How it ranks**
+
+- **The first call** on a program has REA decompile every function once, with its `decompile_all` tool. That can take a few minutes on a large program. The files are kept in `%APPDATA%\RulZ LLM Suite\re-triage\`, one folder per program, so later calls, also in other sessions, answer at once. A call that takes more than 4 minutes ranks what is done so far and says so; the next call goes on from there.
+- **Rules by topic**: the goal's words turn on topics such as licence, crypto, network, config, files, processes, anti-debugging and hidden strings. Each topic has its API calls (for example `RegQueryValueExW` for config, `IsDebuggerPresent` for anti-debugging) and string patterns (URLs, registry paths, "trial expired"). Crypto also looks for the constants of known algorithms: MD5, SHA-1, SHA-256, CRC-32, TEA, FNV, MurmurHash, xxHash, Blowfish, ChaCha and the AES tables. Hidden strings look for XOR loops and strings built one character at a time.
+- **Without a topic** (an overview), functions with more of their own API calls, strings and known constants rank higher.
+- **Library and runtime code** (the C runtime, thunks, exception handlers, `memcpy`-style helpers) is ranked last.
+- A function that calls a high-ranked one gets a share of its score, because the decision is often made in the caller.
+- **With an embedding model**: when a [document-folder](LLM-Suite-Chat#document-folders-0800) embedding model is chosen, each function's summary (its calls, strings and constants) is also compared with the goal. This runs on the CPU unless that model has GPU layers set. The vectors are kept per program and model.
+
+**Where it is on**
+
+- New sessions and clone sessions get it unless **Function triage** under **Options** is off. The session's instructions then tell the model to call it right after opening a large program.
+- [Batch runs](#batch-runs) have their own **Function triage** switch, off by default. Run the same tasks with it on and off to see whether it helps.
+- It runs without asking when **Run static-analysis tools without asking** is on: it only reads the program REA has open. A model on [vast.ai](LLM-Suite-vast-ai) or [OpenRouter](LLM-Suite-OpenRouter) may use it when the session's REA is its own or opened the program itself.
+
+</details>
+
 ## Practice tasks
 
 Ready-made tasks from the RE training kit, with a count of how many the model has solved, to train and test it.
@@ -266,6 +292,7 @@ Runs practice tasks on their own and keeps a score, to compare two models, or on
 | Context per session | How much context each task gets (0.34.1+, see below) |
 | Stop the rentals when the run ends | Stops the rentals the run used when it is done (0.29.0+) |
 | Skills | Gives the run's sessions the [skills](#skills) (0.43.0+). Off by default; the run records it, so runs with and without skills can be compared |
+| Function triage | Gives the run's sessions [function triage](#function-triage) (0.111.0+). Off by default; the run records it and shows "function triage" with its limits |
 
 **Context per session**
 
@@ -372,7 +399,7 @@ RulZ LLM Trainer's **Task scores** uses this: it runs the base model on a task s
 
 **Starting a run**
 
-- Send `label`, `setId`, `modelId`, `adapters` (a list of `{name, scale}`) and `options` (`family`, `maxTasks`, `attempts`, `minutesPerTask`, `skills`).
+- Send `label`, `setId`, `modelId`, `adapters` (a list of `{name, scale}`) and `options` (`family`, `maxTasks`, `attempts`, `minutesPerTask`, `skills`, `triage`).
 - The request waits while the model loads; a caller that gives up before the run starts leaves no run behind.
 
 **The adapters are for that run only.** They are never saved in the model's settings.
@@ -515,5 +542,6 @@ The **Options** card at the bottom of the page:
 | **Tool description budget (tokens)** | 16,000 | How many tool descriptions stay loaded at once in on-demand mode. |
 | **Offer skills to the model** | On | New RE and clone sessions get the [skills](#skills) (0.43.0+). |
 | **Your skills folder** | Empty | A folder of your own skills; yours replace bundled ones with the same name. The card shows how many skills there are. |
+| **Function triage** | On | New RE and clone sessions get [function triage](#function-triage) (0.111.0+). |
 
 </details>

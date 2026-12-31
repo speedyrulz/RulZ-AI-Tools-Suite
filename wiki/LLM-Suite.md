@@ -39,6 +39,7 @@ All pages are listed in the sidebar. [Keyboard Shortcuts](LLM-Suite-Keyboard-Sho
 
 | Version | Highlights |
 | --- | --- |
+| **0.111.0** | **Function triage** in [Reverse Engineering](LLM-Suite-Reverse-Engineering#function-triage) sessions: the model can rank the program's functions for its goal before reading them. REA decompiles every function once; rules for licence checks, crypto constants, network, config and other topics, plus an optional embedding model, put the likely ones first and library code last. Batch runs have a switch to compare runs with and without it. |
 | **0.110.0** | **Faster repeated text** for [Basalt](LLM-Suite-Basalt) models. Basalt already copied repeated passages from the chat by itself; the load settings now show the switch and can turn it off, the load-settings benchmark can compare it on and off, and the API server's `ngramSuffix` setting works for Basalt models too. |
 | **0.109.4** | The memory meters in the top bar are easier to read: the text is larger and the unit is written once (*8.8 / 16 GB*). Headings and labels are in normal letters instead of capitals. |
 | **0.109.3** | In a small window the model box in the top bar no longer slides under the vast.ai cost and OpenRouter labels, and **Eject** can be reached again in most cases. Long model names are cut short there; point at one to see the whole name. At the smallest width with OpenRouter connected, **Eject** still needs a sideways scroll. |
