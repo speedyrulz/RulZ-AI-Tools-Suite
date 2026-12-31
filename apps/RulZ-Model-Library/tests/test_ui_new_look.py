@@ -107,7 +107,12 @@ def test_every_rule_of_the_new_look_is_scoped_to_it() -> None:
 
 
 def test_the_old_looks_stylesheet_is_the_one_of_0_11_1() -> None:
-    digest = hashlib.sha256(theme.CSS.encode('utf-8')).hexdigest()
+    # One change since, the owner's (30 December 2026): the table head is in sentence case. All else is as it was.
+    head = 'font-weight: 600; font-size: 11px; color: var(--rz-muted);'
+    assert theme.CSS.count(head) == 1
+    css = theme.CSS.replace(head, 'font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: .08em; '
+                                  'color: var(--rz-muted);')
+    digest = hashlib.sha256(css.encode('utf-8')).hexdigest()
     assert digest == OLD_CSS_SHA256
 
 

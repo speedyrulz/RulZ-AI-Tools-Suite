@@ -83,7 +83,7 @@ export function GpuPanel({ onClose }: { onClose: () => void }) {
           )
         })}
         <div>
-          <h3 className="text-xs font-medium tracking-wide text-faint uppercase">GPU apps running</h3>
+          <h3 className="text-xs font-medium text-faint">GPU apps running</h3>
           {heavy.length ? (
             <ul className="mt-1 space-y-1">
               {heavy.map((v) => {

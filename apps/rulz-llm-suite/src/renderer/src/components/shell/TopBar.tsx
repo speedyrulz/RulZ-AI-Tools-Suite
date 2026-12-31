@@ -2,7 +2,7 @@ import { ArrowUpFromLine, ChevronDown, Cpu, FileText, LoaderCircle, MemoryStick,
 import { isBasalt, isLlamaInstance } from '@shared/basalt'
 import { SAVING_CHATS_STAGE } from '@shared/defaults'
 import type { LoadedInstance } from '@shared/types'
-import { cn, formatBytes, runningPercent } from '../../lib/format'
+import { cn, formatBytes, formatMemoryUse, runningPercent } from '../../lib/format'
 import { isDarkTheme, useApp } from '../../stores/app'
 import { useModels } from '../../stores/models'
 import { BasaltBadge } from '../models/BasaltBadge'
@@ -131,7 +131,8 @@ function HardwareMeters() {
   const hw = useModels((s) => s.hardware)
   if (!hw) return null
   return (
-    <div className="flex shrink-0 items-center gap-4">
+    <div className={cn('flex shrink-0 items-center gap-4', hw.gpus.length > 2 && 'max-xl:gap-2')}>
+      {/* With three or more GPUs, a narrow window needs the room for the model picker. */}
       {hw.gpus.map((g) => (
         <Meter
           key={g.index}
@@ -150,15 +151,14 @@ function Meter({ label, title, used, total, icon }: { label: string; title?: str
   const frac = total ? used / total : 0
   return (
     <Tooltip content={title ?? label}>
-      <div className="w-27 text-[10px] text-muted">
-        <div className="mb-1 flex items-center justify-between">
+      {/* 120px, and wider only where the text needs it: nothing wraps or lies over its neighbour. */}
+      <div className="min-w-30 text-xs/[15px] whitespace-nowrap text-muted">
+        <div className="mb-1 flex items-center justify-between gap-1.5">
           <span className="flex items-center gap-1 font-medium">
             {icon}
             {label}
           </span>
-          <span className="tabular-nums">
-            {formatBytes(used)} / {formatBytes(total, 0)}
-          </span>
+          <span className="tabular-nums">{formatMemoryUse(used, total)}</span>
         </div>
         <div className="h-1 overflow-hidden rounded-full bg-track">
           <div

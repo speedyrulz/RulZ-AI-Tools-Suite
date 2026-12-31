@@ -82,6 +82,7 @@ The newest versions in short. The boxes under the table hold the details and eve
 
 | Version | What changed |
 | --- | --- |
+| 5.36.3 | The classic UI: headings and labels are in normal letters instead of capitals. |
 | 5.36.2 | A rented machine's GPU stays listed when its driver leaves out a reading such as the temperature. The SaladCloud image passed its first test on a real machine. |
 | 5.36.1 | Three fixes to the screens: the disk bar on GPUs shows how full the disk is, the filters of Rent work with the keyboard on a phone, and Runs shows Best likeness in full on a tablet. |
 | 5.36.0 | Nothing changes in the app. For developers: an image of the Trainer for SaladCloud, and a way to reach a machine there. Training on SaladCloud cannot be chosen yet. |
@@ -145,6 +146,8 @@ The newest versions in short. The boxes under the table hold the details and eve
 
 <details><summary>Details of 5.x and 4.170</summary>
 
+- **5.36.3: headings in normal letters.** The classic UI shows its headings, groups and labels in normal letters instead of capitals. Nothing
+  else changes.
 - **5.36.2: A GPU stays listed when its driver leaves out a reading.** Some machines give no temperature or no load. The app then
   showed no GPU at all; now only that reading is missing. The Fleet no longer shows such a reading as 0, and a watch on it does
   not take it for 0. An empty GPU list now says why in `rulz_remote.py status`.

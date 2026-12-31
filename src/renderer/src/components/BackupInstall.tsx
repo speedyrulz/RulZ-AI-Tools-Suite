@@ -30,7 +30,7 @@ import { Button, Checkbox, ProgressBar } from './ui'
 /** How long Install waits to hear about free space before it can be clicked anyway, as Update all does. */
 const SPACE_WAIT_MS = 2000
 
-const HEADING = 'text-xs font-medium tracking-wide text-faint uppercase'
+const HEADING = 'text-xs font-medium text-faint'
 
 /**
  * The rows of a preview, the owner's ticks, and what must be known before Install: the held versions and the free space.

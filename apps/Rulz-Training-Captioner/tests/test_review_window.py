@@ -223,12 +223,12 @@ def test_typed_text_is_never_written_over_an_unseen_caption(tmp_path, monkeypatc
     for _ in range(2):  # stepping again and again does not write over it
         w.step(1)
         assert name(w) == "img0.png" and txt(changes[0]) == "theirs" and w.now.toPlainText() == "mine"
-    assert w.before.toPlainText() == "theirs" and w.before_head.text() == "IN THE FILE NOW"
-    assert w.now_head.text() == "TYPED, NOT SAVED"
+    assert w.before.toPlainText() == "theirs" and w.before_head.text() == "In the file now"
+    assert w.now_head.text() == "Typed, not saved"
     assert "Ctrl+Enter" in w.error.text()
     w.save_and_next()  # asked for, after having been shown
     assert txt(changes[0]) == "mine" and name(w) == "img1.png"
-    assert w.before.toPlainText() == "old 1" and w.before_head.text() == "BEFORE" and w.now_head.text() == "NOW"
+    assert w.before.toPlainText() == "old 1" and w.before_head.text() == "Before" and w.now_head.text() == "Now"
 
 
 def test_typing_taken_back_after_a_refusal_shows_the_file(tmp_path):
@@ -240,7 +240,7 @@ def test_typing_taken_back_after_a_refusal_shows_the_file(tmp_path):
     assert w.before.toPlainText() == "" and w.before.placeholderText() == "There is no caption file now"
     w.now.textCursor().deletePreviousChar()
     assert w.save_typed() and w.now.toPlainText() == "" and w.error.isHidden()
-    assert w.before.toPlainText() == "old words" and w.before_head.text() == "BEFORE"
+    assert w.before.toPlainText() == "old words" and w.before_head.text() == "Before"
 
 
 @pytest.fixture(params=[(False, 90), (True, 75), (True, 90), (True, 100), (True, 110)],

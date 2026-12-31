@@ -87,6 +87,10 @@ def test_the_old_stylesheet_is_unchanged():
         # 2026-12-30: the toolbar's overflow button lost the padding that hid its arrow, and the dark theme's red
         # buttons darken under the mouse)
         css = re.sub(r'url\("?[^)"]*/assets/([^)"]*)"?\)', r"url(ASSETS/\1)", theme.stylesheet(theme.PALETTES[mode]))
+        # one change of look, the owner's (30 December 2026): section headings in sentence case, not spaced out
+        heading = "font-size: 8pt; font-weight: bold; margin-top: 6px;"
+        assert css.count(heading) == 1
+        css = css.replace(heading, "font-size: 8pt; font-weight: bold; letter-spacing: 1px; margin-top: 6px;")
         assert hashlib.sha256(css.encode()).hexdigest() == want
 
 

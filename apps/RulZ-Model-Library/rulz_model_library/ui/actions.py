@@ -303,7 +303,7 @@ class PlanDialog:
             if files:
                 total = sum(int(f.get('size') or 0) for f in files)
                 ui.label(f'{len(files)} file{"" if len(files) == 1 else "s"} · {fmt_size(total)}') \
-                    .classes('text-xs font-semibold rulz-muted uppercase')
+                    .classes('text-xs font-semibold rulz-muted')
                 with ui.column().classes('w-full rz-box p-2 gap-0 max-h-56 overflow-auto'):
                     for f in files:
                         with ui.row().classes('w-full items-center justify-between gap-2 py-1 rz-file-row no-wrap'):
@@ -313,7 +313,7 @@ class PlanDialog:
                                     ui.label('Side file').classes('text-xs rulz-faint')
                             ui.label(fmt_size(f.get('size'))).classes('text-xs rulz-mono rulz-muted')
             if plan.get('target'):
-                ui.label('Target').classes('text-xs font-semibold rulz-muted uppercase')
+                ui.label('Target').classes('text-xs font-semibold rulz-muted')
                 ui.label(str(plan['target'])).classes('text-xs rulz-mono break-all')
             if plan.get('cross'):
                 with ui.column().classes('w-full gap-1 rz-banner info'):

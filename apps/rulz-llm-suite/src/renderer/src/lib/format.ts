@@ -17,6 +17,13 @@ export function formatBytes(bytes: number | null | undefined, digits = 1): strin
   return `${v.toFixed(i >= 3 ? digits : 0)} ${units[i]}`
 }
 
+/** 'used / total' of a memory meter. The unit is written once when both sides share it: '8.8 / 16 GB', '500 MB / 16 GB'. */
+export function formatMemoryUse(used: number, total: number): string {
+  const [u, t] = [formatBytes(used), formatBytes(total, 0)]
+  const unit = t.slice(t.indexOf(' '))
+  return t.includes(' ') && u.endsWith(unit) ? `${u.slice(0, -unit.length)} / ${t}` : `${u} / ${t}`
+}
+
 export function formatNumber(n: number | null | undefined): string {
   if (n === null || n === undefined || !Number.isFinite(n)) return '—'
   return n.toLocaleString('en-US')

@@ -141,7 +141,7 @@ function Section({ title, items, folders }: { title?: string; items: Conversatio
   if (!items.length) return null
   return (
     <div>
-      {title && <div className="px-2 pb-1 text-[11px] font-medium tracking-wide text-faint uppercase">{title}</div>}
+      {title && <div className="px-2 pb-1 text-[11px] font-medium text-faint">{title}</div>}
       <div className="space-y-px">
         <ChatRows items={items} folders={folders} />
       </div>

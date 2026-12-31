@@ -141,11 +141,11 @@ class PreviewDialog(QDialog):
         lay.addWidget(intro)
         self.boxes, self.second_boxes = [], []
         parts = [(title, stretch, text, self.boxes) for (title, stretch), text in zip(
-            (("SYSTEM PROMPT", 3), ("USER MESSAGE", 1), ("CAPTION PREFIX", 0), ("CAPTION SUFFIX", 0)), texts)]
+            (("System prompt", 3), ("User message", 1), ("Caption prefix", 0), ("Caption suffix", 0)), texts)]
         if second is not None:
             system, user, how = second
-            parts[2:2] = [("SECOND SYSTEM PROMPT", 3, system, self.second_boxes),
-                          ("SECOND USER MESSAGE", 1, user, self.second_boxes)]
+            parts[2:2] = [("Second system prompt", 3, system, self.second_boxes),
+                          ("Second user message", 1, user, self.second_boxes)]
             note = QLabel(f"This image is asked about twice. {how}")
             note.setTextFormat(Qt.PlainText)
             note.setWordWrap(True)

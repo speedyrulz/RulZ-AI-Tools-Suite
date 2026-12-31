@@ -139,7 +139,7 @@ export function HomePage({
             <section key={s.id} aria-label={s.title ?? undefined}>
               {s.title && (
                 <div className="mb-3 flex flex-wrap items-baseline gap-x-3 gap-y-1">
-                  <h2 className="flex items-center gap-2 font-[family-name:var(--font-display)] text-[13px] font-semibold tracking-[0.16em] text-text uppercase">
+                  <h2 className="flex items-center gap-2 font-[family-name:var(--font-display)] text-[13px] font-semibold text-text">
                     <span className="h-3 w-1 -skew-x-[20deg] bg-accent" /> {s.title}
                   </h2>
                   <span className="text-[13px] text-faint">{s.blurb ?? `${s.views.length} ${s.views.length === 1 ? 'app' : 'apps'}`}</span>

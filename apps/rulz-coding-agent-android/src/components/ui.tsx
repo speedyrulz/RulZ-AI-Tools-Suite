@@ -243,11 +243,14 @@ export function Field({ label, hint, children, inline }: { label: ReactNode; hin
   )
 }
 
-/** The bar at the top of each page, under the phone's status bar. */
-export function TopBar({ children, className }: { children: ReactNode; className?: string }) {
+/**
+ * The bar at the top of each page, under the phone's status bar. `tall` is the task screen's: room for three lines, and
+ * it grows when the phone's text size is set large.
+ */
+export function TopBar({ children, className, tall }: { children: ReactNode; className?: string; tall?: boolean }) {
   return (
     <header className={cn('pt-safe px-safe shrink-0 border-b border-border bg-panel', className)}>
-      <div className="flex h-14 items-center gap-1 px-1.5">{children}</div>
+      <div className={cn('flex h-14 items-center gap-1 px-1.5', tall && 'h-auto min-h-17')}>{children}</div>
     </header>
   )
 }

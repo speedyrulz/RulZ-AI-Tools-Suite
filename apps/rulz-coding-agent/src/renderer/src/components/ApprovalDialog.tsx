@@ -61,7 +61,7 @@ export function ApprovalDialog() {
             </p>
           )}
           <div>
-            <div className="mb-1 text-xs font-medium tracking-wide text-faint uppercase">Why</div>
+            <div className="mb-1 text-xs font-medium text-faint">Why</div>
             <Markdown text={req.why} className="text-[13px] text-muted" />
           </div>
           <div>

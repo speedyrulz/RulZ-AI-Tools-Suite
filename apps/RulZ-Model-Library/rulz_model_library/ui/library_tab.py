@@ -1106,7 +1106,7 @@ class LibraryTab:
             ui.separator()
 
             # Path
-            ui.label('Path').classes('text-xs font-semibold rulz-muted uppercase')
+            ui.label('Path').classes('text-xs font-semibold rulz-muted')
             ui.label(rec.get('path', '')).classes('text-xs rulz-mono break-all')
             wsl = ' (WSL)' if rec.get('side') == 'wsl' else ''  # a Windows source says so in its label
             ui.label(f"Source: {rec.get('root_label', '')}{wsl} · {rec.get('rel', '')}") \
@@ -1116,7 +1116,7 @@ class LibraryTab:
 
             # SHA-256
             if rec.get('sha256'):
-                ui.label('SHA-256').classes('text-xs font-semibold rulz-muted uppercase mt-1')
+                ui.label('SHA-256').classes('text-xs font-semibold rulz-muted mt-1')
                 ui.label(rec['sha256']).classes('text-xs rulz-mono break-all')
                 self._recheck_lines(rec)
 
@@ -1125,7 +1125,7 @@ class LibraryTab:
             ui.separator()
 
             # Civitai
-            ui.label('Civitai').classes('text-xs font-semibold rulz-muted uppercase')
+            ui.label('Civitai').classes('text-xs font-semibold rulz-muted')
             civitai = rec.get('civitai')
             if isinstance(civitai, dict) and civitai.get('model'):
                 ui.label(f"{civitai['model']}" + (f" ({civitai.get('version')})" if civitai.get('version') else '')) \
@@ -1178,7 +1178,7 @@ class LibraryTab:
             hf = rec.get('hf')
             if isinstance(hf, dict):
                 ui.separator()
-                ui.label('Hugging Face cache').classes('text-xs font-semibold rulz-muted uppercase')
+                ui.label('Hugging Face cache').classes('text-xs font-semibold rulz-muted')
                 ui.label(f"Repo: {hf.get('repo', '')}").classes('text-xs rulz-mono break-all')
                 if hf.get('file'):
                     ui.label(f"File: {hf['file']}").classes('text-xs rulz-mono rulz-muted break-all')
@@ -1194,7 +1194,7 @@ class LibraryTab:
             run_info = rec.get('run')
             if isinstance(run_info, dict):
                 ui.separator()
-                ui.label('RulZ AI Trainer run').classes('text-xs font-semibold rulz-muted uppercase')
+                ui.label('RulZ AI Trainer run').classes('text-xs font-semibold rulz-muted')
                 ui.label(f"Job: {run_info.get('job', '')}").classes('text-sm font-medium')
                 if run_info.get('started'):
                     ui.label(f"Started: {fmt_date(run_info['started'])}").classes('text-xs rulz-muted')
@@ -1218,7 +1218,7 @@ class LibraryTab:
                         .classes('w-full rz-fold'):
                     self._meta_lines(meta)
                 return
-            ui.label(f'Header metadata ({len(meta)})').classes('text-xs font-semibold rulz-muted uppercase')
+            ui.label(f'Header metadata ({len(meta)})').classes('text-xs font-semibold rulz-muted')
             if meta:
                 self._meta_lines(meta)
             else:
@@ -1295,7 +1295,7 @@ class LibraryTab:
         used = rec.get('used_by')
         if used is None:
             return
-        ui.label('Used by').classes('text-xs font-semibold rulz-muted uppercase mt-1')
+        ui.label('Used by').classes('text-xs font-semibold rulz-muted mt-1')
         if not used:
             ui.label('Not used by any workflow in your workflow folders' if rec.get('used_by_complete') else
                      'Not found in the workflows read so far: a workflow folder could not be read fully'
@@ -1409,7 +1409,7 @@ class LibraryTab:
         """The two selects and, under each, where its value comes from. `locked`: why the store takes no change ('' =
         it does). Every text here can come from a file or from Civitai, so it is only ever drawn as plain text."""
         key = rec['key']
-        ui.label('Base model and kind').classes('text-xs font-semibold rulz-muted uppercase')
+        ui.label('Base model and kind').classes('text-xs font-semibold rulz-muted')
         why = ''
         if not rec.get('override_ok'):
             why = 'Hash this file first: the base model and kind you set belong to the content of a file.'
@@ -1646,7 +1646,7 @@ class LibraryTab:
 
     def _notes_section(self, rec: dict[str, Any], status: dict[str, Any]) -> None:
         key = rec['key']
-        ui.label('Notes and tags').classes('text-xs font-semibold rulz-muted uppercase')
+        ui.label('Notes and tags').classes('text-xs font-semibold rulz-muted')
         if not rec.get('notes_ok'):
             ui.label('Hash this file to add notes').classes('text-xs rulz-muted')
             ui.label('Notes, tags and the favourite star belong to the content of a file, so they follow it when it '

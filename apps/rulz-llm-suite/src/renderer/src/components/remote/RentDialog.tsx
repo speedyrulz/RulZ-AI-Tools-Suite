@@ -300,7 +300,7 @@ export function RentDialog({ state, onClose }: { state: RemoteState; onClose: ()
           /* overflow-x-auto: a narrower window scrolls the table instead of squeezing the GPU name away. */
           <div className="overflow-x-auto">
           <table className="w-full min-w-[940px] table-fixed text-[12px]">
-            <thead className="text-left text-xs tracking-wide text-faint uppercase">
+            <thead className="text-left text-xs text-faint">
               <tr>
                 <th className="py-1.5 font-medium">GPU</th>
                 <SortTh k="vram" sort={sort} onSort={sortBy} className="w-16">
@@ -454,7 +454,7 @@ function SortTh({
   const on = sort.key === k
   return (
     <th className={cn('py-1.5 font-medium', className)} aria-sort={on ? (sort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}>
-      <button type="button" className={cn('inline-flex items-center gap-0.5 uppercase hover:text-text focus-visible:underline', on && 'text-text')} onClick={() => onSort(k)}>
+      <button type="button" className={cn('inline-flex items-center gap-0.5 hover:text-text focus-visible:underline', on && 'text-text')} onClick={() => onSort(k)}>
         {children}
         {on && (sort.dir === 'asc' ? <ArrowUp size={11} /> : <ArrowDown size={11} />)}
       </button>

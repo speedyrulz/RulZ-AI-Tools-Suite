@@ -25,6 +25,8 @@ The app has no accounts of its own. Your messages and files go elsewhere only wh
 
 | Version | Highlights |
 | --- | --- |
+| Android 0.28.8 | On the screen of a task the model's name has a line of its own, so a long name is easier to read. The line under it says where the model runs and how full its memory is. The bar at the top is 12 pixels taller for it. Headings are in normal letters instead of capitals. Not tried on a real phone. |
+| **0.42.11** | Headings and labels are in normal letters instead of capitals. |
 | **0.42.10** | In a small window the back arrow, the theme button and **Settings** in the top bar keep their size; the arrow could disappear before. The model's name has more room there. Below 1100 pixels wide, **Run my app** and **Stop my app** show only their icon; point at the button to see its name. |
 | **0.42.9** | Clearer messages when [trying out a desktop app](Coding-Agent-Run-and-Share#trying-out-desktop-apps) goes wrong. A window that never gets a page is called empty, not stuck in an endless loop. When a window gets its page a moment after it opens and that page fails, the report now has the address and the reason. In a window that a click opened, such a failure was missed; now that step fails. |
 | **0.42.8** | [Trying out a desktop app](Coding-Agent-Run-and-Share#trying-out-desktop-apps) no longer says that the app opened fine when its page was still loading. The check took the empty window for the finished app after 3 seconds, so a page that failed later was missed. It now waits up to 20 seconds and says what went wrong. It also waits for the page of a window that a click opens, and says so if that page never arrives. |

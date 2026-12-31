@@ -85,6 +85,7 @@ It runs on your own computer and listens only to your own computer by default.
 
 | Version | Highlights |
 | --- | --- |
+| **0.48.5** | The new look: the headings in the bar on the left are in normal letters instead of capitals. |
 | **0.48.4** | After you answer a question with the keyboard, the focus is back on the button that asked it instead of at the top of the page. |
 | **0.48.3** | **Easier to read and to use without a mouse, from an audit of the screens.** Findings and fixes have plain names ("Copies training photos", `learning_rate × 0.5`) instead of ids, scores have one decimal, and the help that was cut off inside long field labels is printed under the field. **Knowledge** opens on the model you picked on **Recommend** and prints what the ratings mean. A tab opens at its top. **Find runs** keeps the keyboard inside the panel and closes with Esc from every field. A screen reader hears names for dialogs, checkboxes, headings and the likeness chart. In the new look a long model summary is cut with **More**, and **Save settings** stands above **Appearance**, which it does not save. |
 | **0.48.2** | **Speed fix from an audit.** The **Recommend** tab reads the saved dataset checks of several folders at the same time and shows each one when it is there. |

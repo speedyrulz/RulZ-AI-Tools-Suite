@@ -26,6 +26,7 @@ export function SearchResults({ query }: { query: string }) {
   const note = error ? `Could not search the messages: ${error}` : searching && !chats.length ? 'Searching messages…' : !chats.length ? 'No matching messages' : ''
   return (
     <section aria-label="In messages">
+      {/* A small group heading of the search results: the design guide keeps these in capitals. */}
       <div className="px-2 pb-1 text-[11px] font-medium tracking-wide text-faint uppercase">In messages</div>
       <div role="status" className={note ? 'px-2 py-1 text-xs text-faint' : undefined}>
         {note}

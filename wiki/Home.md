@@ -13,6 +13,7 @@ What changed in every version is in the [release history](Settings-and-Launcher-
 <summary>What changed in recent launcher versions</summary>
 
 - **1.66.0**: adds [RulZ Video Upscaler](Video-Upscaler), which makes videos and pictures bigger and sharper on your NVIDIA card.
+- **1.65.6**: headings and labels in normal letters instead of capitals.
 - **1.65.5**: updated description of RulZ Pose and Body Match.
 - **1.65.4**: updated descriptions of six apps.
 - **1.65.3**: updated descriptions of eight apps.
