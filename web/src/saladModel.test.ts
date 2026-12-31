@@ -147,6 +147,7 @@ describe('a machine', () => {
     expect(machineMoney(saladMachine())).toBe('$0.250/h · $1.25 of $5.00 spent · about 15.0 h left')
     expect(machineMoney(saladMachine({ on: false, spent: 0, state: 'preparing' }))).toBe('$0.250/h · $0.00 of $5.00 spent')
     expect(machineMoney(saladMachine({ limit: null, spent: null }))).toBe('$0.250/h')
+    expect(machineMoney(saladMachine({ want: 'gone', state: 'stopping' }))).toBe('$0.250/h · $1.25 of $5.00 spent')
   })
   it('offers a stop anywhere, another limit on this PC, and "leave alone" only when it cannot be seen', () => {
     const ids = (o: Parameters<typeof saladMachine>[0], local = true) => machineMenu(saladMachine(o), local)
@@ -162,6 +163,7 @@ describe('a machine', () => {
     const now = new Date(2026, 11, 31, 10, 0).getTime()
     expect(whenEnds(saladMachine({ ends_at: now / 1000 + 3 * 3600 }), now)).toMatch(/^If this PC goes off, SaladCloud ends it at .*13:00|1:00/)
     expect(whenEnds(saladMachine({ ends_at: null }), now)).toBe('')
+    expect(whenEnds(saladMachine({ ends_at: now / 1000 + 3600, want: 'gone', state: 'stopping' }), now)).toBe('')
     expect(whenEnds(saladMachine({ ends_at: now / 1000 - 60 }), now)).toBe('')
   })
 })

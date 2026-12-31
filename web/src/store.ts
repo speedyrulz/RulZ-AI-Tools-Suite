@@ -211,6 +211,7 @@ export function useSnapshot(): Snapshot {
       listeners.add(l)
       return () => listeners.delete(l)
     },
-    () => snap
+    () => snap,
+    () => snap // (a part drawn to a text, as some tests do)
   )
 }

@@ -13,6 +13,8 @@ import { SETTINGS_HREF } from './route'
 import { InstancesPanel } from './GpusInstances'
 import { IntentsBar, RentPanel } from './GpusRent'
 import { AutomationPanel, SpendPanel } from './GpusMore'
+import { SaladPanel } from './SaladPanel'
+import { useSaladOn } from './useSalad'
 import { refreshAccount, useAccount, useCreditTopic } from './useGpus'
 import type { Route } from './useGpus'
 import { toast } from './toast'
@@ -105,20 +107,30 @@ export function GpusPage() {
   const onInstance = !!snap.state?.instance
   const acct = useAccount(!onInstance)
   const [tab, setTab] = useKept<Tab>('gpus:tab', 'instances')
+  const salad = useSaladOn()
+  const [cloud, setCloud] = useKept<'vast' | 'salad'>('gpus:cloud', 'vast')
+  const onSalad = salad && cloud === 'salad'
   useEffect(() => {
     document.title = 'GPUs - RulZ AI Trainer'
   }, [])
   const a = acct.data
   const local = a?.local ?? false
-  const vast = !onInstance && !acct.missing && a?.available !== false
+  const vast = !onInstance && !acct.missing && a?.available !== false && !onSalad
   const intents = a?.intents ?? []
   return (
     <div className="rz-page gp-page">
       <h1 className="rz-h1"><I.Cpu className="rz-icon rz-icon-lg" aria-hidden />GPUs</h1>
-      <p className="rz-lede">This PC and your vast.ai machines: free memory and disk, renting, spend and what the Fleet does by itself.</p>
+      <p className="rz-lede">This PC and your {salad ? 'cloud' : 'vast.ai'} machines: free memory and disk, renting, spend and what the Fleet does by itself.</p>
       <ThisPc />
       {onInstance && <p className="gp-note"><I.Info className="rz-icon" aria-hidden /><span>Renting and the Fleet are managed from the PC that rents these instances.</span></p>}
-      {!onInstance && acct.loaded && !vast && (
+      {salad && (
+        <div className="gp-tabs rp-seg" role="group" aria-label="Cloud">
+          <button type="button" className="rz-chip" aria-pressed={!onSalad} onClick={() => setCloud('vast')}>vast.ai</button>
+          <button type="button" className="rz-chip" aria-pressed={onSalad} onClick={() => setCloud('salad')}>SaladCloud</button>
+        </div>
+      )}
+      {onSalad && <SaladPanel />}
+      {!onInstance && !onSalad && acct.loaded && !vast && (
         <p className="gp-note"><I.Info className="rz-icon" aria-hidden /><span>{a?.why || (acct.missing ? 'vast.ai is not available on this server.' : 'vast.ai is not set up here.')}</span></p>
       )}
       {vast && (
