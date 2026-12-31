@@ -1031,7 +1031,7 @@ class Trial:
         status = self.wait("the WebUI did not start", up, 180, NodeError)
         self.within(self.app.agent_json, "snapshot")
         return {"version": status["trainer"].get("version"), "gpus": status["gpus"],
-                "disk_free_gb": status["disk_free_gb"]}
+                **({"no_gpu": status["no_gpu"]} if status.get("no_gpu") else {}), "disk_free_gb": status["disk_free_gb"]}
 
     def app_upload(self) -> str:
         made = self.folder / APP_JOB

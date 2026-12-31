@@ -527,7 +527,7 @@ def read_snapshot(raw) -> dict:
             raise wrong("jobs.run_id")
         tidy_run(line)
     for gpu in snap.get("gpus") or []:
-        for key in ("temperature", "utilization", "memory_used_mb"):
+        for key in ("temperature", "utilization", "memory_used_mb", "memory_total_mb"):
             if number(gpu.get(key)) is None:
                 gpu.pop(key, None)
         if not isinstance(gpu.get("name"), str):
@@ -545,10 +545,11 @@ def metrics_of(snap: dict, dollars_per_hour=None) -> dict:
     """The numbers a watch can read from one look at an instance: the machine's always, the run's while one runs."""
     out = {"disk_free_gb": number(snap.get("disk_free_gb"))}
     gpus = snap.get("gpus") or []
-    if gpus:
-        out["gpu_temp"] = max(g.get("temperature") or 0 for g in gpus)
-        out["gpu_util"] = min(g.get("utilization") or 0 for g in gpus)
-        out["gpu_mem_mb"] = max(g.get("memory_used_mb") or 0 for g in gpus)
+    for metric, key, pick in (("gpu_temp", "temperature", max), ("gpu_util", "utilization", min),
+                              ("gpu_mem_mb", "memory_used_mb", max)):
+        known = [g[key] for g in gpus if number(g.get(key)) is not None]
+        if known:  # (a reading that the driver does not give is not 0: a watch for an idle GPU would fire)
+            out[metric] = pick(known)
     job = snap.get("job") or {}
     if snap.get("job_running") and job:
         for key in ("step", "total", "loss", "avg_loss", "lr", "grad_norm", "eta", "elapsed", "step_time"):

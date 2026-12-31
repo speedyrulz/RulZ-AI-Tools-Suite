@@ -1208,6 +1208,15 @@ def test_metrics_of_a_look():
     assert "avg_loss" not in idle and idle["gpu_temp"] == 75  # a finished run's numbers are not watched
 
 
+def test_a_reading_the_driver_does_not_give_is_not_zero():
+    """A watch for an idle GPU (gpu_util below 10) must not fire because the driver gives no utilization."""
+    look = fleet_module.read_snapshot({"disk_free_gb": 50, "gpus": [
+        {"name": "RTX 3090", "memory_used_mb": 100, "memory_total_mb": None, "utilization": None}, {"utilization": 40}]})
+    assert look["gpus"] == [{"name": "RTX 3090", "memory_used_mb": 100}, {"utilization": 40}]
+    assert fleet_module.metrics_of(look) == {"disk_free_gb": 50.0, "gpu_util": 40, "gpu_mem_mb": 100}
+    assert fleet_module.metrics_of({"disk_free_gb": 50, "gpus": [{"name": "RTX 3090"}]}) == {"disk_free_gb": 50.0}
+
+
 # ---------------------------------------------------------------- one looker, and the views
 
 
