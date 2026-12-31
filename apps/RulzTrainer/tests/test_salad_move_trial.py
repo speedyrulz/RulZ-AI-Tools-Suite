@@ -3,6 +3,7 @@
 import functools
 import json
 import sys
+import threading
 import time
 from decimal import Decimal
 from pathlib import Path
@@ -52,10 +53,13 @@ class World(MoveWorld):
     def alone(self, note=None):
         return mt.Alone(tm.market(self.cloud, self.tmp / "alone"), mt.short_order(tm.G3090, PRICE), note or self.said.append)
 
-    def drive(self, *parts):
-        mt.drive(parts, lambda: self.cloud.t, self.sleep, self.said.append)
+    def drive(self, *parts, pressed=lambda: 0):
+        mt.drive(parts, lambda: self.cloud.t, self.sleep, self.said.append, pressed)
         assert not self.cloud.groups  # (nothing is left there, whatever happened)
         return parts[0]
+
+    def drive_open(self, part, pressed):
+        mt.drive((part,), lambda: self.cloud.t, lambda s: self.sleep(s), self.said.append, pressed)
 
 
 @pytest.fixture
@@ -73,7 +77,8 @@ def test_a_run_whose_machine_is_taken_goes_on_and_ends(w):
     assert got["taken"]["at_step"] > got["taken"]["state_step"] > 0
     assert got["machines"] == 2 and got["went_on_from"] == got["taken"]["state_step"]
     assert got["last_step"] == 100 and f"{mt.JOB}.safetensors" in got["files"] and got["removed"]
-    assert got["cost"] == pytest.approx(w.cloud.bill, abs=0.01) and w.cloud.bill < 0.35
+    assert got["cost"] == pytest.approx(w.cloud.bill, abs=0.01) and got["cost_as_seen"] == pytest.approx(w.cloud.bill, abs=0.01)
+    assert w.cloud.bill < 0.35
     assert sum(c.endswith("reallocate") for c in w.cloud.calls) == 1
 
 
@@ -137,11 +142,40 @@ def test_a_loop_of_the_app_that_always_fails_ends_the_test(w):
     assert "the disk is full" in part.ended and w.cloud.bill < 0.1
 
 
-def test_the_run_has_a_time_limit(w):
+def test_a_run_that_began_again_from_the_start_is_no_proof(w, monkeypatch):
+    part, lost = w.moves(), []
+    real = w.sleep
+
+    def sleep(seconds):
+        real(seconds)
+        if not lost and any(box.jobs and box.running for box in w.boxes.values()):
+            lost.append(w.lose())
+            monkeypatch.setattr(part, "take_away", lambda *args: None)
+
+    w.sleep = sleep
+    w.drive(part)
+    got = part.results
+    assert got["state"] == "done" and got["machines"] == 2 and got["went_on_from"] is None and not got["passed"]
+
+
+def test_a_run_that_makes_no_step_ends_at_its_spending_limit(w):
     w.trains = False
     part = w.drive(w.moves())
-    assert "time limit" in part.ended or "spending limit" in part.ended
-    assert w.cloud.bill <= float(PRICE) * mt.RUN_HOURS + 0.02
+    assert "spending limit" in part.ended and w.cloud.bill <= float(PRICE) * mt.RUN_HOURS + 0.02
+
+
+def test_a_search_without_an_end_is_not_waited_for(w):
+    part, lost = w.moves(), []
+    real, begun = w.sleep, w.cloud.t
+
+    def sleep(seconds):
+        real(seconds)
+        if not lost and w.state_here(50):
+            lost.append(w.lose(1e8))
+
+    w.sleep = sleep
+    w.drive(part)
+    assert "time limit" in part.ended and w.cloud.t - begun < mt.RUN_LIMIT + 600
 
 
 # ---------------------------------------------------------------- SaladCloud's own stop
@@ -153,8 +187,8 @@ def test_saladclouds_own_stop_is_tested_without_this_pc(w):
     got = part.results
     assert part.ended == "complete" and got["passed"], (part.ended, got)
     assert got["planned_end"]["works"] and got["planned_end"]["late_s"] < 60 and got["planned_end"]["ran_s"] > 60
-    assert got["full_hour"]["works"] and got["zero"]["works"] and got["removed"]
-    assert w.cloud.bill <= 0.2 and got["cost"] == pytest.approx(w.cloud.bill, abs=0.01)
+    assert got["full_hour"]["works"] and got["full_hour"]["late_s"] < 60 and got["zero"]["works"] and got["removed"]
+    assert w.cloud.bill <= 0.2 and got["cost_as_seen"] == pytest.approx(w.cloud.bill, abs=0.01)
 
 
 def test_nothing_is_sent_between_the_start_and_the_planned_end(w):
@@ -175,6 +209,85 @@ def test_nothing_is_sent_between_the_start_and_the_planned_end(w):
     assert len(between) > 20 and all(c.startswith("GET ") for c in between[1:]), between
 
 
+def starts_at(w):
+    """The times at which a machine was started."""
+    times, real = [], w.cloud.machine
+    w.cloud.machine = lambda g, *more: times.append(w.cloud.t) or real(g, *more)
+    return times
+
+
+@pytest.mark.parametrize("minute", [0, 10, 20, 30, 40, 50])
+def test_a_later_start_is_always_soon_ended_by_saladcloud(w, minute):
+    """Whenever it begins: with this PC off, the third start must not run until the next full hour, a whole one later. And the
+    second planned end, 10 minutes after the first, must be over."""
+    w.cloud.t += minute * 60
+    part, times = w.alone(), starts_at(w)
+    w.drive(part)
+    first, *later = times
+    assert part.results["passed"] and len(later) == 2
+    assert all(at - first > 1800 and mt.sm.next_hour(at) - at <= mt.BEFORE_HOUR for at in later)
+
+
+def test_a_script_that_was_held_up_starts_no_machine_after_the_full_hour(w):
+    """Looks for something else took 20 minutes: the next full hour is taken."""
+    part, times, real, held = w.alone(), starts_at(w), w.sleep, []
+
+    def sleep(seconds):
+        real(seconds)
+        if not held and part.results.get("planned_end", {}).get("works") and mt.sm.next_hour(w.cloud.t) - w.cloud.t < 1000:
+            held.append(real(1200))
+
+    w.sleep = sleep
+    w.drive(part)
+    assert held and part.results["passed"] and all(mt.sm.next_hour(at) - at <= mt.BEFORE_HOUR for at in times[1:])
+
+
+def test_a_higher_price_starts_no_machine_again(w):
+    part, times, real = w.alone(), starts_at(w), w.sleep
+
+    def sleep(seconds):
+        real(seconds)
+        if part.results.get("planned_end"):
+            w.cloud.prices[tm.G3090] = "0.30"
+
+    w.sleep = sleep
+    w.drive(part)
+    assert len(times) == 1 and "$0.300 per hour" in part.ended and not part.results["passed"]
+
+
+def shifted(w, seconds):
+    """SaladCloud carries its plan out that much later (or earlier) than it says."""
+    real = w.cloud.pass_time
+
+    def pass_time(step):
+        w.cloud.ahead -= seconds
+        real(step)
+        w.cloud.ahead += seconds
+
+    w.cloud.pass_time = pass_time
+
+
+@pytest.mark.parametrize(
+    "seconds, held, why",
+    [(-300, 0, "before that time"), (600, 0, "only the second time"), (600, 700, "did not look")],
+)
+def test_an_end_at_another_time_is_no_proof(w, seconds, held, why):
+    part, real = w.alone(), w.sleep
+    shifted(w, seconds)
+
+    def sleep(s):
+        nonlocal held
+        real(s)
+        end = part.market.rentals()[-1]["end"] if part.rid else None
+        if held and end and w.cloud.t > end + 60:
+            s, held = held, 0
+            real(s)
+
+    w.sleep = sleep
+    w.drive(part)
+    assert why in part.results["planned_end"]["why"] and not part.results["passed"]
+
+
 @pytest.mark.parametrize("what", ["early", "ignore_schedule"])
 def test_a_planned_end_that_does_not_work_is_said_and_costs_little(w, what):
     setattr(w.cloud, what, what == "ignore_schedule")
@@ -182,6 +295,7 @@ def test_a_planned_end_that_does_not_work_is_said_and_costs_little(w, what):
     w.drive(part)
     assert not part.results["passed"] and not part.results["planned_end"]["works"]
     assert "full_hour" not in part.results and w.cloud.bill < 0.15
+    assert part.results["cost_as_seen"] == pytest.approx(w.cloud.bill, abs=0.01)
 
 
 def test_a_slow_node_proves_nothing_and_says_so(w):
@@ -201,7 +315,7 @@ def test_a_group_that_does_not_go_to_zero_is_stopped_the_other_way(w):
 
     w.cloud.answer = answer
     w.drive(part)
-    assert part.results["full_hour"]["works"] and not part.results["zero"]["works"] and not part.results["passed"]
+    assert part.results["full_hour"]["works"] and "still ran" in part.results["zero"]["why"] and not part.results["passed"]
 
 
 @pytest.mark.parametrize("lost", ["before", "after", 500])
@@ -272,21 +386,33 @@ def test_a_window_that_cannot_be_written_to_leaves_nothing(w):
     assert not w.cloud.groups and w.cloud.bill < 0.3 and run.results["removed"] and alone.results["removed"]
 
 
-def test_records_that_cannot_be_read_do_not_keep_a_machine(w):
-    part = w.alone()
-    path = part.market.path
+@pytest.mark.parametrize("how", ["damaged", "deleted"])
+def test_a_machine_whose_record_is_lost_is_stopped_all_the_same(w, how):
+    """SaladCloud's own stop does nothing here."""
+    part, w.cloud.ignore_schedule, real, begun = w.alone(), True, w.sleep, w.cloud.t
 
-    def sleep(seconds, real=w.sleep):
+    def sleep(seconds):
         real(seconds)
-        if w.cloud.t > start + 1200:
-            path.write_text("{", encoding="utf-8")
-        if w.cloud.t > start + 7200:
+        if w.cloud.bill:
+            part.market.path.write_text("{", encoding="utf-8") if how == "damaged" else part.market.path.unlink(missing_ok=True)
+            w.sleep = real
             raise KeyboardInterrupt
 
-    start, w.sleep = w.cloud.t, sleep
-    mt.drive((part,), lambda: w.cloud.t, w.sleep, w.said.append)
-    assert not any(g["rows"] for g in w.cloud.groups.values()) and w.cloud.bill < 0.1
-    assert "removed" not in part.results and any("MAY STILL BE RUNNING" in line for line in w.said)
+    w.sleep = sleep
+    w.drive_open(part, lambda: 4 * (w.cloud.t > begun + 7200))  # (the window is given up after two hours)
+    assert not any(g["rows"] for g in w.cloud.groups.values()) and w.cloud.bill < 0.01
+    if how == "deleted":
+        assert part.results["removed"] and not w.cloud.groups
+    else:  # (nobody can say that all is well)
+        assert "removed" not in part.results and any("*** A MACHINE MAY STILL BE RUNNING" in line for line in w.said)
+
+
+@pytest.mark.parametrize("minutes", [5, 14, 25])
+def test_ctrl_c_waits_for_the_step_that_goes_on(w, minutes):
+    """The way it is on the PC: a press is counted, and nothing is cut off."""
+    at, run, alone = w.cloud.t + minutes * 60, w.moves(), w.alone()
+    w.drive(run, alone, pressed=lambda: int(w.cloud.t > at) + int(w.cloud.t > at + 5))
+    assert "Ctrl+C" in run.ended and "Ctrl+C" in alone.ended and w.cloud.t < at + 300
 
 
 def test_a_stop_that_does_not_work_is_never_left_alone_quietly(w):
@@ -301,7 +427,23 @@ def test_a_stop_that_does_not_work_is_never_left_alone_quietly(w):
 
     w.cloud.pass_time = pass_time
     w.drive(part)
-    assert w.cloud.t > works_from and any("MAY STILL BE RUNNING AND BILLING" in line for line in w.said)
+    assert w.cloud.t > works_from and any("*** A MACHINE MAY STILL BE RUNNING AND BILLING" in line for line in w.said)
+    assert part.results["removed"]
+    assert part.results["cost_as_seen"] == pytest.approx(w.cloud.bill, abs=0.01)
+
+
+def test_a_group_that_cannot_be_removed_ends_the_test_all_the_same(w):
+    part, real = w.alone(), w.cloud.answer
+
+    def answer(method, path, body):
+        if method == "DELETE":
+            raise tm.http(400)
+        return real(method, path, body)
+
+    w.cloud.answer = answer
+    w.drive_open(part, lambda: 0)
+    assert part.results["removed"] is False and any("It costs nothing: delete it" in line for line in w.said)
+    assert part.results["passed"] and not any(g["rows"] for g in w.cloud.groups.values())
 
 
 def test_a_window_that_was_closed_can_be_cleared_up(w):
@@ -312,6 +454,25 @@ def test_a_window_that_was_closed_can_be_cleared_up(w):
         w.sleep(next(steps))
     left = mt.Part(tm.market(w.cloud, w.tmp / "alone"), w.said.append)
     w.drive(left)
+
+
+def test_the_loops_say_what_goes_wrong_until_it_works_again():
+    bad, done = [OSError("no disk")], threading.Event()
+
+    def step():
+        if bad:
+            raise bad[0]
+        done.set()
+
+    loops = mt.Loops(one=(step, 0.01), other=(lambda: None, 0.01))
+    with pytest.raises(OSError, match="no disk"):
+        for _ in range(500):
+            loops()
+            time.sleep(0.01)
+    bad.clear()
+    assert done.wait(5)
+    time.sleep(0.1)
+    loops()
 
 
 # ---------------------------------------------------------------- the command
@@ -328,7 +489,10 @@ def cli(w, monkeypatch, tmp_path):
     monkeypatch.setattr(mt.sm, "public_key", lambda path=None: tm.PUB)
     api = mt.sm.Api(tm.KEY, "org", "proj", opener=w.cloud.open, sleep=w.cloud.sleep, wall=lambda: w.cloud.t)
     monkeypatch.setattr(mt, "api_of", lambda: api)
-    monkeypatch.setattr(mt, "parts_of", lambda folder, api, gpu, price, note: {"run": lambda: w.moves(note), "alone": lambda: w.alone(note)})
+    parts = {"run": w.moves, "alone": w.alone}
+    monkeypatch.setattr(
+        mt, "parts_of", lambda folder, api, gpu, price, note: {k: functools.partial(make, note) for k, make in parts.items()}
+    )
     monkeypatch.setattr(mt, "clock", lambda: w.cloud.t)
     monkeypatch.setattr(mt, "sleep", w.sleep)
 
@@ -403,6 +567,52 @@ def test_the_real_parts_order_what_they_should_and_clear_up(w, monkeypatch, tmp_
         for _ in part.finish():
             w.cloud.sleep(5)
         assert not w.cloud.groups and part.results["removed"] and not w.cloud.bill
+
+
+def test_a_window_that_was_closed_is_cleared_up_by_stop(w, cli, monkeypatch, tmp_path, capsys):
+    """Also when its folder is gone: the groups are in the state file too."""
+
+    class Closed(BaseException):
+        pass
+
+    def sleep(seconds, real=w.sleep):
+        real(seconds)
+        if w.cloud.bill:
+            raise Closed
+
+    monkeypatch.setattr(mt, "sleep", sleep)
+    with pytest.raises(Closed):
+        cli("run", "--gpu", "RTX 3090 (24 GB)", "--spend", typed=["yes"])
+    assert len(w.cloud.groups) == 2 and cli("run", "--gpu", "RTX 3090 (24 GB)", "--spend") == 1
+    monkeypatch.setattr(mt, "sleep", w.cloud.sleep)
+    monkeypatch.setattr(mt.sm, "SaladMarket", functools.partial(mt.sm.SaladMarket, now=lambda: w.cloud.t, sleep=w.cloud.sleep))
+    assert cli("stop") == 0 and not w.cloud.groups
+    assert "Nothing of the last test runs" in capsys.readouterr().out and mt.last_one()["stopped"]
+
+
+def test_a_second_window_begins_nothing(w, cli, capsys):
+    """Both stood at the question: only the first one goes on."""
+
+    def answer(text):
+        mt.save_state("rulz-move-0a1b2c3d", False)
+        return "yes"
+
+    assert mt.main(["run", "--gpu", "RTX 3090 (24 GB)", "--spend"], ask=answer) == 1
+    assert "0a1b2c3d" in capsys.readouterr().out and not w.cloud.used
+
+
+def test_a_report_that_cannot_be_saved_is_printed(w, cli, monkeypatch, capsys):
+    real = mt._save_json
+
+    def save(path, data):
+        if path.name.startswith("rulz-move"):
+            raise PermissionError("held by another program")
+        real(path, data)
+
+    monkeypatch.setattr(mt, "_save_json", save)
+    assert cli("run", "--gpu", "RTX 3090 (24 GB)", "--only", "alone", "--spend", typed=["yes"]) == 0
+    out = capsys.readouterr().out
+    assert '"planned_end": {"works": true' in out and "Everything is stopped." in out and mt.last_one()["stopped"]
 
 
 def test_nothing_new_begins_while_the_last_one_may_run(w, cli, capsys, tmp_path):

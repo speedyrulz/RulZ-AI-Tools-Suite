@@ -17,18 +17,21 @@ SaladCloud for another machine (`reallocate`), which is what a lost machine look
 state, and end with every file here and no machine left.
 
 `alone` starts a machine that does nothing (a small image) and from then on only watches, as if this PC were off. SaladCloud has to end
-it at the time that was planned before the start. Then it is started twice more: for a few minutes before a full hour, at which SaladCloud
-has to end it again, and to see that setting the group to 0 machines ends it.
+it at the time that was planned before the start. Then it is started twice more, shortly before a full hour: setting the group to 0
+machines has to end it, and at the full hour SaladCloud has to do that by itself again.
 
-`--only run` or `--only alone` does one of them. Both groups are stopped and removed at the end, after an error and on Ctrl+C. The report never holds the API key or an address."""
+`--only run` or `--only alone` does one of them. Both groups are stopped and removed at the end, after an error and on Ctrl+C. The
+report never holds the API key or an address."""
 
 from __future__ import annotations
 
 import argparse
 import contextlib
+import ctypes
 import json
 import os
 import re
+import signal
 import sys
 import threading
 import time
@@ -43,7 +46,7 @@ import rulz_salad  # noqa: E402
 import rulz_salad_market as sm  # noqa: E402
 import salad_trial as st  # noqa: E402
 from rulz_ids import SALAD  # noqa: E402
-from rulz_market import MarketError  # noqa: E402
+from rulz_market import MarketError, _save_json  # noqa: E402
 from rulz_salad import SaladError  # noqa: E402
 
 JOB = "salad_move_trial"
@@ -70,9 +73,11 @@ CLEARED = 1200  # seconds after a run in which the app has to have removed its m
 LOOK = 10  # seconds between two looks at a group
 ON_TIME = 300  # seconds after a planned end in which it counts as carried out
 STAYS = 900  # seconds after which one that was not is given up (the second one comes after 600)
-BEFORE_HOUR = 480  # seconds before a full hour at which the machine is started again
-START_WAIT = 600  # seconds for a machine with the small image, when nothing else sets the time
+BEFORE_HOUR = 900  # seconds before a full hour at which the machine is started again: so near that this PC may go off then
+HOUR_LEFT = 300  # seconds before it in which the machine is not started any more to be set to 0
+LATE = 120  # seconds that this may be late, else the next full hour is taken
 LOUD = 600  # seconds after which a stop that is not confirmed is said loudly
+AGAIN = 60  # seconds after which it is asked for again
 FAILS = 300  # seconds in which nothing but errors comes from the app's loops, after which the test ends
 clock, sleep = time.time, time.sleep
 
@@ -109,9 +114,11 @@ class Part:
         note = quietly(note)
         self.market, self.note = market, lambda text: note(f"[{self.name}] {text}")
         self.results, self.ended, self.finishing = {"passed": False}, None, False
-        self.known: dict[str, dict] = {"instance": {}, "node": {}}  # (their ids are not for the report)
+        self.ids: set[str] = set()  # the groups that this test made
+        self.keep = lambda: None  # is called when there is one more
+        self.short_names: dict[str, dict] = {"instance": {}, "node": {}}  # (their ids are not for the report)
         self.shown = self.seen = None
-        self.billed = 0.0  # seconds, as the looks showed them
+        self.billed, self.price = 0.0, 0.0  # seconds, as the looks showed them, and dollars per hour
 
     def run(self):
         try:
@@ -128,20 +135,21 @@ class Part:
     # -------- what SaladCloud shows
 
     def short(self, kind: str, found) -> str:
-        known = self.known[kind]
+        known = self.short_names[kind]
         return known.setdefault(str(found), f"{kind} {len(known) + 1}")
 
     def look(self, rid: str) -> dict | None:
         """The group as SaladCloud lists it now, None without a usable answer. Each change goes into the report."""
-        api, name = self.market.api_of(rid), SALAD.name(rid)
         try:
+            api, name = self.market.api_of(rid), SALAD.name(rid)
             group, rows = api.group(name), api.instances(name)
         except rulz_salad.Unknown:
             group, rows = {"replicas": 0, "current_state": {"status": "removed"}}, []
-        except (SaladError, MarketError):
+        except (SaladError, MarketError, OSError):
             return None
         now = {
             "at": api.time(),
+            "before": self.seen["at"] if self.seen else None,  # when it was looked at last
             "status": sm.dict_of(group.get("current_state")).get("status"),
             "replicas": group.get("replicas"),
             "rows": [(self.short("instance", r.get("id")), self.short("node", r.get("machine_id")), r.get("state")) for r in rows],
@@ -157,40 +165,62 @@ class Part:
             self.note(f"SaladCloud shows: group {now['status']}, set to {now['replicas']}; {machines}")
         return now
 
+    def tally(self) -> None:
+        self.results.update(seen_running_s=round(self.billed), cost_as_seen=round(self.billed / 3600 * self.price, 4))
+
     # -------- the end
 
-    def left(self) -> list[dict]:
-        return [r for r in self.market.rentals() if r["state"] != "gone"]
+    def know(self, *ids) -> None:
+        """Groups that this test made. They are kept outside the market's records too, which could be lost."""
+        if not self.ids.issuperset(ids):
+            self.ids.update(ids)
+            self.keep()
+
+    def left(self) -> dict:
+        """{id: its record} of the groups that are not gone. None: there is no record of it (any more), so nobody knows."""
+        rows = {r["id"]: r for r in self.market.rentals()}
+        self.know(*rows)
+        return {rid: rows.get(rid) for rid in sorted(self.ids) if rid not in rows or rows[rid]["state"] != "gone"}
 
     def finish(self):
         """Until no group of this test is left. It never gives up by itself while a machine may run."""
-        self.finishing, begun, said, asked, known = True, self.market.now(), 0.0, set(), set()
+        self.finishing, begun, said, asked, gone, closed = True, self.market.now(), 0.0, {}, set(), None
         while True:
-            open_ = True
+            now, unread = self.market.now(), None
             try:
-                rows = self.left()
-                open_ = any(r["open"] for r in rows)
-                known.update(r["id"] for r in rows if r["open"])
-                if not rows:
-                    self.results["removed"] = True
-                    return
-                for rec in rows:
-                    if rec["id"] not in asked or rec["want"] != "gone":
-                        self.note("stopping and removing its group")
-                        self.market.destroy(rec["id"])
-                        asked.add(rec["id"])
+                left = {rid: rec for rid, rec in self.left().items() if rid not in gone}
+            except Exception as e:  # noqa: BLE001  (a stop goes out all the same)
+                left, unread = dict.fromkeys(self.ids - gone), e
+                self.note(f"the records cannot be read ({type(e).__name__}: {e})")
+            if not left and not unread:
+                self.results["removed"] = True
+                return self.tally()
+            for rid, rec in left.items():
+                if now - asked.get(rid, -1e9) < AGAIN or rec and rec["want"] == "gone" and not rec["open"]:
+                    continue
+                if rid not in asked:
+                    self.note("asking for its group to be stopped and removed")
+                asked[rid] = now
+                try:
+                    self.market.destroy(rid)
+                except Exception as e:  # noqa: BLE001  (tried again)
+                    self.note(f"{type(e).__name__}: {e}")
+                    if getattr(e, "kind", "") == "gone":
+                        gone.add(rid)
+            try:
                 for event in self.market.tick():
                     self.note(event["text"] or event["event"])
-            except Exception as e:  # noqa: BLE001  (the next round tries again)
+            except Exception as e:  # noqa: BLE001
                 self.note(f"the stop is tried again ({type(e).__name__}: {e})")
-                for rid in known:  # (this sends the stop also when the records cannot be read)
-                    with contextlib.suppress(Exception):
-                        self.market.destroy(rid)
+            for rid in left:
+                self.look(rid)
             waited = self.market.now() - begun
-            if waited > LOUD and not open_:
+            closed = (closed or now) if all(rec and not rec["open"] for rec in left.values()) else None
+            if closed and now - closed > LOUD:
                 self.results["removed"] = False
-                return self.note("stopped, but its group could not be removed. It costs nothing: delete it in https://portal.salad.com")
-            if waited - said > LOUD:
+                self.note("stopped, but its group could not be removed. It costs nothing: delete it in https://portal.salad.com")
+                return self.tally()
+            if waited - said > LOUD and not closed:
                 said = waited
                 self.note("*** A MACHINE MAY STILL BE RUNNING AND BILLING. Still trying to stop it: leave this window open, or stop it "
                           "in https://portal.salad.com ***")
@@ -198,13 +228,14 @@ class Part:
 
 
 class Moves(Part):
-    """A run whose machine is taken away in the middle of it. `beat`: one round of the app's loops."""
+    """A run whose machine is taken away in the middle of it. `beat`: one round of the app's loops, or what went wrong in them."""
 
     name = "run"
 
     def __init__(self, sends, order: dict, root: Path, note, beat, steps: int = STEPS):
         super().__init__(sends.market, note)
         self.sends, self.order, self.root, self.beat, self.total = sends, order, Path(root), beat, steps
+        self.price = order["price"]
         self.sid, self.tries, self.asked, self.state_at, self.said = None, 0, 0.0, None, {}
         self.looked = 0.0
         self.turn = 1  # the machine that is asked to go
@@ -224,6 +255,7 @@ class Moves(Part):
             (folder / f"{n}.txt").write_text("a plain colored square", encoding="utf-8")
         begun = self.market.now()
         self.sid = self.sends.create(JOB, {**RUN, "steps": self.total}, self.root, rent={"offer": self.order})["id"]
+        self.know(self.rental()["id"])
         while True:
             send = self.steady(self.round)
             if send and send["state"] in ("done", "failed", "cancelled"):
@@ -337,7 +369,6 @@ class Moves(Part):
             log_says=[line[-300:] for line in log if "resum" in line.lower()][:5],
             cost=round(rental["spent"], 4),
             billed_s=round(rental["ran"]),
-            billed_as_seen_s=round(self.billed),
         )
         done = send["state"] == "done" and run.get("step") == self.total and files.get(f"{JOB}.safetensors", 0) > 0
         self.results["whole"] = bool(done and rental["turn"] > 1 and goes_on)
@@ -350,10 +381,11 @@ class Alone(Part):
 
     def __init__(self, market: sm.SaladMarket, order: dict, note):
         super().__init__(market, note)
-        self.order, self.rid = order, None
+        self.order, self.price, self.rid = order, order["price"], None
 
     def steps(self):
         self.rid = self.market.rent(self.order, note="move trial")["id"]
+        self.know(self.rid)
         while True:
             (rec,) = self.market.rentals()
             if rec["want"] != "run" or not rec["open"]:
@@ -363,13 +395,8 @@ class Alone(Part):
             yield 5
             self.market.tick()
         # From here on nothing asks SaladCloud for anything: a planned end that was set before the start has to be enough.
-        try:
-            yield from self.planned_end(rec["end"])
-            yield from self.full_hour()
-            yield from self.zero()
-        finally:
-            self.results["billed_s"], price = round(self.billed), self.order["price"]
-            self.results["cost"] = round(self.billed / 3600 * price, 4)
+        yield from self.planned_end(rec["end"])
+        yield from self.full_hour()
         self.results["passed"] = all(self.results[k]["works"] for k in ("planned_end", "full_hour", "zero"))
         if not self.results["passed"]:
             raise Trouble("Not everything worked: see the report.")
@@ -403,11 +430,13 @@ class Alone(Part):
         if gone is None:
             got["why"] = f"it still ran {STAYS // 60} minutes later"
             raise Trouble(f"SaladCloud did not end the machine at {sm.clock(end)}.")
-        got["late_s"] = round(gone["at"] - end)
+        got["late_s"], before = round(gone["at"] - end), gone["before"] or end
         if ran is None:
             got["why"] = "no machine ran before that time, so this proves nothing about billing"
         elif gone["at"] < end - 30:
             got["why"] = "it was gone before that time"
+        elif gone["at"] > end + ON_TIME and before < end + ON_TIME:
+            got["why"] = f"not clear when: this PC did not look for {round(gone['at'] - before)} seconds"
         elif gone["at"] > end + ON_TIME:
             got["why"] = "only the second time, 10 minutes later, ended it"
         else:
@@ -420,13 +449,18 @@ class Alone(Part):
         self.results["planned_end"]["times_planned"] = len(self.seen["planned"])
 
     def full_hour(self):
+        """The second and the third start: so late that SaladCloud's next planned end is near, whatever happens here."""
         free = self.now() + sm.REPEAT + ON_TIME  # (the second planned end must be over: it would end the machine too)
-        hour = sm.next_hour(free + BEFORE_HOUR)
-        self.note(f"nothing runs until {sm.clock(hour - BEFORE_HOUR)}")
-        back = yield from self.until(lambda seen: bool(seen["rows"]), hour - BEFORE_HOUR)
-        if back:
-            raise Trouble("A machine came back after SaladCloud had ended the group.")
-        ran = yield from self.again(hour - 60)
+        while True:
+            hour = sm.next_hour(max(free, self.now()) + BEFORE_HOUR)
+            self.note(f"nothing runs until {sm.clock(hour - BEFORE_HOUR)}")
+            back = yield from self.until(lambda seen: bool(seen["rows"]), hour - BEFORE_HOUR)
+            if back:
+                raise Trouble("A machine came back after SaladCloud had ended the group.")
+            if self.now() <= hour - BEFORE_HOUR + LATE:
+                break
+        yield from self.zero(hour - HOUR_LEFT)
+        ran = yield from self.again(hour - AGAIN)
         yield from self.ends("full_hour", hour, ran)
 
     def change(self, method: str, path: str = "", body: dict | None = None):
@@ -442,7 +476,14 @@ class Alone(Part):
             yield 5
 
     def again(self, by: float):
-        """Set the group to one machine again. Returns the first look at which it runs."""
+        """Set the group to one machine again, when there is time for that and its price is not higher. Returns the first look
+        at which it runs."""
+        rec, api = self.market.rentals()[-1], self.market.api_of(self.rid)
+        price = sm.current_price(rec["spec"], api.gpu_classes())
+        if price > rec["price"] + 1e-9:
+            raise Trouble(f"The price is ${price:.3f} per hour now, not ${rec['price']:.3f}: the machine is not started again.")
+        if self.now() >= by:
+            return None
         self.note("starting it again")
         yield from self.change("PATCH", body={"replicas": 1})
         seen = yield from self.until(lambda seen: bool(seen["rows"]), min(by, self.now() + 60))
@@ -450,25 +491,50 @@ class Alone(Part):
             yield from self.change("POST", "/start")
         return (yield from self.until(self.running, by))
 
-    def zero(self):
+    def zero(self, by: float):
         got = self.results["zero"] = {"works": False}
-        if (yield from self.again(self.now() + START_WAIT)) is None:
-            raise Trouble("No machine ran again within 10 minutes.")
+        if (yield from self.again(by)) is None:
+            got["why"] = "no machine ran in time"
+            return
         asked = self.now()
         self.note("setting the group to 0 machines")
         yield from self.change("PATCH", body={"replicas": 0})
         gone = yield from self.until(self.over, asked + ON_TIME)
         got.update(works=True, after_s=round(gone["at"] - asked)) if gone else got.update(why="it still ran 5 minutes later")
+        self.note(f"set to 0: {got}")
 
 
-def drive(parts, now, sleep, say) -> None:
-    """All parts at the same time, in one thread, until each has cleared up. Ctrl+C goes on to the clearing up, and whatever cut
-    that off begins it again."""
-    going, due, broken, say = {part: part.run() for part in parts}, dict.fromkeys(parts, 0.0), 0, quietly(say)
+class Loops:
+    """The app's loops, each in a thread of its own as there: a slow one must not keep a spending limit waiting, nor what this
+    script looks at. Called, it raises what went wrong at the last round of one of them."""
+
+    def __init__(self, **steps):  # name=(function, seconds between two rounds)
+        self.errors: dict[str, Exception] = {}
+        for name, (step, every) in steps.items():
+            threading.Thread(target=self.loop, args=(name, step, every), name=name, daemon=True).start()
+
+    def loop(self, name: str, step, every: float) -> None:
+        while True:
+            try:
+                step()
+                self.errors.pop(name, None)
+            except Exception as e:  # noqa: BLE001
+                self.errors[name] = e
+            time.sleep(every)
+
+    def __call__(self) -> None:
+        for error in list(self.errors.values()):
+            raise error
+
+
+def drive(parts, now, sleep, say, pressed=lambda: 0) -> None:
+    """All parts at the same time, in one thread, until each has cleared up. `pressed`: how often Ctrl+C was pressed. It goes on to
+    the clearing up, between two steps: cutting one off could leave a lock behind that the stop needs."""
+    going, due, seen, broken, say = {part: part.run() for part in parts}, dict.fromkeys(parts, 0.0), 0, 0, quietly(say)
     while going:
         try:
             for part in list(going):
-                if now() < due[part]:
+                if now() < due[part] or pressed() > seen:
                     continue
                 try:
                     due[part] = now() + next(going[part])
@@ -477,18 +543,23 @@ def drive(parts, now, sleep, say) -> None:
                 except Exception as e:  # noqa: BLE001
                     say(f"{type(e).__name__}: {e}")
                     going[part], due[part] = part.finish(), now() + 5
-            if going:
+            if going and pressed() == seen:
                 sleep(max(0.2, min(due[part] for part in going) - now()))
+                continue
         except KeyboardInterrupt:
             broken += 1
-            say("Stopping: please wait until it says that the groups are removed.")
-            for part in going:
-                part.ended = part.ended or "stopped with Ctrl+C"
+        if not going:
+            return
+        seen = pressed()
+        say("Stopping: please wait until it says that everything is stopped.")
+        for part in going:
+            part.ended = part.ended or "stopped with Ctrl+C"
+            if not part.finishing or broken:  # (what an interrupt cut off begins again)
                 going[part], due[part] = part.finish(), 0.0
-            if broken >= 4:
-                say("\n*** A MACHINE MAY STILL BE RUNNING AND BILLING. Stop it now in https://portal.salad.com, or run: "
-                    "python scripts/salad_move_trial.py stop ***\n")
-                return
+        if seen + broken >= 4:
+            say("\n*** A MACHINE MAY STILL BE RUNNING AND BILLING. Stop it now in https://portal.salad.com, or run: "
+                "python scripts/salad_move_trial.py stop ***\n")
+            return
 
 
 # ---------------------------------------------------------------- commands
@@ -498,23 +569,27 @@ def state_file() -> Path:
     return st.HOME / "move-trial.json"
 
 
-def save_state(name: str, stopped: bool) -> None:
-    st.HOME.mkdir(parents=True, exist_ok=True)
-    part = state_file().with_suffix(".part")
-    part.write_text(json.dumps({"name": name, "stopped": stopped}), encoding="utf-8")
-    os.replace(part, state_file())
+def save_state(name: str, stopped: bool, ids: dict | None = None) -> None:
+    """`ids`: {part: the groups that it made}."""
+    _save_json(state_file(), {"name": name, "stopped": stopped, "ids": ids or {}})
 
 
 def last_one() -> dict | None:
     try:
         state = json.loads(state_file().read_text(encoding="utf-8"))
         if re.fullmatch(r"rulz-move-[0-9a-f]{8}", state["name"]):
-            return state
+            return {**state, "stopped": state["stopped"] is True, "ids": {k: [SALAD.parse(i) for i in v] for k, v in state["ids"].items()}}
     except FileNotFoundError:
         return None
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         pass
     raise Trouble(f"{state_file()} cannot be read. Check the Portal for a rulz-trainer group, then delete that file.")
+
+
+def all_stopped() -> None:
+    last = last_one()
+    if last and not last["stopped"]:
+        raise Trouble(f"The last test ({last['name']}) is not known to be stopped. Run `stop` first.")
 
 
 def api_of() -> sm.Api:
@@ -534,17 +609,32 @@ def moves_of(folder: Path, api: sm.Api, gpu: str, price: Decimal, note) -> Moves
 
     sends = ss.SaladSends(folder / "run", market=sm.SaladMarket(folder / "run", api=api))
 
-    def money():
-        while True:  # (as in the app: a slow upload must not keep a spending limit waiting)
-            sends.money() if sends.holder is not None else None
-            time.sleep(10)
-
-    def beat():
-        sends.fleet.step()
-        sends.step(money=False)
-
-    threading.Thread(target=money, name="money", daemon=True).start()
+    beat = Loops(
+        fleet=(sends.fleet.step, 2.0),
+        sends=(lambda: sends.step(money=False), 3.0),
+        money=(lambda: sends.money() if sends.holder is not None else None, 10.0),
+    )
     return Moves(sends, order_of(gpu, price), folder / "root", note, beat)
+
+
+@contextlib.contextmanager
+def undisturbed():
+    """The PC stays awake, and a click into the window does not stop the script: in the classic Windows console it selects text,
+    and every line that is printed then waits for a key. Ctrl+C is counted (see drive)."""
+    presses, before = [], signal.signal(signal.SIGINT, lambda *_: presses.append(1))
+    console = ctypes.WinDLL("kernel32") if sys.platform == "win32" else None
+    mode, there = ctypes.c_ulong(), False
+    if console:
+        console.GetStdHandle.restype = ctypes.c_void_p
+        window = ctypes.c_void_p(console.GetStdHandle(-10))
+        there = console.GetConsoleMode(window, ctypes.byref(mode))
+        there and console.SetConsoleMode(window, mode.value & ~0x40 | 0x80)
+    try:
+        with st.awake():
+            yield lambda: len(presses)
+    finally:
+        there and console.SetConsoleMode(window, mode.value | 0x80)
+        signal.signal(signal.SIGINT, before)
 
 
 def scrubbed(report: dict, api: sm.Api) -> dict:
@@ -553,9 +643,7 @@ def scrubbed(report: dict, api: sm.Api) -> dict:
 
 
 def cmd_run(args, ask) -> int:
-    last = last_one()
-    if last and not last["stopped"]:
-        raise Trouble(f"The last test ({last['name']}) is not known to be stopped. Run `stop` first.")
+    all_stopped()
     st.make_api().check_project()
     sm.public_key()
     api = api_of()
@@ -581,6 +669,7 @@ def cmd_run(args, ask) -> int:
     if ask("Type yes to start billing: ").strip().lower() != "yes":
         print("Nothing was created.")
         return 0
+    all_stopped()  # (another window may have begun one meanwhile)
     name, begun, log = f"rulz-move-{uuid.uuid4().hex[:8]}", clock(), []
 
     def note(text: str) -> None:
@@ -590,21 +679,34 @@ def cmd_run(args, ask) -> int:
 
     print("Keep this window open until it says that everything is stopped: closing it skips the stop.")
     save_state(name, False)
-    folder = st.HOME / name
-    with st.awake():
+    folder, parts = st.HOME / name, {}
+    say = quietly(lambda text: print(text, flush=True))
+
+    def keep() -> None:
+        with contextlib.suppress(OSError):  # (the groups are on record in their folders too)
+            save_state(name, False, {key: sorted(part.ids) for key, part in parts.items()})
+
+    with undisturbed() as pressed:
         made = parts_of(folder, api, gpu["id"], price, note)
-        parts = {name: made[name]() for name in names}
+        for key in names:
+            parts[key] = made[key]()
+            parts[key].keep = keep
         try:
-            drive(list(parts.values()), clock, sleep, note)
+            drive(list(parts.values()), clock, sleep, note, pressed)
         finally:
             stopped = all(part.results.get("removed") is not None for part in parts.values())
-            save_state(name, stopped)
-            report = {name: {**part.results, "ended": part.ended} for name, part in parts.items()}
+            for part in parts.values():
+                part.tally()
+            report = {key: {**part.results, "ended": part.ended} for key, part in parts.items()}
             report.update(stopped=stopped, gpu=gpu["name"], price=str(price), version=sm.__version__, platform=sys.platform, log=log)
-            out = st.HOME / f"{name}.json"
-            out.write_text(json.dumps(scrubbed(report, api), indent=1), encoding="utf-8")
-            say = quietly(lambda text: print(text, flush=True))
-            say(f"\nReport: {out}")
+            try:
+                _save_json(st.HOME / f"{name}.json", scrubbed(report, api))
+                say(f"\nReport: {st.HOME / f'{name}.json'}")
+            except OSError as e:
+                say(f"\nThe report could not be saved ({e}):\n{json.dumps(scrubbed(report, api))}")
+            if stopped:
+                with contextlib.suppress(OSError):  # (then `stop` looks once more, which does no harm)
+                    save_state(name, True)
             for part in parts.values():
                 say(f"Test `{part.name}`: {'passed' if part.results['passed'] else 'NOT PASSED'} ({part.ended})")
             say("Everything is stopped." if stopped else "A MACHINE MAY STILL BE RUNNING: run `stop`.")
@@ -617,9 +719,16 @@ def cmd_stop() -> int:
         print("No test was started from this PC.")
         return 0
     st.make_api()
-    api, homes = api_of(), [st.HOME / last["name"] / part for part in ("run", "alone")]
-    parts = [Part(sm.SaladMarket(home, api=api), print) for home in homes if (home / "rentals.json").exists()]
-    drive(parts, clock, sleep, print)
+    api, parts = api_of(), []
+    for name in WORST_HOURS:
+        home = st.HOME / last["name"] / name
+        if last["ids"].get(name) or (home / "rentals.json").exists():
+            part = Part(sm.SaladMarket(home, api=api), print)
+            part.name = name
+            part.know(*last["ids"].get(name, []))
+            parts.append(part)
+    with undisturbed() as pressed:
+        drive(parts, clock, sleep, print, pressed)
     if all(part.results.get("removed") is not None for part in parts):
         save_state(last["name"], True)
         print("Nothing of the last test runs.")
