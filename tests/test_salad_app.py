@@ -5,6 +5,7 @@ import json
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -220,14 +221,14 @@ def test_hugging_face_that_does_not_answer_holds_nothing_up(w):
 
 @pytest.mark.parametrize(("error", "closed"), [("GatedRepoError", True), ("RepositoryNotFoundError", True), ("OSError", False)])
 def test_what_hugging_face_says_to_somebody_without_a_login(monkeypatch, error, closed):
-    import httpx
     from huggingface_hub import HfApi, errors
 
     def auth_check(self, repo, token=None, **kw):
         assert token is False and repo == "a/b"
         if error == "OSError":
             raise OSError("no network")
-        raise getattr(errors, error)("no", response=httpx.Response(401, request=httpx.Request("GET", "https://x")))
+        # (what it reads of an answer; which library makes one depends on its version)
+        raise getattr(errors, error)("no", response=SimpleNamespace(status_code=401, headers={}, request=None))
 
     monkeypatch.setattr(HfApi, "auth_check", auth_check)
     assert salad.closed("a/b") is closed
