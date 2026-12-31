@@ -13,6 +13,7 @@ import concurrent.futures
 import copy
 import dataclasses
 import gc
+import functools
 import hashlib
 import json
 import logging
@@ -31161,15 +31162,34 @@ def look_gpu_release(token: str | None) -> None:
         scoreruns.release(token)
 
 
+@functools.cache
+def salad_services():
+    """SaladCloud (rulztrainer/salad.py), or None: while it is not switched on, on a vast.ai instance, and when its code does
+    not load, which must not keep the WebUI from starting."""
+    if VAST_INSTANCE is not None:
+        return None
+    try:
+        from rulztrainer import salad
+
+        salad.rulz_salad()
+        return salad.Services(notify=notify_post) if salad.wanted() else None
+    except Exception as e:  # noqa: BLE001
+        print(f"[saladcloud] SaladCloud is not available: {e!r}", flush=True)
+        return None
+
+
 def _key_stores() -> dict:
     """The new UI's key stores (rulztrainer/app/keystores.py): the real home and environment; the Civitai token goes
     through the same functions as the classic token box (each looked up when called)."""
     from rulztrainer.app import keystores
 
-    return keystores.real_stores(civitai_status=lambda: modellink.civitai_token_status(),
-                                 civitai_line=lambda: civitai_token_line(),
-                                 civitai_save=lambda value, remote: save_civitai_token_action(value, remote),
-                                 civitai_clear=lambda remote: clear_civitai_token_action(remote))
+    stores = keystores.real_stores(civitai_status=lambda: modellink.civitai_token_status(),
+                                   civitai_line=lambda: civitai_token_line(),
+                                   civitai_save=lambda value, remote: save_civitai_token_action(value, remote),
+                                   civitai_clear=lambda remote: clear_civitai_token_action(remote))
+    if salad_services() is not None:
+        stores["salad"] = salad_services().key_store()
+    return stores
 
 
 def new_ui_hooks():
@@ -31177,6 +31197,7 @@ def new_ui_hooks():
     at import. Each hook looks this module's names up when it is called, so a test that replaces one is seen."""
     from rulztrainer.app.api import Hooks
     from rulztrainer.app import vastroutes as _vastroutes
+    from rulztrainer.app import saladroutes as _saladroutes
     from rulztrainer.app import sendroutes as _sendroutes
 
     def disk_rows() -> list[dict]:
@@ -31282,6 +31303,8 @@ def new_ui_hooks():
                        if vastui is not None and VAST_INSTANCE is None else None),
                  send=(_sendroutes.from_services(vastui.SERVICES, vastui.WATCH, __version__, warnings=start_warnings)
                        if vastui is not None and VAST_INSTANCE is None else None),
+                 salad=(_saladroutes.from_services(salad_services(), vastui and vastui.SERVICES, start_warnings)
+                        if salad_services() is not None else None),
                  sendto=SENDTO,  # Send to (docs/send-to-contract.md): None unless this is the Windows PC's WebUI
                  # ---- phase 4 release 4d (Compare extras: the classic Compare settings, Experiments, seed soup)
                  record_config=lambda rec, runs: record_config(rec, runs),
@@ -31387,6 +31410,8 @@ if __name__ in {"__main__", "__mp_main__"}:
         if vastui is not None:  # the account's credit once a minute, and the sends' beat every 3 s
             app.on_startup(vastui.start_loops)
         app.on_shutdown(stop_render_helpers)  # the "Render on this PC" helpers end with the WebUI
+        if salad_services() is not None:
+            app.on_startup(salad_services().start)
 
     @ui.page("/classic", reconnect_timeout=PAGE_KEEP_SECONDS)  # (/ opens the new UI since 5.0.0: api.mount)
     def index(request: Request):

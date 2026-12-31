@@ -45,6 +45,8 @@ class Cloud:
         self.t, self.ahead, self.prepare, self.download = 1_800_000_000.0, ahead, prepare, download
         self.groups, self.used, self.calls, self.bill, self.nodes = {}, set(), [], 0.0, 0
         self.prices = {G3090: "0.20", G4090: "0.34"}
+        self.classes = {}  # {GPU class: other fields of it}
+        self.free = {"available_gpu_high": 12, "available_gpu_batch": 40}
         self.quota = (10, 0)
         self.trouble = []  # [(method, end of the path, "before" | "after" | an HTTP code)]: each hits one call
         self.off = False  # no network
@@ -148,6 +150,7 @@ class Cloud:
                         "id": i,
                         "name": n,
                         "max_ram": 61440,
+                        **self.classes.get(i, {}),
                         "prices": [
                             {"priority": p, "price": self.prices[i] if p == "high" else "0.05"}
                             for p in ("high", "batch")
@@ -156,6 +159,10 @@ class Cloud:
                     for i, n in ((G3090, "RTX 3090 (24 GB)"), (G4090, "RTX 4090 (24 GB)"))
                 ]
             }
+        if path == "/organizations/org/availability/sce-gpu-availability":
+            assert method == "POST" and all(g in self.prices for g in body["gpu_classes"])
+            self.asked = body
+            return self.free
         if path == "/organizations/org/quotas":
             return {
                 "container_groups_quotas": {
@@ -343,6 +350,102 @@ def test_a_bad_order_creates_nothing(cloud, home, change, said):
         m.rent({**SPEC, **change})
     assert e.value.definite and said.lower() in e.value.message.lower()
     assert not cloud.groups and m.rentals() == [] and "POST containers" not in cloud.calls
+
+
+@pytest.mark.parametrize(
+    ("name", "more", "trains"),
+    [
+        ("RTX 3090 (24 GB)", {}, True),
+        ("RTX 5090 (32 GB)", {"gpu_count": 1}, True),
+        ("H100 SXM (80 GB)", {"gpu_count": None}, True),
+        ("RTX A5000 (24 GB)", {}, True),
+        ("RTX 4090 (24 GB) x2", {"gpu_count": 2}, False),
+        ("RX 7900 XTX (24 GB)", {}, False),
+        ("AMD Radeon 9070 XT (16 GB)", {}, False),
+        ("Instinct MI300X (192 GB)", {}, False),
+        ("Arc B580 (12 GB)", {}, False),
+        ("", {}, False),
+    ],
+)
+def test_only_single_nvidia_cards_are_offered_and_ordered(cloud, home, name, more, trains):
+    cloud.classes[G4090] = {"name": name, **more}
+    m = market(cloud, home)
+    assert [g["id"] for g in m.gpus()] == [G3090] + [G4090] * trains
+    if not trains:
+        with pytest.raises(rm.MarketError, match="GPU") as e:
+            m.rent({**SPEC, "gpus": [G3090, G4090], "price": 1.0})
+        assert e.value.definite and not cloud.groups
+
+
+def test_a_gpu_says_what_it_has_costs_and_allows(cloud, home):
+    cloud.classes[G3090] = {
+        "gpu_class_type": "community",
+        "is_high_demand": True,
+        "min_vcpu": 2,
+        "max_vcpu": 8,
+        "min_ram": 8192,
+        "max_ram": 32000,
+        "min_storage": 0,
+        "max_storage": 100 * sm.GB,
+    }
+    gpu = market(cloud, home).gpus()[0]
+    assert gpu == {
+        "id": G3090,
+        "name": "RTX 3090 (24 GB)",
+        "vram_gb": 24,
+        "type": "community",
+        "high_demand": True,
+        "prices": {"high": 0.20, "batch": 0.05},
+        "limits": {"cpu": [2, 8], "ram_gb": [8, 31], "disk_gb": [20, 100]},
+    }
+    cloud.prices[G4090] = "free"
+    cloud.classes[G4090] = {"max_ram": None, "gpu_class_type": 5, "is_high_demand": None}
+    other = market(cloud, home).gpus()[1]
+    assert (other["type"], other["high_demand"], other["prices"]) == ("", False, {"batch": 0.05})
+    assert other["limits"] == {"cpu": [1, 16], "ram_gb": [4, 60], "disk_gb": [20, 250]}
+
+
+def test_an_order_stays_within_what_every_chosen_gpu_allows(cloud, home):
+    cloud.classes[G3090] = {"max_vcpu": 8, "min_ram": 26 * 1024, "max_storage": 100 * sm.GB}
+    cloud.classes[G4090] = {"min_vcpu": 6}
+    m, both = market(cloud, home), {**SPEC, "gpus": [G3090, G4090], "price": 0.34}
+    for change, said in (({"cpu": 9}, "6 to 8"), ({"ram_gb": 25}, "26 to 60"), ({"disk_gb": 101}, "20 to 100")):
+        with pytest.raises(rm.MarketError, match=said):
+            m.rent({**both, **change})
+    assert m.rent(both)["spec"] == {
+        "gpus": [G3090, G4090],
+        "priority": "high",
+        "cpu": 6,
+        "ram_gb": 26,
+        "disk_gb": 50,
+        "countries": [],
+    }
+    cloud.classes[G4090]["min_vcpu"] = 10
+    with pytest.raises(rm.MarketError, match="do not go together"):
+        m.rent(both)
+
+
+def test_how_many_machines_are_free_is_asked_for_that_order(cloud, home):
+    m = market(cloud, home)
+    assert m.free({**SPEC, "countries": ["US"], "cpu": 8, "disk_gb": 60}) == {"high": 12, "batch": 40}
+    assert cloud.asked == {
+        "gpu_classes": [G3090],
+        "country_codes": ["us"],
+        "cpu": 8,
+        "memory": 24 * 1024,
+        "storage_amount": 60 * sm.GB,
+    }
+    m.free(SPEC)
+    assert "country_codes" not in cloud.asked and not cloud.groups
+    cloud.free = {"available_gpu_high": "many", "available_gpu_low": 0, "on_call_gpu": 3}
+    assert m.free(SPEC) == {"low": 0}
+
+
+def test_an_unknown_number_of_free_machines_is_an_error_without_the_key(cloud, home):
+    cloud.trouble.append(("POST", "sce-gpu-availability", 429))
+    with pytest.raises(rm.MarketError) as e:
+        market(cloud, home).free(SPEC)
+    assert KEY not in e.value.message and e.value.kind == "rate"
 
 
 def test_a_full_quota_says_what_to_do(cloud, home):
@@ -1233,6 +1336,16 @@ def test_settings_that_were_emptied_are_an_alert(cloud, home, monkeypatch):
     for call in (m.instances, lambda: m.stop("salad:by-hand"), lambda: m.rent(SPEC)):
         with pytest.raises(rm.MarketError, match="SALAD_API_KEY"):
             call()
+
+
+def test_a_machine_is_reached_without_the_names_in_the_settings(cloud, home, monkeypatch):
+    """Its record has them. Only the key is needed."""
+    m = running(cloud, home)
+    monkeypatch.setenv("SALAD_API_KEY", KEY)
+    for name in sm.rulz_salad.VARIABLES[1:]:
+        monkeypatch.delenv(name, raising=False)
+    api = sm.SaladMarket(home).api_of(rental(m)["id"])
+    assert api.key == KEY and list(api.place) == rental(m)["place"]
 
 
 def test_another_project_in_the_settings_does_not_lose_a_machine(cloud, home):

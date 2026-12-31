@@ -6,8 +6,9 @@ that was started by hand, checks who answers there, and builds the ssh command t
 It only reads: nothing here creates, starts, changes, stops or deletes a group. A running group bills until it is stopped
 (its container's end does not stop it).
 
-Needs SALAD_API_KEY, SALAD_ORGANIZATION and SALAD_PROJECT in the environment (the last two as in the Portal's address), the
-public key saved in the Portal under SSH Keys, and the same key as RULZ_PUBKEY in the group's environment variables.
+Needs SALAD_API_KEY, SALAD_ORGANIZATION and SALAD_PROJECT (the last two as in the Portal's address) in the environment, or what
+the app's Settings saved in ~/.rulz_salad instead, the public key saved in the Portal under SSH Keys, and the same key as
+RULZ_PUBKEY in the group's environment variables.
 
 SaladCloud's own ssh is no normal ssh: a command's exit status is always 1, its errors come in its output, and bytes may
 change on the way. It does pass a second ssh through unchanged (the trial of 2026-12-26), so it is only the pipe here:
@@ -113,13 +114,55 @@ class Api:
         return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
 
 
-def settings(env=None) -> list[str]:
+def account_file(home=None) -> Path:
+    """The organization and the project, as the app's Settings save them."""
+    return Path(home or HOME) / "account.json"
+
+
+def key_file(home=None) -> Path:
+    """The API key alone, for its owner only (rulztrainer/app/keystores.py writes it)."""
+    return Path(home or HOME) / "api_key"
+
+
+def saved_account(home=None) -> dict:
+    try:
+        saved = json.loads(account_file(home).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        saved = {}
+    saved = dict_of(saved)
+    return {k: saved[k] if isinstance(saved.get(k), str) else "" for k in ("organization", "project")}
+
+
+def save_account(organization: str, project: str, home=None) -> None:
+    for name in (organization, project):
+        if not re.fullmatch(r"[a-z][a-z0-9-]{0,61}[a-z0-9]", name):
+            raise SaladError("The organization and the project are the two names in the address in the Portal: "
+                             "portal.salad.com/organizations/<organization>/projects/<project>.")
+    path = account_file(home)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    new = path.with_name(f"{path.name}.{os.getpid()}.new")
+    new.write_text(json.dumps({"organization": organization, "project": project}), encoding="utf-8")
+    os.replace(new, path)
+
+
+def known(env=None, home=None) -> dict:
+    """{variable: (its value or "", whether the environment gives it)}: each from the environment, else as saved on this PC."""
+    env, saved = os.environ if env is None else env, saved_account(home)
+    try:
+        key = key_file(home).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        key = ""
+    given = {n: str(env.get(n) or "").strip() for n in VARIABLES}
+    return {n: (given[n] or s.strip(), bool(given[n])) for n, s in zip(VARIABLES, (key, saved["organization"], saved["project"]))}
+
+
+def settings(env=None, home=None) -> list[str]:
     """The API key, the organization and the project."""
-    env = os.environ if env is None else env
-    missing = [n for n in VARIABLES if not env.get(n)]
+    found = {n: value for n, (value, _) in known(env, home).items()}
+    missing = [n for n, value in found.items() if not value]
     if missing:
-        raise SaladError(f"Set these environment variables first: {', '.join(missing)}.")
-    return [env[n].strip() for n in VARIABLES]
+        raise SaladError(f"SaladCloud is not set up on this PC. These are missing: {', '.join(missing)}.")
+    return list(found.values())
 
 
 def make_api(env=None) -> Api:

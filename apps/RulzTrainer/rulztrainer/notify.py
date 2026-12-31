@@ -52,7 +52,7 @@ SPEND_KINDS = {
 }
 EVENT_LABELS = {**LOCAL_KINDS, **FLEET_KINDS, **SPEND_KINDS}
 DEFAULT_EVENTS = ["run_finished", "run_failed", "fleet_run_done", "fleet_run_failed", "fleet_run_lost",
-                  "queue_empty", "fleet_watch", "budget", "credit_low", "test_finished", "test_failed"]
+                  "fleet_send_alert", "queue_empty", "fleet_watch", "budget", "credit_low", "test_finished", "test_failed"]
 
 DEFAULTS = {"channels": [], "fleet_cursor_owner": ""}
 RETRIES = 2  # after the first try
@@ -185,6 +185,8 @@ def message(event: dict) -> tuple[str, str]:
     at = f" at step {step}" if step else ""
     inst = event.get("instance")
     on = f" on instance {inst}" if inst not in (None, "") else ""
+    if str(inst).startswith("salad:"):
+        on = f" on {str(inst)[6:]} (SaladCloud)"
     extra = _plain(event.get("message"))
     untested = f". Not tested: {_plain(event.get('not_tested'))}" if event.get("not_tested") else ""
     if not fleet:
@@ -234,7 +236,7 @@ def message(event: dict) -> tuple[str, str]:
     if kind == "watch":
         return "Watch went off", extra or f"A watch went off{on}"
     if kind == "send_alert":
-        return "Send needs you", extra or "A send to vast.ai needs your attention"
+        return "Send needs you", extra or _plain(event.get("error")) or "A send to vast.ai needs your attention"
     return "RulZ AI Trainer", extra or kind.replace("_", " ")
 
 

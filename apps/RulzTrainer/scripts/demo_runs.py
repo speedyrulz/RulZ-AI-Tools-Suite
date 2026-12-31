@@ -74,7 +74,7 @@ DEMO_EXPERIMENT = "demo-exp"  # release 4d: the experiment of two arms x three s
 
 # the real keys' variables, emptied in the demo (every reader treats an empty one as unset): the demo never reads the
 # environment's tokens; its own made-up VAST_API_KEY lives only in its key store (DEMO_KEY_ENV)
-KEY_VARIABLES = ("CIVITAI_TOKEN", "HF_TOKEN", "HUGGING_FACE_HUB_TOKEN", "VAST_API_KEY")
+KEY_VARIABLES = ("CIVITAI_TOKEN", "HF_TOKEN", "HUGGING_FACE_HUB_TOKEN", "VAST_API_KEY", "SALAD_API_KEY")
 
 
 def env_for(root: Path) -> dict:
@@ -1580,7 +1580,7 @@ def make_hooks(root: Path, info: dict | None = None, patch=None, fleet: bool = F
     h.instance = lambda: None
     h.vast_account = None
     h.fleet = None
-    h.vast = h.send = h.render_helpers = None  # (never webui's real vast.ai services, nor this PC's GPUs)
+    h.vast = h.send = h.salad = h.render_helpers = None  # (never webui's real cloud services, nor this PC's GPUs)
     h.demo_world = None
     if fleet:  # ---- phase 6 (serve; a test passes fleet=True): vast.ai's pages over demo_vast's fakes, nothing contacted
         import demo_vast

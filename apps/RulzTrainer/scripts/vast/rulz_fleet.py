@@ -4206,14 +4206,15 @@ class Fleet:
                 raise storage.StorageError("No move to cancel.")
             return storage.cancel_move(journal, self._journal_callbacks()[1])
 
-    def stop_run(self, name: str, kill: bool = False) -> dict:
-        """The WebUI's Stop (or Kill) on the instance that runs this job; name may be an instance id instead."""
+    def stop_run(self, name: str, kill: bool = False, instance=None) -> dict:
+        """The WebUI's Stop (or Kill) on the instance that runs this job; name may be an instance id instead. `instance`: only the
+        run of this job there, whatever else has its name."""
         st = self.read()
         job = ""
         if name in st["instances"]:
             inst = st["instances"][name]
         else:
-            rec = next(iter(self.runs(state="running", job=name)), None)
+            rec = next(iter(self.runs(state="running", job=name, instance=instance)), None)
             if rec is None:
                 raise Refused(f"No running job {name!r} in the fleet.")
             inst = self.instance(rec["instance"])

@@ -2103,6 +2103,16 @@ def test_the_two_hours_of_unreadable_sends_go_on_after_a_restart(w):
     assert w.cleared()
 
 
+def test_an_app_that_ends_every_minute_does_not_pay_for_ever(w):
+    w.training()
+    w.finish_runs()
+    unreadable_sends(w)
+    for _ in range(200):
+        w.pass_time(50, every=10, errors=True)
+        w.restart()
+    assert w.cleared()
+
+
 def test_time_without_the_app_is_none_of_the_two_hours(w):
     """The user could not know of it, and neither could the app try again."""
     sid = w.training()
