@@ -363,6 +363,7 @@ class SaladMarket:
         self._apis: dict = {}
         self._events: list[dict] = []
         self._tried: dict = {}  # {id: when this window last looked}
+        self.answered: dict = {}  # {id: the time of SaladCloud's last usable answer, also when a full disk takes no record}
         self._troubled: dict = {}  # {id: the kind of error that was said}
         self._wanted: set = set()  # the clicks that could not be saved
 
@@ -481,6 +482,15 @@ class SaladMarket:
         if place == base.place and base is self.api:
             return base
         return self._apis.setdefault((base.key, place), base.at(place))
+
+    def api_of(self, rid) -> Api:
+        """The Api for the project that a rental is in, or the one in the settings. SaladError without a key."""
+        return self._api((self._record(SALAD.parse(rid)) or {}).get("place"))
+
+    @staticmethod
+    def intents() -> list:
+        """Orders whose answer is not known yet: a rental says that itself here."""
+        return []
 
     # -------- the order
 
@@ -827,7 +837,7 @@ class SaladMarket:
         does not give the real sum.)"""
         if look.kind in ("blind", "refused"):
             return
-        t = api.time()
+        t = self.answered[rec["id"]] = api.time()
         took = max(0.0, t - rec["seen"]) if rec["seen"] else 0.0
         # After a long gap nobody knows what became of a start: it is not sent again.
         shown = rec["shown"] or rec["state"] == "starting" and t - max(rec["seen"] or 0, rec["sent"]) > 60
@@ -1144,7 +1154,7 @@ class SaladMarket:
                 continue
             taken = True
             with contextlib.suppress(OSError, MarketError):
-                self._put(rec, stop_taken=True, **({} if rec["stop_taken"] else {"stop_took": api.time()}))
+                self._put(rec, stop_taken=True, **({} if rec.get("stop_taken") else {"stop_took": api.time()}))
         return taken
 
     def _no_machine(self, api: Api, rec: dict, look: Look, t: float) -> bool:

@@ -326,7 +326,10 @@ class Remote:
                  remember: bool = True):
         self.instance, self.key, self.folder, self.remember = instance, key, folder, remember
         self.conn = conn or (saved_connection(instance) if remember else None) \
-            or find_connection(instance, key, remember)
+            or self._find()
+
+    def _find(self) -> dict:
+        return find_connection(self.instance, self.key, self.remember)
 
     def command(self, shell: str, in_folder: bool = True) -> list[str]:
         return ssh_command(self.conn, self.key) + [f"cd {shlex.quote(self.folder)} && {shell}" if in_folder else shell]
@@ -349,7 +352,7 @@ class Remote:
 
         done = once()
         if done.returncode == SSH_FAILED and retry:
-            now = find_connection(self.instance, self.key, self.remember)
+            now = self._find()
             if moved(self.conn, now):  # (and it stays with the old one: whoever goes on with this Remote is refused again)
                 raise Moved(MOVED)
             self.conn = now
