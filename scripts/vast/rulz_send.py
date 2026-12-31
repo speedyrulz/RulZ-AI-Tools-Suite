@@ -804,14 +804,16 @@ class SendManager:
                 s["state"] = "going"
         self._mut(sid, change)
 
-    def _fail(self, sid: str, text: str, stop: bool = True, step: str | None = None, late: bool = False) -> None:
+    def _fail(self, sid: str, text: str, stop: bool = True, step: str | None = None, late: bool = False,
+              only=None) -> None:
         """The send can't go on. A setup that failed stops the instance when this app rented or started it and the
         choice is not "leave running" (never destroys it: rule 5), unless something else is running there. `late`: only
-        because the step's time was over, which a workflow takes for a slow machine (kept as the send's `late`)."""
+        because the step's time was over, which a workflow takes for a slow machine (kept as the send's `late`). `only`:
+        asked with the saved send, in the same moment in which it is marked failed: nothing happens when it says no."""
         first = []
 
         def change(s):
-            if s["state"] in ("done", "cancelled", "failed"):
+            if s["state"] in ("done", "cancelled", "failed") or (only is not None and not only(s)):
                 return
             first.append(True)
             s["failed_step"] = step or s["step"]

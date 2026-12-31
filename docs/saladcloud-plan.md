@@ -270,18 +270,21 @@ classes got a few places to hook in, without a change in what they do. What is d
   is lost ends the machine, because nothing would keep its limit; one that cannot be read right now ends nothing.
 - **No machine without a send.** Every 10 seconds: a rental whose send is over is stopped and its group removed. One whose
   send is lost is stopped when nothing goes on there, else that is said once, and the limit ends it. The same holds when
-  `sends.json` and its last good copy cannot be read for 2 hours (said after a minute).
+  `sends.json` and its last good copy cannot be read for 2 hours (said after a minute). Only time in which the app runs
+  counts, and `sends-unread.json` keeps it over a restart until `sends.json` can be read again.
 - **Setup** has 15 minutes, because the image has everything. The machine's own check (`/run/rulz/boot.json`) ends the send when
   the GPU cannot train. This time and the 10 minutes for the first ssh answer are plain time: nothing was sent there by
   then. The free disk counts as what was ordered at most: the machine shows its owner's whole disk.
 - **Files come here during the run**, every kind, whatever the Fleet's rules say. After it, everything in `output/` is compared
   by SHA-256 as for a workflow's machine; what is missing is fetched. The machine ends only when all of it is proven here
   and nothing changed since. Older training states are left behind, and what is no result (`NOTES` and `NOTE_FOLDERS` in `rulz_proof.py`:
-  the programs' own notes, previews that the WebUI made).
+  the programs' own notes, previews that the WebUI made). Also left behind is a run's folder `remote_render/`: pictures on their way
+  to and from a render helper. The samples made from them are in `samples/`, which has to be here.
 - **When files do not come**, the app tries again after 30 seconds, then after longer waits, up to 10 minutes. After 10 minutes an
   alert names the files and the time at which it gives up; after 2 hours the machine is stopped without them (owner decision 2).
   (A comparison that hangs counts as failed after 40 minutes, so the first one can put both off by that.)
-  The end always follows a try that just failed. A new run on the machine holds the end back; the spending limit still counts.
+  The end always follows a try that just failed and one more look at the machine. A new run or a LoRA test there, also one that began
+  during that try, holds the end back; the spending limit still counts.
 - **The clock counts only time in which the app could try**, which is time in which SaladCloud answered it: not the hours in which it
   was closed, or the PC asleep or offline, or `rentals.json` could not be read. Time in which bytes arrive does not count
   either, unless the comparison broke off five
@@ -297,16 +300,19 @@ classes got a few places to hook in, without a change in what they do. What is d
     Hugging Face and after five tries in a row, which is not enough here: everything that was sent there would be lost with the machine;
   - a run that does not start: 30 minutes for both queues together (a paused queue, a WebUI that does not run, a machine that does not answer
     before it got the run).
-  A restart of the app begins such a step anew, and its clock with it.
+  A restart of the app begins such a step anew, and its clock with it. A step that gets done in the moment in which its time is over
+  is done: the send is marked failed only when its step is still as it was.
 - **Two things are only said, not ended:** a machine that is silent after it got the run (the run may be fine, also when one list of
   SaladCloud does not show the machine: the money layer says when it is gone), and a run that has made no step
-  for an hour. The user can stop the machine, and the spending limit holds.
+  for an hour. The user can stop the machine, and the spending limit holds. "Got the run" is also what nobody here can rule out: the
+  start was sent and the connection broke before the answer, this PC went off during it, or the Fleet's file cannot be read. When
+  the machine answers again, the Fleet asks it first and sends the run only if it is not there.
 - **Only its own send puts a run on a machine.** Continue and other queue entries are refused. A run that somebody left in the
   machine's own queue is waited for 10 minutes after the last one ended.
 - **An end that cannot be asked for** (no answer, a lost record, a full disk here) is kept on the send and asked again every 10
   seconds, also after a restart. A `rentals.json` that cannot be read for a minute is an alert, because nothing here keeps the limits then.
-- **Files**, in `~/.rulz_salad` as well: `sends.json` (vast.ai's form, with `stuck`: the clock, `proof`: the comparison, `unended`, `disk_gb`)
-  and `fleet/`. The folder of vast.ai is refused. Datasets and LoRAs in Google Drive are not used, because the list of them is
+- **Files**, in `~/.rulz_salad` as well: `sends.json` (vast.ai's form, with `stuck`: the clock, `proof`: the comparison, `unended`, `disk_gb`),
+  `sends-unread.json` (only while `sends.json` cannot be read) and `fleet/`. The folder of vast.ai is refused. Datasets and LoRAs in Google Drive are not used, because the list of them is
   vast.ai's: a dataset goes up from this PC, a LoRA has to be here.
 - **Known limits:** a gated Hugging Face model has no token on the machine, which part 3 has to say before the send. `money()` can
   wait for SaladCloud's answers, so part 3 calls it in a thread of its own. Both Fleets write the same marker into a downloads

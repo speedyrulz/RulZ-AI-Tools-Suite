@@ -51,6 +51,7 @@ COUNTED = 300.0  # the most that counts between two looks at SaladCloud: in a lo
 HOLDS = 900.0  # seconds a comparison of the files is good for: names, sizes and times are looked at again before the stop
 LOOK_EVERY = 60.0  # seconds between two looks at what goes on on a machine without a send
 UNREADABLE = 60.0  # seconds after which it is said that rentals.json cannot be read
+WHY = 150  # the most letters of a reason in an alert
 FILE_STEPS = ("download", "cache", "after")
 AGAIN = "trying again"
 NO_SENDS = "This app cannot follow its runs at SaladCloud now"
@@ -157,7 +158,7 @@ class SaladSends(SendManager):
         self._complete: set[str] = set()  # sends whose files are all here
         self._alone: set[str] = set()  # machines without a send, which was said
         self._quiet: dict[str, tuple[float, bool]] = {}  # whether nothing goes on on a machine without a send
-        self._unread: dict[str, tuple[float, bool]] = {}  # since when a file cannot be read, and whether that was said
+        self._unread: dict[str, dict] = {}  # for how long a file could not be read, and whether that was said
 
     # -------- what the user asks for
 
@@ -249,20 +250,40 @@ class SaladSends(SendManager):
         self._readable(
             self._peek,
             NO_SENDS,
-            "If that stays so for 2 hours, each machine is stopped once nothing goes on there, and what is not on this PC then is "
-            "lost.",
+            "If that stays so for 2 hours in all, each machine is stopped once nothing goes on there, and what is not on this PC "
+            "then is lost.",
+            self.home / "sends-unread.json",
         )
 
-    def _readable(self, read, trouble: str, still: str) -> None:
+    def _readable(self, read, trouble: str, still: str, kept: Path | None = None) -> None:
+        """`kept`: where the time is saved, so that a restart does not begin it anew. (It counts only while the app runs.)"""
+        now, row = self.now(), self._unread.get(trouble)
         try:
             read()
         except (MarketError, SendError, OSError) as e:
-            since, said = self._unread.get(trouble) or (self.now(), False)
-            if not said and self.now() - since >= UNREADABLE:
-                said = self._tell(f"{trouble}: {getattr(e, 'message', None) or e} {still}")
-            self._unread[trouble] = (since, said)
+            if row is None:
+                row = self._unread[trouble] = {"spent": self._spent_in(kept), "at": now, "said": False, "saved": 0.0}
+            row["spent"] += min(max(0.0, now - row["at"]), COUNTED)
+            row["at"] = now
+            if not row["said"] and row["spent"] >= UNREADABLE:
+                row["said"] = self._tell(f"{trouble}: {getattr(e, 'message', None) or e} {still}")
+            if kept and row["spent"] - row["saved"] >= UNREADABLE:
+                with suppress(OSError):
+                    kept.write_text(json.dumps({"spent": row["spent"]}), encoding="utf-8")
+                    row["saved"] = row["spent"]
             raise
-        self._unread.pop(trouble, None)
+        self._unread[trouble] = {"spent": 0.0, "at": now, "said": False, "saved": 0.0}
+        if kept:
+            with suppress(OSError):
+                kept.unlink(missing_ok=True)
+
+    @staticmethod
+    def _spent_in(kept: Path | None) -> float:
+        try:
+            spent = float(json.loads(kept.read_text(encoding="utf-8"))["spent"]) if kept else 0.0
+        except (OSError, ValueError, TypeError, KeyError, OverflowError):
+            return 0.0
+        return min(spent, LIMITS["files"]) if spent > 0 else 0.0
 
     def _rentals_say(self) -> None:
         """What is wrong with a rental stands on its send for as long as it is true."""
@@ -280,7 +301,7 @@ class SaladSends(SendManager):
         try:
             sends = {s["id"]: s for s in self._peek()}
         except (SendError, OSError):
-            if self.now() - self._unread.get(NO_SENDS, (self.now(), False))[0] < LIMITS["files"]:
+            if (self._unread.get(NO_SENDS) or {"spent": 0.0})["spent"] < LIMITS["files"]:
                 raise
             sends = {}  # (nobody can tell whose a machine is, as when there is no send)
 
@@ -369,13 +390,13 @@ class SaladSends(SendManager):
             raise SendError("Its machine is not stopped yet, and only this entry knows of it.")
         super().dismiss(sid)
 
-    def _fail(self, sid: str, text: str, *args, **kwargs) -> None:
+    def _fail(self, sid: str, text: str, *args, only=None, **kwargs) -> None:
         try:
-            super()._fail(sid, text, *args, **kwargs)
+            super()._fail(sid, text, *args, only=only, **kwargs)
         except (OSError, SendError):  # (it cannot be saved: the machine is ended all the same)
             with suppress(OSError, SendError):
                 for s in self._peek():
-                    if s["id"] == sid and s["instance"] is not None:
+                    if s["id"] == sid and s["instance"] is not None and (only is None or only(s)):
                         self._end(s["instance"])
             raise
 
@@ -412,7 +433,7 @@ class SaladSends(SendManager):
                 super()._advance_send(s)
         except Exception as e:  # (such as a full disk)
             if iid is not None:
-                kind = "run" if s["step"] == "run" and sid not in self._idle else "work"
+                kind = "run" if self._may_run(s) and sid not in self._idle else "work"
                 self._stuck(s, kind, f"this PC cannot go on with it ({e or type(e).__name__})")
             raise
         return None
@@ -526,12 +547,13 @@ class SaladSends(SendManager):
         rental = None
         with suppress(MarketError, OSError):
             rental = self._rental(s["instance"])
-        if not rental:  # (without its record nobody asks SaladCloud)
+        if not rental:  # (without its record nobody asks SaladCloud: this time does not count)
+            stuck["at"] = None
             return
         seen = max(rental["seen"] or 0, self.market.answered.get(rental["id"], 0))
         if stuck["at"] is not None:
             stuck["spent"] += min(max(0.0, seen - stuck["at"]), COUNTED)
-        stuck["at"] = seen
+        stuck["at"] = seen if stuck["at"] is not None else self.now()  # (the last answer may be from long ago)
         if stuck["said"] or stuck["spent"] < ALERT:
             return
         job, kind, limit = s["job"], stuck["kind"], LIMITS[stuck["kind"]]
@@ -569,7 +591,9 @@ class SaladSends(SendManager):
         limit, wait = LIMITS[kind], min(LONGEST_WAIT, FIRST_WAIT * 2 ** stuck["tries"])
         if limit is not None:
             wait = min(wait, max(FIRST_WAIT / 2, limit - stuck["spent"]))
-        stuck = {**stuck, "kind": kind, "why": clean(why), "tries": min(stuck["tries"] + 1, 10), "next": now + wait}
+        why = clean(why)
+        why = why if len(why) <= WHY else f"{why[:WHY].rstrip()}..."  # (what it costs and until when comes after it)
+        stuck = {**stuck, "kind": kind, "why": why, "tries": min(stuck["tries"] + 1, 10), "next": now + wait}
         self._clocks[sid] = stuck
         with suppress(OSError, SendError):
             self._mut(sid, lambda x: x.update(stuck=dict(stuck), proof=None))
@@ -577,11 +601,8 @@ class SaladSends(SendManager):
                 self._note(sid, f"{AGAIN}: {why}", waiting=True)
         if limit is None or stuck["spent"] < limit:
             return False
-        if s["step"] in rulz_send.WORK_STEPS:
-            with suppress(OSError, SendError):
-                newer = self._raw(sid) or s
-                if (newer["step"], newer["steps"][s["step"]]) != (s["step"], s["steps"][s["step"]]):
-                    return False  # (its worker got on meanwhile)
+        if kind == "files" and self._used_there(s):
+            return False
         if kind == "files":
             text = f"Not everything came to this PC within {limit / HOUR:.0f} hours, and what is missing is lost: "
             text += f"{stuck['why']}{self._what_is_here(s)}"
@@ -592,8 +613,36 @@ class SaladSends(SendManager):
             text = f"It keeps failing: {stuck['why']}."
         else:
             text = f"It did not go on for {limit / HOUR:.0f} hours: {stuck['why']}."
-        self._fail(sid, text)
-        return True
+        got_on = []
+
+        def only(saved):
+            """The worker of a step before the run may get on until the moment in which the send is marked failed."""
+            if s["step"] in rulz_send.WORK_STEPS:
+                got_on[:] = [(saved["step"], saved["steps"][s["step"]]) != (s["step"], s["steps"][s["step"]])]
+            return not any(got_on)
+
+        self._fail(sid, text, only=only)
+        return not any(got_on)
+
+    def _used_there(self, s: dict) -> bool:
+        """Whether a run or a test goes on there after the send's own run, which only somebody at the machine can have begun.
+        Its machine is not ended then: that is no failure, and the spending limit holds."""
+        try:
+            snap = self._look(s["instance"], fresh=True)
+        except Exception as e:  # noqa: BLE001  (nobody can see it: as if there were none)
+            self._caught(s["id"], e)
+            return False
+        used = bool(snap.get("ok") and (snap.get("job_running") or snap.get("tests_running")))
+        if used:
+            with suppress(OSError, SendError):
+                self._leave_it(s)
+        return used
+
+    def _leave_it(self, s: dict) -> None:
+        self._idle.pop(s["id"], None)
+        self._comes(s)
+        self._mut(s["id"], lambda x: x.update(proof=None))
+        self._note(s["id"], "waiting: something else runs on the machine", waiting=True)
 
     def _comes(self, s: dict) -> None:
         """It goes on."""
@@ -677,6 +726,17 @@ class SaladSends(SendManager):
                 del pending[job]
         return rec
 
+    def _may_run(self, s: dict) -> bool:
+        """Whether the run can go on there while nobody here sees it: it was seen or taken there once (it is past the queue), or
+        its start was sent and no answer came. (With a clear no the Fleet has a plain entry in its queue again.)"""
+        if s["step"] != "queue":
+            return s["step"] == "run"
+        queue = self.fleet.read()["queue"]
+        if self.fleet.state_problem:  # (the Fleet's file cannot be read, so nobody can tell more than that it was queued)
+            return bool(s["queued"] or s.get("queueing"))
+        rows = [e.get("uncertain") or e.get("sent_to") for e in queue["waiting"] + queue["active"] if e["id"] == s["id"]]
+        return any(rows) or any(line.get("state") for line in queue["recent"] if line.get("id") == s["id"])
+
     def _held_up(self, s: dict) -> bool:
         """The steps up to the end of the run. True when there is nothing more to do for the send now."""
         sid, step, now = s["id"], s["step"], self.now()
@@ -706,9 +766,13 @@ class SaladSends(SendManager):
             self._mut(sid, lambda x: x.update(queued=x["queued"] or now, entry=sid))
             self._advance(sid, step, "queued")
             return True
-        sent = [line.get("state") for line in self.fleet.read()["queue"]["recent"] if line.get("id") == sid]
-        gone = bool(sent and snap.get("webui_running") and not (snap.get("queue") or {}).get("waiting"))
+        lines = [line for line in self.fleet.read()["queue"]["recent"] if line.get("id") == sid]
+        sent = [line.get("state") for line in lines]
+        taken = sent or step == "run"  # (a run that is past the queue was seen there, also when the Fleet lost its notes)
+        gone = bool(taken and snap.get("webui_running") and not (snap.get("queue") or {}).get("waiting"))
         ran = rec is not None or "running" in sent or gone  # (gone: it was in the machine's queue, and is no more)
+        if snap.get("ok") and any(0 <= (line.get("time") or 0) - (snap.get("polled") or 0) < STILL for line in lines):
+            return False  # (a look from before the start says nothing about the run)
         if ran and snap.get("ok"):
             self._idle.setdefault(sid, now)
         # (the Fleet calls a run lost after one list without its machine. The money layer says when a machine is really gone.)
@@ -726,8 +790,7 @@ class SaladSends(SendManager):
             return lost
         if not snap.get("ok"):
             self._stepped.pop(sid, None)  # (nobody can see its steps now)
-            # (it may run there by now, also when the machine had called it queued)
-            return self._stuck(s, "run" if ran or sent else "start", "the machine does not answer") or lost
+            return self._stuck(s, "run" if ran or self._may_run(s) else "start", "the machine does not answer") or lost
         if not snap.get("webui_running"):
             why = "the WebUI on the machine does not run"
         elif (snap.get("queue") or {}).get("waiting"):
@@ -778,11 +841,8 @@ class SaladSends(SendManager):
         facts = self._after_facts(iid, [s], [], "stop")
         if not facts[BUSY]:
             return self._stuck(s, "files", "the machine did not answer")
-        if not (facts["no_job"] and facts["no_tests"]):  # (that is no failure, and the spending limit holds)
-            self._idle.pop(sid, None)
-            self._comes(s)
-            self._mut(sid, lambda x: x.update(proof=None))
-            return self._note(sid, "waiting: something else runs on the machine", waiting=True)
+        if not (facts["no_job"] and facts["no_tests"]):  # (see _used_there)
+            return self._leave_it(s)
         # (no other run is handed out to this machine. The comparison needs nothing of the Fleet, which may not go on.)
         waited = min(now - self._idle.setdefault(sid, now), self._quiet_for(s)) >= STILL
         decision = after_decision("stop", {**facts, "no_entries": True})
