@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
 import {
+  addressKey,
   apiName,
   constantKey,
   formatRanked,
@@ -15,9 +16,11 @@ import {
   stripHeader,
   summaryText,
   topicsOf,
+  TOPICS,
+  withAddressedStrings,
   type FnFeatures
 } from '../src/main/re/triageRank'
-import { bodyBytes, FunctionTriage, reaJson, subjectOf, type ReaRawCall } from '../src/main/re/triage'
+import { bodyBytes, FunctionTriage, isMissingTool, reaJson, stringRows, subjectOf, type ReaRawCall } from '../src/main/re/triage'
 import type { Embedder } from '../src/main/rag/embedder'
 import { cleanBatchOptions, DEFAULT_BATCH_OPTIONS } from '@shared/batch'
 import { DEFAULT_RE_SETTINGS, RE_SYSTEM_PROMPT, reStarterTools, runsWithoutAsking, TRIAGE_PROMPT, TRIAGE_TOOL, withTriage } from '@shared/re'
@@ -193,6 +196,50 @@ describe('reading pseudo-code', () => {
     expect(f.charStores).toBe(4)
   })
 
+  it('leaves comments, operators and LOCK out of the calls, and notes data labels and Ghidra\'s library comment', () => {
+    const f = parsePseudocode(
+      `/* Library Function - Single Match
+    __isa_available_init
+
+   Library: Visual Studio 2019 Release */
+
+int __isa_available_init(void)
+
+{
+  /* WARNING: Removing unreachable block (ram,0x14000a2b1) */
+  LOCK();
+  DAT_140021000 = ~(uVar1 | 0x10);
+  UNLOCK();
+  memcpy_s(&DAT_140021010,8,&DAT_140021000,8);
+  uVar1 = ~FUN_140001000(1);
+  return 0;
+}`,
+      { address: '0x14000a200', name: '__isa_available_init' }
+    )
+    expect(f.calls).toEqual(['memcpy_s', 'FUN_140001000'])
+    expect(f.refs).toEqual(['140021000', '140021010'])
+    expect(f.libraryMatch).toBe(true)
+    expect(parsePseudocode('void A::~A(void)\n{\n  B::~B(this);\n}', { address: '0x1', name: 'A::~A' }).calls).toEqual(['B::~B'])
+    expect(byName(features(), 'FUN_00401230').libraryMatch).toBe(false)
+  })
+
+  it('reads addresses the way REA and Ghidra write them', () => {
+    expect(addressKey('0x00405010')).toBe('405010')
+    expect(addressKey('ram:140017368')).toBe('140017368')
+    expect(addressKey('00405010')).toBe('405010')
+    expect(addressKey('nothing')).toBeNull()
+  })
+
+  it('adds the strings a function refers to only by address', () => {
+    const f = parsePseudocode('void FUN_1(void)\n{\n  FUN_2(0x140017368);\n  FUN_2(&DAT_140017380);\n  FUN_2(0x140099999);\n}', { address: '0x1', name: 'FUN_1' })
+    const table = new Map([
+      ['140017368', 'Invalid license key'],
+      ['140017380', 'License accepted']
+    ])
+    expect(withAddressedStrings(f, table).strings).toEqual(['Invalid license key', 'License accepted'])
+    expect(withAddressedStrings(f, new Map())).toBe(f)
+  })
+
   it('turns callee names into API names', () => {
     expect(apiName('thunk_FUN_00401000')).toBe('FUN_00401000')
     expect(apiName('__imp_RegOpenKeyExW')).toBe('RegOpenKeyExW')
@@ -208,6 +255,26 @@ describe('library and runtime code', () => {
     }
     for (const n of ['FUN_00401230', 'CheckLicense', 'main', 'WinMain', 'entry', 'decrypt_config']) expect(isLibraryName(n), n).toBe(false)
   })
+
+  it('knows names with two leading underscores and import stubs, but not calls through an import', () => {
+    for (const n of ['__dcrt_write_console', '__isa_available_init', 'VCRUNTIME140.DLL::__current_exception', 'KERNEL32.DLL::GetSystemTimeAsFileTime', 'libc.so.6::printf']) {
+      expect(isLibraryName(n), n).toBe(true)
+    }
+    for (const n of ['__imp_RegOpenKeyExW', '_RegOpenKeyExW', 'CheckLicense']) expect(isLibraryName(n), n).toBe(false)
+  })
+
+  it('counts Ghidra\'s "Library Function" comment as library code', () => {
+    const fns = [
+      parsePseudocode('/* Library Function - Multiple Matches */\nvoid FUN_1(void)\n{\n  GetVolumeInformationW(0,0,0,0,0,0,0,0);\n}', { address: '0x1', name: 'FUN_1' }),
+      parsePseudocode('void FUN_2(void)\n{\n  GetVolumeInformationW(0,0,0,0,0,0,0,0);\n}', { address: '0x2', name: 'FUN_2' })
+    ]
+    const r = rankFunctions(fns, { goal: 'find the licence check' })
+    expect(r.map((x) => [x.fn.name, x.library])).toEqual([
+      ['FUN_2', false],
+      ['FUN_1', true]
+    ])
+    expect(formatRanked(r[1], 2)).toContain('likely library, runtime or import code')
+  })
 })
 
 describe('goals', () => {
@@ -215,6 +282,16 @@ describe('goals', () => {
     expect(topicsOf('How does it validate license keys or serial numbers? Explain the algorithm.').map((t) => t.id)).toEqual(['license', 'crypto'])
     expect(topicsOf('which hosts, ports, URLs and protocols does it use').map((t) => t.id)).toEqual(['network'])
     expect(topicsOf('What does it do, how is it built, and which parts are most interesting?')).toEqual([])
+  })
+
+  it('does not turn on files for "read" alone, and leaves start-up APIs out of the licence rules', () => {
+    expect(topicsOf('where does it read its settings from the registry').map((t) => t.id)).toEqual(['config'])
+    expect(topicsOf('where is the config file read').map((t) => t.id)).toEqual(['config', 'file'])
+    const rule = (id: string) => TOPICS.find((t) => t.id === id)!.apis!
+    expect(rule('license').test('GetSystemTimeAsFileTime')).toBe(false)
+    expect(rule('license').test('cpuid_basic_info')).toBe(false)
+    expect(rule('license').test('GetSystemTime')).toBe(true)
+    expect(rule('antidebug').test('cpuid_basic_info')).toBe(true)
   })
 
   it('leaves the target\'s path and common words out of the goal\'s own words', () => {
@@ -276,15 +353,35 @@ describe('ranking', () => {
 
 const SHA = 'ab'.repeat(32)
 
-/** A fake REA: a program is open, and decompile_all writes the files in pieces of `limit`. */
-function fakeRea(opts: { open?: boolean; failResume?: number } = {}): { call: ReaRawCall; calls: { tool: string; args: Record<string, unknown> }[] } {
+type StringRow = { address: string; value: string }
+
+/**
+ * A fake REA: a program is open, decompile_all writes the files in pieces of `limit`, and list_strings answers with
+ * `strings` (whole, or as a summary paged with inspect_analysis_view when `paged`).
+ */
+function fakeRea(
+  opts: { open?: boolean; failResume?: number; program?: typeof PROGRAM; strings?: StringRow[] | Error; paged?: boolean } = {}
+): { call: ReaRawCall; calls: { tool: string; args: Record<string, unknown> }[] } {
   const calls: { tool: string; args: Record<string, unknown> }[] = []
   let failResume = opts.failResume ?? 0
+  const prog = opts.program ?? PROGRAM
   const call: ReaRawCall = async (tool, args) => {
     calls.push({ tool, args })
-    if (tool === 'current_document') {
+    if (tool === 'binary_overview' || tool === 'current_document') {
       if (opts.open === false) return { isError: true, content: [{ type: 'text', text: 'No document is open.' }] }
       return { structuredContent: { subject: { identity: { kind: 'file', sha256: SHA }, name: 'widget.exe', local_path: 'C:\\apps\\widget.exe' }, normalized_result: 'widget.exe' } }
+    }
+    if (tool === 'list_strings') {
+      const rows = opts.strings ?? []
+      if (rows instanceof Error) return { isError: true, content: [{ type: 'text', text: rows.message }] }
+      if (opts.paged) return { structuredContent: { normalized_result: { parent_evidence_id: 'ev_strings', summary: { collection: 'strings', row_count: rows.length } } } }
+      return { structuredContent: { normalized_result: rows } }
+    }
+    if (tool === 'inspect_analysis_view') {
+      const rows = opts.strings instanceof Error ? [] : (opts.strings ?? [])
+      const view = args.view as { offset: number; limit: number }
+      const page = rows.slice(view.offset, view.offset + view.limit).map((record, i) => ({ source_index: view.offset + i, record }))
+      return { structuredContent: { normalized_result: { kind: 'native-inventory', rows: page } } }
     }
     if (tool !== 'decompile_all') return { isError: true, content: [{ type: 'text', text: 'unexpected' }] }
     const out = args.output_directory as string
@@ -295,9 +392,9 @@ function fakeRea(opts: { open?: boolean; failResume?: number } = {}): { call: Re
     if (!args.resume && existsSync(out)) return { isError: true, content: [{ type: 'text', text: 'output directory exists' }] }
     mkdirSync(join(out, 'functions'), { recursive: true })
     const done = existsSync(join(out, 'functions')) ? readdirSync(join(out, 'functions')).length : 0
-    const todo = PROGRAM.slice(done, done + (args.limit as number))
+    const todo = prog.slice(done, done + (args.limit as number))
     for (const p of todo) writeFileSync(join(out, 'functions', `${p.address}.c`), header(p.name, p.address) + p.code)
-    const written = PROGRAM.slice(0, done + todo.length)
+    const written = prog.slice(0, done + todo.length)
     writeFileSync(
       join(out, 'decompile-index.json'),
       JSON.stringify({
@@ -312,11 +409,29 @@ function fakeRea(opts: { open?: boolean; failResume?: number } = {}): { call: Re
         }))
       })
     )
-    const remaining = PROGRAM.length - written.length
-    return { structuredContent: { normalized_result: { counts: { selected: PROGRAM.length, requested: todo.length, remaining } } } }
+    const remaining = prog.length - written.length
+    return { structuredContent: { normalized_result: { counts: { selected: prog.length, requested: todo.length, remaining } } } }
   }
   return { call, calls }
 }
+
+/** A program with the C runtime linked in: Ghidra shows its strings only as addresses. */
+const LINKED: typeof PROGRAM = [
+  {
+    address: '0x140001010',
+    name: 'FUN_140001010',
+    code: 'void FUN_140001010(char *param_1)\n\n{\n  int iVar1;\n\n  iVar1 = FUN_140001100(param_1);\n  if (iVar1 == 0) {\n    FUN_140004770(0x140017368);\n    return;\n  }\n  FUN_140004770(0x140017380);\n  return;\n}'
+  },
+  { address: '0x140001100', name: 'FUN_140001100', code: 'int FUN_140001100(char *param_1)\n\n{\n  return (int)(*param_1 == 0x41);\n}' },
+  { address: '0x140004770', name: 'FUN_140004770', code: 'void FUN_140004770(undefined8 param_1)\n\n{\n  FUN_140004800(&DAT_140017400,param_1);\n  return;\n}' },
+  { address: '0x140004800', name: 'FUN_140004800', code: 'void FUN_140004800(undefined8 param_1,undefined8 param_2)\n\n{\n  __stdio_common_vfprintf(0,param_1,param_2);\n  return;\n}' },
+  { address: '0x140005000', name: 'FUN_140005000', code: 'void FUN_140005000(void)\n\n{\n  GetSystemTimeAsFileTime(&local_10);\n  cpuid_basic_info(0);\n  QueryPerformanceCounter(&local_18);\n  return;\n}' }
+]
+const LINKED_STRINGS: StringRow[] = [
+  { address: '140017368', value: 'Invalid license key' },
+  { address: '0x140017380', value: 'License accepted' },
+  { address: 'ram:140017400', value: '%s\n' }
+]
 
 describe('the rank_functions runner', () => {
   it('reads REA\'s answers', () => {
@@ -324,6 +439,13 @@ describe('the rank_functions runner', () => {
     expect(reaJson({ structuredContent: { b: 2 }, content: [] })).toEqual({ b: 2 })
     expect(subjectOf({ subject: { identity: { sha256: SHA }, local_path: 'C:\\x\\y.exe' } })).toEqual({ sha256: SHA, name: 'y.exe' })
     expect(subjectOf({ subject: { identity: { kind: 'session' } } })).toBeNull()
+    // REA 6.x
+    expect(subjectOf({ subject: { digest: { sha256: `sha256:${SHA}` }, name: 'w.exe' } })).toEqual({ sha256: SHA, name: 'w.exe' })
+    expect(stringRows([{ address: '0x1', value: 'a' }, { address: 2 }])).toEqual([{ address: '0x1', value: 'a' }])
+    expect(stringRows({ rows: [{ source_index: 0, record: { address: '0x2', value: 'b' } }] })).toEqual([{ address: '0x2', value: 'b' }])
+    expect(isMissingTool('Tool call failed: MCP error -32602: Tool decompile_all not found', 'decompile_all')).toBe(true)
+    expect(isMissingTool('REA has no tool "decompile_all" (it may be an older version).', 'decompile_all')).toBe(true)
+    expect(isMissingTool('Ghidra could not decompile_all functions: out of memory', 'decompile_all')).toBe(false)
     expect(bodyBytes({ available: true, ranges: [{ start: 'ram:00401000', end: 'ram:0040100f' }, { start: '0x2000', end: '0x2001' }] })).toBe(18)
     expect(bodyBytes({ available: false })).toBeNull()
   })
@@ -336,18 +458,75 @@ describe('the rank_functions runner', () => {
     expect((await t.run({}, fakeRea().call)).text).toContain('Give a goal')
   })
 
-  it('asks binary_overview which program is open when current_document does not say', async () => {
+  it('asks current_document which program is open when binary_overview does not say', async () => {
     const dir = folder()
     const rea = fakeRea()
     const calls: string[] = []
     const call: ReaRawCall = async (tool, args, signal) => {
       calls.push(tool)
-      if (tool === 'current_document') return { isError: true, content: [{ type: 'text', text: 'unsupported by this provider' }] }
-      return rea.call(tool === 'binary_overview' ? 'current_document' : tool, args, signal)
+      if (tool === 'binary_overview') return { structuredContent: { subject: { identity: { kind: 'session' } } } }
+      return rea.call(tool, args, signal)
     }
     const r = await new FunctionTriage({ dir: () => dir }).run({ goal: 'licence' }, call)
     expect(r.isError).toBe(false)
-    expect(calls.slice(0, 3)).toEqual(['current_document', 'binary_overview', 'decompile_all'])
+    expect(calls.slice(0, 3)).toEqual(['binary_overview', 'current_document', 'decompile_all'])
+  })
+
+  it('shows what REA said when it names no open program', async () => {
+    const said = 'binary_overview failed: no target is open in this session. '.repeat(8)
+    const call: ReaRawCall = async (tool) => ({ isError: true, content: [{ type: 'text', text: tool === 'binary_overview' ? said : 'current_document is not supported by ghidra' }] })
+    const r = await new FunctionTriage({ dir: folder }).run({ goal: 'licence' }, call)
+    expect(r.isError).toBe(true)
+    expect(r.text).toContain('rea__open_binary')
+    // binary_overview's answer, not current_document's, and more than 300 characters of it.
+    expect(r.text).toContain(said.trim().slice(0, 400))
+    expect(r.text).not.toContain('not supported by ghidra')
+  })
+
+  it('says which REA it needs when decompile_all is missing', async () => {
+    const rea: ReaRawCall = async (tool) =>
+      tool === 'binary_overview'
+        ? { structuredContent: { subject: { digest: { sha256: SHA }, name: 'w.exe' } } }
+        : { isError: true, content: [{ type: 'text', text: 'Tool call failed: MCP error -32602: Tool decompile_all not found' }] }
+    const r = await new FunctionTriage({ dir: folder }).run({ goal: 'licence' }, rea)
+    expect(r.isError).toBe(true)
+    expect(r.text).toContain('needs REA 6.8.0 or newer')
+  })
+
+  it('looks up strings the code refers to only by address, once per program', async () => {
+    const dir = folder()
+    const rea = fakeRea({ program: LINKED, strings: LINKED_STRINGS })
+    const r = await new FunctionTriage({ dir: () => dir }).run({ goal: 'find the licence check', limit: 5 }, rea.call)
+    expect(r.isError).toBe(false)
+    expect(r.text).toMatch(/\n1\. 0x140001010 FUN_140001010: .*"Invalid license key"/)
+    // Start-up code (the system time, cpuid) is no licence evidence.
+    expect(r.text).not.toMatch(/\n1\. 0x140005000/)
+    expect(rea.calls.filter((c) => c.tool === 'list_strings')).toHaveLength(1)
+    const again = fakeRea({ program: LINKED, strings: LINKED_STRINGS })
+    const r2 = await new FunctionTriage({ dir: () => dir }).run({ goal: 'find the licence check', limit: 1 }, again.call)
+    expect(r2.text).toContain('"Invalid license key"')
+    expect(again.calls.map((c) => c.tool)).toEqual(['binary_overview'])
+  })
+
+  it('pages a long string list', async () => {
+    const rea = fakeRea({ program: LINKED, strings: LINKED_STRINGS, paged: true })
+    const r = await new FunctionTriage({ dir: folder }).run({ goal: 'find the licence check', limit: 1 }, rea.call)
+    expect(r.text).toContain('"Invalid license key"')
+    const page = rea.calls.find((c) => c.tool === 'inspect_analysis_view')!
+    expect(page.args).toMatchObject({ source: { kind: 'retained-evidence', evidence_id: 'ev_strings' }, view: { kind: 'native-inventory', offset: 0 } })
+  })
+
+  it('ranks without them, and says so, when the string list fails', async () => {
+    const dir = folder()
+    const t = new FunctionTriage({ dir: () => dir })
+    const rea = fakeRea({ program: LINKED, strings: new Error('Ghidra string listing failed') })
+    const r = await t.run({ goal: 'find the licence check' }, rea.call)
+    expect(r.isError).toBe(false)
+    expect(r.text).toContain("REA's string list failed: Ghidra string listing failed")
+    expect(r.text).not.toContain('Invalid license key')
+    // Not asked again in this run of the app.
+    await t.run({ goal: 'find the licence check' }, rea.call)
+    expect(rea.calls.filter((c) => c.tool === 'list_strings')).toHaveLength(1)
   })
 
   it('decompiles the program once, ranks it, and answers later calls from the cache', async () => {
@@ -366,7 +545,7 @@ describe('the rank_functions runner', () => {
     const again = fakeRea()
     const r2 = await new FunctionTriage({ dir: () => dir }).run({ goal: 'network hosts', offset: 1, limit: 2 }, again.call)
     expect(r2.text).toContain('Showing 2-3:')
-    expect(again.calls.map((c) => c.tool)).toEqual(['current_document'])
+    expect(again.calls.map((c) => c.tool)).toEqual(['binary_overview'])
   })
 
   it('stops when time is up and goes on at the next call', async () => {
@@ -399,7 +578,7 @@ describe('the rank_functions runner', () => {
   it('reports an export REA refuses', async () => {
     const dir = folder()
     const rea: ReaRawCall = async (tool) =>
-      tool === 'current_document'
+      tool === 'binary_overview'
         ? { structuredContent: { subject: { identity: { sha256: SHA }, name: 'w.exe' } } }
         : { isError: true, content: [{ type: 'text', text: 'Ghidra is not installed' }] }
     const r = await new FunctionTriage({ dir: () => dir }).run({ goal: 'licence' }, rea)

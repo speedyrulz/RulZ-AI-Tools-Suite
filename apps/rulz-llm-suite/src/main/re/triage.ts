@@ -2,6 +2,8 @@
 // decompile every function of the open program once (decompile_all, resumable, kept per program in the app's data
 // folder), reads the files, and ranks the functions for the model's goal with the rules in triageRank.ts and, when a
 // document-folder embedding model is chosen, how close each function's summary is to the goal.
+// 0.112.0: asks binary_overview first (only Hopper answers current_document), reads REA 6.x's subject.digest, says which
+// REA it needs when decompile_all is missing, and looks up strings that Ghidra shows only as an address in list_strings.
 import { promises as fs } from 'node:fs'
 import { join } from 'node:path'
 import { embedPrefixes } from '@shared/rag'
@@ -10,7 +12,7 @@ import type { ToolResult } from '@shared/types'
 import type { Embedder } from '../rag/embedder'
 import { contentToText } from '../mcp/config'
 import { readJson, writeJsonAtomic } from '../util/jsonFile'
-import { formatRanked, isLibraryName, parsePseudocode, rankFunctions, stripHeader, summaryText, topicsOf, type FnFeatures } from './triageRank'
+import { addressKey, formatRanked, isLibraryName, MAX_STRING, parsePseudocode, rankFunctions, stripHeader, summaryText, topicsOf, withAddressedStrings, type FnFeatures } from './triageRank'
 
 export const TRIAGE_TOOL_NAME = 'rank_functions'
 
@@ -50,7 +52,16 @@ const DEFAULT_BUDGET_MS = 4 * 60_000
 /** decompile_all is called in pieces of about this length, so no single REA call runs into its timeout. */
 const PIECE_MS = 40_000
 const FIRST_PIECE = 200
-const FEATURES_VERSION = 1
+const FEATURES_VERSION = 2
+const VECTORS_VERSION = 2
+const STRINGS_VERSION = 1
+/** At most this many of the program's strings are kept for looking up addresses. */
+const MAX_TABLE = 200_000
+const STRING_PAGE = 500
+/** The string list is read only with at least this much of the call's time left; otherwise at the next call. */
+const STRINGS_MIN_MS = 20_000
+/** The first REA with decompile_all. */
+const MIN_REA = '6.8.0'
 
 interface IndexEntry {
   address: string
@@ -96,14 +107,31 @@ export function reaJson(res: { content?: unknown; structuredContent?: unknown })
   }
 }
 
-/** The SHA-256 and name of the file an REA result is about. */
+/** The SHA-256 and name of the file an REA result is about (REA 7: subject.identity, REA 6: subject.digest). */
 export function subjectOf(ev: Record<string, unknown> | null): { sha256: string; name: string } | null {
-  const subject = ev?.subject as { identity?: { sha256?: unknown; target?: { sha256?: unknown } }; name?: unknown; local_path?: unknown } | undefined
-  const sha = subject?.identity?.sha256 ?? subject?.identity?.target?.sha256
+  const subject = ev?.subject as
+    | { identity?: { sha256?: unknown; target?: { sha256?: unknown } }; digest?: { sha256?: unknown }; name?: unknown; local_path?: unknown }
+    | undefined
+  const sha = subject?.identity?.sha256 ?? subject?.identity?.target?.sha256 ?? subject?.digest?.sha256
   if (typeof sha !== 'string' || !/^[0-9a-f]{64}$/i.test(sha.replace(/^sha256:/, ''))) return null
   const name = typeof subject?.name === 'string' ? subject.name : typeof subject?.local_path === 'string' ? (subject.local_path.split(/[\\/]/).pop() || 'the program') : 'the program'
   return { sha256: sha.replace(/^sha256:/, '').toLowerCase(), name }
 }
+
+/** The rows of an REA string list or of one page of it: address and text. */
+export function stringRows(v: unknown): { address: string; value: string }[] {
+  const list = Array.isArray(v) ? v : v && typeof v === 'object' && Array.isArray((v as { rows?: unknown }).rows) ? (v as { rows: unknown[] }).rows : []
+  const out: { address: string; value: string }[] = []
+  for (const item of list) {
+    const r = (item && typeof item === 'object' && 'record' in item ? (item as { record?: unknown }).record : item) as { address?: unknown; value?: unknown } | null
+    if (r && typeof r.address === 'string' && typeof r.value === 'string') out.push({ address: r.address, value: r.value })
+  }
+  return out
+}
+
+/** Did REA say it has no such tool (an older REA)? */
+export const isMissingTool = (text: string, tool: string): boolean =>
+  new RegExp(`(?:no|unknown|no such) tool\\W{0,3}(?:\\w+?__)?${tool}\\b|\\b${tool}\\W{1,3}(?:not found|is unknown|does not exist)`, 'i').test(text)
 
 /** Bytes in a body's ranges (inclusive), or null when they cannot be read. */
 export function bodyBytes(body: IndexEntry['body']): number | null {
@@ -134,7 +162,11 @@ const slug = (s: string): string => s.replace(/[^\w.-]+/g, '_').slice(0, 80)
 
 interface Program {
   features: Map<string, FnFeatures>
-  vectors: { model: string; items: Map<string, Float32Array> } | null
+  vectors: { model: string; withStrings: boolean; items: Map<string, Float32Array> } | null
+  /** The program's strings by address (addressKey), once read; null until then. */
+  strings: Map<string, string> | null
+  /** Why the string list could not be read in this run of the app (it is asked again after a restart). */
+  stringsError?: string
 }
 
 export class FunctionTriage {
@@ -155,19 +187,19 @@ export class FunctionTriage {
     const limit = intArg(args.limit, 1, 100, 30)
     const offset = intArg(args.offset, 0, 1_000_000, 0)
     const ask = (tool: string) => rea(tool, {}, signal).catch((e: Error) => ({ isError: true, content: [{ type: 'text', text: e.message }] }) as Awaited<ReturnType<ReaRawCall>>)
-    // Which program REA has open: current_document says, and binary_overview where a provider lacks it.
-    let doc = await ask('current_document')
-    let subject = doc.isError ? null : subjectOf(reaJson(doc))
+    // Which program REA has open: binary_overview says (with any provider), current_document only with Hopper.
+    const overview = await ask('binary_overview')
+    let subject = overview.isError ? null : subjectOf(reaJson(overview))
+    let why = overview.isError ? contentToText(overview.content) : ''
     if (!subject && !signal?.aborted) {
-      const overview = await ask('binary_overview')
-      const found = overview.isError ? null : subjectOf(reaJson(overview))
-      if (found) subject = found
-      else if (!doc.isError) doc = overview
+      const doc = await ask('current_document')
+      subject = doc.isError ? null : subjectOf(reaJson(doc))
+      if (!why && doc.isError) why = contentToText(doc.content)
     }
     if (signal?.aborted) return fail('The tool call was stopped.')
     if (!subject) {
-      const why = doc.isError ? ` REA said: ${contentToText(doc.content).slice(0, 300)}` : ''
-      return fail(`rank_functions works on the program REA has open, and REA has none open. Open it with rea__open_binary first.${why}`)
+      const said = why.trim() ? ` REA said: ${why.trim().slice(0, cutAt(why.trim(), 800))}` : ''
+      return fail(`rank_functions works on the program REA has open, and REA did not say which one that is. Open it with rea__open_binary first.${said}`)
     }
     const key = subject.sha256.slice(0, 32)
     const before = this.locks.get(key) ?? Promise.resolve()
@@ -186,7 +218,15 @@ export class FunctionTriage {
     await fs.mkdir(root, { recursive: true })
     const exp = await this.exportAll(root, rea, deadline, signal)
     if (signal?.aborted) return fail('The tool call was stopped.')
-    if (exp.error) return fail(`REA could not decompile the program for ranking: ${exp.error}`)
+    if (exp.error) {
+      if (isMissingTool(exp.error, 'decompile_all')) {
+        return fail(
+          `rank_functions needs REA ${MIN_REA} or newer: this REA has no decompile_all tool. Update the rea server on the MCP Tools page ` +
+            '(npx args "-y", "rea-agents@<version>", "mcp"), or look for the functions with rea__search_strings and rea__xrefs.'
+        )
+      }
+      return fail(`REA could not decompile the program for ranking: ${exp.error}`)
+    }
     const program = await this.program(root)
     const index = await readJson<{ functions?: IndexEntry[] } | null>(join(root, 'export', 'decompile-index.json'), null)
     const entries = (index?.functions ?? []).filter((f) => f.status === 'written' && f.relative_path && f.sha256)
@@ -207,6 +247,13 @@ export class FunctionTriage {
     if (added) await writeJsonAtomic(join(root, 'features.json'), { version: FEATURES_VERSION, items: Object.fromEntries(program.features) }, true).catch(() => undefined)
     if (!fns.length) return fail(`REA decompiled no functions of ${name}${exp.selected ? '' : ' (it found none)'}; rank_functions has nothing to rank. Use rea__search_strings and rea__xrefs instead.`)
     const keys = entries.filter((e) => program.features.has(e.sha256!)).map((e) => e.sha256!)
+    // Strings Ghidra shows only by address: read the program's string list once, when the export left time for it.
+    if (!program.strings && program.stringsError === undefined && exp.remaining === 0 && deadline - this.now() >= STRINGS_MIN_MS) {
+      await this.readStrings(root, program, rea, deadline, signal)
+      if (signal?.aborted) return fail('The tool call was stopped.')
+    }
+    const table = program.strings
+    if (table?.size) for (let i = 0; i < fns.length; i++) fns[i] = withAddressedStrings(fns[i], table)
     const sim = await this.similarity(root, program, fns, keys, goal, deadline, signal)
     if (signal?.aborted) return fail('The tool call was stopped.')
     const ranked = rankFunctions(fns, { goal, ...(sim.values ? { similarity: sim.values } : {}) })
@@ -223,6 +270,8 @@ export class FunctionTriage {
     if (exp.remaining > 0) {
       lines.push(`Only ${fns.length.toLocaleString('en-US')} of ${exp.selected.toLocaleString('en-US')} functions are decompiled so far. Call rank_functions again to read more of them (each call works for up to ${Math.round((this.deps.budgetMs ?? DEFAULT_BUDGET_MS) / 60_000)} minutes).`)
     }
+    if (program.stringsError) lines.push(`Strings the code refers to only by address are not looked up (REA's string list failed: ${program.stringsError}).`)
+    else if (!table && exp.remaining === 0) lines.push('Strings the code refers to only by address are looked up at the next call.')
     if (sim.note) lines.push(sim.note)
     lines.push(shown.length ? `Showing ${offset + 1}-${offset + shown.length}:` : `Nothing past ${offset}.`)
     lines.push('')
@@ -275,11 +324,60 @@ export class FunctionTriage {
     if (have) return have
     const saved = await readJson<{ version?: number; items?: Record<string, FnFeatures> } | null>(join(root, 'features.json'), null)
     const features = new Map<string, FnFeatures>(saved?.version === FEATURES_VERSION ? Object.entries(saved.items ?? {}) : [])
-    const p: Program = { features, vectors: null }
+    const kept = await readJson<{ version?: number; items?: Record<string, string> } | null>(join(root, 'strings.json'), null)
+    const strings = kept?.version === STRINGS_VERSION && kept.items ? new Map(Object.entries(kept.items)) : null
+    const p: Program = { features, vectors: null, strings }
     // Two programs are kept in memory; an older one is read from its files again when needed.
     if (this.programs.size >= 2) this.programs.delete(this.programs.keys().next().value!)
     this.programs.set(root, p)
     return p
+  }
+
+  /**
+   * Reads REA's list of the program's strings into an address -> text table, kept on disk. REA answers a long list with
+   * a summary whose rows are read page by page with inspect_analysis_view.
+   */
+  private async readStrings(root: string, program: Program, rea: ReaRawCall, deadline: number, signal?: AbortSignal): Promise<void> {
+    const call = (tool: string, args: Record<string, unknown>) =>
+      rea(tool, args, signal).catch((e: Error) => ({ isError: true, content: [{ type: 'text', text: e.message }] }) as Awaited<ReturnType<ReaRawCall>>)
+    const table = new Map<string, string>()
+    const take = (rows: { address: string; value: string }[]): void => {
+      for (const r of rows) {
+        if (table.size >= MAX_TABLE) return
+        const k = addressKey(r.address)
+        const v = r.value.length > MAX_STRING ? r.value.slice(0, MAX_STRING) : r.value
+        if (k && v.trim() && !table.has(k)) table.set(k, v)
+      }
+    }
+    const failed = (res: { content?: unknown }): void => {
+      const text = contentToText(res.content).trim()
+      program.stringsError = text.slice(0, cutAt(text, 300)) || 'no reason given'
+    }
+    const first = await call('list_strings', {})
+    if (signal?.aborted) return
+    if (first.isError) return failed(first)
+    const result = reaJson(first)?.normalized_result
+    const parent = result && typeof result === 'object' && !Array.isArray(result) ? (result as { parent_evidence_id?: unknown }).parent_evidence_id : undefined
+    if (typeof parent === 'string') {
+      const total = Number((result as { summary?: { row_count?: unknown } }).summary?.row_count)
+      for (let offset = 0; table.size < MAX_TABLE && this.now() < deadline; offset += STRING_PAGE) {
+        const page = await call('inspect_analysis_view', {
+          source: { kind: 'retained-evidence', evidence_id: parent },
+          view: { kind: 'native-inventory', offset, limit: STRING_PAGE, fields: ['value'] }
+        })
+        if (signal?.aborted) return
+        if (page.isError) return failed(page)
+        const rows = stringRows(reaJson(page)?.normalized_result)
+        take(rows)
+        if (rows.length < STRING_PAGE || (Number.isFinite(total) && offset + STRING_PAGE >= total)) break
+      }
+      // Out of time part way: the rest is read at a later call.
+      if (this.now() >= deadline && table.size < MAX_TABLE && !(Number.isFinite(total) && table.size >= total)) return
+    } else {
+      take(stringRows(result))
+    }
+    program.strings = table
+    await writeJsonAtomic(join(root, 'strings.json'), { version: STRINGS_VERSION, items: Object.fromEntries(table) }, true).catch(() => undefined)
   }
 
   /**
@@ -299,11 +397,15 @@ export class FunctionTriage {
     const model = embedder?.name() ?? null
     if (!embedder || !model) return {}
     const file = join(root, `vectors-${slug(model)}.json`)
-    if (program.vectors?.model !== model) {
-      const saved = await readJson<{ model?: string; items?: Record<string, string> } | null>(file, null)
+    // A summary changes once the strings at addresses are known: vectors made without them are made again.
+    const withStrings = !!program.strings?.size
+    if (program.vectors?.model !== model || program.vectors.withStrings !== withStrings) {
+      const saved = await readJson<{ version?: number; model?: string; withStrings?: boolean; items?: Record<string, string> } | null>(file, null)
       const items = new Map<string, Float32Array>()
-      if (saved?.model === model) for (const [k, v] of Object.entries(saved.items ?? {})) items.set(k, fromBase64(v))
-      program.vectors = { model, items }
+      if (saved?.version === VECTORS_VERSION && saved.model === model && saved.withStrings === withStrings) {
+        for (const [k, v] of Object.entries(saved.items ?? {})) items.set(k, fromBase64(v))
+      }
+      program.vectors = { model, withStrings, items }
     }
     const vectors = program.vectors
     const prefix = embedPrefixes(model)
@@ -327,7 +429,7 @@ export class FunctionTriage {
     if (embedded) {
       const items: Record<string, string> = {}
       for (const [k, v] of vectors.items) items[k] = toBase64(v)
-      await writeJsonAtomic(file, { model, items }, true).catch(() => undefined)
+      await writeJsonAtomic(file, { version: VECTORS_VERSION, model, withStrings, items }, true).catch(() => undefined)
     }
     let q: Float32Array | undefined
     try {
