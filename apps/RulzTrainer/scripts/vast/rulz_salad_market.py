@@ -1266,7 +1266,7 @@ class SaladMarket:
     def _moved(self, api: Api, rec: dict, look: Look, t: float, left: str | None) -> None:
         """The machine was taken away, and what was on its disk with it. SaladCloud looks for another one by itself. `left`: the
         id of the old one, None when it goes on with a new disk."""
-        before, most = rec["moves"], rec.get("moves_max") or 0
+        before, most = rec.get("moves") or 0, rec.get("moves_max") or 0
         if before >= most:
             self._put(rec, moves=before + 1)
             text = "SaladCloud's machine was taken away, and another one begins with an empty disk. What was not downloaded is lost."

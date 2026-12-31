@@ -8,6 +8,7 @@ import os
 import random
 import re
 import sys
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -998,7 +999,7 @@ def test_without_its_damaged_state_a_run_begins_with_what_it_began_with(w):
     (next((w.home / "fleet" / "files").rglob("state_000040")) / "lora.safetensors").write_bytes(b"cut")
     w.lose()
     assert w.again(sid).configs["t1"]["resume_state"].startswith("models/sent/")
-    assert "step 40 on this PC is damaged. The run begins again" in " ".join(w.view(sid)["warnings"])
+    assert "step 40 on this PC is damaged or incomplete. The run begins again" in " ".join(w.view(sid)["warnings"])
 
 
 def test_a_race_begins_anew_with_its_own_settings(w):
@@ -1348,3 +1349,156 @@ def test_whatever_goes_wrong_nothing_is_left_running_and_done_means_here(tmp_pat
     assert w.cloud.bill <= 1.0 + 0.05 * (moves + 1)
     keys = {r["key"] for r in w.fleet.runs()}
     assert all(r.get("moved_to", r["key"]) in keys for r in w.fleet.runs())
+
+
+# ---------------------------------------------------------------- what the app did when it went off, and what comes late
+
+
+def test_a_run_that_was_killed_does_not_go_on_although_the_app_went_off_right_then(w):
+    """The Fleet had noted its end, and the send had not."""
+    sid = w.trained()
+    w.broken = {"t1/samples/000055_0.jpg"}
+    (w.folder(sid) / "samples" / "000055_0.jpg").unlink()
+    w.m.finish("ended")
+    while w.mgr.run_of(w.raw(sid))["state"] == "running":
+        w.cloud.sleep(15)
+        w.fleet.step()
+        w.fleet.drain()
+    assert w.raw(sid)["step"] == "run"
+    w.cloud.sleep(900)
+    w.lose()
+    w.restart()
+    view = w.run_out(sid)
+    assert view["state"] == "failed" and "The run had ended" in view["error"]
+    assert w.cleared() and "i2" not in w.boxes  # (nothing was even said to it)
+
+
+def test_a_run_whose_start_was_not_noted_here_is_the_sends_own_all_the_same(w):
+    """The app went off between the start and its answer: the Fleet has the run, and does not know whose it is."""
+    sid = w.trained()
+    key = w.mgr.run_of(w.raw(sid))["key"]
+    w.fleet.update_run(key, lambda r: [r.pop(name, None) for name in ("entry", "send")])
+    with w.fleet.edit() as st:
+        st["queue"]["recent"] = []
+        st["queue"]["active"] = [{"id": sid, "job": "t1", "sent_to": w.rental()["id"], "send": sid}]
+    w.lose()
+    w.restart()
+    second = w.again(sid)
+    assert second.configs["t1"]["resume_state"] == "output/t1/state_000040"
+    w.until(lambda: w.mgr.run_of(w.raw(sid)))
+    assert w.fleet.load_run(key)["moved_to"] == w.mgr.run_of(w.raw(sid))["key"]
+
+
+def test_a_folder_that_cannot_be_made_lets_nothing_be_written_over(w, monkeypatch):
+    sid = w.training()
+    w.m.train(20, save=False)
+    w.pass_time(400)
+    first, old = w.folder(sid), {p: p.read_bytes() for p in w.folder(sid).rglob("*") if p.is_file()}
+    real, full = Path.mkdir, [True]
+
+    def mkdir(path, *args, **kwargs):
+        if full[0] and "_2" in str(path):
+            raise OSError(28, "No space left on device")
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "mkdir", mkdir)
+    w.lose()
+    second = w.again(sid)
+    second.train(20, save=False)
+    w.pass_time(400, errors=True)
+    assert old and all(p.read_bytes() == data for p, data in old.items())
+    full[0] = False
+    second.finish()
+    assert w.run_out(sid, errors=True)["state"] == "done" and same_here(w, sid, second) and w.folder(sid) != first
+    assert all(p.read_bytes() == data for p, data in old.items())
+
+
+def test_a_late_look_does_not_bring_the_old_run_back(w):
+    """It was asked for before the machine was gone, and arrives while the app forgets that machine."""
+    sid = w.trained()
+    old, iid = w.mgr.run_of(w.raw(sid))["key"], w.rental()["id"]
+    snap, left, late = {**w.fleet.snapshots()[iid], "polled": w.cloud.t}, w.fleet._left, []
+    assert snap["ok"] and snap["jobs"]
+
+    def look():
+        with w.fleet.edit() as st:
+            w.fleet.observe(st, st["instances"][iid], snap)
+
+    def leave(rec):
+        left(rec)
+        if not late:
+            late.append(threading.Timer(0, look))
+            late[0].start()
+
+    w.fleet._left = leave
+    real = w.fleet.snapshots
+    w.fleet.snapshots = lambda: (late and late[0].join(0.5), real())[1]
+    w.lose()
+    w.until(lambda: late)
+    late[0].join()
+    rec = w.fleet.load_run(old)
+    assert rec["moved"] and rec["state"] == "lost"
+    second = w.again(sid)
+    assert second.configs["t1"]["resume_state"] == "output/t1/state_000040"
+
+
+@pytest.mark.parametrize("what", ("held", "gone"))
+def test_a_state_that_cannot_be_read_during_its_upload_does_not_end_the_run(w, what):
+    sid = w.trained()
+    real, failed = w.files.upload_file, []
+
+    def upload(remote, path, dest=None, **kw):
+        if Path(path).name == "train_state.pt" and not failed:
+            failed.append(path)
+            if what == "gone":
+                Path(path).unlink()
+            raise FilesError(f"Cannot read {Path(path).name}: in use", "local")
+        return real(remote, path, dest, **kw)
+
+    w.files.upload_file = upload
+    w.lose()
+    second = w.again(sid)
+    assert failed and second.configs["t1"].get("resume_state") == ("output/t1/state_000040" if what == "held" else None)
+    second.finish()
+    assert w.run_out(sid)["state"] == "done" and w.cleared()
+
+
+def test_a_connection_of_the_machine_before_is_not_used_for_the_next_one(w):
+    sid = w.trained()
+    iid = w.rental()["id"]
+    before = dict(w.fleet.instance(iid))
+    assert before["conn"]["allocation"] == "i1"
+    w.lose()
+    w.again(sid)
+    w.pass_time(60)
+    now = w.fleet.instance(iid)
+    connect = w.fleet.connect
+
+    def slow(inst):  # (it was asked for before the change, and is there after it)
+        found = connect(inst)
+        if turn_of(inst) == 1:
+            w.fleet.connect = connect
+            w.fleet.remote_for(now)
+        return found
+
+    turn_of = ss.turn_of
+    w.fleet.connect = slow
+    w.fleet.remote_for(before)
+    assert w.fleet.remote_for(now).conn["allocation"] == "i2"
+    with w.fleet.edit() as st:
+        st["instances"][iid]["conn"] = before["conn"]
+    w.fleet.remotes.clear()
+    assert w.fleet.remote_for(w.fleet.instance(iid)).conn["allocation"] == "i2"
+
+
+def test_nothing_more_is_downloaded_for_a_run_whose_machine_is_gone(w):
+    """Another window may still have it in its list of things to do."""
+    sid = w.trained()
+    old = w.mgr.run_of(w.raw(sid))["key"]
+    w.lose()
+    second = w.again(sid)
+    w.pass_time(60)
+    inst, fetched = w.fleet.instance(w.rental()["id"]), len(w.fetched)
+    second.train(60, save=False)
+    assert w.fleet.pull(inst, old, ["logs"], final=True).get("error") and w.fleet.pull_states(inst, old, final=True).get("error")
+    assert len(w.fetched) == fetched
