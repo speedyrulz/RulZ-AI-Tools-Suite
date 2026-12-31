@@ -2,7 +2,7 @@
 
 ## The Settings page
 
-Open it with **Ctrl+5**. Changes are saved as you make them. Since **0.70.0** the **On this page** links at the top jump to a section.
+Open it with **Ctrl+5**. Changes are saved as you make them. Since **0.70.0** the section buttons at the top jump to a section.
 
 ![The Settings page](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/catalog/llm-suite/screenshots/07-settings.png)
 

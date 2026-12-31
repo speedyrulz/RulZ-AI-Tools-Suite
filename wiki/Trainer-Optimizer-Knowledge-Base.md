@@ -3,7 +3,7 @@
 Every recommendation comes from the knowledge base: plain YAML files in the app's `knowledge` folder. The **Knowledge**
 tab shows exactly what a recommendation used, one model at a time, read-only.
 
-![Knowledge: a model's facts, starting recipe and known flaws](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/catalog/trainer-optimizer/screenshots/05-knowledge.png)
+![Knowledge: what the ratings mean, a model's summary and facts](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/catalog/trainer-optimizer/screenshots/05-knowledge.png)
 
 > **Recommendations are a starting point.** The app has never been checked against a finished training run, and
 > the evidence behind each model differs a lot. Read the confidence rating on each setting.

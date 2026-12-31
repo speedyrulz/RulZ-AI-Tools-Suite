@@ -10,9 +10,6 @@ Windows desktop app for captioning image datasets with a local vision LLM.
 | --- | --- | --- |
 | ![Editing a caption in the grid](docs/screenshots/04-edit-caption.png) | ![Settings dialog, light theme](docs/screenshots/05-settings-light.png) | ![Choose your look dialog](docs/screenshots/03-choose-your-look.png) |
 
-The old-look pictures are from an earlier version: today there are also an **Edit** menu, a **Trigger word** field and
-three more Settings tabs (Video clips, Caption check, vast.ai machines).
-
 ## What it does
 
 - Add images or folders (or drag and drop them). A thumbnail grid shows an editable caption box under every image.
@@ -285,7 +282,7 @@ prompts and settings.
   and the selection bar. Every shortcut works as before.
 - **Caption all** is the one red button. Its arrow has **Caption selected** and **Re-caption flagged**. While a job
   runs it becomes **Stop** (Esc).
-- **The filter is chips with counts**: All, Missing, Captioned, Review, Failed. The totals sit under the title.
+- **The filter is chips with counts**: All, Missing, Captioned, Review, Failed, Not checked. The totals sit under the title.
 - **A selection bar** shows while images are selected: Caption selected, Compare prompts, Export selected, Mark as
   checked, Clear captions, Remove. The right-click menu is still there.
 - **The prompt panel** is fixed on the left and folds to a strip. **Save as** and **Delete** are in its **⋯** menu,

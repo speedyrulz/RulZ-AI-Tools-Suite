@@ -5,7 +5,7 @@
  "height": 900,
  "outDir": "R:/out/launcher",
  "startWaitMs": 12000,
- "beforeShot": "document.querySelectorAll('[data-sonner-toast]').forEach(n => n.remove()); 'ok'",
+ "beforeShot": "document.querySelectorAll('[data-sonner-toast]').forEach(n => n.remove()); document.activeElement?.blur(); 'ok'",
  "shots": [
   {
    "name": "home-start-here.png",

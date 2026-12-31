@@ -2,8 +2,10 @@
 // appears in a picture or can be started from it (in Tiles view one click starts an installed app).
 //
 //   node make_demo_launcher_profile.mjs <profileDir> <installRoot> [--installed all|none|id,id,...] [--not id,id,...]
-//        [--theme dark|light] [--view grid|tiles|list]
+//        [--theme dark|light] [--view grid|tiles|list] [--version x.y.z]
 //
+// "--version" gives every install that version; capture_launcher_restore.mjs needs one, or the restore list says that
+// versions can't be compared. Without it the cards say "Installed" and no update is offered.
 // "--installed none" is a launcher nobody has installed anything with: its home page shows the Start here panel.
 // <profileDir> must be new or empty; it becomes the launcher's --user-data-dir. Each "install" is an empty folder
 // under <installRoot> whose program is a batch file that does nothing. Every catalog id goes into detect-hidden.json,
@@ -22,6 +24,7 @@ const installedArg = flag('installed') ?? 'all'
 const notArg = flag('not') ?? ''
 const theme = flag('theme')
 const view = flag('view')
+const version = flag('version') ?? null
 const [profileArg, rootArg] = args
 if (!profileArg || !rootArg) throw new Error('usage: make_demo_launcher_profile.mjs <profileDir> <installRoot> [options]')
 const profile = resolve(profileArg)
@@ -51,7 +54,7 @@ for (const app of CATALOG) {
     launchPath: program,
     launchArgs: [],
     // No version: the card says "Installed", and no update is ever offered for it.
-    version: null,
+    version,
     method: 'zip',
     managed: true,
     installedAt: '2026-01-01T00:00:00.000Z',

@@ -1,6 +1,6 @@
 {
   "port": 9341,
-  "match": "127.0.0.1:7899",
+  "match": "127.0.0.1:7899/classic",
   "width": 1500,
   "height": 1000,
   "outDir": "R:/out/rulz-trainer",
@@ -9,7 +9,7 @@
   "shots": [
     {
       "name": "06-fleet.png",
-      "js": "[...document.querySelectorAll('.q-tab')].find(t => t.textContent.includes('Fleet')).click(), 'ok'",
+      "js": "[...document.querySelectorAll('.q-tab')].find(t => t.textContent.includes('Fleet')).click(), setTimeout(() => window.scrollTo(0, 0), 3000), 'ok'",
       "waitMs": 5000
     }
   ]

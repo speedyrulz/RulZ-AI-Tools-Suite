@@ -2,9 +2,11 @@
 // against a copy of "RulZ Image Grid.exe" made outside the repo and sets RULZ_IMAGEGRID_DATA to a fresh folder.
 //
 //   capture_image_grid.exe --images R:\Grid-demo --out R:\grid-out\image-grid [--readme R:\grid-out-readme]
+//       [--photos R:\Grid-photos]
 //
 // The app's windows are shown off screen (Left = -30000, never activated) and captured one at a time with
-// PrintWindow(PW_RENDERFULLCONTENT), title bar included, so nothing else on the desktop can be in a picture.
+// PrintWindow(PW_RENDERFULLCONTENT) for the title bar and RenderTargetBitmap for the content, so nothing else on the
+// desktop can be in a picture, and it also works on a desktop that is not on screen (hidden_desktop.py).
 // The process is DPI-unaware (DisableDpiAwareness), so the images are at 100% scale on a scaled screen.
 // The main window gets a fresh Settings object and the settings folder must be the RULZ_IMAGEGRID_DATA one:
 // the real %APPDATA%\RulZ Image Grid\settings.ini is never read or written.
@@ -12,6 +14,8 @@
 // Gallery (--out): 01-dark.png, 02-light.png, 03-export.png, 04-choose-your-look.png
 // README (--readme): the same four as the README's file names (01-dark.png, 02-light.png, 03-export-dark.png,
 // 04-choose-your-look.png); capture_image_grid.ps1 re-saves them as the README's JPEGs.
+// With --photos (make_demo_numbered.py's pictures) and --readme it also saves 05-new-look-preview.png, 1440x900: the
+// new look, dark, with those pictures in three columns.
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -149,6 +153,28 @@ static class CaptureImageGrid
         if (readme != null) Save(Capture(look), Path.Combine(readme, "04-choose-your-look.png"));
         look.Close();
 
+        // The new look, switched the way its "Try the new UI" button does it, with other pictures in three columns.
+        string photos = Arg(args, "--photos");
+        if (photos != null && readme != null)
+        {
+            typeof(MainWindow).GetMethod("ClearAllNow", Any).Invoke(win, null);
+            typeof(MainWindow).GetMethod("SetLightMode", Any).Invoke(win, new object[] { false });
+            typeof(MainWindow).GetMethod("SwitchLook", Any).Invoke(win, new object[] { true });
+            Pump(800);
+            FitFrame(win, 1440, 900);
+            var numbered = Directory.GetFiles(photos).Where(ImageLoader.IsImage)
+                .OrderBy(f => f, StringComparer.OrdinalIgnoreCase).ToArray();
+            win.AddFiles(numbered);
+            WaitFor(() => cells.Count == numbered.Length && (int)Field(win, "loading") == 0, 60000, "images to load");
+            ((TextBox)Field(Field(win, "columnsBox"), "box")).Text = "3";
+            ((TextBox)Field(win, "colLabelsBox")).Text = string.Join(Environment.NewLine, ColumnLabels.Take(3));
+            ((TextBox)Field(win, "rowLabelsBox")).Text = string.Join(Environment.NewLine, RowLabels);
+            Pump(1500);
+            typeof(MainWindow).GetMethod("FitNow", Any).Invoke(win, null);
+            Pump(1000);
+            Save(Capture(win), Path.Combine(readme, "05-new-look-preview.png"));
+        }
+
         typeof(MainWindow).GetMethod("ClearAllNow", Any).Invoke(win, null); // or closing asks to save the labels
         win.Close();
         Pump(200);
@@ -230,6 +256,12 @@ static class CaptureImageGrid
     [DllImport("gdi32.dll")] static extern bool DeleteDC(IntPtr hdc);
     [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr hwnd, int attr, out RECT r, int size);
 
+    [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+
+    [StructLayout(LayoutKind.Sequential)] struct POINT { public int X, Y; }
+    [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr hwnd, out RECT r);
+    [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr hwnd, ref POINT p);
+
     const uint PW_RENDERFULLCONTENT = 2;
     const int DWMWA_EXTENDED_FRAME_BOUNDS = 9;
 
@@ -237,9 +269,22 @@ static class CaptureImageGrid
 
     static RECT FrameRect(IntPtr hwnd)
     {
-        if (DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, out var r, Marshal.SizeOf(typeof(RECT))) == 0) return r;
-        GetWindowRect(hwnd, out r);
-        return r;
+        GetWindowRect(hwnd, out var wr);
+        // The DWM bounds are physical pixels, this process works at 96 DPI: read both rectangles as a DPI-aware
+        // thread sees them and scale the border widths back (on a scaled screen).
+        var old = SetThreadDpiAwarenessContext(new IntPtr(-4));
+        GetWindowRect(hwnd, out var pw);
+        bool ok = DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, out var fr, Marshal.SizeOf(typeof(RECT))) == 0;
+        SetThreadDpiAwarenessContext(old);
+        if (!ok) return wr;
+        double s = (wr.Right - wr.Left) / (double)Math.Max(1, pw.Right - pw.Left);
+        return new RECT
+        {
+            Left = wr.Left + (int)Math.Round((fr.Left - pw.Left) * s),
+            Top = wr.Top + (int)Math.Round((fr.Top - pw.Top) * s),
+            Right = wr.Right - (int)Math.Round((pw.Right - fr.Right) * s),
+            Bottom = wr.Bottom - (int)Math.Round((pw.Bottom - fr.Bottom) * s),
+        };
     }
 
     // PrintWindow(PW_RENDERFULLCONTENT) of one window, cropped to its visible frame.
@@ -259,7 +304,7 @@ static class CaptureImageGrid
             var crop = new CroppedBitmap(full, new Int32Rect(fr.Left - wr.Left, fr.Top - wr.Top, fr.Right - fr.Left, fr.Bottom - fr.Top));
             var opaque = new FormatConvertedBitmap(crop, PixelFormats.Bgr32, null, 0); // PrintWindow leaves alpha undefined
             opaque.Freeze();
-            return opaque;
+            return WithContent(win, opaque, fr);
         }
         finally
         {
@@ -267,6 +312,31 @@ static class CaptureImageGrid
             DeleteDC(dc);
             ReleaseDC(IntPtr.Zero, screen);
         }
+    }
+
+    // On a desktop that is not on screen (hidden_desktop.py) PrintWindow gets the title bar but no WPF content, so the
+    // client area is drawn by WPF itself and laid over it.
+    static BitmapSource WithContent(Window win, BitmapSource frame, RECT fr)
+    {
+        var hwnd = Hwnd(win);
+        GetClientRect(hwnd, out var client);
+        var origin = new POINT();
+        ClientToScreen(hwnd, ref origin);
+        win.UpdateLayout();
+        var content = new RenderTargetBitmap(client.Right, client.Bottom, 96, 96, PixelFormats.Pbgra32);
+        content.Render(win);
+        var visual = new DrawingVisual();
+        using (var dc = visual.RenderOpen())
+        {
+            dc.DrawImage(frame, new Rect(0, 0, frame.PixelWidth, frame.PixelHeight));
+            var area = new Rect(origin.X - fr.Left, origin.Y - fr.Top, client.Right, client.Bottom);
+            dc.DrawRectangle(win.Background, null, area);
+            dc.DrawImage(content, area);
+        }
+        var result = new RenderTargetBitmap(frame.PixelWidth, frame.PixelHeight, 96, 96, PixelFormats.Pbgra32);
+        result.Render(visual);
+        result.Freeze();
+        return result;
     }
 
     // The main window with a dialog over it at its real position, and a soft shadow under the dialog the way

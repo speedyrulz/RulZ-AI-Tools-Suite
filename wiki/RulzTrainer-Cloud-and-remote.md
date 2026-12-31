@@ -532,7 +532,7 @@ The **Fleet** tab treats all your running vast.ai instances as one: it queues ru
 
 **You need** what `rulz_remote.py` needs: the `vastai` CLI with your API key, and your ssh key on your vast.ai account. Start the WebUI on your computer (`python webui.py`; this tab needs no GPU), or use `scripts/vast/rulz_fleet.py` on the command line. The tab is not shown on an instance.
 
-![The Fleet tab: two instances, the fleet queue](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/apps/RulzTrainer/docs/screenshots/06-fleet.png)
+![The Fleet tab: the vast.ai fleet card and two instances](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/apps/RulzTrainer/docs/screenshots/06-fleet.png)
 
 **Something has to keep looking.** The queue, the downloads and the watches work while the WebUI on your computer runs.
 With it closed, run `python scripts/vast/rulz_fleet.py daemon` instead; without either, nothing moves. Only one of them

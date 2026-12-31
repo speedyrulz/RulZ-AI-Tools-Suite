@@ -19,12 +19,17 @@ Run with the app's own venv (PySide6):
 * The main window is grabbed with QWidget.grab(); the Settings dialog is captured with PrintWindow
   (wincap.py) and composited over the main window at its real on-screen offset.
 * --out gets the catalog set (01-03), --readme the app README's docs/screenshots set (01-05).
+* --new-look-folder (with --readme) also saves 06-new-look.png: the new look over that folder of --captions demo
+  pictures (12 of them). The captions of a copy inside --appdata are rewritten: a trigger word in front, three left
+  without a caption and one a refusal, so the Review chip has something. The folder itself is only read.
+* HOME, USERPROFILE and LOCALAPPDATA also point into --appdata, so no key file or list of the real user is read.
 """
 from __future__ import annotations
 
 import argparse
 import ctypes
 import os
+import shutil
 import sys
 import time
 
@@ -38,12 +43,19 @@ ap.add_argument("--out", required=True, help="catalog set")
 ap.add_argument("--readme", default="", help="README set (docs/screenshots); skipped if empty")
 ap.add_argument("--app-dir", default="", help="stand-in install folder for the llama-server path in Settings")
 ap.add_argument("--size", default="1600x960")
+ap.add_argument("--new-look-folder", default="", help="12 captioned demo pictures for 06-new-look.png; only read")
 args = ap.parse_args()
 
+if os.path.exists(os.path.join(args.appdata, "new-look")):
+    ap.error("--appdata was used before: name a new folder")
 for d in (args.appdata, args.out, args.readme):
     if d:
         os.makedirs(d, exist_ok=True)
 os.environ["APPDATA"] = args.appdata
+for name in ("HOME", "USERPROFILE", "LOCALAPPDATA"):
+    os.environ[name] = args.appdata
+os.environ.pop("VAST_API_KEY", None)
+os.environ.pop("RULZ_VAST_MACHINES_FILE", None)
 os.environ["RULZ_CAPTIONER_DIR"] = os.path.join(args.appdata, "RulzCaptioner")
 sys.dont_write_bytecode = True
 sys.path.insert(0, REPO)
@@ -134,12 +146,20 @@ def composite(main, dlg):
     return base
 
 
+def unfocus(widget):
+    """No keyboard focus ring in the picture."""
+    if widget.focusWidget() is not None:
+        widget.focusWidget().clearFocus()
+    pump(0.3)
+
+
 def settings_shot(shots):
     dlg = SettingsDialog(win.current_settings(), win)
     dlg.show()
     geo = win.geometry()
     dlg.move(geo.x() + (geo.width() - dlg.width()) // 2, geo.y() + (geo.height() - dlg.height()) // 2 - 20)
     pump(1.0)
+    unfocus(dlg)
     save(composite(win, dlg), shots)
     dlg.reject()
     dlg.deleteLater()
@@ -156,6 +176,14 @@ if args.readme:
     look = ChooseLookDialog()
     look.show()
     pump(1.0)
+    over = grab_frame(look).height() - 374  # the README's 528x374: take what is over off the bottom margin
+    margins = look.layout().contentsMargins()
+    margins.setBottom(margins.bottom() - over)
+    look.layout().setContentsMargins(margins)
+    look.layout().activate()
+    look.resize(look.width(), look.height() - over)
+    pump(0.5)
+    unfocus(look)
     save(grab_frame(look), [(args.readme, "03-choose-your-look.png")])
     look.reject()  # = Dark
     look.deleteLater()
@@ -204,4 +232,50 @@ if args.readme:
 
 win.close()  # closeEvent saves settings.json -> inside --appdata
 pump(0.3)
+
+# ---- the new look, over its own folder
+if args.readme and args.new_look_folder:
+    source = os.path.abspath(args.new_look_folder)
+    args.new_look_folder = os.path.join(args.appdata, "new-look", os.path.basename(source))
+    shutil.copytree(source, args.new_look_folder)
+    pictures = sorted(f for f in os.listdir(args.new_look_folder) if f.lower().endswith(".jpg"))
+    assert len(pictures) == 12, "--new-look-folder needs 12 pictures"
+    for number, name in enumerate(pictures, 1):
+        txt = os.path.join(args.new_look_folder, os.path.splitext(name)[0] + ".txt")
+        if number in (4, 8, 11):
+            if os.path.exists(txt):
+                os.remove(txt)
+            continue
+        with open(txt, encoding="utf-8") as f:
+            caption = f.read().strip()
+        if number == 7:
+            # long enough that the card says "refusal" only: a short one is flagged "length" too, which cuts the file name
+            caption = ("I'm sorry, but I can't help with that. I am not able to describe this picture or write a "
+                       "training caption for it, so please try again with a different one.")
+        elif not caption.startswith("ohwx"):
+            caption = "ohwx style, " + caption[0].lower() + caption[1:]
+        with open(txt, "w", encoding="utf-8") as f:
+            f.write(caption)
+    s = config.load_settings()
+    s.update(ui="new", theme=theme.DARK, trigger="ohwx", prefix="{trigger} style, ", thumb_size=180)
+    config.save_settings(s)
+    theme.set_look(True, s["page_size"])
+    theme.apply(app, theme.DARK)
+    win = MainWindow()
+    win.resize(w, h)
+    win.move(30, 20)
+    win.show()
+    pump(0.5)
+    win.sys_edit.setPlainText("Write a training caption for this image. Start with the trigger word, then describe "
+                              "the scene, the light and the mood in one sentence.")
+    win.user_edit.setPlainText("Caption this image.")
+    win._add([args.new_look_folder])
+    pump(3.0)
+    win.grid.setFocus()
+    win.grid.clearSelection()
+    win.statusBar().clearMessage()
+    pump(0.5)
+    save(win.grab().toImage(), [(args.readme, "06-new-look.png")])
+    win.close()
+    pump(0.3)
 app.quit()

@@ -8,12 +8,14 @@ so no real token or account is ever read.
     <venv>\\python.exe -B capture_hf_manager.py --app <suite>\\apps\\RulZ-Huggingface-Manager --data R:\\hf-data --port 8799
 
 --choose-look starts as a first run (the "Choose your look" dialog shows); --light starts in the light look.
+--new-look starts in the new look with a made-up upload running (nothing is uploaded).
 The venv needs the app's requirements (nicegui, huggingface_hub). Stop it with Ctrl+C or taskkill.
 """
 import argparse
 import json
 import os
 import sys
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -195,6 +197,17 @@ def install_vast_demo(vast) -> None:
     vast.Remote.call = call
 
 
+def install_demo_upload(manager) -> None:
+    """A made-up upload that stays at 38 percent, for the Activity card of the new look. Nothing is sent."""
+    from nicegui import app
+
+    def work(job):
+        job.set(progress=0.38, message='1.4 GB of 3.7 GB', detail='watercolor_sdxl_lora.safetensors')
+        time.sleep(3600)
+
+    app.on_startup(lambda: manager.submit('Uploading 2 files to demo-user/watercolor-sdxl-lora', work, icon='upload'))
+
+
 def main() -> None:
     p = argparse.ArgumentParser()
     p.add_argument('--app', required=True, help='The RulZ-Huggingface-Manager folder')
@@ -202,6 +215,7 @@ def main() -> None:
     p.add_argument('--port', type=int, default=8799)
     p.add_argument('--light', action='store_true')
     p.add_argument('--choose-look', action='store_true')
+    p.add_argument('--new-look', action='store_true')
     a = p.parse_args()
 
     data = Path(a.data)
@@ -217,6 +231,9 @@ def main() -> None:
         'download_dir': r'R:\Downloads\HuggingFace',
         'dark_mode': 'light' if a.light else 'dark',
         'look_chosen': not a.choose_look,
+        'ui': 'new' if a.new_look else 'old',
+        'alerts': False,
+        'keep_awake': False,
         'favorites': [{'kind': 'model', 'id': 'demo-user/watercolor-sdxl-lora'},
                       {'kind': 'bucket', 'id': 'demo-user/training-runs'}],
         'recent': [{'kind': 'dataset', 'id': 'demo-user/landscape-captions-10k'},
@@ -230,6 +247,13 @@ def main() -> None:
 
     install_demo(hub)
     install_vast_demo(vast)
+    if a.new_look:
+        # one space less, so that the whole table fits the 1280x800 picture
+        REPOS[:] = [r for r in REPOS if r[1] != 'demo-user/lora-gallery']
+        from rulz_hf_manager.jobs import manager
+        from rulz_hf_manager.ui.new import frame
+        frame.download_space = lambda: (int(1.3 * 1024 * GiB), int(1.8 * 1024 * GiB))  # not this PC's drive
+        install_demo_upload(manager)
     app_main.main(['--port', str(a.port), '--no-browser'])
 
 

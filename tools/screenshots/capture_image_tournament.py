@@ -16,6 +16,13 @@ The app's README set (docs/screenshots) comes from the same images without --pai
         --out OUT_DIR --choose-look 05-choose-your-look.png --light-shot 02-light.png ^
         --shots 01-dark.png,03-split-view.png,04-synced-zoom.png --zoom-at 0.2 0.45
 
+The new look's picture uses make_demo_numbered.py's photo-01..09 and a fresh --data folder:
+
+    python capture_image_tournament.py --exe ... --data R:\\tt-data-new --images R:\\tt-photos --out OUT_DIR ^
+        --new-look --shots 06-new-look-preview.png,,
+
+--new-look starts with ui=new; the shots are then the whole window, resized to --frame (1440x900), title bar included.
+
 --choose-look leaves the theme out of settings.ini, so the first-run "Choose your look" window opens; it is
 captured and closed (= Dark). --light-shot ticks "Light mode" after the first shot, captures, and unticks it.
 
@@ -49,6 +56,8 @@ ap.add_argument("--theme", default="dark", choices=("dark", "light"))
 ap.add_argument("--shots", default="01-side-by-side.png,02-split-view.png,03-synced-zoom.png",
                 help="file names for the side-by-side, split and zoom shots (an empty name skips that shot)")
 ap.add_argument("--light-shot", default="", help="also capture the first match with Light mode ticked")
+ap.add_argument("--new-look", action="store_true", help="start in the new look and capture whole windows")
+ap.add_argument("--frame", default="1440x900", help="visible window size of the --new-look shots")
 ap.add_argument("--choose-look", default="", help="capture the first-run 'Choose your look' window as this file")
 ap.add_argument("--zoom-at", type=float, nargs=2, default=(0.313, 0.508),
                 help="where to wheel-zoom, as fractions of the compare view (default: the sun in the left image)")
@@ -98,6 +107,8 @@ with open(os.path.join(cfg, "settings.ini"), "w", encoding="utf-8") as f:
     f.write(f"x=40\ny=16\nw={w}\nh={h}\nmaximized=False\nviewMode=SideBySide\n")
     if not a.choose_look:
         f.write(f"theme={a.theme}\n")
+    if a.new_look:
+        f.write("ui=new\n")
 
 if a.pair:
     # A "which edit is better?" match: the image and a warmer, punchier grade of it. The app sorts files
@@ -112,9 +123,8 @@ if a.pair:
     warm = Image.merge("RGB", (r.point(lambda v: min(255, int(v * 1.07))), g, b.point(lambda v: int(v * 0.9))))
     warm = ImageEnhance.Contrast(ImageEnhance.Color(warm).enhance(1.3)).enhance(1.12)
     warm.save(os.path.join(a.images, f"00 {stem} (warm edit).jpg"), quality=92)
-    os.remove(src)
 
-files = sorted(glob.glob(os.path.join(a.images, "*.jpg")))
+files = sorted(f for f in glob.glob(os.path.join(a.images, "*.jpg")) if os.path.basename(f) != a.pair)
 
 env = dict(os.environ, RULZ_TOURNAMENT_DATA=a.data)
 if UNAWARE:
@@ -175,8 +185,21 @@ try:
                        "the main window")
     time.sleep(3.0)  # images decode on background tasks
     no_message_box()
+    area = "client"
+    if a.new_look:
+        area = "frame"
+        fw, fh = (int(v) for v in a.frame.split("x"))
+        l, t, r, b = wincap.window_rect(main)
+        fl, ft, fr, fb = wincap.frame_rect(main)
+        # SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE
+        wincap.user32.SetWindowPos(main, None, 0, 0, fw + (r - l) - (fr - fl), fh + (b - t) - (fb - ft), 0x16)
+        time.sleep(1.5)
+        user32.SendMessageW(main, 0x0086, 1, 0)  # WM_NCACTIVATE: draw the title bar active (focus isn't taken)
+        # WM_CHANGEUISTATE, UIS_SET | UISF_HIDEFOCUS: no keyboard focus frame round the images
+        user32.SendMessageW(main, 0x0127, 1 | (1 << 16), 0)
+        time.sleep(0.8)
     if shot_names[0]:
-        save(main, shot_names[0])
+        save(main, shot_names[0], area)
 
     if a.light_shot:
         light = child_with_text(main, "Light mode")

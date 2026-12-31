@@ -422,6 +422,43 @@ TITLES = {
 }
 
 
+# Other opening words for a caption the set already has (scenes of one kind are described alike, and two equal
+# captions are a "duplicate" to the Captioner). Picked without random numbers, so the pictures stay the same.
+OPENINGS = {
+    scene_mountains: ("A mountain landscape", ["A view across the mountains", "A quiet mountain scene",
+                                               "A wide alpine panorama", "Distant peaks in open country"]),
+    scene_ocean: ("A seascape", ["An ocean view", "A quiet stretch of sea", "A wide view over the water"]),
+    scene_aurora: ("A night landscape", ["A polar night scene", "A winter view after dark", "A far northern night"]),
+    scene_hills: ("A countryside scene with rolling green hills",
+                  ["Gentle green hills in open farmland", "A spring meadow among rounded hills",
+                   "Layered hillsides seen from a flowering field", "Soft summer hills in open country"]),
+    scene_dunes: ("A desert landscape with rolling sand dunes",
+                  ["Smooth sand dunes reaching into the distance", "Wind-shaped desert ridges",
+                   "Warm orange dunes across an empty desert", "A quiet desert of layered sand"]),
+    scene_bokeh: ("An abstract bokeh background", ["A dreamy defocused backdrop", "A blurred study of lights",
+                                                   "Scattered glowing circles"]),
+    scene_geometric: ("An abstract geometric composition of flat circles",
+                      ["Overlapping flat circles", "A poster-style arrangement of circles",
+                       "Bold flat shapes, with circles", "A modern graphic design built from circles"]),
+}
+
+
+def distinct_caption(scene, caption, used):
+    """caption, or the same description with other opening words if the set already has it."""
+    lead, others = OPENINGS[scene]
+    out = caption
+    for other in others:
+        if out not in used:
+            break
+        out = other + caption[len(lead):]
+    number = 2
+    while out in used:
+        out = f"{caption} Study {number}."
+        number += 1
+    used.add(out)
+    return out
+
+
 def month_dates(start, counts, rng):
     """One date per image: counts[k] images in the k-th month after start (YYYY-MM), sorted."""
     y, m = (int(v) for v in start.split("-"))
@@ -442,12 +479,14 @@ def generate(out, count, seed, captions, exif, names, size, start="2026-03", mon
     dates = month_dates(start, counts, np.random.default_rng(seed + 1000))
     count = min(count, len(dates))
     written = []
+    used = set()  # the captions given so far
     for i in range(count):
         f = funcs[int(rng.choice(len(funcs), p=weights))]
         shape = rng.choice(["land", "land", "land", "portrait", "square", "wide"])
         w, h = {"land": (size, int(size * 2 / 3)), "portrait": (int(size * 2 / 3), size),
                 "square": (int(size * 0.8), int(size * 0.8)), "wide": (size, int(size * 9 / 16))}[shape]
         arr, caption = f(rng, w, h)
+        caption = distinct_caption(f, caption, used)
         img = finish(arr, rng)
         if names == "dataset":
             stem = f"landscape_{i + 1:03d}"
