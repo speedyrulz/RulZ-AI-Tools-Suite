@@ -234,8 +234,8 @@ does the next step. A lost answer is never repeated blindly: the next look shows
   still pays for)`, once more 10 minutes later, and then at every full hour for three days, for a start that SaladCloud
   carries out late (Codex's finding; it takes 100 times at most, and only single times were seen to work). The second one can
   pass the limit by the price of 10 minutes, if the first one fails and the PC is off: accepted, because an earlier first
-  one would cut every run short. A group that the user starts again by hand is stopped at the next full hour too: the app
-  says so. It is set before the start, again on the started group and again on the
+  one would cut every run short. A group that the user starts again by hand within those three days is stopped at the
+  next full hour too (the app says so when it sees the group run, and it looks for 15 minutes after a stop). It is set before the start, again on the started group and again on the
   running machine: only the last has been seen to work, and until it is confirmed there an alert asks to keep the PC on. While
   the PC is on, the time moves forward every 20 minutes. The window is the user's choice (default 8 hours): when it
   ends before the PC is back, what was not downloaded is lost.
