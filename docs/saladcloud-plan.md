@@ -374,8 +374,8 @@ screens, the runs in the Runs list. Facts about the API read again on 2026-12-31
 - **Downloads** go to `~/.rulz_salad/fleet/files`; there is no choice of another folder yet, so the two Fleets cannot meet in one.
 
 **The next paid test**, before the switch goes on (owner's yes first): `python scripts/salad_move_trial.py run --gpu "RTX 3090 (24 GB)"
---spend`, with the app's own code for the machine and the run. It runs two groups at the same time and removes both. At most 4.5 hours of
-one machine ($0.90 at $0.20 per hour), about 1 is expected.
+--spend`, with the app's own code for the machine and the run. It runs two groups at the same time and removes both. At most 5 hours of
+one machine ($1.00 at $0.20 per hour), about 1 is expected.
 - `run`: a small training run goes on after a forced `reallocate`. It shows what a lost machine looks like in the list of instances,
   whether the group stays `running` with `restart_policy: never`, and whether the call for a new node works.
 - `alone`: SaladCloud's schedule ends a machine when it was only set *before* the start, with nothing sent since then, as with the

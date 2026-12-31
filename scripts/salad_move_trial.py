@@ -63,8 +63,9 @@ RUN = {
 SMALL_IMAGE = "docker.io/library/nginx:alpine"  # (about 20 MB, and it goes on running by itself)
 RUN_HOURS = 1.75  # what the run's spending limit pays for
 SHORT_HOURS = 1 / 3  # and that of the other machine: SaladCloud's planned end comes this long after its start
-# Billed at most, also when this PC goes off: for the run with two machines at once.
-WORST_HOURS = {"run": Decimal("3.5"), "alone": Decimal(1)}
+# Billed at most, also when this PC goes off: the run with two machines at once, and the other one started right before a full hour
+# whose planned end it just misses.
+WORST_HOURS = {"run": Decimal("3.5"), "alone": Decimal("1.5")}
 RUN_LIMIT = 3 * 3600  # seconds for the whole run, also what is not billed
 GOES_ON = 60  # seconds that a state is here before the machine is taken away: some steps have to be lost
 TRIES = 3  # times that the machine is asked to go
@@ -78,6 +79,7 @@ HOUR_LEFT = 300  # seconds before it in which the machine is not started any mor
 LATE = 120  # seconds that this may be late, else the next full hour is taken
 LOUD = 600  # seconds after which a stop that is not confirmed is said loudly
 AGAIN = 60  # seconds after which it is asked for again
+NOT_THERE = 3  # times in a row that SaladCloud has to say that a group without a record here does not exist
 FAILS = 300  # seconds in which nothing but errors comes from the app's loops, after which the test ends
 clock, sleep = time.time, time.sleep
 
@@ -117,7 +119,8 @@ class Part:
         self.ids: set[str] = set()  # the groups that this test made
         self.keep = lambda: None  # is called when there is one more
         self.short_names: dict[str, dict] = {"instance": {}, "node": {}}  # (their ids are not for the report)
-        self.shown = self.seen = None
+        self.shown = self.seen = self.ran_at = None  # (`ran_at`: when a machine was seen running last)
+        self.asked_at = None  # since when the groups have to be gone
         self.billed, self.price = 0.0, 0.0  # seconds, as the looks showed them, and dollars per hour
 
     def run(self):
@@ -142,11 +145,12 @@ class Part:
         """The group as SaladCloud lists it now, None without a usable answer. Each change goes into the report."""
         try:
             api, name = self.market.api_of(rid), SALAD.name(rid)
-            group, rows = api.group(name), api.instances(name)
+            group, rows = dict(api.group(name)), api.instances(name)
         except rulz_salad.Unknown:
             group, rows = {"replicas": 0, "current_state": {"status": "removed"}}, []
-        except (SaladError, MarketError, OSError):
+        except Exception:  # noqa: BLE001  (no answer, or one that nobody can read)
             return None
+        rows = [r for r in rows if isinstance(r, dict)]
         now = {
             "at": api.time(),
             "before": self.seen["at"] if self.seen else None,  # when it was looked at last
@@ -158,6 +162,8 @@ class Part:
         }
         if self.seen and self.seen["running"]:
             self.billed += now["at"] - self.seen["at"]
+        if now["running"]:
+            self.ran_at = now["at"]
         self.seen, shown = now, (now["status"], now["replicas"], now["rows"])
         if shown != self.shown:
             self.shown = shown
@@ -184,13 +190,14 @@ class Part:
 
     def finish(self):
         """Until no group of this test is left. It never gives up by itself while a machine may run."""
-        self.finishing, begun, said, asked, gone, closed = True, self.market.now(), 0.0, {}, set(), None
+        self.asked_at = begun = self.asked_at or self.market.now()  # (an error in here must not set the alarm back)
+        self.finishing, said, asked, gone, closed = True, 0.0, {}, {}, None
         while True:
-            now, unread = self.market.now(), None
+            now, unread, there = self.market.now(), None, lambda rid: gone.get(rid, 0) < NOT_THERE
             try:
-                left = {rid: rec for rid, rec in self.left().items() if rid not in gone}
+                left = {rid: rec for rid, rec in self.left().items() if there(rid)}
             except Exception as e:  # noqa: BLE001  (a stop goes out all the same)
-                left, unread = dict.fromkeys(self.ids - gone), e
+                left, unread = {rid: None for rid in self.ids if there(rid)}, e
                 self.note(f"the records cannot be read ({type(e).__name__}: {e})")
             if not left and not unread:
                 self.results["removed"] = True
@@ -205,17 +212,16 @@ class Part:
                     self.market.destroy(rid)
                 except Exception as e:  # noqa: BLE001  (tried again)
                     self.note(f"{type(e).__name__}: {e}")
-                    if getattr(e, "kind", "") == "gone":
-                        gone.add(rid)
+                    gone[rid] = gone.get(rid, 0) + 1 if getattr(e, "kind", "") == "gone" else 0
             try:
                 for event in self.market.tick():
                     self.note(event["text"] or event["event"])
             except Exception as e:  # noqa: BLE001
                 self.note(f"the stop is tried again ({type(e).__name__}: {e})")
-            for rid in left:
-                self.look(rid)
+            shown = [self.look(rid) for rid in left]
             waited = self.market.now() - begun
-            closed = (closed or now) if all(rec and not rec["open"] for rec in left.values()) else None
+            over = all(rec and not rec["open"] for rec in left.values()) and all(seen and not seen["rows"] for seen in shown)
+            closed = (closed or now) if over else None
             if closed and now - closed > LOUD:
                 self.results["removed"] = False
                 self.note("stopped, but its group could not be removed. It costs nothing: delete it in https://portal.salad.com")
@@ -371,7 +377,9 @@ class Moves(Part):
             billed_s=round(rental["ran"]),
         )
         done = send["state"] == "done" and run.get("step") == self.total and files.get(f"{JOB}.safetensors", 0) > 0
-        self.results["whole"] = bool(done and rental["turn"] > 1 and goes_on)
+        # What the app asked for proves nothing about what the trainer did there: its own log has to say it.
+        self.results["log_proves_it"] = any(re.search(rf"Resumed training state from .* at step {goes_on}\b", line) for line in log)
+        self.results["whole"] = bool(done and rental["turn"] > 1 and goes_on and self.results["log_proves_it"])
 
 
 class Alone(Part):
@@ -393,7 +401,9 @@ class Alone(Part):
             if rec["starts"]:
                 break
             yield 5
-            self.market.tick()
+            end = self.now() + SHORT_HOURS * 3600
+            if sm.next_hour(end) - end > ON_TIME + LATE:  # (else the next planned end, at the full hour, could be taken for this one)
+                self.market.tick()
         # From here on nothing asks SaladCloud for anything: a planned end that was set before the start has to be enough.
         yield from self.planned_end(rec["end"])
         yield from self.full_hour()
@@ -435,10 +445,12 @@ class Alone(Part):
             got["why"] = "no machine ran before that time, so this proves nothing about billing"
         elif gone["at"] < end - 30:
             got["why"] = "it was gone before that time"
-        elif gone["at"] > end + ON_TIME and before < end + ON_TIME:
+        elif gone["at"] > end + ON_TIME and before < end + LATE:
             got["why"] = f"not clear when: this PC did not look for {round(gone['at'] - before)} seconds"
         elif gone["at"] > end + ON_TIME:
-            got["why"] = "only the second time, 10 minutes later, ended it"
+            got["why"] = "only a later one of the planned times ended it"
+        elif self.ran_at < end - LATE:
+            got["why"] = f"the machine was last seen running {round(end - self.ran_at)} seconds before that time"
         else:
             got.update(works=True, ran_s=round(gone["at"] - ran["at"]))
         self.note(f"SaladCloud ended it: {got}")
@@ -677,7 +689,8 @@ def cmd_run(args, ask) -> int:
         log.append(f"{clock() - begun:6.0f} s  {text}")
         print(log[-1], flush=True)
 
-    print("Keep this window open until it says that everything is stopped: closing it skips the stop.")
+    print("Keep this window open until it says that everything is stopped: closing it skips the stop. Do not click into it: in some "
+          "windows that holds everything up until a key is pressed.")
     save_state(name, False)
     folder, parts = st.HOME / name, {}
     say = quietly(lambda text: print(text, flush=True))
@@ -727,11 +740,14 @@ def cmd_stop() -> int:
             part.name = name
             part.know(*last["ids"].get(name, []))
             parts.append(part)
+    if not parts:
+        print(f"No group of the last test is on record on this PC. Look in {sm.PORTAL} that no group named rulz-trainer-... runs there.")
     with undisturbed() as pressed:
         drive(parts, clock, sleep, print, pressed)
     if all(part.results.get("removed") is not None for part in parts):
         save_state(last["name"], True)
-        print("Nothing of the last test runs.")
+        if parts:
+            print("Nothing of the last test runs.")
         return 0
     return 1
 
