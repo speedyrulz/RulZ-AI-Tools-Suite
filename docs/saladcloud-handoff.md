@@ -15,8 +15,9 @@ Still not seen: the Portal's numbers.
 the image, its CI job and the way in. What it is and what is still to be tried is in the plan under "Phase 2 as built". The
 sections "Where it stands" to "Runs so far" below are from 2026-12-26.
 
-**Next, in this order:** the first published image is set to public (the owner, on GitHub's page of the package); the paid
-test `salad_trial.py app` (the owner's yes first, with GPU, price and time); then phase 3.
+**Update, 2026-12-30, later:** the published image is public, and the paid test `salad_trial.py app` passed (run 7, 338 s
+running, about $0.02, stopped): "Phase 2 on a real machine" in the plan. **Next: phase 3**, groups and sends in the app. The
+next paid run also has to show whether `status` lists the GPU since 5.36.2.
 
 ## Where it stands
 - The goal: send RulZ AI Trainer runs to SaladCloud as well as to vast.ai. Nothing of that is built in the app yet.

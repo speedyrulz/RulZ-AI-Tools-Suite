@@ -36,6 +36,12 @@ def test_the_machine_line_names_disk_gpu_and_the_looks_age():
             "gpus": [{"utilization": 97, "temperature": 60, "memory_used_mb": 9216, "memory_total_mb": 32768}]}
     assert webui.fleet_machine_line(inst) == "disk 80 GB free of 200 · GPU 97% · 60°C · 9.0 / 32 GB · seen 12 s ago"
     assert webui.fleet_machine_line({"age": 600}) == "seen 10 min ago"
+    # a reading that the machine does not give is left out, not shown as 0
+    some = {"name": "RTX 3090", "temperature": 0, "memory_used_mb": 9216, "memory_total_mb": 24576}
+    assert webui.fleet_machine_line({"gpus": [some]}) == "GPU 0°C · 9.0 / 24 GB"
+    assert webui.fleet_machine_line({"gpus": [{"name": "RTX 3090", "memory_total_mb": 24576}]}) == "GPU RTX 3090"
+    assert webui.lt_remote_gpus([{"name": "RTX 5090", "memory_total_mb": 32607}, {"name": "RTX 3090"}, None]) == [
+        ("cuda:0", "GPU 0: RTX 5090, 32 GB"), ("cuda:1", "GPU 1: RTX 3090")]
 
 
 def test_every_kind_of_event_reads_as_a_sentence():

@@ -770,7 +770,7 @@ class AppCloud(Timed):
     def agent_json(self, *args):
         self.done.append(args[0])
         return {"status": {"webui_running": True, "trainer": {"version": "1.2.3"}, "gpus": [], "disk_free_gb": 99,
-                           "dataset_marks": self.marks},
+                           "no_gpu": "nvidia-smi showed no GPU", "dataset_marks": self.marks},
                 "snapshot": {}, "files": {"base": "/w/out put", "files": [{"path": n, "size": len(d)} for n, d in MADE.items()]}}[args[0]]
 
     def agent(self, *args, config=None, retry=True, timeout=None):
@@ -832,6 +832,7 @@ def test_the_apps_image_from_start_to_a_compared_download(monkeypatch):
     got = report["results"]
     assert report["ended"] == "complete" and report["stopped"] and not cloud.running
     assert got["app"]["version"] == "1.2.3" and got["upload"] == "works"
+    assert got["app"]["gpus"] == [] and got["app"]["no_gpu"] == "nvidia-smi showed no GPU"  # (an empty list says why)
     assert got["training"]["state"] == "done" and got["training"]["log_ends"] == ["the last line"]
     assert got["download"]["all_the_same"] and got["download"]["lora"] and got["download"]["files"] == 2
     assert KEY not in json.dumps(report) and "203.0.113.9" not in json.dumps(report)
