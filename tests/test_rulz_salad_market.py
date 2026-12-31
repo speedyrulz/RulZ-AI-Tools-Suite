@@ -545,7 +545,7 @@ def test_a_machine_without_saladclouds_stop_is_an_alert(cloud, home):
     m = running(cloud, home)
     cloud.trouble = [("PATCH", "", 500)] * 2
     group(cloud)["scheduled-scaling-enabled"] = False
-    m.tick()
+    assert [e["event"] for e in m.tick()] == ["no_planned_end"]
     assert "keep this pc on" in rental(m)["alert"].lower()
     m.tick()
     assert not rental(m)["alert"] and ends(cloud)[0] > cloud.t
@@ -703,9 +703,37 @@ def test_a_full_disk_does_not_stop_a_stop(cloud, home, monkeypatch):
         raise OSError("No space left on device")
 
     monkeypatch.setattr(sm, "_save_json", full)
-    with pytest.raises(OSError):
+    with pytest.raises(rm.MarketError, match="could not be saved"):
         m.stop(rental(m)["id"])
     assert not group(cloud)["rows"]
+
+
+def test_a_stop_that_could_not_be_saved_is_kept_in_mind(cloud, home, monkeypatch):
+    """The image is still being prepared: when the disk has room again, the machine must not be started."""
+    m = rented(cloud, home)
+    save = sm._save_json
+
+    def full(*a):
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr(sm, "_save_json", full)
+    with pytest.raises(rm.MarketError):
+        m.stop(rental(m)["id"])
+    go(cloud, m, 60)
+    monkeypatch.setattr(sm, "_save_json", save)
+    go(cloud, m, 1200)
+    assert "POST start" not in cloud.calls and rental(m)["state"] == "stopped"
+
+
+def test_a_machine_that_the_user_started_much_later_is_left_alone(cloud, home):
+    m = running(cloud, home, {"window_hours": 1})
+    m.stop(rental(m)["id"])
+    go(cloud, m, 60)
+    cloud.sleep(24 * 3600)
+    group(cloud).update({"status": "running", "scheduled-scaling-enabled": False})
+    cloud.machine(group(cloud))
+    events = go(cloud, market(cloud, home), 600)
+    assert group(cloud)["rows"] and [e["event"] for e in events] == ["running_again"]
 
 
 def test_a_full_disk_does_not_lift_the_limit(cloud, home, monkeypatch):
@@ -777,6 +805,32 @@ def test_a_project_that_cannot_be_read_any_more_can_be_forgotten(cloud, home):
     assert row["id"] == old and rm.at_rest(row) is None
     m.forget(old)
     assert rental(m)["state"] == "gone" and m.instances() == []
+    cloud.answer = opened  # (access is back, and the machine still runs)
+    m = market(cloud, home)
+    assert m.instances()[0]["billing"]
+    m.stop(old)
+    go(cloud, m, 120)
+    assert not group(cloud)["rows"] and rental(m)["state"] == "stopped"
+
+
+def test_a_short_failure_is_no_reason_to_forget(cloud, home):
+    m = running(cloud, home)
+    cloud.off = True
+    go(cloud, m, 30)
+    with pytest.raises(rm.MarketError, match="stop"):
+        m.forget(rental(m)["id"])
+
+
+def test_a_short_failure_in_another_project_is_a_failed_list(cloud, home):
+    running(cloud, home)
+    api = sm.Api(KEY, "org", "new", opener=cloud.open, sleep=cloud.sleep, wall=lambda: cloud.t)
+    m = sm.SaladMarket(home, api=api, now=lambda: cloud.t, sleep=cloud.sleep, public_key=lambda: PUB, image="i")
+    opened = cloud.answer
+    cloud.answer = lambda method, path, body: {"items": []} if "/projects/new/" in path else opened(method, path, body)
+    assert len(m.instances()) == 1
+    cloud.trouble = [("GET", "/proj/containers", 500)] * 3
+    with pytest.raises(rm.MarketError):
+        m.instances()
 
 
 def test_an_order_called_off_while_the_image_is_prepared(cloud, home):
@@ -841,6 +895,21 @@ def test_a_machine_that_is_taken_away_ends_it(cloud, home):
     events = go(cloud, m, 300)
     assert [e["event"] for e in events] == ["lost", "ended"] and not group(cloud)["rows"]
     assert "taken" in rental(m)["message"] and rental(m)["moves"] == 1
+
+
+def test_one_odd_answer_does_not_end_a_run(cloud, home):
+    m = running(cloud, home)
+    opened, odd = cloud.answer, [True]
+
+    def answer(method, path, body):
+        out = opened(method, path, body)
+        if path.endswith("/instances") and odd:
+            odd.pop()
+            out["instances"].append({"id": "other", "machine_id": "x", "state": "allocating"})
+        return out
+
+    cloud.answer = answer
+    assert go(cloud, m, 300) == [] and rental(m)["state"] == "running"
 
 
 def test_a_restart_on_the_same_machine_is_no_loss(cloud, home):

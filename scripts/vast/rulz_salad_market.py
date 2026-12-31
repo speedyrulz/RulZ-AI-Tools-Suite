@@ -351,6 +351,7 @@ class SaladMarket:
         self._events: list[dict] = []
         self._tried: dict = {}  # {id: when this window last looked}
         self._troubled: dict = {}  # {id: the kind of error that was said}
+        self._wanted: dict = {}  # {id: "stop" or "gone"} of a click that could not be saved
 
     # -------- files
 
@@ -510,7 +511,8 @@ class SaladMarket:
                     _save_json(self.path, data)
                 raise MarketError(f"Nothing was ordered: {e.message}", e.kind, True, e.status) from None
         self._act_now(rec["id"])
-        rec = self._record(rec["id"])
+        with contextlib.suppress(OSError, MarketError):  # (it is ordered: an error now would say that it is not)
+            rec = self._record(rec["id"])
         if rec["want"] != "run":
             raise MarketError(rec["message"], "refused", True)
         return rec
@@ -586,8 +588,13 @@ class SaladMarket:
                 "image": str(dict_of(group.get("container")).get("image")),
             }
             self._add(rec)
-        elif rec["state"] == "gone":
-            raise MarketError(f"{rec['label']} does not exist any more.", "gone", True)
+        elif rec["state"] == "gone":  # (or only left alone: forget)
+            try:
+                self._api(rec["place"]).group(rec["label"])
+            except rulz_salad.Unknown:
+                raise MarketError(f"{rec['label']} does not exist any more.", "gone", True) from None
+            except SaladError as e:
+                raise MarketError(str(e), "network") from None
         return rec
 
     def stop(self, rid) -> dict:
@@ -600,29 +607,40 @@ class SaladMarket:
         return self._end_it(rid, "gone")
 
     def _end_it(self, rid, want: str) -> dict:
-        rec, again = {"id": SALAD.parse(rid)}, {"state": "stopping", "stopped_at": None, "count": None}
+        rec = {"id": SALAD.parse(rid)}
         try:
             rec = self._known(rid)
-            again = {} if rec["state"] == "stopping" else {**again, "stop_taken": False, "stop_asked": None}
-            self._put(rec, want=want, message="", **again)
+            self._want(rec, want)
         except (OSError, MarketError) as e:
-            if getattr(e, "kind", "") != "gone":  # (it could not be put on record: then at least ask once)
-                with contextlib.suppress(SaladError):
-                    self._send_stop(self._api(rec.get("place")), rec, zero=True)
-            raise
+            if getattr(e, "kind", "state") != "state":
+                raise
+            self._wanted[rec["id"]] = want
+            with contextlib.suppress(SaladError):
+                self._send_stop(self._api(rec.get("place")), rec, zero=True)
+            raise MarketError(
+                f"The stop was sent, but could not be saved on this PC ({e}). Leave the app open until "
+                f"{SALAD.name(rec['id'])} is stopped, or check it in {PORTAL}.",
+                "state",
+            ) from None
         self._act_now(rec["id"])
         return {"id": rec["id"], "ok": True, "requested_at": self.now()}
+
+    def _want(self, rec: dict, want: str) -> None:
+        """Put a click on record: stop, or stop and remove."""
+        again = {"state": "stopping", "stopped_at": None, "count": None, "stop_taken": False, "stop_asked": None}
+        self._put(rec, want=want, message="", **({} if rec["state"] == "stopping" else again))
+        self._wanted.pop(rec["id"], None)
 
     def forget(self, rid) -> None:
         """Leave a rental alone that this app cannot see any more, such as one of a project without access. The user has to
         make sure in the Portal that it is stopped."""
         rec = self._record(SALAD.parse(rid))
-        if rec and rec["state"] not in ENDED and not rec["blind_since"]:
+        if rec and rec["state"] not in ENDED and "unseen" not in rec["alerts"]:
             _refuse(f"{rec['label']} can still be reached from here: stop it instead.", "refused")
         if rec:
             self._put(
                 rec,
-                want="gone",
+                want="stop",
                 state="gone",
                 on=False,
                 alerts={},
@@ -706,6 +724,8 @@ class SaladMarket:
             return
         look = self._look(api, rec)
         try:
+            if rid in self._wanted:
+                self._want(rec, self._wanted[rid])
             self._count(api, rec, look)
             if rec["want"] == "run":
                 self._run(api, rec, look, api.time())
@@ -938,7 +958,7 @@ class SaladMarket:
         if look.off and look.group.get("replicas") == 0:
             return self._over(rec, self._planned(rec))
         if look.off and rec["shown"]:
-            if self._lasting(rec, "off", t, EMPTY):
+            if t > rec["sent"] + START_SEEN and self._lasting(rec, "off", t, EMPTY):
                 self._over(rec, "The group was stopped outside the app.")
         elif look.off:
             if t > rec["sent"] + START_SEEN:
@@ -953,7 +973,8 @@ class SaladMarket:
 
     def _running(self, api: Api, rec: dict, look: Look, t: float) -> None:
         others = [r for r in look.rows if str(r.get("id")) != rec["machine"]["id"]]
-        if others or not look.rows and not look.off and self._lasting(rec, "empty", t, EMPTY):
+        # (one answer proves nothing: ending a run by mistake loses its work)
+        if (others or not look.rows and not look.off) and self._lasting(rec, "moved", t, EMPTY):
             self._put(rec, moves=rec["moves"] + 1)
             self._over(
                 rec,
@@ -966,7 +987,7 @@ class SaladMarket:
             elif self._lasting(rec, "off", t, EMPTY):
                 self._over(rec, "The group was stopped outside the app.")
             return
-        if look.rows:
+        if look.rows and not others:
             self._put(rec, count=None)
         self._hold(api, rec, look, t)
 
@@ -1004,12 +1025,13 @@ class SaladMarket:
                 self._put(rec, held=stage)
                 self._alert(rec, "end")
             elif new or not there:
-                self._alert(
+                if self._alert(
                     rec,
                     "end",
-                    f"SaladCloud has not confirmed that it ends {rec['label']} by itself. Keep this PC on: without it, the "
-                    "machine may go on billing.",
-                )
+                    f"SaladCloud has not confirmed that it ends {rec['label']} by itself. Keep this PC on: "
+                    "without it, the machine may go on billing.",
+                ):
+                    self._event(rec, "no_planned_end", rec["alerts"]["end"])
             elif rec["end"] < t + NEAR:
                 self._alert(
                     rec,
@@ -1067,6 +1089,14 @@ class SaladMarket:
             if rec["want"] == "gone":
                 self._remove(api, rec, look, t)
             return
+        if rec["state"] == "stopped" and t > max(rec["stopped_at"] + SETTLE, (rec["end"] or 0) + REPEAT):
+            # (no late start of this app: SaladCloud's planned end would have ended that)
+            return self._event(
+                rec,
+                "running_again",
+                f"{rec['label']} runs again, although this app had stopped it. If you did "
+                f"not start it, stop it here or in {PORTAL}.",
+            )
         if rec["state"] == "stopped":  # it came back
             self._put(rec, state="stopping", stopped_at=None, count=None, stop_taken=False, stop_asked=t)
         if not rec["stop_asked"]:
@@ -1113,7 +1143,7 @@ class SaladMarket:
         for place in sorted({tuple(r["place"]) for r in records.values() if r["open"]} - {here}):
             try:
                 out += self._listed(place, records)
-            except SaladError as e:
+            except (rulz_salad.Refused, rulz_salad.Unknown) as e:
                 for rec in records.values():
                     if rec["open"] and tuple(rec["place"]) == place:
                         out.append(
@@ -1128,6 +1158,8 @@ class SaladMarket:
                                 image=rec["image"],
                             )
                         )
+            except SaladError as e:
+                raise MarketError(str(e), "network") from None
         return out
 
     def _listed(self, place, records: dict) -> list[dict]:
