@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 # the vast.ai state folder (scripts/vast: rentals, sends, the fleet) is read when those modules are imported, which
 # the test files do at collection: this runs first, so that no test touches the user's real ~/.rulz_vast
 os.environ["RULZ_VAST_HOME"] = tempfile.mkdtemp(prefix="rulz_vast_tests_")
+os.environ["RULZ_SALAD_HOME"] = tempfile.mkdtemp(prefix="rulz_salad_tests_")  # (~/.rulz_salad: the same for SaladCloud)
 
 
 # job notes (rulz_events.py): none is written into the real %APPDATA%\RulZ AI Tools Suite\events; a test of notes sets

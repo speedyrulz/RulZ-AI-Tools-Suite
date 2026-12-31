@@ -1,6 +1,7 @@
 # SaladCloud as a second cloud for RulZ AI Trainer (plan)
 
-Status: **phases 0, 1 and 2 are done; phase 3 (groups and sends) is being built: part 1, the money layer, is there.** The image and the connection passed their test
+Status: **phases 0, 1 and 2 are done; phase 3 (groups and sends) is being built: parts 1 and 2, the money
+layer and the sends, are there.** The image and the connection passed their test
 on a real machine on 2026-12-30 ("Phase 2 on a real machine"). Nothing of it can be chosen in the app. The phase 0 trial showed that **a container that exits is started again, so it cannot end its
 own billing**, but that **SaladCloud's own schedule can end it with the PC off**. The owner said go on 2026-12-26
 (Owner decisions, 5). (See "Phase 0 answers so far" and [`saladcloud-handoff.md`](saladcloud-handoff.md)). Facts about SaladCloud come from its docs and API spec
@@ -255,14 +256,43 @@ does the next step. A lost answer is never repeated blindly: the next look shows
 - **Files**, in `~/.rulz_salad`: `rentals.json` (the records; only `SaladMarket` writes it, others read `rentals()`),
   `rentals.json.lock` for each change of it, `act.lock` held by the one window that acts.
 
-**Part 2, sends:** a second Fleet and SendManager with `~/.rulz_salad` as their home. The steps after "boot" stay the same;
-no watchdog, boot timer, bids or workflow sends. After the run every file must be on the PC and verified before the stop; when
-the final download keeps failing, it is stopped after 2 hours, with an alert before (owner decision 2). To settle there:
-- `tick()` keeps a rental going until its limit, whoever ordered it. The SendManager has to stop every rental whose send is
-  over or gone.
-- The Fleet takes only rows with `is_rulz`, and a list that could not be read (`MarketError`) as "out of reach".
-- `SaladMarket` lacks what is vast.ai's alone or has another form there: `settle`, `intents`, `key_used`, `rental_back`,
-  `rental_gone`, `started_at`, `read_price`, `check_intent`, `boot_timer_switched`; a stopped group is never offered for a start.
+**Part 2, sends** (`scripts/vast/rulz_salad_send.py`, no screen uses it yet). `SaladFleet` and `SaladSends` are vast.ai's Fleet and
+SendManager with a home of their own (`~/.rulz_salad`), so the steps, the files and the pages' data keep one form. vast.ai's
+classes got a few places to hook in, without a change in what they do. What is different:
+
+- **One run, one machine.** The send is saved, then the machine is ordered. It ends with the run: no "leave running", no stop
+  with a kept disk, no Retry (send the run again), no workflow yet. The machine takes no other run of the Fleet queue.
+- **The rental's record rules.** Before every step the send looks at it: ended for whatever reason (limit, a click, a machine
+  that was taken away) means that the send is over, with the reason and how many files of the run are here. A record that
+  is lost ends the machine, because nothing would keep its limit; one that cannot be read right now ends nothing.
+- **No machine without a send.** Every 10 seconds: a rental whose send is over is stopped and its group removed. One whose
+  send is lost is stopped when nothing goes on there, else that is said once, and the limit ends it.
+- **Setup** has 15 minutes, because the image has everything. The machine's own check (`/run/rulz/boot.json`) ends the send when
+  the GPU cannot train. The free disk counts as what was ordered at most: the machine shows its owner's whole disk.
+- **Files come here during the run**, every kind, whatever the Fleet's rules say. After it, everything in `output/` is compared
+  by SHA-256 as for a workflow's machine; what is missing is fetched. The machine ends only when all of it is proven here
+  and nothing changed since. Older training states are the one thing that is left behind.
+- **When files do not come** (or the machine does not answer, or a download gets no byte for 10 minutes), the app tries again
+  after 30 seconds, then after longer waits, up to 10 minutes. After 10 minutes an alert names the files and the time at which
+  it gives up; after 2 hours the machine is stopped without them (owner decision 2). The end always follows a try that just
+  failed. A new run on the machine holds the end back; the spending limit still counts.
+- **The clock counts only time in which the app could try**, which is time in which SaladCloud answered it: not the hours in which it
+  was closed, or the PC asleep or offline. It starts anew whenever more files are here than at the last try.
+- **Everything else has such a clock too**, because nothing on the machine would end it: a step before the run in which nothing
+  moves (2 hours after 10 quiet minutes), and a run that does not start (30 minutes: a paused queue, a WebUI that does not run, a machine that
+  does not answer). Each is said after 10 minutes.
+- **A machine that is silent while its run goes on is not ended**, only said after 10 minutes: the run may be fine. The user can
+  stop it, and the spending limit holds.
+- **Only its own send puts a run on a machine.** Continue and other queue entries are refused. A run that somebody left in the
+  machine's own queue is waited for 10 minutes after the last one ended.
+- **An end that cannot be asked for** (no answer, a lost record, a full disk here) is kept on the send and asked again every 10
+  seconds, also after a restart. A `rentals.json` that cannot be read for a minute is an alert, because nothing here keeps the limits then.
+- **Files**, in `~/.rulz_salad` as well: `sends.json` (vast.ai's form, with `stuck`: the clock, `proof`: the comparison, `unended`, `disk_gb`)
+  and `fleet/`. The folder of vast.ai is refused. Datasets and LoRAs in Google Drive are not used, because the list of them is
+  vast.ai's: a dataset goes up from this PC, a LoRA has to be here.
+- **Known limits:** a gated Hugging Face model has no token on the machine, which part 3 has to say before the send. `money()` can
+  wait for SaladCloud's answers, so part 3 calls it in a thread of its own. Both Fleets write the same marker into a downloads
+  folder, so part 3 refuses a folder that the other one uses.
 
 **Part 3, screens** as in Design 7, behind a switch that stays off until phase 4 is done.
 
