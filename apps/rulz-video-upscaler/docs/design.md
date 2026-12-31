@@ -153,19 +153,21 @@ runs. A WanGP without a TaoMate that fits still does everything else: its names 
 - **Kept parts** depend on the clip, the size, the words, the photos' contents and how much is redrawn. A photo for one shot leaves the other
   shots as they are.
 - **Checked** with the real WanGP and everything but the model itself (`engine/tests/real_wangp.py`, jobs `with_taomate...`), and
-  with one real render.
+  with two real renders.
 
-#### What a real TaoMate render showed
+#### What real TaoMate renders showed
 
 Two close-ups (59 and 54 frames, 24 fps) of the open film Tears of Steel, shrunk from 1920 x 800 to 640 x 266 and drawn at 2232 x 928, with
-one photo per person, on a rented RTX 5070 Ti with 16 GB:
+one photo per person, on a rented RTX 5070 Ti and a rented RTX 4060 Ti, both with 16 GB:
 
-- About 160 to 170 s per shot, of which about 60 s for each of the two steps. At most 5.3 GB of the card and 47 GB of main memory in use.
+- About 160 to 170 s per shot on the 5070 Ti and 360 s on the 4060 Ti (60 and 140 s for each of the two steps). At most 5.3 GB of the
+  card, and 47 and 32 GB of main memory, in use.
+- In four parts of the picture, one shot took 264 s on the 4060 Ti with at most 3.6 GB of the card, and no seams can be seen.
 - Fine detail (spread of the Laplacian; original 5.1 and 5.2): plain enlarging 1.6 and 1.8, TaoMate 2.7 and 3.6.
 - Pixel by pixel it is further from the original than plain enlarging (32 against 38 dB): the detail is drawn, not recovered.
 - The man's shot once more without a photo: also sharp, with more marks on the skin that he does not have.
-- It showed the streaks and the darkness described above. Both were fixed after it. The darkness is measured to be gone (0.1 level is
-  left of 1.3); the new border has not been through the real model yet.
+- The first render showed the streaks and the darkness described above. Both are gone in the second: change from row to row at the top edge
+  is 0.8 to 1.2 there instead of 0.3 to 0.7 (original 1.7 to 2.0), and 0.1 level is left of 1.3.
 
 ### Left out of the first version
 

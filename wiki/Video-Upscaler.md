@@ -6,13 +6,15 @@ press Start, then compare before and after. Nothing is uploaded: the work is don
 **What to expect:** it was tested with real renders on one clip and one card, an RTX 4060 Ti with 16 GB. Scenery and things that
 move slowly came out a little crisper than with plain enlarging. The gain is modest, and the real Full HD version of that clip still
 looked clearly better. Small faces that move fast gained nothing: the model redraws them wrong, so the app keeps your clip there and
-they are only enlarged. TaoMate was tried on two close-ups of faces, on an RTX 5070 Ti: hair, eyes and skin came out clearly sharper and the
+they are only enlarged. TaoMate was tried on two close-ups of faces, on an RTX 4060 Ti and an RTX 5070 Ti: hair, eyes and skin came out clearly sharper and the
 people stayed themselves, but some skin marks were made up. HDR, 2K and still pictures were not tried on a card yet.
 
 ![A clip with a box around a subject, the choices beside it and the shots below](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/catalog/rulz-video-upscaler/screenshots/01-upscale.png)
 
 ## Recent versions
 
+- **0.2.0**: adds TaoMate, which redraws a video with real detail from up to 6 photos of the people and things in it. It draws with
+  MiniMax H3, has license rules of its own and downloads about 42 GB on its first render (`RulZ-Video-Upscaler-Setup-0.2.0.exe`).
 - **0.1.0**: the first version. Upscales a clip or a picture to Full HD or 2K, with boxes for faces and objects, a mode that
   redraws only the boxes, and an experimental HDR mode. It keeps your clip where the model gets it wrong, finds hard cuts, keeps finished parts, compares before and after,
   and sets up its engine itself or uses the WanGP you have (`RulZ-Video-Upscaler-Setup-0.1.0.exe`).
@@ -85,6 +87,8 @@ model.</sub>
   demonstration only, wherever you are. The app asks which case is yours before the first render.
 - Say clearly that your results were made with AI when you show them in public. Forbidden use can be reported on the
   [issues page](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/issues).
+- On an RTX 4060 Ti a shot of 2.5 seconds took about 6 minutes, with about 5 GB of the card in use. Small skin marks can be made up, more
+  of them without a photo.
 - The first render downloads its models, about 42 GB. It works with videos only, and none that are HDR.
 
 </details>
