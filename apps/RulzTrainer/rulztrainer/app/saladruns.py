@@ -156,7 +156,15 @@ class SaladRelay(remoterun.Relay):
         return state, worded(got)
 
     def stop(self, rec_seen: dict, body) -> dict:
-        return self._in_words(super().stop, rec_seen, body)
+        """The wish is noted first (see SaladFleet.note_stop), and taken back when nothing was sent."""
+        fleet, key = self.fleet(), str(rec_seen["key"])
+        before = fleet.note_stop(key, fleet.now()) if fleet is not None else None
+        try:
+            return self._in_words(super().stop, rec_seen, body)
+        except ApiError:
+            if fleet is not None:
+                fleet.note_stop(key, before)
+            raise
 
     def ask(self, rec_seen: dict, body) -> dict:
         return self._in_words(super().ask, rec_seen, body)

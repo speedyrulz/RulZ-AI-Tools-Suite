@@ -209,11 +209,23 @@ class SaladFleet(Fleet):
     # -------- a machine that was taken away
 
     def stop_run(self, name: str, kill: bool = False, instance=None) -> dict:
-        """The wish is noted before it is sent: the machine can be gone before its answer is here."""
         for rec in self.runs(instance=instance, state="running") if instance is not None else []:
             if rec["job"] == name:
-                self.update_run(rec["key"], lambda r: r.update(stop_asked=self.now()))
+                self.note_stop(rec["key"], self.now())
         return super().stop_run(name, kill, instance)
+
+    def note_stop(self, key: str, at: float | None) -> float | None:
+        """The user's wish that a run ends, noted before it is sent: the machine can be gone before its answer is here. Returns
+        what was noted before. (A disk that takes no note does not hold the stop up.)"""
+        before = []
+
+        def change(rec):
+            before.append(rec.get("stop_asked"))
+            rec["stop_asked"] = at
+
+        with suppress(OSError):
+            self.update_run(key, change)
+        return before[0] if before else None
 
     def stopped(self, rec: dict) -> bool:
         """Whether the user ended this run. A stop without an answer counts until the machine was seen for long after it."""
