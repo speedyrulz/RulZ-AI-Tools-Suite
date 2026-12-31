@@ -576,7 +576,7 @@ def capture(base: str, out: Path, work: Path) -> None:
         page.get_by_label("Run name").fill("demo-qwen3-8b-agent")
         page.wait_for_function("document.body.innerText.includes('Tokens per second')", timeout=30000)
         page.wait_for_timeout(500)
-        scroll_to_card("Does it fit?", 154)  # leaves the switch above it whole
+        scroll_to_card("Does it fit?", 68)  # just below the page header, so the Start card is whole
         shot("03-train.png")
 
         # 4. Export: the finished run, its export and the logits check

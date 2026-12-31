@@ -15,9 +15,12 @@ import argparse
 import json
 import os
 from datetime import datetime
+from pathlib import Path
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
+
+from demo_guard import MARK, own_folder
 
 # name: skin, hair colour, hair style, eyes, top, face width, face length, glasses, beard
 PEOPLE = {
@@ -358,4 +361,7 @@ if __name__ == "__main__":
     ap.add_argument("out")
     ap.add_argument("--manifest", required=True)
     a = ap.parse_args()
+    if os.path.exists(a.manifest) and not (Path(a.out) / MARK).is_file():
+        ap.error(f"{a.manifest} already exists")
+    own_folder(Path(a.out))  # stops when it holds files that no capture script made
     print(len(generate(a.out, a.manifest)), "pictures")

@@ -44,6 +44,8 @@ for (const p of [port, COMFY]) {
     s.listen(p, '127.0.0.1', () => s.close(ok))
   })
 }
+// demo_guard: makes the work folder, and stops when it holds files that no capture script made
+python('-c', 'import sys; sys.path.insert(0, sys.argv[1]); from pathlib import Path; from demo_guard import own_folder; own_folder(Path(sys.argv[2]))', here, work)
 
 // ---------------------------------------------------------------------------------------------- what is loaded into the app
 const preload = `const DEMO = ${JSON.stringify(demo)}, REAL = ${JSON.stringify(realpathSync.native(work))}, COMFY = ${COMFY}
@@ -216,7 +218,6 @@ async function shot(name, { tall = false, scroll = '', busy = false, also = [], 
 }
 
 // ---------------------------------------------------------------------------------------------- the run
-mkdirSync(work, { recursive: true })
 console.log(python(join(here, 'make_demo_merger.py'), demo).trim())
 const forms = JSON.parse(readFileSync(join(demo, 'forms.json'), 'utf8'))
 stub({})

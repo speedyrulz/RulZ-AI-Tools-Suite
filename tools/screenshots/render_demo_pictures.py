@@ -16,6 +16,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 import make_demo_images as demo
+from demo_guard import own_folder
 
 POSTER_PROMPT = (
     'A vintage travel poster for a mountain lake town. Bold red headline text at the top reads "LAKE AURORA". Below, a '
@@ -120,7 +121,7 @@ SCENES = [
 
 def main() -> None:
     out = Path(sys.argv[1])
-    out.mkdir(parents=True, exist_ok=True)
+    own_folder(out)  # stops when it holds files that no capture script made
     first = poster()
     first.save(out / "1.jpg", quality=93)
     pictures = [{"width": first.width, "height": first.height, "prompt": POSTER_PROMPT}]
