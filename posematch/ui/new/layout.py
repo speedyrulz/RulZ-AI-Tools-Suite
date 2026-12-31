@@ -240,6 +240,7 @@ class NewLayout(UiLayout):
 
         row.addWidget(self.left)
         row.addWidget(card, 1)
+        self._body_row = row
         self.fit()
         return body
 
@@ -293,7 +294,15 @@ class NewLayout(UiLayout):
         """The left column's width for the window's width, and the toast's place."""
         narrow = self.window.width() < NARROW_BELOW
         if hasattr(self, "left"):
-            self.left.setFixedWidth(theme.px(LEFT_WIDTH_NARROW if narrow else LEFT_WIDTH))
+            width = theme.px(LEFT_WIDTH_NARROW if narrow else LEFT_WIDTH)
+            bar = self.left.verticalScrollBar()
+            bar.ensurePolished()  # its width comes from the style sheet
+            room = bar.sizeHint().width()
+            # The scroll bar has its own room beside the cards, taken from the gap to the results:
+            # the cards keep their width with and without it.
+            self.left.widget().setMaximumWidth(width)
+            self.left.setFixedWidth(width + room)
+            self._body_row.setSpacing(max(0, theme.px(24) - room))
         if self.root is None:
             return
         if self.side.isVisible():

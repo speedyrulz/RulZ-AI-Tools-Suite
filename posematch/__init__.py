@@ -1,3 +1,3 @@
 """RulZ Pose and Body Match."""
 
-__version__ = "0.9.5"
+__version__ = "0.9.6"

@@ -20,6 +20,8 @@ from PySide6.QtWidgets import (
     QListWidgetItem,
     QMenu,
     QScrollArea,
+    QStyle,
+    QStyledItemDelegate,
     QVBoxLayout,
     QWidget,
 )
@@ -47,6 +49,41 @@ _ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrst
 def _same_library(a: str | None, b: str | None) -> bool:
     """The store's idea of one name: letters A-Z match in either case, other letters do not."""
     return (a or "").translate(_ASCII_LOWER) == (b or "").translate(_ASCII_LOWER)
+
+
+def _short_source(kind: str, path: str, suffix: str, fits) -> str:
+    """A source line that does not fit, shortened so that the last folder's (or file's) name stays
+    whole: folders go from the middle first, then the words around the name. A name that does not
+    fit by itself is returned alone, for the view to cut in its middle."""
+    trimmed = path.rstrip("\\/")
+    cut = max(trimmed.rfind("\\"), trimmed.rfind("/"))
+    head, tail = path[:max(cut, 0)], path[max(cut, 0):]
+    # The leading folders that can stay, the most first (each ends in its separator).
+    heads = [head[: i + 1] for i in range(len(head) - 1, -1, -1) if head[i] in "\\/" and head[:i].strip("\\/")]
+    short = "…" + tail if cut >= 0 else path
+    lines = [f"{kind}{start}{short}{suffix}" for start in (*heads, "")] + [short + suffix, short]
+    return next((line for line in lines if fits(line)), short)
+
+
+class _SourceDelegate(QStyledItemDelegate):
+    """Draws a source shortened for the list's width. The item keeps the whole text, which is also
+    what a screen reader says."""
+
+    def initStyleOption(self, option, index) -> None:  # noqa: N802
+        super().initStyleOption(option, index)
+        parts = index.data(Qt.ItemDataRole.UserRole)
+        if not parts or option.widget is None or option.rect.width() <= 0:
+            return
+        style = option.widget.style()
+        area = style.subElementRect(QStyle.SubElement.SE_ItemViewItemText, option, option.widget)
+        margin = style.pixelMetric(QStyle.PixelMetric.PM_FocusFrameHMargin, option, option.widget) + 1
+        width = area.width() - 2 * margin
+
+        def fits(line: str) -> bool:
+            return option.fontMetrics.horizontalAdvance(line) <= width
+
+        if not fits(option.text):
+            option.text = _short_source(*parts, fits)
 
 
 class LibraryPanel(QFrame):
@@ -106,8 +143,9 @@ class LibraryPanel(QFrame):
         self.sources = QListWidget()
         self.sources.setObjectName("sourceList")
         self.sources.setAccessibleName("Library folders and files")
-        # A long path keeps its drive and its own name; the tooltip has all of it.
+        # A long path keeps its own name (_SourceDelegate); the tooltip has all of it.
         self.sources.setTextElideMode(Qt.TextElideMode.ElideMiddle)
+        self.sources.setItemDelegate(_SourceDelegate(self.sources))
         self.sources.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.sources.setMinimumHeight(70)
         self.sources.setMaximumHeight(110)
@@ -289,9 +327,11 @@ class LibraryPanel(QFrame):
             self.info.setText("This library has no folders or files. Press Add.")
         for s in info.sources:
             suffix = " (with subfolders)" if s.recursive else ""
-            text = f"{s.kind.capitalize()}: {s.path}{suffix}"
+            kind = f"{s.kind.capitalize()}: "
+            text = f"{kind}{s.path}{suffix}"
             item = QListWidgetItem(text)
             item.setToolTip(text)
+            item.setData(Qt.ItemDataRole.UserRole, (kind, str(s.path), suffix))
             self.sources.addItem(item)
         others = sorted(e for e, n in info.valid_by_engine.items() if e != self._engine_id and n)
         if done == 0 and others:
