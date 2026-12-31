@@ -3,7 +3,7 @@ import { stat } from 'node:fs/promises'
 import http, { type IncomingMessage, type ServerResponse } from 'node:http'
 import { isAbsolute } from 'node:path'
 import type { AdapterEntry, ApiReSession, ReOverview, RePracticeInfo, ApiRequestLog, ApiServerSettings, ApiServerStatus, GpuStat, LoadConfig, LoadedInstance, MemoryEstimate, ModelEntry, MoeCacheResult } from '@shared/types'
-import { isBasalt } from '@shared/basalt'
+import { hasLookup, isBasalt } from '@shared/basalt'
 import { isCloudModelId, isLocalInstance } from '@shared/cloud'
 import { fileName } from '@shared/draft'
 import { modeLoad, modePromptExtra, reloadFor, type AppMode, type ModelModeDefaults } from '@shared/modes'
@@ -490,7 +490,7 @@ export class ApiServer {
             const checked = this.checkLoadPatch(rawConfig, model, modeLoad(base, modes.get(model.id), mode))
             if (!checked.ok) return fail(400, checked.error, 'invalid_request_error')
             // Merged when its turn to be saved comes, so a change saved just before is not undone.
-            write = (current) => applyRemoteLoadPatch(current, checked.patch)
+            write = (current) => applyRemoteLoadPatch(current, checked.patch, isBasalt(model))
             if (json.dry_run === true) preview = write(modeLoad(base, modes.get(model.id), mode))
           }
           if (json.dry_run !== true) {
@@ -522,7 +522,7 @@ export class ApiServer {
           const current = this.deps.getLoadDefaults(model.id).config
           const checked = this.checkLoadPatch(raw, model, current)
           if (!checked.ok) return fail(400, checked.error, 'invalid_request_error')
-          const merged = applyRemoteLoadPatch(current, checked.patch)
+          const merged = applyRemoteLoadPatch(current, checked.patch, isBasalt(model))
           // dry_run only estimates memory for the changed settings, so a form can show it while editing.
           if (json.dry_run === true) preview = merged
           else {
@@ -1429,7 +1429,7 @@ export class ApiServer {
   private checkLoadPatch(raw: unknown, model: ModelEntry, current: LoadConfig): { ok: true; patch: RemoteLoadPatch } | { ok: false; error: string } {
     const parsed = parseRemoteLoadPatch(raw)
     if (!parsed.ok) return { ok: false, error: `Invalid load setting ${parsed.error}` }
-    const fitted = isBasalt(model) ? basaltLoadPatch(parsed.patch, remoteLoadView(current, model), model.name) : parsed
+    const fitted = isBasalt(model) ? basaltLoadPatch(parsed.patch, remoteLoadView(current, model), model.name, hasLookup(model.info?.architecture)) : parsed
     if (!fitted.ok) return fitted
     const patch = { ...fitted.patch }
     if (patch.draftFile !== undefined) {

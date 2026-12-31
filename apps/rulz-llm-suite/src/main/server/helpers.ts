@@ -4,7 +4,7 @@ import { sep } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { z } from 'zod'
 import { adapterBaseMatch, adapterChoices, clampScale } from '@shared/adapters'
-import { isBasalt } from '@shared/basalt'
+import { hasLookup, isBasalt } from '@shared/basalt'
 import { isCloudModelId, isLocalModel } from '@shared/cloud'
 import { draftFiles, fileName } from '@shared/draft'
 import { MAX_RULE_NAME, matchesModelPattern, type ModelNameRule } from '@shared/modelRules'
@@ -509,10 +509,17 @@ type RemoteLoadKey = (typeof REMOTE_LOAD_KEYS)[number]
 export type RemoteLoadView = Pick<LoadConfig, RemoteLoadKey>
 export type RemoteLoadPatch = Partial<Omit<RemoteLoadView, 'sampling'>> & { sampling?: Partial<ModelSampling> }
 
-/** A load config with a client's change applied; sampling is merged value by value. */
-export function applyRemoteLoadPatch(config: LoadConfig, patch: RemoteLoadPatch): LoadConfig {
+/**
+ * A load config with a client's change applied; sampling is merged value by value. `basalt`: the model runs on Basalt, where
+ * ngramSuffix (faster repeated text) is its prompt lookup, `basalt.suffixDraft`.
+ */
+export function applyRemoteLoadPatch(config: LoadConfig, patch: RemoteLoadPatch, basalt = false): LoadConfig {
   // A client that knows only cpuMoe means that setting: the automatic cache would hide it.
   const moeCache = patch.cpuMoe !== undefined && patch.moeCache === undefined ? { moeCache: false } : {}
+  if (basalt && patch.ngramSuffix !== undefined) {
+    const { ngramSuffix, ...rest } = patch
+    return { ...config, ...rest, ...moeCache, sampling: { ...config.sampling, ...patch.sampling }, basalt: { ...config.basalt, suffixDraft: ngramSuffix } }
+  }
   return { ...config, ...patch, ...moeCache, sampling: { ...config.sampling, ...patch.sampling } }
 }
 
@@ -527,14 +534,21 @@ export function parseRemoteLoadPatch(raw: unknown): { ok: true; patch: RemoteLoa
 
 /** The API's load settings that a Basalt model has too (basalt/launch.ts). The others are llama.cpp's. */
 const BASALT_LOAD_KEYS = new Set<string>(['contextLength', 'parallel', 'thinking', 'reasoningEffort', 'thinkingBudget', 'adapters', 'sampling'] satisfies RemoteLoadKey[])
+/** Faster repeated text, for a Basalt model that has prompt lookup (hasLookup). */
+const BASALT_LOOKUP_KEY: RemoteLoadKey = 'ngramSuffix'
 const isDry = (key: string): boolean => key.startsWith('dry')
 
 /**
  * A client's change for a Basalt model, without the settings only llama.cpp has. One that differs from `current` (what
  * the client was shown) is refused, because it would be saved and change nothing. The same value again asks for no change:
- * a form may send back all it was given.
+ * a form may send back all it was given. `lookup`: the model has Basalt's prompt lookup, which ngramSuffix turns on and off.
  */
-export function basaltLoadPatch(patch: RemoteLoadPatch, current: RemoteLoadView, name: string): { ok: true; patch: RemoteLoadPatch } | { ok: false; error: string } {
+export function basaltLoadPatch(
+  patch: RemoteLoadPatch,
+  current: RemoteLoadView,
+  name: string,
+  lookup = false
+): { ok: true; patch: RemoteLoadPatch } | { ok: false; error: string } {
   const changed: string[] = []
   const without = (values: object, shown: object, foreign: (key: string) => boolean, prefix = ''): object =>
     Object.fromEntries(
@@ -544,7 +558,7 @@ export function basaltLoadPatch(patch: RemoteLoadPatch, current: RemoteLoadView,
         return false
       })
     )
-  const out = without(patch, current, (key) => !BASALT_LOAD_KEYS.has(key)) as RemoteLoadPatch
+  const out = without(patch, current, (key) => !BASALT_LOAD_KEYS.has(key) && !(lookup && key === BASALT_LOOKUP_KEY)) as RemoteLoadPatch
   if (out.sampling) out.sampling = without(out.sampling, current.sampling, isDry, 'sampling.')
   if (!changed.length) return { ok: true, patch: out }
   const names = changed.length > 1 ? `${changed.slice(0, -1).join(', ')} and ${changed.at(-1)} do` : `${changed[0]} does`
@@ -554,10 +568,12 @@ export function basaltLoadPatch(patch: RemoteLoadPatch, current: RemoteLoadView,
   }
 }
 
-/** The part of a load config the API shows and accepts. */
+/** The part of a load config the API shows and accepts. A Basalt model's ngramSuffix is its prompt lookup. */
 export function remoteLoadView(config: LoadConfig, model: ModelEntry): RemoteLoadView {
   const view = Object.fromEntries(REMOTE_LOAD_KEYS.map((k) => [k, config[k]])) as RemoteLoadView
-  return { ...view, draftFile: draftFileToRemote(config.draftFile, model) }
+  // The saved switch, so that a form that sends back what it was shown changes nothing; it does nothing while drafting is off.
+  const ngramSuffix = isBasalt(model) ? hasLookup(model.info?.architecture) && config.basalt.suffixDraft : config.ngramSuffix
+  return { ...view, ngramSuffix, draftFile: draftFileToRemote(config.draftFile, model) }
 }
 
 /** Generation endpoints whose request bodies take sampling values. */

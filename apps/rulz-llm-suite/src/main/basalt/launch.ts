@@ -3,7 +3,7 @@
 // Options are named as in Basalt's data/flags.toml. `basalt serve` takes the server's own ([server]) and passes the
 // engine's ([engine]) on as typed; an option the model does not have, or a value out of range, stops the start, so this
 // file leaves out what cannot work and says so in the log.
-import { BASALT_ADAPTER_ARCHS, BASALT_DRAFTERS, basaltEffort, isBasalt, kvOf, type BasaltGpu } from '@shared/basalt'
+import { BASALT_ADAPTER_ARCHS, BASALT_DRAFTERS, basaltEffort, hasLookup, isBasalt, kvOf, type BasaltGpu } from '@shared/basalt'
 import { splitArgs } from '@shared/engineOptions'
 import type { LoadConfig, ModelEntry } from '@shared/types'
 import type { BasaltLaunch } from './runtime'
@@ -118,6 +118,9 @@ function checkExtraArgs(text: string): void {
 
 const finite = (v: number | null | undefined): v is number => typeof v === 'number' && Number.isFinite(v)
 
+/** The extra arguments name this option themselves (they come last, so theirs would count). */
+const extraHas = (text: string, flag: string): boolean => splitArgs(text).some((t) => t === `--${flag}` || t.startsWith(`--${flag}=`))
+
 /**
  * What a load passes to `basalt serve`, and the log lines about what was left out or changed. Throws a sentence for
  * settings that cannot work: a main card Basalt cannot run on, adapters it cannot load, refused extra arguments.
@@ -159,6 +162,13 @@ export function buildBasaltArgs({ launch, model, config, port, alias, contextLen
       else add('drafter', c.drafter)
     }
     if (finite(c.draftWindow)) add('spec', Math.min(32, Math.max(2, Math.round(c.draftWindow))))
+    // Faster repeated text is Basalt's prompt lookup, on unless --suffix-draft 0. A model without it has nothing to turn off.
+    if (!c.suffixDraft && hasLookup(arch)) {
+      const what = 'Faster repeated text'
+      if (extraHas(config.extraArgs, 'suffix-draft')) skip(what, 'the extra argument --suffix-draft decides')
+      else if (!has('suffix-draft')) skip(what, `Basalt ${launch.version ?? 'of this version'} cannot turn it off`)
+      else args.push('--suffix-draft', '0')
+    }
   }
 
   if (model.basalt?.vision) {

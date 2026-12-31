@@ -82,6 +82,11 @@ updates or deletes your own folder; "Set up" only adds the Python environment (`
 - `--image-remote-only` is always passed and cannot be changed: without it a request through the app's API server could read
   files and web pages of this PC. Pictures, videos and files come as `data:` URLs.
 - KV format "auto" is the 8-bit one Basalt recommends for the model (int8, or fp8).
+- Faster repeated text is Basalt's prompt lookup (`--suffix-draft`, on by default). Only turning it off is passed
+  (`--suffix-draft 0`), and only to the architectures that take the option (`BASALT_LOOKUP_ARCHS`, from `data/flags.toml`;
+  any other refuses it and the start fails). With `--spec 0` (drafter off) nothing drafts, so nothing is passed either. The
+  setting is `basalt.suffixDraft`; llama.cpp's `ngramSuffix` is never read for a Basalt model, and the API's `ngramSuffix`
+  is mapped onto `basalt.suffixDraft` (helpers.ts).
 - `--more-samplers on`, `--gbnf-grammar on` and `--fit-max-tokens` make it accept what llama-server accepts.
 - Progress comes from `/health`. A failed start is explained from Basalt's own `error:` lines.
 - Unloading kills the process tree: there is no shutdown request, and nothing has to be saved.
@@ -133,8 +138,8 @@ path to use instead.
 
 Basalt has no `/completion` and no `ignore_eos`, so the load-settings benchmark measures it through streamed
 `/v1/chat/completions` with thinking off. The prompt is cut to the wanted length by counting tokens, each request starts
-with another number so that nothing comes from the prompt cache, and a reply counts from 64 tokens on. Its three
-settings are KV format, draft window and context length. Its runs never feed the llama.cpp memory corrections.
+with another number so that nothing comes from the prompt cache, and a reply counts from 64 tokens on. Its four
+settings are KV format, draft window, faster repeated text (where the model has prompt lookup) and context length. Its runs never feed the llama.cpp memory corrections.
 
 ## 8. Not done
 

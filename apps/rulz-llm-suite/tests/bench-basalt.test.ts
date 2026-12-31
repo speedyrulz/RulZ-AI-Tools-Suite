@@ -374,6 +374,12 @@ describe('what can be varied', () => {
     const llama = comboConfig(base, { draft: 'off' })
     expect(llama.useDraft).toBe(false)
     expect(llama.basalt).toEqual(base.basalt)
+    // Faster repeated text is Basalt's prompt lookup for a Basalt model, and llama.cpp's ngram-suffix for the other.
+    const off = comboConfig(base, { ngramSuffix: false }, 'basalt')
+    expect([off.basalt.suffixDraft, off.ngramSuffix]).toEqual([false, base.ngramSuffix])
+    expect(comboConfig({ ...base, basalt: { ...base.basalt, suffixDraft: false } }, { ngramSuffix: true }, 'basalt').basalt.suffixDraft).toBe(true)
+    const llamaOn = comboConfig(base, { ngramSuffix: true })
+    expect([llamaOn.ngramSuffix, llamaOn.basalt.suffixDraft]).toEqual([true, true])
   })
 
   it('names the settings of each engine', () => {
@@ -404,6 +410,10 @@ describe('what can be varied', () => {
     const plain = basaltModel({ basalt: pack({ drafters: [], drafterBytes: 0 }) })
     expect(problem({ key: 'draft', values: [8] }, plain)).toBe('A draft window needs a drafter inside the pack, and this one has none.')
     expect(problem({ key: 'draft', values: ['off'] }, plain)).toBeNull()
+    expect(problem({ key: 'ngramSuffix', values: [false, true] })).toBeNull()
+    expect(problem({ key: 'ngramSuffix', values: [false, true] }, basaltModel({ info: { architecture: 'mistral5', hasChatTemplate: true } }))).toBe(
+      'This model has no faster repeated text (prompt lookup) in Basalt.'
+    )
     // A drafter that --drafter cannot name still drafts.
     expect(packCanDraft({ basalt: pack({ drafters: [] }) })).toBe(true)
     expect(problem({ key: 'kvFormat', values: ['int8'] }, llamaModel())).toBe('KV format is a setting of Basalt, and this model runs on llama.cpp. Vary the KV cache instead.')
@@ -549,7 +559,7 @@ describe('the page', () => {
 
   it('offers a Basalt model its own settings only', () => {
     const ctx = { gpus: [{ index: 0, name: 'A' }, { index: 1, name: 'B' }], builds: [{ dir: '', source: 'app' as const, ok: true }, { dir: 'x', source: 'previous' as const, ok: true }] }
-    expect(modelAxes(basaltModel(), DEFAULT_LOAD_CONFIG, [], ctx)).toEqual(['kvFormat', 'draft', 'contextLength'])
+    expect(modelAxes(basaltModel(), DEFAULT_LOAD_CONFIG, [], ctx)).toEqual(['kvFormat', 'draft', 'ngramSuffix', 'contextLength'])
     expect(modelAxes(basaltModel({ basalt: pack({ drafters: [], drafterBytes: 0 }), info: { architecture: 'glm5next', hasChatTemplate: true } }), null, [], ctx)).toEqual(['contextLength'])
     expect(modelAxes(llamaModel(), DEFAULT_LOAD_CONFIG, [], ctx)).toEqual(availableAxes({ moe: false, hasDraft: false, gpuCount: 2, buildCount: 2 }))
   })
@@ -585,6 +595,11 @@ describe('the page', () => {
     expect(basaltSummary(c, basaltModel())).toBe('GPU 1 · with GPU 0 · context 32768 · KV format nvfp4 · draft window 8 (DMTP)')
     expect(modelSummary(basaltModel(), { ...DEFAULT_LOAD_CONFIG, contextLength: null })).toBe('GPU auto · context auto · KV format int8 · draft window default')
     expect(basaltSummary({ ...c, basalt: { ...c.basalt, drafter: 'off' } }, basaltModel())).toBe('GPU 1 · with GPU 0 · context 32768 · KV format nvfp4 · no draft')
+    // Basalt has faster repeated text on: only turning it off is named, and only where it drafts.
+    expect(basaltSummary({ ...c, basalt: { ...c.basalt, suffixDraft: false } }, basaltModel())).toBe(
+      'GPU 1 · with GPU 0 · context 32768 · KV format nvfp4 · draft window 8 (DMTP) · no faster repeated text'
+    )
+    expect(basaltSummary({ ...c, basalt: { ...c.basalt, suffixDraft: false, drafter: 'off' } }, basaltModel())).toBe('GPU 1 · with GPU 0 · context 32768 · KV format nvfp4 · no draft')
     expect(basaltSummary(c, { info: null, basalt: pack({ drafters: [], drafterBytes: 0 }) })).toBe('GPU 1 · with GPU 0 · context 32768 · no draft')
     expect(modelSummary(llamaModel(), DEFAULT_LOAD_CONFIG)).toContain('GPU layers')
   })
