@@ -80,6 +80,7 @@ KEY_VARIABLES = ("CIVITAI_TOKEN", "HF_TOKEN", "HUGGING_FACE_HUB_TOKEN", "VAST_AP
 def env_for(root: Path) -> dict:
     root = Path(root).resolve()
     return {"RULZ_TRAINER_HOME": str(root / "home"), "RULZ_VAST_HOME": str(root / "vast"),
+            "RULZ_SALAD_HOME": str(root / "salad"),
             "RULZ_VAST_MACHINES_FILE": str(root / "vast" / "vast-machines.json"), "PYTHONUTF8": "1",
             "CUDA_VISIBLE_DEVICES": "-1", "HF_HUB_OFFLINE": "1",  # (4d: a backstop; the hub client is a fake anyway)
             # set and blank: the demo has no launcher to ask and no inbox to look in (Send to, job notes)
