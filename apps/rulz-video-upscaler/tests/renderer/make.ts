@@ -24,7 +24,7 @@ export const job = (more: Partial<Job> = {}): Job => ({
 })
 
 export const result = (more: Partial<Result> = {}): Result => ({
-  id: 'r1', name: 'clip_fullhd.mp4', kind: 'video', mode: 'upscale', speed: 'fast', size: 'fullhd', width: 1920, height: 1088, hdr: false, fps: 24, created: 0, seconds: 60,
+  id: 'r1', name: 'clip_fullhd.mp4', kind: 'video', mode: 'upscale', speed: 'fast', size: 'fullhd', width: 1920, height: 1088, hdr: false, faithful: true, fps: 24, created: 0, seconds: 60,
   files: [{ name: 'clip_fullhd.mp4', path: 'C:\\Videos\\clip_fullhd.mp4', url: 'upscaler://r1', exists: true }], before: { name: 'clip.mp4', url: 'upscaler://clip', exists: true }, spots: [], thumb: null, note: null, ...more
 })
 

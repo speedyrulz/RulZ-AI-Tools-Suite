@@ -556,7 +556,7 @@ export const CATALOG: CatalogApp[] = [
     longJob: true,
     notes: [
       'Scenery and slow things gain the most. Small faces that move fast are only enlarged, as the model gets them wrong.',
-      'Tested on an RTX 4060 Ti with 16 GB. About 45 GB of main memory were in use during a render.',
+      'Tested on one clip, at Full HD, on an RTX 4060 Ti with 16 GB. About 45 GB of main memory were in use. 2K, HDR, still pictures and PCs with 32 GB or less were not tried yet.',
       'The app itself is small. The engine is set up from inside it: about 10 GB for WanGP and its Python, in a folder you pick.',
       'About 43 GB of models are downloaded at the first render, only after you agreed to their license in the app. The first HDR render downloads 1.3 GB more.',
       'You already have WanGP? Pick its folder in the app: it installs and updates nothing there, and finds the models you have.',

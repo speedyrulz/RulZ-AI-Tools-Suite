@@ -198,6 +198,8 @@ class Job:
         self.picture = None  # the source, when it is a picture
         self.notes = []  # sentences for the person, shown with the result
         self.kept = []  # how much of every finished picture is the clip's own
+        self.kept_in = {}  # the same inside each box, by its id: (its name, shares)
+        self.all_there = False  # nothing has to be rendered, only put together
         if self.spec["mode"] == "objects" and not self.spec["boxes"]:
             raise UserError("Nothing to refine yet: draw a box around a face or an object first.")
         can_write(self.spec["output"])
@@ -376,20 +378,45 @@ class Job:
     def _together(self, clip, room, refined, target):
         """Lay the boxes over the picture, and keep the clip where the model lost it. -> a file without sound"""
         base = media.probe(room) if room else clip
-        self.progress.step(clip.frames * 0.5, stage="Putting it together", detail="", part=None)
+        self.progress.step(self._last_step(clip), stage="Putting it together", detail="", part=None)
         places = [(recipes.thing_boxes(clip.width, clip.height, clip.frames, box), media.probe(part)) for box, part in refined]
 
         def on_frame(index):
             self.check()
-            self.progress.at(index / clip.frames)
-        return areas.paste_back(clip, base, places, target, on_frame, self.kept.append if self.spec["faithful"] else None)
+            self.progress.at(index / clip.frames, making=self.all_there)
+
+        def on_kept(index, kept):
+            self._count_kept(kept, clip.width, clip.height, [(box, areas.box_at(place, index)) for (box, _), (place, _) in zip(refined, places)])
+        return areas.paste_back(clip, base, places, target, on_frame, on_kept if self.spec["faithful"] else None)
+
+    def _last_step(self, clip):
+        """Its weight: it goes by the size of the result, and comparing with the clip takes longer than laying boxes."""
+        width, height = (clip.width, clip.height) if self.spec["mode"] == "objects" else recipes.made_size(clip.width, clip.height, self.spec["size"])
+        return clip.frames * (0.75 if self.spec["faithful"] else 0.5) * max(width * height / (1920 * 1088), 1)
+
+    def _count_kept(self, kept, width, height, places):
+        """kept: where one finished picture is the clip's, 0 to 1 on a small grid. width, height: of the clip. places: (box, its
+        rectangle in the clip's pixels)."""
+        self.kept.append(float(kept.mean()))
+        rows, columns = kept.shape
+        for box, (x, y, w, h) in places:
+            top, left = int(y * rows / height), int(x * columns / width)
+            inside = kept[top:max(round((y + h) * rows / height), top + 1), left:max(round((x + w) * columns / width), left + 1)]
+            self.kept_in.setdefault(box["id"], (box["name"], []))[1].append(float(inside.mean()))
 
     def _tell_kept(self):
         """Where the model lost the clip, and the clip was kept."""
         share = sum(self.kept) / len(self.kept) if self.kept else 0
-        if share >= 0.01:
-            yours = "your video" if self.picture is None else "your picture"
-            self._tell(f"In about {share:.0%} of the image the model did not match {yours}, so {yours} was kept there.")
+        if share < 0.0005:
+            return
+        yours, switch = ("your video", "Stay true to the clip") if self.picture is None else ("your picture", "Stay true to the picture")
+        self._tell(f"In {'about ' + format(share, '.0%') if share >= 0.01 else 'less than 1%'} of the image the model did not match {yours}, so {yours} was kept there.")
+        inside = [(name, sum(shares) / len(shares)) for name, shares in self.kept_in.values()]
+        lost = [f"{name} about {part:.0%}" for name, part in inside if part >= 0.3]
+        if lost:
+            self._tell(f"Inside your boxes: {', '.join(lost)}.")
+        if lost or share >= 0.1:
+            self._tell(f"To see all that the model made, switch {switch} off and press Start again: that needs no new render.")
 
     # ---- a video ----
 
@@ -501,8 +528,9 @@ class Job:
         weight = source.frames * 0.3 + joined * 0.3
         for index, plan in plans.items():
             weight += sum(self._weight(kind, clips[index]) for kind, key, _ in plan if not self.work.part(key).is_file())
-            weight += clips[index].frames * 0.5 if self.spec["faithful"] or any(box for _, _, box in plan) else 0
+            weight += self._last_step(clips[index]) if self.spec["faithful"] or any(box for _, _, box in plan) else 0
         self.progress.total = weight
+        self.all_there = all(self.work.part(key).is_file() for plan in plans.values() for _, key, _ in plan)
 
     def _cut(self, source, wanted, files, pad):
         self.progress.step(source.frames * 0.3, stage="Preparing the video", detail="", part=None)
@@ -560,9 +588,10 @@ class Job:
             layer.lay(out, recipes.thing_boxes(width, height, 1, box), 0, media.read_image(part))
         out = out.round().clip(0, 255).astype(np.uint8)
         if spec["faithful"]:
-            out, share = faithful.picture(out, picture)
-            self.kept.append(share)
+            out, kept = faithful.picture(out, picture)
+            self._count_kept(kept, width, height, [(box, recipes.thing_boxes(width, height, 1, box)) for box, _ in refined])
             self._tell_kept()
+        self.check()
         saved = media.save_image(out, self._free(Path(spec["output"]), self._name(), ".png"))
         return {"files": [saved], "before": spec["source"], "kind": "image", "width": out.shape[1], "height": out.shape[0], "hdr": False,
                 "playable": True, "spots": [recipes.spots(width, height, 1, box) for box in boxes], "note": " ".join(self.notes) or None}

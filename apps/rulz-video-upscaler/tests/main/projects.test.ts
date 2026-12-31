@@ -99,7 +99,7 @@ describe('kept projects', () => {
     await new Projects(path).save(project)
     const again = new Projects(path)
     expect(await again.open(info(), none)).toEqual({ info: info(), project })
-    expect((await again.open(info({ stamp: 'b' }), none)).project).toEqual({ stamp: 'b', clock, mode: 'objects', speed: 'fast', size: '2k', how: 'one', faithful: false, cuts: null, skipped: [], boxes: [] })
+    expect((await again.open(info({ stamp: 'b' }), none)).project).toEqual({ stamp: 'b', clock, mode: 'objects', speed: 'fast', size: '2k', how: 'one', faithful: true, cuts: null, skipped: [], boxes: [] })
   })
 
   it('are the last 200', async () => {

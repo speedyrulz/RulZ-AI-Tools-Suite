@@ -72,6 +72,15 @@ describe('staying true to the clip', () => {
   })
 })
 
+describe('two results of one clip', () => {
+  it('can be told apart when one is as the model drew it', async () => {
+    await open(app({ results: [result({ id: 'r2', faithful: false }), result()] }))
+    await act(async () => store.go('results'))
+    const facts = root.querySelectorAll('.vu-card').map((card) => card.querySelector('.vu-card__facts')!.textContent)
+    expect(facts).toEqual(['Upscale, 1920 x 1088, as the model drew it', 'Upscale, 1920 x 1088'])
+  })
+})
+
 describe('the shots', () => {
   it('say when the cuts could not be looked for', async () => {
     await open(app({ source: source({ project: project({ cuts: null }) }) }))

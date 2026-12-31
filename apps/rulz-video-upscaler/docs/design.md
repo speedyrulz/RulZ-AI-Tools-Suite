@@ -74,8 +74,9 @@ stores what the person set up.
   Shots can be left out, or saved as separate files.
 - **Pictures**: a still picture works the same way and comes out as a PNG.
 - **Stay true to the clip** (on by default, `refine/faithful.py`): the last step of every render except HDR. First the coarse
-  picture of the source, everything it can hold at its own size, takes the place of the coarse picture of the render, so only fine
-  detail is the model's. Then both are compared at a small size, by structure and by level in LAB: where they differ, the enlarged
+  picture of the source, at its own size or at half the finished size when it is larger than that, takes the place of the coarse
+  picture of the render, so only fine detail is the model's. Grain is left out of it: what differs no more than in the calmest
+  places of a picture. Then both are compared at a small size, by structure and by level in LAB: where they differ, the enlarged
   source is shown. The places grow by one frame and fade over three, never across a cut. The step reads the finished parts, so
   switching it needs no new render.
 - **Compare**: before and after with a wipe line or side by side, zoom, one timeline.

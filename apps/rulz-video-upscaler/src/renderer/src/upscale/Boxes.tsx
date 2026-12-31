@@ -114,7 +114,7 @@ function BoxEditor(props: { store: Store; box: Box; source: OpenSource; project:
       <Slider label="Size of the box" value={box.size} min={MIN_BOX} max={maxBox(source.info)} step={0.01} text={`${Math.round(box.size * 100)} %`} onChange={(size) => store.patchBox(box.id, { size })} />
       <Slider
         label="Keep to the video" value={box.trust} min={0.4} max={1} step={0.05} text={trustText(box.trust)} ends={['Freer', 'Closer']}
-        hint={project.faithful && box.trust < 0.975
+        hint={project.faithful && (box.trust < 0.975 || box.photo)
           ? `Stay true to the ${source.info.kind === 'image' ? 'picture' : 'clip'} is on and takes back what changes much. Switch it off above to see all of it.`
           : 'Leave it at Closer. Go down only when the result keeps something you do not want.'}
         onChange={(trust) => store.patchBox(box.id, { trust: Math.round(trust * 100) / 100 })}

@@ -264,6 +264,17 @@ describe('a render', () => {
     expect((await none.call('openDropped', clip(none.root))).message).toMatch(/Open the Engine page and install it/)
   })
 
+  it('is marked when it was not kept true to the clip', async () => {
+    const a = await startApp()
+    await opened(a)
+    for (const faithful of [true, false]) {
+      await a.call('saveProject', { ...source(a).project, faithful })
+      expect(await a.call('start')).toEqual({ ok: true, value: null })
+      await over(a)
+    }
+    expect(a.state().results.map((r: { faithful: boolean }) => r.faithful)).toEqual([false, true])
+  })
+
   it('shows its progress and ends as a result', async () => {
     const a = await startApp()
     const path = await opened(a)

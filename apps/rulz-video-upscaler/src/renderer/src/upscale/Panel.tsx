@@ -57,12 +57,12 @@ export function Panel(props: { store: Store; s: State; app: AppState; source: Op
           </section>
         )}
         {usesFaithful(project.mode) && (
-          <section className="vu-section" aria-label="Stay true to the clip">
+          <section className="vu-section">
             <Switch
               label={info.kind === 'image' ? 'Stay true to the picture' : 'Stay true to the clip'}
               hint={project.faithful
                 ? `Where the model changes what ${info.kind === 'image' ? 'the picture shows, such as a small face' : 'the clip shows, such as a fast-moving face'}, yours is kept.`
-                : 'Everything is shown as the model draws it. Faces and fast movement can change.'}
+                : `Everything is shown as the model draws it. Faces and ${info.kind === 'image' ? 'other small things' : 'fast movement'} can change.`}
               on={project.faithful} onChange={(faithful) => store.choose({ faithful })}
             />
           </section>

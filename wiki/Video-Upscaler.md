@@ -5,7 +5,7 @@ press Start, then compare before and after. Nothing is uploaded: the work is don
 
 **What to expect:** it was tested with real renders on one clip and one card, an RTX 4060 Ti with 16 GB. Scenery and things that
 move slowly gained real detail. Small faces that move fast did not: the model redraws them wrong, so the app keeps your clip there
-and they are only enlarged. HDR and 2K were not tried on a card yet.
+and they are only enlarged. HDR, 2K and still pictures were not tried on a card yet.
 
 ![A clip with a box around a subject, the choices beside it and the shots below](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/catalog/rulz-video-upscaler/screenshots/01-upscale.png)
 
@@ -54,10 +54,11 @@ and they are only enlarged. HDR and 2K were not tried on a card yet.
 - **HDR (experimental):** turns a normal video into HDR10. It always takes the whole video, 17 to 2993 frames, without boxes
   and shots.
 - **Fast or Full:** Fast starts from your clip and does the last 3 of the model's 8 steps, so it stays closest to what is
-  there. Full does all 8 steps, redraws more and takes 2 to 3 times as long.
+  there. Full does all 8 steps, redraws more and takes 2 to 3 times as long. Boxes always get all 8 steps.
 - **Stay true to the clip:** on from the start. The larger shapes, the light and the colours always come from your clip, and
-  where the model's picture does not match it, such as a small face that moves fast, your clip is shown there, enlarged. Switch it
-  off when a box is meant to change something. Switching needs no new render.
+  where the model's picture does not match it, such as a small face that moves fast, your clip is shown there, enlarged. The app says
+  how much that was. Switching it off needs no new render: try that when a box is meant to change something, or when your clip
+  is strongly compressed, or large but soft.
 - **Compare:** before and after with a wipe line or side by side, with zoom and one timeline for both.
 - **Pictures** work the same way and come out as a PNG.
 
@@ -76,6 +77,7 @@ A box is cut out of the picture, enlarged, refined on its own and laid back with
 - **Size:** keep the box snug around its subject. It always has the shape 16:9.
 - **Follows it:** place the box on a few frames and it glides between them.
 - **How closely it keeps to the video:** lower follows your words and photo more, and can also change a face more.
+  Switch off **Stay true to the clip** to see such changes.
 
 </details>
 

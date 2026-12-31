@@ -42,7 +42,7 @@ export async function makeFakeApi(): Promise<Api> {
     { name: 'Shot 2: Shop sign', width: 0.3, points: [[0.42, 0.727, 0.29], [0.75, 0.727, 0.29]] as [number, number, number][] }
   ]
   const result = (n: number, patch: Partial<Result> = {}): Result => ({
-    id: `r${n}`, name: `harbor-and-shop_fullhd${n > 1 ? `_${n}` : ''}.mp4`, kind: 'video', mode: 'upscale', speed: 'fast', size: 'fullhd', width: 1920, height: 1088, hdr: false, fps: DEMO.fps,
+    id: `r${n}`, name: `harbor-and-shop_fullhd${n > 1 ? `_${n}` : ''}.mp4`, kind: 'video', mode: 'upscale', speed: 'fast', size: 'fullhd', width: 1920, height: 1088, hdr: false, faithful: true, fps: DEMO.fps,
     created: Date.UTC(2026, 11, 30, 14, 5) - n * 7_300_000, seconds: 318 + n * 95, files: [{ name: `harbor-and-shop_fullhd${n > 1 ? `_${n}` : ''}.mp4`, path: 'C:\\Videos\\RulZ Video Upscaler\\a.mp4', url: after, exists: true }],
     before: { name: video.name, url: before, exists: true }, spots, thumb: picture([20, 80, 125][n % 3] ?? 80, 480, false), note: null, ...patch
   })

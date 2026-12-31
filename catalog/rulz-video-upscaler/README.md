@@ -6,7 +6,7 @@ family.
 
 **What to expect:** it was tested with real renders on one clip and one card, an RTX 4060 Ti with 16 GB. Scenery and things that
 move slowly gained real detail. Small faces that move fast did not: the model redraws them wrong, so the app keeps your clip there
-and they are only enlarged. HDR and 2K were not tried on a card yet.
+and they are only enlarged. HDR, 2K and still pictures were not tried on a card yet.
 
 **[Download](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/releases)** (or install it from the [RulZ AI Tools Suite](https://github.com/speedyrulz/RulZ-AI-Tools-Suite) launcher, under **Video**) · **[Wiki](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Video-Upscaler)**
 
@@ -82,7 +82,8 @@ You can also name one more folder with models. The app only reads it.
 A file that is bigger than that comes out smaller, and the app says so before you start. Refine objects keeps the size it has.
 
 - **Fast** starts from your clip and does the last 3 of the model's 8 steps, so it stays closest to what is there.
-- **Full** does all 8 steps and redraws more. It takes 2 to 3 times as long.
+- **Full** does all 8 steps and redraws more. It takes 2 to 3 times as long. Boxes always get all 8 steps, so with several
+  boxes Fast saves less.
 
 On the RTX 4060 Ti, 78 frames from 854 x 480 to Full HD with one box took about 20 minutes with Full.
 
@@ -93,10 +94,16 @@ another face. This switch is on from the start and takes care of that:
 
 - The larger shapes, the light and the colours always come from your clip. The model only adds fine detail.
 - Where its picture does not match your clip, your clip is shown, enlarged. The change is soft, so there is no border to see.
-- After the render the app says how much of the image was kept this way.
+- After the render the app says how much of the image was kept this way, and which boxes that touched.
 
-It adds a fraction of a second per frame, and you can switch it and press Start again without a new render. Switch it off
-when a box is meant to change something, for example with your words or a photo. It does not count for HDR.
+You can switch it and press Start again: that needs no new render, only a fraction of a second per frame, more for 4K files. Try
+it switched off in these cases:
+
+- **A box is meant to change something**, for example with your words or a photo.
+- **Your clip is strongly compressed.** Its blocks can come back with it. Film grain does not.
+- **Your clip is large but soft**, such as an old tape saved as 1080p. More of the model's detail stays then.
+
+It is on again for the next clip, and it does not count for HDR.
 
 ### Boxes
 
@@ -107,7 +114,8 @@ with a soft edge.
   what is inside the box.
 - **Size:** from 5% of the picture's width to all of it. A box always has the shape 16:9. Keep it snug around the subject.
 - **Follows it:** place the box on a few frames and it glides between them, so it stays on a subject that moves.
-- **How closely it keeps to the video:** lower follows your words and photo more, and can also change a face more.
+- **How closely it keeps to the video:** lower follows your words and photo more, and can also change a face more. To see
+  such changes, switch off [Stay true to the clip](#stay-true-to-the-clip).
 
 ### Shots
 

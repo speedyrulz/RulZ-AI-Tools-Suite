@@ -143,6 +143,8 @@ export interface Result {
   width: number
   height: number
   hdr: boolean
+  /** false: as the model drew it, without keeping the source where the two do not match. */
+  faithful: boolean
   /** Frames a second. null: not known, or a picture. */
   fps: number | null
   created: number

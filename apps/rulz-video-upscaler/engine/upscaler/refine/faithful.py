@@ -4,7 +4,8 @@ The model redraws. On calm things that adds detail, but where something moves fa
 no setting of it prevents that. So its picture is only taken as far as the clip agrees:
 
 - the coarse picture comes from the clip everywhere (that also takes the model's pulsing out),
-- the fine detail comes from the model, and where the two do not show the same, from the clip as well.
+- the fine detail comes from the model, and where the two do not show the same, from the clip as well,
+- the clip's own grain is no picture: it is neither compared nor given back.
 
 Only the frames next to each other in time are looked at, so a film of any length needs little memory."""
 from collections import deque
@@ -16,6 +17,7 @@ FINEST = 2           # the clip is asked about nothing finer than this many pixe
 CELL = 4             # the places are kept on a grid of this many pixels of the coarse picture
 GRAIN, AROUND = 1.2, 6.0  # blur before the two are compared, and the size of what is compared, in pixels of a picture with 480 lines
 AGREES, BROKEN = 0.12, 0.35  # how far apart they may be: up to the first the model is kept, from the second on the clip
+GRAINY, CALM = 2.5, 5  # blur (480 lines) that leaves only what is as small as grain, and the calmest part of a picture in %: what differs there is grain
 REACH, FADE = 1, 3   # frames: a broken place counts for its neighbours too, and comes and goes over this many
 WEIGHTS = np.exp(-0.5 * np.arange(-FADE, FADE + 1) ** 2).astype(np.float32)
 WEIGHTS /= WEIGHTS.sum()
@@ -35,8 +37,8 @@ def difference(made, clip):
     """How far two pictures of one size are apart, for every pixel: 0 is the same, 1 has nothing in common. Both are blurred
     alike first, so sharper or cleaner is no difference, and neither is a little more contrast."""
     scale = min(clip.shape[:2]) / 480
-    a, b = (_blur(cv2.cvtColor(picture, cv2.COLOR_BGR2LAB).astype(np.float32), GRAIN * scale) for picture in (made, clip))
-    size = AROUND * scale
+    grain, size = max(GRAIN * scale, 0.6), max(AROUND * scale, 2.0)  # in a very small picture still more than single pixels
+    a, b = (_blur(cv2.cvtColor(picture, cv2.COLOR_BGR2LAB).astype(np.float32), grain) for picture in (made, clip))
     mean_a, mean_b = _blur(a, size), _blur(b, size)
     spread_a, spread_b = _blur(a * a, size) - mean_a ** 2, _blur(b * b, size) - mean_b ** 2
     shared = _blur(a * b, size) - mean_a * mean_b
@@ -48,6 +50,10 @@ def difference(made, clip):
 
 def broken_places(made, clip):
     """0 to 1 on a small grid: where the finished picture does not show what the clip shows, with a margin around it."""
+    share = 480 / min(clip.shape[:2])
+    if share < 1:  # more lines show nothing more here and only take time
+        size = round(clip.shape[1] * share), round(clip.shape[0] * share)
+        made, clip = _fit(made, size), _fit(clip, size)
     height, width = clip.shape[:2]
     apart = cv2.resize(difference(made, clip), (max(width // CELL, 1), max(height // CELL, 1)), interpolation=cv2.INTER_AREA)
     share = np.clip((apart - AGREES) / (BROKEN - AGREES), 0, 1)
@@ -60,7 +66,16 @@ def broken_places(made, clip):
 def _fit(picture, size):
     if (picture.shape[1], picture.shape[0]) == size:
         return picture
-    return cv2.resize(picture, size, interpolation=cv2.INTER_AREA if size[0] < picture.shape[1] else cv2.INTER_LANCZOS4)
+    smaller = size[0] < picture.shape[1] or size[1] < picture.shape[0]
+    return cv2.resize(picture, size, interpolation=cv2.INTER_AREA if smaller else cv2.INTER_LANCZOS4)
+
+
+def _strength(fine):
+    """How strong fine differences are around every place, on a grid of at most 480 lines."""
+    energy, share = (fine * fine).sum(axis=2), 480 / min(fine.shape[:2])
+    if share < 1:
+        energy = cv2.resize(energy, (round(fine.shape[1] * share), round(fine.shape[0] * share)), interpolation=cv2.INTER_AREA)
+    return _blur(energy, max(AROUND / max(share, 1), 0.6))
 
 
 class Frame:
@@ -69,20 +84,37 @@ class Frame:
     def __init__(self, made, clip):
         self.made, self.clip = made, clip
         self.coarse = coarse_size(clip.shape[1], clip.shape[0], made.shape[1], made.shape[0])
-        small, there = _fit(clip, self.coarse), cv2.resize(made, self.coarse, interpolation=cv2.INTER_AREA)
-        self.missing = small.astype(np.float32) - there.astype(np.float32)
-        self.broken = broken_places(there.round().clip(0, 255).astype(np.uint8), small)
+        small = _fit(clip, self.coarse).astype(np.float32)
+        if clip.shape[1] <= made.shape[1]:  # made small on the clip's own way, in the same two steps, or it would stay the sharper one
+            made = cv2.resize(made, (clip.shape[1], clip.shape[0]), interpolation=cv2.INTER_AREA)
+        there = _fit(made, self.coarse).astype(np.float32)
+        self.missing = self._without_grain(small - there, small)
+        self.broken = broken_places(*(part.round().clip(0, 255).astype(np.uint8) for part in (there, there + self.missing)))
+
+    def _without_grain(self, missing, small):
+        """What differs no more than in the calmest places is the clip's grain. When only boxes were redrawn, the calmest places
+        do not differ at all, and the boxes get the grain back that the picture around them has."""
+        sigma = max(GRAINY * min(self.coarse) / 480, 0.6)
+        fine = missing - _blur(missing, sigma)
+        here, clips = _strength(fine), _strength(small - _blur(small, sigma))
+        lit = cv2.resize(small.max(axis=2), here.shape[::-1], interpolation=cv2.INTER_AREA) > 20  # black bars have no grain to measure
+        grain = min(np.percentile(part[lit], CALM) for part in (here, clips)) if lit.any() else 0.0
+        if grain <= 0:
+            return missing
+        share = np.clip(2.5 * grain / np.maximum(here, 1e-3), 0, 1)
+        return missing - fine * cv2.resize(share, self.coarse, interpolation=cv2.INTER_LINEAR)[..., None]
 
     def mended(self, broken):
+        """-> (the picture, where it is the clip's: the small grid that was given)"""
         size = (self.made.shape[1], self.made.shape[0])
         kept = cv2.resize(broken, size, interpolation=cv2.INTER_LINEAR)[..., None]
         out = self.made + cv2.resize(self.missing, size, interpolation=cv2.INTER_CUBIC)
         out += (_fit(self.clip, size).astype(np.float32) - out) * kept
-        return out.round().clip(0, 255).astype(np.uint8), float(broken.mean())
+        return out.round().clip(0, 255).astype(np.uint8), broken
 
 
 def picture(made, clip):
-    """-> (the picture, the share of it that is the clip's)"""
+    """-> (the picture, where it is the clip's, 0 to 1 on a small grid)"""
     frame = Frame(made, clip)
     return frame.mended(frame.broken)
 

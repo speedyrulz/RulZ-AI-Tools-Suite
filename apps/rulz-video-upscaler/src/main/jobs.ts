@@ -223,6 +223,7 @@ export class Jobs {
           width: isNumber(given.width) ? given.width : 0,
           height: isNumber(given.height) ? given.height : 0,
           hdr: given.hdr === true,
+          faithful: project.faithful || project.mode === 'hdr',
           fps: kind === 'video' ? info.fps : null,
           created: Date.now(),
           seconds: Math.round(now.elapsed ?? 0),

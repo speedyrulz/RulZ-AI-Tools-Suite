@@ -125,14 +125,14 @@ def _laid(clip, base, refined):
 def paste_back(clip, base, refined, target, on_frame=lambda index: None, on_kept=None):
     """clip: what the boxes were cut from. base: the clip itself, or a finished version of it at any size.
     refined: [(box in the clip's pixels, refined area clip)]. on_kept: stay true to the clip (faithful.py), and tell for
-    every frame how much of it is the clip's. -> the finished clip, without sound, at the base's size."""
+    every frame where it is the clip's. -> the finished clip, without sound, at the base's size."""
     laid, own = _laid(clip, base, refined), _held(media.frames_of(clip))
     try:
         with media.Writer(target, base.width, base.height, clip.fps) as writer:
-            for index, (frame, share) in enumerate(faithful.film(zip(laid, own)) if on_kept else ((frame, 0.0) for frame in laid)):
+            for index, (frame, kept) in enumerate(faithful.film(zip(laid, own)) if on_kept else ((frame, None) for frame in laid)):
                 writer.write(frame)
                 if on_kept:
-                    on_kept(share)
+                    on_kept(index, kept)
                 on_frame(index + 1)
     finally:
         laid.close()

@@ -6,7 +6,8 @@ import { MODE_NAMES } from '../lib/jobtext'
 import type { State, Store } from '../store'
 import { Compare } from './Compare'
 
-export const resultFacts = (r: Result): string => `${MODE_NAMES[r.mode]}, ${sizeText(r)}${r.mode === 'upscale' && r.speed === 'full' ? ', Full' : ''}`
+export const resultFacts = (r: Result): string =>
+  `${MODE_NAMES[r.mode]}, ${sizeText(r)}${r.mode === 'upscale' && r.speed === 'full' ? ', Full' : ''}${r.faithful ? '' : ', as the model drew it'}`
 
 function Card(props: { store: Store; result: Result }): React.JSX.Element {
   const { store, result: r } = props

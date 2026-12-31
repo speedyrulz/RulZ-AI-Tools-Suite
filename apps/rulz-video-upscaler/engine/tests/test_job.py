@@ -240,7 +240,21 @@ def test_the_clip_is_kept_where_the_model_broke_it(bench, video):
     assert len(after) == 60 and (true["width"], true["height"]) == (free["width"], free["height"])
     for index in (0, 10, 29, 30, 59):  # nothing of the shot beside it either
         assert np.abs(media.resize(after[index], 640, 360).astype(int) - before[index]).mean() < 4
-    assert re.fullmatch(r"In about \d+% of the image the model did not match your video, so your video was kept there\.", true["note"])
+    assert re.fullmatch(r"In about \d+% of the image the model did not match your video, so your video was kept there\. Inside your boxes: Face about \d\d%\. "
+                        r"To see all that the model made, switch Stay true to the clip off and press Start again: that needs no new render\.", true["note"])
+
+
+def test_a_small_box_that_was_given_back_is_told(bench, video):
+    """It is less than a hundredth of the image, but all that the person waited for."""
+    bench.model.change = white
+    source = video((30,), width=640, height=360)
+    boxes = [dict(box("Sign", {"0": [320, 200]}), size=0.05), dict(box("", {"0": [100, 200]}), id="other", size=0.05)]
+    note = bench.done(source, mode="objects", boxes=boxes, faithful=True)["note"]
+    assert re.match(r"In about \d% of the image the model did not match your video, so your video was kept there\. Inside your boxes: Sign about \d+%, Box 2 about \d+%\. To see", note)
+    made = []
+    bench.model.change = lambda frame, how: made.append(1) or (white(frame, how) if len(made) <= 12 else frame)  # only at the start
+    note = bench.done(video((30,), name="b.mp4", width=1280, height=720), mode="objects", boxes=boxes[:1], faithful=True)["note"]
+    assert note.startswith("In less than 1% of the image the model did not match your video, so your video was kept there. Inside your boxes: Sign about ")
 
 
 def test_staying_true_leaves_a_good_render_alone(bench, video):
@@ -260,6 +274,7 @@ def test_a_picture_stays_true_too(bench, tmp_path):
     bench.model.change = lambda frame, how: np.full_like(frame, 255)
     assert media.read_image(bench.done(source)["files"][0]).min() > 250
     result = bench.done(source, faithful=True)
+    assert "Stay true to the picture" in result["note"]
     assert number_of(media.read_image(result["files"][0])) == 77 and "your picture" in result["note"] and len(bench.model.jobs) == 1
 
 

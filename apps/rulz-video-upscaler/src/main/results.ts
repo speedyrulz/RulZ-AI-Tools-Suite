@@ -19,6 +19,7 @@ export interface KeptResult {
   width: number
   height: number
   hdr: boolean
+  faithful: boolean
   fps: number | null
   created: number
   seconds: number
@@ -62,6 +63,7 @@ function cleanResult(v: unknown): KeptResult[] {
       width: number(v.width),
       height: number(v.height),
       hdr: v.hdr === true,
+      faithful: v.faithful !== false,
       fps: isNumber(v.fps) && v.fps > 0 ? v.fps : null,
       created: number(v.created),
       seconds: number(v.seconds),

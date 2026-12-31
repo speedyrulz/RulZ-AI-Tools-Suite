@@ -115,10 +115,10 @@ export class Projects {
   save(project: Project): Promise<void> {
     // The address of a photo only counts until the app is closed.
     const boxes = project.boxes.map((b) => ({ ...b, photo: b.photo && { id: b.photo.id, name: b.photo.name } }))
-    const { mode, speed, size, how, faithful } = project
+    const { mode, speed, size, how } = project  // staying true to the clip starts on for every file
     this.saved = {
       projects: [...this.saved.projects.filter((p) => p.stamp !== project.stamp), { ...project, boxes }].slice(-KEEP),
-      last: { mode, speed, size, how, faithful }
+      last: { mode, speed, size, how }
     }
     return this.file.write(this.saved)
   }
