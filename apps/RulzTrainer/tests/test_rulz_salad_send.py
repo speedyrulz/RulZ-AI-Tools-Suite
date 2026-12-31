@@ -329,6 +329,15 @@ def test_an_order_that_is_refused_leaves_nothing(w):
     assert e.value.definite and w.mgr.sends() == [] and w.market.rentals() == [] and not w.cloud.groups
 
 
+def test_a_run_whose_files_windows_cannot_store_orders_nothing(w):
+    """Its files could not come here, and the disk goes with the machine."""
+    for name in ("my:run", "what?", 'a"b', "a<b", "a|b", "a*b", "aux", "LPT1.x"):
+        with pytest.raises(SendError, match="Windows"):
+            w.mgr.create(name, w.config(), w.root, rent={"offer": ORDER})
+    assert w.mgr.sends() == [] and w.market.rentals() == [] and not w.cloud.groups
+    w.mgr.create("My run é (2)", w.config(), w.root, rent={"offer": ORDER})
+
+
 def test_a_run_gets_a_machine_of_its_own(w):
     w.training()
     with pytest.raises(SendError, match="machine of its own"):

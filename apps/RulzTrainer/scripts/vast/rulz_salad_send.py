@@ -164,6 +164,15 @@ class SaladSends(SendManager):
 
     # -------- what the user asks for
 
+    def preview(self, config: dict, root, gpus: int = 1, links: dict | None = None, drive: bool = True):
+        """A run whose files Windows cannot store under its name is not sent: they would be lost with the machine."""
+        plan = super().preview(config, root, gpus, links, drive)
+        job = str(config.get("job_name") or "")
+        if set(job) & set('<>:"|?*') or job and not remote.windows_safe_part(job):
+            reason = "Windows cannot store files under this name, so its files could not come to your PC. Rename the run"
+            plan.blockers.append({"key": "job_name", "path": job, "reason": reason})
+        return plan
+
     def create(self, job: str, config: dict, root, *, rent: dict | None = None, instance=None, **kwargs) -> dict:
         """Save a send, order its machine (rent: {"offer": the order, as SaladMarket.rent takes it}) and begin."""
         if instance is not None or set(rent or {}) != {"offer"} or set(kwargs) - {"choices", "press", "links"}:
