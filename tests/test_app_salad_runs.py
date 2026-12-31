@@ -554,3 +554,16 @@ def test_the_classic_table_names_its_cloud(a):
     (rec,) = [r for r in history.list_runs() if r["job"] == "t1"]
     (row,) = webui.history_rows([rec])
     assert row["where"] == "SaladCloud · RTX 3090 (24 GB)"
+
+
+def test_a_stop_from_the_page_whose_answer_was_lost_with_the_machine_is_a_stop(m):
+    sid = m.w.trained()
+    key, iid = m.w.mgr.run_of(m.w.raw(sid))["key"], m.w.rental()["id"]
+    path, sure = f"/runs/fleet:{key}/fleet/stop", {"confirm": True, "job": "t1", "instance": iid}
+    m.post(path, {**sure, "confirm": False}, status=409)
+    assert not m.w.fleet.load_run(key).get("stop_asked")
+    m.w.m.down = True
+    m.post(path, sure, status=202)
+    m.w.lose()
+    view = m.w.run_out(sid)
+    assert view["state"] == "failed" and "stopped" in view["error"] and not (m.w.boxes.get("i2") and m.w.boxes["i2"].jobs)
