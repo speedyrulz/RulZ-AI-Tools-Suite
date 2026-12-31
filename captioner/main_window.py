@@ -363,15 +363,14 @@ class MainWindow(QMainWindow):
         self.prompt_combo.currentIndexChanged.connect(self._prompt_selected)
         # activated is the user's own pick only (mouse or keys): nothing the app selects changes a setting
         self.prompt_combo.activated.connect(self._prompt_picked)
-        self._sections = []  # (label, the old look's text, the new look's)
-        v.addWidget(self._section("SAVED PROMPTS", "Saved prompts"))
+        v.addWidget(self._section("Saved prompts"))
         v.addWidget(self.prompt_combo)
-        v.addWidget(self._section("SYSTEM PROMPT", "System prompt"))
+        v.addWidget(self._section("System prompt"))
         self.sys_edit = QPlainTextEdit()
         self.sys_edit.setAccessibleName("System prompt")
         self.sys_edit.setTabChangesFocus(True)  # Tab moves on instead of typing a tab into the prompt
         v.addWidget(self.sys_edit, 3)
-        v.addWidget(self._section("USER MESSAGE (SENT WITH EACH IMAGE)", "User message (sent with each image)"))
+        v.addWidget(self._section("User message (sent with each image)"))
         self.user_edit = QPlainTextEdit()
         self.user_edit.setAccessibleName("User message")
         self.user_edit.setTabChangesFocus(True)
@@ -410,7 +409,7 @@ class MainWindow(QMainWindow):
         row.addWidget(self.prompt_more)
         v.addLayout(row)
         self._build_second(v)
-        v.addWidget(self._section("OUTPUT", "Output"))
+        v.addWidget(self._section("Output"))
         form = QFormLayout()
         self.trigger = QLineEdit(self.s["trigger"])
         self.trigger.setPlaceholderText("e.g. ohwx")
@@ -459,16 +458,13 @@ class MainWindow(QMainWindow):
             self._second_rows.append(row)
         self.second_combo.currentIndexChanged.connect(self._second_changed)
 
-    def _section(self, text, new_text=None):
+    def _section(self, text):
         lbl = QLabel(text)
         lbl.setObjectName("section")
-        self._sections.append((lbl, text, new_text or text))
         return lbl
 
     def prompt_look(self, new):
-        """The prompt panel's words and buttons in one look or the other."""
-        for lbl, old_text, new_text in self._sections:
-            lbl.setText(new_text if new else old_text)
+        """The prompt panel's buttons in one look or the other."""
         self.prompt_button["Save"].setObjectName("" if new else "primary")  # the new look's one primary is Caption all
         self.prompt_button["Save As…"].setVisible(not new)
         self.prompt_button["Delete"].setVisible(not new)

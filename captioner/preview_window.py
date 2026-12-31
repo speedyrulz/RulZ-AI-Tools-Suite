@@ -473,7 +473,7 @@ class PreviewWindow(QDialog):
         self.next_btn.clicked.connect(lambda: self.step(1))
         close.clicked.connect(self.close)
 
-        section = QLabel("CAPTION")
+        section = QLabel("Caption")
         section.setObjectName("section")
         side = QWidget()
         sl = QVBoxLayout(side)
