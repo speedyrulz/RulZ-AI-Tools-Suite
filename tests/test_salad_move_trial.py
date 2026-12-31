@@ -251,7 +251,7 @@ def test_a_later_start_is_always_soon_ended_by_saladcloud(w, minute):
     w.drive(part)
     first, *later = times
     assert part.results["passed"] and len(later) == 2
-    assert all(at - first > 1800 and mt.sm.next_hour(at) - at <= mt.BEFORE_HOUR for at in later)
+    assert all(at - first > 1800 and mt.sm.next_hour(at) - at <= 900 for at in later)
 
 
 def test_a_script_that_was_held_up_starts_no_machine_after_the_full_hour(w):
@@ -265,7 +265,20 @@ def test_a_script_that_was_held_up_starts_no_machine_after_the_full_hour(w):
 
     w.sleep = sleep
     w.drive(part)
-    assert held and part.results["passed"] and all(mt.sm.next_hour(at) - at <= mt.BEFORE_HOUR for at in times[1:])
+    assert held and part.results["passed"] and all(mt.sm.next_hour(at) - at <= 900 for at in times[1:])
+
+
+def test_a_script_that_was_held_up_between_the_later_starts_leaves_the_last_one_out(w):
+    part, times, real, held = w.alone(), starts_at(w), w.sleep, []
+
+    def sleep(seconds):
+        real(seconds)
+        if not held and part.results.get("zero"):
+            held.append(real(1200))
+
+    w.sleep = sleep
+    w.drive(part)
+    assert len(times) == 2 and "no machine ran" in part.results["full_hour"]["why"] and not part.results["passed"]
 
 
 def test_a_higher_price_starts_no_machine_again(w):
@@ -702,8 +715,10 @@ def test_the_real_parts_order_what_they_should_and_clear_up(w, monkeypatch, tmp_
         assert not w.cloud.groups and part.results["removed"] and not w.cloud.bill
 
 
-def test_a_window_that_was_closed_is_cleared_up_by_stop(w, cli, monkeypatch, tmp_path, capsys):
-    """Also when its folder is gone: the groups are in the state file too."""
+@pytest.mark.parametrize("lost", ["records", "names"])
+def test_a_window_that_was_closed_is_cleared_up_by_stop(w, cli, monkeypatch, tmp_path, capsys, lost):
+    """The groups are on record twice: in the folder of the test, and in the state file. (Here the parts keep their records
+    somewhere else, so the folder is empty.)"""
 
     class Closed(BaseException):
         pass
@@ -717,6 +732,12 @@ def test_a_window_that_was_closed_is_cleared_up_by_stop(w, cli, monkeypatch, tmp
     with pytest.raises(Closed):
         cli("run", "--gpu", "RTX 3090 (24 GB)", "--spend", typed=["yes"])
     assert len(w.cloud.groups) == 2 and cli("run", "--gpu", "RTX 3090 (24 GB)", "--spend") == 1
+    if lost == "names":
+        name = mt.last_one()["name"]
+        mt.save_state(name, False)
+        for part, records in (("run", w.market.path), ("alone", w.tmp / "alone" / "rentals.json")):
+            (tmp_path / "home" / name / part).mkdir(parents=True)
+            (tmp_path / "home" / name / part / "rentals.json").write_bytes(records.read_bytes())
     monkeypatch.setattr(mt, "sleep", w.cloud.sleep)
     monkeypatch.setattr(mt.sm, "SaladMarket", functools.partial(mt.sm.SaladMarket, now=lambda: w.cloud.t, sleep=w.cloud.sleep))
     assert cli("stop") == 0 and not w.cloud.groups
