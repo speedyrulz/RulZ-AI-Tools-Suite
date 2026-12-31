@@ -91,6 +91,11 @@ const found = await main.evaluate(`(() => { const { app } = require('electron')
 if (resolve(found.userData).toLowerCase() !== profile.toLowerCase() || found.port !== port) {
   throw new Error(`the program on port ${inspect} is not the launcher of ${profile} with port ${port}`)
 }
+// The page must be a window of that same program: leave a mark in its windows and look for it on the page.
+const mark = `shot-${process.pid}-${Date.now()}`
+await main.evaluate(`Promise.all(require('electron').BrowserWindow.getAllWindows().map((w) =>
+  w.webContents.executeJavaScript("window.rulzShot = '${mark}'; 1"))).then(() => 'ok')`)
+if ((await page.evaluate('window.rulzShot')) !== mark) throw new Error(`the page on port ${port} belongs to another program`)
 mkdirSync(outDir, { recursive: true })
 rmSync(backup, { force: true })
 const path = JSON.stringify(backup)

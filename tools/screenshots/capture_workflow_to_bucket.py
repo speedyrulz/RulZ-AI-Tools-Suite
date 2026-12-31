@@ -13,6 +13,7 @@ are real public Hub search results (read-only lookups, no token). Nothing is wri
 stops at the dry-run plan.
 """
 import argparse
+import atexit
 import json
 import os
 import shutil
@@ -113,6 +114,7 @@ def main() -> int:
     own_folder(root)
     free_port(PORT)
     isolate(root)
+    atexit.register(shutil.rmtree, root / "ComfyUI", True)  # its sparse files would count as 27 GB in a copy
     comfy = make_comfy(root)
     wf = root / "flux-schnell-upscale.json"
     wf.write_text(json.dumps(workflow(), indent=1))
@@ -164,7 +166,6 @@ def main() -> int:
         shoot(page, out / "03-plan.png")
         browser.close()
     server.should_exit = True
-    shutil.rmtree(comfy, ignore_errors=True)  # its sparse files would still count as 27 GB in a copy
     print("wrote", ", ".join(sorted(p.name for p in out.glob("0*.png"))), "to", out)
     return 0
 
