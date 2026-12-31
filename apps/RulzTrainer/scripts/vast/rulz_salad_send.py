@@ -134,6 +134,7 @@ class SaladSends(SendManager):
     """The sends to SaladCloud. step() moves them on; money() looks after the rentals, and is also called by step()."""
 
     CLOUD = "SaladCloud"
+    NAME_TAKEN = "A run called {job} is already on its way. Give this run another name, or wait until that one trains."
     DRIVE = False  # (the list of what is in Google Drive is vast.ai's: a dataset goes up from this PC)
     # setup: everything is in the image, it only has to start. queue and run: _held_up has their clock.
     DEADLINES = {**rulz_send.DEADLINES, "setup": 15 * 60.0, "queue": float("inf"), "run": float("inf")}
@@ -163,6 +164,10 @@ class SaladSends(SendManager):
         self._unread: dict[str, dict] = {}  # for how long a file could not be read, and whether that was said
 
     # -------- what the user asks for
+
+    def run_of(self, send: dict) -> dict | None:
+        """The Fleet's record of the run of a send."""
+        return self._run_of(send)
 
     def preview(self, config: dict, root, gpus: int = 1, links: dict | None = None, drive: bool = True):
         """A run whose files Windows cannot store under its name is not sent: they would be lost with the machine."""
@@ -441,7 +446,8 @@ class SaladSends(SendManager):
             if rental["want"] != "run" or rental["state"] in ENDED:
                 if sid in self._complete:
                     return self._finish(s)
-                return self._fail(sid, f"{rental['message'] or 'Its machine was stopped.'}{self._what_is_here(s)}")
+                why = rental["message"] or "Its machine was told to stop."  # (whether it has stopped: its own record)
+                return self._fail(sid, f"{why}{self._what_is_here(s)}")
         try:
             if not self._held_up(s) and not (s["step"] in rulz_send.WORK_STEPS and self._waits(self._again.get(sid, (0, ""))[0])):
                 super()._advance_send(s)

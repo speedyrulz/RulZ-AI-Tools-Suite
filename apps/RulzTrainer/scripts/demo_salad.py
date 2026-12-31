@@ -59,12 +59,14 @@ class DemoSalad:
         )
 
     def turn(self) -> None:
-        """Two seconds: a send that is on its way moves on faster, and a run makes a step."""
-        going = [s for s in self.world.mgr.sends() if s["state"] == "going"]
+        """Two seconds: a send that is on its way moves on faster, and a run makes a step, or ends after its Stop."""
+        going = [s for s in self.world.mgr.sends() if s["state"] in ("going", "waiting")]
         for box in self.world.boxes.values():
             if box.running in box.jobs:
                 job = box.jobs[box.running]
                 job["step"] = min(job["step"] + 1, job["total"] - 1)
+                if any(call[:3] == ("stop", "--job", box.running) for call in box.calls):
+                    box.finish()
         self.world.tick(2 * FASTER if going else 2, errors=True)
 
     def start(self) -> None:

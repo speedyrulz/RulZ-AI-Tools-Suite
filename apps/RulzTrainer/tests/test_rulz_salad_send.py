@@ -481,7 +481,8 @@ def test_a_stop_from_the_app_ends_the_send(w):
     sid = w.training()
     w.market.destroy(w.rental()["id"])
     view = w.run_out(sid)
-    assert view["state"] == "failed" and "stopped" in view["error"] and w.cleared()
+    # not "was stopped": SaladCloud may not have confirmed it, and the machine's own warning says so beside it
+    assert view["state"] == "failed" and view["error"].startswith("Its machine was told to stop.") and w.cleared()
 
 
 def test_a_run_whose_record_of_the_machine_is_lost_is_ended(w):

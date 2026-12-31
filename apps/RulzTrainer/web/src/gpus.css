@@ -169,5 +169,6 @@
 .sl-order details > .gp-f + .gp-f { margin-top: var(--space-2\.5); }
 .sl-sent { display: flex; flex-direction: column; gap: var(--space-2\.5); }
 .sl-sent p { margin: 0; }
-.sl-sent .sd-step__t { flex: 1 1 0; } /* (beside its icon, also when it is long) */
+.sl-send .sd-step__t { max-width: calc(100% - var(--space-8)); } /* (beside its icon, also when it is long) */
+.sl-machines { display: flex; flex-direction: column; gap: var(--space-2); }
 .sl-ssh { height: auto; font: var(--text-caption); font-family: var(--font-mono); resize: vertical; }
