@@ -3,6 +3,7 @@ formats, made with plain Python and Pillow (no torch, no GPU, nothing from the u
 
     python scripts/demo_runs.py build DIR [--live]   make the demo under DIR (an empty or earlier demo folder)
     python scripts/demo_runs.py serve DIR [--port 7871] [--live]   build (if needed) and serve it: API + /app/ page
+    (serve with --salad: SaladCloud's pages too, over a pretend SaladCloud: demo_salad.py, DIR/salad/)
     python scripts/demo_runs.py env DIR              print the environment variables that isolate the demo
 
 What DIR holds (all of it lives under DIR; nothing is written anywhere else):
@@ -1694,7 +1695,7 @@ def demo_key_stores(root: Path, webui) -> dict:
             "vast": keystores.VastStore(home=lambda: home, env=dict(DEMO_KEY_ENV))}
 
 
-def serve(root: Path, port: int, live: bool) -> None:
+def serve(root: Path, port: int, live: bool, salad: bool = False) -> None:
     root = Path(root).resolve()
     if not (root / "demo.json").is_file():
         build(root, live=live)
@@ -1705,6 +1706,13 @@ def serve(root: Path, port: int, live: bool) -> None:
         freshen_tests(root)
     hooks = make_hooks(root, info, fleet=True)
     hooks.demo_world.start_ticker()  # (the Fleet, the sends and the live remote run move on every few seconds)
+    if salad:
+        import demo_salad
+
+        demo = demo_salad.DemoSalad(root)
+        hooks.salad = demo.hooks()
+        hooks.key_stores = {**hooks.key_stores, "salad": demo.key_store}
+        demo.start()
     import uvicorn
     from fastapi import FastAPI
 
@@ -1722,6 +1730,7 @@ def main(argv=None) -> int:
     ap.add_argument("root")
     ap.add_argument("--live", action="store_true", help="also make the live run (a stand-in training process)")
     ap.add_argument("--port", type=int, default=7871)
+    ap.add_argument("--salad", action="store_true", help="also show SaladCloud's pages, over a pretend SaladCloud")
     a = ap.parse_args(argv)
     root = Path(a.root)
     if a.command == "env":
@@ -1735,7 +1744,7 @@ def main(argv=None) -> int:
         info = build(root, live=a.live)
         print(f"Demo made under {root}: {len(info['runs'])} runs, {len(info['queue'])} waiting")
         return 0
-    serve(root, a.port, a.live)
+    serve(root, a.port, a.live, a.salad)
     return 0
 
 

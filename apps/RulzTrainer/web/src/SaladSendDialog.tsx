@@ -79,7 +79,7 @@ export function SaladSendDialog({ onClose }: { onClose: () => void }) {
             <PlanHead p={p} />
             <section aria-label="Before you send">
               <h3 className="sd-h">Before you send</h3>
-              <ul className="sd-notes">{truths(form.hours).map((x) => <li key={x}>{x}</li>)}</ul>
+              <ul className="sl-truths">{truths(form.hours).map((x) => <li key={x}>{x}</li>)}</ul>
             </section>
             <Order p={p} form={form} set={(patch) => setForm({ ...form, ...patch })} />
             <PlanParts p={p} c={choice} set={(patch) => setChoice({ ...choice, ...patch })} local={p.local} place="the machine" />
@@ -123,7 +123,7 @@ function Order({ p, form, set }: { p: SaladPreview; form: OrderForm; set: (patch
   )
   const orderBad = orderProblem({ ...form, dollars: '1000' }, p.gpus) // (the count does not need a limit)
   return (
-    <section aria-label="The machine">
+    <section className="sl-order" aria-label="The machine">
       <h3 className="sd-h">The machine</h3>
       {p.gpus_message && <p className="sd-err sd-small" role="alert"><I.Error className="rz-icon" aria-hidden /><span>{p.gpus_message} See <AppLink href={SETTINGS_HREF}>Settings, SaladCloud</AppLink>.</span></p>}
       {p.needs.vram_gb != null && <p className="sd-small">This run needs about {Math.ceil(p.needs.vram_gb)} GB of video memory.</p>}
@@ -147,7 +147,7 @@ function Order({ p, form, set }: { p: SaladPreview; form: OrderForm; set: (patch
           ))}
         </ul>
       )}
-      <p className="sd-small rz-faint">You get one machine. With several GPUs ticked, SaladCloud takes the first that is free, and the highest price counts for the limit.</p>
+      <p className="sd-small rz-faint">You get one machine. With several GPUs ticked, SaladCloud picks one of them, and the highest price counts for the limit.</p>
       <div className="sd-acts">
         <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" disabled={asking || !!orderBad} title={orderBad || undefined} onClick={() => void count()}>How many are free?</button>
         {free?.about === about && <span className="sd-small" role="status" data-free>{free.text}</span>}

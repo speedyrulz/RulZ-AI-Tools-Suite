@@ -116,10 +116,10 @@ export const saladCalls = {
 // ---------------------------------------------------------------- the order form
 
 export const PRIORITIES: { id: Priority; label: string; note: string }[] = [
-  { id: 'high', label: 'High', note: 'Taken away least often.' },
-  { id: 'medium', label: 'Medium', note: 'Can be taken away for a high-priority order.' },
-  { id: 'low', label: 'Low', note: 'Taken away more often.' },
-  { id: 'batch', label: 'Batch', note: 'The first to be taken away.' }
+  { id: 'high', label: 'High', note: 'Not taken away for another order. The owner of the PC can still take it back.' },
+  { id: 'medium', label: 'Medium', note: 'Can be taken away for an order with high priority.' },
+  { id: 'low', label: 'Low', note: 'Can be taken away for an order with high or medium priority.' },
+  { id: 'batch', label: 'Batch', note: 'Can be taken away for any order with another priority.' }
 ]
 
 /** The form as it is typed: texts, so that a field can be empty while the person writes. */
@@ -306,7 +306,7 @@ export function machineMoney(m: SaladMachine): string {
   const bits = [perHour(m.price)]
   if (m.limit != null && m.spent != null) {
     bits.push(`${usd(m.spent)} of ${usd(m.limit)} spent`)
-    if (m.on && m.price) bits.push(`about ${hoursText(Math.max(0, m.limit - m.spent) / m.price)} left`)
+    if (m.on && m.price && m.want === 'run') bits.push(`about ${hoursText(Math.max(0, m.limit - m.spent) / m.price)} left`)
   }
   return bits.join(' · ')
 }
@@ -323,7 +323,7 @@ export function machineMenu(m: SaladMachine, local: boolean): { stop: boolean; l
 
 /** The end that SaladCloud keeps by itself, for a PC that goes off. */
 export function whenEnds(m: SaladMachine, now = Date.now()): string {
-  if (m.ends_at == null || m.ends_at * 1000 <= now) return ''
+  if (m.want !== 'run' || m.ends_at == null || m.ends_at * 1000 <= now) return ''
   const t = new Date(m.ends_at * 1000)
   const day = t.toDateString() === new Date(now).toDateString() ? '' : `${t.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' })}, `
   return `If this PC goes off, SaladCloud ends it at ${day}${t.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}.`
