@@ -4,6 +4,8 @@
 // document-folder embedding model is chosen, how close each function's summary is to the goal.
 // 0.112.0: asks binary_overview first (only Hopper answers current_document), reads REA 6.x's subject.digest, says which
 // REA it needs when decompile_all is missing, and looks up strings that Ghidra shows only as an address in list_strings.
+// 0.113.0: asks list_strings for its summary and pages it, reads REA 7.2's over-budget answer ({summary, delivery}),
+// and never keeps an empty list REA did not say was empty (0.112.0 kept one for every list over 32 KB).
 import { promises as fs } from 'node:fs'
 import { join } from 'node:path'
 import { embedPrefixes } from '@shared/rag'
@@ -54,7 +56,8 @@ const PIECE_MS = 40_000
 const FIRST_PIECE = 200
 const FEATURES_VERSION = 2
 const VECTORS_VERSION = 2
-const STRINGS_VERSION = 1
+/** 2: lists saved by 0.112.0 may be empty by mistake, so they are read again. */
+const STRINGS_VERSION = 2
 /** At most this many of the program's strings are kept for looking up addresses. */
 const MAX_TABLE = 200_000
 const STRING_PAGE = 500
@@ -127,6 +130,24 @@ export function stringRows(v: unknown): { address: string; value: string }[] {
     if (r && typeof r.address === 'string' && typeof r.value === 'string') out.push({ address: r.address, value: r.value })
   }
   return out
+}
+
+/**
+ * What an REA list answer holds: its rows when they came inline, or the retained Evidence to page with
+ * inspect_analysis_view and how many rows it has. REA puts the result in normalized_result, or, when the whole answer is
+ * over its size budget (REA 7.2), in summary.normalized_result beside a delivery note that names the Evidence.
+ */
+export function listAnswer(ev: Record<string, unknown> | null): { rows: { address: string; value: string }[] } | { parent: string; total: number | null } | null {
+  if (!ev) return null
+  const summary = ev.summary && typeof ev.summary === 'object' ? (ev.summary as Record<string, unknown>) : null
+  const result = ev.normalized_result ?? summary?.normalized_result
+  if (Array.isArray(result)) return { rows: stringRows(result) }
+  const r = result && typeof result === 'object' ? (result as { parent_evidence_id?: unknown; summary?: { row_count?: unknown } }) : null
+  const delivery = ev.delivery as { kind?: unknown; evidence_id?: unknown } | undefined
+  const parent = typeof r?.parent_evidence_id === 'string' ? r.parent_evidence_id : delivery?.kind === 'agent-budget-summary' && typeof delivery.evidence_id === 'string' ? delivery.evidence_id : null
+  if (!parent) return null
+  const total = Number(r?.summary?.row_count)
+  return { parent, total: Number.isFinite(total) && total >= 0 ? total : null }
 }
 
 /** Did REA say it has no such tool (an older REA)? */
@@ -353,13 +374,28 @@ export class FunctionTriage {
       const text = contentToText(res.content).trim()
       program.stringsError = text.slice(0, cutAt(text, 300)) || 'no reason given'
     }
-    const first = await call('list_strings', {})
-    if (signal?.aborted) return
-    if (first.isError) return failed(first)
-    const result = reaJson(first)?.normalized_result
-    const parent = result && typeof result === 'object' && !Array.isArray(result) ? (result as { parent_evidence_id?: unknown }).parent_evidence_id : undefined
-    if (typeof parent === 'string') {
-      const total = Number((result as { summary?: { row_count?: unknown } }).summary?.row_count)
+    // The summary form pages every list the same way; an REA that refuses `detail` answers the plain form.
+    let answer: ReturnType<typeof listAnswer> = null
+    let lastError: { content?: unknown } | null = null
+    for (const args of [{ detail: 'summary' }, {}]) {
+      const res = await call('list_strings', args)
+      if (signal?.aborted) return
+      if (res.isError) {
+        lastError = res
+        continue
+      }
+      answer = listAnswer(reaJson(res))
+      if (answer) break
+    }
+    if (!answer) {
+      if (lastError) return failed(lastError)
+      program.stringsError = 'its answer was in a form rank_functions does not read'
+      return
+    }
+    if ('rows' in answer) {
+      take(answer.rows)
+    } else {
+      const { parent, total } = answer
       for (let offset = 0; table.size < MAX_TABLE && this.now() < deadline; offset += STRING_PAGE) {
         const page = await call('inspect_analysis_view', {
           source: { kind: 'retained-evidence', evidence_id: parent },
@@ -369,12 +405,15 @@ export class FunctionTriage {
         if (page.isError) return failed(page)
         const rows = stringRows(reaJson(page)?.normalized_result)
         take(rows)
-        if (rows.length < STRING_PAGE || (Number.isFinite(total) && offset + STRING_PAGE >= total)) break
+        if (rows.length < STRING_PAGE || (total !== null && offset + STRING_PAGE >= total)) break
       }
       // Out of time part way: the rest is read at a later call.
-      if (this.now() >= deadline && table.size < MAX_TABLE && !(Number.isFinite(total) && table.size >= total)) return
-    } else {
-      take(stringRows(result))
+      if (this.now() >= deadline && table.size < MAX_TABLE && !(total !== null && table.size >= total)) return
+      // REA counted strings but no page held one: something is off, so nothing is kept.
+      if (!table.size && total !== 0) {
+        program.stringsError = `REA listed ${total ?? 'some'} strings, but none could be read from its pages`
+        return
+      }
     }
     program.strings = table
     await writeJsonAtomic(join(root, 'strings.json'), { version: STRINGS_VERSION, items: Object.fromEntries(table) }, true).catch(() => undefined)
