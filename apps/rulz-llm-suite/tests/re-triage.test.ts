@@ -20,7 +20,7 @@ import {
   withAddressedStrings,
   type FnFeatures
 } from '../src/main/re/triageRank'
-import { bodyBytes, FunctionTriage, isMissingTool, reaJson, stringRows, subjectOf, type ReaRawCall } from '../src/main/re/triage'
+import { bodyBytes, FunctionTriage, isMissingTool, listAnswer, reaJson, stringRows, subjectOf, type ReaRawCall } from '../src/main/re/triage'
 import type { Embedder } from '../src/main/rag/embedder'
 import { cleanBatchOptions, DEFAULT_BATCH_OPTIONS } from '@shared/batch'
 import { DEFAULT_RE_SETTINGS, RE_SYSTEM_PROMPT, reStarterTools, runsWithoutAsking, TRIAGE_PROMPT, TRIAGE_TOOL, withTriage } from '@shared/re'
@@ -357,10 +357,11 @@ type StringRow = { address: string; value: string }
 
 /**
  * A fake REA: a program is open, decompile_all writes the files in pieces of `limit`, and list_strings answers with
- * `strings` (whole, or as a summary paged with inspect_analysis_view when `paged`).
+ * `strings`: whole (`inline`), as a summary paged with inspect_analysis_view (`paged`), or like REA 7.2 with a list
+ * over its size budget, refusing `detail` and answering {summary, delivery} (`budget`).
  */
 function fakeRea(
-  opts: { open?: boolean; failResume?: number; program?: typeof PROGRAM; strings?: StringRow[] | Error; paged?: boolean } = {}
+  opts: { open?: boolean; failResume?: number; program?: typeof PROGRAM; strings?: StringRow[] | Error; paged?: boolean; budget?: boolean; pagesEmpty?: boolean } = {}
 ): { call: ReaRawCall; calls: { tool: string; args: Record<string, unknown> }[] } {
   const calls: { tool: string; args: Record<string, unknown> }[] = []
   let failResume = opts.failResume ?? 0
@@ -374,11 +375,20 @@ function fakeRea(
     if (tool === 'list_strings') {
       const rows = opts.strings ?? []
       if (rows instanceof Error) return { isError: true, content: [{ type: 'text', text: rows.message }] }
+      if (opts.budget) {
+        if (args.detail) return { isError: true, content: [{ type: 'text', text: 'Unrecognized key: "detail"' }] }
+        return {
+          structuredContent: {
+            summary: { subject: {}, normalized_result: { kind: 'summary', parent_evidence_id: 'ev_strings', summary: { collection: 'strings', row_count: rows.length } } },
+            delivery: { kind: 'agent-budget-summary', budget_bytes: 32768, complete_bytes: 43938, evidence_id: 'ev_strings', retained: 'session' }
+          }
+        }
+      }
       if (opts.paged) return { structuredContent: { normalized_result: { parent_evidence_id: 'ev_strings', summary: { collection: 'strings', row_count: rows.length } } } }
       return { structuredContent: { normalized_result: rows } }
     }
     if (tool === 'inspect_analysis_view') {
-      const rows = opts.strings instanceof Error ? [] : (opts.strings ?? [])
+      const rows = opts.strings instanceof Error || opts.pagesEmpty ? [] : (opts.strings ?? [])
       const view = args.view as { offset: number; limit: number }
       const page = rows.slice(view.offset, view.offset + view.limit).map((record, i) => ({ source_index: view.offset + i, record }))
       return { structuredContent: { normalized_result: { kind: 'native-inventory', rows: page } } }
@@ -446,6 +456,13 @@ describe('the rank_functions runner', () => {
     expect(isMissingTool('Tool call failed: MCP error -32602: Tool decompile_all not found', 'decompile_all')).toBe(true)
     expect(isMissingTool('REA has no tool "decompile_all" (it may be an older version).', 'decompile_all')).toBe(true)
     expect(isMissingTool('Ghidra could not decompile_all functions: out of memory', 'decompile_all')).toBe(false)
+    // list_strings answers: inline, a summary to page, REA 7.2's over-budget answer, or something else.
+    expect(listAnswer({ normalized_result: [{ address: '0x1', value: 'a' }] })).toEqual({ rows: [{ address: '0x1', value: 'a' }] })
+    expect(listAnswer({ normalized_result: { parent_evidence_id: 'ev_1', summary: { row_count: 7 } } })).toEqual({ parent: 'ev_1', total: 7 })
+    expect(listAnswer({ summary: { normalized_result: { parent_evidence_id: 'ev_2', summary: { row_count: 3 } } }, delivery: { kind: 'agent-budget-summary', evidence_id: 'ev_2' } })).toEqual({ parent: 'ev_2', total: 3 })
+    expect(listAnswer({ summary: { normalized_result: { kind: 'summary' } }, delivery: { kind: 'agent-budget-summary', evidence_id: 'ev_3' } })).toEqual({ parent: 'ev_3', total: null })
+    expect(listAnswer({ normalized_result: { kind: 'something else' } })).toBeNull()
+    expect(listAnswer(null)).toBeNull()
     expect(bodyBytes({ available: true, ranges: [{ start: 'ram:00401000', end: 'ram:0040100f' }, { start: '0x2000', end: '0x2001' }] })).toBe(18)
     expect(bodyBytes({ available: false })).toBeNull()
   })
@@ -514,6 +531,40 @@ describe('the rank_functions runner', () => {
     expect(r.text).toContain('"Invalid license key"')
     const page = rea.calls.find((c) => c.tool === 'inspect_analysis_view')!
     expect(page.args).toMatchObject({ source: { kind: 'retained-evidence', evidence_id: 'ev_strings' }, view: { kind: 'native-inventory', offset: 0 } })
+    expect(rea.calls.find((c) => c.tool === 'list_strings')!.args).toEqual({ detail: 'summary' })
+  })
+
+  it('reads REA 7.2\'s answer for a list over its size budget, and an REA that refuses detail', async () => {
+    const rea = fakeRea({ program: LINKED, strings: LINKED_STRINGS, budget: true })
+    const r = await new FunctionTriage({ dir: folder }).run({ goal: 'find the licence check', limit: 1 }, rea.call)
+    expect(r.text).toMatch(/\n1\. 0x140001010 FUN_140001010: .*"Invalid license key"/)
+    expect(rea.calls.filter((c) => c.tool === 'list_strings').map((c) => c.args)).toEqual([{ detail: 'summary' }, {}])
+    expect(rea.calls.some((c) => c.tool === 'inspect_analysis_view')).toBe(true)
+  })
+
+  it('reads again a list 0.112.0 saved, and keeps none it could not read', async () => {
+    const dir = folder()
+    await new FunctionTriage({ dir: () => dir }).run({ goal: 'find the licence check' }, fakeRea({ program: LINKED, strings: LINKED_STRINGS }).call)
+    const saved = join(dir, SHA.slice(0, 32), 'strings.json')
+    expect(existsSync(saved)).toBe(true)
+    // What 0.112.0 left behind for a list over 32 KB: an empty list.
+    writeFileSync(saved, JSON.stringify({ version: 1, items: {} }))
+    const again = fakeRea({ program: LINKED, strings: LINKED_STRINGS })
+    const r = await new FunctionTriage({ dir: () => dir }).run({ goal: 'find the licence check', limit: 1 }, again.call)
+    expect(r.text).toContain('"Invalid license key"')
+    expect(again.calls.filter((c) => c.tool === 'list_strings')).toHaveLength(1)
+
+    // An answer in no known form, or pages with none of the strings REA counted: a note, and nothing saved.
+    const odd = folder()
+    const weird: ReaRawCall = async (tool, args, signal) =>
+      tool === 'list_strings' ? { structuredContent: { normalized_result: { kind: 'unknown' } } } : fakeRea({ program: LINKED }).call(tool, args, signal)
+    const r2 = await new FunctionTriage({ dir: () => odd }).run({ goal: 'find the licence check' }, weird)
+    expect(r2.text).toContain('its answer was in a form rank_functions does not read')
+    expect(existsSync(join(odd, SHA.slice(0, 32), 'strings.json'))).toBe(false)
+    const empty = folder()
+    const r3 = await new FunctionTriage({ dir: () => empty }).run({ goal: 'find the licence check' }, fakeRea({ program: LINKED, strings: LINKED_STRINGS, paged: true, pagesEmpty: true }).call)
+    expect(r3.text).toContain('REA listed 3 strings, but none could be read from its pages')
+    expect(existsSync(join(empty, SHA.slice(0, 32), 'strings.json'))).toBe(false)
   })
 
   it('ranks without them, and says so, when the string list fails', async () => {
@@ -524,9 +575,10 @@ describe('the rank_functions runner', () => {
     expect(r.isError).toBe(false)
     expect(r.text).toContain("REA's string list failed: Ghidra string listing failed")
     expect(r.text).not.toContain('Invalid license key')
-    // Not asked again in this run of the app.
+    // Asked in both forms once, and not again in this run of the app.
+    expect(rea.calls.filter((c) => c.tool === 'list_strings')).toHaveLength(2)
     await t.run({ goal: 'find the licence check' }, rea.call)
-    expect(rea.calls.filter((c) => c.tool === 'list_strings')).toHaveLength(1)
+    expect(rea.calls.filter((c) => c.tool === 'list_strings')).toHaveLength(2)
   })
 
   it('decompiles the program once, ranks it, and answers later calls from the cache', async () => {

@@ -1036,7 +1036,8 @@ The next features are planned in [docs/feature-plan-2-2026-12.md](docs/feature-p
       ranks what is done and goes on at the next call. It needs REA 6.8.0 or newer, the first with `decompile_all`;
       an older REA gets a message that says so.
     - Strings that Ghidra shows only as an address (`FUN_140004770(0x140017368)`, common when the C runtime is
-      linked in) are looked up once in REA's `list_strings` (0.112.0+).
+      linked in) are looked up once in REA's `list_strings` (0.112.0+), page by page for a long list (0.113.0+: REA 7.2
+      answers a list over 32 KB in another form, which 0.112.0 read as empty).
     - Rules by topic (licence, crypto, network, config, files, processes, anti-debugging, hidden strings): API calls,
       strings and the constants of known algorithms (MD5, SHA, CRC-32, TEA, FNV, ChaCha and others). Library and
       runtime code (C runtime, thunks, exception handlers, names with two leading underscores, import stubs such as
