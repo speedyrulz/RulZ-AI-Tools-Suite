@@ -377,7 +377,7 @@ class BatchDialog:
             else:
                 ui.icon('check_circle' if ok else 'error_outline').classes('rz-ok' if ok else 'rz-err')
                 ui.label(message).classes('text-sm break-all')
-        ui.label(f'Moved to Holding ({len(done)})').classes('text-xs font-semibold rulz-muted uppercase')
+        ui.label(f'Moved to Holding ({len(done)})').classes('text-xs font-semibold rulz-muted')
         with ui.column().classes('w-full rz-box p-2 gap-0 max-h-48 overflow-auto'):
             if done:
                 self._ref_lines('done', done)
@@ -387,12 +387,12 @@ class BatchDialog:
             ui.label('Restore them one at a time on the Holding tab.').classes('text-xs rulz-muted')
         unchecked = [r for r in last.get('not_checked') or [] if r]  # 0.9.0 round 4: moved, kept copy not confirmed
         if unchecked:
-            ui.label(f'Not checked ({len(unchecked)})').classes('text-xs font-semibold rz-warn uppercase not-checked')
+            ui.label(f'Not checked ({len(unchecked)})').classes('text-xs font-semibold rz-warn not-checked')
             with ui.column().classes('w-full rz-box p-2 gap-0 max-h-48 overflow-auto'):
                 self._ref_lines('unchecked', unchecked)
             ui.label('Their kept copy could not be confirmed: they show as Not checked on the Holding tab and are '
                      'never emptied automatically.').classes('text-xs rz-warn')
-        ui.label(f'Not moved ({len(not_done)})').classes('text-xs font-semibold rulz-muted uppercase')
+        ui.label(f'Not moved ({len(not_done)})').classes('text-xs font-semibold rulz-muted')
         with ui.column().classes('w-full rz-box p-2 gap-0 max-h-48 overflow-auto'):
             if not_done:
                 self._ref_lines('not_done', not_done)

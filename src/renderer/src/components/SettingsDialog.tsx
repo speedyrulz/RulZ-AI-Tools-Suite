@@ -45,7 +45,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
     <Dialog open onOpenChange={(o) => !o && close()} title="Settings" className="w-[600px]" footer={<Button onClick={close}>Done</Button>}>
       <div className="space-y-6">
         <section>
-          <h3 className="mb-2 text-xs font-medium tracking-wide text-faint uppercase">Appearance</h3>
+          <h3 className="mb-2 text-xs font-medium text-faint">Appearance</h3>
           <div className="grid grid-cols-2 gap-3">
             <ThemeCard theme="dark" label="Dark" selected={theme === 'dark'} onPick={(t) => void act(() => setTheme(t))} />
             <ThemeCard theme="light" label="Light" selected={theme === 'light'} onPick={(t) => void act(() => setTheme(t))} />
@@ -53,7 +53,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
         </section>
 
         <section>
-          <label htmlFor={rootId} className="mb-1.5 block text-xs font-medium tracking-wide text-faint uppercase">Default install folder</label>
+          <label htmlFor={rootId} className="mb-1.5 block text-xs font-medium text-faint">Default install folder</label>
           <div className="flex gap-2">
             <input
               id={rootId}
@@ -154,7 +154,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
         <KeysSection />
 
         <section>
-          <h3 className="mb-2 text-xs font-medium tracking-wide text-faint uppercase">Tools on this PC</h3>
+          <h3 className="mb-2 text-xs font-medium text-faint">Tools on this PC</h3>
           <RequirementList refs={[{ id: 'python' }, { id: 'git' }, { id: 'ffmpeg' }, { id: 'nvidia' }, { id: 'dotnet-fx' }]} />
         </section>
 
@@ -325,7 +325,7 @@ function GitHubTokenField() {
 
   return (
     <section>
-      <h3 className="mb-2 text-xs font-medium tracking-wide text-faint uppercase">GitHub</h3>
+      <h3 className="mb-2 text-xs font-medium text-faint">GitHub</h3>
       <div className="flex gap-2">
         <input
           type="password"
@@ -441,7 +441,7 @@ function KeysSection() {
 
   return (
     <section>
-      <h3 className="mb-2 text-xs font-medium tracking-wide text-faint uppercase">Keys</h3>
+      <h3 className="mb-2 text-xs font-medium text-faint">Keys</h3>
       <p className="mb-3 text-xs text-faint">
         Keys are saved as plain files in your user profile, where the apps and their tools read them. A key set in the
         environment wins and can&apos;t be removed here.

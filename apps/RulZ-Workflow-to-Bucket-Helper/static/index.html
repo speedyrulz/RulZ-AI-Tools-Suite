@@ -6,26 +6,29 @@
 <title>RulZ Workflow to Bucket Helper</title>
 <link rel="icon" type="image/png" href="/icon.png">
 <style>
-:root { --bg:#0f1115; --panel:#181b22; --line:#2a2f3a; --text:#e6e8ee; --dim:#9aa3b2; --acc:#6aa3ff; --ok:#4cc38a; --warn:#e5b04a; --err:#ef6b6b; }
+:root { --bg:#050505; --panel:#0c0c0e; --line:#232328; --text:#f2f2f3; --dim:#a3a3ab; --acc:#ed000d; --ok:#4ade80; --warn:#fbbf24; --err:#ff8a8e; }
 * { box-sizing: border-box; }
-body { margin:0; background:var(--bg); color:var(--text); font:14px/1.45 system-ui,Segoe UI,sans-serif; }
+body { margin:0; background:var(--bg); color:var(--text); font:14px/1.45 "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif; }
 main { max-width:1200px; margin:0 auto; padding:20px 16px 80px; }
 h1 { font-size:20px; margin:0 0 4px; } h2 { font-size:15px; margin:0 0 10px; }
 .sub { color:var(--dim); margin-bottom:16px; }
-section { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:14px; margin-bottom:14px; }
+section { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:14px; margin-bottom:14px; }
 .row { display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin:6px 0; }
 label { color:var(--dim); }
-input[type=text], input[type=password], select { background:#0f1115; color:var(--text); border:1px solid var(--line); border-radius:6px; padding:6px 8px; min-width:0; }
+input[type=text], input[type=password], select { background:#0c0c0e; color:var(--text); border:1px solid var(--line); border-radius:8px; padding:6px 8px; min-width:0; }
 input[type=text].w { width:320px; }
-button { background:var(--acc); color:#0b1020; border:0; border-radius:6px; padding:7px 14px; font-weight:600; cursor:pointer; }
-button.sec { background:#262b36; color:var(--text); border:1px solid var(--line); }
+input[type=checkbox] { accent-color:#ed000d; }
+button { background:var(--acc); color:#fff; border:0; border-radius:8px; padding:7px 14px; font-weight:600; cursor:pointer; }
+button.sec { background:#141417; color:var(--text); border:1px solid var(--line); }
 button:disabled { opacity:.5; cursor:default; }
+button:not(.sec):disabled { background:#5c0a0f; color:#f0b4b7; opacity:1; }
+:focus-visible { outline:2px solid var(--acc); outline-offset:2px; }
 table { width:100%; border-collapse:collapse; }
 th, td { text-align:left; padding:6px 8px; border-top:1px solid var(--line); vertical-align:top; }
 th { color:var(--dim); font-weight:600; border-top:0; }
 .dim { color:var(--dim); } .ok { color:var(--ok); } .warn { color:var(--warn); } .err { color:var(--err); }
 .mono { font-family:ui-monospace,Consolas,monospace; font-size:12.5px; word-break:break-all; }
-pre { background:#0f1115; border:1px solid var(--line); border-radius:6px; padding:10px; overflow:auto; max-height:320px; }
+pre { background:#0a0a0c; border:1px solid var(--line); border-radius:8px; padding:10px; overflow:auto; max-height:320px; }
 .hidden { display:none; }
 .scroll { overflow-x:auto; }
 /* A narrow window: each model is a block, so its two lists keep their width. */

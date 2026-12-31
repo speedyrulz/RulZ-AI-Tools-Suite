@@ -531,7 +531,7 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
                 with ui.row().classes('items-center gap-3 no-wrap min-w-0 flex-1').style('flex-basis: 320px'):
                     ui.icon(hub.KIND_ICON[kind], size='28px').classes('rz-kind-tile')
                     with ui.column().classes('gap-0 min-w-0 flex-1'):
-                        ui.label(hub.KIND_LABEL[kind]).classes('text-xs uppercase rulz-muted tracking-wider')
+                        ui.label(hub.KIND_LABEL[kind]).classes('text-xs rulz-muted')
                         with ui.row().classes('items-center gap-1 no-wrap min-w-0 w-full'):
                             ui.label(repo_id).classes('text-xl font-semibold ellipsis min-w-0').tooltip(repo_id)
                             ui.button(icon='content_copy', on_click=lambda: (ui.clipboard.write(repo_id),
@@ -1158,7 +1158,7 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
                 {'name': 'title', 'label': 'Commit', 'field': 'title', 'align': 'left'},
                 {'name': 'authors', 'label': 'Author', 'field': 'authors', 'align': 'left'},
                 {'name': 'ago', 'label': 'When', 'field': 'ago', 'align': 'left'},
-                {'name': 'short', 'label': 'Id', 'field': 'short', 'align': 'left'},
+                {'name': 'short', 'label': 'ID', 'field': 'short', 'align': 'left'},
             ], rows=rows, row_key='id', pagination={'rowsPerPage': 50}).props('flat bordered').classes('w-full rulz-table')
             t.add_slot('body-cell-short', r'''
                 <q-td :props="props"><a :href="props.row.url" target="_blank" class="rulz-mono text-primary">

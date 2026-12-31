@@ -86,7 +86,7 @@ function Header() {
   const go = useUi((s) => s.go)
   const [menu, setMenu] = useState(false)
   return (
-    <TopBar>
+    <TopBar tall>
       <IconButton label="Your projects" onClick={() => go('projects')}>
         <ArrowLeft size={21} />
       </IconButton>
@@ -182,26 +182,33 @@ function ModelLine() {
   // The dot in words, where the text beside it doesn't say it.
   const state = connection.status !== 'connected' ? 'not connected' : gone || !id || model?.cloud || model?.rental ? '' : activity === 'loading' ? 'loading' : model?.loaded ? 'ready' : 'not loaded'
   const pct = context?.size ? Math.round(Math.min(1, context.used / context.size) * 100) : null
+  // Where the model is, or what is wrong with it. A model on this computer needs no words for that.
+  const where = gone
+    ? model ? 'Choose it again' : settings?.modelCloud ? 'Not on OpenRouter now' : 'Not on a rental now'
+    : model?.cloud ? 'Sent to OpenRouter' : model?.rental ? (model.rental.reconnecting ? 'Rental reconnecting' : 'On a rental') : ''
+  const status = !!where || pct !== null
   return (
     <>
-      {/* The touch area reaches up over the project name: the bar has no room for a taller line. */}
-      <button className="relative flex max-w-full min-w-0 items-center gap-1.5 text-left text-[12px] text-faint after:absolute after:inset-x-0 after:-top-5 after:-bottom-1.5" onClick={() => setOpen(true)}>
+      {/* The touch area reaches up over the project name, and further down when there is no status line under the model. */}
+      <button className={cn('relative flex max-w-full min-w-0 flex-col text-left text-faint after:absolute after:inset-x-0 after:-top-5 after:-bottom-1.5', !status && 'after:-bottom-4')} onClick={() => setOpen(true)}>
         <span className="sr-only">Change the AI model: </span>
-        {dot}
-        <span className="truncate">{id ? modelLabel(id) : 'No model'}</span>
-        {state && <span className="sr-only">, {state} </span>}
-        {gone ? (
-          <span className="shrink-0">· {model ? 'choose it again' : settings?.modelCloud ? 'not on OpenRouter now' : 'not on a rental now'}</span>
-        ) : model?.cloud ? (
-          <span className="shrink-0">· your code goes to OpenRouter</span>
-        ) : (
-          model?.rental && <span className="shrink-0">· {model.rental.reconnecting ? 'rental reconnecting' : 'on a rental'}</span>
-        )}
-        <ChevronDown size={12} className="shrink-0" />
-        {pct !== null && (
-          <span className={cn('shrink-0', pct >= 85 ? 'text-danger-text' : pct >= 60 && 'text-warn-text')}>
-            {/* The size is left to the model sheet on a narrow phone, so that the model's name has the room. */}
-            · memory {pct}%<span className="max-[439px]:sr-only"> of {formatTokens(context!.size)}</span>
+        {/* The line height is set on the lines: the button's own font comes from the page (styles.css). */}
+        <span className="flex max-w-full items-center gap-1.5 leading-[17px]">
+          {dot}
+          <span className="truncate">{id ? modelLabel(id) : 'No model'}</span>
+          {state && <span className="sr-only">, {state} </span>}
+          <ChevronDown size={12} className="shrink-0" />
+        </span>
+        {status && (
+          // On a narrow phone the words are cut before the memory share is.
+          <span className="flex max-w-full leading-[17px]">
+            {where && <span className="truncate">{where}</span>}
+            {pct !== null && (
+              <span className={cn('shrink-0 whitespace-pre', pct >= 85 ? 'text-danger-text' : pct >= 60 && 'text-warn-text')}>
+                {/* The size is left to the model sheet on a narrow phone. */}
+                {where ? ' · memory ' : 'Memory '}{pct}%<span className="max-[439px]:sr-only"> of {formatTokens(context!.size)}</span>
+              </span>
+            )}
           </span>
         )}
       </button>

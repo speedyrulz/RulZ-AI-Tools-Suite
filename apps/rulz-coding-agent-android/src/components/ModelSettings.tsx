@@ -727,12 +727,12 @@ export function ModelSettings({ model }: { model: string }) {
     <div className="mt-3 space-y-5 rounded-xl border border-border bg-panel-2/50 p-3.5">
       <RentalNote model={rental} />
       <div>
-        <div className="text-[12px] font-medium tracking-wide text-muted uppercase">How it writes</div>
+        <div className="text-[12px] font-medium text-muted">How it writes</div>
         <p className="mb-2 text-[12px] text-faint">Saved for this model. Empty boxes use the value in grey.</p>
         <Sampling key={model} model={model} modes={modes} />
       </div>
       <div>
-        <div className="text-[12px] font-medium tracking-wide text-muted uppercase">How it loads</div>
+        <div className="text-[12px] font-medium text-muted">How it loads</div>
         <p className="mb-2 text-[12px] text-faint">
           {rental?.cloud
             ? CLOUD_CONTEXT_NOTE

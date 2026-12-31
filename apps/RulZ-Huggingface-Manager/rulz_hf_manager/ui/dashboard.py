@@ -239,7 +239,7 @@ async def dashboard_page() -> None:
                 if not items:
                     continue
                 ui.icon(icon).classes('ml-1 ' + ('rz-kind-icon' if icon == 'star' else 'rz-ic-muted'))
-                ui.label(label).classes('text-xs uppercase rulz-muted mr-1')
+                ui.label(label).classes('text-xs rulz-muted mr-1')
                 for it in items:
                     if it.get('kind') not in hub.KIND_ICON:
                         continue
