@@ -132,7 +132,11 @@ class Planner:
                 raise ApiError(409, "race_config", f"{run_id}: {REFUSAL}")
             return self._view(run_id, "skip", GONE), None, None
         if run.kind == "fleet" and run.id.startswith("fleet:" + SALAD_KEY):
-            return self._view(run_id, "skip", RUNNING if run.summary()["state"] == "running" else SAVED_SOON), run, None
+            from .saladruns import ON_THEIR_WAY
+
+            going = run.relay() is not None and run.relay().going(run.id.partition(":")[2])
+            why = RUNNING if run.summary()["state"] == "running" else ON_THEIR_WAY if going else SAVED_SOON
+            return self._view(run_id, "skip", why), run, None
         if run.kind not in ("history", "local"):
             raise ApiError(409, "state", "A vast.ai run is removed from its own menu (Forget, or Remove with downloaded "
                                          "files), and a waiting run from the queue.")

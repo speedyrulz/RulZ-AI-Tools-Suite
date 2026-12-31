@@ -1,14 +1,12 @@
 // What the pages read from /api/v1/salad, kept current while something of it goes on.
 import { useEffect, useState } from 'react'
 import { SALAD, saladSendActive, type SaladAccount, type SaladMachines, type SaladSends } from './saladModel'
-import { useSnapshot } from './store'
 import { useRoute, type Route } from './useGpus'
 
 const OFTEN = 3000
 const NOW_AND_THEN = 30_000
 
-/** SaladCloud is switched on in this app (nothing of it shows otherwise). */
-export const useSaladOn = (): boolean => useSnapshot().state?.salad === true
+export { useSaladOn } from './store'
 
 /** A route that is read every few seconds while `busy` says so about its last answer. */
 function useWork<T>(path: string, busy: (d: T) => boolean): Route<T> {

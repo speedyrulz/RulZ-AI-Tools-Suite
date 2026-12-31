@@ -244,7 +244,12 @@ own Fleet. Its runs answer on the same routes, with these differences:
   `history:vast-<key>` with the source kind `vast`, as any imported run, so older versions read it too. `history.cloud_of(record)`
   says which cloud it was.
 - Remove takes a `fleet:` run of SaladCloud that has ended (from the list only); with the files it says to wait for the saved run.
-  What came from SaladCloud is never deleted with a run: it stays in the downloads folder.
+  What came from SaladCloud is never deleted with a run: it stays in the downloads folder. A run whose send still goes on is not
+  removed (its files are on their way).
+- `remote.ends`: this app ordered the machine and ends it after the run. When it is false nobody here does, and the page says so before
+  a stop and beside the files (of such a run only the best LoRA files come by themselves). `remote.alert`: what the user must know about
+  the machine now, such as a stop that SaladCloud has not confirmed (null: nothing).
+- Texts say "machine" where vast.ai's say "instance" (`saladruns.worded`, and `worded` in `remoteModel.ts` for the pages' own).
 - The `fleet` topic has its runs under `runs`. Its machines are not in `instances`, which is where a vast.ai instance is chosen from.
 
 ## Redaction

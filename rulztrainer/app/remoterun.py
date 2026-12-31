@@ -140,12 +140,16 @@ def capped_agent(target, args: tuple, cap: int, *, retry: bool = True, timeout: 
     same ssh command Remote.agent runs, through Popen, the answer read in pieces and the process killed as soon as
     more than `cap` bytes came (or after `timeout`); never retried (a stop may have been delivered). A fake target
     answers from its agent(). Returns an object with stdout, stderr, returncode; raises RelayError past the cap."""
-    if not _is_remote(target):
-        done = target.agent(*args, retry=retry)
+    def checked(done):
         if len(done.stdout or b"") > cap:
             raise RelayError(f"the instance sent more than {max(1, cap // 2**20)} MB for {args[0]}")
         return done
+
+    if not _is_remote(target):
+        return checked(target.agent(*args, retry=retry))
     rr = sys.modules[next(c.__module__ for c in type(target).__mro__ if c.__name__ == "Remote")]
+    if rr.is_salad((getattr(target, "conn", None) or {}).get("id")):  # (its ssh has another inside, which could hold a pipe)
+        return checked(target.agent(*args, retry=retry, timeout=timeout))
     cmd = target.command(f"{rr.PYTHON} - {shlex.join(args)}")
     program = rr.agent_program(None)
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -1382,7 +1386,12 @@ def fleet_topic(relay: Relay | None, salad: Relay | None = None) -> dict:
         key = str(rec.get("key") or "")
         if rec.get("state") != "running" or split_id(fleet_id(key)) is None:
             continue
-        r = of.row_remote(rec, seen["instances"])
+        try:
+            r = of.row_remote(rec, seen["instances"])
+        except Exception:  # noqa: BLE001
+            if of is relay:
+                raise
+            continue  # (SaladCloud's trouble hides no run of vast.ai)
         runs[fleet_id(key)] = {"state": "running", "step": _int(rec.get("step")), "total": _int(rec.get("total")) or
                                None, "loss": _num(rec.get("loss")), "eta": _num(rec.get("eta")),
                                "stage": str(rec.get("stage") or "") or None, **r}

@@ -145,6 +145,7 @@ def remove(res: Resolver, ids) -> dict:
     from rulztrainer import history as H
 
     from .runs import record_folder_unsafe
+    from .saladruns import ON_THEIR_WAY
 
     if not isinstance(ids, list) or not ids or len(ids) > REMOVE_MAX or not all(isinstance(i, str) for i in ids):
         raise bad(f"ids: a list of 1 to {REMOVE_MAX} run ids.")
@@ -164,6 +165,8 @@ def remove(res: Resolver, ids) -> dict:
         if run.kind == "fleet" and run.id.startswith("fleet:" + SALAD_KEY):  # (soon after its end it is a saved run)
             if run.summary()["state"] == "running":
                 skipped.append({"id": i, "why": "It is running now."})
+            elif run.relay().going(i.partition(":")[2]):
+                skipped.append({"id": i, "why": ON_THEIR_WAY})
             else:
                 rids.append(H.VAST_PREFIX + i.partition(":")[2])
                 plain += 1

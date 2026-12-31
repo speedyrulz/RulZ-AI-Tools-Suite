@@ -520,6 +520,28 @@ def cloud_of(rec) -> str:
     return "SaladCloud" if str((rec or {}).get("instance") or "").startswith("salad:") else "vast.ai"
 
 
+# What stays when a saved run of that cloud is removed from the list (the classic Previous Runs page).
+STAYS = {"vast.ai": "Runs from vast.ai are removed from this list only: the Fleet tab's record of them and the files you "
+                    "downloaded stay.",
+         "SaladCloud": "Runs from SaladCloud are removed from this list only: what came from there stays on this PC, in the "
+                       "folder .rulz_salad of your user. Import old runs does not bring them back."}
+
+
+def _of_clouds(runs) -> dict[str, int]:
+    names = [cloud_of(r["source"]) for r in runs if (r.get("source") or {}).get("kind") == "vast"]
+    return {c: names.count(c) for c in STAYS if c in names}
+
+
+def clouds_text(runs) -> str:
+    """How many of these saved runs came from each cloud, to put after their count: ", 2 from vast.ai"."""
+    return "".join(f", {n} from {c}" for c, n in _of_clouds(runs).items())
+
+
+def stay_texts(runs) -> list[str]:
+    """What stays when these saved runs are removed from the list, a text per cloud."""
+    return [STAYS[c] for c in _of_clouds(runs)]
+
+
 HIDDEN_VAST = "_hidden_vast.json"
 FLEET_RUNS_DIR = Path(os.environ.get("RULZ_VAST_HOME") or Path.home() / ".rulz_vast") / "fleet" / "runs"
 # the Fleet's run state -> the history's

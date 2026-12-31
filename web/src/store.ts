@@ -205,13 +205,21 @@ export function currentState(): AppState | null {
   return snap.state
 }
 
+const subscribe = (l: () => void) => {
+  listeners.add(l)
+  return () => { listeners.delete(l) }
+}
+
 export function useSnapshot(): Snapshot {
   return useSyncExternalStore(
-    (l) => {
-      listeners.add(l)
-      return () => listeners.delete(l)
-    },
+    subscribe,
     () => snap,
     () => snap // (a part drawn to a text, as some tests do)
   )
+}
+
+/** SaladCloud is switched on in this app (nothing of it shows otherwise). A page that asks only for this is not drawn again at every push. */
+export function useSaladOn(): boolean {
+  const on = () => snap.state?.salad === true
+  return useSyncExternalStore(subscribe, on, on)
 }

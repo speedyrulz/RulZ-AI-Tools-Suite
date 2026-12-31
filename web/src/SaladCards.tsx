@@ -5,6 +5,7 @@ import { AppLink } from './components'
 import * as I from './icons'
 import { errorText, hoursText, perHour, usd } from './gpusModel'
 import { machineLook, machineMenu, machineMoney, money, saladCalls, whenEnds, type SaladMachine, type SaladSend } from './saladModel'
+import { SALAD_STOP, SALAD_STOP_COST } from './remoteModel'
 import { runHref } from './route'
 import { currentStep, stateWord } from './sendModel'
 import { StepRow } from './SendProgress'
@@ -29,11 +30,11 @@ function Ask(props: { title: string; desc: string; keep: string; act: string; bu
 /** One step at a time: its button is off while it goes, and what went wrong is said. */
 function useAct(onChanged: () => void, onDone: () => void) {
   const [busy, setBusy] = useState(false)
-  const act = async (call: () => Promise<unknown>, done?: string) => {
+  const act = async <T,>(call: () => Promise<T>, done?: string | ((answer: T) => string)) => {
     setBusy(true)
     try {
-      await call()
-      if (done) toast(done)
+      const answer = await call()
+      if (done) toast(typeof done === 'string' ? done : done(answer))
     } catch (e) {
       toast(errorText(e), 'error')
     } finally {
@@ -64,7 +65,7 @@ export function SaladSendCard({ send, onChanged }: { send: SaladSend; onChanged:
         <button type="button" className="rz-btn rz-btn--ghost rz-btn--sm" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? 'Less' : 'Steps'}</button>
       </div>
       <ul className="sd-steps">{(open ? send.steps : now && !off ? [now] : []).map((x) => <StepRow key={x.key} s={x} />)}</ul>
-      {send.stopping && <p className="sd-small" role="status">The run saves and stops. Then its files come to this PC, and the machine ends.</p>}
+      {send.stopping && <p className="sd-small" role="status">{SALAD_STOP}</p>}
       {send.error && !(off && send.result) && <p className="sd-err" role="alert"><I.Error className="rz-icon" aria-hidden />{send.error}</p>}
       {send.warnings.length > 0 && <ul className="sd-warn">{send.warnings.map((w, i) => <li key={i}><I.Warn className="rz-icon" aria-hidden />{w}</li>)}</ul>}
       {send.result && <p className="rz-faint sd-small">{send.result}</p>}
@@ -75,10 +76,10 @@ export function SaladSendCard({ send, onChanged }: { send: SaladSend; onChanged:
       </div>
       {ask === 'cancel' && (
         <Ask title={`Cancel the send of ${send.job}?`} desc="The training has not begun. The machine ends, and what was copied there is gone." keep="Keep sending" act="Cancel the send" busy={busy} onClose={close}
-          onAct={() => void act(() => saladCalls.cancel(send.id), 'The send is cancelled. Its machine is being ended.')} />
+          onAct={() => void act(() => saladCalls.cancel(send.id), 'The send is cancelled. Leave this app open until its machine shows Ended.')} />
       )}
       {ask === 'stop' && (
-        <Ask title={`Stop the run ${send.job}?`} desc="The run saves and stops, its files come to this PC, and then the machine ends. The machine costs money until the files are here." keep="Keep training" act="Stop the run" busy={busy} onClose={close}
+        <Ask title={`Stop the run ${send.job}?`} desc={SALAD_STOP_COST} keep="Keep training" act="Stop the run" busy={busy} onClose={close}
           onAct={() => void act(() => saladCalls.stopRun(send.id), 'The run is stopping. Its machine ends when the files are here.')} />
       )}
     </section>
@@ -115,7 +116,7 @@ export function SaladMachineCard({ m, canStopRun, local, portal, onChanged }: { 
       {why && <p className="rz-faint gp-small">{why}</p>}
       {ask === 'stop' && (
         <Ask title={`Stop the machine ${m.label}?`} desc={`It ends at once, and its disk is deleted. What is not on this PC yet is lost.${m.job && canStopRun ? ` To keep the files of ${m.job}, use Stop the run instead.` : ''}`} keep="Keep it running" act="Stop it now" busy={busy} onClose={close}
-          onAct={() => void act(() => saladCalls.stopMachine(m), 'SaladCloud was asked to end the machine. It is watched until it has ended.')} />
+          onAct={() => void act(() => saladCalls.stopMachine(m), (r) => (r.taken ? 'SaladCloud took the stop. The machine is watched until it has ended.' : 'The stop is saved, but SaladCloud has not taken it yet. Leave this app open until the machine shows Ended.'))} />
       )}
       {ask === 'limit' && <LimitDialog m={m} busy={busy} onClose={close} onSave={(d) => void act(() => saladCalls.setLimit(m, d), 'The new spending limit is saved.')} />}
       {ask === 'forget' && (

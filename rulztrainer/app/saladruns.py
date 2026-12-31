@@ -3,12 +3,30 @@ says which of the two it belongs to, so neither is ever asked about a run of the
 
 from __future__ import annotations
 
+import re
+import time
+
 from . import remoterun
+from . import sendroutes as S
+from . import vastmodel as V
 from .security import ApiError
 
 LATER = "Not available while a run is on SaladCloud. Once it has ended it is saved on this PC with its files."
 NO_STATE_YET = "no complete training state is available"  # (Fleet.pull_states)
 BY_ITSELF = "The files of this run come to this PC by themselves, while it goes on and after it."
+
+
+ON_THEIR_WAY = "Its files are still on their way to this PC."
+_INSTANCE = re.compile(r"\b(the|this|that|its|your|an?) instance\b", re.I)
+
+
+def worded(said):
+    """vast.ai has instances and SaladCloud has machines: the same text, or an answer with such texts, in its words."""
+    if isinstance(said, str):
+        return _INSTANCE.sub(lambda m: f"{m[1][:1] if m[1].lower() == 'an' else m[1]} machine", said)
+    if isinstance(said, dict):
+        return {k: worded(v) for k, v in said.items()}
+    return [worded(v) for v in said] if isinstance(said, list) else said
 
 
 class SaladRelay(remoterun.Relay):
@@ -19,8 +37,69 @@ class SaladRelay(remoterun.Relay):
     ident = staticmethod(str)  # `salad:<group name>`
 
     def __init__(self, hooks, **kwargs):
-        self.hooks = hooks
+        self.hooks, self._rented = hooks, (0.0, None)
         super().__init__(lambda: hooks.manager().fleet, **kwargs)
+
+    def forget_read(self) -> None:
+        super().forget_read()
+        self._rented = (0.0, None)
+
+    def _rentals(self) -> dict[str, dict]:
+        """{machine id: its newest record here}, read at most once a second."""
+        at, kept = self._rented
+        if kept is None or time.monotonic() - at >= 1.0:
+            try:
+                kept = {r["id"]: r for r in self.hooks.manager().market.rentals()}
+            except Exception:  # noqa: BLE001  (a page without what the machines cost is better than none)
+                kept = {}
+            self._rented = (time.monotonic(), kept)
+        return kept
+
+    def view(self, rec: dict, kick: bool = True) -> dict:
+        """`ends`: this app ordered its machine and ends it when the run is over. Nobody does that for another one. `alert`:
+        what the user must know about the machine now."""
+        view, rental = worded(super().view(rec, kick)), self._rentals().get(rec.get("instance")) or {}
+        return {
+            **view,
+            "ends": bool(rental.get("ours") and rental.get("open")),
+            "alert": V.safe_text(rental.get("alert"), 600) or None,
+        }
+
+    def entry(self, key: str) -> dict:
+        got = super().entry(key)
+        return {**got, **{k: worded(got[k]) for k in ("error", "log_error")}}
+
+    def stop_view(self, key: str) -> dict | None:
+        return worded(super().stop_view(key))
+
+    def ask_view(self, key: str) -> dict | None:
+        return worded(super().ask_view(key))
+
+    def request_file(self, rec: dict, path: str):
+        state, got = super().request_file(rec, path)
+        return state, worded(got)
+
+    def stop(self, rec_seen: dict, body) -> dict:
+        return self._in_words(super().stop, rec_seen, body)
+
+    def ask(self, rec_seen: dict, body) -> dict:
+        return self._in_words(super().ask, rec_seen, body)
+
+    @staticmethod
+    def _in_words(act, *args) -> dict:
+        try:
+            return worded(act(*args))
+        except ApiError as e:
+            raise ApiError(e.status, e.code, worded(e.message), e.plain) from None
+
+    def going(self, key: str) -> bool:
+        """Whether the send of a run goes on, whatever one look at its machine said about the run."""
+        try:
+            manager = self.hooks.manager()
+            live = [s for s in manager.sends() if s["state"] not in S.ENDED]
+            return any((manager.run_of(s) or {}).get("key") == key for s in live)
+        except Exception:  # noqa: BLE001
+            return False
 
     def _one_running(self, fl, st: dict, rec: dict, inst, instead: str) -> None:
         """Its machine has no other run, and what is asked goes to that machine only: another run may have its name."""
@@ -33,16 +112,13 @@ class SaladRelay(remoterun.Relay):
         raise ApiError(409, "state", BY_ITSELF)
 
     def download_view(self, key: str) -> dict | None:
-        """Without the note that there is no training state yet: that is so before the run's first save, and not a failure."""
+        """Only one that failed: they come and go by themselves every few minutes. That there is no training state before the
+        run's first save is no failure."""
         view = super().download_view(key)
-        return None if view and NO_STATE_YET in (view["error"] or "") else view
+        return worded(view) if view and view["error"] and NO_STATE_YET not in view["error"] else None
 
     def costs(self) -> dict[str, str]:
         """{run key: "$0.32"}: what the machine of each run was billed, as far as this app has its record."""
-        try:
-            manager = self.hooks.manager()
-            spent = {r["id"]: r.get("spent") for r in manager.market.rentals()}
-            runs = [(str(r.get("key")), spent.get(r.get("instance"))) for r in manager.fleet.runs()]
-            return {key: f"${cost:.2f}" for key, cost in runs if cost}
-        except Exception:  # noqa: BLE001  (a list without the prices is better than none)
-            return {}
+        rented = self._rentals()
+        runs = [(str(r.get("key")), (rented.get(r.get("instance")) or {}).get("spent")) for r in self.overview()["records"]]
+        return {key: f"${cost:.2f}" for key, cost in runs if cost}

@@ -11,6 +11,7 @@ import { forgetGpuRoutes, pressKeys } from './useGpus'
 vi.mock('./trainData', () => ({
   draftStore: { settle: async () => true, current: () => ({ id: 'd1', rev: 7 }), load: async () => undefined, getSnapshot: () => ({ unsent: {} }) }
 }))
+import { Toasts } from './Toasts'
 import { SaladPanel } from './SaladPanel'
 import { SaladSendDialog } from './SaladSendDialog'
 import { SaladSettings } from './SaladSettings'
@@ -252,6 +253,34 @@ describe('GPUs > SaladCloud', () => {
     expect(card.querySelector('[role="alert"]')).toBeNull()
     expect(card.querySelectorAll('[data-step]')).toHaveLength(0)
     expect(card.textContent).toContain('Cancelled; its machine is being stopped.')
+  })
+  it('does not say that nothing is billed when nobody knows', async () => {
+    s.account = saladAccount({ open: null, per_hour: null, others: null, message: 'The machines could not be read.' })
+    await show(<SaladPanel />)
+    expect(q('[aria-label="SaladCloud account"]').textContent).toContain('What is open there is not known now')
+    expect(text()).not.toMatch(/nothing is billed|0 machines/)
+  })
+  it('says that a machine runs there which this app did not order', async () => {
+    s.account = saladAccount({ others: 1 })
+    await show(<SaladPanel />)
+    expect(text()).toContain('1 more machine with RulZ AI Trainer runs in your SaladCloud project. This app did not order it, so it does not end it.')
+    expect(text()).not.toMatch(/nothing is billed|No SaladCloud machine is open/)
+  })
+  it('a machine that was only taken off the list did not end', async () => {
+    s.machines = [saladMachine({ open: false, on: false, state: 'gone', want: 'stop', left_alone: true, message: 'Left alone. Check in portal.salad.com that it is stopped.' })]
+    await show(<SaladPanel />)
+    expect(document.querySelector('.gp-sd summary')).toBeNull()
+    expect(q('[aria-label="Machines that this app does not look after"]').textContent).toContain('Not looked after')
+  })
+  it('says after a stop whether SaladCloud has taken it', async () => {
+    s.machines = [saladMachine()]
+    for (const [taken, want] of [[true, 'SaladCloud took the stop.'], [false, 'has not taken it yet. Leave this app open until the machine shows Ended.']] as const) {
+      s.answers['POST /salad/machines/salad%3Arulz-trainer-abcd1234/stop'] = [200, { ok: true, taken }]
+      await show(<><SaladPanel /><Toasts /></>)
+      await click(btn('Stop the machine', '[data-machine]'))
+      await click(btn('Stop it now', '.rz-dialog'))
+      expect(text()).toContain(want)
+    }
   })
   it('says when a look finds no other machine', async () => {
     s.machines = [saladMachine()]

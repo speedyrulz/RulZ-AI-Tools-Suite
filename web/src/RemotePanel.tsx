@@ -6,7 +6,7 @@ import { AppLink } from './components'
 import * as I from './icons'
 import { runHref } from './route'
 import { etaText, groupInt, oneDecimal, durationText } from './format'
-import { askLine, connectionLine, connectionLook, downloadLine, downloadPercent, machineText, onSalad, queuedLine, remoteNotes, showsInstanceData, stopLine } from './remoteModel'
+import { askLine, connectionLine, connectionLook, downloadLine, downloadPercent, machineText, onSalad, queuedLine, remoteNotes, SALAD_STOP, showsInstanceData, stopLine, worded } from './remoteModel'
 import type { RemoteBlock } from './runTypes'
 import { FoldCard } from './FoldCard'
 
@@ -24,23 +24,26 @@ const LOOK_ICON = { play: I.Play, clock: I.Clock, error: I.Error, stop: I.Stop }
 
 export function RemotePanel({ remote, since = null }: { remote: RemoteBlock; since?: number | null }) {
   const now = useNowSeconds()
+  const salad = onSalad(remote)
+  const say = (text: string) => worded(text, salad)
   const look = connectionLook(remote.connection, { stale_since: remote.stale_since, since }, now)
   const Icon = LOOK_ICON[look.icon]
-  const notes = remoteNotes(remote)
-  const wait = queuedLine(remote)
+  const notes = remoteNotes(remote).map(say)
+  const wait = say(queuedLine(remote))
   const dl = remote.download
   const stop = stopLine(remote.stop ?? null, now)
   const ask = askLine(remote.ask ?? null, now)
   const pct = dl ? downloadPercent(dl) : null
   const where = [machineText(remote), remote.gpu ?? '', remote.trainer ? `Trainer ${remote.trainer}` : ''].filter(Boolean).join(' · ')
   return (
-    <div className="rm" aria-label={onSalad(remote) ? 'SaladCloud machine' : 'vast.ai instance'}>
+    <div className="rm" aria-label={salad ? 'SaladCloud machine' : 'vast.ai instance'}>
       <div className="rm-line">
         <I.Cloud className="rz-icon" aria-hidden />
         <span className="rm-where">{where || 'vast.ai instance'}</span>
-        <span className={`rz-badge rz-badge--sm ${look.cls}`}><Icon className="rz-icon" aria-hidden />{look.label}</span>
-        {remote.connection !== 'live' && <span className="rz-faint rm-seen">{connectionLine({ connection: remote.connection, stale_since: remote.stale_since, since }, now)}</span>}
+        <span className={`rz-badge rz-badge--sm ${look.cls}`}><Icon className="rz-icon" aria-hidden />{say(look.label)}</span>
+        {remote.connection !== 'live' && <span className="rz-faint rm-seen">{say(connectionLine({ connection: remote.connection, stale_since: remote.stale_since, since }, now))}</span>}
       </div>
+      {remote.alert && <p className="rm-note rm-note--err" role="alert"><I.Error className="rz-icon" aria-hidden /><span>{remote.alert}</span></p>}
       {notes.map((n) => <p key={n} className="rm-note" role="note"><I.Info className="rz-icon" aria-hidden /><span>{n}</span></p>)}
       {/* the next look comes and goes every few seconds: its line keeps its place while the instance can be looked at,
           empty between looks, so the page under it does not jump (one line: a long text ends in ... with the whole in
@@ -51,9 +54,9 @@ export function RemotePanel({ remote, since = null }: { remote: RemoteBlock; sin
           <span>{wait || '\u00a0'}</span>
         </p>
       )}
-      {remote.error && remote.connection !== 'live' && <p className="rm-note rm-note--err" role="status"><I.Error className="rz-icon" aria-hidden /><span>{remote.error}</span></p>}
-      {stop && <p className={`rm-note${stop.tone === 'err' ? ' rm-note--err' : ''}`} role="status"><I.Stop className="rz-icon" aria-hidden /><span>{stop.text}</span></p>}
-      {ask && <p className={`rm-note${ask.tone === 'err' ? ' rm-note--err' : ''}`} role="status"><I.Info className="rz-icon" aria-hidden /><span>{ask.text}</span></p>}
+      {remote.error && remote.connection !== 'live' && <p className="rm-note rm-note--err" role="status"><I.Error className="rz-icon" aria-hidden /><span>{say(remote.error)}</span></p>}
+      {stop && <p className={`rm-note${stop.tone === 'err' ? ' rm-note--err' : ''}`} role="status"><I.Stop className="rz-icon" aria-hidden /><span>{say(stop.text)}{salad && remote.ends && remote.stop?.state === 'sent' ? ` ${SALAD_STOP.split('. ')[1]}` : ''}</span></p>}
+      {ask && <p className={`rm-note${ask.tone === 'err' ? ' rm-note--err' : ''}`} role="status"><I.Info className="rz-icon" aria-hidden /><span>{say(ask.text)}</span></p>}
       {dl && (
         <div className="rm-dl" role="status">
           <span>{downloadLine(dl)}</span>

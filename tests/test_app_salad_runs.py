@@ -159,6 +159,41 @@ def test_stop_run_stops_this_run_on_its_own_machine(a):
     assert a.get(f"/salad/sends/{sid}")["send"]["stopping"] is True
 
 
+def test_a_run_says_whether_its_machine_ends_with_it(a):
+    a.w.training()
+    by_hand(a)
+    a.w.cloud.sleep(60)
+    a.w.box("by-hand").run("other")
+    a.w.pass_time(300)
+    ends = {r["job"]: a.status(r["id"])["remote"]["ends"] for r in a.rows() if r["where"]["place"] == "SaladCloud"}
+    assert ends == {"t1": True, "other": False}
+
+
+def test_what_the_user_must_know_about_its_machine_is_on_its_page(a):
+    a.w.training()
+    rid = a.row()["id"]
+    assert a.status(rid)["remote"]["alert"] is None
+    rec = a.w.market._record(a.w.rental()["id"])
+    a.w.market._put(rec, alerts={"stop": "It MAY STILL BE RUNNING AND BILLING."})
+    a.ui.salad_relay.forget_read()
+    assert a.status(rid)["remote"]["alert"] == "It MAY STILL BE RUNNING AND BILLING."
+
+
+def test_nothing_calls_its_machine_an_instance(a):
+    sid = a.w.training()
+    rid, iid = a.row()["id"], a.w.rental()["id"]
+    a.w.m.jobs["t1"]["run_id"] = "another"
+    a.status(rid)
+    assert "on the machine" in a.status(rid)["remote"]["note"]
+    assert "instance" not in json.dumps(a.get(f"/salad/sends/{sid}")["send"])
+    a.w.m.cut = True
+    a.w.cloud.groups.clear()
+    a.w.pass_time(600, errors=True)
+    a.ui.salad_relay.forget_read()
+    said = a.post(f"/runs/{rid}/fleet/stop", {"confirm": True, "job": "t1", "instance": iid}, status=409)["message"]
+    assert "instance" not in said
+
+
 def test_its_files_need_no_download(a):
     """They come by themselves while it goes and after it."""
     a.w.training()
@@ -177,6 +212,41 @@ def test_no_training_state_yet_is_no_failed_download(a):
     assert a.status(rid)["remote"]["download"] is None
     a.w.fleet._download_write({**entry, "error": "the disk of this PC is full"})
     assert a.status(rid)["remote"]["download"]["error"] == "the disk of this PC is full"
+    for state in ("going", "done"):  # (it comes and goes by itself every few minutes: the page would jump)
+        a.w.fleet._download_write({**entry, "state": state, "error": None})
+        assert a.status(rid)["remote"]["download"] is None
+
+
+def test_a_run_whose_files_are_still_on_their_way_is_not_removed(a):
+    """One look without its machine makes it a lost one, while its send goes on."""
+    a.w.training()
+    rid = a.row()["id"]
+    a.w.fleet.update_run(rid.removeprefix("fleet:"), lambda r: r.update(state="lost"))
+    a.ui.salad_relay.forget_read()
+    assert "on their way" in a.post("/runs/remove", {"ids": [rid]})["skipped"][0]["why"]
+    (plan,) = a.post("/runs/remove-plan", {"ids": [rid]})["runs"]
+    assert plan["files"] == "skip" and "on their way" in plan["why"]
+
+
+def test_a_row_that_cannot_be_read_hides_no_run_of_vast_ai(a, monkeypatch):
+    a.w.training()
+    monkeypatch.setattr(a.ui.salad_relay, "row_remote", lambda *args: 1 / 0)
+    assert a.vast in remoterun.fleet_topic(a.ui.relay, a.ui.salad_relay)["runs"]
+
+
+def test_a_look_at_a_machine_uses_files_and_no_pipes(monkeypatch):
+    """After a timeout an ssh inside the ssh may hold a pipe for ever on Windows (rulz_salad.run_with_files)."""
+    import rulz_remote
+
+    target, asked = object.__new__(rulz_remote.Remote), []
+    target.conn = {"id": "salad:t"}
+    done = remoterun.subprocess.CompletedProcess([], 0, b"x" * 5, b"")
+    monkeypatch.setattr(rulz_remote.Remote, "agent", lambda self, *args, **kw: asked.append((args, kw)) or done)
+    monkeypatch.setattr(remoterun.subprocess, "Popen", lambda *a, **k: pytest.fail("a pipe"))
+    assert remoterun.capped_agent(target, ("job", "t1"), 5, retry=False) is done
+    assert asked == [(("job", "t1"), {"retry": False, "timeout": remoterun.AGENT_TIMEOUT})]
+    with pytest.raises(remoterun.RelayError):
+        remoterun.capped_agent(target, ("job", "t1"), 4)
 
 
 def test_what_cannot_be_done_yet_says_so(a):
@@ -254,6 +324,7 @@ def test_removing_it_with_files_leaves_what_came_from_saladcloud(a):
     assert plan["files"] == "keep" and "stay on this PC" in plan["why"] and "vast.ai" not in plan["why"]
     assert a.post("/runs/remove", {"ids": [rid], "files": True, "plan": {rid: plan["token"]}})["removed"] == 1
     assert a.w.here("t1/extra.bin").exists() and not [r for r in a.rows() if r["job"] == "t1"]
+    assert [s["run_id"] for s in a.get("/salad/sends")["sends"]] == [None]  # (its send leads nowhere now)
 
 
 def test_a_send_leads_to_its_run(a):

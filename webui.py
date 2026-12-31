@@ -20002,8 +20002,7 @@ def build_history_tab(charts: list, f: Form | None = None, goto=None, is_visible
             reset_views()
         state["sig"] = sig
         state["runs"] = history.list_runs()
-        n_vast = sum(1 for r in state["runs"] if (r.get("source") or {}).get("kind") == "vast")
-        count.text = (f"{len(state['runs'])} saved run(s)" + (f", {n_vast} from vast.ai" if n_vast else "")
+        count.text = (f"{len(state['runs'])} saved run(s)" + history.clouds_text(state["runs"])
                       if state["runs"] else
                       "No saved runs yet. A run is saved while it trains once it has likeness scores.")
         apply_scale()
@@ -20066,9 +20065,8 @@ def build_history_tab(charts: list, f: Form | None = None, goto=None, is_visible
         with ui.dialog() as dlg, ui.card():
             ui.label(f"Remove {len(picked)} run(s) from the history? The job folders and their files are not "
                      "touched.").classes("text-sm")
-            if any((r.get("source") or {}).get("kind") == "vast" for r in picked):
-                ui.label("Runs from vast.ai are removed from this list only: the Fleet tab's record of them and "
-                         "the files you downloaded stay.").classes("text-sm")
+            for stays in history.stay_texts(picked):
+                ui.label(stays).classes("text-sm")
             with ui.row().classes("w-full justify-end gap-2"):
                 ui.button("Cancel", on_click=lambda: dlg.submit(False)).props("flat")
                 ui.button("Remove", on_click=lambda: dlg.submit(True)).props("unelevated color=negative")

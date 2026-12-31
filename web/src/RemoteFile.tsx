@@ -3,7 +3,7 @@
 // with a Try again button. A file on this PC (or a local run's url) is drawn as it always was.
 import { useCallback, useEffect, useRef, useState } from 'react'
 import * as I from './icons'
-import { awaitFile, isFleetFileUrl, pendingText, type FileOutcome, type PendingInfo } from './remoteModel'
+import { awaitFile, isFleetFileUrl, pendingText, saladRun, worded, type FileOutcome, type PendingInfo } from './remoteModel'
 import { toast } from './toast'
 
 type Phase = { s: 'asking'; info: PendingInfo | null } | { s: 'ready' } | { s: 'bad'; text: string; retry: boolean }
@@ -43,12 +43,12 @@ export function RemoteWait({ url, children }: { url: string; children: React.Rea
   if (phase.s === 'bad') {
     return (
       <span className="rf-wait rf-wait--bad" role="alert">
-        <I.Error className="rz-icon" aria-hidden /><span>{phase.text}</span>
+        <I.Error className="rz-icon" aria-hidden /><span>{worded(phase.text, saladRun(url))}</span>
         {phase.retry && <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" onClick={go}>Try again</button>}
       </span>
     )
   }
-  return <span className="rf-wait" role="status" aria-label="Fetching the file"><I.Download className="rz-icon" aria-hidden /><span>{pendingText(phase.info)}</span></span>
+  return <span className="rf-wait" role="status" aria-label="Fetching the file"><I.Download className="rz-icon" aria-hidden /><span>{worded(pendingText(phase.info), saladRun(url))}</span></span>
 }
 
 /** An <img> for a run's picture. */
@@ -59,14 +59,14 @@ export function RemoteImg({ url, alt = '', className }: { url: string; alt?: str
   if (phase.s === 'bad') {
     return (
       <span className="rf-wait rf-wait--bad" role="alert">
-        <I.Error className="rz-icon" aria-hidden /><span>{phase.text}</span>
+        <I.Error className="rz-icon" aria-hidden /><span>{worded(phase.text, saladRun(url))}</span>
         {phase.retry && <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" onClick={go}>Try again</button>}
       </span>
     )
   }
   return (
     <span className="rf-wait" role="status" aria-label="Fetching the picture">
-      <I.Download className="rz-icon" aria-hidden /><span>{pendingText(phase.info)}</span>
+      <I.Download className="rz-icon" aria-hidden /><span>{worded(pendingText(phase.info), saladRun(url))}</span>
     </span>
   )
 }
@@ -92,15 +92,15 @@ export function RemoteDownload({ url, name, label = 'Download', small = true }: 
       document.body.appendChild(a)
       a.click()
       a.remove()
-    } else if (o.state === 'failed' || o.state === 'refused') toast(o.message, 'error')
-    else if (o.state === 'timeout') toast('The instance has not sent this file yet. Try again in a moment.', 'error')
+    } else if (o.state === 'failed' || o.state === 'refused') toast(worded(o.message, saladRun(url)), 'error')
+    else if (o.state === 'timeout') toast(worded('The instance has not sent this file yet. Try again in a moment.', saladRun(url)), 'error')
   }
   return (
     <span className="rf-dl">
       <button type="button" className={`rz-btn rz-btn--secondary${small ? ' rz-btn--sm' : ''}`} disabled={busy} onClick={press}>
         <I.Download className="rz-icon" aria-hidden />{busy ? 'Fetching' : label}
       </button>
-      {busy && <span className="rz-faint rf-dl__t" role="status">{pendingText(info)}</span>}
+      {busy && <span className="rz-faint rf-dl__t" role="status">{worded(pendingText(info), saladRun(url))}</span>}
     </span>
   )
 }

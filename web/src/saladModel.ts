@@ -23,8 +23,10 @@ export interface SaladAccount {
   from_env: ('key' | 'organization' | 'project')[]
   portal: string
   /** Machines that are open now, and what they cost per hour. */
-  open: number
+  open: number | null
   per_hour: number | null
+  /** Machines with RulZ AI Trainer that run there and that this app has no open record of, as its last look saw them. (null: nobody knows now) */
+  others: number | null
   message: string | null
   local: boolean
 }
@@ -88,11 +90,13 @@ export interface SaladMachine {
   created: number | null
   spent: number | null
   window_hours: number | null
-  /** When SaladCloud ends it by itself, in seconds of this PC's clock. */
+  /** When SaladCloud ends it by itself, in seconds of this PC's clock; null until that is confirmed. */
   ends_at: number | null
   alert: string | null
   message: string | null
   can_forget: boolean
+  /** Taken off the list while nobody could see it: it may still run. */
+  left_alone: boolean
 }
 
 /** One machine among all: two projects may have one of the same name. */
@@ -117,7 +121,7 @@ export const saladCalls = {
   stopRun: (sid: string) => send(sid, 'stop', { confirm: true }),
   dismiss: (sid: string) => send(sid, 'dismiss'),
   look: () => getJson<SaladMachines>(`${SALAD}/machines?look=1`),
-  stopMachine: (m: SaladMachine) => machine<{ ok: boolean }>(m, 'stop', { confirm: true }),
+  stopMachine: (m: SaladMachine) => machine<{ ok: boolean; taken?: boolean }>(m, 'stop', { confirm: true }),
   setLimit: (m: SaladMachine, dollars: number) => machine<{ machine: SaladMachine }>(m, 'limit', { dollars }),
   forget: (m: SaladMachine) => machine<{ ok: boolean }>(m, 'forget', { confirm: true })
 }
@@ -317,8 +321,9 @@ const STATES: Record<string, Look> = {
 }
 
 export function machineLook(m: SaladMachine): Look {
+  if (m.left_alone) return { label: 'Not looked after', tone: 'warn' }
   const look = STATES[m.state] ?? { label: m.state || 'Unknown', tone: '' as const }
-  return m.alert ? { ...look, tone: 'danger' } : look
+  return m.alert ? { label: look.label.replace(' (not billed)', ''), tone: 'danger' } : look // (it may have begun since the last look)
 }
 
 export function machineMoney(m: SaladMachine): string {
