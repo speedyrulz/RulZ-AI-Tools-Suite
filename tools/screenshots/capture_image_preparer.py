@@ -7,24 +7,31 @@ Run with the app's own venv (PySide6, OpenCV and numpy; no installs):
 
 * The demo pictures in --images (make_demo_images.py) are damaged into --config\\photos so there is something to
   clean up: speckled color noise, then saved as low-quality JPEGs. The originals are not changed.
-* The app's QSettings (registry) are swapped for an .ini in --config, and LOCALAPPDATA points there too, so default
-  settings are shown and nothing of the real install is read or written. Best quality (AI) mode isn't used and
-  Auto crop's Preview is never pressed, so no model is loaded.
+* The app's QSettings (registry) are swapped for an .ini in --config, and LOCALAPPDATA, APPDATA, USERPROFILE and
+  TEMP point below it too, so default settings are shown and nothing of the real install is read or written. Best
+  quality (AI) mode and the Remove brush aren't used and Auto crop's Preview is never pressed, so no model is loaded
+  (the script stops if PyTorch or onnxruntime got imported).
+* --config and --out must be new, empty or made by this script before; --config is cleared first.
 * --auto-crop "the mountain" opens the Auto crop screen over the picture list (without the PyTorch/SAM setup
   check), types the text, captures it from a timer inside its event loop with PrintWindow (wincap.py), composited
   over the main window at its real position, and closes it.
+* For 04 the --crop-select pictures are selected first, as a user can, so Auto crop takes only those. The app
+  lays its picture strip out before the small pictures are made, so wider ones overlap their neighbours (with all
+  12 they do). The chosen names are wide enough not to; the script stops if any overlap or are cut off.
 * The --shadow picture also gets a soft, bluish cloud shadow before the damage; 05 paints over it, soft edge
   included, as the wiki says to (Shadow areas, strokes added the way a brush stroke adds them).
 * The app runs from apps/RulZ-Image-Preparer in this repository; only the main window is grabbed (QWidget.grab()).
-* Qt renders at 100 % (QT_SCALE_FACTOR = 96 / system DPI), so the images have the same pixel size whatever the
-  display scaling is.
+* Qt renders at 100 %, so the images have the same pixel size whatever the display scaling is: on a monitor at
+  100 % if there is one (title bars are then drawn at 100 % too), else with QT_SCALE_FACTOR = 96 / system DPI.
 """
 from __future__ import annotations
 
 import argparse
 import ctypes
 import os
+import shutil
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -41,15 +48,39 @@ ap.add_argument("--shadow", default="Desert", help="file name start of the pictu
 ap.add_argument("--auto-crop", default="", metavar="TEXT",
                 help="also capture 04-auto-crop.png: the Auto crop screen with TEXT typed in, before Preview")
 ap.add_argument("--crop-picture", default="Alpine Haze", help="file name start of the picture Auto crop shows")
+ap.add_argument("--crop-select", default="Alpine Haze,Composition,Mountain Light,Peaks,Shapes", metavar="NAMES",
+                help="file name starts of the pictures selected before Auto crop is opened (empty: all of them)")
 args = ap.parse_args()
 
-config_dir, out = Path(args.config), Path(args.out)
-photos = config_dir / "photos"
-photos.mkdir(parents=True, exist_ok=True)
-out.mkdir(parents=True, exist_ok=True)
-os.environ["LOCALAPPDATA"] = str(config_dir)
 sys.dont_write_bytecode = True
+sys.path.insert(0, str(HERE))
+from demo_guard import own_folder  # noqa: E402
+
+config_dir, out = Path(os.path.abspath(args.config)), Path(os.path.abspath(args.out))
+own_folder(config_dir)
+own_folder(out)
+photos = config_dir / "photos"
+for folder in (photos, config_dir / "home"):
+    shutil.rmtree(folder, ignore_errors=True)
+photos.mkdir()
+for name in ("LOCALAPPDATA", "APPDATA", "USERPROFILE", "HOME", "TEMP", "TMP"):
+    folder = config_dir / "home" / name.lower()
+    folder.mkdir(parents=True, exist_ok=True)
+    os.environ[name] = str(folder)
+os.environ["CUDA_VISIBLE_DEVICES"] = "-1"
+os.environ["OPENCV_OPENCL_RUNTIME"] = "disabled"
+os.environ.pop("RULZ_THEME", None)
 sys.path.insert(0, str(APP))
+
+
+def give_up():
+    print("error: the capture took too long, stopped", flush=True)
+    os._exit(3)
+
+
+watchdog = threading.Timer(300, give_up)  # a dialog that never closes must not leave this running
+watchdog.daemon = True
+watchdog.start()
 
 
 def system_dpi() -> int:
@@ -63,7 +94,33 @@ def system_dpi() -> int:
         u.SetThreadDpiAwarenessContext(old)
 
 
-if system_dpi() != 96:
+def plain_monitor() -> bool:
+    """Is there a monitor at 100 % display scaling? Windows draws a window's title bar at its monitor's scaling,
+    which QT_SCALE_FACTOR does not reach, so the windows go to that monitor when there is one."""
+    from ctypes import wintypes
+
+    u, shcore = ctypes.windll.user32, ctypes.windll.shcore
+    proc = ctypes.WINFUNCTYPE(wintypes.BOOL, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)
+    found = []
+
+    def cb(monitor, *_):
+        x, y = ctypes.c_uint(), ctypes.c_uint()
+        shcore.GetDpiForMonitor(ctypes.c_void_p(monitor), 0, ctypes.byref(x), ctypes.byref(y))
+        found.append(x.value)
+        return True
+
+    u.SetThreadDpiAwarenessContext.restype = ctypes.c_void_p
+    u.SetThreadDpiAwarenessContext.argtypes = [ctypes.c_void_p]
+    old = u.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))
+    try:
+        u.EnumDisplayMonitors(None, None, proc(cb), None)
+    finally:
+        u.SetThreadDpiAwarenessContext(old)
+    return 96 in found
+
+
+PLAIN = plain_monitor()
+if not PLAIN and system_dpi() != 96:
     os.environ.setdefault("QT_SCALE_FACTOR", f"{96 / system_dpi():.6f}")
 
 import cv2  # noqa: E402
@@ -103,6 +160,7 @@ for i, src in enumerate(sources):
     cv2.imencode(".jpg", noisy, [cv2.IMWRITE_JPEG_QUALITY, quality])[1].tofile(str(photos / f"{src.stem}.jpg"))
 
 from PySide6.QtCore import QEventLoop, QSettings  # noqa: E402
+from PySide6.QtGui import QIcon  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from rulz import config  # noqa: E402
@@ -118,6 +176,12 @@ from rulz.ui.main_window import MainWindow  # noqa: E402
 app = QApplication(sys.argv)
 app.setApplicationName(config.APP_NAME)
 theme.apply(app)
+app.setWindowIcon(QIcon(str(config.resource_path("assets", "icon.ico"))))  # as app.py does
+
+
+# the top left corner of the 100 % monitor (its scale is 1 then), else of the usual one
+corner = next((sc for sc in app.screens() if PLAIN and sc.devicePixelRatio() == 1.0),
+              app.primaryScreen()).geometry().topLeft()
 
 
 def pump(seconds: float):
@@ -137,16 +201,28 @@ def save(name: str):
 def wait_editor(limit: float = 60):
     ed = win.editor
     end = time.time() + limit
-    while time.time() < end and (ed._running or ed._full is None or ed._shown_key != ed._wanted()):
+    while ed._running or ed._full is None or ed._shown_key != ed._wanted():
+        if time.time() > end:
+            sys.exit("error: the preview was not ready in time")
         pump(0.05)
+
+
+def row_of(start: str) -> int:
+    row = next((i for i, it in enumerate(win.items) if it.path.stem.startswith(start)), None)
+    if row is None:
+        sys.exit(f"error: no picture starts with {start!r}")
+    return row
 
 
 w, h = map(int, args.size.split("x"))
 win = MainWindow()
 win.resize(w, h)
+win.move(corner.x() + 20, corner.y() + 40)
 win.show()
 win.add_paths([str(photos)])
 pump(3)
+if len(win.items) != len(sources):
+    sys.exit(f"error: {len(win.items)} of {len(sources)} pictures were loaded")
 for key, value in (("color", 65), ("jpeg", 55), ("detail", 20)):
     win.global_rows[key].slider.setValue(value)
 win.items[1].custom = {"color": 85, "jpeg": 70}  # one image with its own values: the red Custom badge
@@ -166,8 +242,7 @@ def show(zoom: float, fx: float, fy: float):
 
 
 # the close-ups use a colorful, detailed picture: blotches and blocks show best there
-row = next(i for i, it in enumerate(win.items) if it.path.stem.startswith(args.closeup))
-win._open(row)
+win._open(row_of(args.closeup))
 wait_editor()
 ed = win.editor
 ed._set_mode(SIDE, save=False)
@@ -184,8 +259,7 @@ if args.shadow:
 
     from rulz.shadows import Stroke
 
-    row = next(i for i, it in enumerate(win.items) if it.path.stem.startswith(args.shadow))
-    win._open(row)
+    win._open(row_of(args.shadow))
     wait_editor()
     ed._set_mode(SIDE, save=False)
     brush = 30
@@ -235,13 +309,18 @@ if args.auto_crop:
         return wincap.to_qimage(cw, ch, bgra)
 
     def composite(main, dlg):
-        """Main window grab with the dialog (title bar included) pasted where it really is, the window dimmed."""
+        """Main window grab with the dialog (title bar included) pasted in its middle, the window dimmed."""
+        origin = main.mapToGlobal(QPoint(0, 0))
+        frame = dlg.frameGeometry()
+        dlg.move(origin.x() + (main.width() - frame.width()) // 2, origin.y() + (main.height() - frame.height()) // 2)
+        pump(0.5)
         base = main.grab().toImage()
         shot = grab_frame(dlg)
         dw, dh = shot.width(), shot.height()
         left, top, _, _ = wincap.frame_rect(int(dlg.winId()))
-        origin = main.mapToGlobal(QPoint(0, 0))
         x, y = left - origin.x(), top - origin.y()
+        if x < 0 or y < 0 or x + dw > base.width() or y + dh > base.height():
+            raise RuntimeError(f"the dialog is not wholly inside the window: {x},{y} {dw}x{dh}")
         p = QPainter(base)
         p.fillRect(base.rect(), QColor(0, 0, 0, 90))
         for i in range(14, 0, -1):
@@ -252,25 +331,58 @@ if args.auto_crop:
         p.end()
         return base
 
+    errors = []
+
     def grab_auto_crop():
-        dlg = next(w for w in QApplication.topLevelWidgets() if isinstance(w, AutoCropDialog) and w.isVisible())
-        row = next((i for i, it in enumerate(dlg.items) if it.path.stem.startswith(args.crop_picture)), 0)
-        dlg.strip.setCurrentRow(row)
-        dlg.prompt.setText(args.auto_crop)
-        assert dlg._finder is None and not ai_mask.loaded(), "SAM must not be loaded"
-        pump(1.0)
-        path = out / "04-auto-crop.png"
-        composite(win, dlg).save(str(path))
-        print("saved", path, flush=True)
-        dlg.reject()
+        dlg = next((w for w in QApplication.topLevelWidgets() if isinstance(w, AutoCropDialog) and w.isVisible()),
+                   None)
+        try:
+            if dlg is None:
+                raise RuntimeError("the Auto crop screen did not open")
+            dlg.strip.setCurrentRow(next(i for i, it in enumerate(dlg.items)
+                                         if it.path.stem.startswith(args.crop_picture)))
+            dlg.prompt.setText(args.auto_crop)
+            assert dlg._finder is None and not ai_mask.loaded(), "SAM must not be loaded"
+            pump(1.0)
+            end = time.time() + 30
+            while dlg._icon_rows:  # the strip's pictures are made a few at a time
+                if time.time() > end:
+                    raise RuntimeError("the picture strip was not ready in time")
+                pump(0.1)
+            pump(1.0)
+            strip = dlg.strip
+            rects = [strip.visualItemRect(strip.item(i)) for i in range(strip.count())]
+            clean = all(strip.viewport().rect().contains(r) for r in rects) and not any(
+                a.intersects(b) for i, a in enumerate(rects) for b in rects[i + 1:])
+            if not clean:
+                raise RuntimeError("the picture strip overlaps or is cut off: choose others with --crop-select")
+            image = composite(win, dlg)
+            path = out / "04-auto-crop.png"
+            image.save(str(path))
+            print("saved", path, flush=True)
+        except BaseException as e:  # an exception in a timer is only printed, and the screen would stay open
+            errors.append(e)
+        finally:
+            if dlg is not None:
+                dlg.reject()
 
     from rulz import ai_mask
 
     QTimer.singleShot(1500, grab_auto_crop)
-    crop_dlg = AutoCropDialog(list(win.items), win.globals, win.mode, win, library=win.items)
+    wanted = tuple(n.strip() for n in args.crop_select.split(",") if n.strip())
+    win.grid.clearSelection()
+    for row, it in enumerate(win.items):
+        if wanted and it.path.stem.startswith(wanted):
+            win.grid.item(row).setSelected(True)
+    pump(0.5)
+    asked = win._selected() or list(win.showing.items())  # as the Auto crop button does
+    crop_dlg = AutoCropDialog(asked, win.globals, win.mode, win, library=win.items)
     crop_dlg.exec()
     crop_dlg.deleteLater()
     pump(0.3)
+    if errors:
+        sys.exit(f"error: {errors[0]!r}")
     assert not ai_mask.loaded()
 
+assert "torch" not in sys.modules and "onnxruntime" not in sys.modules, "a model library was loaded"
 win.close()

@@ -17,8 +17,7 @@ photos only to the AI server you choose, and asks before sending any to another 
 
 ![Search filters for expression, head direction and pose](docs/screenshots/04-search-filters.png)
 
-<sub>Screenshots show generated demo pictures, not real photos. They are from an earlier version; the current window also has
-Albums, Places and Undo in the sidebar.</sub>
+<sub>Screenshots show drawn people and generated landscapes, not real photos.</sub>
 
 **Needs** 64-bit Windows 10 or 11. See [Running](#running) for how to start it or run it from source.
 

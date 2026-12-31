@@ -148,4 +148,4 @@ Damaged files, full disks and mistyped settings now give a clear message instead
 - [Source code](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/tree/main/apps/RulZ-Image-Organizer)
 - [Report a problem](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/issues)
 
-<sub>The screenshots in this wiki use public-domain NASA photographs and are from an earlier version: the current window also has Albums, Places and Undo in the sidebar. See [[Credits|Image-Organizer-Credits]].</sub>
+<sub>The screenshots in this wiki show drawn people and generated landscapes, not real photos. See [[Credits|Image-Organizer-Credits]].</sub>

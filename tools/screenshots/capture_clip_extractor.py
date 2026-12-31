@@ -14,13 +14,16 @@ Run with a venv that has PySide6, av and numpy; Pillow is not needed:
   inwards) is made there too, for the Distortion repair window.
 * The Distortion repair window needs OpenCV. If the venv has none, --cv2-path appends a site-packages folder
   that has it (same Python version) to sys.path; anything the venv has itself still wins.
-* Qt renders at 100 % (QT_SCALE_FACTOR = 96 / system DPI), so the images have the same pixel size whatever the
-  display scaling is.
-* Dialogs are modal (exec()), so a QTimer fires inside the dialog's event loop, captures it with PrintWindow
-  (wincap.py), composites it over QWidget.grab() of the main window at its real offset, then cancels it.
-  Nothing is exported.
+* Qt renders at 100 %, so the images have the same pixel size whatever the display scaling is: on a monitor at
+  100 % if there is one (title bars are then drawn at 100 % too), else with QT_SCALE_FACTOR = 96 / system DPI.
+* Dialogs are modal (exec()), so a QTimer fires inside the dialog's event loop, moves it to the middle of the main
+  window, captures it with PrintWindow (wincap.py), composites it over QWidget.grab() of the main window, then
+  cancels it. Nothing is exported. The Export dialog's Output box and the colour match window's photo name
+  show the made-up R:\\Videos folder.
+* --videos, --out and --readme must be new, empty or made by this script before; so must --config, which is cleared.
+  LOCALAPPDATA, APPDATA, USERPROFILE and TEMP point below --config. Nothing is played, so no sound comes out.
 * --out gets the catalog set (01-05), --readme the app README's docs/screenshots set (main-dark, main-light,
-  clip-list, scene-cuts, choose-your-look, export-dialog, colour-match, distortion-repair). scenes.mp4 (six
+  clip-list, scene-cuts, choose-your-look, colour-match, distortion-repair). scenes.mp4 (six
   scenes with hard cuts, from ffmpeg's test pictures and the samples) is made in --videos for scene-cuts.
 """
 from __future__ import annotations
@@ -30,7 +33,9 @@ import ctypes
 import os
 import shutil
 import sys
+import threading
 import time
+from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.normpath(os.path.join(HERE, "..", "..", "apps", "rulz-simple-video-clip-extractor"))
@@ -44,12 +49,35 @@ ap.add_argument("--cv2-path", default="", help="site-packages folder with OpenCV
 ap.add_argument("--size", default="1612x940", help="main window size for the catalog set")
 ap.add_argument("--readme-size", default="1612x900", help="main window size for the README set")
 args = ap.parse_args()
-for d in (args.videos, args.config, args.out, args.readme):
-    if d:
-        os.makedirs(d, exist_ok=True)
 sys.dont_write_bytecode = True
 sys.path.insert(0, REPO)
 sys.path.insert(0, HERE)
+from demo_guard import own_folder  # noqa: E402
+
+args.videos, args.config, args.out = (os.path.abspath(d) for d in (args.videos, args.config, args.out))
+args.readme = args.readme and os.path.abspath(args.readme)
+for d in (args.videos, args.config, args.out, args.readme):
+    if d:
+        own_folder(Path(d))
+for name in ("home", "clip-lists"):
+    shutil.rmtree(os.path.join(args.config, name), ignore_errors=True)
+if os.path.exists(os.path.join(args.config, "SimpleCut.ini")):
+    os.remove(os.path.join(args.config, "SimpleCut.ini"))
+for name in ("LOCALAPPDATA", "APPDATA", "USERPROFILE", "HOME", "TEMP", "TMP"):
+    os.environ[name] = os.path.join(args.config, "home", name.lower())
+    os.makedirs(os.environ[name], exist_ok=True)
+os.environ["CUDA_VISIBLE_DEVICES"] = "-1"
+os.environ["OPENCV_OPENCL_RUNTIME"] = "disabled"
+
+
+def give_up():
+    print("error: the capture took too long, stopped", flush=True)
+    os._exit(3)
+
+
+watchdog = threading.Timer(600, give_up)  # a dialog that never closes must not leave this running
+watchdog.daemon = True
+watchdog.start()
 if args.cv2_path:
     sys.path.append(args.cv2_path)
 
@@ -68,7 +96,33 @@ def system_dpi() -> int:
         u.SetThreadDpiAwarenessContext(old)
 
 
-if system_dpi() != 96:
+def plain_monitor() -> bool:
+    """Is there a monitor at 100 % display scaling? Windows draws a window's title bar at its monitor's scaling,
+    which QT_SCALE_FACTOR does not reach, so the windows go to that monitor when there is one."""
+    from ctypes import wintypes
+
+    u, shcore = ctypes.windll.user32, ctypes.windll.shcore
+    proc = ctypes.WINFUNCTYPE(wintypes.BOOL, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)
+    found = []
+
+    def cb(monitor, *_):
+        x, y = ctypes.c_uint(), ctypes.c_uint()
+        shcore.GetDpiForMonitor(ctypes.c_void_p(monitor), 0, ctypes.byref(x), ctypes.byref(y))
+        found.append(x.value)
+        return True
+
+    u.SetThreadDpiAwarenessContext.restype = ctypes.c_void_p
+    u.SetThreadDpiAwarenessContext.argtypes = [ctypes.c_void_p]
+    old = u.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))
+    try:
+        u.EnumDisplayMonitors(None, None, proc(cb), None)
+    finally:
+        u.SetThreadDpiAwarenessContext(old)
+    return 96 in found
+
+
+PLAIN = plain_monitor()
+if not PLAIN and system_dpi() != 96:
     os.environ.setdefault("QT_SCALE_FACTOR", f"{96 / system_dpi():.6f}")
 
 import numpy as np  # noqa: E402
@@ -185,12 +239,13 @@ from simplecut import theme  # noqa: E402
 
 assert os.path.normcase(os.path.normpath(defaults_mod.settings().fileName())) == os.path.normcase(INI)
 assert not defaults_mod.stored_theme(), "use a fresh --config folder"
-if app_mod.REPAIR_UNAVAILABLE:
-    print("warning:", app_mod.REPAIR_UNAVAILABLE, flush=True)
-
 app = QApplication(sys.argv)
 theme.apply(app)
 import wincap  # noqa: E402
+
+# the top left corner of the 100 % monitor (its scale is 1 then), else of the usual one
+corner = next((sc for sc in app.screens() if PLAIN and sc.devicePixelRatio() == 1.0),
+              app.primaryScreen()).geometry().topLeft()
 
 
 def pump(seconds: float):
@@ -218,13 +273,18 @@ def grab_frame(widget):
 
 
 def composite(main, dlg):
+    origin = main.mapToGlobal(QPoint(0, 0))
+    frame = dlg.frameGeometry()
+    dlg.move(origin.x() + (main.width() - frame.width()) // 2, origin.y() + (main.height() - frame.height()) // 2)
+    pump(0.5)
     base = main.grab().toImage()
     hwnd = int(dlg.winId())
     shot = grab_frame(dlg)
     w, h = shot.width(), shot.height()
     l, t, _, _ = wincap.frame_rect(hwnd)
-    origin = main.mapToGlobal(QPoint(0, 0))
     x, y = l - origin.x(), t - origin.y()
+    if x < 0 or y < 0 or x + w > base.width() or y + h > base.height():
+        raise RuntimeError(f"the dialog is not wholly inside the window: {x},{y} {w}x{h}")
     p = QPainter(base)
     p.fillRect(base.rect(), QColor(0, 0, 0, 90))
     for i in range(14, 0, -1):
@@ -243,41 +303,52 @@ def modal_dialog():
     return dlg
 
 
-def capture_modal(trigger, shots, prep=None, delay_ms=1500, alone=False):
-    """Run trigger() (which exec()s a dialog); capture the dialog from inside its event loop.
+def capture_modal(trigger, kind, shots, prep=None, delay_ms=1500, alone=False):
+    """Run trigger() (which exec()s a dialog of class `kind`); capture it from inside its event loop.
 
     shots: [(folder, name)]. alone: save the dialog's own client area instead of a composite."""
+    result = []
+
     def grab():
         dlg = modal_dialog()
-        if dlg is None:
-            print("no dialog for", shots, flush=True)
-            return
-        if prep:
-            prep(dlg)
-        pump(1.0)
-        img = dlg.grab().toImage() if alone else composite(win, dlg)
-        for folder, name in shots:
-            save(img, folder, name)
-        if hasattr(dlg, "close_without_saving"):
-            dlg.done(QDialog.Rejected)
-        else:
-            dlg.reject()
+        try:
+            if type(dlg).__name__ != kind:
+                raise RuntimeError(f"expected {kind}, got {type(dlg).__name__}")
+            if prep:
+                prep(dlg)
+            pump(1.0)
+            img = dlg.grab().toImage() if alone else composite(win, dlg)
+            for folder, name in shots:
+                save(img, folder, name)
+            result.append(None)
+        except BaseException as e:  # an exception in a timer is only printed, and the dialog would stay open
+            result.append(e)
+        finally:
+            if dlg is not None:
+                if hasattr(dlg, "close_without_saving"):
+                    dlg.done(QDialog.Rejected)
+                else:
+                    dlg.reject()
     QTimer.singleShot(delay_ms, grab)
     trigger()
     pump(0.3)
+    if result != [None]:
+        sys.exit(f"error: no picture of {kind}: {result}")
+
+
+def wait_for(done, what: str, limit: float = 30.0):
+    t0 = time.time()
+    while not done():
+        if time.time() - t0 > limit:
+            sys.exit(f"error: {what} was not ready in time")
+        pump(0.2)
 
 
 def open_video(path, wait=4.0):
     win.open_file(path)
-    t0 = time.time()
-    while (win.info is None or os.path.normcase(win.info.path) != os.path.normcase(path)) and time.time() - t0 < 30:
-        pump(0.2)
-    t0 = time.time()
-    while not win.info.keyframes and time.time() - t0 < 30:  # lossless cuts wait for the keyframe scan
-        pump(0.2)
-    t0 = time.time()
-    while win._wave_thread is not None and time.time() - t0 < 30:   # the sound waveform
-        pump(0.2)
+    wait_for(lambda: win.info is not None and os.path.normcase(win.info.path) == os.path.normcase(path), path)
+    wait_for(lambda: bool(win.info.keyframes), "the keyframe scan")  # lossless cuts wait for it
+    wait_for(lambda: win._wave_thread is None, "the sound waveform")
     pump(wait)
 
 
@@ -289,6 +360,7 @@ def resize(size: str):
 
 # ---- "Choose your look": the first-run prompt, on its own
 look = defaults_mod.ChooseLookDialog(app)
+look.move(corner.x() + 200, corner.y() + 200)
 look.show()
 pump(1.2)
 save(grab_frame(look), args.readme, "choose-your-look.png")
@@ -296,9 +368,12 @@ look.reject()   # = Dark
 look.deleteLater()
 pump(0.3)
 defaults_mod.save_theme(theme.DARK)
+# app.main() applies the chosen theme once more before it makes the window; without this the menu bar and the
+# status bar keep Windows' own smaller font until the theme is switched
+theme.apply_mode(app, theme.DARK)
 
 win = app_mod.MainWindow()
-win.move(20, 20)
+win.move(corner.x() + 20, corner.y() + 20)
 resize(args.size)
 win.show()
 pump(1.0)
@@ -363,9 +438,7 @@ if args.readme:
 if args.readme:
     open_video(SCENES)
     win.find_scene_cuts()
-    t0 = time.time()
-    while win.scene_scores is None and time.time() - t0 < 60:
-        pump(0.2)
+    wait_for(lambda: win.scene_scores is not None, "the scene cuts", 60)
     win.add_scenes_to_list()
     for e in win.clips.entries[:2]:
         e.status, e.out_path = "done", os.path.join(args.videos, "scenes_clip.mp4")
@@ -390,23 +463,32 @@ pump(0.5)
 win.set_out()
 win.seek_to(4.2)
 pump(1.0)
-if args.readme:
-    capture_modal(win.export_clip, [(args.readme, "export-dialog.png")])
-    resize(args.size)
-capture_modal(win.export_clip, [(args.out, "02-export-dialog.png")])
+def neutral_photo(dlg):
+    """The colour match window names the reference photo with its folder: show the made-up one here too."""
+    dlg.photo_label.setText("R:\\Videos\\" + os.path.basename(dlg.photo_label.text()))
+
+
+def neutral_output(dlg):
+    """The suggested name, in a made-up folder: the workspace's own says nothing to a reader."""
+    dlg.out_path.setText("R:\\Videos\\" + os.path.basename(dlg.out_path.text()))
+    dlg.out_path.setCursorPosition(0)
+
+
+resize(args.size)
+capture_modal(win.export_clip, "ExportDialog", [(args.out, "02-export-dialog.png")], prep=neutral_output)
 
 # ---- Preferences
-capture_modal(win.edit_preferences, [(args.out, "04-preferences.png")])
+capture_modal(win.edit_preferences, "PreferencesDialog", [(args.out, "04-preferences.png")])
 
 # ---- skin-tone colour match with the repo's synthetic sample (a drawn cartoon face, not a person)
 defaults_mod.settings().setValue("ref_photo", os.path.join(args.videos, "skin_reference.png"))
 open_video(os.path.join(args.videos, "skin_cast.mp4"))
 win.seek_to(1.0)
 pump(1.0)
-capture_modal(win.match_color, [(args.out, "03-colour-match.png")], delay_ms=2500)
+capture_modal(win.match_color, "ColorMatchDialog", [(args.out, "03-colour-match.png")], prep=neutral_photo, delay_ms=2500)
 if args.readme:
     resize(args.readme_size)
-    capture_modal(win.match_color, [(args.readme, "colour-match.png")], delay_ms=2500)
+    capture_modal(win.match_color, "ColorMatchDialog", [(args.readme, "colour-match.png")], prep=neutral_photo, delay_ms=2500)
 
 
 # ---- Distortion repair: Auto perspective (verticals) on the leaning facade; Auto crop is on by default
@@ -416,15 +498,18 @@ def straighten(dlg):
     dlg.c.perspective.auto_mode = "verticals"   # "Verticals only": a building seen from below
     dlg.run_auto_perspective()
     t0 = time.time()
-    while (dlg.busy or dlg.pending is not None or dlg.render_timer.isActive() or dlg.hq_timer.isActive()) \
-            and time.time() - t0 < 30:
+    while dlg.busy or dlg.pending is not None or dlg.render_timer.isActive() or dlg.hq_timer.isActive():
+        if time.time() - t0 > 30:
+            raise RuntimeError("Distortion repair was not rendered in time")
         pump(0.1)
     pump(1.5)
     dlg.fit()
     pump(0.8)
 
 
-if not app_mod.REPAIR_UNAVAILABLE:
+if app_mod.REPAIR_UNAVAILABLE:
+    sys.exit(f"error: {app_mod.REPAIR_UNAVAILABLE}")
+else:
     import simplecut.repair.window as repair_window
     from PySide6.QtWidgets import QMessageBox
 
@@ -437,7 +522,8 @@ if not app_mod.REPAIR_UNAVAILABLE:
     open_video(FACADE)
     win.seek_to(2.0)
     pump(1.0)
-    capture_modal(win.open_repair, [(args.out, "05-distortion-repair.png"), (args.readme, "distortion-repair.png")],
+    capture_modal(win.open_repair, "AdjustmentsWindow",
+                  [(args.out, "05-distortion-repair.png"), (args.readme, "distortion-repair.png")],
                   prep=straighten, delay_ms=2500, alone=True)
 
 win.stop()

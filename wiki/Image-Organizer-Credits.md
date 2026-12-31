@@ -1,7 +1,7 @@
 # Credits
 
 ## Screenshots
-The screenshots on this wiki show photographs published by **NASA** (U.S. government works, public domain), downloaded from [Wikimedia Commons](https://commons.wikimedia.org/). Faces were grouped automatically by RulZ and the names shown are those of the astronauts pictured. The README's landscape screenshots use generated demo pictures.
+The screenshots on this wiki and in the README show drawn people and generated landscapes. Nobody pictured exists and the names are made up. RulZ found the drawn faces itself; who is who, the expressions, the poses and the score of the one suggested face were set for the screenshots.
 
 ## Models
 - **YuNet** and **SFace**: OpenCV Model Zoo, [github.com/opencv/opencv_zoo](https://github.com/opencv/opencv_zoo)

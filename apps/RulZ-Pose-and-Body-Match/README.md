@@ -5,9 +5,9 @@ and ranks the references by how closely the person's body pose and facing direct
 person in the input image.
 
 ![Main window](docs/images/main-window.png)
-*Main window showing a library, controls, and ranked results. Taken with the built-in test
-engine (`FAKE` in the top bar) and drawn stick figures, not real photos and not a real pose
-model.*
+*Main window showing a library, controls, and ranked results. Taken with drawn figures and a
+stand-in for the pose engine, not real photos. The engine and graphics card names are made
+up.*
 
 | Engine | Runs on | Note |
 | --- | --- | --- |
@@ -161,7 +161,7 @@ Click **Search options** by the sliders to search for something else than the in
 in it is off at the start, and your choices are remembered. **Reset options** puts it all back.
 
 ![Search options](docs/images/search-options.png)
-*Search options opened and **Check everyone in a photo** on, taken with the built-in test engine and drawn stick figures.*
+*Search options opened and **Check everyone in a photo** on, taken with drawn figures and a stand-in for the pose engine. The engine name is made up.*
 
 <details>
 <summary>What the search options do</summary>
@@ -188,7 +188,7 @@ Photos of a burst fill the results with nearly the same pose. Switch on **Group 
 more. Click the badge, or press Space, to see them all, and **Back** or Esc to return.
 
 ![Similar poses grouped](docs/images/similar-poses.png)
-*Similar poses grouped, taken with the built-in test engine and drawn stick figures.*
+*Similar poses grouped, taken with drawn figures and a stand-in for the pose engine.*
 
 <details>
 <summary>How grouping works</summary>
@@ -211,7 +211,7 @@ Right-click a result to **Pin** or **Hide** it, or press P or H. Select several 
 Shift+click to pin, hide or save copies of all of them at once.
 
 ![Pinned and used results](docs/images/shortlist.png)
-*Pinned and used results, two of them selected, taken with the built-in test engine and drawn stick figures.*
+*Pinned and used results, two of them selected, taken with drawn figures and a stand-in for the pose engine.*
 
 <details>
 <summary>What the marks do</summary>
@@ -235,7 +235,7 @@ Click **Batch** on the input, or drop several images on the app. Choose how many
 and press **Start**. Each image gets a row with its best matches.
 
 ![The Batch window](docs/images/batch-window.png)
-*A finished batch with one match left out, taken with the built-in test engine and drawn stick figures.*
+*A finished batch with one match left out, taken with drawn figures and a stand-in for the pose engine. The engine name is made up.*
 
 Every match starts picked. Click the ones you do not want, then press **Save picks**.
 
@@ -268,8 +268,7 @@ side with their skeletons and scores.
 
 ![Compare view](docs/images/compare-view.png)
 *Compare view showing the input and reference skeletons, facing readouts, and per-limb scores.
-Taken with the built-in test engine and drawn stick figures, not real photos and not a real
-pose model.*
+Taken with drawn figures and a stand-in for the pose engine, not real photos.*
 
 <details>
 <summary>What the compare view shows</summary>
@@ -313,8 +312,8 @@ Click **Try the new UI** in the top bar to switch to the new RulZ look, a previe
 Settings returns.
 
 ![The new look](docs/images/new-look.png)
-*The new look at the default page size, taken with the built-in test engine and drawn stick
-figures, not real photos and not a real pose model.*
+*The new look at the default page size, taken with drawn figures and a stand-in for the pose
+engine, not real photos. The engine and graphics card names are made up.*
 
 <details>
 <summary>What is different in the new look</summary>
@@ -355,9 +354,9 @@ look).
 **Clear saved results** never touches your image files.
 
 ![Settings dialog](docs/images/settings.png)
-*Settings dialog showing engine, graphics card, idle unload time, theme, and Clear saved
-results. Taken during the same built-in test-engine session with drawn stick figures, not a
-real pose model run.*
+*Settings dialog showing engine, graphics card, idle unload time, theme, Look for new images,
+and Clear saved results. Taken with a stand-in for the pose engine; the engine and graphics
+card names are made up.*
 
 <details>
 <summary>More about the card, unloading and clearing</summary>

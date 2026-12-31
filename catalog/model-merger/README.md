@@ -328,7 +328,7 @@ never changed. Measuring on a GPU rented on vast.ai works again since 0.30.0 (se
   Kandinsky ImageSR models have no such layer.
 - **Engine check.** The page checks the Python, torch, safetensors and comfy_kitchen of your ComfyUI environment.
   The app runs its engine from its own folder and checks every file against its checksum first. The engine is the
-  Model Quantization Optimizer 0.6.0 (since 0.2.0 it works with ComfyUI's December 2026 workflow runner; the older copy could
+  Model Quantization Optimizer 0.8.0 (since 0.2.0 it works with ComfyUI's December 2026 workflow runner; the older copy could
   not measure or verify there).
 - **Source check before building.** The app reads only the file header and shows the model type, stored precision,
   size, the number of layers that can be quantized and the estimated size after int8, w6a8 and nvfp4, and how
@@ -440,7 +440,7 @@ they were.
 - **Keyboard:** the cell grid is one tab stop; arrow keys move between cells, Home and End go to a row's ends, Enter
   or Space changes the pin.
 
-![The Mixes section with a FLUX.2 Klein 9B report: optimizer, estimate and layers by block](docs/screenshots/08-quantize-mixes-dark.png)
+![The Mixes section with a FLUX.2 Klein 9B report (w6a8 numbers and step time made up): optimizer, estimate and layers by block](docs/screenshots/08-quantize-mixes-dark.png)
 
 </details>
 
@@ -473,7 +473,7 @@ file, and compares each image with the original's.
   653 ms for the mix; the diffusion model's sampling VRAM 14.7 GB, 7.6 GB and 6.0 GB. The whole run, with the
   reference build, took about 10 minutes.
 
-![Results: a verification with the original, the all-int8 reference and a mix for three seeds](docs/screenshots/14-verify-results-dark.png)
+![Results: a verification with the original, the all-int8 reference and a mix for three seeds (made-up files, drawn sample images)](docs/screenshots/14-verify-results-dark.png)
 
 </details>
 
@@ -800,7 +800,7 @@ speed and VRAM table above.
 
 - **Full size:** click a cell (or press Enter on it). Arrow keys move along the row and the column, Esc closes.
 - **Compare two cells:** pick them with their **A/B** button (or Ctrl+click). **Flip** shows one at a time and swaps on
-  Space or a click; **Side by side** shows both, and the mouse wheel zooms and dragging pans both pictures together.
+  Space or a click; **Side by side** shows both: Ctrl and the mouse wheel zoom, dragging pans, and both pictures move together.
 - **Stars** mark the cells you like; they are saved with the sweep. **Starred only** shows just those.
 - **Pages:** a sweep of two settings shows one prompt or seed at a time; switch pages above the grid. Arrow keys in the
   full-size view stay on the page.

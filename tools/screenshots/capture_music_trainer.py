@@ -6,18 +6,21 @@ Everything is made here: eight short synthesized songs with invented captions an
 (`status.json` in the M2 contract's format, a loss curve drawn from random numbers, rendered sample WAVs, a train.log
 in the trainer's own format). The WebUI is started on that content with RULZMUSIC_APP_DIR pointing into --work, so the
 app folder's own settings are never read or written. No training, encoding or sampling job is started, so no GPU
-work happens (the Wizard reads the GPU name from nvidia-smi, as the app does). Playwright drives Chrome (headless,
+work happens (the GPU the Wizard names is made up: the app is started with its GPU detection replaced). The app gets a made-up
+home folder, empty vast.ai state, a stand-in `vastai` and a dead proxy, so no key, account or rental can be reached,
+and the Rent GPUs and Fleet tabs are never opened. --work\\audit.log lists what it opened outside the checkout,
+connected to and ran. Playwright drives Chrome (headless,
 1600x960, device scale 1) and the WebUI is stopped at the end.
 
 Any Python with numpy, soundfile, PyYAML, torch (imported by the app, no CUDA context), nicegui and playwright works.
---work must be a new folder. It writes 01-monitor, 02-dataset, 03-wizard, 04-train and 05-monitor-light to --out.
+--work must be a new folder, or one an earlier run made. It writes 01-monitor, 02-dataset, 03-wizard, 04-train and 05-monitor-light to --out.
 """
 from __future__ import annotations
 
 import argparse
 import json
-import math
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -29,8 +32,12 @@ from pathlib import Path
 import numpy as np
 import soundfile as sf
 
+from demo_guard import MARK, free_port, own_folder
+
 SUITE = Path(__file__).resolve().parents[2]
 APP = SUITE / "apps" / "rulz-music-trainer"
+DEAD_PROXY = "http://127.0.0.1:7895"  # nothing listens there
+FAKE_GPU = 'state.detect_gpu = lambda: {"name": "NVIDIA GeForce RTX 5090", "gb": 31.8}'
 SR = 48000
 STEPS = 1200
 SAMPLE_STEPS = (0, 300, 600, 900, 1200)
@@ -197,11 +204,10 @@ def loss_curve(rng: np.random.Generator) -> list[float]:
 
 
 def lr_at(step: int) -> float:
-    warm = 60
-    if step <= warm:
-        return 1e-4 * step / warm
-    prog = (step - warm) / (STEPS - warm)
-    return 1e-6 + (1e-4 - 1e-6) * 0.5 * (1 + math.cos(math.pi * prog))
+    """The learning rate of step `step` (1-based), from the trainer's own schedule (build_run put APP on the path)."""
+    from rulzmusic.core.config import LoopConfig, lr_at as trainer_lr
+
+    return trainer_lr(LoopConfig(steps=STEPS, lr=1e-4, lr_scheduler="cosine", warmup_steps=60), step - 1)
 
 
 def build_run(work: Path, dataset: Path, output_root: Path) -> Path:
@@ -220,7 +226,6 @@ def build_run(work: Path, dataset: Path, output_root: Path) -> Path:
     now = time.time()
     started = now - 3 * 3600 - 20 * 60
     sec_per_step = 2.31
-    updated = started + 160 + STEPS * sec_per_step + 4 * 95 + 40
 
     # samples: the same two prompts at five steps, drifting from a plain render to the dataset's sound
     samples = []
@@ -246,17 +251,6 @@ def build_run(work: Path, dataset: Path, output_root: Path) -> Path:
     (peft / "adapter_model.safetensors").write_bytes(b"demo placeholder, not a model\n")
     (peft / "adapter_config.json").write_bytes(b'{"demo": true}\n')
 
-    status = {
-        "version": 1, "job": "neon-lofi", "state": "done", "step": STEPS, "steps": STEPS,
-        "loss": losses[-1], "avg_loss": round(sum(losses[-20:]) / 20, 4), "lr": lr_at(STEPS),
-        "losses": [[i + 1, v] for i, v in enumerate(losses)],
-        "encode": {"done": len(SONGS), "total": len(SONGS)},
-        "samples": samples, "checkpoints": checkpoints,
-        "exports": {"lora": "neon-lofi.safetensors", "peft_folder": "neon-lofi_peft"},
-        "started": started, "updated": updated, "eta_seconds": None, "peak_vram_gb": 6.9, "error": None,
-    }
-    (job / "status.json").write_bytes(json.dumps(status).encode("utf-8"))
-
     # train.log in the trainer's format: "%(asctime)s %(message)s" with %H:%M:%S
     def stamp(t: float) -> str:
         return datetime.fromtimestamp(t).strftime("%H:%M:%S")
@@ -277,12 +271,23 @@ def build_run(work: Path, dataset: Path, output_root: Path) -> Path:
                "final_loss": losses[-1], "stopped": False}
     lines.append(f"{stamp(t + 30)} done: " + json.dumps(written, indent=2))
     (job / "train.log").write_bytes(("\n".join(lines) + "\n").encode("utf-8"))
+    updated = started + round(t - started) + 30  # the log's last line
+
+    status = {
+        "version": 1, "job": "neon-lofi", "state": "done", "step": STEPS, "steps": STEPS,
+        "loss": losses[-1], "avg_loss": round(sum(losses[-20:]) / 20, 4), "lr": lr_at(STEPS),
+        "losses": [[i + 1, v] for i, v in enumerate(losses)],
+        "encode": {"done": len(SONGS), "total": len(SONGS)},
+        "samples": samples, "checkpoints": checkpoints,
+        "exports": {"lora": "neon-lofi.safetensors", "peft_folder": "neon-lofi_peft"},
+        "started": started, "updated": updated, "eta_seconds": None, "peak_vram_gb": 6.9, "error": None,
+    }
+    (job / "status.json").write_bytes(json.dumps(status).encode("utf-8"))
     return job
 
 
 def build_workspace(work: Path) -> Path:
-    if work.exists() and any(work.iterdir()):
-        raise SystemExit(f"{work} is not empty: --work must be a new folder")
+    fresh_work(work)
     dataset = work / "datasets" / "neon-lofi"
     output_root = work / "output"
     app_dir = work / "app"
@@ -295,26 +300,145 @@ def build_workspace(work: Path) -> Path:
     return app_dir
 
 
+# ---- isolation and checks -------------------------------------------------------------------------------------------
+
+def demo_env(work: Path) -> dict:
+    """The WebUI's environment: a made-up home below `work`, no secrets, no GPU, and no way out to the network."""
+    secret = re.compile(r"TOKEN|KEY|SECRET|PASSWORD|VAST|SALAD|HF_|HUGGING|PROXY|^RULZ", re.I)
+    env = {k: v for k, v in os.environ.items() if not secret.search(k)}
+    home = work / "home"
+    local, roaming = home / "AppData" / "Local", home / "AppData" / "Roaming"
+    stubs = work / "bin"
+    for folder in (local, roaming, stubs):
+        folder.mkdir(parents=True, exist_ok=True)
+    (stubs / "vastai.cmd").write_bytes(b"@echo demo stand-in: no vast.ai here\r\n@exit /b 1\r\n")
+    paths = [p for p in env.get("PATH", "").split(os.pathsep) if p and not list(Path(p).glob("vastai*"))]
+    env.update(PATH=os.pathsep.join([str(stubs), *paths]), USERPROFILE=str(home), HOME=str(home),
+               HOMEDRIVE=home.drive, HOMEPATH=str(home)[len(home.drive):], LOCALAPPDATA=str(local),
+               APPDATA=str(roaming), HF_HOME=str(home / "hf"), HF_HUB_OFFLINE="1", CUDA_VISIBLE_DEVICES="-1",
+               HTTP_PROXY=DEAD_PROXY, HTTPS_PROXY=DEAD_PROXY, NO_PROXY="127.0.0.1,localhost", RULZ_BACKGROUND="1",
+               PYTHONDONTWRITEBYTECODE="1", PYTHONUTF8="1")
+    return env
+
+
+# Starts the app with a made-up GPU and writes down every file it opens in the real home folder (outside the checkout,
+# Python and the demo data), every connection that leaves this PC and every program it starts.
+LAUNCHER = """import os, sys
+APP, REAL_HOME, WORK, AUDIT = sys.argv[1:5]
+sys.argv = ["webui.py", *sys.argv[5:]]
+log = open(AUDIT, "a", encoding="utf-8", buffering=1)
+norm = lambda p: os.path.normcase(os.path.abspath(p))
+home = norm(REAL_HOME) + os.sep
+fine = tuple(norm(os.path.realpath(p)) for p in (APP, WORK, sys.prefix, sys.base_prefix))
+fine += tuple(norm(p) for p in (APP, WORK, sys.prefix, sys.base_prefix))
+demo = tuple(norm(p) + os.sep for p in (WORK, os.path.realpath(WORK)))
+seen = set()
+def hook(event, args):
+    try:
+        if event == "open" and isinstance(args[0], str):
+            path = norm(args[0])
+            line = "open " + path if path.startswith(home) and not path.startswith(fine) else ""
+            if not line and path.startswith(demo):
+                line = "demo " + path
+        elif event == "socket.connect":
+            address = args[1]
+            line = "" if str(address[0]) in ("127.0.0.1", "::1") and address[1] != DEAD_PORT else "connect %r" % (address,)
+        elif event == "subprocess.Popen":
+            line = "run %r" % (args[1],)
+        else:
+            return
+        if line and line not in seen:
+            seen.add(line)
+            log.write(line + "\\n")
+    except Exception:
+        pass
+sys.addaudithook(hook)
+sys.path.insert(0, APP)
+from PACKAGE.webui import state
+PATCH
+from PACKAGE.webui.app import main
+main()
+"""
+
+
+def private_words(work: Path) -> list[str]:
+    """Text that must not show in a picture: this PC's names and the folder behind the work folder's drive."""
+    words = ["\\Users\\", "/Users/", "AppData", os.environ.get("USERNAME", ""), os.environ.get("COMPUTERNAME", "")]
+    real = os.path.realpath(work)
+    if os.path.normcase(real) != os.path.normcase(str(work)):
+        words.append(str(Path(real).parent))
+    return [w for w in words if len(w) > 2]
+
+
+def check_page(page, name: str, words: list[str]) -> None:
+    """Stops instead of saving a picture that shows a private word, an error message or a lost connection."""
+    # icons are left out: their names are text in the page and no part of what it says
+    text = page.evaluate("""() => {
+        const icons = [...document.querySelectorAll('.q-icon')];
+        icons.forEach(e => e.style.visibility = 'hidden');
+        const text = document.body.innerText + '\\n' +
+            [...document.querySelectorAll('input, textarea')].map(e => e.value).join('\\n');
+        icons.forEach(e => e.style.visibility = '');
+        return text;
+    }""")
+    found = [w for w in words if w.lower() in text.lower()]
+    if found:
+        raise SystemExit(f"{name}: the page shows private text {found}; not saved")
+    bad = page.evaluate("""() => [...document.querySelectorAll('.q-notification')]
+        .filter(n => /bg-negative|bg-warning/.test(n.className)).map(n => n.innerText)""")
+    if bad or "Connection lost" in text:
+        raise SystemExit(f"{name}: the page shows an error message ({bad}); not saved")
+
+
+def check_audit(work: Path) -> None:
+    """Stops when the app opened a file in the real home folder or connected to another computer."""
+    lines = (work / "audit.log").read_text(encoding="utf-8").splitlines()
+    if not any(line.startswith("demo ") for line in lines):
+        raise SystemExit("the audit log is empty: what the app opened is not known")
+    bad = [line for line in lines if line.startswith(("open ", "connect "))]
+    if bad:
+        raise SystemExit("the app reached outside the demo folder:\n  " + "\n  ".join(bad[:20]))
+    print("audit: nothing read in the real home folder, no outside connection;",
+          sum(line.startswith("run ") for line in lines), "programs started")
+
+
+def fresh_work(work: Path) -> None:
+    """A new folder, or one an earlier run of this script made, emptied."""
+    own_folder(work)
+    for entry in work.iterdir():
+        if entry.name == MARK:
+            continue
+        shutil.rmtree(entry) if entry.is_dir() else entry.unlink()
+
+
 # ---- the WebUI and the browser ------------------------------------------------------------------------------------
 
-def start_webui(app_dir: Path, port: int, log_path: Path) -> subprocess.Popen:
-    env = {**os.environ, "RULZMUSIC_APP_DIR": str(app_dir), "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUTF8": "1"}
-    env.pop("HF_TOKEN", None)
+def start_webui(py: Path, app_dir: Path, work: Path, port: int, log_path: Path) -> subprocess.Popen:
+    env = {**demo_env(work), "RULZMUSIC_APP_DIR": str(app_dir), "RULZMUSIC_VAST_HOME": str(work / "vast-state"),
+           "RULZ_VAST_MACHINES_FILE": str(work / "vast-machines.json"), "RULZ_EVENTS_DIR": str(work / "events")}
+    launcher = work / "start_demo_webui.py"
+    launcher.write_text(LAUNCHER.replace("PACKAGE", "rulzmusic").replace("PATCH", FAKE_GPU)
+                        .replace("DEAD_PORT", DEAD_PROXY.rsplit(":", 1)[1]), encoding="utf-8")
     log = open(log_path, "wb")
-    proc = subprocess.Popen([sys.executable, "-B", str(APP / "webui.py"), "--host", "127.0.0.1", "--port", str(port)],
+    proc = subprocess.Popen([str(py), "-B", str(launcher), str(APP), os.environ["USERPROFILE"], str(work),
+                             str(work / "audit.log"), "--host", "127.0.0.1", "--port", str(port)],
                             cwd=str(APP), env=env, stdout=log, stderr=subprocess.STDOUT)
-    for _ in range(120):
-        if proc.poll() is not None:
-            raise SystemExit(f"the WebUI ended early (exit {proc.returncode}): see {log_path}")
-        try:
-            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/rulz-ping", timeout=2) as r:
-                if r.status == 200:
-                    return proc
-        except OSError:
-            pass
-        time.sleep(0.5)
-    proc.kill()
-    raise SystemExit("the WebUI did not answer in time")
+    try:
+        for _ in range(120):
+            if proc.poll() is not None:
+                raise SystemExit(f"the WebUI ended early (exit {proc.returncode}): see {log_path}")
+            try:
+                with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(
+                        f"http://127.0.0.1:{port}/api/rulz-ping", timeout=2) as r:
+                    if r.status == 200:
+                        return proc
+            except OSError:
+                pass
+            time.sleep(0.5)
+        raise SystemExit("the WebUI did not answer in time")
+    except BaseException:
+        stop_webui(proc)
+        raise
 
 
 def stop_webui(proc: subprocess.Popen) -> None:
@@ -329,7 +453,7 @@ def stop_webui(proc: subprocess.Popen) -> None:
 CLEAN = "document.querySelectorAll('.q-notification').forEach(n => n.remove()); 'ok'"
 
 
-def capture(base: str, out: Path) -> None:
+def capture(base: str, out: Path, work: Path) -> None:
     from playwright.sync_api import sync_playwright
 
     out.mkdir(parents=True, exist_ok=True)
@@ -343,6 +467,7 @@ def capture(base: str, out: Path) -> None:
         page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
 
         def shot(name: str) -> None:
+            check_page(page, name, private_words(work))
             page.evaluate(CLEAN)
             page.wait_for_timeout(300)
             page.screenshot(path=str(out / name), full_page=False)
@@ -362,6 +487,7 @@ def capture(base: str, out: Path) -> None:
         page.wait_for_function("document.querySelectorAll('.rz-step-card').length >= 5 && "
                                "document.querySelectorAll('.rz-wave canvas').length >= 10", timeout=30000)
         page.wait_for_timeout(2500)
+        scroll_to_card("Progress", 62)  # past the Run queue and "When all work is done" cards
         shot("01-monitor.png")
 
         # 2. Dataset page, first song expanded
@@ -379,6 +505,10 @@ def capture(base: str, out: Path) -> None:
         page.wait_for_function("document.body.innerText.includes('8 songs') && document.body.innerText.includes('GB')",
                                timeout=30000)
         page.wait_for_timeout(1000)
+        # the four steps and Create run: the page from the first card down
+        page.evaluate("window.scrollTo(0, document.querySelector('.rulz-card').getBoundingClientRect().top + "
+                      "window.scrollY - 62)")
+        page.wait_for_timeout(300)
         shot("03-wizard.png")
 
         # 4. Train page, filled by the wizard's Create run
@@ -392,8 +522,9 @@ def capture(base: str, out: Path) -> None:
         page.goto(base + "/monitor", wait_until="load")
         page.wait_for_function("document.querySelectorAll('.rz-step-card').length >= 5 && "
                                "document.querySelectorAll('.rz-wave canvas').length >= 10", timeout=30000)
-        page.locator("button:has(i:text('light_mode'))").first.click()
+        page.locator('button[aria-label="Switch between the dark and the light look"]').click()
         page.wait_for_timeout(1500)
+        scroll_to_card("Progress", 62)
         page.mouse.move(100, 500)  # off the chart and the button: their tooltips would stay in the picture
         page.wait_for_timeout(1000)
         shot("05-monitor-light.png")
@@ -408,15 +539,19 @@ def main() -> None:
     ap.add_argument("--work", default=r"R:\music-trainer", help="new folder for the demo data and the app settings")
     ap.add_argument("--out", default=r"R:\out\music-trainer", help="where the PNGs go")
     ap.add_argument("--port", type=int, default=7891)
+    ap.add_argument("--webui-python", default=sys.executable, help="the Python that starts the WebUI")
     args = ap.parse_args()
     work, out = Path(args.work), Path(args.out)
+    free_port(args.port)
+    free_port(int(DEAD_PROXY.rsplit(":", 1)[1]))
     app_dir = build_workspace(work)
     print("demo workspace in", work)
-    proc = start_webui(app_dir, args.port, work / "webui.log")
+    proc = start_webui(Path(args.webui_python), app_dir, work, args.port, work / "webui.log")
     try:
-        capture(f"http://127.0.0.1:{args.port}", out)
+        capture(f"http://127.0.0.1:{args.port}", out, work)
     finally:
         stop_webui(proc)
+    check_audit(work)
 
 
 if __name__ == "__main__":
