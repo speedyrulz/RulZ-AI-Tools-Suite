@@ -152,7 +152,7 @@ describe('its page', () => {
   const status = (o: Record<string, unknown> = {}) => ({
     id: LIVE, canonical: LIVE, kind: 'fleet', state: 'running', interrupted: false, where: { place: 'SaladCloud', detail: 'RTX 3090 (24 GB)' }, files: true, status: { step: 10, total: 100 }, record: null,
     activity: null, notes: {}, remote: {
-      ...remote, gpu: 'RTX 3090 (24 GB)', ends: true, alert: null, trainer: '5.37.5', checked_at: 1, error: null, identity: 'ok', note: null, queued: false, waiting_for_download: false,
+      ...remote, gpu: 'RTX 3090 (24 GB)', machine: 'ours', alert: null, trainer: '5.37.5', checked_at: 1, error: null, identity: 'ok', note: null, queued: false, waiting_for_download: false,
       summary: { step: 10, total: 100, losses: [], probes: [] }, history: null, stop: null, download: null, actions: { stop: true, download: false }
     }, ...o
   })
@@ -208,25 +208,45 @@ describe('its page', () => {
     await page('maps', { state: 'finished' })
     expect(text()).toContain('This run has ended.')
   })
-  it('promises no files and no end of a machine that this app did not order', async () => {
-    const other = { remote: { ...status().remote, ends: false } }
-    await page('files', other, { '/saved': { groups: [{ title: 'LoRA files', files: [{ name: 't1_000010.safetensors', step: 10, size: 5 }] }], states: [], zips: { loras: null, all: null }, comfyui: null } })
-    expect(text()).toContain('This app did not order the machine. Some files come to this PC by themselves, but not every LoRA: use Download for the ones that you want to keep.')
+  const LORAS = { '/saved': { groups: [{ title: 'LoRA files', files: [{ name: 't1_000010.safetensors', step: 10, size: 5 }] }], states: [], zips: { loras: null, all: null }, comfyui: null } }
+  const fate = (machine: string | null, o: Record<string, unknown> = {}) => ({ ...o, remote: { ...status().remote, machine } })
+  it('promises no files and no end of a machine that this app does not look after', async () => {
+    await page('files', fate('other'), LORAS)
+    expect(text()).toContain('This app does not look after the machine. Some files come to this PC by themselves, but not every LoRA: use Download for the ones that you want to keep.')
     await click('Stop run')
-    expect(text()).toContain('The run saves and stops. This app did not order the machine, so it goes on and costs money until you stop it on the GPUs page.')
+    expect(text()).toContain('The run saves and stops. This app does not look after the machine, so it goes on and costs money until you stop it on the GPUs page.')
     expect(text()).not.toContain('the machine ends')
+  })
+  it('keeps the way to the files of a run that has ended on such a machine', async () => {
+    await page('files', fate('other', { state: 'finished' }), LORAS)
+    expect(text()).toContain('t1_000010.safetensors')
+    expect(text()).toContain('This run has ended, but this app does not look after its machine: it goes on and costs money. Download the LoRA files that you want to keep, then stop the machine on the GPUs page.')
+    await act(async () => { root!.unmount() })
+    await page('maps', fate('other', { state: 'finished' }))
+    expect(text()).toContain('This run has ended. What came to this PC is shown here once its machine is stopped.')
+  })
+  it('promises nothing while its machine is being ended, or while nobody knows', async () => {
+    await page('files', fate('ending'), LORAS)
+    expect(text()).toContain('The machine is being ended, and no more files come by themselves. Use Download now for the ones that you want to keep.')
+    await click('Stop run')
+    expect(text()).toContain('Its machine is being ended already. What is not on this PC by then is lost.')
+    await act(async () => { root!.unmount() })
+    await page('files', fate(null), LORAS)
+    expect(text()).toContain('It is not known now whether they come to this PC by themselves: use Download for the ones that you want to keep.')
+    await click('Stop run')
+    expect(text()).toContain('The run saves and stops. It is not known now whether its machine ends after that: look at it on the GPUs page.')
   })
   it('says why a saved run has no files, and not that a later run has its folder', async () => {
     serve({ 'GET /api/v1/runs': answer(saved()), [`GET /api/v1/runs/${encodeURIComponent(SAVED)}/status`]: status({ id: SAVED, canonical: SAVED, kind: 'history', state: 'finished', files: false, status: null, remote: null }) })
     await show(createElement(RunPage, { id: SAVED, view: 'files' }), `/app/runs/${encodeURIComponent(SAVED)}`)
     await flush()
-    expect(text()).toContain("This run's files are not here. They did not come from SaladCloud, or they were moved.")
+    expect(text()).toContain("This run's files are not here. They may still be on their way from SaladCloud. Otherwise they did not come, or they were moved.")
     expect(text()).not.toContain('later run')
   })
   it('stops it with the name of its machine, and says what happens then', async () => {
     const path = `/api/v1/runs/${encodeURIComponent(LIVE)}/fleet/stop`
     serve({ [`POST ${path}`]: { message: 'Stopping t1.' } })
-    await show(createElement(StopRunDialog, { id: LIVE, job: 't1', instance: MACHINE, label: 'rulz-trainer-abcd1234', ends: true, onClose: () => undefined, onDone: () => undefined }))
+    await show(createElement(StopRunDialog, { id: LIVE, job: 't1', instance: MACHINE, label: 'rulz-trainer-abcd1234', machine: 'ours', onClose: () => undefined, onDone: () => undefined }))
     expect(text()).toContain('Stop t1 on SaladCloud?')
     expect(text()).toContain('The run saves and stops. Then its files come to this PC, and the machine ends. It costs money until the files are here.')
     await click('Stop run')

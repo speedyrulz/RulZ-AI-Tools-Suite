@@ -42,6 +42,7 @@ PORTAL = "https://portal.salad.com"
 MACHINE_RE = re.compile(r"salad:[a-z][a-z0-9-]{0,61}[a-z0-9]")
 ORDER_KEYS = {"gpus", "priority", "countries", "cpu", "ram_gb", "disk_gb", "price", "dollars", "window_hours"}
 WINDOW_HOURS = 8
+LOOK_LASTS = 600  # seconds after which the Fleet's look at the project says nothing about now (it looks every 2 minutes)
 RAM_GB, MOST_RAM_GB, MOST_DISK_GB = 24, 60, 250
 OWN_TEXTS = ("MarketError", "SendError", "SaladError", "Refused", "Unknown", "Unreachable")
 MACHINE_FIELDS = ("id", "label", "gpu", "state", "want", "on", "open", "ours", "send", "price", "limit", "starts", "created")
@@ -207,6 +208,16 @@ def register(api, ui, *, json_body, no_store: dict) -> None:
 
     # ---- the account
 
+    def others(mgr) -> int | None:
+        """The running machines that no record here speaks of, as the Fleet saw them. None when it did not look lately, or could not."""
+        fleet = mgr.fleet
+        state = fleet.read()
+        if fleet.state_problem or state.get("discover_error") or not 0 <= fleet.now() - state.get("discovered", 0) <= LOOK_LASTS:
+            return None
+        mine = {r["id"] for r in mgr.market.rentals() if r["open"] or r["on"]}
+        seen = state["instances"].items()
+        return sum(i.get("status") == "running" and not i.get("gone") and rid not in mine for rid, i in seen)
+
     def overview(request: Request) -> dict:
         known = rulz_salad().known(hooks.env, hooks.home)
         (key, key_env), (organization, org_env), (project, project_env) = known.values()
@@ -215,9 +226,7 @@ def register(api, ui, *, json_body, no_store: dict) -> None:
             mgr = manager()
             rentals = [r for r in mgr.market.rentals() if r["open"]]
             cost.update(open=len(rentals), per_hour=V.money(sum(r["rate"] for r in rentals if r["on"])))
-            mine = {r["id"] for r in rentals}
-            seen = mgr.fleet.read()["instances"].items()
-            cost["others"] = sum(i.get("status") == "running" and not i.get("gone") and rid not in mine for rid, i in seen)
+            cost["others"] = others(mgr)
         except Exception as e:  # noqa: BLE001
             message = said(e, "The machines could not be read.")
         return {
@@ -235,7 +244,7 @@ def register(api, ui, *, json_body, no_store: dict) -> None:
     @api.get(BASE)
     def api_salad(request: Request) -> Response:
         """Whether SaladCloud is set up on this PC, and what its open machines cost now. `others`: machines with RulZ AI Trainer
-        that run there without an open record here, as the last look saw them."""
+        that run there and that this app does not look after (null: no look at them worked lately)."""
         return reply(overview(request))
 
     @here_only("PUT", "/account")
@@ -571,8 +580,9 @@ def register(api, ui, *, json_body, no_store: dict) -> None:
             done = (market.destroy if rec and rec["ours"] else market.stop)(rid, project)
         except Exception as e:  # noqa: BLE001
             raise trouble(e, "The machine could not be stopped.") from None
-        rec = quiet(lambda: rental_of(mgr, rid, project), None) or {"open": True}
-        return reply({"ok": bool(done["ok"]), "id": rid, "taken": bool(rec.get("stop_taken") or not rec["open"])})
+        rec, taken = quiet(lambda: rental_of(mgr, rid, project), None) or {"open": True}, done.get("taken")
+        taken = not rec["open"] or (rec.get("stop_taken") if taken is None else taken)  # (None: nothing had to be sent)
+        return reply({"ok": bool(done["ok"]), "id": rid, "taken": bool(taken)})
 
     @here_only("POST", "/machines/{rid}/limit")
     def api_limit(rid: str, body=Depends(json_body)) -> Response:

@@ -556,7 +556,10 @@ class RunLister:
             except Exception:  # noqa: BLE001
                 costs = {}
         if self.salad is not None:
-            costs = {**costs, **self.salad.costs()}
+            try:
+                costs = {**costs, **self.salad.costs()}
+            except Exception:  # noqa: BLE001  (never the whole list for that)
+                pass
         held = self._held_ids(index.records)
         busy = self.busy_names()  # (once for the list: Continue is not offered for a run that is running or waiting)
         fleet_rows, replaced = self.fleet_rows(index, costs)

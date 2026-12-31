@@ -576,6 +576,34 @@ def test_while_the_machines_cannot_be_read_nobody_says_that_nothing_is_billed(a)
     assert (over["open"], over["per_hour"], over["others"]) == (None, None, None) and over["message"]
 
 
+def test_other_machines_are_none_only_after_a_look_that_worked(a):
+    others = lambda: a.call("GET", "")["others"]  # noqa: E731
+    assert others() is None  # (nobody has looked yet)
+    a.training()
+    a.w.pass_time(300)
+    assert others() == 0
+    a.w.cloud.off = True
+    a.w.pass_time(300, errors=True)
+    assert others() is None
+    a.w.cloud.off = False
+    a.w.pass_time(300)
+    assert others() == 0
+    a.w.cloud.sleep(3600)  # (the app was closed for an hour)
+    assert others() is None
+    a.w.pass_time(300)
+    for path in (a.w.fleet.state_file, a.w.fleet.bak_file):
+        path.write_text("{", encoding="utf-8")
+    assert others() is None and a.call("GET", "")["open"] == 1
+
+
+def test_a_machine_that_runs_again_after_its_end_is_not_counted_twice(a):
+    a.training()
+    a.w.pass_time(300)
+    rec = a.w.market._record(a.w.rental()["id"])
+    a.w.market._put(rec, state="stopped", stopped_at=a.w.cloud.t)
+    assert a.w.rental()["on"] and a.call("GET", "")["others"] == 0
+
+
 def test_a_machine_that_this_app_did_not_order_is_counted_apart(a):
     a.training()
     by_hand(a)
@@ -642,6 +670,8 @@ def test_a_stop_that_saladcloud_did_not_take_yet_is_not_said_to_be_taken(a):
     a.w.cloud.off = True
     got = a.machine(a.w.rental()["id"], "stop")
     assert got["ok"] and got["taken"] is False
+    a.w.market._put(a.w.market._record(a.w.rental()["id"]), stop_taken=True, stop_took=a.w.cloud.t - 100)
+    assert a.machine(a.w.rental()["id"], "stop")["taken"] is False  # (it took one before, and not this one)
     a.w.cloud.off = False
     assert a.w.cleared()
 

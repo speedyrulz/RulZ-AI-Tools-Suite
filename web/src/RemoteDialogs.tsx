@@ -4,7 +4,8 @@ import { useEffect, useState } from 'react'
 import { ApiError, getJson, runPath, sendJson } from './api'
 import { CheckBox, Dialog } from './ui'
 import { toast } from './toast'
-import { DEFAULT_KINDS, DOWNLOAD_KINDS, kindsToSend, onSalad, SALAD_STOP_COST, worded } from './remoteModel'
+import { DEFAULT_KINDS, DOWNLOAD_KINDS, kindsToSend, onSalad, saladStopText, worded } from './remoteModel'
+import type { RemoteBlock } from './runTypes'
 import { DESTINATION_LABELS, DRIVE_KINDS, STATES_DRIVE_ONLY } from './gpusModel'
 import type { Destination, DriveAnswer } from './gpusModel'
 import { AppLink } from './components'
@@ -104,7 +105,7 @@ export function RunDownloadDialog({ id, onClose, onDone }: { id: string; onClose
 }
 
 /** Stop run: the body repeats the job and instance this page showed; the server checks them against a fresh read. */
-export function StopRunDialog(props: { id: string; job: string; instance: number | string | null; label: string | null; /** SaladCloud: its machine ends with it. */ ends?: boolean; onClose: () => void; onDone: () => void }) {
+export function StopRunDialog(props: { id: string; job: string; instance: number | string | null; label: string | null; /** SaladCloud: what becomes of it. */ machine?: RemoteBlock['machine']; onClose: () => void; onDone: () => void }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const salad = onSalad(props)
@@ -127,7 +128,7 @@ export function StopRunDialog(props: { id: string; job: string; instance: number
   return (
     <Dialog
       title={`Stop ${props.job} on ${where}?`}
-      desc={salad ? (props.ends ? SALAD_STOP_COST : 'The run saves and stops. This app did not order the machine, so it goes on and costs money until you stop it on the GPUs page.') : 'The trainer saves the LoRA after the current step, then ends the run.'}
+      desc={salad ? saladStopText(props.machine) : 'The trainer saves the LoRA after the current step, then ends the run.'}
       onClose={props.onClose}
       foot={<>
         <button type="button" className="rz-btn rz-btn--secondary" data-autofocus onClick={props.onClose}>Keep running</button>

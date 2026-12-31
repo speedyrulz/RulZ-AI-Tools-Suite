@@ -70,6 +70,6 @@ describe('SaladCloud switched on', () => {
     expect(asked.filter((u) => u.includes('salad'))).toEqual([])
     await click('SaladCloud')
     expect(btn('SaladCloud')!.getAttribute('aria-pressed')).toBe('true')
-    expect(document.body.textContent).toContain('No SaladCloud machine is open')
+    expect(document.body.textContent).toContain('This app has no SaladCloud machine open')
   })
 })

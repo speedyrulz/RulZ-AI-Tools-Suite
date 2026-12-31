@@ -162,6 +162,7 @@ describe('a machine', () => {
     expect(look({ alert: 'It is still running.' })).toMatchObject({ tone: 'danger' })
     expect(look({ state: 'starting', on: false, alert: 'It cannot be seen.' })).toEqual({ label: 'Starting', tone: 'danger' }) // (nobody knows what is billed)
     expect(look({ state: 'gone', open: false, on: false, left_alone: true })).toEqual({ label: 'Not looked after', tone: 'warn' })
+    expect(look({ state: 'stopped', open: false, on: true })).toEqual({ label: 'Runs again', tone: 'danger' }) // (somebody started it after its end)
     expect(look({ state: 'something new' })).toMatchObject({ label: 'something new' })
   })
   it('says what it costs: spent of the limit, and the hours that are left', () => {
@@ -173,6 +174,8 @@ describe('a machine', () => {
   it('offers a stop anywhere, another limit on this PC, and "leave alone" only when it cannot be seen', () => {
     const ids = (o: Parameters<typeof saladMachine>[0], local = true) => machineMenu(saladMachine(o), local)
     expect(ids({})).toEqual({ stop: true, limit: { disabled: false, reason: '' }, forget: null })
+    expect(ids({ state: 'stopped', want: 'stop', open: false, on: true })).toEqual({ stop: true, limit: null, forget: null })
+    expect(ids({ state: 'stopped', want: 'stop', open: false, on: false }).stop).toBe(false)
     expect(ids({}, false).limit).toEqual({ disabled: true, reason: LOCAL_REASON })
     expect(ids({ can_forget: true }).forget).toEqual({ disabled: false, reason: '' })
     expect(ids({ ours: false, limit: null })).toMatchObject({ stop: true, limit: null })

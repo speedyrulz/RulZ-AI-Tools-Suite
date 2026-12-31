@@ -6,7 +6,7 @@ import { AppLink } from './components'
 import * as I from './icons'
 import { runHref } from './route'
 import { etaText, groupInt, oneDecimal, durationText } from './format'
-import { askLine, connectionLine, connectionLook, downloadLine, downloadPercent, machineText, onSalad, queuedLine, remoteNotes, SALAD_STOP, showsInstanceData, stopLine, worded } from './remoteModel'
+import { askLine, connectionLine, connectionLook, downloadLine, downloadPercent, machineText, onSalad, queuedLine, remoteNotes, SALAD_FILES_THEN_END, showsInstanceData, stopLine, worded } from './remoteModel'
 import type { RemoteBlock } from './runTypes'
 import { FoldCard } from './FoldCard'
 
@@ -55,7 +55,7 @@ export function RemotePanel({ remote, since = null }: { remote: RemoteBlock; sin
         </p>
       )}
       {remote.error && remote.connection !== 'live' && <p className="rm-note rm-note--err" role="status"><I.Error className="rz-icon" aria-hidden /><span>{say(remote.error)}</span></p>}
-      {stop && <p className={`rm-note${stop.tone === 'err' ? ' rm-note--err' : ''}`} role="status"><I.Stop className="rz-icon" aria-hidden /><span>{say(stop.text)}{salad && remote.ends && remote.stop?.state === 'sent' ? ` ${SALAD_STOP.split('. ')[1]}` : ''}</span></p>}
+      {stop && <p className={`rm-note${stop.tone === 'err' ? ' rm-note--err' : ''}`} role="status"><I.Stop className="rz-icon" aria-hidden /><span>{say(stop.text)}{salad && remote.machine === 'ours' && remote.stop?.state === 'sent' ? ` ${SALAD_FILES_THEN_END}` : ''}</span></p>}
       {ask && <p className={`rm-note${ask.tone === 'err' ? ' rm-note--err' : ''}`} role="status"><I.Info className="rz-icon" aria-hidden /><span>{say(ask.text)}</span></p>}
       {dl && (
         <div className="rm-dl" role="status">

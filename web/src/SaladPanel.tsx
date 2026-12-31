@@ -35,9 +35,10 @@ export function SaladPanel() {
   const states = mine.map((m) => `${machineKey(m)} ${m.open}`).join('\n')
   useEffect(() => { if (seen) void look() }, [states]) // (one that was seen may have ended since)
   const open = machines.filter((m) => m.open)
-  const left = machines.filter((m) => !m.open && m.left_alone)
-  const over = machines.filter((m) => !m.open && !m.left_alone)
+  const left = machines.filter((m) => !m.open && (m.left_alone || m.on))
+  const over = machines.filter((m) => !m.open && !left.includes(m))
   const more = a?.others ?? 0 // (this app does not end these)
+  const nothing = a?.open === 0 && a.others === 0 && !open.length && !left.length // (null: nobody knows)
   const rows = sends.data?.sends ?? []
   const error = acct.error || sends.error || own.error || a?.message
   return (
@@ -53,8 +54,8 @@ export function SaladPanel() {
           <I.Cloud className="rz-icon" aria-hidden />
           {a.open == null ? <span className="rz-muted">What is open there is not known now</span> : (
             <>
-              <span><b>{a.open}</b> <span className="rz-muted">{a.open === 1 ? 'machine open' : 'machines open'}</span></span>
-              <span className="rz-muted">{a.per_hour ? `billing ${perHour(a.per_hour)}` : more || left.length ? '' : 'nothing is billed now'}</span>
+              <span><b>{Math.max(a.open, open.length)}</b> <span className="rz-muted">{Math.max(a.open, open.length) === 1 ? 'machine open' : 'machines open'}</span></span>
+              <span className="rz-muted">{a.per_hour ? `billing ${perHour(a.per_hour)}` : nothing ? 'nothing is billed now' : ''}</span>
             </>
           )}
           <span className="grow" />
@@ -63,13 +64,13 @@ export function SaladPanel() {
       )}
       {more > 0 && (
         <p className="gp-note gp-note--warn"><I.Warn className="rz-icon" aria-hidden />
-          <span>{more} more {more === 1 ? 'machine' : 'machines'} with RulZ AI Trainer {more === 1 ? 'runs' : 'run'} in your SaladCloud project. This app did not order {more === 1 ? 'it, so it does not end it' : 'them, so it does not end them'}. Press Look for other machines to see {more === 1 ? 'it' : 'them'} and to stop {more === 1 ? 'it' : 'them'}.</span>
+          <span>{more} more {more === 1 ? 'machine' : 'machines'} with RulZ AI Trainer {more === 1 ? 'runs' : 'run'} in your SaladCloud project. This app does not look after {more === 1 ? 'it, so it does not end it' : 'them, so it does not end them'}. Press Look for other machines to see {more === 1 ? 'it' : 'them'} and to stop {more === 1 ? 'it' : 'them'}.</span>
         </p>
       )}
       {sends.data && !sends.data.runs_here && rows.length > 0 && (
         <p className="gp-note"><I.Info className="rz-icon" aria-hidden /><span>Another window of RulZ AI Trainer on this PC looks after the sends. Keep that one open.</span></p>
       )}
-      {seen && !others.length && <p className="gp-note" role="status"><I.Info className="rz-icon" aria-hidden /><span>No other machine with RulZ AI Trainer is in your SaladCloud project.</span></p>}
+      {seen && !others.length && !more && <p className="gp-note" role="status"><I.Info className="rz-icon" aria-hidden /><span>No other machine with RulZ AI Trainer is in your SaladCloud project.</span></p>}
       {rows.length > 0 && (
         <section className="gp-sd" aria-label="Sends to SaladCloud">
           <h2 className="gp-sub">Sends</h2>
@@ -88,7 +89,7 @@ export function SaladPanel() {
           <div className="gp-grid">{left.map((m) => <SaladMachineCard key={machineKey(m)} m={m} canStopRun={false} local={local} portal={a?.portal ?? ''} onChanged={again} />)}</div>
         </section>
       )}
-      {own.data && open.length === 0 && !more && <p className="gp-note"><I.Info className="rz-icon" aria-hidden /><span>No SaladCloud machine is open. One is ordered for each run that you send from the Train page, and it ends with that run.</span></p>}
+      {own.data && open.length === 0 && !more && !left.length && <p className="gp-note"><I.Info className="rz-icon" aria-hidden /><span>This app has no SaladCloud machine open. One is ordered for each run that you send from the Train page, and it ends with that run.</span></p>}
       {over.length > 0 && (
         <details className="gp-sd"><summary>{over.length} {over.length === 1 ? 'machine has' : 'machines have'} ended</summary>
           <div className="gp-grid">{over.map((m) => <SaladMachineCard key={machineKey(m)} m={m} canStopRun={rows.some((x) => x.id === m.send && x.actions.stop)} local={local} portal={a?.portal ?? ''} onChanged={again} />)}</div>

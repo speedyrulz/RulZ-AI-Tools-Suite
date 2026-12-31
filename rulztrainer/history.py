@@ -1278,13 +1278,14 @@ def fleet_split_fields(fr: dict) -> dict:
     return out
 
 
-def import_fleet_runs(fleet_dir: Path = FLEET_RUNS_DIR, root: Path | None = None, ended: bool = False) -> int:
+def import_fleet_runs(fleet_dir: Path = FLEET_RUNS_DIR, root: Path | None = None, ended: bool = False,
+                      later=frozenset()) -> int:
     """History for the training runs the Fleet tracked on vast.ai instances (one JSON per run in the Fleet's runs
     folder): id "vast-<key>", the likeness data from the run's downloaded status.json where there is one, else from
     the Fleet's own record; probe images from the download's probes/ folder. A run is rewritten only when its Fleet
     data changed or its record was imported by an older version (VAST_IMPORT_VERSION); a label the user gave it is kept; runs the user removed (delete_runs) are not brought back.
     ended (SaladCloud, whose machines end with their run): only the runs that have ended, and those without likeness data
-    too, because the saved run is the one way to its files.
+    too, because the saved run is the one way to its files. later: machines whose runs are not saved yet.
     Returns how many runs were added or updated."""
     root = history_dir() if root is None else root
     if not fleet_dir.is_dir() or not _can_write(root):
@@ -1297,6 +1298,8 @@ def import_fleet_runs(fleet_dir: Path = FLEET_RUNS_DIR, root: Path | None = None
         except (OSError, ValueError):
             return False
         if not isinstance(fr, dict) or not fr.get("key") or ended and fr.get("state") == "running":
+            return False
+        if fr.get("instance") in later:
             return False
         run_id = VAST_PREFIX + re.sub(r"[^A-Za-z0-9._-]+", "_", str(fr["key"]))
         if run_id in hidden:

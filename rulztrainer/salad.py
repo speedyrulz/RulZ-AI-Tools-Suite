@@ -141,14 +141,22 @@ class Services:
 
     def keep_ended(self, now: float | None = None) -> None:
         """Every run that has ended becomes a saved run in the Runs list by itself: its machine is gone, so that is the way to
-        its files."""
+        its files. Not yet while a machine that this app did not order still runs: its page is the way to the files there."""
         from . import history
 
         fleet, now = self.fleet(), self.clock() if now is None else now
         runs = fleet.runs_signature()
         if runs != self._kept[0] or now - self._kept[1] >= KEEP_EVERY:
             self._kept = (runs, now)
-            history.import_fleet_runs(fleet.runs_dir, ended=True)
+            history.import_fleet_runs(fleet.runs_dir, ended=True, later=self._others())
+
+    def _others(self) -> set[str]:
+        """The machines that run, as the Fleet saw them, and that this app does not end."""
+        try:
+            own = {r["id"] for r in self.manager().market.rentals() if r["ours"] and (r["open"] or r["stopped_at"])}
+        except Exception:  # noqa: BLE001  (not known: every ended run is saved)
+            return set()
+        return {rid for rid, i in self.fleet().read()["instances"].items() if not i.get("gone") and rid not in own}
 
     def sends(self) -> None:
         """The sends' steps. What they and the money caught themselves is said, but not again while it lasts."""
