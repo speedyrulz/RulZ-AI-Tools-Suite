@@ -17,6 +17,7 @@ export function usePhotoDrop(store: Store, onFile: (file: File) => void): { over
       },
       onDragLeave: () => setOver(false),
       onDrop: (e) => {
+        if (!e.dataTransfer.types.includes('Files')) return // words dragged into a field in here
         e.preventDefault()
         e.stopPropagation()
         setOver(false)

@@ -3,16 +3,17 @@
 """TaoMate-RefVSR: a whole shot made bigger, with real detail copied from the person's photos.
 
 WanGP has TaoMate as an "upsampler" (models/minimax_h3/refvsr_bridge.py) and gets a normal postprocessing job. While one of the
-app's own runs (`own_job["kind"]` is "taomate"), three of its functions are wrapped, and are WanGP's own at any other time:
+app's own runs (`own_job["kind"]` is "taomate"), four of its functions are wrapped, and are WanGP's own at any other time:
 
 - `normalize_config_section`: how many frames are drawn at once. A shot is one piece as long as WanGP takes it.
 - `query_chunking`: WanGP also ends a piece when its frames, made bigger, pass 2 GB. A 1080p clip would be cut after 86 frames.
+- `load_upsampler`: the first error ends it. WanGP would load everything five times and then say something else.
 - `upscale`: a dark clip is brightened first, because TaoMate draws little in the dark, and darkened back after. The light and the
   colours of the original come back, frame by frame. A piece after the first goes on from the finished frames of the one before.
 
 What `own_job` holds beside "kind": "part" (WanGP's window settings), "inside" and "size" (what the clip is laid at, and the
 finished size), "scale", "lift" (how much to brighten), "tiling", "words", "pictures" (files, upright), "repaint", and
-`tell(phase, done, total, piece)`. The wrapper adds "tail", "pieces" and, when it fails, "problem"."""
+`tell(phase, done, total, piece)`. The wrapper adds "tail", "pieces", "drawn_from" and, when it fails, "problem"."""
 import contextlib
 import copy
 import math

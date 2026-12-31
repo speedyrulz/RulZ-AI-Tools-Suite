@@ -132,7 +132,7 @@ finished file. HDR sources are turned into normal colours first, and the result 
 ### TaoMate
 
 The fourth way of working (`mode: 'taomate'`), in `engine/upscaler/refine/taomate.py`. WanGP has TaoMate-RefVSR as an "upsampler" of its
-own, so the app sends a normal postprocessing job (`edit_postprocessing`) and wraps three functions of WanGP's handler while that job
+own, so the app sends a normal postprocessing job (`edit_postprocessing`) and wraps four functions of WanGP's handler while that job
 runs. A WanGP without a TaoMate that fits still does everything else: its names are checked only when they are needed
 (`NEEDED_TAOMATE`).
 
