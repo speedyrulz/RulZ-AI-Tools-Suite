@@ -75,6 +75,10 @@
   @media (max-width: 460px) { .row, .row4 { grid-template-columns: 1fr; } }
   .field { margin-bottom: 12px; }
   .check { display: flex; align-items: center; gap: 8px; color: var(--text); font-size: 14px; margin-top: 26px; }
+  /* The 26px drops a checkbox to an input's height, so only one that shares its row with labelled fields keeps it. */
+  .row4 .check.own-row { margin-top: 0; }
+  @media (max-width: 720px) { .row4 .check { margin-top: 0; } }
+  .row4 .field:has(> .check):has(+ .field > .check) { margin-bottom: 0; }
   .actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
   button, .btn { appearance: none; border: 1px solid var(--border); background: var(--panel-2); color: var(--text);
                  height: 36px; padding: 0 16px; border-radius: 8px; font: inherit; font-weight: 500; cursor: pointer;
@@ -120,6 +124,8 @@
   .dims { font-size: 12px; color: var(--muted); }
   .path { font-size: 12px; color: var(--muted); overflow-wrap: anywhere;
           font-family: "Cascadia Code", "Cascadia Mono", Consolas, ui-monospace, monospace; }
+  .seg { display: inline-block; max-width: 100%; vertical-align: top; }  /* one name of a path, see pathText() */
+  .gap { white-space: pre-wrap; }
   .source { display: flex; flex-wrap: wrap; gap: 16px; margin-bottom: 12px; font-size: 14px; }
   .source label { display: flex; align-items: center; gap: 6px; color: var(--text); font-size: 14px; margin: 0; cursor: pointer; }
   .folder-pick { display: flex; gap: 8px; }
@@ -334,10 +340,10 @@
           <div class="check" title="Only follow links in the start address's folder and below, e.g. /gallery/cats/... but not /blog/"><input id="stayInPath" type="checkbox"><label for="stayInPath" style="margin:0;color:inherit;font-size:inherit">Stay in this folder</label></div>
         </div>
         <div class="field web-only">
-          <div class="check" title="Also read the next pages of a gallery or list, even past Max link depth. Max pages and your link patterns still apply to them"><input id="followNext" type="checkbox" checked><label for="followNext" style="margin:0;color:inherit;font-size:inherit">Follow Next page links</label></div>
+          <div class="check own-row" title="Also read the next pages of a gallery or list, even past Max link depth. Max pages and your link patterns still apply to them"><input id="followNext" type="checkbox" checked><label for="followNext" style="margin:0;color:inherit;font-size:inherit">Follow Next page links</label></div>
         </div>
         <div class="field web-only">
-          <div class="check"><input id="robots" type="checkbox"><label for="robots" style="margin:0;color:inherit;font-size:inherit">Respect robots.txt</label></div>
+          <div class="check own-row"><input id="robots" type="checkbox"><label for="robots" style="margin:0;color:inherit;font-size:inherit">Respect robots.txt</label></div>
         </div>
       </div>
       <div class="row web-only">
@@ -795,6 +801,14 @@
     const e = document.createElement(tag);
     for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
     if (text !== undefined) e.textContent = text;
+    return e;
+  }
+
+  // Fills `e` with prefix + path so that it wraps after a slash or at a space: each name is a box of its own, split
+  // only when it alone is wider than the line. Text only, never HTML: file names are untrusted.
+  function pathText(e, prefix, path) {
+    const parts = path.match(/\s+|[^\\/\s]*[\\/]+|[^\\/\s]+/g) || [];
+    e.replaceChildren(prefix, ...parts.map(p => el("span", { class: /^\s/.test(p) ? "gap" : "seg" }, p)));
     return e;
   }
 
@@ -1325,7 +1339,7 @@
   function setFolder(folder) {
     liveFolder = folder;
     if (view.live && folder) {
-      $("folder").textContent = `Saved to: ${folder}`;
+      pathText($("folder"), "Saved to: ", folder);
       view.name = folderName(folder);
       updateTabs();
       paintSkipped();  // its list is asked for by that name
@@ -1597,7 +1611,7 @@
     }
     if (item.width && item.height) card.meta.append(el("span", { class: "dims" }, `${item.width}×${item.height}`));
     const web = /^https?:\/\//i;
-    if (item.url && !web.test(item.url)) card.meta.append(el("span", { class: "path" }, `From ${item.url}`));
+    if (item.url && !web.test(item.url)) card.meta.append(pathText(el("span", { class: "path" }), "From ", item.url));
     const links = el("div", { class: "links" });
     for (const [href, text] of [[item.url, "Open picture"], [item.page, "Source page"]]) {
       if (web.test(href || "")) {
@@ -1677,7 +1691,7 @@
         d.append(el("b", {}, String(stats[k] ?? 0)), el("span", {}, label));
         return d;
       }));
-    $("currentPage").textContent = current ? `Now ${runSource === "folder" ? "checking" : "reading"}: ${current}` : "";
+    pathText($("currentPage"), current ? `Now ${runSource === "folder" ? "checking" : "reading"}: ` : "", current || "");
     if (view.live) { view.skipped = Number(stats.already_saved) || 0; paintSkipped(); }
   }
 
@@ -1705,7 +1719,7 @@
   function skippedRow(p) {
     const size = p.width && p.height ? `${p.width}×${p.height}, ` : "";
     const li = el("li");
-    li.append(el("span", {}, `${p.url || "A picture"} (${size}${p.same ? "the same file" : "a resized or re-compressed copy"}) · `));
+    li.append(pathText(el("span"), "", `${p.url || "A picture"} (${size}${p.same ? "the same file" : "a resized or re-compressed copy"}) · `));
     if (p.link) li.append(el("a", { href: p.link, target: "_blank", rel: "noopener" }, `Saved copy: ${p.run}/${p.file}`));
     else li.append(el("span", {}, "The saved copy is gone"));
     if (/^https?:/.test(p.page)) {
@@ -2057,12 +2071,13 @@
     sendSay("");  // what was said about sending another search's pictures
     selectTab("matches", false);
     $("patternsNote").textContent = note || "";
-    $("resultsTitle").textContent = title;
+    pathText($("resultsTitle"), "", title);
+    $("resultsTitle").setAttribute("aria-label", title);  // a heading's name comes from its content: spaces between boxes
     $("grid").replaceChildren(...shownList.map(card));
     sortGrid();
     renderChips();
     resetSlider();
-    $("folder").textContent = folder ? `Saved to: ${folder}` : "";
+    pathText($("folder"), folder ? "Saved to: " : "", folder || "");
     show($("backToRun"), !v.live && runId !== null && !testRun);  // a test has no results to go back to
     show($("results"), true);
     renderMatches();
@@ -2114,7 +2129,7 @@
     if (sizeText(m)) meta.append(el("span", { class: "dims" }, sizeText(m)));
     const links = el("div", { class: "links" });
     links.append(el("a", { href: fileUrl, download: m.file }, "Download"));
-    if (m.url && !/^https?:|^\(inline/.test(m.url)) meta.append(el("span", { class: "path" }, `From ${m.url}`));
+    if (m.url && !/^https?:|^\(inline/.test(m.url)) meta.append(pathText(el("span", { class: "path" }), "From ", m.url));
     if (/^https?:/.test(m.page)) links.append(el("a", { href: m.page, target: "_blank", rel: "noopener noreferrer" }, "Source page"));
     const remove = el("button", { type: "button", class: "link-btn remove-btn" });
     remove.addEventListener("click", () => changeRemoved(c, remove));
@@ -3185,8 +3200,8 @@
     if (running) { $("exSummary").textContent = ""; return; }
     const word = { done: "Finished", cancelled: "Cancelled", failed: "Failed" }[j.status] || j.status;
     // no total: it ended while preparing, so the folder was never used
-    $("exSummary").textContent = total
-      ? `${word}: ${j.written} picture${j.written === 1 ? "" : "s"} written to ${j.target}` : `${word}.`;
+    pathText($("exSummary"), total ? `${word}: ${j.written} picture${j.written === 1 ? "" : "s"} written to ` : `${word}.`,
+             total ? j.target : "");
   }
 
   async function exPoll() {
@@ -3384,7 +3399,7 @@
       const row = el("div", { class: "hrow" });
       const when = (it.started || "").replace("T", " ").slice(0, 16);
       const info = el("div", { class: "hinfo" });
-      info.append(el("b", {}, whatText(it)), el("span", { class: "hint" }, ` in ${where(it)}`),
+      info.append(el("b", {}, whatText(it)), pathText(el("span", { class: "hint" }), " in ", where(it)),
                   el("div", { class: "hint" }, `${when} · ${it.matches} match${it.matches === 1 ? "" : "es"}`));
       const pill = paintPill(el("span"), it.status, HISTORY_STATUS[it.status] || it.status);
       const btn = el("button", {}, "View");
