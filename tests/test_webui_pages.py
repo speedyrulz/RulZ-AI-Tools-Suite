@@ -123,7 +123,8 @@ async def test_monitor_shows_a_finished_run_with_memory_as_numbers(env):
         await user.should_see("Step 10 of 10")
         await user.should_see("12.6 of 14.8 GiB")
         await user.should_see("14.1 of 14.8 GiB")
-        await user.should_see("1.0200 (step 10)")
+        await user.should_see("1.0200")
+        await user.should_see("at step 10")
         await user.should_see("Checkpoints: step 10")
         with pytest.raises(AssertionError):  # nothing runs: no Stop button; the run is done: no Resume
             user.find(kind=ui.button, content="Stop")
