@@ -399,7 +399,11 @@ class SendManager:
     """`home` is the state folder (remote.STATE by default); fleet, market and files default to real ones built on it
     (files: a module with rulz_files' functions). now / sleep are replaced by tests; executor(instance, mark, func)
     runs a worker job (by default on the Fleet's own lane per instance, so uploads never block tick()). ids: what an
-    instance id is (rulz_ids.py), by default the fleet's."""
+    instance id is (rulz_ids.py), by default the fleet's. rulz_salad_send.py derives SaladCloud's from this one."""
+
+    CLOUD = "vast.ai"  # its name in the messages that both have
+    DEADLINES = DEADLINES
+    DRIVE = True  # whether a send may take files from the user's Google Drive
 
     def __init__(self, home=None, fleet=None, market=None, files=None, now=time.time, sleep=time.sleep,
                  executor=None, ids=None):
@@ -1012,6 +1016,7 @@ class SendManager:
         """What a config needs from this PC (slow: it walks the file system, and asks Civitai / Hugging Face about a
         model link, and Google about a LoRA in Google Drive, once, here: rulz_plan.check_links and _check_drive_loras,
         unless `links` gives the checked sources). drive: rulz_plan.plan_send's (False for a workflow)."""
+        drive = drive and self.DRIVE
         if links is None:
             links = {**rulz_plan.check_links(config), **(self._check_drive_loras(config) if drive else {})}
         return rulz_plan.plan_send(config, Path(root), gpus, links=links, drive=drive)
@@ -1046,7 +1051,7 @@ class SendManager:
         plan = self._plans.get(s["id"])
         if plan is None:  # (a model link stays pinned to the source checked when the send was made)
             plan = rulz_plan.plan_send(s["config_in"], Path(s["root"]), s["gpus"], links=s.get("links") or {},
-                                       drive=not s.get("flow"))
+                                       drive=self.DRIVE and not s.get("flow"))
             if plan.blockers:
                 raise _Fatal("The run's files changed since it was sent: " + "; ".join(
                     f"{b['reason']}: {b['path']}" for b in plan.blockers[:3]))
@@ -1268,10 +1273,7 @@ class SendManager:
             else:  # (a workflow's rent that was given up is called off before the request: _asked)
                 self._asking.add(sid)
             try:
-                rental = self.market.rent(rent.get("offer"), rent.get("filters"), rent.get("template"),
-                                          rent.get("disk"), f"send {job}", rent.get("bid"), sid,
-                                          boot_minutes=None if after == "leave" else rulz_boot.wait_minutes(idle),
-                                          **within)
+                rental = self._ask_rent(rent, job, sid, None if after == "leave" else rulz_boot.wait_minutes(idle), within)
             except Exception as e:  # noqa: BLE001
                 if isinstance(e, MarketError) and e.definite:
                     self._not_rented(sid, flow)
@@ -1285,16 +1287,20 @@ class SendManager:
                     s.update(label=label or s["label"], state="waiting", error=None, failed_step=None,
                              renting_since=None if label else now)
                 self._mut(sid, unsettled)
-                self._note(sid, "vast.ai gave no clear answer: the app is checking your account for the rent",
+                self._note(sid, f"{self.CLOUD} gave no clear answer: the app is checking your account for the rent",
                            waiting=True)
                 if isinstance(e, MarketError):
                     raise
                 raise MarketError("The rent request got no clear answer, so it may have been made. The app is "
-                                  "checking your vast.ai instances for it.", "pending", False) from None
+                                  f"checking your {self.CLOUD} instances for it.", "pending", False) from None
             finally:  # (by now the rental, an intent or a new renting_since says how it went)
                 self._asking.discard(sid)
             self._adopt_rental(sid, rental)
         return self.get(sid)
+
+    def _ask_rent(self, rent: dict, job: str, sid: str, boot_minutes: int | None, within: dict) -> dict:
+        return self.market.rent(rent.get("offer"), rent.get("filters"), rent.get("template"), rent.get("disk"),
+                                f"send {job}", rent.get("bid"), sid, boot_minutes=boot_minutes, **within)
 
     def _drop(self, sid: str) -> None:
         with self._edit() as data:
@@ -1362,7 +1368,7 @@ class SendManager:
             raise SendError(OF_WORKFLOW)
         if s["step"] == "rent" and s["instance"] is None and (
                 s.get("renting_since") or any(i.get("send") == sid for i in self.market.intents())):
-            raise SendError("vast.ai has not answered the rent yet; the app is checking. Try again when that is "
+            raise SendError(f"{self.CLOUD} has not answered the rent yet; the app is checking. Try again when that is "
                             "settled.")
         with self._guard:
             self._cancel.setdefault(sid, threading.Event()).set()
@@ -2078,7 +2084,7 @@ class SendManager:
 
     def _late(self, s: dict, step: str) -> bool:
         started = s["steps"][step].get("started")
-        return bool(started) and self.now() - started > DEADLINES[step]
+        return bool(started) and self.now() - started > self.DEADLINES[step]
 
     def _do_reach(self, s: dict) -> None:
         sid, iid = s["id"], s["instance"]
@@ -2152,7 +2158,8 @@ class SendManager:
             self._advance(sid, "setup", "RulZ AI Trainer " + str(snap["trainer"]["version"]))
             return
         if self._late(s, "setup"):
-            self._fail(sid, "RulZ AI Trainer was not ready on the instance within 45 minutes.", step="setup",
+            self._fail(sid, "RulZ AI Trainer was not ready on the instance within "
+                            f"{self.DEADLINES['setup'] / 60:.0f} minutes.", step="setup",
                        late=bool(snap.get("ok")) or self._ssh_answers(s["instance"]))
             return
         self._watch(s)
@@ -2391,10 +2398,13 @@ class SendManager:
                 mark = hf_mark(d)
                 if mark not in (marks.get(d["name"]), marks.get(hf_versioned(d))):
                     need += 2 * d["bytes"]
-        free = snap.get("disk_free_gb")
+        free = self._free_gb(s, snap)
         if free is not None and need * 1.1 > float(free) * 1e9:
             raise _Fatal(f"There is not enough disk on the instance: {need / 1e9:.1f} GB (plus 10%) have to go up and "
                          f"{float(free):.1f} GB are free. Rent a bigger disk.")
+
+    def _free_gb(self, s: dict, snap: dict) -> float | None:
+        return snap.get("disk_free_gb")
 
     def _w_datasets(self, s: dict) -> None:
         """Push each dataset the instance lacks, the Fleet's way (a mark with the folder's digest beside it; one that
@@ -3108,7 +3118,7 @@ class SendManager:
         idle_for = s.get("queue_idle", 0.0) + (min(now - last, IDLE_STEP_CAP) if last and self.fleet.idle(inst, snap)
                                                 else 0.0)
         self._mut(sid, lambda x: x.update(queue_tick=now, queue_idle=idle_for))
-        if idle_for > DEADLINES["queue"]:
+        if idle_for > self.DEADLINES["queue"]:
             if any(e["id"] == sid for e in q["waiting"]):
                 self.fleet.queue_edit("remove", sid)
                 self._fail(sid, "The run was not started within 30 minutes of the instance being free for it"
@@ -3153,7 +3163,7 @@ class SendManager:
             snap = self._look(iid)
             found = Fleet.found_there(snap, s["job"]) if snap.get("ok") else ""
             started = s["steps"]["run"].get("started") or self.now()
-            if not found and self.now() - started > DEADLINES["run"]:
+            if not found and self.now() - started > self.DEADLINES["run"]:
                 self._fail(sid, "The run did not start: the instance never reported it.", step="run")
                 return
             self._note(sid, "waiting for the run to start" if found != "queued" else "waiting in the instance's queue",
@@ -3863,11 +3873,7 @@ class SendManager:
         watch = self._proving[iid] = {"folders": [], "steps": 0, "seen": None, "at": self.now(), "told": self.now(),
                                       "over": False}
         try:
-            sends = [x for x in self._peek() if x["instance"] == iid and (every or x.get("flow"))]
-            ids = {x["id"] for x in sends}
-            recs = {r["job"]: r for r in reversed(self.fleet.runs(instance=iid))  # (the newest of a name)
-                    if r.get("send") in ids or r.get("entry") in ids}
-            tests = {t for x in sends if x.get("flow") for t in x["flow"]["tests"]}
+            recs, tests = self._started_there(iid, every)
             if self.fleet.pulls_missing() is not None:
                 raise ValueError("the downloads folder was not found")
             if (self.fleet.move_state() or {}).get("active"):
@@ -3893,7 +3899,7 @@ class SendManager:
                 listing = json.loads(done.stdout)
                 out["mark"] = rulz_proof.mark_of(listing)
                 seen.clear()
-                return listing, rulz_proof.verdict(rulz_proof.sort_out(listing, recs, tests), place, seen)
+                return listing, rulz_proof.verdict(self._sort_out(listing, recs, tests), place, seen)
             listing, found = ask()
             known = {e["path"]: e for e in listing["files"]}
             wanted: dict[Path, list[dict]] = {}
@@ -3921,6 +3927,18 @@ class SendManager:
                    kept=out["kept"][:KEPT_NAMES], at=self.now())
         watch["over"] = True
         return out
+
+    def _started_there(self, iid: int, every: bool) -> tuple[dict, set]:
+        """The runs ({job: record}) and the LoRA tests on a machine that this app's sends started."""
+        sends = [x for x in self._peek() if x["instance"] == iid and (every or x.get("flow"))]
+        ids = {x["id"] for x in sends}
+        recs = {r["job"]: r for r in reversed(self.fleet.runs(instance=iid))  # (the newest of a name)
+                if r.get("send") in ids or r.get("entry") in ids}
+        return recs, {t for x in sends if x.get("flow") for t in x["flow"]["tests"]}
+
+    @staticmethod
+    def _sort_out(listing, recs: dict, tests: set) -> dict:
+        return rulz_proof.sort_out(listing, recs, tests)
 
     def _fetch_missing(self, target, base: str, entries: list[dict], dest: Path, iid: int,
                        kept: list[str] | None = None) -> list[str]:

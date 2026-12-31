@@ -1,0 +1,659 @@
+"""A run on SaladCloud, from the click until every file is on this PC and the machine is gone (docs/saladcloud-plan.md,
+"Phase 3 in detail", part 2). No screen uses it yet.
+
+The steps are those of a vast.ai send (rulz_send.SendManager), with a folder, a Fleet and a market of their own. What differs:
+
+- Each run gets a machine of its own, which ends with it: a stop loses the disk, so there is nothing to keep or start again.
+- What the machine costs is the money layer's (rulz_salad_market.SaladMarket). This module asks it for a machine, and ends every
+  rental whose send is over. There is no watchdog and no boot timer on the machine: SaladCloud's own schedule is that.
+- Files come here while the run goes, because a machine can vanish. After the run everything in output/ has to be here, proven
+  by SHA-256 (as for a workflow's machine on vast.ai), before the machine ends. When files do not come, the app tries for
+  two hours, says so after ten minutes, and then ends the machine (the owner's decision 2 in the plan).
+- Whatever else does not go on has such a clock too (LIMITS), because nothing on the machine would end it. Only time in
+  which the app could try counts: not the hours in which it was closed, or the PC asleep or offline.
+
+Standard library only."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import time
+from contextlib import suppress
+from pathlib import Path
+
+import rulz_fleet
+import rulz_remote as remote
+import rulz_salad
+import rulz_send
+from rulz_fleet import Fleet, Refused
+from rulz_ids import SALAD
+from rulz_market import MarketError
+from rulz_salad import SaladError
+from rulz_salad_market import ENDED, SaladMarket, clock
+from rulz_send import ALL_HERE, FINAL, SendError, SendManager, after_decision, clean
+
+MONEY_EVERY = 10.0  # seconds between two looks at the rentals
+HOUR = 3600.0
+# What does not go on, and for how long that may be before the machine is ended: "work" (a step before the run), "start" (the
+# run does not start), "files" (they do not come), "run" (the machine is silent, but the run may be fine: the user decides)
+LIMITS = {"work": 2 * HOUR, "start": HOUR / 2, "files": 2 * HOUR, "run": None}
+ALERT = 600.0  # seconds after which it is said
+FIRST_WAIT, LONGEST_WAIT = 30.0, 600.0  # seconds between two tries: doubled each time
+STILL = 600.0  # seconds without any change after which a step or a download counts as one that does not go on
+COUNTED = 120.0  # the most that counts between two looks at SaladCloud: in a longer gap the app could not try
+LOOK_EVERY = 60.0  # seconds between two looks at what goes on on a machine without a send
+UNREADABLE = 60.0  # seconds after which it is said that rentals.json cannot be read
+FILE_STEPS = ("download", "cache", "after")
+QUIET_EVENTS = ("started", "running", "ended")  # the send says these itself
+OWN_MACHINE = "On SaladCloud each run gets a machine of its own, which ends with it."
+BUSY = "reachable"  # (rulz_send.CONDITIONS: every other one means that something still goes on there)
+
+
+def _nothing(*args, **kwargs) -> None:
+    """For what a SaladCloud machine does not have."""
+
+
+class SaladRemote(remote.Remote):
+    """The machine under a rental, looked up in the project that the rental was made in."""
+
+    def __init__(self, market: SaladMarket, instance: str, key: str | None, folder: str, conn: dict | None = None):
+        self.market = market
+        super().__init__(instance, key, folder, conn=conn, remember=False)
+
+    def _find(self) -> dict:
+        try:
+            return rulz_salad.find_connection(self.instance, self.key, api=self.market.api_of(self.instance))
+        except (SaladError, MarketError) as e:
+            raise remote.Unreachable(str(e)) from None
+
+
+class SaladFleet(Fleet):
+    """The Fleet of SaladCloud's machines, in a folder of its own."""
+
+    def __init__(self, home, market: SaladMarket, connect=None, fetch=None, send=None, now=time.time, **kwargs):
+        self.market, home = market, home or rulz_salad.HOME / "fleet"  # (never vast.ai's, which is the default there)
+        super().__init__(
+            home=home, connect=connect, list_instances=self._list, fetch=fetch, send=send, now=now, ids=SALAD, **kwargs
+        )
+
+    def _connect(self, inst: dict) -> SaladRemote:
+        return SaladRemote(self.market, self.ids.parse(inst["id"]), self.key, self.folder, conn=inst.get("conn"))
+
+    def _list(self) -> list[dict]:
+        """The project's machines with RulZ AI Trainer. One that nobody can tell about is as it was: not gone."""
+        try:
+            rows = [row for row in self.market.instances() if row["is_rulz"]]
+        except MarketError as e:
+            raise remote.Unreachable(e.message) from None
+        known = self.read()["instances"]
+        for row in rows:
+            if not row["actual_status"]:
+                row["actual_status"] = (known.get(row["id"]) or {}).get("status") or ""
+        return [row for row in rows if row["actual_status"]]
+
+    def interruptible(self, rec: dict) -> bool:
+        return True
+
+    def enqueue(self, job: str = "", config: dict | None = None, entries: list[dict] | None = None, **options):
+        if not entries or not all(e.get("send") for e in entries):
+            raise Refused(OWN_MACHINE)
+        return super().enqueue(entries=entries)
+
+    def continue_run(self, key, instance=None, local_state=None) -> list[dict]:
+        raise Refused("A SaladCloud machine ends with its run, so nothing can go on there. Send the run again.")
+
+    def auto_continue(self, snaps: dict) -> None:
+        """Nothing: a machine that comes back has an empty disk. (Phase 4 brings the training state there.)"""
+
+    def reboot(self, iid, force: bool = False, kill: bool = False) -> dict:
+        raise Refused("SaladCloud's machines cannot be rebooted from here.")
+
+    def check_update(self, iid) -> dict:
+        raise Refused("A SaladCloud machine has the version of its image, which goes with this app.")
+
+    def update_trainer(self, iid, discard: bool = False, force: bool = False, reinstall: bool = False) -> dict:
+        return self.check_update(iid)
+
+    def webui_link(self, iid) -> dict:
+        raise Refused("The WebUI of a SaladCloud machine has no address of its own.")
+
+
+class SaladSends(SendManager):
+    """The sends to SaladCloud. step() moves them on; money() looks after the rentals, and is also called by step()."""
+
+    CLOUD = "SaladCloud"
+    DRIVE = False  # (the list of what is in Google Drive is vast.ai's: a dataset goes up from this PC)
+    # setup: everything is in the image, it only has to start. queue and run: _held_up has their clock.
+    DEADLINES = {**rulz_send.DEADLINES, "setup": 15 * 60.0, "queue": float("inf"), "run": float("inf")}
+
+    def __init__(self, home=None, market=None, fleet=None, files=None, now=time.time, sleep=time.sleep, executor=None):
+        home = Path(home) if home else rulz_salad.HOME
+        if home.resolve() == Path(remote.STATE).resolve():
+            raise SendError("SaladCloud's runs need a folder of their own, not the one of vast.ai.")
+        market = market or SaladMarket(home)
+        fleet = fleet or SaladFleet(home / "fleet", market, now=now)
+        super().__init__(home, fleet, market, files, now, sleep, executor, SALAD)
+        self._money_at = -1e18
+        self._not_ended: set[str] = set()  # rentals whose end could not be asked for, which was said
+        self._clocks: dict[str, dict | None] = {}  # what does not go on, by send (saved as its "stuck" when that is possible)
+        self._moved: dict[str, tuple] = {}  # how far a step before the run was, and since when
+        self._came: dict[str, tuple] = {}  # how many bytes of a send are here, since when, and when that was looked at
+        self._idle: dict[str, float] = {}  # since when no run goes on on the machine of a send that waits for its end
+        self._complete: set[str] = set()  # sends whose files are all here
+        self._quiet: dict[str, tuple[float, bool]] = {}  # whether nothing goes on on a machine without a send
+        self._unread: tuple[float, bool] | None = None  # since when rentals.json cannot be read, and whether that was said
+
+    # -------- what the user asks for
+
+    def create(self, job: str, config: dict, root, *, rent: dict | None = None, instance=None, **kwargs) -> dict:
+        """Save a send, order its machine (rent: {"offer": the order, as SaladMarket.rent takes it}) and begin."""
+        if instance is not None or set(rent or {}) != {"offer"} or set(kwargs) - {"choices", "press", "links"}:
+            raise SendError(OWN_MACHINE)
+        return super().create(job, config, root, rent=rent, after="destroy", **kwargs)
+
+    def _ask_rent(self, rent: dict, job: str, sid: str, boot_minutes: int | None, within: dict) -> dict:
+        return self.market.rent(rent["offer"], sid, f"send {job}")
+
+    def cancel(self, sid: str, instance_action: str = "stop") -> dict:
+        super().cancel(sid, "stop")
+        self._mut(sid, lambda s: s.update(result="Cancelled; its machine is being stopped."))
+        return self.get(sid)
+
+    def retry(self, sid: str) -> dict:
+        raise SendError("Its machine is gone, with everything on it. Send the run again.")
+
+    def keep(self, sid: str) -> dict:
+        raise SendError(OWN_MACHINE)
+
+    def set_after(self, sid: str, after: str) -> dict:
+        raise SendError(OWN_MACHINE)
+
+    def rent_and_send(self, *args, **kwargs) -> dict:
+        raise SendError("Workflows cannot use SaladCloud yet.")
+
+    def instances(self) -> list[dict]:
+        return [{**row, "selectable": False, "reason": OWN_MACHINE} for row in super().instances()]
+
+    # -------- the loop
+
+    def step(self) -> bool:
+        if not self.hold():
+            return False
+        if self.now() - self._money_at >= MONEY_EVERY:
+            self._money_at = self.now()
+            self.money()
+        self.tick()
+        return True
+
+    def money(self) -> None:
+        """The rentals' next steps, what they have to say, and the end of each one that no send needs any more."""
+        for part in (self._rentals_on, self._rentals_readable, self._rentals_say, self._rentals_end):
+            try:
+                part()
+            except Exception as e:  # noqa: BLE001  (each part is tried, and all of them again at the next call)
+                self._caught(part.__name__, e)
+
+    def _caught(self, where: str, e: Exception) -> None:
+        self.errors.append(f"{where}: {clean(getattr(e, 'message', None) or repr(e))}")
+
+    def _each(self, rows: list[dict], step) -> None:
+        """One that fails keeps no other from its turn."""
+        for row in rows:
+            try:
+                step(row)
+            except Exception as e:  # noqa: BLE001
+                self._caught(row["id"], e)
+
+    def _rentals_on(self) -> None:
+        for event in self.market.tick():
+            if event["event"] not in QUIET_EVENTS:
+                self._event("send_alert", send=event["send"], instance=event["id"], error=clean(event["text"]))
+
+    def _rentals_readable(self) -> None:
+        try:
+            self.market.rentals()
+        except (MarketError, OSError) as e:
+            since, said = self._unread or (self.now(), False)
+            if not said and self.now() - since >= UNREADABLE:
+                text = f"This app cannot keep the spending limits at SaladCloud now: {getattr(e, 'message', None) or e} "
+                text += "SaladCloud still stops each machine at the time that is planned there."
+                self._event("send_alert", error=clean(text))
+                said = True
+            self._unread = (since, said)
+            raise
+        self._unread = None
+
+    def _rentals_say(self) -> None:
+        """What is wrong with a rental stands on its send for as long as it is true."""
+        sends = {s["id"]: s for s in self._peek()}
+
+        def say(rental):
+            send, text = sends.get(rental["send"]), clean(rental["alert"])
+            if send is not None and (send["warnings"].get("money") or "") != text:
+                self._warn(send["id"], "money", text)
+
+        self._each(self.market.rentals(), say)
+
+    def _rentals_end(self) -> None:
+        rentals, sends = self.market.rentals(), {s["id"]: s for s in self._peek()}
+
+        def end(rental):
+            sid = rental["send"]
+            if rental["ours"] and rental["want"] != "gone" and rental["state"] != "gone" and sid not in self._asking:
+                send = sends.get(sid)
+                if send["state"] in FINAL if send else self._nothing_there(rental):
+                    self._end(rental["id"])
+
+        self._each(rentals, end)
+        # (a machine whose record is lost stands in no list: only its send knows of it)
+        left = self._not_ended | {s["instance"] for s in sends.values() if s.get("unended")}
+        self._each([{"id": iid} for iid in sorted(left - {r["id"] for r in rentals})], lambda row: self._end(row["id"]))
+
+    def _nothing_there(self, rental: dict) -> bool:
+        """Whether a machine without a send can be ended: the user may still want what goes on there. (The spending limit
+        ends it in any case.)"""
+        iid, now = rental["id"], self.now()
+        if rental["state"] != "running":
+            return True
+        if iid not in self._shared()["alerted"]:
+            with self._edit() as data:
+                data["alerted"].append(iid)
+            text = f"{rental['label']} runs at SaladCloud for ${rental['rate']:.2f} per hour, and no send belongs to it any more. "
+            text += "It is stopped when nothing goes on there, or at its spending limit. What is not on this PC then is lost."
+            self._event("send_alert", instance=iid, error=clean(text))
+
+        def look():  # (a worker's: a silent machine can hold it up for minutes)
+            quiet = after_decision("stop", self._after_facts(iid, [], [], "stop"))["go"]
+            self._quiet[iid] = (self.now(), quiet)
+
+        at, quiet = self._quiet.get(iid, (-1e18, False))
+        if now - at >= LOOK_EVERY:
+            self.executor(iid, ("look", iid), look)
+            at, quiet = self._quiet.get(iid, (at, quiet))
+        return quiet and now - at < 2 * LOOK_EVERY
+
+    def _end(self, iid: str) -> bool:
+        """Stop a machine and remove its group. The money layer follows that until SaladCloud shows no machine."""
+        try:
+            self.market.destroy(iid)
+        except (MarketError, OSError) as e:  # (asked again at the next look, unless there is no such group)
+            text, gone = clean(getattr(e, "message", None) or e), getattr(e, "kind", "") == "gone"
+            self.errors.append(f"{iid}: {text}")
+            if gone:
+                text += " If its project is not the one in the settings any more, check there that it is stopped."
+            if iid not in self._not_ended:
+                self._event("send_alert", instance=iid, error=text)
+            self._unended(iid, not gone)
+            return gone
+        self._unended(iid, False)
+        return True
+
+    def _unended(self, iid: str, left: bool) -> None:
+        """Keep in mind, also after a restart, that a machine still has to be ended."""
+        (self._not_ended.add if left else self._not_ended.discard)(iid)
+        with suppress(SendError, OSError):
+            for s in self._peek():
+                if s["instance"] == iid and bool(s.get("unended")) != left:
+                    self._mut(s["id"], lambda x: x.update(unended=left))
+
+    def _request_stop(self, iid, send_ids: list[str], after_run: bool) -> str:
+        return "requested" if self._end(self.ids.parse(iid)) else "failed"
+
+    def _stop_after_failure(self, s: dict) -> str:
+        iid = s["instance"]
+        if iid is None:
+            return ""
+        try:
+            ending = (self._rental(iid) or {"want": "run"})["want"] != "run"
+        except (MarketError, OSError):
+            ending = False
+        ended = self._end(iid)
+        if not ended:
+            return "Its machine could not be stopped yet, and the app keeps trying."
+        return "" if ending else "Its machine is being stopped."
+
+    def _fail(self, sid: str, text: str, *args, **kwargs) -> None:
+        try:
+            super()._fail(sid, text, *args, **kwargs)
+        except (OSError, SendError):  # (it cannot be saved: the machine is ended all the same)
+            with suppress(OSError, SendError):
+                for s in self._peek():
+                    if s["id"] == sid and s["instance"] is not None:
+                        self._end(s["instance"])
+            raise
+
+    def _warn(self, sid: str, key: str, text: str | None) -> None:
+        try:
+            super()._warn(sid, key, text)
+        except OSError as e:  # (a full disk: what goes on is more important than the note about it)
+            self._caught(sid, e)
+
+    # -------- the steps
+
+    def _rental(self, iid: str) -> dict | None:
+        return next((r for r in self.market.rentals() if r["id"] == iid), None)
+
+    def _advance_send(self, s: dict) -> None:
+        """No step goes on without a machine that is paid for within a limit."""
+        sid, iid = s["id"], s["instance"]
+        self._count(s)
+        if iid is not None:
+            try:
+                rental = self._rental(iid)
+            except (MarketError, OSError) as e:  # (for a moment: _rentals_readable says it when it stays so)
+                return self._warn(sid, "money", clean(getattr(e, "message", None) or e))
+            if rental is None:
+                return self._fail(
+                    sid, "rentals.json has no record of its machine any more, so nothing keeps its spending limit."
+                )
+            if rental["want"] != "run" or rental["state"] in ENDED:
+                if sid in self._complete:
+                    return self._finish(s)
+                return self._fail(sid, f"{rental['message'] or 'Its machine was stopped.'}{self._what_is_here(s)}")
+        if self._held_up(s):
+            return None
+        try:
+            super()._advance_send(s)
+        except (OSError, SendError) as e:
+            self._stuck(s, "work", f"it cannot be saved on this PC ({e})")
+            raise
+        return None
+
+    def _what_is_here(self, s: dict) -> str:
+        try:
+            rec = self._run_of(s)
+            if rec is None:
+                return ""
+            folder = self.fleet.pull_folder(rec)
+            count = sum(1 for path in folder.rglob("*") if path.is_file()) if folder.is_dir() else 0
+        except OSError:  # (a network folder that is gone)
+            return ""
+        return f" {count} file(s) of the run are on this PC."
+
+    def _do_boot(self, s: dict) -> None:
+        """SaladCloud's image and machine. The money layer has the deadlines: nothing of this is billed."""
+        sid, rental = s["id"], self._rental(s["instance"])
+        if rental["state"] == "running":
+            self._mut(sid, lambda x: x.update(per_hour=rental["rate"], disk_gb=float(rental["spec"]["disk_gb"])))
+            return self._advance(sid, "boot", f"{rental['gpu']} runs")
+        text = {
+            "asked": "SaladCloud takes the order",
+            "preparing": "SaladCloud prepares the image, which takes about 8 minutes",
+            "leaving": "That machine took too long: SaladCloud looks for another one",
+        }.get(rental["state"], "SaladCloud looks for a machine")
+        row = self._rows().get(s["instance"]) or {}
+        if rental["state"] == "starting" and "download" in str(row.get("status_msg")):
+            text = f"The machine is {row['status_msg']}"
+        self._note(sid, f"{text} (not billed)", waiting=True)
+        return None
+
+    def _do_setup(self, s: dict) -> None:
+        """The machine looks at itself first (scripts/salad/boot.py): a GPU that cannot train is no reason to wait."""
+        try:
+            done = self._remote(s).run(f"cat {rulz_salad.BOOT_FILE}", in_folder=False, timeout=30)
+            boot = json.loads(done.stdout) if done.returncode == 0 else {}
+        except (remote.Unreachable, SystemExit, OSError, subprocess.SubprocessError, ValueError):
+            boot = {}
+        boot = boot if isinstance(boot, dict) else {}
+        problems = boot.get("problems") if isinstance(boot.get("problems"), list) else []
+        if boot.get("state") == "ready" and problems:
+            return self._fail(s["id"], f"The machine cannot train: {'; '.join(map(str, problems))}.", step="setup")
+        if boot.get("state") != "ready" and not self._late(s, "setup"):
+            return self._note(s["id"], "waiting for the machine to look at itself", waiting=True)
+        return super()._do_setup(s)
+
+    def _free_gb(self, s: dict, snap: dict) -> float | None:
+        """The machine shows the whole disk of its owner's PC. What was ordered is the most that it gives."""
+        free = super()._free_gb(s, snap)
+        return s["disk_gb"] if free is None else min(s["disk_gb"], float(free))
+
+    def _entry(self, s: dict, config: dict) -> dict:
+        entry = super()._entry(s, config)
+        entry["download"] = dict.fromkeys(rulz_fleet.DOWNLOAD_KINDS, "during")
+        entry["download_to"] = dict(ALL_HERE)
+        return entry
+
+    # (no watchdog, no boot timer, no other cloud's list that would say more than the rental)
+    _watch = _arm = _disarm = _pending_offs = _follow_stops = _pending_stops = _endings = _nothing
+    _say_alive = staticmethod(_nothing)
+
+    def _guard_instance(self, s: dict) -> bool:
+        return False
+
+    def _release_reserved(self, s: dict) -> None:
+        """Never: the machine takes no other run, also not between the end of this one and its own."""
+
+    # -------- the files, and then the end
+
+    def _recover(self) -> None:
+        super()._recover()
+
+        def again(data):
+            for s in data["sends"]:
+                if (s.get("proof") or {}).get("state") == "going":
+                    s["proof"] = None
+
+        try:
+            with self._edit() as data:
+                again(data)
+        except SendError as e:
+            self.errors.append(clean(e))
+
+    # what does not go on
+
+    def _clock(self, s: dict) -> dict | None:
+        if s["id"] not in self._clocks:
+            self._clocks[s["id"]] = dict(s["stuck"]) if s.get("stuck") else None
+        return self._clocks[s["id"]]
+
+    def _count(self, s: dict) -> None:
+        """Let the clock go on by the time since the last look at SaladCloud, and say what does not go on."""
+        stuck = self._clock(s)
+        if not stuck:
+            return
+        rental = None
+        with suppress(MarketError, OSError):
+            rental = self._rental(s["instance"])
+        seen = (rental or {}).get("seen") or self.now()
+        if stuck["at"] is not None:
+            stuck["spent"] += min(max(0.0, seen - stuck["at"]), COUNTED)
+        stuck["at"] = seen
+        if stuck["said"] or stuck["spent"] < ALERT:
+            return
+        stuck["said"], job, limit = True, s["job"], LIMITS[stuck["kind"]]
+        if limit is None:
+            text = f"The machine of {job} at SaladCloud does not answer, and it still bills. Its run may go on there, so the app "
+            text += f"waits, at most until the spending limit of ${(rental or {}).get('limit') or 0:.2f}. Stop the machine if "
+            text += "you do not want that."
+        else:
+            until = clock(self.now() + limit - stuck["spent"])
+            if stuck["kind"] == "files":
+                text = f"Files of {job} do not come to this PC, and its machine at SaladCloud still bills. The app keeps trying "
+                text += f"until {until}. Then the machine is stopped, and what is missing is lost: {stuck['why']}"
+            else:
+                text = f"{job} does not go on at SaladCloud, and its machine still bills. If that stays so, the machine is stopped "
+                text += f"at {until}: {stuck['why']}"
+        self._warn(s["id"], "stuck", text)
+        self._event("send_alert", send=s["id"], instance=s["instance"], error=clean(text))
+
+    def _stuck(self, s: dict, kind: str, why: str) -> bool:
+        """One more try failed. The next one waits longer, and at the clock's end the machine is ended: True then. The clock
+        starts anew when files came since the last try."""
+        sid, now, got, stuck = s["id"], self.now(), self._got(s), self._clock(s)
+        phase = "files" if s["step"] in FILE_STEPS else s["step"]
+        # (a silent machine under a run has no end, so what comes after it does not go on with that clock)
+        if not stuck or stuck["phase"] != phase or got > stuck["got"] or (kind != stuck["kind"] and "run" in (kind, stuck["kind"])):
+            stuck = {"phase": phase, "spent": 0.0, "at": None, "said": False, "tries": 0, "got": got}
+            self._warn(sid, "stuck", None)
+        limit, wait = LIMITS[kind], min(LONGEST_WAIT, FIRST_WAIT * 2 ** stuck["tries"])
+        if limit is not None:
+            wait = min(wait, max(FIRST_WAIT / 2, limit - stuck["spent"]))
+        stuck = {**stuck, "kind": kind, "why": clean(why), "tries": min(stuck["tries"] + 1, 10), "next": now + wait}
+        self._clocks[sid] = stuck
+        with suppress(OSError, SendError):
+            self._mut(sid, lambda x: x.update(stuck=dict(stuck), proof=None))
+            if kind == "files":
+                self._note(sid, f"trying again: {why}", waiting=True)
+        if limit is None or stuck["spent"] < limit:
+            return False
+        if kind == "files":
+            text = f"Not everything came to this PC within {limit / HOUR:.0f} hours, and what is missing is lost: "
+            text += f"{stuck['why']}{self._what_is_here(s)}"
+        elif kind == "start":
+            self._unqueue(sid)
+            text = f"The run did not start within {limit / 60:.0f} minutes: {stuck['why']}."
+        else:
+            text = f"It did not go on for {limit / HOUR:.0f} hours: {stuck['why']}."
+        self._fail(sid, text)
+        return True
+
+    def _comes(self, s: dict) -> None:
+        """It goes on."""
+        if self._clock(s):
+            self._clocks[s["id"]] = None
+            self._mut(s["id"], lambda x: x.update(stuck=None))
+            self._warn(s["id"], "stuck", None)
+
+    def _wait(self, s: dict) -> bool:
+        return self.now() < (self._clock(s) or {}).get("next", 0)
+
+    def _got(self, s: dict) -> int:
+        """How many bytes of the machine's files are on this PC."""
+        try:
+            rec = self._run_of(s)
+            own = self.fleet.pulls / self.ids.path(s["instance"])
+            return rulz_send._bytes_below(self.fleet.pull_folder(rec).parent if rec else own)
+        except Exception:  # noqa: BLE001  (what cannot be counted did not come)
+            return 0
+
+    def _held_up(self, s: dict) -> bool:
+        """The steps up to the end of the run. True when the send is over, because nothing went on."""
+        sid, step, now = s["id"], s["step"], self.now()
+        if step in rulz_send.WORK_STEPS:
+            row = s["steps"][step]
+            known, new = self._moved.get(sid), (step, row["text"], row.get("frac"), s["fails"])
+            if known is None or known[0] != new:
+                self._moved[sid] = (new, now)
+                self._comes(s)
+            elif now - known[1] >= STILL and not self._wait(s):
+                return self._stuck(s, "work", f"nothing moved in the step '{row['text'] or step}'")
+        elif step in ("queue", "run"):
+            snap, rec, kind = self._look(s["instance"]), self._run_of(s), (self._clock(s) or {}).get("kind")
+            over = rec is not None and rec.get("state") != "running"  # (then another clock may be on: _advance_send)
+            if snap.get("ok") and (snap.get("job_running") or rec is not None and (not over or kind == "run")):
+                self._comes(s)
+            elif not over and not self._wait(s):
+                if not snap.get("ok"):
+                    why = "the machine did not answer"
+                elif not snap.get("webui_running"):
+                    why = "the WebUI on the machine does not run"
+                elif (snap.get("queue") or {}).get("waiting"):
+                    why = "it waits in the queue on the machine, which does not go on"
+                else:
+                    why = "it waits in the queue on this PC"
+                return self._stuck(s, "start" if rec is None else "run", why)
+        return False
+
+    def _late_guard(self, s: dict) -> bool:
+        """The download and cache steps: they may take as long as they need while bytes arrive."""
+        sid, now = s["id"], self.now()
+        most, since, looked = self._came.get(sid) or (-1, now, -1e18)
+        if s["step"] == "after" or now - looked < FIRST_WAIT / 2:
+            return False
+        got = self._got(s)
+        if got > most:
+            if most >= 0:
+                self._comes(s)
+            most, since = got, now
+        self._came[sid] = (most, since, now)
+        if self._wait(s):
+            return False
+        if not self._look(s["instance"]).get("ok"):
+            return self._stuck(s, "files", "the machine did not answer")
+        if now - since >= STILL:
+            return self._stuck(s, "files", f"nothing arrived for {STILL / 60:.0f} minutes")
+        return False
+
+    def _after_runs(self) -> None:
+        def after(s):
+            try:
+                self._after(s)
+            except Exception as e:  # noqa: BLE001  (whatever it is: the clock goes on)
+                self._stuck(s, "files", clean(str(e) or type(e).__name__))
+                raise
+
+        self._each([s for s in self._live() if s["step"] == "after" and s["state"] in ("going", "waiting")], after)
+
+    def _after(self, s: dict) -> None:
+        """The run is over: everything in output/ on the machine against the files here, then the end."""
+        sid, iid, now, proof = s["id"], s["instance"], self.now(), s.get("proof") or {}
+        if self._wait(s):
+            return None
+        if proof.get("state") == "going":
+            why = self._proof_stuck(iid, proof["started"])
+            return self._stuck(s, "files", why) if why else None
+        if proof.get("state") == "failed":
+            return self._stuck(s, "files", proof["why"])
+        facts = self._after_facts(iid, [s], [], "stop")
+        if not facts[BUSY]:
+            return self._stuck(s, "files", "the machine did not answer")
+        if not (facts["no_job"] and facts["no_tests"]):  # (that is no failure, and the spending limit holds)
+            self._idle.pop(sid, None)
+            self._comes(s)
+            self._mut(sid, lambda x: x.update(proof=None))
+            return self._note(sid, "waiting: something else runs on the machine", waiting=True)
+        # (no other run is handed out to this machine, and one that waits there for so long does not start)
+        waited = now - self._idle.setdefault(sid, now) >= STILL
+        facts.update(no_entries=True, queue_empty=facts["queue_empty"] or waited)
+        decision = after_decision("stop", facts)
+        if not decision["go"]:
+            return self._stuck(s, "files", "waiting: " + "; ".join(decision["wait"]))
+        if proof.get("state") == "done" and now - proof["at"] <= rulz_send.PROOF_HOLDS:
+            same = self._unchanged(iid, proof["mark"], proof["here"])
+            if same:
+                return self._finish(s)
+            why = "the machine did not answer" if same is None else "files changed while they were compared"
+            return self._stuck(s, "files", why)
+        started = {"state": "going", "started": now}
+
+        def work():
+            files = self._prove(iid, every=True)
+            if files["kept"]:
+                names = ", ".join(files["kept"][:5]) + (" and more" if len(files["kept"]) > 5 else "")
+                self._warn(sid, "kept", f"Files on this PC that differed from the machine's lie beside them: {names}")
+            if files["proven"]:
+                done = {"state": "done", **{key: files[key] for key in ("at", "mark", "here")}}
+            else:
+                done = {"state": "failed", "why": self._unproven(files)}
+            self._mut(sid, lambda x: x.update(proof=done) if x.get("proof") == started else None)  # (else given up)
+
+        self._mut(sid, lambda x: x.update(proof=started))
+        self._note(sid, "comparing the files on the machine with this PC", waiting=True)
+        if self.executor(iid, ("proof", iid), work) is False:
+            self._stuck(s, "files", "an earlier comparison of the files still hangs")
+        return None
+
+    def _finish(self, s: dict) -> None:
+        sid, iid = s["id"], s["instance"]
+        self._complete.add(sid)
+        text = "Every file is on this PC, and the machine was stopped."
+        try:  # (the send is over first: should the next line not happen, _rentals_end does it)
+            self._comes(s)
+            self._mut(sid, lambda x: x.update(result=f"{x['result'].removesuffix(text)} {text}".strip()))
+            self._advance(sid, "after", text)
+            self._event("instance_destroyed_after_run", instance=iid, sends=[sid])
+        finally:
+            self._end(iid)
+
+    @staticmethod
+    def _sort_out(listing, recs: dict, tests: set) -> dict:
+        """Nothing on this machine is somebody else's: every run and test there counts as the send's own. A run that ended
+        early may have left nothing; one that is done has to be there."""
+        paths = [
+            str(rulz_salad.dict_of(e).get("path")) for key in ("files", "problems") for e in listing.get(key) or []
+        ]
+        tops = {path.partition("/")[0] for path in paths if "/" in path and not path.startswith("_")}
+        tests = {path.split("/")[1] for path in paths if path.startswith("_tests/") and path.count("/") > 1}
+        jobs = tops | {job for job, rec in recs.items() if rec.get("state") == "done"}
+        return rulz_send.rulz_proof.sort_out(listing, jobs, tests)

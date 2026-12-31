@@ -482,6 +482,15 @@ class SaladMarket:
             return base
         return self._apis.setdefault((base.key, place), base.at(place))
 
+    def api_of(self, rid) -> Api:
+        """The Api for the project that a rental is in, or the one in the settings. SaladError without a key."""
+        return self._api((self._record(SALAD.parse(rid)) or {}).get("place"))
+
+    @staticmethod
+    def intents() -> list:
+        """Orders whose answer is not known yet: a rental says that itself here."""
+        return []
+
     # -------- the order
 
     def rent(self, order: dict, send_id: str | None = None, note: str = "") -> dict:
@@ -1144,7 +1153,7 @@ class SaladMarket:
                 continue
             taken = True
             with contextlib.suppress(OSError, MarketError):
-                self._put(rec, stop_taken=True, **({} if rec["stop_taken"] else {"stop_took": api.time()}))
+                self._put(rec, stop_taken=True, **({} if rec.get("stop_taken") else {"stop_took": api.time()}))
         return taken
 
     def _no_machine(self, api: Api, rec: dict, look: Look, t: float) -> bool:

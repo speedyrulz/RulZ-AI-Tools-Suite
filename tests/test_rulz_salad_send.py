@@ -1,0 +1,1351 @@
+"""A run sent to SaladCloud (scripts/vast/rulz_salad_send.py): the real money layer, Fleet and sends over a pretend SaladCloud,
+pretend machines and a pretend clock. Nothing here can reach the network, use a GPU or spend."""
+
+import hashlib
+import json
+import os
+import random
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO))
+sys.path.insert(0, str(REPO / "tests"))
+sys.path.insert(0, str(REPO / "scripts" / "vast"))
+
+import rulz_remote  # noqa: E402
+import rulz_salad  # noqa: E402
+import rulz_salad_send as ss  # noqa: E402
+import test_rulz_salad_market as tm  # noqa: E402
+import test_vast_send as ts  # noqa: E402
+from rulz_fleet import Refused  # noqa: E402
+from rulz_market import MarketError  # noqa: E402
+from rulz_send import SendError  # noqa: E402
+
+ORDER = {**tm.SPEC, "dollars": 5.0}
+HOUR = 3600
+
+
+class Killed(BaseException):
+    """The program ends right there."""
+
+
+class Box(ts.Machine):
+    """The machine under a group, with the disk of one SaladCloud instance. `out`: every file below output/."""
+
+    def __init__(self, world, name, node):
+        self.world, self.name, self.node, self.cut = world, name, node, False
+        super().__init__(f"salad:{name}")
+        self.out, self.boot = {}, {"state": "ready", "ssh": "ok", "problems": []}
+        self.proofs, self.unreadable = 0, []
+
+    @property
+    def down(self):
+        rows = (self.world.cloud.groups.get(self.name) or {}).get("rows") or []
+        return self.cut or not any(r["id"] == self.node and r["state"] == "running" for r in rows)
+
+    @down.setter
+    def down(self, value):
+        self.cut = value
+
+    def write(self, name, size=5):
+        self.out[name] = b"x" * size
+
+    def finish(self, state="done"):
+        name = self.running
+        super().finish(state)
+        for kind in ("logs", "probes", "samples", "maps", "best", "loras"):
+            self.write(f"{name}/{kind}.bin")
+        self.write(f"{name}/extra.bin", 7)  # (no download asks for this one)
+
+    def answer(self, args, config):
+        if args[0] == "watchdog":
+            raise AssertionError("there is no watchdog on SaladCloud")
+        if args[0] == "job" and not self.down:
+            return 0, {"job": args[1], "step": 10, "total": 100}, b""
+        if args[0] != "proof" or self.down:
+            return super().answer(args, config)
+        self.calls.append(tuple(args))
+        self.proofs += "--list" not in args
+        files = [
+            {"path": p, "size": len(d), "mtime": 1, "sha256": hashlib.sha256(d).hexdigest()}
+            for p, d in self.out.items()
+        ]
+        if "--list" in args:
+            files = [{k: v for k, v in f.items() if k != "sha256"} for f in files]
+        return (
+            0,
+            {"v": 1, "complete": True, "files": files, "problems": [], "base": "/out", "output": True},
+            b"",
+        )
+
+
+class BoxRemote(ts.FakeRemote):
+    def __init__(self, machine):
+        super().__init__(machine)
+        self.conn = {"id": machine.id, "route": "salad", "host": "h", "port": 1, "allocation": machine.node}
+
+    def run(self, *args, **kwargs):
+        done = super().run(*args, **kwargs)
+        if rulz_salad.BOOT_FILE in args[0] and done.returncode == 0:
+            return SimpleNamespace(returncode=0, stdout=json.dumps(self.machine.boot).encode(), stderr=b"")
+        return done
+
+
+class SaladWorld(ts.World):
+    """The real SaladMarket, SaladFleet and SaladSends; tick() is 15 seconds of the app."""
+
+    def __init__(self, tmp_path):
+        self.tmp, self.home = tmp_path, tmp_path / "salad"
+        self.cloud = tm.Cloud()
+        self.clock = lambda: self.cloud.t
+        self.boxes, self.lost, self.broken = {}, set(), set()
+        self.fetched, self.sent, self.jobs_deferred, self.sleeps = [], [], [], []
+        self.files, self.executor_kind = ts.FakeFiles(), "inline"
+        self.die_at, self.died = None, False
+        self.root = tmp_path / "work"
+        self.root.mkdir(parents=True, exist_ok=True)
+        self.mgr = None
+        self.start_app()
+
+    # -------- the machines
+
+    @property
+    def machines(self):
+        return {b.id: b for b in self.boxes.values()}  # (the newest of a group: the last one made)
+
+    def box(self, name):
+        rows = (self.cloud.groups.get(name) or {}).get("rows") or []
+        row = next((r for r in rows if r["state"] == "running"), None)
+        if row is None:
+            raise rulz_remote.Unreachable("no machine")
+        return self.boxes.setdefault(row["id"], Box(self, name, row["id"]))
+
+    @property
+    def m(self):
+        """The one machine that there is."""
+        (name,) = self.cloud.groups
+        return self.box(name)
+
+    def connect(self, inst):
+        return BoxRemote(self.box(str(inst["id"]).partition(":")[2]))
+
+    # -------- the app
+
+    def start_app(self):
+        if self.mgr is not None:  # (the program before it is gone, and its locks with it)
+            self.mgr.release()
+            self.fleet.release()
+        self.market = tm.market(self.cloud, self.home)
+        self.fleet = self.new_fleet()
+        self.mgr = self.new_manager()
+
+    restart = start_app
+
+    def new_fleet(self):
+        plain = super().new_fleet()
+
+        def fetch(target, base, files, dest):
+            bad = [f for f in files if f in self.broken]
+            plain.fetch(target, base, [f for f in files if f not in bad], dest)
+            if bad:
+                raise SystemExit(f"{bad[0]} broke off")
+
+        return ss.SaladFleet(
+            self.home / "fleet", self.market, connect=self.connect, fetch=fetch, send=plain.send, now=self.clock
+        )
+
+    def new_manager(self):
+        def inline(iid, mark, func):
+            func()
+
+        return ss.SaladSends(
+            self.home,
+            market=self.market,
+            fleet=self.fleet,
+            files=self.files,
+            now=self.clock,
+            sleep=self.sleeps.append,
+            executor=inline,
+        )
+
+    @staticmethod
+    def size_of(machine, name):
+        return len(machine.out[name]) if name in machine.out else 5
+
+    def beat(self):
+        self.fleet.step()
+        self.fleet.drain()
+        self.mgr.step()
+
+    def tick(self, seconds=15, errors=False):
+        self.cloud.sleep(seconds)
+        self.beat()
+        if not errors:
+            assert not self.mgr.errors, self.mgr.errors
+        return self.mgr
+
+    def pass_time(self, seconds, every=15, **kw):
+        end = self.cloud.t + seconds
+        while self.cloud.t < end:
+            self.tick(every, **kw)
+
+    def until(self, predicate, limit=400, **kw):
+        for _ in range(limit):
+            if predicate():
+                return
+            self.tick(**kw)
+        raise AssertionError("never happened: " + json.dumps(self.mgr.sends(), default=str)[:3000])
+
+    # -------- a run
+
+    def send(self, job="t1", **order):
+        got = self.mgr.create(job, self.config(), self.root, rent={"offer": {**ORDER, **order}})
+        return got["id"]
+
+    def step_of(self, sid):
+        return self.view(sid)["step"]
+
+    def training(self, **kw):
+        sid = self.send(**kw)
+        self.until(lambda: self.view(sid)["state"] == "running")
+        return sid
+
+    def to_after(self, **kw):
+        """The run is done and its ordinary downloads are here."""
+        sid = self.training(**kw)
+        self.finish_runs()
+        self.until(lambda: self.step_of(sid) == "after" or self.over(sid))
+        return sid
+
+    def over(self, sid):
+        return self.view(sid)["state"] in ("done", "failed", "cancelled")
+
+    def run_out(self, sid, limit=800, every=15, **kw):
+        self.until(lambda: self.over(sid), limit=limit, seconds=every, **kw)
+        return self.view(sid)
+
+    def rental(self):
+        return self.market.rentals()[-1]
+
+    def cleared(self):
+        """No group is left, so nothing bills and none counts toward the quota."""
+        self.until(lambda: not self.cloud.groups, limit=100, errors=True)
+        paid = self.cloud.bill
+        self.pass_time(1800, every=60, errors=True)
+        assert self.cloud.bill == paid and not self.cloud.groups
+        return True
+
+    def here(self, path, sid=None):
+        """A file of the machine's output/ on this PC."""
+        folder = self.home / "fleet" / "files" / self.rental()["id"].replace(":", "-")
+        return folder / path
+
+
+@pytest.fixture(autouse=True)
+def quick(monkeypatch):
+    monkeypatch.setattr(os, "fsync", lambda fd: None)
+
+    def refuse(*a, **kw):
+        raise AssertionError("a test tried to reach the network")
+
+    monkeypatch.setattr("urllib.request.urlopen", refuse)
+    for name in rulz_salad.VARIABLES:
+        monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture
+def w(tmp_path):
+    return SaladWorld(tmp_path)
+
+
+def alerts(w):
+    return [e.get("error") for e in ts.events(w, "send_alert")]
+
+
+# ---------------------------------------------------------------- from the click to the stop
+
+
+def test_a_run_goes_from_the_click_to_files_here_to_no_machine(w):
+    sid = w.training()
+    box = w.m
+    assert box.configs["t1"]["steps"] == 100 and w.rental()["send"] == sid
+    w.finish_runs()
+    view = w.run_out(sid)
+    assert view["state"] == "done", view
+    for name, data in box.out.items():
+        assert w.here(name).read_bytes() == data, name
+    assert w.cleared() and w.rental()["state"] == "gone"
+    assert "stopped" in view["result"] and w.cloud.calls.count("POST start") == 1
+    assert ts.events(w, "instance_destroyed_after_run") and not alerts(w)
+
+
+def test_the_machine_is_not_stopped_before_every_file_is_proven_here(w):
+    sid = w.training()
+    seen, destroy = [], w.market.destroy
+
+    def watched(rid):
+        seen.append([n for n, d in w.boxes["i1"].out.items() if w.here(n).read_bytes() != d])
+        return destroy(rid)
+
+    w.market.destroy = watched
+    w.finish_runs()
+    assert w.run_out(sid)["state"] == "done" and seen[0] == [] and w.boxes["i1"].proofs
+
+
+def test_the_send_is_on_disk_before_anything_is_ordered(w):
+    seen, opened = [], w.market.api.open
+
+    def open_(request, timeout):
+        if request.get_method() == "POST":
+            seen.append(json.loads((w.home / "sends.json").read_text())["sends"][0]["id"])
+        return opened(request, timeout)
+
+    w.market.api.open = open_
+    assert seen == [w.send()]
+
+
+def test_an_order_that_is_refused_leaves_nothing(w):
+    with pytest.raises(MarketError) as e:
+        w.send(price=0.10)
+    assert e.value.definite and w.mgr.sends() == [] and w.market.rentals() == [] and not w.cloud.groups
+
+
+def test_a_run_gets_a_machine_of_its_own(w):
+    w.training()
+    with pytest.raises(SendError, match="machine of its own"):
+        w.mgr.create("t2", w.config(), w.root, instance=w.rental()["id"])
+    with pytest.raises(SendError, match="machine of its own"):
+        w.mgr.create("t2", w.config(), w.root, rent={"offer": ORDER}, flow={"key": "k"})
+    assert [r["selectable"] for r in w.mgr.instances()] == [False]
+    assert len(w.market.rentals()) == 1
+
+
+def test_every_file_comes_here_while_the_run_goes(w):
+    """The disk goes with the machine, and that can happen at any moment."""
+    w.training()
+    (rec,) = w.fleet.runs()
+    assert set(rec["download"].values()) == {"during"} and set(rec["download"]) == set(ss.rulz_fleet.DOWNLOAD_KINDS)
+    assert set(rec["download_to"].values()) == {"pc"}
+
+
+def test_what_a_send_waits_for_is_said(w):
+    sid, texts = w.send(), set()
+    while w.step_of(sid) in ("rent", "boot"):
+        w.tick()
+        texts.add(w.view(sid)["steps"][1]["text"])
+    assert any("prepares the image" in t and "not billed" in t for t in texts), texts
+    assert any("download" in t and "not billed" in t for t in texts), texts
+    assert "vast" not in json.dumps(w.view(sid)).lower()
+
+
+# ---------------------------------------------------------------- what a send cannot do here
+
+
+def test_a_machine_is_never_left_running_nor_started_again(w):
+    sid = w.training()
+    for ask in (lambda: w.mgr.keep(sid), lambda: w.mgr.set_after(sid, "stop"), lambda: w.mgr.set_after(sid, "leave")):
+        with pytest.raises(SendError, match="SaladCloud"):
+            ask()
+    w.cloud.stops_work and w.market.destroy(w.rental()["id"])
+    assert w.run_out(sid)["state"] == "failed"
+    with pytest.raises(SendError, match="Send the run again"):
+        w.mgr.retry(sid)
+    with pytest.raises(SendError, match="SaladCloud"):
+        w.mgr.rent_and_send("t2", w.config(), w.root, offer=ORDER, limits={}, then="hold")
+
+
+def test_the_fleet_offers_nothing_that_would_break_the_machine(w):
+    w.training()
+    iid = w.rental()["id"]
+    for ask in (w.fleet.reboot, w.fleet.update_trainer, w.fleet.check_update, w.fleet.webui_link):
+        with pytest.raises(Refused, match="SaladCloud"):
+            ask(iid)
+    assert not w.m.down and not any(c[0] == "update" for c in w.m.calls)
+
+
+# ---------------------------------------------------------------- a send that ends early
+
+
+def test_cancel_ends_the_machine(w):
+    sid = w.send()
+    w.until(lambda: w.step_of(sid) == "setup" or w.cloud.bill > 0)
+    w.mgr.cancel(sid)
+    view = w.view(sid)
+    assert view["state"] == "cancelled" and "keeps running" not in view["result"] and w.cleared()
+
+
+def test_cancel_before_the_start_never_bills(w):
+    sid = w.send()
+    w.tick()
+    w.mgr.cancel(sid, "keep")
+    assert w.cleared() and w.cloud.bill == 0 and "POST start" not in w.cloud.calls
+
+
+def test_a_setup_that_fails_ends_the_machine(w):
+    sid = w.send()
+    w.until(lambda: w.boxes)
+    w.m.webui = False
+    view = w.run_out(sid)
+    assert view["state"] == "failed" and "15 minutes" in view["error"] and "stopped" in view["error"], view
+    assert w.cleared() and w.cloud.bill < 0.10
+
+
+def test_a_machine_that_cannot_train_gets_nothing(w):
+    sid = w.send()
+    w.until(lambda: w.boxes)
+    w.m.boot = {"state": "ready", "ssh": "ok", "problems": ["nvidia-smi shows no GPU"]}
+    view = w.run_out(sid)
+    assert view["state"] == "failed" and "shows no GPU" in view["error"] and not w.sent and w.cleared()
+
+
+def test_a_machine_that_still_checks_itself_is_waited_for(w):
+    sid = w.send()
+    w.until(lambda: w.boxes)
+    w.m.boot = {"state": "starting", "ssh": "ok", "problems": []}
+    w.pass_time(120)
+    assert w.step_of(sid) == "setup" and not w.sent
+    w.m.boot = {"state": "ready", "ssh": "ok", "problems": []}
+    w.until(lambda: w.view(sid)["state"] == "running")
+
+
+def test_the_disk_that_was_ordered_counts_not_the_one_of_the_owner(w):
+    """The machine shows its owner's whole disk; SaladCloud gives what was ordered."""
+    big = w.dataset("anna") / "big.bin"
+    with open(big, "wb") as f:
+        f.truncate(30 * 10**9)
+    sid = w.send(disk_gb=20)
+    view = w.run_out(sid)
+    assert view["state"] == "failed" and "not enough disk" in view["error"] and w.cleared()
+
+
+def test_machines_that_never_get_ready_end_the_send_for_nothing(w):
+    w.cloud.download = 9e9
+    sid = w.send()
+    view = w.run_out(sid)
+    assert view["state"] == "failed" and "did not get ready" in view["error"] and w.cleared() and w.cloud.bill == 0
+
+
+# ---------------------------------------------------------------- a machine that goes away
+
+
+def test_a_machine_that_is_taken_away_ends_the_send(w):
+    sid = w.training()
+    w.pass_time(600)
+    w.cloud.machine(tm.group(w.cloud))
+    view = w.run_out(sid)
+    assert view["state"] == "failed" and "taken away" in view["error"] and w.cleared()
+    assert any("taken away" in (a or "") for a in alerts(w))
+    assert "file(s)" in view["error"]  # (how much of the run is here)
+
+
+def test_the_spending_limit_ends_the_send(w):
+    sid = w.training(dollars=0.30)
+    view = w.run_out(sid)
+    assert view["state"] == "failed" and "spending limit of $0.30" in view["error"] and w.cleared()
+    assert w.cloud.bill < 0.31
+    assert any("reaches its spending limit" in (a or "") for a in alerts(w))
+
+
+def test_a_stop_from_the_app_ends_the_send(w):
+    sid = w.training()
+    w.market.destroy(w.rental()["id"])
+    view = w.run_out(sid)
+    assert view["state"] == "failed" and "stopped" in view["error"] and w.cleared()
+
+
+def test_a_run_whose_record_of_the_machine_is_lost_is_ended(w):
+    """Without it nothing keeps the spending limit."""
+    sid = w.training()
+    (w.home / "rentals.json").unlink()
+    view = w.run_out(sid)
+    assert view["state"] == "failed" and "rentals.json" in view["error"] and w.cleared()
+
+
+def test_a_record_that_cannot_be_read_ends_nothing(w):
+    sid = w.training()
+    kept = (w.home / "rentals.json").read_text()
+    (w.home / "rentals.json").write_text("{")
+    w.pass_time(300, errors=True)
+    assert w.mgr.errors and w.view(sid)["state"] == "running" and tm.group(w.cloud)["rows"]
+    (w.home / "rentals.json").write_text(kept)
+    w.mgr.errors.clear()
+    w.finish_runs()
+    assert w.run_out(sid)["state"] == "done" and w.cleared()
+
+
+# ---------------------------------------------------------------- the files do not come
+
+
+def test_a_file_that_does_not_come_is_waited_for_two_hours_with_an_alert(w):
+    sid = w.training()
+    w.broken = {"t1/extra.bin"}
+    w.finish_runs()
+    w.until(lambda: w.step_of(sid) == "after")
+    began = w.cloud.t
+    w.pass_time(900)
+    assert not w.over(sid) and tm.group(w.cloud)["rows"]
+    (alert,) = alerts(w)
+    assert "extra.bin" in alert and "lost" in alert and "2 hours" not in alert  # (the time of day, as a clock)
+    view = w.run_out(sid)
+    assert 7200 <= w.cloud.t - began <= 7200 + 300
+    assert view["state"] == "failed" and "extra.bin" in view["error"] and w.cleared()
+    assert w.here("t1/loras.bin").exists() and not w.here("t1/extra.bin").exists()
+
+
+def test_files_that_come_after_all_end_it_well(w):
+    sid = w.training()
+    w.broken = {"t1/extra.bin"}
+    w.finish_runs()
+    w.until(lambda: w.step_of(sid) == "after")
+    w.pass_time(3600)
+    w.broken = set()
+    view = w.run_out(sid)
+    assert view["state"] == "done" and w.here("t1/extra.bin").exists() and w.cleared()
+
+
+def test_a_machine_out_of_reach_is_not_paid_for_ever(w):
+    sid = w.training()
+    w.finish_runs()
+    w.until(lambda: w.step_of(sid) == "after")
+    w.m.cut, began = True, w.cloud.t
+    view = w.run_out(sid)
+    assert 7200 <= w.cloud.t - began <= 7200 + 300 and view["state"] == "failed" and "did not answer" in view["error"]
+    assert w.cleared() and alerts(w)
+
+
+def test_a_machine_out_of_reach_during_the_downloads_is_not_paid_for_ever(w):
+    sid = w.training()
+    w.broken = {"t1/loras.bin"}
+    w.finish_runs()
+    w.until(lambda: w.step_of(sid) == "download")
+    w.m.cut, began = True, w.cloud.t
+    view = w.run_out(sid)
+    assert w.cloud.t - began <= 7200 + 300 and view["state"] == "failed" and "did not answer" in view["error"]
+    assert w.cleared() and len(alerts(w)) == 1
+
+
+def test_a_run_that_failed_and_left_nothing_keeps_no_machine(w):
+    sid = w.training()
+    ts.Machine.finish(w.m, "error")
+    began = w.cloud.t
+    assert not w.m.out and w.run_out(sid)["state"] == "done" and w.cloud.t - began < 900 and w.cleared()
+
+
+def test_a_finished_run_that_left_nothing_is_no_proof(w):
+    """An empty disk under a run that is done: something is wrong, so the user hears of it."""
+    sid = w.training()
+    ts.Machine.finish(w.m)
+    view = w.run_out(sid)
+    assert view["state"] == "failed" and "left nothing" in view["error"] and w.cleared() and alerts(w)
+
+
+def test_a_comparison_that_hangs_is_given_up(w):
+    sid, jobs = w.training(), []
+    w.mgr.executor = lambda iid, mark, func: jobs.append(func)
+    w.finish_runs()
+    w.until(lambda: jobs)
+    began = w.cloud.t
+    view = w.run_out(sid, every=60)
+    assert view["state"] == "failed" and "nothing moved" in view["error"] and w.cloud.t - began < 4 * HOUR
+    assert w.cleared()
+
+
+def test_a_new_run_on_the_machine_is_waited_for_and_comes_here_too(w):
+    sid = w.training()
+    w.finish_runs()
+    w.until(lambda: w.step_of(sid) == "after")
+    w.m.run("by-hand")
+    w.pass_time(3 * HOUR, every=60)
+    assert not w.over(sid) and tm.group(w.cloud)["rows"]
+    w.finish_runs()
+    assert w.run_out(sid)["state"] == "done" and w.here("by-hand/extra.bin").exists() and w.cleared()
+
+
+def test_a_file_that_changes_after_the_proof_is_looked_at_again(w):
+    sid, box = w.training(), w.m
+    real, late = box.answer, []
+
+    def answer(args, config):
+        if "--list" in args and not late:
+            late.append(True)
+            box.write("t1/late.bin", 9)
+        return real(args, config)
+
+    box.answer = answer
+    w.finish_runs()
+    assert w.run_out(sid)["state"] == "done" and late and w.here("t1/late.bin").stat().st_size == 9
+
+
+def test_a_run_that_failed_is_brought_here_and_ended_the_same_way(w):
+    sid = w.training()
+    w.m.finish("error")
+    view = w.run_out(sid)
+    assert view["state"] == "done" and "failed" in view["result"] and w.here("t1/logs.bin").exists() and w.cleared()
+
+
+# ---------------------------------------------------------------- nothing is left behind
+
+
+def test_a_rental_whose_send_is_over_is_ended_whatever_cut_it_short(w):
+    sid = w.training()
+    w.mgr._mut(sid, lambda s: s.update(state="failed", error="cut short"))
+    assert w.cleared()
+
+
+def test_a_dismissed_send_leaves_no_machine(w):
+    sid = w.send()
+    w.until(lambda: w.boxes)
+    w.mgr._drop(sid)
+    assert w.cleared()
+
+
+def test_a_lost_send_whose_run_goes_on_is_said_and_not_ended(w):
+    sid = w.training()
+    w.mgr._drop(sid)
+    w.pass_time(600)
+    assert w.m.running and len(alerts(w)) == 1 and "no send" in alerts(w)[0]
+    w.finish_runs()
+    assert w.cleared()
+
+
+def test_a_list_of_sends_that_cannot_be_read_ends_nothing_and_the_limit_still_holds(w):
+    w.training(dollars=0.30)
+    for name in ("sends.json", "sends.json.bak"):
+        (w.home / name).write_text("{")
+    w.pass_time(600, errors=True)
+    assert tm.group(w.cloud)["rows"] and w.mgr.errors
+    w.pass_time(2 * HOUR, every=30, errors=True)
+    assert not tm.group(w.cloud)["rows"] and w.cloud.bill < 0.31
+
+
+def test_a_stop_that_cannot_be_saved_is_tried_again(w, monkeypatch):
+    sid = w.training()
+    real, bad = w.market.destroy, []
+
+    def full(rid):
+        if len(bad) < 3:
+            bad.append(rid)
+            raise OSError("disk full")
+        return real(rid)
+
+    monkeypatch.setattr(w.market, "destroy", full)
+    w.mgr._mut(sid, lambda s: s.update(state="failed"))
+    w.until(lambda: not w.cloud.groups, errors=True)
+    assert len(bad) == 3 and any("disk full" in e for e in w.mgr.errors)
+
+
+@pytest.mark.parametrize("step", ["rent", "boot", "reach", "setup", "files", "queue", "run", "download", "after"])
+def test_the_app_can_be_closed_at_any_step(w, step):
+    sid = w.send()
+    if step in ("download", "after"):
+        w.until(lambda: w.view(sid)["state"] == "running")
+        w.finish_runs()
+    w.until(lambda: step in (w.step_of(sid), "rent") or w.over(sid))
+    w.restart()
+    w.cloud.sleep(300)
+    w.until(lambda: w.over(sid) or w.view(sid)["state"] == "running")
+    w.finish_runs()
+    assert w.run_out(sid)["state"] == "done" and w.cleared() and len(w.market.rentals()) == 1
+
+
+def test_a_proof_that_was_cut_short_begins_again(w):
+    sid = w.training()
+    box, real = w.m, w.m.answer
+
+    def die(args, config):
+        if args[0] == "proof":
+            raise Killed
+        return real(args, config)
+
+    box.answer = die
+    w.finish_runs()
+    with pytest.raises(Killed):
+        w.run_out(sid)
+    box.answer = real
+    w.restart()
+    began = w.cloud.t
+    assert w.run_out(sid)["state"] == "done" and w.cloud.t - began < 300
+
+
+# ---------------------------------------------------------------- the Fleet
+
+
+def test_a_list_that_cannot_be_read_makes_no_machine_look_gone(w):
+    w.training()
+    iid = w.rental()["id"]
+    w.cloud.off = True
+    w.pass_time(1200, errors=True)
+    w.cloud.off = False
+    inst = w.fleet.read()["instances"][iid]
+    assert not inst.get("gone") and w.fleet.runs()[0]["state"] == "running" and not ts.events(w, "instance_gone")
+
+
+def test_a_rental_nobody_can_tell_about_keeps_what_was_known(w, monkeypatch):
+    w.training()
+    rows = [{**r, "actual_status": "", "status": "unknown"} for r in w.market.instances()]
+    monkeypatch.setattr(w.market, "instances", lambda: [dict(r) for r in rows])
+    assert w.fleet.discover() == "" and not w.fleet.read()["instances"][rows[0]["id"]].get("gone")
+    with w.fleet.edit() as st:
+        st["instances"].clear()
+    w.fleet.discover()
+    assert not w.fleet.read()["instances"]
+
+
+def test_a_group_that_is_not_the_trainers_stays_out_of_the_fleet(w, monkeypatch):
+    w.training()
+    (row,) = w.market.instances()
+    other = {**row, "id": "salad:somebody", "label": "somebody", "ours": False, "is_rulz": False}
+    monkeypatch.setattr(w.market, "instances", lambda: [dict(row), dict(other)])
+    w.fleet.discover()
+    assert list(w.fleet.read()["instances"]) == [row["id"]]
+
+
+def test_a_lost_run_is_not_continued_by_itself(w):
+    """The replacement has an empty disk: phase 4 brings the state back there."""
+    w.training()
+    lost = {"state": "lost", "lost_at": w.cloud.t, "lost_intended": "running"}
+    w.fleet.update_run(w.fleet.runs()[0]["key"], lambda r: r.update(lost))
+    again = []
+    w.fleet.continue_run = lambda *a, **kw: again.append(a)
+    snaps = {w.rental()["id"]: {"ok": True, "job_running": False}}
+    super(ss.SaladFleet, w.fleet).auto_continue(snaps)
+    assert again  # (vast.ai's Fleet would)
+    again.clear()
+    w.fleet.update_run(w.fleet.runs()[0]["key"], lambda r: r.pop("auto_continued_at", None))
+    w.fleet.auto_continue(snaps)
+    assert not again
+
+
+def test_the_connection_uses_the_project_of_the_rental(w, monkeypatch):
+    """Other settings later must not make a running machine unreachable."""
+    w.training()
+    asked = []
+
+    def find(wanted, key, api=None):
+        asked.append((wanted, api.place))
+        return {"id": wanted, "route": "salad", "host": "h", "port": 1, "allocation": "i1", "disk": "d"}
+
+    monkeypatch.setattr(rulz_salad, "find_connection", find)
+    fleet = ss.SaladFleet(w.home / "fleet", w.market, now=w.clock)
+    w.market.api = w.market.api.at(("else", "where"))
+    assert fleet.connect({"id": w.rental()["id"]}).conn["host"] == "h"
+    assert asked == [(w.rental()["id"], ("org", "proj"))]
+
+
+def test_no_way_to_ask_saladcloud_is_out_of_reach(w):
+    w.training()
+    w.market.api = None  # (no key in the settings)
+    fleet = ss.SaladFleet(w.home / "fleet", w.market, now=w.clock)
+    with pytest.raises(rulz_remote.Unreachable):
+        fleet.connect({"id": w.rental()["id"]})
+
+
+# ---------------------------------------------------------------- what the user gets to know
+
+
+def test_what_is_wrong_with_the_money_stands_on_the_send(w):
+    sid = w.training()
+    w.cloud.off = True
+    w.pass_time(600, errors=True)
+    assert any("cannot be watched" in t for t in w.view(sid)["warnings"]) and len(alerts(w)) == 1
+    w.cloud.off = False
+    w.pass_time(120, errors=True)
+    assert not any("cannot be watched" in t for t in w.view(sid)["warnings"])
+
+
+def test_the_key_is_in_no_file(w):
+    sid = w.training()
+    w.finish_runs()
+    w.run_out(sid)
+    for path in w.home.rglob("*"):
+        assert path.is_dir() or tm.KEY.encode() not in path.read_bytes(), path
+
+
+def test_vast_ai_is_never_asked(w, monkeypatch):
+    def never(*a, **kw):
+        raise AssertionError("vast.ai was asked")
+
+    monkeypatch.setattr(rulz_remote, "vastai", never)
+    monkeypatch.setattr(rulz_remote, "list_instances", never)
+    sid = w.training()
+    w.finish_runs()
+    assert w.run_out(sid)["state"] == "done"
+
+
+# ---------------------------------------------------------------- the clock counts only what the app could try
+
+
+@pytest.mark.parametrize("away", ["closed", "asleep", "offline"])
+def test_hours_in_which_the_app_could_not_try_give_up_no_file(w, away):
+    sid = w.training()
+    w.broken = {"t1/extra.bin"}
+    w.finish_runs()
+    w.until(lambda: w.step_of(sid) == "after")
+    w.pass_time(60)
+    if away == "offline":
+        w.cloud.off = w.m.cut = True
+        w.pass_time(3 * HOUR, every=60, errors=True)
+        w.cloud.off = w.m.cut = False
+    else:
+        w.cloud.sleep(3 * HOUR)
+        if away == "closed":
+            w.restart()
+        w.m.cut = True  # (the network of this PC comes up a little later)
+        w.pass_time(120, errors=True)
+        w.m.cut = False
+    w.broken = set()
+    view = w.run_out(sid, errors=True)
+    assert view["state"] == "done" and w.here("t1/extra.bin").exists() and w.cleared()
+
+
+def test_the_end_without_files_comes_right_after_a_try_that_failed(w):
+    """Nearly two hours have passed when the PC falls asleep: the first thing after that is a new try."""
+    sid = w.training()
+    w.broken = {"t1/extra.bin"}
+    w.finish_runs()
+    w.until(lambda: w.step_of(sid) == "after")
+    w.pass_time(7200 - 120)
+    assert not w.over(sid)
+    w.broken = set()
+    w.cloud.sleep(3000)
+    assert w.run_out(sid, errors=True)["state"] == "done" and w.here("t1/extra.bin").exists()
+
+
+def test_the_clock_goes_on_when_the_app_is_opened_again(w):
+    sid = w.training()
+    w.broken = {"t1/extra.bin"}
+    w.finish_runs()
+    w.until(lambda: w.step_of(sid) == "after")
+    began = w.cloud.t
+    while not w.over(sid) and w.cloud.t - began < 4 * HOUR:
+        w.pass_time(1200, every=30)
+        w.restart()
+    # (each start loses the time since the last try, which is 10 minutes at most)
+    assert w.over(sid) and 7200 <= w.cloud.t - began <= 7200 + 3600 and len(alerts(w)) == 1 and w.cleared()
+
+
+def test_files_that_keep_coming_are_waited_for(w):
+    """Each comparison brings one more file and then breaks off."""
+    sid = w.training()
+    names = [f"t1/more{i}.bin" for i in range(8)]
+    for name in names:
+        w.m.write(name, 9)
+    w.broken = set(names)
+    w.finish_runs()
+    w.until(lambda: w.step_of(sid) == "after")
+    began = w.cloud.t
+    for name in names:
+        w.pass_time(1500, every=30)
+        assert not w.over(sid), w.view(sid)
+        w.broken = w.broken - {name}
+    assert w.cloud.t - began > 3 * HOUR
+    assert w.run_out(sid)["state"] == "done" and all(w.here(n).exists() for n in names) and w.cleared()
+
+
+def test_a_download_that_hangs_is_given_up_and_said(w):
+    """ssh answers, but nothing arrives any more."""
+    sid = w.training()
+    w.fleet.downloading = lambda key, to=None: True
+    w.finish_runs()
+    w.until(lambda: w.step_of(sid) == "download")
+    began = w.cloud.t
+    view = w.run_out(sid, every=30)
+    assert view["state"] == "failed" and "nothing arrived" in view["error"]
+    assert 7200 <= w.cloud.t - began <= 7200 + 600 + 300 and len(alerts(w)) == 1 and w.cleared()
+
+
+def test_a_download_that_moves_again_is_no_trouble_any_more(w):
+    sid = w.training()
+    w.fleet.downloading = lambda key, to=None: True
+    w.finish_runs()
+    w.until(lambda: w.step_of(sid) == "download")
+    w.pass_time(2400, every=30)
+    assert any("nothing arrived" in t for t in w.view(sid)["warnings"])
+    w.here("t1/big.bin.part").write_bytes(b"x")
+    w.pass_time(60, every=30)
+    assert not w.view(sid)["warnings"]
+
+
+def test_a_long_download_that_moves_is_waited_for(w):
+    sid = w.training()
+    w.fleet.downloading = lambda key, to=None: True
+    w.finish_runs()
+    w.until(lambda: w.step_of(sid) == "download")
+    part = w.here("t1/big.bin.part")
+    for i in range(1, 3 * 12 + 1):
+        part.write_bytes(b"x" * i)
+        w.pass_time(300, every=30)
+    assert w.step_of(sid) == "download" and not alerts(w) and not w.over(sid)
+
+
+# ---------------------------------------------------------------- a run that does not start, a machine that is silent
+
+
+def paused_there(w):
+    """The machine takes the run into its own queue, which is paused."""
+    box, real = w.m, w.m.answer
+
+    def answer(args, config):
+        if args[0] == "start" and "--dry-run" not in args:
+            box.queue_waiting = [{"job": args[args.index("--job") + 1]}]
+            return 0, {"state": "queued"}, b""
+        return real(args, config)
+
+    box.answer = answer
+
+
+def test_a_run_that_waits_in_the_machines_paused_queue_is_not_paid_for_ever(w):
+    sid = w.send()
+    w.until(lambda: w.boxes)
+    paused_there(w)
+    w.until(lambda: w.step_of(sid) in ("queue", "run"))
+    began = w.cloud.t
+    view = w.run_out(sid)
+    assert view["state"] == "failed" and "did not start" in view["error"]
+    assert 1800 <= w.cloud.t - began <= 1800 + 400 and len(alerts(w)) == 1 and w.cleared()
+
+
+@pytest.mark.parametrize("wrong", ["silent", "webui"])
+def test_a_machine_that_fails_right_before_the_run_is_not_paid_for_ever(w, wrong):
+    sid = w.send()
+    w.until(lambda: w.step_of(sid) == "check" or w.boxes and w.m.calls and any("--dry-run" in c for c in w.m.calls))
+    if w.step_of(sid) != "run":
+        (setattr(w.m, "cut", True) if wrong == "silent" else setattr(w.m, "webui", False))
+    began = w.cloud.t
+    view = w.run_out(sid)
+    assert view["state"] == "failed" and w.cloud.t - began <= 1800 + 400 and w.cleared(), view
+    assert not w.fleet.read()["queue"]["waiting"]
+
+
+def test_a_sleep_right_after_the_run_was_sent_ends_nothing(w):
+    """The run trains for hours before this PC looks again, and at the first look its network is not up yet."""
+    sid = w.send()
+    w.until(lambda: w.boxes and w.m.running)
+    assert not w.fleet.runs()
+    w.cloud.sleep(3 * HOUR)
+    w.m.cut = True
+    w.pass_time(60, errors=True)
+    w.m.cut = False
+    w.until(lambda: w.view(sid)["state"] == "running", errors=True)
+    w.finish_runs()
+    assert w.run_out(sid, errors=True)["state"] == "done"
+
+
+def test_a_machine_out_of_reach_while_its_run_goes_on_is_said_and_not_ended(w):
+    """The run may be fine: the user decides, and the spending limit holds."""
+    sid = w.training()
+    w.m.cut = True
+    w.pass_time(3 * HOUR, every=60)
+    (alert,) = alerts(w)
+    assert "does not answer" in alert and "$5.00" in alert and not w.over(sid) and tm.group(w.cloud)["rows"]
+    assert any("does not answer" in t for t in w.view(sid)["warnings"])
+    w.m.cut = False
+    w.pass_time(120)
+    assert not any("does not answer" in t for t in w.view(sid)["warnings"])
+    w.finish_runs()
+    assert w.run_out(sid)["state"] == "done" and w.cleared()
+
+
+def test_after_a_silent_run_the_files_have_their_own_time(w, monkeypatch):
+    """Three hours without an answer, then the run is over, and for a moment nothing can be saved here."""
+    sid, full = w.training(), []
+    full_disk(w, monkeypatch, full)
+    w.m.cut = True
+    w.pass_time(3 * HOUR, every=60)
+    w.m.cut = False
+    w.finish_runs()
+    full.append(True)
+    while w.fleet.runs()[0]["state"] == "running":  # (it sees that the run is over, and then the machine is silent again)
+        w.cloud.sleep(15)
+        w.fleet.step()
+        w.fleet.drain()
+    w.m.cut = True
+    w.cloud.sleep(100)
+    w.mgr.step()
+    w.pass_time(120, errors=True)
+    full.clear()
+    w.m.cut = False
+    assert w.run_out(sid, errors=True)["state"] == "done" and w.cleared()
+
+
+def test_a_slow_check_takes_no_time_from_the_start(w):
+    sid, jobs = w.send(), []
+    w.until(lambda: w.step_of(sid) == "setup")
+    w.mgr.executor = lambda iid, mark, func: jobs.append(func)
+    w.until(lambda: jobs)
+    w.pass_time(5000, every=60)
+    assert w.step_of(sid) not in ("queue", "run") and not w.over(sid)
+    w.mgr.executor = lambda iid, mark, func: func()
+    jobs.pop()()
+    w.m.webui = False
+    w.pass_time(120)
+    w.m.webui = True
+    w.until(lambda: w.over(sid) or w.view(sid)["state"] == "running")
+    assert not w.over(sid), w.view(sid)
+
+
+def test_an_upload_that_hangs_is_given_up(w):
+    sid = w.send()
+    w.until(lambda: w.step_of(sid) == "setup")
+    w.mgr.executor = lambda iid, mark, func: None  # (the worker never comes back)
+    w.until(lambda: w.step_of(sid) in ("update", "files"))
+    began = w.cloud.t
+    view = w.run_out(sid, every=60)
+    assert view["state"] == "failed" and "nothing moved" in view["error"]
+    assert 7200 <= w.cloud.t - began <= 7200 + 600 + 300 and w.cleared()
+
+
+# ---------------------------------------------------------------- something else is left on the machine
+
+
+def test_only_its_own_send_puts_a_run_on_a_machine(w):
+    w.training()
+    iid = w.rental()["id"]
+    with pytest.raises(Refused, match="machine of its own"):
+        w.fleet.enqueue("t2", w.config(), instance=iid)
+    with pytest.raises(Refused, match="SaladCloud"):
+        w.fleet.continue_run(w.fleet.runs()[0]["key"])
+    assert not w.fleet.read()["queue"]["waiting"]
+
+
+def test_an_entry_of_somebody_else_keeps_no_idle_machine(w):
+    sid = w.training()
+    with w.fleet.edit() as st:
+        st["queue"]["waiting"].append({"id": "old", "job": "t9", "instance": w.rental()["id"]})
+    w.finish_runs()
+    w.until(lambda: w.step_of(sid) == "after")
+    began = w.cloud.t
+    view = w.run_out(sid)
+    assert w.cloud.t - began <= 300 and view["state"] == "done" and w.here("t1/extra.bin").exists() and w.cleared()
+
+
+def test_a_run_left_in_the_machines_paused_queue_keeps_no_idle_machine(w):
+    sid = w.training()
+    w.finish_runs()
+    w.m.queue_waiting = [{"job": "t1"}]
+    began = w.cloud.t
+    view = w.run_out(sid)
+    assert 600 <= w.cloud.t - began <= 1500 and view["state"] == "done" and w.here("t1/extra.bin").exists() and w.cleared()
+
+
+# ---------------------------------------------------------------- records that are lost, or cannot be read or written
+
+
+def test_a_lost_record_and_no_answer_from_saladcloud_is_tried_until_it_works(w):
+    sid = w.training()
+    (w.home / "rentals.json").unlink()
+    w.cloud.off = True
+    w.until(lambda: w.over(sid), errors=True)
+    w.pass_time(600, errors=True)
+    assert tm.group(w.cloud)["rows"] and len([a for a in alerts(w) if "rentals.json" not in a]) == 1
+    w.restart()
+    w.cloud.off = False
+    assert w.cleared()
+
+
+def test_a_lost_record_of_a_group_that_is_not_there_is_said_once_and_left(w):
+    """It may be in another project than the one in the settings: only the user can look there."""
+    sid = w.training()
+    (w.home / "rentals.json").unlink()
+    w.cloud.groups.clear()
+    w.until(lambda: w.over(sid), errors=True)
+    w.pass_time(60, errors=True)
+    w.mgr.errors.clear()
+    w.pass_time(300)
+    (alert,) = alerts(w)
+    assert "project" in alert and "check there" in alert
+
+
+def test_a_cancel_that_did_not_get_through_is_tried_until_it_works(w):
+    sid = w.send()
+    w.until(lambda: w.step_of(sid) == "setup")
+    (w.home / "rentals.json").unlink()
+    w.cloud.off = True
+    w.mgr.cancel(sid)
+    w.pass_time(120, errors=True)
+    w.cloud.off = False
+    assert w.cleared()
+
+
+def test_a_send_that_fails_ends_its_machine_also_when_the_record_cannot_be_read(w):
+    sid = w.training()
+    (w.home / "rentals.json").write_text("{")
+    w.mgr._fail(sid, "something")
+    assert not tm.group(w.cloud)["rows"] and ts.events(w, "send_failed")
+
+
+def test_a_record_that_stays_unreadable_is_said_once(w):
+    sid = w.training()
+    kept = (w.home / "rentals.json").read_text()
+    (w.home / "rentals.json").write_text("{")
+    w.pass_time(45, errors=True)
+    assert not alerts(w)  # (a moment is nothing: a virus scan holds the file)
+    w.pass_time(900, errors=True)
+    (alert,) = alerts(w)
+    assert "rentals.json" in alert and "limit" in alert and not any("Internal" in t for t in w.view(sid)["warnings"])
+    (w.home / "rentals.json").write_text(kept)
+    w.pass_time(60, errors=True)
+    assert not w.view(sid)["warnings"]
+
+
+def test_a_record_that_cannot_be_read_for_a_moment_ends_no_upload(w, monkeypatch):
+    sid = w.send()
+    w.until(lambda: w.step_of(sid) == "setup")
+    real, bad = w.mgr._w_files, []
+
+    def unreadable(s):
+        kept, now = w.market.rentals, w.market.rentals
+        bad.append(now)
+
+        def broken():
+            raise MarketError("rentals.json could not be read", "state")
+
+        w.market.rentals = broken
+        try:
+            real(s)
+        finally:
+            w.market.rentals = kept
+
+    monkeypatch.setattr(w.mgr, "_w_files", unreadable)
+    w.until(lambda: w.over(sid) or w.view(sid)["state"] == "running", errors=True)
+    assert bad and not w.over(sid), w.view(sid)
+
+
+def full_disk(w, monkeypatch, on):
+    """This PC's disk is full: nothing of the sends can be saved."""
+    real = ss.SaladSends._write_file
+
+    def write(self, data):
+        if on:
+            raise OSError("no space left on device")
+        real(self, data)
+
+    monkeypatch.setattr(ss.SaladSends, "_write_file", write)
+
+
+def test_a_full_disk_here_does_not_keep_the_machine(w, monkeypatch):
+    sid, on = w.training(), []
+    w.broken = {"t1/extra.bin"}
+    w.finish_runs()
+    w.until(lambda: w.step_of(sid) == "after")
+    full_disk(w, monkeypatch, on)
+    on.append(True)
+    began = w.cloud.t
+    w.until(lambda: not tm.group(w.cloud)["rows"] if w.cloud.groups else True, limit=800, errors=True)
+    assert 7200 <= w.cloud.t - began <= 7200 + 400
+    on.clear()
+    assert w.run_out(sid, errors=True)["state"] == "failed" and w.cleared()
+
+
+def test_a_run_whose_end_cannot_be_written_down_keeps_no_machine(w, monkeypatch):
+    """The disk here is full from the middle of the run on, so the send never gets to its next step."""
+    w.training()
+    full_disk(w, monkeypatch, [True])
+    w.finish_runs()
+    began = w.cloud.t
+    w.until(lambda: not tm.group(w.cloud)["rows"], limit=800, errors=True)
+    assert 7200 <= w.cloud.t - began <= 7200 + 400
+
+
+def test_a_send_whose_end_cannot_be_saved_ends_its_machine(w, monkeypatch):
+    sid = w.training()
+    full_disk(w, monkeypatch, [True])
+    with pytest.raises(OSError):
+        w.mgr._fail(sid, "something")
+    assert not tm.group(w.cloud)["rows"]
+
+
+def test_files_that_filled_the_disk_and_are_all_here_end_it_well(w, monkeypatch):
+    sid, on = w.training(), []
+    full_disk(w, monkeypatch, on)
+    real = w.mgr._unchanged
+
+    def unchanged(*args):
+        on.append(True)
+        return real(*args)
+
+    monkeypatch.setattr(w.mgr, "_unchanged", unchanged)
+    w.finish_runs()
+    w.until(lambda: w.cloud.groups and not tm.group(w.cloud)["rows"], errors=True)
+    monkeypatch.setattr(w.mgr, "_unchanged", real)
+    on.clear()
+    assert w.run_out(sid, errors=True)["state"] == "done" and w.cleared()
+
+
+def test_a_folder_that_cannot_be_read_keeps_no_machine(w, monkeypatch):
+    sid = w.training()
+    w.broken = {"t1/extra.bin"}
+    w.finish_runs()
+    w.until(lambda: w.step_of(sid) == "after")
+
+    def gone(*a, **kw):
+        raise PermissionError("the network share is gone")
+
+    monkeypatch.setattr(w.fleet, "pull_folder", gone)
+    view = w.run_out(sid, errors=True)
+    assert view["state"] == "failed" and w.cleared()
+
+
+def test_one_send_in_trouble_keeps_no_other_from_its_end(w, monkeypatch):
+    first = w.training()
+    second = w.mgr.create("t2", w.config(), w.root, rent={"offer": ORDER})["id"]
+    w.until(lambda: w.view(second)["state"] == "running")
+    real = w.mgr._after_facts
+
+    def facts(iid, group, others, action, need=0.0):
+        if group and group[0]["id"] == first:
+            raise RuntimeError("a bug")
+        return real(iid, group, others, action, need)
+
+    monkeypatch.setattr(w.mgr, "_after_facts", facts)
+    w.finish_runs()
+    assert w.run_out(second, errors=True)["state"] == "done"
+    assert w.run_out(first, errors=True)["state"] == "failed" and w.cleared()
+
+
+def test_one_rental_in_trouble_keeps_no_other_from_its_end(w, monkeypatch):
+    first = w.training()
+    second = w.mgr.create("t2", w.config(), w.root, rent={"offer": ORDER})["id"]
+    w.until(lambda: w.view(second)["state"] == "running")
+    iid, real = w.view(first)["instance"], w.mgr._end
+
+    def end(which):
+        if which == iid:
+            raise RuntimeError("a bug")
+        return real(which)
+
+    monkeypatch.setattr(w.mgr, "_end", end)
+    for sid in (first, second):
+        w.mgr._mut(sid, lambda s: s.update(state="failed"))
+    w.pass_time(120, errors=True)
+    assert [name for name, g in w.cloud.groups.items() if g["rows"]] == [iid.partition(":")[2]]
+
+
+def test_a_rental_that_was_left_alone_is_left_alone(w, monkeypatch):
+    sid = w.training()
+    w.market._put(w.market._record(w.rental()["id"]), want="stop", state="gone")
+    asked = []
+    monkeypatch.setattr(w.market, "destroy", asked.append)
+    w.mgr._mut(sid, lambda s: s.update(state="failed"))
+    w.pass_time(60)
+    assert not asked
+
+
+def test_a_silent_machine_without_a_send_holds_up_no_rental(w):
+    """Its look can take minutes: a worker's, not the loop's that keeps the limits."""
+    sid, jobs = w.training(), []
+    w.mgr._drop(sid)
+    w.mgr.executor = lambda iid, mark, func: jobs.append((mark, func))
+    calls = len(w.m.calls)
+    w.mgr.money()
+    assert len(w.m.calls) == calls and [mark for mark, _ in jobs] == [("look", w.rental()["id"])]
+    w.mgr.money()  # (it is asked for once in a while, not at each look)
+    assert len(jobs) <= 2
+    w.finish_runs()
+    w.mgr.executor = lambda iid, mark, func: func()
+    assert w.cleared()
+
+
+def test_a_comparison_that_never_ends_blocks_no_end(w):
+    """The worker is still busy with the hung one, so no new comparison can begin."""
+    sid, jobs = w.training(), []
+
+    def executor(iid, mark, func):
+        if jobs:
+            return False
+        jobs.append(func)
+
+    w.mgr.executor = executor
+    w.finish_runs()
+    w.until(lambda: jobs)
+    began = w.cloud.t
+    view = w.run_out(sid, every=60)
+    assert view["state"] == "failed" and "hangs" in view["error"] and w.cloud.t - began < 4 * HOUR and w.cleared()
+
+
+# ---------------------------------------------------------------- apart from vast.ai
+
+
+def test_nothing_is_taken_from_google_drive(w, monkeypatch):
+    """SaladCloud has no list of what is there: a dataset goes up from this PC."""
+    asked, real = [], ss.rulz_send.rulz_plan.plan_send
+
+    def plan(*args, **kwargs):
+        asked.append(kwargs.get("drive"))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(ss.rulz_send.rulz_plan, "plan_send", plan)
+    sid = w.training()
+    w.mgr._plans.clear()
+    w.mgr._plan(w.mgr._raw(sid))
+    w.mgr.preview(w.config(), w.root)
+    assert asked and set(asked) == {False}
+
+
+def test_the_folder_of_vast_ai_is_refused(tmp_path, monkeypatch):
+    monkeypatch.setattr(rulz_remote, "STATE", tmp_path / "vast")
+    with pytest.raises(SendError, match="vast.ai"):
+        ss.SaladSends(tmp_path / "vast")
+    monkeypatch.setattr(rulz_salad, "HOME", tmp_path / "salad")
+    assert ss.SaladFleet(None, tm.market(tm.Cloud(), tmp_path)).home == tmp_path / "salad" / "fleet"
+
+
+def test_no_test_uses_the_real_folder():
+    assert rulz_salad.HOME != Path.home() / ".rulz_salad"
+
+
+# ---------------------------------------------------------------- anything can happen
+
+
+@pytest.mark.parametrize("seed", range(12))
+def test_whatever_goes_wrong_nothing_is_left_running_and_done_means_here(tmp_path, monkeypatch, seed):
+    w, dice, full, over_at = SaladWorld(tmp_path), random.Random(seed), [], None
+    full_disk(w, monkeypatch, full)
+    sid = w.send(dollars=1.0)
+    w.beat()
+    unreadable, kept = 0, ""
+    for _ in range(600):
+        for box in w.boxes.values():
+            if box.running and dice.random() < 0.02:
+                box.finish(dice.choice(["done", "done", "error"]))
+                over_at = w.cloud.t
+            box.cut = dice.random() < 0.15
+            box.webui = dice.random() > 0.03
+        w.broken = {"t1/extra.bin"} if dice.random() < 0.2 else set()
+        w.cloud.off = dice.random() < 0.05
+        full[:] = [True] * (dice.random() < 0.03)
+        if not unreadable and dice.random() < 0.01:
+            unreadable, kept = 3, (w.home / "rentals.json").read_text()
+            (w.home / "rentals.json").write_text("{")
+        elif unreadable:
+            unreadable -= 1
+            if not unreadable:
+                (w.home / "rentals.json").write_text(kept)
+        what = dice.random()
+        if what < 0.02:
+            w.restart()
+        elif what < 0.025 and any(g["rows"] for g in w.cloud.groups.values()):
+            w.cloud.machine(next(iter(w.cloud.groups.values())))
+        elif what < 0.03 and not w.over(sid) and not full and w.step_of(sid) not in ("run", "download", "after", "queue"):
+            w.mgr.cancel(sid)
+        elif what < 0.035:
+            w.cloud.sleep(3 * HOUR)
+        w.tick(dice.choice([15, 15, 60, 400]), errors=True)
+        w.mgr.errors.clear()
+        if w.over(sid) and not w.cloud.groups and not unreadable:
+            break
+    w.cloud.off, w.broken, full[:] = False, set(), []
+    if unreadable:
+        (w.home / "rentals.json").write_text(kept)
+    view = w.view(sid)
+    assert w.over(sid), view
+    if view["state"] == "done":
+        for name, data in w.boxes[f"i{w.cloud.nodes}"].out.items():
+            assert w.here(name).read_bytes() == data, name
+    if "Not everything came" in (view["error"] or ""):
+        assert w.cloud.t - over_at >= 7200
+    assert w.cleared() and w.cloud.bill <= 1.0 + 0.05
