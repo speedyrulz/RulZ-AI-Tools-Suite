@@ -20,6 +20,7 @@ export interface KeptResult {
   height: number
   hdr: boolean
   faithful: boolean
+  skin: boolean
   fps: number | null
   created: number
   seconds: number
@@ -57,13 +58,14 @@ function cleanResult(v: unknown): KeptResult[] {
       id: v.id,
       name: typeof v.name === 'string' ? v.name : basename(files[0]),
       kind: v.kind === 'image' ? 'image' : 'video',
-      mode: v.mode === 'objects' || v.mode === 'hdr' || v.mode === 'taomate' ? v.mode : 'upscale',
+      mode: v.mode === 'objects' || v.mode === 'hdr' || v.mode === 'taomate' || v.mode === 'skin' ? v.mode : 'upscale',
       speed: v.speed === 'full' ? 'full' : 'fast',
       size: v.size === '2k' ? '2k' : 'fullhd',
       width: number(v.width),
       height: number(v.height),
       hdr: v.hdr === true,
       faithful: v.faithful !== false,
+      skin: v.skin === true,
       fps: isNumber(v.fps) && v.fps > 0 ? v.fps : null,
       created: number(v.created),
       seconds: number(v.seconds),

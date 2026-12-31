@@ -7,12 +7,14 @@ press Start, then compare before and after. Nothing is uploaded: the work is don
 move slowly came out a little crisper than with plain enlarging. The gain is modest, and the real Full HD version of that clip still
 looked clearly better. Small faces that move fast gained nothing: the model redraws them wrong, so the app keeps your clip there and
 they are only enlarged. TaoMate was tried on two close-ups of faces, on an RTX 4060 Ti and an RTX 5070 Ti: hair, eyes and skin came out clearly sharper and the
-people stayed themselves, but some skin marks were made up. HDR, 2K and still pictures were not tried on a card yet.
+people stayed themselves, but some skin marks were made up. Real skin was tried on real close-ups of two people. HDR, 2K and still pictures were not tried on a card yet.
 
 ![A clip with a box around a subject, the choices beside it and the shots below](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/catalog/rulz-video-upscaler/screenshots/01-upscale.png)
 
 ## Recent versions
 
+- **0.3.0**: adds Real skin, which lays the pores and fine skin of real, scanned people on the faces of a video or a picture. It works by
+  itself or after a render, with a preview on a face, and does not use the graphics card (`RulZ-Video-Upscaler-Setup-0.3.0.exe`).
 - **0.2.0**: adds TaoMate, which redraws a video with real detail from up to 6 photos of the people and things in it. It draws with
   MiniMax H3, has license rules of its own and downloads about 42 GB on its first render (`RulZ-Video-Upscaler-Setup-0.2.0.exe`).
 - **0.1.0**: the first version. Upscales a clip or a picture to Full HD or 2K, with boxes for faces and objects, a mode that
@@ -59,6 +61,8 @@ people stayed themselves, but some skin marks were made up. HDR, 2K and still pi
   and shots.
 - **TaoMate (experimental):** redraws a video with real detail taken from up to 6 photos of the people in it. It draws with
   **MiniMax H3** and has rules of its own, see below.
+- **Real skin:** lays the pores and fine skin of real, scanned people on the faces, by itself or after a render. Nothing is drawn by an AI,
+  see below.
 - **Fast or Full:** Fast starts from your clip and does the last 3 of the model's 8 steps, so it stays closest to what is
   there. Full does all 8 steps, redraws more and takes 2 to 3 times as long. Boxes always get all 8 steps. On the RTX 4060 Ti, 78
   frames from 854 x 480 to Full HD with one box took about 10 minutes with Fast and 20 with Full.
@@ -90,6 +94,29 @@ model.</sub>
 - On an RTX 4060 Ti a shot of 2.5 seconds took about 6 minutes, with about 5 GB of the card in use. Small skin marks can be made up, more
   of them without a photo.
 - The first render downloads its models, about 42 GB. It works with videos only, and none that are HDR.
+
+</details>
+
+<details>
+<summary>Real skin: pores and fine skin from scans of real people</summary>
+
+![The same face before, with Real skin as it starts, and with strong pores](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/catalog/rulz-video-upscaler/screenshots/04-real-skin.jpg)
+
+<sub>Left: a picture from the open film Tears of Steel ((CC) Blender Foundation, mango.blender.org, CC BY 3.0). Middle: Real skin as it
+starts. Right: the skin of another person with the pores at 100%. Skin from HSRD-100 (CC BY 4.0).</sub>
+
+- Each face is followed through its shot, and the skin is laid on it in the light of the picture. The face stays the same person: its
+  shape, eyes and lips are not redrawn.
+- Choose **Real skin** to change only the faces of a file and keep its size, or switch on **Real skin on faces** with Upscale, Refine
+  objects or TaoMate.
+- **Look at it on a face** shows the face in the current frame, before and after. Judge the pores while the result plays: what looks right
+  in a still picture is often too much.
+- Pick one of ten people between 21 and 64, and set pores, their size, crispness, fine lines, freckles and shine.
+- It downloads no model and does not use the graphics card, but the engine has to be set up. A close-up at 1920 x 800 took a bit over half a
+  second per frame on four processor cores.
+- A face needs to be about 90 pixels high in the finished picture and must not be turned fully to the side. Every face gets the same skin. Dark skin, full beards
+  and glasses were hardly tried.
+- When you publish the result, name the scans: "Skin from HSRD-100 by Digital Reality Lab, CC BY 4.0".
 
 </details>
 
@@ -179,7 +206,8 @@ In the comparison:
 - Small faces that move fast do not get better, they are only enlarged.
 - HDR is experimental and for videos only.
 - TaoMate is experimental and for videos only.
-- DLSS, Real skin and Fast HDR were left out. The
+- Real skin gives every face the same skin, and does not find a face that is small or turned fully to the side.
+- DLSS and Fast HDR were left out. The
   [README](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/blob/main/apps/rulz-video-upscaler/README.md#what-it-cannot-do-yet)
   says why.
 
@@ -196,6 +224,9 @@ In the comparison:
 - TaoMate draws with [MiniMax H3](https://huggingface.co/MiniMaxAI/MiniMax-H3) by MiniMax, under the
   [MiniMax H3 Community License](https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE), and
   [TaoMate-RefVSR](https://huggingface.co/TaoLiveAIGC/TaoMate-RefVSR) by TaoLiveAIGC, for academic research and demonstration only.
+- The skins of Real skin are made from
+  [HSRD-100: 100 High-Quality 3D Human Scans Dataset](https://huggingface.co/datasets/digitalrealitylab/HSRD-100) by Digital Reality Lab, under
+  [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Faces are followed with MediaPipe by Google (Apache License 2.0).
 - WanGP and the models are not part of the app. They are downloaded to your PC after you accepted their licenses. Neither
   their makers nor Crisálida Pictures made this app or endorse it.
 

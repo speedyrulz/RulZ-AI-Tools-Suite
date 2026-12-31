@@ -1,7 +1,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
-import type { Job, OpenSource, Photo, Result } from '@shared/types'
+import { NO_SKIN, type Job, type OpenSource, type Photo, type Result, type SkinShot } from '@shared/types'
 import { CARD, clip, ENGINE_CODE, installInto, pcWith, put, startApp, tempFolder, until, type TestApp } from './helpers'
 
 const disk = vi.hoisted(() => ({ free: 500e9 }))
@@ -187,6 +187,29 @@ describe('opening', () => {
     const { value } = (await a.call('thumbs', [0, 13, 60], 160)) as { value: (string | null)[] }
     expect(value).toEqual([expect.stringMatching(/^upscaler-media:/), null, expect.stringMatching(/^upscaler-media:/)])
     for (const bad of [[[240], 160], [[-1], 160], ['0', 160], [[0], 0], [[0], 1e9], [Array(500).fill(0), 160]]) expect((await a.call('thumbs', ...bad)).ok).toBe(false)
+  })
+})
+
+describe('Real skin', () => {
+  const asked = { frame: 20, shot: [0, 120], skin: { ...NO_SKIN, who: 'man-24' }, width: 1920, face: null }
+  it('is shown on a face', async () => {
+    const a = await startApp()
+    await opened(a)
+    const answer = (await a.call('skinShot', asked)) as { ok: boolean; value: SkinShot }
+    expect(answer.value).toEqual({ before: expect.stringMatching(/^upscaler-media:/), after: expect.stringMatching(/^upscaler-media:/), width: 900, height: 600, faces: [[0.5, 0.4]], face: 0 })
+    expect((await a.call('skinShot', { ...asked, frame: 13 })).message).toBe('No face in this picture is big enough.')
+    for (const bad of [null, { ...asked, frame: -1 }, { ...asked, frame: 1e6 }, { ...asked, shot: [5] }, { ...asked, shot: [9, 9] }, { ...asked, width: 1e9 }]) expect((await a.call('skinShot', bad)).ok).toBe(false)
+  })
+
+  it('needs no license and no model, and is named in the list', async () => {
+    const a = await startApp({ settings: { licences: { ltx: null, wangp: '2.0' } } })
+    await opened(a)
+    const { models } = a.state().engine
+    await a.call('saveProject', { ...source(a).project, mode: 'skin' })
+    expect((await a.call('start')).ok).toBe(true)
+    await over(a)
+    expect(a.state().results[0]).toMatchObject({ mode: 'skin', skin: true, faithful: true })
+    expect(a.state().engine.models).toBe(models)
   })
 })
 
@@ -625,7 +648,7 @@ describe('calls', () => {
 
   it('open only known links', async () => {
     const a = await startApp()
-    for (const link of ['ltx-licence', 'wangp-licence', 'wangp', 'morpho', 'driver', 'vcredist', 'wiki', 'ltx', 'h3-licence', 'h3-permission', 'h3-report', 'taomate']) expect((await a.call('openLink', link)).ok, link).toBe(true)
+    for (const link of ['ltx-licence', 'wangp-licence', 'wangp', 'morpho', 'driver', 'vcredist', 'wiki', 'ltx', 'h3-licence', 'h3-permission', 'h3-report', 'taomate', 'skins']) expect((await a.call('openLink', link)).ok, link).toBe(true)
     expect(a.used.every(([what, url]) => what === 'openLink' && String(url).startsWith('https://'))).toBe(true)
   })
 

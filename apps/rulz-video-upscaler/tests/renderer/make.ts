@@ -1,5 +1,5 @@
 // Things the tests start from: a video, a project, the app's state and an Api that writes down what it was asked.
-import { NO_TAOMATE, type Answer, type Api, type AppState, type Box, type EngineState, type Job, type OpenSource, type Project, type Result, type SourceInfo } from '@shared/types'
+import { NO_SKIN, NO_TAOMATE, type Answer, type Api, type AppState, type Box, type EngineState, type Job, type OpenSource, type Project, type Result, type SourceInfo } from '@shared/types'
 
 export const info = (more: Partial<SourceInfo> = {}): SourceInfo => ({
   path: 'C:\\Videos\\clip.mp4', name: 'clip.mp4', kind: 'video', width: 1280, height: 720, frames: 144, fps: 24, start: 0, seconds: 6, counted: true, audio: true, hdr: false, playable: true, bytes: 2e6, stamp: 'clip-1', ...more
@@ -7,7 +7,7 @@ export const info = (more: Partial<SourceInfo> = {}): SourceInfo => ({
 
 export const picture = (more: Partial<SourceInfo> = {}): SourceInfo => info({ name: 'photo.png', kind: 'image', frames: 1, fps: 0, seconds: 0, audio: false, stamp: 'photo-1', ...more })
 
-export const project = (more: Partial<Project> = {}): Project => ({ stamp: 'clip-1', clock: { frames: 144, fps: 24, start: 0, counted: true }, mode: 'upscale', speed: 'fast', size: 'fullhd', how: 'one', faithful: true, cuts: [0, 60, 108], skipped: [], boxes: [], taomate: NO_TAOMATE, ...more })
+export const project = (more: Partial<Project> = {}): Project => ({ stamp: 'clip-1', clock: { frames: 144, fps: 24, start: 0, counted: true }, mode: 'upscale', speed: 'fast', size: 'fullhd', how: 'one', faithful: true, cuts: [0, 60, 108], skipped: [], boxes: [], taomate: NO_TAOMATE, skin: NO_SKIN, ...more })
 
 export const box = (more: Partial<Box> = {}): Box => ({ id: 'b1', name: 'Boat', text: '', photo: null, size: 0.25, trust: 1, moves: false, keys: { '0': [640, 360] }, ...more })
 
@@ -24,7 +24,7 @@ export const job = (more: Partial<Job> = {}): Job => ({
 })
 
 export const result = (more: Partial<Result> = {}): Result => ({
-  id: 'r1', name: 'clip_fullhd.mp4', kind: 'video', mode: 'upscale', speed: 'fast', size: 'fullhd', width: 1920, height: 1088, hdr: false, faithful: true, fps: 24, created: 0, seconds: 60,
+  id: 'r1', name: 'clip_fullhd.mp4', kind: 'video', mode: 'upscale', speed: 'fast', size: 'fullhd', width: 1920, height: 1088, hdr: false, faithful: true, skin: false, fps: 24, created: 0, seconds: 60,
   files: [{ name: 'clip_fullhd.mp4', path: 'C:\\Videos\\clip_fullhd.mp4', url: 'upscaler://r1', exists: true }], before: { name: 'clip.mp4', url: 'upscaler://clip', exists: true }, spots: [], thumb: null, note: null, ...more
 })
 

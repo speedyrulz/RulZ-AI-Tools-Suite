@@ -1,11 +1,11 @@
 // What the person set up for each source, kept by the source's stamp in projects.json, so that opening a file again brings
 // it back. A project that comes from the window or from the file is checked field by field.
 import { cleanCuts, clockOf, MAX_BOXES, retime, sameClock } from '@shared/geometry'
-import { MAX_TAOMATE_PHOTOS, REPAINT, type Box, type Clock, type How, type Mode, type Photo, type Project, type SizeId, type SourceInfo, type Speed, type Taomate, type TaomatePhoto } from '@shared/types'
+import { MAX_TAOMATE_PHOTOS, NO_SKIN, REPAINT, SKIN_MOST_SEED, SKINS, type Box, type Clock, type How, type Mode, type Photo, type Project, type SizeId, type Skin, type SourceInfo, type Speed, type Taomate, type TaomatePhoto } from '@shared/types'
 import { isRecord, JsonFile } from './files'
 
 const KEEP = 200
-const MODES: readonly Mode[] = ['upscale', 'objects', 'hdr', 'taomate']
+const MODES: readonly Mode[] = ['upscale', 'objects', 'hdr', 'taomate', 'skin']
 const SPEEDS: readonly Speed[] = ['fast', 'full']
 const SIZE_IDS: readonly SizeId[] = ['fullhd', '2k']
 const HOWS: readonly How[] = ['one', 'apart']
@@ -70,6 +70,18 @@ async function cleanTaomate(given: unknown, findPhoto: FindPhoto): Promise<Taoma
   return { photos, text: text(v.text, 2000), repaint: between(v.repaint, REPAINT.min, REPAINT.max, REPAINT.start) }
 }
 
+export function cleanSkin(given: unknown): Skin {
+  const v = isRecord(given) ? given : {}
+  const share = (key: 'sharp' | 'strength' | 'pores' | 'lines' | 'freckles' | 'shine'): number => between(v[key], 0, 2, NO_SKIN[key])
+  return {
+    on: v.on === true, who: oneOf(SKINS, v.who, NO_SKIN.who), sharp: share('sharp'), strength: share('strength'), pores: share('pores'), lines: share('lines'),
+    freckles: share('freckles'), shine: share('shine'), seed: Math.trunc(between(v.seed, 0, SKIN_MOST_SEED, 0))
+  }
+}
+
+/** The settings as the engine takes them. */
+export const skinFields = ({ on: _on, ...skin }: Skin): Omit<Skin, 'on'> => skin
+
 /** A clean copy of a project for this source and its clock; what is not usable in it is left out. */
 export async function cleanProject(given: unknown, info: SourceInfo, findPhoto: FindPhoto): Promise<Project> {
   const v = isRecord(given) ? given : {}
@@ -90,7 +102,8 @@ export async function cleanProject(given: unknown, info: SourceInfo, findPhoto: 
     // A single shot has no tick to switch it on again.
     skipped: cuts && cuts.length > 1 ? [...new Set(numbers(v.skipped) ?? [])].filter((s) => cuts.includes(s)) : [],
     boxes,
-    taomate: await cleanTaomate(v.taomate, findPhoto)
+    taomate: await cleanTaomate(v.taomate, findPhoto),
+    skin: cleanSkin(v.skin)
   }
   return withoutLone(retime(project, clock, info))
 }
@@ -128,10 +141,10 @@ export class Projects {
     // The address of a photo only counts until the app is closed.
     const boxes = project.boxes.map((b) => ({ ...b, photo: b.photo && { id: b.photo.id, name: b.photo.name } }))
     const taomate = { ...project.taomate, photos: project.taomate.photos.map((p) => ({ ...p, photo: { id: p.photo.id, name: p.photo.name } })) }
-    const { mode, speed, size, how } = project  // staying true to the clip starts on for every file
+    const { mode, speed, size, how } = project  // staying true to the clip starts on for every file, and Real skin off
     this.saved = {
       projects: [...this.saved.projects.filter((p) => p.stamp !== project.stamp), { ...project, boxes, taomate }].slice(-KEEP),
-      last: { mode, speed, size, how }
+      last: { mode, speed, size, how, skin: { ...project.skin, on: false } }
     }
     return this.file.write(this.saved)
   }

@@ -247,6 +247,22 @@ This is about the program code only. The models have a license of their own, see
    limitations under the License.
 ```
 
+## Real skin: HSRD-100 and MediaPipe
+
+The ten skins in `engine/upscaler/skin/face/skins` are made from ten scans of
+
+> HSRD-100: 100 High-Quality 3D Human Scans Dataset, Digital Reality Lab,
+> https://huggingface.co/datasets/digitalrealitylab/HSRD-100, CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/)
+
+They were changed: Crisálida Pictures worked out flat maps of bumps, pores, colour, shine and roughness from the photos and shapes, took
+out moles, hairs and most wrinkles, and filled the holes with other parts of the same person's skin. Which scan became which skin is written in
+`CREDITS.md` in that folder. The photos of the people are not in this app. Digital Reality Lab did not make this app and does not endorse it.
+
+`engine/upscaler/skin/face/face_find.onnx`, `face_points.onnx` and `face_shape.npz` come from the Face Landmarker of
+[Google MediaPipe](https://ai.google.dev/edge/mediapipe/solutions/vision/face_landmarker), Copyright The MediaPipe Authors, under the Apache License 2.0,
+whose text is in [licenses/Apache-2.0.txt](licenses/Apache-2.0.txt). They were converted to another file format with the same weights, see
+`NOTICE.txt` beside them.
+
 ## React
 
 The window is built with `react` 19.2.0, `react-dom` 19.2.0 and `scheduler` 0.27.0

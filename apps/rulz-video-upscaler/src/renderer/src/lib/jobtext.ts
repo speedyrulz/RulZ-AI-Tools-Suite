@@ -1,16 +1,22 @@
 // What a render will do and what it is doing, in words.
 import { HDR_LONGEST, madeSize, MIN_SHOT, shotOfBox, taomateSize } from '@shared/geometry'
-import type { AppState, EngineState, Job, MissingModel, Mode, Project, SourceInfo } from '@shared/types'
+import type { AppState, EngineState, Job, MissingModel, Mode, Project, Skin, SourceInfo } from '@shared/types'
 import { bytesText, countText, leftText, lengthText, sizeText, stem } from './format'
 import { includedShots, shotList } from './shots'
 
-export const MODE_NAMES: Record<Mode, string> = { upscale: 'Upscale', objects: 'Refine objects', hdr: 'HDR', taomate: 'TaoMate' }
+export const MODE_NAMES: Record<Mode, string> = { upscale: 'Upscale', objects: 'Refine objects', hdr: 'HDR', taomate: 'TaoMate', skin: 'Real skin' }
 
 /** Which choices count for a way of working. The others are hidden, as they would change nothing. */
-export const usesSize = (mode: Mode): boolean => mode !== 'objects'
+export const usesSize = (mode: Mode): boolean => mode !== 'objects' && mode !== 'skin'
 export const usesSpeed = (mode: Mode): boolean => mode === 'upscale'
 export const usesFaithful = (mode: Mode): boolean => mode === 'upscale' || mode === 'objects'
 export const usesBoxes = (mode: Mode): boolean => mode === 'upscale' || mode === 'objects'
+/** Real skin can be switched on beside it. */
+export const takesSkin = (mode: Mode): boolean => mode !== 'hdr' && mode !== 'skin'
+/** Faces get Real skin with this render. */
+export const withSkin = (p: Pick<Project, 'mode' | 'skin'>): boolean => p.mode === 'skin' || (takesSkin(p.mode) && p.skin.on && !noSkin(p.skin))
+/** The sliders of Real skin leave nothing to do. */
+export const noSkin = (s: Skin): boolean => s.sharp <= 0 && s.strength <= 0 && s.lines <= 0 && s.freckles <= 0 && s.shine <= 1
 /** HDR takes the whole video and makes one file of it. */
 export const usesShots = (mode: Mode): boolean => mode !== 'hdr'
 
@@ -27,6 +33,9 @@ export function taomateProblem(info: Pick<SourceInfo, 'kind' | 'hdr'>): string |
   if (info.hdr) return 'TaoMate does not take HDR videos.'
   return null
 }
+
+/** Why Real skin by itself cannot be chosen for this file, or null. */
+export const skinProblem = (info: Pick<SourceInfo, 'hdr'>): string | null => (info.hdr ? 'Real skin by itself does not take HDR videos.' : null)
 
 /** The size a way of working makes of this file. */
 export const sizeMade = (info: Pick<SourceInfo, 'width' | 'height'>, mode: Mode, size: Project['size']): { width: number; height: number } =>
@@ -65,6 +74,7 @@ export function summary(info: SourceInfo, project: Project): string {
     const photos = photosToUse(info, project)
     parts.push(photos === 0 ? 'no photos' : countText(photos, 'photo'))
   }
+  if (project.mode !== 'skin' && withSkin(project)) parts.push('Real skin')
   parts.push(sizeText(resultSize(info, project)))
   return parts.join(', ')
 }
@@ -95,6 +105,11 @@ export function startCheck(app: Pick<AppState, 'engine' | 'source' | 'job'>, pro
     const problem = taomateProblem(app.source.info)
     if (problem) return no(`${problem} Choose Upscale.`)
   }
+  if (project.mode === 'skin') {
+    const problem = skinProblem(app.source.info)
+    if (problem) return no(`${problem} Choose Upscale and switch Real skin on there.`)
+    if (noSkin(project.skin)) return no('Every slider of Real skin is at zero. Move one up first.')
+  }
   if (project.mode === 'objects' && boxesToDo(app.source.info, project) === 0) {
     return project.boxes.length === 0 ? no('Add a box first. Only what is inside a box is changed.', 'box') : no('All boxes are in shots that are left out. Tick one of those shots, or add a box.', 'box')
   }
@@ -109,6 +124,7 @@ export function missingBytes(models: readonly MissingModel[]): number | null {
 
 /** What pressing Start downloads first, or null. */
 export function downloadNote(engine: Pick<EngineState, 'models' | 'modelsMissing' | 'hdrMissing' | 'taomateMissing'>, mode: Mode): string | null {
+  if (mode === 'skin') return null
   if (mode === 'taomate') {
     if (engine.taomateMissing === null) return 'The first render with TaoMate downloads its models, about 42 GB, unless they are on this PC already.'
     const bytes = missingBytes(engine.taomateMissing)

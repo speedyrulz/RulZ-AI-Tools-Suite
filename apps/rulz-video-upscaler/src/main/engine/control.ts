@@ -400,6 +400,7 @@ export class EngineControl {
 
   /** A render downloaded what was missing. */
   modelsAreThere(mode: Mode): void {
+    if (mode === 'skin') return // needs none
     if (mode === 'taomate') this.set({ taomateMissing: [], taomateFits: true })
     else this.set({ models: 'ready', modelsMissing: [], ...(mode === 'hdr' ? { hdrMissing: [] } : {}) })
   }

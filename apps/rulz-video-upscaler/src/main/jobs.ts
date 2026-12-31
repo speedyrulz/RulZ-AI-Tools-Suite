@@ -13,6 +13,7 @@ import { freeBytes, isFullPath, isRecord } from './files'
 import type { Photos } from './photos'
 import { cleanSpots, type Results } from './results'
 import type { SettingsStore } from './settings'
+import { skinFields } from './projects'
 import type { Sources } from './sources'
 import type { AppStore } from './store'
 
@@ -49,6 +50,9 @@ function readDownload(v: unknown): Download | null {
   return { name: v.name, done: v.done, total: isNumber(v.total) ? v.total : null, speed: isNumber(v.speed) ? v.speed : 0 }
 }
 
+/** Real skin is a step of this render. */
+const withSkin = (p: Project): boolean => p.mode === 'skin' || (p.skin.on && p.mode !== 'hdr')
+
 /** The job in the engine's words (docs/engine-protocol.md). */
 export function startCommand(info: SourceInfo, project: Project, output: string, photoPath: (id: string) => string): Record<string, unknown> {
   const cuts = cleanCuts(project.cuts ?? [0], info.frames)
@@ -58,14 +62,15 @@ export function startCommand(info: SourceInfo, project: Project, output: string,
     speed: project.speed,
     size: project.size,
     how: project.how,
-    faithful: project.faithful && project.mode !== 'hdr' && project.mode !== 'taomate',
+    faithful: project.faithful && (project.mode === 'upscale' || project.mode === 'objects'),
     cuts,
     skipped: project.skipped.filter((s) => cuts.includes(s)),
     output,
     ...(project.mode === 'taomate'
       ? { taomate: { text: project.taomate.text, repaint: project.taomate.repaint, photos: project.taomate.photos.map((p) => ({ photo: photoPath(p.photo.id), text: p.text, shot: p.shot })) } }
       : {}),
-    boxes: project.mode === 'hdr' || project.mode === 'taomate' ? [] : project.boxes.map((b) => ({ ...b, photo: b.photo ? photoPath(b.photo.id) : null }))
+    ...(withSkin(project) ? { skin: skinFields(project.skin) } : {}),
+    boxes: project.mode !== 'upscale' && project.mode !== 'objects' ? [] : project.boxes.map((b) => ({ ...b, photo: b.photo ? photoPath(b.photo.id) : null }))
   }
 }
 
@@ -114,7 +119,7 @@ export class Jobs {
     const { licences, h3Licence } = this.d.settings.get()
     if (project.mode === 'taomate') {
       if (h3Licence?.version !== H3_LICENCE) throw new UserError('TaoMate draws with MiniMax H3. Read its license and say which case is yours first: press Start with TaoMate chosen.')
-    } else if (!licences.ltx) throw new UserError('The first render downloads the LTX models, about 43 GB. Read and agree to their license on the Engine page, then press Start again.')
+    } else if (project.mode !== 'skin' && !licences.ltx) throw new UserError('The first render downloads the LTX models, about 43 GB. Read and agree to their license on the Engine page, then press Start again.')
     if (looking) throw new UserError('The app is still looking for the cuts in this video. Start again when they are found.')
     const cuts = cleanCuts(project.cuts ?? [0], info.frames)
     if (project.mode === 'objects' && project.boxes.length === 0) throw new UserError('Refine objects needs at least one box. Draw a box around what should become sharper, then start again.')
@@ -123,6 +128,7 @@ export class Jobs {
     if (project.mode === 'hdr' && info.frames > HDR_LONGEST) throw new UserError(`HDR takes videos of up to ${HDR_LONGEST} frames, and this one has ${info.frames}. Shorten it in another program first.`)
     if (project.mode === 'taomate' && info.kind === 'image') throw new UserError('TaoMate works with videos only. Choose Upscale for a picture.')
     if (project.mode === 'taomate' && info.hdr) throw new UserError('TaoMate works on normal videos, and this one is HDR. Choose Upscale.')
+    if (project.mode === 'skin' && info.hdr) throw new UserError('Real skin works on normal videos, and this one is HDR. Choose Upscale and switch Real skin on there.')
     if (project.mode !== 'hdr' && cuts.every((c) => project.skipped.includes(c))) throw new UserError('Every shot is left out, so there is nothing to render. Switch at least one shot on.')
 
     let finish: () => void = () => undefined
@@ -231,7 +237,8 @@ export class Jobs {
           width: isNumber(given.width) ? given.width : 0,
           height: isNumber(given.height) ? given.height : 0,
           hdr: given.hdr === true,
-          faithful: project.faithful || project.mode === 'hdr' || project.mode === 'taomate',
+          faithful: project.faithful || (project.mode !== 'upscale' && project.mode !== 'objects'),
+          skin: given.skin === true,
           fps: kind === 'video' ? info.fps : null,
           created: Date.now(),
           seconds: Math.round(now.elapsed ?? 0),

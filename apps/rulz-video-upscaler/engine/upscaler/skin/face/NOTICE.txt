@@ -1,0 +1,6 @@
+Google MediaPipe Face Landmarker: Copyright The MediaPipe Authors, Apache License 2.0.
+https://ai.google.dev/edge/mediapipe/solutions/vision/face_landmarker
+https://www.apache.org/licenses/LICENSE-2.0
+
+What we changed: the two networks in face_landmarker.task (finding the face, and the 478 points) were converted from .tflite to .onnx with the
+same weights, so they run without installing MediaPipe. face_shape.npz holds the points and triangles of canonical_face_model.obj.

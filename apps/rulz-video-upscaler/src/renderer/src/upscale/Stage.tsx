@@ -8,6 +8,7 @@ import { usesBoxes, usesShots } from '../lib/jobtext'
 import { isIncluded, shotAt } from '../lib/shots'
 import { fitRect, percentRect, shownMiddle, sizeFromCorner, toSource } from '../lib/stage'
 import type { Store } from '../store'
+import { SkinLook } from './SkinLook'
 
 const STILL_WIDTH = 1280
 const CORNERS = ['nw', 'ne', 'sw', 'se'] as const
@@ -75,8 +76,8 @@ function BoxView(props: { box: Box; frame: number; shot: Shot; info: OpenSource[
   )
 }
 
-export function Stage(props: { store: Store; source: OpenSource; project: Project; shots: Shot[]; boxId: string | null; adding: boolean }): React.JSX.Element {
-  const { store, source, project, shots, boxId, adding } = props
+export function Stage(props: { store: Store; source: OpenSource; project: Project; shots: Shot[]; boxId: string | null; adding: boolean; skinLook: boolean }): React.JSX.Element {
+  const { store, source, project, shots, boxId, adding, skinLook } = props
   const { info, url } = source
   const { frame } = usePlayer(store.player)
   const view = useRef<HTMLDivElement>(null)
@@ -92,6 +93,8 @@ export function Stage(props: { store: Store; source: OpenSource; project: Projec
   const index = shotAt(shots, frame)
   const shot = shots[index] ?? { start: 0, end: info.frames }
   const boxes = usesBoxes(project.mode) ? boxesIn(project, shots, index) : []
+  // Under the look at a face nothing can be pointed at, also not with Tab.
+  const shown = skinLook ? [] : boxes
 
   const point = (e: { clientX: number; clientY: number }): [number, number] => toSource((pic.current as HTMLDivElement).getBoundingClientRect(), e.clientX, e.clientY, info)
 
@@ -159,11 +162,12 @@ export function Stage(props: { store: Store; source: OpenSource; project: Projec
         ) : (
           still && <img className="vu-media" src={still} alt={`${info.name}, frame ${frame + 1}`} draggable={false} />
         )}
-        {boxes.map((box) => (
+        {shown.map((box) => (
           <BoxView key={box.id} box={box} frame={frame} shot={shot} info={info} chosen={box.id === boxId} store={store} />
         ))}
       </div>
-      <div className="vu-stage__notes">
+      {skinLook && <SkinLook store={store} source={source} project={project} shot={shot} left={!isIncluded(project, shot) && shots.length > 1 ? 'This shot is left as it is, so it gets no skin.' : project.mode === 'objects' && boxes.length === 0 ? 'This shot has no box, so it gets no skin.' : null} />}
+      <div className="vu-stage__notes" hidden={skinLook}>
         {adding && <p className="vu-tag vu-tag--strong">Click on the thing you want to box, or press Enter. Esc ends it.</p>}
         {usesShots(project.mode) && !isIncluded(project, shot) && shots.length > 1 && <p className="vu-tag">This shot is left as it is</p>}
         {info.kind === 'video' && !plays && (

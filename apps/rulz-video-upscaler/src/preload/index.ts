@@ -35,6 +35,7 @@ const api: Api = {
   saveProject: call('saveProject'),
   findCuts: call('findCuts'),
   thumbs: call('thumbs'),
+  skinShot: call('skinShot'),
   pickPhoto: call('pickPhoto'),
   dropPhoto: (file) => call<never>('dropPhoto')(webUtils.getPathForFile(file)),
 

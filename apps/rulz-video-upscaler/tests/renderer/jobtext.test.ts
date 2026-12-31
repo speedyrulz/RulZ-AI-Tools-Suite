@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { boxesToDo, downloadNote, endText, hdrProblem, jobLeft, jobPlace, jobTitle, missingBytes, percent, resultSize, smallerNote, startCheck, summary } from '@renderer/lib/jobtext'
+import { boxesToDo, downloadNote, endText, hdrProblem, jobLeft, jobPlace, jobTitle, missingBytes, percent, resultSize, smallerNote, startCheck, summary, withSkin } from '@renderer/lib/jobtext'
+import { NO_SKIN } from '@shared/types'
 import { app, box, engine, info, job, picture, project, source } from './make'
 
 describe('what a render will do', () => {
@@ -82,6 +83,26 @@ describe('what is downloaded first', () => {
     expect(startCheck(own, project())).toEqual({ ok: true })
     expect(downloadNote(engine({ taomateMissing: [{ name: 't', bytes: 41.7e9 }] }), 'taomate')).toBe('The models for TaoMate are downloaded first: 41.7 GB, only this one time.')
     expect(downloadNote(engine({ taomateMissing: null }), 'taomate')).toContain('about 42 GB, unless')
+  })
+})
+
+describe('Real skin', () => {
+  const on = { ...NO_SKIN, on: true }
+  const zero = { ...on, sharp: 0, strength: 0 }
+  it('is named in what Start does', () => {
+    expect(summary(info(), project({ skin: on }))).toBe('3 shots, no boxes, Real skin, 1920 x 1088')
+    expect(summary(info(), project({ mode: 'skin' }))).toBe('3 shots, 1280 x 720')
+    expect(withSkin(project({ mode: 'hdr', skin: on }))).toBe(false)
+    expect(withSkin(project({ skin: zero }))).toBe(false)
+  })
+  it('needs no download, and something to do', () => {
+    const own = { engine: engine({ models: 'missing', taomateFits: false }), source: source(), job: null }
+    expect(downloadNote(own.engine, 'skin')).toBeNull()
+    expect(startCheck(own, project({ mode: 'skin' }))).toEqual({ ok: true })
+    expect(startCheck(own, project({ mode: 'skin', skin: zero }))).toMatchObject({ ok: false, reason: expect.stringContaining('Every slider') })
+    expect(startCheck(own, project({ skin: zero }))).toEqual({ ok: true })
+    const hdr = { ...own, source: source({ info: info({ hdr: true }) }) }
+    expect(startCheck(hdr, project({ mode: 'skin' }))).toMatchObject({ ok: false, reason: expect.stringContaining('switch Real skin on there') })
   })
 })
 

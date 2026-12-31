@@ -8,11 +8,11 @@ import shutil
 import threading
 from pathlib import Path
 
-from . import media
+from . import media, skin
 from .errors import UserError
 from .refine import shots
 
-FOLDERS = ("parts", "shots", "thumbs", "previews", "wangp")
+FOLDERS = ("parts", "shots", "thumbs", "previews", "skin", "stills", "wangp")
 MEASURED = {"frames": int, "fps": float, "start": float, "steady": bool, "interlaced": bool}  # of a Clip: only a look at all of it tells
 
 
@@ -143,6 +143,14 @@ class Work:
         suffix = ".jpg" if media.is_image(path) else ".mp4"
         clip = None if media.is_image(path) else self.clip(path)[0]
         return media.preview(path, str(self.path("previews", f"{plain_name(os.path.basename(path))}_{digest(media.stamp_of(path))}{suffix}")), check, clip)
+
+    def skin(self, path, frame, shot, how, width, face):
+        """One picture of a video, or the picture, before and after Real skin."""
+        path = os.path.abspath(path)
+        stamp, picture = media.stamp_of(path), media.is_image(path)
+        clip = None if picture else self.clip(path)[0]
+        clock = [] if clip is None else [clip.fps, clip.start, clip.steady]
+        return skin.still(media.read_image(path) if picture else None, clip, digest(stamp, *clock), frame, shot, how, width, face, self.path("stills"))
 
     # ---- size and clearing ----
 

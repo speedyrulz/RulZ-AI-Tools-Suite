@@ -7,7 +7,7 @@ import type { State, Store } from '../store'
 import { Compare } from './Compare'
 
 export const resultFacts = (r: Result): string =>
-  `${MODE_NAMES[r.mode]}, ${sizeText(r)}${r.mode === 'upscale' && r.speed === 'full' ? ', Full' : ''}${r.faithful ? '' : ', as the model drew it'}${r.mode === 'taomate' ? ', made by AI with MiniMax H3' : ''}`
+  `${MODE_NAMES[r.mode]}, ${sizeText(r)}${r.mode === 'upscale' && r.speed === 'full' ? ', Full' : ''}${r.faithful ? '' : ', as the model drew it'}${r.skin && r.mode !== 'skin' ? ', Real skin' : ''}${r.mode === 'taomate' ? ', made by AI with MiniMax H3' : ''}`
 
 function Card(props: { store: Store; result: Result }): React.JSX.Element {
   const { store, result: r } = props

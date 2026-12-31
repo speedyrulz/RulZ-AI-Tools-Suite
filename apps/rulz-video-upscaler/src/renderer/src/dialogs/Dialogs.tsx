@@ -146,6 +146,7 @@ function SettingsDialog(props: { store: Store; s: State }): React.JSX.Element {
           <li>It runs on <LinkButton store={store} link="wangp">WanGP by DeepBeepMeep</LinkButton> (WanGP Community License 2.0). WanGP is installed separately. Its maker has nothing to do with this app and does not endorse it.</li>
           <li>The models are <LinkButton store={store} link="ltx">LTX-2.5 by Lightricks</LinkButton> (LTX-2.x Community License).</li>
           <li><LinkButton store={store} link="taomate">TaoMate-RefVSR by TaoLiveAIGC</LinkButton> runs on <b>MiniMax H3</b> by MiniMax (<LinkButton store={store} link="h3-licence">MiniMax H3 Community License</LinkButton>). TaoMate&apos;s own files are for academic research and demonstration only, not for commercial use. <LinkButton store={store} link="h3-report">Report forbidden use</LinkButton></li>
+          <li>Real skin uses scans from <LinkButton store={store} link="skins">HSRD-100: 100 High-Quality 3D Human Scans Dataset</LinkButton> by Digital Reality Lab (CC BY 4.0), made into flat maps, and follows faces with MediaPipe by Google (Apache License 2.0).</li>
         </ul>
         <p className="vu-p"><LinkButton store={store} link="wiki">Help for this app</LinkButton></p>
       </section>

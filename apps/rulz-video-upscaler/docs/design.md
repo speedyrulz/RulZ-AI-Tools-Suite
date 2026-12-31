@@ -129,6 +129,28 @@ conversion. That keeps the numbers as they are over several rounds of saving, ex
 pure green, red, blue or magenta come out a little weaker. What the numbers mean (BT.709 for most videos) is written on the
 finished file. HDR sources are turned into normal colours first, and the result says so.
 
+### Real skin
+
+`engine/upscaler/skin/`: a way of working of its own (`mode: 'skin'`) and a last step after every other one but HDR. Everything runs on the
+processor, because the graphics card holds the video model then, and it is quick enough.
+
+- **Following** (`follow.py`): two small networks (MediaPipe's, as ONNX, run by OpenCV because WanGP has no onnxruntime) find each face and 478 points
+  on it. Every picture is unrolled onto a flat map, and optical flow measures what is still shifted there. Only the calm parts of that are used, so
+  the pores do not swim. This is done once per shot and kept in the work folder `skin`, by everything that went into the pictures.
+- **Long shots** are followed in pieces of 192 pictures that share 24, to keep memory small. The pieces choose where the skin
+  sits by themselves, about 5 pixels beside each other on a real close-up. So a piece is moved onto the one before (0.4 pixels are left) and goes
+  back so slowly that it cannot be seen.
+- **Videos that are read slowly:** in AVI, TS and MPG files and in videos with an uneven frame rate all frames before a start have to be counted.
+  Such a video is first copied once.
+- **Laying on** (`lay.py`): the scan's bumps are lit with the light found on the face, softened to the sharpness of the picture, and left out where
+  there are eyes, lips, hair or a hand.
+- **The rest of the picture:** only the YUV numbers under the skin are changed, before the file is saved. So a picture that is not touched is
+  only encoded once more (CRF 10).
+- **The look at a face** (`skin` in the protocol) follows 9 pictures around the frame and runs beside a render. The last faces stay in memory, so
+  another slider answers in about a second; the scans leave memory after three minutes.
+- **Compared with the original program** on a real close-up of 56 pictures: the points on the face lie half a pixel from it on average. OpenCV gives
+  the same points as onnxruntime to 0.0002.
+
 ### TaoMate
 
 The fourth way of working (`mode: 'taomate'`), in `engine/upscaler/refine/taomate.py`. WanGP has TaoMate-RefVSR as an "upsampler" of its
@@ -174,7 +196,8 @@ one photo per person, on a rented RTX 5070 Ti and a rented RTX 4060 Ti, both wit
 | Part | Why |
 | --- | --- |
 | DLSS and Neural DLSS | The worker program contains NVIDIA code with its own notice, logo and approval duties |
-| Real skin, Fast HDR | Separate finish steps, not part of the upscaler. Can follow |
+| Fast HDR | A separate finish step, not part of the upscaler. Can follow |
+| Another skin for each face | Needs a face to be known again from shot to shot |
 | Words per window | The boxes do the same job more directly |
 
 ## Licences the app must handle

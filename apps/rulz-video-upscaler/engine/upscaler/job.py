@@ -13,19 +13,21 @@ from pathlib import Path
 
 import numpy as np
 
-from . import media
+from . import media, skin
 from .errors import CardFull, Stopped, UserError, sentence
 from .refine import areas, faithful, recipes, shots, taomate
 from .wangp import card_memory, computer_memory
 from .work import digest
 
-MODES = ("upscale", "objects", "hdr", "taomate")
+MODES = ("upscale", "objects", "hdr", "taomate", "skin")
 SPEEDS = ("fast", "full")
 HOW = ("one", "apart")
 RECIPE = 2  # goes up when the same settings give another picture: parts kept from before are then not used
 STILL_FRAMES = 17
 LARGEST_STILL = 4096
 MEMORY_FOR_THE_REST = 8  # GB for Windows and the model while an HDR video is made
+SKIN_WEIGHT = 3.0  # of a frame, in the units of Job._weight
+SKIN_AT_ONCE = 200  # frames of one shot that are surely followed in one go, see PIECE in skin/follow.py
 HDR_LONGEST = 2993  # WanGP keeps an HDR video in memory until it is complete, and takes 3000 frames at most
 
 
@@ -57,8 +59,20 @@ def read_spec(spec):
             raise UserError(f"Box {number} has no place on the picture. Remove it and draw it again.")
     return {"source": os.path.abspath(source), "mode": spec["mode"], "speed": spec["speed"], "size": spec["size"], "how": spec["how"],
             "cuts": [int(cut) for cut in spec.get("cuts") or [0]], "skipped": {int(cut) for cut in spec.get("skipped") or []},
-            "output": output, "boxes": [] if spec["mode"] == "taomate" else boxes, "faithful": bool(spec.get("faithful")) and spec["mode"] not in ("hdr", "taomate"),
-            "taomate": read_taomate(spec.get("taomate")) if spec["mode"] == "taomate" else None}
+            "output": output, "boxes": [] if spec["mode"] in ("taomate", "skin") else boxes,
+            "faithful": bool(spec.get("faithful")) and spec["mode"] not in ("hdr", "taomate", "skin"),
+            "taomate": read_taomate(spec.get("taomate")) if spec["mode"] == "taomate" else None, "skin": read_skin(spec)}
+
+
+def read_skin(spec):
+    """How Real skin is laid on the faces, or None. HDR has none."""
+    if spec["mode"] == "skin" or spec.get("skin") is not None and spec["mode"] != "hdr":
+        found = skin.read(spec.get("skin"))
+        if skin.mix_of(found):
+            return found
+        if spec["mode"] == "skin":
+            raise UserError("Every slider of Real skin is at zero, so nothing would change. Turn one up.")
+    return None
 
 
 def read_taomate(given):
@@ -232,6 +246,8 @@ class Job:
         self.notes = []  # sentences for the person, shown with the result
         self.kept = []  # how much of every finished picture is the clip's own
         self.kept_in = {}  # the same inside each box, by its id: (its name, shares)
+        self.skinned = 0  # faces that got Real skin
+        self.followed = []  # the shots they were looked for in
         self.all_there = False  # nothing has to be rendered, only put together
         if self.spec["mode"] == "objects" and not self.spec["boxes"]:
             raise UserError("Nothing to refine yet: draw a box around a face or an object first.")
@@ -353,7 +369,7 @@ class Job:
 
     def _plan(self, clip, identity, boxes):
         """What a shot needs: [(kind, key, what it is about)]. That is the box of a box, and photos and words for TaoMate."""
-        steps = [] if self.spec["mode"] == "objects" else [("whole", self._room_key(identity), None)]
+        steps = [] if self.spec["mode"] in ("objects", "skin") else [("whole", self._room_key(identity), None)]
         return steps + [("box", self._box_key(identity, box), box) for box in boxes]
 
     def _refine(self, clip, plan, still=False):
@@ -496,6 +512,95 @@ class Job:
         made = self._render(settings, {**how, "reference": photo, "still": picture}, frames)
         return self._picture_of(made, picture) if still else made
 
+    # ---- Real skin ----
+
+    @property
+    def _comment(self):
+        """The note in the finished file when there is skin on it, else None: the usual one."""
+        if not self.skinned:
+            return None
+        return skin.COMMENT if self.spec["mode"] == "skin" else f"Upscaled with AI (RulZ Video Upscaler, WanGP, {self._drawn_by}). {skin.CREDIT}"
+
+    def _skin_key(self, *facts):
+        return digest(skin.version(), RECIPE, *facts)
+
+    def _faces(self, clip, tags, shots):
+        """Follow the faces in these shots: [(first frame, frame after the last, key)] -> what `skin.lay_on` takes.
+        tags: what the colours of the clip mean."""
+        frames, before, found = sum(end - start for start, end, _ in shots), 0, []
+        self.progress.step(frames * SKIN_WEIGHT * 0.4, stage="Real skin", detail="Looking for faces", part=None)
+        for start, end, key in shots:
+            def say(share):
+                self.progress.at((before + share * (end - start)) / frames, making=self.all_there)
+            self.followed.append(key)
+            tracks = skin.follow_shot(clip, start, end, tags, self.work.path("skin", key), say, self.stop_asked.is_set)
+            self.check()
+            found += [(start, end, track) for track in tracks]
+            before += end - start
+        self.skinned += len(found)
+        return found
+
+    def _lay_skin(self, clip, tags, found, target, start, count):
+        """-> a file without sound: these frames of the clip with the skin on"""
+        self.progress.step(count * SKIN_WEIGHT * 0.6, stage="Real skin", detail="Laying it on the faces", part=None)
+        return skin.lay_on(clip, str(target), tags, skin.mix_of(self.spec["skin"]), found, start, count,
+                           lambda done: self.progress.at(done / count, making=self.all_there), self.check)
+
+    def _with_skin(self, file, tags, shots, count, name):
+        """A finished video of `count` frames with the skin on its faces, or the video itself when nobody is in it."""
+        clip = media.probe(file)
+        found = self._faces(clip, tags, shots)
+        return self._lay_skin(clip, tags, found, self._temp(name), 0, count) if found else file
+
+    def _quick_copy(self, source):
+        """Following starts at many places in the video. Where each start has to count all frames before it, that would take hours."""
+        self.progress.step(source.frames * 0.3, stage="Preparing the video", detail="", part=None)
+        target = str(self._temp("quick.mp4"))
+        with media.Writer(target, source.width, source.height, source.fps, crf=4, preset="veryfast", yuv=True) as writer:
+            for index, picture in enumerate(media.yuv_frames(source, 0, source.frames)):
+                self.check()
+                writer.write(picture)
+                self.progress.at(index / source.frames, making=self.all_there)
+        return media.probe(target)
+
+    def _only_skin(self, source, all_shots, chosen, stamp):
+        """Real skin by itself: the video stays as it is, except for the faces."""
+        name, folder, whole = self._name(), Path(self.spec["output"]), len(all_shots) == 1
+        apart = self.spec["how"] == "apart" and not whole
+        frames = sum(end - start for start, end in (all_shots[index] for index in chosen)) if apart else source.frames
+        self.progress.total = sum(all_shots[index][1] - all_shots[index][0] for index in chosen) * SKIN_WEIGHT * 0.4 + frames * (SKIN_WEIGHT * 0.6 + 0.3)
+        again = not media.finds_frames(source) and (apart or not whole or source.frames > SKIN_AT_ONCE)
+        self.progress.total += source.frames * 0.3 if again else 0
+        self.all_there = True  # no model has to be loaded, so the time left can be told from the start
+        quick = self._quick_copy(source) if again else source
+        found = self._faces(quick, source.tags, [(*all_shots[index], self._skin_key(stamp, *all_shots[index])) for index in chosen])
+        if not found:
+            raise UserError(skin.NO_FACE)
+        self._tell_source(source)
+        if not apart:
+            made = self._lay_skin(source, source.tags, found, self._temp("skin.mp4"), 0, source.frames)
+            self.progress.step(source.frames * 0.3, stage="Saving", detail="")
+            saved = media.seal(made, self._free(folder, name), source.path, source.fps, source.tags, source.audio, source.start, tell=self._tell,
+                               comment=self._comment)
+            return self._result([saved], self.spec["source"], [])
+        files, before = [], None
+        for turn, index in enumerate(chosen, 1):
+            start, end = all_shots[index]
+            self.progress.change(shot={"n": turn, "of": len(chosen)})
+            made = self._lay_skin(quick, source.tags, [one for one in found if one[0] == start], self._temp(f"skin{index}.mp4"), start, end - start)
+            self.progress.step((end - start) * 0.3, stage="Saving the shots", detail="")
+            files.append(media.seal(made, self._free(folder, f"{name}_shot{index + 1:02d}"), source.path, source.fps, source.tags, source.audio,
+                                    sound_from=source.start + start / source.fps, seconds=(end - start) / source.fps, tell=self._tell, comment=self._comment))
+            if before is None:
+                cut = str(self._temp("cut.mp4"))
+                with media.Writer(cut, source.width, source.height, source.fps, crf=4, yuv=True) as writer:
+                    for picture in media.yuv_frames(quick, start, end - start):
+                        self.check()
+                        writer.write(picture)
+                before = self._before(source, start, end, cut)
+        self.progress.change(shot=None)
+        return self._result(files, before, [])
+
     def _together(self, clip, room, refined, target):
         """Lay the boxes over the picture, and keep the clip where the model lost it. -> a file without sound"""
         base = media.probe(room) if room else clip
@@ -559,6 +664,8 @@ class Job:
             raise UserError("This video is already HDR.")
         if spec["mode"] == "taomate" and media.probe(spec["source"]).hdr:
             raise UserError("TaoMate works on normal videos, and this one is HDR. Choose Upscale.")
+        if spec["mode"] == "skin" and media.probe(spec["source"]).hdr:
+            raise UserError(f"{skin.HDR_WORDS} Choose Upscale: that makes a normal video of it, and Real skin can be switched on there.")
         _, source = work.cuts(spec["source"], self.check)
         total = source.frames
         if hdr and total < shots.MIN_SHOT:
@@ -571,6 +678,8 @@ class Job:
         chosen = [index for index, (start, _) in enumerate(all_shots) if hdr or len(all_shots) == 1 or start not in spec["skipped"]]
         if not chosen:
             raise UserError("Every shot is left out. Turn on at least one shot.")
+        if spec["mode"] == "skin":
+            return self._only_skin(source, all_shots, chosen, media.stamp_of(spec["source"]))
         boxes = {} if hdr else boxes_of_shots(spec["boxes"], all_shots)
         if spec["mode"] == "objects":
             chosen = [index for index in chosen if boxes.get(index)]
@@ -604,10 +713,11 @@ class Job:
         name, folder = self._name(), Path(spec["output"])
         if source.hdr and not hdr:
             self.notes.append("The video was HDR. The result has normal colors.")
-        if source.interlaced:
-            self.notes.append("The video was interlaced. The result has whole pictures.")
-        if not source.steady:
-            self.notes.append(f"The video does not run evenly. The result has a steady {source.fps:.4g} frames per second.")
+        self._tell_source(source)
+
+        def skin_shot(index, start, end):
+            """Its frames in the finished file, and a name made from all that went into its pictures."""
+            return start, end, self._skin_key(stamp, all_shots[index], whole, spec["mode"], spec["size"], spec["faithful"], [key for _, key, _ in plans[index]])
 
         if spec["how"] == "apart" and not whole:
             made, before = [], None
@@ -615,12 +725,16 @@ class Job:
                 start, end = all_shots[index]
                 self.progress.step((end - start) * 0.3, stage="Saving the shots", detail="")
                 single = self._joined(source, [(start, end, finished[index])], self._temp(f"apart{index}.mp4"))
+                if spec["skin"]:
+                    single = self._with_skin(single, source.tags, [skin_shot(index, 0, end - start)], end - start, f"apart{index}_skin.mp4")
+                    self.progress.change(stage="Saving the shots", detail="")
                 made.append(media.seal(single, self._free(folder, f"{name}_shot{index + 1:02d}"), source.path, source.fps, source.tags,
                                        source.audio, sound_from=source.start + start / source.fps, seconds=(end - start) / source.fps, tell=self._tell,
-                                       drawn_by=self._drawn_by))
+                                       drawn_by=self._drawn_by, comment=self._comment))
                 if before is None:
                     before = self._before(source, start, end, files[index])
                     spots = [recipes.spots(source.width, source.height, end - start, box) for box in boxes.get(index, [])]
+            self._tell_no_face()
             return self._result(made, before, spots)
 
         # A picture that starts after the sound does so in the result too, and the boxes are found by the share of the time.
@@ -639,9 +753,23 @@ class Job:
         else:
             parts = [(start, end, finished.get(index)) for index, (start, end) in enumerate(all_shots)]
             final = self._joined(source, parts, self._temp("joined.mp4"))
+        if spec["skin"]:
+            final = self._with_skin(final, source.tags, [skin_shot(index, *all_shots[index]) for index in chosen], source.frames, "skin.mp4")
+            self._tell_no_face()
+            self.progress.change(stage="Saving", detail="")
         saved = media.seal(final, self._free(folder, name), source.path, source.fps, None if hdr else source.tags, source.audio,
-                           source.start, made_at=made_at, tell=self._tell, drawn_by=self._drawn_by)
+                           source.start, made_at=made_at, tell=self._tell, drawn_by=self._drawn_by, comment=self._comment)
         return self._result([saved], spec["source"], spots)
+
+    def _tell_source(self, source):
+        if source.interlaced:
+            self.notes.append("The video was interlaced. The result has whole pictures.")
+        if not source.steady:
+            self.notes.append(f"The video does not run evenly. The result has a steady {source.fps:.4g} frames per second.")
+
+    def _tell_no_face(self):
+        if self.spec["skin"] and not self.skinned:
+            self._tell(skin.NO_FACE)
 
     def _tell(self, text):
         if text not in self.notes:
@@ -654,7 +782,8 @@ class Job:
         for index, plan in plans.items():
             weight += sum(self._weight(kind, clips[index]) for kind, key, _ in plan if not self.work.part(key).is_file())
             weight += self._last_step(clips[index]) if self.spec["faithful"] or any(kind == "box" for kind, _, _ in plan) else 0
-        self.progress.total = weight
+            weight += clips[index].frames * SKIN_WEIGHT * 0.4 if self.spec["skin"] else 0
+        self.progress.total = weight + (source.frames * SKIN_WEIGHT * 0.6 if self.spec["skin"] else 0)
         self.all_there = all(self.work.part(key).is_file() for plan in plans.values() for _, key, _ in plan)
 
     def _cut(self, source, wanted, files, pad):
@@ -718,10 +847,16 @@ class Job:
             out, kept = faithful.picture(out, picture)
             self._count_kept(kept, width, height, [(box, recipes.thing_boxes(width, height, 1, box)) for box, _ in refined])
             self._tell_kept()
+        if spec["skin"]:
+            self.progress.change(stage="Real skin", detail="Laying it on the faces")
+            out, self.skinned = skin.on_picture(out, spec["skin"])
+            if not self.skinned and spec["mode"] == "skin":
+                raise UserError(skin.NO_FACE)
+            self._tell_no_face()
         self.check()
-        saved = media.save_image(out, self._free(Path(spec["output"]), self._name(), ".png"))
+        saved = media.save_image(out, self._free(Path(spec["output"]), self._name(), ".png"), self._comment)
         return {"files": [saved], "before": spec["source"], "kind": "image", "width": out.shape[1], "height": out.shape[0], "hdr": False,
-                "playable": True, "spots": [recipes.spots(width, height, 1, box) for box in boxes], "note": " ".join(self.notes) or None}
+                "playable": True, "spots": [recipes.spots(width, height, 1, box) for box in boxes], "skin": bool(self.skinned), "note": " ".join(self.notes) or None}
 
     @staticmethod
     def _stand_still(picture, target):
@@ -734,8 +869,8 @@ class Job:
     def _name(self):
         stem = os.path.splitext(os.path.basename(self.spec["source"]))[0]
         stem = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", stem).strip(" .")[:80] or "video"
-        end = {"upscale": self.spec["size"], "objects": "objects", "hdr": f"{self.spec['size']}_hdr", "taomate": f"{self.spec['size']}_taomate"}[self.spec["mode"]]
-        return f"{stem}_{end}"
+        end = {"upscale": self.spec["size"], "objects": "objects", "hdr": f"{self.spec['size']}_hdr", "taomate": f"{self.spec['size']}_taomate", "skin": "skin"}[self.spec["mode"]]
+        return f"{stem}_{end}{'_skin' if self.spec['skin'] and self.spec['mode'] != 'skin' else ''}"
 
     @staticmethod
     def _free(folder, name, suffix=".mp4"):
@@ -746,6 +881,8 @@ class Job:
         return str(file)
 
     def _result(self, files, before, spots):
+        if self.followed:
+            skin.tidy(self.work.path("skin"), self.followed)
         clip = media.probe(files[0])
         return {"files": files, "before": before, "kind": "video", "width": clip.width, "height": clip.height, "hdr": clip.hdr,
-                "playable": media.playable(clip), "spots": spots, "note": " ".join(self.notes) or None}
+                "playable": media.playable(clip), "spots": spots, "skin": bool(self.skinned), "note": " ".join(self.notes) or None}

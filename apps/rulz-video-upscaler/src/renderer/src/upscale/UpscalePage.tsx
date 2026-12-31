@@ -46,7 +46,7 @@ export function UpscalePage(props: { store: Store; s: State }): React.JSX.Elemen
           <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" title="Open another file (O)" disabled={app.opening !== null} onClick={() => void store.open()}><FolderOpen className="rz-icon" aria-hidden />{app.opening !== null ? 'Opening' : 'Open file'}</button>
           <button type="button" className="rz-iconbtn rz-iconbtn--sm" aria-label="Close this file" title="Close this file" onClick={() => void store.close()}><X className="rz-icon" aria-hidden /></button>
         </header>
-        <Stage key={info.stamp} store={store} source={source} project={project} shots={shots} boxId={here} adding={s.adding} />
+        <Stage key={info.stamp} store={store} source={source} project={project} shots={shots} boxId={here} adding={s.adding} skinLook={s.skinLook} />
         {video ? (
           <Transport store={store} info={info} shots={shots} box={boxOf(project, here)} adding={s.adding} canBox={usesBoxes(project.mode)} canPlay={source.url !== null} />
         ) : (

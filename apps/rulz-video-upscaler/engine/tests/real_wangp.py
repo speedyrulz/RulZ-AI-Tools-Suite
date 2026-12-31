@@ -25,8 +25,9 @@ sys.path[:0] = [str(HERE.parent), str(HERE)]
 import numpy as np  # noqa: E402
 import torch  # noqa: E402
 
-from pictures import make_video, number_of, scene  # noqa: E402
-from upscaler import media, wangp  # noqa: E402
+import skin_checks  # noqa: E402
+from pictures import face, make_video, number_of, scene  # noqa: E402
+from upscaler import media, skin, wangp  # noqa: E402
 from upscaler.job import Job  # noqa: E402
 from upscaler.refine import ltx_tiled, recipes, taomate  # noqa: E402
 from upscaler.work import Work  # noqa: E402
@@ -291,6 +292,26 @@ def stop(bench):
     bench.exact(bench.video("stopped", (45,), fps=30))  # and it works again after that
 
 
+def real_skin(bench):
+    """Real skin with WanGP's own packages, by itself and after a render. No stand-in: this needs no model."""
+    source = str(bench.folder / "clips" / "face.mp4")
+    with media.Writer(source, 640, 480, 24, crf=4) as writer:
+        for index in range(30):
+            writer.write(face(at=(300 + index, 235)))
+    before = media.frames_of(media.probe(source))
+    result = bench.done(source, mode="skin", skin={"strength": 1.0})
+    made = media.probe(result["files"][0])
+    changed = np.stack([np.abs(new.astype(int) - old) for new, old in zip(media.frames_of(made), before)])
+    assert made.frames == 30 and result["skin"] and not calls
+    assert changed[:, 180:350, 270:360].mean() > 3 * changed[:, :, :120].mean(), "the face did not change more than the rest"
+    look = bench.work.skin(source, 15, (0, 30), skin.read({}), 1920, None)
+    assert Path(look["after"]).is_file() and len(look["faces"]) == 1
+    for check in (skin_checks.only_on_the_face, skin_checks.on_a_picture, skin_checks.small_faces_in_large_pictures):
+        check(bench.folder / "clips")
+    result = bench.done(source, skin={})
+    assert calls and Path(result["files"][0]).name.endswith("_skin.mp4")
+
+
 GIVEN = {"photos": [], "text": "", "repaint": 0.65}
 
 
@@ -382,7 +403,7 @@ def with_taomate_stopped(bench):
     bench.exact(source, mode="taomate", taomate=GIVEN)
 
 
-JOBS = {job.__name__: job for job in (one_shot, two_k_with_a_box, other_speeds, shots, upright, a_picture, two_windows, hdr, stop, with_taomate, with_taomate_shots,
+JOBS = {job.__name__: job for job in (one_shot, two_k_with_a_box, other_speeds, shots, upright, a_picture, two_windows, hdr, stop, real_skin, with_taomate, with_taomate_shots,
                                        with_taomate_whole, with_taomate_long, with_taomate_card_full, with_taomate_colours, with_taomate_errors, with_taomate_stopped)}
 
 

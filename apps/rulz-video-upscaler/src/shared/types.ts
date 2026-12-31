@@ -1,6 +1,6 @@
 // What the window and the main process say to each other. The engine's own lines are described in docs/engine-protocol.md.
 
-export type Mode = 'upscale' | 'objects' | 'hdr' | 'taomate'
+export type Mode = 'upscale' | 'objects' | 'hdr' | 'taomate' | 'skin'
 export type Speed = 'fast' | 'full'
 export type SizeId = 'fullhd' | '2k'
 /** one: a single file. apart: every shot as its own file. */
@@ -73,6 +73,53 @@ export const MAX_TAOMATE_PHOTOS = 6
 export const REPAINT = { min: 0.2, max: 0.9, start: 0.65 } as const
 export const NO_TAOMATE: Taomate = { photos: [], text: '', repaint: REPAINT.start }
 
+/** Real skin: the scanned skin of a real person on the faces. The numbers go from 0 to 2, 1 is 100 %. */
+export interface Skin {
+  /** Laid on after the render, with every choice but HDR. With mode 'skin' it always is. */
+  on: boolean
+  who: SkinId
+  /** The video's own skin crisper. */
+  sharp: number
+  /** How clearly the pores are seen. */
+  strength: number
+  /** How large they are; 1 is as scanned. */
+  pores: number
+  lines: number
+  freckles: number
+  /** 1 is as in the video, more is oily. */
+  shine: number
+  /** Another number lays the freckles and pores elsewhere. */
+  seed: number
+}
+
+/** The scans in engine/upscaler/skin/face/skins. */
+export const SKINS = ['woman-21', 'woman-22', 'woman-23', 'man-24', 'person-25', 'woman-41', 'man-50', 'woman-60', 'man-62', 'man-64'] as const
+export type SkinId = (typeof SKINS)[number]
+export const SKIN_MOST_SEED = 9999
+export const NO_SKIN: Skin = { on: false, who: 'woman-41', sharp: 0.3, strength: 0.3, pores: 1, lines: 0, freckles: 0, shine: 1, seed: 0 }
+
+export interface SkinRequest {
+  frame: number
+  /** First frame of its shot and the one after its last. */
+  shot: [number, number]
+  skin: Skin
+  /** How wide the finished picture will be. */
+  width: number
+  /** A place on the face to show, shares of the picture. null: the biggest one. */
+  face: [number, number] | null
+}
+
+/** One face close up, before and after Real skin. */
+export interface SkinShot {
+  before: string
+  after: string
+  width: number
+  height: number
+  /** The middle of every face that gets skin, shares of the picture, and which one is shown. */
+  faces: [number, number][]
+  face: number
+}
+
 /** What a frame number means: how many there are, how many a second, and when the first one is shown. */
 export type Clock = Pick<SourceInfo, 'frames' | 'fps' | 'start' | 'counted'>
 
@@ -94,6 +141,7 @@ export interface Project {
   boxes: Box[]
   /** Counts only with TaoMate. */
   taomate: Taomate
+  skin: Skin
 }
 
 export interface OpenSource {
@@ -169,6 +217,8 @@ export interface Result {
   hdr: boolean
   /** false: as the model drew it, without keeping the source where the two do not match. */
   faithful: boolean
+  /** Real skin was laid on the faces. */
+  skin: boolean
   /** Frames a second. null: not known, or a picture. */
   fps: number | null
   created: number
@@ -294,7 +344,7 @@ export interface AppState {
 /** Every call answers with this: a sentence when it did not work. */
 export type Answer<T = null> = { ok: true; value: T } | { ok: false; message: string }
 
-export type LinkId = 'ltx-licence' | 'wangp-licence' | 'wangp' | 'morpho' | 'driver' | 'vcredist' | 'wiki' | 'ltx' | 'h3-licence' | 'h3-permission' | 'h3-report' | 'taomate'
+export type LinkId = 'ltx-licence' | 'wangp-licence' | 'wangp' | 'morpho' | 'driver' | 'vcredist' | 'wiki' | 'ltx' | 'h3-licence' | 'h3-permission' | 'h3-report' | 'taomate' | 'skins'
 
 /** What preload puts on `window.upscaler`. */
 export interface Api {
@@ -320,6 +370,8 @@ export interface Api {
   findCuts(): Promise<Answer>
   /** Addresses of small pictures of these frames of the open source, null where there is none. */
   thumbs(frames: number[], width: number): Promise<Answer<(string | null)[]>>
+  /** A picture of the open source with Real skin, close to a face. */
+  skinShot(request: SkinRequest): Promise<Answer<SkinShot>>
   pickPhoto(): Promise<Answer<Photo | null>>
   dropPhoto(file: File): Promise<Answer<Photo>>
 
