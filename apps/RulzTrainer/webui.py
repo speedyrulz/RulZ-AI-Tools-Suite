@@ -18139,8 +18139,7 @@ def lt_api(base: Path | None = None, pulls=None, targets=None, remote_of=None, l
             if src.get("kind") == "vast" and str(src.get("instance")) == str(iid) and rec.get("job"):
                 ids[rec["job"]] = rec["id"]
         return {"jobs": lt_remote_jobs(jobs if isinstance(jobs, list) else []), "run_ids": ids,
-                "gpus": [(f"cuda:{i}", f"GPU {i}: {g.get('name')}, {round((g.get('memory_total_mb') or 0) / 1024)} GB")
-                         for i, g in enumerate(gpus_) if isinstance(g, dict)]}
+                "gpus": lt_remote_gpus(gpus_)}
 
     def remote_job_files(iid, job: str) -> dict:
         listing = _remote_of(iid).agent_json("files", job, "--what", "loras", "--what", "logs")
@@ -19252,8 +19251,7 @@ def build_loratest_tab(is_visible=lambda: True) -> None:
             st["runs_err"] = ""
             st["remote_run_ids"] = run_ids
             st["remote_jobs"] = lt_remote_jobs(jobs if isinstance(jobs, list) else [])
-            st["remote_gpus"] = [(f"cuda:{i}", f"GPU {i}: {g.get('name')}, "
-                                  f"{round((g.get('memory_total_mb') or 0) / 1024)} GB") for i, g in enumerate(gpus)]
+            st["remote_gpus"] = lt_remote_gpus(gpus)
         draw_runs()
         st["gpus"] = None
         refresh_gpus()
@@ -21304,13 +21302,23 @@ def fleet_job_line(inst: dict) -> str:
     return " · ".join(parts)
 
 
+def lt_remote_gpus(rows) -> list[tuple[str, str]]:
+    """[("cuda:0", "GPU 0: RTX 4090, 24 GB")] for an instance's GPU rows (its agent's `status`), for the LoRA tester's
+    list. The size is left out when the machine does not give it."""
+    return [(f"cuda:{i}", f"GPU {i}: {g.get('name')}"
+             + (f", {round(g['memory_total_mb'] / 1024)} GB" if g.get("memory_total_mb") else ""))
+            for i, g in enumerate(rows) if isinstance(g, dict)]
+
+
 def fleet_machine_line(inst: dict) -> str:
     parts = []
     if inst.get("disk_free_gb") is not None:
         parts.append(f"disk {inst['disk_free_gb']:.0f} GB free of {inst.get('disk_total_gb') or 0:.0f}")
     for gpu in inst.get("gpus") or []:
-        parts.append(f"GPU {gpu.get('utilization', 0)}% · {gpu.get('temperature', 0)}°C · "
-                     f"{gpu.get('memory_used_mb', 0) / 1024:.1f} / {gpu.get('memory_total_mb', 0) / 1024:.0f} GB")
+        known = [f"{gpu[key]}{unit}" for key, unit in (("utilization", "%"), ("temperature", "°C")) if key in gpu]
+        if "memory_used_mb" in gpu and "memory_total_mb" in gpu:
+            known.append(f"{gpu['memory_used_mb'] / 1024:.1f} / {gpu['memory_total_mb'] / 1024:.0f} GB")
+        parts.append("GPU " + (" · ".join(known) or str(gpu.get("name") or "without readings")))
     if inst.get("age") is not None:
         parts.append(f"seen {inst['age']} s ago" if inst["age"] < 120 else f"seen {eta_text(inst['age'])} ago")
     return " · ".join(parts)

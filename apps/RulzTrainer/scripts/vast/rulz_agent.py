@@ -204,17 +204,31 @@ def job_line(d: Path, active: Path | None, status: dict | None = None) -> dict:
 # ---------------------------------------------------------------- read
 
 
-def machine_status() -> dict:
-    gpus = []
+GPU_READINGS = ("memory_used_mb", "memory_total_mb", "utilization", "temperature")
+
+
+def gpu_rows() -> tuple[list[dict], str]:
+    """The GPUs as nvidia-smi names them, and why there are none ("" when there are). A reading that a driver does not
+    give (it writes "[N/A]") is left out of its GPU: one of them must not hide the GPU."""
     try:
-        out = subprocess.run(["nvidia-smi", "--query-gpu=name,memory.used,memory.total,utilization.gpu,temperature.gpu",
-                              "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=20).stdout
-        for row in out.strip().splitlines():
-            name, used, total, util, temp = [c.strip() for c in row.split(",")]
-            gpus.append({"name": name, "memory_used_mb": int(used), "memory_total_mb": int(total),
-                         "utilization": int(util), "temperature": int(temp)})
-    except (OSError, ValueError, subprocess.SubprocessError):
-        pass  # no GPU or no driver tool: the list stays empty
+        done = subprocess.run(["nvidia-smi", "--query-gpu=name,memory.used,memory.total,utilization.gpu,temperature.gpu",
+                               "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=20)
+    except (OSError, ValueError, subprocess.SubprocessError) as e:  # (no driver tool, or it hangs)
+        return [], f"nvidia-smi could not be read: {type(e).__name__}: {e}"[:300]
+    rows = []
+    for line in done.stdout.splitlines():
+        name, *cells = [c.strip() for c in line.split(",")]
+        readings = {key: int(cell) for key, cell in zip(GPU_READINGS, cells) if re.fullmatch(r"-?[0-9]+", cell)}
+        if len(cells) == len(GPU_READINGS) and (readings or done.returncode == 0):
+            rows.append({"name": name, **readings})
+    if rows:
+        return rows, ""
+    said = " ".join((done.stdout + " " + done.stderr).split())
+    return [], f"nvidia-smi showed no GPU (exit {done.returncode}): {said or 'it said nothing'}"[:300]
+
+
+def machine_status() -> dict:
+    gpus, no_gpu = gpu_rows()
     disk = shutil.disk_usage(".")
     active = running_dir()
     datasets = Path("datasets")
@@ -226,6 +240,8 @@ def machine_status() -> dict:
             "job_running": active is not None, "queue": queue_view(), "trainer": install_info(), "booted": booted(),
             "ignore_masks": knows_ignored_areas(),
             "now": time.time()}  # the instance's clock, for comparing its file times with the fleet's
+    if no_gpu:
+        data["no_gpu"] = no_gpu  # why the list is empty
     update = update_state()
     if update:
         data["update"] = {k: update.get(k) for k in ("state", "started", "ended", "from", "to", "error", "note")
