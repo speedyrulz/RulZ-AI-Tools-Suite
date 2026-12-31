@@ -13,7 +13,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 # the test files do at collection: this runs first, so that no test touches the user's real ~/.rulz_vast
 os.environ["RULZ_VAST_HOME"] = tempfile.mkdtemp(prefix="rulz_vast_tests_")
 os.environ["RULZ_SALAD_HOME"] = tempfile.mkdtemp(prefix="rulz_salad_tests_")  # (~/.rulz_salad: the same for SaladCloud)
-
+for name in ("RULZ_SALADCLOUD", "SALAD_API_KEY", "SALAD_ORGANIZATION", "SALAD_PROJECT"):  # (nor a developer's own account)
+    os.environ.pop(name, None)
 
 # job notes (rulz_events.py): none is written into the real %APPDATA%\RulZ AI Tools Suite\events; a test of notes sets
 # RULZ_EVENTS_DIR to a folder of its own
@@ -46,6 +47,14 @@ _rulz_sendto._start_explorer = _refuse_explorer
 @pytest.fixture(autouse=True)
 def _no_job_notes(monkeypatch):
     monkeypatch.setenv("RULZ_EVENTS_DIR", "")
+
+
+@pytest.fixture(autouse=True)
+def _own_temp_for_salad(request, tmp_path_factory, monkeypatch):
+    """A stop of a SaladCloud machine that cannot be saved is noted in the temporary folder, by the machine's name: a test
+    neither leaves such notes on this PC nor reads those of a test that runs at the same time."""
+    if "salad" in request.module.__name__:
+        monkeypatch.setattr(tempfile, "tempdir", str(tmp_path_factory.mktemp("temp")))
 
 
 @pytest.fixture(autouse=True)

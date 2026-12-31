@@ -329,6 +329,15 @@ def test_an_order_that_is_refused_leaves_nothing(w):
     assert e.value.definite and w.mgr.sends() == [] and w.market.rentals() == [] and not w.cloud.groups
 
 
+def test_a_run_whose_files_windows_cannot_store_orders_nothing(w):
+    """Its files could not come here, and the disk goes with the machine."""
+    for name in ("my:run", "what?", 'a"b', "a<b", "a|b", "a*b", "aux", "LPT1.x"):
+        with pytest.raises(SendError, match="Windows"):
+            w.mgr.create(name, w.config(), w.root, rent={"offer": ORDER})
+    assert w.mgr.sends() == [] and w.market.rentals() == [] and not w.cloud.groups
+    w.mgr.create("My run é (2)", w.config(), w.root, rent={"offer": ORDER})
+
+
 def test_a_run_gets_a_machine_of_its_own(w):
     w.training()
     with pytest.raises(SendError, match="machine of its own"):
@@ -2100,6 +2109,16 @@ def test_the_two_hours_of_unreadable_sends_go_on_after_a_restart(w):
         assert tm.group(w.cloud)["rows"]
         w.restart()
     w.pass_time(600, every=60, errors=True)
+    assert w.cleared()
+
+
+def test_an_app_that_ends_every_minute_does_not_pay_for_ever(w):
+    w.training()
+    w.finish_runs()
+    unreadable_sends(w)
+    for _ in range(200):
+        w.pass_time(50, every=10, errors=True)
+        w.restart()
     assert w.cleared()
 
 

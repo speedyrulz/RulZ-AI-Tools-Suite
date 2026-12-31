@@ -507,6 +507,151 @@ def send_view(s: dict, origins: dict, local: bool) -> dict:
     return view
 
 
+# ---------------------------------------------------------------- what a press needs (saladroutes.py uses these too)
+
+
+def fail(e: BaseException, fallback: str, status: int = 409) -> ApiError:
+    kind = getattr(e, "kind", None)
+    code = kind if isinstance(kind, str) and re.fullmatch(r"[a-z_-]{1,20}", kind) else "refused"
+    if code in ("network", "server", "unreadable", "rate"):
+        status = 502
+    return ApiError(status, code, V.error_text(e, fallback))
+
+
+def files_error(e: BaseException, fallback: str) -> str:
+    """rulz_files' own sentence (a FilesError, already scrubbed there) made safe, else the fallback."""
+    if type(e).__name__ == "FilesError" and str(e).strip():
+        return V.safe_text(str(e).strip(), 300) or fallback
+    return V.error_text(e, fallback)
+
+
+def sid_of(text) -> str:
+    if not isinstance(text, str) or not SID_RE.match(text):
+        raise ApiError(404, "send", "No such send.")
+    return text
+
+
+def get_send(mgr, sid: str) -> dict:
+    try:
+        got = mgr.get(sid)
+    except Exception:  # noqa: BLE001  (SendError: no such send)
+        raise ApiError(404, "send", "No such send.") from None
+    if not isinstance(got, dict):
+        raise ApiError(404, "send", "No such send.")
+    return got
+
+
+def check_key(b: dict) -> str:
+    key = b.get("start_key")
+    if not isinstance(key, str) or not START_KEY_RE.match(key):
+        raise ApiError(400, "bad_request", "start_key: 8 to 80 letters, digits, - or _ (one per press).")
+    return key
+
+
+def choices_of(b: dict, plan) -> tuple[dict, bool]:
+    """SendManager.create's choices ({path: {"how", "bucket"?}}) from the body's {"f<n>": how}, checked against
+    the plan as vastui.send_state does; and whether a bucket is needed."""
+    raw = b.get("choices", {})
+    if not isinstance(raw, dict) or not all(isinstance(k, str) and FILE_KEY_RE.match(k) for k in raw):
+        raise ApiError(400, "bad_request", 'choices: {"f0": "upload" | "bucket" | "standard", ...} by the '
+                                           "preview's file keys.")
+    out, bucket_needed = {}, False
+    known = {f"f{i}" for i in range(len(plan.files))}
+    extra = sorted(set(raw) - known)
+    if extra:
+        raise ApiError(400, "bad_request", f"No such file in the preview: {', '.join(extra)}.")
+    for i, entry in enumerate(plan.files):
+        if entry.get("kind") == "link":
+            continue
+        how = raw.get(f"f{i}") or default_choice(entry)
+        name = Path(str(entry.get("path") or "")).name
+        if how not in HOWS or (how == "standard" and not entry.get("standard")):
+            raise ApiError(409, "choose", f"Choose how to send {scrub(name, 200)}.")
+        if how == "bucket":
+            bucket_needed = True
+        out[entry["path"]] = {"how": how}
+    return out, bucket_needed
+
+
+def find_sent(mgr, press: str) -> dict | None:
+    """The send this press made, proven by the press id stored on it (None when there is none: a send of the same
+    job made by another page or device is never taken for this press's)."""
+    if not isinstance(press, str) or not press:
+        return None
+    try:
+        items = mgr.sends()
+    except Exception:  # noqa: BLE001
+        return None
+    return next((s for s in items or [] if isinstance(s, dict) and s.get("press") == press), None)
+
+
+def root_of(hooks) -> Path:
+    if hooks.app_root is not None:
+        return Path(hooks.app_root)
+    from .configfiles import APP_ROOT
+
+    return APP_ROOT
+
+
+def read_draft(ui, b: dict, warnings_of=None) -> tuple[Any, str, list]:
+    """The draft at {"id", "rev"}: (config, job name, warnings). One run only."""
+    i, rev = b.get("id"), b.get("rev")
+    if not isinstance(i, str):
+        raise ApiError(400, "bad_request", "id is the id of the draft the run was set up on (text).")
+    if isinstance(rev, bool) or not isinstance(rev, int) or rev < 0:
+        raise ApiError(400, "bad_request", "rev is the rev of the draft the run was set up on (a whole number).")
+    make = getattr(ui, "draft", None)
+    if make is None:
+        raise ApiError(503, "draft", "The settings draft is not available here.")
+    try:
+        status, out = make().run_set_config_checked(i, rev)
+    except ApiError:
+        raise
+    except Exception as e:  # noqa: BLE001 - what the classic page refuses on Send: "A setting is invalid"
+        text = str(e) if isinstance(e, (TypeError, ValueError)) else type(e).__name__
+        raise ApiError(400, "invalid", f"A setting is invalid: {scrub(text, 300)}") from None
+    if status != 200:
+        raise ApiError(409, "changed", "The draft changed since you looked: look at it again.")
+    cfg, _emptied, run_as = out
+    if (run_as or {}).get("mode") == "seeds":
+        raise ApiError(409, "seeds", "Send sends one run: set Run as to one run (a run set of several seeds is "
+                                     "sent one run at a time).")
+    warnings = []
+    if warnings_of is not None:  # (webui.send_job: start_warnings are listed in the dialog, they do not block)
+        try:
+            warnings = [scrub(w, 400) for w in warnings_of(cfg) or [] if isinstance(w, str)]
+        except Exception:  # noqa: BLE001
+            warnings = []
+    return cfg, str(getattr(cfg, "job_name", "") or ""), warnings
+
+
+def plan_for(mgr, config: dict, root: Path, gpus: int = 1, links=None):
+    try:
+        return mgr.preview(config, root, gpus, links=links) if links is not None else \
+            mgr.preview(config, root, gpus)
+    except Exception as e:  # noqa: BLE001
+        raise fail(e, "The run's files could not be looked at.") from None
+
+
+def read_bucket(b: dict, files_mod) -> str:
+    bucket = b.get("bucket")
+    if not isinstance(bucket, str) or not BUCKET_RE.match(bucket.strip()):
+        raise ApiError(400, "bad_request", "bucket: the Hugging Face bucket as owner/name.")
+    if b.get("bucket_confirmed") is not True:
+        raise ApiError(409, "confirm_bucket", "Confirm the Hugging Face bucket (bucket_confirmed true).")
+    bucket = bucket.strip()
+    mod = files_mod()
+    try:
+        st = mod.bucket_state(bucket)
+    except Exception as e:  # noqa: BLE001
+        raise ApiError(409, "bucket", files_error(e, "That bucket name is not valid.")) from None
+    if not isinstance(st, dict) or st.get("error"):
+        raise ApiError(409, "bucket", f"Hugging Face could not tell if {bucket} exists.")
+    if not st.get("exists"):
+        raise ApiError(409, "bucket", f"{bucket} does not exist yet: create it first.")
+    return bucket
+
+
 # ---------------------------------------------------------------- the routes
 
 
@@ -605,39 +750,6 @@ def register(api, ui, *, json_body, no_store: dict, send: SendHooks | None = Non
             raise ApiError(503, "unavailable", "The Hugging Face bucket route is not available in this install.")
         return mod
 
-    def fail(e: BaseException, fallback: str, status: int = 409) -> ApiError:
-        kind = getattr(e, "kind", None)
-        code = kind if isinstance(kind, str) and re.fullmatch(r"[a-z_-]{1,20}", kind) else "refused"
-        if code in ("network", "server", "unreadable", "rate"):
-            status = 502
-        return ApiError(status, code, V.error_text(e, fallback))
-
-    def files_error(e: BaseException, fallback: str) -> str:
-        """rulz_files' own sentence (a FilesError, already scrubbed there) made safe, else the fallback."""
-        if type(e).__name__ == "FilesError" and str(e).strip():
-            return V.safe_text(str(e).strip(), 300) or fallback
-        return V.error_text(e, fallback)
-
-    def sid_of(text) -> str:
-        if not isinstance(text, str) or not SID_RE.match(text):
-            raise ApiError(404, "send", "No such send.")
-        return text
-
-    def get_send(mgr, sid: str) -> dict:
-        try:
-            got = mgr.get(sid)
-        except Exception:  # noqa: BLE001  (SendError: no such send)
-            raise ApiError(404, "send", "No such send.") from None
-        if not isinstance(got, dict):
-            raise ApiError(404, "send", "No such send.")
-        return got
-
-    def check_key(b: dict) -> str:
-        key = b.get("start_key")
-        if not isinstance(key, str) or not START_KEY_RE.match(key):
-            raise ApiError(400, "bad_request", "start_key: 8 to 80 letters, digits, - or _ (one per press).")
-        return key
-
     def iid_of(value) -> int:
         text = str(value) if isinstance(value, int) and not isinstance(value, bool) else value
         if not isinstance(text, str) or not INSTANCE_ID_RE.match(text) or int(text) <= 0:
@@ -645,11 +757,14 @@ def register(api, ui, *, json_body, no_store: dict, send: SendHooks | None = Non
         return int(text)
 
     def app_root() -> Path:
-        if hooks.app_root is not None:
-            return Path(hooks.app_root)
-        from .configfiles import APP_ROOT
+        return root_of(hooks)
 
-        return APP_ROOT
+    def draft_config(b: dict) -> tuple[dict, str, list]:
+        cfg, job, warnings = read_draft(ui, b, services().warnings)
+        return cfg.to_dict(), job, warnings
+
+    def plan_of(mgr, config: dict, gpus: int, links=None):
+        return plan_for(mgr, config, app_root(), gpus, links)
 
     def instance_rows(mgr) -> list[dict]:
         try:
@@ -834,45 +949,6 @@ def register(api, ui, *, json_body, no_store: dict, send: SendHooks | None = Non
             return {}
         return p if isinstance(p, dict) else {}
 
-    def draft_config(b: dict) -> tuple[dict, str, list]:
-        """The draft at {"id", "rev"}: (config dict, job name, warnings). One run only."""
-        i, rev = b.get("id"), b.get("rev")
-        if not isinstance(i, str):
-            raise ApiError(400, "bad_request", "id is the id of the draft the run was set up on (text).")
-        if isinstance(rev, bool) or not isinstance(rev, int) or rev < 0:
-            raise ApiError(400, "bad_request", "rev is the rev of the draft the run was set up on (a whole number).")
-        make = getattr(ui, "draft", None)
-        if make is None:
-            raise ApiError(503, "draft", "The settings draft is not available here.")
-        try:
-            status, out = make().run_set_config_checked(i, rev)
-        except ApiError:
-            raise
-        except Exception as e:  # noqa: BLE001 - what the classic page refuses on Send: "A setting is invalid"
-            text = str(e) if isinstance(e, (TypeError, ValueError)) else type(e).__name__
-            raise ApiError(400, "invalid", f"A setting is invalid: {scrub(text, 300)}") from None
-        if status != 200:
-            raise ApiError(409, "changed", "The draft changed since you looked: look at it again.")
-        cfg, _emptied, run_as = out
-        if (run_as or {}).get("mode") == "seeds":
-            raise ApiError(409, "seeds", "Send sends one run: set Run as to one run (a run set of several seeds is "
-                                         "sent one run at a time).")
-        warnings = []
-        s = services()
-        if s.warnings is not None:  # (webui.send_job: start_warnings are listed in the dialog, they do not block)
-            try:
-                warnings = [scrub(w, 400) for w in s.warnings(cfg) or [] if isinstance(w, str)]
-            except Exception:  # noqa: BLE001
-                warnings = []
-        return cfg.to_dict(), str(getattr(cfg, "job_name", "") or ""), warnings
-
-    def plan_of(mgr, config: dict, gpus: int, links=None):
-        try:
-            return mgr.preview(config, app_root(), gpus, links=links) if links is not None else \
-                mgr.preview(config, app_root(), gpus)
-        except Exception as e:  # noqa: BLE001
-            raise fail(e, "The run's files could not be looked at.") from None
-
     def drive_zips_gone(plan) -> tuple[list[dict], list[str]]:
         """(blockers, notes) for the plan's zips in Google Drive, asked now: a zip that Google does not hold as recorded,
         or a Drive that is not connected, is a blocker; a Google that does not answer says nothing about the file."""
@@ -1013,59 +1089,6 @@ def register(api, ui, *, json_body, no_store: dict, send: SendHooks | None = Non
                       "can_send": not view["blockers"], "local": local})
 
     # ---- send (three routes: a running instance from any device; start-and-send and rent-and-send this PC only)
-
-    def choices_of(b: dict, plan) -> tuple[dict, bool]:
-        """SendManager.create's choices ({path: {"how", "bucket"?}}) from the body's {"f<n>": how}, checked against
-        the plan as vastui.send_state does; and whether a bucket is needed."""
-        raw = b.get("choices", {})
-        if not isinstance(raw, dict) or not all(isinstance(k, str) and FILE_KEY_RE.match(k) for k in raw):
-            raise ApiError(400, "bad_request", 'choices: {"f0": "upload" | "bucket" | "standard", ...} by the '
-                                               "preview's file keys.")
-        out, bucket_needed = {}, False
-        known = {f"f{i}" for i in range(len(plan.files))}
-        extra = sorted(set(raw) - known)
-        if extra:
-            raise ApiError(400, "bad_request", f"No such file in the preview: {', '.join(extra)}.")
-        for i, entry in enumerate(plan.files):
-            if entry.get("kind") == "link":
-                continue
-            how = raw.get(f"f{i}") or default_choice(entry)
-            name = Path(str(entry.get("path") or "")).name
-            if how not in HOWS or (how == "standard" and not entry.get("standard")):
-                raise ApiError(409, "choose", f"Choose how to send {scrub(name, 200)}.")
-            if how == "bucket":
-                bucket_needed = True
-            out[entry["path"]] = {"how": how}
-        return out, bucket_needed
-
-    def checked_bucket(b: dict) -> str:
-        bucket = b.get("bucket")
-        if not isinstance(bucket, str) or not BUCKET_RE.match(bucket.strip()):
-            raise ApiError(400, "bad_request", "bucket: the Hugging Face bucket as owner/name.")
-        if b.get("bucket_confirmed") is not True:
-            raise ApiError(409, "confirm_bucket", "Confirm the Hugging Face bucket (bucket_confirmed true).")
-        bucket = bucket.strip()
-        mod = files_mod()
-        try:
-            st = mod.bucket_state(bucket)
-        except Exception as e:  # noqa: BLE001
-            raise ApiError(409, "bucket", files_error(e, "That bucket name is not valid.")) from None
-        if not isinstance(st, dict) or st.get("error"):
-            raise ApiError(409, "bucket", f"Hugging Face could not tell if {bucket} exists.")
-        if not st.get("exists"):
-            raise ApiError(409, "bucket", f"{bucket} does not exist yet: create it first.")
-        return bucket
-
-    def find_sent(mgr, press: str) -> dict | None:
-        """The send this press made, proven by the press id stored on it (None when there is none: a send of the same
-        job made by another page or device is never taken for this press's)."""
-        if not isinstance(press, str) or not press:
-            return None
-        try:
-            items = mgr.sends()
-        except Exception:  # noqa: BLE001
-            return None
-        return next((s for s in items or [] if isinstance(s, dict) and s.get("press") == press), None)
 
     def sent_answer(s: dict, local: bool, state: str = "sent", message: str = "") -> dict:
         return {"state": state, "send": send_view(s, origins.snapshot(), local),
@@ -1217,7 +1240,7 @@ def register(api, ui, *, json_body, no_store: dict, send: SendHooks | None = Non
                                                                 "confirm_uploads true with the preview's "
                                                                 "uploads_hash)."}, False
         if bucket_needed:
-            bucket = checked_bucket(b)
+            bucket = read_bucket(b, files_mod)
             for c in choices.values():
                 if c["how"] == "bucket":
                     c["bucket"] = bucket

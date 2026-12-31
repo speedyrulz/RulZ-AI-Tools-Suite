@@ -318,9 +318,50 @@ classes got a few places to hook in, without a change in what they do. What is d
   vast.ai's: a dataset goes up from this PC, a LoRA has to be here.
 - **Known limits:** a gated Hugging Face model has no token on the machine, which part 3 has to say before the send. `money()` can
   wait for SaladCloud's answers, so part 3 calls it in a thread of its own. Both Fleets write the same marker into a downloads
-  folder, so part 3 refuses a folder that the other one uses.
+  folder, so part 3 refuses a folder that the other one uses. A run that somebody starts by hand on the machine *before* the send's own
+  run has begun does not hold a silent machine: that one ends after 30 minutes, as if nothing went on there.
 
-**Part 3, screens** as in Design 7, behind a switch that stays off until phase 4 is done.
+**Part 3, screens** as in Design 7, behind a switch that stays off until phase 4 is done. In three pull requests: the server, the
+screens, the runs in the Runs list. Facts about the API read again on 2026-12-31.
+
+- **The switch** is the environment variable `RULZ_SALADCLOUD=1` (for tests, the demo and the next paid test). Without it there is no
+  route, no key row and no loop, so nothing in the app looks different. One exception: when `rentals.json` still has an open rental or
+  `sends.json` an open send, SaladCloud is on all the same, because somebody has to look after that machine.
+- **Its own routes**, below `/api/v1/salad` (`rulztrainer/app/saladroutes.py`), beside vast.ai's and never through them: ids are text here
+  and whole numbers there. What both need to read a run (the plan of the files, the hash of what goes up, the start keys, the previews) is
+  imported from `sendroutes.py`, not copied. This PC only: the account and its check, the order, the limit, "leave alone". The page knows
+  from `salad: true` in `GET /state` that SaladCloud is on.
+- **What the preview adds:** the GPUs with price and fit; RAM and disk to begin with (24 GB, more for blocks that wait in RAM; the
+  models, 20 GB to work and what goes up); and the Hugging Face repos of the run that take a login, asked for without one.
+- **A group that somebody made by hand** is shown only after a look at SaladCloud's list, and only with this app's image. It can be stopped
+  from here, but it is not removed.
+- **Two projects may have a group of the same name.** So each machine carries `project`, a short mark of its organization and project
+  without their names, and a click on it sends that back. A click that means neither a record of the app nor the project in Settings is
+  refused. (Codex, 2026-12-31: a stop could reach the group of the other project.) Two such stops at the same moment do not take each
+  other's record. While `rentals.json` cannot be read, *Stop the machine* is sent all the same, to the project that was read last, and
+  the answer says that nobody looks after it.
+- **A run's name** must be one that Windows can store (no `< > : " | ? *`, no device name such as `nul`), also when this PC is no Windows
+  PC: else its files could not come here, and the disk goes with the machine. vast.ai's sends are as they were: the disk stays there.
+- **The key** is a fourth store on Settings (`~/.rulz_salad/api_key`, owner only); organization and project are in `account.json` beside
+  it. The environment variables of phase 2 win, each for itself. **The key cannot be removed while a rental is open**: the app could not
+  stop that machine any more. Another key may be saved (the old one may have been revoked).
+- **The ssh key** is the one that ssh uses on this PC. Settings shows its public half with a copy button and the steps in the Portal (user
+  name, SSH Keys; Ed25519 or RSA, one per user, a new one replaces the old one).
+- **The GPU list** comes from `gpu-classes`, less what cannot train here: AMD cards (the list has no field for the maker, so by name; the
+  image has CUDA only) and classes of several GPUs. `clean_spec` refuses these too, and keeps CPU, RAM and disk within the class's own
+  limits. Each says whether the run fits, by the same table as a vast.ai offer. How many are free is asked for the chosen ones only
+  (`sce-gpu-availability`): SaladCloud asks not to poll it, and 0 does not mean that none will come.
+- **A send** starts with a preview of the draft (nothing is ordered), then the order form: GPUs, priority with price, countries, CPU, RAM,
+  disk, spending limit, and for how long the machine may go on without this PC. The button is this PC's only, and one press orders one
+  machine, also when it is repeated or the app restarts in between (vast.ai's start keys, in a file of its own here).
+- **It says plainly** before that: the machine belongs to somebody else and may be taken away; its disk is not kept; what was not
+  downloaded is lost then; what has to go up or down there is paid time; a model behind a licence on Hugging Face cannot be downloaded there
+  without a token, and no token is ever sent.
+- **Ending it:** *Stop the run* lets the run save, brings the files here and then ends the machine. *Stop the machine* ends it now, and
+  says what is lost. Both work from any device, as for vast.ai: they only save money. The limit can be changed on this PC only.
+- **Loops:** the Fleet's look, the sends' step, and `money()` in a thread of its own, because a silent SaladCloud can hold one call up for
+  minutes. Alerts go to the same notification channels as vast.ai's.
+- **Downloads** go to `~/.rulz_salad/fleet/files`; there is no choice of another folder yet, so the two Fleets cannot meet in one.
 
 **To prove in the next paid test**, before the switch goes on (owner's yes first): SaladCloud's schedule ends a machine when it
 was only set *before* the start, with the PC off since then; a first and an hourly time of a full list both work; setting a

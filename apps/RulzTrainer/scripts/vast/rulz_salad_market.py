@@ -18,10 +18,10 @@ from __future__ import annotations
 import calendar
 import contextlib
 import email.utils
-import hashlib
 import http.client
 import json
 import logging
+import math
 import os
 import re
 import subprocess
@@ -36,17 +36,20 @@ from pathlib import Path
 import rulz_salad
 from rulz_ids import SALAD
 from rulz_market import STOP_LIMIT, MarketError, _load_json, _save_json, _try_lock, num
-from rulz_salad import SaladError, dict_of, price_of
+from rulz_salad import SaladError, dict_of, mark, price_of
 from rulztrainer import __version__
 from rulztrainer.train_queue import QueueLock
 
 log = logging.getLogger(__name__)
 
 IMAGE = f"ghcr.io/speedyrulz/rulz-trainer-salad:{__version__}"
-PORTAL = "https://portal.salad.com"
+OWN_IMAGE = "/rulz-trainer-salad:"  # (in the name of every version of it)
+PORTAL = "the SaladCloud Portal (portal.salad.com)"  # (without https: texts lose every web address on their way)
 PRIORITIES = ("high", "medium", "low", "batch")
+OTHER_MAKERS = re.compile(r"\b(AMD|Radeon|Instinct|RX ?\d{3,4}|MI ?\d{2,3}X?|Intel|Arc)\b", re.I)  # (the image has CUDA only)
 WANTS = ("run", "stop", "gone")
 ENDED = ("stopped", "gone")  # states in which a rental costs nothing and is left alone
+TWO = f"Two projects have a group named {{name}}, and this app still looks after the other one. Stop this one in {PORTAL}."
 STOPPED = ("stopped", "succeeded", "failed")  # what SaladCloud calls a group without machines
 GB = 1024**3
 START_WITHIN = 2 * 3600  # seconds after the click in which a machine may be started
@@ -118,7 +121,16 @@ class Api(rulz_salad.Api):
     def gpu_classes(self) -> list[dict]:
         return self._rows(f"{self.org}/gpu-classes", "items")
 
-    def change(self, method: str, path: str, body=None) -> None:
+    def free(self, wanted: dict) -> dict:
+        """How many machines SaladCloud counts for these GPUs and needs, by priority. (To be asked once in a while.)"""
+        try:
+            said = json.loads(self.change("POST", f"{self.org}/availability/sce-gpu-availability", wanted))
+        except ValueError:
+            raise MarketError("SaladCloud gave an answer that this app cannot read.", "network") from None
+        found = {p: num(dict_of(said).get(f"available_gpu_{p}")) for p in PRIORITIES}
+        return {p: int(n) for p, n in found.items() if n is not None and n >= 0}
+
+    def change(self, method: str, path: str, body=None) -> bytes:
         """Sent once: the caller reads what became of it. MarketError `definite`: SaladCloud refused it."""
         kind = "application/merge-patch+json" if method == "PATCH" else "application/json"
         request = urllib.request.Request(
@@ -134,7 +146,7 @@ class Api(rulz_salad.Api):
         )
         try:
             with self.open(request, timeout=30) as reply:
-                reply.read()
+                return reply.read()
         except urllib.error.HTTPError as e:
             raise MarketError(
                 f"SaladCloud answered HTTP {e.code}{self._why(e)}",
@@ -208,12 +220,32 @@ def _whole(raw: dict, name: str, default: int, low: int, high: int, what: str) -
     return int(value)
 
 
+def trains(gpu: dict) -> bool:
+    """Whether the image can train on this GPU class: one NVIDIA card. (Nothing but the name tells the maker.)"""
+    name = str(gpu.get("name") or "")
+    return bool(name) and (num(gpu.get("gpu_count")) or 1) == 1 and not OTHER_MAKERS.search(name)
+
+
+def limits(gpus: list[dict]) -> dict:
+    """{"cpu", "ram_gb", "disk_gb": [least, most]} that can be ordered with every one of these GPU classes."""
+    out = {}
+    for name, field, unit, low, high in (
+        ("cpu", "vcpu", 1, 1, 16),
+        ("ram_gb", "ram", 1024, 4, 60),
+        ("disk_gb", "storage", GB, 20, 250),
+    ):
+        least = [math.ceil((num(g.get(f"min_{field}")) or 0) / unit) for g in gpus]
+        most = [int((num(g.get(f"max_{field}")) or 0) / unit) or high for g in gpus]
+        out[name] = [max([low, *least]), min([high, *most])]
+    return out
+
+
 def clean_spec(raw: dict, classes: list[dict]) -> dict:
     """The order in the one form that is kept, checked against the GPU classes that SaladCloud lists now."""
-    known = {g.get("id"): g for g in classes}
+    known = {g.get("id"): g for g in classes if trains(g)}
     gpus = raw.get("gpus")
     if not isinstance(gpus, list) or not gpus or not all(isinstance(g, str) and g in known for g in gpus):
-        _refuse("Choose a GPU that SaladCloud lists.")
+        _refuse("Choose a GPU that SaladCloud lists and that this app can train on.")
     if raw.get("priority", "high") not in PRIORITIES:
         _refuse(f"The priority must be one of {', '.join(PRIORITIES)}.")
     countries = raw.get("countries") or []
@@ -221,13 +253,20 @@ def clean_spec(raw: dict, classes: list[dict]) -> dict:
         isinstance(c, str) and re.fullmatch(r"[a-zA-Z]{2}", c) for c in countries
     ):
         _refuse("A country is given by its two letters, such as us or de.")
-    most_ram = min([60] + [int(known[g]["max_ram"]) // 1024 for g in gpus if num(known[g].get("max_ram"))])
+    allowed = limits([known[g] for g in gpus])
+    if any(low > high for low, high in allowed.values()):
+        _refuse("These GPUs do not go together: SaladCloud has no size of machine that all of them allow.")
+
+    def size(name: str, usual: int, what: str) -> int:
+        low, high = allowed[name]
+        return _whole(raw, name, min(max(usual, low), high), low, high, what)
+
     return {
         "gpus": sorted(set(gpus)),
         "priority": raw.get("priority", "high"),
-        "cpu": _whole(raw, "cpu", 4, 1, 16, "number of CPUs"),
-        "ram_gb": _whole(raw, "ram_gb", min(24, most_ram), 4, most_ram, "RAM in GB"),
-        "disk_gb": _whole(raw, "disk_gb", 50, 20, 250, "disk in GB"),
+        "cpu": size("cpu", 4, "number of CPUs"),
+        "ram_gb": size("ram_gb", 24, "RAM in GB"),
+        "disk_gb": size("disk_gb", 50, "disk in GB"),
         "countries": sorted({c.lower() for c in countries}),
     }
 
@@ -366,6 +405,7 @@ class SaladMarket:
         self.answered: dict = {}  # {id: the time of SaladCloud's last usable answer, also when a full disk takes no record}
         self._troubled: dict = {}  # {id: the kind of error that was said}
         self._wanted: set = set()  # the clicks that could not be saved
+        self._last: list[dict] = []  # the records as they were read last, for a stop while the file cannot be read
 
     # -------- files
 
@@ -377,6 +417,7 @@ class SaladMarket:
         data = _load_json(self.path, {}, strict=True)
         if not isinstance(data.setdefault("rentals", []), list):
             raise MarketError(f"{self.path} is not what this app wrote, so it is left alone.", "state")
+        self._last = data["rentals"]
         return data
 
     def rentals(self) -> list[dict]:
@@ -398,26 +439,36 @@ class SaladMarket:
             return next((r for r in self._load()["rentals"] if r["id"] == rid), None)
 
     def _add(self, rec: dict) -> None:
+        """Save a new record. One of its name that is still looked after stays: a click at the same moment made it."""
         with self.lock:
             data = self._load()
-            data["rentals"] = [r for r in data["rentals"] if r["id"] != rec["id"]] + [rec]
+            old = next((r for r in data["rentals"] if r["id"] == rec["id"]), None)
+            if old and self._needed(old):
+                if mark(old["place"]) != mark(rec["place"]):
+                    _refuse(TWO.format(name=rec["label"]), "refused")
+                rec.clear()
+                rec.update(old)
+                return
+            data["rentals"] = [r for r in data["rentals"] if r is not old] + [rec]
             _save_json(self.path, data)
 
     def _put(self, rec: dict, **change) -> None:
         """Save these fields, and take over what another window or a click changed. `want` only moves forward. `rec` has the
-        change also when it could not be saved: what ends a machine does not wait for a full disk."""
+        change also when it could not be saved: what ends a machine does not wait for a full disk. MarketError "lost": the
+        record is not there any more, or one of another project's group of that name."""
         try:
             with self.lock:
                 data = self._load()
-                for r in data["rentals"]:
-                    if r["id"] == rec["id"]:
-                        if "want" in change:
-                            change["want"] = max(change["want"], r["want"], key=WANTS.index)
-                        if any(r.get(k) != v for k, v in change.items()):
-                            r.update(change)
-                            _save_json(self.path, data)
-                        rec.clear()
-                        rec.update(r)
+                r = next((r for r in data["rentals"] if r["id"] == rec["id"] and r["place"] == list(rec["place"])), None)
+                if r is None:
+                    raise MarketError(f"{SALAD.name(rec['id'])} is not in the app's list any more", "lost")
+                if "want" in change:
+                    change["want"] = max(change["want"], r["want"], key=WANTS.index)
+                if any(r.get(k) != v for k, v in change.items()):
+                    r.update(change)
+                    _save_json(self.path, data)
+                rec.clear()
+                rec.update(r)
         except (OSError, MarketError):
             rec.update(change)
             raise
@@ -425,8 +476,7 @@ class SaladMarket:
     @staticmethod
     def _click(rec: dict, want: str) -> str:
         """Names a click: two projects may have a group of the same name."""
-        place = hashlib.sha256("/".join(rec["place"]).encode()).hexdigest()[:8]
-        return f"rulz-stop-{SALAD.name(rec['id'])}-{place}-{want}"
+        return f"rulz-stop-{SALAD.name(rec['id'])}-{rec.get('project') or mark(rec['place'])}-{want}"
 
     def _notes(self, rec: dict, want: str) -> list[Path]:
         """Empty files that stand for a click that rentals.json has no room for: every window of the app sees them."""
@@ -476,8 +526,9 @@ class SaladMarket:
         """A record keeps its organization and project: other settings later must not make a running group look gone."""
         base = self.api
         if base is None:
-            key, organization, project = rulz_salad.settings()
-            base = Api(key, organization, project, sleep=self.sleep, wall=self.now)
+            key = rulz_salad.known(home=self.home)["SALAD_API_KEY"][0]
+            account = [key, *place] if key and place else rulz_salad.settings(home=self.home)
+            base = Api(*account, sleep=self.sleep, wall=self.now)
         place = tuple(place or base.place)
         if place == base.place and base is self.api:
             return base
@@ -494,6 +545,62 @@ class SaladMarket:
 
     # -------- the order
 
+    def _quota(self, api: Api) -> tuple[float | None, float | None]:
+        """(how many machines the organization may have, how many it has). SaladError when the project cannot be read: its list
+        is what later says that a group is gone."""
+        quota = dict_of(api.get(f"{api.org}/quotas").get("container_groups_quotas"))
+        api.list()
+        return num(quota.get("container_replicas_quota")), num(quota.get("container_replicas_used"))
+
+    def check(self) -> dict:
+        """Whether the key, the organization and the project are right: {"most", "used"} machines of the organization."""
+        try:
+            most, used = self._quota(self._api())
+        except SaladError as e:
+            raise MarketError(str(e), "network") from None
+        return {"most": most, "used": used}
+
+    def gpus(self) -> list[dict]:
+        """The GPUs to choose from, as SaladCloud lists them now."""
+        try:
+            classes = self._api().gpu_classes()
+        except SaladError as e:
+            raise MarketError(str(e), "network") from None
+        out = []
+        for gpu in filter(trains, classes):
+            vram = re.search(r"\((\d+) ?GB\)", str(gpu["name"]))
+            prices = {
+                p: price_of({"priority": p, "container": {"resources": {"gpu_classes": [gpu.get("id")]}}}, [gpu])[1]
+                for p in PRIORITIES
+            }
+            out.append(
+                {
+                    "id": gpu.get("id"),
+                    "name": str(gpu["name"]),
+                    "vram_gb": int(vram[1]) if vram else None,
+                    "type": gpu["gpu_class_type"] if isinstance(gpu.get("gpu_class_type"), str) else "",
+                    "high_demand": gpu.get("is_high_demand") is True,
+                    "prices": {p: price for p, price in prices.items() if price is not None},
+                    "limits": limits([gpu]),
+                }
+            )
+        return out
+
+    def free(self, order: dict) -> dict:
+        """{priority: how many machines are online for this order}. None at one priority does not mean that none will come."""
+        try:
+            api = self._api()
+            spec = clean_spec(order, api.gpu_classes())
+        except SaladError as e:
+            raise MarketError(str(e), "network") from None
+        wanted = {
+            "gpu_classes": spec["gpus"],
+            "cpu": spec["cpu"],
+            "memory": spec["ram_gb"] * 1024,
+            "storage_amount": spec["disk_gb"] * GB,
+        }
+        return api.free({**wanted, "country_codes": spec["countries"]} if spec["countries"] else wanted)
+
     def rent(self, order: dict, send_id: str | None = None, note: str = "") -> dict:
         """Order a machine: from a click that showed `price` (dollars per hour) and the limit `dollars`. The group is created
         now, which costs nothing; tick() starts it when its image is prepared, for that price at most. Returns the
@@ -504,8 +611,7 @@ class SaladMarket:
             classes = api.gpu_classes()
             spec = clean_spec(order, classes)
             now_price = current_price(spec, classes)
-            quota = dict_of(api.get(f"{api.org}/quotas").get("container_groups_quotas"))
-            api.list()  # (the project can be read: its list is what later says that a group is gone)
+            most, used = self._quota(api)
         except SaladError as e:
             raise MarketError(f"Nothing was ordered: {e}", "network", True) from None
         price, dollars = num(order.get("price")), num(order.get("dollars"))
@@ -522,7 +628,6 @@ class SaladMarket:
             _refuse(f"The spending limit must pay for at least {LEAST // 60} minutes (${price * LEAST / 3600:.2f}).")
         if window is None or not 0.5 <= window <= 72:
             _refuse("The time that the machine may go on without this PC must be from 0.5 to 72 hours.")
-        most, used = num(quota.get("container_replicas_quota")), num(quota.get("container_replicas_used"))
         if most is not None and used is not None and used >= most:
             _refuse(
                 f"SaladCloud allows this organization {int(most)} machines, and all are taken. Stopped groups count too: remove "
@@ -613,34 +718,32 @@ class SaladMarket:
 
     # -------- clicks
 
-    def _known(self, rid) -> dict:
+    def _known(self, rid, project: str | None = None) -> dict:
         """The record of a group, which it gets now when somebody made the group by hand. Such a group can have the name of one
-        in another project: a click means the one of the project in the settings."""
+        in another project: `project` is the mark of the one that is meant. Without it a rental of this app means itself, and
+        any other group is the one of the project in the settings."""
         rid = SALAD.parse(rid)
-        rec = self._record(rid)
-        if rec and not rec["ours"]:
+        name, rec, group = SALAD.name(rid), self._record(rid), None
+        if rec is None or (mark(rec["place"]) != project if project else not rec["ours"]):
             try:
                 api = self._api()
-                if tuple(rec["place"]) != api.place and api.group(SALAD.name(rid)):
-                    if rec["state"] not in ENDED or self._noted(rec):
-                        _refuse(
-                            f"Two projects have a group named {rec['label']}, and the other one is still being stopped. "
-                            f"Stop this one in {PORTAL}.",
-                            "refused",
-                        )
-                    rec = None
+                if project and mark(api.place) != project:
+                    _refuse(
+                        f"{name} is in another project than the one in Settings. Look at the machines again, or stop it in {PORTAL}.",
+                        "refused",
+                    )
+                if rec is None or tuple(rec["place"]) != api.place:
+                    group = api.group(name)
             except rulz_salad.Unknown:
-                pass
+                if rec is None or project:
+                    raise MarketError(f"SaladCloud has no group {name} (any more).", "gone", True) from None
             except SaladError as e:
                 raise MarketError(str(e), "network") from None
+            if rec and group is not None:
+                if self._needed(rec):
+                    _refuse(TWO.format(name=name), "refused")
+                rec = None
         if rec is None:
-            try:
-                api = self._api()
-                group = api.group(SALAD.name(rid))
-            except rulz_salad.Unknown:
-                raise MarketError(f"SaladCloud has no group {SALAD.name(rid)} (any more).", "gone", True) from None
-            except SaladError as e:
-                raise MarketError(str(e), "network") from None
             rec = {
                 **self._blank(rid, api, api.time()),
                 "want": "stop",
@@ -658,33 +761,39 @@ class SaladMarket:
                 raise MarketError(str(e), "network") from None
         return rec
 
-    def stop(self, rid) -> dict:
+    def stop(self, rid, project: str | None = None) -> dict:
         """Stop a group. Its disk goes with that. Returns after the first try: tick() asks again until SaladCloud shows no
-        machine."""
-        return self._end_it(rid, "stop")
+        machine. `project`: as instances() says it, for a group that was chosen there."""
+        return self._end_it(rid, "stop", project)
 
-    def destroy(self, rid) -> dict:
+    def destroy(self, rid, project: str | None = None) -> dict:
         """Stop a group and, once no machine is left, remove it: it holds nothing, but counts toward the account's quota."""
-        return self._end_it(rid, "gone")
+        return self._end_it(rid, "gone", project)
 
-    def _end_it(self, rid, want: str) -> dict:
+    def _end_it(self, rid, want: str, project: str | None) -> dict:
         rec = {"id": SALAD.parse(rid)}
         try:
-            rec = self._known(rid)
+            rec = self._known(rid, project)
             self._want(rec, want)
         except (OSError, MarketError) as e:
-            if getattr(e, "kind", "state") != "state":
+            kind = getattr(e, "kind", "state")
+            if kind not in ("state", "lost"):
                 raise
-            known, sent, name = "want" in rec, False, SALAD.name(rec["id"])
+            known, sent, name = "want" in rec and kind == "state", False, SALAD.name(rec["id"])
+            if "place" not in rec:  # (the record as it was read last, or the project in the settings)
+                rec = dict(self._read_last(rec["id"], project) or rec)
             with contextlib.suppress(SaladError):
-                rec = rec if known else {**rec, "place": list(self._api().place)}
-            if "place" in rec:
-                self._wanted.add(self._click(rec, want))
-                for note in self._notes(rec, want):
+                if "place" not in rec and project in (None, mark(self._api().place)):
+                    rec["place"] = list(self._api().place)
+            if kind == "state" and ("place" in rec or project):
+                click = rec if "place" in rec else {**rec, "project": project}
+                self._wanted.add(self._click(click, want))
+                for note in self._notes(click, want):
                     with contextlib.suppress(OSError):
                         note.touch()
-            with contextlib.suppress(SaladError):
-                sent = self._send_stop(self._api(rec.get("place")), rec, zero=True)
+            if "place" in rec:  # (else nobody knows which project is meant)
+                with contextlib.suppress(SaladError):
+                    sent = self._send_stop(self._api(rec["place"]), rec, zero=True)
             if sent:
                 text = f"SaladCloud took the stop, but it could not be saved on this PC ({e}). Check in {PORTAL} that {name} "
                 text += "is stopped" + (", or leave the app open until it is." if known else ".")
@@ -694,6 +803,24 @@ class SaladMarket:
             raise MarketError(text, "state") from None
         self._act_now(rec["id"])
         return {"id": rec["id"], "ok": True, "requested_at": self.now()}
+
+    def _read_last(self, rid: str, project: str | None) -> dict | None:
+        """The record as it was read last. Without a project: only a rental of this app, as in _known."""
+        rows = (r for r in self._last if r["id"] == rid)
+        return next((r for r in rows if (mark(r["place"]) == project if project else r["ours"])), None)
+
+    def foreign(self, rid, project: str) -> bool:
+        """Whether SaladCloud shows a group without this app's image, and no record says that the app made it: for a stop while
+        the records cannot be read. False when nobody can tell."""
+        rid = SALAD.parse(rid)
+        if self._read_last(rid, project):
+            return False
+        try:
+            api = self._api()
+            image = str(dict_of(api.group(SALAD.name(rid)).get("container")).get("image"))
+            return mark(api.place) == project and OWN_IMAGE not in image
+        except SaladError:
+            return False
 
     def _want(self, rec: dict, want: str) -> None:
         """Put a click on record: stop, or stop and remove."""
@@ -783,13 +910,22 @@ class SaladMarket:
             with contextlib.suppress(SaladError):
                 self._send_stop(self._api(rec["place"]), rec)
 
-    def _due(self, rec: dict) -> bool:
+    def _rests(self, rec: dict) -> bool:
+        return rec["state"] == "stopped" and rec["want"] != "gone" and not self._noted(rec)
+
+    def _needed(self, rec: dict) -> bool:
+        """Whether a rental still needs this app: until its machine is gone, its group is removed when that was asked for, and one
+        last look came later than SETTLE, however long the app was closed in between. A click that is not saved yet needs it too,
+        also for one that was left alone."""
         if rec["state"] == "gone":
-            return False
-        if rec["state"] != "stopped" or rec["want"] == "gone" or self._noted(rec):
-            return True
-        # (the last look comes later than SETTLE, however long the app was closed in between)
-        return (rec["seen"] or 0) < rec["stopped_at"] + SETTLE and abs(self.now() - self._tried.get(rec["id"], 0)) >= 60
+            return bool(self._noted(rec))
+        return not self._rests(rec) or (rec["seen"] or 0) < rec["stopped_at"] + SETTLE
+
+    def needed(self) -> bool:
+        return any(self._needed(r) for r in self.rentals())
+
+    def _due(self, rec: dict) -> bool:
+        return self._needed(rec) and (not self._rests(rec) or abs(self.now() - self._tried.get(rec["id"], 0)) >= 60)
 
     def _advance(self, rid: str) -> None:
         rec = self._record(rid)
@@ -808,7 +944,9 @@ class SaladMarket:
                 self._run(api, rec, look, api.time())
             if rec["want"] != "run":
                 self._finish(api, rec, look, api.time())
-        except (OSError, MarketError):  # the record cannot be saved: end it without
+        except (OSError, MarketError) as e:  # the record cannot be saved: end it without
+            if getattr(e, "kind", "") == "lost" and (not rec["starts"] or rec["state"] in ENDED):
+                return  # (its order was refused at this moment, or it had ended: nothing is left to look after)
             if rec["starts"] and rec["state"] not in ENDED and (rec["want"] != "run" or self._left(rec) <= 0):
                 self._send_stop(api, rec, zero=True)
             raise
@@ -1246,6 +1384,7 @@ class SaladMarket:
                             _row(
                                 rec["id"],
                                 rec,
+                                place,
                                 actual_status="",
                                 status="unknown",
                                 status_msg=str(e),
@@ -1270,11 +1409,11 @@ class SaladMarket:
                     raise SaladError("SaladCloud's answers do not agree.") from None
                 continue
             rec = records.get(f"{SALAD.PREFIX}{name}")
-            out.append(self._shown(group, rows, classes, rec if rec and tuple(rec["place"]) == tuple(place) else None))
+            out.append(self._shown(group, rows, classes, rec if rec and tuple(rec["place"]) == tuple(place) else None, place))
         return out
 
     @staticmethod
-    def _shown(group: dict, rows: list[dict], classes: list[dict], rec: dict | None) -> dict:
+    def _shown(group: dict, rows: list[dict], classes: list[dict], rec: dict | None, place) -> dict:
         look, (gpu, price) = Look("seen", group, rows), price_of(group, classes)
         price = price or (rec or {}).get("rate") or 0.0
         still = bool(rec and rec["open"])  # (on its way, or its stop is not proven yet: it does not rest)
@@ -1289,6 +1428,7 @@ class SaladMarket:
         return _row(
             f"{SALAD.PREFIX}{group.get('name')}",
             rec,
+            place,
             status=actual,
             actual_status=actual,
             intended_status="running" if coming else "stopped",
@@ -1305,8 +1445,8 @@ class SaladMarket:
         )
 
 
-def _row(rid: str, rec: dict | None, **known) -> dict:
-    """One group in the shape of rulz_market.parse_instance, and `ours`."""
+def _row(rid: str, rec: dict | None, place, **known) -> dict:
+    """One group in the shape of rulz_market.parse_instance, with `ours`, and `project`: see mark()."""
     rec = rec or {}
     row = {"id": SALAD.parse(rid), "label": SALAD.name(rid), "status": "", "actual_status": "", "status_msg": ""}
     row.update(
@@ -1314,6 +1454,6 @@ def _row(rid: str, rec: dict | None, **known) -> dict:
     )
     row.update(dph_total=0.0, storage_per_hour=0.0, disk_gb=0.0, billing=bool(rec.get("on")), per_hour=0.0, image="")
     row.update(started=rec.get("since"), geolocation="", min_bid=None, ssh_host="", ssh_port=None, public_ip="")
-    row.update(machine_id=None, host_id=None, ours=bool(rec.get("ours")))
+    row.update(machine_id=None, host_id=None, ours=bool(rec.get("ours")), project=mark(place))
     row.update(known)
-    return {**row, "is_rulz": row["ours"] or "/rulz-trainer-salad:" in row["image"]}
+    return {**row, "is_rulz": row["ours"] or OWN_IMAGE in row["image"]}

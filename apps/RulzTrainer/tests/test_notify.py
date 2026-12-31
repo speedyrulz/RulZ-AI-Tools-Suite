@@ -111,6 +111,16 @@ def test_the_automatic_test_messages():
         "Run a finished at step 5. Not tested: a race is not tested"
 
 
+def test_an_alert_about_a_send_says_what_is_wrong():
+    event = {"kind": "send_alert", "source": "fleet", "instance": "salad:rulz-trainer-1"}
+    text = r"rulz-trainer-1 MAY STILL BE BILLING (C:\me\rentals.json). Stop it now."
+    assert N.message({**event, "error": text}) == ("Send needs you", "rulz-trainer-1 MAY STILL BE BILLING (rentals.json). Stop it now.")
+    assert N.message({**event, "instance": 7, "error": "Instance 7 still bills."})[1] == "Instance 7 still bills."
+    assert "fleet_send_alert" in N.DEFAULT_EVENTS
+    assert N.message({"kind": "run_done", "source": "fleet", "job": "a", "instance": "salad:rulz-trainer-1"})[1] == \
+        "Run a on rulz-trainer-1 (SaladCloud) finished"
+
+
 def test_messages_hold_no_paths():
     ev = {"kind": "watch", "source": "fleet", "instance": 5,
           "message": r"loss high in C:\coding\RulZ\output\job1\train.log and /workspace/out/job1/x.log",

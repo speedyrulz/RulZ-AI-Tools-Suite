@@ -164,6 +164,15 @@ class SaladSends(SendManager):
 
     # -------- what the user asks for
 
+    def preview(self, config: dict, root, gpus: int = 1, links: dict | None = None, drive: bool = True):
+        """A run whose files Windows cannot store under its name is not sent: they would be lost with the machine."""
+        plan = super().preview(config, root, gpus, links, drive)
+        job = str(config.get("job_name") or "")
+        if set(job) & set('<>:"|?*') or job and not remote.windows_safe_part(job):
+            reason = "Windows cannot store files under this name, so its files could not come to your PC. Rename the run"
+            plan.blockers.append({"key": "job_name", "path": job, "reason": reason})
+        return plan
+
     def create(self, job: str, config: dict, root, *, rent: dict | None = None, instance=None, **kwargs) -> dict:
         """Save a send, order its machine (rent: {"offer": the order, as SaladMarket.rent takes it}) and begin."""
         if instance is not None or set(rent or {}) != {"offer"} or set(kwargs) - {"choices", "press", "links"}:
@@ -195,14 +204,15 @@ class SaladSends(SendManager):
 
     # -------- the loop
 
-    def step(self) -> bool:
+    def step(self, money: bool = True) -> bool:
+        """`money` False: the caller has a loop of its own for money()."""
         if not self.hold():
             return False
         if self.now() < self._stepped_at - 60:  # (this PC's clock was set back: no time that was kept in mind is right any more)
             self._forget()
             self._money_at = -1e18
         self._stepped_at = self.now()
-        if self.now() - self._money_at >= MONEY_EVERY:
+        if money and self.now() - self._money_at >= MONEY_EVERY:
             self._money_at = self.now()
             self.money()
         self.tick()
@@ -264,17 +274,16 @@ class SaladSends(SendManager):
             read()
         except (MarketError, SendError, OSError) as e:
             if row is None:
-                row = self._unread[trouble] = {"spent": self._spent_in(kept), "at": now, "said": False, "saved": 0.0}
+                row = self._unread[trouble] = {"spent": self._spent_in(kept), "at": now, "said": False}
             row["spent"] += min(max(0.0, now - row["at"]), COUNTED)
             row["at"] = now
             if not row["said"] and row["spent"] >= UNREADABLE:
                 row["said"] = self._tell(f"{trouble}: {getattr(e, 'message', None) or e} {still}")
-            if kept and row["spent"] - row["saved"] >= UNREADABLE:
+            if kept:
                 with suppress(OSError):
                     kept.write_text(json.dumps({"spent": row["spent"]}), encoding="utf-8")
-                    row["saved"] = row["spent"]
             raise
-        self._unread[trouble] = {"spent": 0.0, "at": now, "said": False, "saved": 0.0}
+        self._unread[trouble] = {"spent": 0.0, "at": now, "said": False}
         if kept:
             with suppress(OSError):
                 kept.unlink(missing_ok=True)
@@ -379,9 +388,12 @@ class SaladSends(SendManager):
         if iid is None:
             return ""
         try:
-            ending = (self._rental(iid) or {"want": "run"})["want"] != "run"
+            rental = self._rental(iid) or {"want": "run", "state": ""}
         except (MarketError, OSError):
-            ending = False
+            rental = {"want": "run", "state": ""}
+        if rental["state"] == "gone":  # (removed, or left alone: the user said so)
+            return ""
+        ending = rental["want"] != "run"
         ended = self._end(iid)
         if not ended:
             return "Its machine could not be stopped yet, and the app keeps trying."

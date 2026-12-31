@@ -1277,6 +1277,24 @@ def test_stop_reaches_the_instance_that_runs_the_job(world):
         world.fleet.stop_run("nothing")
 
 
+def test_stop_on_an_instance_is_for_the_job_there_also_when_its_name_is_another_instances_id(world):
+    world.machines["1"].run("2")
+    world.machines["2"].run("b")
+    world.tick()
+    assert world.fleet.stop_run("2", instance=1)["instance"] == 1
+    assert world.machines["1"].calls[-1] == ("stop", "--job", "2")
+    assert not [c for c in world.machines["2"].calls if c[0] == "stop"]
+
+
+def test_stop_on_an_instance_reaches_a_job_with_brackets_in_its_name(world):
+    """Elsewhere a job name is a pattern, and this one does not match itself."""
+    world.machines["1"].run("style [v2]")
+    world.tick()
+    assert world.fleet.stop_run("style [v2]", instance=1)["instance"] == 1
+    assert world.machines["1"].calls[-1] == ("stop", "--job", "style [v2]")
+    assert world.fleet.runs()[0]["stopped_by_user"] is True
+
+
 def test_save_now_reaches_the_instance_that_runs_the_job(world):
     world.machines["2"].run("b")
     world.tick()

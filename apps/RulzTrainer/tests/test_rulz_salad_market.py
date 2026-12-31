@@ -45,6 +45,8 @@ class Cloud:
         self.t, self.ahead, self.prepare, self.download = 1_800_000_000.0, ahead, prepare, download
         self.groups, self.used, self.calls, self.bill, self.nodes = {}, set(), [], 0.0, 0
         self.prices = {G3090: "0.20", G4090: "0.34"}
+        self.classes = {}  # {GPU class: other fields of it}
+        self.free = {"available_gpu_high": 12, "available_gpu_batch": 40}
         self.quota = (10, 0)
         self.trouble = []  # [(method, end of the path, "before" | "after" | an HTTP code)]: each hits one call
         self.off = False  # no network
@@ -148,6 +150,7 @@ class Cloud:
                         "id": i,
                         "name": n,
                         "max_ram": 61440,
+                        **self.classes.get(i, {}),
                         "prices": [
                             {"priority": p, "price": self.prices[i] if p == "high" else "0.05"}
                             for p in ("high", "batch")
@@ -156,6 +159,10 @@ class Cloud:
                     for i, n in ((G3090, "RTX 3090 (24 GB)"), (G4090, "RTX 4090 (24 GB)"))
                 ]
             }
+        if path == "/organizations/org/availability/sce-gpu-availability":
+            assert method == "POST" and all(g in self.prices for g in body["gpu_classes"])
+            self.asked = body
+            return self.free
         if path == "/organizations/org/quotas":
             return {
                 "container_groups_quotas": {
@@ -343,6 +350,102 @@ def test_a_bad_order_creates_nothing(cloud, home, change, said):
         m.rent({**SPEC, **change})
     assert e.value.definite and said.lower() in e.value.message.lower()
     assert not cloud.groups and m.rentals() == [] and "POST containers" not in cloud.calls
+
+
+@pytest.mark.parametrize(
+    ("name", "more", "trains"),
+    [
+        ("RTX 3090 (24 GB)", {}, True),
+        ("RTX 5090 (32 GB)", {"gpu_count": 1}, True),
+        ("H100 SXM (80 GB)", {"gpu_count": None}, True),
+        ("RTX A5000 (24 GB)", {}, True),
+        ("RTX 4090 (24 GB) x2", {"gpu_count": 2}, False),
+        ("RX 7900 XTX (24 GB)", {}, False),
+        ("AMD Radeon 9070 XT (16 GB)", {}, False),
+        ("Instinct MI300X (192 GB)", {}, False),
+        ("Arc B580 (12 GB)", {}, False),
+        ("", {}, False),
+    ],
+)
+def test_only_single_nvidia_cards_are_offered_and_ordered(cloud, home, name, more, trains):
+    cloud.classes[G4090] = {"name": name, **more}
+    m = market(cloud, home)
+    assert [g["id"] for g in m.gpus()] == [G3090] + [G4090] * trains
+    if not trains:
+        with pytest.raises(rm.MarketError, match="GPU") as e:
+            m.rent({**SPEC, "gpus": [G3090, G4090], "price": 1.0})
+        assert e.value.definite and not cloud.groups
+
+
+def test_a_gpu_says_what_it_has_costs_and_allows(cloud, home):
+    cloud.classes[G3090] = {
+        "gpu_class_type": "community",
+        "is_high_demand": True,
+        "min_vcpu": 2,
+        "max_vcpu": 8,
+        "min_ram": 8192,
+        "max_ram": 32000,
+        "min_storage": 0,
+        "max_storage": 100 * sm.GB,
+    }
+    gpu = market(cloud, home).gpus()[0]
+    assert gpu == {
+        "id": G3090,
+        "name": "RTX 3090 (24 GB)",
+        "vram_gb": 24,
+        "type": "community",
+        "high_demand": True,
+        "prices": {"high": 0.20, "batch": 0.05},
+        "limits": {"cpu": [2, 8], "ram_gb": [8, 31], "disk_gb": [20, 100]},
+    }
+    cloud.prices[G4090] = "free"
+    cloud.classes[G4090] = {"max_ram": None, "gpu_class_type": 5, "is_high_demand": None}
+    other = market(cloud, home).gpus()[1]
+    assert (other["type"], other["high_demand"], other["prices"]) == ("", False, {"batch": 0.05})
+    assert other["limits"] == {"cpu": [1, 16], "ram_gb": [4, 60], "disk_gb": [20, 250]}
+
+
+def test_an_order_stays_within_what_every_chosen_gpu_allows(cloud, home):
+    cloud.classes[G3090] = {"max_vcpu": 8, "min_ram": 26 * 1024, "max_storage": 100 * sm.GB}
+    cloud.classes[G4090] = {"min_vcpu": 6}
+    m, both = market(cloud, home), {**SPEC, "gpus": [G3090, G4090], "price": 0.34}
+    for change, said in (({"cpu": 9}, "6 to 8"), ({"ram_gb": 25}, "26 to 60"), ({"disk_gb": 101}, "20 to 100")):
+        with pytest.raises(rm.MarketError, match=said):
+            m.rent({**both, **change})
+    assert m.rent(both)["spec"] == {
+        "gpus": [G3090, G4090],
+        "priority": "high",
+        "cpu": 6,
+        "ram_gb": 26,
+        "disk_gb": 50,
+        "countries": [],
+    }
+    cloud.classes[G4090]["min_vcpu"] = 10
+    with pytest.raises(rm.MarketError, match="do not go together"):
+        m.rent(both)
+
+
+def test_how_many_machines_are_free_is_asked_for_that_order(cloud, home):
+    m = market(cloud, home)
+    assert m.free({**SPEC, "countries": ["US"], "cpu": 8, "disk_gb": 60}) == {"high": 12, "batch": 40}
+    assert cloud.asked == {
+        "gpu_classes": [G3090],
+        "country_codes": ["us"],
+        "cpu": 8,
+        "memory": 24 * 1024,
+        "storage_amount": 60 * sm.GB,
+    }
+    m.free(SPEC)
+    assert "country_codes" not in cloud.asked and not cloud.groups
+    cloud.free = {"available_gpu_high": "many", "available_gpu_low": 0, "on_call_gpu": 3}
+    assert m.free(SPEC) == {"low": 0}
+
+
+def test_an_unknown_number_of_free_machines_is_an_error_without_the_key(cloud, home):
+    cloud.trouble.append(("POST", "sce-gpu-availability", 429))
+    with pytest.raises(rm.MarketError) as e:
+        market(cloud, home).free(SPEC)
+    assert KEY not in e.value.message and e.value.kind == "rate"
 
 
 def test_a_full_quota_says_what_to_do(cloud, home):
@@ -1088,12 +1191,54 @@ def test_a_project_that_cannot_be_read_any_more_can_be_forgotten(cloud, home):
     assert not group(cloud)["rows"] and rental(m)["state"] == "stopped"
 
 
+def test_a_stop_of_a_machine_that_was_left_alone_is_tried_again(cloud, home, monkeypatch):
+    m = running(cloud, home)
+    rid = rental(m)["id"]
+    cloud.off = True
+    go(cloud, m, 900)
+    m.forget(rid)
+    cloud.off = False
+    cloud.trouble = [("POST", "/stop", 500), ("PATCH", "", 500)]
+    save = sm._save_json
+    monkeypatch.setattr(sm, "_save_json", full)
+    with pytest.raises(rm.MarketError, match="keeps trying"):
+        m.stop(rid)
+    monkeypatch.setattr(sm, "_save_json", save)
+    assert group(cloud)["rows"]
+    go(cloud, m, 300)
+    assert not group(cloud)["rows"]
+
+
+def test_an_order_that_is_refused_during_a_look_is_no_trouble(cloud, home, monkeypatch):
+    """Nothing was ordered, so there is nothing to look after."""
+    m = rented(cloud, home)
+    assert not rental(m)["starts"]
+    empty = {**json.loads(m.path.read_text(encoding="utf-8")), "rentals": []}
+    clicked_meanwhile(m, monkeypatch, "_count", lambda: m.path.write_text(json.dumps(empty), encoding="utf-8"))
+    assert m.tick() == [] and m.rentals() == []
+
+
 def test_a_short_failure_is_no_reason_to_forget(cloud, home):
     m = running(cloud, home)
     cloud.off = True
     go(cloud, m, 30)
     with pytest.raises(rm.MarketError, match="stop"):
         m.forget(rental(m)["id"])
+
+
+def test_a_stop_that_could_not_be_sent_is_made_up_for_once_the_records_can_be_read(cloud, home):
+    """The app was started again since the order, with another project in the settings: it does not know this one."""
+    first = running(cloud, home)
+    rid, kept = rental(first)["id"], first.path.read_text(encoding="utf-8")
+    api = sm.Api(KEY, "org", "new", opener=cloud.open, sleep=cloud.sleep, wall=lambda: cloud.t)
+    m = sm.SaladMarket(home, api=api, now=lambda: cloud.t, sleep=cloud.sleep, public_key=lambda: PUB, image="i")
+    m.path.write_text("{", encoding="utf-8")
+    with pytest.raises(rm.MarketError, match="could not be sent"):
+        m.stop(rid, project=sm.mark(("org", "proj")))
+    assert group(cloud)["rows"]
+    m.path.write_text(kept, encoding="utf-8")
+    go(cloud, m, 300)
+    assert not group(cloud)["rows"]
 
 
 def test_a_short_failure_in_another_project_is_a_failed_list(cloud, home):
@@ -1235,6 +1380,16 @@ def test_settings_that_were_emptied_are_an_alert(cloud, home, monkeypatch):
             call()
 
 
+def test_a_machine_is_reached_without_the_names_in_the_settings(cloud, home, monkeypatch):
+    """Its record has them. Only the key is needed."""
+    m = running(cloud, home)
+    monkeypatch.setenv("SALAD_API_KEY", KEY)
+    for name in sm.rulz_salad.VARIABLES[1:]:
+        monkeypatch.delenv(name, raising=False)
+    api = sm.SaladMarket(home).api_of(rental(m)["id"])
+    assert api.key == KEY and list(api.place) == rental(m)["place"]
+
+
 def test_another_project_in_the_settings_does_not_lose_a_machine(cloud, home):
     m = running(cloud, home)
     other = sm.SaladMarket(
@@ -1333,6 +1488,171 @@ def test_a_stop_that_could_not_be_saved_stays_with_its_project(home, monkeypatch
     clouds["proj"].stops_work = True
     look(second, 1200)
     assert not old["rows"] and not clouds["proj"].groups and new["rows"]
+
+
+def ended_rental(clouds, first, look):
+    """A rental of this app in the first project that is over, while the other project runs a group of its name."""
+    first.stop("salad:mine")
+    look(first, 1200)
+    rec = first._record("salad:mine")
+    first._put(rec, ours=True)
+    assert not group(clouds["proj"])["rows"] and group(clouds["new"])["rows"]
+
+
+@pytest.mark.parametrize("again", [False, True])
+def test_a_stop_reaches_the_project_that_is_meant_also_beside_an_ended_rental(home, again):
+    clouds, app, look = two_projects(home)
+    ended_rental(clouds, app("proj"), look)
+    if again:  # (somebody started the first one again in the Portal)
+        clouds["proj"].begin(group(clouds["proj"]))
+        clouds["proj"].sleep(300)
+    second = app("new")
+    (row,) = second.instances()
+    assert row["billing"] and row["project"] == sm.mark(("org", "new")) != sm.mark(("org", "proj"))
+    second.stop("salad:mine", project=row["project"])
+    look(second)
+    assert not group(clouds["new"])["rows"] and rental(second)["place"] == ["org", "new"]
+    assert bool(group(clouds["proj"])["rows"]) is again
+
+
+def test_a_stop_of_a_rental_means_its_own_project(home):
+    """The settings name another project by now, with a group of its name."""
+    clouds, app, look = two_projects(home)
+    first = app("proj")
+    ended_rental(clouds, first, look)
+    first._put(first._record("salad:mine"), state="running", want="run")
+    clouds["proj"].begin(group(clouds["proj"]))
+    second = app("new")
+    with pytest.raises(rm.MarketError, match="Two projects") as e:
+        second.stop("salad:mine", project=sm.mark(("org", "new")))
+    assert e.value.definite and group(clouds["new"])["rows"] and group(clouds["proj"])["rows"]
+    second.destroy("salad:mine", project=sm.mark(("org", "proj")))
+    look(second)
+    assert "mine" not in clouds["proj"].groups and group(clouds["new"])["rows"]
+
+
+def test_a_stop_for_a_project_that_nobody_knows_is_refused(home):
+    clouds, app, look = two_projects(home)
+    ended_rental(clouds, app("proj"), look)
+    for name in ("mine", "other"):
+        with pytest.raises(rm.MarketError, match="another project") as e:
+            app("new").stop(f"salad:{name}", project=sm.mark(("org", "third")))
+        assert e.value.definite
+    assert group(clouds["new"])["rows"]
+
+
+def test_a_stop_of_a_group_that_was_removed_since_reaches_no_other_of_its_name(home):
+    clouds, app, look = two_projects(home)
+    ended_rental(clouds, app("proj"), look)
+    clouds["proj"].begin(group(clouds["proj"]))
+    clouds["proj"].sleep(300)
+    clouds["new"].groups.clear()
+    with pytest.raises(rm.MarketError, match="any more") as e:
+        app("new").stop("salad:mine", project=sm.mark(("org", "new")))
+    assert e.value.kind == "gone" and group(clouds["proj"])["rows"]
+
+
+def clicked_meanwhile(m, monkeypatch, name, click):
+    """Another click comes just before the first call of this step."""
+    step = getattr(m, name)
+
+    def late(*args, **kwargs):
+        monkeypatch.setattr(m, name, step)
+        click()
+        return step(*args, **kwargs)
+
+    monkeypatch.setattr(m, name, late)
+
+
+def both_running(home):
+    """An ended rental that somebody started again in the Portal, and a group of its name in the project of the settings."""
+    clouds, app, look = two_projects(home)
+    ended_rental(clouds, app("proj"), look)
+    clouds["proj"].begin(group(clouds["proj"]))
+    clouds["proj"].sleep(300)
+    return clouds, app("new"), look, sm.mark(("org", "proj")), sm.mark(("org", "new"))
+
+
+def test_two_stops_at_the_same_moment_each_reach_their_own_project(home, monkeypatch):
+    clouds, m, look, old, new = both_running(home)
+    clicked_meanwhile(m, monkeypatch, "_want", lambda: m.stop("salad:mine", project=new))
+    with pytest.raises(rm.MarketError, match="took the stop") as e:  # (nobody looks after it now, and that is said)
+        m.destroy("salad:mine", project=old)
+    assert "leave the app open" not in e.value.message
+    look(m)
+    assert not group(clouds["proj"])["rows"] and not group(clouds["new"])["rows"]
+    assert rental(m)["place"] == ["org", "new"] and rental(m)["want"] == "stop"  # (it is not the app's: not removed)
+
+
+def test_a_stop_that_is_saved_meanwhile_keeps_its_record(home, monkeypatch):
+    clouds, m, look, old, new = both_running(home)
+    clouds["proj"].stops_work = clouds["proj"].scales = False
+    clicked_meanwhile(m, monkeypatch, "_add", lambda: m.stop("salad:mine", project=old))
+    with pytest.raises(rm.MarketError, match="Two projects") as e:
+        m.stop("salad:mine", project=new)
+    assert e.value.definite and group(clouds["new"])["rows"]
+    assert rental(m)["place"] == ["org", "proj"] and rental(m)["state"] == "stopping"
+
+
+def test_two_stops_of_one_group_at_the_same_moment_are_one(home, monkeypatch):
+    clouds, app, look = two_projects(home)
+    m = app("new")
+    clicked_meanwhile(m, monkeypatch, "_add", lambda: m.destroy("salad:mine"))
+    m.stop("salad:mine")
+    assert rental(m)["want"] == "gone" and rental(m)["state"] == "stopping"
+
+
+def test_a_stop_without_a_readable_record_goes_to_the_project_that_was_read_before(home):
+    """The settings name another project since the order, with a group of its name."""
+    clouds, m, look, old, new = both_running(home)
+    m.rentals()
+    m.path.write_text("{", encoding="utf-8")
+    with pytest.raises(rm.MarketError, match="took the stop"):
+        m.destroy("salad:mine")
+    assert not group(clouds["proj"])["rows"] and group(clouds["new"])["rows"]
+    clouds["proj"].begin(group(clouds["proj"]))
+    with pytest.raises(rm.MarketError, match="took the stop"):
+        m.stop("salad:mine", project=old)
+    assert not group(clouds["proj"])["rows"] and group(clouds["new"])["rows"]
+    with pytest.raises(rm.MarketError, match="took the stop"):
+        m.stop("salad:mine", project=new)
+    assert not group(clouds["new"])["rows"]
+
+
+def test_a_machine_that_may_still_show_up_again_keeps_its_record(home):
+    """Until its last look: with a record of the other project's group in its place, nobody would end it."""
+    clouds, app, look = two_projects(home)
+    first = app("proj")
+    first.stop("salad:mine")
+    look(first, 300)
+    assert rental(first)["state"] == "stopped"
+    with pytest.raises(rm.MarketError, match="Two projects"):
+        app("new").stop("salad:mine", project=sm.mark(("org", "new")))
+    clouds["proj"].begin(group(clouds["proj"]))
+    look(first)
+    assert not group(clouds["proj"])["rows"] and rental(first)["place"] == ["org", "proj"]
+
+
+def test_a_stop_that_means_the_settings_project_does_so_also_when_it_cannot_be_saved(home, monkeypatch):
+    clouds, m, look, old, new = both_running(home)
+    m._put(m._record("salad:mine"), ours=False)
+    monkeypatch.setattr(sm, "_save_json", full)
+    with pytest.raises(rm.MarketError, match="took the stop"):
+        m.stop("salad:mine")
+    assert group(clouds["proj"])["rows"] and not group(clouds["new"])["rows"]
+
+
+def test_a_stop_that_cannot_be_looked_up_goes_only_to_the_project_that_is_meant(home, monkeypatch):
+    clouds, app, look = two_projects(home)
+    second = app("new")
+    second.path.parent.mkdir(parents=True, exist_ok=True)
+    second.path.write_text("{", encoding="utf-8")
+    with pytest.raises(rm.MarketError, match="could not be sent"):
+        second.stop("salad:mine", project=sm.mark(("org", "proj")))
+    assert group(clouds["new"])["rows"] and group(clouds["proj"])["rows"]
+    with pytest.raises(rm.MarketError, match="took the stop"):
+        second.stop("salad:mine", project=sm.mark(("org", "new")))
+    assert not group(clouds["new"])["rows"] and group(clouds["proj"])["rows"]
 
 
 def test_two_groups_of_one_name_are_one_row(home):
