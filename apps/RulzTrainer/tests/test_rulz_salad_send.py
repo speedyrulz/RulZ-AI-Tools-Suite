@@ -44,7 +44,16 @@ class Box(ts.Machine):
         self.world, self.name, self.node, self.cut = world, name, node, False
         super().__init__(f"salad:{name}")
         self.out, self.boot = {}, {"state": "ready", "ssh": "ok", "problems": []}
-        self.proofs, self.unreadable = 0, []
+        self.proofs, self.unreadable, self.begun = 0, [], []
+
+    def run(self, name):
+        super().run(name)
+        self.begun.append({"job": name, "started": self.world.cloud.t})
+
+    def snapshot(self):
+        snap = super().snapshot()
+        snap["queue"]["recent"] = [dict(line) for line in reversed(self.begun)]  # (as the machine's own queue has them)
+        return {**snap, "now": self.world.cloud.t}
 
     @property
     def down(self):
@@ -998,6 +1007,148 @@ def test_a_machine_that_fails_right_before_the_run_is_not_paid_for_ever(w, wrong
     assert not w.fleet.read()["queue"]["waiting"]
 
 
+def answer_lost(w):
+    """The run begins there, and the connection is gone before this PC has the answer. Gives the machine, and puts what the
+    Fleet had noted at that moment into its `noted`."""
+    box, real = w.m, w.m.answer
+
+    def answer(args, config):
+        done = real(args, config)
+        if args[0] != "start" or "--dry-run" in args:
+            return done
+        box.cut, box.answer = True, real
+        with w.fleet.lock:  # (this is the Fleet's worker: its loop may still be writing that down)
+            box.noted = (w.home / "fleet" / "state.json").read_bytes()
+        return 255, b"", b""
+
+    box.answer = answer
+    return box
+
+
+@pytest.mark.parametrize("then", ["", "restart", "dies"])
+def test_a_run_whose_start_was_never_answered_is_not_ended_by_silence(w, then):
+    """Nobody here ever saw it, but it may be there: the Fleet asks the machine before it sends the run again."""
+    sid = w.send()
+    w.until(lambda: w.boxes)
+    box = answer_lost(w)
+    w.until(lambda: box.cut, errors=True)
+    if then == "restart":
+        w.pass_time(900, errors=True)
+        w.restart()
+    if then == "dies":  # (this PC loses its power before the Fleet can note that no answer came)
+        (w.home / "fleet" / "state.json").write_bytes(box.noted)
+        w.restart()
+    assert not w.fleet.runs() and w.step_of(sid) == "queue"
+    w.pass_time(3 * HOUR, every=60, errors=True)
+    assert not w.over(sid) and tm.group(w.cloud)["rows"] and box.running
+    assert "The run may go on there" in alerts(w)[-1] and "$5.00" in alerts(w)[-1]
+    box.cut = False
+    w.until(lambda: w.view(sid)["state"] == "running", errors=True)
+    w.finish_runs()
+    assert w.run_out(sid, errors=True)["state"] == "done" and w.here("t1/extra.bin").exists() and w.cleared()
+    assert sum(c[0] == "start" and "--dry-run" not in c for c in box.calls) == 1
+
+
+@pytest.mark.parametrize("trouble", ["disk", "fleet"])
+def test_a_start_without_an_answer_is_not_ended_by_trouble_on_this_pc(w, monkeypatch, trouble):
+    """Its disk is full, or the Fleet's file cannot be read, so nobody can tell whether the run began."""
+    sid = w.send()
+    w.until(lambda: w.boxes)
+    box = answer_lost(w)
+    w.until(lambda: box.cut, errors=True)
+    if trouble == "disk":
+        full_disk(w, monkeypatch, [True])
+    else:
+        beat = w.beat
+        for path in (w.home / "fleet").glob("state.json*"):
+            path.write_text("{")
+
+        def quietly():
+            with contextlib.suppress(Refused):
+                beat()
+            w.mgr.step()
+
+        w.beat = quietly
+    w.pass_time(3 * HOUR, every=60, errors=True)
+    assert tm.group(w.cloud)["rows"] and box.running and w.rental()["want"] == "run"
+    assert not w.over(sid)
+    if trouble == "disk":  # (with the Fleet's file an alert cannot be written either: it stands on the send)
+        assert "The run may go on there" in alerts(w)[-1]
+    else:
+        (text,) = [text for text in w.view(sid)["warnings"] if "The run may go on there" in text]
+        assert "$5.00" in text and text.endswith("if you do not want to wait.")
+
+
+def test_a_run_that_was_sent_while_nothing_can_be_saved_is_not_ended_by_silence(w, monkeypatch):
+    """The Fleet knows that the machine took it, and the send could never note that."""
+    sid = w.send()
+    w.until(lambda: w.fleet.read()["queue"]["waiting"])
+    full_disk(w, monkeypatch, [True])
+    w.until(lambda: w.m.running, errors=True)
+    box = w.m
+    box.cut = True
+    w.pass_time(3 * HOUR, every=60, errors=True)
+    assert w.step_of(sid) == "queue" and tm.group(w.cloud)["rows"] and box.running and w.rental()["want"] == "run"
+    assert "The run may go on there" in alerts(w)[-1]
+
+
+def test_a_look_from_before_the_start_is_no_sign_that_the_run_is_over(w):
+    """The Fleet's last look was a moment before it sent the run. Then the machine is silent, and this PC in trouble."""
+    sid = w.send()
+    w.until(lambda: w.fleet.read()["queue"]["waiting"])
+    old = w.fleet.poll(w.mgr._fleet_inst(w.rental()["id"]))
+    w.until(lambda: w.m.running)
+    w.mgr._idle.clear()
+    w.mgr._look = lambda *a, **kw: old
+    s = {**w.mgr._raw(sid), "step": "queue"}
+    w.mgr._unclaimed = w.mgr._run_of = lambda s: None  # (the Fleet has not seen it either)
+    w.mgr._held_up(s)
+    assert sid not in w.mgr._idle
+
+
+def test_a_start_that_never_got_there_is_sent_again(w):
+    sid = w.send()
+    w.until(lambda: w.boxes)
+    box, real = w.m, w.m.answer
+
+    def answer(args, config):
+        if args[0] == "start" and "--dry-run" not in args:
+            box.cut, box.answer = True, real
+        return real(args, config)
+
+    box.answer = answer
+    w.until(lambda: box.cut, errors=True)
+    w.pass_time(2 * HOUR, every=60, errors=True)
+    box.cut = False
+    w.until(lambda: w.view(sid)["state"] == "running", errors=True)
+    assert box.running and not w.over(sid)
+
+
+@pytest.mark.parametrize("ends", [False, True])
+def test_a_run_that_was_seen_is_no_run_that_did_not_start(w, ends):
+    """The Fleet lost its notes about it (another copy of its file), and the machine goes silent for a while."""
+    sid = w.send()
+    w.until(lambda: w.step_of(sid) == "run")
+    w.fleet._list_instances = lambda: (_ for _ in ()).throw(rulz_remote.Unreachable("no"))
+    w.fleet.step = lambda *a, **kw: None
+    with w.fleet.edit() as st:
+        st["queue"]["recent"].clear()
+        for inst in st["instances"].values():
+            inst.pop("pending", None)
+    for rec in w.fleet.runs():
+        w.fleet.run_path(rec["key"]).unlink()
+    assert not w.fleet.runs()
+    w.m.cut = True
+    w.pass_time(2 * HOUR, every=60, errors=True)
+    assert not w.over(sid)
+    w.boxes["i1"].cut = False
+    w.pass_time(300, errors=True)
+    if ends:
+        w.finish_runs()
+        assert w.run_out(sid, errors=True)["state"] == "done" and w.here("t1/extra.bin").exists()
+    assert ends or not w.over(sid) and w.m.running
+
+
 def test_a_sleep_right_after_the_run_was_sent_ends_nothing(w):
     """The run trains for hours before this PC looks again, and at the first look its network is not up yet."""
     sid = w.send()
@@ -1414,6 +1565,39 @@ def test_a_step_that_gets_done_at_the_very_end_of_its_time_is_done(w):
     w.until(lambda: w.view(sid)["state"] == "running")
 
 
+def test_a_step_that_gets_done_while_it_is_given_up_is_done(w, monkeypatch):
+    """The worker is faster than the last look at the step, by a moment."""
+    sid = w.send()
+    w.until(lambda: w.step_of(sid) == "setup")
+    w.mgr.executor = lambda iid, mark, func: None
+    w.until(lambda: w.step_of(sid) == "files")
+    w.pass_time(1200, every=60)
+    seen, real = w.mgr._raw(sid), w.mgr._fail
+    w.mgr._clocks[sid]["spent"] = 8000.0
+
+    def fail(*args, **kwargs):
+        w.mgr._advance(sid, "files", "3 file(s) on the instance")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(w.mgr, "_fail", fail)
+    assert w.mgr._stuck(seen, "work", "nothing moved") is False
+    assert not w.over(sid) and tm.group(w.cloud)["rows"] and w.rental()["want"] == "run"
+    monkeypatch.setattr(w.mgr, "_fail", real)
+    assert w.mgr._stuck(w.mgr._raw(sid), "work", "nothing moved") is False  # (a new step has a new clock)
+
+
+def test_a_step_that_got_done_is_not_given_up_when_nothing_can_be_saved_either(w, monkeypatch):
+    sid = w.training()
+
+    def edit():
+        raise OSError("sends.json is locked")
+
+    monkeypatch.setattr(w.mgr, "_edit", edit)
+    with pytest.raises(OSError):
+        w.mgr._fail(sid, "nothing moved", only=lambda s: s["step"] == "files")
+    assert tm.group(w.cloud)["rows"] and w.rental()["want"] == "run"
+
+
 def test_the_end_of_a_run_that_the_fleet_does_not_see_is_seen(w):
     """The Fleet's loop is dead, or the machine is switched off there: its record stays at "running"."""
     sid = w.training()
@@ -1435,6 +1619,52 @@ def test_only_its_own_send_puts_a_run_on_a_machine(w):
     with pytest.raises(Refused, match="SaladCloud"):
         w.fleet.continue_run(w.fleet.runs()[0]["key"])
     assert not w.fleet.read()["queue"]["waiting"]
+
+
+def test_a_test_that_was_begun_by_hand_during_the_last_comparison_is_not_ended(w):
+    sid = w.training()
+    w.broken = {"t1/extra.bin"}
+    w.finish_runs()
+    w.until(lambda: w.step_of(sid) == "after")
+    w.pass_time(120)
+    w.mgr._clocks[sid]["spent"], w.m.tests = 7300.0, 1
+    assert w.mgr._stuck(w.mgr._raw(sid), "files", "extra.bin is missing") is False
+    w.m.tests = 0
+    w.mgr._clocks[sid] = None
+    w.broken = set()
+    assert w.run_out(sid)["state"] == "done" and w.here("t1/extra.bin").exists()
+
+
+@pytest.mark.parametrize("when", ["failed", "hangs"])
+def test_a_run_that_was_begun_by_hand_during_the_last_comparison_is_not_ended(w, when):
+    """The time for the files is over in the very moment in which somebody uses the machine again."""
+    sid = w.training()
+    w.broken = {"t1/extra.bin"}
+    w.finish_runs()
+    w.until(lambda: w.step_of(sid) == "after")
+    w.pass_time(120)
+    real = w.mgr._prove
+
+    def prove(*args, **kwargs):
+        files = real(*args, **kwargs)
+        w.mgr._prove = real
+        w.m.run("mine")
+        w.fleet.step = lambda *a, **kw: None  # (the Fleet has not looked yet, and nothing of this run is here)
+        w.mgr._clocks[sid]["spent"] = 7300.0
+        return files
+
+    w.mgr._prove = prove
+    if when == "hangs":  # (its worker does not come back)
+        w.mgr.executor = lambda iid, mark, func: (prove(iid, every=True), None)[1]
+    w.until(lambda: w.m.running)
+    w.mgr.executor = lambda iid, mark, func: func()
+    w.pass_time(2 * HOUR, every=60, errors=True)
+    assert not w.over(sid) and w.m.running == "mine"
+    del w.fleet.step
+    assert "something else runs" in w.mgr._raw(sid)["steps"]["after"]["text"]
+    w.broken = set()
+    w.finish_runs()
+    assert w.run_out(sid, errors=True)["state"] == "done" and w.here("mine/extra.bin").exists() and w.cleared()
 
 
 def test_an_entry_of_somebody_else_keeps_no_idle_machine(w):
@@ -1721,6 +1951,19 @@ def test_sends_that_are_unreadable_for_a_while_lose_nothing(w):
     assert w.run_out(sid, errors=True)["state"] == "done" and w.here("t1/extra.bin").exists() and w.cleared()
 
 
+def test_one_long_gap_is_no_two_hours_of_unreadable_sends(w):
+    """The PC slept, and at the first look its file cannot be read for a moment."""
+    sid = w.training()
+    w.finish_runs()
+    back = unreadable_sends(w)
+    w.pass_time(120, errors=True)
+    w.cloud.sleep(3 * HOUR)
+    w.pass_time(300, errors=True)
+    assert tm.group(w.cloud)["rows"]
+    back()
+    assert w.run_out(sid, errors=True)["state"] == "done" and w.here("t1/extra.bin").exists()
+
+
 def test_sends_that_stay_unreadable_keep_no_idle_machine(w):
     w.training()
     unreadable_sends(w)
@@ -1729,6 +1972,45 @@ def test_sends_that_stay_unreadable_keep_no_idle_machine(w):
     w.finish_runs()
     w.pass_time(600, every=60, errors=True)
     assert len(alerts(w)) == 2 and w.cleared()
+
+
+def test_the_two_hours_of_unreadable_sends_go_on_after_a_restart(w):
+    w.training()
+    w.finish_runs()
+    unreadable_sends(w)
+    for _ in range(3):
+        w.pass_time(2400, every=60, errors=True)
+        assert tm.group(w.cloud)["rows"]
+        w.restart()
+    w.pass_time(600, every=60, errors=True)
+    assert w.cleared()
+
+
+def test_time_without_the_app_is_none_of_the_two_hours(w):
+    """The user could not know of it, and neither could the app try again."""
+    sid = w.training()
+    w.finish_runs()
+    back = unreadable_sends(w)
+    w.pass_time(300, every=60, errors=True)
+    w.cloud.sleep(5 * HOUR)
+    w.restart()
+    w.pass_time(1200, every=60, errors=True)
+    assert tm.group(w.cloud)["rows"]
+    back()
+    assert w.run_out(sid, errors=True)["state"] == "done" and w.here("t1/extra.bin").exists()
+
+
+def test_each_time_of_unreadable_sends_has_its_own_two_hours(w):
+    sid = w.training()
+    for _ in range(3):
+        back = unreadable_sends(w)
+        w.pass_time(5400, every=60, errors=True)
+        back()
+        w.pass_time(120, errors=True)
+        w.restart()
+    assert not w.over(sid) and not list(w.home.glob("*unread*"))
+    w.finish_runs()
+    assert w.run_out(sid, errors=True)["state"] == "done"
 
 
 def test_no_time_counts_while_nobody_can_ask_saladcloud(w):
@@ -1746,6 +2028,38 @@ def test_no_time_counts_while_nobody_can_ask_saladcloud(w):
     w.cloud.off = w.boxes["i1"].cut = False
     w.broken = set()
     assert w.run_out(sid, errors=True)["state"] == "done" and w.here("t1/extra.bin").exists() and w.cleared()
+
+
+def test_a_clock_begins_when_it_is_first_looked_at(w):
+    """The last answer of SaladCloud may be from long before (the rentals' file was away, and this PC offline)."""
+    sid = w.training()
+    w.broken = {"t1/extra.bin"}
+    w.finish_runs()
+    w.until(lambda: w.mgr._clock(w.mgr._raw(sid)))
+    stuck, s = w.mgr._clocks[sid], w.mgr._raw(sid)
+    stuck.update(at=None, spent=0.0)
+    w.cloud.sleep(HOUR)
+    w.mgr._count(s)
+    w.market.answered[w.rental()["id"]] = w.cloud.t + 5
+    w.mgr._count(s)
+    assert stuck["spent"] == 5
+
+
+def test_short_times_without_the_rentals_file_do_not_add_up(w):
+    """Each gap is as long as the app could not try anything."""
+    sid = w.training()
+    w.broken = {"t1/extra.bin"}
+    w.finish_runs()
+    w.until(lambda: w.step_of(sid) == "after")
+    w.pass_time(60)
+    spent = w.mgr._clocks[sid]["spent"]
+    for _ in range(4):
+        kept = (w.home / "rentals.json").read_text()
+        (w.home / "rentals.json").write_text("{")
+        w.pass_time(600, every=60, errors=True)
+        (w.home / "rentals.json").write_text(kept)
+        w.pass_time(60, errors=True)
+    assert not w.over(sid) and w.mgr._clocks[sid]["spent"] - spent <= 4 * 60 + 60
 
 
 def test_a_clock_of_this_pc_that_is_set_back_holds_up_no_try(w):
@@ -1931,6 +2245,12 @@ def test_whatever_goes_wrong_nothing_is_left_running_and_done_means_here(tmp_pat
     sid = w.send(dollars=1.0)
     w.beat()
     unreadable, kept = 0, ""
+    if dice.random() < 0.5:  # (the answer of the start is lost, and maybe the machine is silent for long then)
+        w.until(lambda: w.boxes or w.over(sid), errors=True)
+        box, silent = answer_lost(w), dice.choice([0, 0, HOUR, 3 * HOUR])
+        w.until(lambda: box.cut or w.over(sid), errors=True)
+        w.pass_time(silent, every=60, errors=True)
+        w.mgr.errors.clear()
     for _ in range(600):
         for box in w.boxes.values():
             if box.running and dice.random() < 0.02:
@@ -1971,4 +2291,6 @@ def test_whatever_goes_wrong_nothing_is_left_running_and_done_means_here(tmp_pat
             assert w.here(name).read_bytes() == data, name
     if "Not everything came" in (view["error"] or ""):
         assert w.cloud.t - over_at >= 7200
+    assert all(box.n <= 1 for box in w.boxes.values())
+    assert "did not start" not in (view["error"] or "") or not w.boxes[f"i{w.cloud.nodes}"].jobs
     assert w.cleared() and w.cloud.bill <= 1.0 + 0.05
