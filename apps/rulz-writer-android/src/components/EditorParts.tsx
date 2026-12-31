@@ -168,7 +168,7 @@ export function ConflictSheet({ store, onClosed }: { store: EditorStore; onClose
       {conflict && buffer && (
         <div className="space-y-4 px-4 pb-4">
           <section>
-            <h3 className="mb-1 text-[13px] font-medium tracking-wide text-faint uppercase">Changes from the computer’s text to yours</h3>
+            <h3 className="mb-1 text-[13px] font-medium text-faint">Changes from the computer’s text to yours</h3>
             <div className="max-h-64 overflow-y-auto rounded-lg bg-panel-2 p-2.5 text-[14px] leading-relaxed whitespace-pre-wrap text-body">
               {diff.map((p, i) =>
                 p.kind === 'same' ? (
@@ -187,11 +187,11 @@ export function ConflictSheet({ store, onClosed }: { store: EditorStore; onClose
             <p className="mt-1 text-[12px] text-faint">Green is only in your text. Red, crossed out, is only on the computer.</p>
           </section>
           <section>
-            <h3 className="mb-1 text-[13px] font-medium tracking-wide text-faint uppercase">On the computer</h3>
+            <h3 className="mb-1 text-[13px] font-medium text-faint">On the computer</h3>
             <div className="max-h-56 overflow-y-auto rounded-lg border border-border p-2.5 text-[14px] leading-relaxed whitespace-pre-wrap text-body">{conflict.diskText || '(empty)'}</div>
           </section>
           <section>
-            <h3 className="mb-1 text-[13px] font-medium tracking-wide text-faint uppercase">Yours</h3>
+            <h3 className="mb-1 text-[13px] font-medium text-faint">Yours</h3>
             <div className="max-h-56 overflow-y-auto rounded-lg border border-border p-2.5 text-[14px] leading-relaxed whitespace-pre-wrap text-body">{buffer.text || '(empty)'}</div>
           </section>
           <p className="text-[13px] text-muted">Keeping yours saves it over the computer’s text. The computer keeps a copy of the text it replaces in the file’s history.</p>
@@ -284,7 +284,7 @@ function GoneSheet({ store, onClosed }: { store: EditorStore; onClosed?: (path: 
     >
       <div className="space-y-4 px-4 pb-4">
         <section>
-          <h3 className="mb-1 text-[13px] font-medium tracking-wide text-faint uppercase">Your text</h3>
+          <h3 className="mb-1 text-[13px] font-medium text-faint">Your text</h3>
           <div className="max-h-[45dvh] overflow-y-auto rounded-lg border border-border p-2.5 text-[14px] leading-relaxed whitespace-pre-wrap text-body">
             {buffer.text || '(empty)'}
           </div>

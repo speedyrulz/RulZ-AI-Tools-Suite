@@ -93,7 +93,7 @@ function Lookup({ sceneId }: { sceneId: string }) {
       {groups.map(([title, rows]) =>
         rows.length === 0 ? null : (
           <section key={title} className="rounded-2xl border border-border bg-panel p-1.5">
-            <h2 className="px-3 pt-2 pb-1 text-[13px] font-medium tracking-wide text-faint uppercase">{title}</h2>
+            <h2 className="px-3 pt-2 pb-1 text-[13px] font-medium text-faint">{title}</h2>
             {rows.map(({ entry, why }) => {
               const shown = openId === entry.id
               const facts = shown && !problem ? factsFor(known, sceneId, entry.id) : []

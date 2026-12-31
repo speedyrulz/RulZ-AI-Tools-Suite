@@ -51,7 +51,7 @@ export function BibleTab() {
           if (!entries.length) return null
           return (
             <section key={k.value} className="rounded-2xl border border-border bg-panel p-1.5">
-              <h2 className="px-3 pt-2 pb-1 text-[13px] font-medium tracking-wide text-faint uppercase">{k.plural}</h2>
+              <h2 className="px-3 pt-2 pb-1 text-[13px] font-medium text-faint">{k.plural}</h2>
               {entries.map((e) => (
                 <button key={e.id} className="flex w-full items-center gap-2 rounded-xl px-3 py-2.5 text-left active:bg-hover" onClick={() => setOpenId(e.id)}>
                   <span className="min-w-0 flex-1">
