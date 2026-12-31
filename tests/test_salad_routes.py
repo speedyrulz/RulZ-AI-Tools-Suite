@@ -643,6 +643,25 @@ def test_a_stop_works_while_the_list_of_machines_cannot_be_read(a):
     assert got["error"] == "state" and "took the stop" in got["message"] and "Portal" in got["message"]
 
 
+def test_a_group_of_somebody_else_is_not_stopped_while_the_list_cannot_be_read(a):
+    by_hand(a)
+    by_hand(a, "web-shop", "shop:1")
+    a.w.market.path.parent.mkdir(parents=True, exist_ok=True)
+    a.w.market.path.write_text("{", encoding="utf-8")
+    assert a.machine("salad:web-shop", "stop", 409)["error"] == "other"
+    assert "took the stop" in a.machine("salad:by-hand", "stop", 409)["message"]
+    assert [bool(a.w.cloud.groups[n]["rows"]) for n in ("web-shop", "by-hand")] == [True, False]
+
+
+def test_one_damaged_record_does_not_hide_the_other_machines(a):
+    a.training()
+    data = json.loads(a.w.market.path.read_text(encoding="utf-8"))
+    data["rentals"].insert(0, {"id": "salad:rulz-trainer-00000000", "state": "running", "want": "run"})
+    a.w.market.path.write_text(json.dumps(data), encoding="utf-8")
+    assert len(a.call("GET", "/machines")["machines"]) == 2
+    a.machine(data["rentals"][1]["id"], "stop")
+
+
 def test_the_limit_can_be_changed(a):
     a.training()
     rid = a.w.rental()["id"]
