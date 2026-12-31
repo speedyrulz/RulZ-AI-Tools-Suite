@@ -1149,6 +1149,57 @@ def test_a_run_that_was_seen_is_no_run_that_did_not_start(w, ends):
     assert ends or not w.over(sid) and w.m.running
 
 
+@pytest.mark.parametrize("lost", [True, False])
+def test_a_machine_that_is_silent_now_and_then_keeps_its_half_hour(w, lost):
+    """Nothing can begin there (its WebUI is down), and each look that fails would give it another 30 minutes."""
+    sid = w.send()
+    w.until(lambda: w.boxes)
+    if lost:
+        box = answer_lost(w)
+        w.until(lambda: box.cut, errors=True)
+        box.jobs, box.running, box.begun, box.cut = {}, None, [], False
+    else:  # (it waits in the machine's own queue)
+        box = w.m
+        paused_there(w)
+        w.until(lambda: w.step_of(sid) == "run")
+    box.webui = False
+    began, n = w.cloud.t, 0
+    while not w.over(sid) and w.cloud.t - began < 3 * HOUR:
+        n += 1
+        box.cut = n % 15 < 2
+        w.tick(errors=True)
+    box.cut = False
+    view = w.view(sid)
+    assert view["state"] == "failed" and "did not start" in view["error"] and w.cloud.t - began <= 1800 + 900
+    assert len(alerts(w)) == 1 and w.cleared()
+
+
+@pytest.mark.parametrize("how", ["sending", "began", "silent", "hangs"])
+def test_a_run_that_begins_in_the_last_moment_is_not_ended(w, how):
+    """The Fleet sends it while its half hour ends, and the last look at the machine is some seconds old."""
+    sid = w.send()
+    w.until(lambda: w.fleet.read()["queue"]["waiting"])
+    s, iid = w.mgr._raw(sid), w.rental()["id"]
+    w.mgr._stuck(s, "start", "it waits in the queue on this PC")
+    w.mgr._clocks[sid]["spent"] = 1900.0
+    with w.fleet.edit() as st:
+        (entry,) = st["queue"]["waiting"]
+        if how in ("sending", "hangs"):
+            st["queue"]["waiting"].remove(entry)
+            st["queue"]["active"].append({**entry, "sent_to": iid})
+            st["instances"][iid]["dispatching"] = {"entry": sid, "since": w.cloud.t - (1200 if how == "hangs" else 5)}
+        if how == "silent":
+            entry.update(uncertain=iid, uncertain_at=w.cloud.t)
+    if how == "began":
+        w.m.run("t1")
+    if how == "silent":
+        w.m.cut = True
+    ended = w.mgr._stuck(w.mgr._raw(sid), "start", "it waits in the queue on this PC")
+    assert ended is (how == "hangs") and w.over(sid) is ended
+    left = w.fleet.read()["queue"]
+    assert ended or len(left["waiting"] + left["active"]) == 1
+
+
 def test_a_sleep_right_after_the_run_was_sent_ends_nothing(w):
     """The run trains for hours before this PC looks again, and at the first look its network is not up yet."""
     sid = w.send()
@@ -1635,6 +1686,29 @@ def test_a_test_that_was_begun_by_hand_during_the_last_comparison_is_not_ended(w
     assert w.run_out(sid)["state"] == "done" and w.here("t1/extra.bin").exists()
 
 
+@pytest.mark.parametrize("restart", [False, True])
+def test_a_run_that_was_begun_by_hand_is_not_ended_by_silence(w, restart):
+    """As the send's own run: it is said, and the user decides."""
+    sid = w.training()
+    w.broken = {"t1/extra.bin"}
+    w.finish_runs()
+    w.until(lambda: w.step_of(sid) == "after")
+    w.m.run("mine")
+    w.pass_time(300)
+    assert "something else runs" in w.mgr._raw(sid)["steps"]["after"]["text"]
+    box = w.m
+    box.cut = True
+    if restart:
+        w.restart()
+    w.pass_time(3 * HOUR, every=60, errors=True)
+    assert not w.over(sid) and "another run" in alerts(w)[-1] and "stopped at" not in alerts(w)[-1]
+    box.cut, w.broken = False, set()
+    w.pass_time(120, errors=True)
+    w.finish_runs()
+    assert w.run_out(sid, errors=True)["state"] == "done" and w.here("mine/extra.bin").exists() and w.cleared()
+    assert not w.mgr._raw(sid).get("used")
+
+
 @pytest.mark.parametrize("when", ["failed", "hangs"])
 def test_a_run_that_was_begun_by_hand_during_the_last_comparison_is_not_ended(w, when):
     """The time for the files is over in the very moment in which somebody uses the machine again."""
@@ -1804,6 +1878,27 @@ def test_a_run_whose_end_cannot_be_written_down_keeps_no_machine(w, monkeypatch)
     began = w.cloud.t
     w.until(lambda: not tm.group(w.cloud)["rows"], limit=800, errors=True)
     assert 7200 <= w.cloud.t - began <= 7200 + 400
+
+
+@pytest.mark.parametrize("answered", [True, False])
+def test_an_idle_machine_that_answers_is_not_paid_for_while_nothing_can_be_saved(w, monkeypatch, answered):
+    """The disk is full from before the start on, so the send stays at "queue". The run is over, or never began."""
+    sid = w.send()
+    w.until(lambda: w.fleet.read()["queue"]["waiting"])
+    if answered:
+        full_disk(w, monkeypatch, [True])
+        w.until(lambda: w.m.running, errors=True)
+        w.pass_time(120, errors=True)
+        w.finish_runs()
+    else:
+        box = answer_lost(w)
+        w.until(lambda: box.cut, errors=True)
+        full_disk(w, monkeypatch, [True])
+        box.jobs, box.running, box.begun, box.webui, box.cut = {}, None, [], False, False
+    began = w.cloud.t
+    assert w.step_of(sid) == "queue"
+    w.until(lambda: not tm.group(w.cloud)["rows"], limit=800, errors=True)
+    assert w.cloud.t - began <= 7200 + 400
 
 
 def test_a_disk_that_takes_no_file_at_all_keeps_no_machine(w, monkeypatch):
@@ -2030,19 +2125,65 @@ def test_no_time_counts_while_nobody_can_ask_saladcloud(w):
     assert w.run_out(sid, errors=True)["state"] == "done" and w.here("t1/extra.bin").exists() and w.cleared()
 
 
-def test_a_clock_begins_when_it_is_first_looked_at(w):
-    """The last answer of SaladCloud may be from long before (the rentals' file was away, and this PC offline)."""
+def test_a_clock_begins_with_an_answer_that_came_after_it(w):
+    """The last answer of SaladCloud may be from long before (the rentals' file was away, and this PC offline), and its clock is
+    not this PC's."""
     sid = w.training()
     w.broken = {"t1/extra.bin"}
     w.finish_runs()
     w.until(lambda: w.mgr._clock(w.mgr._raw(sid)))
-    stuck, s = w.mgr._clocks[sid], w.mgr._raw(sid)
+    stuck, s, iid = w.mgr._clocks[sid], w.mgr._raw(sid), w.rental()["id"]
     stuck.update(at=None, spent=0.0)
-    w.cloud.sleep(HOUR)
     w.mgr._count(s)
-    w.market.answered[w.rental()["id"]] = w.cloud.t + 5
     w.mgr._count(s)
-    assert stuck["spent"] == 5
+    for later, spent in ((3600, 0), (3600, 0), (3610, 10), (3610, 10), (3640, 40), (9000, 340)):
+        w.market.answered[iid] = w.cloud.t + later
+        w.mgr._count(s)
+        assert stuck["spent"] == spent, later
+
+
+def test_the_clock_from_before_a_silence_goes_on_after_it(w):
+    """Without the time of the silence, and it is said again when something else was said meanwhile."""
+    sid = w.send()
+    w.until(lambda: w.step_of(sid) == "queue")
+    s, iid = w.mgr._raw(sid), w.rental()["id"]
+
+    def spend(seconds, kind):
+        w.mgr._stuck(s, kind, "why")
+        for _ in range(seconds // 100 + 2):
+            w.market.answered[iid] = w.market.answered.get(iid, w.cloud.t) + 100
+            w.mgr._count(s)
+        return w.mgr._clocks[sid]
+
+    clock = spend(700, "start")
+    spent = clock["spent"]
+    assert 700 <= spent <= 900 and clock["said"] and len(alerts(w)) == 1
+    assert spend(100, "run")["spent"] <= 300
+    w.market.answered[iid] += 200
+    w.mgr._stuck(s, "start", "why")
+    w.mgr._count(s)
+    w.mgr._count(s)
+    assert w.mgr._clocks[sid]["spent"] == spent and w.mgr._clocks[sid]["said"] and len(alerts(w)) == 1
+    assert spend(800, "run")["said"] and len(alerts(w)) == 2
+    w.mgr._stuck(s, "start", "why")
+    assert w.mgr._clocks[sid]["spent"] == spent and not w.mgr._clocks[sid]["said"]
+    w.mgr._count(s)
+    assert "does not go on" in alerts(w)[-1] and len(alerts(w)) == 3
+
+
+def test_time_without_the_app_is_on_no_clock(w):
+    sid = w.training()
+    w.broken = {"t1/extra.bin"}
+    w.finish_runs()
+    w.until(lambda: w.step_of(sid) == "after")
+    w.pass_time(300)
+    spent = w.mgr._clocks[sid]["spent"]
+    for _ in range(5):
+        w.cloud.sleep(HOUR)
+        w.restart()
+        w.tick(errors=True)
+        w.tick(errors=True)
+    assert 0 < w.mgr._clock(w.mgr._raw(sid))["spent"] <= spent + 5 * 30
 
 
 def test_short_times_without_the_rentals_file_do_not_add_up(w):
