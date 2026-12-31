@@ -168,7 +168,7 @@ describe('GPUs > SaladCloud', () => {
     expect(s.calls.some((c) => c.method === 'POST')).toBe(false)
     expect(q('.rz-dialog').textContent).toContain('What is not on this PC yet is lost')
     await click(btn('Stop it now', '.rz-dialog'))
-    expect(s.of('POST', '/salad/machines/salad%3Arulz-trainer-abcd1234/stop')[0].body).toEqual({ confirm: true })
+    expect(s.of('POST', '/salad/machines/salad%3Arulz-trainer-abcd1234/stop')[0].body).toEqual({ confirm: true, project: 'aaaa1111' })
   })
   it('stops a run so that its files come first', async () => {
     s.sends = [saladSend()]
@@ -194,7 +194,7 @@ describe('GPUs > SaladCloud', () => {
     await type('New spending limit in dollars', '8')
     expect(q('.rz-dialog').textContent).toContain('27.0 h')
     await click(btn('Save the limit', '.rz-dialog'))
-    expect(s.of('POST', '/salad/machines/salad%3Arulz-trainer-abcd1234/limit')[0].body).toEqual({ dollars: 8 })
+    expect(s.of('POST', '/salad/machines/salad%3Arulz-trainer-abcd1234/limit')[0].body).toEqual({ dollars: 8, project: 'aaaa1111' })
   })
   it('leaves a machine alone only after saying that it may still cost money', async () => {
     s.machines = [saladMachine({ alert: 'It cannot be seen.', can_forget: true })]
@@ -202,7 +202,7 @@ describe('GPUs > SaladCloud', () => {
     await click(btn('Leave it alone'))
     expect(q('.rz-dialog').textContent).toContain('may still cost money')
     await click(btn('I have checked it', '.rz-dialog'))
-    expect(s.of('POST', '/salad/machines/salad%3Arulz-trainer-abcd1234/forget')).toHaveLength(1)
+    expect(s.of('POST', '/salad/machines/salad%3Arulz-trainer-abcd1234/forget').map((c) => c.body)).toEqual([{ confirm: true, project: 'aaaa1111' }])
   })
   it('asks SaladCloud for machines that are not in this app\'s list only on a click', async () => {
     s.others = [saladMachine({ id: 'salad:by-hand', label: 'by-hand', ours: false, limit: null, spent: null, send: null, job: null })]
@@ -211,11 +211,58 @@ describe('GPUs > SaladCloud', () => {
     await click(btn('Look on SaladCloud'))
     expect(q('[data-machine="salad:by-hand"]').textContent).toContain('made by hand, or by this app on another PC')
   })
+  it('shows machines of one name in two projects, and stops the one that was clicked', async () => {
+    s.machines = [saladMachine({ open: false, on: false, state: 'gone', want: 'gone' })]
+    s.others = [saladMachine({ project: 'bbbb2222', ours: false, want: null, limit: null, spent: null, send: null, job: null })]
+    await show(<SaladPanel />)
+    await click(btn('Look on SaladCloud'))
+    expect(q('.gp-sd summary').textContent).toBe('1 machine has ended')
+    expect(document.querySelectorAll('[aria-label="SaladCloud machines"] [data-machine]')).toHaveLength(1)
+    await click(btn('Stop the machine', '[aria-label="SaladCloud machines"]'))
+    await click(btn('Stop it now', '.rz-dialog'))
+    expect(s.of('POST', '/salad/machines/salad%3Arulz-trainer-abcd1234/stop')[0].body).toEqual({ confirm: true, project: 'bbbb2222' })
+  })
+  it('a machine that ended since the look is not shown as one that still runs', async () => {
+    s.machines = [saladMachine()]
+    s.sends = [saladSend()]
+    await show(<SaladPanel />)
+    await click(btn('Look on SaladCloud'))
+    s.machines = [saladMachine({ open: false, on: false, state: 'gone', want: 'gone' })]
+    await click(btn('Stop the run')) // (its machine ends with it)
+    await click(btn('Stop the run', '.rz-dialog'))
+    expect(q('.gp-sd summary').textContent).toBe('1 machine has ended')
+    expect(document.querySelector('[aria-label="SaladCloud machines"]')).toBeNull()
+    expect(s.of('GET', '/salad/machines?look=1')).toHaveLength(2)
+  })
 })
 
 describe('Send to SaladCloud', () => {
   const open = () => show(createElement(SaladSendDialog, { onClose: () => undefined }))
   const pick = (id: string) => click(q(`[data-gpu="${id}"] [role="checkbox"]`))
+  const press = async (status: number, answer: object) => {
+    await open()
+    await pick('g3090')
+    await type('Spending limit in dollars', '5')
+    await click(q('[data-confirm="uploads"] [role="checkbox"]'))
+    s.answers['POST /salad/sends'] = [status, answer]
+    const seen: string[] = []
+    Element.prototype.scrollIntoView = function (this: Element) { seen.push(this.textContent ?? '') }
+    await click(btn('Send'))
+    return seen
+  }
+
+  it('says why nothing was ordered beside the button that was pressed', async () => {
+    const seen = await press(409, { state: 'refused', error: 'quota', message: 'All machines are taken.' })
+    expect(q('.sd-prev > :last-child').textContent).toBe('All machines are taken.')
+    expect(q('.sd-prev > :last-child').getAttribute('role')).toBe('alert')
+    expect(seen).toEqual(['All machines are taken.'])
+  })
+  it('says at the top of the new plan why it was read again', async () => {
+    const seen = await press(409, { error: 'changed', message: 'What goes up changed.' })
+    expect(q('.sd-err').textContent).toContain('What goes up changed.')
+    expect(seen).toEqual([q('.sd-err').textContent])
+    expect(s.of('POST', '/salad/preview')).toHaveLength(2)
+  })
 
   it('orders what was shown, and only after a GPU, a limit and the uploads are confirmed', async () => {
     await open()

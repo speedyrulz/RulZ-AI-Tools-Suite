@@ -80,7 +80,7 @@ export function SaladSendCard({ send, onChanged }: { send: SaladSend; onChanged:
   )
 }
 
-const toneClass = { ok: ' rz-badge--ok', warn: ' rz-badge--warn', danger: ' rz-badge--danger', accent: ' rz-badge--accent', '': '' }
+const toneClass = { ok: ' rz-badge--ok', warn: ' rz-badge--warn', danger: ' rz-badge--danger', '': '' }
 
 export function SaladMachineCard({ m, local, portal, onChanged }: { m: SaladMachine; local: boolean; portal: string; onChanged: () => void }) {
   const [ask, setAsk] = useState<'stop' | 'limit' | 'forget' | null>(null)
@@ -109,12 +109,12 @@ export function SaladMachineCard({ m, local, portal, onChanged }: { m: SaladMach
       {why && <p className="rz-faint gp-small">{why}</p>}
       {ask === 'stop' && (
         <Ask title={`Stop the machine ${m.label}?`} desc={`It ends at once, and its disk is deleted. What is not on this PC yet is lost.${m.job ? ` To keep the files of ${m.job}, use Stop the run instead.` : ''}`} keep="Keep it running" act="Stop it now" busy={busy} onClose={close}
-          onAct={() => void act(() => saladCalls.stopMachine(m.id), 'SaladCloud was asked to end the machine. It is watched until it has ended.')} />
+          onAct={() => void act(() => saladCalls.stopMachine(m), 'SaladCloud was asked to end the machine. It is watched until it has ended.')} />
       )}
-      {ask === 'limit' && <LimitDialog m={m} busy={busy} onClose={close} onSave={(d) => void act(() => saladCalls.setLimit(m.id, d), 'The new spending limit is saved.')} />}
+      {ask === 'limit' && <LimitDialog m={m} busy={busy} onClose={close} onSave={(d) => void act(() => saladCalls.setLimit(m, d), 'The new spending limit is saved.')} />}
       {ask === 'forget' && (
         <Ask title={`Leave ${m.label} alone?`} desc="This app cannot see the machine any more, so it cannot stop it. It may still cost money. Look in the SaladCloud Portal and stop it there first; then it only leaves this list." keep="Not yet" act="I have checked it" busy={busy} onClose={close}
-          onAct={() => void act(() => saladCalls.forget(m.id), 'This app does not look after that machine any more.')}>
+          onAct={() => void act(() => saladCalls.forget(m), 'This app does not look after that machine any more.')}>
           <p className="gp-small"><a href={portal} target="_blank" rel="noopener noreferrer">Open the SaladCloud Portal</a></p>
         </Ask>
       )}

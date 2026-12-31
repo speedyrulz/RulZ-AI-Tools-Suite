@@ -66,6 +66,8 @@ export interface SaladSend {
 
 export interface SaladMachine {
   id: string
+  /** Which project it is in: two may have a machine of the same name, so a click sends it back. */
+  project: string
   label: string
   gpu: string | null
   state: string
@@ -89,13 +91,16 @@ export interface SaladMachine {
   can_forget: boolean
 }
 
+/** One machine among all: two projects may have one of the same name. */
+export const machineKey = (m: SaladMachine): string => `${m.project} ${m.id}`
+
 export interface SaladSends { sends: SaladSend[]; runs_here: boolean }
 export interface SaladMachines { machines: SaladMachine[] }
 
 // ---------------------------------------------------------------- calls
 
 const send = (sid: string, what: string, body?: object) => sendJson<{ send: SaladSend }>('POST', `${SALAD}/sends/${encodeURIComponent(sid)}/${what}`, body)
-const machine = <T>(id: string, what: string, body: object) => sendJson<T>('POST', `${SALAD}/machines/${encodeURIComponent(id)}/${what}`, body)
+const machine = <T>(m: SaladMachine, what: string, body: object) => sendJson<T>('POST', `${SALAD}/machines/${encodeURIComponent(m.id)}/${what}`, { ...body, project: m.project })
 
 export const saladCalls = {
   account: () => getJson<SaladAccount>(SALAD),
@@ -108,9 +113,9 @@ export const saladCalls = {
   stopRun: (sid: string) => send(sid, 'stop', { confirm: true }),
   dismiss: (sid: string) => send(sid, 'dismiss'),
   look: () => getJson<SaladMachines>(`${SALAD}/machines?look=1`),
-  stopMachine: (id: string) => machine<{ ok: boolean }>(id, 'stop', { confirm: true }),
-  setLimit: (id: string, dollars: number) => machine<{ machine: SaladMachine }>(id, 'limit', { dollars }),
-  forget: (id: string) => machine<{ ok: boolean }>(id, 'forget', { confirm: true })
+  stopMachine: (m: SaladMachine) => machine<{ ok: boolean }>(m, 'stop', { confirm: true }),
+  setLimit: (m: SaladMachine, dollars: number) => machine<{ machine: SaladMachine }>(m, 'limit', { dollars }),
+  forget: (m: SaladMachine) => machine<{ ok: boolean }>(m, 'forget', { confirm: true })
 }
 
 // ---------------------------------------------------------------- the order form
@@ -283,12 +288,12 @@ export const saladSendActive = (s: SaladSend): boolean => s.state === 'going' ||
 
 // ---------------------------------------------------------------- a machine
 
-export interface Look { label: string; tone: '' | 'ok' | 'warn' | 'danger' | 'accent' }
+export interface Look { label: string; tone: '' | 'ok' | 'warn' | 'danger' }
 
 const STATES: Record<string, Look> = {
-  asked: { label: 'Ordering (not billed)', tone: 'accent' },
-  preparing: { label: 'Preparing (not billed)', tone: 'accent' },
-  starting: { label: 'Looking for a machine (not billed)', tone: 'accent' },
+  asked: { label: 'Ordering (not billed)', tone: '' },
+  preparing: { label: 'Preparing (not billed)', tone: '' },
+  starting: { label: 'Looking for a machine (not billed)', tone: '' },
   running: { label: 'Running', tone: 'ok' },
   leaving: { label: 'Changing the machine', tone: 'warn' },
   stopping: { label: 'Stopping', tone: 'warn' },

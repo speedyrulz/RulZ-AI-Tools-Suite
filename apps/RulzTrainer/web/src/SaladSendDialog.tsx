@@ -16,6 +16,9 @@ import { PlanHead, PlanParts } from './SendPlan'
 import { CheckBox, Dialog } from './ui'
 import { useSaladSends } from './useSalad'
 
+/** The dialog is long: a message that appears is scrolled to. */
+const toView = (e: HTMLElement | null) => e?.scrollIntoView?.({ block: 'nearest' })
+
 export function SaladSendDialog({ onClose }: { onClose: () => void }) {
   const [p, setP] = useState<SaladPreview | null>(null)
   const [form, setForm] = useState<OrderForm | null>(null)
@@ -69,13 +72,12 @@ export function SaladSendDialog({ onClose }: { onClose: () => void }) {
       </>}
     >
       <div className="sd sd-dlg">
-        {error && <p className="sd-err" role="alert"><I.Error className="rz-icon" aria-hidden />{error}</p>}
+        {error && <p className="sd-err" role="alert" ref={toView}><I.Error className="rz-icon" aria-hidden />{error}</p>}
         {!p && !error && <p className="rz-faint" role="status">Reading the settings and SaladCloud's prices.</p>}
         {!p && error && !busy && <div className="sd-acts"><button type="button" className="rz-btn rz-btn--secondary" onClick={() => void load()}>Try again</button></div>}
         {end && <Sent result={end} />}
         {!end && p && form && choice && (
           <div className="sd-prev">
-            {note && <p className={`sd-note${note.kind === 'no_answer' ? '' : ' sd-note--err'}`} role="alert">{note.text}</p>}
             <PlanHead p={p} />
             <section aria-label="Before you send">
               <h3 className="sd-h">Before you send</h3>
@@ -86,6 +88,7 @@ export function SaladSendDialog({ onClose }: { onClose: () => void }) {
             {blocked
               ? <p className="sd-why" role="status" data-blocked>{blocked}</p>
               : <p className="sd-line" role="status"><b>Send orders one machine</b> at {perHour(price)} at most. This app ends it when {usd(typed(form.dollars))} is spent.</p>}
+            {note && <p className={`sd-note${note.kind === 'no_answer' ? '' : ' sd-note--err'}`} role="alert" ref={toView}>{note.text}</p>}
           </div>
         )}
       </div>
@@ -174,7 +177,7 @@ function Sent({ result }: { result: SaladResult }) {
   const made: SaladSend | null = 'send' in result ? result.send : null
   const now = list.data?.sends.find((x) => x.id === made?.id) ?? made
   return (
-    <div className="sd-sent" role="status">
+    <div className="sd-sent sl-sent" role="status">
       <p className={`sd-note${result.kind === 'sent' ? '' : ' sd-note--err'}`}>{result.text}</p>
       {now && <SaladSendCard send={now} onChanged={list.reload} />}
     </div>
