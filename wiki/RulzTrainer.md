@@ -82,6 +82,7 @@ The newest versions in short. The boxes under the table hold the details and eve
 
 | Version | What changed |
 | --- | --- |
+| 5.36.2 | A rented machine's GPU stays listed when its driver leaves out a reading such as the temperature. The SaladCloud image passed its first test on a real machine. |
 | 5.36.0 | Nothing changes in the app. For developers: an image of the Trainer for SaladCloud, and a way to reach a machine there. Training on SaladCloud cannot be chosen yet. |
 | 5.35.2 | The classic UI: after you answer a question with the keyboard, the focus is back on the button that asked it instead of at the top of the page. |
 | 5.35.1 | Fixes to the screens: removing a waiting run asks first, the keyboard keeps its place when a page changes, and colours that said the wrong thing. |
@@ -143,6 +144,12 @@ The newest versions in short. The boxes under the table hold the details and eve
 
 <details><summary>Details of 5.x and 4.170</summary>
 
+- **5.36.2: A GPU stays listed when its driver leaves out a reading.** Some machines give no temperature or no load. The app then
+  showed no GPU at all; now only that reading is missing. The Fleet no longer shows such a reading as 0, and a watch on it does
+  not take it for 0. An empty GPU list now says why in `rulz_remote.py status`.
+  - The SaladCloud image of 5.36.0 passed its first test on a real machine (RTX 3090): upload, a short training run and the download
+    worked, but the GPU list was empty there. This change is the likely fix, and it was not tried on SaladCloud yet. SaladCloud
+    still cannot be chosen in the app.
 - **5.36.0: An image and a connection for SaladCloud, for developers.** Nothing changes in the app, and SaladCloud cannot be chosen
   as a cloud yet.
   - Each release now also builds a ready-made image of the Trainer for SaladCloud (5.2 GB to download). It holds no models, keys
