@@ -45,6 +45,7 @@ OWN_TEXTS = ("MarketError", "SendError", "SaladError", "Refused", "Unknown", "Un
 MACHINE_FIELDS = ("id", "label", "gpu", "state", "want", "on", "open", "ours", "send", "price", "limit", "starts", "created")
 STOP_IT = "If that stays so, use Stop the machine: it ends at once, and what is not on this PC then is lost."
 STEPS = {"rent": "Order the machine", "boot": "Machine starting"}  # (vast.ai's words are about an instance)
+OTHERS = "That is not a machine of RulZ AI Trainer."
 CONFIRM = 'Send {"confirm": true} for that.'
 
 
@@ -121,7 +122,7 @@ def machine_view(rec: dict, jobs: dict) -> dict:
     end = V.num(rec.get("end"))
     return {
         **{k: rec.get(k) for k in MACHINE_FIELDS},
-        "project": rulz_salad().mark(rec["place"]),
+        "project": rulz_salad().mark(rec.get("place") or ()),
         "job": jobs.get(rec.get("send")),
         "spent": V.money(rec.get("spent")),
         "window_hours": (V.num(rec.get("window")) or 0) / 3600,
@@ -516,7 +517,8 @@ def register(api, ui, *, json_body, no_store: dict) -> None:
         return project
 
     def rental_of(mgr, rid: str, project: str) -> dict | None:
-        return next((r for r in mgr.market.rentals() if r["id"] == rid and rulz_salad().mark(r["place"]) == project), None)
+        rows = (r for r in mgr.market.rentals() if r["id"] == rid)
+        return next((r for r in rows if rulz_salad().mark(r.get("place") or ()) == project), None)
 
     def own_rental(mgr, rid: str, body) -> None:
         """Refuses a click on a machine without a record here."""
@@ -541,7 +543,9 @@ def register(api, ui, *, json_body, no_store: dict) -> None:
                 if row is None:
                     raise ApiError(404, "machine", "No such machine.")
                 if not row["is_rulz"]:
-                    raise ApiError(409, "other", "That is not a machine of RulZ AI Trainer.")
+                    raise ApiError(409, "other", OTHERS)
+            elif rec is unread and market.foreign(rid, project):
+                raise ApiError(409, "other", OTHERS)
             done = (market.destroy if rec and rec["ours"] else market.stop)(rid, project)
         except Exception as e:  # noqa: BLE001
             raise trouble(e, "The machine could not be stopped.") from None

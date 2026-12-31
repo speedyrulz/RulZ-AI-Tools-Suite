@@ -4214,7 +4214,8 @@ class Fleet:
         if instance is None and name in st["instances"]:
             inst = st["instances"][name]
         else:
-            rec = next(iter(self.runs(state="running", job=name, instance=instance)), None)
+            runs = self.runs(state="running", instance=instance, **({"job": name} if instance is None else {}))
+            rec = next((r for r in runs if instance is None or r.get("job") == name), None)  # (`job` is a pattern: "a [1]" is not one)
             if rec is None:
                 raise Refused(f"No running job {name!r} in the fleet.")
             inst = self.instance(rec["instance"])
@@ -4227,8 +4228,9 @@ class Fleet:
             raise Refused((done.stderr or b"").decode("utf-8", "replace").strip() or "stop failed")
         reply = json.loads(done.stdout)
         stopped_job = job or reply.get("job")
-        for rec in self.runs(instance=inst["id"], state="running", job=stopped_job) if stopped_job else []:
-            self.update_run(rec["key"], lambda r: r.update(stopped_by_user=True))
+        for rec in self.runs(instance=inst["id"], state="running") if stopped_job else []:
+            if rec.get("job") == stopped_job:
+                self.update_run(rec["key"], lambda r: r.update(stopped_by_user=True))
         return dict(reply, instance=inst["id"])
 
     def ask_run(self, name: str, what: str, job: str = "") -> dict:
