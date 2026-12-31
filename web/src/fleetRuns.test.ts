@@ -119,10 +119,10 @@ describe('the Fleet queue as a list', () => {
   it('says why the instance\'s own queue paused', () => {
     const q = queue()
     q.instances[0].queue_stopped = { job: 'other', error: 'Not started: no disk space' }
-    expect(groupQueue(q)[1].note).toBe('The queue there paused because other could not start. No disk space. These wait until that is solved.')
+    expect(groupQueue(q)[1].note).toBe('The queue there is paused. other could not start. No disk space. These wait until that is solved.')
     q.by_instance['7'] = []
     q.waiting = []
-    expect(groupQueue(q).map((g) => [g.id, g.note])).toEqual([['7', 'The queue there paused because other could not start. No disk space.']])
+    expect(groupQueue(q).map((g) => [g.id, g.note])).toEqual([['7', 'The queue there is paused. other could not start. No disk space.']])
   })
   it('shows a run tied to an instance that was taken out of the Fleet, so it can be removed', () => {
     const q = queue()

@@ -160,7 +160,7 @@ def write_whole(path: Path, data: dict) -> None:
             tmp.unlink(missing_ok=True)
 
 
-_FOLDERS = re.compile(r"""(?<![\w:/.~-])/(?:[^\s/;,"'()]+/)+""")
+_FOLDERS = re.compile(r"""(?<![\w:/.~-])/(?:[^\s/;,"'()]+/)+(?=[^\s/;,"'():])""")
 
 
 def file_names(text) -> str:

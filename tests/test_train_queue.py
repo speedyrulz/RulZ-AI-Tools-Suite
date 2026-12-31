@@ -167,4 +167,5 @@ def test_start_errors_take_anything_an_instance_answers():
 def test_file_names_keep_the_file_and_leave_links_and_repos():
     assert file_names("turbo_lora: /workspace/my_loras/x.safetensors (a krea2 file)") == \
         "turbo_lora: x.safetensors (a krea2 file)"
+    assert file_names("Dataset folder not found: /workspace/datasets/anna/") == "Dataset folder not found: anna/"
     assert file_names("krea/Krea-2-Raw and https://a.b/c/d") == "krea/Krea-2-Raw and https://a.b/c/d"
