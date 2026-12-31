@@ -1,6 +1,6 @@
 # SaladCloud as a second cloud for RulZ AI Trainer (plan)
 
-Status: **phases 0, 1 and 2 are done; phase 3 (groups and sends) is next.** The image and the connection passed their test
+Status: **phases 0, 1 and 2 are done; phase 3 (groups and sends) is being built: part 1, the money layer, is there.** The image and the connection passed their test
 on a real machine on 2026-12-30 ("Phase 2 on a real machine"). Nothing of it can be chosen in the app. The phase 0 trial showed that **a container that exits is started again, so it cannot end its
 own billing**, but that **SaladCloud's own schedule can end it with the PC off**. The owner said go on 2026-12-26
 (Owner decisions, 5). (See "Phase 0 answers so far" and [`saladcloud-handoff.md`](saladcloud-handoff.md)). Facts about SaladCloud come from its docs and API spec
@@ -42,7 +42,7 @@ never make a vast.ai machine look gone, and an unpinned vast.ai run must never g
 - Fleet and SendManager ask their `ids` object (`rulz_ids.py`, phase 1) to parse, sort and name folders. vast.ai's does
   exactly what `int()` and `str()` did. A manager refuses the other provider's ids.
 - Older app versions never meet a SaladCloud id: it is in no file that they read.
-- `scripts/vast/rulz_salad.py` (standard library only, fake opener in tests) takes the place of the market object that
+- `scripts/vast/rulz_salad_market.py` (standard library only, fake opener in tests) takes the place of the market object that
   Fleet and SendManager get in their constructors. They use about 17 of its methods, not the seven of the first plan.
 - What differs is asked as a property (`disk_survives_stop`, `can_move`, `has_offers`, `has_portal`), never by provider
   name. This comes in phase 3, with the first provider that answers differently, together with rule 6.
@@ -119,7 +119,7 @@ with percent, running) and number of moves.
 | **0. Trial** | Small script and a cheap GPU, on the owner's account, after an explicit yes | Every question below has an answer; go or no-go |
 | **1. Seam** | An `ids` object per manager; vast.ai behaviour unchanged | All existing tests pass unedited; written files are the same byte for byte; no visible change |
 | **2. Image and connection** | `Dockerfile.salad`, CI build, ssh route, agent on Salad | Snapshot, upload, start, log and pull work on a group started by hand |
-| **3. Groups and sends** | `rulz_salad.py`, routes, UI, new money rules, spending limit, boot timer | A short run goes from click to files on the PC to stopped |
+| **3. Groups and sends** | `rulz_salad_market.py`, routes, UI, new money rules, spending limit, boot timer | A short run goes from click to files on the PC to stopped |
 | **4. Recovery** | Allocation tracking, resend, continue | A forced `reallocate` mid-run ends in a finished run, from the last state |
 | **5. Later** | States to a Hugging Face bucket from the instance, so recovery works with the PC off; Test LoRAs | - |
 
@@ -210,6 +210,66 @@ hour. Every step worked; confirmed stopped. 338 s running, about $0.02 (worked o
 - **The sample was almost white.** 20 steps on 4 made-up pictures prove nothing about quality: compare a real run with the
   same one on vast.ai before phases 2 to 4 ship.
 - **Not tested:** a long run, a machine that drops out, SaladCloud's own stop on this image, other GPUs, block swap.
+
+### Phase 3 in detail
+Three parts, each its own pull request; nothing can be chosen in the app before phase 4. Rules read again on 2026-12-31.
+
+**Part 1, the money layer** (`scripts/vast/rulz_salad_market.py`, no screen uses it yet). A vast.ai rent is one request
+that is answered or lost. A SaladCloud group takes minutes to prepare its image, then has to be started, watched and
+ended, and the PC may go off at any point. So a rental is a record with what is *wanted* (`run`, `stop`, `gone`; it only
+ever moves in that order), saved and flushed before every request, and `tick()` compares it with what SaladCloud shows and
+does the next step. A lost answer is never repeated blindly: the next look shows what became of it.
+
+- **One send, one group.** `rent()` creates `rulz-trainer-<8 hex>` with `autostart_policy: false` and one replica (this bills
+  nothing), reads it back and compares it. The start comes when the image is prepared (seen: 8 minutes), at most two hours
+  after the click: an app that was closed in between does not start a machine days later.
+- **Before every start:** the price is read again (any rise ends it), SaladCloud's own stop is set and read back, the price is
+  read once more, and the record is asked whether the machine is still wanted. A PC that slept in between looks again first.
+  A start that does not show is sent again after 10 minutes: its group has one machine at most, so this never makes two.
+- **What it costs is counted** from look to look. After a time that nobody saw, the count ends at the planned end only when
+  the group shows that the plan worked (0 machines) or SaladCloud had taken a stop; else all of the time is counted.
+- **The limit is in dollars.** Running time x price is counted, a gap in the looks as running time. At the limit the app
+  stops the group.
+- **The second stop, for a PC that is off:** SaladCloud's schedule sets the group to 0 at `now + min(window, what the limit
+  still pays for)`, once more 10 minutes later, and then at every full hour for three days, for a start that SaladCloud
+  carries out late (Codex's finding; it takes 100 times at most, and only single times were seen to work). The second one can
+  pass the limit by the price of 10 minutes, if the first one fails and the PC is off: accepted, because an earlier first
+  one would cut every run short. A group that the user starts again by hand within those three days is stopped at the
+  next full hour too (the app says so when it sees the group run, and it looks for 15 minutes after a stop). It is set before the start, again on the started group and again on the
+  running machine: only the last has been seen to work, and until it is confirmed there an alert asks to keep the PC on. While
+  the PC is on, the time moves forward every 20 minutes. The window is the user's choice (default 8 hours): when it
+  ends before the PC is back, what was not downloaded is lost.
+- **Slow nodes:** without a running machine after 25 minutes the group is stopped and started again on another one, three
+  starts in all. None of that is billed.
+- **A machine that is taken away** ends the rental in phase 3: the replacement has an empty disk. Phase 4 makes it go on.
+- **Stopped** means: SaladCloud took the stop and two looks at least 10 seconds apart show no machine (six looks when it
+  never answered the stop). It is looked at for 15 more minutes. After a minute without success the group is also set to 0
+  machines. Not stopped after 10 minutes is a loud alert, and the stop is asked again until it works. A record that cannot
+  be saved (a full disk) does not hold up a stop: the click is kept as an empty file (`rulz-stop-<group>-<want>`, also in the
+  temp folder) that every window of the app sees, and the message says whether SaladCloud took the stop.
+- **A record keeps its organization and project.** Other settings later must not make a running group look gone; "gone"
+  needs a list of the groups that was read and does not have it. A rental in a project that cannot be read any more is
+  shown as unknown until the user says to leave it alone (`forget`).
+- **Stopped groups count toward the account's quota of machines**, so a send removes its group at the end. Nothing is lost
+  by that: the disk went with the stop.
+- **Files**, in `~/.rulz_salad`: `rentals.json` (the records; only `SaladMarket` writes it, others read `rentals()`),
+  `rentals.json.lock` for each change of it, `act.lock` held by the one window that acts.
+
+**Part 2, sends:** a second Fleet and SendManager with `~/.rulz_salad` as their home. The steps after "boot" stay the same;
+no watchdog, boot timer, bids or workflow sends. After the run every file must be on the PC and verified before the stop; when
+the final download keeps failing, it is stopped after 2 hours, with an alert before (owner decision 2). To settle there:
+- `tick()` keeps a rental going until its limit, whoever ordered it. The SendManager has to stop every rental whose send is
+  over or gone.
+- The Fleet takes only rows with `is_rulz`, and a list that could not be read (`MarketError`) as "out of reach".
+- `SaladMarket` lacks what is vast.ai's alone or has another form there: `settle`, `intents`, `key_used`, `rental_back`,
+  `rental_gone`, `started_at`, `read_price`, `check_intent`, `boot_timer_switched`; a stopped group is never offered for a start.
+
+**Part 3, screens** as in Design 7, behind a switch that stays off until phase 4 is done.
+
+**To prove in the next paid test**, before the switch goes on (owner's yes first): SaladCloud's schedule ends a machine when it
+was only set *before* the start, with the PC off since then; a first and an hourly time of a full list both work; setting a group to 0 machines ends it;
+a group can be removed. Until the first of these is seen, a PC that goes off between the start and the running machine is
+the one gap without a proven stop.
 
 ## Tests
 Fakes only, as for vast.ai: lost create answer, name conflict, no credits, quota, 429, price change, allocation change in
