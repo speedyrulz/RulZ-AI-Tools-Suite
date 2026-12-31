@@ -1,5 +1,6 @@
-// PreToolUse hook: asks the owner before a command rents or starts a vast.ai machine, or trains, renders or measures on a
-// GPU. It sees only the commands Claude runs: not a rental started in an app's own window, nor what a script does inside.
+// PreToolUse hook: asks the owner before a command rents or starts a vast.ai or SaladCloud machine, or trains, renders or
+// measures on a GPU. It sees only the commands Claude runs: not a rental started in an app's own window, nor what a script
+// does inside.
 import { answer, programs, pythonRun, readInput } from './shell.mjs'
 
 // Module -> true, or the subcommands that use the GPU.
@@ -14,6 +15,7 @@ for (const m of ['train', 'race', 'tryit', 'prepare', 'renderhelper', 'renderpoo
 for (const m of ['train', 'prepare', 'bench_lengths', 'taskscores', 'helper']) MODULES[`rulzllm.${m}`] = true
 
 const RENT = 'rents or starts a vast.ai machine, which costs money'
+const SALAD = 'starts a SaladCloud machine, which costs money'
 const RUN = 'starts work on a GPU'
 const QUEUE = 'starts a run on a rented GPU'
 
@@ -29,6 +31,7 @@ function pythonReason(run) {
     if (verb === 'ssh') return reason(run.args.slice(at + 1).filter((a) => a !== '--').join(' '))
     return ['start', 'test-start', 'continue'].includes(verb) || (verb === 'queue' && ['add', 'resume'].includes(action)) ? QUEUE : ''
   }
+  if (/^(.*\.)?salad_trial(\.py)?$/.test(run.module ?? file)) return run.args.some((a) => /^--s/.test(a)) ? SALAD : '' // (argparse takes --spend cut short)
   if (/(^|\/)(spikes\/gpu\/[^/]+|scripts\/bench\w*)\.py$/.test(path)) return RUN
   // rulztrainer/train.py is the module rulztrainer.train
   const module = run.module ?? path.replace(/\.py$/, '').split('/').slice(-2).join('.')
@@ -39,6 +42,8 @@ function pythonReason(run) {
 // A direct call: PUT /asks/ID/ rents an offer, PUT /instances/ID/ with "running" starts a stopped machine.
 function apiReason(text) {
   if (/\/asks\/[^\s'"]/.test(text) && /vast\.ai/.test(text)) return RENT
+  // SaladCloud: a start, but also a new group that starts by itself, and replicas raised from 0. So every change but a stop.
+  if (/api\.salad\.com/.test(text) && (/\/(re)?start\b/.test(text) || !/\/stop\b/.test(text)) && /\b(POST|PUT|PATCH)\b|\s(-d|--data\S*|--json|-body)\b/i.test(text)) return SALAD
   if (/vast\.ai\S*\/instances\//.test(text) && /\bPUT\b/i.test(text) && /running/.test(text)) return RENT
   return ''
 }

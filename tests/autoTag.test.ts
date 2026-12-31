@@ -20,25 +20,26 @@ afterAll(() => {
 })
 
 // gh: every call goes to gh.log. A release start fails as long as fail.txt has a line for it, and otherwise makes a run
-// (runs.txt), which `gh run list` counts. sleep: only written down.
+// (runs.txt), which `gh run list` counts for that workflow (started.txt). sleep: only written down.
 const STUBS = `${PYTHON3}
 gh() {
   case "$1 $2" in
     'release view') grep -qxF "$3" releases.txt ;;
-    'run list') grep -cxF "$6" runs.txt || true ;;
+    'run list') grep -cxF "$4 $6" started.txt || true ;;
     'workflow run')
       echo "$3 $5" >> gh.log
       if grep -qxF "$5" fail.txt; then
         sed "0,/^$5\\$/{/^$5\\$/d}" fail.txt > fail.new; mv fail.new fail.txt
         echo 'could not create workflow dispatch event: HTTP 502' >&2; return 1
       fi
+      echo "$3 $5" >> started.txt
       echo "$5" >> runs.txt ;;
   esac
 }
 sleep() { echo "$1" >> sleep.log; }
 `
 
-function merge() {
+function merge(ids = ['image-grid', 'image-preparer']) {
   const dir = mkdtempSync(join(tmpdir(), 'auto-tag-'))
   made.push(dir)
   const work = join(dir, 'w')
@@ -49,9 +50,9 @@ function merge() {
   const git = (...args: string[]) =>
     execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'core.autocrlf=false', ...args], { cwd: work, encoding: 'utf8', stdio: 'pipe' }).trim()
   const app = (id: string) => ({ id, version: { source: 'files', files: [{ path: `${id}.json`, json: 'version' }] } })
-  write('.claude/ship.json', JSON.stringify({ components: [app('image-grid'), app('image-preparer')] }))
+  write('.claude/ship.json', JSON.stringify({ components: ids.map(app) }))
   for (const file of ['.github/scripts/auto_tag.py', '.github/workflows/app-branches.yml']) write(file, readFileSync(join(root, file), 'utf8'))
-  const versions = (v: string) => ['image-grid', 'image-preparer'].forEach((id) => write(`${id}.json`, JSON.stringify({ version: v })))
+  const versions = (v: string) => ids.forEach((id) => write(`${id}.json`, JSON.stringify({ version: v })))
   versions('1.0.0')
   git('init', '-q')
   git('init', '-q', '--bare', '../remote.git')
@@ -60,7 +61,7 @@ function merge() {
   git('commit', '-q', '-m', 'one')
   versions('1.0.1')
   git('commit', '-q', '-a', '-m', 'two')
-  for (const name of ['gh.log', 'sleep.log', 'fail.txt', 'runs.txt', 'releases.txt']) writeFileSync(join(work, name), '')
+  for (const name of ['gh.log', 'sleep.log', 'fail.txt', 'runs.txt', 'started.txt', 'releases.txt']) writeFileSync(join(work, name), '')
 
   const env = {
     ...process.env,
@@ -120,6 +121,23 @@ describe.skipIf(!hasBash)('auto-tag.yml', () => {
     expect(repo.lines('runs.txt')).toEqual([PREPARER, 'main'])
     expect(repo.run().status).toBe(0)
     expect(repo.lines('runs.txt').filter((l) => l !== 'main')).toEqual([PREPARER, GRID])
+  })
+
+  it("starts the SaladCloud image of RulZ AI Trainer's tag too, once, and says when it could not", () => {
+    const tag = 'rulz-trainer-v1.0.1'
+    const repo = merge(['rulz-trainer'])
+    repo.put('fail.txt', tag)
+    expect(repo.run().status).toBe(0)
+    expect(repo.lines('started.txt')).toEqual([`trainer-salad-image.yml ${tag}`, `apps.yml ${tag}`, 'app-branches.yml main'])
+    expect(repo.run().status).toBe(0)
+    expect(repo.lines('started.txt').filter((l) => l.startsWith('trainer-salad'))).toHaveLength(1)
+
+    const broken = merge(['rulz-trainer'])
+    broken.put('fail.txt', tag, tag, tag, tag)
+    const out = broken.run()
+    expect(out.status).toBe(1)
+    expect(out.text).toContain(`Not started: the SaladCloud image of ${tag}.`)
+    expect(broken.lines('started.txt')).toContain(`apps.yml ${tag}`)
   })
 
   it('leaves a tag alone that is released, or that is on another commit', () => {

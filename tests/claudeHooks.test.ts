@@ -44,6 +44,14 @@ describe('gpu-approval', () => {
     'python scripts/vast/rulz_remote.py ssh -- python -m rulztrainer.train c.yaml',
     'ssh -p 22 root@host "cd /workspace && python -m mqo run job.json"',
     'accelerate launch train.py',
+    'python scripts/salad_trial.py app --gpu "RTX 3090 (24 GB)" --spend',
+    'echo yes | python apps/RulzTrainer/scripts/salad_trial.py run --gpu 3090 --sp',
+    'cd apps/RulzTrainer && python -m scripts.salad_trial run --gpu 3090 --spend',
+    "curl -X POST https://api.salad.com/api/public/organizations/o/projects/p/containers/g/start -H 'Salad-Api-Key: k'",
+    `curl https://api.salad.com/api/public/organizations/o/projects/p/containers -d '{"autostart_policy": true}'`,
+    `curl -X PATCH https://api.salad.com/api/public/organizations/o/projects/p/containers/g --json '{"replicas": 1}'`,
+    "python -c \"import requests; b='https://api.salad.com/api/public/organizations/o/projects/p/containers/g'; requests.post(b+'/stop'); requests.post(b+'/start')\"",
+    "python -c \"import requests; requests.post('https://api.salad.com/api/public/organizations/o/projects/p/containers/g/start')\"",
     "curl -s http://127.0.0.1:8188/prompt -d @w.json"
   ])('asks before: %s', (command) => expect(gpu(command)).toBe('ask'))
 
@@ -57,6 +65,10 @@ describe('gpu-approval', () => {
     "cat > notes.md <<'EOF'\npython -m mqo run job.json\nEOF",
     'echo ok # vastai create instance 1',
     'python -m mqo run job.json --dry-run',
+    'python scripts/salad_trial.py app --gpu "RTX 3090 (24 GB)"',
+    'python scripts/salad_trial.py stop',
+    'curl https://api.salad.com/api/public/organizations/o/projects/p/containers/g',
+    'curl -X POST https://api.salad.com/api/public/organizations/o/projects/p/containers/g/stop',
     'python -m mqo inspect model.safetensors',
     'python -m pytest tests/test_vast.py',
     'python scripts/vast/rulz_remote.py status',
