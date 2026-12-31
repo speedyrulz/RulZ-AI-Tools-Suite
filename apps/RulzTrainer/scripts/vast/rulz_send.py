@@ -404,6 +404,8 @@ class SendManager:
     CLOUD = "vast.ai"  # its name in the messages that both have
     DEADLINES = DEADLINES
     DRIVE = True  # whether a send may take files from the user's Google Drive
+    NAME_TAKEN = ("A run called {job} is already being sent: wait until its run is queued (or cancel that send), then "
+                  "send again.")
     PASSING = ("ssh",)  # the kinds of FilesError after which a step is tried again
 
     def __init__(self, home=None, fleet=None, market=None, files=None, now=time.time, sleep=time.sleep,
@@ -1227,8 +1229,7 @@ class SendManager:
             # is the same click made twice, or a second try while the first still waits, and a second send could
             # rent a second instance
             if any(x["job"].casefold() == job.casefold() and not x.get("queued") for x in live):
-                raise SendError(f"A run called {job} is already being sent: wait until its run is queued (or cancel "
-                                f"that send), then send again.")
+                raise SendError(self.NAME_TAKEN.format(job=job))
             taken = queued | {x["job"].casefold() for x in live}
             if flow and (used or
                          any((x.get("flow") or {}).get("key") == flow["key"] for x in data["sends"])):

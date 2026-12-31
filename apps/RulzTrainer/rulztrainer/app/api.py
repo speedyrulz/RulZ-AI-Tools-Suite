@@ -33,10 +33,10 @@ from starlette.websockets import WebSocket
 from .answers import JSONResponse
 from . import (blind, cardroutes, colabroutes, compareroutes, drivelibroutes, driveroutes, fleetroutes, helproutes,
                keyroutes, linkroutes, live, modelroutes, remoterun, runactions, runroutes, runview, schema, scoreroutes,
-               saladroutes, security, sendroutes, state, testroutes, trainroutes, vastroutes)
+               saladroutes, saladruns, security, sendroutes, state, testroutes, trainroutes, vastroutes)
 from .draft import MAX_BODY, Draft
 from .runlist import RunLister
-from .runs import Resolver, contained, split_id
+from .runs import SALAD_KEY, Resolver, contained, split_id
 from .security import ApiError, HostPolicy, TokenStore, is_local_viewer
 from .state import Hooks
 from . import datasetroutes  # phase 5: Datasets
@@ -260,7 +260,9 @@ class NewUI:
         # phase 6: the relay to the Fleet's instances (a PC only: an instance has no Fleet)
         self.relay = remoterun.Relay(hooks.fleet) if inst is None and hooks.fleet is not None else None
         self.resolver.relay = self.relay
-        self.lister = RunLister(self.resolver, hooks, relay=self.relay)
+        self.salad_relay = saladruns.SaladRelay(hooks.salad) if inst is None and hooks.salad is not None else None
+        self.resolver.salad = self.salad_relay
+        self.lister = RunLister(self.resolver, hooks, relay=self.relay, salad=self.salad_relay)
         self.cache = live.TopicCache(
             {"current": lambda: state.current_topic(hooks, self.resolver.local_id),
              "machine": lambda: state.machine_topic(hooks),
@@ -268,7 +270,7 @@ class NewUI:
              "queue": lambda: self.lister.queue_view(local=True) or {},
              "gpus": lambda: state.gpus_topic(hooks),
              "draft": self.draft_topic,
-             "fleet": lambda: remoterun.fleet_topic(self.relay),
+             "fleet": lambda: remoterun.fleet_topic(self.relay, self.salad_relay),
              "vast.credit": lambda: state.credit_topic(hooks)},
             timing, compute_run={"run.status": self.run_status_topic, "run.log": self.run_log_topic,
                                  "run.images": self.run_images_topic})
@@ -362,7 +364,7 @@ def mount(app, hooks: Hooks, dist_dir: Path | None = None, tailscale_url: str | 
         route = getattr(request.scope.get("route"), "path", None)
         method = "GET" if request.method == "HEAD" else request.method
         if (method, route) not in REMOTE_ROUTES:
-            raise ApiError(404, "run", remoterun.REMOTE_NOTE)
+            raise ApiError(404, "run", saladruns.LATER if parts[1].startswith(SALAD_KEY) else remoterun.REMOTE_NOTE)
 
     if classic is not None:
         app.add_middleware(security.ClassicGuard, policy=ui.policy)

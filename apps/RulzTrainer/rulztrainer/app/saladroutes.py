@@ -25,12 +25,14 @@ from fastapi import Depends
 from starlette.requests import Request
 from starlette.responses import Response
 
+from .. import history as H
 from ..salad import login_needed, rulz_salad
 from . import sendroutes as S
 from . import state as app_state
 from . import vastmodel as V
 from .answers import JSONResponse
 from .common import as_dict
+from .saladruns import worded
 from .security import ApiError, is_local_viewer, local_only, register_local_only
 from .testroutes import StartKeys
 from .vastroutes import ANSWERS_KEPT_FOR, fingerprint, key_hash
@@ -108,18 +110,21 @@ def trouble(e: BaseException, fallback: str) -> ApiError:
 def send_view(s: dict) -> dict:
     view = S.send_view(s, {}, False)
     ended = view["state"] in S.ENDED
-    return {
+    return worded({
         **{k: view[k] for k in ("id", "job", "created", "label", "state", "step", "error", "warnings", "per_hour")},
         "steps": [{**step, "label": STEPS.get(step["key"], step["label"])} for step in view["steps"]],
         "result": view["result"],
         "machine": s.get("instance") if isinstance(s.get("instance"), str) else None,
+        "run_id": view["run_id"],
         "actions": {"cancel": S.can_cancel(view), "stop": not ended and view["step"] == "run", "dismiss": ended},
-    }
+    })
 
 
 def machine_view(rec: dict, jobs: dict) -> dict:
-    """A rental. Of its times: when SaladCloud ends it by itself, in this PC's time."""
-    end = V.num(rec.get("end"))
+    """A rental. Of its times: when SaladCloud ends it by itself, in this PC's time, once that is sure (it was confirmed while the
+    machine ran). `left_alone`: taken off the list by the user, and nobody saw it end."""
+    sure = rec.get("held") == "machine" and "end" not in (rec.get("alerts") or {})
+    end = V.num(rec.get("end")) if sure else None
     return {
         **{k: rec.get(k) for k in MACHINE_FIELDS},
         "project": rulz_salad().mark(rec.get("place") or ()),
@@ -130,6 +135,7 @@ def machine_view(rec: dict, jobs: dict) -> dict:
         "alert": V.safe_text(rec.get("alert"), 600) or None,
         "message": V.safe_text(rec.get("message"), 600) or None,
         "can_forget": bool(rec.get("open")) and "unseen" in (rec.get("alerts") or {}),
+        "left_alone": rec.get("state") == "gone" and not rec.get("stopped_at"),
     }
 
 
@@ -148,6 +154,7 @@ def other_view(row: dict) -> dict:
         "project": row["project"],
         "price": V.money(row["dph_total"]),
         "can_forget": False,
+        "left_alone": False,
         **dict.fromkeys(("job", "spent", "window_hours", "ends_at", "alert", "message")),
     }
 
@@ -203,10 +210,16 @@ def register(api, ui, *, json_body, no_store: dict) -> None:
     def overview(request: Request) -> dict:
         known = rulz_salad().known(hooks.env, hooks.home)
         (key, key_env), (organization, org_env), (project, project_env) = known.values()
+        cost, message = dict.fromkeys(("open", "per_hour", "others")), None  # (None: nobody knows now)
         try:
-            rentals, message = [r for r in manager().market.rentals() if r["open"]], None
+            mgr = manager()
+            rentals = [r for r in mgr.market.rentals() if r["open"]]
+            cost.update(open=len(rentals), per_hour=V.money(sum(r["rate"] for r in rentals if r["on"])))
+            mine = {r["id"] for r in rentals}
+            seen = mgr.fleet.read()["instances"].items()
+            cost["others"] = sum(i.get("status") == "running" and not i.get("gone") and rid not in mine for rid, i in seen)
         except Exception as e:  # noqa: BLE001
-            rentals, message = [], said(e, "The machines could not be read.")
+            message = said(e, "The machines could not be read.")
         return {
             "ready": bool(key and organization and project),
             "key": bool(key),
@@ -214,15 +227,15 @@ def register(api, ui, *, json_body, no_store: dict) -> None:
             "project": project,
             "from_env": [n for n, env in (("key", key_env), ("organization", org_env), ("project", project_env)) if env],
             "portal": PORTAL,
-            "open": len(rentals),
-            "per_hour": V.money(sum(r["rate"] for r in rentals if r["on"])),
+            **cost,
             "message": message,
             "local": is_local_viewer(request),
         }
 
     @api.get(BASE)
     def api_salad(request: Request) -> Response:
-        """Whether SaladCloud is set up on this PC, and what its open machines cost now."""
+        """Whether SaladCloud is set up on this PC, and what its open machines cost now. `others`: machines with RulZ AI Trainer
+        that run there without an open record here, as the last look saw them."""
         return reply(overview(request))
 
     @here_only("PUT", "/account")
@@ -339,10 +352,18 @@ def register(api, ui, *, json_body, no_store: dict) -> None:
             }
         )
 
+    def shown(s: dict) -> dict:
+        """A send, and whether its run was asked to stop and has not ended yet."""
+        view = send_view(s)
+        if view["run_id"] and quiet(lambda: H.VAST_PREFIX + view["run_id"].partition(":")[2] in H.hidden_vast(), False):
+            view["run_id"] = None  # (the user took it off the list of runs)
+        asked = view["actions"]["stop"] and quiet(lambda: (manager().run_of(s) or {}).get("stopped_by_user"), False)
+        return {**view, "stopping": bool(asked), "actions": {**view["actions"], "stop": view["actions"]["stop"] and not asked}}
+
     def sent(s: dict, state: str = "sent", message: str = "") -> dict:
         job = V.safe_text(s.get("job"), 160)
-        text = f"{job} is on its way to SaladCloud. It goes on in the background, as long as this app is open."
-        return {"state": state, "send": send_view(s), "message": message or text}
+        text = f"{job} is on its way to SaladCloud. Follow it on the GPUs page, and leave this app open until it is done."
+        return {"state": state, "send": shown(s), "message": message or text}
 
     @here_only("POST", "/sends")
     def api_send(body=Depends(json_body)) -> Response:
@@ -438,11 +459,11 @@ def register(api, ui, *, json_body, no_store: dict) -> None:
             rows = mgr.sends()
         except Exception as e:  # noqa: BLE001
             raise trouble(e, "The sends could not be read.") from None
-        return reply({"sends": [send_view(s) for s in rows[: S.SENDS_SHOWN]], "runs_here": mgr.holder is not None})
+        return reply({"sends": [shown(s) for s in rows[: S.SENDS_SHOWN]], "runs_here": mgr.holder is not None})
 
     @api.get(BASE + "/sends/{sid}")
     def api_one_send(sid: str) -> Response:
-        return reply({"send": send_view(S.get_send(manager(), S.sid_of(sid)))})
+        return reply({"send": shown(S.get_send(manager(), S.sid_of(sid)))})
 
     @api.post(BASE + "/sends/{sid}/cancel")
     def api_cancel(sid: str, body=Depends(json_body)) -> Response:
@@ -454,7 +475,7 @@ def register(api, ui, *, json_body, no_store: dict) -> None:
             mgr.cancel(sid)
         except Exception as e:  # noqa: BLE001
             raise trouble(e, "The send could not be cancelled.") from None
-        return reply({"send": send_view(S.get_send(mgr, sid))})
+        return reply({"send": shown(S.get_send(mgr, sid))})
 
     @api.post(BASE + "/sends/{sid}/stop")
     def api_stop_run(sid: str, body=Depends(json_body)) -> Response:
@@ -469,7 +490,7 @@ def register(api, ui, *, json_body, no_store: dict) -> None:
         except Exception as e:  # noqa: BLE001
             err = trouble(e, "The machine did not take the stop.")
             raise ApiError(err.status, err.code, f"{err.message.rstrip('.')}. {STOP_IT}") from None
-        return reply({"send": send_view(S.get_send(mgr, sid))})
+        return reply({"send": shown(S.get_send(mgr, sid))})
 
     @api.post(BASE + "/sends/{sid}/dismiss")
     def api_dismiss(sid: str) -> Response:
@@ -532,7 +553,8 @@ def register(api, ui, *, json_body, no_store: dict) -> None:
 
     @api.post(BASE + "/machines/{rid}/stop")
     def api_stop(rid: str, body=Depends(json_body)) -> Response:
-        """{"confirm": true, "project"}: end a machine now, whatever goes on there. What is not on this PC is lost."""
+        """{"confirm": true, "project"}: end a machine now, whatever goes on there. What is not on this PC is lost. `taken`: whether
+        SaladCloud has taken it already; until then this app goes on asking."""
         confirmed(body)
         mgr = manager()
         market, project, unread = mgr.market, project_of(rid, body), {"ours": False}
@@ -549,7 +571,8 @@ def register(api, ui, *, json_body, no_store: dict) -> None:
             done = (market.destroy if rec and rec["ours"] else market.stop)(rid, project)
         except Exception as e:  # noqa: BLE001
             raise trouble(e, "The machine could not be stopped.") from None
-        return reply({"ok": bool(done["ok"]), "id": rid})
+        rec = quiet(lambda: rental_of(mgr, rid, project), None) or {"open": True}
+        return reply({"ok": bool(done["ok"]), "id": rid, "taken": bool(rec.get("stop_taken") or not rec["open"])})
 
     @here_only("POST", "/machines/{rid}/limit")
     def api_limit(rid: str, body=Depends(json_body)) -> Response:

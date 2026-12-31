@@ -13,7 +13,7 @@ import { ForgetRunDialog, RemoveFleetRunsDialog } from './FleetDialogs'
 import { fleetCalls } from './fleetQueueModel'
 import { watchReport } from './fleetJobs'
 import { ownCountLabel } from './statusModel'
-import { connectionLook, fleetKey, KeyHolder } from './remoteModel'
+import { connectionLook, fleetKey, KeyHolder, onSalad, worded } from './remoteModel'
 import { useMedia, PHONE_QUERY } from './useMedia'
 import { CheckBox, MenuItem, PopMenu, StateBadge } from './ui'
 import { ApiError, getJson, sendJson } from './api'
@@ -28,7 +28,7 @@ import { MAX_RUNS } from './compareModel'
 import type { RaceParts } from './useCompare'
 import { etaText, whenText } from './format'
 import {
-  applyFilter, bestText, buildItems, ChipId, chipCounts, Filter, groupItems, GroupId, Item, NO_FILTER, percentText, placeText,
+  applyFilter, bestText, buildItems, ChipId, chipCounts, Filter, groupItems, GroupId, Item, isFleetRun, NO_FILTER, percentText, placeText,
   queueStopped, removeItem, stateLook, staysRunning, stepsText, subLine, tickable
 } from './runsModel'
 
@@ -46,7 +46,7 @@ function ConnBadge({ item }: { item: Item }) {
   if (!r || r.connection === 'live' || (item.row?.state !== 'running' && r.connection !== 'instance_gone')) return null
   const l = connectionLook(r.connection, { stale_since: r.stale_since, since: item.row?.started ?? null })
   const Icon = { play: I.Play, clock: I.Clock, error: I.Error, stop: I.Stop }[l.icon]
-  return <span className={`rz-badge rz-badge--sm ${l.cls} rn-conn`}><Icon className="rz-icon" aria-hidden />{l.label}</span>
+  return <span className={`rz-badge rz-badge--sm ${l.cls} rn-conn`}><Icon className="rz-icon" aria-hidden />{worded(l.label, onSalad(r))}</span>
 }
 
 const PARTS_FRESH_MS = 15000
@@ -140,7 +140,7 @@ function QueueButtons({ item, ops, handle }: { item: Item; ops: QueueOps; handle
 /** Run again, Continue and Queue again for a run, only the ones the server says it may. */
 function RunMenu({ item, onQueueAgain, ops, onFleet }: { item: Item; onQueueAgain: (id: string) => void; ops: QueueOps; onFleet: (what: FleetAct, item: Item) => void }) {
   const act = item.row?.actions
-  const fleet = item.row?.kind === 'fleet'
+  const fleet = isFleetRun(item)
   const race = !!item.row?.race
   // a part of a Fleet split can itself be a race: both actions then apply
   const split = ops.parts[item.id] ?? null
@@ -307,8 +307,11 @@ export function RunsPage() {
   // Compare takes 2 to 12 runs; a race stands for its configurations, so one ticked race alone is enough
   const raceTicked = all.some((it) => validTicked.includes(it.id) && it.row?.race)
   const raceAlone = n === 1 && raceTicked
-  const fleetTicked = all.filter((it) => validTicked.includes(it.id) && it.row?.kind === 'fleet').length
-  const compareOff = fleetTicked ? `Compare reads runs saved on this PC: untick the ${fleetTicked === 1 ? 'run' : `${fleetTicked} runs`} on vast.ai (download one to compare it)` : raceAlone ? '' : n < 2 ? 'Tick two or more runs to compare them' : n > MAX_RUNS ? `Compare takes at most ${MAX_RUNS} runs: untick ${n - MAX_RUNS}` : ''
+  const away = all.filter((it) => validTicked.includes(it.id) && it.row?.kind === 'fleet')
+  const fleetTicked = away.length
+  const onlySalad = away.every((it) => it.place === 'salad')
+  const awayWhere = !away.some((it) => it.place === 'salad') ? 'vast.ai (download one to compare it)' : !onlySalad ? 'SaladCloud and vast.ai' : `SaladCloud (${fleetTicked === 1 ? 'it is saved here when it has ended' : 'they are saved here when they have ended'})`
+  const compareOff = fleetTicked ? `Compare reads runs saved on this PC: untick the ${fleetTicked === 1 ? 'run' : `${fleetTicked} runs`} on ${awayWhere}` : raceAlone ? '' : n < 2 ? 'Tick two or more runs to compare them' : n > MAX_RUNS ? `Compare takes at most ${MAX_RUNS} runs: untick ${n - MAX_RUNS}` : ''
   const compareLabel = raceAlone ? 'Compare configurations' : 'Compare'
   const compare = () => { if (!compareOff) navigate(compareHref(validTicked)) }
   // Fleet split parts: asked of the server only when a row's menu is opened (404: the run is not a split part, no button)
@@ -427,6 +430,7 @@ export function RunsPage() {
           <option value="all">All places</option>
           <option value="pc">This PC</option>
           <option value="vast">vast.ai</option>
+          {(filter.place === 'salad' || all.some((it) => it.place === 'salad')) && <option value="salad">SaladCloud</option>}
         </select>
         <label className="rz-search rn-search">
           <I.Search className="rz-icon" aria-hidden />

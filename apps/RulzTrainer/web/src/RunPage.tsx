@@ -6,7 +6,7 @@ import { ChartsView } from './ChartsView'
 import { PicturesView } from './PicturesView'
 import { MapsView } from './MapsView'
 import { LogView } from './LogView'
-import { FilesView, NO_FILES_REASON } from './FilesView'
+import { FilesView, noFilesReason, SALAD_ENDED } from './FilesView'
 import { RunSettingsView } from './RunSettingsView'
 import { QueueAgainDialog, RemoveDialog, RemoveWaitingDialog, RenameDialog } from './RunDialogs'
 import { RemotePanel, RemoteSummary } from './RemotePanel'
@@ -14,7 +14,7 @@ import { RunDownloadDialog, StopRunDialog } from './RemoteDialogs'
 import { ForgetRunDialog, RemoveFleetRunsDialog } from './FleetDialogs'
 import { fleetCalls } from './fleetQueueModel'
 import { watchReport } from './fleetJobs'
-import { fleetKey, KeyHolder, showsInstanceData } from './remoteModel'
+import { fleetKey, KeyHolder, onSalad, showsInstanceData } from './remoteModel'
 import { openRunInTrain } from './trainActions'
 import type { MapsAnswer } from './mapsModel'
 import { Dialog, MenuItem, PopMenu, StateBadge } from './ui'
@@ -31,7 +31,7 @@ import { toast } from './toast'
 import { whenText } from './format'
 import { bandModel } from './runBandModel'
 import { RunLine } from './RunBand'
-import { startsText, StateLook, stateLook, Item } from './runsModel'
+import { placeText, startsText, StateLook, stateLook, Item } from './runsModel'
 import type { RunRow, RowState, SavedAnswer, StatusAnswer } from './runTypes'
 import type { Run } from './types'
 
@@ -46,8 +46,8 @@ function look(state: Shown, interrupted: boolean): StateLook {
 function whereText(w: StatusAnswer['where'], row: RunRow | undefined): { cloud: boolean; text: string } {
   const plain = typeof w === 'string' ? w : [w?.place, w?.detail].filter(Boolean).join(' · ')
   const r = row?.where
-  const text = r ? [/vast/i.test(r.place) ? 'vast.ai' : 'This PC', r.detail].filter(Boolean).join(' · ') : plain
-  return { cloud: /vast/i.test(text), text: text || 'This PC' }
+  const text = r ? [placeText({ where: r }), r.detail].filter(Boolean).join(' · ') : plain
+  return { cloud: /vast|salad/i.test(text), text: text || 'This PC' }
 }
 
 const VIEW_ICON = { overview: I.Gauge, pictures: I.Image, charts: I.ChartLine, maps: I.Map, log: I.ScrollText, files: I.Folder, settings: I.SlidersHorizontal } as const
@@ -134,6 +134,7 @@ export function RunPage({ id, view }: { id: string; view: View }) {
   const moreItems = useMemo(() => {
     const items: MenuItem[] = []
     if (!answer) return items
+    if (onSalad(answer.remote)) return items // (its files come here and it becomes a saved run by itself)
     if (answer.kind === 'fleet' && answer.remote) {
       const act = row?.actions
       const key = fleetKey(answer.canonical)
@@ -154,7 +155,7 @@ export function RunPage({ id, view }: { id: string; view: View }) {
     const newest = [...files].sort((a, b) => (b.modified ?? 0) - (a.modified ?? 0))[0]
     const best = files.find((f) => f.best)
     const noFiles = !answer.files
-    const why = noFiles && answer.kind !== 'queue' ? NO_FILES_REASON : undefined
+    const why = noFiles && answer.kind !== 'queue' ? noFilesReason(answer.where) : undefined
     if (answer.kind === 'queue') {
       const q = queueRow
       const entry = q?.entry ?? answer.canonical.replace(/^queue:/, '')
@@ -223,7 +224,7 @@ export function RunPage({ id, view }: { id: string; view: View }) {
           <div className="rp-actions">
             {isLive && where.cloud && !remote && !canonical?.startsWith('fleet:') && (
               <span className="rp-cloudnote" role="note">
-                <I.Info className="rz-icon" aria-hidden />This run is on vast.ai, but this PC's Fleet has no record of it, so it cannot be stopped from here. Look for its instance on the <AppLink href={placeHref('gpus')}>GPUs page</AppLink>.
+                <I.Info className="rz-icon" aria-hidden />This run is on {where.text.split(' · ')[0]}, but this PC's Fleet has no record of it, so it cannot be stopped from here. Look for its instance on the <AppLink href={placeHref('gpus')}>GPUs page</AppLink>.
               </span>
             )}
             {isLive && canonical && (remote || !where.cloud) && (
@@ -239,9 +240,11 @@ export function RunPage({ id, view }: { id: string; view: View }) {
                     <I.Stop className="rz-icon" aria-hidden />Stop run
                   </button>
                 )}
-                <button type="button" className="rz-btn rz-btn--secondary" disabled={!remote.actions.download} title={remote.actions.download ? 'Copy files from the instance to this PC' : 'The instance is gone'} onClick={() => setFdlg('download')}>
-                  <I.Download className="rz-icon" aria-hidden />Download now
-                </button>
+                {!onSalad(remote) && (
+                  <button type="button" className="rz-btn rz-btn--secondary" disabled={!remote.actions.download} title={remote.actions.download ? 'Copy files from the instance to this PC' : 'The instance is gone'} onClick={() => setFdlg('download')}>
+                    <I.Download className="rz-icon" aria-hidden />Download now
+                  </button>
+                )}
               </>
             )}
             {isLive && !where.cloud && (
@@ -293,7 +296,7 @@ export function RunPage({ id, view }: { id: string; view: View }) {
         {answer && view === 'charts' && state !== 'queued' && <ChartsView answer={answer} job={row?.job ?? queueRow?.job ?? ''} state={state} reload={() => { q.reload(); pictures.reload() }} />}
         {answer && view === 'charts' && state === 'queued' && <div className="rp-empty rp-empty--page"><I.Clock className="rz-icon" aria-hidden /><span>Charts appear when the run starts.</span></div>}
         {answer && view === 'maps' && state && !remote && <MapsView id={canonical ?? id} maps={maps} state={state} />}
-        {answer && view === 'maps' && remote && <div className="rp-empty rp-empty--page"><I.Info className="rz-icon" aria-hidden /><span>Maps are not shown for a run on a vast.ai instance. Use Download now with Maps ticked, then look at them in the Fleet's downloads folder.</span></div>}
+        {answer && view === 'maps' && remote && <div className="rp-empty rp-empty--page"><I.Info className="rz-icon" aria-hidden /><span>{onSalad(remote) ? !isLive ? SALAD_ENDED : 'The maps can be seen here once the run has ended and its files are on this PC.' : "Maps are not shown for a run on a vast.ai instance. Use Download now with Maps ticked, then look at them in the Fleet's downloads folder."}</span></div>}
         {answer && view === 'log' && state && <LogView id={answer.canonical} live={isLive} state={state} remote={remote} />}
         {answer && view === 'files' && <FilesView answer={answer} isLive={isLive} job={row?.job ?? queueRow?.job ?? ''} />}
         {answer && view === 'settings' && state && <RunSettingsView id={answer.canonical} state={state} />}
@@ -304,8 +307,8 @@ export function RunPage({ id, view }: { id: string; view: View }) {
       }} />}
       {dialog === 'rename' && answer && <RenameDialog id={answer.canonical} current={row?.label ?? ''} onClose={() => setDialog(null)} onDone={list.reload} />}
       {dialog === 'again' && answer && <QueueAgainDialog ids={[answer.canonical]} names={{ [answer.canonical]: row?.name ?? name }} onClose={() => setDialog(null)} onDone={list.reload} />}
-      {dialog === 'remove' && answer && <RemoveDialog items={[{ id: answer.canonical, name: row?.name ?? name, running: false }]} hasVast={/vast/i.test(row?.where.place ?? '')} onClose={() => setDialog(null)} onDone={() => navigate(RUNS_HREF)} />}
-      {fdlg === 'stop' && answer && remote && row?.job && <StopRunDialog id={answer.canonical} job={row.job} instance={remote.instance} label={remote.label} onClose={() => setFdlg(null)} onDone={q.reload} />}
+      {dialog === 'remove' && answer && <RemoveDialog items={[{ id: answer.canonical, name: row?.name ?? name, running: false, salad: /salad/i.test(row?.where.place ?? '') }]} hasVast={/vast/i.test(row?.where.place ?? '')} onClose={() => setDialog(null)} onDone={() => navigate(RUNS_HREF)} />}
+      {fdlg === 'stop' && answer && remote && row?.job && <StopRunDialog id={answer.canonical} job={row.job} instance={remote.instance} label={remote.label} ends={remote.ends} onClose={() => setFdlg(null)} onDone={q.reload} />}
       {fdlg === 'download' && answer && <RunDownloadDialog id={answer.canonical} onClose={() => setFdlg(null)} onDone={q.reload} />}
       {fdlg === 'forget' && answer && <ForgetRunDialog keyName={fleetKey(answer.canonical)} name={name} onClose={() => setFdlg(null)} onDone={() => navigate(RUNS_HREF)} />}
       {fdlg === 'removefiles' && answer && <RemoveFleetRunsDialog runKeys={[fleetKey(answer.canonical)]} onClose={() => setFdlg(null)} onDone={() => navigate(RUNS_HREF)} />}

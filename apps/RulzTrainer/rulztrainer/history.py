@@ -512,6 +512,36 @@ def has_data(record: dict) -> bool:
 
 
 VAST_PREFIX = "vast-"
+
+
+def cloud_of(rec) -> str:
+    """The name of the cloud of a Fleet's run, or of a saved run's `source` (kind "vast": any rented machine): SaladCloud's
+    machines are `salad:<name>`, vast.ai's a number."""
+    return "SaladCloud" if str((rec or {}).get("instance") or "").startswith("salad:") else "vast.ai"
+
+
+# What stays when a saved run of that cloud is removed from the list (the classic Previous Runs page).
+STAYS = {"vast.ai": "Runs from vast.ai are removed from this list only: the Fleet tab's record of them and the files you "
+                    "downloaded stay.",
+         "SaladCloud": "Runs from SaladCloud are removed from this list only: what came from there stays on this PC, in the "
+                       "folder .rulz_salad of your user. Import old runs does not bring them back."}
+
+
+def _of_clouds(runs) -> dict[str, int]:
+    names = [cloud_of(r["source"]) for r in runs if (r.get("source") or {}).get("kind") == "vast"]
+    return {c: names.count(c) for c in STAYS if c in names}
+
+
+def clouds_text(runs) -> str:
+    """How many of these saved runs came from each cloud, to put after their count: ", 2 from vast.ai"."""
+    return "".join(f", {n} from {c}" for c, n in _of_clouds(runs).items())
+
+
+def stay_texts(runs) -> list[str]:
+    """What stays when these saved runs are removed from the list, a text per cloud."""
+    return [STAYS[c] for c in _of_clouds(runs)]
+
+
 HIDDEN_VAST = "_hidden_vast.json"
 FLEET_RUNS_DIR = Path(os.environ.get("RULZ_VAST_HOME") or Path.home() / ".rulz_vast") / "fleet" / "runs"
 # the Fleet's run state -> the history's
@@ -1248,11 +1278,13 @@ def fleet_split_fields(fr: dict) -> dict:
     return out
 
 
-def import_fleet_runs(fleet_dir: Path = FLEET_RUNS_DIR, root: Path | None = None) -> int:
+def import_fleet_runs(fleet_dir: Path = FLEET_RUNS_DIR, root: Path | None = None, ended: bool = False) -> int:
     """History for the training runs the Fleet tracked on vast.ai instances (one JSON per run in the Fleet's runs
     folder): id "vast-<key>", the likeness data from the run's downloaded status.json where there is one, else from
     the Fleet's own record; probe images from the download's probes/ folder. A run is rewritten only when its Fleet
     data changed or its record was imported by an older version (VAST_IMPORT_VERSION); a label the user gave it is kept; runs the user removed (delete_runs) are not brought back.
+    ended (SaladCloud, whose machines end with their run): only the runs that have ended, and those without likeness data
+    too, because the saved run is the one way to its files.
     Returns how many runs were added or updated."""
     root = history_dir() if root is None else root
     if not fleet_dir.is_dir() or not _can_write(root):
@@ -1264,7 +1296,7 @@ def import_fleet_runs(fleet_dir: Path = FLEET_RUNS_DIR, root: Path | None = None
             fr = _finite(json.loads(path.read_text(encoding="utf-8")))  # (an instance can report Infinity)
         except (OSError, ValueError):
             return False
-        if not isinstance(fr, dict) or not fr.get("key"):
+        if not isinstance(fr, dict) or not fr.get("key") or ended and fr.get("state") == "running":
             return False
         run_id = VAST_PREFIX + re.sub(r"[^A-Za-z0-9._-]+", "_", str(fr["key"]))
         if run_id in hidden:
@@ -1321,7 +1353,7 @@ def import_fleet_runs(fleet_dir: Path = FLEET_RUNS_DIR, root: Path | None = None
         started = fr.get("started") or fr.get("first_seen") or 0
         record = build_record(cfg, arch, run_id, started, status, VAST_STATES.get(fr.get("state"), "stopped"),
                               fr.get("ended") or fr.get("modified") or started, folder=folder)
-        if not has_data(record):
+        if not ended and not has_data(record):
             return False
         record["job_dir"] = str(folder) if folder else ""
         record["source"] = {"kind": "vast", "instance": fr.get("instance"), "gpu": fr.get("gpu"), "key": fr["key"],

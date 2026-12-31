@@ -194,13 +194,15 @@ def run_state(run: Run, status: dict | None, live: bool | None = None) -> tuple[
 
 
 def where_of(run: Run, instance_id=None) -> dict:
-    if run.kind == "fleet":  # a fleet run is on a vast.ai instance by definition; it has no Previous Runs record
+    from rulztrainer.history import cloud_of
+
+    if run.kind == "fleet":  # a fleet run is on a rented machine by definition; it has no Previous Runs record
         fleet_rec = getattr(run, "_rec", None) or {}
-        return {"place": "vast.ai", "detail": str(fleet_rec.get("gpu") or "")}
+        return {"place": cloud_of(fleet_rec), "detail": str(fleet_rec.get("gpu") or "")}
     rec = run.record or {}
     src = rec.get("source") if isinstance(rec.get("source"), dict) else {}
     if src.get("kind") == "vast":
-        return {"place": "vast.ai", "detail": str(src.get("gpu") or "")}
+        return {"place": cloud_of(src), "detail": str(src.get("gpu") or "")}
     return {"place": "this PC", "detail": ""}
 
 

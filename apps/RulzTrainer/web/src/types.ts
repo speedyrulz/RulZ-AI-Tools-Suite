@@ -56,6 +56,8 @@ export interface AppState {
   autostop: Autostop | null
   machine: Machine | null
   credit: Credit | null
+  /** Only there (and true) where SaladCloud is switched on. */
+  salad?: boolean
 }
 
 export const EMPTY_STATE: AppState = {

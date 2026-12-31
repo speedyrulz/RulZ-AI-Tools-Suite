@@ -18,6 +18,7 @@ from pathlib import Path
 
 SWITCH = "RULZ_SALADCLOUD"
 LASTS = 60.0  # seconds without an error after which it counts as a new one
+KEEP_EVERY = 60.0  # seconds after which ended runs are looked at again though nothing changed: one could not be saved, say
 VAST_DIR = Path(__file__).resolve().parents[1] / "scripts" / "vast"
 
 
@@ -97,6 +98,7 @@ class Services:
         self._manager, self._lock = manager, threading.Lock()
         self._reader = None
         self._said: dict[str, float] = {}  # when an error was there last
+        self._kept: tuple = (None, 0.0)  # the runs as they were at the last look for ended ones, and when that was
         self.clock = time.monotonic
 
     def manager(self):
@@ -135,6 +137,18 @@ class Services:
             for event in self._reader.poll():
                 if self.notify is not None:
                     self.notify(event)
+        self.keep_ended()
+
+    def keep_ended(self, now: float | None = None) -> None:
+        """Every run that has ended becomes a saved run in the Runs list by itself: its machine is gone, so that is the way to
+        its files."""
+        from . import history
+
+        fleet, now = self.fleet(), self.clock() if now is None else now
+        runs = fleet.runs_signature()
+        if runs != self._kept[0] or now - self._kept[1] >= KEEP_EVERY:
+            self._kept = (runs, now)
+            history.import_fleet_runs(fleet.runs_dir, ended=True)
 
     def sends(self) -> None:
         """The sends' steps. What they and the money caught themselves is said, but not again while it lasts."""

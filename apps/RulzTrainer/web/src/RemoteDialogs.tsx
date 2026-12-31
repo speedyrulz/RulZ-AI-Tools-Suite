@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react'
 import { ApiError, getJson, runPath, sendJson } from './api'
 import { CheckBox, Dialog } from './ui'
 import { toast } from './toast'
-import { DEFAULT_KINDS, DOWNLOAD_KINDS, kindsToSend } from './remoteModel'
+import { DEFAULT_KINDS, DOWNLOAD_KINDS, kindsToSend, onSalad, SALAD_STOP_COST, worded } from './remoteModel'
 import { DESTINATION_LABELS, DRIVE_KINDS, STATES_DRIVE_ONLY } from './gpusModel'
 import type { Destination, DriveAnswer } from './gpusModel'
 import { AppLink } from './components'
@@ -104,17 +104,18 @@ export function RunDownloadDialog({ id, onClose, onDone }: { id: string; onClose
 }
 
 /** Stop run: the body repeats the job and instance this page showed; the server checks them against a fresh read. */
-export function StopRunDialog(props: { id: string; job: string; instance: number | null; label: string | null; onClose: () => void; onDone: () => void }) {
+export function StopRunDialog(props: { id: string; job: string; instance: number | string | null; label: string | null; /** SaladCloud: its machine ends with it. */ ends?: boolean; onClose: () => void; onDone: () => void }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const where = props.instance != null ? `instance ${props.instance}${props.label ? ` (${props.label})` : ''}` : 'its instance'
+  const salad = onSalad(props)
+  const where = salad ? 'SaladCloud' : props.instance != null ? `instance ${props.instance}${props.label ? ` (${props.label})` : ''}` : 'its instance'
   const go = async () => {
     if (props.instance == null) return
     setBusy(true)
     setError('')
     try {
       const r = await sendJson<{ message?: string } | null>('POST', runPath(props.id, '/fleet/stop'), { confirm: true, job: props.job, instance: props.instance })
-      toast(r?.message ?? 'Stop requested. It goes to the instance now; this page shows how it went.')
+      toast(worded(r?.message ?? 'Stop requested. It goes to the instance now; this page shows how it went.', salad))
       props.onDone()
       props.onClose()
     } catch (e) {
@@ -126,7 +127,7 @@ export function StopRunDialog(props: { id: string; job: string; instance: number
   return (
     <Dialog
       title={`Stop ${props.job} on ${where}?`}
-      desc="The trainer saves the LoRA after the current step, then ends the run."
+      desc={salad ? (props.ends ? SALAD_STOP_COST : 'The run saves and stops. This app did not order the machine, so it goes on and costs money until you stop it on the GPUs page.') : 'The trainer saves the LoRA after the current step, then ends the run.'}
       onClose={props.onClose}
       foot={<>
         <button type="button" className="rz-btn rz-btn--secondary" data-autofocus onClick={props.onClose}>Keep running</button>
