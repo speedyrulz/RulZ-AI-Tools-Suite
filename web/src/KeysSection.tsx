@@ -6,7 +6,7 @@ import { ApiError, getJson, sendJson } from './api'
 import { toast } from './toast'
 import { Dialog } from './ui'
 
-type KeyName = 'hf' | 'civitai' | 'vast'
+type KeyName = 'hf' | 'civitai' | 'vast' | 'salad'
 
 export interface KeyStatus {
   set: boolean
@@ -27,7 +27,8 @@ const ENV_REASON = 'This key comes from an environment variable. Remove it there
 
 const errText = (e: unknown): string => (e instanceof ApiError ? e.message : 'The request failed')
 
-function KeyRow({ def, st, onChanged }: { def: { id: KeyName; label: string }; st: KeyStatus; onChanged: () => void }) {
+/** `removeNote`: what else a removal means (SaladCloud's key is this app's only, and has its row in the SaladCloud card). */
+export function KeyRow({ def, st, onChanged, removeNote = KEYS_REMOVE_WARNING }: { def: { id: KeyName; label: string }; st: KeyStatus; onChanged: () => void; removeNote?: string }) {
   const [value, setValue] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -94,7 +95,7 @@ function KeyRow({ def, st, onChanged }: { def: { id: KeyName; label: string }; s
       {confirm && (
         <Dialog
           title={`Remove the ${def.label}?`}
-          desc={KEYS_REMOVE_WARNING}
+          desc={removeNote}
           onClose={() => setConfirm(false)}
           foot={<>
             <button type="button" className="rz-btn rz-btn--secondary" data-autofocus onClick={() => setConfirm(false)}>Cancel</button>

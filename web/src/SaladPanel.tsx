@@ -1,0 +1,79 @@
+// SaladCloud's part of the GPUs page: what is open there and what it costs, the sends, and the machines.
+import { useState } from 'react'
+import { AppLink } from './components'
+import * as I from './icons'
+import { errorText, perHour } from './gpusModel'
+import { SETTINGS_HREF } from './route'
+import { SaladMachineCard, SaladSendCard } from './SaladCards'
+import { saladCalls, type SaladMachine } from './saladModel'
+import { toast } from './toast'
+import { useSaladAccount, useSaladMachines, useSaladSends } from './useSalad'
+
+export function SaladPanel() {
+  const acct = useSaladAccount()
+  const sends = useSaladSends()
+  const own = useSaladMachines()
+  const [seen, setSeen] = useState<SaladMachine[] | null>(null)
+  const [busy, setBusy] = useState(false)
+  const a = acct.data
+  const local = a?.local ?? false
+  const again = () => { sends.reload(); own.reload(); acct.reload() }
+  const look = async () => {
+    setBusy(true)
+    try {
+      setSeen((await saladCalls.look()).machines)
+    } catch (e) {
+      toast(errorText(e), 'error')
+    } finally {
+      setBusy(false)
+    }
+  }
+  const mine = own.data?.machines ?? []
+  // what the look found beside this app's own list; its own records stay current by themselves
+  const others = (seen ?? []).filter((m) => !mine.some((x) => x.id === m.id && x.open))
+  const machines = [...mine.filter((m) => !others.some((o) => o.id === m.id)), ...others]
+  const open = machines.filter((m) => m.open)
+  const over = machines.filter((m) => !m.open)
+  const rows = sends.data?.sends ?? []
+  const error = acct.error || sends.error || own.error || a?.message
+  return (
+    <>
+      {a && !a.ready && (
+        <p className="gp-note gp-note--warn"><I.Warn className="rz-icon" aria-hidden />
+          <span>SaladCloud is not set up yet. Add the API key, the organization and the project under <AppLink href={SETTINGS_HREF}>Settings, SaladCloud</AppLink>{local ? '' : ', in a browser on this PC'}.</span>
+        </p>
+      )}
+      {error && <p className="gp-err" role="alert"><I.Error className="rz-icon" aria-hidden />{error}</p>}
+      {a && (
+        <div className="gp-acct" role="status" aria-label="SaladCloud account">
+          <I.Cloud className="rz-icon" aria-hidden />
+          <span><b>{a.open}</b> <span className="rz-muted">{a.open === 1 ? 'machine open' : 'machines open'}</span></span>
+          <span className="rz-muted">{a.per_hour ? `billing ${perHour(a.per_hour)}` : 'nothing is billed now'}</span>
+          <span className="grow" />
+          <button type="button" className="rz-btn rz-btn--ghost rz-btn--sm" disabled={busy || !a.ready} title="Also shows machines that this app has no record of" onClick={() => void look()}><I.RotateCcw className="rz-icon" aria-hidden />Look on SaladCloud</button>
+        </div>
+      )}
+      {sends.data && !sends.data.runs_here && rows.length > 0 && (
+        <p className="gp-note"><I.Info className="rz-icon" aria-hidden /><span>Another window of RulZ AI Trainer on this PC looks after the sends. Keep that one open.</span></p>
+      )}
+      {rows.length > 0 && (
+        <section className="gp-sd" aria-label="Sends to SaladCloud">
+          <h2 className="gp-sub">Sends</h2>
+          {rows.map((x) => <SaladSendCard key={x.id} send={x} onChanged={again} />)}
+        </section>
+      )}
+      {open.length > 0 && (
+        <section aria-label="SaladCloud machines">
+          <h2 className="gp-sub">Machines</h2>
+          <div className="gp-grid">{open.map((m) => <SaladMachineCard key={m.id} m={m} local={local} portal={a?.portal ?? ''} onChanged={() => { again(); if (seen) void look() }} />)}</div>
+        </section>
+      )}
+      {own.loaded && open.length === 0 && <p className="gp-note"><I.Info className="rz-icon" aria-hidden /><span>No SaladCloud machine is open. One is ordered for each run that you send from the Train page, and it ends with that run.</span></p>}
+      {over.length > 0 && (
+        <details className="gp-sd"><summary>{over.length} {over.length === 1 ? 'machine has' : 'machines have'} ended</summary>
+          <div className="gp-grid">{over.map((m) => <SaladMachineCard key={m.id} m={m} local={local} portal={a?.portal ?? ''} onChanged={again} />)}</div>
+        </details>
+      )}
+    </>
+  )
+}

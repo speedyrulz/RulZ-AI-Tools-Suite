@@ -10,6 +10,8 @@ import { sizeText } from './FilesView'
 import { ModelsCard } from './ModelsPanel'
 import { ComfyFolderForm, loadComfyFolder } from './ComfyFolder'
 import { KeysSection } from './KeysSection'
+import { SaladSettings } from './SaladSettings'
+import { useSaladOn } from './useSalad'
 import type { ComfyFolderState } from './ComfyFolder'
 import type { AfterInfo, HistoryInfo, QueueInfo } from './runTypes'
 import { applyZoom, cleanZoom, readZoom, writeZoom, ZOOM_DEFAULT, ZOOM_MAX, ZOOM_MIN, ZOOM_STEP } from './zoom'
@@ -228,6 +230,7 @@ export function DisplayCard() {
 }
 
 export function SettingsPage() {
+  const saladOn = useSaladOn()
   const [data, setData] = useState<SettingsData | null>(() => settingsKeep.get('s') ?? null)
   const [error, setError] = useState('')
   const [notify, setNotify] = useState(false)
@@ -436,6 +439,7 @@ export function SettingsPage() {
         )}
         <ModelsCard />
         <KeysSection />
+        {saladOn && <SaladSettings />}
         <Card title="Run records folder" icon="Folder" note="Where the records of finished runs (and their kept pictures) are saved.">
           <p className="cv-sum st-path">{data.history.folder}{data.history.missing ? ' (not found)' : ''}</p>
           {data.history.moving && (

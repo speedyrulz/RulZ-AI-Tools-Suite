@@ -427,7 +427,7 @@ export const STEP_LABEL: Record<string, string> = {
 }
 
 /** The step to show on one line: the one going, else the first waiting, else the last. */
-export function currentStep(s: Send): SendStep | null {
+export function currentStep(s: { steps: SendStep[] }): SendStep | null {
   return s.steps.find((x) => x.state === 'going') ?? s.steps.find((x) => x.state === 'failed') ?? s.steps.find((x) => x.state === 'waiting') ?? s.steps[s.steps.length - 1] ?? null
 }
 
